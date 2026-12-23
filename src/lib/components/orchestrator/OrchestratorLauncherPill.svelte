@@ -15,6 +15,7 @@
     LARGE_PASTE_CHARS
   } from '../../clipboardPaste';
   import { registerEscapeLayer } from '../../escapeStack';
+  import { trackFileDrag } from '../../fileDrag';
   import {
     applyLinearMentionSelection,
     buildLinearContextItem,
@@ -666,7 +667,6 @@
 
   function handleDrop(e: DragEvent) {
     e.preventDefault();
-    dragOver = false;
     const files = e.dataTransfer?.files;
     if (files && files.length > 0) {
       void addFiles(files);
@@ -1053,13 +1053,8 @@
       class:has-tray={hasTray}
       class:drag-over={dragOver}
       onmousedown={handlePillPointerDown}
-      ondragover={(e) => {
-        e.preventDefault();
-        dragOver = true;
-      }}
-      ondragleave={(e) => {
-        if (e.currentTarget === e.target) dragOver = false;
-      }}
+      use:trackFileDrag={(over) => (dragOver = over)}
+      ondragover={(e) => e.preventDefault()}
       ondrop={handleDrop}
       onsubmit={(e) => {
         e.preventDefault();

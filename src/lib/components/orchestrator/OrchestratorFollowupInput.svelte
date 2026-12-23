@@ -13,6 +13,7 @@
     retryOrchestratorAttachment
   } from '../../orchestratorAttachments';
   import { deleteInlineQuoteOnBackspace, insertInlineQuote } from '../../inlineQuote';
+  import { trackFileDrag } from '../../fileDrag';
   import { store } from '../../stores/app.svelte';
   import type { Attachment } from '../../types';
   import ContextAttachmentStrip from '../composer/ContextAttachmentStrip.svelte';
@@ -256,7 +257,6 @@
   function handleDrop(e: DragEvent) {
     e.preventDefault();
     e.stopPropagation();
-    dragOver = false;
     if (disabled || busy) return;
     const files = e.dataTransfer?.files;
     if (files && files.length > 0) {
@@ -346,13 +346,10 @@
   class:has-tray={hasTray}
   class:drag-over={dragOver}
   onmousedown={handleBoxPointerDown}
+  use:trackFileDrag={(over) => (dragOver = over)}
   ondragover={(e) => {
     e.preventDefault();
     e.stopPropagation();
-    dragOver = true;
-  }}
-  ondragleave={(e) => {
-    if (e.currentTarget === e.target) dragOver = false;
   }}
   ondrop={handleDrop}
   onsubmit={(e) => {
