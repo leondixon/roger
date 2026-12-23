@@ -25,6 +25,7 @@
   import { isEditableElement, shouldHandleGlobalPaste } from '../clipboardPaste';
   import { deriveDevBackendUpdateDisplay } from '../devBackendUpdate';
   import { registerEscapeLayer } from '../escapeStack';
+  import { listenDismissClick, trackFileDrag } from '../fileDrag';
   import { buildOrbitWorld, selectOrbitTasks, signsByTask } from '../orbit25/world';
   import { formatCompactTaskModelLabel } from '../models';
   import { ms } from '../motion';
@@ -1270,9 +1271,23 @@
     return () => window.removeEventListener('paste', onWindowPaste);
   });
 
+  $effect(() => {
+    if (!dragOver) return;
+    const dismiss = () => {
+      dragOver = false;
+    };
+    return untrack(() => {
+      const unregisterEscape = registerEscapeLayer('file-drop-overlay', dismiss);
+      const unlistenClick = listenDismissClick(window, dismiss);
+      return () => {
+        unregisterEscape();
+        unlistenClick();
+      };
+    });
+  });
+
   function handleCanvasDrop(e: DragEvent) {
     e.preventDefault();
-    dragOver = false;
     const files = e.dataTransfer?.files;
     if (files && files.length > 0) {
       void launcherRef?.addFiles(files);
@@ -1393,14 +1408,10 @@
   class:network-fullbleed={isNetworkCanvasActive}
   class:orbit25-active={isOrbit25}
   class:orbit-light={isOrbitLight}
+  class:file-dragging={dragOver}
   aria-label="Orchestrator"
-  ondragover={(e) => {
-    e.preventDefault();
-    dragOver = true;
-  }}
-  ondragleave={(e) => {
-    if (e.currentTarget === e.target) dragOver = false;
-  }}
+  use:trackFileDrag={(over) => (dragOver = over)}
+  ondragover={(e) => e.preventDefault()}
   ondrop={handleCanvasDrop}
 >
   {#if activeSelection && activeSelection.source === 'card'}
@@ -2188,6 +2199,11 @@
       var(--bg-chat);
     overflow: hidden;
     overscroll-behavior: none;
+  }
+
+  /* why: iframes swallow drag events, so the canvas would never see the drag leave */
+  .orch-canvas.file-dragging :global(iframe) {
+    pointer-events: none;
   }
 
   .drop-overlay {
