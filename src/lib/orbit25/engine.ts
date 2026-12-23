@@ -1,4 +1,5 @@
 import type { CrewThreadIdentity } from '../orchestratorCrew';
+import type { FrameRecorder } from '../perfMonitor';
 import {
   FLOOR_HALF,
   FLOOR_REACH,
@@ -189,6 +190,7 @@ export class OrbitEngine {
   private dpr = 1;
   private stage: OrbitStage = { centerX: 0, centerY: 0, radius: 0, unit: 1 };
   private populated = false;
+  private recorder: FrameRecorder | null = null;
 
   constructor(
     private readonly canvas: HTMLCanvasElement,
@@ -212,6 +214,10 @@ export class OrbitEngine {
 
   setView(view: OrbitView): void {
     this.view = view;
+  }
+
+  setRecorder(recorder: FrameRecorder | null): void {
+    this.recorder = recorder;
   }
 
   registerHit(key: string, el: HTMLElement): () => void {
@@ -340,14 +346,18 @@ export class OrbitEngine {
   private readonly frame = (nowMs: number): void => {
     this.frameId = requestAnimationFrame(this.frame);
     if (document.hidden) return;
+    this.recorder?.tick(nowMs);
     const driftFrameMs = this.view.isQuiet ? QUIET_DRIFT_FRAME_MS : DRIFT_FRAME_MS;
     if (!this.isBusy && nowMs - this.lastMs < driftFrameMs) return;
     const dt = min(0.05, (nowMs - this.lastMs) / 1000);
     this.lastMs = nowMs;
+    const { recorder } = this;
+    const startedMs = recorder ? performance.now() : 0;
     if (!this.resize()) return;
     this.refreshScenery();
     this.step(dt);
     this.paint();
+    recorder?.draw(nowMs, performance.now() - startedMs);
   };
 
   private resize(): boolean {

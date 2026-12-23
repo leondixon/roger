@@ -1597,6 +1597,7 @@ declare global {
       showItemInFolder?: (filePath: string) => Promise<void>;
       openPath?: (filePath: string) => Promise<{ opened: boolean; error?: string }>;
       copyImageFromUrl?: (url: string) => Promise<{ copied: boolean; error?: string }>;
+      getPerfSample?: () => Promise<PerfSample>;
       getDevBackendStatus?: () => Promise<DevBackendStatus>;
       reloadDevBackend?: () => Promise<DevBackendReloadResult>;
       onDevBackendStatus?: (callback: (status: DevBackendStatus) => void) => () => void;
@@ -1611,6 +1612,19 @@ declare global {
     } & ElectronNotificationBridge &
       ElectronQuickEntryBridge;
   }
+}
+
+export interface PerfProcessUsage {
+  pid: number;
+  cpuSeconds: number;
+  memoryMb: number;
+}
+
+export interface PerfSample {
+  atMs: number;
+  renderer: PerfProcessUsage | null;
+  gpu: PerfProcessUsage | null;
+  software: string[];
 }
 
 export type AppUpdateState =

@@ -36,6 +36,7 @@
     | 'toggle-panel'
     | 'toggle-linear-pane'
     | 'toggle-theme'
+    | 'toggle-performance'
     | 'stop-generation';
 
   interface PaletteCommand {
@@ -152,6 +153,13 @@
         description: 'Toggle between light and dark',
         keywords: 'dark light appearance mode',
         run: shell('toggle-theme')
+      },
+      {
+        id: 'toggle-performance',
+        title: 'Toggle performance readout',
+        description: 'Frame rate, long tasks, CPU and memory. Stays on this computer',
+        keywords: 'fps gpu speed slow lag stats debug',
+        run: shell('toggle-performance')
       },
       {
         id: 'settings',
