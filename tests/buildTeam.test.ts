@@ -2,10 +2,12 @@ import { describe, expect, test } from 'bun:test';
 import { describeBuild } from '../src/lib/buildCopy';
 import { agentForModel, encodeBuildTeam, parseBuildTeam } from '../src/lib/buildTeam';
 import {
+  buildLeadKey,
   buildTierPicker,
   buildWriterPicker,
   decideSetupLaunch,
   engineCatalog,
+  excludeAgentFromCatalog,
   initialSelections,
   missingAgent,
   pickTierEffort,
@@ -13,6 +15,8 @@ import {
   pickWriterEffort,
   pickWriterModel,
   providerCatalog,
+  rememberBuildWriter,
+  type BuildWritersMap,
   type TierChoice,
   type TierChoices
 } from '../src/lib/engineSetup';
@@ -241,15 +245,66 @@ describe('build pickers', () => {
     );
   });
 
-  test('fixes Helium as the writer of Orchestrator (Neon), which can be left for a team', () => {
+  test('lets Orchestrator (Neon) pick another writer via Roger and return to built-in Helium', () => {
     const builtin = build('agy', 'gemini-pro-orchestrator-neon');
-    expect(buildWriterPicker(builtin, catalog)).toMatchObject({
-      options: [{ name: 'Helium (built in)' }],
-      effortOptions: [],
-      disabled: true
-    });
+    const picker = buildWriterPicker(builtin, catalog)!;
+    expect(picker.value).toBe('built-in');
+    expect(picker.disabled).toBeUndefined();
+    expect(picker.effortOptions).toEqual([]);
+    expect(picker.options.map((o) => o.name)).toContain('Helium (built in)');
+    expect(picker.options.map((o) => o.name)).toContain('Claude Sonnet 5.6');
+    expect(picker.options.map((o) => o.name)).toContain('Gemini 4 Carbon');
+
+    const neonSonnet = pickWriter(builtin, 'Claude Sonnet 5.6');
+    expect(neonSonnet).toEqual(build('agy', mixedTeam));
+    expect(pickWriter(builtin, 'Gemini 4 Carbon')).toEqual(
+      build('agy', 'orchestrator:gemini-neon-high+gemini-carbon-high')
+    );
+    expect(pickWriter(builtin, 'None, lead writes it')).toEqual(build('agy', 'gemini-neon-high'));
+    expect(pickWriter(neonSonnet, 'Helium (built in)')).toEqual(builtin);
     expect(pickLead(opusPick, 'Orchestrator (Neon)')).toEqual(builtin);
     expect(pickLead(builtin, 'Gemini 4 Neon')).toEqual(build('agy', neonTeam));
+  });
+
+  test('remembers a separate writer for each orchestrator and falls back if unavailable', () => {
+    const builtin = build('agy', 'gemini-pro-orchestrator-neon');
+    const opusHaiku = build('claude', 'orchestrator:opus-high+haiku-low');
+    const neonSonnet = build('agy', mixedTeam);
+
+    expect(buildLeadKey(opusHaiku)).toBe('claude:opus');
+    expect(buildLeadKey(builtin)).toBe('agy:neon');
+    expect(buildLeadKey(neonSonnet)).toBe('agy:neon');
+
+    let remembered: BuildWritersMap = rememberBuildWriter(opusHaiku, {}, catalog);
+    remembered = rememberBuildWriter(neonSonnet, remembered, catalog);
+    expect(remembered).toEqual({
+      'claude:opus': 'haiku-low',
+      'agy:neon': 'sonnet-high'
+    });
+
+    expect(
+      pickTierModel('build', neonSonnet, optionId(neonSonnet, 'Claude Opus 5.6'), catalog, remembered)
+    ).toEqual(opusHaiku);
+    expect(
+      pickTierModel('build', opusHaiku, optionId(opusHaiku, 'Orchestrator (Neon)'), catalog, remembered)
+    ).toEqual(neonSonnet);
+    expect(
+      pickTierModel('build', opusHaiku, optionId(opusHaiku, 'Gemini 4 Neon'), catalog, remembered)
+    ).toEqual(neonSonnet);
+    expect(
+      pickTierModel('build', neonSonnet, optionId(neonSonnet, 'Orchestrator (Neon)'), catalog, remembered)
+    ).toEqual(builtin);
+
+    const noClaude = excludeAgentFromCatalog(catalog, 'claude');
+    expect(
+      pickTierModel('build', opusHaiku, 'agy:orchestrator-neon', noClaude, remembered)
+    ).toEqual(builtin);
+
+    const soloOpus = rememberBuildWriter(build('claude', 'opus-high'), remembered, catalog);
+    expect(soloOpus['claude:opus']).toBe('none');
+    expect(
+      pickTierModel('build', neonSonnet, optionId(neonSonnet, 'Claude Opus 5.6'), catalog, soloOpus)
+    ).toEqual(build('claude', 'opus-high'));
   });
 
   test('gives an added agent no writer', () => {

@@ -13,8 +13,10 @@
     pickWriterModel,
     readyEngines,
     recommendedSelections,
+    rememberBuildWriter,
     savedTierChoices,
     TIER_IDS,
+    type BuildWritersMap,
     type TierChoice,
     type TierId,
     type TierPicker,
@@ -39,6 +41,7 @@
 
   let step = $state<'engines' | 'models'>('engines');
   let draft = $state<TierSelections | null>(null);
+  let draftWriters = $state<BuildWritersMap>({});
   let rechecking = $state(false);
   let saving = $state(false);
   let saveFailed = $state(false);
@@ -62,6 +65,7 @@
     untrack(() => {
       step = store.setupStep;
       draft = null;
+      draftWriters = { ...(store.settings.orchestration_build_writers ?? {}) };
       saveFailed = false;
     });
   });
@@ -97,11 +101,26 @@
 
   function useRecommended() {
     draft = recommendedSelections(saved, engines);
+    if (draft) draftWriters = rememberBuildWriter(draft.build, draftWriters, catalog);
   }
 
   function select(tier: TierId, choice: TierChoice | null) {
     if (!selections || !choice) return;
     draft = { ...selections, [tier]: { ...choice, changed: selections[tier].changed } };
+  }
+
+  function selectBuildLead(choice: TierChoice, optionId: string) {
+    const before = rememberBuildWriter(choice, draftWriters, catalog);
+    const next = pickTierModel('build', choice, optionId, catalog, before);
+    if (!next) return;
+    draftWriters = rememberBuildWriter(next, before, catalog);
+    select('build', next);
+  }
+
+  function selectBuildWriter(next: TierChoice | null) {
+    if (!next) return;
+    draftWriters = rememberBuildWriter(next, draftWriters, catalog);
+    select('build', next);
   }
 
   function openProviderSettings() {
@@ -114,7 +133,8 @@
     saving = true;
     saveFailed = false;
     try {
-      saveFailed = !(await store.finishSetup(selections));
+      const finalWriters = rememberBuildWriter(selections.build, draftWriters, catalog);
+      saveFailed = !(await store.finishSetup(selections, finalWriters));
     } finally {
       saving = false;
     }
@@ -264,7 +284,7 @@
                     tier,
                     'Build lead',
                     picker,
-                    (v) => select(tier, pickTierModel(tier, choice, v, catalog)),
+                    (v) => selectBuildLead(choice, v),
                     (v) => select(tier, pickTierEffort(tier, choice, v, catalog)),
                     true
                   )}
@@ -276,8 +296,8 @@
                       'build-writer',
                       'Build writer',
                       writer,
-                      (v) => select(tier, pickWriterModel(choice, v, catalog)),
-                      (v) => select(tier, pickWriterEffort(choice, v, catalog)),
+                      (v) => selectBuildWriter(pickWriterModel(choice, v, catalog)),
+                      (v) => selectBuildWriter(pickWriterEffort(choice, v, catalog)),
                       true
                     )}
                   </div>

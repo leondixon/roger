@@ -782,6 +782,7 @@ export interface AppSettings {
   orchestration_main_model: string;
   orchestration_build_agent: string;
   orchestration_build_model: string;
+  orchestration_build_writers?: Record<string, string>;
   orchestration_sub_agent: string;
   orchestration_sub_model: string;
   auto_switch_on_provider_limit: boolean;

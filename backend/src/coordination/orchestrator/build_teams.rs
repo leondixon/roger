@@ -83,13 +83,25 @@ pub fn contract(model: &str) -> Option<String> {
     } else {
         "Send larger ones back to the same writer with `send_message`".to_string()
     };
-    let explore = if claude && !mixed {
-        format!(
-            "Pass `model: \"{}\"` when you use the built-in `Explore` or `Plan` agents, which otherwise run on {lead}. ",
-            writer.to_ascii_lowercase()
-        )
+    let explore = if mixed {
+        if claude {
+            "For read-only research, you may still route `Explore` or `Plan` agents to a lighter model. ".to_string()
+        } else {
+            "For read-only research, you may still route `TypeName: \"research\"` subagents to any lighter model. ".to_string()
+        }
+    } else if claude {
+        let writer_lower = writer.to_ascii_lowercase();
+        if matches!(writer_lower.as_str(), "haiku" | "sonnet") {
+            format!(
+                "For read-only research, you may route built-in `Explore` or `Plan` agents to a lighter model (such as `{writer_lower}`), which otherwise run on {lead}. "
+            )
+        } else {
+            format!(
+                "For read-only research, you may route built-in `Explore` or `Plan` agents to a lighter model (such as `sonnet` or `haiku`) instead of running them on {lead}. "
+            )
+        }
     } else {
-        String::new()
+        "For read-only research, you may route `TypeName: \"research\"` subagents to any lighter model you prefer. ".to_string()
     };
 
     Some(format!(
@@ -318,7 +330,7 @@ mod tests {
             "### Orchestrator (Opus) Build\nYou lead this build and audit it. Sonnet builders write the code: start them with your `Agent` tool using `subagent_type: \"builder\"`.\n",
             "Two builders must never edit the same file",
             "back to the same builder with `SendMessage`, at most twice, then finish that part yourself.",
-            "Pass `model: \"sonnet\"` when you use the built-in `Explore` or `Plan` agents, which otherwise run on Opus. If a follow-up needs only a tiny edit or an answer, do it directly without a builder.",
+            "For read-only research, you may route built-in `Explore` or `Plan` agents to a lighter model (such as `sonnet`), which otherwise run on Opus. If a follow-up needs only a tiny edit or an answer, do it directly without a builder.",
         ] {
             assert!(legacy.contains(line), "{line}\n{legacy}");
         }
@@ -331,8 +343,12 @@ mod tests {
         let claude = contract("orchestrator:fable-high+haiku-low").unwrap();
         assert!(claude.starts_with("### Build Team: Fable + Haiku\n"), "{claude}");
         assert!(claude.contains("`subagent_type: \"builder\"`"));
-        assert!(claude.contains("Pass `model: \"haiku\"`"));
+        assert!(claude.contains("such as `haiku`"));
         assert!(claude.contains("otherwise run on Fable"));
+
+        let heavy_claude = contract("orchestrator:opus-high+opus-medium").unwrap();
+        assert!(heavy_claude.contains("such as `sonnet` or `haiku`"));
+        assert!(!heavy_claude.contains("such as `opus`"));
 
         let gemini = contract("orchestrator:gemini-4-neon-high+gemini-helium-high").unwrap();
         assert!(gemini.starts_with("### Build Team: Neon + Helium\n"), "{gemini}");
@@ -344,15 +360,25 @@ mod tests {
             "`Workspace: \"inherit\"`",
             "`send_message`",
             "or call the `roger-task-worker` tools",
+            "`TypeName: \"research\"`",
         ] {
             assert!(gemini.contains(part), "{part}\n{gemini}");
         }
         assert!(!gemini.contains("task_run_writers") && !gemini.contains("Explore"));
 
+        let bare_gemini = contract("orchestrator:neon+carbon").unwrap();
+        assert!(bare_gemini.contains("`Model: \"Gemini Carbon (High)\"`"), "{bare_gemini}");
+
         let mixed = contract("orchestrator:opus-high+gemini-helium-high").unwrap();
         assert!(mixed.starts_with("### Build Team: Opus + Helium\n"), "{mixed}");
         assert!(mixed.contains("`task_run_writers`") && mixed.contains("END YOUR TURN"));
         assert!(mixed.contains("never use your own sub-agents"));
+        assert!(mixed.contains("`Explore` or `Plan`"));
         assert!(!mixed.contains("while a writer is running") && !mixed.contains("invoke_subagent"));
+
+        let mixed_neon = contract("orchestrator:gemini-4-neon-high+sonnet-high").unwrap();
+        assert!(mixed_neon.starts_with("### Build Team: Neon + Sonnet\n"), "{mixed_neon}");
+        assert!(mixed_neon.contains("`task_run_writers`"));
+        assert!(mixed_neon.contains("`TypeName: \"research\"`"));
     }
 }

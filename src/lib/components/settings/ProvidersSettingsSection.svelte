@@ -15,9 +15,11 @@
     pickWriterModel,
     providerCatalog,
     readyEngines,
+    rememberBuildWriter,
     savedTierChoices,
     TIER_IDS,
     tierSettingsPatch,
+    type BuildWritersMap,
     type TierCatalog,
     type TierChoice,
     type TierId
@@ -41,7 +43,7 @@
   import { activeProfileBanner } from '../../providerLimits';
   import { store } from '../../stores/app.svelte';
   import { orchestratorStore } from '../../stores/orchestrator.svelte';
-  import type { IntegrationCheck, ProviderProfileId } from '../../types';
+  import type { AppSettings, IntegrationCheck, ProviderProfileId } from '../../types';
   import Badge from '../ui/Badge.svelte';
   import Banner from '../ui/Banner.svelte';
   import Button from '../ui/Button.svelte';
@@ -215,6 +217,9 @@
   }
 
   const savedTiers = $derived(savedTierChoices(store.settings));
+  const savedBuildWriters = $derived<BuildWritersMap>(
+    store.settings.orchestration_build_writers ?? {}
+  );
   const tierCatalog = $derived(
     store.setupStatus
       ? engineCatalog(store.setupStatus.engines)
@@ -223,9 +228,16 @@
         )
   );
 
-  async function saveTier(tier: TierId, choice: TierChoice | null, hint: SavedFeedbackKey) {
+  async function saveTier(
+    tier: TierId,
+    choice: TierChoice | null,
+    hint: SavedFeedbackKey,
+    buildWriters?: BuildWritersMap
+  ) {
     if (!choice) return;
-    const saved = await store.patchSettings(tierSettingsPatch(tier, choice));
+    const patch: Partial<AppSettings> = tierSettingsPatch(tier, choice);
+    if (buildWriters) patch.orchestration_build_writers = buildWriters;
+    const saved = await store.patchSettings(patch);
     if (saved && !destroyed) flashSaved(hint);
   }
 
@@ -490,14 +502,15 @@
   choice: TierChoice,
   catalog: TierCatalog,
   idPrefix: string,
-  onSave: (next: TierChoice | null, hint: SavedFeedbackKey) => void
+  onSave: (next: TierChoice | null, hint: SavedFeedbackKey, writers?: BuildWritersMap) => void,
+  remembered?: BuildWritersMap
 )}
   {@const writer = buildWriterPicker(choice, catalog)}
   {#if writer}
     <SettingRow
       label="Build writer"
       labelId={`${idPrefix}-writer-model-label`}
-      description="Writes the code for the lead."
+      description="Writes the code for the lead; research stays up to the lead."
     >
       {#if savedField === `${idPrefix}-writer-model`}
         <span class="saved-hint" role="status">Saved</span>
@@ -508,7 +521,14 @@
         options={writer.options}
         value={writer.value}
         disabled={writer.disabled}
-        onSelect={(v) => onSave(pickWriterModel(choice, v, catalog), `${idPrefix}-writer-model`)}
+        onSelect={(v) => {
+          const next = pickWriterModel(choice, v, catalog);
+          onSave(
+            next,
+            `${idPrefix}-writer-model`,
+            next && remembered ? rememberBuildWriter(next, remembered, catalog) : undefined
+          );
+        }}
       />
     </SettingRow>
 
@@ -526,7 +546,14 @@
           labelId={`${idPrefix}-writer-effort-label`}
           options={writer.effortOptions}
           value={writer.effort}
-          onSelect={(v) => onSave(pickWriterEffort(choice, v, catalog), `${idPrefix}-writer-effort`)}
+          onSelect={(v) => {
+            const next = pickWriterEffort(choice, v, catalog);
+            onSave(
+              next,
+              `${idPrefix}-writer-effort`,
+              next && remembered ? rememberBuildWriter(next, remembered, catalog) : undefined
+            );
+          }}
         />
       </SettingRow>
     {/if}
@@ -546,7 +573,8 @@
   choice: TierChoice,
   catalog: TierCatalog,
   idPrefix: string,
-  onSave: (next: TierChoice | null, hint: SavedFeedbackKey) => void
+  onSave: (next: TierChoice | null, hint: SavedFeedbackKey, writers?: BuildWritersMap) => void,
+  remembered?: BuildWritersMap
 )}
   {@const picker = buildTierPicker(tier, choice, catalog)}
   {@const row = TIER_ROWS[tier]}
@@ -565,8 +593,24 @@
       labelId={`${idPrefix}-${tier}-model-label`}
       options={picker.options}
       value={picker.value}
-      onSelect={(v) =>
-        onSave(pickTierModel(tier, choice, v, catalog), `${idPrefix}-${tier}-model`)}
+      onSelect={(v) => {
+        const before =
+          tier === 'build' && remembered
+            ? rememberBuildWriter(choice, remembered, catalog)
+            : undefined;
+        const next = pickTierModel(
+          tier,
+          choice,
+          v,
+          catalog,
+          tier === 'build' ? (before ?? savedBuildWriters) : undefined
+        );
+        onSave(
+          next,
+          `${idPrefix}-${tier}-model`,
+          next && before ? rememberBuildWriter(next, before, catalog) : undefined
+        );
+      }}
     />
   </SettingRow>
 
@@ -602,7 +646,7 @@
   {/if}
 
   {#if tier === 'build'}
-    {@render writerRows(choice, catalog, idPrefix, onSave)}
+    {@render writerRows(choice, catalog, idPrefix, onSave, remembered)}
   {/if}
 {/snippet}
 
@@ -838,8 +882,14 @@
         <div class="setting-rows">
           {#if !fallback}
             {#each TIER_IDS as tier (tier)}
-              {@render tierRow(tier, savedTiers[tier], tierCatalog, 'orch', (next, hint) =>
-                void saveTier(tier, next, hint))}
+              {@render tierRow(
+                tier,
+                savedTiers[tier],
+                tierCatalog,
+                'orch',
+                (next, hint, writers) => void saveTier(tier, next, hint, writers),
+                tier === 'build' ? savedBuildWriters : undefined
+              )}
             {/each}
           {:else if fallback.choices}
             {#each TIER_IDS as tier (tier)}
