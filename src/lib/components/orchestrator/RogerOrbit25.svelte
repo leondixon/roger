@@ -9,6 +9,7 @@
   interface Props {
     world: OrbitWorld;
     isQuiet?: boolean;
+    isPlain?: boolean;
     identities: Readonly<Record<string, CrewThreadIdentity>>;
     forging?: boolean;
     hasReply?: boolean;
@@ -29,6 +30,7 @@
   let {
     world,
     isQuiet = false,
+    isPlain = false,
     identities,
     forging = false,
     hasReply = false,
@@ -72,6 +74,7 @@
 
   const view = $derived<OrbitView>({
     isQuiet,
+    isPlain,
     sideInset,
     liftedChrome,
     hoveredTaskId,

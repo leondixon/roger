@@ -8,6 +8,7 @@
     ChevronDown,
     Crosshair,
     Database,
+    EyeOff,
     FileCode2,
     FileMinus2,
     FilePlus2,
@@ -127,6 +128,8 @@
     embeddedImpact?: EmbeddedImpactInput | null;
     orbit25?: Snippet;
     toolbarHidden?: boolean;
+    isPlain?: boolean;
+    onTogglePlain?: () => void;
     onViewModeChange?: (mode: RepoNetworkViewMode) => void;
     onRepoFilterChange?: (filter: RepoViewFilter) => void;
     onHoverThread?: (taskId: string | null, source?: ThreadHoverSource) => void;
@@ -160,6 +163,8 @@
     embeddedImpact = null,
     orbit25,
     toolbarHidden = false,
+    isPlain = false,
+    onTogglePlain,
     onViewModeChange,
     onRepoFilterChange,
     onHoverThread,
@@ -2828,6 +2833,18 @@
     </div>
 
     <div class="net-toolbar-right">
+      <button
+        type="button"
+        class="tool-pill"
+        class:active={isPlain}
+        aria-pressed={isPlain}
+        title="Hide background art, glows and idle animation"
+        onclick={() => onTogglePlain?.()}
+      >
+        <EyeOff size={11} aria-hidden="true" />
+        <span>Plain</span>
+      </button>
+
       <div class="view-mode-segmented" role="group" aria-label="Canvas view mode">
         <button
           type="button"
