@@ -91,6 +91,7 @@
   } from '../repoDomainNetwork';
   import { store } from '../stores/app.svelte';
   import { linearPaneStore } from '../stores/linearPane.svelte';
+  import { perfStore } from '../stores/perf.svelte';
   import {
     blockedCardKey,
     orchestratorStore,
@@ -103,6 +104,7 @@
   import OrchestratorCardStrip from './orchestrator/OrchestratorCardStrip.svelte';
   import FlagWrongModelModal from './orchestrator/FlagWrongModelModal.svelte';
   import LinearIssuesPane from './orchestrator/LinearIssuesPane.svelte';
+  import PerfReadout from './orchestrator/PerfReadout.svelte';
   import ProviderUsageStrip from './orchestrator/ProviderUsageStrip.svelte';
   import OrchestratorInspector from './orchestrator/OrchestratorInspector.svelte';
   import OrchestratorLauncherPill from './orchestrator/OrchestratorLauncherPill.svelte';
@@ -1535,6 +1537,10 @@
       {/if}
     {/if}
   </div>
+
+  {#if perfStore.recorder}
+    <PerfReadout recorder={perfStore.recorder} onClose={() => perfStore.toggle()} />
+  {/if}
 
   <!-- Floating Bottom Launcher Pill -->
   <OrchestratorLauncherPill

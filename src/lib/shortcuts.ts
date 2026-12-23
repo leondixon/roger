@@ -7,6 +7,7 @@ export type ShortcutCommandId =
   | 'toggle-panel'
   | 'toggle-linear-pane'
   | 'toggle-theme'
+  | 'toggle-performance'
   | 'stop-generation';
 
 export interface ShortcutAction {
@@ -42,6 +43,7 @@ export const SHORTCUT_COMMAND_OPTIONS: ShortcutCommandOption[] = [
   { id: 'toggle-panel', label: 'Toggle threads', description: 'Show or hide the threads panel.' },
   { id: 'toggle-linear-pane', label: 'Toggle Linear issues', description: 'Show or hide the Linear panel.' },
   { id: 'toggle-theme', label: 'Toggle theme', description: 'Switch between light and dark appearance.' },
+  { id: 'toggle-performance', label: 'Toggle performance readout', description: 'Show or hide frame rate, CPU and memory.' },
   { id: 'stop-generation', label: 'Stop Roger’s reply', description: 'Interrupt what Roger is answering now.' },
   { id: 'settings', label: 'Open Settings', description: 'Open the Settings dialog.' }
 ];

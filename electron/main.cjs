@@ -23,6 +23,7 @@ const { attachContextMenu } = require('./contextMenu.cjs');
 const { createIdleWindowCloser } = require('./idleWindowCloser.cjs');
 const { attachNavigationGuard } = require('./navigationGuard.cjs');
 const devErrors = require('./devErrorReports.cjs');
+const { readPerfSample } = require('./perfSample.cjs');
 
 const APP_NAME = 'Roger';
 const BACKEND_PORT = Number(process.env.ROGER_PORT || 47821);
@@ -1029,6 +1030,8 @@ ipcMain.handle('get-backend-url', () => BACKEND_URL);
 ipcMain.handle('get-auth-token', () => AUTH_TOKEN);
 
 ipcMain.handle('window:is-focused', (event) => Boolean(BrowserWindow.fromWebContents(event.sender)?.isFocused()));
+
+ipcMain.handle('perf:sample', (event) => readPerfSample(app, event.sender));
 
 ipcMain.handle('dev-backend:get-status', () => getDevBackendStatusSnapshot());
 

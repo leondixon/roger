@@ -20,13 +20,14 @@
   import { store } from './lib/stores/app.svelte';
   import { linearPaneStore } from './lib/stores/linearPane.svelte';
   import { orchestratorStore } from './lib/stores/orchestrator.svelte';
+  import { perfStore } from './lib/stores/perf.svelte';
   import { shortcutsStore } from './lib/stores/shortcuts.svelte';
   import type { MenuCommand } from './lib/types';
 
   /** Slightly longer than Modal's exit fallback (160ms) so its exit animation can finish. */
   const MODAL_EXIT_LINGER_MS = 200;
 
-  type ShellCommand = MenuCommand | 'toggle-theme' | 'toggle-linear-pane';
+  type ShellCommand = MenuCommand | 'toggle-theme' | 'toggle-linear-pane' | 'toggle-performance';
 
   /** Keeps a lazily-imported modal mounted briefly after it closes so Modal can play its exit. */
   function lingerAfterClose(isOpen: () => boolean) {
@@ -268,6 +269,9 @@
         break;
       case 'toggle-theme':
         toggleTheme();
+        break;
+      case 'toggle-performance':
+        perfStore.toggle();
         break;
     }
   }

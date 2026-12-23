@@ -5,6 +5,7 @@
   import { resolveCrewIdentities, type CrewThreadIdentity } from '../../orchestratorCrew';
   import { OrbitEngine, ROGER_HIT, botHit, planetHit, type OrbitView } from '../../orbit25/engine';
   import type { OrbitBot, OrbitWorld } from '../../orbit25/world';
+  import { perfStore } from '../../stores/perf.svelte';
 
   interface Props {
     world: OrbitWorld;
@@ -94,6 +95,8 @@
   });
 
   $effect(() => engine?.setView(view));
+
+  $effect(() => engine?.setRecorder(perfStore.recorder));
 
   $effect(() =>
     engine?.sync(world, botIdentities, (id) => (untrack(() => isMerged(id)) ? 'merged' : 'closed'))
