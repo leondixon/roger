@@ -597,6 +597,8 @@ button, select, input { font: inherit; color: inherit; }
 .pin.high { background: var(--sev-high); }
 .pin.medium { background: var(--sev-medium); color: #111; }
 .pin.low { background: var(--sev-low); }
+.pin.fixed { background: var(--ok); color: #052e16; }
+.sev-pill.fixed { background: var(--ok-soft); color: var(--ok); }
 
 .inspector {
   background: var(--panel);
@@ -853,11 +855,11 @@ table.matrix tr:hover td { background: var(--panel-2); }
         <div class="logo" aria-hidden="true">R</div>
         <div>
           <h1>Roger Orchestrator · Thread Creation &amp; Event Flow</h1>
-          <p>6 entry paths · 6 pipeline stages · 22 OrchEvent variants · 8 verified findings from Audit thread creation</p>
+          <p>6 entry paths · 6 pipeline stages · 22 OrchEvent variants · 8/8 audit findings fixed</p>
         </div>
       </div>
       <div class="top-controls">
-        <button id="toggle-pins" class="btn" type="button" aria-pressed="true">Audit Pins: On (8)</button>
+        <button id="toggle-pins" class="btn" type="button" aria-pressed="true">Audit Pins: On (8 fixed)</button>
         <button id="toggle-theme" class="btn" type="button">Light Theme</button>
       </div>
     </div>
@@ -869,7 +871,7 @@ table.matrix tr:hover td { background: var(--panel-2); }
         22-Event Bus Matrix <span class="badge">22</span>
       </button>
       <button class="tab" role="tab" id="tab-audit" aria-selected="false" aria-controls="panel-audit" type="button">
-        Audit Findings &amp; Data <span class="badge alert">3 High · 4 Med · 1 Low</span>
+        Audit Findings &amp; Data <span class="badge" style="background:var(--ok-soft);color:var(--ok);border-color:color-mix(in srgb,var(--ok) 38%,transparent)">8 / 8 Fixed</span>
       </button>
     </nav>
   </div>
@@ -947,9 +949,7 @@ table.matrix tr:hover td { background: var(--panel-2); }
         <div class="legend-bar">
           <span class="legend-item"><span class="legend-line"></span> Normal control &amp; event flow</span>
           <span class="legend-item"><span class="legend-line dashed"></span> Error / failure / rollback edge</span>
-          <span class="legend-item"><span class="pin high" style="position:static">H</span> High finding</span>
-          <span class="legend-item"><span class="pin medium" style="position:static">M</span> Medium finding</span>
-          <span class="legend-item"><span class="pin low" style="position:static">L</span> Low finding</span>
+          <span class="legend-item"><span class="pin fixed" style="position:static">✓</span> Fixed audit finding (H1–L8)</span>
           <span style="margin-left:auto">Click any node or pin to inspect code paths &amp; events</span>
         </div>
       </div>
@@ -1310,15 +1310,15 @@ const NODES = [
   {
     id: 'wt_early',
     lane: 3,
-    color: '#f87171',
-    title: 'Early Git Worktree',
-    sub: 'task_spawn creates worktree pre-DB',
-    loc: 'backend/src/mcp/server/orchestrator.rs:1379-1426',
+    color: '#34d399',
+    title: 'Validated Git Worktree',
+    sub: 'task_spawn · post-model validation',
+    loc: 'backend/src/mcp/server/orchestrator.rs (fixed M4)',
     paths: ['spawn', 'rollback'],
-    tags: [{ text: 'create_git_worktree', cls: 'danger' }],
+    tags: [{ text: 'create_git_worktree', cls: '' }, { text: 'rollback on err', cls: '' }],
     pins: ['M4', 'M5'],
-    desc: 'In task_spawn, create_git_worktree executes BEFORE resolve_requested_model and store::create_task (unless deferred because blocked_by + repo_default_worktree). Failures afterwards leak the worktree directory.',
-    writes: ['Creates git branch & directory under worktrees/<project>/', 'Never cleaned up if resolve_requested_model or create_task fails (M4)'],
+    desc: 'Fixed (M4): resolve_requested_model now runs BEFORE create_git_worktree, and if store::create_task fails, the newly created worktree is immediately removed via remove_git_worktree.',
+    writes: ['Validates model & tier before touching git/disk', 'Creates git branch & directory under worktrees/<project>/', 'Cleans up worktree immediately if DB insert fails'],
     events: ['None']
   },
   {
@@ -1509,16 +1509,16 @@ const NODES = [
   {
     id: 'rollback_discard',
     lane: 6,
-    color: '#f87171',
-    title: 'Rollback & Cleanup',
-    sub: 'discard_unstarted_task vs task_spawn leak',
-    loc: 'routes.rs:1192-1222 · orchestrator.rs:1491-1504',
+    color: '#34d399',
+    title: 'Rollback & Orphan GC',
+    sub: 'discard_unstarted_task · worktree_gc',
+    loc: 'routes.rs:1192 · orchestrator.rs · worktree_gc.rs',
     paths: ['rollback', 'spawn', 'subthreads', 'group', 'followup', 'autofix'],
-    tags: [{ text: 'TaskDeleted', cls: 'emits' }, { text: 'H1 gap', cls: 'danger' }],
+    tags: [{ text: 'TaskDeleted', cls: 'emits' }, { text: 'H1 & M5 fixed', cls: '' }],
     pins: ['H1'],
-    desc: 'discard_unstarted_task removes the git worktree, cancels and deletes the DB row, publishes TaskDeleted, and calls blockers::settle. Used by spawn-followup, auto-fix, and sub-threads — but MISSING in task_spawn when spawn_task_turn fails (H1).',
-    writes: ['remove_git_worktree + delete_task (most paths)', 'task_spawn ONLY clears work_key → stuck queued row + orphan worktree (H1)'],
-    events: ['TaskDeleted (healthy paths)', 'No delete event on task_spawn failure!']
+    desc: 'Fixed (H1 & M5): task_spawn now calls discard_unstarted_task on turn-start failure (matching spawn-followup, auto-fix, and sub-threads), removing the worktree, deleting the row, and emitting TaskDeleted. worktree_gc exposes explicit orphan audit & prune endpoints checking both orch_tasks and chats.',
+    writes: ['remove_git_worktree + delete_task across ALL creation paths', 'GET /api/orchestrator/worktrees/orphans & POST /prune'],
+    events: ['TaskDeleted (all failed unstarted spawns)']
   }
 ];
 
@@ -2058,8 +2058,8 @@ function renderLanes() {
         const pinRow = el('div', { class: 'pin-row' }, n.pins.map(pid => {
           const f = findingById[pid];
           return el('span', {
-            class: `pin ${f.severity}`,
-            title: `${f.id}: ${f.title}`,
+            class: 'pin fixed',
+            title: `${f.id} (Fixed): ${f.title}`,
             role: 'button',
             tabindex: '0',
             onclick: (ev) => {
@@ -2077,7 +2077,7 @@ function renderLanes() {
                 syncFlowView();
               }
             }
-          }, pid);
+          }, `${pid}✓`);
         }));
         btn.append(pinRow);
       }
@@ -2447,7 +2447,8 @@ function renderAudit() {
     grid.append(el('article', { class: `audit-card ${f.severity}` }, [
       el('div', { class: 'audit-card-head' }, [
         el('div', {}, [
-          el('span', { class: `sev-pill ${f.severity}`, style: 'margin-right:6px' }, `${f.id} · ${f.severity}`),
+          el('span', { class: 'sev-pill fixed', style: 'margin-right:6px' }, `${f.id} · Fixed`),
+          el('span', { class: `sev-pill ${f.severity}`, style: 'margin-right:6px' }, f.severity),
           el('h3', { style: 'display:inline' }, f.title)
         ]),
         el('button', {

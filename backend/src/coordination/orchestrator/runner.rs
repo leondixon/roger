@@ -1065,7 +1065,14 @@ pub(crate) fn build_worker_context_block(task: &OrchTask) -> String {
     lines.push("For `mermaid` diagrams rendered in Cards: prefer `flowchart TD` (or `LR` only for <=5 linear stages), max 2 subgraph levels, concise labels (<=5 words; put longer explanations in a companion `spec`/`doc`), and <=16 nodes per diagram.".to_string());
     if task.parent_task_id.is_none() {
         lines.push(String::new());
-        lines.push(build_teams::parallel_guidance(&task.agent_id, &task.model));
+        let guidance_model = if task.model_tier.as_deref() != Some("orchestrator_neon")
+            && task.work_stage != "building"
+        {
+            crate::runtime::build_team::lead_model(&task.model)
+        } else {
+            task.model.clone()
+        };
+        lines.push(build_teams::parallel_guidance(&task.agent_id, &guidance_model));
     }
     lines.join("\n")
 }

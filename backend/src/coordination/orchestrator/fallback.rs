@@ -320,12 +320,13 @@ pub fn turn_target(
     let model = model.trim();
     let saved = saved_choices(&settings);
     let same = |c: &TierModelChoice| c.model.eq_ignore_ascii_case(model);
+    let explicit_tier = normalize_routing_tier(model_tier).ok().flatten();
     let orchestrator = model.to_ascii_lowercase().contains("orchestrator");
     let saved_build_model = same(&saved.build) && !same(&saved.main) && !same(&saved.sub);
-    let tier = if orchestrator || saved_build_model {
-        Some("orchestrator_neon".to_string())
-    } else {
-        super::bus::infer_model_tier_for_task(db, model, model_tier)
+    let tier = match explicit_tier {
+        Some(tier) => Some(tier),
+        None if orchestrator || saved_build_model => Some("orchestrator_neon".to_string()),
+        None => super::bus::infer_model_tier_for_task(db, model, None),
     };
     let target = match tier.as_deref() {
         Some("sub") => profile.sub,

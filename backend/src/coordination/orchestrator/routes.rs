@@ -104,6 +104,14 @@ pub fn orchestrator_router() -> Router<AppState> {
         )
         .route("/api/orchestrator/reset", post(api_reset_orchestrator))
         .route("/api/orchestrator/status", get(api_get_status))
+        .route(
+            "/api/orchestrator/worktrees/orphans",
+            get(api_list_orphan_worktrees),
+        )
+        .route(
+            "/api/orchestrator/worktrees/prune",
+            post(api_prune_orphan_worktrees),
+        )
         .route("/api/orchestrator/tasks", get(api_list_tasks))
         .route(
             "/api/orchestrator/tasks/{id}",
@@ -1180,7 +1188,7 @@ impl FollowupKind {
         match self {
             Self::Plan => "spec",
             Self::Research => "audit",
-            Self::Run => "ops",
+            Self::Run => "run",
         }
     }
 }
@@ -5846,13 +5854,17 @@ pub(super) async fn resolve_decision_locked(
                     let requested_model = requested_model.as_str();
                     let agent_changed = next_agent != t.agent_id;
                     let model_changed = requested_model != t.model;
-                    if agent_changed || model_changed {
+                    let next_tier = infer_model_tier_for_task(&state.db, requested_model, None)
+                        .unwrap_or_else(|| "orchestrator_neon".to_string());
+                    let tier_changed = t.model_tier.as_deref() != Some(next_tier.as_str());
+                    if agent_changed || model_changed || tier_changed {
                         let updated = store::update_task(
                             &state.db,
                             &t.id,
                             UpdateOrchTaskParams {
                                 agent_id: Some(next_agent),
                                 model: Some(requested_model.to_string()),
+                                model_tier: Some(Some(next_tier)),
                                 ..Default::default()
                             },
                         )
@@ -6279,6 +6291,20 @@ async fn api_delete_routing_feedback(
 async fn api_clear_routing_feedback(State(state): State<AppState>) -> Response {
     match store::clear_routing_feedback(&state.db) {
         Ok(deleted) => Json(json!({ "cleared": true, "deleted": deleted })).into_response(),
+        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+async fn api_list_orphan_worktrees(State(state): State<AppState>) -> Response {
+    match super::worktree_gc::find_orphan_worktrees(&state.db) {
+        Ok(report) => Json(report).into_response(),
+        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+async fn api_prune_orphan_worktrees(State(state): State<AppState>) -> Response {
+    match super::worktree_gc::prune_orphan_worktrees(&state.db).await {
+        Ok(report) => Json(report).into_response(),
         Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
     }
 }
