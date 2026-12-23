@@ -18,6 +18,7 @@ pub mod store;
 pub mod subthreads;
 pub mod types;
 pub mod waits;
+pub mod worktree_gc;
 
 pub use bus::{
     build_attached_threads_context_block, build_orchestrator_context_block, spawn_dispatcher,
@@ -5170,7 +5171,7 @@ mod tests {
         assert_eq!(kinds, ["run", "plan", "plan"]);
 
         for (action_id, plan_mode, class, tier, runs, plans) in [
-            ("push", json!(false), "ops", "main", true, false),
+            ("push", json!(false), "run", "main", true, false),
             ("typo", json!(null), "spec", "main", false, true),
             ("plan", json!(false), "audit", "sub", false, false),
         ] {

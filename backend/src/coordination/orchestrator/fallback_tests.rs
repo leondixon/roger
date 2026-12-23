@@ -239,8 +239,16 @@ fn turn_targets_follow_the_threads_tier() {
     assert_eq!(target("opus-high", None), "gemini-4-neon-high");
     assert_eq!(target("sonnet-medium", None), "gemini-helium-high");
     assert_eq!(
-        target("opus-orchestrator-high", Some("main")),
+        target("opus-orchestrator-high", Some("orchestrator_neon")),
         "gemini-pro-orchestrator-neon"
+    );
+    assert_eq!(
+        target("opus-orchestrator-high", None),
+        "gemini-pro-orchestrator-neon"
+    );
+    assert_eq!(
+        target("opus-orchestrator-high", Some("main")),
+        "gemini-4-neon-high"
     );
     assert_eq!(turn_target(&db, "codex", "gpt", None), None);
 }

@@ -1,7 +1,8 @@
 use crate::coordination::orchestrator::blockers;
 use crate::coordination::orchestrator::build_teams;
 use crate::coordination::orchestrator::bus::{
-    resolve_agent_for_model_switch, resolve_model_for_tier, resolve_tier_for_task_class,
+    infer_model_tier_for_task, normalize_routing_tier, resolve_agent_for_model_switch,
+    resolve_model_for_tier, resolve_tier_for_task_class, STAGE2_BUILD_ORCHESTRATOR_MODEL,
 };
 use crate::coordination::orchestrator::routes::{
     capture_task_git_diff, discard_unstarted_task, read_safe_workspace_text,
@@ -170,7 +171,7 @@ fn subthread_items_schema() -> Value {
                 "title": { "type": "string", "description": "Short name that tells this result apart from its siblings." },
                 "prompt": { "type": "string", "description": "Complete instructions for this sub-thread, including the context it needs." },
                 "goal": { "type": "string", "description": "Goal and success criteria (defaults to prompt)." },
-                "task_class": { "type": "string", "enum": ["query", "audit", "ops", "spec", "complex_fix", "build"] },
+                "task_class": { "type": "string", "enum": ["query", "audit", "ops", "run", "spec", "complex_fix", "build"] },
                 "model_tier": { "type": "string", "enum": ["main", "sub", "orchestrator_neon"] },
                 "agent_id": { "type": "string" },
                 "model": { "type": "string" }
@@ -212,17 +213,17 @@ pub fn orchestrator_tools() -> Vec<ToolDef> {
             json!({
                 "type": "object",
                 "properties": {
-                    "title": { "type": "string", "description": "Short task title." },
+                    "title": { "type": "string", "description": "Short descriptive title of the work (never a raw reply like 'yes' or 'do this')." },
                     "goal": { "type": "string", "description": "Task goal and success criteria." },
                     "prompt": { "type": "string", "description": "Initial prompt to execute (defaults to goal)." },
                     "project_id": { "type": "string", "description": "Optional project ID." },
-                    "branch": { "type": "string", "description": "Optional base/target branch (requires use_worktree=true for isolated edits)." },
+                    "branch": { "type": "string", "description": "Optional base branch for the task's git worktree (defaults to the project's default branch or current HEAD; worktrees are used by default whenever enabled on the repo)." },
                     "use_worktree": { "type": "boolean", "description": "Ignored for git repos with worktrees enabled: threads always run in an isolated worktree. Pass true to require one." },
                     "worktree_hint": { "type": "string", "description": "Optional slug hint for worktree branch/directory." },
                     "task_class": {
                         "type": "string",
-                        "enum": ["query", "audit", "ops", "spec", "complex_fix", "build"],
-                        "description": "Semantic request classification used to pick the right model tier automatically when model_tier is omitted: 'query'/'audit'/'ops' -> 'sub' (fast model for Linear lookups, status checks, scouting, simple mechanical edits); 'spec'/'complex_fix' -> 'main' (deep reasoning for plans, architecture, tricky/stateful bugs); 'build' -> 'orchestrator_neon' (well-specced direct implementation)."
+                        "enum": ["query", "audit", "ops", "run", "spec", "complex_fix", "build"],
+                        "description": "Semantic request classification used to pick the right model tier automatically when model_tier is omitted: 'query'/'audit'/'ops' -> 'sub' (fast model for Linear lookups, status checks, scouting, simple mechanical edits); 'spec'/'complex_fix'/'run' -> 'main' (deep reasoning for plans, architecture, tricky/stateful bugs, and direct user-approved operations needing permission-mode parity); 'build' -> 'orchestrator_neon' (well-specced direct implementation)."
                     },
                     "model_tier": {
                         "type": "string",
@@ -253,6 +254,7 @@ pub fn orchestrator_tools() -> Vec<ToolDef> {
                     "title": { "type": "string", "description": "Title of the new parent thread." },
                     "goal": { "type": "string", "description": "What the parent thread does overall, including what happens after the user picks." },
                     "project_id": { "type": "string" },
+                    "task_class": { "type": "string", "enum": ["query", "audit", "ops", "run", "spec", "complex_fix", "build"] },
                     "parent_task_id": { "type": "string", "description": "Existing thread to add the sub-threads to, instead of title, goal and project_id." },
                     "items": subthread_items_schema()
                 },
@@ -269,6 +271,7 @@ pub fn orchestrator_tools() -> Vec<ToolDef> {
                     "task_ids": { "type": "array", "items": { "type": "string" }, "minItems": 1, "maxItems": subthreads::MAX_SUBTHREADS },
                     "title": { "type": "string", "description": "Title of the new parent thread." },
                     "goal": { "type": "string", "description": "What the parent thread does after the user picks." },
+                    "task_class": { "type": "string", "enum": ["query", "audit", "ops", "run", "spec", "complex_fix", "build"] },
                     "parent_task_id": { "type": "string" }
                 },
                 "required": ["task_ids"],
@@ -809,30 +812,110 @@ struct RequestedModel {
     model_tier: Option<String>,
 }
 
+const GENERIC_REPLY_TITLES: &[&str] = &[
+    "y",
+    "yes",
+    "yep",
+    "yeah",
+    "yup",
+    "ya",
+    "n",
+    "no",
+    "nah",
+    "nope",
+    "ok",
+    "okay",
+    "k",
+    "kk",
+    "sure",
+    "go",
+    "do it",
+    "do this",
+    "proceed",
+    "continue",
+    "lgtm",
+    "approved",
+    "approve",
+    "sounds good",
+    "thanks",
+    "thank you",
+    "thx",
+    "ty",
+    "please",
+    "pls",
+];
+
+fn validate_task_title(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("Task title cannot be empty".to_string());
+    }
+    let normalized: String = trimmed
+        .trim_matches(|c: char| !c.is_alphanumeric())
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_lowercase();
+    if normalized.chars().count() < 2 || GENERIC_REPLY_TITLES.contains(&normalized.as_str()) {
+        return Err(format!(
+            "Task title “{trimmed}” is too generic; provide a short descriptive title of the work to perform."
+        ));
+    }
+    Ok(trimmed.to_string())
+}
+
+fn is_non_build_tier(tier: &str) -> bool {
+    tier != "orchestrator_neon" && tier != "build"
+}
+
 fn resolve_requested_model(
     db: &Database,
     args: &Value,
     default_tier: &str,
 ) -> Result<RequestedModel, String> {
-    let explicit_tier = arg_str(args, "model_tier");
+    let explicit_tier = normalize_routing_tier(arg_str(args, "model_tier").as_deref())?;
     let task_class = arg_str(args, "task_class");
     let classified_tier = resolve_tier_for_task_class(task_class.as_deref())?;
     let effective_tier = explicit_tier.as_deref().or(classified_tier);
-    let (tier_agent, tier_model) =
-        resolve_model_for_tier(db, Some(effective_tier.unwrap_or(default_tier)))?;
+    let resolved_tier = effective_tier.unwrap_or(default_tier);
+    let (tier_agent, tier_model) = resolve_model_for_tier(db, Some(resolved_tier))?;
     let explicit_model = arg_str(args, "model");
-    let model = explicit_model.clone().unwrap_or(tier_model);
-    let agent_id = match arg_str(args, "agent_id") {
+    let mut model = explicit_model.clone().unwrap_or(tier_model);
+    let mut agent_id = match arg_str(args, "agent_id") {
         Some(a) => a,
         None if explicit_model.is_some() => {
             resolve_agent_for_model_switch(&tier_agent, None, &model)
         }
         None => tier_agent,
     };
+    let explicit_agent = arg_str(args, "agent_id");
+    if is_non_build_tier(resolved_tier) && explicit_model.is_none() {
+        if let Some(team) = BuildTeam::parse(&model) {
+            if explicit_agent.is_none() {
+                agent_id = team.lead_agent().to_string();
+            }
+            model = team.lead;
+        } else if model.eq_ignore_ascii_case(STAGE2_BUILD_ORCHESTRATOR_MODEL) {
+            let (main_agent, main_model) = resolve_model_for_tier(db, Some("main"))?;
+            if let Some(team) = BuildTeam::parse(&main_model) {
+                if explicit_agent.is_none() {
+                    agent_id = team.lead_agent().to_string();
+                }
+                model = team.lead;
+            } else if !main_model.eq_ignore_ascii_case(STAGE2_BUILD_ORCHESTRATOR_MODEL) {
+                if explicit_agent.is_none() {
+                    agent_id = main_agent;
+                }
+                model = main_model;
+            }
+        }
+    }
     let model_tier = if explicit_model.is_some() && explicit_tier.is_none() {
-        None
+        classified_tier
+            .map(str::to_string)
+            .or_else(|| infer_model_tier_for_task(db, &model, None))
     } else {
-        Some(effective_tier.unwrap_or(default_tier).to_string())
+        Some(resolved_tier.to_string())
     };
     Ok(RequestedModel {
         agent_id,
@@ -903,6 +986,13 @@ async fn spawn_parent_with_subthreads(state: &AppState, args: &Value) -> Result<
     let project_id = arg_str(args, "project_id");
     subthreads::check_project_folder(&state.db, project_id.as_deref())?;
     let requested = resolve_requested_model(&state.db, args, "main")?;
+    let inferred_class = requested.task_class.or_else(|| {
+        let first = specs.first()?.task_class.as_deref()?;
+        specs
+            .iter()
+            .all(|s| s.task_class.as_deref() == Some(first))
+            .then(|| first.to_string())
+    });
     let parent = store::create_task(
         &state.db,
         CreateOrchTaskParams {
@@ -911,6 +1001,7 @@ async fn spawn_parent_with_subthreads(state: &AppState, args: &Value) -> Result<
             project_id,
             agent_id: requested.agent_id,
             model: requested.model,
+            task_class: inferred_class,
             model_tier: requested.model_tier,
             ..Default::default()
         },
@@ -972,6 +1063,7 @@ async fn group_threads(state: &AppState, args: &Value) -> Result<Value, String> 
             base_branch: first.base_branch.clone(),
             agent_id: requested.agent_id,
             model: requested.model,
+            task_class: requested.task_class.or_else(|| first.task_class.clone()),
             model_tier: requested.model_tier,
             ..Default::default()
         })
@@ -1324,7 +1416,8 @@ async fn execute_tool(
             Err(e) => ToolOutput::err(e),
         },
         "task_spawn" => {
-            let title = match arg_required_str(&args, &["title"]) {
+            let title = match arg_required_str(&args, &["title"]).and_then(|v| validate_task_title(&v))
+            {
                 Ok(v) => v,
                 Err(e) => return ToolOutput::err(e),
             };
@@ -1376,6 +1469,11 @@ async fn execute_tool(
                 return ToolOutput::err(e);
             }
 
+            let requested = match resolve_requested_model(&state.db, &args, "main") {
+                Ok(r) => r,
+                Err(e) => return ToolOutput::err(e),
+            };
+
             let repo_default_worktree = match loaded_project {
                 Some(ref proj) => {
                     proj.default_use_worktree
@@ -1385,6 +1483,7 @@ async fn execute_tool(
                 None => false,
             };
             let use_worktree = repo_default_worktree || explicit_use_worktree == Some(true);
+            let mut created_worktree: Option<(PathBuf, PathBuf, String)> = None;
 
             if use_worktree {
                 let Some(ref proj) = loaded_project else {
@@ -1423,6 +1522,8 @@ async fn execute_tool(
                     {
                         Ok(wt) => {
                             base_branch = resolved_base;
+                            created_worktree =
+                                Some((repo_path, wt.path.clone(), wt.branch.clone()));
                             branch = Some(wt.branch);
                             worktree_path = Some(wt.path.to_string_lossy().to_string());
                         }
@@ -1435,11 +1536,6 @@ async fn execute_tool(
                     branch = git_diff::current_git_branch(&repo_path).await;
                 }
             }
-
-            let requested = match resolve_requested_model(&state.db, &args, "main") {
-                Ok(r) => r,
-                Err(e) => return ToolOutput::err(e),
-            };
 
             let task = match store::create_task(
                 &state.db,
@@ -1459,7 +1555,18 @@ async fn execute_tool(
                 },
             ) {
                 Ok(t) => t,
-                Err(e) => return ToolOutput::err(e),
+                Err(e) => {
+                    if let Some((repo_path, wt_path, wt_branch)) = created_worktree {
+                        let _ = git_diff::remove_git_worktree(
+                            &repo_path,
+                            &state.db.worktrees_dir,
+                            &wt_path,
+                            Some(&wt_branch),
+                        )
+                        .await;
+                    }
+                    return ToolOutput::err(e);
+                }
             };
             if let Some(ids) = blocker_ids {
                 let note = arg_str_raw(&args, "block_note");
@@ -1496,14 +1603,8 @@ async fn execute_tool(
                         "started": true
                     })),
                     Err(e) => {
-                        if let Err(release) = store::clear_work_key(&state.db, &task.id) {
-                            return ToolOutput::err(release);
-                        }
-                        ToolOutput::ok_json(&json!({
-                            "task": task,
-                            "started": false,
-                            "start_error": e
-                        }))
+                        discard_unstarted_task(state, &task.id).await;
+                        ToolOutput::err(e)
                     }
                 }
             } else {
@@ -1961,5 +2062,92 @@ async fn execute_tool(
             }
         }
         other => ToolOutput::err(format!("Unknown orchestrator tool '{other}'")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::PatchSettingsReq;
+    use uuid::Uuid;
+
+    fn temp_db() -> (Database, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("roger-mcp-orch-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Database::open(&dir).unwrap();
+        db.with_conn(store::init_orchestrator_tables).unwrap();
+        (db, dir)
+    }
+
+    #[test]
+    fn validate_task_title_rejects_generic_replies_and_accepts_real_titles() {
+        for bad in ["", "   ", "y", "yes", "Yes!", "do this", "OK.", "sure", "a"] {
+            assert!(
+                validate_task_title(bad).is_err(),
+                "expected '{bad}' to be rejected"
+            );
+        }
+        assert_eq!(
+            validate_task_title("  Fix checkout race  ").unwrap(),
+            "Fix checkout race"
+        );
+        assert_eq!(
+            validate_task_title("Audit thread creation").unwrap(),
+            "Audit thread creation"
+        );
+    }
+
+    #[test]
+    fn resolve_requested_model_handles_run_class_build_team_unwrapping_and_tier_persistence() {
+        let (db, dir) = temp_db();
+
+        let run_req = resolve_requested_model(&db, &json!({ "task_class": "run" }), "main").unwrap();
+        assert_eq!(run_req.task_class.as_deref(), Some("run"));
+        assert_eq!(run_req.model_tier.as_deref(), Some("main"));
+
+        let explicit_with_class = resolve_requested_model(
+            &db,
+            &json!({ "task_class": "build", "model": "sonnet-high" }),
+            "main",
+        )
+        .unwrap();
+        assert_eq!(explicit_with_class.model, "sonnet-high");
+        assert_eq!(
+            explicit_with_class.model_tier.as_deref(),
+            Some("orchestrator_neon")
+        );
+
+        let explicit_only =
+            resolve_requested_model(&db, &json!({ "model": "opus-high" }), "main").unwrap();
+        assert_eq!(explicit_only.model, "opus-high");
+        assert_eq!(explicit_only.model_tier.as_deref(), Some("main"));
+
+        db.patch_settings(PatchSettingsReq {
+            orchestration_main_agent: Some("claude".to_string()),
+            orchestration_main_model: Some("opus-orchestrator-high".to_string()),
+            ..Default::default()
+        })
+        .unwrap();
+        let spec_req =
+            resolve_requested_model(&db, &json!({ "task_class": "spec" }), "main").unwrap();
+        assert_eq!(spec_req.model, "opus-high");
+        assert_eq!(spec_req.agent_id, "claude");
+        assert_eq!(spec_req.model_tier.as_deref(), Some("main"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn task_spawn_schema_reflects_worktree_by_default_and_run_task_class() {
+        let tools = orchestrator_tools();
+        let spawn = tools.iter().find(|t| t.name == "task_spawn").unwrap();
+        let branch_desc = spawn.input_schema["properties"]["branch"]["description"]
+            .as_str()
+            .unwrap();
+        assert!(!branch_desc.contains("requires use_worktree=true"));
+        let classes = spawn.input_schema["properties"]["task_class"]["enum"]
+            .as_array()
+            .unwrap();
+        assert!(classes.iter().any(|v| v.as_str() == Some("run")));
     }
 }
