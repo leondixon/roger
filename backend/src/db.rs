@@ -1726,6 +1726,16 @@ impl Database {
                 s.orchestration_build_model = trimmed.to_string();
             }
         }
+        if let Some(v) = req.orchestration_build_writers {
+            s.orchestration_build_writers = v
+                .into_iter()
+                .filter_map(|(k, val)| {
+                    let key = k.trim().to_ascii_lowercase();
+                    let writer = val.trim().to_string();
+                    (!key.is_empty() && !writer.is_empty()).then_some((key, writer))
+                })
+                .collect();
+        }
         if let Some(v) = req.orchestration_sub_agent {
             let trimmed = v.trim();
             if !trimmed.is_empty() {
@@ -2094,6 +2104,34 @@ mod tests {
             db.get_settings().unwrap().onboarding_completed_at,
             "2026-12-22T13:00:00Z"
         );
+    }
+
+    #[test]
+    fn test_patch_settings_round_trips_orchestration_build_writers() {
+        let db = Database::open_in_memory().unwrap();
+        assert!(db.get_settings().unwrap().orchestration_build_writers.is_empty());
+
+        let mut writers = std::collections::BTreeMap::new();
+        writers.insert(" Claude:Opus ".to_string(), " haiku-low ".to_string());
+        writers.insert("agy:neon".to_string(), "sonnet-high".to_string());
+        writers.insert("   ".to_string(), "ignored".to_string());
+        writers.insert("agy:carbon".to_string(), "  ".to_string());
+
+        db.patch_settings(PatchSettingsReq {
+            orchestration_build_writers: Some(writers),
+            ..Default::default()
+        })
+        .unwrap();
+        db.patch_settings(PatchSettingsReq {
+            theme: Some("dark".into()),
+            ..Default::default()
+        })
+        .unwrap();
+
+        let saved = db.get_settings().unwrap().orchestration_build_writers;
+        assert_eq!(saved.len(), 2);
+        assert_eq!(saved.get("claude:opus").map(String::as_str), Some("haiku-low"));
+        assert_eq!(saved.get("agy:neon").map(String::as_str), Some("sonnet-high"));
     }
 
     #[test]

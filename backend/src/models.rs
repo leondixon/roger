@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 fn default_user_name() -> String {
     "Local User".to_string()
@@ -221,6 +222,8 @@ pub struct AppSettings {
     pub orchestration_build_agent: String,
     #[serde(default = "default_orchestration_build_model")]
     pub orchestration_build_model: String,
+    #[serde(default)]
+    pub orchestration_build_writers: BTreeMap<String, String>,
     #[serde(default = "default_orchestration_sub_agent")]
     pub orchestration_sub_agent: String,
     #[serde(default = "default_orchestration_sub_model")]
@@ -279,6 +282,7 @@ impl Default for AppSettings {
             orchestration_main_model: default_orchestration_main_model(),
             orchestration_build_agent: default_orchestration_build_agent(),
             orchestration_build_model: default_orchestration_build_model(),
+            orchestration_build_writers: BTreeMap::new(),
             orchestration_sub_agent: default_orchestration_sub_agent(),
             orchestration_sub_model: default_orchestration_sub_model(),
             orchestrator_canvas_mode: default_orchestrator_canvas_mode(),
@@ -319,6 +323,7 @@ pub struct PatchSettingsReq {
     pub orchestration_main_model: Option<String>,
     pub orchestration_build_agent: Option<String>,
     pub orchestration_build_model: Option<String>,
+    pub orchestration_build_writers: Option<BTreeMap<String, String>>,
     pub orchestration_sub_agent: Option<String>,
     pub orchestration_sub_model: Option<String>,
     pub orchestrator_canvas_mode: Option<String>,

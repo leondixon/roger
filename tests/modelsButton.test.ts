@@ -57,6 +57,7 @@ const gemini: SetupStatus['engines'][number] = {
   id: 'agy',
   name: 'Gemini',
   default_model: 'gemini-neon-high',
+  orchestrator_model: 'gemini-pro-orchestrator-neon',
   models: [
     ['gemini-neon-high', 'Gemini 4 Neon (High)'],
     ['gemini-helium-low', 'Gemini 4 Helium (Low)'],
@@ -154,7 +155,76 @@ describe('Models button', () => {
     await settle();
     expect(patches[0]).toMatchObject({
       orchestration_build_agent: 'agy',
-      orchestration_build_model: 'orchestrator:gemini-neon-high+gemini-helium-low'
+      orchestration_build_model: 'orchestrator:gemini-neon-high+gemini-helium-low',
+      orchestration_build_writers: {
+        'claude:opus': 'sonnet-high',
+        'agy:neon': 'gemini-helium-low'
+      }
+    });
+    await unmount(modal);
+  });
+
+  test('unlocks Orchestrator (Neon) writer picker and remembers each orchestrator choice', async () => {
+    const { api, store, mount, unmount, SetupModal } = app;
+    const patches: Record<string, unknown>[] = [];
+    api.getSetupStatus = async () => ({ ...status, engines: [...status.engines, gemini] });
+    api.patchSettings = async (patch) => {
+      patches.push(patch);
+      store.settings = { ...store.settings, ...patch };
+      return store.settings;
+    };
+    store.settings = {
+      ...store.settings,
+      orchestration_build_agent: 'claude',
+      orchestration_build_model: 'opus-orchestrator-high',
+      orchestration_build_writers: {}
+    };
+    store.setupStatus = null;
+    await store.refreshSetupStatus();
+    store.openSetup('models');
+    const modal = mount(SetupModal, { target: document.body });
+    await settle();
+
+    const triggerText = (menu: string) =>
+      document.querySelector<HTMLButtonElement>(`#setup-${menu}-trigger`)?.textContent?.trim();
+    const choose = async (menu: string, option: string) => {
+      document.querySelector<HTMLButtonElement>(`#setup-${menu}-trigger`)!.click();
+      await settle();
+      Array.from(document.querySelectorAll<HTMLElement>(`#setup-${menu}-list [role="option"]`))
+        .find((el) => el.querySelector('.menu-option-name')!.textContent === option)!
+        .click();
+      await settle();
+    };
+
+    await choose('build-writer-model', 'Claude Haiku 5.5');
+    await choose('build-writer-effort', 'Low');
+
+    await choose('build-model', 'Orchestrator (Neon)');
+    const writerTrigger = document.querySelector<HTMLButtonElement>('#setup-build-writer-model-trigger')!;
+    expect(writerTrigger.disabled).toBe(false);
+    expect(triggerText('build-writer-model')).toBe('Helium (built in)');
+
+    await choose('build-writer-model', 'Claude Sonnet 5.6');
+    expect(triggerText('build-model')).toBe('Gemini 4 Neon');
+    expect(triggerText('build-writer-model')).toBe('Claude Sonnet 5.6');
+
+    await choose('build-model', 'Claude Opus 5.6');
+    expect(triggerText('build-writer-model')).toBe('Claude Haiku 5.5');
+    expect(triggerText('build-writer-effort')).toBe('Low');
+
+    await choose('build-model', 'Orchestrator (Neon)');
+    expect(triggerText('build-model')).toBe('Gemini 4 Neon');
+    expect(triggerText('build-writer-model')).toBe('Claude Sonnet 5.6');
+
+    button('Save')!.click();
+    await settle();
+    expect(patches[0]).toMatchObject({
+      orchestration_build_agent: 'agy',
+      orchestration_build_model: 'orchestrator:gemini-neon-high+sonnet-high',
+      orchestration_build_writers: {
+        'claude:opus': 'haiku-low',
+        'agy:neon': 'sonnet-high'
+      }
     });
     await unmount(modal);
   });

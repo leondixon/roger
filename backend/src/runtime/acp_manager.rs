@@ -2357,6 +2357,7 @@ pub(crate) fn format_agy_subagent_model_name(sub_model: &str) -> String {
     };
     match (family, effort) {
         (Some(f), Some(e)) => format!("{f} ({e})"),
+        (Some(f), None) => format!("{f} (High)"),
         _ => sub_model.trim().to_string(),
     }
 }

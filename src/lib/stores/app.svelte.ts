@@ -193,6 +193,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   orchestration_main_model: 'opus-high',
   orchestration_build_agent: 'claude',
   orchestration_build_model: 'opus-orchestrator-high',
+  orchestration_build_writers: {},
   orchestration_sub_agent: 'claude',
   orchestration_sub_model: 'sonnet-medium',
   auto_switch_on_provider_limit: true,
@@ -1490,11 +1491,17 @@ class AppStore {
   }
 
   /** Saves the chosen models and closes setup. Returns false, leaving it open, if the save failed. */
-  async finishSetup(choices: TierChoices): Promise<boolean> {
+  async finishSetup(
+    choices: TierChoices,
+    buildWriters?: Record<string, string>
+  ): Promise<boolean> {
     const patch: Partial<AppSettings> = Object.assign(
       {},
       ...TIER_IDS.map((tier) => tierSettingsPatch(tier, choices[tier]))
     );
+    if (buildWriters) {
+      patch.orchestration_build_writers = buildWriters;
+    }
     if (!this.settings.onboarding_completed_at) {
       patch.onboarding_completed_at = new Date().toISOString();
     }

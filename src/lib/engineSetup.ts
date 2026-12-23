@@ -27,6 +27,7 @@ import type {
 export type { TierChoice, TierId };
 
 export type TierChoices = Record<TierId, TierChoice>;
+export type BuildWritersMap = Record<string, string>;
 
 export interface TierSelection extends TierChoice {
   /** Roger replaced the saved choice for this tier. */
@@ -389,7 +390,8 @@ export function pickTierModel(
   tier: TierId,
   choice: TierChoice,
   optionId: string,
-  catalog: TierCatalog
+  catalog: TierCatalog,
+  remembered?: BuildWritersMap
 ): TierChoice | null {
   const family = catalog.options[tier].find((f) => familyId(f) === optionId);
   if (!family) return null;
@@ -398,14 +400,32 @@ export function pickTierModel(
   const current = resolveEffortForModel(lead.model, previous, TIERS[tier].effort);
   const effort = current?.id ?? parseModelEffort(lead.model).effort ?? TIERS[tier].effort;
   const next = { agent: family.agentId ?? 'agy', model: resolveModelForEffort(family, effort) };
-  if (tier !== 'build' || !builtinEngine(next.agent) || family.key === NEON_FAMILY_KEY) return next;
+  if (tier !== 'build' || !builtinEngine(next.agent)) return next;
+
+  const nextKey = buildLeadKey(next);
+  const sameLead = buildLeadKey(choice) === nextKey;
+  if (family.key === NEON_FAMILY_KEY) {
+    const saved = !sameLead && nextKey ? remembered?.[nextKey] : undefined;
+    if (saved === NO_WRITER) return { agent: 'agy', model: neonLeadModel(catalog) };
+    if (saved && saved !== BUILTIN_WRITER && isWriterUsable(saved, catalog)) {
+      return withWriter({ agent: 'agy', model: neonLeadModel(catalog) }, saved);
+    }
+    return next;
+  }
 
   const writer = parseBuildTeam(choice.model)?.writer;
   const sameFamily = previous !== null && familyId(previous) === familyId(family);
+  if (sameFamily) return withWriter(next, writer);
+
+  const saved = !sameLead && nextKey ? remembered?.[nextKey] : undefined;
+  if (saved === NO_WRITER) return next;
+  if (saved && saved !== BUILTIN_WRITER && isWriterUsable(saved, catalog)) {
+    return withWriter(next, saved);
+  }
   const sameEngine = builtinEngine(choice.agent) === builtinEngine(next.agent);
   return withWriter(
     next,
-    sameFamily || (writer && sameEngine) ? writer : suggestedWriter(family, catalog)
+    writer && sameEngine ? writer : suggestedWriter(family, catalog)
   );
 }
 
@@ -425,12 +445,67 @@ export function pickTierEffort(
 }
 
 const NO_WRITER = 'none';
+const BUILTIN_WRITER = 'built-in';
 const WRITER_EFFORT: EffortLevel = 'high';
+const LEAD_TIERS = ['fable', 'opus', 'sonnet', 'haiku', 'carbon', 'neon', 'helium', 'hydrogen'] as const;
 
 // why: Added agents can neither lead a team nor write for one.
 function builtinEngine(agent: string | undefined): 'claude' | 'agy' | null {
   if (agent === 'claude' || agent === 'claude-cli') return 'claude';
   return agent === undefined || agent === 'agy' ? 'agy' : null;
+}
+
+function isBuiltinNeonChoice(choice: TierChoice, catalog?: TierCatalog): boolean {
+  return (
+    choice.model.trim().toLowerCase() === STAGE2_ORCHESTRATOR_NEON_MODEL ||
+    (catalog ? choiceFamily('build', choice, catalog)?.key === NEON_FAMILY_KEY : false)
+  );
+}
+
+function neonOrchestratorModel(catalog: TierCatalog): string | null {
+  return catalog.options.build.find((f) => f.key === NEON_FAMILY_KEY)?.fallbackModelId ?? null;
+}
+
+function neonLeadModel(catalog: TierCatalog): string {
+  const family = writerFamilies(catalog).find(
+    (f) => builtinEngine(f.agentId) === 'agy' && /\bneon\b/i.test(`${f.label} ${f.fallbackModelId}`)
+  );
+  return family ? resolveModelForEffort(family, TIERS.build.effort) : 'neon';
+}
+
+export function buildLeadKey(choice: TierChoice): string | null {
+  const engine = builtinEngine(choice.agent);
+  if (!engine) return null;
+  if (isBuiltinNeonChoice(choice)) return 'agy:neon';
+  const lead = leadChoice('build', choice).model;
+  const lower = lead.toLowerCase();
+  const tier = LEAD_TIERS.find((t) => new RegExp(`(^|[^a-z])${t}([^a-z]|$)`).test(lower));
+  if (tier) return `${engine}:${tier}`;
+  const slug = parseModelEffort(lead)
+    .baseName.toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-|-$/g, '');
+  return `${engine}:${slug || lower}`;
+}
+
+export function rememberBuildWriter(
+  choice: TierChoice,
+  remembered: BuildWritersMap = {},
+  catalog?: TierCatalog
+): BuildWritersMap {
+  const key = buildLeadKey(choice);
+  if (!key) return remembered;
+  const value = isBuiltinNeonChoice(choice, catalog)
+    ? BUILTIN_WRITER
+    : (parseBuildTeam(choice.model)?.writer ?? NO_WRITER);
+  if (remembered[key] === value) return remembered;
+  return { ...remembered, [key]: value };
+}
+
+function isWriterUsable(writer: string, catalog: TierCatalog): boolean {
+  const agent = agentForModel(writer);
+  const listed = writerFamilies(catalog).some((f) => builtinEngine(f.agentId) === agent);
+  return listed && (!catalog.engines || isReadyAgent(agent, catalog.engines));
 }
 
 function writerFamilies(catalog: TierCatalog): ModelFamily[] {
@@ -463,21 +538,10 @@ export function buildWriterPicker(choice: TierChoice, catalog: TierCatalog): Tie
   const leadEngine = builtinEngine(choice.agent);
   if (!leadEngine) return null;
   const { engines } = catalog;
-  const builtinPair =
-    choice.model.trim().toLowerCase() === STAGE2_ORCHESTRATOR_NEON_MODEL ||
-    choiceFamily('build', choice, catalog)?.key === NEON_FAMILY_KEY;
-  if (builtinPair) {
-    return {
-      options: [{ id: 'built-in', name: 'Helium (built in)' }],
-      value: 'built-in',
-      effortOptions: [],
-      effort: '',
-      ready: true,
-      disabled: true
-    };
-  }
-
+  const builtinPair = isBuiltinNeonChoice(choice, catalog);
   const families = writerFamilies(catalog);
+  const hasBuiltinNeon =
+    builtinPair || (buildLeadKey(choice) === 'agy:neon' && Boolean(neonOrchestratorModel(catalog)));
   const options: PickerOption[] = [
     ...families
       .filter((f) => builtinEngine(f.agentId) === leadEngine)
@@ -485,8 +549,26 @@ export function buildWriterPicker(choice: TierChoice, catalog: TierCatalog): Tie
     ...families
       .filter((f) => builtinEngine(f.agentId) !== leadEngine)
       .map((f) => ({ id: familyId(f), name: f.label, description: 'Runs in its own thread' })),
+    ...(hasBuiltinNeon
+      ? [
+          {
+            id: BUILTIN_WRITER,
+            name: 'Helium (built in)',
+            description: "Antigravity's built-in orchestrator"
+          }
+        ]
+      : []),
     { id: NO_WRITER, name: 'None, lead writes it' }
   ];
+  if (builtinPair) {
+    return {
+      options,
+      value: BUILTIN_WRITER,
+      effortOptions: [],
+      effort: '',
+      ready: !engines || isReadyAgent('agy', engines)
+    };
+  }
   const writer = parseBuildTeam(choice.model)?.writer;
   if (!writer) return { options, value: NO_WRITER, effortOptions: [], effort: '', ready: true };
 
@@ -509,7 +591,15 @@ export function pickWriterModel(
   optionId: string,
   catalog: TierCatalog
 ): TierChoice | null {
-  const lead = leadChoice('build', choice);
+  if (optionId === BUILTIN_WRITER) {
+    const builtinModel =
+      neonOrchestratorModel(catalog) ??
+      (isBuiltinNeonChoice(choice, catalog) ? choice.model : null);
+    return builtinModel ? { agent: 'agy', model: builtinModel } : null;
+  }
+  const lead = isBuiltinNeonChoice(choice, catalog)
+    ? { agent: 'agy', model: neonLeadModel(catalog) }
+    : leadChoice('build', choice);
   if (optionId === NO_WRITER) return lead;
   const family = writerFamilies(catalog).find((f) => familyId(f) === optionId);
   if (!family) return null;
