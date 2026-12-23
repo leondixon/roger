@@ -6,12 +6,11 @@ use super::waits::{self, WaitRule::Finished};
 use crate::db::Database;
 use crate::http::AppState;
 use crate::runtime::acp_manager::format_agy_subagent_model_name;
-use crate::runtime::build_team::BuildTeam;
+use crate::runtime::build_team::{agent_for_model, BuildTeam};
 use crate::workspace::git_diff;
 use serde::Deserialize;
 use std::path::Path;
 
-pub const MAX_WRITERS: usize = 4;
 pub const WRITERS_WORKING: &str =
     "This thread's writers are still working. It carries on by itself when they finish.";
 const WRITER_CLASS: &str = "writer";
@@ -23,8 +22,12 @@ pub struct Slice {
     pub prompt: String,
 }
 
+pub(super) fn is_writer_class(class: Option<&str>) -> bool {
+    class == Some(WRITER_CLASS)
+}
+
 pub fn is_writer(task: &OrchTask) -> bool {
-    task.parent_task_id.is_some() && task.task_class.as_deref() == Some(WRITER_CLASS)
+    task.parent_task_id.is_some() && is_writer_class(task.task_class.as_deref())
 }
 
 pub fn has_writers(subs: &[OrchTask]) -> bool {
@@ -41,6 +44,62 @@ fn short_name(model: &str) -> String {
     .map_or_else(|| model.to_string(), |name| name.to_string())
 }
 
+fn engine_kind(agent_id: &str, model: &str) -> &'static str {
+    match agent_id.trim().to_ascii_lowercase().as_str() {
+        "claude" | "claude-cli" => "claude",
+        "agy" => "agy",
+        _ => agent_for_model(model).unwrap_or("other"),
+    }
+}
+
+fn claude_light_model_hint(lead_model: &str, writer_name: Option<&str>) -> &'static str {
+    if writer_name.is_some_and(|w| w.eq_ignore_ascii_case("haiku")) {
+        return "`haiku`";
+    }
+    let lower = lead_model.to_ascii_lowercase();
+    if lower.contains("haiku") || lower.contains("sonnet") {
+        "`haiku`"
+    } else {
+        "`haiku` or `sonnet`"
+    }
+}
+
+fn research_rule(engine: &str, lead_model: &str, writer_name: Option<&str>) -> String {
+    match engine {
+        "claude" => {
+            let light = claude_light_model_hint(lead_model, writer_name);
+            format!(
+                "Send separate read-only questions to built-in `Explore` or `Plan` agents in parallel in the same turn, routed to a lighter model ({light}) instead of your main model; keep a single quick lookup in this thread."
+            )
+        }
+        "agy" => "Send separate read-only questions to `invoke_subagent` (`TypeName: \"research\"`) in parallel by issuing multiple calls in the same turn, routed to a lighter model (such as `Model: \"flash\"` or `\"flash_lite\"`); keep a single quick lookup in this thread.".to_string(),
+        _ => "Send separate read-only questions to read-only sub-agents in parallel on a lighter model; keep a single quick lookup in this thread.".to_string(),
+    }
+}
+
+pub fn parallel_guidance(agent_id: &str, model: &str) -> String {
+    if let Some(team_contract) = contract(model) {
+        return team_contract;
+    }
+    let engine = engine_kind(agent_id, model);
+    let research = research_rule(engine, model, None);
+    let build_how = match engine {
+        "claude" => "Start parallel sub-agents with your `Agent` tool (multiple calls in the same turn) in this same folder. Tell each one not to commit, start other agents, or call the `roger-task-worker` tools, which act as you. Never end your turn or call `task_complete` while a sub-agent is running.",
+        "agy" => "Start parallel sub-agents with your native `invoke_subagent` tool using `TypeName: \"self\"` and `Workspace: \"inherit\"` (issue one call per slice in the same turn so they run in parallel). They must work in this same workspace, not a branch workspace. Tell each one not to commit, start other agents, or call the `roger-task-worker` tools, which act as you. Never end your turn or call `task_complete` while a sub-agent is running.",
+        _ => "Start parallel sub-agents with your native sub-agent tool in this same workspace. Tell each one not to commit, start other agents, or call the `roger-task-worker` tools, which act as you. Never end your turn or call `task_complete` while a sub-agent is running.",
+    };
+    format!(
+        "### Parallel Work
+Default to parallel whenever two or more pieces of work do not need each other's results. Work alone only when the job is small or each step depends on the last. A slice is independent when it has its own files and can finish without another slice's result (for example, backend and UI once the data contract between them is agreed).
+- **Research & planning:** {research}
+- **Plan:** Any plan that splits work lists its slices: what each covers, which files it owns, what must come first, and — if you will swarm (run 2 or more sub-agents in parallel) — state that you are swarming and how many sub-agents you will run.
+- **Swarm notice & count:** Run as many parallel sub-agents as the independent slices justify. Before starting work with a swarm (2 or more parallel sub-agents), tell the user you are swarming and how many you are running (in the Plan Card before approval, and in a short note before launching any swarm not already stated in the approved plan).
+- **Build:** {build_how} Start one sub-agent per independent slice in parallel; use one agent only when the work cannot be split. Give each sub-agent the files it owns, the exact requirements, relevant findings you already have, and the checks for its slice only. Each file has one owner per round in this shared folder — two sub-agents must never edit the same file at the same time. Shared files (such as types, routes, and lockfiles) belong to you or to one named sub-agent. Settle shared types and interfaces before starting sub-agents, and run overlapping or dependent slices in a later round.
+- **Fixes:** Make only tiny corrections yourself; send larger fixes in different files to separate sub-agents in parallel.
+- **Checks:** Run independent verification commands (such as lint, UI tests, and backend tests) side by side in parallel as shell commands, with no extra agents. Sub-agents run only the checks for their own slice; you read the full diff, run the full verification suite after they finish, and make the commits."
+    )
+}
+
 pub fn contract(model: &str) -> Option<String> {
     let team = BuildTeam::parse(model)?;
     let (lead, writer) = (short_name(&team.lead), short_name(&team.writer));
@@ -54,12 +113,12 @@ pub fn contract(model: &str) -> Option<String> {
     let noun = if claude && !mixed { "builder" } else { "writer" };
 
     let how = if mixed {
-        format!("{writer} writers write the code. Your engine cannot run {writer}, so Roger runs each writer in its own thread: start them with `task_run_writers`, and never use your own sub-agents to write code.")
+        format!("{writer} writers write the code. Your engine cannot run {writer}, so Roger runs each writer in its own thread on its own branch: start them with `task_run_writers`, and never use your own sub-agents to write code.")
     } else if claude {
-        format!("{writer} builders write the code: start them with your `Agent` tool using `subagent_type: \"builder\"`.")
+        format!("{writer} builders write the code: start them in parallel with your `Agent` tool (multiple calls in the same turn) using `subagent_type: \"builder\"`.")
     } else {
         let name = format_agy_subagent_model_name(&team.writer);
-        format!("{writer} writers write the code: start them with your native `invoke_subagent` tool using `Model: \"{name}\"`, `TypeName: \"self\"`, `Role: \"writer\"` and `Workspace: \"inherit\"`. They must work in this same workspace, not a branch workspace. Tell each one not to commit, start other agents, or call the `roger-task-worker` tools, which act as you.")
+        format!("{writer} writers write the code: start them in parallel with your native `invoke_subagent` tool using `Model: \"{name}\"`, `TypeName: \"self\"`, `Role: \"writer\"` and `Workspace: \"inherit\"` (issue one call per slice in the same turn so they run in parallel). They must work in this same workspace, not a branch workspace. Tell each one not to commit, start other agents, or call the `roger-task-worker` tools, which act as you.")
     };
     let start = if mixed {
         " Commit your own changes first, then call `task_run_writers` once with one item (`title`, `prompt`) per slice."
@@ -67,53 +126,39 @@ pub fn contract(model: &str) -> Option<String> {
         ""
     };
     let size = if mixed {
-        format!("use one writer for work in a single area. For independent areas, one item per area, at most {MAX_WRITERS}. Two writers must never edit the same file; put overlapping or dependent slices in a later round.")
+        "Start one writer per independent slice in parallel — as many as the slices justify — and use one writer only when the work cannot be split. Before starting a swarm (2 or more writers), tell the user you are swarming and how many writers you are running (in the Plan Card before approval, and in a short note before calling `task_run_writers` if not already stated in the approved plan). Each file has one owner per round — two writers must never edit the same file; shared files (such as types, routes, and lockfiles) belong to you or to one named writer, and overlapping or dependent slices wait for a later round.".to_string()
     } else {
-        format!("use one {noun} for work in a single area. For independent areas, start one {noun} per area in parallel, at most {MAX_WRITERS} at once. Two {noun}s must never edit the same file; run overlapping or dependent slices in sequence.")
+        format!("Start one {noun} per independent slice in parallel — as many as the slices justify — and use one {noun} only when the work cannot be split. Before starting a swarm (2 or more {noun}s), tell the user you are swarming and how many {noun}s you are running (in the Plan Card before approval, and in a short note before starting them if not already stated in the approved plan). Each file has one owner per round in this shared folder — two {noun}s must never edit the same file; shared files (such as types, routes, and lockfiles) belong to you or to one named {noun}, and overlapping or dependent slices wait for the next round.")
     };
     let wait = if mixed {
         "END YOUR TURN right after `task_run_writers`. Roger resumes you when all writers have finished, with their branches already merged into your branch, or a note on any that conflicted, which you must merge yourself.".to_string()
     } else {
-        format!("never end your turn or call `task_complete` while a {noun} is running.")
+        format!("Never end your turn or call `task_complete` while a {noun} is running.")
     };
     let fix = if mixed {
-        "Send larger ones as another `task_run_writers` round".to_string()
+        "Send larger fixes in different files together as parallel items in another `task_run_writers` round (telling the user if swarming and how many writers), at most twice, then finish any remaining part yourself.".to_string()
     } else if claude {
-        "Send larger ones back to the same builder with `SendMessage`".to_string()
+        "Send larger fixes in different files to separate builders in parallel (or back to the same builder with `SendMessage` when fixing its own slice), telling the user before starting if swarming and how many builders, at most twice, then finish any remaining part yourself.".to_string()
     } else {
-        "Send larger ones back to the same writer with `send_message`".to_string()
+        "Send larger fixes in different files to separate writers in parallel (or back to the same writer with `send_message` when fixing its own slice), telling the user before starting if swarming and how many writers, at most twice, then finish any remaining part yourself.".to_string()
     };
-    let explore = if mixed {
-        if claude {
-            "For read-only research, you may still route `Explore` or `Plan` agents to a lighter model. ".to_string()
-        } else {
-            "For read-only research, you may still route `TypeName: \"research\"` subagents to any lighter model. ".to_string()
-        }
-    } else if claude {
-        let writer_lower = writer.to_ascii_lowercase();
-        if matches!(writer_lower.as_str(), "haiku" | "sonnet") {
-            format!(
-                "For read-only research, you may route built-in `Explore` or `Plan` agents to a lighter model (such as `{writer_lower}`), which otherwise run on {lead}. "
-            )
-        } else {
-            format!(
-                "For read-only research, you may route built-in `Explore` or `Plan` agents to a lighter model (such as `sonnet` or `haiku`) instead of running them on {lead}. "
-            )
-        }
-    } else {
-        "For read-only research, you may route `TypeName: \"research\"` subagents to any lighter model you prefer. ".to_string()
-    };
+    let research = research_rule(
+        team.lead_agent(),
+        &team.lead,
+        (!mixed).then_some(writer.as_str()),
+    );
 
     Some(format!(
         "{heading}
-You lead this build and audit it. {how}
-1. **Split:** turn the approved plan into slices. Give each {noun} the files it owns, the exact requirements, the relevant findings you already have, and the checks to run. It sees only your prompt.{start}
-2. **Size:** {size}
-3. **Wait:** {wait}
-4. **Audit:** read the full diff yourself against the approved plan. Look for bugs, regressions, missed requirements, and changes outside scope. Run the project's lint and relevant tests yourself; do not rely on a {noun}'s report.
-5. **Fix:** make only tiny corrections yourself. {fix}, at most twice, then finish that part yourself.
-6. **Finish:** say in the `task_complete` summary what the audit found and which checks passed.
-{explore}If a follow-up needs only a tiny edit or an answer, do it directly without a {noun}."
+You lead this build and audit it. Default to parallel whenever two or more pieces of work do not need each other's results. {how}
+1. **Research & planning:** {research}
+2. **Plan & split:** A slice is independent when it has its own files and can finish without another slice's result (backend and UI count as two slices once the data contract between them is agreed). Any plan that splits work lists its slices: what each covers, which files it owns, what must come first, and — if swarming (2 or more {noun}s in parallel) — that you are swarming and how many {noun}s you will run. Settle shared types and interfaces first, then give each {noun} the files it owns, the exact requirements, relevant findings you already have, and the checks for its slice only (it sees only your prompt).{start}
+3. **Swarm & file safety:** {size}
+4. **Wait:** {wait}
+5. **Audit & checks:** Read the full diff yourself against the approved plan. Look for bugs, regressions, missed requirements, and changes outside scope. Run independent verification commands (such as lint, UI tests, and backend tests) side by side in parallel as shell commands, with no extra agents; do not rely on a {noun}'s report, because each {noun} only ran checks for its own slice.
+6. **Fix:** Make only tiny corrections yourself. {fix}
+7. **Finish:** Say in the `task_complete` summary what the audit found and which checks passed.
+If a follow-up needs only a tiny edit or an answer, do it directly without a {noun}."
     ))
 }
 
@@ -149,8 +194,8 @@ pub async fn run_writers(
     if !open.is_empty() || subthreads::is_waiting(&state.db, parent_id)? {
         return Err("Your writers are still working. End your turn now: you are resumed when all of them have finished.".to_string());
     }
-    if slices.is_empty() || slices.len() > MAX_WRITERS {
-        return Err(format!("'items' must have 1 to {MAX_WRITERS} entries"));
+    if slices.is_empty() {
+        return Err("'items' must have at least 1 entry".to_string());
     }
     if slices
         .iter()
@@ -258,7 +303,7 @@ async fn merge_writers(state: &AppState, parent: OrchTask) -> Result<Option<Roun
         .join("\n");
     subthreads::mark_closed(&state.db, &writers, true)?;
     let prompt = format!(
-        "Your writers have finished:\n\n{report}\n\nRead the full diff against the approved plan and run the project's lint and relevant tests yourself; do not rely on a writer's report. Make only tiny corrections yourself, and merge whatever you need from anything noted as not merged. Send bigger fixes as another `task_run_writers` round (at most twice), or finish with `task_complete`, saying what the audit found and which checks passed."
+        "Your writers have finished:\n\n{report}\n\nRead the full diff against the approved plan and run independent verification checks (lint, UI tests, backend tests) side by side in parallel as shell commands yourself; do not rely on a writer's report. Make only tiny corrections yourself, and merge whatever you need from anything noted as not merged. Send larger fixes in different files together as parallel items in another `task_run_writers` round (telling the user if swarming and how many writers, at most twice), or finish with `task_complete`, saying what the audit found and which checks passed."
     );
     Ok(Some(Round {
         parent,
@@ -327,13 +372,18 @@ mod tests {
         let legacy = contract("opus-orchestrator-high").unwrap();
         assert_eq!(legacy, contract("orchestrator:opus-high+sonnet-high").unwrap());
         for line in [
-            "### Orchestrator (Opus) Build\nYou lead this build and audit it. Sonnet builders write the code: start them with your `Agent` tool using `subagent_type: \"builder\"`.\n",
-            "Two builders must never edit the same file",
-            "back to the same builder with `SendMessage`, at most twice, then finish that part yourself.",
-            "For read-only research, you may route built-in `Explore` or `Plan` agents to a lighter model (such as `sonnet`), which otherwise run on Opus. If a follow-up needs only a tiny edit or an answer, do it directly without a builder.",
+            "### Orchestrator (Opus) Build\nYou lead this build and audit it. Default to parallel whenever two or more pieces of work do not need each other's results. Sonnet builders write the code: start them in parallel with your `Agent` tool (multiple calls in the same turn) using `subagent_type: \"builder\"`.\n",
+            "two builders must never edit the same file",
+            "Send larger fixes in different files to separate builders in parallel (or back to the same builder with `SendMessage` when fixing its own slice)",
+            "Send separate read-only questions to built-in `Explore` or `Plan` agents in parallel in the same turn, routed to a lighter model (`haiku` or `sonnet`) instead of your main model",
+            "Before starting a swarm (2 or more builders), tell the user you are swarming and how many builders you are running",
+            "Run independent verification commands (such as lint, UI tests, and backend tests) side by side in parallel as shell commands, with no extra agents",
+            "If a follow-up needs only a tiny edit or an answer, do it directly without a builder.",
         ] {
             assert!(legacy.contains(line), "{line}\n{legacy}");
         }
+        assert!(!legacy.contains("at most 4"), "{legacy}");
+        assert!(!legacy.contains("use one builder for work in a single area"), "{legacy}");
         assert_eq!(contract("opus-high"), None);
         assert_eq!(contract("gemini-pro-orchestrator-neon"), None);
     }
@@ -343,12 +393,12 @@ mod tests {
         let claude = contract("orchestrator:fable-high+haiku-low").unwrap();
         assert!(claude.starts_with("### Build Team: Fable + Haiku\n"), "{claude}");
         assert!(claude.contains("`subagent_type: \"builder\"`"));
-        assert!(claude.contains("such as `haiku`"));
-        assert!(claude.contains("otherwise run on Fable"));
+        assert!(claude.contains("routed to a lighter model (`haiku`)"));
+        assert!(!claude.contains("at most 4"));
 
         let heavy_claude = contract("orchestrator:opus-high+opus-medium").unwrap();
-        assert!(heavy_claude.contains("such as `sonnet` or `haiku`"));
-        assert!(!heavy_claude.contains("such as `opus`"));
+        assert!(heavy_claude.contains("routed to a lighter model (`haiku` or `sonnet`)"));
+        assert!(!heavy_claude.contains("`opus`"));
 
         let gemini = contract("orchestrator:gemini-4-neon-high+gemini-helium-high").unwrap();
         assert!(gemini.starts_with("### Build Team: Neon + Helium\n"), "{gemini}");
@@ -358,13 +408,17 @@ mod tests {
             "`TypeName: \"self\"`",
             "`Role: \"writer\"`",
             "`Workspace: \"inherit\"`",
+            "issue one call per slice in the same turn so they run in parallel",
             "`send_message`",
             "or call the `roger-task-worker` tools",
             "`TypeName: \"research\"`",
+            "`Model: \"flash\"` or `\"flash_lite\"`",
+            "tell the user you are swarming and how many writers you are running",
         ] {
             assert!(gemini.contains(part), "{part}\n{gemini}");
         }
         assert!(!gemini.contains("task_run_writers") && !gemini.contains("Explore"));
+        assert!(!gemini.contains("at most 4"));
 
         let bare_gemini = contract("orchestrator:neon+carbon").unwrap();
         assert!(bare_gemini.contains("`Model: \"Gemini Carbon (High)\"`"), "{bare_gemini}");
@@ -374,11 +428,61 @@ mod tests {
         assert!(mixed.contains("`task_run_writers`") && mixed.contains("END YOUR TURN"));
         assert!(mixed.contains("never use your own sub-agents"));
         assert!(mixed.contains("`Explore` or `Plan`"));
+        assert!(mixed.contains("tell the user you are swarming and how many writers you are running"));
         assert!(!mixed.contains("while a writer is running") && !mixed.contains("invoke_subagent"));
+        assert!(!mixed.contains("at most 4"));
 
         let mixed_neon = contract("orchestrator:gemini-4-neon-high+sonnet-high").unwrap();
         assert!(mixed_neon.starts_with("### Build Team: Neon + Sonnet\n"), "{mixed_neon}");
         assert!(mixed_neon.contains("`task_run_writers`"));
         assert!(mixed_neon.contains("`TypeName: \"research\"`"));
+        assert!(mixed_neon.contains("`Model: \"flash\"` or `\"flash_lite\"`"));
+    }
+
+    #[test]
+    fn parallel_guidance_covers_single_model_threads_for_every_engine() {
+        let claude_opus = parallel_guidance("claude", "opus-high");
+        assert!(claude_opus.starts_with("### Parallel Work\n"), "{claude_opus}");
+        for part in [
+            "Default to parallel whenever two or more pieces of work do not need each other's results",
+            "backend and UI once the data contract between them is agreed",
+            "built-in `Explore` or `Plan` agents in parallel in the same turn, routed to a lighter model (`haiku` or `sonnet`)",
+            "state that you are swarming and how many sub-agents you will run",
+            "tell the user you are swarming and how many you are running",
+            "Start parallel sub-agents with your `Agent` tool (multiple calls in the same turn)",
+            "Each file has one owner per round in this shared folder",
+            "send larger fixes in different files to separate sub-agents in parallel",
+            "Run independent verification commands (such as lint, UI tests, and backend tests) side by side in parallel as shell commands",
+        ] {
+            assert!(claude_opus.contains(part), "{part}\n{claude_opus}");
+        }
+        assert!(!claude_opus.contains("at most 4"));
+
+        let claude_sonnet = parallel_guidance("claude", "sonnet-high");
+        assert!(claude_sonnet.contains("routed to a lighter model (`haiku`)"), "{claude_sonnet}");
+
+        let agy = parallel_guidance("agy", "gemini-4-neon-high");
+        assert!(agy.starts_with("### Parallel Work\n"), "{agy}");
+        for part in [
+            "`invoke_subagent` (`TypeName: \"research\"`)",
+            "`Model: \"flash\"` or `\"flash_lite\"`",
+            "`TypeName: \"self\"` and `Workspace: \"inherit\"`",
+            "issue one call per slice in the same turn so they run in parallel",
+            "tell the user you are swarming and how many you are running",
+        ] {
+            assert!(agy.contains(part), "{part}\n{agy}");
+        }
+        assert!(!agy.contains("Explore") && !agy.contains("task_run_writers"));
+
+        let other = parallel_guidance("cursor", "custom-model");
+        assert!(other.starts_with("### Parallel Work\n"), "{other}");
+        assert!(other.contains("read-only sub-agents in parallel on a lighter model"));
+        assert!(other.contains("native sub-agent tool"));
+        assert!(!other.contains("invoke_subagent") && !other.contains("Explore"));
+
+        assert_eq!(
+            parallel_guidance("claude", "opus-orchestrator-high"),
+            contract("opus-orchestrator-high").unwrap()
+        );
     }
 }

@@ -124,9 +124,8 @@ async fn writers_are_refused_when_they_cannot_run() {
         assert!(err.contains("Commit your changes first"), "{err}");
         std::fs::remove_file(dir.join("half.txt")).unwrap();
 
-        let five = ["1", "2", "3", "4", "5"].map(|n| holding(&f, n)).to_vec();
-        let err = run_writers(&f, &parent.id, five).await.unwrap_err();
-        assert!(err.contains("1 to 4"), "{err}");
+        let err = run_writers(&f, &parent.id, Vec::new()).await.unwrap_err();
+        assert!(err.contains("at least 1"), "{err}");
 
         let mut option = holding(&f, "option");
         option["agent_id"] = json!("mock");
@@ -209,6 +208,28 @@ async fn a_mixed_round_merges_every_writer_and_resumes_the_lead() {
                 })
                 .await;
             assert_eq!(closed.status, OrchTaskStatus::Completed);
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_mixed_round_can_run_more_than_four_writers_when_slices_justify_it() {
+    within_deadline(async {
+        let f = mock_engines().await;
+        let (parent, dir) = lead(&f, MIXED).await;
+        let names = ["A", "B", "C", "D", "E"];
+        let items = names.iter().map(|name| holding(&f, name)).collect();
+        let writers = run_writers(&f, &parent.id, items).await.unwrap();
+        assert_eq!(writers.len(), 5);
+        for (writer, name) in writers.iter().zip(names) {
+            commit_file(&worktree(&f, &writer.id), &format!("{name}.txt"), &format!("{name}\n"));
+            release(&f, name);
+        }
+        let prompt = carried_on(&f, &parent.id).await;
+        assert_eq!(prompt.matches("merged into this thread's branch").count(), 5, "{prompt}");
+        for name in names {
+            assert!(dir.join(format!("{name}.txt")).exists());
         }
     })
     .await;

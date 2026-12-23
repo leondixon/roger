@@ -491,7 +491,7 @@ pub fn task_worker_tools() -> Vec<ToolDef> {
     vec![
         ToolDef::new(
             "task_run_writers",
-            "Only for a build whose writers run on a different engine from you (your instructions say so). Starts 1 to 4 writers, each in its own thread on a branch from yours, so commit your changes first. End your turn after this call: you are resumed when all have finished, with their branches merged into yours.",
+            "Only for a build whose writers run on a different engine from you (your instructions say so). Starts one or more writers, each in its own thread on a branch from yours, so commit your changes first. Inform the user before calling this if swarming (2 or more writers) and how many you are running. End your turn after this call: you are resumed when all have finished, with their branches merged into yours.",
             json!({
                 "type": "object",
                 "properties": {
@@ -499,7 +499,6 @@ pub fn task_worker_tools() -> Vec<ToolDef> {
                     "items": {
                         "type": "array",
                         "minItems": 1,
-                        "maxItems": build_teams::MAX_WRITERS,
                         "items": {
                             "type": "object",
                             "properties": {
