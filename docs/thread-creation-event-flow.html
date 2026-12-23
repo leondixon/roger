@@ -1,0 +1,2573 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Roger Orchestrator · Thread Creation &amp; Event Flow</title>
+<meta name="description" content="Interactive visual map of Roger's 6 thread-creation paths, model/worktree/turn pipeline, 22 OrchEvent bus fan-out, and Thread Creation Audit findings.">
+<style>
+:root {
+  --font: "Inter", -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+  --mono: "SF Mono", ui-monospace, Menlo, Monaco, Consolas, monospace;
+  --r-sm: 6px;
+  --r-md: 9px;
+  --r-lg: 12px;
+  --ease: cubic-bezier(.2, .7, .2, 1);
+
+  --p-spawn: #7c86f5;
+  --p-subthreads: #a78bfa;
+  --p-group: #38bdf8;
+  --p-writers: #f59e0b;
+  --p-followup: #34d399;
+  --p-autofix: #fb7185;
+  --p-rollback: #f87171;
+
+  --sev-high: #ef4444;
+  --sev-medium: #f59e0b;
+  --sev-low: #64748b;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0b0c0e;
+  --bg-2: #101115;
+  --panel: #14161b;
+  --panel-2: #1a1c23;
+  --panel-3: #22252e;
+  --line: rgba(255, 255, 255, .08);
+  --line-2: rgba(255, 255, 255, .15);
+  --text: #eef0f3;
+  --text-2: #adb2bc;
+  --text-3: #7d8390;
+  --acc: #5e6ad2;
+  --acc-text: #a5acf5;
+  --acc-soft: rgba(94, 106, 210, .18);
+  --acc-border: rgba(94, 106, 210, .44);
+  --ok: #4ade80;
+  --ok-soft: rgba(74, 222, 128, .14);
+  --warn: #fbbf24;
+  --warn-soft: rgba(251, 191, 36, .14);
+  --danger: #f87171;
+  --danger-soft: rgba(248, 113, 113, .16);
+  --edge-base: rgba(255, 255, 255, .17);
+  --edge-dim: rgba(255, 255, 255, .05);
+  --shadow: 0 1px 0 rgba(255, 255, 255, .04) inset, 0 12px 28px -14px rgba(0, 0, 0, .65);
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg: #f6f7f9;
+  --bg-2: #eef0f4;
+  --panel: #ffffff;
+  --panel-2: #f7f8fb;
+  --panel-3: #eceef3;
+  --line: rgba(15, 23, 42, .09);
+  --line-2: rgba(15, 23, 42, .16);
+  --text: #151820;
+  --text-2: #49505e;
+  --text-3: #68707e;
+  --acc: #515dc4;
+  --acc-text: #4652bd;
+  --acc-soft: rgba(81, 93, 196, .12);
+  --acc-border: rgba(81, 93, 196, .35);
+  --ok: #15803d;
+  --ok-soft: rgba(21, 128, 61, .11);
+  --warn: #b45309;
+  --warn-soft: rgba(180, 83, 9, .12);
+  --danger: #dc2626;
+  --danger-soft: rgba(220, 38, 38, .11);
+  --edge-base: rgba(15, 23, 42, .22);
+  --edge-dim: rgba(15, 23, 42, .06);
+  --shadow: 0 1px 2px rgba(15, 23, 42, .05), 0 10px 24px -16px rgba(15, 23, 42, .18);
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html { background: var(--bg); }
+body {
+  margin: 0;
+  font-family: var(--font);
+  font-size: 13.5px;
+  line-height: 1.5;
+  color: var(--text);
+  background: var(--bg);
+  -webkit-font-smoothing: antialiased;
+}
+code, .mono { font-family: var(--mono); font-size: .85em; }
+code {
+  background: var(--panel-3);
+  border: 1px solid var(--line);
+  padding: 1px 5px;
+  border-radius: 5px;
+  overflow-wrap: anywhere;
+}
+button, select, input { font: inherit; color: inherit; }
+:focus-visible { outline: 2px solid var(--acc); outline-offset: 2px; border-radius: 6px; }
+[hidden] { display: none !important; }
+
+.topbar {
+  position: sticky;
+  top: 0;
+  z-index: 40;
+  background: color-mix(in srgb, var(--bg) 88%, transparent);
+  backdrop-filter: saturate(1.3) blur(14px);
+  -webkit-backdrop-filter: saturate(1.3) blur(14px);
+  border-bottom: 1px solid var(--line);
+}
+.topbar-inner {
+  max-width: 1640px;
+  margin: 0 auto;
+  padding: 10px 20px 0;
+}
+.topbar-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  padding-bottom: 10px;
+}
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-right: auto;
+  min-width: 0;
+}
+.logo {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: linear-gradient(135deg, var(--acc), #3b4499);
+  display: grid;
+  place-items: center;
+  color: #fff;
+  font-weight: 700;
+  font-size: 13px;
+  flex: none;
+  box-shadow: 0 0 0 1px var(--acc-border);
+}
+.brand h1 {
+  margin: 0;
+  font-size: 14.5px;
+  font-weight: 620;
+  letter-spacing: -.01em;
+}
+.brand p {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--text-3);
+}
+.top-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.btn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid var(--line-2);
+  background: var(--panel);
+  color: var(--text-2);
+  padding: 5px 10px;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 540;
+  cursor: pointer;
+  transition: background .15s var(--ease), border-color .15s var(--ease), color .15s var(--ease);
+}
+.btn:hover { background: var(--panel-2); color: var(--text); }
+.btn[aria-pressed="true"], .btn.active {
+  background: var(--acc-soft);
+  border-color: var(--acc-border);
+  color: var(--text);
+}
+.btn.primary {
+  background: var(--acc);
+  border-color: transparent;
+  color: #fff;
+}
+.btn.primary:hover { filter: brightness(1.08); }
+.btn:disabled { opacity: .42; cursor: not-allowed; }
+
+.tabs {
+  display: flex;
+  gap: 4px;
+  margin-bottom: -1px;
+  overflow-x: auto;
+}
+.tab {
+  appearance: none;
+  border: 0;
+  background: none;
+  padding: 8px 13px 10px;
+  color: var(--text-2);
+  font-size: 12.5px;
+  font-weight: 560;
+  border-bottom: 2px solid transparent;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  white-space: nowrap;
+}
+.tab:hover { color: var(--text); }
+.tab[aria-selected="true"] {
+  color: var(--text);
+  border-bottom-color: var(--acc);
+}
+.tab .badge {
+  font-size: 10.5px;
+  padding: 0 6px;
+  border-radius: 99px;
+  background: var(--panel-3);
+  border: 1px solid var(--line);
+  color: var(--text-2);
+}
+.tab .badge.alert {
+  background: var(--danger-soft);
+  border-color: color-mix(in srgb, var(--danger) 40%, transparent);
+  color: var(--danger);
+}
+
+.shell {
+  max-width: 1680px;
+  margin: 0 auto;
+  padding: 10px 16px 36px;
+}
+
+.telemetry-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 9px;
+}
+@media (max-width: 980px) {
+  .telemetry-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+.stat-card {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  padding: 7px 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.stat-card .k { font-size: 10px; color: var(--text-3); text-transform: uppercase; letter-spacing: .04em; }
+.stat-card .v { font-size: 14.5px; font-weight: 650; letter-spacing: -.02em; line-height: 1.25; }
+.stat-card .sub { font-size: 10.5px; color: var(--text-2); line-height: 1.3; }
+.stat-card.warn { border-color: color-mix(in srgb, var(--warn) 32%, var(--line)); }
+.stat-card.danger { border-color: color-mix(in srgb, var(--danger) 32%, var(--line)); }
+
+.toolbar {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin-bottom: 10px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
+  padding: 8px 11px;
+}
+.toolbar-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+.toolbar-label {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: .05em;
+  color: var(--text-3);
+  margin-right: 4px;
+}
+.path-pill {
+  appearance: none;
+  border: 1px solid var(--line-2);
+  background: var(--panel-2);
+  color: var(--text-2);
+  border-radius: 99px;
+  padding: 4px 10px;
+  font-size: 11.5px;
+  font-weight: 540;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  transition: all .15s var(--ease);
+}
+.path-pill:hover { color: var(--text); background: var(--panel-3); }
+.path-pill .dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--pill-c, var(--acc));
+  flex: none;
+}
+.path-pill[aria-pressed="true"] {
+  color: var(--text);
+  background: color-mix(in srgb, var(--pill-c, var(--acc)) 18%, var(--panel));
+  border-color: color-mix(in srgb, var(--pill-c, var(--acc)) 60%, var(--line));
+}
+
+.sim-row {
+  border-top: 1px solid var(--line);
+  padding-top: 9px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.sim-select {
+  background: var(--panel-2);
+  border: 1px solid var(--line-2);
+  border-radius: 8px;
+  padding: 5px 9px;
+  font-size: 12px;
+  min-width: 280px;
+  max-width: 100%;
+  cursor: pointer;
+}
+.sim-status {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.status-chip {
+  font-family: var(--mono);
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 99px;
+  border: 1px solid var(--line-2);
+  background: var(--panel-3);
+  color: var(--text-2);
+}
+.status-chip.running { color: #60a5fa; background: rgba(96, 165, 250, .14); border-color: rgba(96, 165, 250, .38); }
+.status-chip.queued { color: #fbbf24; background: var(--warn-soft); border-color: rgba(251, 191, 36, .4); }
+.status-chip.paused { color: #c084fc; background: rgba(192, 132, 252, .14); border-color: rgba(192, 132, 252, .38); }
+.status-chip.needs_decision { color: #f59e0b; background: rgba(245, 158, 11, .16); border-color: rgba(245, 158, 11, .4); }
+.status-chip.completed, .status-chip.ready_to_ship { color: var(--ok); background: var(--ok-soft); border-color: color-mix(in srgb, var(--ok) 40%, transparent); }
+.status-chip.failed, .status-chip.deleted { color: var(--danger); background: var(--danger-soft); border-color: color-mix(in srgb, var(--danger) 40%, transparent); }
+
+.sim-banner {
+  background: var(--panel-2);
+  border: 1px solid var(--acc-border);
+  border-radius: var(--r-md);
+  padding: 9px 12px;
+  margin-bottom: 12px;
+  display: grid;
+  grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr);
+  gap: 12px;
+  align-items: center;
+}
+@media (max-width: 900px) {
+  .sim-banner { grid-template-columns: 1fr; }
+}
+.sim-step-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 3px;
+}
+.sim-step-num {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--acc);
+  color: #fff;
+}
+.sim-step-desc { font-size: 12px; color: var(--text-2); margin: 0; }
+.sim-envelope {
+  font-family: var(--mono);
+  font-size: 11px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  padding: 7px 9px;
+  color: var(--text-2);
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 92px;
+  overflow: auto;
+}
+
+.workspace {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 292px;
+  gap: 12px;
+  align-items: start;
+}
+@media (max-width: 1100px) {
+  .workspace { grid-template-columns: 1fr; }
+}
+
+.diagram-wrap {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow);
+  overflow-x: auto;
+  position: relative;
+}
+.diagram-stage {
+  position: relative;
+  min-width: 890px;
+  padding: 12px 12px 16px;
+}
+.edges-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 1;
+}
+.labels-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 6;
+}
+.edge-path {
+  fill: none;
+  stroke: var(--edge-base);
+  stroke-width: 1.5;
+  transition: stroke .18s var(--ease), opacity .18s var(--ease), stroke-width .18s var(--ease);
+}
+.edge-path.dim { stroke: var(--edge-dim); opacity: .55; }
+.edge-path.active { stroke-width: 2.3; opacity: .96; }
+.edge-path.dashed { stroke-dasharray: 5 4; }
+.edge-path.sim-pulse {
+  stroke-width: 2.8;
+  stroke-dasharray: 7 5;
+  animation: dashflow .85s linear infinite;
+}
+@keyframes dashflow {
+  to { stroke-dashoffset: -24; }
+}
+.edge-label-bg { fill: var(--panel); stroke: var(--line-2); stroke-width: 1; }
+.edge-label-text {
+  font-family: var(--mono);
+  font-size: 9.5px;
+  fill: var(--text-2);
+  text-anchor: middle;
+  dominant-baseline: middle;
+}
+
+.lanes-grid {
+  position: relative;
+  z-index: 2;
+  display: grid;
+  grid-template-columns: repeat(6, minmax(128px, 1fr));
+  gap: 20px;
+  align-items: start;
+}
+.lane {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+.lane-head {
+  padding: 5px 7px;
+  border-radius: 7px;
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+.lane-head .idx {
+  font-family: var(--mono);
+  font-size: 9.5px;
+  color: var(--text-3);
+}
+.lane-head .name {
+  font-size: 10px;
+  font-weight: 650;
+  text-transform: uppercase;
+  letter-spacing: .04em;
+  color: var(--text-2);
+  line-height: 1.25;
+}
+
+.node {
+  position: relative;
+  text-align: left;
+  width: 100%;
+  background: var(--bg-2);
+  border: 1px solid var(--line-2);
+  border-left: 3px solid var(--node-c, var(--acc));
+  border-radius: var(--r-md);
+  padding: 8px 8px 7px;
+  cursor: pointer;
+  transition: transform .14s var(--ease), border-color .14s var(--ease), opacity .18s var(--ease), box-shadow .18s var(--ease), background .14s var(--ease);
+}
+.node:hover {
+  background: var(--panel-2);
+  transform: translateY(-1px);
+  border-color: color-mix(in srgb, var(--node-c, var(--acc)) 65%, var(--line-2));
+}
+.node.selected {
+  background: color-mix(in srgb, var(--node-c, var(--acc)) 11%, var(--panel-2));
+  border-color: var(--node-c, var(--acc));
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--node-c, var(--acc)) 28%, transparent);
+}
+.node.sim-current {
+  background: color-mix(in srgb, var(--node-c, var(--acc)) 16%, var(--panel-2));
+  border-color: var(--node-c, var(--acc));
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--node-c, var(--acc)) 34%, transparent);
+}
+.node.sim-visited {
+  border-color: color-mix(in srgb, var(--node-c, var(--acc)) 55%, var(--line-2));
+}
+.node.dim { opacity: .23; }
+.node-title {
+  font-size: 11.3px;
+  font-weight: 630;
+  color: var(--text);
+  line-height: 1.28;
+  margin-bottom: 2px;
+  word-break: break-word;
+}
+.node-sub {
+  font-size: 10px;
+  color: var(--text-3);
+  line-height: 1.3;
+}
+.node-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+  margin-top: 5px;
+}
+.ev-tag {
+  font-family: var(--mono);
+  font-size: 8.8px;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--panel-3);
+  border: 1px solid var(--line);
+  color: var(--text-2);
+}
+.ev-tag.emits {
+  color: var(--acc-text);
+  background: var(--acc-soft);
+  border-color: var(--acc-border);
+}
+.ev-tag.danger {
+  color: var(--danger);
+  background: var(--danger-soft);
+  border-color: color-mix(in srgb, var(--danger) 40%, transparent);
+}
+
+.pin-row {
+  position: absolute;
+  top: -8px;
+  right: 6px;
+  display: flex;
+  gap: 3px;
+  z-index: 4;
+}
+.audit-pins-hidden .pin-row { display: none; }
+.pin {
+  font-family: var(--mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: 99px;
+  color: #fff;
+  border: 1.5px solid var(--bg);
+  cursor: pointer;
+  line-height: 1.35;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, .35);
+}
+.pin.high { background: var(--sev-high); }
+.pin.medium { background: var(--sev-medium); color: #111; }
+.pin.low { background: var(--sev-low); }
+
+.inspector {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow);
+  padding: 14px 15px;
+  position: sticky;
+  top: 96px;
+  max-height: calc(100vh - 112px);
+  overflow-y: auto;
+}
+.insp-eyebrow {
+  font-size: 10.5px;
+  font-weight: 650;
+  text-transform: uppercase;
+  letter-spacing: .06em;
+  color: var(--text-3);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 5px;
+}
+.insp-title {
+  margin: 0 0 6px;
+  font-size: 15px;
+  font-weight: 650;
+  letter-spacing: -.01em;
+}
+.insp-loc {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--acc-text);
+  margin-bottom: 10px;
+  word-break: break-all;
+}
+.insp-desc {
+  margin: 0 0 12px;
+  font-size: 12.5px;
+  color: var(--text-2);
+}
+.insp-section {
+  border-top: 1px solid var(--line);
+  padding-top: 10px;
+  margin-top: 10px;
+}
+.insp-section h4 {
+  margin: 0 0 6px;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: .05em;
+  color: var(--text-3);
+}
+.insp-list {
+  margin: 0;
+  padding-left: 16px;
+  font-size: 12px;
+  color: var(--text-2);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.finding-mini {
+  background: var(--panel-2);
+  border: 1px solid var(--line-2);
+  border-left: 3px solid var(--sev-high);
+  border-radius: 8px;
+  padding: 8px 10px;
+  margin-top: 8px;
+}
+.finding-mini.medium { border-left-color: var(--sev-medium); }
+.finding-mini.low { border-left-color: var(--sev-low); }
+.finding-mini-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 620;
+  margin-bottom: 4px;
+}
+.finding-mini p { margin: 0 0 5px; font-size: 11.5px; color: var(--text-2); }
+.finding-mini .fix { font-size: 11.5px; color: var(--ok); margin: 0; }
+
+.sev-pill {
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 99px;
+  text-transform: uppercase;
+}
+.sev-pill.high { background: var(--danger-soft); color: var(--danger); }
+.sev-pill.medium { background: var(--warn-soft); color: var(--warn); }
+.sev-pill.low { background: var(--panel-3); color: var(--text-2); }
+
+.legend-bar {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+  padding: 8px 12px;
+  font-size: 11.5px;
+  color: var(--text-3);
+  border-top: 1px solid var(--line);
+}
+.legend-item { display: inline-flex; align-items: center; gap: 6px; }
+.legend-line { width: 18px; height: 2px; background: var(--edge-base); display: inline-block; }
+.legend-line.dashed { background: repeating-linear-gradient(90deg, var(--danger) 0 4px, transparent 4px 7px); }
+
+.panel-card {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow);
+  overflow: hidden;
+}
+.matrix-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--line);
+}
+.search-input {
+  background: var(--bg-2);
+  border: 1px solid var(--line-2);
+  border-radius: 8px;
+  padding: 5px 10px;
+  font-size: 12px;
+  min-width: 220px;
+}
+.table-scroll { overflow-x: auto; }
+table.matrix {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+table.matrix th {
+  text-align: left;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: .04em;
+  color: var(--text-3);
+  padding: 9px 12px;
+  background: var(--panel-2);
+  border-bottom: 1px solid var(--line);
+  white-space: nowrap;
+}
+table.matrix td {
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--line);
+  vertical-align: top;
+  color: var(--text-2);
+}
+table.matrix tr:hover td { background: var(--panel-2); }
+.chip {
+  display: inline-block;
+  font-family: var(--mono);
+  font-size: 10.5px;
+  padding: 1px 6px;
+  border-radius: 5px;
+  border: 1px solid var(--line);
+  background: var(--panel-3);
+  color: var(--text-2);
+  white-space: nowrap;
+}
+.chip.ok { color: var(--ok); background: var(--ok-soft); border-color: color-mix(in srgb, var(--ok) 35%, transparent); }
+.chip.warn { color: var(--warn); background: var(--warn-soft); border-color: color-mix(in srgb, var(--warn) 35%, transparent); }
+.chip.acc { color: var(--acc-text); background: var(--acc-soft); border-color: var(--acc-border); }
+
+.audit-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+@media (max-width: 960px) {
+  .audit-grid { grid-template-columns: 1fr; }
+}
+.audit-card {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--sev-high);
+  border-radius: var(--r-lg);
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.audit-card.medium { border-left-color: var(--sev-medium); }
+.audit-card.low { border-left-color: var(--sev-low); }
+.audit-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+.audit-card h3 { margin: 0; font-size: 13.5px; font-weight: 630; }
+.audit-meta { font-family: var(--mono); font-size: 11px; color: var(--acc-text); }
+.audit-card p { margin: 0; font-size: 12.2px; color: var(--text-2); }
+.audit-card .impact { color: var(--text); }
+.audit-card .fix-box {
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  padding: 7px 9px;
+  font-size: 11.8px;
+  color: var(--ok);
+}
+
+.telemetry-panels {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 14px;
+}
+@media (max-width: 960px) {
+  .telemetry-panels { grid-template-columns: 1fr; }
+}
+.mini-chart {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
+  padding: 13px 15px;
+}
+.mini-chart h3 { margin: 0 0 8px; font-size: 12.5px; font-weight: 620; }
+.bar-track {
+  height: 10px;
+  border-radius: 99px;
+  background: var(--panel-3);
+  overflow: hidden;
+  display: flex;
+  margin-bottom: 8px;
+}
+.bar-seg { height: 100%; }
+.bar-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  font-size: 11.5px;
+  color: var(--text-2);
+}
+.bar-legend span { display: inline-flex; align-items: center; gap: 5px; }
+.bar-legend i { width: 8px; height: 8px; border-radius: 2px; display: inline-block; }
+</style>
+</head>
+<body>
+<header class="topbar">
+  <div class="topbar-inner">
+    <div class="topbar-row">
+      <div class="brand">
+        <div class="logo" aria-hidden="true">R</div>
+        <div>
+          <h1>Roger Orchestrator · Thread Creation &amp; Event Flow</h1>
+          <p>6 entry paths · 6 pipeline stages · 22 OrchEvent variants · 8 verified findings from Audit thread creation</p>
+        </div>
+      </div>
+      <div class="top-controls">
+        <button id="toggle-pins" class="btn" type="button" aria-pressed="true">Audit Pins: On (8)</button>
+        <button id="toggle-theme" class="btn" type="button">Light Theme</button>
+      </div>
+    </div>
+    <nav class="tabs" role="tablist" aria-label="Visualization sections">
+      <button class="tab" role="tab" id="tab-flow" aria-selected="true" aria-controls="panel-flow" type="button">
+        Event Flow <span class="badge">25 nodes</span>
+      </button>
+      <button class="tab" role="tab" id="tab-matrix" aria-selected="false" aria-controls="panel-matrix" type="button">
+        22-Event Bus Matrix <span class="badge">22</span>
+      </button>
+      <button class="tab" role="tab" id="tab-audit" aria-selected="false" aria-controls="panel-audit" type="button">
+        Audit Findings &amp; Data <span class="badge alert">3 High · 4 Med · 1 Low</span>
+      </button>
+    </nav>
+  </div>
+</header>
+
+<main class="shell">
+  <section class="telemetry-strip" aria-label="Live audit telemetry">
+    <div class="stat-card">
+      <div>
+        <div class="k">Audited Threads</div>
+        <div class="v">120</div>
+        <div class="sub">114 completed · 3 running · 1 paused · 2 cancelled · 0 failed</div>
+      </div>
+    </div>
+    <div class="stat-card danger">
+      <div>
+        <div class="k">Spec Routing Drift (H2)</div>
+        <div class="v">28 threads</div>
+        <div class="sub">spec/main ran on build-orchestrator models</div>
+      </div>
+    </div>
+    <div class="stat-card warn">
+      <div>
+        <div class="k">Worktree Disk Drift (M5)</div>
+        <div class="v">52 on disk / 9 linked</div>
+        <div class="sub">~43 unreferenced dirs (clankers 41, aoe-stats 8, aoe 2, video 1)</div>
+      </div>
+    </div>
+    <div class="stat-card">
+      <div>
+        <div class="k">Integrity Checks</div>
+        <div class="v">0 dupes · 0 stuck</div>
+        <div class="sub">0 duplicate work_keys · 0 interrupted builds paused</div>
+      </div>
+    </div>
+  </section>
+
+  <section id="panel-flow" role="tabpanel" aria-labelledby="tab-flow">
+    <div class="toolbar">
+      <div class="toolbar-row" id="path-filters" role="group" aria-label="Filter thread creation path">
+        <span class="toolbar-label">Path Filter</span>
+      </div>
+      <div class="sim-row">
+        <span class="toolbar-label">Simulator</span>
+        <select id="sim-select" class="sim-select" aria-label="Select event-flow scenario"></select>
+        <button id="sim-play" class="btn primary" type="button">Play</button>
+        <button id="sim-prev" class="btn" type="button">Prev</button>
+        <button id="sim-next" class="btn" type="button">Next</button>
+        <button id="sim-reset" class="btn" type="button">Reset</button>
+        <div class="sim-status">
+          <span id="sim-counter" class="status-chip">Idle</span>
+          <span id="sim-task-status" class="status-chip">status: —</span>
+        </div>
+      </div>
+    </div>
+
+    <div id="sim-banner" class="sim-banner" hidden>
+      <div>
+        <div class="sim-step-title">
+          <span id="sim-step-num" class="sim-step-num">1/1</span>
+          <span id="sim-step-heading"></span>
+        </div>
+        <p id="sim-step-desc" class="sim-step-desc"></p>
+      </div>
+      <div id="sim-envelope" class="sim-envelope"></div>
+    </div>
+
+    <div class="workspace">
+      <div class="diagram-wrap" id="diagram-wrap">
+        <div class="diagram-stage" id="diagram-stage">
+          <svg class="edges-svg" id="edges-svg" aria-hidden="true"></svg>
+          <div class="lanes-grid" id="lanes-grid"></div>
+          <svg class="labels-svg" id="labels-svg" aria-hidden="true"></svg>
+        </div>
+        <div class="legend-bar">
+          <span class="legend-item"><span class="legend-line"></span> Normal control &amp; event flow</span>
+          <span class="legend-item"><span class="legend-line dashed"></span> Error / failure / rollback edge</span>
+          <span class="legend-item"><span class="pin high" style="position:static">H</span> High finding</span>
+          <span class="legend-item"><span class="pin medium" style="position:static">M</span> Medium finding</span>
+          <span class="legend-item"><span class="pin low" style="position:static">L</span> Low finding</span>
+          <span style="margin-left:auto">Click any node or pin to inspect code paths &amp; events</span>
+        </div>
+      </div>
+
+      <aside class="inspector" id="inspector" aria-label="Node and finding inspector"></aside>
+    </div>
+  </section>
+
+  <section id="panel-matrix" role="tabpanel" aria-labelledby="tab-matrix" hidden>
+    <div class="panel-card">
+      <div class="matrix-bar">
+        <input id="matrix-search" class="search-input" type="search" placeholder="Filter events by kind, store effect, or hook…">
+        <div id="matrix-filters" style="display:flex;gap:6px;flex-wrap:wrap"></div>
+      </div>
+      <div class="table-scroll">
+        <table class="matrix">
+          <thead>
+            <tr>
+              <th>OrchEvent kind</th>
+              <th>Persistence</th>
+              <th>Wakeup Queue</th>
+              <th>Summary Refresh</th>
+              <th>Sub-thread Hook</th>
+              <th>Svelte Store (handleEvent)</th>
+            </tr>
+          </thead>
+          <tbody id="matrix-body"></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <section id="panel-audit" role="tabpanel" aria-labelledby="tab-audit" hidden>
+    <div class="telemetry-panels">
+      <div class="mini-chart">
+        <h3>Live orch_tasks Status Mix (120 rows)</h3>
+        <div class="bar-track" aria-label="114 completed, 3 running, 1 paused, 2 cancelled">
+          <div class="bar-seg" style="width:95%;background:#4ade80"></div>
+          <div class="bar-seg" style="width:2.5%;background:#60a5fa"></div>
+          <div class="bar-seg" style="width:.83%;background:#c084fc"></div>
+          <div class="bar-seg" style="width:1.67%;background:#94a3b8"></div>
+        </div>
+        <div class="bar-legend">
+          <span><i style="background:#4ade80"></i>114 completed</span>
+          <span><i style="background:#60a5fa"></i>3 running</span>
+          <span><i style="background:#c084fc"></i>1 paused (waiting on sub-thread)</span>
+          <span><i style="background:#94a3b8"></i>2 cancelled</span>
+          <span><i style="background:#ef4444"></i>0 failed / 0 queued</span>
+        </div>
+      </div>
+      <div class="mini-chart">
+        <h3>Worktree Disk Drift (52 dirs vs 9 referenced)</h3>
+        <div class="bar-track" aria-label="41 clankers, 8 aoe-stats, 2 aoe, 1 video-engine">
+          <div class="bar-seg" style="width:78.8%;background:#f59e0b"></div>
+          <div class="bar-seg" style="width:15.4%;background:#38bdf8"></div>
+          <div class="bar-seg" style="width:3.8%;background:#a78bfa"></div>
+          <div class="bar-seg" style="width:2%;background:#34d399"></div>
+        </div>
+        <div class="bar-legend">
+          <span><i style="background:#f59e0b"></i>clankers: 41</span>
+          <span><i style="background:#38bdf8"></i>aoe-stats: 8</span>
+          <span><i style="background:#a78bfa"></i>aoe: 2</span>
+          <span><i style="background:#34d399"></i>video-engine: 1</span>
+          <span>Only 9 / 120 rows have worktree_path set</span>
+        </div>
+      </div>
+      <div class="mini-chart">
+        <h3>Spec/Main Model Misclassification (28 threads)</h3>
+        <div class="bar-track" aria-label="23 opus-orchestrator-high, 4 neon+helium, 1 gemini-pro-orchestrator-neon">
+          <div class="bar-seg" style="width:82.1%;background:#ef4444"></div>
+          <div class="bar-seg" style="width:14.3%;background:#f97316"></div>
+          <div class="bar-seg" style="width:3.6%;background:#fbbf24"></div>
+        </div>
+        <div class="bar-legend">
+          <span><i style="background:#ef4444"></i>23 claude / opus-orchestrator-high</span>
+          <span><i style="background:#f97316"></i>4 agy / orchestrator:neon+helium</span>
+          <span><i style="background:#fbbf24"></i>1 agy / gemini-pro-orchestrator-neon</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="toolbar-row" id="audit-filters" style="margin-bottom:12px"></div>
+    <div class="audit-grid" id="audit-grid"></div>
+  </section>
+</main>
+
+<script>
+const PATHS = [
+  { id: 'all', label: 'All Paths', color: '#5e6ad2' },
+  { id: 'spawn', label: '1. task_spawn', color: '#7c86f5' },
+  { id: 'subthreads', label: '2. task_spawn_subthreads', color: '#a78bfa' },
+  { id: 'group', label: '3. task_group', color: '#38bdf8' },
+  { id: 'writers', label: '4. task_run_writers', color: '#f59e0b' },
+  { id: 'followup', label: '5. spawn-followup', color: '#34d399' },
+  { id: 'autofix', label: '6. start_fix_thread', color: '#fb7185' },
+  { id: 'rollback', label: 'Failure & Rollback', color: '#f87171' }
+];
+
+const LANES = [
+  { id: 1, title: 'Entry Triggers' },
+  { id: 2, title: 'Validation & Routing' },
+  { id: 3, title: 'Worktree & Storage' },
+  { id: 4, title: 'Turn Execution' },
+  { id: 5, title: 'Event Bus Fan-Out' },
+  { id: 6, title: 'UI, Settle & Rollback' }
+];
+
+const FINDINGS = [
+  {
+    id: 'H1',
+    rank: 1,
+    severity: 'high',
+    title: 'Failed task_spawn leaves dead queued thread & orphaned worktree',
+    location: 'backend/src/mcp/server/orchestrator.rs:1491-1504',
+    nodes: ['turn_start', 'rollback_discard'],
+    path: 'rollback',
+    scenario: 'spawn_fail',
+    summary: 'When spawn_task_turn fails after row + worktree creation, task_spawn only calls store::clear_work_key and returns { task, started: false, start_error }. All other creation paths call discard_unstarted_task.',
+    impact: 'User sees a stuck queued thread card and a dangling git worktree directory on disk.',
+    fix: 'Call discard_unstarted_task(state, &task.id).await when spawn_task_turn errors in task_spawn and return ToolOutput::err.'
+  },
+  {
+    id: 'H2',
+    rank: 2,
+    severity: 'high',
+    title: 'Build-orchestrator models run spec threads & get misclassified as build tier',
+    location: 'bus.rs:709-711 · fallback.rs:323-328 · orchestrator.rs:813-842',
+    nodes: ['route_tier', 'route_fallback'],
+    path: 'spawn',
+    scenario: 'spawn_happy',
+    summary: '28 spec/main threads ran on orchestrator models (23 opus-orchestrator-high, 4 agy neon+helium, 1 gemini-pro-orchestrator-neon). Both infer_model_tier_for_task and fallback::turn_target classify any model containing "orchestrator" as orchestrator_neon even when stored model_tier is "main".',
+    impact: 'Planning/spec threads receive BuildTeam build contracts instead of normal planning parallel guidance and fall back to the build profile under provider limits.',
+    fix: 'Honor explicit model_tier in fallback::turn_target and infer_model_tier_for_task, and avoid routing spec/audit/query threads to BuildTeam orchestrator models.'
+  },
+  {
+    id: 'H3',
+    rank: 3,
+    severity: 'high',
+    title: 'ops vs run routing mismatch between task_spawn and suggested actions',
+    location: 'routes.rs:1179-1185, 1299-1315 vs bus.rs:668-670',
+    nodes: ['entry_followup', 'route_tier'],
+    path: 'followup',
+    scenario: 'followup_run',
+    summary: 'FollowupKind::Run stores task_class: "ops" (which bus::resolve_tier_for_task_class maps to "sub"), yet api_spawn_followup_task intentionally routes Run to "main" for permission-mode parity and stamps model_tier: "main".',
+    impact: 'Simple run follow-ups run on the heavier main model while task_spawn(task_class: "ops") routes to sub, and stored metadata disagrees with the routing table.',
+    fix: 'Introduce a dedicated "run" task_class or align and document the permission-mode exception in both bus.rs and task_spawn.'
+  },
+  {
+    id: 'M4',
+    rank: 4,
+    severity: 'medium',
+    title: 'task_spawn creates git worktree before model validation or DB insert',
+    location: 'backend/src/mcp/server/orchestrator.rs:1379-1452',
+    nodes: ['wt_early'],
+    path: 'rollback',
+    scenario: 'spawn_fail',
+    summary: 'git_diff::create_git_worktree runs at line 1409 before resolve_requested_model (1428) and store::create_task (1433). If either fails, the newly created worktree is never removed.',
+    impact: 'Rejected task_spawn calls leave orphaned git worktree directories behind on disk.',
+    fix: 'Run resolve_requested_model and validate all arguments before creating the worktree, and remove the worktree if store::create_task fails.'
+  },
+  {
+    id: 'M5',
+    rank: 5,
+    severity: 'medium',
+    title: 'Worktree drift on disk vs orch_tasks (52 dirs vs 9 referenced)',
+    location: '~/Library/Application Support/Clankers/worktrees/',
+    nodes: ['wt_early', 'wt_promote'],
+    path: 'all',
+    scenario: 'spawn_fail',
+    summary: 'Only 9 of 120 orch_tasks rows have a non-empty worktree_path, while 52 directories sit on disk (clankers: 41, aoe-stats: 8, aoe: 2, video-engine: 1) — ~43 unreferenced directories.',
+    impact: 'Disk space bloat and cluttered git worktree list output.',
+    fix: 'Add an explicit orphan-worktree audit & prune helper that verifies neither orch_tasks nor chats reference a directory before removing it.'
+  },
+  {
+    id: 'M6',
+    rank: 6,
+    severity: 'medium',
+    title: 'Missing task_class / model_tier metadata on sub-threads and parents',
+    location: 'backend/src/mcp/server/orchestrator.rs:832-836, 845-875, 906-918, 965-975',
+    nodes: ['entry_subthreads', 'entry_group', 'route_tier'],
+    path: 'subthreads',
+    scenario: 'subthreads_flow',
+    summary: 'spawn_parent_with_subthreads and group_threads omit task_class on created parents. Passing an explicit model without model_tier sets model_tier: None (observed live on running sub-thread otask_f0063d3f).',
+    impact: 'Incomplete routing metadata degrades routing feedback and fallback tier inference.',
+    fix: 'Persist the inferred tier whenever task_class is provided and assign/copy task_class on newly created parent threads.'
+  },
+  {
+    id: 'M7',
+    rank: 7,
+    severity: 'medium',
+    title: 'No guard against ultra-generic titles or topic duplicates without work_key',
+    location: 'orchestrator.rs:1325 · store.rs:870-895, 1019',
+    nodes: ['entry_spawn', 'val_guards'],
+    path: 'spawn',
+    scenario: 'spawn_happy',
+    summary: 'Live orch_tasks contains threads titled "y", "yes" (x3), and "do this" (x2). Deduplication only enforces uniqueness when work_key is supplied.',
+    impact: 'Ambiguous Card Deck cards and occasional duplicate threads when work_key is omitted.',
+    fix: 'Tighten dispatcher prompt guidance and/or reject empty or reply-like titles in task_spawn.'
+  },
+  {
+    id: 'L8',
+    rank: 8,
+    severity: 'low',
+    title: 'Stale task_spawn JSON schema description for branch',
+    location: 'backend/src/mcp/server/orchestrator.rs:215',
+    nodes: ['entry_spawn'],
+    path: 'spawn',
+    scenario: 'spawn_happy',
+    summary: 'The branch tool schema still states "(requires use_worktree=true for isolated edits)" even though use_worktree=false is ignored whenever a project has default_use_worktree enabled.',
+    impact: 'Minor prompt/schema confusion for dispatcher models invoking task_spawn.',
+    fix: 'Update the branch parameter description to reflect worktree-by-default behavior.'
+  }
+];
+
+const NODES = [
+  {
+    id: 'entry_spawn',
+    lane: 1,
+    color: '#7c86f5',
+    title: 'Dispatcher task_spawn',
+    sub: 'MCP tool · primary entry',
+    loc: 'backend/src/mcp/server/orchestrator.rs:1324-1509',
+    paths: ['spawn', 'rollback'],
+    tags: [{ text: 'MCP', cls: '' }, { text: 'work_key / blocked_by', cls: '' }],
+    pins: ['M7', 'L8'],
+    desc: 'Primary Orchestrator chat MCP path. Accepts title, goal, prompt, project_id, branch, use_worktree, worktree_hint, task_class, model_tier, agent_id, model, work_key, start, blocked_by, block_note.',
+    writes: ['Checks work_key & blockers', 'Creates worktree BEFORE model/DB (M4)', 'Creates orch_tasks row (queued)', 'Optionally holds prompt if blocked_by set'],
+    events: ['TaskCreated', 'TaskUpdated (via start_turn)']
+  },
+  {
+    id: 'entry_subthreads',
+    lane: 1,
+    color: '#a78bfa',
+    title: 'Spawn Sub-threads',
+    sub: 'task_spawn_subthreads · 1–8',
+    loc: 'orchestrator.rs:895-938 · subthreads.rs:145-241',
+    paths: ['subthreads', 'rollback'],
+    tags: [{ text: 'MCP', cls: '' }, { text: 'max 8', cls: '' }],
+    pins: ['M6'],
+    desc: 'Spawns up to 8 independent sub-threads under an existing or newly created parent thread. Children inherit parent model unless they request another (and parent is not a BuildTeam).',
+    writes: ['Creates parent row (omits task_class — M6)', 'Creates all child rows + Finished waits before any turn starts', 'Rolls back via discard_unstarted_task on creation error'],
+    events: ['TaskCreated (parent + each child)', 'TaskUpdated (parent paused / child failed)']
+  },
+  {
+    id: 'entry_group',
+    lane: 1,
+    color: '#38bdf8',
+    title: 'task_group',
+    sub: 'Re-parent 1–8 existing threads',
+    loc: 'orchestrator.rs:957-979 · subthreads.rs:265-360',
+    paths: ['group', 'rollback'],
+    tags: [{ text: 'MCP', cls: '' }, { text: 're-parent', cls: '' }],
+    pins: ['M6'],
+    desc: 'Groups up to 8 existing top-level threads from the same project under a new or existing parent thread and attaches Finished waits for any still-running children.',
+    writes: ['Validates not closed/blocked/merging/sub-thread', 'Updates parent_task_id via set_parent_task', 'Adds Finished waits or triggers present() immediately'],
+    events: ['TaskCreated (new parent)', 'TaskUpdated (re-parented children)', 'DecisionRequested (if all done)']
+  },
+  {
+    id: 'entry_writers',
+    lane: 1,
+    color: '#f59e0b',
+    title: 'task_run_writers',
+    sub: 'Mixed BuildTeam slices',
+    loc: 'backend/src/coordination/orchestrator/build_teams.rs:180-226',
+    paths: ['writers'],
+    tags: [{ text: 'MCP', cls: '' }, { text: 'writer / neon', cls: '' }],
+    pins: [],
+    desc: 'Used when a mixed-engine BuildTeam lead (different lead & writer engines) delegates independent file slices. Requires committed changes in the parent worktree before spawning.',
+    writes: ['Builds SubthreadSpec(task_class="writer", model_tier="orchestrator_neon")', 'Delegates to subthreads::spawn_subthreads'],
+    events: ['TaskCreated (each writer)', 'TaskUpdated (parent waiting)']
+  },
+  {
+    id: 'entry_followup',
+    lane: 1,
+    color: '#34d399',
+    title: 'POST /spawn-followup',
+    sub: 'Suggested actions · plan/research/run',
+    loc: 'routes.rs:1224-1404 · orchestrator.svelte.ts:1415',
+    paths: ['followup', 'rollback'],
+    tags: [{ text: 'HTTP', cls: '' }, { text: 'seeded prompt', cls: '' }],
+    pins: ['H3'],
+    desc: 'Triggered when the user selects suggested actions on a completed audit/research card. Seeds the new prompt with source artifacts and reserves work_key as <action.work_key> or <source_id>/<action.id>.',
+    writes: ['Resolves FollowupKind (Plan/Research/Run)', 'Creates row, promotes worktree BEFORE announcing', 'Calls discard_unstarted_task on turn-start error'],
+    events: ['TaskCreated', 'TaskDeleted (on rollback)']
+  },
+  {
+    id: 'entry_autofix',
+    lane: 1,
+    color: '#fb7185',
+    title: 'Auto-Fix start_fix_thread',
+    sub: 'Error report · mandatory worktree',
+    loc: 'backend/src/coordination/auto_fix.rs:339-407',
+    paths: ['autofix', 'rollback'],
+    tags: [{ text: 'Internal', cls: '' }, { text: 'complex_fix', cls: '' }],
+    pins: [],
+    desc: 'Automatically opens a fix thread for incoming runtime error reports. Always isolates edits in a dedicated worktree (even when default_use_worktree is false) and attaches optional PNG screenshots.',
+    writes: ['Resolves "main" tier + task_class="complex_fix"', 'Direct promote_task_worktree', 'Saves screenshot attachment; calls discard_unstarted_task on failure'],
+    events: ['TaskCreated', 'TaskDeleted (on rollback)']
+  },
+
+  {
+    id: 'val_guards',
+    lane: 2,
+    color: '#7c86f5',
+    title: 'Validation & Dedupe',
+    sub: 'work_key · blockers · project dir',
+    loc: 'orchestrator.rs:1335-1378 · blockers.rs:64-97',
+    paths: ['spawn', 'followup', 'autofix'],
+    tags: [{ text: 'check_work_key_free', cls: '' }, { text: 'blockers::check', cls: '' }],
+    pins: ['M7'],
+    desc: 'Validates work_key uniqueness across open threads, checks that blocked_by IDs exist and are neither merging nor already settled, and confirms the project folder exists on disk.',
+    writes: ['Read-only pre-flight checks', 'No guard against reply-like titles ("yes", "do this") when work_key is absent (M7)'],
+    events: ['None (returns early error on violation)']
+  },
+  {
+    id: 'val_sub_checks',
+    lane: 2,
+    color: '#a78bfa',
+    title: 'Sub-thread & Team Guards',
+    sub: 'max 8 · same project · clean git',
+    loc: 'subthreads.rs:95-141 · build_teams.rs:180-210',
+    paths: ['subthreads', 'group', 'writers'],
+    tags: [{ text: 'check_can_add', cls: '' }, { text: 'clean worktree', cls: '' }],
+    pins: [],
+    desc: 'Ensures parent is not itself a sub-thread or cancelled, enforces MAX_SUBTHREADS (8) for normal sub-threads, checks same project_id during grouping, and verifies no uncommitted files before spawning writers.',
+    writes: ['Read-only validation; refuses before any DB or git mutation'],
+    events: ['None']
+  },
+  {
+    id: 'route_tier',
+    lane: 2,
+    color: '#34d399',
+    title: 'Model & Tier Resolver',
+    sub: 'task_class → tier → (agent, model)',
+    loc: 'orchestrator.rs:813-842 · bus.rs:660-760',
+    paths: ['spawn', 'subthreads', 'group', 'writers', 'followup', 'autofix'],
+    tags: [{ text: 'sub / main / build', cls: '' }],
+    pins: ['H2', 'H3', 'M6'],
+    desc: 'Maps task_class (query/audit/ops → sub, spec/complex_fix → main, build → orchestrator_neon) to configured agent & model. FollowupKind::Run overrides "ops" to "main" for permission-mode parity (H3). Explicit model without model_tier stores model_tier: None (M6).',
+    writes: ['Computes (agent_id, model, task_class, model_tier)'],
+    events: ['None']
+  },
+  {
+    id: 'route_fallback',
+    lane: 2,
+    color: '#f59e0b',
+    title: 'Provider Limit Fallback',
+    sub: 'effective_choices & thread_target',
+    loc: 'backend/src/coordination/orchestrator/fallback.rs:297-360',
+    paths: ['spawn', 'subthreads', 'writers', 'followup', 'autofix'],
+    tags: [{ text: 'stand-in model', cls: '' }],
+    pins: ['H2'],
+    desc: 'Evaluates exhausted providers and substitutes fallback profiles at creation time (effective_choices) and turn start (thread_target). Currently treats any model string containing "orchestrator" as orchestrator_neon regardless of stored model_tier (H2).',
+    writes: ['Updates preferred_agent_id / preferred_model when switching to stand-in', 'Evicts ACP sessions if agent_id changes'],
+    events: ['TaskUpdated (on mid-turn retarget)']
+  },
+
+  {
+    id: 'wt_early',
+    lane: 3,
+    color: '#f87171',
+    title: 'Early Git Worktree',
+    sub: 'task_spawn creates worktree pre-DB',
+    loc: 'backend/src/mcp/server/orchestrator.rs:1379-1426',
+    paths: ['spawn', 'rollback'],
+    tags: [{ text: 'create_git_worktree', cls: 'danger' }],
+    pins: ['M4', 'M5'],
+    desc: 'In task_spawn, create_git_worktree executes BEFORE resolve_requested_model and store::create_task (unless deferred because blocked_by + repo_default_worktree). Failures afterwards leak the worktree directory.',
+    writes: ['Creates git branch & directory under worktrees/<project>/', 'Never cleaned up if resolve_requested_model or create_task fails (M4)'],
+    events: ['None']
+  },
+  {
+    id: 'db_create',
+    lane: 3,
+    color: '#5e6ad2',
+    title: 'Persist orch_tasks Row',
+    sub: 'store::create_task (status: queued)',
+    loc: 'store.rs · orchestrator.rs:1433 · routes.rs:1354',
+    paths: ['spawn', 'subthreads', 'group', 'writers', 'followup', 'autofix', 'rollback'],
+    tags: [{ text: 'SQLite', cls: '' }, { text: 'TaskCreated', cls: 'emits' }],
+    pins: [],
+    desc: 'Inserts the thread row into SQLite orch_tasks with initial status "queued" (or updates parent_task_id for grouped threads). Announces OrchEvent::TaskCreated once pre-turn prerequisites succeed.',
+    writes: ['INSERT INTO orch_tasks', 'UPDATE orch_tasks SET parent_task_id (task_group)'],
+    events: ['TaskCreated', 'TaskUpdated (task_group re-parent)']
+  },
+  {
+    id: 'wt_promote',
+    lane: 3,
+    color: '#34d399',
+    title: 'Post-Row Worktree Promotion',
+    sub: 'ensure_task_worktree / promote_task_worktree',
+    loc: 'runner.rs · routes.rs:1376 · auto_fix.rs:365 · subthreads.rs:219',
+    paths: ['subthreads', 'group', 'writers', 'followup', 'autofix', 'rollback'],
+    tags: [{ text: 'atomic delete on err', cls: '' }],
+    pins: ['M5'],
+    desc: 'Used by follow-ups, sub-threads, writers, and auto-fix (which bypasses default_use_worktree=false). Runs after row creation and BEFORE TaskCreated is published; if worktree creation fails, the DB row is deleted cleanly.',
+    writes: ['Creates git worktree & updates worktree_path / branch', 'Deletes unannounced row on error'],
+    events: ['None until TaskCreated']
+  },
+  {
+    id: 'waits_hold',
+    lane: 3,
+    color: '#a78bfa',
+    title: 'Waits & Blocked Hold',
+    sub: 'Settled (blocked_by) · Finished (children)',
+    loc: 'blockers.rs:101-162 · subthreads.rs:180-200 · waits.rs',
+    paths: ['spawn', 'subthreads', 'group', 'writers'],
+    tags: [{ text: 'waits::add_waits', cls: '' }, { text: 'hold_prompt', cls: '' }],
+    pins: [],
+    desc: 'Two wait rules in orch_task_waits: Settled (task_spawn with blocked_by stores prompt via hold_prompt and stays queued/on hold) and Finished (parents wait atomically on all spawned/grouped children before any child turn starts).',
+    writes: ['INSERT INTO orch_task_waits (Settled | Finished)', 'store::hold_prompt (for blocked_by)', 'rest_parent → status = paused'],
+    events: ['TaskCreated (blocked)', 'TaskUpdated (parent paused)']
+  },
+
+  {
+    id: 'turn_start',
+    lane: 4,
+    color: '#60a5fa',
+    title: 'runner::start_turn',
+    sub: 'Register run · switch model · status=running',
+    loc: 'backend/src/coordination/orchestrator/runner.rs:1325-1525',
+    paths: ['spawn', 'subthreads', 'writers', 'followup', 'autofix', 'rollback'],
+    tags: [{ text: 'TaskUpdated', cls: 'emits' }, { text: 'ACP evict', cls: '' }],
+    pins: ['H1'],
+    desc: 'Verifies no active blocker/merge, ensures worktree, registers active run + TaskRunGuard, saves user message, applies fallback::thread_target (evicting ACP session if agent changed), updates status to running, and spawns the async turn task.',
+    writes: ['Registers active_tasks entry', 'INSERT user message in orch_task_messages', 'UPDATE orch_tasks SET status="running"'],
+    events: ['TaskUpdated (status: running)']
+  },
+  {
+    id: 'acp_stream',
+    lane: 4,
+    color: '#38bdf8',
+    title: 'ACP Turn & Stream Loop',
+    sub: 'run_turn_with_fallback · throttled progress',
+    loc: 'backend/src/coordination/orchestrator/runner.rs:1526-1710',
+    paths: ['spawn', 'subthreads', 'writers', 'followup', 'autofix'],
+    tags: [{ text: 'TaskProgress', cls: 'emits' }, { text: 'live transcript', cls: '' }],
+    pins: [],
+    desc: 'Streams AcpStreamEvent::Delta, Thought, and ToolCall from the engine. Updates in-memory live_transcripts, detects changed files, persists current_activity on tool calls, and schedules Milestone activity summaries.',
+    writes: ['Updates live_transcripts cache', 'mark_files_changed on edit tools', 'Persists final assistant message on turn end'],
+    events: ['TaskProgress (ephemeral, throttled)', 'TaskActivitySummaryUpdated']
+  },
+  {
+    id: 'mid_turn_mcp',
+    lane: 4,
+    color: '#c084fc',
+    title: 'Worker MCP Hand-backs',
+    sub: 'decision · artifact · block · complete',
+    loc: 'backend/src/mcp/server/orchestrator.rs:1100-1240',
+    paths: ['spawn', 'subthreads', 'writers', 'followup', 'autofix'],
+    tags: [{ text: 'DecisionRequested', cls: 'emits' }, { text: 'ArtifactPublished', cls: 'emits' }],
+    pins: [],
+    desc: 'Workers hand control back mid-turn via roger-task-worker MCP tools: task_request_decision (NeedsDecision), task_publish_artifact, task_block (Paused + Settled waits), or task_complete (Testing / settle). Marks turn handed_back.',
+    writes: ['INSERT orch_decisions / orch_artifacts', 'mark_turn_handed_back', 'UPDATE status (needs_decision | paused | testing)'],
+    events: ['DecisionRequested', 'ArtifactPublished', 'TaskUpdated', 'TaskCompleted']
+  },
+
+  {
+    id: 'bus_hub',
+    lane: 5,
+    color: '#5e6ad2',
+    title: 'bus::publish_event',
+    sub: 'Central 6-way fan-out hub',
+    loc: 'backend/src/coordination/orchestrator/bus.rs:236-290',
+    paths: ['spawn', 'subthreads', 'group', 'writers', 'followup', 'autofix', 'rollback'],
+    tags: [{ text: '22 OrchEvents', cls: 'emits' }],
+    pins: [],
+    desc: 'Single choke point for every Orchestrator event. Persists non-ephemeral events, broadcasts internally, pushes to WebSocket clients, notifies subthreads::on_event, enqueues dispatcher wakeups, and triggers background activity summaries.',
+    writes: ['Routes every OrchEvent to all 6 subscribers deterministically'],
+    events: ['All 22 OrchEvent variants']
+  },
+  {
+    id: 'bus_sqlite_ws',
+    lane: 5,
+    color: '#34d399',
+    title: 'SQLite Log + WebSocket',
+    sub: 'orch_events (17) · WS ServerEvent (22)',
+    loc: 'bus.rs:237-276 · http/ws.rs',
+    paths: ['spawn', 'subthreads', 'group', 'writers', 'followup', 'autofix', 'rollback'],
+    tags: [{ text: 'orch_events', cls: '' }, { text: 'WS push', cls: 'emits' }],
+    pins: [],
+    desc: 'Writes all 17 non-ephemeral events to SQLite orch_events (skipping TaskProgress, TaskActivitySummaryUpdated, PlanReplyUpdated, PlanReplyProgress, McpSetupUpdated), sends to bus_tx, and publishes ServerEvent::OrchestratorEvent over WebSocket.',
+    writes: ['INSERT INTO orch_events (if !is_ephemeral)', 'bus_tx.send + state.events.publish'],
+    events: ['ServerEvent::OrchestratorEvent']
+  },
+  {
+    id: 'bus_sub_wake',
+    lane: 5,
+    color: '#f59e0b',
+    title: 'Sub-thread Hook & Wakeup',
+    sub: 'subthreads::on_event · 2s/6s WakeupQueue',
+    loc: 'bus.rs:277-280 · subthreads.rs:547-562',
+    paths: ['spawn', 'subthreads', 'group', 'writers', 'followup', 'autofix'],
+    tags: [{ text: 'triggers_wakeup', cls: '' }, { text: 'check_soon', cls: '' }],
+    pins: [],
+    desc: 'Calls subthreads::on_event on every event (triggers parent check_soon when a child finishes or decision resolves). Enqueues top-level TaskCompleted / TaskTurnFinished / TaskFailed events into WakeupQueue (bounded 50, 2s debounce, 6s max wait) to wake the Dispatcher chat.',
+    writes: ['Skips wakeup for sub-thread events (parents handle children)', 'Spawns async subthreads::check'],
+    events: ['Triggers build_teams::collect or subthreads::present']
+  },
+  {
+    id: 'bus_summary',
+    lane: 5,
+    color: '#38bdf8',
+    title: 'Activity Summary Scheduler',
+    sub: 'Immediate vs Milestone (max 4 concurrent)',
+    loc: 'bus.rs:242-284 · activity_summary.rs',
+    paths: ['spawn', 'subthreads', 'writers', 'followup', 'autofix'],
+    tags: [{ text: 'Immediate (7)', cls: '' }, { text: 'Milestone (3)', cls: '' }],
+    pins: [],
+    desc: 'Schedules background LLM/deterministic summaries (semaphore cap: 4). Immediate on Completed, TurnFinished, Failed, Cancelled, Decision/Permission/Approval Requested; Milestone on DecisionResolved, ArtifactPublished/Updated, and progress thresholds.',
+    writes: ['Updates cached OrchActivitySummary'],
+    events: ['TaskActivitySummaryUpdated (ephemeral)']
+  },
+
+  {
+    id: 'ui_store',
+    lane: 6,
+    color: '#7c86f5',
+    title: 'Svelte OrchestratorStore',
+    sub: 'handleEvent() → Card Deck & live HUD',
+    loc: 'src/lib/stores/orchestrator.svelte.ts:1833-2090',
+    paths: ['spawn', 'subthreads', 'group', 'writers', 'followup', 'autofix', 'rollback'],
+    tags: [{ text: '$state reducer', cls: '' }, { text: 'Card Deck', cls: '' }],
+    pins: [],
+    desc: 'Applies incoming WebSocket OrchEvents to reactive Svelte 5 state: upserts tasks/decisions/artifacts, updates liveActivity & lastLaunchEcho, links dispatchedTaskIds to pendingReplyTurn, removes deleted tasks, and drives the Card Deck.',
+    writes: ['Updates tasks, decisions, artifacts, liveActivity, pendingReplyTurn', 'Auto-acknowledges merged/closed tasks'],
+    events: ['Reactive UI re-render']
+  },
+  {
+    id: 'settle_end',
+    lane: 6,
+    color: '#34d399',
+    title: 'Settle & Blocker Release',
+    sub: 'settle_finished_task · blockers::settle',
+    loc: 'settle.rs:101-215 · blockers.rs:205-235',
+    paths: ['spawn', 'followup', 'autofix'],
+    tags: [{ text: 'ReadyToShip', cls: '' }, { text: 'Shipping', cls: '' }],
+    pins: [],
+    desc: 'When a turn finishes normally or checks complete, settle_finished_task inspects unmerged changes & queued merges to move the thread to Completed, ReadyToShip, or Shipping (auto-merge). Once merged/closed/cancelled/deleted, blockers::settle releases waiting threads.',
+    writes: ['Transitions status → completed | ready_to_ship | shipping', 'Marks Settled waits done & starts released dependents'],
+    events: ['TaskUpdated', 'TaskTurnFinished', 'TaskMergeCompleted / Blocked']
+  },
+  {
+    id: 'collect_present',
+    lane: 6,
+    color: '#f59e0b',
+    title: 'Parent Collect & Present',
+    sub: 'Merge writers · Show Results Card',
+    loc: 'build_teams.rs:235-268 · subthreads.rs:582-600',
+    paths: ['subthreads', 'group', 'writers'],
+    tags: [{ text: 'continue_task_turn', cls: '' }, { text: 'results card', cls: 'emits' }],
+    pins: [],
+    desc: 'Once all Finished waits clear: for mixed BuildTeam writers, build_teams::collect merges writer branches into the lead branch and resumes the lead; for standard sub-threads, subthreads::present resumes the parent to compare and publish a Results Decision Card.',
+    writes: ['Merges writer branches into parent worktree', 'Starts parent continuation turn via continue_task_turn'],
+    events: ['TaskUpdated', 'DecisionRequested (kind: results)']
+  },
+  {
+    id: 'rollback_discard',
+    lane: 6,
+    color: '#f87171',
+    title: 'Rollback & Cleanup',
+    sub: 'discard_unstarted_task vs task_spawn leak',
+    loc: 'routes.rs:1192-1222 · orchestrator.rs:1491-1504',
+    paths: ['rollback', 'spawn', 'subthreads', 'group', 'followup', 'autofix'],
+    tags: [{ text: 'TaskDeleted', cls: 'emits' }, { text: 'H1 gap', cls: 'danger' }],
+    pins: ['H1'],
+    desc: 'discard_unstarted_task removes the git worktree, cancels and deletes the DB row, publishes TaskDeleted, and calls blockers::settle. Used by spawn-followup, auto-fix, and sub-threads — but MISSING in task_spawn when spawn_task_turn fails (H1).',
+    writes: ['remove_git_worktree + delete_task (most paths)', 'task_spawn ONLY clears work_key → stuck queued row + orphan worktree (H1)'],
+    events: ['TaskDeleted (healthy paths)', 'No delete event on task_spawn failure!']
+  }
+];
+
+const EDGES = [
+  { from: 'entry_spawn', to: 'val_guards', paths: ['spawn', 'rollback'] },
+  { from: 'entry_followup', to: 'val_guards', paths: ['followup', 'rollback'] },
+  { from: 'entry_autofix', to: 'route_tier', paths: ['autofix', 'rollback'] },
+  { from: 'entry_subthreads', to: 'val_sub_checks', paths: ['subthreads', 'rollback'] },
+  { from: 'entry_group', to: 'val_sub_checks', paths: ['group', 'rollback'] },
+  { from: 'entry_writers', to: 'val_sub_checks', paths: ['writers'] },
+
+  { from: 'val_guards', to: 'wt_early', paths: ['spawn', 'rollback'], label: 'pre-DB (M4)', danger: true },
+  { from: 'val_guards', to: 'route_tier', paths: ['followup'] },
+  { from: 'val_sub_checks', to: 'route_tier', paths: ['subthreads', 'group', 'writers'] },
+  { from: 'route_tier', to: 'route_fallback', paths: ['spawn', 'subthreads', 'writers', 'followup', 'autofix'] },
+  { from: 'route_tier', to: 'db_create', paths: ['spawn', 'subthreads', 'group', 'writers', 'followup', 'autofix', 'rollback'] },
+  { from: 'route_fallback', to: 'turn_start', paths: ['spawn', 'subthreads', 'writers', 'followup', 'autofix'] },
+
+  { from: 'wt_early', to: 'db_create', paths: ['spawn', 'rollback'] },
+  { from: 'db_create', to: 'wt_promote', paths: ['subthreads', 'group', 'writers', 'followup', 'autofix', 'rollback'] },
+  { from: 'db_create', to: 'waits_hold', paths: ['spawn', 'subthreads', 'group', 'writers'] },
+  { from: 'wt_promote', to: 'waits_hold', paths: ['subthreads', 'group', 'writers'] },
+  { from: 'db_create', to: 'turn_start', paths: ['spawn', 'rollback'] },
+  { from: 'wt_promote', to: 'turn_start', paths: ['subthreads', 'writers', 'followup', 'autofix', 'rollback'] },
+  { from: 'db_create', to: 'bus_hub', paths: ['spawn', 'subthreads', 'group', 'writers', 'followup', 'autofix'] },
+  { from: 'waits_hold', to: 'bus_hub', paths: ['spawn', 'subthreads', 'group', 'writers'] },
+
+  { from: 'turn_start', to: 'acp_stream', paths: ['spawn', 'subthreads', 'writers', 'followup', 'autofix'] },
+  { from: 'turn_start', to: 'bus_hub', paths: ['spawn', 'subthreads', 'writers', 'followup', 'autofix'] },
+  { from: 'turn_start', to: 'rollback_discard', paths: ['rollback'], label: 'start error', danger: true },
+  { from: 'wt_promote', to: 'rollback_discard', paths: ['rollback'], label: 'wt error', danger: true },
+  { from: 'acp_stream', to: 'mid_turn_mcp', paths: ['spawn', 'subthreads', 'writers', 'followup', 'autofix'] },
+  { from: 'acp_stream', to: 'bus_hub', paths: ['spawn', 'subthreads', 'writers', 'followup', 'autofix'] },
+  { from: 'mid_turn_mcp', to: 'bus_hub', paths: ['spawn', 'subthreads', 'writers', 'followup', 'autofix'] },
+
+  { from: 'bus_hub', to: 'bus_sqlite_ws', paths: ['spawn', 'subthreads', 'group', 'writers', 'followup', 'autofix', 'rollback'] },
+  { from: 'bus_hub', to: 'bus_sub_wake', paths: ['spawn', 'subthreads', 'group', 'writers', 'followup', 'autofix'] },
+  { from: 'bus_hub', to: 'bus_summary', paths: ['spawn', 'subthreads', 'writers', 'followup', 'autofix'] },
+
+  { from: 'bus_sqlite_ws', to: 'ui_store', paths: ['spawn', 'subthreads', 'group', 'writers', 'followup', 'autofix', 'rollback'] },
+  { from: 'bus_summary', to: 'ui_store', paths: ['spawn', 'subthreads', 'writers', 'followup', 'autofix'] },
+  { from: 'bus_sub_wake', to: 'collect_present', paths: ['subthreads', 'group', 'writers'] },
+  { from: 'mid_turn_mcp', to: 'settle_end', paths: ['spawn', 'followup', 'autofix'] },
+  { from: 'acp_stream', to: 'settle_end', paths: ['spawn', 'followup', 'autofix'] },
+  { from: 'settle_end', to: 'bus_hub', paths: ['spawn', 'followup', 'autofix'] },
+  { from: 'rollback_discard', to: 'bus_hub', paths: ['rollback'], label: 'TaskDeleted', danger: true }
+];
+
+const SCENARIOS = [
+  {
+    id: 'spawn_happy',
+    name: '1. Dispatcher task_spawn (Happy Path)',
+    path: 'spawn',
+    steps: [
+      {
+        node: 'entry_spawn',
+        edgeFrom: null,
+        status: 'queued',
+        heading: 'Dispatcher invokes MCP task_spawn',
+        desc: 'Roger Orchestrator chat calls task_spawn with title, goal, prompt, project_id, and optional work_key / task_class.',
+        envelope: 'MCP tool: task_spawn {\n  "title": "Build event flow HTML",\n  "task_class": "spec",\n  "project_id": "proj_roger"\n}'
+      },
+      {
+        node: 'val_guards',
+        edgeFrom: 'entry_spawn',
+        status: 'queued',
+        heading: 'Pre-flight validation & dedupe',
+        desc: 'Checks work_key uniqueness (if provided), verifies project folder exists on disk, and inspects default_use_worktree.',
+        envelope: 'check_work_key_free() -> Ok\nrequire_project_folder() -> Ok\nrepo_default_worktree = true'
+      },
+      {
+        node: 'wt_early',
+        edgeFrom: 'val_guards',
+        status: 'queued',
+        heading: 'Worktree created before model/DB (Audit M4)',
+        desc: 'task_spawn calls git_diff::create_git_worktree immediately, creating branch clankers/<slug> before model validation runs.',
+        envelope: 'git_diff::create_git_worktree(\n  base="main",\n  hint="Build event flow HTML"\n) -> worktrees/roger/build-event-flow-html'
+      },
+      {
+        node: 'route_tier',
+        edgeFrom: 'wt_early',
+        status: 'queued',
+        heading: 'Resolve model & tier (Audit H2 watchpoint)',
+        desc: 'resolve_tier_for_task_class("spec") maps to "main", resolving configured agent/model via fallback::effective_choices.',
+        envelope: 'resolve_requested_model() -> {\n  agent_id: "claude",\n  model: "opus-high",\n  task_class: "spec", model_tier: "main"\n}'
+      },
+      {
+        node: 'db_create',
+        edgeFrom: 'route_tier',
+        status: 'queued',
+        heading: 'Persist row & publish TaskCreated',
+        desc: 'store::create_task inserts the orch_tasks row with status "queued", then publishes OrchEvent::TaskCreated to the bus.',
+        envelope: 'OrchEvent::TaskCreated {\n  task: { id: "otask_...", status: "queued",\n          worktree_path: ".../build-event-flow" }\n}'
+      },
+      {
+        node: 'turn_start',
+        edgeFrom: 'db_create',
+        status: 'running',
+        heading: 'runner::start_turn transitions thread to running',
+        desc: 'Registers active run + TaskRunGuard, saves the user prompt, evaluates fallback::thread_target, and emits TaskUpdated(running).',
+        envelope: 'OrchEvent::TaskUpdated {\n  task: { id: "otask_...", status: "running",\n          current_activity: "Starting…" }\n}'
+      },
+      {
+        node: 'acp_stream',
+        edgeFrom: 'turn_start',
+        status: 'running',
+        heading: 'ACP streams deltas, thoughts & tool calls',
+        desc: 'run_turn_with_fallback streams AcpStreamEvent items into live_transcripts and emits throttled ephemeral TaskProgress events.',
+        envelope: 'OrchEvent::TaskProgress (ephemeral) {\n  task_id: "otask_...",\n  activity: "Reading orchestrator.rs",\n  delta_preview: "..."\n}'
+      },
+      {
+        node: 'bus_sqlite_ws',
+        edgeFrom: 'bus_hub',
+        status: 'running',
+        heading: 'publish_event fans out to SQLite, WS, Summaries & Wakeup',
+        desc: 'Non-ephemeral events append to orch_events; every event pushes over WebSocket as ServerEvent::OrchestratorEvent.',
+        envelope: 'bus::publish_event():\n  1. orch_events (if !ephemeral)\n  2. bus_tx.send()\n  3. WS ServerEvent::OrchestratorEvent\n  4. subthreads::on_event / WakeupQueue / Summary'
+      },
+      {
+        node: 'ui_store',
+        edgeFrom: 'bus_sqlite_ws',
+        status: 'ready_to_ship',
+        heading: 'Svelte store updates Card Deck & settles thread',
+        desc: 'OrchestratorStore.handleEvent updates reactive tasks, liveActivity, and pendingReplyTurn; upon completion settle_finished_task moves unmerged code to ready_to_ship.',
+        envelope: 'OrchestratorStore.handleEvent("task_completed") ->\n  tasks upserted, liveActivity cleared,\n  Review Card appears in Card Deck'
+      }
+    ]
+  },
+  {
+    id: 'spawn_fail',
+    name: '2. ⚠ task_spawn Turn-Start Failure (Audit H1 + M4)',
+    path: 'rollback',
+    steps: [
+      {
+        node: 'entry_spawn',
+        edgeFrom: null,
+        status: 'queued',
+        heading: 'Dispatcher calls task_spawn',
+        desc: 'A normal task_spawn request arrives with a valid project_id and work_key.',
+        envelope: 'MCP tool: task_spawn {\n  "title": "Fix checkout race",\n  "work_key": "ENG-412",\n  "project_id": "proj_roger"\n}'
+      },
+      {
+        node: 'wt_early',
+        edgeFrom: 'val_guards',
+        status: 'queued',
+        heading: 'Worktree created on disk BEFORE validation (Bug M4)',
+        desc: 'create_git_worktree creates a new directory & branch on disk before model validation or DB insert. If model resolution fails here, the directory is orphaned immediately.',
+        envelope: 'git worktree add .../worktrees/roger/fix-checkout-race\n// Not yet tracked in orch_tasks!'
+      },
+      {
+        node: 'db_create',
+        edgeFrom: 'wt_early',
+        status: 'queued',
+        heading: 'Row inserted & TaskCreated broadcast',
+        desc: 'orch_tasks row is saved with status "queued" and TaskCreated is pushed to the UI.',
+        envelope: 'OrchEvent::TaskCreated {\n  task: { id: "otask_dead", status: "queued",\n          work_key: "ENG-412" }\n}'
+      },
+      {
+        node: 'turn_start',
+        edgeFrom: 'db_create',
+        status: 'queued',
+        heading: 'spawn_task_turn returns Err(...)',
+        desc: 'Turn startup fails (e.g. active lock, invalid prompt, or runtime error) before status can move to running.',
+        envelope: 'spawn_task_turn() -> Err("Failed to start ACP turn")'
+      },
+      {
+        node: 'rollback_discard',
+        edgeFrom: 'turn_start',
+        status: 'queued',
+        heading: 'BUG H1: task_spawn skips discard_unstarted_task',
+        desc: 'Instead of calling discard_unstarted_task (like spawn-followup, auto-fix, and sub-threads), task_spawn only runs store::clear_work_key and returns started: false.',
+        envelope: '// orchestrator.rs:1491-1504\nstore::clear_work_key(&db, &task.id)?;\nreturn Ok({ task, started: false, start_error })\n// LEAKED: queued row + git worktree on disk!'
+      },
+      {
+        node: 'ui_store',
+        edgeFrom: 'bus_sqlite_ws',
+        status: 'queued',
+        heading: 'User sees dead queued card & orphan worktree',
+        desc: 'Because TaskDeleted is never published and remove_git_worktree is never called, the UI keeps a stuck queued thread and worktrees/ grows (contributing to M5 drift).',
+        envelope: 'UI state: task remains status="queued"\nDisk: worktrees/roger/fix-checkout-race orphaned'
+      }
+    ]
+  },
+  {
+    id: 'followup_run',
+    name: '3. Suggested Action Follow-up (Run mismatch H3 & Safe Rollback)',
+    path: 'followup',
+    steps: [
+      {
+        node: 'entry_followup',
+        edgeFrom: null,
+        status: 'queued',
+        heading: 'User ticks a "run" suggested action on Review Card',
+        desc: 'Frontend posts to POST /api/orchestrator/tasks/:id/spawn-followup with action_id and sibling_titles.',
+        envelope: 'POST /api/orchestrator/tasks/otask_audit/spawn-followup\n{ "action_id": "act_push", "kind": "run" }'
+      },
+      {
+        node: 'route_tier',
+        edgeFrom: 'val_guards',
+        status: 'queued',
+        heading: 'Routing mismatch (Audit H3)',
+        desc: 'FollowupKind::Run stamps task_class: "ops" (which bus.rs maps to "sub"), yet api_spawn_followup_task intentionally routes it to "main" for permission-mode parity.',
+        envelope: 'task_class: "ops" (bus table says "sub")\nmodel_tier: "main" (routes.rs override)\nwork_key: "otask_audit/act_push"'
+      },
+      {
+        node: 'db_create',
+        edgeFrom: 'route_tier',
+        status: 'queued',
+        heading: 'Create DB row (not yet announced)',
+        desc: 'store::create_task inserts the row silently before promoting the worktree so a worktree error never flickers on screen.',
+        envelope: 'INSERT INTO orch_tasks (status="queued", task_class="ops", model_tier="main")'
+      },
+      {
+        node: 'wt_promote',
+        edgeFrom: 'db_create',
+        status: 'queued',
+        heading: 'ensure_task_worktree before TaskCreated',
+        desc: 'Promotes worktree first; if this fails, store::delete_task removes the unannounced row and returns HTTP 409.',
+        envelope: 'ensure_task_worktree() -> Ok(promoted)\nThen publish OrchEvent::TaskCreated'
+      },
+      {
+        node: 'turn_start',
+        edgeFrom: 'wt_promote',
+        status: 'running',
+        heading: 'Start turn (or atomic discard_unstarted_task)',
+        desc: 'Calls spawn_task_turn_with_attachments with seeded audit artifacts + RUN_DIRECTLY_NOTE. If turn start fails, discard_unstarted_task cleanly removes worktree + row and emits TaskDeleted.',
+        envelope: 'On Ok -> status="running" (TaskUpdated)\nOn Err -> discard_unstarted_task() -> TaskDeleted'
+      }
+    ]
+  },
+  {
+    id: 'subthreads_flow',
+    name: '4. Sub-threads Fan-Out & Parent Results Card',
+    path: 'subthreads',
+    steps: [
+      {
+        node: 'entry_subthreads',
+        edgeFrom: null,
+        status: 'queued',
+        heading: 'task_spawn_subthreads creates parent + children',
+        desc: 'Spawns 1–8 independent sub-threads (e.g., design variants). New parent currently omits task_class (Audit M6).',
+        envelope: 'MCP tool: task_spawn_subthreads {\n  "title": "Stats redesign mocks",\n  "items": [ { title: "Variant A" }, { title: "Variant B" } ]\n}'
+      },
+      {
+        node: 'val_sub_checks',
+        edgeFrom: 'entry_subthreads',
+        status: 'queued',
+        heading: 'Validate limit (<=8) & project folder',
+        desc: 'check_can_add refuses nested sub-threads, active writers, cancelled parents, or >8 open sub-threads before any mutation.',
+        envelope: 'check_can_add(open=0, requested=2, max=8) -> Ok'
+      },
+      {
+        node: 'waits_hold',
+        edgeFrom: 'wt_promote',
+        status: 'paused',
+        heading: 'Atomic creation + Finished waits before turn start',
+        desc: 'Creates every child row, promotes each worktree, and writes Finished waits BEFORE starting the first child turn so an early finisher cannot race the parent.',
+        envelope: 'waits::add_waits(parent, [sub_a, sub_b], Finished)\nParent -> rest_parent() -> status="paused" ("Waiting for 2 sub-threads")'
+      },
+      {
+        node: 'turn_start',
+        edgeFrom: 'wt_promote',
+        status: 'running',
+        heading: 'Each sub-thread starts its own turn',
+        desc: 'If one child fails to start, start_subthread marks that child failed (and publishes TaskUpdated) while siblings keep running.',
+        envelope: 'For each child: spawn_task_turn()\nSub-thread events do NOT trigger Dispatcher wakeup'
+      },
+      {
+        node: 'bus_sub_wake',
+        edgeFrom: 'bus_hub',
+        status: 'paused',
+        heading: 'subthreads::on_event detects last child finished',
+        desc: 'When each child emits TaskUpdated with a finished status, subthreads::on_event schedules check_soon(parent_id). Once all Finished waits clear, it calls present().',
+        envelope: 'subthreads::on_event(TaskUpdated[sub_b=completed])\n-> waits::release_if_all_done() == true'
+      },
+      {
+        node: 'collect_present',
+        edgeFrom: 'bus_sub_wake',
+        status: 'needs_decision',
+        heading: 'Parent compares results & shows Results Card',
+        desc: 'subthreads::present starts a continuation turn on the parent, which summarizes all variants and calls task_request_decision(kind: "results").',
+        envelope: 'OrchEvent::DecisionRequested {\n  decision: { kind: "results", options: [sub_a, sub_b] }\n}'
+      }
+    ]
+  },
+  {
+    id: 'writers_flow',
+    name: '5. Mixed Build-Team Writers & Branch Merge Collect',
+    path: 'writers',
+    steps: [
+      {
+        node: 'entry_writers',
+        edgeFrom: null,
+        status: 'running',
+        heading: 'Mixed BuildTeam lead calls task_run_writers',
+        desc: 'Lead engine cannot run the writer model directly, so Roger spawns each slice as a writer sub-thread on its own branch.',
+        envelope: 'MCP tool: task_run_writers {\n  "items": [ { title: "Backend slice" }, { title: "UI slice" } ]\n}'
+      },
+      {
+        node: 'val_sub_checks',
+        edgeFrom: 'entry_writers',
+        status: 'running',
+        heading: 'Verify mixed BuildTeam & clean committed worktree',
+        desc: 'Refuses if parent has uncommitted files ("Commit your changes first, writers start from your branch") or open non-writer sub-threads.',
+        envelope: 'BuildTeam::is_mixed() == true\nworktree_has_uncommitted_files() == false'
+      },
+      {
+        node: 'waits_hold',
+        edgeFrom: 'wt_promote',
+        status: 'paused',
+        heading: 'Writers spawned with task_class="writer", tier="orchestrator_neon"',
+        desc: 'Delegates to subthreads::spawn_subthreads (no 8-child cap for writers), creates Finished waits, and rests lead to paused ("Waiting for 2 writers").',
+        envelope: 'SubthreadSpec { task_class: "writer", model_tier: "orchestrator_neon" }\nLead ends turn and waits'
+      },
+      {
+        node: 'bus_sub_wake',
+        edgeFrom: 'bus_hub',
+        status: 'paused',
+        heading: 'All writers finish → subthreads::check routes to build_teams::collect',
+        desc: 'When the final writer finishes, subthreads::check sees has_writers==true and hands off to build_teams::collect instead of showing a Results Card.',
+        envelope: 'build_teams::has_writers(open) == true\n-> build_teams::collect(state, parent_id)'
+      },
+      {
+        node: 'collect_present',
+        edgeFrom: 'bus_sub_wake',
+        status: 'running',
+        heading: 'Merge writer branches into lead & resume lead turn',
+        desc: 'Claims active_merge lock, merges every writer branch into the parent worktree (or reports conflicts), and calls continue_task_turn to resume the lead for audit & checks.',
+        envelope: 'merge_writers() -> merged 2 branches\ncontinue_task_turn(parent_id, audit_prompt) -> status="running"'
+      }
+    ]
+  },
+  {
+    id: 'blocked_flow',
+    name: '6. Blocked Thread Hold & Blocker-Settle Release',
+    path: 'spawn',
+    steps: [
+      {
+        node: 'entry_spawn',
+        edgeFrom: null,
+        status: 'queued',
+        heading: 'task_spawn called with blocked_by=[...]',
+        desc: 'Dispatcher creates a thread that must wait until one or more open threads are merged, closed, cancelled, or discarded.',
+        envelope: 'MCP tool: task_spawn {\n  "title": "Follow-up refactor",\n  "blocked_by": ["otask_prereq"],\n  "block_note": "Wait for schema migration"\n}'
+      },
+      {
+        node: 'val_guards',
+        edgeFrom: 'entry_spawn',
+        status: 'queued',
+        heading: 'blockers::check validates blocker threads',
+        desc: 'Rejects blockers that are currently merging or already settled before creating anything. Defers worktree creation when repo_default_worktree is true so the new branch includes merged blocker commits.',
+        envelope: 'blockers::check(["otask_prereq"]) -> Ok\nworktree deferred until release!'
+      },
+      {
+        node: 'waits_hold',
+        edgeFrom: 'db_create',
+        status: 'queued',
+        heading: 'Prompt held & Settled wait recorded',
+        desc: 'store::hold_prompt saves the initial prompt; blockers::block adds Settled waits and publishes TaskCreated with blocked=true (no turn started).',
+        envelope: 'store::hold_prompt(id, prompt)\nwaits::add_waits(id, ["otask_prereq"], Settled)\nOrchEvent::TaskCreated { blocked: true }'
+      },
+      {
+        node: 'settle_end',
+        edgeFrom: 'mid_turn_mcp',
+        status: 'running',
+        heading: 'Blocker merges → blockers::settle releases dependent',
+        desc: 'When otask_prereq is merged/closed/cancelled/deleted, blockers::settle marks its Settled wait done, calls release(), creates the fresh worktree from updated main, and starts the held prompt.',
+        envelope: 'blockers::settle("otask_prereq")\n-> release(dependent) -> ensure_task_worktree() -> start_turn()'
+      }
+    ]
+  },
+  {
+    id: 'autofix_flow',
+    name: '7. Auto-Fix Error Report Thread',
+    path: 'autofix',
+    steps: [
+      {
+        node: 'entry_autofix',
+        edgeFrom: null,
+        status: 'queued',
+        heading: 'Runtime error report triggers start_fix_thread',
+        desc: 'Backend auto-fix coordinator deduplicates by work_key and initiates an isolated fix thread for the affected repository.',
+        envelope: 'auto_fix::start_fix_thread {\n  title: "Fix: Error invoking perf:sample",\n  task_class: "complex_fix", model_tier: "main"\n}'
+      },
+      {
+        node: 'wt_promote',
+        edgeFrom: 'db_create',
+        status: 'queued',
+        heading: 'Mandatory promote_task_worktree',
+        desc: 'Promotes a worktree directly (ignoring project default_use_worktree=false) so an unrequested fix thread never edits the primary checkout. Deletes DB row if promotion fails.',
+        envelope: 'promote_task_worktree(id) -> worktrees/roger/fix-perf-sample\nOrchEvent::TaskCreated'
+      },
+      {
+        node: 'turn_start',
+        edgeFrom: 'wt_promote',
+        status: 'running',
+        heading: 'Attach optional screenshot & start turn',
+        desc: 'Validates PNG magic/size, builds prompt with git HEAD + uncommitted files, and launches spawn_task_turn_with_attachments (calling discard_unstarted_task on failure).',
+        envelope: 'spawn_task_turn_with_attachments(prompt, [screenshot.png])\nOrchEvent::TaskUpdated { status: "running" }'
+      },
+      {
+        node: 'ui_store',
+        edgeFrom: 'bus_sqlite_ws',
+        status: 'running',
+        heading: 'UI tracks thread without hijacking launcher echo',
+        desc: 'OrchestratorStore.handleEvent checks isAutoFixTask(ev.task) so auto-fix threads appear in the thread list without overwriting lastLaunchEcho or pendingReplyTurn.',
+        envelope: 'if (isAutoFixTask(ev.task)) break; // keeps launcher reply clean'
+      }
+    ]
+  }
+];
+
+const EVENTS_MATRIX = [
+  { kind: 'task_created', persisted: true, wakeup: false, summary: 'None', subthread: '—', ui: 'Upserts task at top, unacknowledges; sets lastLaunchEcho & pendingReplyTurn.dispatchedTaskIds (unless auto-fix or sub-thread).' },
+  { kind: 'task_updated', persisted: true, wakeup: false, summary: 'None', subthread: 'Child finished or parent paused → check_soon()', ui: 'Upserts task; auto-acknowledges if closed/merging; clears liveActivity on terminal/paused/ready_to_ship states.' },
+  { kind: 'task_progress', persisted: false, wakeup: false, summary: 'Milestone (in runner)', subthread: '—', ui: 'Updates liveActivity[task_id] (activity, toolCalls, delta_preview) and task.current_activity.' },
+  { kind: 'task_turn_finished', persisted: true, wakeup: true, summary: 'Immediate', subthread: '—', ui: 'Updates latest_summary, clears live activity preview/status; refreshes activity modal if open.' },
+  { kind: 'task_completed', persisted: true, wakeup: true, summary: 'Immediate', subthread: '—', ui: 'Upserts returned artifacts, unacknowledges (if not merging), updates summary, clears liveActivity.' },
+  { kind: 'task_failed', persisted: true, wakeup: true, summary: 'Immediate', subthread: '—', ui: 'Sets status="failed", records error, clears current_activity & liveActivity.' },
+  { kind: 'task_cancelled', persisted: true, wakeup: false, summary: 'Immediate', subthread: '—', ui: 'Sets status="cancelled", clears current_activity & liveActivity.' },
+  { kind: 'task_deleted', persisted: true, wakeup: false, summary: 'None', subthread: '—', ui: 'Calls removeTask(id): purges task, decisions, artifacts, plan replies, permissions, approvals, and modals.' },
+  { kind: 'decision_requested', persisted: true, wakeup: false, summary: 'Immediate', subthread: '—', ui: 'Prepends decision, carries over plan draft, links inline artifacts, sets task status="needs_decision".' },
+  { kind: 'decision_resolved', persisted: true, wakeup: false, summary: 'Milestone', subthread: 'check_soon(decision.task_id)', ui: 'Upserts resolved decision record.' },
+  { kind: 'artifact_published', persisted: true, wakeup: false, summary: 'Milestone', subthread: '—', ui: 'Upserts artifact; attaches to pendingReplyTurn if by_roger=true.' },
+  { kind: 'artifact_updated', persisted: true, wakeup: false, summary: 'Milestone', subthread: '—', ui: 'Upserts revised artifact version; attaches to pendingReplyTurn if by_roger=true.' },
+  { kind: 'permission_requested', persisted: true, wakeup: false, summary: 'Immediate', subthread: '—', ui: 'Upserts pending permission card in Card Deck.' },
+  { kind: 'permission_resolved', persisted: true, wakeup: false, summary: 'None', subthread: '—', ui: 'Removes resolved permission from pendingPermissions.' },
+  { kind: 'approval_requested', persisted: true, wakeup: false, summary: 'Immediate', subthread: '—', ui: 'Upserts pending approval card in Card Deck.' },
+  { kind: 'approval_resolved', persisted: true, wakeup: false, summary: 'None', subthread: '—', ui: 'Removes resolved approval from pendingApprovals.' },
+  { kind: 'task_activity_summary_updated', persisted: false, wakeup: false, summary: 'None', subthread: '—', ui: 'Stores cached OrchActivitySummary for Activity inspector & clears error.' },
+  { kind: 'task_merge_completed', persisted: true, wakeup: false, summary: 'None', subthread: '—', ui: 'Increments completedMerges, sets status="completed", clears worktree_path, records merged_at or merge_push_error.' },
+  { kind: 'task_merge_blocked', persisted: true, wakeup: false, summary: 'None', subthread: '—', ui: 'Restores ready_to_ship, stores merge_blocker, clears merge_queued & unacknowledges task.' },
+  { kind: 'plan_reply_updated', persisted: false, wakeup: false, summary: 'None', subthread: '—', ui: 'Upserts inline Plan Reply thread, flushes queued feedback, advances reply view if closed.' },
+  { kind: 'plan_reply_progress', persisted: false, wakeup: false, summary: 'None', subthread: '—', ui: 'Streams live activity/preview inside active Plan Reply card.' },
+  { kind: 'mcp_setup_updated', persisted: false, wakeup: false, summary: 'None', subthread: '—', ui: 'Upserts or removes MCP Setup card and focuses newly opened setup.' }
+];
+
+const state = {
+  tab: 'flow',
+  pathFilter: 'all',
+  showPins: true,
+  selectedNodeId: 'bus_hub',
+  selectedFindingId: null,
+  simScenarioId: SCENARIOS[0].id,
+  simIndex: -1,
+  simTimer: null,
+  matrixFilter: 'all',
+  matrixQuery: '',
+  auditFilter: 'all'
+};
+
+const nodeById = Object.fromEntries(NODES.map(n => [n.id, n]));
+const findingById = Object.fromEntries(FINDINGS.map(f => [f.id, f]));
+const pathById = Object.fromEntries(PATHS.map(p => [p.id, p]));
+const scenarioById = Object.fromEntries(SCENARIOS.map(s => [s.id, s]));
+
+function el(tag, attrs = {}, children = []) {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === 'class') node.className = v;
+    else if (k === 'style') node.setAttribute('style', v);
+    else if (k.startsWith('on') && typeof v === 'function') node.addEventListener(k.slice(2), v);
+    else if (v !== null && v !== undefined) node.setAttribute(k, String(v));
+  }
+  for (const child of Array.isArray(children) ? children : [children]) {
+    if (child === null || child === undefined) continue;
+    node.append(typeof child === 'string' ? document.createTextNode(child) : child);
+  }
+  return node;
+}
+
+function renderPathFilters() {
+  const wrap = document.getElementById('path-filters');
+  wrap.innerHTML = '';
+  wrap.append(el('span', { class: 'toolbar-label' }, 'Path Filter'));
+  for (const p of PATHS) {
+    wrap.append(
+      el('button', {
+        type: 'button',
+        class: 'path-pill',
+        style: `--pill-c:${p.color}`,
+        'aria-pressed': state.pathFilter === p.id ? 'true' : 'false',
+        onclick: () => {
+          stopSim();
+          state.simIndex = -1;
+          state.pathFilter = p.id;
+          syncFlowView();
+        }
+      }, [el('span', { class: 'dot' }), p.label])
+    );
+  }
+}
+
+function renderSimOptions() {
+  const sel = document.getElementById('sim-select');
+  sel.innerHTML = '';
+  for (const sc of SCENARIOS) {
+    sel.append(el('option', { value: sc.id }, sc.name));
+  }
+  sel.value = state.simScenarioId;
+  sel.onchange = () => {
+    stopSim();
+    state.simScenarioId = sel.value;
+    state.simIndex = 0;
+    state.pathFilter = scenarioById[sel.value].path;
+    applySimStep();
+  };
+}
+
+function renderLanes() {
+  const grid = document.getElementById('lanes-grid');
+  grid.innerHTML = '';
+  for (const lane of LANES) {
+    const laneEl = el('div', { class: 'lane' }, [
+      el('div', { class: 'lane-head' }, [
+        el('span', { class: 'name' }, lane.title),
+        el('span', { class: 'idx' }, `0${lane.id}`)
+      ])
+    ]);
+    for (const n of NODES.filter(item => item.lane === lane.id)) {
+      const btn = el('button', {
+        type: 'button',
+        class: 'node',
+        id: `node-${n.id}`,
+        style: `--node-c:${n.color}`,
+        onclick: () => {
+          state.selectedNodeId = n.id;
+          state.selectedFindingId = null;
+          syncFlowView();
+        }
+      }, [
+        el('div', { class: 'node-title' }, n.title),
+        el('div', { class: 'node-sub' }, n.sub),
+        el('div', { class: 'node-tags' }, n.tags.map(t => el('span', { class: `ev-tag ${t.cls}` }, t.text)))
+      ]);
+      if (n.pins.length > 0) {
+        const pinRow = el('div', { class: 'pin-row' }, n.pins.map(pid => {
+          const f = findingById[pid];
+          return el('span', {
+            class: `pin ${f.severity}`,
+            title: `${f.id}: ${f.title}`,
+            role: 'button',
+            tabindex: '0',
+            onclick: (ev) => {
+              ev.stopPropagation();
+              state.selectedNodeId = n.id;
+              state.selectedFindingId = pid;
+              syncFlowView();
+            },
+            onkeydown: (ev) => {
+              if (ev.key === 'Enter' || ev.key === ' ') {
+                ev.preventDefault();
+                ev.stopPropagation();
+                state.selectedNodeId = n.id;
+                state.selectedFindingId = pid;
+                syncFlowView();
+              }
+            }
+          }, pid);
+        }));
+        btn.append(pinRow);
+      }
+      laneEl.append(btn);
+    }
+    grid.append(laneEl);
+  }
+}
+
+function activeScenario() {
+  return scenarioById[state.simScenarioId] || SCENARIOS[0];
+}
+
+function drawEdges() {
+  const stage = document.getElementById('diagram-stage');
+  const svg = document.getElementById('edges-svg');
+  const labelsSvg = document.getElementById('labels-svg');
+  const rect = stage.getBoundingClientRect();
+  if (!rect.width || !rect.height) return;
+  svg.setAttribute('viewBox', `0 0 ${rect.width} ${rect.height}`);
+  labelsSvg.setAttribute('viewBox', `0 0 ${rect.width} ${rect.height}`);
+  svg.innerHTML = '';
+  labelsSvg.innerHTML = '';
+
+  const defs = document.createElementNS('http://www.w3.org/2000/svg', 'defs');
+  const markerSpecs = [
+    { id: 'arr-base', color: getComputedStyle(document.documentElement).getPropertyValue('--edge-base').trim() || '#555' },
+    { id: 'arr-dim', color: getComputedStyle(document.documentElement).getPropertyValue('--edge-dim').trim() || '#333' },
+    { id: 'arr-danger', color: '#f87171' },
+    { id: 'arr-active', color: pathById[state.pathFilter]?.color || '#5e6ad2' }
+  ];
+  for (const m of markerSpecs) {
+    const marker = document.createElementNS('http://www.w3.org/2000/svg', 'marker');
+    marker.setAttribute('id', m.id);
+    marker.setAttribute('viewBox', '0 0 10 10');
+    marker.setAttribute('refX', '8');
+    marker.setAttribute('refY', '5');
+    marker.setAttribute('markerWidth', '5.5');
+    marker.setAttribute('markerHeight', '5.5');
+    marker.setAttribute('orient', 'auto-start-reverse');
+    const poly = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    poly.setAttribute('d', 'M 0 1.5 L 8.5 5 L 0 8.5 z');
+    poly.setAttribute('fill', m.color);
+    marker.append(poly);
+    defs.append(marker);
+  }
+  svg.append(defs);
+
+  const sc = activeScenario();
+  const simStep = state.simIndex >= 0 ? sc.steps[state.simIndex] : null;
+  const activeColor = pathById[state.pathFilter]?.color || '#5e6ad2';
+
+  for (const e of EDGES) {
+    const fromEl = document.getElementById(`node-${e.from}`);
+    const toEl = document.getElementById(`node-${e.to}`);
+    if (!fromEl || !toEl) continue;
+
+    const r1 = fromEl.getBoundingClientRect();
+    const r2 = toEl.getBoundingClientRect();
+    const x1 = r1.right - rect.left;
+    const y1 = r1.top + r1.height / 2 - rect.top;
+    const x2 = r2.left - rect.left;
+    const y2 = r2.top + r2.height / 2 - rect.top;
+
+    let d;
+    let lx = (x1 + x2) / 2;
+    let ly = (y1 + y2) / 2;
+    if (Math.abs(r1.left - r2.left) < 12) {
+      const gapY = r2.top - r1.bottom;
+      if (gapY > 0 && gapY < 28) {
+        const cx = r1.left + r1.width / 2 - rect.left;
+        const startY = r1.bottom - rect.top;
+        const endY = r2.top - rect.top;
+        d = `M ${cx} ${startY} L ${cx} ${endY}`;
+        lx = cx;
+        ly = (startY + endY) / 2;
+      } else {
+        const gx = r1.left - rect.left;
+        const bow = gx - 13;
+        d = `M ${gx} ${y1} C ${bow} ${y1}, ${bow} ${y2}, ${gx} ${y2}`;
+        lx = bow;
+        ly = (y1 + y2) / 2;
+      }
+    } else if (x2 >= x1 - 4) {
+      const dx = Math.max(16, (x2 - x1) * 0.48);
+      d = `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
+    } else {
+      const sx = r1.left + r1.width / 2 - rect.left;
+      const sy = r1.bottom - rect.top;
+      const tx = r2.left + r2.width / 2 - rect.left;
+      const ty = r2.bottom - rect.top;
+      const bendY = Math.max(sy, ty) + 18;
+      d = `M ${sx} ${sy} C ${sx} ${bendY}, ${tx} ${bendY}, ${tx} ${ty}`;
+      lx = (sx + tx) / 2;
+      ly = bendY - 4;
+    }
+
+    const matchesFilter = state.pathFilter === 'all' || e.paths.includes(state.pathFilter);
+    const isSimPulse = Boolean(simStep && simStep.edgeFrom === e.from && simStep.node === e.to);
+    const touchesSelected = state.selectedNodeId && (e.from === state.selectedNodeId || e.to === state.selectedNodeId);
+
+    const pathEl = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    pathEl.setAttribute('d', d);
+    let cls = 'edge-path';
+    if (e.danger) cls += ' dashed';
+    if (isSimPulse) {
+      cls += ' active sim-pulse';
+      pathEl.style.stroke = e.danger ? '#f87171' : activeColor;
+      pathEl.setAttribute('marker-end', e.danger ? 'url(#arr-danger)' : 'url(#arr-active)');
+    } else if (!matchesFilter) {
+      cls += ' dim';
+      pathEl.setAttribute('marker-end', 'url(#arr-dim)');
+    } else if (state.pathFilter !== 'all' || touchesSelected) {
+      cls += ' active';
+      pathEl.style.stroke = e.danger ? '#f87171' : activeColor;
+      pathEl.setAttribute('marker-end', e.danger ? 'url(#arr-danger)' : 'url(#arr-active)');
+    } else {
+      pathEl.style.stroke = e.danger ? 'rgba(248,113,113,.55)' : '';
+      pathEl.setAttribute('marker-end', e.danger ? 'url(#arr-danger)' : 'url(#arr-base)');
+    }
+    pathEl.setAttribute('class', cls);
+    svg.append(pathEl);
+
+    const showLabel = e.label && (isSimPulse || (state.pathFilter !== 'all' && matchesFilter));
+    if (showLabel) {
+      const w = e.label.length * 5.8 + 10;
+      const bg = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+      bg.setAttribute('x', lx - w / 2);
+      bg.setAttribute('y', ly - 8);
+      bg.setAttribute('width', w);
+      bg.setAttribute('height', 16);
+      bg.setAttribute('rx', 4);
+      bg.setAttribute('class', 'edge-label-bg');
+      const txt = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+      txt.setAttribute('x', lx);
+      txt.setAttribute('y', ly);
+      txt.setAttribute('class', 'edge-label-text');
+      txt.textContent = e.label;
+      labelsSvg.append(bg, txt);
+    }
+  }
+}
+
+function renderInspector() {
+  const panel = document.getElementById('inspector');
+  const node = nodeById[state.selectedNodeId] || NODES[0];
+  const lane = LANES.find(l => l.id === node.lane);
+
+  panel.innerHTML = '';
+  panel.append(
+    el('div', { class: 'insp-eyebrow' }, [
+      el('span', {}, `Stage 0${lane.id} · ${lane.title}`),
+      el('span', { class: 'mono', style: `color:${node.color}` }, node.id)
+    ]),
+    el('h3', { class: 'insp-title' }, node.title),
+    el('div', { class: 'insp-loc' }, node.loc),
+    el('p', { class: 'insp-desc' }, node.desc)
+  );
+
+  panel.append(
+    el('div', { class: 'insp-section' }, [
+      el('h4', {}, 'DB, Worktree & State Actions'),
+      el('ul', { class: 'insp-list' }, node.writes.map(w => el('li', {}, w)))
+    ]),
+    el('div', { class: 'insp-section' }, [
+      el('h4', {}, 'Emitted / Handled Events'),
+      el('div', { class: 'node-tags' }, node.events.map(ev => el('span', { class: 'ev-tag emits' }, ev)))
+    ]),
+    el('div', { class: 'insp-section' }, [
+      el('h4', {}, 'Entry Paths Using This Stage'),
+      el('div', { class: 'node-tags' }, node.paths.map(pid => {
+        const p = pathById[pid];
+        return el('button', {
+          type: 'button',
+          class: 'path-pill',
+          style: `--pill-c:${p.color};padding:2px 8px;font-size:10.5px`,
+          'aria-pressed': state.pathFilter === pid ? 'true' : 'false',
+          onclick: () => {
+            stopSim();
+            state.simIndex = -1;
+            state.pathFilter = pid;
+            syncFlowView();
+          }
+        }, [el('span', { class: 'dot' }), p.label]);
+      }))
+    ])
+  );
+
+  const relatedFindings = node.pins.map(id => findingById[id]).filter(Boolean);
+  if (relatedFindings.length > 0) {
+    const sec = el('div', { class: 'insp-section' }, [
+      el('h4', {}, `Audit Findings Pinned Here (${relatedFindings.length})`)
+    ]);
+    for (const f of relatedFindings) {
+      const box = el('div', {
+        class: `finding-mini ${f.severity}`,
+        style: state.selectedFindingId === f.id ? 'box-shadow:0 0 0 2px var(--acc)' : ''
+      }, [
+        el('div', { class: 'finding-mini-head' }, [
+          el('span', { class: `sev-pill ${f.severity}` }, f.id),
+          el('span', {}, f.title)
+        ]),
+        el('p', {}, f.summary),
+        el('p', { class: 'fix' }, `Fix: ${f.fix}`)
+      ]);
+      sec.append(box);
+    }
+    panel.append(sec);
+  }
+}
+
+function syncFlowView() {
+  renderPathFilters();
+  const stage = document.getElementById('diagram-wrap');
+  stage.classList.toggle('audit-pins-hidden', !state.showPins);
+
+  const sc = activeScenario();
+  const simStep = state.simIndex >= 0 ? sc.steps[state.simIndex] : null;
+  const visitedIds = new Set(
+    state.simIndex >= 0 ? sc.steps.slice(0, state.simIndex).map(s => s.node) : []
+  );
+
+  for (const n of NODES) {
+    const nodeEl = document.getElementById(`node-${n.id}`);
+    if (!nodeEl) continue;
+    const matches = state.pathFilter === 'all' || n.paths.includes(state.pathFilter);
+    nodeEl.classList.toggle('dim', !matches && (!simStep || simStep.node !== n.id));
+    nodeEl.classList.toggle('selected', state.selectedNodeId === n.id);
+    nodeEl.classList.toggle('sim-current', Boolean(simStep && simStep.node === n.id));
+    nodeEl.classList.toggle('sim-visited', visitedIds.has(n.id));
+  }
+
+  const banner = document.getElementById('sim-banner');
+  const counter = document.getElementById('sim-counter');
+  const taskStatus = document.getElementById('sim-task-status');
+  const prevBtn = document.getElementById('sim-prev');
+  const nextBtn = document.getElementById('sim-next');
+
+  if (simStep) {
+    banner.hidden = false;
+    document.getElementById('sim-step-num').textContent = `${state.simIndex + 1} / ${sc.steps.length}`;
+    document.getElementById('sim-step-heading').textContent = simStep.heading;
+    document.getElementById('sim-step-desc').textContent = simStep.desc;
+    document.getElementById('sim-envelope').textContent = simStep.envelope;
+    counter.textContent = `Step ${state.simIndex + 1} / ${sc.steps.length}`;
+    taskStatus.textContent = `status: ${simStep.status}`;
+    taskStatus.className = `status-chip ${simStep.status}`;
+    prevBtn.disabled = state.simIndex <= 0;
+    nextBtn.disabled = state.simIndex >= sc.steps.length - 1;
+  } else {
+    banner.hidden = true;
+    counter.textContent = 'Idle';
+    taskStatus.textContent = 'status: —';
+    taskStatus.className = 'status-chip';
+    prevBtn.disabled = true;
+    nextBtn.disabled = false;
+  }
+
+  document.getElementById('sim-play').textContent = state.simTimer ? 'Pause' : 'Play';
+  renderInspector();
+  requestAnimationFrame(drawEdges);
+}
+
+function applySimStep() {
+  const sc = activeScenario();
+  const step = sc.steps[state.simIndex];
+  if (step) {
+    state.selectedNodeId = step.node;
+    state.selectedFindingId = null;
+  }
+  syncFlowView();
+}
+
+function stopSim() {
+  if (state.simTimer) {
+    clearInterval(state.simTimer);
+    state.simTimer = null;
+  }
+}
+
+function startSim() {
+  const sc = activeScenario();
+  state.pathFilter = sc.path;
+  if (state.simIndex < 0 || state.simIndex >= sc.steps.length - 1) {
+    state.simIndex = 0;
+  }
+  applySimStep();
+  state.simTimer = setInterval(() => {
+    const cur = activeScenario();
+    if (state.simIndex >= cur.steps.length - 1) {
+      stopSim();
+      syncFlowView();
+      return;
+    }
+    state.simIndex += 1;
+    applySimStep();
+  }, 1900);
+  syncFlowView();
+}
+
+function renderMatrix() {
+  const filters = [
+    { id: 'all', label: `All (${EVENTS_MATRIX.length})` },
+    { id: 'persisted', label: `Persisted (${EVENTS_MATRIX.filter(e => e.persisted).length})` },
+    { id: 'ephemeral', label: `Ephemeral (${EVENTS_MATRIX.filter(e => !e.persisted).length})` },
+    { id: 'wakeup', label: `Wakeup Trigger (${EVENTS_MATRIX.filter(e => e.wakeup).length})` },
+    { id: 'summary', label: `Immediate Summary (${EVENTS_MATRIX.filter(e => e.summary === 'Immediate').length})` },
+    { id: 'subthread', label: `Sub-thread Hook (${EVENTS_MATRIX.filter(e => e.subthread !== '—').length})` }
+  ];
+  const fWrap = document.getElementById('matrix-filters');
+  fWrap.innerHTML = '';
+  for (const f of filters) {
+    fWrap.append(el('button', {
+      type: 'button',
+      class: 'btn',
+      'aria-pressed': state.matrixFilter === f.id ? 'true' : 'false',
+      onclick: () => { state.matrixFilter = f.id; renderMatrix(); }
+    }, f.label));
+  }
+
+  const q = state.matrixQuery.trim().toLowerCase();
+  const rows = EVENTS_MATRIX.filter(ev => {
+    if (state.matrixFilter === 'persisted' && !ev.persisted) return false;
+    if (state.matrixFilter === 'ephemeral' && ev.persisted) return false;
+    if (state.matrixFilter === 'wakeup' && !ev.wakeup) return false;
+    if (state.matrixFilter === 'summary' && ev.summary !== 'Immediate') return false;
+    if (state.matrixFilter === 'subthread' && ev.subthread === '—') return false;
+    if (q && !(`${ev.kind} ${ev.ui} ${ev.subthread} ${ev.summary}`.toLowerCase().includes(q))) return false;
+    return true;
+  });
+
+  const tbody = document.getElementById('matrix-body');
+  tbody.innerHTML = '';
+  for (const ev of rows) {
+    tbody.append(el('tr', {}, [
+      el('td', {}, el('code', {}, ev.kind)),
+      el('td', {}, el('span', { class: `chip ${ev.persisted ? 'ok' : 'warn'}` }, ev.persisted ? 'orch_events' : 'ephemeral')),
+      el('td', {}, ev.wakeup ? el('span', { class: 'chip acc' }, 'Wakeup (top-level)') : el('span', { class: 'chip' }, 'No')),
+      el('td', {}, el('span', { class: `chip ${ev.summary === 'Immediate' ? 'acc' : ''}` }, ev.summary)),
+      el('td', {}, ev.subthread === '—' ? '—' : el('code', {}, ev.subthread)),
+      el('td', {}, ev.ui)
+    ]));
+  }
+}
+
+function renderAudit() {
+  const filters = [
+    { id: 'all', label: 'All Findings (8)' },
+    { id: 'high', label: 'High (3)' },
+    { id: 'medium', label: 'Medium (4)' },
+    { id: 'low', label: 'Low (1)' }
+  ];
+  const fWrap = document.getElementById('audit-filters');
+  fWrap.innerHTML = '';
+  for (const f of filters) {
+    fWrap.append(el('button', {
+      type: 'button',
+      class: 'btn',
+      'aria-pressed': state.auditFilter === f.id ? 'true' : 'false',
+      onclick: () => { state.auditFilter = f.id; renderAudit(); }
+    }, f.label));
+  }
+
+  const grid = document.getElementById('audit-grid');
+  grid.innerHTML = '';
+  for (const f of FINDINGS.filter(item => state.auditFilter === 'all' || item.severity === state.auditFilter)) {
+    grid.append(el('article', { class: `audit-card ${f.severity}` }, [
+      el('div', { class: 'audit-card-head' }, [
+        el('div', {}, [
+          el('span', { class: `sev-pill ${f.severity}`, style: 'margin-right:6px' }, `${f.id} · ${f.severity}`),
+          el('h3', { style: 'display:inline' }, f.title)
+        ]),
+        el('button', {
+          type: 'button',
+          class: 'btn',
+          onclick: () => locateFinding(f)
+        }, 'Trace on Flow →')
+      ]),
+      el('div', { class: 'audit-meta' }, f.location),
+      el('p', {}, f.summary),
+      el('p', { class: 'impact' }, [el('strong', {}, 'User sees: '), f.impact]),
+      el('div', { class: 'fix-box' }, [el('strong', {}, 'Fix: '), f.fix])
+    ]));
+  }
+}
+
+function locateFinding(f) {
+  stopSim();
+  state.showPins = true;
+  document.getElementById('toggle-pins').setAttribute('aria-pressed', 'true');
+  document.getElementById('toggle-pins').textContent = 'Audit Pins: On (8)';
+  state.pathFilter = f.path;
+  state.selectedNodeId = f.nodes[0];
+  state.selectedFindingId = f.id;
+  state.simScenarioId = f.scenario;
+  document.getElementById('sim-select').value = f.scenario;
+  state.simIndex = -1;
+  switchTab('flow');
+}
+
+function switchTab(next) {
+  state.tab = next;
+  for (const id of ['flow', 'matrix', 'audit']) {
+    document.getElementById(`tab-${id}`).setAttribute('aria-selected', id === next ? 'true' : 'false');
+    document.getElementById(`panel-${id}`).hidden = id !== next;
+  }
+  if (next === 'flow') syncFlowView();
+  if (next === 'matrix') renderMatrix();
+  if (next === 'audit') renderAudit();
+}
+
+document.getElementById('tab-flow').onclick = () => switchTab('flow');
+document.getElementById('tab-matrix').onclick = () => switchTab('matrix');
+document.getElementById('tab-audit').onclick = () => switchTab('audit');
+
+document.getElementById('toggle-pins').onclick = (ev) => {
+  state.showPins = !state.showPins;
+  ev.currentTarget.setAttribute('aria-pressed', state.showPins ? 'true' : 'false');
+  ev.currentTarget.textContent = state.showPins ? 'Audit Pins: On (8)' : 'Audit Pins: Off';
+  syncFlowView();
+};
+
+document.getElementById('toggle-theme').onclick = (ev) => {
+  const root = document.documentElement;
+  const next = root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+  root.setAttribute('data-theme', next);
+  ev.currentTarget.textContent = next === 'dark' ? 'Light Theme' : 'Dark Theme';
+  requestAnimationFrame(drawEdges);
+};
+
+document.getElementById('sim-play').onclick = () => {
+  if (state.simTimer) {
+    stopSim();
+    syncFlowView();
+  } else {
+    startSim();
+  }
+};
+
+document.getElementById('sim-next').onclick = () => {
+  stopSim();
+  const sc = activeScenario();
+  state.pathFilter = sc.path;
+  state.simIndex = Math.min(sc.steps.length - 1, state.simIndex + 1);
+  applySimStep();
+};
+
+document.getElementById('sim-prev').onclick = () => {
+  stopSim();
+  state.simIndex = Math.max(0, state.simIndex - 1);
+  applySimStep();
+};
+
+document.getElementById('sim-reset').onclick = () => {
+  stopSim();
+  state.simIndex = -1;
+  state.pathFilter = 'all';
+  syncFlowView();
+};
+
+document.getElementById('matrix-search').oninput = (ev) => {
+  state.matrixQuery = ev.target.value;
+  renderMatrix();
+};
+
+renderSimOptions();
+renderLanes();
+syncFlowView();
+renderMatrix();
+renderAudit();
+
+const ro = new ResizeObserver(() => {
+  if (state.tab === 'flow') drawEdges();
+});
+ro.observe(document.getElementById('diagram-stage'));
+window.addEventListener('resize', () => {
+  if (state.tab === 'flow') drawEdges();
+});
+window.addEventListener('keydown', (ev) => {
+  if (state.tab !== 'flow' || ev.target.matches('input, select, textarea')) return;
+  if (ev.key === 'ArrowRight' && state.simIndex >= 0) {
+    ev.preventDefault();
+    document.getElementById('sim-next').click();
+  } else if (ev.key === 'ArrowLeft' && state.simIndex > 0) {
+    ev.preventDefault();
+    document.getElementById('sim-prev').click();
+  } else if (ev.key === 'Escape' && (state.simIndex >= 0 || state.pathFilter !== 'all')) {
+    document.getElementById('sim-reset').click();
+  }
+});
+</script>
+</body>
+</html>
