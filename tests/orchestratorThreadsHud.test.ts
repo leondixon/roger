@@ -13,6 +13,7 @@ import {
   computeCardDeckStagePadding,
   computeSlackPanelLayout,
   computeThreadsDockLayout,
+  computeThreadsDockMaxHeight,
   canCancelMerge,
   describeMergePill,
   formatThreadAge,
@@ -365,6 +366,34 @@ describe('formatThreadAge', () => {
     expect(
       formatThreadAge(makeTask('e', 'completed', 0, { updated_at: '', created_at: '' }), NOW)
     ).toBe('');
+  });
+});
+
+describe('computeThreadsDockMaxHeight', () => {
+  const height = (canvasHeight: number, lifted = false, slack: 'none' | 'pill' | 'panel' = 'none') =>
+    computeThreadsDockMaxHeight({ canvasHeight, lifted, slack });
+
+  test('grows with the canvas instead of stopping at a fixed height', () => {
+    expect(height(900)).toBe(804);
+    expect(height(1400)).toBe(1304);
+    expect(height(900, true)).toBe(732);
+  });
+
+  test('keeps the top of the canvas clear on short windows', () => {
+    expect(height(420)).toBe(324);
+    expect(height(420, true)).toBe(252);
+    expect(height(80, true)).toBe(0);
+  });
+
+  test('leaves room for the Slack pill and panel above the dock', () => {
+    expect(height(900, false, 'pill')).toBe(792);
+    expect(height(900, false, 'panel')).toBe(540);
+  });
+
+  test('takes the space back when the Slack panel could not fit beside a usable dock', () => {
+    expect(height(700, false, 'panel')).toBe(height(700, false, 'pill'));
+    expect(height(400, false, 'panel')).toBe(292);
+    expect(height(80, true, 'panel')).toBe(0);
   });
 });
 

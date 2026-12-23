@@ -368,6 +368,10 @@ export const THREADS_DOCK_EXPANDED_MAX_WIDTH = 308;
 export const THREADS_DOCK_MIN_SIDE_WIDTH = 264;
 export const THREADS_DOCK_EXPANDED_MIN_SIDE_WIDTH = 308;
 export const ORCH_STAGE_MIN_PADDING_X = 20;
+export const THREADS_DOCK_LIFTED_BOTTOM = 88;
+/** why: clears the canvas toolbar, its legend and the second-row card strip. */
+export const THREADS_DOCK_TOP_CLEARANCE = 80;
+export const THREADS_DOCK_MIN_HEIGHT_BESIDE_SLACK_PANEL = 380;
 
 export interface CardDeckStagePadding {
   left: number;
@@ -421,6 +425,7 @@ export const SLACK_PANEL_GAP = 12;
 /** Clears the top bar. */
 export const SLACK_PANEL_TOP = 52;
 export const SLACK_PANEL_MIN_HEIGHT = 280;
+export const SLACK_PILL_HEIGHT = 28;
 export const SLACK_PANEL_MIN_CANVAS_WIDTH =
   THREADS_DOCK_LAUNCHER_MAX_WIDTH +
   SLACK_PANEL_WIDTH +
@@ -456,6 +461,23 @@ export function computeSlackPanelLayout(params: {
     canvasWidth >= SLACK_PANEL_MIN_CANVAS_WIDTH &&
     canvasHeight - SLACK_PANEL_TOP - bottom >= SLACK_PANEL_MIN_HEIGHT;
   return { inline, bottom };
+}
+
+/** why: the dock only gives up height for an open Slack panel while it stays a usable size itself. */
+export function computeThreadsDockMaxHeight(params: {
+  canvasHeight: number;
+  lifted: boolean;
+  slack: 'none' | 'pill' | 'panel';
+}): number {
+  const { canvasHeight, lifted, slack } = params;
+  const bottom = lifted ? THREADS_DOCK_LIFTED_BOTTOM : THREADS_DOCK_EDGE_INSET;
+  const available = Math.max(0, Math.floor(canvasHeight - bottom - THREADS_DOCK_TOP_CLEARANCE));
+  if (slack === 'none') return available;
+  const below = (slackHeight: number) =>
+    Math.floor(canvasHeight - SLACK_PANEL_TOP - slackHeight - SLACK_PANEL_GAP - bottom);
+  const belowPanel = below(SLACK_PANEL_MIN_HEIGHT);
+  const keepsPanel = slack === 'panel' && belowPanel >= THREADS_DOCK_MIN_HEIGHT_BESIDE_SLACK_PANEL;
+  return Math.max(0, Math.min(available, keepsPanel ? belowPanel : below(SLACK_PILL_HEIGHT)));
 }
 
 export interface DockViewportLayout {
