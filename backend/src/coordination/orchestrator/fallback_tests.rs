@@ -278,6 +278,61 @@ fn approved_stand_in_build_model_is_stored_as_the_saved_one() {
     );
 }
 
+#[test]
+fn a_mixed_team_switches_when_either_engine_runs_out() {
+    let team = "orchestrator:opus-high+gemini-helium-high";
+    let db = ready_db(vec![claude_engine(), agy_engine()]);
+    save_with(&db, |s| {
+        s.orchestration_build_agent = "claude".into();
+        s.orchestration_build_model = team.into();
+        s.fallback_on_antigravity_limit.build = Some(pick("claude", team));
+        s.fallback_on_claude_limit.build = Some(pick("claude", team));
+    });
+    assert_eq!(turn_target(&db, "claude", team, None), None);
+
+    exhaust(&db, LimitProvider::Antigravity);
+    let stand_in = pick("claude", "opus-orchestrator-high");
+    assert_eq!(effective_choices(&db).build, stand_in);
+    assert_eq!(
+        turn_target(&db, "claude", team, None),
+        Some(pair("claude", "opus-orchestrator-high"))
+    );
+    assert_eq!(
+        turn_target(&db, "agy", "gemini-helium-high", Some("orchestrator_neon")),
+        Some(pair("claude", "sonnet-high"))
+    );
+    assert_eq!(
+        approved_build_choice(&db, "claude".into(), &stand_in.model),
+        pair("claude", team)
+    );
+
+    clear(&db, LimitProvider::Antigravity);
+    assert_eq!(effective_choices(&db).build, pick("claude", team));
+    exhaust(&db, LimitProvider::Claude);
+    assert_eq!(
+        effective_choices(&db).build,
+        pick("agy", "gemini-pro-orchestrator-neon")
+    );
+}
+
+#[test]
+fn a_direct_build_on_a_stand_in_team_goes_to_that_teams_writer() {
+    let db = ready_db(vec![claude_engine(), agy_engine()]);
+    let team = "orchestrator:gemini-4-neon-high+gemini-helium-high";
+    save_with(&db, |s| {
+        s.fallback_on_claude_limit.build = Some(pick("agy", team));
+    });
+    exhaust(&db, LimitProvider::Claude);
+    assert_eq!(
+        turn_target(&db, "claude", "sonnet-high", Some("orchestrator_neon")),
+        Some(pair("agy", "gemini-helium-high"))
+    );
+    assert_eq!(
+        turn_target(&db, "claude", "opus-orchestrator-high", None),
+        Some(pair("agy", team))
+    );
+}
+
 fn new_thread(db: &Database, agent: &str, model: &str) -> OrchTask {
     store::create_task(
         db,

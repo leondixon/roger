@@ -1,4 +1,5 @@
 use super::activity_summary::{self, SummaryRefreshPriority};
+use super::build_teams;
 use super::bus::{FinishTaskOutcome, SUPERSEDE_RELEASE_TIMEOUT};
 use super::fallback::{self, Retarget};
 use super::store::{self, UpdateOrchTaskParams};
@@ -10,7 +11,6 @@ use crate::db::Database;
 use crate::http::AppState;
 use crate::models::{AppSettings, Attachment, ChatMessage, Project, ToolCallRecord};
 use crate::runtime::acp_manager::{AcpStreamEvent, AcpTurnRequest};
-use crate::runtime::providers::is_opus_orchestrator_model;
 use crate::workspace::git_diff;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
@@ -1063,23 +1063,12 @@ pub(crate) fn build_worker_context_block(task: &OrchTask) -> String {
     lines.push("A mockup of Roger's own UI can be tried against a sandbox; when the user presses Try it live, `window.roger` exists with `api` and `ws` (the clients in src/lib/api.ts and src/lib/ws.ts); `await window.roger.ready` first; use built-in fake data when `window.roger` is undefined; inline all scripts, styles, images and fonts.".to_string());
     lines.push("When a user approves a Decision Card while adding substantial new visual, UX, or design ideas in their guidance (for example, a new animation concept or visual variant), prototype and confirm the new visual idea in this same thread via `task_request_decision` (with an updated `mockup` or visual artifact) before jumping straight into unreviewed code changes — unless they explicitly say to skip prototyping and build immediately.".to_string());
     lines.push("For `mermaid` diagrams rendered in Cards: prefer `flowchart TD` (or `LR` only for <=5 linear stages), max 2 subgraph levels, concise labels (<=5 words; put longer explanations in a companion `spec`/`doc`), and <=16 nodes per diagram.".to_string());
-    if is_opus_orchestrator_model(&task.model) {
+    if let Some(contract) = build_teams::contract(&task.model) {
         lines.push(String::new());
-        lines.push(OPUS_ORCHESTRATOR_CONTRACT.to_string());
+        lines.push(contract);
     }
     lines.join("\n")
 }
-
-/// Added on every Orchestrator (Opus) turn: Opus leads and audits, Sonnet builders write the code.
-const OPUS_ORCHESTRATOR_CONTRACT: &str = "### Orchestrator (Opus) Build
-You lead this build and audit it. Sonnet builders write the code: start them with your `Agent` tool using `subagent_type: \"builder\"`.
-1. **Split:** turn the approved plan into slices. Give each builder the files it owns, the exact requirements, the relevant findings you already have, and the checks to run. It sees only your prompt.
-2. **Size:** use one builder for work in a single area. For independent areas, start one builder per area in parallel, at most 4 at once. Two builders must never edit the same file; run overlapping or dependent slices in sequence.
-3. **Wait:** never end your turn or call `task_complete` while a builder is running.
-4. **Audit:** read the full diff yourself against the approved plan. Look for bugs, regressions, missed requirements, and changes outside scope. Run the project's lint and relevant tests yourself; do not rely on a builder's report.
-5. **Fix:** make only tiny corrections yourself. Send larger ones back to the same builder with `SendMessage`, at most twice, then finish that part yourself.
-6. **Finish:** say in the `task_complete` summary what the audit found and which checks passed.
-Pass `model: \"sonnet\"` when you use the built-in `Explore` or `Plan` agents, which otherwise run on Opus. If a follow-up needs only a tiny edit or an answer, do it directly without a builder.";
 
 /// Tell agents which items other threads already hold, so work searches skip them.
 pub(crate) fn build_assignments_block(db: &Database, own_task_id: Option<&str>) -> Option<String> {

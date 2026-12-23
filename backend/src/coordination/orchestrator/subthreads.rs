@@ -1,4 +1,5 @@
 use super::blockers;
+use super::build_teams;
 use super::bus::{has_remaining_pending_gates, SUPERSEDE_RELEASE_TIMEOUT};
 use super::media_snapshot;
 use super::routes::{
@@ -48,7 +49,7 @@ pub struct SubthreadSpec {
     pub model_tier: Option<String>,
 }
 
-fn is_finished(status: OrchTaskStatus) -> bool {
+pub(super) fn is_finished(status: OrchTaskStatus) -> bool {
     matches!(
         status,
         OrchTaskStatus::Completed
@@ -108,7 +109,11 @@ pub fn check_can_add(db: &Database, parent: &OrchTask, count: usize) -> Result<(
     if count == 0 {
         return Err("At least one sub-thread is required".to_string());
     }
-    let open = open_subthreads(db, &parent.id)?.len();
+    let open = open_subthreads(db, &parent.id)?;
+    if build_teams::has_writers(&open) {
+        return Err(build_teams::WRITERS_WORKING.to_string());
+    }
+    let open = open.len();
     if open + count > MAX_SUBTHREADS {
         return Err(format!(
             "A thread can have at most {MAX_SUBTHREADS} sub-threads at a time ({open} open, {count} requested)"
@@ -385,7 +390,7 @@ pub async fn rest_parent(
     let mut card = store::pending_results(&state.db, id)?;
     let subs = open_subthreads(&state.db, id)?;
     if card.is_none() && !waiting {
-        if subs.is_empty() {
+        if subs.is_empty() || build_teams::has_writers(&subs) {
             return Ok(None);
         }
         card = Some(present_card(state, id, "", Vec::new())?);
@@ -423,9 +428,14 @@ pub async fn rest_parent(
 }
 
 fn waiting_activity(subs: &[OrchTask]) -> String {
+    let noun = if build_teams::has_writers(subs) {
+        "writer"
+    } else {
+        "sub-thread"
+    };
     match subs.iter().filter(|t| !is_finished(t.status)).count() {
-        1 => "Waiting for 1 sub-thread".to_string(),
-        n => format!("Waiting for {n} sub-threads"),
+        1 => format!("Waiting for 1 {noun}"),
+        n => format!("Waiting for {n} {noun}s"),
     }
 }
 
@@ -440,6 +450,9 @@ pub fn present_card(
     let subs = open_subthreads(&state.db, parent_id)?;
     if subs.is_empty() {
         return Err("This thread has no open sub-threads to present".to_string());
+    }
+    if build_teams::has_writers(&subs) {
+        return Err("Your writers report to you when they finish; there is no results card for them.".to_string());
     }
     if let Some(unknown) = options.iter().find(|o| !subs.iter().any(|t| t.id == o.id)) {
         return Err(format!(
@@ -506,10 +519,13 @@ pub async fn check(state: &AppState, parent_id: &str) -> Result<(), String> {
     let has_question = store::list_decisions(&state.db, Some(parent_id))?
         .iter()
         .any(|d| d.status == "pending" && d.kind != "results");
-    if has_question
-        || has_remaining_pending_gates(state, parent_id).await
-        || !waits::release_if_all_done(&state.db, parent_id, Finished)?
-    {
+    if has_question || has_remaining_pending_gates(state, parent_id).await {
+        return Ok(());
+    }
+    if build_teams::has_writers(&open_subthreads(&state.db, parent_id)?) {
+        return build_teams::collect(state, parent_id).await;
+    }
+    if !waits::release_if_all_done(&state.db, parent_id, Finished)? {
         return Ok(());
     }
     present(state, parent_id).await
@@ -634,7 +650,7 @@ fn describe(db: &Database, sub: &OrchTask) -> Result<String, String> {
     Ok(lines.join("\n"))
 }
 
-fn describe_all(db: &Database, subs: &[OrchTask]) -> Result<String, String> {
+pub(super) fn describe_all(db: &Database, subs: &[OrchTask]) -> Result<String, String> {
     Ok(subs
         .iter()
         .map(|sub| describe(db, sub))
@@ -652,6 +668,9 @@ fn present_prompt(db: &Database, subs: &[OrchTask]) -> Result<String, String> {
 pub fn context_block(db: &Database, task: &OrchTask) -> Result<Option<String>, String> {
     if let Some(parent_id) = task.parent_task_id.as_deref() {
         let title = store::get_task(db, parent_id)?.map(|t| t.title).unwrap_or_default();
+        if build_teams::is_writer(task) {
+            return Ok(Some(build_teams::writer_context(&title)));
+        }
         let siblings: Vec<String> = open_subthreads(db, parent_id)?
             .iter()
             .filter(|t| t.id != task.id)
@@ -675,6 +694,9 @@ pub fn context_block(db: &Database, task: &OrchTask) -> Result<Option<String>, S
         return Ok(Some(format!(
             "### Sub-threads\nWhen the user wants several versions of one thing, or independent parts they will judge together, call `task_spawn_subthreads` once (up to {MAX_SUBTHREADS}). They start from this thread's branch, so commit anything they need first. Then end your turn: you are resumed when all have finished, to compare them and show one results card. Do not use sub-threads for steps that depend on each other."
         )));
+    }
+    if build_teams::has_writers(&subs) {
+        return build_teams::lead_context(db, &subs).map(Some);
     }
     let next = if is_waiting(db, &task.id)? {
         "Some are still working. You are resumed when all have finished, so do not wait for them inside your turn and do not call `task_complete`."
@@ -710,14 +732,17 @@ pub async fn show_results(state: &AppState, parent_id: &str) -> Result<OrchTask,
     if asks {
         return Err(conflict("Answer this thread's question first"));
     }
-    let any_ready = open_subthreads(&state.db, parent_id)
-        .map_err(internal)?
-        .iter()
-        .any(|t| is_finished(t.status));
-    if !any_ready {
+    let subs = open_subthreads(&state.db, parent_id).map_err(internal)?;
+    let writers = build_teams::has_writers(&subs);
+    if writers && !subs.iter().all(|t| is_finished(t.status)) {
+        return Err(conflict(build_teams::WRITERS_WORKING));
+    }
+    if !subs.iter().any(|t| is_finished(t.status)) {
         return Err(conflict("No sub-thread has finished yet"));
     }
-    if waits::remove_waits(&state.db, parent_id, None, Finished).map_err(internal)? {
+    if writers {
+        build_teams::collect(state, parent_id).await.map_err(internal)?;
+    } else if waits::remove_waits(&state.db, parent_id, None, Finished).map_err(internal)? {
         present(state, parent_id).await.map_err(internal)?;
     }
     store::get_task(&state.db, parent_id)
@@ -786,7 +811,7 @@ pub async fn continue_with(
     if !state.orchestrator.try_claim_active_merge(parent_id).await {
         return Err(conflict("The thread is merging. Try again when it finishes."));
     }
-    let merged = bring_in(state, &parent, &picked).await;
+    let merged = bring_in(state, &parent, &picked, false).await;
     state.orchestrator.release_active_merge(parent_id).await;
 
     let titles: Vec<&str> = picked.iter().map(|t| t.title.as_str()).collect();
@@ -827,7 +852,7 @@ pub async fn continue_with(
     Ok(resolved)
 }
 
-fn mark_closed(db: &Database, subs: &[OrchTask], closed: bool) -> Result<(), String> {
+pub(super) fn mark_closed(db: &Database, subs: &[OrchTask], closed: bool) -> Result<(), String> {
     for sub in subs {
         store::update_task(
             db,
@@ -841,7 +866,12 @@ fn mark_closed(db: &Database, subs: &[OrchTask], closed: bool) -> Result<(), Str
     Ok(())
 }
 
-async fn bring_in(state: &AppState, parent: &OrchTask, picked: &[OrchTask]) -> Vec<String> {
+pub(super) async fn bring_in(
+    state: &AppState,
+    parent: &OrchTask,
+    picked: &[OrchTask],
+    merge_all: bool,
+) -> Vec<String> {
     let parent_dir = parent
         .worktree_path
         .as_deref()
@@ -859,10 +889,14 @@ async fn bring_in(state: &AppState, parent: &OrchTask, picked: &[OrchTask]) -> V
             continue;
         }
         if !has_unmerged_changes(state, sub).await {
-            notes.push("it changed no files; its result is in its artifacts".to_string());
+            notes.push(if merge_all {
+                "nothing left to merge".to_string()
+            } else {
+                "it changed no files; its result is in its artifacts".to_string()
+            });
             continue;
         }
-        let Some(parent_dir) = parent_dir.as_deref().filter(|_| i == 0) else {
+        let Some(parent_dir) = parent_dir.as_deref().filter(|_| merge_all || i == 0) else {
             notes.push(format!("not merged yet: take what you need from branch `{branch}`"));
             continue;
         };
@@ -925,7 +959,7 @@ async fn dismiss_questions(state: &AppState, task_id: &str) -> Result<(), String
 
 /// why: Closes the parent's round. Unmerged work and its worktree stay, so a closed result can still be
 /// opened from History.
-async fn close_subthreads(
+pub(super) async fn close_subthreads(
     state: &AppState,
     parent: &OrchTask,
     subs: Vec<OrchTask>,

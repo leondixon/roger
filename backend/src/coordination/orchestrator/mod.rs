@@ -1,5 +1,6 @@
 pub mod activity_summary;
 pub mod blockers;
+pub mod build_teams;
 pub mod bus;
 pub mod decision_chat;
 pub mod fallback;
@@ -31,6 +32,8 @@ pub use types::OrchEvent;
 
 #[cfg(test)]
 mod blocker_tests;
+#[cfg(test)]
+mod build_teams_tests;
 #[cfg(test)]
 mod fallback_tests;
 #[cfg(test)]

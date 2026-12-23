@@ -1,4 +1,5 @@
 use crate::coordination::orchestrator::blockers;
+use crate::coordination::orchestrator::build_teams;
 use crate::coordination::orchestrator::bus::{
     resolve_agent_for_model_switch, resolve_model_for_tier, resolve_tier_for_task_class,
 };
@@ -26,7 +27,7 @@ use crate::mcp::server::protocol::{
     arg_bool, arg_required_str, arg_str, arg_str_raw, arg_usize, handle_mcp_http, ToolDef,
     ToolOutput,
 };
-use crate::runtime::providers::is_opus_orchestrator_model;
+use crate::runtime::build_team::BuildTeam;
 use crate::workspace::git_diff;
 use axum::{
     body::Bytes,
@@ -348,7 +349,7 @@ pub fn orchestrator_tools() -> Vec<ToolDef> {
                     },
                     "model": {
                         "type": "string",
-                        "description": "Optional Stage-2 build model override when approving a Plan (e.g. 'sonnet-high' or 'gemini-pro-orchestrator-neon'); persists on the task for remaining turns."
+                        "description": "Optional Stage-2 build model override when approving a Plan: a model id (e.g. 'sonnet-high' or 'gemini-pro-orchestrator-neon') or a build team 'orchestrator:<lead>+<writer>' (e.g. 'orchestrator:opus-high+gemini-helium-high'); persists on the task for remaining turns."
                     },
                     "resume": { "type": "boolean", "description": "Send the decision back to the task and run the next turn (default: true)." }
                 },
@@ -488,6 +489,32 @@ pub fn orchestrator_tools() -> Vec<ToolDef> {
 
 pub fn task_worker_tools() -> Vec<ToolDef> {
     vec![
+        ToolDef::new(
+            "task_run_writers",
+            "Only for a build whose writers run on a different engine from you (your instructions say so). Starts 1 to 4 writers, each in its own thread on a branch from yours, so commit your changes first. End your turn after this call: you are resumed when all have finished, with their branches merged into yours.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "task_id": { "type": "string" },
+                    "items": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": build_teams::MAX_WRITERS,
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "title": { "type": "string" },
+                                "prompt": { "type": "string", "description": "Everything the writer needs; it sees only this." }
+                            },
+                            "required": ["title", "prompt"],
+                            "additionalProperties": false
+                        }
+                    }
+                },
+                "required": ["items"],
+                "additionalProperties": false
+            }),
+        ),
         ToolDef::new(
             "task_spawn_subthreads",
             "Start up to 8 sub-threads of this thread that run at the same time, for versions or independent parts the user will judge together. They start from this thread's branch, so commit what they need first. End your turn after this call: you are resumed when all have finished, to compare them and show one results card.",
@@ -816,7 +843,7 @@ fn resolve_requested_model(
     })
 }
 
-/// why: Sub-threads run on their parent's model unless an item asks for another. Orchestrator (Opus)
+/// why: Sub-threads run on their parent's model unless an item asks for another. A build team
 /// only leads builds, so its sub-threads use the main model.
 fn parse_subthread_items(
     db: &Database,
@@ -839,7 +866,7 @@ fn parse_subthread_items(
                 .iter()
                 .any(|key| arg_str(item, key).is_some());
             if let Some(parent) = parent
-                .filter(|p| !asks_for_model && !is_opus_orchestrator_model(&p.model))
+                .filter(|p| !asks_for_model && BuildTeam::parse(&p.model).is_none())
             {
                 requested.agent_id.clone_from(&parent.agent_id);
                 requested.model.clone_from(&parent.model);
@@ -918,6 +945,16 @@ async fn spawn_own_subthreads(
     Ok(json!({
         "subthreads": started,
         "next": "End your turn now. You are resumed when all sub-threads have finished.",
+    }))
+}
+
+async fn run_writers(state: &AppState, task_id: &str, args: &Value) -> Result<Value, String> {
+    let slices = serde_json::from_value(args.get("items").cloned().unwrap_or_default())
+        .map_err(|e| format!("Invalid 'items' array: {e}"))?;
+    let writers = build_teams::run_writers(state, task_id, slices).await?;
+    Ok(json!({
+        "writers": writers,
+        "next": "End your turn now. You are resumed when all writers have finished, with their branches merged into yours.",
     }))
 }
 
@@ -1522,6 +1559,10 @@ async fn execute_tool(
                 },
             })
         }
+        "task_run_writers" => into_output(match resolve_worker_task_id(state, auth, &args) {
+            Ok(id) => run_writers(state, &id, &args).await,
+            Err(e) => Err(e),
+        }),
         "task_group" => into_output(group_threads(state, &args).await),
         "task_get_subthread" => into_output(
             resolve_worker_task_id(state, auth, &args).and_then(|id| {

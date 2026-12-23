@@ -873,6 +873,7 @@ async fn test_mcp_orchestrator_and_task_worker_scopes_and_lifecycle() {
             "task_complete",
             "task_block",
             "status_get",
+            "task_run_writers",
             "task_spawn_subthreads",
             "task_get_subthread",
             "task_send_subthread"

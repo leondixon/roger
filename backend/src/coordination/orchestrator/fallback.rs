@@ -9,9 +9,9 @@ use crate::db::Database;
 use crate::http::ws::ServerEvent;
 use crate::http::AppState;
 use crate::models::{AppSettings, TierModelChoice};
+use crate::runtime::build_team::{direct_build, BuildTeam};
 use crate::runtime::acp_manager::{AcpSessionManager, AcpStreamEvent, AcpTurnRequest};
 use crate::runtime::provider_limits::{self, LimitProvider, LimitWindow, ProviderLimitState};
-use crate::runtime::providers::is_opus_orchestrator_model;
 use crate::setup::{EngineState, SetupEngine};
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
@@ -233,6 +233,19 @@ fn exhausted_providers(db: &Database) -> Vec<LimitProvider> {
         .collect()
 }
 
+/// why: a build team also depends on its writer's engine, which can differ from the lead's.
+fn agents_needed(agent_id: &str, model: &str) -> Vec<String> {
+    let writer = BuildTeam::parse(model).map(|team| team.writer_agent().to_string());
+    std::iter::once(agent_id.to_string()).chain(writer).collect()
+}
+
+fn exhausted_provider_of(db: &Database, agent_id: &str, model: &str) -> Option<LimitProvider> {
+    agents_needed(agent_id, model)
+        .iter()
+        .filter_map(|agent| LimitProvider::from_agent(agent))
+        .find(|p| provider_limits::is_exhausted(db, *p))
+}
+
 fn usable(agent_id: &str, excluded: &[LimitProvider]) -> bool {
     LimitProvider::from_agent(agent_id).is_none_or(|p| !excluded.contains(&p))
 }
@@ -249,7 +262,11 @@ pub fn profile_for(db: &Database, provider: LimitProvider) -> Option<TierChoices
     };
     let pick = |chosen: Option<TierModelChoice>, default: TierModelChoice| {
         chosen
-            .filter(|c| usable(&c.agent, &excluded) && engines.iter().any(|e| e.id == c.agent))
+            .filter(|c| {
+                agents_needed(&c.agent, &c.model)
+                    .iter()
+                    .all(|a| usable(a, &excluded) && engines.iter().any(|e| e.id == *a))
+            })
             .unwrap_or(default)
     };
     Some(TierChoices {
@@ -273,7 +290,8 @@ fn exhausted_saved_provider(db: &Database) -> Option<LimitProvider> {
     let used = [saved.dispatcher, saved.main, saved.build, saved.sub];
     exhausted.into_iter().find(|provider| {
         used.iter()
-            .any(|c| LimitProvider::from_agent(&c.agent) == Some(*provider))
+            .flat_map(|c| agents_needed(&c.agent, &c.model))
+            .any(|agent| LimitProvider::from_agent(&agent) == Some(*provider))
     })
 }
 
@@ -296,9 +314,8 @@ pub fn turn_target(
     model_tier: Option<&str>,
 ) -> Option<(String, String)> {
     let settings = db.get_settings().unwrap_or_default();
-    let provider = LimitProvider::from_agent(agent_id)
-        .filter(|_| settings.auto_switch_on_provider_limit)
-        .filter(|p| provider_limits::is_exhausted(db, *p))?;
+    let provider = exhausted_provider_of(db, agent_id, model)
+        .filter(|_| settings.auto_switch_on_provider_limit)?;
     let profile = profile_for(db, provider)?;
     let model = model.trim();
     let saved = saved_choices(&settings);
@@ -314,8 +331,8 @@ pub fn turn_target(
         Some("sub") => profile.sub,
         Some("orchestrator_neon") => {
             let mut build = profile.build;
-            if !orchestrator && is_opus_orchestrator_model(&build.model) {
-                build.model = DEFAULT_ORCHESTRATOR_BUILD_MODEL.to_string();
+            if !orchestrator {
+                (build.agent, build.model) = direct_build(&build.agent, &build.model);
             }
             build
         }
@@ -371,8 +388,8 @@ pub fn primary_for_new_thread(
         "orchestrator_neon" => saved.build,
         _ => saved.main,
     };
-    if tier == "orchestrator_neon" && is_opus_orchestrator_model(&primary.model) {
-        primary.model = DEFAULT_ORCHESTRATOR_BUILD_MODEL.to_string();
+    if tier == "orchestrator_neon" {
+        (primary.agent, primary.model) = direct_build(&primary.agent, &primary.model);
     }
     LimitProvider::from_agent(&primary.agent)
         .is_some_and(|p| provider_limits::is_exhausted(db, p))
@@ -383,8 +400,7 @@ pub fn primary_for_new_thread(
 pub fn approved_build_choice(db: &Database, agent_id: String, model: &str) -> (String, String) {
     let settings = db.get_settings().unwrap_or_default();
     let saved = saved_choices(&settings).build;
-    let saved_is_out = LimitProvider::from_agent(&saved.agent)
-        .is_some_and(|p| provider_limits::is_exhausted(db, p));
+    let saved_is_out = exhausted_provider_of(db, &saved.agent, &saved.model).is_some();
     match active_fallback(db) {
         Some((_, stand_in))
             if saved_is_out

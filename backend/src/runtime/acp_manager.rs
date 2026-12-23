@@ -15,6 +15,7 @@ use crate::runtime::acp_transport::{
     AcpSessionOpenRequest, AcpTransport, CONTROL_TIMEOUT_SECS, HANDSHAKE_TIMEOUT_SECS,
 };
 use crate::runtime::agent_registry::AgentRegistry;
+use crate::runtime::build_team::{self, ClaudeBuilder};
 use crate::runtime::engine_errors;
 use crate::runtime::provider_limits::{self, ClaudeUsageUpdate, LimitObservation, LimitProvider};
 use crate::runtime::providers;
@@ -302,6 +303,7 @@ struct LiveAcpSession {
     last_context_size: Option<u64>,
     mcp_version: u64,
     mcp_profile: ChatMcpProfile,
+    builder: ClaudeBuilder,
     mcp_notices: McpNoticeState,
     token: String,
     last_used: Instant,
@@ -1142,6 +1144,15 @@ impl AcpSessionManager {
         let effective_model = crate::sandbox_mode::model_override()
             .map(str::to_string)
             .unwrap_or(effective_model);
+        let team_model = if is_orchestration { "" } else { effective_model.as_str() };
+        let saved_build_model = req
+            .chat_id
+            .starts_with("otask_")
+            .then_some(req.settings.orchestration_build_model.as_str())
+            .filter(|_| !is_orchestration);
+        let builder = build_team::claude_builder_for(team_model, saved_build_model);
+        let team_model = team_model.to_string();
+        let effective_model = build_team::lead_model(&effective_model);
         let orchestration_note = if is_orchestration {
             Some(build_orchestration_note(&agent_cfg.id, &effective_model, &req.settings))
         } else {
@@ -1169,7 +1180,9 @@ impl AcpSessionManager {
                         agent_cfg.id != "agy" || guard.skip_permissions == is_bypass;
                     let mcp_matches = guard.mcp_version == current_mcp_version;
                     let profile_matches = guard.mcp_profile == desired_mcp_profile;
-                    if alive && flag_matches && mcp_matches && profile_matches {
+                    let builder_matches =
+                        build_team::builder_allows_reuse(&team_model, &guard.builder);
+                    if alive && flag_matches && mcp_matches && profile_matches && builder_matches {
                         true
                     } else {
                         let _ = guard.child.kill().await;
@@ -1194,6 +1207,7 @@ impl AcpSessionManager {
                         &req.settings,
                         desired_mcp_profile,
                         is_orchestration,
+                        builder,
                     )
                     .await?;
                 if let (Some(pid), Ok(mut pids)) = (spawned.child.id(), self.child_pids.lock()) {
@@ -1825,6 +1839,7 @@ impl AcpSessionManager {
         settings: &AppSettings,
         mcp_profile: ChatMcpProfile,
         is_orchestration: bool,
+        builder: ClaudeBuilder,
     ) -> Result<LiveAcpSession, String> {
         let bin = AgentRegistry::resolve_command(agent_cfg, settings)
             .ok_or_else(|| engine_errors::missing_command_error(agent_cfg, settings))?;
@@ -1860,9 +1875,9 @@ impl AcpSessionManager {
         // present from the start, not only once Orchestrator (Opus) is picked.
         let delegates_to_builders =
             agent_cfg.id == "claude" && (is_orchestration || chat_id.starts_with("otask_"));
-        let session_meta = delegates_to_builders.then(claude_builder_session_meta);
+        let session_meta = delegates_to_builders.then(|| claude_builder_session_meta(&builder));
         if delegates_to_builders {
-            cmd.env("CLAUDE_CODE_SUBAGENT_MODEL", CLAUDE_BUILDER_MODEL);
+            cmd.env("CLAUDE_CODE_SUBAGENT_MODEL", &builder.model);
         }
 
         // Apply explicit per-agent environment overrides last
@@ -1910,6 +1925,7 @@ impl AcpSessionManager {
             last_context_size: None,
             mcp_version: self.mcp.version(),
             mcp_profile,
+            builder,
             mcp_notices: McpNoticeState::default(),
             token: token_info.token,
             last_used: Instant::now(),
@@ -2223,12 +2239,14 @@ impl AcpSessionManager {
             prompt = format!("{}\n\n{prompt}", req.context_block.trim());
         }
 
-        let resolved_model = req
-            .model
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or(default_model);
+        let resolved_model = build_team::lead_model(
+            req.model
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(default_model),
+        );
+        let resolved_model = resolved_model.as_str();
         let model_opt = (!resolved_model.is_empty()).then_some(resolved_model);
         let cwd_str = cwd.to_string_lossy().to_string();
         let extra_dirs: Vec<String> = Vec::new();
@@ -2313,7 +2331,7 @@ fn normalize_provider_key(agent: &str) -> &'static str {
     }
 }
 
-fn format_agy_subagent_model_name(sub_model: &str) -> String {
+pub(crate) fn format_agy_subagent_model_name(sub_model: &str) -> String {
     let lower = sub_model.trim().to_ascii_lowercase();
     let family = if lower.contains("helium") {
         Some("Gemini Helium")
@@ -2344,10 +2362,9 @@ fn format_agy_subagent_model_name(sub_model: &str) -> String {
 }
 
 pub(crate) const CLAUDE_BUILDER_AGENT: &str = "builder";
-const CLAUDE_BUILDER_MODEL: &str = "sonnet";
 
 /// Claude subagents copy the parent's model unless pinned, so an Opus lead needs a pinned builder.
-fn claude_builder_session_meta() -> Value {
+fn claude_builder_session_meta(builder: &ClaudeBuilder) -> Value {
     json!({
         "claudeCode": {
             "options": {
@@ -2359,8 +2376,9 @@ Edit only the files you were assigned; other builders may be working in the same
 Follow the repository's own conventions and instructions. Run the checks you were given for your slice. \
 Do not commit, push, spawn other agents, or call Roger task tools. \
 Finish with a short report: files changed, checks run with their results, and anything unfinished or uncertain.",
-                        "model": CLAUDE_BUILDER_MODEL,
-                        "effort": "high"
+                        "disallowedTools": ["mcp__roger-task-worker"],
+                        "model": builder.model,
+                        "effort": builder.effort
                     }
                 }
             }
@@ -3276,10 +3294,21 @@ mod tests {
         assert!(claude_note.contains("Agent"));
         assert!(claude_note.contains("sonnet"));
 
-        let meta = claude_builder_session_meta();
-        let builder = &meta["claudeCode"]["options"]["agents"][CLAUDE_BUILDER_AGENT];
+        let builder_meta = |builder: &ClaudeBuilder| {
+            claude_builder_session_meta(builder)["claudeCode"]["options"]["agents"]
+                [CLAUDE_BUILDER_AGENT]
+                .clone()
+        };
+        let builder = builder_meta(&ClaudeBuilder::default());
         assert_eq!(builder["model"], "sonnet");
         assert_eq!(builder["effort"], "high");
+        assert_eq!(builder["disallowedTools"], json!(["mcp__roger-task-worker"]));
+        let haiku = builder_meta(&build_team::claude_builder_for(
+            "orchestrator:opus-high+haiku-low",
+            None,
+        ));
+        assert_eq!(haiku["model"], "haiku");
+        assert_eq!(haiku["effort"], "low");
 
         let mut agy_settings = AppSettings::default();
         agy_settings.orchestration_sub_agent = "agy".to_string();

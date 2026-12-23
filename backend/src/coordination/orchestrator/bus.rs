@@ -11,7 +11,7 @@ use crate::db::Database;
 use crate::http::ws::ServerEvent;
 use crate::http::{dispatch_internal_chat_message_hidden, AppState};
 use crate::models::{AttachedContextItem, Chat, ToolCallRecord};
-use crate::runtime::providers::is_opus_orchestrator_model;
+use crate::runtime::build_team::{agent_for_model, direct_build, lead_model};
 use super::fallback;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -646,14 +646,11 @@ pub fn resolve_orchestrator_agent_and_model(db: &Database) -> (String, String) {
     (tier.agent, tier.model)
 }
 
-/// Build tier for direct builds. Orchestrator (Opus) only runs approved plans, where the Plan Card
-/// sends its model explicitly, so a direct build under that setting goes straight to Sonnet.
+/// why: A build team only runs approved plans, where the Plan Card sends its model explicitly, so a
+/// direct build under that setting goes straight to the team's writer.
 pub fn resolve_orchestrator_build_agent_and_model(db: &Database) -> (String, String) {
     let tier = fallback::effective_choices(db).build;
-    if is_opus_orchestrator_model(&tier.model) {
-        return (tier.agent, DEFAULT_ORCHESTRATOR_BUILD_MODEL.to_string());
-    }
-    (tier.agent, tier.model)
+    direct_build(&tier.agent, &tier.model)
 }
 
 pub fn resolve_orchestrator_sub_agent_and_model(db: &Database) -> (String, String) {
@@ -720,11 +717,8 @@ pub fn infer_model_tier_for_task(
     for choices in std::iter::once(saved).chain(stand_in) {
         let main = choices.main.model.to_ascii_lowercase();
         let sub = choices.sub.model.to_ascii_lowercase();
-        let build = if is_opus_orchestrator_model(&choices.build.model) {
-            DEFAULT_ORCHESTRATOR_BUILD_MODEL.to_string()
-        } else {
-            choices.build.model.to_ascii_lowercase()
-        };
+        let (_, build) = direct_build(&choices.build.agent, &choices.build.model);
+        let build = build.to_ascii_lowercase();
         if lower == build && build != main && build != sub {
             return Some("orchestrator_neon".to_string());
         }
@@ -772,20 +766,8 @@ pub fn resolve_agent_for_model_switch(
     if let Some(explicit) = explicit_agent_id.map(str::trim).filter(|s| !s.is_empty()) {
         return explicit.to_string();
     }
-    let lower = target_model.trim().to_ascii_lowercase();
-    if lower == STAGE2_BUILD_ORCHESTRATOR_MODEL
-        || lower.starts_with("gemini-")
-        || matches!(lower.as_str(), "neon" | "carbon" | "helium" | "hydrogen")
-    {
-        return "agy".to_string();
-    }
-    if lower.starts_with("claude")
-        || lower.starts_with("opus")
-        || lower.starts_with("sonnet")
-        || lower.starts_with("haiku")
-        || lower.starts_with("fable")
-    {
-        return "claude".to_string();
+    if let Some(agent) = agent_for_model(&lead_model(target_model)) {
+        return agent.to_string();
     }
     let cur = current_agent_id.trim();
     if cur.is_empty() {
