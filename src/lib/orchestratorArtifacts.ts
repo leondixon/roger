@@ -4,6 +4,7 @@ export const ARTIFACT_PRIORITY: readonly OrchArtifactKind[] = [
   'design',
   'mockup',
   'image',
+  'video',
   'mermaid',
   'spec',
   'doc',

@@ -672,11 +672,12 @@ pub fn normalize_artifact_kind(raw: &str) -> Result<String, String> {
         "mermaid" => Ok("mermaid".to_string()),
         "script" | "sh" | "shell" | "code" => Ok("script".to_string()),
         "image" => Ok("image".to_string()),
+        "video" => Ok("video".to_string()),
         "diff" => Ok("diff".to_string()),
         "review_guide" | "change_guide" => Ok("review_guide".to_string()),
         "url" => Ok("url".to_string()),
         other => Err(format!(
-            "Invalid artifact kind '{other}': must be one of spec, doc, design, mockup, mermaid, script, image, diff, review_guide, url"
+            "Invalid artifact kind '{other}': must be one of spec, doc, design, mockup, mermaid, script, image, video, diff, review_guide, url"
         )),
     }
 }

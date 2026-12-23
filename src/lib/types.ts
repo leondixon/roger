@@ -271,6 +271,7 @@ export type OrchArtifactKind =
   | 'mermaid'
   | 'script'
   | 'image'
+  | 'video'
   | 'diff'
   | 'review_guide'
   | 'url';

@@ -62,7 +62,29 @@ describe('artifactSaveFilename', () => {
 
   test('saves a link as text and survives a title with no usable characters', () => {
     const link = artifact('url', { title: '///', path: 'https://example.com' });
+    expect(artifactSaveSource(link)).toBe('link');
     expect(artifactSaveFilename(link)).toBe('artifact.txt');
+    const remoteMp4 = artifact('url', { path: 'https://example.com/clip.mp4' });
+    expect(artifactSaveSource(remoteMp4)).toBe('link');
+  });
+
+  test('saves local video files published as url or video as media files', () => {
+    const urlVideo = artifact('url', {
+      title: 'Full-quality MP4 (1080p60)',
+      path: '/Users/leon/Library/Application Support/Clankers/worktrees/video-engine/10s-clip/films/duck-bar/out/duck-bar.mp4'
+    });
+    expect(artifactSaveSource(urlVideo)).toBe('file');
+    expect(artifactSaveFilename(urlVideo)).toBe('duck-bar.mp4');
+
+    const fileUriVideo = artifact('url', {
+      path: 'file:///Users/leon/Library/Application%20Support/duck%20bar.mov'
+    });
+    expect(artifactSaveSource(fileUriVideo)).toBe('file');
+    expect(artifactSaveFilename(fileUriVideo)).toBe('duck bar.mov');
+
+    const videoData = artifact('video', { content: 'data:video/webm;base64,AAAA' });
+    expect(artifactSaveSource(videoData)).toBe('data');
+    expect(artifactSaveFilename(videoData)).toBe('login-flow-v2.webm');
   });
 
   test('has nothing to save for a remote image or an empty artifact', () => {

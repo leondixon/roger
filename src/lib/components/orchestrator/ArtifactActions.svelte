@@ -10,6 +10,7 @@
     saveArtifact,
     type ActionState
   } from '../../artifactSave';
+  import { isVideoArtifact } from '../../orchestratorVideo';
   import { store } from '../../stores/app.svelte';
   import type { OrchArtifact } from '../../types';
   import { Button, IconButton } from '../ui';
@@ -47,7 +48,7 @@
   let diskPath = $state<string | null>(null);
   $effect(() => {
     const { id, kind, path } = artifact;
-    if (kind === 'url' || !path || !bridge?.showItemInFolder) return;
+    if ((kind === 'url' && !isVideoArtifact(artifact)) || !path || !bridge?.showItemInFolder) return;
     void api
       .getOrchestratorArtifactContent(id)
       .then((file) => (diskPath = file.disk_path ?? null))

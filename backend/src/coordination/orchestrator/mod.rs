@@ -7540,6 +7540,110 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn video_url_and_worktree_artifacts_survive_worktree_removal_and_stay_restricted() {
+        let (base, state, tmp) = spawn_test_server().await;
+        let client = reqwest::Client::new();
+        let repo = tmp.join("repo");
+        let worktree = tmp.join("Application Support").join("worktrees").join("10s-clip");
+        let out_dir = worktree.join("films").join("duck-bar").join("out");
+        std::fs::create_dir_all(&repo).unwrap();
+        std::fs::create_dir_all(&out_dir).unwrap();
+
+        let mp4_path = out_dir.join("duck-bar.mp4");
+        let webm_path = out_dir.join("clip.webm");
+        let mov_path = out_dir.join("clip with space.mov");
+        let mp4_bytes = b"MP4-0123456789-ABCDEFGHIJ";
+        let webm_bytes = b"WEBM-9876543210";
+        let mov_bytes = b"MOV-XYZ123456";
+        std::fs::write(&mp4_path, mp4_bytes).unwrap();
+        std::fs::write(&webm_path, webm_bytes).unwrap();
+        std::fs::write(&mov_path, mov_bytes).unwrap();
+        std::fs::write(worktree.join("notes.txt"), b"not a video").unwrap();
+
+        let task = create_file_test_task(&state, &repo, Some(&worktree));
+        let url_mp4 = publish_file(&state, &task, "url", &mp4_path.to_string_lossy());
+        let kind_webm = publish_file(&state, &task, "video", "films/duck-bar/out/clip.webm");
+        let file_uri_mov = publish_file(
+            &state,
+            &task,
+            "url",
+            &format!(
+                "file://{}",
+                mov_path.to_string_lossy().replace(' ', "%20")
+            ),
+        );
+        let remote_mp4 = publish_file(&state, &task, "url", "https://example.com/clip.mp4");
+        let traversal = publish_file(&state, &task, "url", "../outside.mp4");
+        let text_file = publish_file(&state, &task, "doc", "notes.txt");
+
+        let dl_remote = client
+            .get(format!("{base}/api/orchestrator/artifacts/{}/download", remote_mp4.id))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(dl_remote.status(), StatusCode::OK);
+        assert_eq!(dl_remote.bytes().await.unwrap().as_ref(), b"https://example.com/clip.mp4");
+
+        let remote_media = client
+            .get(format!("{base}/api/orchestrator/artifacts/{}/media", remote_mp4.id))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(remote_media.status(), StatusCode::BAD_REQUEST);
+
+        let traversal_media = client
+            .get(format!("{base}/api/orchestrator/artifacts/{}/media", traversal.id))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(traversal_media.status(), StatusCode::FORBIDDEN);
+
+        let non_media = client
+            .get(format!("{base}/api/orchestrator/artifacts/{}/media", text_file.id))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(non_media.status(), StatusCode::BAD_REQUEST);
+
+        super::media_snapshot::refresh(&state.db, &task.id);
+        std::fs::remove_dir_all(&worktree).unwrap();
+
+        for (artifact, expected_mime, expected_bytes) in [
+            (&url_mp4, "video/mp4", mp4_bytes.as_slice()),
+            (&kind_webm, "video/webm", webm_bytes.as_slice()),
+            (&file_uri_mov, "video/quicktime", mov_bytes.as_slice()),
+        ] {
+            let media_url = format!("{base}/api/orchestrator/artifacts/{}/media", artifact.id);
+            let full = client.get(&media_url).send().await.unwrap();
+            assert_eq!(full.status(), StatusCode::OK, "{}", artifact.id);
+            assert_eq!(full.headers().get("content-type").unwrap(), expected_mime);
+            assert_eq!(full.headers().get("accept-ranges").unwrap(), "bytes");
+            assert_eq!(full.bytes().await.unwrap().as_ref(), expected_bytes);
+
+            let range = client
+                .get(&media_url)
+                .header("Range", "bytes=2-7")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(range.status(), StatusCode::PARTIAL_CONTENT);
+            assert_eq!(
+                range.headers().get("content-range").unwrap(),
+                &format!("bytes 2-7/{}", expected_bytes.len())
+            );
+            assert_eq!(range.bytes().await.unwrap().as_ref(), &expected_bytes[2..=7]);
+
+            let dl = client
+                .get(format!("{base}/api/orchestrator/artifacts/{}/download", artifact.id))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(dl.status(), StatusCode::OK);
+            assert_eq!(dl.bytes().await.unwrap().as_ref(), expected_bytes);
+        }
+    }
+
+    #[tokio::test]
     async fn shell_script_artifact_content_and_run_terminal_endpoints() {
         use base64::Engine as _;
 
@@ -9160,6 +9264,7 @@ mod tests {
 
         // 1. Kind normalization supports design & script (+ aliases)
         assert_eq!(super::types::normalize_artifact_kind("design").unwrap(), "design");
+        assert_eq!(super::types::normalize_artifact_kind("video").unwrap(), "video");
         assert_eq!(super::types::normalize_artifact_kind("sh").unwrap(), "script");
         assert_eq!(super::types::normalize_artifact_kind("shell").unwrap(), "script");
         assert_eq!(super::types::normalize_artifact_kind("code").unwrap(), "script");

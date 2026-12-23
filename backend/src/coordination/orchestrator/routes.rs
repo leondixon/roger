@@ -4957,6 +4957,34 @@ async fn api_artifact_preview(
         .into_response()
 }
 
+pub(super) fn local_artifact_file_path(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.contains('\0') {
+        return None;
+    }
+    if let Some((scheme, rest)) = trimmed.split_once("://") {
+        if scheme.eq_ignore_ascii_case("file") {
+            let stripped = rest.strip_prefix("localhost").unwrap_or(rest);
+            if !stripped.starts_with('/') {
+                return None;
+            }
+            let decoded = markdown_files::percent_decode(stripped);
+            if decoded.contains('\0') {
+                return None;
+            }
+            return Some(decoded);
+        }
+        if !scheme.is_empty()
+            && scheme
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+        {
+            return None;
+        }
+    }
+    Some(trimmed.to_string())
+}
+
 /// Resolves an artifact's own registered `path`: first inside the task workspace, or (for agent
 /// scratch scripts such as `~/.gemini/.../scratch/*.sh`) as an explicit regular file path that
 /// contains no traversal segments and passes sensitive-file checks.
@@ -4964,17 +4992,16 @@ pub fn resolve_safe_artifact_file_path(
     workspace: &FsPath,
     registered_path: &str,
 ) -> Result<(PathBuf, String), SafeFileError> {
-    match resolve_safe_workspace_path(workspace, registered_path) {
+    let normalized = local_artifact_file_path(registered_path)
+        .ok_or_else(|| SafeFileError::BadRequest("invalid artifact path".to_string()))?;
+
+    match resolve_safe_workspace_path(workspace, &normalized) {
         Ok(found) => return Ok(found),
         Err(SafeFileError::Forbidden(_)) => {}
         Err(other) => return Err(other),
     }
 
-    let trimmed = registered_path.trim();
-    if trimmed.is_empty() || trimmed.contains('\0') {
-        return Err(SafeFileError::BadRequest("invalid artifact path".to_string()));
-    }
-    let req_path = FsPath::new(trimmed);
+    let req_path = FsPath::new(&normalized);
     if !req_path.is_absolute() {
         return Err(SafeFileError::Forbidden(
             "Relative artifact path escapes task workspace".to_string(),
@@ -4989,7 +5016,7 @@ pub fn resolve_safe_artifact_file_path(
     }
     let canon = std::fs::canonicalize(req_path).map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
-            SafeFileError::NotFound(format!("File not found: {trimmed}"))
+            SafeFileError::NotFound(format!("File not found: {normalized}"))
         } else {
             SafeFileError::Internal(format!("Failed to access file: {e}"))
         }
@@ -5003,7 +5030,7 @@ pub fn resolve_safe_artifact_file_path(
         .map_err(|e| SafeFileError::Internal(format!("Failed to read file metadata: {e}")))?;
     if !meta.is_file() {
         return Err(SafeFileError::BadRequest(format!(
-            "Not a regular file: {trimmed}"
+            "Not a regular file: {normalized}"
         )));
     }
     let display = canon.to_string_lossy().replace('\\', "/");
@@ -5026,7 +5053,10 @@ fn resolve_artifact_file(
     let settings = state.db.get_settings().unwrap_or_default();
     let workspace = resolve_task_workspace(state, task, &settings);
     resolve_safe_artifact_file_path(&workspace, path)
-        .or_else(|err| copy().ok_or(err))
+        .or_else(|err| match err {
+            SafeFileError::Forbidden(_) | SafeFileError::BadRequest(_) => Err(err),
+            _ => copy().ok_or(err),
+        })
         .map_err(|err| plain_artifact_error(err, path))
 }
 
@@ -5262,29 +5292,35 @@ async fn api_artifact_download(State(state): State<AppState>, Path(id): Path<Str
 
     let path = artifact.path.as_deref();
     let content = artifact.content.as_deref();
+    let local_media = path
+        .and_then(local_artifact_file_path)
+        .as_deref()
+        .is_some_and(is_media_artifact_path);
     match artifact.kind.as_str() {
         "url" => {
-            let text = [path, content].into_iter().flatten().collect::<Vec<_>>().join("\n\n");
-            if text.is_empty() {
-                return err_resp(StatusCode::NOT_FOUND, "Artifact has nothing to save");
+            if !local_media {
+                let text = [path, content].into_iter().flatten().collect::<Vec<_>>().join("\n\n");
+                if text.is_empty() {
+                    return err_resp(StatusCode::NOT_FOUND, "Artifact has nothing to save");
+                }
+                return bytes_response(text.into_bytes());
             }
-            return bytes_response(text.into_bytes());
         }
-        "image" => {
+        "image" | "video" => {
             let source = content.map(str::trim).unwrap_or_default();
             if source.starts_with("data:") {
                 return match decode_data_url(source) {
                     Some(bytes) => bytes_response(bytes),
-                    None => err_resp(StatusCode::BAD_REQUEST, "Invalid image data URL"),
+                    None => err_resp(StatusCode::BAD_REQUEST, "Invalid media data URL"),
                 };
             }
             if source.starts_with("http://") || source.starts_with("https://") {
-                return err_resp(StatusCode::BAD_REQUEST, "Remote images cannot be saved");
+                return err_resp(StatusCode::BAD_REQUEST, "Remote media cannot be saved");
             }
         }
         _ => {
             if let Some(content) = content {
-                if !path.is_some_and(is_media_artifact_path) {
+                if !local_media {
                     return bytes_response(content.as_bytes().to_vec());
                 }
             }
