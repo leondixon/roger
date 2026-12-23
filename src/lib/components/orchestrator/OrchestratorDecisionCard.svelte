@@ -18,15 +18,15 @@
     X
   } from 'lucide-svelte';
   import { api } from '../../api';
+  import { describeBuild } from '../../buildCopy';
   import { tokenizeComposerRichText } from '../../linearMentions';
   import {
     DEFAULT_STAGE2_BUILD_AGENT,
     DEFAULT_STAGE2_BUILD_MODEL,
+    formatCompactTaskModelLabel,
     formatTaskModelLabel,
-    isOpusOrchestratorModel,
     isAntigravityProviderDetected,
-    isClaudeProviderDetected,
-    STAGE2_ORCHESTRATOR_NEON_MODEL
+    isClaudeProviderDetected
   } from '../../models';
   import { curateCardArtifacts } from '../../orchestratorArtifacts';
   import { assignedIssueKey, isAutoFixTask } from '../../orchestratorAssignments';
@@ -56,7 +56,7 @@
     UNANCHORED_SECTION_ID,
     type PlanQuestionAnswerState
   } from '../../orchestratorPlanCard';
-  import { activeLimitReason, withStandingInNote } from '../../providerLimits';
+  import { activeLimitReason, usesLimitedProvider, withStandingInNote } from '../../providerLimits';
   import {
     diffPlanDocuments,
     findPlanRevisionContext,
@@ -508,14 +508,8 @@
   const limitReason = $derived(
     store.providerLimits ? activeLimitReason(store.providerLimits) : null
   );
-  const taskOnLimitedProvider = $derived(
-    (store.providerLimits?.active_profile === 'claude_limit' && task?.agent_id === 'claude') ||
-      (store.providerLimits?.active_profile === 'antigravity_limit' && task?.agent_id === 'agy')
-  );
-  const buildModelLabel = $derived(
-    formatTaskModelLabel(buildModel, store.providerModels) || buildModel
-  );
-  const buildsWithOpusOrchestrator = $derived(isOpusOrchestratorModel(buildModel));
+  const taskOnLimitedProvider = $derived(usesLimitedProvider(store.providerLimits, task));
+  const build = $derived(describeBuild({ model: buildModel }, store.providerModels));
   const canOfferOrchestratorNeon = $derived(
     canOfferOrchestratorNeonToggle({
       isPlan,
@@ -1018,7 +1012,7 @@
       });
       const sentNotes = markDecisionNotesSent(planQuestions, draft);
       const promotesWorktree = willPromoteWorktree;
-      const stage2ModelLabel = buildModelLabel;
+      const stage2ModelLabel = build.name;
       await orchestratorStore.resolveDecision(
         target.id,
         answer,
@@ -1272,7 +1266,10 @@
             <Flag size={10} class="meta-flag-icon" aria-hidden="true" />
           </button>
         {:else}
-          <span class="meta-item" title={withStandingInNote(task.model, task, store.providerModels)}>
+          <span
+            class="meta-item"
+            title={withStandingInNote(formatCompactTaskModelLabel(task.model, store.providerModels)?.fullLabel ?? task.model, task, store.providerModels)}
+          >
             {taskModelLabel || task.model}
           </span>
         {/if}
@@ -1443,32 +1440,15 @@
         >
           <div class="build-model-copy">
             <div class="build-model-top">
-              <span id={buildModelLabelId} class="build-model-title">
-                Build with {buildModelLabel}
-              </span>
-              {#if useOrchestratorNeon}
-                <span class="build-model-pill">
-                  {buildModel === STAGE2_ORCHESTRATOR_NEON_MODEL
-                    ? 'Neon + Helium'
-                    : buildsWithOpusOrchestrator
-                      ? 'Opus + Sonnet'
-                      : fallbackBuild
-                        ? 'Fallback'
-                        : 'Build default'}
-                </span>
-              {/if}
+              <span id={buildModelLabelId} class="build-model-title">{build.cardTitle}</span>
             </div>
             <span id={buildModelDescId} class="build-model-desc">
-              {#if useOrchestratorNeon && limitReason}
-                {limitReason}, so this builds with {buildModelLabel}.
+              {#if useOrchestratorNeon}
+                {#if limitReason}{limitReason}, so this uses your fallback models. {/if}{build.cardDescription}
               {:else if limitReason && taskOnLimitedProvider}
                 {limitReason}, so Roger still moves this build to a fallback model.
-              {:else if useOrchestratorNeon && buildsWithOpusOrchestrator}
-                Opus splits the plan, Sonnet writes the code, and Opus audits it before review.
-              {:else if useOrchestratorNeon}
-                Switches this thread to {buildModelLabel} and persists for remaining build turns.
               {:else}
-                Keeps {taskModelLabel || 'current model'} for this build instead of switching to {buildModelLabel}.
+                Keeps {taskModelLabel || 'current model'} for this build instead of switching to {build.name}.
               {/if}
             </span>
           </div>
@@ -3187,19 +3167,6 @@
     font-size: var(--text-sm);
     font-weight: 500;
     line-height: 1.35;
-  }
-
-  .build-model-pill {
-    display: inline-flex;
-    align-items: center;
-    padding: 1px 6px;
-    border-radius: 999px;
-    background: var(--accent-soft);
-    color: var(--accent-text);
-    font-size: 10px;
-    font-weight: 600;
-    letter-spacing: 0.01em;
-    white-space: nowrap;
   }
 
   .build-model-desc {

@@ -35,6 +35,7 @@
   } from '../orchestratorCrew';
   import {
     describeGroupProgress,
+    isWriterThread,
     isWaitingOnSubthreads,
     openSubthreads,
     shortSubthreadNames,
@@ -1803,7 +1804,9 @@
                     {@const subs = dockSubthreads(task)}
                     {@const openSubs = openSubthreads(subs)}
                     {@const canShowNow =
-                      waiting && openSubs.some((s) => subthreadState(s) === 'ready')}
+                      waiting &&
+                      !openSubs.some(isWriterThread) &&
+                      openSubs.some((s) => subthreadState(s) === 'ready')}
                     {@const folded = Boolean(foldedParents[task.id])}
                     <!-- svelte-ignore a11y_no_static_element_interactions -->
                     <div

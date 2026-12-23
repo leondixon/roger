@@ -26,7 +26,7 @@
     formatMergeBlockedToast,
     formatMergeSuccessToast
   } from '../../mergeRecovery';
-  import { formatTaskModelLabel } from '../../models';
+  import { formatCompactTaskModelLabel, formatTaskModelLabel } from '../../models';
   import { curateCardArtifacts } from '../../orchestratorArtifacts';
   import {
     assignedIssueKey,
@@ -865,7 +865,10 @@
             <Flag size={10} class="meta-flag-icon" aria-hidden="true" />
           </button>
         {:else}
-          <span class="meta-item" title={withStandingInNote(task.model, task, store.providerModels)}>
+          <span
+            class="meta-item"
+            title={withStandingInNote(formatCompactTaskModelLabel(task.model, store.providerModels)?.fullLabel ?? task.model, task, store.providerModels)}
+          >
             {modelLabel}
           </span>
         {/if}

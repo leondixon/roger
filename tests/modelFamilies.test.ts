@@ -1,7 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import {
   buildModelFamiliesForAgent,
-  buildOpusOrchestratorFamily,
   buildUnifiedModelFamilies,
   findFamilyForModel,
   formatEffortLabel,
@@ -271,14 +270,11 @@ describe('unified multi-provider model routing', () => {
     expect(getModelFamilyDescription(carbon)).toBe('Deepest long-horizon debugging');
   });
 
-  test('Orchestrator (Opus) mirrors the Opus effort levels and is matched before plain Opus', () => {
-    const claude = buildModelFamiliesForAgent('claude', null);
-    const fam = buildOpusOrchestratorFamily(claude)!;
-    expect(resolveModelForEffort(fam, 'medium')).toBe('opus-orchestrator-medium');
-    expect(findFamilyForModel('opus-orchestrator-high', [...claude, fam], 'claude')).toBe(fam);
-    expect(findFamilyForModel('opus-high', [fam, ...claude], 'claude')?.label).toContain('Claude Opus');
+  test('a build without a plan goes straight to the team writer', () => {
     expect(resolveDirectBuildModel('opus-orchestrator-max')).toBe('sonnet-high');
+    expect(resolveDirectBuildModel('orchestrator:gemini-neon-high+gemini-helium-low')).toBe(
+      'gemini-helium-low'
+    );
     expect(resolveDirectBuildModel('opus-high')).toBe('opus-high');
-    expect(buildOpusOrchestratorFamily([])).toBeNull();
   });
 });

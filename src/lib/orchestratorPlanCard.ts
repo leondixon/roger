@@ -1,3 +1,4 @@
+import { agentForModel, parseBuildTeam } from './buildTeam';
 import { stripMarkdownForPlainText } from './markdown';
 import { stripStatusRefs } from './markdownInline';
 import { curateCardArtifacts } from './orchestratorArtifacts';
@@ -632,16 +633,9 @@ export function formatPlanSubmission(params: {
   return lines.join('\n');
 }
 
-/**
- * Default state for the Stage-2 "Build with Orchestrator (Neon)" toggle on eligible Plan Cards.
- */
 export const DEFAULT_USE_ORCHESTRATOR_NEON = true;
 export const DEFAULT_USE_STAGE2_BUILD_MODEL = true;
 
-/**
- * Whether a Plan Card can offer the Stage-2 toggle to switch
- * build execution onto the configured Build tier model (default Orchestrator (Opus)).
- */
 export function canOfferOrchestratorNeonToggle(params: {
   isPlan: boolean;
   currentTaskModel?: string | null;
@@ -658,13 +652,13 @@ export function canOfferOrchestratorNeonToggle(params: {
   if (curModel === targetModel.toLowerCase()) return false;
   const targetAgent = (params.targetBuildAgentId ?? DEFAULT_STAGE2_BUILD_AGENT).trim().toLowerCase();
   const curAgent = (params.currentTaskAgentId || '').trim().toLowerCase();
-  if (targetAgent === 'agy') {
-    return params.antigravityAvailable || curAgent === 'agy';
-  }
-  if (targetAgent === 'claude') {
-    return (params.claudeAvailable ?? true) || curAgent === 'claude';
-  }
-  return true;
+  const available = (agent: string) => {
+    if (agent === 'agy') return params.antigravityAvailable || curAgent === 'agy';
+    if (agent === 'claude') return (params.claudeAvailable ?? true) || curAgent === 'claude';
+    return true;
+  };
+  const writer = parseBuildTeam(targetModel)?.writer;
+  return available(targetAgent) && (!writer || available(agentForModel(writer)));
 }
 
 /**

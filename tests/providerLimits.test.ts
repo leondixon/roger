@@ -4,6 +4,7 @@ import {
   activeProfileBanner,
   formatLimitReset,
   limitTransitionToast,
+  usesLimitedProvider,
   withStandingInNote
 } from '../src/lib/providerLimits';
 import type { ProviderLimitState, ProviderLimitsStatus } from '../src/lib/types';
@@ -142,5 +143,21 @@ describe('active profile copy', () => {
       'Sonnet · Standing in for Claude Opus 4.1'
     );
     expect(withStandingInNote('Sonnet', { preferred_model: null })).toBe('Sonnet');
+  });
+});
+
+describe('usesLimitedProvider', () => {
+  const geminiOut = status({ active_profile: 'antigravity_limit' });
+
+  test('Given a mixed team, then its writer counts as well as its lead', () => {
+    const team = { agent_id: 'claude', model: 'orchestrator:opus-high+gemini-helium-high' };
+    expect(usesLimitedProvider(geminiOut, team)).toBe(true);
+    expect(usesLimitedProvider(status({ active_profile: 'claude_limit' }), team)).toBe(true);
+  });
+
+  test('Given a thread on the other engine, or no limit, then it is false', () => {
+    expect(usesLimitedProvider(geminiOut, { agent_id: 'claude', model: 'opus-high' })).toBe(false);
+    expect(usesLimitedProvider(status(), { agent_id: 'agy', model: 'gemini-helium-high' })).toBe(false);
+    expect(usesLimitedProvider(null, null)).toBe(false);
   });
 });

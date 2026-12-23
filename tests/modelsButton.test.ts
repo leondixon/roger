@@ -52,6 +52,18 @@ const status: SetupStatus = {
   ]
 };
 
+const gemini: SetupStatus['engines'][number] = {
+  ...status.engines[0],
+  id: 'agy',
+  name: 'Gemini',
+  default_model: 'gemini-neon-high',
+  models: [
+    ['gemini-neon-high', 'Gemini 4 Neon (High)'],
+    ['gemini-helium-low', 'Gemini 4 Helium (Low)'],
+    ['gemini-helium-high', 'Gemini 4 Helium (High)']
+  ].map(([id, name]) => ({ id, name, provider: 'antigravity' }))
+};
+
 async function settle() {
   for (let i = 0; i < 5; i++) {
     await new Promise((resolve) => setTimeout(resolve, 0));
@@ -109,5 +121,41 @@ describe('Models button', () => {
     await settle();
     expect(cluster.classList.contains('lifted')).toBe(true);
     await unmount(view);
+  });
+
+  test('saves the lead and writer picked for Build', async () => {
+    const { api, store, mount, unmount, SetupModal } = app;
+    const patches: Record<string, unknown>[] = [];
+    api.getSetupStatus = async () => ({ ...status, engines: [...status.engines, gemini] });
+    api.patchSettings = async (patch) => {
+      patches.push(patch);
+      return { ...store.settings, ...patch };
+    };
+    store.setupStatus = null;
+    await store.refreshSetupStatus();
+    store.openSetup('models');
+    const modal = mount(SetupModal, { target: document.body });
+    await settle();
+
+    const choose = async (menu: string, option: string) => {
+      document.querySelector<HTMLButtonElement>(`#setup-${menu}-trigger`)!.click();
+      await settle();
+      Array.from(document.querySelectorAll<HTMLElement>(`#setup-${menu}-list [role="option"]`))
+        .find((el) => el.querySelector('.menu-option-name')!.textContent === option)!
+        .click();
+      await settle();
+    };
+    await choose('build-model', 'Gemini 4 Neon');
+    await choose('build-writer-model', 'Gemini 4 Helium');
+    await choose('build-writer-effort', 'Low');
+    expect(document.body.textContent).toContain('Neon leads approved plans and Helium writes the code.');
+
+    button('Save')!.click();
+    await settle();
+    expect(patches[0]).toMatchObject({
+      orchestration_build_agent: 'agy',
+      orchestration_build_model: 'orchestrator:gemini-neon-high+gemini-helium-low'
+    });
+    await unmount(modal);
   });
 });

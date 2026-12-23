@@ -1,15 +1,13 @@
+import { agentForModel, encodeBuildTeam, parseBuildTeam } from './buildTeam';
 import {
   buildModelFamiliesForAgent,
-  buildOpusOrchestratorFamily,
   DEFAULT_STAGE2_BUILD_AGENT,
   DEFAULT_STAGE2_BUILD_MODEL,
   findFamilyForModel,
   formatTaskModelLabel,
   groupOptionsIntoFamilies,
   isClaudeModel,
-  isOpusOrchestratorModel,
   isOrchestratorCapableFamily,
-  OPUS_ORCHESTRATOR_BASE,
   parseModelEffort,
   resolveEffortForModel,
   resolveModelForEffort,
@@ -121,6 +119,16 @@ function isReadyAgent(agent: string, engines: SetupEngine[]): boolean {
   return engines.some((e) => e.id === agent && e.state === 'ready');
 }
 
+export function missingAgent(
+  tier: TierId,
+  choice: TierChoice,
+  engines: SetupEngine[]
+): string | null {
+  const writer = tier === 'build' ? parseBuildTeam(choice.model)?.writer : undefined;
+  const needed = [choice.agent, ...(writer ? [agentForModel(writer)] : [])];
+  return needed.find((agent) => !isReadyAgent(agent, engines)) ?? null;
+}
+
 function engineFamilies(engine: SetupEngine): ModelFamily[] {
   if (engine.id === 'claude' || engine.id === 'agy') {
     const group = {
@@ -157,9 +165,11 @@ export function buildEngineFamilies(engines: SetupEngine[]): ModelFamily[] {
   return readyEngines(engines).flatMap(engineFamilies);
 }
 
+const NEON_FAMILY_KEY = 'orchestrator-neon';
+
 function neonOrchestratorFamily(modelId: string): ModelFamily {
   return {
-    key: 'orchestrator-neon',
+    key: NEON_FAMILY_KEY,
     label: 'Orchestrator (Neon)',
     agentId: 'agy',
     isDefault: false,
@@ -173,16 +183,11 @@ export function tierOptions(engines: SetupEngine[]): Record<TierId, ModelFamily[
   const ready = readyEngines(engines);
   const all = ready.flatMap(engineFamilies);
   const added = new Set(ready.filter((e) => !e.builtin).map((e) => e.id));
-  const opus = ready.some((e) => e.id === 'claude') ? buildOpusOrchestratorFamily(all) : null;
   const neonModel = ready.find((e) => e.id === 'agy')?.orchestrator_model;
   return {
     dispatcher: all,
     main: all.filter((f) => isOrchestratorCapableFamily(f) || added.has(f.agentId ?? '')),
-    build: [
-      ...(opus ? [opus] : []),
-      ...(neonModel ? [neonOrchestratorFamily(neonModel)] : []),
-      ...all
-    ],
+    build: [...(neonModel ? [neonOrchestratorFamily(neonModel)] : []), ...all],
     sub: all
   };
 }
@@ -207,10 +212,10 @@ function recommendedModel(tier: TierId, engine: SetupEngine): string {
     if (engine.id === 'agy') {
       return engine.orchestrator_model || defaultModelForEngine(engine, fallbackEffort);
     }
-    const opus = buildOpusOrchestratorFamily(engineFamilies(engine));
-    return opus
-      ? resolveModelForEffort(opus, fallbackEffort)
-      : defaultModelForEngine(engine, fallbackEffort);
+    const opus = engineFamilies(engine).find((f) => /\bopus\b/i.test(f.label));
+    if (!opus) return defaultModelForEngine(engine, fallbackEffort);
+    const effort = parseModelEffort(resolveModelForEffort(opus, fallbackEffort)).effort;
+    return encodeBuildTeam(`opus-${effort ?? fallbackEffort}`, 'sonnet-high');
   }
   const { word, effort } = RECOMMENDED[engine.id][tier];
   const pattern = new RegExp(`\\b${word}\\b`, 'i');
@@ -248,8 +253,8 @@ export function initialSelections(
   const recommended = recommendedSelections(saved, engines);
   if (!recommended) return null;
   const pick = (tier: TierId): TierSelection => {
-    if (draft && isReadyAgent(draft[tier].agent, engines)) return draft[tier];
-    if (isReadyAgent(saved[tier].agent, engines)) return { ...saved[tier], changed: false };
+    if (draft && !missingAgent(tier, draft[tier], engines)) return draft[tier];
+    if (!missingAgent(tier, saved[tier], engines)) return { ...saved[tier], changed: false };
     return recommended[tier];
   };
   return { dispatcher: pick('dispatcher'), main: pick('main'), build: pick('build'), sub: pick('sub') };
@@ -268,7 +273,7 @@ export function decideSetupLaunch(input: {
   const { status, saved } = input;
   const existingUser = input.seenFlag || input.hasHistory;
   if (!existingUser || !status?.ready) return 'open';
-  const runnable = TIER_IDS.every((tier) => isReadyAgent(saved[tier].agent, status.engines));
+  const runnable = TIER_IDS.every((tier) => !missingAgent(tier, saved[tier], status.engines));
   return runnable ? 'complete' : 'open';
 }
 
@@ -286,16 +291,11 @@ export function engineCatalog(engines: SetupEngine[]): TierCatalog {
 }
 
 export function providerCatalog(families: ModelFamily[]): TierCatalog {
-  const opus = buildOpusOrchestratorFamily(families);
   return {
     options: {
       dispatcher: families,
       main: families.filter(isOrchestratorCapableFamily),
-      build: [
-        ...(opus ? [opus] : []),
-        ...families,
-        neonOrchestratorFamily(STAGE2_ORCHESTRATOR_NEON_MODEL)
-      ],
+      build: [...families, neonOrchestratorFamily(STAGE2_ORCHESTRATOR_NEON_MODEL)],
       sub: families
     },
     engines: null
@@ -315,6 +315,7 @@ export interface TierPicker {
   effort: string;
   /** False when the saved engine can't run right now. */
   ready: boolean;
+  disabled?: boolean;
 }
 
 function familyId(family: ModelFamily): string {
@@ -325,7 +326,6 @@ function familyId(family: ModelFamily): string {
 function findExactFamily(model: string, families: ModelFamily[]): ModelFamily | null {
   const family = findFamilyForModel(model, families);
   if (!family) return null;
-  if (isOpusOrchestratorModel(model) !== (family.key === OPUS_ORCHESTRATOR_BASE)) return null;
   const listed =
     family.fallbackModelId === model || family.supportedEfforts.some((v) => v.modelId === model);
   const name = parseModelEffort(model).baseName;
@@ -344,10 +344,20 @@ function choiceFamily(tier: TierId, choice: TierChoice, catalog: TierCatalog): M
   );
 }
 
+function leadChoice(tier: TierId, choice: TierChoice): TierChoice {
+  const team = tier === 'build' ? parseBuildTeam(choice.model) : null;
+  return team ? { agent: choice.agent, model: team.lead } : choice;
+}
+
+function withWriter(lead: TierChoice, writer: string | undefined): TierChoice {
+  return writer ? { agent: lead.agent, model: encodeBuildTeam(lead.model, writer) } : lead;
+}
+
 export function buildTierPicker(tier: TierId, choice: TierChoice, catalog: TierCatalog): TierPicker {
   const { engines } = catalog;
-  const ready = !engines || isReadyAgent(choice.agent, engines);
-  const family = choiceFamily(tier, choice, catalog);
+  const ready = !engines || !missingAgent(tier, choice, engines);
+  const lead = leadChoice(tier, choice);
+  const family = choiceFamily(tier, lead, catalog);
   const options: PickerOption[] = catalog.options[tier].map((f) => {
     const engine = engines?.find((e) => e.id === f.agentId);
     return {
@@ -357,11 +367,11 @@ export function buildTierPicker(tier: TierId, choice: TierChoice, catalog: TierC
     };
   });
   // Prefixed so an unmatched model can never collide with a listed family's id.
-  const value = family ? familyId(family) : `saved:${choice.agent}:${choice.model}`;
+  const value = family ? familyId(family) : `saved:${lead.agent}:${lead.model}`;
   if (!family) {
-    options.unshift({ id: value, name: formatTaskModelLabel(choice.model) || choice.model });
+    options.unshift({ id: value, name: formatTaskModelLabel(lead.model) || lead.model });
   }
-  const effort = resolveEffortForModel(choice.model, family, TIERS[tier].effort);
+  const effort = resolveEffortForModel(lead.model, family, TIERS[tier].effort);
   return {
     options,
     value,
@@ -383,13 +393,20 @@ export function pickTierModel(
 ): TierChoice | null {
   const family = catalog.options[tier].find((f) => familyId(f) === optionId);
   if (!family) return null;
-  const current = resolveEffortForModel(
-    choice.model,
-    choiceFamily(tier, choice, catalog),
-    TIERS[tier].effort
+  const lead = leadChoice(tier, choice);
+  const previous = choiceFamily(tier, lead, catalog);
+  const current = resolveEffortForModel(lead.model, previous, TIERS[tier].effort);
+  const effort = current?.id ?? parseModelEffort(lead.model).effort ?? TIERS[tier].effort;
+  const next = { agent: family.agentId ?? 'agy', model: resolveModelForEffort(family, effort) };
+  if (tier !== 'build' || !builtinEngine(next.agent) || family.key === NEON_FAMILY_KEY) return next;
+
+  const writer = parseBuildTeam(choice.model)?.writer;
+  const sameFamily = previous !== null && familyId(previous) === familyId(family);
+  const sameEngine = builtinEngine(choice.agent) === builtinEngine(next.agent);
+  return withWriter(
+    next,
+    sameFamily || (writer && sameEngine) ? writer : suggestedWriter(family, catalog)
   );
-  const effort = current?.id ?? parseModelEffort(choice.model).effort ?? TIERS[tier].effort;
-  return { agent: family.agentId ?? 'agy', model: resolveModelForEffort(family, effort) };
 }
 
 export function pickTierEffort(
@@ -398,9 +415,121 @@ export function pickTierEffort(
   effortId: string,
   catalog: TierCatalog
 ): TierChoice | null {
-  const family = choiceFamily(tier, choice, catalog);
+  const family = choiceFamily(tier, leadChoice(tier, choice), catalog);
   const variant = family?.supportedEfforts.find((v) => v.id === effortId);
-  return family && variant ? { agent: family.agentId ?? 'agy', model: variant.modelId } : null;
+  if (!family || !variant) return null;
+  return withWriter(
+    { agent: family.agentId ?? 'agy', model: variant.modelId },
+    tier === 'build' ? parseBuildTeam(choice.model)?.writer : undefined
+  );
+}
+
+const NO_WRITER = 'none';
+const WRITER_EFFORT: EffortLevel = 'high';
+
+// why: Added agents can neither lead a team nor write for one.
+function builtinEngine(agent: string | undefined): 'claude' | 'agy' | null {
+  if (agent === 'claude' || agent === 'claude-cli') return 'claude';
+  return agent === undefined || agent === 'agy' ? 'agy' : null;
+}
+
+function writerFamilies(catalog: TierCatalog): ModelFamily[] {
+  return catalog.options.build.filter(
+    (f) => builtinEngine(f.agentId) && f.key !== NEON_FAMILY_KEY
+  );
+}
+
+function writerFamily(writer: string, catalog: TierCatalog): ModelFamily | null {
+  const families = writerFamilies(catalog).filter(
+    (f) => builtinEngine(f.agentId) === agentForModel(writer)
+  );
+  return catalog.engines
+    ? findExactFamily(writer, families)
+    : findFamilyForModel(writer, families);
+}
+
+function suggestedWriter(lead: ModelFamily, catalog: TierCatalog): string | undefined {
+  const named = (family: ModelFamily, words: string) =>
+    new RegExp(`\\b(${words})\\b`, 'i').test(`${family.label} ${family.fallbackModelId}`);
+  const word = named(lead, 'opus|fable') ? 'sonnet' : named(lead, 'neon|carbon') ? 'helium' : null;
+  if (!word) return undefined;
+  const match = writerFamilies(catalog).find(
+    (f) => builtinEngine(f.agentId) === builtinEngine(lead.agentId) && named(f, word)
+  );
+  return match && resolveModelForEffort(match, WRITER_EFFORT);
+}
+
+export function buildWriterPicker(choice: TierChoice, catalog: TierCatalog): TierPicker | null {
+  const leadEngine = builtinEngine(choice.agent);
+  if (!leadEngine) return null;
+  const { engines } = catalog;
+  const builtinPair =
+    choice.model.trim().toLowerCase() === STAGE2_ORCHESTRATOR_NEON_MODEL ||
+    choiceFamily('build', choice, catalog)?.key === NEON_FAMILY_KEY;
+  if (builtinPair) {
+    return {
+      options: [{ id: 'built-in', name: 'Helium (built in)' }],
+      value: 'built-in',
+      effortOptions: [],
+      effort: '',
+      ready: true,
+      disabled: true
+    };
+  }
+
+  const families = writerFamilies(catalog);
+  const options: PickerOption[] = [
+    ...families
+      .filter((f) => builtinEngine(f.agentId) === leadEngine)
+      .map((f) => ({ id: familyId(f), name: f.label })),
+    ...families
+      .filter((f) => builtinEngine(f.agentId) !== leadEngine)
+      .map((f) => ({ id: familyId(f), name: f.label, description: 'Runs in its own thread' })),
+    { id: NO_WRITER, name: 'None, lead writes it' }
+  ];
+  const writer = parseBuildTeam(choice.model)?.writer;
+  if (!writer) return { options, value: NO_WRITER, effortOptions: [], effort: '', ready: true };
+
+  const family = writerFamily(writer, catalog);
+  const value = family ? familyId(family) : `saved:${agentForModel(writer)}:${writer}`;
+  if (!family) options.unshift({ id: value, name: formatTaskModelLabel(writer) || writer });
+  const effort = resolveEffortForModel(writer, family, WRITER_EFFORT);
+  return {
+    options,
+    value,
+    effortOptions:
+      family && effort ? family.supportedEfforts.map((v) => ({ id: v.id, name: v.label })) : [],
+    effort: effort?.id ?? '',
+    ready: !engines || isReadyAgent(agentForModel(writer), engines)
+  };
+}
+
+export function pickWriterModel(
+  choice: TierChoice,
+  optionId: string,
+  catalog: TierCatalog
+): TierChoice | null {
+  const lead = leadChoice('build', choice);
+  if (optionId === NO_WRITER) return lead;
+  const family = writerFamilies(catalog).find((f) => familyId(f) === optionId);
+  if (!family) return null;
+  const writer = parseBuildTeam(choice.model)?.writer;
+  const effort =
+    writer &&
+    (resolveEffortForModel(writer, writerFamily(writer, catalog), WRITER_EFFORT)?.id ??
+      parseModelEffort(writer).effort);
+  return withWriter(lead, resolveModelForEffort(family, effort || WRITER_EFFORT));
+}
+
+export function pickWriterEffort(
+  choice: TierChoice,
+  effortId: string,
+  catalog: TierCatalog
+): TierChoice | null {
+  const writer = parseBuildTeam(choice.model)?.writer;
+  const family = writer ? writerFamily(writer, catalog) : null;
+  const variant = family?.supportedEfforts.find((v) => v.id === effortId);
+  return variant ? withWriter(leadChoice('build', choice), variant.modelId) : null;
 }
 
 export function excludeAgentFromCatalog(catalog: TierCatalog, agentId: string): TierCatalog {
@@ -419,7 +548,7 @@ export function fallbackTierChoices(
   if (!defaults) return null;
   const pick = (tier: TierId): TierChoice => {
     const override = profile?.[tier];
-    if (!override || (engines && !isReadyAgent(override.agent, engines))) return defaults[tier];
+    if (!override || (engines && missingAgent(tier, override, engines))) return defaults[tier];
     return override;
   };
   return { dispatcher: pick('dispatcher'), main: pick('main'), build: pick('build'), sub: pick('sub') };

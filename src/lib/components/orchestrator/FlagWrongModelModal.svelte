@@ -2,12 +2,12 @@
   import { untrack } from 'svelte';
   import { Flag } from 'lucide-svelte';
   import {
-    buildOpusOrchestratorFamily,
     buildUnifiedModelFamilies,
     formatCompactTaskModelLabel,
     formatTaskModelLabel,
     STAGE2_ORCHESTRATOR_NEON_MODEL
   } from '../../models';
+  import { encodeBuildTeam } from '../../buildTeam';
   import {
     canSwitchThreadModel,
     defaultSwitchActiveThread,
@@ -85,12 +85,16 @@
       out.push({ value: `${agentId}::${modelId}`, agentId, modelId, label });
     };
     add('agy', STAGE2_ORCHESTRATOR_NEON_MODEL, 'Orchestrator (Neon)');
-    const opusOrchestrator = buildOpusOrchestratorFamily(families);
-    for (const fam of opusOrchestrator ? [opusOrchestrator, ...families] : families) {
+    const opus = families.find((f) => f.agentId === 'claude' && /\bopus\b/i.test(f.label));
+    for (const v of opus?.supportedEfforts ?? []) {
+      const modelId = encodeBuildTeam(`opus-${v.id}`, 'sonnet-high');
+      add('claude', modelId, `${formatTaskModelLabel(modelId)} (${v.label})`);
+    }
+    for (const fam of families) {
       const agentId = fam.agentId || 'agy';
       if (fam.supportedEfforts.length > 0) {
         for (const v of fam.supportedEfforts) {
-          add(agentId, v.modelId, fam === opusOrchestrator ? formatTaskModelLabel(v.modelId) : `${fam.label} (${v.label})`);
+          add(agentId, v.modelId, `${fam.label} (${v.label})`);
         }
       } else {
         add(agentId, fam.fallbackModelId, fam.label);

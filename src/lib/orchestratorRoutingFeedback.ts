@@ -1,3 +1,4 @@
+import { agentForModel, parseBuildTeam } from './buildTeam';
 import {
   DEFAULT_STAGE2_BUILD_AGENT,
   DEFAULT_STAGE2_BUILD_MODEL,
@@ -91,11 +92,13 @@ export function resolveConfiguredTierOptions(
   const subAgent = (settings.orchestration_sub_agent || '').trim() || 'claude';
   const mainModel = (settings.orchestration_main_model || '').trim() || 'opus-high';
   const mainAgent = (settings.orchestration_main_agent || '').trim() || 'claude';
-  const buildModel = resolveDirectBuildModel(
-    (settings.orchestration_build_model || '').trim() || DEFAULT_STAGE2_BUILD_MODEL
-  );
-  const buildAgent =
-    (settings.orchestration_build_agent || '').trim() || DEFAULT_STAGE2_BUILD_AGENT;
+  const savedBuildModel =
+    (settings.orchestration_build_model || '').trim() || DEFAULT_STAGE2_BUILD_MODEL;
+  const buildModel = resolveDirectBuildModel(savedBuildModel);
+  const team = parseBuildTeam(savedBuildModel);
+  const buildAgent = team
+    ? agentForModel(team.writer)
+    : (settings.orchestration_build_agent || '').trim() || DEFAULT_STAGE2_BUILD_AGENT;
 
   const make = (
     tier: OrchModelTier,

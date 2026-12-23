@@ -114,14 +114,14 @@ describe('engine setup recommendations', () => {
     expect(tierOptions(engines).build[0].label).toBe('Orchestrator (Neon)');
   });
 
-  test('Given both, then Claude leads and Build offers both orchestrators', () => {
+  test('Given both, then Claude leads and Build offers every model plus Orchestrator (Neon)', () => {
     const engines = [agy, claude];
     expect(recommendedSelections(claudeDefaults, engines)?.main.agent).toBe('claude');
     expect(
       tierOptions(engines)
         .build.slice(0, 2)
         .map((f) => f.label)
-    ).toEqual(['Orchestrator (Opus)', 'Orchestrator (Neon)']);
+    ).toEqual(['Orchestrator (Neon)', 'Claude Opus 5.6']);
   });
 
   test('Given neither, then there is nothing to select', () => {
@@ -325,6 +325,13 @@ describe('engine setup fallback profiles', () => {
     const profile = { main: { agent: 'codex', model: 'gpt-5-codex' } };
     const engines = [agy, engine('codex', { state: 'needs_sign_in' })];
     expect(fallbackTierChoices(profile, defaults, engines)).toEqual(defaults);
+  });
+
+  test('Given an override team whose writer is not ready, then the default runs', () => {
+    const profile = {
+      build: { agent: 'agy', model: 'orchestrator:gemini-4-neon-high+haiku-low' }
+    };
+    expect(fallbackTierChoices(profile, defaults, [agy])).toEqual(defaults);
   });
 
   test('Given no other engine is ready, then there are no choices', () => {
