@@ -117,6 +117,30 @@ describe('the drop-files overlay', () => {
     expect(Boolean(overlay())).toBe(false);
   });
 
+  test('closes on a click that reaches nothing underneath, only once', async () => {
+    let clicks = 0;
+    const button = document.createElement('button');
+    button.addEventListener('click', () => clicks++);
+    canvas().append(button);
+    await showOverlay();
+
+    button.click();
+    await settle();
+    expect(Boolean(overlay())).toBe(false);
+    expect(clicks).toBe(0);
+
+    button.click();
+    expect(clicks).toBe(1);
+    button.remove();
+  });
+
+  test('closes on Escape', async () => {
+    await showOverlay();
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    await settle();
+    expect(Boolean(overlay())).toBe(false);
+  });
+
   test('attaches a file dropped on the canvas', async () => {
     await showOverlay();
     await drag('drop', canvas(), { files: [new File(['b'], 'b.txt', { type: 'text/plain' })] });

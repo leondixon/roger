@@ -32,3 +32,19 @@ export function trackFileDrag(
     }
   };
 }
+
+export function listenDismissClick(target: EventTarget, onDismiss: () => void): () => void {
+  const swallow = (e: Event) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.type === 'click') onDismiss();
+  };
+
+  target.addEventListener('pointerdown', swallow, true);
+  target.addEventListener('click', swallow, true);
+
+  return () => {
+    target.removeEventListener('pointerdown', swallow, true);
+    target.removeEventListener('click', swallow, true);
+  };
+}

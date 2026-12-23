@@ -25,7 +25,7 @@
   import { isEditableElement, shouldHandleGlobalPaste } from '../clipboardPaste';
   import { deriveDevBackendUpdateDisplay } from '../devBackendUpdate';
   import { registerEscapeLayer } from '../escapeStack';
-  import { trackFileDrag } from '../fileDrag';
+  import { listenDismissClick, trackFileDrag } from '../fileDrag';
   import { buildOrbitWorld, selectOrbitTasks, signsByTask } from '../orbit25/world';
   import { formatCompactTaskModelLabel } from '../models';
   import { ms } from '../motion';
@@ -1268,6 +1268,21 @@
     };
     window.addEventListener('paste', onWindowPaste);
     return () => window.removeEventListener('paste', onWindowPaste);
+  });
+
+  $effect(() => {
+    if (!dragOver) return;
+    const dismiss = () => {
+      dragOver = false;
+    };
+    return untrack(() => {
+      const unregisterEscape = registerEscapeLayer('file-drop-overlay', dismiss);
+      const unlistenClick = listenDismissClick(window, dismiss);
+      return () => {
+        unregisterEscape();
+        unlistenClick();
+      };
+    });
   });
 
   function handleCanvasDrop(e: DragEvent) {
