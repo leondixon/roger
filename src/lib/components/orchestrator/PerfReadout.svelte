@@ -1,6 +1,7 @@
 <script lang="ts">
   import { X } from 'lucide-svelte';
   import {
+    createDesktopSampler,
     processUsage,
     watchLongTasks,
     type FrameRecorder,
@@ -25,19 +26,31 @@
   let renderer = $state.raw<ProcessSummary | null>(null);
   let gpu = $state.raw<ProcessSummary | null>(null);
   let software = $state.raw<string[] | null>(null);
+  let restartRequired = $state(false);
 
   $effect(() => {
     const watcher = watchLongTasks();
+    const bridge = window.rogerDesktop;
+    const readDesktop = createDesktopSampler(
+      bridge?.getPerfSample ? () => bridge.getPerfSample!() : undefined
+    );
     let previous: PerfSample | null = null;
     let stopped = false;
+    restartRequired = false;
 
     async function refresh() {
       if (document.hidden) return;
       const nowMs = performance.now();
       frames = recorder.summary(nowMs);
       longTasks = watcher.summary(nowMs);
-      const sample = await window.rogerDesktop?.getPerfSample?.();
-      if (!sample || stopped) return;
+      const desktop = await readDesktop();
+      if (stopped) return;
+      if (desktop.status === 'restart-required') {
+        restartRequired = true;
+        return;
+      }
+      if (desktop.status !== 'ok') return;
+      const sample = desktop.sample;
       renderer = processUsage(previous, sample, (s) => s.renderer);
       gpu = processUsage(previous, sample, (s) => s.gpu);
       software = sample.software;
@@ -54,6 +67,7 @@
   });
 
   function describeProcess(usage: ProcessSummary | null): string {
+    if (restartRequired) return 'Restart app to enable';
     if (!usage) return 'Desktop app only';
     const cpu = usage.cpuPercent === null ? '…' : `${usage.cpuPercent.toFixed(1)}%`;
     return `${cpu} CPU · ${Math.round(usage.memoryMb)} MB`;

@@ -25,6 +25,35 @@ export interface LongTaskSummary {
   longestMs: number;
 }
 
+export type DesktopSampleResult =
+  | { status: 'ok'; sample: PerfSample }
+  | { status: 'unavailable' }
+  | { status: 'restart-required' };
+
+export function isMissingIpcHandler(err: unknown, channel: string): boolean {
+  const message = err instanceof Error ? err.message : String(err ?? '');
+  return message.includes(`No handler registered for '${channel}'`);
+}
+
+export function createDesktopSampler(
+  fetchSample?: () => Promise<PerfSample>
+): () => Promise<DesktopSampleResult> {
+  if (!fetchSample) return async () => ({ status: 'unavailable' });
+  let missingHandler = false;
+  return async () => {
+    if (missingHandler) return { status: 'restart-required' };
+    try {
+      return { status: 'ok', sample: await fetchSample() };
+    } catch (err) {
+      if (isMissingIpcHandler(err, 'perf:sample')) {
+        missingHandler = true;
+        return { status: 'restart-required' };
+      }
+      throw err;
+    }
+  };
+}
+
 class Ring {
   private readonly values = new Float64Array(CAPACITY);
   private next = 0;
