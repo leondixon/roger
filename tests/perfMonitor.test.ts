@@ -1,6 +1,8 @@
 import { describe, expect, test } from 'bun:test';
+import fs from 'node:fs';
 import { createRequire } from 'node:module';
-import { FrameRecorder, processUsage } from '../src/lib/perfMonitor';
+import path from 'node:path';
+import { createDesktopSampler, FrameRecorder, isMissingIpcHandler, processUsage } from '../src/lib/perfMonitor';
 import type { PerfSample } from '../src/lib/types';
 
 const require = createRequire(import.meta.url);
@@ -95,5 +97,46 @@ describe('desktop sample', () => {
       rasterization: 'unavailable_software'
     };
     expect(readPerfSample(app(status), webContents, 5).software).toEqual(['canvas', 'raster']);
+  });
+
+  test('registers the perf:sample IPC handler matching preload', () => {
+    const root = path.resolve(import.meta.dir, '..');
+    const main = fs.readFileSync(path.join(root, 'electron/main.cjs'), 'utf8');
+    const preload = fs.readFileSync(path.join(root, 'electron/preload.cjs'), 'utf8');
+    expect(preload).toContain("ipcRenderer.invoke('perf:sample')");
+    expect(main).toContain("ipcMain.handle('perf:sample'");
+  });
+});
+
+describe('desktop sampler', () => {
+  test('reports unavailable outside Electron', async () => {
+    const read = createDesktopSampler(undefined);
+    expect(await read()).toEqual({ status: 'unavailable' });
+  });
+
+  test('returns samples when the handler succeeds', async () => {
+    const expected = sample(1_000, 7, 2);
+    const read = createDesktopSampler(async () => expected);
+    expect(await read()).toEqual({ status: 'ok', sample: expected });
+  });
+
+  test('stops polling and asks for restart when the perf:sample handler is missing', async () => {
+    let calls = 0;
+    const read = createDesktopSampler(async () => {
+      calls++;
+      throw new Error("Error invoking remote method 'perf:sample': Error: No handler registered for 'perf:sample'");
+    });
+
+    expect(await read()).toEqual({ status: 'restart-required' });
+    expect(await read()).toEqual({ status: 'restart-required' });
+    expect(calls).toBe(1);
+  });
+
+  test('does not hide unrelated perf:sample errors', async () => {
+    const read = createDesktopSampler(async () => {
+      throw new Error('Unexpected metrics failure');
+    });
+    await expect(read()).rejects.toThrow('Unexpected metrics failure');
+    expect(isMissingIpcHandler(new Error('Unexpected metrics failure'), 'perf:sample')).toBe(false);
   });
 });
