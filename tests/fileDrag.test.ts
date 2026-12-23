@@ -141,6 +141,13 @@ describe('the drop-files overlay', () => {
     expect(Boolean(overlay())).toBe(false);
   });
 
+  test('attaches a file dropped on the launcher once', async () => {
+    await showOverlay();
+    await drag('drop', pill(), { files: [new File(['a'], 'a.txt', { type: 'text/plain' })] });
+    expect(Boolean(overlay())).toBe(false);
+    expect(document.body.textContent!.split('a.txt').length - 1).toBe(1);
+  });
+
   test('attaches a file dropped on the canvas', async () => {
     await showOverlay();
     await drag('drop', canvas(), { files: [new File(['b'], 'b.txt', { type: 'text/plain' })] });
