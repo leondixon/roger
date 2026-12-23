@@ -1,13 +1,18 @@
 <script lang="ts">
   import { onDestroy, onMount } from 'svelte';
   import { Cpu, Flag, Layers, RefreshCw, Sparkles, Trash2 } from 'lucide-svelte';
+  import { describeBuild } from '../../buildCopy';
   import {
     buildTierPicker,
+    buildWriterPicker,
     engineCatalog,
+    missingAgent,
     excludeAgentFromCatalog,
     fallbackTierChoices,
     pickTierEffort,
     pickTierModel,
+    pickWriterEffort,
+    pickWriterModel,
     providerCatalog,
     readyEngines,
     savedTierChoices,
@@ -22,7 +27,6 @@
     buildUnifiedModelFamilies,
     findFamilyForModel,
     formatCompactTaskModelLabel,
-    isOpusOrchestratorModel,
     resolveEffortForModel,
     resolveModelForEffort,
     type EffortLevel,
@@ -71,7 +75,8 @@
     | ModelKey
     | EffortFeedbackKey
     | PermissionKey
-    | `${string}-${TierId}-${'model' | 'effort'}`;
+    | `${string}-${TierId}-${'model' | 'effort'}`
+    | `${string}-writer-${'model' | 'effort'}`;
   type IntegrationId = 'antigravity' | 'claude_code';
 
   interface ProviderStatus {
@@ -118,10 +123,10 @@
       effortDescription: 'Reasoning depth for specs, architecture, and complex bug threads.'
     },
     build: {
-      label: 'Build & execution (build)',
+      label: 'Build lead',
       description: 'Implementation tier for direct builds and Plan Card Stage-2 execution.',
-      effortLabel: 'Build & execution effort',
-      effortDescription: 'Reasoning depth for implementation and Stage-2 build threads.'
+      effortLabel: 'Build lead effort',
+      effortDescription: 'Reasoning depth for the model that leads a build.'
     },
     sub: {
       label: 'Fast & queries (sub)',
@@ -481,6 +486,53 @@
   <span class="saved-hint" aria-live="polite">{savedField === key ? 'Saved ✓' : ''}</span>
 {/snippet}
 
+{#snippet writerRows(
+  choice: TierChoice,
+  catalog: TierCatalog,
+  idPrefix: string,
+  onSave: (next: TierChoice | null, hint: SavedFeedbackKey) => void
+)}
+  {@const writer = buildWriterPicker(choice, catalog)}
+  {#if writer}
+    <SettingRow
+      label="Build writer"
+      labelId={`${idPrefix}-writer-model-label`}
+      description="Writes the code for the lead."
+    >
+      {#if savedField === `${idPrefix}-writer-model`}
+        <span class="saved-hint" role="status">Saved</span>
+      {/if}
+      <SettingsSelectMenu
+        id={`${idPrefix}-writer-model`}
+        labelId={`${idPrefix}-writer-model-label`}
+        options={writer.options}
+        value={writer.value}
+        disabled={writer.disabled}
+        onSelect={(v) => onSave(pickWriterModel(choice, v, catalog), `${idPrefix}-writer-model`)}
+      />
+    </SettingRow>
+
+    {#if writer.effortOptions.length > 0}
+      <SettingRow
+        label="Build writer effort"
+        labelId={`${idPrefix}-writer-effort-label`}
+        description="Reasoning depth for the model that writes the code."
+      >
+        {#if savedField === `${idPrefix}-writer-effort`}
+          <span class="saved-hint" role="status">Saved</span>
+        {/if}
+        <SettingsSelectMenu
+          id={`${idPrefix}-writer-effort`}
+          labelId={`${idPrefix}-writer-effort-label`}
+          options={writer.effortOptions}
+          value={writer.effort}
+          onSelect={(v) => onSave(pickWriterEffort(choice, v, catalog), `${idPrefix}-writer-effort`)}
+        />
+      </SettingRow>
+    {/if}
+  {/if}
+{/snippet}
+
 {#snippet okDot()}
   <span class="profile-dot ok"></span>
 {/snippet}
@@ -501,8 +553,8 @@
   <SettingRow
     label={row.label}
     labelId={`${idPrefix}-${tier}-model-label`}
-    description={tier === 'build' && isOpusOrchestratorModel(choice.model)
-      ? 'Opus leads and audits approved plans while Sonnet writes the code. Direct builds without a plan go straight to Sonnet High.'
+    description={tier === 'build'
+      ? describeBuild(choice, store.providerModels).settings
       : row.description}
   >
     {#if savedField === `${idPrefix}-${tier}-model`}
@@ -521,7 +573,7 @@
   {#if !picker.ready}
     <div class="tier-warning">
       <Banner tone="warning" compact>
-        {engineName(choice.agent)} isn't ready, so this model can't run.
+        {engineName(missingAgent(tier, choice, catalog.engines ?? []) ?? choice.agent)} isn't ready, so this model can't run.
         {#snippet actions()}
           <Button size="xs" variant="secondary" onclick={openSetup}>Open setup</Button>
         {/snippet}
@@ -547,6 +599,10 @@
           onSave(pickTierEffort(tier, choice, v, catalog), `${idPrefix}-${tier}-effort`)}
       />
     </SettingRow>
+  {/if}
+
+  {#if tier === 'build'}
+    {@render writerRows(choice, catalog, idPrefix, onSave)}
   {/if}
 {/snippet}
 

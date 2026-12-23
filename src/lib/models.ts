@@ -1,3 +1,4 @@
+import { parseBuildTeam } from './buildTeam';
 import type {
   AgentStatusView,
   IntegrationsModelsResponse,
@@ -133,10 +134,6 @@ export function getAntigravityModels(
 
 export const DEFAULT_STAGE2_BUILD_AGENT = 'claude';
 export const DEFAULT_STAGE2_BUILD_MODEL = 'opus-orchestrator-high';
-/** Runs direct builds (no plan) when the Build tier is Orchestrator (Opus), and its builder subagents. */
-export const DIRECT_BUILD_MODEL = 'sonnet-high';
-export const OPUS_ORCHESTRATOR_BASE = 'opus-orchestrator';
-const OPUS_ORCHESTRATOR_LABEL = 'Orchestrator (Opus)';
 export const STAGE2_ORCHESTRATOR_NEON_MODEL = 'gemini-pro-orchestrator-neon';
 
 const ALIAS_LABELS: Record<string, string> = {
@@ -149,7 +146,6 @@ const ALIAS_LABELS: Record<string, string> = {
   sonnet: 'Claude Sonnet',
   haiku: 'Claude Haiku',
   'gemini-pro-orchestrator-neon': 'Orchestrator (Neon)',
-  [OPUS_ORCHESTRATOR_BASE]: OPUS_ORCHESTRATOR_LABEL,
   'mock-default': 'Mock ACP Agent',
   'mock-fast': 'Mock Fast'
 };
@@ -244,6 +240,11 @@ function prettifyModelBase(base: string): string {
 export function parseModelEffort(raw: string): { baseName: string; effort: EffortLevel | null } {
   const trimmed = raw.trim();
   if (!trimmed) return { baseName: 'Claude Sonnet 5.6', effort: null };
+
+  const team = parseBuildTeam(trimmed);
+  if (team) {
+    return { baseName: `${shortModelName(team.lead)} + ${shortModelName(team.writer)}`, effort: null };
+  }
 
   const alias = ALIAS_LABELS[trimmed.toLowerCase()];
   if (alias) return { baseName: alias, effort: null };
@@ -584,34 +585,9 @@ export function buildUnifiedModelFamilies(
   });
 }
 
-export function isOpusOrchestratorModel(modelId: string | null | undefined): boolean {
-  return (modelId || '').trim().toLowerCase().startsWith(OPUS_ORCHESTRATOR_BASE);
-}
-
-/** Orchestrator (Opus) only runs planned builds; direct builds go straight to Sonnet. */
+// why: Only planned builds run as a pair; a build without a plan goes straight to the writer.
 export function resolveDirectBuildModel(buildModel: string): string {
-  return isOpusOrchestratorModel(buildModel) ? DIRECT_BUILD_MODEL : buildModel;
-}
-
-/** Orchestrator (Opus) as a selectable family, with the effort levels Claude Opus offers. */
-export function buildOpusOrchestratorFamily(families: ModelFamily[]): ModelFamily | null {
-  const opus = families.find((f) => f.agentId === 'claude' && /\bopus\b/i.test(f.label));
-  if (!opus) return null;
-  const variants: Partial<Record<EffortLevel, string>> = {};
-  const supportedEfforts = opus.supportedEfforts.map((v) => {
-    const modelId = `${OPUS_ORCHESTRATOR_BASE}-${v.id}`;
-    variants[v.id] = modelId;
-    return { ...v, modelId };
-  });
-  return {
-    key: OPUS_ORCHESTRATOR_BASE,
-    label: OPUS_ORCHESTRATOR_LABEL,
-    agentId: 'claude',
-    isDefault: false,
-    variants,
-    supportedEfforts,
-    fallbackModelId: DEFAULT_STAGE2_BUILD_MODEL
-  };
+  return parseBuildTeam(buildModel)?.writer ?? buildModel;
 }
 
 function closestEffortVariant(
@@ -718,9 +694,6 @@ export function formatModelLabel(
 
 function formatNormalizedModelDisplay(raw: string): string {
   const parsed = parseModelEffort(raw);
-  if (parsed.effort && parsed.baseName === OPUS_ORCHESTRATOR_LABEL) {
-    return `Orchestrator (Opus ${formatEffortLabel(parsed.effort)})`;
-  }
   if (parsed.effort) {
     return `${parsed.baseName} (${formatEffortLabel(parsed.effort)})`;
   }
@@ -773,6 +746,14 @@ export function formatCompactTaskModelLabel(
 ): CompactTaskModelDisplay | null {
   const id = (modelId || '').trim();
   if (!id) return null;
+  const team = parseBuildTeam(id);
+  if (team) {
+    return {
+      label: formatTaskModelLabel(id),
+      fullLabel: `${formatTaskModelLabel(team.lead, providerModels)} leads, ${formatTaskModelLabel(team.writer, providerModels)} writes`,
+      brand: getModelBrand(team.lead)
+    };
+  }
   const fullLabel = formatTaskModelLabel(id, providerModels);
   if (!fullLabel) return null;
   const brand = getModelBrand(`${fullLabel} ${id}`);

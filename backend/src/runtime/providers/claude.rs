@@ -7,6 +7,7 @@ use super::cli::{
     resolve_claude_cli, run_version_check, validate_explicit_working_dir,
 };
 use super::usage::{parse_claude_rate_limit_info, record_claude_usage};
+use crate::runtime::build_team::lead_model;
 use crate::runtime::provider_limits;
 use crate::models::{
     AppSettings, IntegrationCheck, ProviderModelOption, ProviderModelsGroup,
@@ -33,19 +34,8 @@ pub(super) const CLAUDE_MODEL_ALIASES: [(&str, &str); 4] = [
 
 pub(super) const CLAUDE_DEFAULT_EFFORT_LEVELS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
-/// why: Roger-only model id prefix for Orchestrator (Opus): Claude itself only knows `opus`.
-pub const OPUS_ORCHESTRATOR_BASE: &str = "opus-orchestrator";
-
-pub fn is_opus_orchestrator_model(raw: &str) -> bool {
-    raw.trim().to_ascii_lowercase().starts_with(OPUS_ORCHESTRATOR_BASE)
-}
-
 pub fn split_claude_model_and_effort(raw: &str) -> (String, Option<String>) {
-    let (base, effort) = split_model_suffix(raw);
-    if base.eq_ignore_ascii_case(OPUS_ORCHESTRATOR_BASE) {
-        return ("opus".to_string(), effort);
-    }
-    (base, effort)
+    split_model_suffix(&lead_model(raw))
 }
 
 fn split_model_suffix(raw: &str) -> (String, Option<String>) {

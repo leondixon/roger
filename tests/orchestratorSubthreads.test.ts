@@ -5,6 +5,7 @@ import {
   describeResultCounts,
   groupSubthreads,
   isWaitingOnSubthreads,
+  isWriterThread,
   openSubthreads,
   pickResultArtifact,
   shortSubthreadNames,
@@ -93,6 +94,16 @@ describe('a parent waiting for its sub-threads', () => {
         sub('B', 'failed')
       ])
     ).toBe('Comparing results');
+  });
+
+  test('says it is checking the work when the sub-threads are writers', () => {
+    const writer = sub('A', 'completed');
+    writer.task_class = 'writer';
+    expect(isWriterThread(writer)).toBe(true);
+    expect(isWriterThread(sub('B', 'completed'))).toBe(false);
+    expect(describeGroupProgress({ ...waiting, status: 'running' }, [writer])).toBe(
+      'Checking the work'
+    );
   });
 });
 

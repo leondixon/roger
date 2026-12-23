@@ -18,9 +18,10 @@
     options: MenuOption[];
     value: string;
     onSelect: (id: string) => void;
+    disabled?: boolean;
   }
 
-  let { id, labelId, options, value, onSelect }: Props = $props();
+  let { id, labelId, options, value, onSelect, disabled = false }: Props = $props();
 
   let open = $state(false);
   let activeIndex = $state(0);
@@ -81,6 +82,7 @@
   type="button"
   id={`${id}-trigger`}
   class="menu-trigger"
+  {disabled}
   aria-haspopup="listbox"
   aria-expanded={open}
   aria-controls={open ? `${id}-list` : undefined}
@@ -89,7 +91,7 @@
   onkeydown={handleTriggerKeydown}
 >
   <span class="menu-trigger-text">{current?.name ?? (value || 'Default')}</span>
-  <ChevronDown size={13} aria-hidden="true" />
+  {#if !disabled}<ChevronDown size={13} aria-hidden="true" />{/if}
 </button>
 
 <Popover
@@ -152,7 +154,12 @@
       border-color var(--dur-fast) ease;
   }
 
-  .menu-trigger:hover,
+  .menu-trigger:disabled {
+    color: var(--text-muted);
+    cursor: default;
+  }
+
+  .menu-trigger:hover:not(:disabled),
   .menu-trigger[aria-expanded='true'] {
     background: color-mix(in srgb, var(--text-primary) 5%, var(--bg-elevated));
     border-color: var(--border-medium);

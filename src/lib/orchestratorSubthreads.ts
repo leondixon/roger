@@ -22,6 +22,11 @@ export function parentOf(
   return task?.parent_task_id ? (taskById[task.parent_task_id] ?? null) : null;
 }
 
+// why: A mixed team's lead merges its writers' work and carries on without being asked.
+export function isWriterThread(task: Pick<OrchTask, 'task_class'>): boolean {
+  return task.task_class === 'writer';
+}
+
 export function openSubthreads(subs: readonly OrchTask[]): OrchTask[] {
   return subs.filter((t) => !t.acknowledged_at && t.status !== 'cancelled');
 }
@@ -95,7 +100,7 @@ export function describeGroupProgress(parent: OrchTask, openSubs: readonly OrchT
   const states = openSubs.map(subthreadState);
   const ready = states.filter((s) => s === 'ready').length;
   if (parent.status === 'running' && !states.some((s) => s === 'updating' || s === 'asking')) {
-    return 'Comparing results';
+    return openSubs.some(isWriterThread) ? 'Checking the work' : 'Comparing results';
   }
   return `${ready} of ${openSubs.length} ready`;
 }

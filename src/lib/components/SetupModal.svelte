@@ -1,21 +1,25 @@
 <script lang="ts">
   import { tick, untrack } from 'svelte';
   import { ExternalLink, LogIn, RefreshCw, Settings } from 'lucide-svelte';
+  import { describeBuild } from '../buildCopy';
   import {
     buildTierPicker,
+    buildWriterPicker,
     engineCatalog,
     initialSelections,
     pickTierEffort,
     pickTierModel,
+    pickWriterEffort,
+    pickWriterModel,
     readyEngines,
     recommendedSelections,
     savedTierChoices,
     TIER_IDS,
     type TierChoice,
     type TierId,
+    type TierPicker,
     type TierSelections
   } from '../engineSetup';
-  import { isOpusOrchestratorModel } from '../models';
   import { store } from '../stores/app.svelte';
   import type { SetupEngine, SetupInstallAction, SetupTool } from '../types';
   import Modal from './Modal.svelte';
@@ -163,6 +167,41 @@
   {/if}
 {/snippet}
 
+{#snippet selects(
+  id: string,
+  name: string,
+  picker: TierPicker,
+  onModel: (id: string) => void,
+  onEffort: (id: string) => void,
+  keepEffortSpace: boolean
+)}
+  <span class="sr-only" id={`setup-${id}-model-label`}>{name} model</span>
+  <div class="pick-model">
+    <SettingsSelectMenu
+      id={`setup-${id}-model`}
+      labelId={`setup-${id}-model-label`}
+      options={picker.options}
+      value={picker.value}
+      disabled={picker.disabled}
+      onSelect={onModel}
+    />
+  </div>
+  {#if picker.effortOptions.length > 0}
+    <span class="sr-only" id={`setup-${id}-effort-label`}>{name} effort</span>
+    <div class="pick-effort">
+      <SettingsSelectMenu
+        id={`setup-${id}-effort`}
+        labelId={`setup-${id}-effort-label`}
+        options={picker.effortOptions}
+        value={picker.effort}
+        onSelect={onEffort}
+      />
+    </div>
+  {:else if keepEffortSpace}
+    <span class="pick-gap"></span>
+  {/if}
+{/snippet}
+
 <Modal
   open={store.setupOpen}
   onClose={() => store.closeSetup()}
@@ -211,35 +250,51 @@
                 {/if}
               </div>
               <span class="description">
-                {tier === 'build' && isOpusOrchestratorModel(choice.model)
-                  ? 'Opus leads approved plans and Sonnet writes the code.'
+                {tier === 'build'
+                  ? describeBuild(choice, store.providerModels).window
                   : copy.description}
               </span>
             </div>
-            <div class="pick">
-              <span class="sr-only" id={`setup-${tier}-model-label`}>{copy.label} model</span>
-              <div class="pick-model">
-                <SettingsSelectMenu
-                  id={`setup-${tier}-model`}
-                  labelId={`setup-${tier}-model-label`}
-                  options={picker.options}
-                  value={picker.value}
-                  onSelect={(v) => select(tier, pickTierModel(tier, choice, v, catalog))}
-                />
-              </div>
-              {#if picker.effortOptions.length > 0}
-                <span class="sr-only" id={`setup-${tier}-effort-label`}>{copy.label} effort</span>
-                <div class="pick-effort">
-                  <SettingsSelectMenu
-                    id={`setup-${tier}-effort`}
-                    labelId={`setup-${tier}-effort-label`}
-                    options={picker.effortOptions}
-                    value={picker.effort}
-                    onSelect={(v) => select(tier, pickTierEffort(tier, choice, v, catalog))}
-                  />
+            {#if tier === 'build'}
+              {@const writer = buildWriterPicker(choice, catalog)}
+              <div class="roles">
+                <div class="pick">
+                  <span class="role" aria-hidden="true">Lead</span>
+                  {@render selects(
+                    tier,
+                    'Build lead',
+                    picker,
+                    (v) => select(tier, pickTierModel(tier, choice, v, catalog)),
+                    (v) => select(tier, pickTierEffort(tier, choice, v, catalog)),
+                    true
+                  )}
                 </div>
-              {/if}
-            </div>
+                {#if writer}
+                  <div class="pick">
+                    <span class="role" aria-hidden="true">Writer</span>
+                    {@render selects(
+                      'build-writer',
+                      'Build writer',
+                      writer,
+                      (v) => select(tier, pickWriterModel(choice, v, catalog)),
+                      (v) => select(tier, pickWriterEffort(choice, v, catalog)),
+                      true
+                    )}
+                  </div>
+                {/if}
+              </div>
+            {:else}
+              <div class="pick">
+                {@render selects(
+                  tier,
+                  copy.label,
+                  picker,
+                  (v) => select(tier, pickTierModel(tier, choice, v, catalog)),
+                  (v) => select(tier, pickTierEffort(tier, choice, v, catalog)),
+                  false
+                )}
+              </div>
+            {/if}
           </li>
         {/each}
       </ul>
@@ -425,17 +480,32 @@
   }
 
   .row-actions,
-  .pick {
+  .pick,
+  .roles {
     flex: none;
     display: flex;
     gap: 6px;
+  }
+
+  .roles {
+    flex-direction: column;
+  }
+
+  .role {
+    align-self: center;
+    width: 42px;
+    margin-right: 4px;
+    color: var(--text-secondary);
+    font-size: 12px;
+    text-align: right;
   }
 
   .pick-model :global(.menu-trigger) {
     width: 178px;
   }
 
-  .pick-effort :global(.menu-trigger) {
+  .pick-effort :global(.menu-trigger),
+  .pick-gap {
     width: 104px;
   }
 
@@ -472,6 +542,19 @@
     .row {
       flex-direction: column;
       align-items: stretch;
+    }
+
+    .role {
+      text-align: left;
+    }
+
+    .roles .pick-model {
+      flex: 1;
+      min-width: 0;
+    }
+
+    .roles .pick-model :global(.menu-trigger) {
+      width: 100%;
     }
   }
 </style>

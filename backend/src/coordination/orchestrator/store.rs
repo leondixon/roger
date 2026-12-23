@@ -846,7 +846,7 @@ const TASK_COLS: &str = concat!("id, title, goal, status, project_id, branch, ba
            ORDER BY created_at, rowid) w),
     block_note,
     (files_changed
-        OR lower(COALESCE(task_class, '')) IN ('build', 'implementation', 'implement', 'complex_fix', 'complex')
+        OR lower(COALESCE(task_class, '')) IN ('build', 'implementation', 'implement', 'complex_fix', 'complex', 'writer')
         OR EXISTS (SELECT 1 FROM orch_decisions d
                    WHERE d.task_id = orch_tasks.id AND d.kind = 'plan'
                      AND d.status = 'resolved' AND d.outcome = 'approve')),

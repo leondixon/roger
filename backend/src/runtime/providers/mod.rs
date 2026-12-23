@@ -17,7 +17,7 @@ pub use antigravity::{
     spawn_acp_prewarm, stream_antigravity_acp_with_session, AcpHistoryTurn,
 };
 pub use claude::{
-    check_claude_code, claude_auth_status, get_scope_context_usage, list_claude_code_models, is_opus_orchestrator_model, split_claude_model_and_effort,
+    check_claude_code, claude_auth_status, get_scope_context_usage, list_claude_code_models, split_claude_model_and_effort,
     stream_claude_code_with_session, ClaudeSessionRequest,
 };
 pub use cli::{

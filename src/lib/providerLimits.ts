@@ -1,3 +1,4 @@
+import { teamAgents } from './buildTeam';
 import { formatTaskModelLabel } from './models';
 import type { IntegrationsModelsResponse, OrchTask, ProviderLimitsStatus } from './types';
 
@@ -97,4 +98,13 @@ export function withStandingInNote(
   const preferred = task?.preferred_model?.trim();
   if (!preferred) return title;
   return `${title} · Standing in for ${formatTaskModelLabel(preferred, providerModels) || preferred}`;
+}
+
+export function usesLimitedProvider(
+  status: ProviderLimitsStatus | null,
+  task: Pick<OrchTask, 'agent_id' | 'model'> | null | undefined
+): boolean {
+  const provider = status ? limitedProvider(status) : null;
+  if (!provider || !task) return false;
+  return teamAgents(task.agent_id, task.model).includes(provider === 'claude' ? 'claude' : 'agy');
 }

@@ -410,8 +410,8 @@ describe('orchestratorPlanCard helpers', () => {
       brand: 'claude'
     });
     expect(formatCompactTaskModelLabel('opus-orchestrator-high', null)).toEqual({
-      label: 'Orchestrator (Opus High)',
-      fullLabel: 'Orchestrator (Opus High)',
+      label: 'Opus + Sonnet',
+      fullLabel: 'Claude Opus (High) leads, Claude Sonnet (High) writes',
       brand: 'claude'
     });
     expect(formatCompactTaskModelLabel('claude-sonnet-5-6-medium', null)).toEqual({

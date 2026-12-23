@@ -1,6 +1,6 @@
 <script lang="ts">
   import { GitBranch, Layers } from 'lucide-svelte';
-  import { formatTaskModelLabel } from '../../models';
+  import { formatCompactTaskModelLabel, formatTaskModelLabel } from '../../models';
   import { shouldShowCardHeaderTitle } from '../../orchestratorCardDeck';
   import { assignedIssueKey } from '../../orchestratorAssignments';
   import { withStandingInNote } from '../../providerLimits';
@@ -87,7 +87,10 @@
       {/if}
       {#if task?.model}
         <span class="meta-sep" aria-hidden="true">·</span>
-        <span class="meta-item" title={withStandingInNote(task.model, task, store.providerModels)}>
+        <span
+          class="meta-item"
+          title={withStandingInNote(formatCompactTaskModelLabel(task.model, store.providerModels)?.fullLabel ?? task.model, task, store.providerModels)}
+        >
           {formatTaskModelLabel(task.model, store.providerModels) || task.model}
         </span>
       {/if}
