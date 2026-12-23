@@ -1,0 +1,16 @@
+--- a/src/lib/components/orchestrator/LinearIssuesPane.svelte
++++ b/src/lib/components/orchestrator/LinearIssuesPane.svelte
+@@ -456,7 +456,12 @@
+     display: flex;
+     flex-direction: column;
+     gap: 8px;
+-    scrollbar-width: thin;
++  }
++
++  @supports not selector(::-webkit-scrollbar) {
++    .lin-body {
++      scrollbar-width: thin;
++    }
+   }
+ 
+   .linear-pane.overlay .lin-body {

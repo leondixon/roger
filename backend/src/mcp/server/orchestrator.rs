@@ -1,0 +1,1925 @@
+use crate::coordination::orchestrator::blockers;
+use crate::coordination::orchestrator::bus::{
+    resolve_agent_for_model_switch, resolve_model_for_tier, resolve_tier_for_task_class,
+};
+use crate::coordination::orchestrator::routes::{
+    capture_task_git_diff, discard_unstarted_task, read_safe_workspace_text,
+    resolve_decision_with_attachments, SafeFileError,
+};
+use crate::coordination::orchestrator::runner::{
+    promote_task_worktree, require_project_folder, resolve_task_workspace, spawn_task_turn,
+};
+use crate::coordination::orchestrator::settle::{has_unmerged_changes, settle_finished_task};
+use crate::coordination::orchestrator::status_refs;
+use crate::coordination::orchestrator::subthreads::{self, SubthreadSpec};
+use crate::coordination::orchestrator::store::{
+    self, CreateOrchArtifactParams, CreateOrchDecisionParams, CreateOrchTaskParams,
+    UpdateOrchArtifactParams, UpdateOrchTaskParams,
+};
+use crate::coordination::orchestrator::types::{
+    normalize_decision_kind, OrchArtifact, OrchDecisionOption, OrchDecisionQuestion, OrchEvent,
+    ConflictResolution, OrchSuggestedAction, OrchTask, OrchTaskStatus,
+};
+use crate::db::Database;
+use crate::http::{AppState, AuthContext};
+use crate::mcp::server::protocol::{
+    arg_bool, arg_required_str, arg_str, arg_str_raw, arg_usize, handle_mcp_http, ToolDef,
+    ToolOutput,
+};
+use crate::runtime::providers::is_opus_orchestrator_model;
+use crate::workspace::git_diff;
+use axum::{
+    body::Bytes,
+    extract::{Extension, Query, State},
+    http::StatusCode,
+    response::{IntoResponse, Response},
+    Json,
+};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::path::PathBuf;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OrchestratorRole {
+    Orchestrator,
+    TaskWorker,
+}
+
+#[derive(Debug, Deserialize, Default)]
+pub struct OrchestratorMcpQuery {
+    pub role: Option<String>,
+}
+
+fn artifact_schema() -> Value {
+    json!({
+        "type": "array",
+        "description": "Optional list of structured artifacts (spec, doc, design, mockup, mermaid, script, image, diff, review_guide, url).",
+        "items": {
+            "type": "object",
+            "properties": {
+                "kind": {
+                    "type": "string",
+                    "enum": ["spec", "doc", "design", "mockup", "mermaid", "script", "image", "diff", "review_guide", "url"]
+                },
+                "title": { "type": "string" },
+                "path": { "type": "string" },
+                "content": { "type": "string" },
+                "metadata": { "type": "object" }
+            },
+            "required": ["kind", "title"],
+            "additionalProperties": false
+        }
+    })
+}
+
+fn decision_options_schema() -> Value {
+    json!({
+        "type": "array",
+        "description": "Optional structured choices shown in the decision card.",
+        "items": {
+            "type": "object",
+            "properties": {
+                "id": { "type": "string" },
+                "label": { "type": "string" },
+                "description": { "type": "string" },
+                "recommended": { "type": "boolean" }
+            },
+            "required": ["id", "label"],
+            "additionalProperties": false
+        }
+    })
+}
+
+fn decision_questions_schema() -> Value {
+    json!({
+        "type": "array",
+        "description": "Optional list of discrete open questions for a Stacked Plan Card (kind='plan'). Each question anchors to its section in the Plan document and renders inline.",
+        "items": {
+            "type": "object",
+            "properties": {
+                "id": { "type": "string" },
+                "prompt": { "type": "string", "description": "Single focused open question to settle." },
+                "section_heading": { "type": "string", "description": "Optional markdown heading text in the Plan spec to anchor this question directly underneath." },
+                "options": decision_options_schema(),
+                "allow_custom": { "type": "boolean", "description": "Show 'Something else' custom answer option (default: true)." }
+            },
+            "required": ["prompt"],
+            "additionalProperties": false
+        }
+    })
+}
+
+fn block_ids_schema() -> Value {
+    json!({
+        "type": "array",
+        "items": { "type": "string" },
+        "minItems": 1,
+        "description": "Ids (`otask_…`) of the threads to wait for."
+    })
+}
+
+fn suggested_actions_schema() -> Value {
+    json!({
+        "type": "array",
+        "description": "Optional suggested next-step threads for read-only Audit/Research completions or work searches. The user ticks one or more, and each starts its own thread seeded with this audit (max 8).",
+        "items": {
+            "type": "object",
+            "properties": {
+                "id": { "type": "string" },
+                "label": { "type": "string", "description": "Short clickable action title (e.g. 'Implement unit-family normalization')." },
+                "description": { "type": "string", "description": "One-line scope hint." },
+                "prompt": { "type": "string", "description": "Seed prompt for the spawned follow-up thread." },
+                "kind": { "type": "string", "enum": ["plan", "research", "run"], "description": "How the thread starts. 'run': one simple, well-defined operation done straight away with no plan, such as pushing a branch, re-running a check or closing an issue. 'plan': anything that changes code or needs design choices; it proposes a plan first. 'research': read-only investigation. Treated as 'plan' when omitted." },
+                "work_key": { "type": "string", "description": "Linear issue key this item is about (e.g. 'ABC-123'). Starting it assigns the issue to the new thread." }
+            },
+            "required": ["label", "prompt", "kind"],
+            "additionalProperties": false
+        }
+    })
+}
+
+fn status_get_tool() -> ToolDef {
+    ToolDef::new(
+        "status_get",
+        "What threads (any project) and Linear issues are doing right now, by id or by part of a thread title. When text in a card mentions one, write the returned `link` (`[Name](status:<id>)`): the card shows its live status, so do not also write the status in words.",
+        json!({
+            "type": "object",
+            "properties": {
+                "ids": {
+                    "type": "array",
+                    "items": { "type": "string" },
+                    "description": "Thread ids (`otask_…`) and Linear issue keys (e.g. 'ABC-123'), at most 50."
+                },
+                "query": { "type": "string", "description": "Part of a thread title, case-insensitive. Returns the 10 most recently updated matches." }
+            },
+            "additionalProperties": false
+        }),
+    )
+}
+
+fn subthread_items_schema() -> Value {
+    json!({
+        "type": "array",
+        "minItems": 1,
+        "maxItems": subthreads::MAX_SUBTHREADS,
+        "description": "One entry per sub-thread. Each runs on its own and sees only its own prompt.",
+        "items": {
+            "type": "object",
+            "properties": {
+                "title": { "type": "string", "description": "Short name that tells this result apart from its siblings." },
+                "prompt": { "type": "string", "description": "Complete instructions for this sub-thread, including the context it needs." },
+                "goal": { "type": "string", "description": "Goal and success criteria (defaults to prompt)." },
+                "task_class": { "type": "string", "enum": ["query", "audit", "ops", "spec", "complex_fix", "build"] },
+                "model_tier": { "type": "string", "enum": ["main", "sub", "orchestrator_neon"] },
+                "agent_id": { "type": "string" },
+                "model": { "type": "string" }
+            },
+            "required": ["title", "prompt"],
+            "additionalProperties": false
+        }
+    })
+}
+
+pub fn orchestrator_tools() -> Vec<ToolDef> {
+    vec![
+        ToolDef::new(
+            "mcp_setup_open",
+            "Use whenever the user asks to add, connect, set up, change or remove an MCP server or integration. Opens a card in the card deck where the user does everything. Do NOT spawn a thread for it, do not look the server up yourself, and never ask for or pass keys.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "name": { "type": "string", "description": "The service or saved server the user named, e.g. 'Linear'." },
+                    "action": { "type": "string", "enum": ["add", "change", "remove"], "description": "Default 'add'." },
+                    "address": { "type": "string", "description": "Only when the user wrote a URL or command for the server: that text, copied exactly. Otherwise omit." }
+                },
+                "required": ["name"],
+                "additionalProperties": false
+            }),
+        ),
+        ToolDef::new(
+            "projects_list",
+            "List configured projects and their repository paths.",
+            json!({
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+            }),
+        ),
+        ToolDef::new(
+            "task_spawn",
+            "Spawn a new isolated Orchestrator task (otask_*). Every thread on a git repo runs in its own git worktree (unless the repo disabled worktrees); use_worktree=false is ignored. Do NOT use this to duplicate an existing thread — reuse it with task_send.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "title": { "type": "string", "description": "Short task title." },
+                    "goal": { "type": "string", "description": "Task goal and success criteria." },
+                    "prompt": { "type": "string", "description": "Initial prompt to execute (defaults to goal)." },
+                    "project_id": { "type": "string", "description": "Optional project ID." },
+                    "branch": { "type": "string", "description": "Optional base/target branch (requires use_worktree=true for isolated edits)." },
+                    "use_worktree": { "type": "boolean", "description": "Ignored for git repos with worktrees enabled: threads always run in an isolated worktree. Pass true to require one." },
+                    "worktree_hint": { "type": "string", "description": "Optional slug hint for worktree branch/directory." },
+                    "task_class": {
+                        "type": "string",
+                        "enum": ["query", "audit", "ops", "spec", "complex_fix", "build"],
+                        "description": "Semantic request classification used to pick the right model tier automatically when model_tier is omitted: 'query'/'audit'/'ops' -> 'sub' (fast model for Linear lookups, status checks, scouting, simple mechanical edits); 'spec'/'complex_fix' -> 'main' (deep reasoning for plans, architecture, tricky/stateful bugs); 'build' -> 'orchestrator_neon' (well-specced direct implementation)."
+                    },
+                    "model_tier": {
+                        "type": "string",
+                        "enum": ["main", "sub", "orchestrator_neon"],
+                        "description": "Explicit model routing tier: 'sub' (fast model via orchestration_sub_model for queries, Linear lookups, scouting, audits, and simple ops), 'main' (Stage-1 specs/plans, architecture, and complex/stateful bug fixes via orchestration_main_model), or 'orchestrator_neon' (well-specced build/implementation turns on the configured Build model, or Sonnet High when Build is set to Orchestrator (Opus), which only runs approved plans). Overrides task_class; overridden by explicit agent_id/model."
+                    },
+                    "agent_id": { "type": "string", "description": "Optional agent ID override." },
+                    "model": { "type": "string", "description": "Optional model override." },
+                    "work_key": { "type": "string", "description": "Linear issue key this thread will work on (e.g. 'ABC-123'). Assigns the issue to the thread; refused if another open thread holds it. Omit for searches and reviews." },
+                    "start": { "type": "boolean", "description": "Immediately start the task turn (default: true)." },
+                    "blocked_by": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Ids of open threads to wait for. The new thread stays on hold, without a worktree, and starts by itself once every one of them is merged, closed, cancelled or discarded."
+                    },
+                    "block_note": { "type": "string", "description": "What the user said about waiting; passed to the thread when it starts." }
+                },
+                "required": ["title"],
+                "additionalProperties": false
+            }),
+        ),
+        ToolDef::new(
+            "task_spawn_subthreads",
+            "Start one parent thread with up to 8 sub-threads that run at the same time. The user gets ONE card with all results when they are ready, picks from it, and the parent carries on. Use this instead of several task_spawn calls when the user wants versions or options to choose from, or parts they will judge together. Pass parent_task_id to add sub-threads to an existing thread.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "title": { "type": "string", "description": "Title of the new parent thread." },
+                    "goal": { "type": "string", "description": "What the parent thread does overall, including what happens after the user picks." },
+                    "project_id": { "type": "string" },
+                    "parent_task_id": { "type": "string", "description": "Existing thread to add the sub-threads to, instead of title, goal and project_id." },
+                    "items": subthread_items_schema()
+                },
+                "required": ["items"],
+                "additionalProperties": false
+            }),
+        ),
+        ToolDef::new(
+            "task_group",
+            "Put existing separate threads for one job under one parent, so the user gets one card for all of them instead of a card each. Creates the parent unless parent_task_id is given.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "task_ids": { "type": "array", "items": { "type": "string" }, "minItems": 1, "maxItems": subthreads::MAX_SUBTHREADS },
+                    "title": { "type": "string", "description": "Title of the new parent thread." },
+                    "goal": { "type": "string", "description": "What the parent thread does after the user picks." },
+                    "parent_task_id": { "type": "string" }
+                },
+                "required": ["task_ids"],
+                "additionalProperties": false
+            }),
+        ),
+        ToolDef::new(
+            "task_promote_worktree",
+            "Promote an existing non-worktree Orchestrator task into an isolated git worktree in-place (creating branch roger/<slug>-<shortid>) so implementation continues in the SAME thread. Idempotent if the task already has a worktree.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "task_id": { "type": "string", "description": "Existing Orchestrator task ID (otask_*) to promote." },
+                    "branch": { "type": "string", "description": "Optional base branch to create the worktree from (defaults to the task/project base branch or current HEAD branch)." },
+                    "worktree_hint": { "type": "string", "description": "Optional slug hint for the worktree branch/directory (defaults to the task title)." }
+                },
+                "required": ["task_id"],
+                "additionalProperties": false
+            }),
+        ),
+        ToolDef::new(
+            "task_list",
+            "List isolated Orchestrator tasks with optional filters.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "status": {
+                        "type": "string",
+                        "enum": ["queued", "running", "paused", "needs_decision", "needs_approval", "testing", "ready_to_ship", "shipping", "completed", "failed", "cancelled"]
+                    },
+                    "project_id": { "type": "string" },
+                    "limit": { "type": "integer", "minimum": 1 }
+                },
+                "additionalProperties": false
+            }),
+        ),
+        ToolDef::new(
+            "task_get",
+            "Get full details, messages, decisions, and artifacts for an Orchestrator task.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "task_id": { "type": "string" },
+                    "include_messages": { "type": "boolean", "description": "Include messages (default: true)." },
+                    "message_limit": { "type": "integer", "minimum": 1, "maximum": 200 }
+                },
+                "required": ["task_id"],
+                "additionalProperties": false
+            }),
+        ),
+        ToolDef::new(
+            "task_send",
+            "Send a follow-up prompt to an existing Orchestrator task and start its next turn.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "task_id": { "type": "string" },
+                    "content": { "type": "string" },
+                    "prompt": { "type": "string" }
+                },
+                "required": ["task_id"],
+                "additionalProperties": false
+            }),
+        ),
+        ToolDef::new(
+            "task_decide",
+            "Resolve a pending decision on behalf of the user and optionally resume the task.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "decision_id": { "type": "string" },
+                    "answer": { "type": "string" },
+                    "option_id": { "type": "string" },
+                    "action": {
+                        "type": "string",
+                        "enum": ["approve", "revise"],
+                        "description": "Optional Plan Card action ('approve' or 'revise')."
+                    },
+                    "model": {
+                        "type": "string",
+                        "description": "Optional Stage-2 build model override when approving a Plan (e.g. 'sonnet-high' or 'gemini-pro-orchestrator-neon'); persists on the task for remaining turns."
+                    },
+                    "resume": { "type": "boolean", "description": "Send the decision back to the task and run the next turn (default: true)." }
+                },
+                "required": ["decision_id"],
+                "additionalProperties": false
+            }),
+        ),
+        ToolDef::new(
+            "task_publish_decision",
+            "Publish an interactive Plan Card (kind='plan', with optional discrete open questions[] and spec/mockup artifacts) or standalone Decision Card (kind='decision') for the user on a task.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "task_id": { "type": "string" },
+                    "kind": {
+                        "type": "string",
+                        "enum": ["decision", "plan"],
+                        "description": "'plan' for a Stacked Plan Card (sub-decisions -> Confirm Plan -> auto-worktree build), or 'decision' (default) for a standalone mid-flight trade-off."
+                    },
+                    "title": { "type": "string" },
+                    "question": { "type": "string" },
+                    "summary": { "type": "string" },
+                    "options": decision_options_schema(),
+                    "questions": decision_questions_schema(),
+                    "artifacts": artifact_schema()
+                },
+                "required": ["task_id"],
+                "additionalProperties": false
+            }),
+        ),
+        ToolDef::new(
+            "task_publish_artifact",
+            "Publish or update a structured artifact (spec, doc, design, mockup, mermaid, script, image, diff, review_guide, url) on a task. Pass artifact_id to publish a new revision in-place.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "task_id": { "type": "string" },
+                    "artifact_id": { "type": "string", "description": "Optional existing artifact ID to update in-place as a new revision." },
+                    "decision_id": { "type": "string" },
+                    "kind": {
+                        "type": "string",
+                        "enum": ["spec", "doc", "design", "mockup", "mermaid", "script", "image", "diff", "review_guide", "url"]
+                    },
+                    "title": { "type": "string" },
+                    "path": { "type": "string" },
+                    "content": { "type": "string" },
+                    "summary": { "type": "string", "description": "Optional short summary when updating an existing artifact revision." },
+                    "metadata": { "type": "object" }
+                },
+                "required": ["task_id", "kind", "title"],
+                "additionalProperties": false
+            }),
+        ),
+        ToolDef::new(
+            "task_diff",
+            "Inspect the current git diff for an Orchestrator task's workspace or worktree.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "task_id": { "type": "string" }
+                },
+                "required": ["task_id"],
+                "additionalProperties": false
+            }),
+        ),
+        ToolDef::new(
+            "task_read_file",
+            "Read a text file inside an Orchestrator task's workspace (path traversal protected).",
+            json!({
+                "type": "object",
+                "properties": {
+                    "task_id": { "type": "string" },
+                    "path": { "type": "string" }
+                },
+                "required": ["task_id", "path"],
+                "additionalProperties": false
+            }),
+        ),
+        ToolDef::new(
+            "task_stop",
+            "Stop the currently running turn on an Orchestrator task without cancelling the task.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "task_id": { "type": "string" }
+                },
+                "required": ["task_id"],
+                "additionalProperties": false
+            }),
+        ),
+        ToolDef::new(
+            "task_cancel",
+            "Cancel an Orchestrator task and stop any active turn.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "task_id": { "type": "string" }
+                },
+                "required": ["task_id"],
+                "additionalProperties": false
+            }),
+        ),
+        ToolDef::new(
+            "task_block",
+            "Put a thread on hold until other threads are merged, closed, cancelled or discarded. Its card leaves the deck and comes back by itself. A running turn finishes first. Adds to any threads it already waits for.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "task_id": { "type": "string", "description": "The thread to put on hold." },
+                    "blocked_by": block_ids_schema(),
+                    "note": { "type": "string", "description": "What the user said about waiting; passed to the thread on its next turn." }
+                },
+                "required": ["task_id", "blocked_by"],
+                "additionalProperties": false
+            }),
+        ),
+        ToolDef::new(
+            "task_unblock",
+            "Bring a thread that is on hold back now, or stop it waiting for some of its blockers.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "task_id": { "type": "string" },
+                    "blocker_ids": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Threads to stop waiting for. Omit to stop waiting for all of them."
+                    }
+                },
+                "required": ["task_id"],
+                "additionalProperties": false
+            }),
+        ),
+        status_get_tool(),
+    ]
+}
+
+pub fn task_worker_tools() -> Vec<ToolDef> {
+    vec![
+        ToolDef::new(
+            "task_spawn_subthreads",
+            "Start up to 8 sub-threads of this thread that run at the same time, for versions or independent parts the user will judge together. They start from this thread's branch, so commit what they need first. End your turn after this call: you are resumed when all have finished, to compare them and show one results card.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "task_id": { "type": "string" },
+                    "items": subthread_items_schema()
+                },
+                "required": ["items"],
+                "additionalProperties": false
+            }),
+        ),
+        ToolDef::new(
+            "task_get_subthread",
+            "Read one of this thread's sub-threads: status, summary, files, artifacts with their content, and its last reply.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "task_id": { "type": "string" },
+                    "subthread_id": { "type": "string" }
+                },
+                "required": ["subthread_id"],
+                "additionalProperties": false
+            }),
+        ),
+        ToolDef::new(
+            "task_send_subthread",
+            "Ask one of this thread's sub-threads for changes. End your turn afterwards: you are resumed when it has finished.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "task_id": { "type": "string" },
+                    "subthread_id": { "type": "string" },
+                    "content": { "type": "string" }
+                },
+                "required": ["subthread_id", "content"],
+                "additionalProperties": false
+            }),
+        ),
+        ToolDef::new(
+            "task_request_decision",
+            "Pause this task and present a Stacked Plan Card (kind='plan', with a spec artifact and discrete open questions[]), a standalone mid-flight Decision Card (kind='decision'), or the one card with all sub-thread results (kind='results'). task_id defaults to the caller's task.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "task_id": { "type": "string" },
+                    "kind": {
+                        "type": "string",
+                        "enum": ["decision", "plan", "results"],
+                        "description": "'plan' for a Stacked Plan Card (sub-decisions -> Confirm Plan -> auto-worktree build), 'decision' (default) for a standalone mid-flight trade-off, or 'results' to present this thread's sub-threads: summary compares them, and each option has the sub-thread's task_id as id and a one-line verdict as description."
+                    },
+                    "title": { "type": "string" },
+                    "question": { "type": "string" },
+                    "summary": { "type": "string" },
+                    "options": decision_options_schema(),
+                    "questions": decision_questions_schema(),
+                    "artifacts": artifact_schema(),
+                    "work_key": { "type": "string", "description": "Linear issue key (e.g. 'ABC-123') to assign to this thread. Set only when the user told this thread to take the issue on itself." }
+                },
+                "additionalProperties": false
+            }),
+        ),
+        ToolDef::new(
+            "task_publish_artifact",
+            "Publish or update a structured artifact (spec, doc, design, mockup, mermaid, script, image, diff, review_guide, url) on this task. Pass artifact_id to publish a new revision in-place. task_id defaults to the caller's task.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "task_id": { "type": "string" },
+                    "artifact_id": { "type": "string", "description": "Optional existing artifact ID to update in-place as a new revision." },
+                    "decision_id": { "type": "string" },
+                    "kind": {
+                        "type": "string",
+                        "enum": ["spec", "doc", "design", "mockup", "mermaid", "script", "image", "diff", "review_guide", "url"]
+                    },
+                    "title": { "type": "string" },
+                    "path": { "type": "string" },
+                    "content": { "type": "string" },
+                    "summary": { "type": "string", "description": "Optional short summary when updating an existing artifact revision." },
+                    "metadata": { "type": "object" }
+                },
+                "required": ["kind", "title"],
+                "additionalProperties": false
+            }),
+        ),
+        ToolDef::new(
+            "task_complete",
+            "Mark this task complete with a crisp, plain-English high-level outcome summary for the Review Card (2–3 short bullets or 1–2 sentences; avoid file-by-file technical jargon) and optional artifacts. task_id defaults to the caller's task.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "task_id": { "type": "string" },
+                    "summary": {
+                        "type": "string",
+                        "description": "Plain-English outcome note shown on the Review Card: 2–3 short bullet points or 1–2 crisp sentences covering what changed for the user and key verification results. Skip file paths, symbol names, and low-level code minutiae already shown in the Diff and Logs."
+                    },
+                    "artifacts": artifact_schema(),
+                    "suggested_actions": suggested_actions_schema()
+                },
+                "additionalProperties": false
+            }),
+        ),
+        ToolDef::new(
+            "task_block",
+            "Put this thread on hold until other threads are merged, closed, cancelled or discarded, then end your turn. The app starts it again with their results.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "task_id": { "type": "string" },
+                    "blocked_by": block_ids_schema(),
+                    "note": { "type": "string", "description": "What to pick up once the other threads are done; passed back to you on your next turn." }
+                },
+                "required": ["blocked_by"],
+                "additionalProperties": false
+            }),
+        ),
+        status_get_tool(),
+    ]
+}
+
+pub fn tools_for_role(role: OrchestratorRole) -> Vec<ToolDef> {
+    match role {
+        OrchestratorRole::Orchestrator => orchestrator_tools(),
+        OrchestratorRole::TaskWorker => task_worker_tools(),
+    }
+}
+
+pub async fn handle_orchestrator_mcp(
+    State(state): State<AppState>,
+    auth_ext: Option<Extension<AuthContext>>,
+    Query(query): Query<OrchestratorMcpQuery>,
+    body: Bytes,
+) -> Response {
+    let role = match query
+        .role
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some("orchestrator") => OrchestratorRole::Orchestrator,
+        None | Some("task-worker") | Some("task_worker") => OrchestratorRole::TaskWorker,
+        Some(other) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({
+                    "error": format!("Invalid orchestrator MCP role '{other}': expected 'orchestrator' or 'task-worker'")
+                })),
+            )
+                .into_response();
+        }
+    };
+
+    let auth = auth_ext
+        .map(|Extension(a)| a)
+        .unwrap_or(AuthContext::UiClient);
+
+    // Enforce server-side authorization: non-orchestrator agent sessions cannot access role=orchestrator.
+    if role == OrchestratorRole::Orchestrator {
+        if let AuthContext::AgentSession(ref info) = auth {
+            let is_orch = state
+                .db
+                .get_chat(&info.chat_id)
+                .ok()
+                .flatten()
+                .is_some_and(|c| c.is_orchestrator);
+            if !is_orch {
+                return (
+                    StatusCode::FORBIDDEN,
+                    Json(json!({
+                        "error": "Forbidden: only the orchestrator chat session may access role=orchestrator MCP tools"
+                    })),
+                )
+                    .into_response();
+            }
+        }
+    }
+
+    let server_name = match role {
+        OrchestratorRole::Orchestrator => "roger-orchestrator",
+        OrchestratorRole::TaskWorker => "roger-task-worker",
+    };
+    let tools = tools_for_role(role);
+
+    handle_mcp_http(server_name, &tools, body, move |name, args| {
+        let state = state.clone();
+        let auth = auth.clone();
+        async move { execute_tool(&state, &auth, role, &name, args).await }
+    })
+    .await
+}
+
+fn resolve_worker_task_id(
+    state: &AppState,
+    auth: &AuthContext,
+    args: &Value,
+) -> Result<String, String> {
+    let explicit = arg_str(args, "task_id").or_else(|| arg_str(args, "id"));
+    match auth {
+        AuthContext::UiClient => explicit.ok_or_else(|| "Missing required string argument 'task_id'".to_string()),
+        AuthContext::AgentSession(info) => {
+            if state
+                .db
+                .get_chat(&info.chat_id)
+                .ok()
+                .flatten()
+                .is_some_and(|c| c.is_orchestrator)
+            {
+                return explicit
+                    .ok_or_else(|| "Missing required string argument 'task_id'".to_string());
+            }
+            if !info.chat_id.starts_with("otask_") {
+                return Err(
+                    "Forbidden: caller session is not an orchestrator task worker".to_string(),
+                );
+            }
+            match explicit {
+                Some(tid) if tid != info.chat_id => Err(format!(
+                    "Task worker '{}' cannot act on different task '{tid}'",
+                    info.chat_id
+                )),
+                Some(tid) => Ok(tid),
+                None => Ok(info.chat_id.clone()),
+            }
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct ArtifactInput {
+    kind: String,
+    title: String,
+    #[serde(default)]
+    path: Option<String>,
+    #[serde(default)]
+    content: Option<String>,
+    #[serde(default)]
+    metadata: Option<Value>,
+}
+
+fn parse_artifacts_input(args: &Value) -> Result<Vec<ArtifactInput>, String> {
+    let Some(val) = args.get("artifacts") else {
+        return Ok(Vec::new());
+    };
+    if val.is_null() {
+        return Ok(Vec::new());
+    }
+    serde_json::from_value::<Vec<ArtifactInput>>(val.clone())
+        .map_err(|e| format!("Invalid 'artifacts' array: {e}"))
+}
+
+fn parse_options_input(args: &Value) -> Result<Vec<OrchDecisionOption>, String> {
+    let Some(val) = args.get("options") else {
+        return Ok(Vec::new());
+    };
+    if val.is_null() {
+        return Ok(Vec::new());
+    }
+    serde_json::from_value::<Vec<OrchDecisionOption>>(val.clone())
+        .map_err(|e| format!("Invalid 'options' array: {e}"))
+}
+
+fn parse_questions_input(args: &Value) -> Result<Vec<OrchDecisionQuestion>, String> {
+    let Some(val) = args.get("questions") else {
+        return Ok(Vec::new());
+    };
+    if val.is_null() {
+        return Ok(Vec::new());
+    }
+    serde_json::from_value::<Vec<OrchDecisionQuestion>>(val.clone())
+        .map_err(|e| format!("Invalid 'questions' array: {e}"))
+}
+
+fn parse_ids_input(args: &Value, key: &str) -> Result<Option<Vec<String>>, String> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(raw) => serde_json::from_value(raw.clone())
+            .map(Some)
+            .map_err(|e| format!("Invalid '{key}': expected a list of thread ids ({e})")),
+    }
+}
+
+fn parse_work_key_input(args: &Value) -> Result<Option<String>, String> {
+    arg_str(args, "work_key")
+        .map(|raw| store::normalize_work_key(&raw))
+        .transpose()
+}
+
+struct RequestedModel {
+    agent_id: String,
+    model: String,
+    task_class: Option<String>,
+    model_tier: Option<String>,
+}
+
+fn resolve_requested_model(
+    db: &Database,
+    args: &Value,
+    default_tier: &str,
+) -> Result<RequestedModel, String> {
+    let explicit_tier = arg_str(args, "model_tier");
+    let task_class = arg_str(args, "task_class");
+    let classified_tier = resolve_tier_for_task_class(task_class.as_deref())?;
+    let effective_tier = explicit_tier.as_deref().or(classified_tier);
+    let (tier_agent, tier_model) =
+        resolve_model_for_tier(db, Some(effective_tier.unwrap_or(default_tier)))?;
+    let explicit_model = arg_str(args, "model");
+    let model = explicit_model.clone().unwrap_or(tier_model);
+    let agent_id = match arg_str(args, "agent_id") {
+        Some(a) => a,
+        None if explicit_model.is_some() => {
+            resolve_agent_for_model_switch(&tier_agent, None, &model)
+        }
+        None => tier_agent,
+    };
+    let model_tier = if explicit_model.is_some() && explicit_tier.is_none() {
+        None
+    } else {
+        Some(effective_tier.unwrap_or(default_tier).to_string())
+    };
+    Ok(RequestedModel {
+        agent_id,
+        model,
+        task_class,
+        model_tier,
+    })
+}
+
+/// why: Sub-threads run on their parent's model unless an item asks for another. Orchestrator (Opus)
+/// only leads builds, so its sub-threads use the main model.
+fn parse_subthread_items(
+    db: &Database,
+    args: &Value,
+    parent: Option<&OrchTask>,
+) -> Result<Vec<SubthreadSpec>, String> {
+    let items = args
+        .get("items")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "Missing required array argument 'items'".to_string())?;
+    items
+        .iter()
+        .map(|item| {
+            let title = arg_required_str(item, &["title"])?;
+            let prompt = arg_str_raw(item, "prompt")
+                .filter(|p| !p.trim().is_empty())
+                .ok_or_else(|| format!("Sub-thread “{title}” has no prompt"))?;
+            let mut requested = resolve_requested_model(db, item, "main")?;
+            let asks_for_model = ["model", "model_tier", "task_class", "agent_id"]
+                .iter()
+                .any(|key| arg_str(item, key).is_some());
+            if let Some(parent) = parent
+                .filter(|p| !asks_for_model && !is_opus_orchestrator_model(&p.model))
+            {
+                requested.agent_id.clone_from(&parent.agent_id);
+                requested.model.clone_from(&parent.model);
+                requested.model_tier.clone_from(&parent.model_tier);
+            }
+            Ok(SubthreadSpec {
+                goal: arg_str_raw(item, "goal").unwrap_or_else(|| prompt.clone()),
+                title,
+                prompt,
+                agent_id: requested.agent_id,
+                model: requested.model,
+                task_class: requested.task_class,
+                model_tier: requested.model_tier,
+            })
+        })
+        .collect()
+}
+
+fn load_task(db: &Database, id: &str) -> Result<OrchTask, String> {
+    store::get_task(db, id)?.ok_or_else(|| format!("Task '{id}' not found"))
+}
+
+async fn spawn_parent_with_subthreads(state: &AppState, args: &Value) -> Result<Value, String> {
+    if let Some(parent_id) = arg_str(args, "parent_task_id") {
+        return spawn_own_subthreads(state, &parent_id, args).await;
+    }
+    let title = arg_required_str(args, &["title"])?;
+    let specs = parse_subthread_items(&state.db, args, None)?;
+    if specs.is_empty() || specs.len() > subthreads::MAX_SUBTHREADS {
+        return Err(format!(
+            "'items' must have 1 to {} entries",
+            subthreads::MAX_SUBTHREADS
+        ));
+    }
+    let project_id = arg_str(args, "project_id");
+    subthreads::check_project_folder(&state.db, project_id.as_deref())?;
+    let requested = resolve_requested_model(&state.db, args, "main")?;
+    let parent = store::create_task(
+        &state.db,
+        CreateOrchTaskParams {
+            goal: arg_str_raw(args, "goal").unwrap_or_else(|| title.clone()),
+            title,
+            project_id,
+            agent_id: requested.agent_id,
+            model: requested.model,
+            model_tier: requested.model_tier,
+            ..Default::default()
+        },
+    )?;
+    state.orchestrator.publish_event(
+        state,
+        OrchEvent::TaskCreated {
+            task: parent.clone(),
+        },
+    );
+    match subthreads::spawn_subthreads(state, &parent.id, specs).await {
+        Ok(started) => Ok(json!({
+            "parent": load_task(&state.db, &parent.id)?,
+            "subthreads": started,
+        })),
+        Err(e) => {
+            discard_unstarted_task(state, &parent.id).await;
+            Err(e)
+        }
+    }
+}
+
+async fn spawn_own_subthreads(
+    state: &AppState,
+    parent_id: &str,
+    args: &Value,
+) -> Result<Value, String> {
+    let parent = load_task(&state.db, parent_id)?;
+    let specs = parse_subthread_items(&state.db, args, Some(&parent))?;
+    let started = subthreads::spawn_subthreads(state, parent_id, specs).await?;
+    Ok(json!({
+        "subthreads": started,
+        "next": "End your turn now. You are resumed when all sub-threads have finished.",
+    }))
+}
+
+async fn group_threads(state: &AppState, args: &Value) -> Result<Value, String> {
+    let ids: Vec<String> = serde_json::from_value(args.get("task_ids").cloned().unwrap_or_default())
+        .map_err(|e| format!("Invalid 'task_ids' array: {e}"))?;
+    let title = arg_str(args, "title");
+    let parent_id = arg_str(args, "parent_task_id");
+    let new_parent = |first: &OrchTask| {
+        let title = title.ok_or_else(|| "'title' is required for a new parent thread".to_string())?;
+        let requested = resolve_requested_model(&state.db, args, "main")?;
+        Ok(CreateOrchTaskParams {
+            goal: arg_str_raw(args, "goal").unwrap_or_else(|| title.clone()),
+            title,
+            project_id: first.project_id.clone(),
+            base_branch: first.base_branch.clone(),
+            agent_id: requested.agent_id,
+            model: requested.model,
+            model_tier: requested.model_tier,
+            ..Default::default()
+        })
+    };
+    let parent = subthreads::group_threads(state, parent_id.as_deref(), new_parent, &ids).await?;
+    Ok(json!({ "parent": parent }))
+}
+
+fn read_subthread(state: &AppState, parent_id: &str, id: &str) -> Result<Value, String> {
+    let sub = store::get_task(&state.db, id)?
+        .filter(|t| t.parent_task_id.as_deref() == Some(parent_id))
+        .ok_or_else(|| format!("'{id}' is not a sub-thread of this thread"))?;
+    let last_reply = store::list_task_messages(&state.db, id)?
+        .into_iter()
+        .rev()
+        .find(|m| m.role == "assistant")
+        .map(|m| m.content);
+    Ok(json!({
+        "subthread": sub,
+        "artifacts": store::list_artifacts(&state.db, Some(id))?,
+        "last_reply": last_reply,
+    }))
+}
+
+fn into_output(result: Result<Value, String>) -> ToolOutput {
+    match result {
+        Ok(value) => ToolOutput::ok_json(&value),
+        Err(e) => ToolOutput::err(e),
+    }
+}
+
+fn parse_suggested_actions_input(args: &Value) -> Result<Option<Vec<OrchSuggestedAction>>, String> {
+    let Some(val) = args.get("suggested_actions") else {
+        return Ok(None);
+    };
+    if val.is_null() {
+        return Ok(Some(Vec::new()));
+    }
+    serde_json::from_value::<Vec<OrchSuggestedAction>>(val.clone())
+        .map(Some)
+        .map_err(|e| format!("Invalid 'suggested_actions' array: {e}"))
+}
+
+fn is_document(artifact: &OrchArtifact) -> bool {
+    matches!(artifact.kind.as_str(), "spec" | "doc")
+}
+
+fn list_arg<'a>(value: &'a Value, key: &str) -> &'a [Value] {
+    value[key].as_array().map(Vec::as_slice).unwrap_or_default()
+}
+
+/// The text a card shows. Artifacts are read as stored, for their normalised kind.
+fn card_texts<'a>(args: &'a Value, artifacts: &'a [OrchArtifact]) -> Vec<&'a str> {
+    let questions = list_arg(args, "questions");
+    let choices = list_arg(args, "options")
+        .iter()
+        .chain(questions.iter().flat_map(|q| list_arg(q, "options")))
+        .chain(list_arg(args, "suggested_actions"));
+    ["title", "summary", "question"]
+        .iter()
+        .map(|key| &args[*key])
+        .chain(questions.iter().map(|q| &q["prompt"]))
+        .chain(choices.flat_map(|c| [&c["label"], &c["description"]]))
+        .filter_map(Value::as_str)
+        .chain(
+            artifacts
+                .iter()
+                .filter(|a| is_document(a))
+                .filter_map(|a| a.content.as_deref()),
+        )
+        .collect()
+}
+
+/// Warns rather than fails: the publish has happened, and a retry would publish it twice.
+fn with_status_warnings(state: &AppState, output: ToolOutput, texts: &[&str]) -> ToolOutput {
+    let ToolOutput::Json(mut result) = output else {
+        return output;
+    };
+    let warnings = status_refs::link_warnings(&state.db, texts)
+        .unwrap_or_else(|e| vec![format!("Could not check the status links: {e}")]);
+    if !warnings.is_empty() {
+        result["status_warnings"] = json!(warnings);
+    }
+    ToolOutput::Json(result)
+}
+
+async fn execute_status_get(state: &AppState, args: &Value) -> ToolOutput {
+    let ids = match parse_ids_input(args, "ids") {
+        Ok(ids) => ids.unwrap_or_default(),
+        Err(e) => return ToolOutput::err(e),
+    };
+    let query = arg_str(args, "query");
+    if ids.is_empty() && query.is_none() {
+        return ToolOutput::err("Give `ids` (thread ids or Linear keys) or `query` (part of a thread title)");
+    }
+    let mut items = if ids.is_empty() {
+        Vec::new()
+    } else {
+        match status_refs::lookup(state, &ids).await {
+            Ok(items) => items,
+            Err((_, e)) => return ToolOutput::err(e),
+        }
+    };
+    if let Some(query) = query {
+        match status_refs::search_threads(&state.db, &query) {
+            Ok(matches) => {
+                for found in matches {
+                    if !items.iter().any(|item| item.reference == found.reference) {
+                        items.push(found);
+                    }
+                }
+            }
+            Err(e) => return ToolOutput::err(e),
+        }
+    }
+    for item in &mut items {
+        item.issue = None;
+    }
+    ToolOutput::ok_json(&json!({ "items": items }))
+}
+
+fn persist_inline_artifacts(
+    state: &AppState,
+    task_id: &str,
+    task_title: &str,
+    decision_id: Option<&str>,
+    inputs: Vec<ArtifactInput>,
+) -> Result<Vec<OrchArtifact>, String> {
+    let mut out = Vec::with_capacity(inputs.len());
+    for inp in inputs {
+        let art = store::create_artifact(
+            &state.db,
+            CreateOrchArtifactParams {
+                task_id: task_id.to_string(),
+                decision_id: decision_id.map(str::to_string),
+                kind: inp.kind,
+                title: inp.title,
+                path: inp.path,
+                content: inp.content,
+                metadata: inp.metadata,
+            },
+        )?;
+        state.orchestrator.publish_event(
+            state,
+            OrchEvent::ArtifactPublished {
+                artifact: art.clone(),
+                task_title: task_title.to_string(),
+                by_roger: false,
+            },
+        );
+        out.push(art);
+    }
+    Ok(out)
+}
+
+fn published_artifact_output(state: &AppState, artifact: &OrchArtifact, args: &Value) -> ToolOutput {
+    let output = ToolOutput::ok_json(artifact);
+    if !is_document(artifact) {
+        return output;
+    }
+    let texts: Vec<&str> = ["title", "summary", "content"]
+        .iter()
+        .filter_map(|key| args[*key].as_str())
+        .collect();
+    with_status_warnings(state, output, &texts)
+}
+
+async fn execute_decision_request(state: &AppState, task_id: &str, args: &Value) -> ToolOutput {
+    let task = match store::get_task(&state.db, task_id) {
+        Ok(Some(t)) => t,
+        Ok(None) => return ToolOutput::err(format!("Task '{task_id}' not found")),
+        Err(e) => return ToolOutput::err(e),
+    };
+    let kind = match normalize_decision_kind(arg_str(args, "kind").as_deref()) {
+        Ok(k) => k,
+        Err(e) => return ToolOutput::err(e),
+    };
+    if task.parent_task_id.is_some() && kind != "decision" {
+        return ToolOutput::err(format!(
+            "A sub-thread can't show a {kind} card: its parent thread presents the results. Finish with `task_complete`."
+        ));
+    }
+    if kind == "results" {
+        let output = into_output(present_results(state, &task, args).await);
+        return with_status_warnings(state, output, &card_texts(args, &[]));
+    }
+    let question = match arg_str_raw(args, "question").filter(|v| !v.trim().is_empty()) {
+        Some(v) => v,
+        None if kind == "plan" => {
+            "Review the plan and settle open decisions before building.".to_string()
+        }
+        None => return ToolOutput::err("Missing required string argument 'question'"),
+    };
+    let title = arg_str(args, "title").unwrap_or_else(|| task.title.clone());
+    let summary = arg_str_raw(args, "summary").unwrap_or_default();
+    let options = match parse_options_input(args) {
+        Ok(o) => o,
+        Err(e) => return ToolOutput::err(e),
+    };
+    let questions = match parse_questions_input(args) {
+        Ok(q) => q,
+        Err(e) => return ToolOutput::err(e),
+    };
+    let art_inputs = match parse_artifacts_input(args) {
+        Ok(a) => a,
+        Err(e) => return ToolOutput::err(e),
+    };
+    match parse_work_key_input(args) {
+        Ok(Some(_)) if task.parent_task_id.is_some() => {
+            return ToolOutput::err("A sub-thread can't take an issue. Its parent thread can.");
+        }
+        Ok(Some(key)) => {
+            if let Err(e) = store::claim_work_key(&state.db, &task.id, &key) {
+                return ToolOutput::err(format!(
+                    "{e}. Retry without work_key and tell the user which thread holds it."
+                ));
+            }
+        }
+        Ok(None) => {}
+        Err(e) => return ToolOutput::err(e),
+    }
+
+    let decision = match store::create_decision(
+        &state.db,
+        CreateOrchDecisionParams {
+            task_id: task.id.clone(),
+            kind: Some(kind),
+            title,
+            question,
+            summary,
+            options,
+            questions,
+        },
+    ) {
+        Ok(d) => d,
+        Err(e) => return ToolOutput::err(e),
+    };
+
+    let artifacts = match persist_inline_artifacts(
+        state,
+        &task.id,
+        &task.title,
+        Some(&decision.id),
+        art_inputs,
+    ) {
+        Ok(a) => a,
+        Err(e) => return ToolOutput::err(e),
+    };
+
+    state.orchestrator.clear_queued_merge_state(&task.id).await;
+    if let Ok(Some(updated)) = store::update_task(
+        &state.db,
+        &task.id,
+        UpdateOrchTaskParams {
+            status: Some(OrchTaskStatus::NeedsDecision),
+            current_activity: Some(None),
+            merge_queued: Some(false),
+            merge_queued_strategy: Some(None),
+            ..Default::default()
+        },
+    ) {
+        state.orchestrator.mark_turn_handed_back(&task.id).await;
+        state
+            .orchestrator
+            .publish_event(state, OrchEvent::TaskUpdated { task: updated });
+    }
+
+    state.orchestrator.publish_event(
+        state,
+        OrchEvent::DecisionRequested {
+            decision: decision.clone(),
+            task_title: task.title,
+            artifacts: artifacts.clone(),
+        },
+    );
+
+    let output = ToolOutput::ok_json(&json!({
+        "decision": decision,
+        "artifacts": artifacts
+    }));
+    with_status_warnings(state, output, &card_texts(args, &artifacts))
+}
+
+async fn present_results(
+    state: &AppState,
+    task: &OrchTask,
+    args: &Value,
+) -> Result<Value, String> {
+    subthreads::refuse_if_waiting(&state.db, &task.id)?;
+    let options = args
+        .get("options")
+        .filter(|v| !v.is_null())
+        .map(|v| serde_json::from_value::<Vec<ResultVerdict>>(v.clone()))
+        .transpose()
+        .map_err(|e| format!("Invalid 'options' array: {e}"))?
+        .unwrap_or_default()
+        .into_iter()
+        .map(|verdict| OrchDecisionOption {
+            id: verdict.id,
+            label: String::new(),
+            description: verdict.description,
+            recommended: verdict.recommended,
+        })
+        .collect();
+    let summary = arg_str_raw(args, "summary").unwrap_or_default();
+    let decision = subthreads::present_card(state, &task.id, &summary, options)?;
+    state.orchestrator.clear_queued_merge_state(&task.id).await;
+    let updated = store::update_task(
+        &state.db,
+        &task.id,
+        UpdateOrchTaskParams {
+            status: Some(OrchTaskStatus::NeedsDecision),
+            current_activity: Some(None),
+            merge_queued: Some(false),
+            ..Default::default()
+        },
+    )?;
+    state.orchestrator.mark_turn_handed_back(&task.id).await;
+    if let Some(task) = updated {
+        state
+            .orchestrator
+            .publish_event(state, OrchEvent::TaskUpdated { task });
+    }
+    Ok(json!({ "decision": decision }))
+}
+
+#[derive(Debug, Deserialize)]
+struct ResultVerdict {
+    id: String,
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
+    recommended: bool,
+}
+
+async fn execute_tool(
+    state: &AppState,
+    auth: &AuthContext,
+    role: OrchestratorRole,
+    name: &str,
+    args: Value,
+) -> ToolOutput {
+    match name {
+        "mcp_setup_open" if role == OrchestratorRole::Orchestrator => {
+            crate::mcp::setup::tool::open(state, auth, &args)
+        }
+        "status_get" => execute_status_get(state, &args).await,
+        "projects_list" => match state.db.list_projects() {
+            Ok(projects) => ToolOutput::ok_json(&json!({ "projects": projects })),
+            Err(e) => ToolOutput::err(e),
+        },
+        "task_spawn" => {
+            let title = match arg_required_str(&args, &["title"]) {
+                Ok(v) => v,
+                Err(e) => return ToolOutput::err(e),
+            };
+            let goal = arg_str_raw(&args, "goal")
+                .or_else(|| arg_str_raw(&args, "prompt"))
+                .unwrap_or_else(|| title.clone());
+            let prompt = arg_str_raw(&args, "prompt").unwrap_or_else(|| goal.clone());
+            let explicit_use_worktree = arg_bool(&args, "use_worktree");
+            let project_id = arg_str(&args, "project_id");
+            let mut branch = arg_str(&args, "branch");
+            let mut base_branch: Option<String> = None;
+            let worktree_hint = arg_str(&args, "worktree_hint");
+            let mut worktree_path: Option<String> = None;
+            let work_key = match parse_work_key_input(&args) {
+                Ok(k) => k,
+                Err(e) => return ToolOutput::err(e),
+            };
+            if let Some(ref key) = work_key {
+                if let Err(e) = store::check_work_key_free(&state.db, key, None) {
+                    return ToolOutput::err(e);
+                }
+            }
+
+            let blocker_ids = match parse_ids_input(&args, "blocked_by") {
+                Ok(Some(ids)) if !ids.is_empty() => match blockers::check(state, &ids).await {
+                    Ok(ids) => Some(ids),
+                    Err((_, e)) => return ToolOutput::err(e),
+                },
+                Ok(_) => None,
+                Err(e) => return ToolOutput::err(e),
+            };
+
+            let loaded_project = if let Some(ref pid) = project_id {
+                match state.db.get_project(pid) {
+                    Ok(Some(p)) => Some(p),
+                    Ok(None) => {
+                        if explicit_use_worktree == Some(true) {
+                            return ToolOutput::err(format!("Project '{pid}' not found"));
+                        }
+                        None
+                    }
+                    Err(e) => return ToolOutput::err(e),
+                }
+            } else {
+                None
+            };
+            // The card is created before the turn starts, so refusing only there would leave it dead.
+            if let Some(Err(e)) = loaded_project.as_ref().map(require_project_folder) {
+                return ToolOutput::err(e);
+            }
+
+            let repo_default_worktree = match loaded_project {
+                Some(ref proj) => {
+                    proj.default_use_worktree
+                        && !proj.path.trim().is_empty()
+                        && git_diff::is_git_repo(&PathBuf::from(proj.path.trim())).await
+                }
+                None => false,
+            };
+            let use_worktree = repo_default_worktree || explicit_use_worktree == Some(true);
+
+            if use_worktree {
+                let Some(ref proj) = loaded_project else {
+                    return ToolOutput::err("project_id is required when use_worktree=true");
+                };
+                let repo_path = PathBuf::from(proj.path.trim());
+                if proj.path.trim().is_empty() || !repo_path.is_dir() {
+                    return ToolOutput::err(
+                        "Cannot create a worktree: selected project has no valid folder path",
+                    );
+                }
+                let resolved_base = branch
+                    .clone()
+                    .or_else(|| {
+                        proj.default_branch
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string)
+                    })
+                    .or(git_diff::current_git_branch(&repo_path).await);
+                // Created when the thread starts, so it includes what its blockers merge.
+                if blocker_ids.is_some() && repo_default_worktree {
+                    base_branch = resolved_base;
+                    branch = None;
+                } else {
+                    let hint = worktree_hint.as_deref().unwrap_or(title.as_str());
+                    match git_diff::create_git_worktree(
+                        &repo_path,
+                        &state.db.worktrees_dir,
+                        &proj.name,
+                        resolved_base.as_deref(),
+                        Some(hint),
+                    )
+                    .await
+                    {
+                        Ok(wt) => {
+                            base_branch = resolved_base;
+                            branch = Some(wt.branch);
+                            worktree_path = Some(wt.path.to_string_lossy().to_string());
+                        }
+                        Err(e) => return ToolOutput::err(e),
+                    }
+                }
+            } else if let Some(ref proj) = loaded_project {
+                let repo_path = PathBuf::from(proj.path.trim());
+                if !proj.path.trim().is_empty() && repo_path.is_dir() && branch.is_none() {
+                    branch = git_diff::current_git_branch(&repo_path).await;
+                }
+            }
+
+            let requested = match resolve_requested_model(&state.db, &args, "main") {
+                Ok(r) => r,
+                Err(e) => return ToolOutput::err(e),
+            };
+
+            let task = match store::create_task(
+                &state.db,
+                CreateOrchTaskParams {
+                    title,
+                    goal,
+                    project_id,
+                    branch,
+                    base_branch,
+                    worktree_path,
+                    agent_id: requested.agent_id,
+                    model: requested.model,
+                    task_class: requested.task_class,
+                    model_tier: requested.model_tier,
+                    work_key,
+                    parent_task_id: None,
+                },
+            ) {
+                Ok(t) => t,
+                Err(e) => return ToolOutput::err(e),
+            };
+            if let Some(ids) = blocker_ids {
+                let note = arg_str_raw(&args, "block_note");
+                let held = match store::hold_prompt(&state.db, &task.id, &prompt) {
+                    Ok(()) => blockers::block(state, &task.id, &ids, note.as_deref())
+                        .await
+                        .map_err(|(_, e)| e),
+                    Err(e) => Err(e),
+                };
+                return match held {
+                    Ok(task) => {
+                        state
+                            .orchestrator
+                            .publish_event(state, OrchEvent::TaskCreated { task: task.clone() });
+                        ToolOutput::ok_json(
+                            &json!({ "task": task, "started": false, "blocked": true }),
+                        )
+                    }
+                    Err(e) => {
+                        discard_unstarted_task(state, &task.id).await;
+                        ToolOutput::err(e)
+                    }
+                };
+            }
+            state
+                .orchestrator
+                .publish_event(state, OrchEvent::TaskCreated { task: task.clone() });
+
+            let start = arg_bool(&args, "start").unwrap_or(true);
+            if start && !prompt.trim().is_empty() {
+                match spawn_task_turn(state.clone(), task.id.clone(), prompt).await {
+                    Ok(running_task) => ToolOutput::ok_json(&json!({
+                        "task": running_task,
+                        "started": true
+                    })),
+                    Err(e) => {
+                        if let Err(release) = store::clear_work_key(&state.db, &task.id) {
+                            return ToolOutput::err(release);
+                        }
+                        ToolOutput::ok_json(&json!({
+                            "task": task,
+                            "started": false,
+                            "start_error": e
+                        }))
+                    }
+                }
+            } else {
+                ToolOutput::ok_json(&json!({
+                    "task": task,
+                    "started": false
+                }))
+            }
+        }
+        "task_block" => {
+            let task_id = match role {
+                OrchestratorRole::TaskWorker => resolve_worker_task_id(state, auth, &args),
+                OrchestratorRole::Orchestrator => arg_required_str(&args, &["task_id", "id"]),
+            };
+            let blocker_ids = parse_ids_input(&args, "blocked_by").map(Option::unwrap_or_default);
+            let (task_id, blocker_ids) = match (task_id, blocker_ids) {
+                (Ok(task_id), Ok(ids)) => (task_id, ids),
+                (Err(e), _) | (_, Err(e)) => return ToolOutput::err(e),
+            };
+            let note = arg_str_raw(&args, "note");
+            let blocked = blockers::block(state, &task_id, &blocker_ids, note.as_deref()).await;
+            let blocked = match (blocked, role) {
+                (Ok(task), OrchestratorRole::TaskWorker) => {
+                    blockers::pause_own_turn(state, task).await
+                }
+                (Ok(task), OrchestratorRole::Orchestrator) => Ok(task),
+                (Err((_, e)), _) => Err(e),
+            };
+            match blocked {
+                Ok(task) => ToolOutput::ok_json(&json!({ "task": task, "blocked": true })),
+                Err(e) => ToolOutput::err(e),
+            }
+        }
+        "task_unblock" => {
+            let task_id = arg_required_str(&args, &["task_id", "id"]);
+            let blocker_ids = parse_ids_input(&args, "blocker_ids");
+            let (task_id, blocker_ids) = match (task_id, blocker_ids) {
+                (Ok(task_id), Ok(ids)) => (task_id, ids),
+                (Err(e), _) | (_, Err(e)) => return ToolOutput::err(e),
+            };
+            match blockers::unblock(state, &task_id, blocker_ids.as_deref()) {
+                Ok(task) => ToolOutput::ok_json(&json!({ "task": task })),
+                Err((_, e)) => ToolOutput::err(e),
+            }
+        }
+        "task_spawn_subthreads" => {
+            into_output(match role {
+                OrchestratorRole::Orchestrator => spawn_parent_with_subthreads(state, &args).await,
+                OrchestratorRole::TaskWorker => match resolve_worker_task_id(state, auth, &args) {
+                    Ok(id) => spawn_own_subthreads(state, &id, &args).await,
+                    Err(e) => Err(e),
+                },
+            })
+        }
+        "task_group" => into_output(group_threads(state, &args).await),
+        "task_get_subthread" => into_output(
+            resolve_worker_task_id(state, auth, &args).and_then(|id| {
+                read_subthread(state, &id, &arg_required_str(&args, &["subthread_id"])?)
+            }),
+        ),
+        "task_send_subthread" => {
+            let (id, sub_id, content) = match (
+                resolve_worker_task_id(state, auth, &args),
+                arg_required_str(&args, &["subthread_id"]),
+                arg_required_str(&args, &["content"]),
+            ) {
+                (Ok(id), Ok(sub_id), Ok(content)) => (id, sub_id, content),
+                (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => return ToolOutput::err(e),
+            };
+            into_output(
+                subthreads::send_to_subthread(state, &id, &sub_id, content)
+                    .await
+                    .map(|task| {
+                        json!({
+                            "subthread": task,
+                            "next": "End your turn now. You are resumed when it has finished.",
+                        })
+                    }),
+            )
+        }
+        "task_promote_worktree" => {
+            let task_id = match arg_required_str(&args, &["task_id", "id"]) {
+                Ok(v) => v,
+                Err(e) => return ToolOutput::err(e),
+            };
+            let branch = arg_str(&args, "branch");
+            let worktree_hint = arg_str(&args, "worktree_hint");
+            match promote_task_worktree(
+                state,
+                &task_id,
+                branch.as_deref(),
+                worktree_hint.as_deref(),
+            )
+            .await
+            {
+                Ok(res) => ToolOutput::ok_json(&res),
+                Err(e) => ToolOutput::err(e),
+            }
+        }
+        "task_list" => {
+            let status_filter = match arg_str(&args, "status") {
+                Some(s) => match OrchTaskStatus::parse(&s) {
+                    Ok(st) => Some(st),
+                    Err(e) => return ToolOutput::err(e),
+                },
+                None => None,
+            };
+            let project_id = arg_str(&args, "project_id");
+            let limit = arg_usize(&args, "limit");
+            match store::list_tasks(&state.db, status_filter, project_id.as_deref(), limit) {
+                Ok(tasks) => ToolOutput::ok_json(&json!({ "tasks": tasks })),
+                Err(e) => ToolOutput::err(e),
+            }
+        }
+        "task_get" => {
+            let task_id = match arg_required_str(&args, &["task_id", "id"]) {
+                Ok(v) => v,
+                Err(e) => return ToolOutput::err(e),
+            };
+            let include_messages = arg_bool(&args, "include_messages").unwrap_or(true);
+            let message_limit = arg_usize(&args, "message_limit").unwrap_or(50).clamp(1, 200);
+            let task = match store::get_task(&state.db, &task_id) {
+                Ok(Some(t)) => t,
+                Ok(None) => return ToolOutput::err(format!("Task '{task_id}' not found")),
+                Err(e) => return ToolOutput::err(e),
+            };
+            let mut messages = if include_messages {
+                store::list_task_messages(&state.db, &task_id).unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            if messages.len() > message_limit {
+                messages = messages.split_off(messages.len() - message_limit);
+            }
+            let decisions = store::list_decisions(&state.db, Some(&task_id)).unwrap_or_default();
+            let artifacts = store::list_artifacts(&state.db, Some(&task_id)).unwrap_or_default();
+            ToolOutput::ok_json(&json!({
+                "task": task,
+                "messages": messages,
+                "decisions": decisions,
+                "artifacts": artifacts
+            }))
+        }
+        "task_send" => {
+            let task_id = match arg_required_str(&args, &["task_id", "id"]) {
+                Ok(v) => v,
+                Err(e) => return ToolOutput::err(e),
+            };
+            let content = match arg_str_raw(&args, "content").or_else(|| arg_str_raw(&args, "prompt"))
+            {
+                Some(v) if !v.trim().is_empty() => v,
+                _ => return ToolOutput::err("Missing required string argument 'content'"),
+            };
+            match spawn_task_turn(state.clone(), task_id, content).await {
+                Ok(task) => ToolOutput::ok_json(&json!({ "task": task, "started": true })),
+                Err(e) => ToolOutput::err(e),
+            }
+        }
+        "task_decide" => {
+            let decision_id = match arg_required_str(&args, &["decision_id", "id"]) {
+                Ok(v) => v,
+                Err(e) => return ToolOutput::err(e),
+            };
+            let answer = arg_str_raw(&args, "answer").unwrap_or_default();
+            let option_id = arg_str(&args, "option_id");
+            let action = arg_str(&args, "action");
+            let model = arg_str(&args, "model");
+            let resume = arg_bool(&args, "resume").unwrap_or(true);
+            match resolve_decision_with_attachments(
+                state,
+                &decision_id,
+                &answer,
+                option_id.as_deref(),
+                action.as_deref(),
+                resume,
+                Vec::new(),
+                model.as_deref(),
+                None,
+            )
+            .await
+            {
+                Ok(decision) => ToolOutput::ok_json(&decision),
+                Err((_, msg)) => ToolOutput::err(msg),
+            }
+        }
+        "task_publish_decision" => {
+            let task_id = match arg_required_str(&args, &["task_id", "id"]) {
+                Ok(v) => v,
+                Err(e) => return ToolOutput::err(e),
+            };
+            execute_decision_request(state, &task_id, &args).await
+        }
+        "task_request_decision" => {
+            let task_id = match resolve_worker_task_id(state, auth, &args) {
+                Ok(v) => v,
+                Err(e) => return ToolOutput::err(e),
+            };
+            execute_decision_request(state, &task_id, &args).await
+        }
+        "task_publish_artifact" => {
+            let task_id = match role {
+                OrchestratorRole::TaskWorker => match resolve_worker_task_id(state, auth, &args) {
+                    Ok(v) => v,
+                    Err(e) => return ToolOutput::err(e),
+                },
+                OrchestratorRole::Orchestrator => match arg_required_str(&args, &["task_id", "id"])
+                {
+                    Ok(v) => v,
+                    Err(e) => return ToolOutput::err(e),
+                },
+            };
+            let task = match store::get_task(&state.db, &task_id) {
+                Ok(Some(t)) => t,
+                Ok(None) => return ToolOutput::err(format!("Task '{task_id}' not found")),
+                Err(e) => return ToolOutput::err(e),
+            };
+            let kind = match arg_required_str(&args, &["kind"]) {
+                Ok(v) => v,
+                Err(e) => return ToolOutput::err(e),
+            };
+            let title = match arg_required_str(&args, &["title"]) {
+                Ok(v) => v,
+                Err(e) => return ToolOutput::err(e),
+            };
+            let metadata = args.get("metadata").cloned().filter(|v| v.is_object());
+            if let Some(artifact_id) = arg_str(&args, "artifact_id") {
+                let existing = match store::get_artifact(&state.db, &artifact_id) {
+                    Ok(Some(a)) => a,
+                    Ok(None) => {
+                        return ToolOutput::err(format!("Artifact '{artifact_id}' not found"));
+                    }
+                    Err(e) => return ToolOutput::err(e),
+                };
+                if existing.task_id != task.id {
+                    return ToolOutput::err(format!(
+                        "Artifact '{artifact_id}' does not belong to task '{}'",
+                        task.id
+                    ));
+                }
+                return match store::update_artifact(
+                    &state.db,
+                    &artifact_id,
+                    UpdateOrchArtifactParams {
+                        title: Some(title),
+                        content: arg_str_raw(&args, "content"),
+                        metadata,
+                        author: "agent".to_string(),
+                        summary: arg_str(&args, "summary"),
+                    },
+                ) {
+                    Ok(Some(artifact)) => {
+                        state.orchestrator.publish_event(
+                            state,
+                            OrchEvent::ArtifactUpdated {
+                                artifact: artifact.clone(),
+                                task_title: task.title,
+                                by_roger: role == OrchestratorRole::Orchestrator,
+                            },
+                        );
+                        published_artifact_output(state, &artifact, &args)
+                    }
+                    Ok(None) => ToolOutput::err(format!("Artifact '{artifact_id}' not found")),
+                    Err(e) => ToolOutput::err(e),
+                };
+            }
+            match store::create_artifact(
+                &state.db,
+                CreateOrchArtifactParams {
+                    task_id: task.id.clone(),
+                    decision_id: arg_str(&args, "decision_id"),
+                    kind,
+                    title,
+                    path: arg_str(&args, "path"),
+                    content: arg_str_raw(&args, "content"),
+                    metadata,
+                },
+            ) {
+                Ok(artifact) => {
+                    state.orchestrator.publish_event(
+                        state,
+                        OrchEvent::ArtifactPublished {
+                            artifact: artifact.clone(),
+                            task_title: task.title,
+                            by_roger: role == OrchestratorRole::Orchestrator,
+                        },
+                    );
+                    published_artifact_output(state, &artifact, &args)
+                }
+                Err(e) => ToolOutput::err(e),
+            }
+        }
+        "task_complete" => {
+            let task_id = match resolve_worker_task_id(state, auth, &args) {
+                Ok(v) => v,
+                Err(e) => return ToolOutput::err(e),
+            };
+            let task = match store::get_task(&state.db, &task_id) {
+                Ok(Some(t)) => t,
+                Ok(None) => return ToolOutput::err(format!("Task '{task_id}' not found")),
+                Err(e) => return ToolOutput::err(e),
+            };
+            if let Err(e) = subthreads::refuse_if_waiting(&state.db, &task.id) {
+                return ToolOutput::err(e);
+            }
+            match subthreads::open_subthreads(&state.db, &task.id) {
+                Ok(open) if open.is_empty() => {}
+                Ok(_) => {
+                    return ToolOutput::err("The user has not picked from your sub-threads' results yet. Show them with `task_request_decision` (`kind: \"results\"`), then end your turn.");
+                }
+                Err(e) => return ToolOutput::err(e),
+            }
+            let art_inputs = match parse_artifacts_input(&args) {
+                Ok(a) => a,
+                Err(e) => return ToolOutput::err(e),
+            };
+            let artifacts =
+                match persist_inline_artifacts(state, &task.id, &task.title, None, art_inputs) {
+                    Ok(a) => a,
+                    Err(e) => return ToolOutput::err(e),
+                };
+            let suggested_actions = match parse_suggested_actions_input(&args) {
+                Ok(a) => a,
+                Err(e) => return ToolOutput::err(e),
+            };
+            let summary = arg_str_raw(&args, "summary")
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "Task completed".to_string());
+            // With its turn still open the worker's final checks are running. Research that
+            // changed nothing has nothing to check.
+            let turn_open = state.orchestrator.is_task_active(&task.id).await;
+            let nothing_to_test = turn_open
+                && task.work_stage == "research"
+                && !has_unmerged_changes(state, &task).await;
+            let status = if nothing_to_test {
+                OrchTaskStatus::Completed
+            } else {
+                OrchTaskStatus::Testing
+            };
+            let updated = match store::update_task(
+                &state.db,
+                &task.id,
+                UpdateOrchTaskParams {
+                    status: Some(status),
+                    latest_summary: Some(summary.clone()),
+                    current_activity: Some(None),
+                    error: Some(None),
+                    suggested_actions,
+                    conflict_resolution: task.conflict_resolution.clone().map(|r| {
+                        Some(ConflictResolution {
+                            handed_over: true,
+                            ..r
+                        })
+                    }),
+                    ..Default::default()
+                },
+            ) {
+                Ok(Some(t)) => t,
+                Ok(None) => return ToolOutput::err(format!("Task '{task_id}' not found")),
+                Err(e) => return ToolOutput::err(e),
+            };
+            state.orchestrator.mark_turn_handed_back(&updated.id).await;
+            let completed = OrchEvent::TaskCompleted {
+                task_id: updated.id.clone(),
+                title: updated.title.clone(),
+                summary: updated.latest_summary.clone(),
+                artifacts: artifacts.clone(),
+            };
+            // With no turn open there are no checks to wait for.
+            let updated = if status == OrchTaskStatus::Testing
+                && !state.orchestrator.is_task_active(&updated.id).await
+            {
+                match settle_finished_task(state, &updated.id, Some(completed)).await {
+                    Ok(settled) => settled.unwrap_or(updated),
+                    Err(e) => return ToolOutput::err(e),
+                }
+            } else {
+                state
+                    .orchestrator
+                    .publish_event(state, OrchEvent::TaskUpdated { task: updated.clone() });
+                state.orchestrator.publish_event(state, completed);
+                updated
+            };
+            let output = ToolOutput::ok_json(&json!({
+                "task": updated,
+                "artifacts": artifacts
+            }));
+            with_status_warnings(state, output, &card_texts(&args, &artifacts))
+        }
+        "task_diff" => {
+            let task_id = match arg_required_str(&args, &["task_id", "id"]) {
+                Ok(v) => v,
+                Err(e) => return ToolOutput::err(e),
+            };
+            let task = match store::get_task(&state.db, &task_id) {
+                Ok(Some(t)) => t,
+                Ok(None) => return ToolOutput::err(format!("Task '{task_id}' not found")),
+                Err(e) => return ToolOutput::err(e),
+            };
+            let diff = capture_task_git_diff(state, &task).await;
+            ToolOutput::ok_json(&diff)
+        }
+        "task_read_file" => {
+            let task_id = match arg_required_str(&args, &["task_id", "id"]) {
+                Ok(v) => v,
+                Err(e) => return ToolOutput::err(e),
+            };
+            let path = match arg_required_str(&args, &["path"]) {
+                Ok(v) => v,
+                Err(e) => return ToolOutput::err(e),
+            };
+            let task = match store::get_task(&state.db, &task_id) {
+                Ok(Some(t)) => t,
+                Ok(None) => return ToolOutput::err(format!("Task '{task_id}' not found")),
+                Err(e) => return ToolOutput::err(e),
+            };
+            let settings = state.db.get_settings().unwrap_or_default();
+            let workspace = resolve_task_workspace(state, &task, &settings);
+            match read_safe_workspace_text(&workspace, &path) {
+                Ok(file) => ToolOutput::ok_json(&file),
+                Err(SafeFileError::BadRequest(m))
+                | Err(SafeFileError::Forbidden(m))
+                | Err(SafeFileError::NotFound(m))
+                | Err(SafeFileError::Internal(m)) => ToolOutput::err(m),
+            }
+        }
+        "task_stop" => {
+            let task_id = match arg_required_str(&args, &["task_id", "id"]) {
+                Ok(v) => v,
+                Err(e) => return ToolOutput::err(e),
+            };
+            match subthreads::stop_with_subthreads(state, &task_id).await {
+                Ok(Some((task, stopped))) => ToolOutput::ok_json(&json!({
+                    "task_id": task_id,
+                    "stopped": stopped,
+                    "task": task
+                })),
+                Ok(None) => ToolOutput::err(format!("Task '{task_id}' not found")),
+                Err(e) => ToolOutput::err(e),
+            }
+        }
+        "task_cancel" => {
+            let task_id = match arg_required_str(&args, &["task_id", "id"]) {
+                Ok(v) => v,
+                Err(e) => return ToolOutput::err(e),
+            };
+            match subthreads::cancel_with_subthreads(state, &task_id).await {
+                Ok(Some(task)) => ToolOutput::ok_json(&task),
+                Ok(None) => ToolOutput::err(format!("Task '{task_id}' not found")),
+                Err(e) => ToolOutput::err(e),
+            }
+        }
+        other => ToolOutput::err(format!("Unknown orchestrator tool '{other}'")),
+    }
+}

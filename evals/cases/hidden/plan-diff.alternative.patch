@@ -1,0 +1,26 @@
+--- a/src/lib/orchestratorPlanDiff.ts
++++ b/src/lib/orchestratorPlanDiff.ts
+@@ -199,8 +199,22 @@
+   return blocks;
+ }
+ 
++function canonicalLine(line: string): string {
++  const plain = line.trim().replaceAll('**', '');
++  if (!plain.startsWith('|')) {
++    return plain.replace(/^[*+] /, '- ').replace(/^(\d+)\) /, '$1. ');
++  }
++  if (/^[|:\-\s]+$/.test(plain)) return '';
++  return plain
++    .split('|')
++    .map((cell) => cell.trim())
++    .join('|');
++}
++
+ function normalizeForCompare(text: string): string {
+-  return text.replace(/\s+/g, ' ').trim();
++  const isCode = text.startsWith('```') || text.startsWith('~~~');
++  const canonical = isCode ? text : text.split('\n').map(canonicalLine).join(' ');
++  return canonical.replace(/\s+/g, ' ').trim();
+ }
+ 
+ function wordSet(text: string): Set<string> {

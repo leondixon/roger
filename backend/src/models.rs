@@ -1,0 +1,1042 @@
+use serde::{Deserialize, Serialize};
+
+fn default_user_name() -> String {
+    "Local User".to_string()
+}
+
+fn default_theme() -> String {
+    "Follow system".to_string()
+}
+
+fn default_accent() -> String {
+    "Indigo".to_string()
+}
+
+fn default_execution_mode() -> String {
+    "Ask every time".to_string()
+}
+
+fn default_antigravity_cli_path() -> String {
+    String::new()
+}
+
+fn default_antigravity_model() -> String {
+    "neon".to_string()
+}
+
+fn default_antigravity_permission_mode() -> String {
+    "default".to_string()
+}
+
+fn default_claude_permission_mode() -> String {
+    "default".to_string()
+}
+
+fn default_acp_permission_mode() -> String {
+    "default".to_string()
+}
+
+fn default_agent_id() -> String {
+    "claude".to_string()
+}
+
+fn default_claude_model() -> String {
+    "sonnet-high".to_string()
+}
+
+fn default_orchestration_dispatcher_agent() -> String {
+    "claude".to_string()
+}
+
+fn default_orchestration_dispatcher_model() -> String {
+    "sonnet-low".to_string()
+}
+
+fn default_orchestration_main_agent() -> String {
+    "claude".to_string()
+}
+
+fn default_orchestration_main_model() -> String {
+    "opus-high".to_string()
+}
+
+fn default_orchestration_build_agent() -> String {
+    "claude".to_string()
+}
+
+fn default_orchestration_build_model() -> String {
+    "opus-orchestrator-high".to_string()
+}
+
+fn default_orchestration_sub_agent() -> String {
+    "claude".to_string()
+}
+
+fn default_orchestration_sub_model() -> String {
+    "sonnet-medium".to_string()
+}
+
+fn default_project_color() -> String {
+    "#1884fc".to_string()
+}
+
+pub fn normalize_claude_permission_mode(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "acceptedits" | "accept-edits" | "accept_edits" => "acceptEdits".to_string(),
+        "auto" => "auto".to_string(),
+        "plan" => "plan".to_string(),
+        "dontask" | "dont-ask" | "dont_ask" => "dontAsk".to_string(),
+        "bypasspermissions" | "bypass" | "bypass-permissions" | "turbo" => {
+            "bypassPermissions".to_string()
+        }
+        _ => "default".to_string(),
+    }
+}
+
+pub fn normalize_antigravity_permission_mode(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "accept-edits" | "acceptedits" | "accept_edits" => "accept-edits".to_string(),
+        "auto" => "auto".to_string(),
+        "plan" => "plan".to_string(),
+        "bypass" | "turbo" | "dontask" | "dont_ask" | "dangerously-skip-permissions" => {
+            "bypass".to_string()
+        }
+        _ => "default".to_string(),
+    }
+}
+
+pub fn normalize_acp_permission_mode(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "bypass" | "turbo" | "auto-approve" | "auto_approve" | "bypasspermissions" => {
+            "bypass".to_string()
+        }
+        _ => "default".to_string(),
+    }
+}
+
+fn default_orchestrator_canvas_mode() -> String {
+    "network".to_string()
+}
+
+fn default_auto_resume_threads() -> bool {
+    true
+}
+
+pub fn normalize_orchestrator_canvas_mode(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "orbit" | "classic" | "classic_orbit" => "orbit".to_string(),
+        "orbit25" => "orbit25".to_string(),
+        "orbit25light" => "orbit25light".to_string(),
+        _ => "network".to_string(),
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TierModelChoice {
+    pub agent: String,
+    pub model: String,
+}
+
+impl TierModelChoice {
+    fn normalized(self) -> Option<Self> {
+        let agent = self.agent.trim().to_string();
+        let model = self.model.trim().to_string();
+        (!agent.is_empty() && !model.is_empty()).then_some(Self { agent, model })
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TierFallbackProfile {
+    #[serde(default)]
+    pub dispatcher: Option<TierModelChoice>,
+    #[serde(default)]
+    pub main: Option<TierModelChoice>,
+    #[serde(default)]
+    pub build: Option<TierModelChoice>,
+    #[serde(default)]
+    pub sub: Option<TierModelChoice>,
+}
+
+impl TierFallbackProfile {
+    pub fn normalized(self) -> Self {
+        let clean = |choice: Option<TierModelChoice>| choice.and_then(TierModelChoice::normalized);
+        Self {
+            dispatcher: clean(self.dispatcher),
+            main: clean(self.main),
+            build: clean(self.build),
+            sub: clean(self.sub),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppSettings {
+    #[serde(default = "default_user_name")]
+    pub user_name: String,
+    #[serde(default = "default_theme")]
+    pub theme: String,
+    #[serde(default = "default_accent")]
+    pub accent: String,
+    #[serde(default)]
+    pub send_with_cmd_enter: bool,
+    #[serde(default = "default_execution_mode")]
+    pub execution_mode: String,
+    #[serde(default = "default_antigravity_cli_path")]
+    pub antigravity_cli_path: String,
+    #[serde(default = "default_antigravity_model")]
+    pub antigravity_model: String,
+    #[serde(default)]
+    pub antigravity_agent: String,
+    #[serde(default)]
+    pub antigravity_minimal_customizations: bool,
+    #[serde(default)]
+    pub antigravity_working_dir: String,
+    #[serde(default = "default_antigravity_permission_mode")]
+    pub antigravity_permission_mode: String,
+    #[serde(default)]
+    pub claude_cli_path: String,
+    #[serde(default = "default_claude_model")]
+    pub claude_model: String,
+    #[serde(default = "default_claude_permission_mode")]
+    pub claude_permission_mode: String,
+    #[serde(default = "default_acp_permission_mode")]
+    pub acp_permission_mode: String,
+    #[serde(default)]
+    pub claude_minimal_mode: bool,
+    #[serde(default)]
+    pub linear_api_key: String,
+    #[serde(default)]
+    pub slack_bot_token: String,
+    #[serde(default)]
+    pub slack_user_token: String,
+    #[serde(default = "default_orchestration_dispatcher_agent")]
+    pub orchestration_dispatcher_agent: String,
+    #[serde(default = "default_orchestration_dispatcher_model")]
+    pub orchestration_dispatcher_model: String,
+    #[serde(default = "default_orchestration_main_agent")]
+    pub orchestration_main_agent: String,
+    #[serde(default = "default_orchestration_main_model")]
+    pub orchestration_main_model: String,
+    #[serde(default = "default_orchestration_build_agent")]
+    pub orchestration_build_agent: String,
+    #[serde(default = "default_orchestration_build_model")]
+    pub orchestration_build_model: String,
+    #[serde(default = "default_orchestration_sub_agent")]
+    pub orchestration_sub_agent: String,
+    #[serde(default = "default_orchestration_sub_model")]
+    pub orchestration_sub_model: String,
+    #[serde(default = "default_orchestrator_canvas_mode")]
+    pub orchestrator_canvas_mode: String,
+    #[serde(default = "default_auto_resume_threads")]
+    pub auto_resume_threads: bool,
+    /// RFC3339 time first-run setup was finished; empty until then.
+    #[serde(default)]
+    pub onboarding_completed_at: String,
+    /// In dev mode, app errors start a fix thread.
+    #[serde(default = "default_dev_auto_fix_errors")]
+    pub dev_auto_fix_errors: bool,
+    #[serde(default = "default_auto_switch_on_provider_limit")]
+    pub auto_switch_on_provider_limit: bool,
+    #[serde(default)]
+    pub fallback_on_claude_limit: TierFallbackProfile,
+    #[serde(default)]
+    pub fallback_on_antigravity_limit: TierFallbackProfile,
+}
+
+fn default_auto_switch_on_provider_limit() -> bool {
+    true
+}
+
+fn default_dev_auto_fix_errors() -> bool {
+    true
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            user_name: default_user_name(),
+            theme: default_theme(),
+            accent: default_accent(),
+            send_with_cmd_enter: false,
+            execution_mode: default_execution_mode(),
+            antigravity_cli_path: default_antigravity_cli_path(),
+            antigravity_model: default_antigravity_model(),
+            antigravity_agent: String::new(),
+            antigravity_minimal_customizations: false,
+            antigravity_working_dir: String::new(),
+            antigravity_permission_mode: default_antigravity_permission_mode(),
+            claude_cli_path: String::new(),
+            claude_model: default_claude_model(),
+            claude_permission_mode: default_claude_permission_mode(),
+            acp_permission_mode: default_acp_permission_mode(),
+            claude_minimal_mode: false,
+            linear_api_key: String::new(),
+            slack_bot_token: String::new(),
+            slack_user_token: String::new(),
+            orchestration_dispatcher_agent: default_orchestration_dispatcher_agent(),
+            orchestration_dispatcher_model: default_orchestration_dispatcher_model(),
+            orchestration_main_agent: default_orchestration_main_agent(),
+            orchestration_main_model: default_orchestration_main_model(),
+            orchestration_build_agent: default_orchestration_build_agent(),
+            orchestration_build_model: default_orchestration_build_model(),
+            orchestration_sub_agent: default_orchestration_sub_agent(),
+            orchestration_sub_model: default_orchestration_sub_model(),
+            orchestrator_canvas_mode: default_orchestrator_canvas_mode(),
+            auto_resume_threads: default_auto_resume_threads(),
+            onboarding_completed_at: String::new(),
+            dev_auto_fix_errors: default_dev_auto_fix_errors(),
+            auto_switch_on_provider_limit: default_auto_switch_on_provider_limit(),
+            fallback_on_claude_limit: TierFallbackProfile::default(),
+            fallback_on_antigravity_limit: TierFallbackProfile::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+pub struct PatchSettingsReq {
+    pub user_name: Option<String>,
+    pub theme: Option<String>,
+    pub accent: Option<String>,
+    pub send_with_cmd_enter: Option<bool>,
+    pub execution_mode: Option<String>,
+    pub antigravity_cli_path: Option<String>,
+    pub antigravity_model: Option<String>,
+    pub antigravity_agent: Option<String>,
+    pub antigravity_minimal_customizations: Option<bool>,
+    pub antigravity_working_dir: Option<String>,
+    pub antigravity_permission_mode: Option<String>,
+    pub claude_cli_path: Option<String>,
+    pub claude_model: Option<String>,
+    pub claude_permission_mode: Option<String>,
+    pub acp_permission_mode: Option<String>,
+    pub claude_minimal_mode: Option<bool>,
+    pub linear_api_key: Option<String>,
+    pub slack_bot_token: Option<String>,
+    pub slack_user_token: Option<String>,
+    pub orchestration_dispatcher_agent: Option<String>,
+    pub orchestration_dispatcher_model: Option<String>,
+    pub orchestration_main_agent: Option<String>,
+    pub orchestration_main_model: Option<String>,
+    pub orchestration_build_agent: Option<String>,
+    pub orchestration_build_model: Option<String>,
+    pub orchestration_sub_agent: Option<String>,
+    pub orchestration_sub_model: Option<String>,
+    pub orchestrator_canvas_mode: Option<String>,
+    pub auto_resume_threads: Option<bool>,
+    pub onboarding_completed_at: Option<String>,
+    pub dev_auto_fix_errors: Option<bool>,
+    pub auto_switch_on_provider_limit: Option<bool>,
+    pub fallback_on_claude_limit: Option<TierFallbackProfile>,
+    pub fallback_on_antigravity_limit: Option<TierFallbackProfile>,
+}
+
+// ============================================================================
+// Chats, Messages & Attachments
+// ============================================================================
+
+fn default_context_usage_source() -> String {
+    "acp".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ContextWindowUsage {
+    pub used: u64,
+    pub size: u64,
+    #[serde(default)]
+    pub input_tokens: Option<u64>,
+    #[serde(default)]
+    pub output_tokens: Option<u64>,
+    #[serde(default)]
+    pub cached_read_tokens: Option<u64>,
+    #[serde(default)]
+    pub cached_write_tokens: Option<u64>,
+    #[serde(default)]
+    pub thought_tokens: Option<u64>,
+    #[serde(default = "default_context_usage_source")]
+    pub source: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Chat {
+    pub id: String,
+    pub title: String,
+    pub model: String,
+    #[serde(default = "default_agent_id")]
+    pub agent_id: String,
+    pub project_id: Option<String>,
+    #[serde(default)]
+    pub branch: Option<String>,
+    #[serde(default)]
+    pub worktree_path: Option<String>,
+    #[serde(default)]
+    pub archived: bool,
+    #[serde(default)]
+    pub is_orchestrator: bool,
+    #[serde(default)]
+    pub context_usage: Option<ContextWindowUsage>,
+    pub last_message_preview: String,
+    pub last_message_at: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[cfg(test)]
+#[derive(Debug, Clone, Deserialize, Default)]
+pub struct CreateChatReq {
+    pub title: Option<String>,
+    pub model: Option<String>,
+    pub agent_id: Option<String>,
+    pub project_id: Option<String>,
+    pub branch: Option<String>,
+    pub worktree_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct UpdateChatReq {
+    pub title: Option<String>,
+    pub model: Option<String>,
+    pub agent_id: Option<String>,
+    pub archived: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Attachment {
+    pub id: String,
+    pub filename: String,
+    pub original_name: String,
+    pub mime: String,
+    pub size: u64,
+    pub url: String,
+    pub is_image: bool,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct UploadAttachmentReq {
+    pub name: String,
+    pub mime: String,
+    pub base64: String,
+}
+
+fn default_plan_status() -> String {
+    "pending".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PlanEntry {
+    pub content: String,
+    #[serde(default = "default_plan_status")]
+    pub status: String, // "pending" | "in_progress" | "completed" | "skipped" | "failed"
+    #[serde(default)]
+    pub priority: Option<String>, // "high" | "medium" | "low"
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ToolCallRecord {
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub input: Option<serde_json::Value>,
+    #[serde(default)]
+    pub output: Option<serde_json::Value>,
+    #[serde(default)]
+    pub diff: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AttachedContextItem {
+    pub id: String,
+    pub kind: String, // "linear" | "slack" | "diff" | "quote" | "side_chat" | "doc_comments" | "thread" | "custom"
+    pub ref_id: String,
+    pub title: String,
+    #[serde(default)]
+    pub subtitle: String,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub snippet: String,
+    #[serde(default)]
+    pub metadata: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChatMessage {
+    pub id: String,
+    pub chat_id: String,
+    pub role: String, // "user" | "assistant"
+    pub content: String,
+    pub model: Option<String>,
+    #[serde(default)]
+    pub attachments: Vec<Attachment>,
+    #[serde(default)]
+    pub thoughts: Vec<String>,
+    #[serde(default)]
+    pub tool_calls: Vec<ToolCallRecord>,
+    #[serde(default)]
+    pub plan: Vec<PlanEntry>,
+    #[serde(default)]
+    pub context_items: Vec<AttachedContextItem>,
+    #[serde(default)]
+    pub hidden: bool,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct SendChatMessageReq {
+    #[serde(default)]
+    pub content: String,
+    pub model: Option<String>,
+    pub agent_id: Option<String>,
+    #[serde(default)]
+    pub attachments: Vec<Attachment>,
+    #[serde(default)]
+    pub context_items: Vec<AttachedContextItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ActiveStreamSnapshot {
+    pub chat_id: String,
+    #[serde(default)]
+    pub content: String,
+    #[serde(default)]
+    pub thoughts: Vec<String>,
+    #[serde(default)]
+    pub tool_calls: Vec<ToolCallRecord>,
+    #[serde(default)]
+    pub plan: Vec<PlanEntry>,
+    #[serde(default)]
+    pub context_usage: Option<ContextWindowUsage>,
+    pub started_at_ms: i64,
+}
+
+// ============================================================================
+// Projects (Local Repo Folders)
+// ============================================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Project {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub path: String,
+    pub color: String,
+    #[serde(default)]
+    pub default_branch: Option<String>,
+    #[serde(default = "default_true")]
+    pub default_use_worktree: bool,
+    #[serde(default = "default_true")]
+    pub auto_push_on_merge: bool,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct CreateProjectReq {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub path: Option<String>,
+    #[serde(default = "default_project_color")]
+    pub color: String,
+    #[serde(default)]
+    pub default_use_worktree: Option<bool>,
+    #[serde(default)]
+    pub auto_push_on_merge: Option<bool>,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+pub struct UpdateProjectReq {
+    pub name: Option<String>,
+    pub description: Option<String>,
+    pub path: Option<String>,
+    pub color: Option<String>,
+    /// Pass `Some("")` to clear `default_branch` to `None`.
+    pub default_branch: Option<String>,
+    pub default_use_worktree: Option<bool>,
+    pub auto_push_on_merge: Option<bool>,
+}
+
+// ============================================================================
+// Search
+// ============================================================================
+
+// ============================================================================
+// Integrations DTOs (used by integrations.rs)
+// ============================================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct IntegrationCheck {
+    pub id: String,
+    pub name: String,
+    pub available: bool,
+    pub active_transport: String,
+    pub version: Option<String>,
+    pub detail: String,
+    pub binary_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct IntegrationsStatusResponse {
+    pub antigravity: IntegrationCheck,
+    pub claude_code: IntegrationCheck,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct TestIntegrationReq {
+    pub integration: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProviderModelOption {
+    pub id: String,
+    pub name: String,
+    pub provider: String,
+    #[serde(default)]
+    pub is_default: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ProviderPermissionModeOption {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProviderModelsGroup {
+    pub provider: String,
+    pub available: bool,
+    pub source: String,
+    pub current_model_id: Option<String>,
+    pub models: Vec<ProviderModelOption>,
+    #[serde(default)]
+    pub permission_modes: Vec<ProviderPermissionModeOption>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct IntegrationsModelsResponse {
+    pub antigravity: ProviderModelsGroup,
+    pub claude_code: ProviderModelsGroup,
+    pub fetched_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AntigravityQuotaBucket {
+    pub id: String,
+    pub name: String,
+    pub window: String,
+    pub remaining_fraction: f64,
+    pub remaining_pct: f64,
+    pub used_pct: f64,
+    pub reset_time: Option<String>,
+    pub description: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AntigravityQuotaGroup {
+    pub name: String,
+    pub description: Option<String>,
+    pub buckets: Vec<AntigravityQuotaBucket>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AntigravityUsageResponse {
+    pub available: bool,
+    pub description: Option<String>,
+    pub groups: Vec<AntigravityQuotaGroup>,
+    pub fetched_at: String,
+    pub error: Option<String>,
+}
+
+// ============================================================================
+// ACP Agent Registry, Permissions, Git Diff, Handoff, Approvals & Screenshots
+// ============================================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentConfig {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default = "default_acp_transport")]
+    pub transport: String, // "acp" | "claude_cli"
+    pub command: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub env: std::collections::HashMap<String, String>,
+    #[serde(default)]
+    pub default_model: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub builtin: bool,
+}
+
+fn default_acp_transport() -> String {
+    "acp".to_string()
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentStatusView {
+    #[serde(flatten)]
+    pub config: AgentConfig,
+    pub available: bool,
+    pub resolved_command: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct UpsertAgentReq {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default = "default_acp_transport")]
+    pub transport: String,
+    pub command: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub env: std::collections::HashMap<String, String>,
+    #[serde(default)]
+    pub default_model: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PermissionOption {
+    pub option_id: String,
+    pub name: String,
+    pub kind: String, // "allow_once" | "allow_always" | "reject_once" | "reject_always"
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PermissionRequestEvent {
+    pub id: String,
+    pub chat_id: String,
+    pub agent_id: String,
+    pub tool_call_id: String,
+    pub title: String,
+    pub kind: String,
+    pub options: Vec<PermissionOption>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PermissionDecisionReq {
+    pub outcome: String, // "selected" | "cancelled"
+    pub option_id: Option<String>,
+}
+
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GitDiffFile {
+    pub path: String,
+    pub status: String,
+    pub additions: usize,
+    pub deletions: usize,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GitDiffResponse {
+    pub available: bool,
+    pub repo_root: Option<String>,
+    pub branch: Option<String>,
+    pub files: Vec<GitDiffFile>,
+    pub raw_diff: String,
+    pub truncated: bool,
+    pub summary: String,
+    pub error: Option<String>,
+    #[serde(default)]
+    pub commits_ahead: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ApprovalRequestRecord {
+    pub id: String,
+    pub chat_id: Option<String>,
+    pub source: String, // "linear" | "slack"
+    pub action: String, // "slack.post" | "linear.comment" | "linear.update"
+    pub summary: String,
+    pub payload: serde_json::Value,
+    pub status: String, // "pending" | "approved" | "rejected" | "timed_out"
+    pub reason: Option<String>,
+    pub created_at: String,
+    pub resolved_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ApprovalDecisionReq {
+    pub decision: String, // "approve" | "reject"
+    pub edited_payload: Option<serde_json::Value>,
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BrowserScreenshot {
+    pub id: String,
+    pub chat_id: Option<String>,
+    pub page_url: String,
+    pub title: String,
+    pub filename: String,
+    pub path: String,
+    pub url: String,
+    pub created_at: String,
+}
+
+// ============================================================================
+// Change Guide (Linear-style Review Guide with Risk × Reversibility)
+// ============================================================================
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewTier {
+    LowPriority,
+    Skim,
+    MustReview,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RiskLevel {
+    Low,
+    Typical,
+    High,
+    VeryHigh,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReversibilityLevel {
+    TwoWay,
+    Costly,
+    OneWay,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FileCategory {
+    Implementation,
+    SchemaMigration,
+    ApiContract,
+    SecurityAuth,
+    InfraConfig,
+    Ui,
+    Test,
+    Documentation,
+    Lockfile,
+    Generated,
+    Formatting,
+    Rename,
+    Asset,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct ChangeGuideStats {
+    pub reviewable_additions: usize,
+    pub reviewable_deletions: usize,
+    pub total_additions: usize,
+    pub total_deletions: usize,
+    pub must_review_files: usize,
+    pub skim_files: usize,
+    pub low_priority_files: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChangeGuideFile {
+    pub path: String,
+    pub status: String,
+    pub tier: ReviewTier,
+    pub category: FileCategory,
+    pub risk: RiskLevel,
+    pub reversibility: ReversibilityLevel,
+    pub additions: usize,
+    pub deletions: usize,
+    pub reason: String,
+    #[serde(default)]
+    pub signals: Vec<String>,
+    pub default_collapsed: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChangeGuideChapter {
+    pub id: String,
+    pub index: usize,
+    pub title: String,
+    pub tier: ReviewTier,
+    pub risk: RiskLevel,
+    pub reversibility: ReversibilityLevel,
+    pub narrative: String,
+    pub why_review: String,
+    pub intent_mismatch: Option<String>,
+    pub files: Vec<ChangeGuideFile>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChangeGuideLowPriority {
+    pub summary: String,
+    pub files: Vec<ChangeGuideFile>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewLevel {
+    #[default]
+    Low,
+    Medium,
+    High,
+    Critical,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HunkVerdict {
+    Review,
+    #[default]
+    Skim,
+    Mechanical,
+    Unranked,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ReviewHunk {
+    /// Stable across commits: derived from the path and the changed lines only.
+    pub key: String,
+    pub path: String,
+    pub old_start: usize,
+    pub new_start: usize,
+    pub additions: usize,
+    pub deletions: usize,
+    pub level: ReviewLevel,
+    pub verdict: HunkVerdict,
+    pub area: String,
+    pub reason: Option<String>,
+    /// Set when the hunk is shown because of a rule AI is not allowed to collapse.
+    pub rule: Option<String>,
+    pub off_task: Option<String>,
+    /// Unified diff for this hunk alone; empty when there is no text or it exceeded the payload budget.
+    pub patch: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ReviewStory {
+    pub id: String,
+    pub title: String,
+    pub summary: String,
+    pub level: ReviewLevel,
+    pub hunk_keys: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RankingState {
+    Ranked,
+    Pending,
+    Failed,
+    #[default]
+    RulesOnly,
+    /// Nobody has asked for a guide to these exact changes.
+    NotGenerated,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct HunkReview {
+    pub state: RankingState,
+    pub error: Option<String>,
+    pub guide_found: bool,
+    pub guide_warnings: Vec<String>,
+    pub hunks: Vec<ReviewHunk>,
+    pub stories: Vec<ReviewStory>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChangeGuideResponse {
+    pub available: bool,
+    pub error: Option<String>,
+    pub source: String, // "deterministic" | "ai"
+    pub scope: String,  // "branch" | "uncommitted"
+    pub requested_scope: String, // "auto" | "branch" | "uncommitted"
+    pub branch: Option<String>,
+    pub base_ref: Option<String>,
+    pub diff_fingerprint: String,
+    pub generated_at: String,
+    pub title: String,
+    pub summary: String,
+    pub overall_risk: RiskLevel,
+    pub overall_reversibility: ReversibilityLevel,
+    pub stats: ChangeGuideStats,
+    pub chapters: Vec<ChangeGuideChapter>,
+    pub low_priority: ChangeGuideLowPriority,
+    #[serde(default)]
+    pub reviewed_files: Vec<String>,
+    pub raw_diff: String,
+    pub truncated: bool,
+    /// The files in the diff, listed whether or not a guide has classified them.
+    #[serde(default)]
+    pub changed_files: Vec<GitDiffFile>,
+    #[serde(default)]
+    pub review: HunkReview,
+}
+
+// ============================================================================
+// Markdown Files & Inline Document Comments
+// ============================================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FileViewerContent {
+    pub path: String,
+    pub resolved_path: String,
+    pub display_path: String,
+    pub name: String,
+    pub extension: Option<String>,
+    pub mime: String,
+    pub viewer_kind: String, // "markdown" | "code" | "text" | "json" | "csv" | "image" | "svg" | "html" | "pdf" | "video" | "audio" | "font" | "binary"
+    pub content: Option<String>,
+    pub raw_url: String,
+    pub modified_at: Option<String>,
+    pub byte_size: u64,
+    pub line_count: usize,
+    pub content_hash: Option<String>,
+    pub is_markdown: bool,
+    pub supports_comments: bool,
+    pub truncated: bool,
+    pub outside_workspace: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DocComment {
+    pub id: String,
+    pub chat_id: String,
+    pub file_path: String,
+    pub quote: String,
+    pub heading: Option<String>,
+    pub block_index: Option<i64>,
+    pub line_start: Option<i64>,
+    pub line_end: Option<i64>,
+    pub body: String,
+    pub status: String, // "open" | "sent" | "resolved"
+    pub sent_message_id: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+// ============================================================================
+// UI State & Command Bridge
+// ============================================================================

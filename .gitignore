@@ -1,0 +1,13 @@
+node_modules/
+dist/
+/release/
+backend/target/
+.DS_Store
+*.log
+test-repo/
+
+# Local agent verification output (screenshots, scratch scripts)
+verify-evidence/
+
+# Raw eval diffs, transcripts and judge replies
+evals/.data/

@@ -1,0 +1,365 @@
+use crate::db::Database;
+use crate::models::{ApprovalDecisionReq, ApprovalRequestRecord};
+use crate::http::ws::{EventHub, ServerEvent};
+use chrono::Utc;
+use serde_json::Value;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use tokio::sync::oneshot;
+use uuid::Uuid;
+
+struct PendingApproval {
+    record: ApprovalRequestRecord,
+    tx: oneshot::Sender<ApprovalDecisionReq>,
+}
+
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
+pub enum ApprovalOutcome {
+    Approved {
+        record: ApprovalRequestRecord,
+        edited: bool,
+        payload: Value,
+    },
+    Rejected {
+        record: ApprovalRequestRecord,
+        reason: Option<String>,
+    },
+}
+
+#[derive(Clone, Default)]
+pub struct ApprovalGate {
+    pending: Arc<Mutex<HashMap<String, PendingApproval>>>,
+}
+
+/// Closes out a request whose caller went away, so no Card is left that would approve nothing.
+struct CancelOnDrop<'a> {
+    gate: &'a ApprovalGate,
+    db: &'a Database,
+    events: &'a EventHub,
+    record: Option<ApprovalRequestRecord>,
+}
+
+impl Drop for CancelOnDrop<'_> {
+    fn drop(&mut self) {
+        let Some(mut record) = self.record.take() else {
+            return;
+        };
+        self.gate.lock_pending().remove(&record.id);
+        record.status = "rejected".to_string();
+        record.reason = Some("Request cancelled".to_string());
+        record.resolved_at = Some(Utc::now().to_rfc3339());
+        let _ = self.db.upsert_approval_record(&record);
+        self.events.publish(ServerEvent::ApprovalResolved(record));
+    }
+}
+
+impl ApprovalGate {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    // A `std` mutex so that `CancelOnDrop` can clean up synchronously.
+    fn lock_pending(&self) -> MutexGuard<'_, HashMap<String, PendingApproval>> {
+        self.pending.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub async fn list_pending(&self) -> Vec<ApprovalRequestRecord> {
+        let guard = self.lock_pending();
+        let mut list: Vec<ApprovalRequestRecord> =
+            guard.values().map(|p| p.record.clone()).collect();
+        list.sort_by(|a, b| a.created_at.cmp(&b.created_at));
+        list
+    }
+
+    pub async fn resolve(
+        &self,
+        id: &str,
+        decision: ApprovalDecisionReq,
+    ) -> Result<ApprovalRequestRecord, String> {
+        let norm = decision.decision.trim().to_ascii_lowercase();
+        if norm != "approve" && norm != "reject" {
+            return Err("decision must be 'approve' or 'reject'".to_string());
+        }
+
+        let pending = self.lock_pending().remove(id);
+
+        let Some(entry) = pending else {
+            return Err(format!("No pending approval request found for id '{id}'"));
+        };
+
+        let mut updated = entry.record.clone();
+        let now = Utc::now().to_rfc3339();
+        if norm == "approve" {
+            if let Some(ref edited) = decision.edited_payload {
+                updated.payload = edited.clone();
+            }
+            updated.status = "approved".to_string();
+        } else {
+            updated.status = "rejected".to_string();
+            updated.reason = decision.reason.clone();
+        }
+        updated.resolved_at = Some(now);
+
+        let _ = entry.tx.send(ApprovalDecisionReq {
+            decision: norm,
+            edited_payload: decision.edited_payload,
+            reason: decision.reason,
+        });
+
+        Ok(updated)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn request_approval(
+        &self,
+        db: &Database,
+        events: &EventHub,
+        chat_id: Option<String>,
+        source: &str,
+        action: &str,
+        summary: String,
+        payload: Value,
+    ) -> Result<ApprovalOutcome, String> {
+        let id = format!("appr-{}", Uuid::new_v4());
+        let now = Utc::now().to_rfc3339();
+        let mut record = ApprovalRequestRecord {
+            id: id.clone(),
+            chat_id,
+            source: source.to_string(),
+            action: action.to_string(),
+            summary,
+            payload: payload.clone(),
+            status: "pending".to_string(),
+            reason: None,
+            created_at: now,
+            resolved_at: None,
+        };
+
+        let _ = db.upsert_approval_record(&record);
+
+        let (tx, rx) = oneshot::channel::<ApprovalDecisionReq>();
+        self.lock_pending().insert(
+            id,
+            PendingApproval {
+                record: record.clone(),
+                tx,
+            },
+        );
+        let mut cancel_guard = CancelOnDrop {
+            gate: self,
+            db,
+            events,
+            record: Some(record.clone()),
+        };
+
+        events.publish(ServerEvent::ApprovalRequested(record.clone()));
+
+        // No deadline: the request waits for the user, or for the caller to drop it.
+        let received = rx.await;
+        cancel_guard.record = None;
+        let decision = received.unwrap_or_else(|_| ApprovalDecisionReq {
+            decision: "reject".to_string(),
+            edited_payload: None,
+            reason: Some("Approval channel closed".to_string()),
+        });
+
+        record.resolved_at = Some(Utc::now().to_rfc3339());
+        let outcome = if decision.decision == "approve" {
+            let edited = decision.edited_payload.is_some();
+            let final_payload = decision.edited_payload.unwrap_or(payload);
+            record.payload = final_payload.clone();
+            record.status = "approved".to_string();
+            ApprovalOutcome::Approved {
+                record: record.clone(),
+                edited,
+                payload: final_payload,
+            }
+        } else {
+            record.status = "rejected".to_string();
+            record.reason = decision.reason.clone();
+            ApprovalOutcome::Rejected {
+                record: record.clone(),
+                reason: decision.reason,
+            }
+        };
+        let _ = db.upsert_approval_record(&record);
+        events.publish(ServerEvent::ApprovalResolved(record));
+        Ok(outcome)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn test_approval_gate_approve_with_edit_and_reject() {
+        let db = Database::open_in_memory().unwrap();
+        let events = EventHub::new();
+        let gate = ApprovalGate::new();
+
+        // 1. Approve with edited payload
+        let gate_clone = gate.clone();
+        let db_clone = db.clone();
+        let events_clone = events.clone();
+        let handle = tokio::spawn(async move {
+            gate_clone
+                .request_approval(
+                    &db_clone,
+                    &events_clone,
+                    Some("chat-1".into()),
+                    "slack",
+                    "slack.post",
+                    "Post to #engineering".into(),
+                    json!({ "channel": "C01-ENG", "text": "original" }),
+                )
+                .await
+                .unwrap()
+        });
+
+        tokio::time::sleep(Duration::from_millis(25)).await;
+        let pending = gate.list_pending().await;
+        assert_eq!(pending.len(), 1);
+        let id = pending[0].id.clone();
+
+        gate.resolve(
+            &id,
+            ApprovalDecisionReq {
+                decision: "approve".into(),
+                edited_payload: Some(json!({ "channel": "C01-ENG", "text": "edited by human" })),
+                reason: None,
+            },
+        )
+        .await
+        .unwrap();
+
+        match handle.await.unwrap() {
+            ApprovalOutcome::Approved {
+                edited, payload, ..
+            } => {
+                assert!(edited);
+                assert_eq!(payload["text"], "edited by human");
+            }
+            other => panic!("expected Approved, got {other:?}"),
+        }
+
+        // 2. Reject
+        let gate_clone = gate.clone();
+        let db_clone = db.clone();
+        let events_clone = events.clone();
+        let handle2 = tokio::spawn(async move {
+            gate_clone
+                .request_approval(
+                    &db_clone,
+                    &events_clone,
+                    Some("chat-1".into()),
+                    "linear",
+                    "linear.comment",
+                    "Comment on ENG-101".into(),
+                    json!({ "issue_id": "ENG-101", "body": "Ship it" }),
+                )
+                .await
+                .unwrap()
+        });
+
+        tokio::time::sleep(Duration::from_millis(25)).await;
+        let pending2 = gate.list_pending().await;
+        assert_eq!(pending2.len(), 1);
+        gate.resolve(
+            &pending2[0].id,
+            ApprovalDecisionReq {
+                decision: "reject".into(),
+                edited_payload: None,
+                reason: Some("Not ready yet".into()),
+            },
+        )
+        .await
+        .unwrap();
+
+        match handle2.await.unwrap() {
+            ApprovalOutcome::Rejected { reason, .. } => {
+                assert_eq!(reason.as_deref(), Some("Not ready yet"));
+            }
+            other => panic!("expected Rejected, got {other:?}"),
+        }
+
+        let history = db.list_approval_records(10).unwrap();
+        assert_eq!(history.len(), 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn test_approval_waits_for_a_late_decision() {
+        let db = Database::open_in_memory().unwrap();
+        let events = EventHub::new();
+        let gate = ApprovalGate::new();
+
+        let handle = spawn_slack_post(&gate, &db, &events);
+        tokio::time::sleep(Duration::from_secs(60 * 60 * 24 * 7)).await;
+        assert!(!handle.is_finished());
+
+        let id = gate.list_pending().await[0].id.clone();
+        gate.resolve(
+            &id,
+            ApprovalDecisionReq {
+                decision: "approve".into(),
+                edited_payload: None,
+                reason: None,
+            },
+        )
+        .await
+        .unwrap();
+
+        assert!(matches!(
+            handle.await.unwrap(),
+            ApprovalOutcome::Approved { edited: false, .. }
+        ));
+    }
+
+    #[tokio::test]
+    async fn test_dropped_request_is_cancelled() {
+        let db = Database::open_in_memory().unwrap();
+        let events = EventHub::new();
+        let gate = ApprovalGate::new();
+        let mut rx = events.subscribe();
+
+        let handle = spawn_slack_post(&gate, &db, &events);
+        assert!(matches!(
+            rx.recv().await.unwrap(),
+            ServerEvent::ApprovalRequested(_)
+        ));
+        handle.abort();
+        assert!(handle.await.unwrap_err().is_cancelled());
+
+        assert!(gate.list_pending().await.is_empty());
+        let ServerEvent::ApprovalResolved(record) = rx.recv().await.unwrap() else {
+            panic!("expected ApprovalResolved");
+        };
+        assert_eq!(record.status, "rejected");
+        assert_eq!(record.reason.as_deref(), Some("Request cancelled"));
+        assert_eq!(db.list_approval_records(10).unwrap()[0].status, "rejected");
+    }
+
+    fn spawn_slack_post(
+        gate: &ApprovalGate,
+        db: &Database,
+        events: &EventHub,
+    ) -> tokio::task::JoinHandle<ApprovalOutcome> {
+        let (gate, db, events) = (gate.clone(), db.clone(), events.clone());
+        tokio::spawn(async move {
+            gate.request_approval(
+                &db,
+                &events,
+                Some("chat-1".into()),
+                "slack",
+                "slack.post",
+                "Post to #engineering".into(),
+                json!({ "channel": "C01-ENG", "text": "hello" }),
+            )
+            .await
+            .unwrap()
+        })
+    }
+}

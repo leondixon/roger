@@ -1,0 +1,709 @@
+use super::bus::{
+    normalize_routing_tier, resolve_model_for_tier, sync_active_orchestrator_chat_model,
+    DEFAULT_ORCHESTRATOR_AGENT, DEFAULT_ORCHESTRATOR_BUILD_AGENT, DEFAULT_ORCHESTRATOR_BUILD_MODEL,
+    DEFAULT_ORCHESTRATOR_DISPATCHER_AGENT, DEFAULT_ORCHESTRATOR_DISPATCHER_MODEL,
+    DEFAULT_ORCHESTRATOR_MODEL, DEFAULT_ORCHESTRATOR_SUB_AGENT, DEFAULT_ORCHESTRATOR_SUB_MODEL,
+};
+use super::types::OrchTask;
+use crate::db::Database;
+use crate::http::ws::ServerEvent;
+use crate::http::AppState;
+use crate::models::{AppSettings, TierModelChoice};
+use crate::runtime::acp_manager::{AcpSessionManager, AcpStreamEvent, AcpTurnRequest};
+use crate::runtime::provider_limits::{self, LimitProvider, LimitWindow, ProviderLimitState};
+use crate::runtime::providers::is_opus_orchestrator_model;
+use crate::setup::{EngineState, SetupEngine};
+use chrono::{DateTime, Duration, Utc};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::future::Future;
+use tokio::sync::{mpsc, oneshot};
+
+const ENGINES_KEY: &str = "ready_engines";
+const ENGINES_MAX_AGE_MINUTES: i64 = 10;
+const CLAUDE_FALLBACK_BUILD_MODEL: &str = "opus-orchestrator-high";
+const RESET_GRACE_SECS: i64 = 15;
+const MIN_RECHECK_SECS: i64 = 60;
+const UNDATED_RECHECK_MINUTES: i64 = 15;
+// why: tokio timers stop while the machine sleeps, so due times are re-read against the wall clock.
+const MAX_COORDINATOR_NAP: std::time::Duration = std::time::Duration::from_secs(60);
+const LIMIT_TEXT_PREFIXES: [&str; 8] = [
+    "You've hit your",
+    "You've reached your",
+    "You're out of usage credits",
+    "Your org is out of usage",
+    "Your seat type doesn't include",
+    "Your usage allocation has been disabled",
+    "Your group's usage limit is set to",
+    "You're out of extra usage",
+];
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FallbackEngine {
+    pub id: String,
+    pub builtin: bool,
+    pub default_model: String,
+    pub models: Vec<String>,
+    pub orchestrator_model: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct EngineSnapshot {
+    engines: Vec<FallbackEngine>,
+    saved_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TierChoices {
+    pub dispatcher: TierModelChoice,
+    pub main: TierModelChoice,
+    pub build: TierModelChoice,
+    pub sub: TierModelChoice,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ProfileDefaults {
+    pub claude_limit: Option<TierChoices>,
+    pub antigravity_limit: Option<TierChoices>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ProviderLimitsStatus {
+    pub auto_switch: bool,
+    pub claude: ProviderLimitState,
+    pub antigravity: ProviderLimitState,
+    pub active_profile: &'static str,
+    pub all_exhausted: bool,
+    pub effective: TierChoices,
+    pub defaults: ProfileDefaults,
+}
+
+fn read_snapshot(db: &Database) -> Option<EngineSnapshot> {
+    let read = db.with_conn(|conn| {
+        Database::setting_value(conn, ENGINES_KEY)?
+            .map(|raw| {
+                serde_json::from_str(&raw).map_err(|e| format!("corrupt {ENGINES_KEY}: {e}"))
+            })
+            .transpose()
+    });
+    read.unwrap_or_else(|e| {
+        eprintln!("[provider-limits] cannot read ready engines: {e}");
+        None
+    })
+}
+
+pub fn ready_engines(db: &Database) -> Vec<FallbackEngine> {
+    read_snapshot(db).map(|s| s.engines).unwrap_or_default()
+}
+
+pub fn save_ready_engines(db: &Database, engines: Vec<FallbackEngine>) -> Result<bool, String> {
+    let changed = read_snapshot(db).is_none_or(|held| held.engines != engines);
+    let json = serde_json::to_string(&EngineSnapshot {
+        engines,
+        saved_at: Utc::now().to_rfc3339(),
+    })
+    .map_err(|e| e.to_string())?;
+    db.with_conn(|conn| Database::save_setting_value(conn, ENGINES_KEY, &json))?;
+    Ok(changed)
+}
+
+pub fn save_setup_engines(db: &Database, engines: &[SetupEngine]) -> Result<bool, String> {
+    let ready = engines
+        .iter()
+        .filter(|e| e.state == EngineState::Ready)
+        .map(|e| FallbackEngine {
+            id: e.id.clone(),
+            builtin: e.builtin,
+            default_model: e.default_model.clone(),
+            models: e.models.iter().map(|m| m.id.clone()).collect(),
+            orchestrator_model: e.orchestrator_model.clone(),
+        })
+        .collect();
+    save_ready_engines(db, ready)
+}
+
+/// why: probes only when the snapshot is missing or old, because a check spawns every engine.
+pub async fn refresh_ready_engines(state: &AppState) {
+    let fresh = read_snapshot(&state.db)
+        .and_then(|s| provider_limits::parse_time(&s.saved_at))
+        .is_some_and(|saved| Utc::now() - saved < Duration::minutes(ENGINES_MAX_AGE_MINUTES));
+    // why: unit tests write the snapshot themselves and must not probe real engines.
+    if fresh || cfg!(test) {
+        return;
+    }
+    let settings = state.db.get_settings().unwrap_or_default();
+    let engines = crate::setup::check_engines(&settings, &state.agents, false).await;
+    if let Err(e) = save_setup_engines(&state.db, &engines) {
+        eprintln!("[provider-limits] cannot save ready engines: {e}");
+    }
+}
+
+fn choice(agent: &str, model: &str, default_agent: &str, default_model: &str) -> TierModelChoice {
+    let or_default = |value: &str, default: &str| {
+        let value = value.trim();
+        if value.is_empty() { default } else { value }.to_string()
+    };
+    TierModelChoice {
+        agent: or_default(agent, default_agent),
+        model: or_default(model, default_model),
+    }
+}
+
+pub fn saved_choices(settings: &AppSettings) -> TierChoices {
+    TierChoices {
+        dispatcher: choice(
+            &settings.orchestration_dispatcher_agent,
+            &settings.orchestration_dispatcher_model,
+            DEFAULT_ORCHESTRATOR_DISPATCHER_AGENT,
+            DEFAULT_ORCHESTRATOR_DISPATCHER_MODEL,
+        ),
+        main: choice(
+            &settings.orchestration_main_agent,
+            &settings.orchestration_main_model,
+            DEFAULT_ORCHESTRATOR_AGENT,
+            DEFAULT_ORCHESTRATOR_MODEL,
+        ),
+        build: choice(
+            &settings.orchestration_build_agent,
+            &settings.orchestration_build_model,
+            DEFAULT_ORCHESTRATOR_BUILD_AGENT,
+            DEFAULT_ORCHESTRATOR_BUILD_MODEL,
+        ),
+        sub: choice(
+            &settings.orchestration_sub_agent,
+            &settings.orchestration_sub_model,
+            DEFAULT_ORCHESTRATOR_SUB_AGENT,
+            DEFAULT_ORCHESTRATOR_SUB_MODEL,
+        ),
+    }
+}
+
+fn smart_defaults(engine: &FallbackEngine) -> TierChoices {
+    let any_model = || {
+        Some(engine.default_model.clone())
+            .filter(|m| !m.trim().is_empty())
+            .or_else(|| engine.models.first().cloned())
+            .unwrap_or_else(|| "default".to_string())
+    };
+    let gemini = |word: &str, effort: &str| {
+        engine
+            .models
+            .iter()
+            .find(|id| {
+                id.starts_with("gemini")
+                    && !id.contains("orchestrator")
+                    && id.contains(word)
+                    && id.ends_with(&format!("-{effort}"))
+            })
+            .cloned()
+            .unwrap_or_else(any_model)
+    };
+    let [dispatcher, main, build, sub] = match LimitProvider::from_agent(&engine.id) {
+        Some(LimitProvider::Claude) => [
+            DEFAULT_ORCHESTRATOR_DISPATCHER_MODEL,
+            DEFAULT_ORCHESTRATOR_MODEL,
+            CLAUDE_FALLBACK_BUILD_MODEL,
+            DEFAULT_ORCHESTRATOR_SUB_MODEL,
+        ]
+        .map(str::to_string),
+        Some(LimitProvider::Antigravity) => [
+            gemini("helium", "medium"),
+            gemini("neon", "high"),
+            engine.orchestrator_model.clone().unwrap_or_else(any_model),
+            gemini("helium", "high"),
+        ],
+        None => std::array::from_fn(|_| any_model()),
+    }
+    .map(|model| TierModelChoice {
+        agent: engine.id.clone(),
+        model,
+    });
+    TierChoices {
+        dispatcher,
+        main,
+        build,
+        sub,
+    }
+}
+
+fn exhausted_providers(db: &Database) -> Vec<LimitProvider> {
+    LimitProvider::ALL
+        .into_iter()
+        .filter(|p| provider_limits::is_exhausted(db, *p))
+        .collect()
+}
+
+fn usable(agent_id: &str, excluded: &[LimitProvider]) -> bool {
+    LimitProvider::from_agent(agent_id).is_none_or(|p| !excluded.contains(&p))
+}
+
+pub fn profile_for(db: &Database, provider: LimitProvider) -> Option<TierChoices> {
+    let settings = db.get_settings().unwrap_or_default();
+    let engines = ready_engines(db);
+    let mut excluded = exhausted_providers(db);
+    excluded.push(provider);
+    let defaults = smart_defaults(engines.iter().find(|e| usable(&e.id, &excluded))?);
+    let overrides = match provider {
+        LimitProvider::Claude => settings.fallback_on_claude_limit,
+        LimitProvider::Antigravity => settings.fallback_on_antigravity_limit,
+    };
+    let pick = |chosen: Option<TierModelChoice>, default: TierModelChoice| {
+        chosen
+            .filter(|c| usable(&c.agent, &excluded) && engines.iter().any(|e| e.id == c.agent))
+            .unwrap_or(default)
+    };
+    Some(TierChoices {
+        dispatcher: pick(overrides.dispatcher, defaults.dispatcher),
+        main: pick(overrides.main, defaults.main),
+        build: pick(overrides.build, defaults.build),
+        sub: pick(overrides.sub, defaults.sub),
+    })
+}
+
+fn exhausted_saved_provider(db: &Database) -> Option<LimitProvider> {
+    let exhausted = exhausted_providers(db);
+    if exhausted.is_empty() {
+        return None;
+    }
+    let settings = db.get_settings().unwrap_or_default();
+    if !settings.auto_switch_on_provider_limit {
+        return None;
+    }
+    let saved = saved_choices(&settings);
+    let used = [saved.dispatcher, saved.main, saved.build, saved.sub];
+    exhausted.into_iter().find(|provider| {
+        used.iter()
+            .any(|c| LimitProvider::from_agent(&c.agent) == Some(*provider))
+    })
+}
+
+pub fn active_fallback(db: &Database) -> Option<(LimitProvider, TierChoices)> {
+    let driver = exhausted_saved_provider(db)?;
+    profile_for(db, driver).map(|choices| (driver, choices))
+}
+
+pub fn effective_choices(db: &Database) -> TierChoices {
+    match active_fallback(db) {
+        Some((_, choices)) => choices,
+        None => saved_choices(&db.get_settings().unwrap_or_default()),
+    }
+}
+
+pub fn turn_target(
+    db: &Database,
+    agent_id: &str,
+    model: &str,
+    model_tier: Option<&str>,
+) -> Option<(String, String)> {
+    let settings = db.get_settings().unwrap_or_default();
+    let provider = LimitProvider::from_agent(agent_id)
+        .filter(|_| settings.auto_switch_on_provider_limit)
+        .filter(|p| provider_limits::is_exhausted(db, *p))?;
+    let profile = profile_for(db, provider)?;
+    let model = model.trim();
+    let saved = saved_choices(&settings);
+    let same = |c: &TierModelChoice| c.model.eq_ignore_ascii_case(model);
+    let orchestrator = model.to_ascii_lowercase().contains("orchestrator");
+    let saved_build_model = same(&saved.build) && !same(&saved.main) && !same(&saved.sub);
+    let tier = if orchestrator || saved_build_model {
+        Some("orchestrator_neon".to_string())
+    } else {
+        super::bus::infer_model_tier_for_task(db, model, model_tier)
+    };
+    let target = match tier.as_deref() {
+        Some("sub") => profile.sub,
+        Some("orchestrator_neon") => {
+            let mut build = profile.build;
+            if !orchestrator && is_opus_orchestrator_model(&build.model) {
+                build.model = DEFAULT_ORCHESTRATOR_BUILD_MODEL.to_string();
+            }
+            build
+        }
+        _ => profile.main,
+    };
+    Some((target.agent, target.model))
+}
+
+pub struct ThreadTarget {
+    pub agent_id: String,
+    pub model: String,
+    pub preferred: Option<(String, String)>,
+}
+
+pub fn thread_target(db: &Database, task: &OrchTask) -> ThreadTarget {
+    let (agent_id, model) = match (&task.preferred_agent_id, &task.preferred_model) {
+        (Some(agent), Some(model)) => (agent.clone(), model.clone()),
+        _ => (task.agent_id.clone(), task.model.clone()),
+    };
+    match turn_target(db, &agent_id, &model, task.model_tier.as_deref()) {
+        Some((stand_in_agent, stand_in_model)) => ThreadTarget {
+            agent_id: stand_in_agent,
+            model: stand_in_model,
+            preferred: Some((agent_id, model)),
+        },
+        None => ThreadTarget {
+            agent_id,
+            model,
+            preferred: None,
+        },
+    }
+}
+
+/// why: a thread created on a stand-in has to remember the saved choice to return to it.
+pub fn primary_for_new_thread(
+    db: &Database,
+    agent_id: &str,
+    model: &str,
+    model_tier: Option<&str>,
+) -> Option<TierModelChoice> {
+    active_fallback(db)?;
+    let tiers = match normalize_routing_tier(model_tier).ok().flatten() {
+        Some(tier) => vec![tier],
+        None => ["main", "sub", "orchestrator_neon"].map(str::to_string).to_vec(),
+    };
+    let tier = tiers.into_iter().find(|tier| {
+        resolve_model_for_tier(db, Some(tier))
+            .is_ok_and(|(agent, stand_in)| agent == agent_id && stand_in == model)
+    })?;
+    let saved = saved_choices(&db.get_settings().unwrap_or_default());
+    let mut primary = match tier.as_str() {
+        "sub" => saved.sub,
+        "orchestrator_neon" => saved.build,
+        _ => saved.main,
+    };
+    if tier == "orchestrator_neon" && is_opus_orchestrator_model(&primary.model) {
+        primary.model = DEFAULT_ORCHESTRATOR_BUILD_MODEL.to_string();
+    }
+    LimitProvider::from_agent(&primary.agent)
+        .is_some_and(|p| provider_limits::is_exhausted(db, p))
+        .then_some(primary)
+}
+
+/// why: the Plan Card sends the stand-in build model, but the thread must return to the saved one.
+pub fn approved_build_choice(db: &Database, agent_id: String, model: &str) -> (String, String) {
+    let settings = db.get_settings().unwrap_or_default();
+    let saved = saved_choices(&settings).build;
+    let saved_is_out = LimitProvider::from_agent(&saved.agent)
+        .is_some_and(|p| provider_limits::is_exhausted(db, p));
+    match active_fallback(db) {
+        Some((_, stand_in))
+            if saved_is_out
+                && stand_in.build.agent == agent_id
+                && stand_in.build.model == model =>
+        {
+            (saved.agent, saved.model)
+        }
+        _ => (agent_id, model.to_string()),
+    }
+}
+
+pub fn status(db: &Database) -> ProviderLimitsStatus {
+    let settings = db.get_settings().unwrap_or_default();
+    let engines = ready_engines(db);
+    let defaults_without = |provider: LimitProvider| {
+        engines
+            .iter()
+            .find(|e| usable(&e.id, &[provider]))
+            .map(smart_defaults)
+    };
+    let driver = exhausted_saved_provider(db);
+    let active = active_fallback(db);
+    ProviderLimitsStatus {
+        auto_switch: settings.auto_switch_on_provider_limit,
+        claude: provider_limits::limit_state(db, LimitProvider::Claude),
+        antigravity: provider_limits::limit_state(db, LimitProvider::Antigravity),
+        active_profile: match active {
+            Some((LimitProvider::Claude, _)) => "claude_limit",
+            Some((LimitProvider::Antigravity, _)) => "antigravity_limit",
+            None => "all",
+        },
+        all_exhausted: driver.is_some() && active.is_none(),
+        effective: active
+            .map(|(_, choices)| choices)
+            .unwrap_or_else(|| saved_choices(&settings)),
+        defaults: ProfileDefaults {
+            claude_limit: defaults_without(LimitProvider::Claude),
+            antigravity_limit: defaults_without(LimitProvider::Antigravity),
+        },
+    }
+}
+
+pub fn refresh_routing(state: &AppState) {
+    sync_active_orchestrator_chat_model(state);
+    state
+        .events
+        .publish(ServerEvent::ProviderLimitsUpdated(status(&state.db)));
+}
+
+pub async fn recheck(state: &AppState, providers: &[LimitProvider]) {
+    let settings = state.db.get_settings().unwrap_or_default();
+    for provider in providers {
+        match provider {
+            LimitProvider::Claude => {
+                state
+                    .acp_manager
+                    .fetch_claude_usage(&settings, true)
+                    .await;
+            }
+            LimitProvider::Antigravity => {
+                state
+                    .acp_manager
+                    .fetch_antigravity_usage(&settings, true)
+                    .await;
+            }
+        }
+        if let Err(e) = provider_limits::drop_expired(&state.db, *provider) {
+            eprintln!("[provider-limits] cannot expire {provider:?} limits: {e}");
+        }
+    }
+    if !exhausted_providers(&state.db).is_empty() {
+        refresh_ready_engines(state).await;
+    }
+    refresh_routing(state);
+}
+
+pub async fn check_now(state: &AppState) -> ProviderLimitsStatus {
+    let mut providers = exhausted_providers(&state.db);
+    if providers.is_empty() {
+        providers = LimitProvider::ALL.to_vec();
+    }
+    recheck(state, &providers).await;
+    status(&state.db)
+}
+
+fn next_check(windows: &[LimitWindow], checked: Option<DateTime<Utc>>) -> Option<DateTime<Utc>> {
+    windows
+        .iter()
+        .filter_map(|window| {
+            match window
+                .resets_at
+                .as_deref()
+                .and_then(provider_limits::parse_time)
+            {
+                Some(reset) => {
+                    let due = reset + Duration::seconds(RESET_GRACE_SECS);
+                    Some(checked.map_or(due, |at| {
+                        due.max(at + Duration::seconds(MIN_RECHECK_SECS))
+                    }))
+                }
+                None => checked
+                    .into_iter()
+                    .chain(provider_limits::parse_time(&window.detected_at))
+                    .max()
+                    .map(|at| at + Duration::minutes(UNDATED_RECHECK_MINUTES)),
+            }
+        })
+        .min()
+}
+
+pub fn spawn_limit_coordinator(state: AppState) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let changed = state.acp_manager.limits_changed();
+        if read_snapshot(&state.db).is_none() {
+            refresh_ready_engines(&state).await;
+            refresh_routing(&state);
+        }
+        let mut checked: HashMap<LimitProvider, DateTime<Utc>> = HashMap::new();
+        loop {
+            let schedule: Vec<(LimitProvider, DateTime<Utc>)> = LimitProvider::ALL
+                .into_iter()
+                .filter_map(|p| {
+                    let windows = provider_limits::windows(&state.db, p);
+                    next_check(&windows, checked.get(&p).copied()).map(|at| (p, at))
+                })
+                .collect();
+            let now = Utc::now();
+            let due: Vec<LimitProvider> = schedule
+                .iter()
+                .filter(|(_, at)| *at <= now)
+                .map(|(p, _)| *p)
+                .collect();
+            if !due.is_empty() {
+                recheck(&state, &due).await;
+                checked.extend(due.into_iter().map(|p| (p, Utc::now())));
+                continue;
+            }
+            let nap = schedule
+                .iter()
+                .filter_map(|(_, at)| (*at - now).to_std().ok())
+                .min()
+                .map(|wait| wait.min(MAX_COORDINATOR_NAP));
+            tokio::select! {
+                _ = changed.notified() => {
+                    refresh_ready_engines(&state).await;
+                    refresh_routing(&state);
+                }
+                _ = tokio::time::sleep(nap.unwrap_or(MAX_COORDINATOR_NAP)), if nap.is_some() => {}
+            }
+        }
+    })
+}
+
+pub struct Retarget {
+    pub agent_id: String,
+    pub model: String,
+    pub context_block: String,
+}
+
+pub struct TurnOutcome {
+    pub result: Result<(), String>,
+    pub model: Option<String>,
+}
+
+#[derive(Default)]
+struct Held {
+    text: String,
+    errors: Vec<String>,
+}
+
+impl Held {
+    async fn flush_text(&mut self, tx: &mpsc::Sender<AcpStreamEvent>) {
+        if !self.text.is_empty() {
+            let text = std::mem::take(&mut self.text);
+            let _ = tx.send(AcpStreamEvent::Delta(text)).await;
+        }
+    }
+
+    async fn flush(mut self, tx: &mpsc::Sender<AcpStreamEvent>) {
+        self.flush_text(tx).await;
+        for error in self.errors {
+            let _ = tx.send(AcpStreamEvent::Error(error)).await;
+        }
+    }
+}
+
+struct Attempt {
+    result: Result<(), String>,
+    forwarded: bool,
+    held: Held,
+}
+
+fn may_be_limit_text(text: &str) -> bool {
+    let text = text.trim_start().replace('\u{2019}', "'");
+    LIMIT_TEXT_PREFIXES
+        .iter()
+        .any(|prefix| prefix.starts_with(&text) || text.starts_with(prefix))
+}
+
+async fn run_attempt(
+    manager: AcpSessionManager,
+    req: AcpTurnRequest,
+    tx: &mpsc::Sender<AcpStreamEvent>,
+    cancel_rx: &mut oneshot::Receiver<()>,
+    cancelled: &mut bool,
+) -> Attempt {
+    let (inner_tx, mut inner_rx) = mpsc::channel(128);
+    let (stop_tx, stop_rx) = oneshot::channel();
+    let mut stop_tx = Some(stop_tx);
+    let turn = tokio::spawn(async move { manager.stream_turn(req, inner_tx, stop_rx).await });
+    let mut held = Held::default();
+    let mut forwarded = false;
+    loop {
+        tokio::select! {
+            _ = &mut *cancel_rx, if !*cancelled => {
+                *cancelled = true;
+                if let Some(stop) = stop_tx.take() {
+                    let _ = stop.send(());
+                }
+            }
+            event = inner_rx.recv() => match event {
+                None => break,
+                Some(AcpStreamEvent::Delta(text)) if !forwarded => {
+                    held.text.push_str(&text);
+                    if !may_be_limit_text(&held.text) {
+                        held.flush_text(tx).await;
+                        forwarded = true;
+                    }
+                }
+                Some(AcpStreamEvent::Error(error)) if !forwarded => held.errors.push(error),
+                Some(usage @ AcpStreamEvent::Usage(_)) => {
+                    let _ = tx.send(usage).await;
+                }
+                Some(output) => {
+                    held.flush_text(tx).await;
+                    forwarded = true;
+                    let _ = tx.send(output).await;
+                }
+            }
+        }
+    }
+    let result = match turn.await {
+        Ok(result) => result,
+        Err(e) if e.is_panic() => std::panic::resume_unwind(e.into_panic()),
+        Err(e) => Err(format!("Turn aborted unexpectedly: {e}")),
+    };
+    Attempt {
+        result,
+        forwarded,
+        held,
+    }
+}
+
+fn cancel_seen(cancel_rx: &mut oneshot::Receiver<()>, cancelled: &mut bool) -> bool {
+    *cancelled |= !matches!(cancel_rx.try_recv(), Err(oneshot::error::TryRecvError::Empty));
+    *cancelled
+}
+
+pub async fn run_turn_with_fallback<F, Fut>(
+    state: AppState,
+    req: AcpTurnRequest,
+    tx: mpsc::Sender<AcpStreamEvent>,
+    mut cancel_rx: oneshot::Receiver<()>,
+    retarget: F,
+) -> TurnOutcome
+where
+    F: FnOnce() -> Fut + Send,
+    Fut: Future<Output = Option<Retarget>> + Send,
+{
+    let provider = LimitProvider::from_agent(&req.agent_id);
+    let exhausted = |provider| provider_limits::is_exhausted(&state.db, provider);
+    let was_exhausted = provider.is_some_and(exhausted);
+    let model = req.model.clone();
+    let mut cancelled = false;
+    let mut retry = req.clone();
+    let first = run_attempt(
+        state.acp_manager.clone(),
+        req,
+        &tx,
+        &mut cancel_rx,
+        &mut cancelled,
+    )
+    .await;
+    let refused = first.result.is_err()
+        && !first.forwarded
+        && !cancel_seen(&mut cancel_rx, &mut cancelled)
+        && !was_exhausted
+        && provider.is_some_and(exhausted);
+    if refused {
+        refresh_ready_engines(&state).await;
+        if let Some(next) = retarget().await {
+            if cancel_seen(&mut cancel_rx, &mut cancelled) {
+                return TurnOutcome {
+                    result: Ok(()),
+                    model,
+                };
+            }
+            retry.agent_id = next.agent_id;
+            retry.model = Some(next.model.clone());
+            retry.context_block = next.context_block;
+            let second = run_attempt(
+                state.acp_manager.clone(),
+                retry,
+                &tx,
+                &mut cancel_rx,
+                &mut cancelled,
+            )
+            .await;
+            second.held.flush(&tx).await;
+            return TurnOutcome {
+                result: second.result,
+                model: Some(next.model),
+            };
+        }
+    }
+    first.held.flush(&tx).await;
+    TurnOutcome {
+        result: first.result,
+        model,
+    }
+}

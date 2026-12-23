@@ -1,0 +1,46 @@
+{
+ "servers": [
+  {
+   "server": {
+    "name": "io.github.getsentry/sentry-mcp",
+    "description": "MCP server for Sentry - error monitoring, issue tracking, and debugging for AI assistants",
+    "title": "Sentry",
+    "version": "4.9.0",
+    "packages": [
+     {
+      "registryType": "npm",
+      "identifier": "@sentry/mcp-server",
+      "version": "4.9.0",
+      "transport": {
+       "type": "stdio"
+      },
+      "environmentVariables": [
+       {
+        "description": "Sentry auth token. Optional after `npx -y @sentry/mcp-server auth login`.",
+        "format": "string",
+        "isSecret": true,
+        "name": "SENTRY_AUTH_TOKEN"
+       },
+       {
+        "description": "Self-hosted Sentry hostname or URL. Takes precedence over SENTRY_URL. Defaults to sentry.io.",
+        "format": "string",
+        "name": "SENTRY_HOST"
+       },
+       {
+        "description": "Self-hosted Sentry URL, such as https://sentry.example.com. Defaults to sentry.io.",
+        "format": "string",
+        "name": "SENTRY_URL"
+       }
+      ]
+     }
+    ]
+   },
+   "_meta": {
+    "io.modelcontextprotocol.registry/official": {
+     "status": "active",
+     "isLatest": true
+    }
+   }
+  }
+ ]
+}

@@ -1,0 +1,113 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { GlobalRegistrator } from '@happy-dom/global-registrator';
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import type { SetupStatus } from '../src/lib/types';
+import { svelteClient } from './fixtures/svelteClient';
+
+const outdir = mkdtempSync(join(tmpdir(), 'models-button-'));
+let app: typeof import('./fixtures/modelsButton');
+
+beforeAll(async () => {
+  const bundle = await Bun.build({
+    entrypoints: [join(import.meta.dir, 'fixtures/modelsButton.ts')],
+    outdir,
+    target: 'browser',
+    conditions: ['browser'],
+    plugins: [svelteClient]
+  });
+  if (!bundle.success) throw new AggregateError(bundle.logs, 'Harness bundle failed');
+  GlobalRegistrator.register();
+  globalThis.fetch = (async () => Response.json({ error: 'offline' }, { status: 503 })) as any;
+  app = await import(join(outdir, 'modelsButton.js'));
+}, 60_000);
+
+afterAll(async () => {
+  if (GlobalRegistrator.isRegistered) await GlobalRegistrator.unregister();
+  rmSync(outdir, { recursive: true, force: true });
+});
+
+const status: SetupStatus = {
+  ready: true,
+  homebrew: true,
+  tools: [],
+  engines: [
+    {
+      id: 'claude',
+      name: 'Claude Code',
+      builtin: true,
+      state: 'ready',
+      detail: '',
+      version: null,
+      action_tool_id: null,
+      install: null,
+      can_sign_in: false,
+      installing: false,
+      last_error: null,
+      models: [],
+      default_model: 'sonnet',
+      orchestrator_model: null
+    }
+  ]
+};
+
+async function settle() {
+  for (let i = 0; i < 5; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    app.flushSync();
+  }
+}
+
+const button = (name: string) =>
+  Array.from(document.querySelectorAll('button')).find((b) => b.textContent?.trim() === name);
+
+describe('Models button', () => {
+  test('sits next to Settings and opens the existing model picker', async () => {
+    const { api, store, mount, unmount, OrchestratorView, SetupModal } = app;
+    api.getSetupStatus = async () => status;
+    store.ready = true;
+
+    const view = mount(OrchestratorView, {
+      target: document.body,
+      props: { anchorToasts: () => {} } as any
+    });
+    await settle();
+
+    const models = document.querySelector<HTMLButtonElement>('button[aria-label="Models"]')!;
+    expect(models.previousElementSibling?.getAttribute('aria-label')).toBe('Settings');
+    expect(models.className).toBe(models.previousElementSibling!.className);
+    models.click();
+    expect(store.setupOpen).toBe(true);
+    expect(store.settingsOpen).toBe(false);
+
+    const modal = mount(SetupModal, { target: document.body });
+    await settle();
+    expect(document.body.textContent).toContain('Choose your models');
+    expect(document.querySelector('#setup-dispatcher-model-trigger')).not.toBeNull();
+    expect(button('Save')).toBeDefined();
+
+    store.setupOpen = false;
+    await settle();
+    store.openSetup();
+    await settle();
+    expect(document.body.textContent).toContain('Connect your AI engines');
+    expect(document.querySelector('#setup-dispatcher-model-trigger')).toBeNull();
+
+    store.setupOpen = false;
+    await unmount(modal);
+
+    const cluster = document.querySelector('.orch-bottom-left')!;
+    expect(cluster.classList.contains('lifted')).toBe(false);
+    store.devBackendStatus = {
+      enabled: true,
+      state: 'stale',
+      changedFiles: [],
+      error: null,
+      lastReloadedAt: null
+    };
+    await settle();
+    expect(cluster.classList.contains('lifted')).toBe(true);
+    await unmount(view);
+  });
+});

@@ -1,0 +1,78 @@
+[
+  { "name": "research", "task": { "status": "running", "work_stage": "research" }, "label": "Research", "tone": "live" },
+  { "name": "planning", "task": { "status": "running", "work_stage": "planning" }, "label": "Planning", "tone": "live" },
+  { "name": "building", "task": { "status": "running", "work_stage": "building" }, "label": "Building", "tone": "live" },
+  {
+    "name": "resolving conflicts",
+    "task": {
+      "status": "running",
+      "work_stage": "building",
+      "conflict_resolution": {
+        "mode": "merge",
+        "base_branch": "main",
+        "files": ["a.ts"],
+        "attempts": 1,
+        "handed_over": false,
+        "original_summary": ""
+      }
+    },
+    "label": "Resolving conflicts",
+    "tone": "live"
+  },
+  { "name": "testing with a queued merge", "task": { "status": "testing", "merge_queued": true }, "label": "Testing", "tone": "live" },
+  { "name": "merge queued", "task": { "status": "running", "merge_queued": true }, "label": "Merge queued", "tone": "live" },
+  { "name": "shipping", "task": { "status": "shipping", "merge_in_progress": true }, "label": "Shipping", "tone": "live" },
+  { "name": "ready to ship", "task": { "status": "ready_to_ship" }, "label": "Ready to ship", "tone": "warn" },
+  { "name": "needs decision", "task": { "status": "needs_decision" }, "label": "Needs decision", "tone": "warn" },
+  { "name": "needs approval", "task": { "status": "needs_approval" }, "label": "Needs approval", "tone": "warn" },
+  { "name": "paused", "task": { "status": "paused" }, "label": "Paused", "tone": "warn" },
+  { "name": "waiting for sub-threads", "task": { "status": "paused", "unfinished_subthreads": 2 }, "label": "Waiting for sub-threads", "tone": "live" },
+  { "name": "stopped while its sub-threads go on", "task": { "status": "paused", "unfinished_subthreads": 2, "waits_held": true }, "label": "Paused", "tone": "warn" },
+  { "name": "queued", "task": { "status": "queued" }, "label": "Queued", "tone": "muted" },
+  {
+    "name": "blocked hides the status underneath",
+    "task": {
+      "status": "needs_decision",
+      "blocked_by": [
+        { "task_id": "otask_a", "title": "Orbit mock A", "outcome": "merged", "created_at": "2026-12-23T10:00:00Z", "resolved_at": "2026-12-23T11:00:00Z" },
+        { "task_id": "otask_b", "title": "Orbit mock B", "outcome": null, "created_at": "2026-12-23T10:00:00Z", "resolved_at": null }
+      ]
+    },
+    "label": "Blocked",
+    "tone": "muted"
+  },
+  {
+    "name": "no longer blocked once every blocker ended",
+    "task": {
+      "status": "needs_decision",
+      "blocked_by": [
+        { "task_id": "otask_a", "title": "Orbit mock A", "outcome": "merged", "created_at": "2026-12-23T10:00:00Z", "resolved_at": "2026-12-23T11:00:00Z" }
+      ]
+    },
+    "label": "Needs decision",
+    "tone": "warn"
+  },
+  { "name": "completed", "task": { "status": "completed" }, "label": "Completed", "tone": "done" },
+  { "name": "merged", "task": { "status": "completed", "merged_at": "2026-12-23T11:00:00Z" }, "label": "Merged", "tone": "done" },
+  {
+    "name": "merged and card closed",
+    "task": { "status": "completed", "merged_at": "2026-12-23T11:00:00Z", "acknowledged_at": "2026-12-23T11:05:00Z" },
+    "label": "Merged",
+    "tone": "done"
+  },
+  {
+    "name": "merged but not pushed",
+    "task": { "status": "completed", "merged_at": "2026-12-23T11:00:00Z", "merge_push_error": "rejected" },
+    "label": "Merged, not pushed",
+    "tone": "warn"
+  },
+  { "name": "closed", "task": { "status": "completed", "acknowledged_at": "2026-12-23T11:05:00Z" }, "label": "Closed", "tone": "muted" },
+  {
+    "name": "working again after an earlier merge",
+    "task": { "status": "running", "work_stage": "building", "merged_at": "2026-12-23T11:00:00Z" },
+    "label": "Building",
+    "tone": "live"
+  },
+  { "name": "failed", "task": { "status": "failed", "error": "boom" }, "label": "Failed", "tone": "fail" },
+  { "name": "cancelled", "task": { "status": "cancelled" }, "label": "Cancelled", "tone": "muted" }
+]

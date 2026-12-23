@@ -1,0 +1,66 @@
+--- a/src/lib/models.ts
++++ b/src/lib/models.ts
+@@ -658,8 +658,8 @@
+   low: 'Low',
+   medium: 'Medium',
+   high: 'High',
+-  xhigh: 'XHigh',
+-  max: 'Max'
++  xhigh: 'Extra High',
++  max: 'Maximum'
+ };
+ 
+ /**
+@@ -678,7 +678,10 @@
+     providerModels?.antigravity?.models.find((m) => m.id.toLowerCase() === lower) ??
+     providerModels?.claude_code?.models.find((m) => m.id.toLowerCase() === lower);
+   if (live?.name?.trim()) {
+-    return live.name.trim();
++    return live.name
++      .trim()
++      .replace(/\(XHigh\)$/i, '(Extra High)')
++      .replace(/\(Max\)$/i, '(Maximum)');
+   }
+   const parsed = parseModelEffort(id);
+   if (parsed.effort) {
+@@ -704,15 +707,6 @@
+   /** Semantic brand for subtle flat tinting (`gemini` | `claude` | `grok` | `default`). */
+   brand: ModelBrand;
+ }
+-
+-const BADGE_EFFORT_LABELS: Record<EffortLevel, string> = {
+-  minimal: 'Min',
+-  low: 'Low',
+-  medium: 'Med',
+-  high: 'High',
+-  xhigh: 'XHigh',
+-  max: 'Max'
+-};
+ 
+ export function formatCompactTaskModelLabel(
+   modelId: string | null | undefined,
+@@ -724,22 +718,5 @@
+   if (!fullLabel) return null;
+   const brand = getModelBrand(`${fullLabel} ${id}`);
+ 
+-  // Orchestrator combo models: "Orchestrator (Neon)" / "Gemini Pro Orchestrator (Neon)" -> "Orch Neon"
+-  const parsedFull = parseModelEffort(fullLabel);
+-  const orchMatch = parsedFull.baseName.match(/orchestrator\s*\(([^)]+)\)/i);
+-  if (orchMatch) {
+-    const inner = orchMatch[1].trim();
+-    const shortInner = shortModelName(inner);
+-    return {
+-      label: shortInner ? `Orch ${shortInner}` : 'Orch',
+-      fullLabel,
+-      brand
+-    };
+-  }
+-
+-  const parsedId = parseModelEffort(id);
+-  const effort = parsedFull.effort ?? parsedId.effort;
+-  const baseShort = shortModelName(parsedFull.baseName || parsedId.baseName);
+-  const label = effort ? `${baseShort} ${BADGE_EFFORT_LABELS[effort]}` : baseShort;
+-  return { label, fullLabel, brand };
+-}
++  return { label: fullLabel, fullLabel, brand };
++}

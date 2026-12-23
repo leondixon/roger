@@ -1,0 +1,384 @@
+use super::{err_resp, AppState, AuthContext};
+use crate::coordination::orchestrator::fallback;
+use crate::models::{
+    AgentStatusView, PatchSettingsReq, TestIntegrationReq, UpsertAgentReq,
+};
+use crate::runtime::agent_registry::AgentRegistry;
+use crate::runtime::agent_updates::{UpdateAgentsReq, UpdateAgentsResponse};
+use crate::runtime::providers;
+use axum::{
+    extract::{Extension, Path, Query, State},
+    http::StatusCode,
+    response::{IntoResponse, Response},
+    routing::{get, patch, post},
+    Json, Router,
+};
+use serde::Deserialize;
+use serde_json::json;
+use std::collections::HashMap;
+
+pub(super) fn router() -> Router<AppState> {
+    Router::new()
+        .route("/api/health", get(health))
+        // Agents
+        .route("/api/agents", get(list_agents).post(create_agent))
+        .route(
+            "/api/agents/updates",
+            get(get_agent_updates).post(run_agent_updates),
+        )
+        .route("/api/agents/{id}", patch(update_agent).delete(delete_agent))
+        // Settings & Search
+        .route("/api/settings", get(get_settings).patch(patch_settings))
+        // Provider Integrations & Setup
+        .route("/api/integrations/status", get(integrations_status))
+        .route("/api/setup/status", get(setup_status))
+        .route("/api/setup/{id}/install", post(setup_install))
+        .route("/api/setup/{id}/sign-in", post(setup_sign_in))
+        .route("/api/integrations/models", get(integrations_models))
+        .route("/api/integrations/test", post(test_integration))
+        .route("/api/integrations/antigravity/usage", get(antigravity_usage))
+        .route("/api/integrations/claude/usage", get(claude_usage))
+        .route("/api/provider-limits", get(provider_limits_status))
+        .route("/api/provider-limits/check", post(check_provider_limits))
+        // UI State & Command Bridge
+}
+
+async fn health() -> impl IntoResponse {
+    Json(json!({ "ok": true, "service": "roger-backend" }))
+}
+
+// ============================================================================
+// Agents Registry
+// ============================================================================
+
+async fn list_agents(
+    State(state): State<AppState>,
+    auth_ext: Option<Extension<AuthContext>>,
+) -> Response {
+    let settings = state.db.get_settings().unwrap_or_default();
+    let mut list = state.agents.list_with_status(&settings);
+    if matches!(auth_ext, Some(Extension(AuthContext::AgentSession(_)))) {
+        for view in &mut list {
+            for val in view.config.env.values_mut() {
+                val.clear();
+            }
+        }
+    }
+    Json(list).into_response()
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct AgentUpdatesQuery {
+    #[serde(default)]
+    refresh: bool,
+}
+
+async fn get_agent_updates(
+    State(state): State<AppState>,
+    Query(q): Query<AgentUpdatesQuery>,
+) -> Response {
+    let settings = state.db.get_settings().unwrap_or_default();
+    let status = state
+        .agent_updates
+        .check_updates(&state.agents, &settings, q.refresh)
+        .await;
+    Json(status).into_response()
+}
+
+async fn run_agent_updates(
+    State(state): State<AppState>,
+    payload: Option<Json<UpdateAgentsReq>>,
+) -> Response {
+    let req = payload.map(|Json(r)| r).unwrap_or_default();
+    let settings = state.db.get_settings().unwrap_or_default();
+    let (outcomes, updated_ids, status) = state
+        .agent_updates
+        .run_updates(&state.agents, &settings, &req.agent_ids)
+        .await;
+
+    for id in &updated_ids {
+        let _ = state.acp_manager.evict_idle_agent_sessions(id).await;
+        if id == "agy" {
+            let _ = providers::evict_idle_acp_workers().await;
+        }
+    }
+
+    Json(UpdateAgentsResponse { outcomes, status }).into_response()
+}
+
+async fn create_agent(
+    State(state): State<AppState>,
+    Json(req): Json<UpsertAgentReq>,
+) -> Response {
+    let settings = state.db.get_settings().unwrap_or_default();
+    match state.agents.upsert(req) {
+        Ok(cfg) => {
+            let resolved = AgentRegistry::resolve_command(&cfg, &settings);
+            let available = cfg.enabled && resolved.is_some();
+            let view = AgentStatusView {
+                config: cfg,
+                available,
+                resolved_command: resolved.map(|p| p.to_string_lossy().to_string()),
+            };
+            (StatusCode::CREATED, Json(view)).into_response()
+        }
+        Err(e) => err_resp(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct PatchAgentReq {
+    name: Option<String>,
+    description: Option<String>,
+    transport: Option<String>,
+    command: Option<String>,
+    args: Option<Vec<String>>,
+    env: Option<HashMap<String, String>>,
+    default_model: Option<String>,
+    enabled: Option<bool>,
+}
+
+async fn update_agent(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(patch): Json<PatchAgentReq>,
+) -> Response {
+    let Some(existing) = state.agents.get(&id) else {
+        return err_resp(StatusCode::NOT_FOUND, format!("Agent '{id}' not found"));
+    };
+    let merged = UpsertAgentReq {
+        id: existing.id,
+        name: patch.name.unwrap_or(existing.name),
+        description: patch.description.unwrap_or(existing.description),
+        transport: patch.transport.unwrap_or(existing.transport),
+        command: patch.command.unwrap_or(existing.command),
+        args: patch.args.unwrap_or(existing.args),
+        env: patch.env.unwrap_or(existing.env),
+        default_model: patch.default_model.unwrap_or(existing.default_model),
+        enabled: patch.enabled.unwrap_or(existing.enabled),
+    };
+    let settings = state.db.get_settings().unwrap_or_default();
+    match state.agents.upsert(merged) {
+        Ok(cfg) => {
+            let resolved = AgentRegistry::resolve_command(&cfg, &settings);
+            let available = cfg.enabled && resolved.is_some();
+            let view = AgentStatusView {
+                config: cfg,
+                available,
+                resolved_command: resolved.map(|p| p.to_string_lossy().to_string()),
+            };
+            Json(view).into_response()
+        }
+        Err(e) => err_resp(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn delete_agent(State(state): State<AppState>, Path(id): Path<String>) -> Response {
+    match state.agents.delete(&id) {
+        Ok(true) => Json(json!({ "deleted": true })).into_response(),
+        Ok(false) => err_resp(StatusCode::NOT_FOUND, "Agent not found".into()),
+        Err(e) => err_resp(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+
+// ============================================================================
+// Settings & Search
+// ============================================================================
+
+async fn get_settings(State(state): State<AppState>) -> Response {
+    match state.db.get_settings() {
+        Ok(s) => Json(s).into_response(),
+        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+/// Token errors must never echo the token itself.
+async fn validate_slack_tokens(state: &AppState, req: &PatchSettingsReq) -> Result<(), Response> {
+    let user = req.slack_user_token.as_deref().map(str::trim).unwrap_or("");
+    let bot = req.slack_bot_token.as_deref().map(str::trim).unwrap_or("");
+    if user.is_empty() && bot.is_empty() {
+        return Ok(());
+    }
+    let stored = state
+        .db
+        .get_settings()
+        .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let reject = |msg: &str| Err(err_resp(StatusCode::BAD_REQUEST, msg.to_string()));
+
+    // The settings form re-sends stored values alongside whatever else changed.
+    if !bot.is_empty() && bot != stored.slack_bot_token {
+        return reject(
+            "Roger now posts and reads as you. Add your User OAuth Token (xoxp-) instead of a bot token.",
+        );
+    }
+    if user.is_empty() || user == stored.slack_user_token {
+        return Ok(());
+    }
+    if user.starts_with("xoxb-") {
+        return reject(
+            "That's a bot token (xoxb-). Paste the User OAuth Token, which starts with xoxp-.",
+        );
+    }
+    if user.starts_with("xapp-") {
+        return reject(
+            "That's an app-level token (xapp-). Paste the User OAuth Token, which starts with xoxp-.",
+        );
+    }
+    if !user.starts_with("xoxp-") {
+        return reject(
+            "A Slack user token starts with xoxp-. Copy the User OAuth Token from your Slack app's OAuth & Permissions page.",
+        );
+    }
+    state
+        .external
+        .verify_slack_user_token(user)
+        .await
+        .map_err(|e| err_resp(StatusCode::BAD_REQUEST, e))
+}
+
+async fn patch_settings(
+    State(state): State<AppState>,
+    Json(req): Json<PatchSettingsReq>,
+) -> Response {
+    if let Err(resp) = validate_slack_tokens(&state, &req).await {
+        return resp;
+    }
+    let reroute = changes_routing(&req);
+    match state.db.patch_settings(req) {
+        Ok(s) => {
+            if reroute {
+                fallback::refresh_routing(&state);
+            }
+            Json(s).into_response()
+        }
+        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+fn changes_routing(req: &PatchSettingsReq) -> bool {
+    [
+        &req.orchestration_dispatcher_agent,
+        &req.orchestration_dispatcher_model,
+        &req.orchestration_main_agent,
+        &req.orchestration_main_model,
+        &req.orchestration_build_agent,
+        &req.orchestration_build_model,
+        &req.orchestration_sub_agent,
+        &req.orchestration_sub_model,
+    ]
+    .iter()
+    .any(|field| field.is_some())
+        || req.auto_switch_on_provider_limit.is_some()
+        || req.fallback_on_claude_limit.is_some()
+        || req.fallback_on_antigravity_limit.is_some()
+}
+
+async fn provider_limits_status(State(state): State<AppState>) -> Response {
+    Json(fallback::status(&state.db)).into_response()
+}
+
+async fn check_provider_limits(State(state): State<AppState>) -> Response {
+    Json(fallback::check_now(&state).await).into_response()
+}
+
+// ============================================================================
+// Integrations (Antigravity ACP & Claude Code)
+// ============================================================================
+
+#[derive(Deserialize, Default)]
+struct RefreshQuery {
+    #[serde(default)]
+    refresh: bool,
+}
+
+async fn integrations_status(State(state): State<AppState>) -> Response {
+    let settings = state.db.get_settings().unwrap_or_default();
+    let status = providers::check_all_integrations(&settings).await;
+    Json(status).into_response()
+}
+
+async fn setup_status(
+    State(state): State<AppState>,
+    Query(q): Query<RefreshQuery>,
+) -> Response {
+    setup_snapshot(&state, q.refresh).await
+}
+
+async fn setup_snapshot(state: &AppState, refresh: bool) -> Response {
+    let settings = state.db.get_settings().unwrap_or_default();
+    let status = crate::setup::status(&settings, &state.agents, refresh).await;
+    match fallback::save_setup_engines(&state.db, &status.engines) {
+        Ok(true) => fallback::refresh_routing(state),
+        Ok(false) => {}
+        Err(e) => eprintln!("[provider-limits] cannot save ready engines: {e}"),
+    }
+    Json(status).into_response()
+}
+
+async fn setup_install(State(state): State<AppState>, Path(id): Path<String>) -> Response {
+    if let Err(e) = crate::setup::start_install(&id) {
+        let code = if e.contains("already installing") {
+            StatusCode::CONFLICT
+        } else {
+            StatusCode::BAD_REQUEST
+        };
+        return err_resp(code, e);
+    }
+    setup_snapshot(&state, false).await
+}
+
+async fn setup_sign_in(State(state): State<AppState>, Path(id): Path<String>) -> Response {
+    let settings = state.db.get_settings().unwrap_or_default();
+    match crate::setup::open_sign_in(&id, &settings, &state.data_dir).await {
+        Ok(()) => Json(json!({ "ok": true })).into_response(),
+        Err(e) => err_resp(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn integrations_models(
+    State(state): State<AppState>,
+    Query(q): Query<RefreshQuery>,
+) -> Response {
+    let settings = state.db.get_settings().unwrap_or_default();
+    let res = providers::fetch_all_integration_models(&settings, q.refresh).await;
+    Json(res).into_response()
+}
+
+async fn test_integration(
+    State(state): State<AppState>,
+    Json(req): Json<TestIntegrationReq>,
+) -> Response {
+    let settings = state.db.get_settings().unwrap_or_default();
+    match providers::test_integration(&settings, &req.integration).await {
+        Ok(check) => Json(check).into_response(),
+        Err(e) => err_resp(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn antigravity_usage(
+    State(state): State<AppState>,
+    Query(q): Query<RefreshQuery>,
+) -> Response {
+    let settings = state.db.get_settings().unwrap_or_default();
+    let res = state
+        .acp_manager
+        .fetch_antigravity_usage(&settings, q.refresh)
+        .await;
+    Json(res).into_response()
+}
+
+async fn claude_usage(
+    State(state): State<AppState>,
+    Query(q): Query<RefreshQuery>,
+) -> Response {
+    let settings = state.db.get_settings().unwrap_or_default();
+    let res = state.acp_manager.fetch_claude_usage(&settings, q.refresh).await;
+    Json(res).into_response()
+}
+
+
+// ============================================================================
+// UI State & Command Bridge
+// ============================================================================
+

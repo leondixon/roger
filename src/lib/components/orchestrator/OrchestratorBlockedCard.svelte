@@ -1,0 +1,209 @@
+<script lang="ts">
+  import { X } from 'lucide-svelte';
+  import { orchestratorStore } from '../../stores/orchestrator.svelte';
+  import { OUTCOME_LABELS } from '../../threadBlocking';
+  import type { OrchTask } from '../../types';
+  import MessageMarkdown from '../message/MessageMarkdown.svelte';
+  import StatusChip from '../StatusChip.svelte';
+  import { Button } from '../ui';
+
+  interface Props {
+    task: OrchTask;
+    deckIndex?: number;
+    deckTotal?: number;
+    modKey?: string;
+  }
+
+  let { task, deckIndex = 0, deckTotal = 1, modKey = '⌘' }: Props = $props();
+
+  const titleId = $derived(`orch-blocked-title-${task.id}`);
+  const blockers = $derived(
+    (task.blocked_by ?? [])
+      .filter((b) => b.outcome !== 'removed')
+      .toSorted((a, b) => Number(a.outcome !== null) - Number(b.outcome !== null))
+  );
+</script>
+
+<article class="deck-card blocked-card" aria-labelledby={titleId}>
+  <header class="card-head">
+    <div class="card-head-left">
+      <span class="kind-dot" aria-hidden="true"></span>
+      <span class="kind-label">Blocked</span>
+    </div>
+    <span class="deck-pos">{deckIndex + 1} / {deckTotal}</span>
+  </header>
+
+  <div class="card-body">
+    <h2 id={titleId} class="card-title selectable">{task.title}</h2>
+
+    <section aria-label="What this thread will do">
+      <h3>What this thread will do</h3>
+      <div class="goal">
+        <MessageMarkdown content={task.goal.trim() || task.title} messageId={`blocked:${task.id}`} />
+      </div>
+    </section>
+
+    <section aria-label="Waiting for">
+      <h3>Waiting for</h3>
+      <p class="rule">It stays on hold until every thread here is dealt with.</p>
+      <ul>
+        {#each blockers as blocker (blocker.task_id)}
+          <li>
+            <StatusChip refId={blocker.task_id} label={blocker.title} />
+            <span class="need">
+              {blocker.outcome
+                ? `${OUTCOME_LABELS[blocker.outcome]}. Nothing left to do.`
+                : 'Must be merged, closed, cancelled or discarded.'}
+            </span>
+          </li>
+        {/each}
+      </ul>
+    </section>
+
+    {#if task.block_note}
+      <section aria-label="Note about waiting">
+        <h3>Note about waiting</h3>
+        <MessageMarkdown content={task.block_note} messageId={`blocked-note:${task.id}`} />
+      </section>
+    {/if}
+  </div>
+
+  <footer class="card-foot">
+    <Button size="sm" variant="ghost" onclick={() => orchestratorStore.dismissBlockedCard()}>
+      <X size={12} aria-hidden="true" />
+      Dismiss
+      <kbd class="card-kbd">{modKey}2</kbd>
+    </Button>
+  </footer>
+</article>
+
+<style>
+  .deck-card {
+    position: relative;
+    z-index: 2;
+    display: flex;
+    flex-direction: column;
+    flex: 0 1 auto;
+    width: 100%;
+    min-height: 0;
+    max-height: 100%;
+    border: 1px solid var(--border-medium);
+    border-radius: var(--radius-lg);
+    background: var(--bg-surface);
+    box-shadow: 0 2px 14px rgba(0, 0, 0, 0.16);
+    overflow: hidden;
+  }
+
+  .card-head {
+    flex: 0 0 auto;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 11px 22px;
+    border-bottom: 1px solid var(--border-subtle);
+    font-size: var(--text-xs);
+  }
+
+  .card-head-left {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+  }
+
+  .kind-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--text-muted);
+  }
+
+  .kind-label {
+    color: var(--text-secondary);
+    font-weight: 600;
+    letter-spacing: 0.02em;
+  }
+
+  .deck-pos {
+    color: var(--text-muted);
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .card-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 16px 22px 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+  }
+
+  .card-body > * {
+    flex: 0 0 auto;
+  }
+
+  .card-title {
+    margin: 0;
+    color: var(--text-strong);
+    font-size: var(--text-lg);
+    font-weight: 600;
+    overflow-wrap: anywhere;
+  }
+
+  h3 {
+    margin: 0 0 6px;
+    color: var(--text-muted);
+    font-size: var(--text-xs);
+    font-weight: 600;
+  }
+
+  .goal {
+    max-height: 30vh;
+    overflow-y: auto;
+  }
+
+  .rule {
+    margin: 0 0 8px;
+    color: var(--text-secondary);
+    font-size: var(--text-sm);
+  }
+
+  ul {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  li {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px 10px;
+  }
+
+  .need {
+    color: var(--text-muted);
+    font-size: var(--text-xs);
+  }
+
+  .card-foot {
+    flex: 0 0 auto;
+    display: flex;
+    justify-content: flex-end;
+    padding: 12px 22px 14px;
+    border-top: 1px solid var(--border-subtle);
+    background: var(--bg-base);
+  }
+
+  .card-kbd {
+    margin-left: 4px;
+    font-family: var(--font-mono);
+    font-size: 10px;
+    opacity: 0.7;
+  }
+</style>

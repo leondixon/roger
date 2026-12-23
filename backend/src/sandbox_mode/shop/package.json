@@ -1,0 +1,10 @@
+{
+  "name": "pixel-fruit-shop",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node -e \"const{createServer}=require('node:http'),{readFile}=require('node:fs');const types={html:'text/html',css:'text/css',js:'text/javascript',json:'application/json'};createServer((q,r)=>{let p=new URL(q.url,'http://x').pathname;if(p.endsWith('/'))p+='index.html';readFile('.'+p,(e,body)=>{r.writeHead(e?404:200,{'content-type':(types[p.split('.').pop()]||'text/plain')+';charset=utf-8'});r.end(e?'Not found':body)})}).listen(process.env.PORT||8080,'127.0.0.1',function(){console.log('http://localhost:'+this.address().port)})\"",
+    "test": "node --test"
+  }
+}

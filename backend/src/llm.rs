@@ -1,0 +1,227 @@
+use crate::runtime::providers;
+#[cfg(test)]
+use crate::models::AppSettings;
+use crate::models::{Attachment, ChatMessage, Project};
+use std::path::Path;
+
+const MAX_HISTORY_TURNS: usize = 24;
+const MAX_HISTORY_MESSAGE_CHARS: usize = 6_000;
+
+#[cfg(test)]
+pub fn is_claude_model_id(model: &str) -> bool {
+    let m = model.trim().to_ascii_lowercase();
+    m.starts_with("claude") || matches!(m.as_str(), "opus" | "sonnet" | "haiku")
+}
+
+#[cfg(test)]
+pub fn resolve_provider_and_model(
+    requested: Option<&str>,
+    settings: &AppSettings,
+) -> (&'static str, String) {
+    if let Some(m) = requested.map(str::trim).filter(|s| !s.is_empty()) {
+        if is_claude_model_id(m) {
+            return ("claude_code", m.to_string());
+        }
+        return ("antigravity", m.to_string());
+    }
+    let fallback = settings.antigravity_model.trim();
+    if fallback.is_empty() {
+        ("antigravity", "neon".to_string())
+    } else if is_claude_model_id(fallback) {
+        ("claude_code", fallback.to_string())
+    } else {
+        ("antigravity", fallback.to_string())
+    }
+}
+
+pub fn truncate_middle_chars(text: &str, max_chars: usize) -> String {
+    let total = text.chars().count();
+    if total <= max_chars {
+        return text.to_string();
+    }
+    let head_len = (max_chars * 3) / 5;
+    let tail_len = max_chars.saturating_sub(head_len);
+    let head: String = text.chars().take(head_len).collect();
+    let tail: String = text
+        .chars()
+        .skip(total.saturating_sub(tail_len))
+        .collect();
+    let omitted = total.saturating_sub(head_len + tail_len);
+    format!("{head}\n... [{omitted} chars omitted] ...\n{tail}")
+}
+
+fn format_message_with_attachments(m: &ChatMessage, attachments_dir: &Path) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    let body = m.content.trim();
+    if !body.is_empty() {
+        parts.push(body.to_string());
+    }
+    // The prompt's <attached_context> block only covers the latest message, so each message names
+    // its own items: one prompt can carry several messages about different issues.
+    if !m.context_items.is_empty() {
+        let items: Vec<String> = m
+            .context_items
+            .iter()
+            .map(|c| format!("{} {}", c.kind.trim(), c.title.trim()))
+            .collect();
+        parts.push(format!("[Attached context: {}]", items.join(", ")));
+    }
+    parts.extend(attached_files_line(&m.attachments, attachments_dir));
+    parts.join("\n\n")
+}
+
+/// Tells an agent where to read the user's uploads; `None` when there are none.
+pub fn attached_files_line(attachments: &[Attachment], attachments_dir: &Path) -> Option<String> {
+    let files: Vec<String> = attachments
+        .iter()
+        .map(|a| {
+            let disk_path = attachments_dir.join(&a.filename);
+            format!("{} ({})", a.original_name, disk_path.display())
+        })
+        .collect();
+    (!files.is_empty()).then(|| format!("[Attached files: {}]", files.join(", ")))
+}
+
+pub fn build_chat_history_turns(
+    messages: &[ChatMessage],
+    attachments_dir: &Path,
+) -> Vec<providers::AcpHistoryTurn> {
+    let window: Vec<&ChatMessage> = messages
+        .iter()
+        .rev()
+        .take(MAX_HISTORY_TURNS)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .filter(|m| {
+            !m.content.trim().is_empty() || !m.attachments.is_empty() || !m.context_items.is_empty()
+        })
+        .collect();
+
+    let last_idx = window.len().saturating_sub(1);
+    window
+        .into_iter()
+        .enumerate()
+        .map(|(idx, m)| {
+            let raw = format_message_with_attachments(m, attachments_dir);
+            let text = if idx < last_idx {
+                truncate_middle_chars(&raw, MAX_HISTORY_MESSAGE_CHARS)
+            } else {
+                raw
+            };
+            let is_self_assistant = m.role != "user";
+            let formatted = if is_self_assistant {
+                format!("Assistant: {}", text.trim())
+            } else {
+                text.trim().to_string()
+            };
+            providers::AcpHistoryTurn {
+                id: m.id.clone(),
+                formatted,
+                is_self_assistant,
+            }
+        })
+        .collect()
+}
+
+pub const HARNESS_CAPABILITIES_NOTE: &str = "Harness capabilities (Roger): Claude's `Artifact` tool (Claude Design canvas) does NOT exist in this harness. If a task requires accessing or editing Claude artifacts (typically UI prototyping), stop immediately and inform the user in chat that this chat needs to be done in Claude Desktop or Claude Code — never attempt to call `Artifact` or scrape `claude.ai/artifact`. Local browser testing works normally.";
+
+pub fn build_system_prompt_with_workspace(
+    project: Option<&Project>,
+    workspace_override: Option<&Path>,
+    branch: Option<&str>,
+) -> String {
+    let mut parts = vec![
+        "You are a helpful, concise AI assistant in Roger.".to_string(),
+        "Respond clearly using markdown when helpful.".to_string(),
+        HARNESS_CAPABILITIES_NOTE.to_string(),
+    ];
+    if let Some(proj) = project {
+        let effective_path = workspace_override
+            .filter(|w| w.is_dir())
+            .map(|w| w.to_string_lossy().to_string())
+            .unwrap_or_else(|| proj.path.trim().to_string());
+        if !effective_path.is_empty() && Path::new(&effective_path).is_dir() {
+            if let Some(b) = branch.map(str::trim).filter(|s| !s.is_empty()) {
+                parts.push(format!(
+                    "Working repository: {} ({}) [branch: {}]",
+                    proj.name, effective_path, b
+                ));
+            } else {
+                parts.push(format!("Working repository: {} ({})", proj.name, effective_path));
+            }
+            if !proj.description.trim().is_empty() {
+                parts.push(format!("Repository description: {}", proj.description.trim()));
+            }
+        }
+    }
+    parts.join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::Attachment;
+
+    #[test]
+    fn test_resolve_provider_and_model() {
+        let settings = AppSettings::default();
+        assert_eq!(
+            resolve_provider_and_model(None, &settings),
+            ("antigravity", "neon".to_string())
+        );
+        assert_eq!(
+            resolve_provider_and_model(Some("hydrogen"), &settings),
+            ("antigravity", "hydrogen".to_string())
+        );
+        assert_eq!(
+            resolve_provider_and_model(Some("claude-sonnet-4-6"), &settings),
+            ("claude_code", "claude-sonnet-4-6".to_string())
+        );
+        assert_eq!(
+            resolve_provider_and_model(Some("opus"), &settings),
+            ("claude_code", "opus".to_string())
+        );
+    }
+
+    #[test]
+    fn test_truncate_middle_chars_utf8_safe() {
+        assert_eq!(truncate_middle_chars("hello", 10), "hello");
+        let s = "🦀".repeat(50) + &"中".repeat(50);
+        let out = truncate_middle_chars(&s, 20);
+        assert!(out.starts_with(&"🦀".repeat(12)));
+        assert!(out.ends_with(&"中".repeat(8)));
+        assert!(out.contains("80 chars omitted"));
+    }
+
+    #[test]
+    fn test_build_chat_history_turns_includes_attachments() {
+        let msgs = vec![ChatMessage {
+            id: "m1".into(),
+            chat_id: "c1".into(),
+            role: "user".into(),
+            content: "Check this screenshot".into(),
+            model: None,
+            attachments: vec![Attachment {
+                id: "att-1".into(),
+                filename: "att-1.png".into(),
+                original_name: "screen.png".into(),
+                mime: "image/png".into(),
+                size: 123,
+                url: "/api/attachments/att-1.png".into(),
+                is_image: true,
+                created_at: String::new(),
+            }],
+            thoughts: vec![],
+            tool_calls: vec![],
+            plan: vec![],
+            context_items: vec![],
+            hidden: false,
+            created_at: String::new(),
+        }];
+        let turns = build_chat_history_turns(&msgs, Path::new("/tmp/att"));
+        assert_eq!(turns.len(), 1);
+        assert!(turns[0].formatted.contains("Check this screenshot"));
+        assert!(turns[0].formatted.contains("screen.png (/tmp/att/att-1.png)"));
+    }
+}

@@ -1,0 +1,18 @@
+--- a/src/lib/components/orchestrator/LinearIssuesPane.svelte
++++ b/src/lib/components/orchestrator/LinearIssuesPane.svelte
+@@ -463,6 +463,15 @@
+     padding: 4px 6px 6px;
+   }
+ 
++  .lin-body::-webkit-scrollbar {
++    width: 6px;
++  }
++
++  .lin-body::-webkit-scrollbar-thumb {
++    background: rgba(255, 255, 255, 0.12);
++    border-radius: 999px;
++  }
++
+   .lin-loading {
+     display: flex;
+     justify-content: center;

@@ -1,0 +1,36 @@
+[package]
+name = "roger-backend"
+version = "0.1.0-alpha.1"
+edition = "2021"
+license = "MIT"
+default-run = "roger-backend"
+
+[[bin]]
+name = "roger-backend"
+path = "src/main.rs"
+
+[[bin]]
+name = "roger-mock-acp"
+path = "src/bin/roger-mock-acp.rs"
+
+[dependencies]
+axum = { version = "0.8", features = ["multipart", "ws"] }
+tokio = { version = "1", features = ["full"] }
+tower-http = { version = "0.6", features = ["cors"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rusqlite = { version = "0.34", features = ["bundled"] }
+futures-util = "0.3"
+tokio-stream = { version = "0.1", features = ["sync"] }
+uuid = { version = "=1.16.0", features = ["v4"] }
+chrono = { version = "0.4", features = ["serde"] }
+dirs = "6"
+base64 = "0.22"
+ring = "0.17"
+libc = "0.2"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
+# `client` is only what makes rmcp expose its `transport::auth` module.
+rmcp = { version = "3.17", default-features = false, features = ["auth", "client", "reqwest"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }
