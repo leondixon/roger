@@ -22,6 +22,7 @@ export function artifactKindTone(kind: OrchArtifactKind): BadgeTone {
     case 'mermaid':
       return 'accent';
     case 'image':
+    case 'video':
     case 'script':
       return 'success';
     case 'diff':
@@ -49,6 +50,8 @@ export function artifactKindLabel(kind: OrchArtifactKind): string {
       return 'Script';
     case 'image':
       return 'Screenshot';
+    case 'video':
+      return 'Video';
     case 'diff':
       return 'Diff';
     case 'review_guide':
@@ -73,6 +76,8 @@ export function artifactKindIcon(kind: OrchArtifactKind) {
       return Terminal;
     case 'image':
       return ImageIcon;
+    case 'video':
+      return Film;
     case 'diff':
       return GitCompare;
     case 'review_guide':

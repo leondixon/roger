@@ -1684,7 +1684,7 @@
       {/if}
     {:else if effectiveArtifact}
       {#if activeVideoSrc}
-        {#key effectiveArtifact.id}
+        {#key `${effectiveArtifact.id}:${activeVideoSrc}`}
           <VideoArtifactView src={activeVideoSrc} title={effectiveArtifact.title} />
         {/key}
       {:else if effectiveArtifact.kind === 'image'}

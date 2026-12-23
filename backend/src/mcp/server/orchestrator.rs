@@ -54,13 +54,13 @@ pub struct OrchestratorMcpQuery {
 fn artifact_schema() -> Value {
     json!({
         "type": "array",
-        "description": "Optional list of structured artifacts (spec, doc, design, mockup, mermaid, script, image, diff, review_guide, url).",
+        "description": "Optional list of structured artifacts (spec, doc, design, mockup, mermaid, script, image, video, diff, review_guide, url).",
         "items": {
             "type": "object",
             "properties": {
                 "kind": {
                     "type": "string",
-                    "enum": ["spec", "doc", "design", "mockup", "mermaid", "script", "image", "diff", "review_guide", "url"]
+                    "enum": ["spec", "doc", "design", "mockup", "mermaid", "script", "image", "video", "diff", "review_guide", "url"]
                 },
                 "title": { "type": "string" },
                 "path": { "type": "string" },
@@ -382,7 +382,7 @@ pub fn orchestrator_tools() -> Vec<ToolDef> {
         ),
         ToolDef::new(
             "task_publish_artifact",
-            "Publish or update a structured artifact (spec, doc, design, mockup, mermaid, script, image, diff, review_guide, url) on a task. Pass artifact_id to publish a new revision in-place.",
+            "Publish or update a structured artifact (spec, doc, design, mockup, mermaid, script, image, video, diff, review_guide, url) on a task. Pass artifact_id to publish a new revision in-place.",
             json!({
                 "type": "object",
                 "properties": {
@@ -391,7 +391,7 @@ pub fn orchestrator_tools() -> Vec<ToolDef> {
                     "decision_id": { "type": "string" },
                     "kind": {
                         "type": "string",
-                        "enum": ["spec", "doc", "design", "mockup", "mermaid", "script", "image", "diff", "review_guide", "url"]
+                        "enum": ["spec", "doc", "design", "mockup", "mermaid", "script", "image", "video", "diff", "review_guide", "url"]
                     },
                     "title": { "type": "string" },
                     "path": { "type": "string" },
@@ -579,7 +579,7 @@ pub fn task_worker_tools() -> Vec<ToolDef> {
         ),
         ToolDef::new(
             "task_publish_artifact",
-            "Publish or update a structured artifact (spec, doc, design, mockup, mermaid, script, image, diff, review_guide, url) on this task. Pass artifact_id to publish a new revision in-place. task_id defaults to the caller's task.",
+            "Publish or update a structured artifact (spec, doc, design, mockup, mermaid, script, image, video, diff, review_guide, url) on this task. Pass artifact_id to publish a new revision in-place. task_id defaults to the caller's task.",
             json!({
                 "type": "object",
                 "properties": {
@@ -588,7 +588,7 @@ pub fn task_worker_tools() -> Vec<ToolDef> {
                     "decision_id": { "type": "string" },
                     "kind": {
                         "type": "string",
-                        "enum": ["spec", "doc", "design", "mockup", "mermaid", "script", "image", "diff", "review_guide", "url"]
+                        "enum": ["spec", "doc", "design", "mockup", "mermaid", "script", "image", "video", "diff", "review_guide", "url"]
                     },
                     "title": { "type": "string" },
                     "path": { "type": "string" },

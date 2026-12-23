@@ -32,7 +32,8 @@ const KIND_EXTENSIONS: Record<OrchArtifactKind, string> = {
   script: 'sh',
   diff: 'diff',
   url: 'txt',
-  image: 'png'
+  image: 'png',
+  video: 'mp4'
 };
 
 const DATA_URL_EXTENSIONS: Record<string, string> = {
@@ -48,8 +49,30 @@ const DATA_URL_EXTENSIONS: Record<string, string> = {
 
 const MAX_SLUG_CHARS = 80;
 
+export function normalizeLocalFilePath(path: string | null | undefined): string | null {
+  const trimmed = path?.trim() ?? '';
+  if (!trimmed) return null;
+  if (/^file:\/\//i.test(trimmed)) {
+    const rest = trimmed.slice('file://'.length);
+    const stripped = rest.startsWith('localhost/') ? rest.slice('localhost'.length) : rest;
+    if (!stripped.startsWith('/')) return null;
+    try {
+      return decodeURIComponent(stripped);
+    } catch {
+      return stripped;
+    }
+  }
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed)) return null;
+  return trimmed;
+}
+
+export function isLocalFilePath(path: string | null | undefined): boolean {
+  return normalizeLocalFilePath(path) !== null;
+}
+
 function basename(path: string): string {
-  return path.trim().split(/[\\/]/).filter(Boolean).pop() ?? '';
+  const resolved = normalizeLocalFilePath(path) ?? path.trim();
+  return resolved.split(/[\\/]/).filter(Boolean).pop() ?? '';
 }
 
 export function fileExtension(path: string | null | undefined): string {
@@ -72,13 +95,17 @@ export function slugifyTitle(title: string): string {
 export function artifactSaveSource(artifact: SavableArtifact): ArtifactSaveSource | null {
   const content = artifact.content?.trim() ?? '';
   const path = artifact.path?.trim() ?? '';
-  if (artifact.kind === 'url') return path || content ? 'link' : null;
-  if (artifact.kind === 'image') {
+  const localMedia = isLocalFilePath(path) && MEDIA_EXTENSIONS.has(fileExtension(path));
+  if (artifact.kind === 'url') {
+    if (localMedia) return 'file';
+    return path || content ? 'link' : null;
+  }
+  if (artifact.kind === 'image' || artifact.kind === 'video') {
     if (content.startsWith('data:')) return 'data';
     if (/^https?:\/\//.test(content)) return null;
     return path ? 'file' : null;
   }
-  if (content && !MEDIA_EXTENSIONS.has(fileExtension(path))) return 'content';
+  if (content && !localMedia) return 'content';
   return path ? 'file' : null;
 }
 
@@ -96,7 +123,7 @@ export function artifactSaveFilename(artifact: SavableArtifact): string {
 
   if (source === 'data') {
     const mime = /^\s*data:([^;,]+)/.exec(artifact.content ?? '')?.[1] ?? '';
-    return `${stem}.${DATA_URL_EXTENSIONS[mime] ?? KIND_EXTENSIONS.image}`;
+    return `${stem}.${DATA_URL_EXTENSIONS[mime] ?? KIND_EXTENSIONS[artifact.kind]}`;
   }
   const keepTitleExtension = source === 'content' && TEXT_EXTENSIONS.has(titleExtension);
   return `${stem}.${keepTitleExtension ? titleExtension : KIND_EXTENSIONS[artifact.kind]}`;

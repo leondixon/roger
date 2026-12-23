@@ -3,14 +3,17 @@
 
 use std::path::{Path, PathBuf};
 
-use super::routes::{resolve_safe_artifact_file_path, MAX_ARTIFACT_DOWNLOAD_BYTES};
+use super::routes::{
+    local_artifact_file_path, resolve_safe_artifact_file_path, MAX_ARTIFACT_DOWNLOAD_BYTES,
+};
 use super::store;
 use super::types::{OrchArtifact, OrchTask};
 use crate::db::Database;
 use crate::workspace::markdown_files;
 
 fn copy_path(db: &Database, artifact_id: &str, registered: &str) -> Option<PathBuf> {
-    let name = Path::new(registered.trim()).file_name()?;
+    let normalized = local_artifact_file_path(registered)?;
+    let name = Path::new(&normalized).file_name()?;
     Some(db.artifact_media_dir.join(artifact_id).join(name))
 }
 
@@ -22,7 +25,10 @@ pub fn existing(db: &Database, artifact: &OrchArtifact) -> Option<PathBuf> {
 /// not be the one the thread published.
 pub fn outlives_worktree(task: &OrchTask, registered: &str) -> bool {
     let worktree = task.worktree_path.as_deref().map(str::trim).unwrap_or_default();
-    Path::new(registered.trim()).is_relative()
+    let Some(normalized) = local_artifact_file_path(registered) else {
+        return false;
+    };
+    Path::new(&normalized).is_relative()
         && !worktree.is_empty()
         && !Path::new(worktree).is_dir()
 }
@@ -32,16 +38,19 @@ pub fn capture(db: &Database, artifact: &OrchArtifact) -> Result<(), String> {
     let Some(registered) = artifact.path.as_deref() else {
         return Ok(());
     };
-    let Some(target) = copy_path(db, &artifact.id, registered) else {
+    let Some(normalized) = local_artifact_file_path(registered) else {
         return Ok(());
     };
-    let base = if Path::new(registered).is_absolute() {
+    let Some(target) = copy_path(db, &artifact.id, &normalized) else {
+        return Ok(());
+    };
+    let base = if Path::new(&normalized).is_absolute() {
         db.artifact_media_dir.clone()
     } else {
         let Some(task) = store::get_task(db, &artifact.task_id)? else {
             return Ok(());
         };
-        if outlives_worktree(&task, registered) && existing(db, artifact).is_some() {
+        if outlives_worktree(&task, &normalized) && existing(db, artifact).is_some() {
             return Ok(());
         }
         match task_dir(db, &task)? {
@@ -49,7 +58,7 @@ pub fn capture(db: &Database, artifact: &OrchArtifact) -> Result<(), String> {
             None => return Ok(()),
         }
     };
-    let Ok((source, _)) = resolve_safe_artifact_file_path(&base, registered) else {
+    let Ok((source, _)) = resolve_safe_artifact_file_path(&base, &normalized) else {
         return Ok(());
     };
     // The resolver only checks this for files outside the thread's folder.
