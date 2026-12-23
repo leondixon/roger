@@ -1339,3 +1339,37 @@ summary:focus-visible,
 [data-idle-paused~="after"]::after {
   animation-play-state: paused !important;
 }
+
+.orch-canvas[data-plain] {
+  background: var(--bg-chat) !important;
+}
+
+.orch-canvas[data-plain] *:not(.ui-spinner, .spin-icon, .insp-spin, .cg-spin, .lin-spin, .orch-update-spin),
+.orch-canvas[data-plain] *::before,
+.orch-canvas[data-plain] *::after {
+  animation: none !important;
+}
+
+.orch-canvas[data-plain]
+  :is(
+    .net-dot-grid,
+    .edge-glow,
+    .edge-pulse,
+    .node-heat-glow,
+    .hub-heat-halo,
+    .hub-impact-halo,
+    .orbit-rings-svg,
+    .orbit-trail,
+    .dispatch-ripple,
+    .forge-rig
+  ) {
+  display: none !important;
+}
+
+.orch-canvas[data-plain] :is(.roger-hub, .crew-bot, .port-dot, .legend-line) {
+  box-shadow: none !important;
+}
+
+.orch-canvas[data-plain] .dock-crew-badge svg {
+  filter: none !important;
+}

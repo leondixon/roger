@@ -29,6 +29,7 @@
   import { buildOrbitWorld, selectOrbitTasks, signsByTask } from '../orbit25/world';
   import { formatCompactTaskModelLabel } from '../models';
   import { ms } from '../motion';
+  import { loadPlainView, savePlainView } from '../plainView';
   import {
     CREW_BOT_DEFS,
     resolveCrewIdentities,
@@ -228,6 +229,13 @@
   let lastCanvasMode: OrchestratorCanvasMode | null = null;
   const isOrbit25 = $derived(isOrbit25ViewMode(canvasViewMode));
   const isOrbitLight = $derived(canvasViewMode === 'orbit25light');
+  let isPlain = $state(loadPlainView());
+
+  function togglePlain() {
+    isPlain = !isPlain;
+    savePlainView(isPlain);
+  }
+
   const deckCards = $derived(orchestratorStore.deckCards);
   const isCanvasShown = $derived(isOrbit25 || deckCards.length === 0);
   const isNetworkCanvasActive = $derived(
@@ -1394,6 +1402,7 @@
   <RogerOrbit25
     world={orbitWorld}
     isQuiet={isOrbitLight}
+    {isPlain}
     identities={crewIdentities}
     forging={isDispatching}
     hasReply={replyCardKey !== null}
@@ -1424,6 +1433,7 @@
   class:orbit25-active={isOrbit25}
   class:orbit-light={isOrbitLight}
   class:file-dragging={dragOver}
+  data-plain={isPlain ? '' : undefined}
   aria-label="Orchestrator"
   use:trackFileDrag={(over) => (dragOver = over)}
   ondragover={(e) => e.preventDefault()}
@@ -1500,6 +1510,8 @@
         onOpenSettings={() => (store.settingsOpen = true)}
         {orbit25}
         toolbarHidden={isDeckShown}
+        {isPlain}
+        onTogglePlain={togglePlain}
         onViewModeChange={(mode) => (canvasViewMode = mode)}
       />
       {#if isDeckShown}
