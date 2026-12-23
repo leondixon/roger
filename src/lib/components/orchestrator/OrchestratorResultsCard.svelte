@@ -7,6 +7,7 @@
   import { ArrowLeft, Columns2, Maximize2 } from 'lucide-svelte';
   import { api } from '../../api';
   import { formatCompactTaskModelLabel } from '../../models';
+  import { listThreadFiles } from '../../orchestratorArtifacts';
   import {
     buttonName,
     continueLabel,
@@ -24,12 +25,13 @@
     orchestratorStore,
     type OrchestratorInspectorTarget
   } from '../../stores/orchestrator.svelte';
-  import type { OrchDecision, OrchTask } from '../../types';
+  import type { OrchArtifact, OrchDecision, OrchTask } from '../../types';
   import IssueLinkedText from '../IssueLinkedText.svelte';
   import MessageMarkdown from '../message/MessageMarkdown.svelte';
   import { Badge, Button, ConfirmBar, IconButton, Spinner } from '../ui';
   import OrchestratorFollowupInput from './OrchestratorFollowupInput.svelte';
   import { provideFileThread } from './fileThread';
+  import { artifactDisplayIcon, artifactKindLabel } from './helpers';
 
   interface Props {
     decision: OrchDecision;
@@ -82,6 +84,7 @@
   );
   const pair = $derived(comparing && picked.length === 2 ? picked : null);
   const parentWorking = $derived(task.status === 'running');
+  const parentFiles = $derived(threadFiles(task.id));
   const locked = $derived(busyAction !== null || parentWorking);
 
   $effect(() => {
@@ -102,6 +105,10 @@
 
   function resultArtifact(sub: OrchTask) {
     return pickResultArtifact(orchestratorStore.artifactsByTask[sub.id] ?? []);
+  }
+
+  function threadFiles(id: string) {
+    return listThreadFiles(orchestratorStore.artifactsByTask[id] ?? []);
   }
 
   function toggle(sub: OrchTask) {
@@ -229,6 +236,25 @@
   }
 </script>
 
+{#snippet files(artifacts: OrchArtifact[], label: string)}
+  <ul class="files" aria-label={label}>
+    {#each artifacts as artifact (artifact.id)}
+      {@const Icon = artifactDisplayIcon(artifact)}
+      <li>
+        <button
+          type="button"
+          class="file"
+          title={`${artifactKindLabel(artifact.kind)}: ${artifact.title}`}
+          onclick={() => onExpandArtifact({ kind: 'artifact', artifactId: artifact.id })}
+        >
+          <Icon size={12} aria-hidden="true" />
+          <span>{artifact.title}</span>
+        </button>
+      </li>
+    {/each}
+  </ul>
+{/snippet}
+
 {#snippet still(sub: OrchTask)}
   {@const artifact = resultArtifact(sub)}
   {#if artifact && (isPage(artifact) || isPicture(artifact)) && !noPicture[artifact.id]}
@@ -284,17 +310,27 @@
     {#if pair}
       <div class="pair">
         {#each pair as sub (sub.id)}
+          {@const made = threadFiles(sub.id)}
           <section class="tile" aria-label={names[sub.id]}>
             <div class="live">{@render live(sub)}</div>
             <div class="tile-text">
               <h3 class="tile-name">{names[sub.id]}</h3>
               <p class="tile-detail"><IssueLinkedText text={describeSub(sub)} status /></p>
             </div>
+            {#if made.length > 0}
+              {@render files(made, `Files from ${names[sub.id]}`)}
+            {/if}
           </section>
         {/each}
       </div>
     {:else}
       <h2 class="card-title">{decision.title || task.title}</h2>
+      {#if parentFiles.length > 0}
+        <section class="parent-files">
+          <h3 class="files-heading">From this thread</h3>
+          {@render files(parentFiles, 'Files from this thread')}
+        </section>
+      {/if}
       {#if decision.summary.trim()}
         <div class="comparison">
           <MessageMarkdown content={decision.summary} messageId={`results-${decision.id}`} />
@@ -308,6 +344,7 @@
           {@const state = subthreadState(sub)}
           {@const isPicked = picked.some((s) => s.id === sub.id)}
           {@const model = formatCompactTaskModelLabel(sub.model, store.providerModels)}
+          {@const made = threadFiles(sub.id)}
           <li class="tile" class:picked={isPicked} class:pickable={state === 'ready'}>
             <svelte:element this={state === 'ready' ? 'label' : 'div'} class="tile-main">
               <span class="picture" class:dimmed={state !== 'ready'}>
@@ -344,6 +381,10 @@
                   Remove
                 </button>
               </span>
+            {/if}
+
+            {#if made.length > 0}
+              {@render files(made, `Files from ${names[sub.id]}`)}
             {/if}
 
             <span class="tile-tag">
@@ -699,6 +740,89 @@
   .tile-links button:focus-visible {
     outline: 2px solid var(--focus-ring);
     outline-offset: 2px;
+  }
+
+  .parent-files {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 10px;
+  }
+
+  .files-heading {
+    margin: 0;
+    color: var(--text-muted);
+    font-size: var(--text-xs);
+    font-weight: 600;
+  }
+
+  .files {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    margin: 0;
+    padding: 5px;
+    border-top: 1px solid var(--border-subtle);
+    list-style: none;
+  }
+
+  .files li {
+    min-width: 0;
+  }
+
+  .file {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    width: 100%;
+    padding: 4px 6px;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: none;
+    color: var(--text-secondary);
+    font: inherit;
+    font-size: var(--text-xs);
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .file :global(svg) {
+    flex: 0 0 auto;
+  }
+
+  .file span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .file:hover {
+    background: var(--bg-selected);
+    color: var(--text-strong);
+  }
+
+  .file:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: -2px;
+  }
+
+  .parent-files .files {
+    flex-direction: row;
+    flex-wrap: wrap;
+    gap: 6px;
+    min-width: 0;
+    padding: 0;
+    border: 0;
+  }
+
+  .parent-files .file {
+    border: 1px solid var(--border-medium);
+    background: var(--bg-elevated);
+    color: var(--text-strong);
+  }
+
+  .parent-files .file:hover {
+    background: var(--bg-selected);
   }
 
   .tile-tag {

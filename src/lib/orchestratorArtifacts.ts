@@ -135,6 +135,13 @@ export function groupArtifactVersions(
   return [...groups.values()];
 }
 
+export function listThreadFiles(artifacts: readonly OrchArtifact[]): OrchArtifact[] {
+  const rank = (a: OrchArtifact) => ARTIFACT_PRIORITY.indexOf(a.kind);
+  return groupArtifactVersions(artifacts)
+    .map((group) => group.latest)
+    .sort((a, b) => rank(a) - rank(b) || a.created_at.localeCompare(b.created_at));
+}
+
 export function pickPreferredArtifact(artifacts: readonly OrchArtifact[]): OrchArtifact | null {
   if (artifacts.length === 0) return null;
   for (const kind of ARTIFACT_PRIORITY) {

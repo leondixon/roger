@@ -3,7 +3,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { GlobalRegistrator } from '@happy-dom/global-registrator';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
-import type { OrchDecision, OrchTask, OrchTaskStatus } from '../src/lib/types';
+import type {
+  OrchArtifact,
+  OrchArtifactKind,
+  OrchDecision,
+  OrchTask,
+  OrchTaskStatus
+} from '../src/lib/types';
 import { svelteClient } from './fixtures/svelteClient';
 
 const outdir = mkdtempSync(join(tmpdir(), 'results-deck-'));
@@ -66,6 +72,26 @@ function decision(id: string, taskId: string, kind: OrchDecision['kind']): OrchD
   };
 }
 
+function artifact(
+  id: string,
+  taskId: string,
+  kind: OrchArtifactKind,
+  title: string,
+  minute: number
+): OrchArtifact {
+  return {
+    id,
+    task_id: taskId,
+    decision_id: null,
+    kind,
+    title,
+    path: null,
+    content: '',
+    metadata: {},
+    created_at: `2026-12-23T18:${String(minute).padStart(2, '0')}:00Z`
+  };
+}
+
 const button = (label: string) => {
   const found = [...document.querySelectorAll('button')].find((b) =>
     b.textContent?.replace(/\s+/g, ' ').trim().startsWith(label)
@@ -118,6 +144,45 @@ describe('the deck for a parent thread', () => {
     expect(document.querySelector('.ask-from')?.textContent?.replace(/\s+/g, ' ').trim()).toBe(
       'Orbit view mocks A. Solar needs you · 1 of 2'
     );
+  });
+
+  test('lists every file under the thread that made it and opens the one clicked', () => {
+    const { orchestratorStore } = fixture;
+    orchestratorStore.tasks = [
+      task('parent', 'needs_decision', { title: 'Stats mocks' }),
+      sub('a', 'Mock A. Tabs', 'completed'),
+      sub('b', 'Mock B. Duel', 'completed')
+    ];
+    orchestratorStore.decisions = [decision('results', 'parent', 'results')];
+    orchestratorStore.artifacts = [
+      artifact('demo', 'parent', 'mockup', 'Combined demo', 9),
+      artifact('shot', 'a', 'image', 'Overview shot', 3),
+      artifact('page-v1', 'a', 'mockup', 'Tabs page', 1),
+      artifact('page-v2', 'a', 'mockup', 'Tabs page v2', 2),
+      artifact('notes', 'b', 'doc', 'Duel notes', 4)
+    ];
+    const opened: string[] = [];
+    deck = fixture.mount(fixture.Deck, {
+      target: document.body,
+      props: {
+        onExpandArtifact: (target) => {
+          if (target?.kind === 'artifact') opened.push(target.artifactId);
+        }
+      }
+    });
+    fixture.flushSync();
+
+    const listed = (label: string) =>
+      [...document.querySelectorAll(`[aria-label="${label}"] button`)].map((b) =>
+        b.textContent?.trim()
+      );
+    expect(listed('Files from this thread')).toEqual(['Combined demo']);
+    expect(listed('Files from A. Tabs')).toEqual(['Tabs page v2', 'Overview shot']);
+    expect(listed('Files from B. Duel')).toEqual(['Duel notes']);
+
+    button('Combined demo').click();
+    button('Duel notes').click();
+    expect(opened).toEqual(['demo', 'notes']);
   });
 
   test('continues with what is ticked and names the thread it closed, not the next card', async () => {
