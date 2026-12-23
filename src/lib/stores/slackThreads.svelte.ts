@@ -103,8 +103,12 @@ class SlackThreadsStore {
   private lastBackgroundAt = 0;
   private pausedUntil = 0;
 
+  get wantsInlinePanel(): boolean {
+    return !this.paneCollapsed && !this.held;
+  }
+
   get isOpen(): boolean {
-    return this.inline ? !this.paneCollapsed && !this.held : this.drawerOpen;
+    return this.inline ? this.wantsInlinePanel : this.drawerOpen;
   }
 
   show() {

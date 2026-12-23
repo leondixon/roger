@@ -51,12 +51,15 @@
     computeCardDeckStagePadding,
     computeSlackPanelLayout,
     computeThreadsDockLayout,
+    computeThreadsDockMaxHeight,
     describeMergePill,
     formatThreadAge,
     hasSidePaneRoom,
     selectRecentEndedThreads,
     selectThreadsHudState,
     SLACK_PANEL_WIDTH,
+    SLACK_PANEL_MIN_CANVAS_WIDTH,
+    THREADS_DOCK_LIFTED_BOTTOM,
     THREADS_DOCK_EDGE_INSET,
     THREADS_DOCK_MAX_WIDTH
   } from '../orchestratorThreadsHud';
@@ -399,9 +402,21 @@
       canvasHeight,
       dockReach:
         isDockPanelOpen && !isNarrowOverlayOpen
-          ? dockHeight + (isDockLifted ? 88 : THREADS_DOCK_EDGE_INSET)
+          ? dockHeight + (isDockLifted ? THREADS_DOCK_LIFTED_BOTTOM : THREADS_DOCK_EDGE_INSET)
           : threadsPillReach,
       launcherReach: launcherHeight
+    })
+  );
+  const dockMaxHeight = $derived(
+    computeThreadsDockMaxHeight({
+      canvasHeight,
+      lifted: isDockLifted,
+      slack:
+        !slackConfigured || isNarrowOverlayOpen
+          ? 'none'
+          : slackThreadsStore.wantsInlinePanel && canvasWidth >= SLACK_PANEL_MIN_CANVAS_WIDTH
+            ? 'panel'
+            : 'pill'
     })
   );
   const slackInlineOpen = $derived(
@@ -1664,6 +1679,7 @@
       class:expanded={dockViewExpanded}
       class:overlay={isNarrowOverlayOpen}
       style:--threads-dock-width={`${activeDockWidth}px`}
+      style:max-height={canvasHeight > 0 ? `${dockMaxHeight}px` : undefined}
       aria-label="Background threads"
     >
       <ProviderUsageStrip
@@ -2384,7 +2400,6 @@
     bottom: 16px;
     width: var(--threads-dock-width, 264px);
     max-width: calc(100% - 32px);
-    max-height: min(380px, calc(100% - 96px));
     display: flex;
     flex-direction: column;
     border: none;
@@ -2402,7 +2417,6 @@
 
   .threads-dock.lifted {
     bottom: 88px;
-    max-height: min(360px, calc(100% - 148px));
   }
 
   .threads-dock.expanded,
@@ -2410,14 +2424,6 @@
     border: 1px solid var(--border-subtle);
     background: var(--bg-surface);
     box-shadow: var(--shadow-pop);
-  }
-
-  .threads-dock.expanded {
-    max-height: min(460px, calc(100% - 120px));
-  }
-
-  .threads-dock.expanded.lifted {
-    max-height: min(420px, calc(100% - 156px));
   }
 
   .threads-dock.overlay {
