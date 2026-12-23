@@ -1063,9 +1063,9 @@ pub(crate) fn build_worker_context_block(task: &OrchTask) -> String {
     lines.push("A mockup of Roger's own UI can be tried against a sandbox; when the user presses Try it live, `window.roger` exists with `api` and `ws` (the clients in src/lib/api.ts and src/lib/ws.ts); `await window.roger.ready` first; use built-in fake data when `window.roger` is undefined; inline all scripts, styles, images and fonts.".to_string());
     lines.push("When a user approves a Decision Card while adding substantial new visual, UX, or design ideas in their guidance (for example, a new animation concept or visual variant), prototype and confirm the new visual idea in this same thread via `task_request_decision` (with an updated `mockup` or visual artifact) before jumping straight into unreviewed code changes — unless they explicitly say to skip prototyping and build immediately.".to_string());
     lines.push("For `mermaid` diagrams rendered in Cards: prefer `flowchart TD` (or `LR` only for <=5 linear stages), max 2 subgraph levels, concise labels (<=5 words; put longer explanations in a companion `spec`/`doc`), and <=16 nodes per diagram.".to_string());
-    if let Some(contract) = build_teams::contract(&task.model) {
+    if task.parent_task_id.is_none() {
         lines.push(String::new());
-        lines.push(contract);
+        lines.push(build_teams::parallel_guidance(&task.agent_id, &task.model));
     }
     lines.join("\n")
 }

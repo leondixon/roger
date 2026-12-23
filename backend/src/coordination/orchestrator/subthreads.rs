@@ -100,6 +100,15 @@ fn publish_results(state: &AppState, decision: OrchDecision, task_title: String)
 
 /// why: Refuses before anything is created, so a bad request leaves nothing behind.
 pub fn check_can_add(db: &Database, parent: &OrchTask, count: usize) -> Result<(), String> {
+    check_can_add_with_limit(db, parent, count, Some(MAX_SUBTHREADS))
+}
+
+fn check_can_add_with_limit(
+    db: &Database,
+    parent: &OrchTask,
+    count: usize,
+    limit: Option<usize>,
+) -> Result<(), String> {
     if parent.parent_task_id.is_some() {
         return Err("A sub-thread can't start sub-threads of its own".to_string());
     }
@@ -113,11 +122,13 @@ pub fn check_can_add(db: &Database, parent: &OrchTask, count: usize) -> Result<(
     if build_teams::has_writers(&open) {
         return Err(build_teams::WRITERS_WORKING.to_string());
     }
-    let open = open.len();
-    if open + count > MAX_SUBTHREADS {
-        return Err(format!(
-            "A thread can have at most {MAX_SUBTHREADS} sub-threads at a time ({open} open, {count} requested)"
-        ));
+    if let Some(max) = limit {
+        let open = open.len();
+        if open + count > max {
+            return Err(format!(
+                "A thread can have at most {max} sub-threads at a time ({open} open, {count} requested)"
+            ));
+        }
     }
     check_project_folder(db, parent.project_id.as_deref())
 }
@@ -141,7 +152,16 @@ pub async fn spawn_subthreads(
 ) -> Result<Vec<OrchTask>, String> {
     let mut parent = store::get_task(&state.db, parent_id)?
         .ok_or_else(|| format!("Task '{parent_id}' not found"))?;
-    check_can_add(&state.db, &parent, specs.len())?;
+    let is_writers = !specs.is_empty()
+        && specs
+            .iter()
+            .all(|spec| build_teams::is_writer_class(spec.task_class.as_deref()));
+    check_can_add_with_limit(
+        &state.db,
+        &parent,
+        specs.len(),
+        (!is_writers).then_some(MAX_SUBTHREADS),
+    )?;
     if !state.orchestrator.is_task_active(parent_id).await {
         if let Some(promoted) = ensure_task_worktree(state, &parent).await? {
             parent = promoted;
