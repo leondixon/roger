@@ -36,6 +36,7 @@
     onOpenAllArtifacts: (taskId: string) => void;
     onOpenLogs: (taskId: string) => void;
     onFlagWrongModel?: (task: OrchTask) => void;
+    onCompareWideChange?: (wide: boolean) => void;
     onPutAway?: () => void;
   }
 
@@ -48,6 +49,7 @@
     onOpenAllArtifacts,
     onOpenLogs,
     onFlagWrongModel,
+    onCompareWideChange,
     onPutAway
   }: Props = $props();
 
@@ -119,6 +121,10 @@
     }
   });
 
+  $effect(() => {
+    onCompareWideChange?.(compareWideCard);
+  });
+
   const ask = $derived(activeCard && 'ask' in activeCard ? (activeCard.ask ?? null) : null);
 
   function subthreadName(parentId: string, task: OrchTask): string {
@@ -164,6 +170,23 @@
     if (activeCard.kind === 'review') return activeCard.task.title;
     if (activeCard.kind === 'mcp_setup') return `MCP setup: ${setupName(activeCard.setup)}`;
     return activeCard.task?.title ?? deckCardLabel(activeCard);
+  }
+
+  export function isActiveCardPendingPlan(): boolean {
+    return (
+      activeCard?.kind === 'decision' &&
+      activeCard.decision.kind === 'plan' &&
+      activeCard.decision.status === 'pending'
+    );
+  }
+
+  export function openPlanSideChat(
+    text: string,
+    sectionHeading?: string | null
+  ): boolean {
+    if (!isActiveCardPendingPlan() || !decisionCardRef) return false;
+    decisionCardRef.openSideChat(text, sectionHeading);
+    return true;
   }
 
   export function quoteIntoActiveCard(

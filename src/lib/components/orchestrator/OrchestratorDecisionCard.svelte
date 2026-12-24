@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { untrack, onDestroy } from 'svelte';
+  import { untrack, onDestroy, tick } from 'svelte';
   import {
     ArrowLeft,
     ArrowRight,
@@ -84,6 +84,14 @@
     type PlanDraft,
     type PlanReplyState
   } from '../../orchestratorPlanReplies';
+  import {
+    activeEditCount,
+    deriveSideChatTabTitle,
+    firstEditSectionHeading,
+    resolveEffectivePlanState,
+    sideChatHighlightQuote,
+    unmergedSideChatsForDecision
+  } from '../../orchestratorPlanSideChats';
   import { store } from '../../stores/app.svelte';
   import { HoldRequest } from '../../stores/holdRequest.svelte';
   import {
@@ -97,6 +105,8 @@
     OrchDecision,
     OrchDecisionQuestion,
     OrchDecisionChatMessage,
+    OrchPlanSideChat,
+    OrchPlanSideChatEdit,
     OrchTask
   } from '../../types';
   import MessageMarkdown from '../message/MessageMarkdown.svelte';
@@ -109,6 +119,7 @@
   import OrchestratorFollowupInput from './OrchestratorFollowupInput.svelte';
   import OrchestratorPlanDocument from './OrchestratorPlanDocument.svelte';
   import PlanReplyPane from './PlanReplyPane.svelte';
+  import PlanSideChatPane from './PlanSideChatPane.svelte';
   import PlanTicketContext from './PlanTicketContext.svelte';
   import UnblockedStrip from './UnblockedStrip.svelte';
   import { provideFileThread } from './fileThread';
@@ -193,6 +204,9 @@
   let planDraft = $state('');
   let planEditSplit = $state(false);
   let savingPlan = $state(false);
+  let viewingBasePlan = $state(false);
+  let confirmUnmergedApprove = $state(false);
+  let mergingAllSideChats = $state(false);
 
   const threadArtifacts = $derived(
     task ? (orchestratorStore.artifactsByTask[task.id] ?? []) : []
@@ -213,8 +227,24 @@
   const effectiveArtifacts = $derived(curated.visible);
 
   const isPlan = $derived(isPlanDecision(decision));
-  const planQuestions = $derived(getPlanQuestions(decision));
-  const hasSubDecisions = $derived(isPlan && planQuestions.length > 0);
+  const sideChats = $derived(
+    isPlan ? orchestratorStore.sideChatsForDecision(decision.id) : []
+  );
+  const activeSideChatId = $derived(
+    orchestratorStore.activeSideChatByDecision[decision.id] ?? null
+  );
+  const activeSideChat = $derived(
+    sideChats.find((chat) => chat.id === activeSideChatId) ?? null
+  );
+  const sideChatOpen = $derived(
+    isPlan &&
+      Boolean(orchestratorStore.sideChatOpenByDecision[decision.id]) &&
+      Boolean(activeSideChat)
+  );
+  const unmergedSideChats = $derived(
+    isPlan ? unmergedSideChatsForDecision(orchestratorStore.planSideChats, decision.id) : []
+  );
+  const activeSideChatEditCount = $derived(activeEditCount(activeSideChat));
 
   const primaryPlanArtifact = $derived(
     isPlan ? pickPrimaryPlanArtifact(effectiveArtifacts) : null
@@ -227,6 +257,20 @@
   const currentPlanMarkdown = $derived(
     planDocumentText(primaryPlanArtifact, orchestratorStore.loadedPlanText)
   );
+  const effectivePlanState = $derived(
+    resolveEffectivePlanState({
+      canonicalMarkdown: currentPlanMarkdown,
+      canonicalQuestions: decision.questions ?? [],
+      sideChatOpen,
+      activeSideChat,
+      viewingBasePlan
+    })
+  );
+  const effectivePlanMarkdown = $derived(effectivePlanState.markdown);
+  const planQuestions = $derived(
+    getPlanQuestions({ ...decision, questions: effectivePlanState.questions })
+  );
+  const hasSubDecisions = $derived(isPlan && planQuestions.length > 0);
   const planRevision = $derived(
     primaryPlanArtifact
       ? findPlanRevisionContext(threadArtifacts, primaryPlanArtifact, taskDecisions)
@@ -239,7 +283,11 @@
     return orchestratorStore.loadedPlanText[prev.id] ?? null;
   });
   const isDocumentFirstPlan = $derived(
-    isPlan && Boolean(primaryPlanArtifact && currentPlanMarkdown.trim().length > 0)
+    isPlan &&
+      Boolean(
+        primaryPlanArtifact &&
+          (currentPlanMarkdown.trim().length > 0 || effectivePlanMarkdown.trim().length > 0)
+      )
   );
   const displayPlanVersion = $derived(
     Math.max(planRevision?.version ?? 1, primaryPlanArtifact?.version ?? 1)
@@ -247,6 +295,7 @@
   const planDraftDirty = $derived(editingPlan && planDraft !== currentPlanMarkdown);
 
   function startPlanEdit() {
+    orchestratorStore.closePlanSideChat(decision.id);
     planDraft = currentPlanMarkdown;
     planEditSplit = false;
     editingPlan = true;
@@ -286,7 +335,7 @@
   // Parsed & diffed Plan sections + question-to-section anchoring (available across all steps)
   const docDiff = $derived(
     isDocumentFirstPlan
-      ? diffPlanDocuments(previousPlanMarkdown, currentPlanMarkdown, {
+      ? diffPlanDocuments(previousPlanMarkdown, effectivePlanMarkdown, {
           headerTitle: decision.title
         })
       : null
@@ -375,6 +424,10 @@
     isPlan ? openPlanReplies(orchestratorStore.planReplies, decision.id) : []
   );
   const openReplyQuotes = $derived(openReplies.flatMap((r) => r.quotes));
+  const planHighlightQuotes = $derived.by(() => {
+    const scQuote = sideChatOpen ? sideChatHighlightQuote(activeSideChat) : null;
+    return scQuote ? [...openReplyQuotes, scQuote] : openReplyQuotes;
+  });
   const activeReply = $derived(
     openReplies.find((r) => r.id === orchestratorStore.planReplyView[decision.id]) ?? null
   );
@@ -435,7 +488,12 @@
       editingPlan = false;
       planDraft = '';
       planEditSplit = false;
+      viewingBasePlan = false;
+      confirmUnmergedApprove = false;
     });
+    if (isPlan) {
+      void orchestratorStore.loadPlanSideChats(id).catch(() => {});
+    }
     void api
       .listOrchestratorDecisionChat(id)
       .then((res) => {
@@ -485,7 +543,48 @@
 
   // Gracefully widen the card while side-by-side Plan comparison is open, restoring width when closed.
   $effect(() => {
-    onCompareWideChange?.(isPlanReadStep && comparingPlan && !activeReply);
+    if (unmergedSideChats.length === 0 && confirmUnmergedApprove) {
+      confirmUnmergedApprove = false;
+    }
+  });
+
+  let lastSideChatTabToken: string | null = null;
+  let lastSideChatEditKey: string | null = null;
+  $effect(() => {
+    if (!sideChatOpen || !activeSideChat) {
+      lastSideChatTabToken = null;
+      lastSideChatEditKey = null;
+      return;
+    }
+    const token = `${decision.id}:${activeSideChat.id}`;
+    const editKey = `${token}:${activeSideChat.edits.length}`;
+    if (token !== lastSideChatTabToken) {
+      lastSideChatTabToken = token;
+      lastSideChatEditKey = editKey;
+      const targetHeading = activeSideChat.section_heading;
+      const targetText = activeSideChat.highlight_text;
+      untrack(() => {
+        viewingBasePlan = false;
+        void jumpToSideChatPassage(targetHeading, targetText);
+      });
+      return;
+    }
+    if (editKey !== lastSideChatEditKey) {
+      const prevCount = Number(lastSideChatEditKey?.split(':').pop() ?? 0);
+      lastSideChatEditKey = editKey;
+      if (activeSideChat.edits.length > prevCount) {
+        const latestEdit = activeSideChat.edits[activeSideChat.edits.length - 1];
+        const targetHeading = firstEditSectionHeading(latestEdit, activeSideChat);
+        untrack(() => {
+          viewingBasePlan = false;
+          void jumpToSideChatPassage(targetHeading, null);
+        });
+      }
+    }
+  });
+
+  $effect(() => {
+    onCompareWideChange?.(sideChatOpen || (isPlanReadStep && comparingPlan && !activeReply));
   });
 
   $effect(() => {
@@ -788,7 +887,83 @@
 
   function openReply(replyId: string) {
     decisionChatOpen = false;
+    orchestratorStore.closePlanSideChat(decision.id);
     orchestratorStore.openPlanReply(decision.id, replyId);
+  }
+
+  async function jumpToSideChatPassage(
+    heading: string | null | undefined,
+    highlightText?: string | null
+  ) {
+    if (!isDocumentFirstPlan) return;
+    if (hasStepper && safeStepIndex !== 0) {
+      patchDraft({ stepIndex: 0 });
+      await tick();
+    }
+    requestAnimationFrame(() => {
+      void planDocRef?.scrollToHeading(heading, highlightText, true);
+    });
+  }
+
+  function toggleSideChats() {
+    if (sideChatOpen) {
+      orchestratorStore.closePlanSideChat(decision.id);
+      return;
+    }
+    const targetId = activeSideChatId ?? sideChats[sideChats.length - 1]?.id ?? null;
+    if (!targetId) return;
+    editingPlan = false;
+    decisionChatOpen = false;
+    orchestratorStore.closePlanReply(decision.id);
+    viewingBasePlan = false;
+    orchestratorStore.selectPlanSideChat(decision.id, targetId);
+  }
+
+  export function openSideChat(highlightText: string, sectionHeading?: string | null) {
+    const cleaned = highlightText.trim();
+    if (!isPlan || !cleaned) return;
+    editingPlan = false;
+    decisionChatOpen = false;
+    orchestratorStore.closePlanReply(decision.id);
+    viewingBasePlan = false;
+    if (hasStepper && safeStepIndex !== 0) {
+      patchDraft({ stepIndex: 0 });
+    }
+    void orchestratorStore
+      .createPlanSideChat(decision.id, {
+        highlight_text: cleaned,
+        section_heading: sectionHeading ?? null,
+        title: deriveSideChatTabTitle(cleaned)
+      })
+      .catch((err: unknown) => {
+        store.showErrorToast(err instanceof Error ? err.message : 'Failed to open side chat', {
+          autoFix: false
+        });
+      });
+  }
+
+  function handleSideChatLiveEdit(edit: OrchPlanSideChatEdit, updatedSideChat: OrchPlanSideChat) {
+    viewingBasePlan = false;
+    void jumpToSideChatPassage(firstEditSectionHeading(edit, updatedSideChat), null);
+  }
+
+  async function mergeAllAndApprove() {
+    if (mergingAllSideChats || busy) return;
+    mergingAllSideChats = true;
+    try {
+      const pending = unmergedSideChats.slice();
+      for (const tab of pending) {
+        await orchestratorStore.mergePlanSideChat(decision.id, tab.id);
+      }
+      confirmUnmergedApprove = false;
+      await submitPlan('approve', undefined, true);
+    } catch (err: unknown) {
+      store.showErrorToast(err instanceof Error ? err.message : 'Failed to merge side chats', {
+        autoFix: false
+      });
+    } finally {
+      mergingAllSideChats = false;
+    }
   }
 
   export function insertQuote(
@@ -869,8 +1044,17 @@
   }
 
   /** `updateRequest` asks for a new plan version even without a note, or while replies are open. */
-  async function submitPlan(action: 'approve' | 'revise', updateRequest?: string) {
+  async function submitPlan(
+    action: 'approve' | 'revise',
+    updateRequest?: string,
+    skipUnmergedGuard = false
+  ) {
     if (busy || anyFollowupUploading) return;
+    if (action === 'approve' && !skipUnmergedGuard && unmergedSideChats.length > 0) {
+      confirmUnmergedApprove = true;
+      return;
+    }
+    confirmUnmergedApprove = false;
     const payload = followupInputRef?.getPayload();
     const pendingAttachments = store.getPendingAttachments(followupDraftKey);
     const attachments = payload
@@ -1288,7 +1472,10 @@
           title={decisionChatOpen
             ? 'Return to decision options'
             : `Open full-card chat for ${activeChatScopeLabel}`}
-          onclick={() => (decisionChatOpen = !decisionChatOpen)}
+          onclick={() => {
+            orchestratorStore.closePlanSideChat(decision.id);
+            decisionChatOpen = !decisionChatOpen;
+          }}
         >
           <MessageSquare size={12} aria-hidden="true" />
           <span>Discuss</span>
@@ -1296,6 +1483,20 @@
             <span class="discuss-count">{activeScopeMessages.length}</span>
           {/if}
         </button>
+      {:else if sideChatOpen && activeSideChat && activeSideChatEditCount > 0}
+        <div class="branch-pill" role="status">
+          <span class="branch-dot" aria-hidden="true"></span>
+          <span>
+            Branch · {activeSideChatEditCount} live {activeSideChatEditCount === 1 ? 'edit' : 'edits'}
+          </span>
+          <button
+            type="button"
+            class="branch-toggle-btn"
+            onclick={() => (viewingBasePlan = !viewingBasePlan)}
+          >
+            {viewingBasePlan ? 'Back to branch' : 'View base'}
+          </button>
+        </div>
       {/if}
     </nav>
   {/if}
@@ -1378,6 +1579,8 @@
       onBack={() => (decisionChatOpen = false)}
     />
   {:else}
+  <div class="plan-split-layout" class:split-open={sideChatOpen && Boolean(activeSideChat)}>
+  <div class="plan-split-main">
   {#if task && isThreadUnblocked(task)}
     <UnblockedStrip
       {task}
@@ -1446,6 +1649,21 @@
         <div class="plan-doc-title-row">
           <h2 id={titleId} class="card-title selectable"><IssueLinkedText text={decision.title} /></h2>
           <div class="plan-doc-actions">
+            {#if sideChats.length > 0}
+              <button
+                type="button"
+                class="ghost-link-btn"
+                class:active-pill={sideChatOpen}
+                aria-pressed={sideChatOpen}
+                title={sideChatOpen ? 'Hide side chat panel' : 'Open side chat panel'}
+                onclick={toggleSideChats}
+              >
+                <MessageSquare size={11} aria-hidden="true" />
+                <span>
+                  {sideChats.length === 1 ? 'Side chat' : `Side chats (${sideChats.length})`}
+                </span>
+              </button>
+            {/if}
             {#if !editingPlan}
               <button
                 type="button"
@@ -1476,6 +1694,21 @@
             collapsedByDefault={displayPlanVersion >= 2}
             resetKey={`${decision.id}:${displayPlanVersion}`}
           />
+        {/if}
+        {#if !hasStepper && sideChatOpen && activeSideChat && activeSideChatEditCount > 0}
+          <div class="branch-pill inline" role="status">
+            <span class="branch-dot" aria-hidden="true"></span>
+            <span>
+              Branch · {activeSideChatEditCount} live {activeSideChatEditCount === 1 ? 'edit' : 'edits'}
+            </span>
+            <button
+              type="button"
+              class="branch-toggle-btn"
+              onclick={() => (viewingBasePlan = !viewingBasePlan)}
+            >
+              {viewingBasePlan ? 'Back to branch' : 'View base'}
+            </button>
+          </div>
         {/if}
         {#if decision.summary && decision.summary.trim()}
           {@render summaryBody()}
@@ -1561,7 +1794,7 @@
           bind:this={planDocRef}
           decisionId={decision.id}
           headerTitle={decision.title}
-          currentMarkdown={currentPlanMarkdown}
+          currentMarkdown={effectivePlanMarkdown}
           previousMarkdown={previousPlanMarkdown}
           {docDiff}
           revisionVersion={displayPlanVersion}
@@ -1573,7 +1806,7 @@
           intro={fromReplies}
           sectioned={true}
           suppressArtifactIds={planSuppressedArtifactIds}
-          highlightQuotes={openReplyQuotes}
+          highlightQuotes={planHighlightQuotes}
           onJumpToQuestion={hasStepper ? jumpToQuestionIndex : undefined}
           onInitialScrollHandled={() => {
             pendingScrollSectionId = null;
@@ -2015,6 +2248,41 @@
     <HoldBar {hold} />
   {/if}
 
+  {#if confirmUnmergedApprove && unmergedSideChats.length > 0}
+    <div class="unmerged-approve-bar" role="alertdialog" aria-label="Unmerged side-chat edits">
+      <span class="unmerged-approve-text">
+        {unmergedSideChats.length} side {unmergedSideChats.length === 1 ? 'chat has' : 'chats have'} unmerged edits
+      </span>
+      <div class="unmerged-approve-actions">
+        <Button
+          size="xs"
+          variant="ghost"
+          disabled={mergingAllSideChats || busy}
+          onclick={() => (confirmUnmergedApprove = false)}
+        >
+          Cancel
+        </Button>
+        <Button
+          size="xs"
+          variant="secondary"
+          disabled={mergingAllSideChats || busy}
+          onclick={() => void submitPlan('approve', undefined, true)}
+        >
+          Approve base plan
+        </Button>
+        <Button
+          size="xs"
+          variant="primary"
+          loading={mergingAllSideChats}
+          disabled={busy}
+          onclick={() => void mergeAllAndApprove()}
+        >
+          Merge all &amp; approve
+        </Button>
+      </div>
+    </div>
+  {/if}
+
   <footer class="card-foot">
     <div class="foot-group">
       <Button size="sm" variant="ghost" disabled={busy} onclick={() => void dismissSecondary()}>
@@ -2137,6 +2405,28 @@
       {/if}
     </div>
   </footer>
+  </div>
+  {#if sideChatOpen && activeSideChat}
+    <aside class="plan-side-chat" aria-label="Plan side chat">
+      <PlanSideChatPane
+        tabs={sideChats}
+        sideChat={activeSideChat}
+        taskModel={task?.model ?? null}
+        onSelectTab={(chatId) => {
+          viewingBasePlan = false;
+          orchestratorStore.selectPlanSideChat(decision.id, chatId);
+        }}
+        onClose={() => orchestratorStore.closePlanSideChat(decision.id)}
+        onJumpToHighlight={() =>
+          void jumpToSideChatPassage(activeSideChat.section_heading, activeSideChat.highlight_text)}
+        onLiveEdit={handleSideChatLiveEdit}
+        onMerged={() => {
+          viewingBasePlan = false;
+        }}
+      />
+    </aside>
+  {/if}
+  </div>
   {/if}
 </article>
 
@@ -3150,5 +3440,113 @@
 
   .card-kbd.on-primary {
     background: color-mix(in srgb, var(--text-on-accent) 18%, transparent);
+  }
+
+  .plan-split-layout {
+    display: flex;
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow: hidden;
+    container-type: inline-size;
+  }
+
+  .plan-split-main {
+    flex: 1 1 0;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+
+  .plan-side-chat {
+    width: clamp(350px, 38%, 450px);
+    flex: none;
+    border-left: 1px solid var(--border-subtle);
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+
+  .branch-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 3px 4px 3px 9px;
+    border: 1px solid var(--warning-border);
+    border-radius: 999px;
+    background: var(--warning-soft);
+    color: var(--text-primary);
+    font-size: 11px;
+    font-weight: 500;
+    white-space: nowrap;
+  }
+
+  .branch-pill.inline {
+    align-self: flex-start;
+  }
+
+  .branch-dot {
+    width: 6px;
+    height: 6px;
+    flex: none;
+    border-radius: 50%;
+    background: var(--roger-amber);
+  }
+
+  .branch-toggle-btn {
+    padding: 1px 7px;
+    border: 1px solid var(--border-subtle);
+    border-radius: 999px;
+    background: var(--bg-surface);
+    color: var(--text-primary);
+    font: inherit;
+    font-size: 11px;
+    font-weight: 500;
+    cursor: pointer;
+  }
+
+  .branch-toggle-btn:hover {
+    background: var(--bg-surface-hover);
+    color: var(--text-strong);
+  }
+
+  .branch-toggle-btn:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 1px;
+  }
+
+  .unmerged-approve-bar {
+    flex: 0 0 auto;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 9px 22px;
+    background: var(--warning-soft);
+    border-top: 1px solid var(--warning-border);
+  }
+
+  .unmerged-approve-text {
+    font-size: var(--text-xs);
+    font-weight: 500;
+    color: var(--text-primary);
+  }
+
+  .unmerged-approve-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  @container (max-width: 780px) {
+    .plan-split-layout.split-open .plan-split-main {
+      display: none;
+    }
+
+    .plan-split-layout.split-open .plan-side-chat {
+      width: 100%;
+      border-left: none;
+    }
   }
 </style>

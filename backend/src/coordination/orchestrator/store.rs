@@ -6,8 +6,8 @@ use super::types::{
     normalize_decision_kind, ConflictResolution, OrchActivitySummary, OrchArtifact, OrchArtifactAnnotation,
     OrchArtifactRevision, OrchDecision, OrchDecisionChatMessage, OrchDecisionOption,
     OrchDecisionQuestion, OrchEventRecord, OrchPlanChange, OrchPlanReply, OrchPlanReplyQuote,
-    OrchQueuedMessage, OrchRoutingFeedback, OrchSuggestedAction, OrchTask, OrchTaskMessage,
-    OrchTaskStatus,
+    OrchPlanSideChat, OrchPlanSideChatEdit, OrchQueuedMessage, OrchRoutingFeedback,
+    OrchSuggestedAction, OrchTask, OrchTaskMessage, OrchTaskStatus,
 };
 use crate::coordination::work::extract_linear_keys;
 use crate::db::Database;
@@ -29,6 +29,7 @@ const MAX_ANSWER_CHARS: usize = 8_000;
 const MAX_ARTIFACT_CONTENT_CHARS: usize = 512_000;
 const MAX_ANNOTATION_BODY_CHARS: usize = 4_000;
 pub(crate) const PLAN_REPLY_ID_PREFIX: &str = "oprep_";
+pub(crate) const PLAN_SIDE_CHAT_ID_PREFIX: &str = "pschat_";
 
 pub(crate) fn now_rfc3339() -> String {
     Utc::now().to_rfc3339_opts(SecondsFormat::Micros, true)
@@ -162,6 +163,30 @@ pub fn init_orchestrator_tables(conn: &Connection) -> Result<(), String> {
 
         CREATE INDEX IF NOT EXISTS idx_orch_plan_replies_task
             ON orch_plan_replies(task_id);
+
+        CREATE TABLE IF NOT EXISTS orch_plan_side_chats (
+            id TEXT PRIMARY KEY,
+            decision_id TEXT NOT NULL REFERENCES orch_decisions(id) ON DELETE CASCADE,
+            task_id TEXT NOT NULL REFERENCES orch_tasks(id) ON DELETE CASCADE,
+            title TEXT NOT NULL,
+            highlight_text TEXT NOT NULL,
+            section_heading TEXT,
+            status TEXT NOT NULL DEFAULT 'open',
+            model_override TEXT,
+            draft_spec_markdown TEXT,
+            draft_questions_json TEXT,
+            edits_json TEXT NOT NULL DEFAULT '[]',
+            conflict_note TEXT,
+            position INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_orch_plan_side_chats_decision
+            ON orch_plan_side_chats(decision_id, position);
+
+        CREATE INDEX IF NOT EXISTS idx_orch_plan_side_chats_task
+            ON orch_plan_side_chats(task_id);
 
         CREATE TABLE IF NOT EXISTS orch_artifacts (
             id TEXT PRIMARY KEY,
@@ -1827,29 +1852,8 @@ fn sanitize_decision_options(raw: Vec<OrchDecisionOption>) -> Vec<OrchDecisionOp
         .collect()
 }
 
-pub fn create_decision(db: &Database, p: CreateOrchDecisionParams) -> Result<OrchDecision, String> {
-    let kind = normalize_decision_kind(p.kind.as_deref())?;
-    let mut question = cap_text(&p.question, MAX_QUESTION_CHARS);
-    if question.is_empty() {
-        if kind == "plan" {
-            question = "Review the plan and settle open decisions before building.".to_string();
-        } else {
-            return Err("Decision question cannot be empty".to_string());
-        }
-    }
-    let title = {
-        let t = cap_text(&p.title, MAX_TITLE_CHARS);
-        if t.is_empty() {
-            cap_text(&question, MAX_TITLE_CHARS)
-        } else {
-            t
-        }
-    };
-    let summary = cap_text(&p.summary, MAX_SUMMARY_CHARS);
-    let options = sanitize_decision_options(p.options);
-    let questions: Vec<OrchDecisionQuestion> = p
-        .questions
-        .into_iter()
+fn sanitize_decision_questions(raw: Vec<OrchDecisionQuestion>) -> Vec<OrchDecisionQuestion> {
+    raw.into_iter()
         .filter_map(|q| {
             let prompt = cap_text(&q.prompt, MAX_QUESTION_CHARS);
             if prompt.is_empty() {
@@ -1872,7 +1876,30 @@ pub fn create_decision(db: &Database, p: CreateOrchDecisionParams) -> Result<Orc
                 allow_custom: q.allow_custom,
             })
         })
-        .collect();
+        .collect()
+}
+
+pub fn create_decision(db: &Database, p: CreateOrchDecisionParams) -> Result<OrchDecision, String> {
+    let kind = normalize_decision_kind(p.kind.as_deref())?;
+    let mut question = cap_text(&p.question, MAX_QUESTION_CHARS);
+    if question.is_empty() {
+        if kind == "plan" {
+            question = "Review the plan and settle open decisions before building.".to_string();
+        } else {
+            return Err("Decision question cannot be empty".to_string());
+        }
+    }
+    let title = {
+        let t = cap_text(&p.title, MAX_TITLE_CHARS);
+        if t.is_empty() {
+            cap_text(&question, MAX_TITLE_CHARS)
+        } else {
+            t
+        }
+    };
+    let summary = cap_text(&p.summary, MAX_SUMMARY_CHARS);
+    let options = sanitize_decision_options(p.options);
+    let questions = sanitize_decision_questions(p.questions);
     let options_json = serde_json::to_string(&options).map_err(|e| e.to_string())?;
     let questions_json = serde_json::to_string(&questions).map_err(|e| e.to_string())?;
     let id = format!("odec_{}", Uuid::new_v4());
@@ -1977,6 +2004,26 @@ pub fn revise_decision(
         )
         .map_err(|e| e.to_string())
     })?;
+    get_decision(db, id)
+}
+
+pub fn update_decision_questions(
+    db: &Database,
+    id: &str,
+    questions: Vec<OrchDecisionQuestion>,
+) -> Result<Option<OrchDecision>, String> {
+    let sanitized = sanitize_decision_questions(questions);
+    let questions_json = serde_json::to_string(&sanitized).map_err(|e| e.to_string())?;
+    let updated = db.with_conn(|conn| {
+        conn.execute(
+            "UPDATE orch_decisions SET questions_json = ?2 WHERE id = ?1 AND status = 'pending'",
+            params![id, questions_json],
+        )
+        .map_err(|e| e.to_string())
+    })?;
+    if updated == 0 {
+        return Ok(None);
+    }
     get_decision(db, id)
 }
 
@@ -2230,6 +2277,193 @@ pub fn reset_interrupted_plan_replies(db: &Database) -> Result<usize, String> {
         )
         .map_err(|e| format!("reopen unsent plan replies: {e}"))?;
         Ok(interrupted)
+    })
+}
+
+const PLAN_SIDE_CHAT_COLS: &str = "id, decision_id, task_id, title, highlight_text, section_heading, status, model_override, draft_spec_markdown, draft_questions_json, edits_json, conflict_note, position, created_at, updated_at";
+
+fn row_to_plan_side_chat(r: &Row<'_>) -> rusqlite::Result<OrchPlanSideChat> {
+    let draft_questions_json: Option<String> = r.get(9)?;
+    let edits_json: String = r.get(10)?;
+    Ok(OrchPlanSideChat {
+        id: r.get(0)?,
+        decision_id: r.get(1)?,
+        task_id: r.get(2)?,
+        title: r.get(3)?,
+        highlight_text: r.get(4)?,
+        section_heading: r.get(5)?,
+        status: r.get(6)?,
+        model_override: r.get(7)?,
+        draft_spec_markdown: r.get(8)?,
+        draft_questions: draft_questions_json.and_then(|raw| serde_json::from_str(&raw).ok()),
+        edits: serde_json::from_str(&edits_json).unwrap_or_default(),
+        conflict_note: r.get(11)?,
+        position: r.get(12)?,
+        created_at: r.get(13)?,
+        updated_at: r.get(14)?,
+        messages: Vec::new(),
+    })
+}
+
+pub struct CreateOrchPlanSideChatParams<'a> {
+    pub decision_id: &'a str,
+    pub task_id: &'a str,
+    pub title: &'a str,
+    pub highlight_text: &'a str,
+    pub section_heading: Option<&'a str>,
+}
+
+pub fn create_plan_side_chat(
+    db: &Database,
+    p: CreateOrchPlanSideChatParams<'_>,
+) -> Result<OrchPlanSideChat, String> {
+    let id = format!("{PLAN_SIDE_CHAT_ID_PREFIX}{}", Uuid::new_v4());
+    let now = now_rfc3339();
+    let title = cap_text(p.title, 80);
+    let highlight_text = cap_text(p.highlight_text, 4_000);
+    let section_heading = opt_trimmed(p.section_heading).map(|h| cap_text(&h, 160));
+    db.with_conn(|conn| {
+        conn.execute(
+            "INSERT INTO orch_plan_side_chats (id, decision_id, task_id, title, highlight_text, section_heading, status, position, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'open',
+                     (SELECT COALESCE(MAX(position), -1) + 1 FROM orch_plan_side_chats WHERE decision_id = ?2),
+                     ?7, ?7)",
+            params![id, p.decision_id, p.task_id, title, highlight_text, section_heading, now],
+        )
+        .map_err(|e| format!("insert plan side chat: {e}"))?;
+        Ok(())
+    })?;
+    get_plan_side_chat(db, &id)?.ok_or_else(|| "Failed to load created plan side chat".to_string())
+}
+
+pub fn get_plan_side_chat(db: &Database, id: &str) -> Result<Option<OrchPlanSideChat>, String> {
+    db.with_conn(|conn| {
+        conn.query_row(
+            &format!("SELECT {PLAN_SIDE_CHAT_COLS} FROM orch_plan_side_chats WHERE id = ?1"),
+            params![id],
+            row_to_plan_side_chat,
+        )
+        .optional()
+        .map_err(|e| e.to_string())
+    })
+}
+
+fn query_plan_side_chats(
+    db: &Database,
+    filter: &str,
+    args: impl rusqlite::Params,
+) -> Result<Vec<OrchPlanSideChat>, String> {
+    db.with_conn(|conn| {
+        let mut stmt = conn
+            .prepare(&format!(
+                "SELECT {PLAN_SIDE_CHAT_COLS} FROM orch_plan_side_chats WHERE {filter} ORDER BY decision_id, position"
+            ))
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(args, row_to_plan_side_chat)
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string());
+        rows
+    })
+}
+
+pub fn list_plan_side_chats(
+    db: &Database,
+    decision_id: &str,
+) -> Result<Vec<OrchPlanSideChat>, String> {
+    query_plan_side_chats(db, "decision_id = ?1", params![decision_id])
+}
+
+pub fn list_task_plan_side_chats(
+    db: &Database,
+    task_id: &str,
+) -> Result<Vec<OrchPlanSideChat>, String> {
+    query_plan_side_chats(db, "task_id = ?1", params![task_id])
+}
+
+pub fn list_plan_side_chats_for_pending_tasks(
+    db: &Database,
+) -> Result<Vec<OrchPlanSideChat>, String> {
+    query_plan_side_chats(
+        db,
+        "decision_id IN (SELECT id FROM orch_decisions WHERE status = 'pending')",
+        [],
+    )
+}
+
+pub fn update_plan_side_chat_model(
+    db: &Database,
+    id: &str,
+    model_override: Option<&str>,
+) -> Result<Option<OrchPlanSideChat>, String> {
+    let cleaned = opt_trimmed(model_override).map(|m| cap_text(&m, 160));
+    let updated = db.with_conn(|conn| {
+        conn.execute(
+            "UPDATE orch_plan_side_chats SET model_override = ?2, updated_at = ?3 WHERE id = ?1",
+            params![id, cleaned, now_rfc3339()],
+        )
+        .map_err(|e| format!("update plan side chat model: {e}"))
+    })?;
+    if updated == 0 {
+        return Ok(None);
+    }
+    get_plan_side_chat(db, id)
+}
+
+pub fn save_plan_side_chat_branch(
+    db: &Database,
+    id: &str,
+    draft_spec_markdown: Option<&str>,
+    draft_questions: Option<&[OrchDecisionQuestion]>,
+    edits: &[OrchPlanSideChatEdit],
+    conflict_note: Option<&str>,
+) -> Result<Option<OrchPlanSideChat>, String> {
+    let spec_capped = draft_spec_markdown.map(|s| cap_text(s, MAX_ARTIFACT_CONTENT_CHARS));
+    let draft_questions_json = draft_questions
+        .map(serde_json::to_string)
+        .transpose()
+        .map_err(|e| e.to_string())?;
+    let edits_json = serde_json::to_string(edits).map_err(|e| e.to_string())?;
+    let conflict = opt_trimmed(conflict_note).map(|c| cap_text(&c, 1_000));
+    let updated = db.with_conn(|conn| {
+        conn.execute(
+            "UPDATE orch_plan_side_chats
+             SET draft_spec_markdown = ?2,
+                 draft_questions_json = ?3,
+                 edits_json = ?4,
+                 conflict_note = ?5,
+                 updated_at = ?6
+             WHERE id = ?1",
+            params![
+                id,
+                spec_capped,
+                draft_questions_json,
+                edits_json,
+                conflict,
+                now_rfc3339()
+            ],
+        )
+        .map_err(|e| format!("save plan side chat branch: {e}"))
+    })?;
+    if updated == 0 {
+        return Ok(None);
+    }
+    get_plan_side_chat(db, id)
+}
+
+pub fn set_plan_side_chat_status(
+    db: &Database,
+    id: &str,
+    status: &str,
+) -> Result<bool, String> {
+    db.with_conn(|conn| {
+        conn.execute(
+            "UPDATE orch_plan_side_chats SET status = ?2, updated_at = ?3 WHERE id = ?1",
+            params![id, status, now_rfc3339()],
+        )
+        .map(|affected| affected > 0)
+        .map_err(|e| format!("set plan side chat status: {e}"))
     })
 }
 

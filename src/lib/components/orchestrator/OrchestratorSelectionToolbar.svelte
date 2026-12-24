@@ -1,6 +1,6 @@
 <script lang="ts">
   import { untrack } from 'svelte';
-  import { ArrowDownToLine, Quote } from 'lucide-svelte';
+  import { ArrowDownToLine, MessageSquare, Quote } from 'lucide-svelte';
   import { registerEscapeLayer } from '../../escapeStack';
   import { listenOutsideClick } from '../../outsideClick';
   import { isMac } from '../shell/platform';
@@ -9,8 +9,10 @@
     top: number;
     left: number;
     primaryLabel?: string;
+    sideChatLabel?: string | null;
     secondaryLabel?: string | null;
     onPrimary: () => void;
+    onSideChat?: () => void;
     onSecondary?: () => void;
     onDismiss?: () => void;
   }
@@ -19,8 +21,10 @@
     top,
     left,
     primaryLabel = 'Quote',
+    sideChatLabel = null,
     secondaryLabel = null,
     onPrimary,
+    onSideChat,
     onSecondary,
     onDismiss
   }: Props = $props();
@@ -51,6 +55,9 @@
         if (e.code === 'KeyQ') {
           e.preventDefault();
           onPrimary();
+        } else if (e.code === 'KeyS' && sideChatLabel && onSideChat) {
+          e.preventDefault();
+          onSideChat();
         } else if (e.code === 'KeyL' && secondaryLabel && onSecondary) {
           e.preventDefault();
           onSecondary();
@@ -107,6 +114,21 @@
     <Quote size={13} aria-hidden="true" />
     <span>{primaryLabel}</span>
   </button>
+  {#if sideChatLabel && onSideChat}
+    <span class="sel-sep" aria-hidden="true"></span>
+    <button
+      type="button"
+      class="sel-btn accent"
+      tabindex="-1"
+      onclick={onSideChat}
+      aria-label={sideChatLabel}
+      aria-keyshortcuts="Meta+Shift+S Control+Shift+S"
+      title={`${sideChatLabel} (${modLabel}S)`}
+    >
+      <MessageSquare size={13} aria-hidden="true" />
+      <span>{sideChatLabel}</span>
+    </button>
+  {/if}
   {#if secondaryLabel && onSecondary}
     <span class="sel-sep" aria-hidden="true"></span>
     <button

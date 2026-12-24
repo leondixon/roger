@@ -15,6 +15,7 @@ use super::runner::{
 };
 use super::plan_change_summary::{self, ChangeSummaryError, ChangeSummaryRequest};
 use super::plan_replies;
+use super::plan_side_chat;
 use super::status_refs;
 use super::settle::{
     close_handed_back_turn, close_task, resume_shipping, settle_finished_task,
@@ -294,6 +295,30 @@ pub fn orchestrator_router() -> Router<AppState> {
         .route(
             "/api/orchestrator/plan-replies/{id}/dismiss",
             post(plan_replies::api_dismiss_plan_reply),
+        )
+        .route(
+            "/api/orchestrator/decisions/{id}/side-chats",
+            get(plan_side_chat::api_list_side_chats).post(plan_side_chat::api_create_side_chat),
+        )
+        .route(
+            "/api/orchestrator/decisions/{id}/side-chats/{chat_id}",
+            patch(plan_side_chat::api_patch_side_chat),
+        )
+        .route(
+            "/api/orchestrator/decisions/{id}/side-chats/{chat_id}/stream",
+            post(plan_side_chat::api_stream_side_chat),
+        )
+        .route(
+            "/api/orchestrator/decisions/{id}/side-chats/{chat_id}/edits/{edit_id}/undo",
+            post(plan_side_chat::api_undo_side_chat_edit),
+        )
+        .route(
+            "/api/orchestrator/decisions/{id}/side-chats/{chat_id}/merge",
+            post(plan_side_chat::api_merge_side_chat),
+        )
+        .route(
+            "/api/orchestrator/decisions/{id}/side-chats/{chat_id}/discard",
+            post(plan_side_chat::api_discard_side_chat),
         )
 }
 
@@ -754,6 +779,7 @@ async fn api_get_orchestrator(State(state): State<AppState>) -> Response {
         "events": events,
         "live_task_activity": live_task_activity,
         "plan_replies": plan_replies::list_for_snapshot(&state.db),
+        "plan_side_chats": plan_side_chat::list_for_snapshot(&state.db),
     }))
     .into_response()
 }
@@ -4111,6 +4137,7 @@ async fn delete_thread(state: &AppState, task: &OrchTask) -> Result<bool, String
     let _ = state.acp_manager.evict_chat_sessions(id).await;
     state.session_tokens.revoke_for_chat(id);
     plan_replies::stop_task_replies(state, id).await;
+    plan_side_chat::stop_task_side_chats(state, id).await;
 
     let mut cleaned_worktree = false;
     if let Some(wt_path_str) = task
@@ -6261,6 +6288,9 @@ pub(super) async fn resolve_decision_locked(
         plan_replies::close_open_replies(state, decision_id)
             .await
             .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        plan_side_chat::close_open_side_chats(state, decision_id)
+            .await
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
     }
 
     Ok(resolved)
@@ -6343,6 +6373,9 @@ async fn api_dismiss_decision(State(state): State<AppState>, Path(id): Path<Stri
     };
     super::decision_chat::evict_decision_chat_sessions(&state, &id).await;
     if let Err(e) = plan_replies::close_open_replies(&state, &id).await {
+        return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e);
+    }
+    if let Err(e) = plan_side_chat::close_open_side_chats(&state, &id).await {
         return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e);
     }
     let task = store::get_task(&state.db, &dismissed.task_id)

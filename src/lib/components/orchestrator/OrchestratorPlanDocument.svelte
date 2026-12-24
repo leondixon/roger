@@ -393,6 +393,37 @@
     });
   }
 
+  export async function scrollToHeading(
+    heading: string | null | undefined,
+    highlightText?: string | null,
+    pulse = true
+  ) {
+    const rawHeading = heading?.trim() ?? '';
+    const snippet = highlightText?.trim().toLowerCase() ?? '';
+    if (rawHeading) {
+      const displayMatch = findDisplaySectionByHeading(allDisplaySections, rawHeading);
+      if (displayMatch) {
+        await scrollToSection(displayMatch.id, pulse);
+        return;
+      }
+    }
+    const targetHeading = rawHeading.toLowerCase();
+    let match = targetHeading
+      ? docDiff.sections.find(
+          (s) => s.status !== 'removed' && s.heading.trim().toLowerCase() === targetHeading
+        )
+      : undefined;
+    if (!match && snippet) {
+      match = docDiff.sections.find(
+        (s) =>
+          s.status !== 'removed' &&
+          `${s.heading}\n${s.rawBody}`.toLowerCase().includes(snippet.slice(0, 64))
+      );
+    }
+    if (match) {
+      await scrollToSection(match.id, pulse);
+    }
+  }
   export async function scrollToSection(sectionId: string, pulse = false) {
     if (!rootEl) return;
     summaryOpen = false;

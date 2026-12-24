@@ -386,6 +386,59 @@ pub struct OrchPlanReply {
     pub messages: Vec<OrchDecisionChatMessage>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct OrchPlanQuestionUpdate {
+    pub op: String,
+    #[serde(default)]
+    pub id: Option<String>,
+    #[serde(default)]
+    pub prompt: Option<String>,
+    #[serde(default)]
+    pub section_heading: Option<String>,
+    #[serde(default)]
+    pub options: Option<Vec<OrchDecisionOption>>,
+    #[serde(default)]
+    pub allow_custom: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct OrchPlanSideChatEdit {
+    pub id: String,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
+    pub spec_edits: Vec<OrchPlanEdit>,
+    #[serde(default)]
+    pub question_updates: Vec<OrchPlanQuestionUpdate>,
+    #[serde(default)]
+    pub undone: bool,
+    #[serde(default)]
+    pub message_id: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OrchPlanSideChat {
+    pub id: String,
+    pub decision_id: String,
+    pub task_id: String,
+    pub title: String,
+    pub highlight_text: String,
+    pub section_heading: Option<String>,
+    pub status: String,
+    pub model_override: Option<String>,
+    pub draft_spec_markdown: Option<String>,
+    pub draft_questions: Option<Vec<OrchDecisionQuestion>>,
+    #[serde(default)]
+    pub edits: Vec<OrchPlanSideChatEdit>,
+    pub conflict_note: Option<String>,
+    pub position: i64,
+    pub created_at: String,
+    pub updated_at: String,
+    #[serde(default)]
+    pub messages: Vec<OrchDecisionChatMessage>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OrchArtifact {
     pub id: String,
@@ -542,6 +595,10 @@ pub enum OrchEvent {
         task_title: String,
         artifacts: Vec<OrchArtifact>,
     },
+    DecisionUpdated {
+        decision: OrchDecision,
+        task_title: String,
+    },
     DecisionResolved {
         decision: OrchDecision,
         task_title: String,
@@ -603,6 +660,9 @@ pub enum OrchEvent {
         activity: Option<String>,
         preview: String,
     },
+    PlanSideChatUpdated {
+        side_chat: OrchPlanSideChat,
+    },
     McpSetupUpdated {
         #[serde(flatten)]
         update: McpSetupUpdate,
@@ -624,6 +684,7 @@ impl OrchEvent {
             Self::TaskCancelled { .. } => "task_cancelled",
             Self::TaskDeleted { .. } => "task_deleted",
             Self::DecisionRequested { .. } => "decision_requested",
+            Self::DecisionUpdated { .. } => "decision_updated",
             Self::DecisionResolved { .. } => "decision_resolved",
             Self::ArtifactPublished { .. } => "artifact_published",
             Self::ArtifactUpdated { .. } => "artifact_updated",
@@ -636,6 +697,7 @@ impl OrchEvent {
             Self::TaskMergeBlocked { .. } => "task_merge_blocked",
             Self::PlanReplyUpdated { .. } => "plan_reply_updated",
             Self::PlanReplyProgress { .. } => "plan_reply_progress",
+            Self::PlanSideChatUpdated { .. } => "plan_side_chat_updated",
             Self::McpSetupUpdated { .. } => "mcp_setup_updated",
             Self::WakeupStatus { .. } => "wakeup_status",
         }
@@ -658,7 +720,9 @@ impl OrchEvent {
             | Self::TaskMergeBlocked { task_id, .. }
             | Self::PlanReplyProgress { task_id, .. } => Some(task_id.as_str()),
             Self::PlanReplyUpdated { reply } => Some(reply.task_id.as_str()),
+            Self::PlanSideChatUpdated { side_chat } => Some(side_chat.task_id.as_str()),
             Self::DecisionRequested { decision, .. }
+            | Self::DecisionUpdated { decision, .. }
             | Self::DecisionResolved { decision, .. } => Some(decision.task_id.as_str()),
             Self::ArtifactPublished { artifact, .. }
             | Self::ArtifactUpdated { artifact, .. } => Some(artifact.task_id.as_str()),
@@ -674,6 +738,7 @@ impl OrchEvent {
                 | Self::TaskActivitySummaryUpdated { .. }
                 | Self::PlanReplyUpdated { .. }
                 | Self::PlanReplyProgress { .. }
+                | Self::PlanSideChatUpdated { .. }
                 | Self::McpSetupUpdated { .. }
                 | Self::WakeupStatus { .. }
         )
