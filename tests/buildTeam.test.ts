@@ -342,7 +342,8 @@ describe('build readiness', () => {
     dispatcher: build('claude', 'sonnet-low'),
     main: build('claude', 'opus-high'),
     build: mixed,
-    sub: build('claude', 'sonnet-medium')
+    sub: build('claude', 'sonnet-medium'),
+    chat: build('claude', 'sonnet-medium')
   };
 
   test('needs the writer engine as well as the lead engine', () => {

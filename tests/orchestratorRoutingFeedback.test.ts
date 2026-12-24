@@ -13,11 +13,12 @@ import {
 describe('orchestratorRoutingFeedback helpers', () => {
   test('resolveConfiguredTierOptions reflects settings overrides and defaults', () => {
     const defaults = resolveConfiguredTierOptions({}, null);
-    expect(defaults.map((o) => o.tier)).toEqual(['sub', 'main', 'orchestrator_neon']);
+    expect(defaults.map((o) => o.tier)).toEqual(['sub', 'main', 'orchestrator_neon', 'chat']);
     expect(defaults[0].modelId).toBe('sonnet-medium');
     expect(defaults[1].modelId).toBe('opus-high');
     // Orchestrator (Opus) only runs planned builds, so the direct Build tier stays on Sonnet.
     expect(defaults[2].modelId).toBe('sonnet-high');
+    expect(defaults[3].modelId).toBe('gemini-4-helium-high');
 
     const opts = resolveConfiguredTierOptions(
       {
@@ -26,14 +27,17 @@ describe('orchestratorRoutingFeedback helpers', () => {
         orchestration_main_agent: 'agy',
         orchestration_main_model: 'gemini-4-neon-high',
         orchestration_build_agent: 'agy',
-        orchestration_build_model: 'gemini-pro-orchestrator-neon'
+        orchestration_build_model: 'gemini-pro-orchestrator-neon',
+        orchestration_chat_agent: 'claude',
+        orchestration_chat_model: 'sonnet-medium'
       },
       null
     );
-    expect(opts.map((o) => o.tier)).toEqual(['sub', 'main', 'orchestrator_neon']);
+    expect(opts.map((o) => o.tier)).toEqual(['sub', 'main', 'orchestrator_neon', 'chat']);
     expect(opts[0].compactModelLabel).toBe('Gemini 4 Helium (Extra High)');
     expect(opts[1].compactModelLabel).toBe('Gemini 4 Neon (High)');
     expect(opts[2].compactModelLabel).toBe('Orchestrator (Neon)');
+    expect(opts[3].modelId).toBe('sonnet-medium');
   });
 
   test('inferTaskRoutingTier prefers stored model_tier and falls back to model matching', () => {
