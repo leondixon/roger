@@ -116,6 +116,7 @@
   import DecisionChatPane from './DecisionChatPane.svelte';
   import HoldBar from './HoldBar.svelte';
   import InlineArtifactStage from './InlineArtifactStage.svelte';
+  import LinearRelationsStrip from './LinearRelationsStrip.svelte';
   import OrchestratorFollowupInput from './OrchestratorFollowupInput.svelte';
   import OrchestratorPlanDocument from './OrchestratorPlanDocument.svelte';
   import PlanReplyPane from './PlanReplyPane.svelte';
@@ -1455,6 +1456,8 @@
       <span class="deck-pos">{deckIndex + 1} / {deckTotal}</span>
     {/if}
   </header>
+
+  <LinearRelationsStrip issueKey={issueKey} />
 
   {#if hasStepper}
     <nav class="plan-stepper" aria-label="Plan review steps">

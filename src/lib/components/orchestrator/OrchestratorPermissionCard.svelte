@@ -13,8 +13,10 @@
     PermissionRequestEvent
   } from '../../types';
   import ApprovalCard from '../ApprovalCard.svelte';
+  import IssueLinkedText from '../IssueLinkedText.svelte';
   import PermissionCard from '../PermissionCard.svelte';
   import { Button } from '../ui';
+  import LinearRelationsStrip from './LinearRelationsStrip.svelte';
 
   interface Props {
     kind: 'permission' | 'approval';
@@ -72,7 +74,7 @@
       {/if}
       {#if issueKey}
         <span class="meta-sep" aria-hidden="true">·</span>
-        <span class="meta-item issue-key" title={`This thread is assigned ${issueKey}`}>{issueKey}</span>
+        <span class="meta-item issue-key" title={`This thread is assigned ${issueKey}`}><IssueLinkedText text={issueKey} /></span>
       {/if}
       {#if projectName}
         <span class="meta-sep" aria-hidden="true">·</span>
@@ -97,6 +99,8 @@
     </div>
     <span class="deck-pos">{deckIndex + 1} / {deckTotal}</span>
   </header>
+
+  <LinearRelationsStrip issueKey={issueKey} />
 
   <div class="card-body">
     {#if kind === 'permission' && permission}

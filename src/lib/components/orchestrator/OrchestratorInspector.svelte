@@ -66,7 +66,8 @@
   import GitDiffView from '../GitDiffView.svelte';
   import MessageMarkdown from '../message/MessageMarkdown.svelte';
   import { isElectron, isMac, isWin } from '../shell/platform';
-  import { isAutoFixTask } from '../../orchestratorAssignments';
+  import { assignedIssueKey, isAutoFixTask } from '../../orchestratorAssignments';
+  import IssueLinkedText from '../IssueLinkedText.svelte';
   import {
     Badge,
     Banner,
@@ -88,6 +89,7 @@
   } from './helpers';
   import ArtifactActions from './ArtifactActions.svelte';
   import ArtifactVersionTabs from './ArtifactVersionTabs.svelte';
+  import LinearRelationsStrip from './LinearRelationsStrip.svelte';
   import OrchestratorFollowupInput from './OrchestratorFollowupInput.svelte';
   import QueuedMessagesTray from './QueuedMessagesTray.svelte';
   import RepoDomainNetwork from './RepoDomainNetwork.svelte';
@@ -142,6 +144,7 @@
   const taskArtifacts = $derived(
     currentTask ? (orchestratorStore.artifactsByTask[currentTask.id] ?? []) : []
   );
+  const issueKey = $derived(assignedIssueKey(currentTask));
 
   const activeArtifact = $derived.by((): OrchArtifact | null => {
     if (target?.kind === 'artifact') {
@@ -900,6 +903,9 @@
         <span class="insp-title" title={topbarTitle}>{topbarTitle}</span>
       {/if}
       {#if isAutoFixTask(currentTask)}<Badge size="xs" tone="accent">Auto-fix</Badge>{/if}
+      {#if issueKey}
+        <span class="insp-issue-key" title={`This thread is assigned ${issueKey}`}><IssueLinkedText text={issueKey} /></span>
+      {/if}
     </div>
 
     {#if currentTask}
@@ -1124,6 +1130,10 @@
       {/if}
     </div>
   </header>
+
+  {#if currentTask && issueKey}
+    <LinearRelationsStrip issueKey={issueKey} compact />
+  {/if}
 
   <div class="insp-main">
     {#if showAllRail}
@@ -1919,9 +1929,24 @@
     -webkit-app-region: no-drag;
     flex: 0 1 auto;
     min-width: 0;
-    max-width: 240px;
+    max-width: 340px;
     display: flex;
     align-items: center;
+    gap: 6px;
+  }
+
+  .insp-issue-key {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 6px;
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm);
+    background: var(--bg-surface);
+    color: var(--text-primary);
+    font-size: var(--text-xs);
+    font-weight: 600;
+    white-space: nowrap;
   }
 
   .insp-parent {

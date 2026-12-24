@@ -64,8 +64,17 @@ pub fn refusal(task: &OrchTask) -> Option<String> {
         0 => String::new(),
         n => format!(" and {n} more"),
     };
+    let all_linear = waiting.iter().all(|b| b.is_linear());
+    let any_linear = waiting.iter().any(|b| b.is_linear());
+    let condition = if all_linear {
+        "It can act once each is completed or canceled in Linear (or use Start anyway)."
+    } else if any_linear {
+        "It can act once each blocker is settled (or use Start anyway)."
+    } else {
+        "It can act once each is merged, closed, cancelled or discarded."
+    };
     Some(format!(
-        "This thread is blocked by “{}”{more}. It can act once each is merged, closed, cancelled or discarded.",
+        "This thread is blocked by “{}”{more}. {condition}",
         first.title
     ))
 }
@@ -148,7 +157,68 @@ pub async fn block(
 
     waits::add_waits(&state.db, task_id, &ids, Settled).map_err(|e| (StatusCode::CONFLICT, e))?;
     if is_new_hold {
-        waits::clear_released(&state.db, task_id, Settled).map_err(internal)?;
+        waits::clear_released_holds(&state.db, task_id).map_err(internal)?;
+    }
+    let kept_note = task.block_note.as_deref().filter(|_| !is_new_hold);
+    let note = match (kept_note, note) {
+        (Some(kept), Some(note)) => Some(format!("{kept}\n{note}")),
+        (kept, note) => note.or(kept).map(str::to_string),
+    };
+    store::set_block_note(&state.db, task_id, note.as_deref()).map_err(internal)?;
+
+    let merges_later = task.merge_queued
+        || task
+            .conflict_resolution
+            .as_ref()
+            .is_some_and(|r| r.mode == AfterResolve::Merge);
+    if merges_later {
+        cancel_queued_merge_impl(state, task_id)
+            .await
+            .map_err(internal)?;
+    }
+    let blocked = load(state, task_id)?;
+    publish(state, blocked.clone());
+    Ok(blocked)
+}
+
+pub async fn block_linear(
+    state: &AppState,
+    task_id: &str,
+    linear_blockers: &[(String, String)],
+    note: Option<&str>,
+) -> Result<OrchTask, BlockError> {
+    let task = load(state, task_id)?;
+    if is_merging(state, &task).await {
+        return Err((
+            StatusCode::CONFLICT,
+            format!("“{}” is merging, so it can't be put on hold", task.title),
+        ));
+    }
+    if task.status == OrchTaskStatus::Failed || task.settled_as().is_some() {
+        return Err((
+            StatusCode::CONFLICT,
+            format!("“{}” has already ended, so it can't be put on hold", task.title),
+        ));
+    }
+    if task.parent_task_id.is_some() {
+        return Err((
+            StatusCode::CONFLICT,
+            format!("“{}” is a sub-thread. Put its parent thread on hold instead", task.title),
+        ));
+    }
+    if linear_blockers.is_empty() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "Name at least one Linear issue to wait for".to_string(),
+        ));
+    }
+    let note = note.map(str::trim).filter(|n| !n.is_empty());
+    let is_new_hold = !task.is_blocked();
+
+    waits::add_linear_waits(&state.db, task_id, linear_blockers)
+        .map_err(|e| (StatusCode::CONFLICT, e))?;
+    if is_new_hold {
+        waits::clear_released_holds(&state.db, task_id).map_err(internal)?;
     }
     let kept_note = task.block_note.as_deref().filter(|_| !is_new_hold);
     let note = match (kept_note, note) {
@@ -208,10 +278,12 @@ pub fn unblock(
     load(state, task_id)?;
     let mut released = false;
     match blocker_ids {
-        None => released = waits::remove_waits(&state.db, task_id, None, Settled).map_err(internal)?,
+        None => {
+            released = waits::remove_hold_waits(&state.db, task_id, None).map_err(internal)?;
+        }
         Some(ids) => {
             for id in ids {
-                released |= waits::remove_waits(&state.db, task_id, Some(id.trim()), Settled)
+                released |= waits::remove_hold_waits(&state.db, task_id, Some(id.trim()))
                     .map_err(internal)?;
             }
         }
@@ -234,20 +306,64 @@ pub fn settle(state: &AppState, task_id: &str) {
 
 fn try_settle(state: &AppState, task_id: &str) -> Result<(), String> {
     let task = store::get_task(&state.db, task_id)?;
-    if let Some(task) = &task {
-        if task.settled_as().is_none() {
+    let settled_outcome = if let Some(task) = &task {
+        let Some(outcome) = task.settled_as() else {
             return Ok(());
-        }
+        };
         if !task.blocked_by.is_empty() || task.block_note.is_some() {
-            waits::remove_waits(&state.db, task_id, None, Settled)?;
+            waits::remove_hold_waits(&state.db, task_id, None)?;
             forget_hold(state, task_id)?;
             publish_current(state, task_id);
         }
-    }
+        Some(outcome)
+    } else {
+        None
+    };
+    let linear_key = task
+        .as_ref()
+        .and_then(|t| super::linear_blockers::linear_work_key(t.work_key.as_deref()));
     let waiting = waits::waits_on(&state.db, task_id, Settled)?;
     let free = waits::mark_done(&state.db, task_id, Settled)?;
-    for wait in waiting {
+    for wait in &waiting {
         publish_current(state, &wait.task_id);
+    }
+    if let (Some(ref key), Some("merged")) = (&linear_key, settled_outcome) {
+        let (affected, linear_free) =
+            waits::release_linear_waits_for_key(&state.db, key, "merged")?;
+        for tid in affected {
+            publish_current(state, &tid);
+        }
+        let mut released = HashSet::new();
+        for tid in free.into_iter().chain(linear_free) {
+            if released.insert(tid.clone()) {
+                release(state, &tid);
+            }
+        }
+        return Ok(());
+    }
+    if matches!(settled_outcome, Some("cancelled") | None) {
+        let mut deferred = Vec::new();
+        let mut immediate = Vec::new();
+        for id in free {
+            let has_linear_key = store::get_task(&state.db, &id)?
+                .and_then(|t| super::linear_blockers::linear_work_key(t.work_key.as_deref()))
+                .is_some();
+            if has_linear_key {
+                deferred.push(id);
+            } else {
+                immediate.push(id);
+            }
+        }
+        for id in immediate {
+            release(state, &id);
+        }
+        if !deferred.is_empty() {
+            let state = state.clone();
+            tokio::spawn(async move {
+                super::linear_blockers::recheck_after_cancel(&state, &deferred).await;
+            });
+        }
+        return Ok(());
     }
     for id in free {
         release(state, &id);
@@ -257,7 +373,7 @@ fn try_settle(state: &AppState, task_id: &str) -> Result<(), String> {
 
 /// Drops what a finished hold left behind.
 pub fn forget_hold(state: &AppState, task_id: &str) -> Result<(), String> {
-    waits::clear_released(&state.db, task_id, Settled)?;
+    waits::clear_released_holds(&state.db, task_id)?;
     store::clear_hold(&state.db, task_id)
 }
 
@@ -414,6 +530,15 @@ async fn catch_up_with_base(state: &AppState, task: &OrchTask) -> Result<(), Str
 }
 
 fn describe_outcome(blocker: &OrchTaskBlocker) -> &'static str {
+    if blocker.is_linear() {
+        return match blocker.outcome.as_deref() {
+            Some("completed") => "completed in Linear",
+            Some("canceled") | Some("cancelled") => "canceled in Linear",
+            Some("merged") => "merged in Roger",
+            Some("removed") => "blocker removed in Linear",
+            _ => "no longer waited for, and possibly still open in Linear",
+        };
+    }
     match blocker.outcome.as_deref() {
         Some("merged") => "merged",
         Some("closed") => "closed by the user without a merge",
@@ -439,9 +564,13 @@ pub async fn prompt_section(state: &AppState, task: &OrchTask) -> Result<Option<
             blocker.task_id,
             describe_outcome(blocker)
         ));
-        let summary = store::get_task(&state.db, &blocker.task_id)?
-            .map(|t| compact_single_line(&t.latest_summary, MAX_RESULT_CHARS))
-            .filter(|s| !s.is_empty());
+        let summary = if blocker.is_linear() {
+            None
+        } else {
+            store::get_task(&state.db, &blocker.task_id)?
+                .map(|t| compact_single_line(&t.latest_summary, MAX_RESULT_CHARS))
+                .filter(|s| !s.is_empty())
+        };
         if let Some(summary) = summary {
             lines.push(format!("  Result: {summary}"));
         }

@@ -1,11 +1,15 @@
 <script lang="ts">
-  import { X } from 'lucide-svelte';
+  import { Play, X } from 'lucide-svelte';
+  import { assignedIssueKey } from '../../orchestratorAssignments';
+  import { store } from '../../stores/app.svelte';
   import { orchestratorStore } from '../../stores/orchestrator.svelte';
-  import { OUTCOME_LABELS } from '../../threadBlocking';
+  import { isLinearBlocker, OUTCOME_LABELS } from '../../threadBlocking';
   import type { OrchTask } from '../../types';
+  import IssueLinkedText from '../IssueLinkedText.svelte';
   import MessageMarkdown from '../message/MessageMarkdown.svelte';
   import StatusChip from '../StatusChip.svelte';
   import { Button } from '../ui';
+  import LinearRelationsStrip from './LinearRelationsStrip.svelte';
 
   interface Props {
     task: OrchTask;
@@ -17,11 +21,26 @@
   let { task, deckIndex = 0, deckTotal = 1, modKey = '⌘' }: Props = $props();
 
   const titleId = $derived(`orch-blocked-title-${task.id}`);
+  const issueKey = $derived(assignedIssueKey(task));
   const blockers = $derived(
     (task.blocked_by ?? [])
       .filter((b) => b.outcome !== 'removed')
       .toSorted((a, b) => Number(a.outcome !== null) - Number(b.outcome !== null))
   );
+  const hasLinearBlocker = $derived(blockers.some(isLinearBlocker));
+  let starting = $state(false);
+
+  async function startAnyway() {
+    if (starting) return;
+    starting = true;
+    try {
+      await orchestratorStore.unblockTask(task.id);
+    } catch (err: unknown) {
+      store.showErrorToast(err instanceof Error ? err.message : 'Failed to start blocked thread');
+    } finally {
+      starting = false;
+    }
+  }
 </script>
 
 <article class="deck-card blocked-card" aria-labelledby={titleId}>
@@ -29,9 +48,15 @@
     <div class="card-head-left">
       <span class="kind-dot" aria-hidden="true"></span>
       <span class="kind-label">Blocked</span>
+      {#if issueKey}
+        <span class="meta-sep" aria-hidden="true">·</span>
+        <span class="meta-item issue-key" title={`This thread is assigned ${issueKey}`}><IssueLinkedText text={issueKey} /></span>
+      {/if}
     </div>
     <span class="deck-pos">{deckIndex + 1} / {deckTotal}</span>
   </header>
+
+  <LinearRelationsStrip issueKey={issueKey} />
 
   <div class="card-body">
     <h2 id={titleId} class="card-title selectable">{task.title}</h2>
@@ -45,15 +70,24 @@
 
     <section aria-label="Waiting for">
       <h3>Waiting for</h3>
-      <p class="rule">It stays on hold until every thread here is dealt with.</p>
+      <p class="rule">
+        {hasLinearBlocker
+          ? 'It stays on hold until every blocker here is settled.'
+          : 'It stays on hold until every thread here is dealt with.'}
+      </p>
       <ul>
         {#each blockers as blocker (blocker.task_id)}
           <li>
-            <StatusChip refId={blocker.task_id} label={blocker.title} />
+            <StatusChip
+              refId={blocker.task_id}
+              label={isLinearBlocker(blocker) ? blocker.task_id : blocker.title}
+            />
             <span class="need">
               {blocker.outcome
                 ? `${OUTCOME_LABELS[blocker.outcome]}. Nothing left to do.`
-                : 'Must be merged, closed, cancelled or discarded.'}
+                : isLinearBlocker(blocker)
+                  ? 'Must be completed or canceled in Linear.'
+                  : 'Must be merged, closed, cancelled or discarded.'}
             </span>
           </li>
         {/each}
@@ -69,6 +103,16 @@
   </div>
 
   <footer class="card-foot">
+    <Button
+      size="sm"
+      variant="secondary"
+      disabled={starting}
+      loading={starting}
+      onclick={() => void startAnyway()}
+    >
+      <Play size={12} aria-hidden="true" />
+      Start anyway
+    </Button>
     <Button size="sm" variant="ghost" onclick={() => orchestratorStore.dismissBlockedCard()}>
       <X size={12} aria-hidden="true" />
       Dismiss
@@ -108,7 +152,28 @@
   .card-head-left {
     display: flex;
     align-items: center;
+    flex-wrap: wrap;
     gap: 7px;
+    min-width: 0;
+  }
+
+  .meta-sep {
+    color: var(--border-medium);
+    user-select: none;
+  }
+
+  .meta-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    color: var(--text-muted);
+    font-size: var(--text-xs);
+    white-space: nowrap;
+  }
+
+  .meta-item.issue-key {
+    color: var(--text-primary);
+    font-weight: 600;
   }
 
   .kind-dot {
@@ -195,6 +260,7 @@
     flex: 0 0 auto;
     display: flex;
     justify-content: flex-end;
+    gap: 8px;
     padding: 12px 22px 14px;
     border-top: 1px solid var(--border-subtle);
     background: var(--bg-base);

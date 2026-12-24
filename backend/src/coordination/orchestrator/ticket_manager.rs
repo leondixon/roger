@@ -241,6 +241,7 @@ pub async fn spawn_ticket_batch(
 
         let mut blocker_ids: Vec<String> = Vec::new();
         let mut blocker_keys: Vec<String> = Vec::new();
+        let mut linear_blockers: Vec<(String, String)> = Vec::new();
 
         for raw_dep in &candidate.blocked_by_keys {
             let dep_key = raw_dep.trim().to_ascii_uppercase();
@@ -258,6 +259,24 @@ pub async fn spawn_ticket_batch(
             if let Some(dep_id) = dep_task_id {
                 if dep_id != task.id && !blocker_ids.contains(&dep_id) {
                     blocker_ids.push(dep_id);
+                    if !blocker_keys.contains(&dep_key) {
+                        blocker_keys.push(dep_key);
+                    }
+                }
+            } else if !linear_blockers.iter().any(|(k, _)| k == &dep_key) {
+                let dep_title = candidate_map
+                    .get(&dep_key)
+                    .map(|c| {
+                        let t = c.title.trim();
+                        if t.is_empty() {
+                            dep_key.clone()
+                        } else {
+                            format!("{dep_key}: {t}")
+                        }
+                    })
+                    .unwrap_or_else(|| dep_key.clone());
+                linear_blockers.push((dep_key.clone(), dep_title));
+                if !blocker_keys.contains(&dep_key) {
                     blocker_keys.push(dep_key);
                 }
             }
@@ -273,21 +292,28 @@ pub async fn spawn_ticket_batch(
                 {
                     if prev_id != &task.id && !blocker_ids.contains(prev_id) {
                         blocker_ids.push(prev_id.clone());
-                        blocker_keys.push(prev_key.clone());
+                        if !blocker_keys.contains(prev_key) {
+                            blocker_keys.push(prev_key.clone());
+                        }
                     }
                 }
             }
         }
 
-        let (refreshed, queued_for_compute) = if !blocker_ids.is_empty() {
-            store::hold_prompt(&state.db, &task.id, &prompt)?;
-            let note = format!("Linear dependency: waits for {}", blocker_keys.join(", "));
-            super::blockers::block(state, &task.id, &blocker_ids, Some(&note))
-                .await
-                .map_err(|(_, err)| err)?;
-            let reloaded = store::get_task(&state.db, &task.id)?.unwrap_or_else(|| task.clone());
-            (reloaded, false)
-        } else {
+        let (refreshed, queued_for_compute) =
+            if !blocker_ids.is_empty() || !linear_blockers.is_empty() {
+                let note = format!("Linear dependency: waits for {}", blocker_keys.join(", "));
+                let reloaded = super::linear_blockers::apply_initial_holds(
+                    state,
+                    &task.id,
+                    &prompt,
+                    &blocker_ids,
+                    &linear_blockers,
+                    Some(&note),
+                )
+                .await?;
+                (reloaded, false)
+            } else {
             let queued = admit_or_queue_task(state, &task.id, prompt, false).await?;
             if !queued && settings.ticket_manager_move_to_started && has_linear_key {
                 let external = state.external.clone();

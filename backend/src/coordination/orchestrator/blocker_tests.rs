@@ -549,3 +549,141 @@ async fn existing_databases_pick_up_the_hold_columns() {
     assert!(task.blocked_by.is_empty() && task.block_note.is_none());
     assert_eq!(store::held_prompt(&reopened, &id).unwrap(), None);
 }
+
+#[tokio::test]
+async fn linear_and_thread_blockers_must_both_clear_and_set_kind() {
+    within_deadline(async {
+        let f = fixture().await;
+        let thread_blocker = f.bare_thread("first", None);
+        let task = f.bare_thread("second", None);
+        f.set_status(&task.id, OrchTaskStatus::Paused);
+        f.blocked(&task.id, &[&thread_blocker.id]).await;
+
+        blockers::block_linear(
+            &f.state,
+            &task.id,
+            &[("eng-42".to_string(), "ENG-42: Auth API".to_string())],
+            Some("Linear dependency: waits for ENG-42"),
+        )
+        .await
+        .unwrap();
+
+        let loaded = f.get(&task.id);
+        let thread_entry = loaded
+            .blocked_by
+            .iter()
+            .find(|b| b.task_id == thread_blocker.id)
+            .unwrap();
+        let linear_entry = loaded
+            .blocked_by
+            .iter()
+            .find(|b| b.task_id == "ENG-42")
+            .unwrap();
+        assert_eq!(thread_entry.kind, "thread");
+        assert!(!thread_entry.is_linear());
+        assert_eq!(linear_entry.kind, "linear");
+        assert!(linear_entry.is_linear());
+        assert_eq!(linear_entry.title, "ENG-42: Auth API");
+
+        let refusal = blockers::refusal(&loaded).unwrap();
+        assert!(refusal.contains("Start anyway"), "{refusal}");
+
+        assert_eq!(
+            f.post(
+                &format!("/api/orchestrator/tasks/{}/cancel", thread_blocker.id),
+                None,
+            )
+            .await
+            .0,
+            200
+        );
+        let after_thread = f.get(&task.id);
+        assert!(after_thread.is_blocked());
+        assert_eq!(f.waiting_for(&task.id), ["ENG-42"]);
+        let linear_only_refusal = blockers::refusal(&after_thread).unwrap();
+        assert!(linear_only_refusal.contains("Linear"), "{linear_only_refusal}");
+        f.stays_quiet(&task.id).await;
+
+        let freed = super::waits::release_linear_wait(
+            &f.state.db,
+            &task.id,
+            "eng-42",
+            "completed",
+        )
+        .unwrap();
+        assert!(freed);
+        let section = blockers::prompt_section(&f.state, &f.get(&task.id))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(section.contains("completed in Linear"), "{section}");
+        blockers::release(&f.state, &task.id);
+        let prompt = f.first_prompt(&task.id).await;
+        assert!(prompt.contains("completed in Linear"), "{prompt}");
+        assert!(f.get(&task.id).blocked_by.is_empty());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn start_anyway_unblock_clears_linear_waits_and_merge_releases_linear_key() {
+    within_deadline(async {
+        let f = fixture().await;
+        let (merged, wt) = f.thread("ENG-100: Core", None).await;
+        commit_file(&wt, "core.txt", "core\n");
+        f.state
+            .db
+            .with_conn(|conn| {
+                conn.execute(
+                    "UPDATE orch_tasks SET work_key = 'ENG-100' WHERE id = ?1",
+                    rusqlite::params![merged.id],
+                )
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+            })
+            .unwrap();
+        f.set_status(&merged.id, OrchTaskStatus::ReadyToShip);
+
+        let waiter_a = f.bare_thread("ENG-101: Waiter A", None);
+        f.set_status(&waiter_a.id, OrchTaskStatus::Paused);
+        blockers::block_linear(
+            &f.state,
+            &waiter_a.id,
+            &[("ENG-100".to_string(), "ENG-100: Core".to_string())],
+            None,
+        )
+        .await
+        .unwrap();
+
+        let waiter_b = f.bare_thread("ENG-102: Waiter B", None);
+        f.set_status(&waiter_b.id, OrchTaskStatus::Paused);
+        blockers::block_linear(
+            &f.state,
+            &waiter_b.id,
+            &[("ENG-999".to_string(), "ENG-999: External".to_string())],
+            None,
+        )
+        .await
+        .unwrap();
+
+        let (status, body) = f.merge(&merged.id, None).await;
+        assert_eq!(status, 200, "{body}");
+        assert!(!f.get(&waiter_a.id).is_blocked());
+        let prompt_a = f.first_prompt(&waiter_a.id).await;
+        assert!(prompt_a.contains("merged in Roger"), "{prompt_a}");
+
+        assert!(f.get(&waiter_b.id).is_blocked());
+        assert_eq!(f.unblock(&waiter_b.id, None).await.0, 200);
+        assert!(!f.get(&waiter_b.id).is_blocked());
+        let prompt_b = f.first_prompt(&waiter_b.id).await;
+        assert!(prompt_b.contains("ENG-999"), "{prompt_b}");
+        assert!(f.get(&waiter_b.id).blocked_by.is_empty());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn sweep_linear_waits_is_noop_when_empty() {
+    let f = fixture().await;
+    super::linear_blockers::sweep_linear_waits(&f.state).await;
+}

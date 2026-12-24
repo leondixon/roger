@@ -949,10 +949,12 @@ const TASK_COLS: &str = concat!("id, title, goal, status, project_id, branch, ba
         END
     ),
     (SELECT json_group_array(json_object(
-                'task_id', w.waits_for_id, 'title', w.waits_for_title, 'outcome', w.outcome,
+                'task_id', w.waits_for_id, 'title', w.waits_for_title,
+                'kind', CASE WHEN w.rule = 'linear_settled' THEN 'linear' ELSE 'thread' END,
+                'outcome', w.outcome,
                 'created_at', w.created_at, 'resolved_at', w.released_at))
      FROM (SELECT * FROM orch_task_waits
-           WHERE task_id = orch_tasks.id AND rule = 'settled'
+           WHERE task_id = orch_tasks.id AND rule IN ('settled', 'linear_settled')
            ORDER BY created_at, rowid) w),
     block_note,
     (files_changed

@@ -1126,6 +1126,22 @@
     }
   }
 
+  async function startBlockedAnyway(task: OrchTask) {
+    if (busyTaskId) return;
+    busyTaskId = task.id;
+    try {
+      await orchestratorStore.unblockTask(task.id);
+      void computeStore.refresh();
+      store.showToast(`Started “${task.title}”`, { variant: 'success' });
+    } catch (e: unknown) {
+      store.showErrorToast(e instanceof Error ? e.message : 'Failed to start blocked thread', {
+        autoFix: false
+      });
+    } finally {
+      busyTaskId = null;
+    }
+  }
+
   async function handleSpawnTicketWave(items: TicketBatchSpawnItem[], serializeRelated: boolean) {
     try {
       const res = await ticketManagerStore.spawnBatch({
@@ -1470,6 +1486,23 @@
     onclick={() => openBlockedCard(task)}
   >
     Why?
+  </button>
+{/snippet}
+
+{#snippet startAnywayPill(task: OrchTask, busy: boolean)}
+  <button
+    type="button"
+    class="dock-resume-pill"
+    disabled={busy}
+    title="Start this blocked thread anyway"
+    aria-label={`Start ${threadLabel(task)} anyway`}
+    onclick={(e) => {
+      e.stopPropagation();
+      void startBlockedAnyway(task);
+    }}
+  >
+    <Play size={8} aria-hidden="true" />
+    <span>Start anyway</span>
   </button>
 {/snippet}
 
@@ -2204,7 +2237,7 @@
 
                       <div class="dock-row-actions" class:inline={subs.length > 0}>
                         {#if blocked}
-                          {@render whyBlockedPill(task)}
+                          {@render startAnywayPill(task, busy)}
                         {:else if isQueued}
                           <button
                             type="button"

@@ -151,14 +151,26 @@ pub struct OrchQueuedMessage {
     pub updated_at: String,
 }
 
+fn default_blocker_kind() -> String {
+    "thread".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct OrchTaskBlocker {
     pub task_id: String,
     pub title: String,
+    #[serde(default = "default_blocker_kind")]
+    pub kind: String,
     /// "merged" | "closed" | "cancelled" | "discarded" | "removed"; `None` while still waiting.
     pub outcome: Option<String>,
     pub created_at: String,
     pub resolved_at: Option<String>,
+}
+
+impl OrchTaskBlocker {
+    pub fn is_linear(&self) -> bool {
+        self.kind == "linear"
+    }
 }
 
 impl OrchTask {

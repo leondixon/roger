@@ -4,6 +4,7 @@ pub mod build_teams;
 pub mod bus;
 pub mod decision_chat;
 pub mod fallback;
+pub mod linear_blockers;
 pub mod media_snapshot;
 pub mod plan_change_summary;
 pub mod plan_explainer;

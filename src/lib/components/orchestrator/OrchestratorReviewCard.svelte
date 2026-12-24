@@ -76,6 +76,7 @@
   import MessageMarkdown from '../message/MessageMarkdown.svelte';
   import HoldBar from './HoldBar.svelte';
   import InlineArtifactStage from './InlineArtifactStage.svelte';
+  import LinearRelationsStrip from './LinearRelationsStrip.svelte';
   import OrchestratorFollowupInput from './OrchestratorFollowupInput.svelte';
   import UnblockedStrip from './UnblockedStrip.svelte';
   import { provideFileThread } from './fileThread';
@@ -877,6 +878,8 @@
     </div>
     <span class="deck-pos">{deckIndex + 1} / {deckTotal}</span>
   </header>
+
+  <LinearRelationsStrip issueKey={issueKey} />
 
   {#if isThreadUnblocked(task)}
     <UnblockedStrip {task} />
