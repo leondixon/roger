@@ -30,8 +30,9 @@ afterAll(async () => {
 });
 
 const ID = 'otask_0f8a1c2e-1234-4abc-9def-0123456789ab';
-const NOW = Date.parse('2026-12-23T12:00:00Z');
+const START = Date.parse('2026-12-23T12:00:00Z');
 
+let now = START;
 let requests: string[][];
 let answers: Record<string, Partial<StatusRefItem>>;
 let failing: boolean;
@@ -57,7 +58,8 @@ beforeEach(() => {
   }) as unknown as typeof setInterval;
   globalThis.clearInterval = ((id: number) => intervals.delete(id)) as unknown as typeof clearInterval;
   Object.defineProperty(document, 'hidden', { configurable: true, get: () => hidden });
-  setSystemTime(NOW);
+  now += 3_600_000;
+  setSystemTime(now);
 
   fx.api.getStatusRefs = async (refs) => {
     requests.push([...refs]);
@@ -136,7 +138,26 @@ const status = (root: ParentNode) =>
 const chipColor = (root: ParentNode) =>
   root.querySelector<HTMLElement>('.sc-linear')?.style.getPropertyValue('--sc-color') ?? null;
 
+async function tick(elapsed: number) {
+  setSystemTime(now + elapsed);
+  for (const run of intervals.values()) run();
+  await settle();
+}
+
+async function returnToWindow(elapsed: number) {
+  setSystemTime(now + elapsed);
+  document.dispatchEvent(new Event('visibilitychange'));
+  window.dispatchEvent(new Event('focus'));
+  await settle();
+}
+
 const issue = (patch: Partial<LinearIssue>): LinearIssue => ({ id: 'lin', title: 'Bug', ...patch });
+
+const unavailable: Partial<StatusRefItem> = {
+  found: 'unavailable',
+  label: 'Status unavailable',
+  tone: 'muted'
+};
 
 describe('a thread chip', () => {
   test('shows the live status outside its text, and follows the thread', async () => {
@@ -238,7 +259,7 @@ describe('Linear statuses', () => {
     expect(intervals.size).toBe(1);
 
     requests = [];
-    setSystemTime(NOW + fx.STATUS_REFRESH_MS);
+    setSystemTime(now + fx.STATUS_REFRESH_MS);
     for (const run of intervals.values()) run();
     await settle();
     expect(requests).toEqual([['ENG-1', 'ENG-2']]);
@@ -266,7 +287,7 @@ describe('Linear statuses', () => {
 
     hidden = true;
     document.dispatchEvent(new Event('visibilitychange'));
-    setSystemTime(NOW + fx.STATUS_REFRESH_MS);
+    setSystemTime(now + fx.STATUS_REFRESH_MS);
     hidden = false;
     document.dispatchEvent(new Event('visibilitychange'));
     await settle();
@@ -334,6 +355,101 @@ describe('Linear statuses', () => {
 
     expect(threadChip.target.querySelector('.sc-linear')).toBeNull();
     expect(unknown.target.querySelector('.sc-linear')).toBeNull();
+  });
+
+  test('returning to the window refreshes once, after a short gap', async () => {
+    await render(fx.StatusChip, { refId: 'ENG-15', label: 'ENG-15' });
+    requests = [];
+
+    await returnToWindow(fx.STATUS_RETURN_MS - 1);
+    expect(requests).toEqual([]);
+
+    await returnToWindow(fx.STATUS_RETURN_MS);
+    expect(requests).toEqual([['ENG-15']]);
+
+    hidden = true;
+    setSystemTime(now + 3 * fx.STATUS_RETURN_MS);
+    window.dispatchEvent(new Event('focus'));
+    await settle();
+    expect(requests).toEqual([['ENG-15']]);
+  });
+
+  for (const [ref, failure] of [
+    ['ENG-16', 'a thrown request'],
+    ['ENG-17', 'an unavailable answer']
+  ]) {
+    test(`${failure} pauses every Linear request, but not threads`, async () => {
+      failing = ref === 'ENG-16';
+      if (!failing) answers[ref] = unavailable;
+      await render(fx.StatusChip, { refId: ref, label: ref });
+      failing = false;
+      delete answers[ref];
+      requests = [];
+
+      await tick(fx.STATUS_REFRESH_MS);
+      await returnToWindow(2 * fx.STATUS_REFRESH_MS);
+      await render(fx.StatusChip, { refId: `${ref}0`, label: ref });
+      expect(requests).toEqual([]);
+
+      await render(fx.StatusChip, { refId: `otask_${ref}`, label: 'x' });
+      expect(requests).toEqual([[`otask_${ref}`]]);
+      requests = [];
+
+      await tick(fx.STATUS_RETRY_MS);
+      expect(requests).toEqual([[ref, `${ref}0`]]);
+    });
+  }
+
+  test('a failed thread lookup leaves Linear running', async () => {
+    failing = true;
+    await render(fx.StatusChip, { refId: 'otask_offline', label: 'x' });
+    failing = false;
+    requests = [];
+
+    await render(fx.StatusChip, { refId: 'ENG-18', label: 'ENG-18' });
+    expect(requests).toEqual([['ENG-18']]);
+  });
+
+  for (const [ref, failure] of [
+    ['ENG-19', 'thrown requests'],
+    ['ENG-20', 'unavailable answers']
+  ]) {
+    test(`through ${failure} the last status holds for five minutes, then a plain link`, async () => {
+      const { target } = await render(fx.StatusChip, { refId: ref, label: ref });
+      failing = ref === 'ENG-19';
+      if (!failing) answers[ref] = unavailable;
+
+      await tick(fx.STATUS_EXPIRY_MS - 1);
+      expect(status(target)).toBe('In Progress');
+
+      await tick(fx.STATUS_EXPIRY_MS + fx.STATUS_RETRY_MS);
+      expect(status(target)).toBeNull();
+      expect(target.querySelector('a')!.href).toBe(`https://linear.app/acme/issue/${ref}`);
+
+      failing = false;
+      answers[ref] = { label: 'Done', tone: 'done' };
+      await tick(fx.STATUS_EXPIRY_MS + 2 * fx.STATUS_RETRY_MS);
+      expect(status(target)).toBe('Done');
+    });
+  }
+
+  test('stops listening once nothing is watched', async () => {
+    const { instance } = await render(fx.StatusChip, { refId: 'ENG-21', label: 'ENG-21' });
+    const removed: string[] = [];
+    const targets = [window, document] as EventTarget[];
+    const real = targets.map((target) => target.removeEventListener);
+    targets.forEach((target, i) => {
+      target.removeEventListener = (type, ...rest) => {
+        removed.push(type);
+        real[i].call(target, type, ...rest);
+      };
+    });
+
+    await remove(instance);
+    targets.forEach((target, i) => (target.removeEventListener = real[i]));
+
+    expect(removed).toContain('focus');
+    expect(removed).toContain('visibilitychange');
   });
 });
 
