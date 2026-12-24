@@ -37,6 +37,7 @@ import {
 import { isAutoFixTask } from '../orchestratorAssignments';
 import { groupSubthreads, isWaitingOnSubthreads, parentOf } from '../orchestratorSubthreads';
 import {
+  firstEchoLine,
   mergeAttachedThreads,
   reconcilePendingReplyTurn,
   type OrchReplyCard,
@@ -340,7 +341,7 @@ class OrchestratorStore {
   acknowledgedTaskIds = $state<string[]>(loadAcknowledgedTaskIds());
   dismissedEndedTasks = $state<ThreadDismissals>(loadDismissedEndedTasks());
   replyCards = $state<OrchReplyCard[]>([]);
-  pendingReplyTurn = $state<PendingLauncherReplyTurn | null>(null);
+  pendingReplyTurns = $state<PendingLauncherReplyTurn[]>([]);
   mcpSetups = $state<McpSetup[]>([]);
   lastLaunchEcho = $state<string | null>(null);
   dispatchSubmitting = $state(false);
@@ -351,6 +352,7 @@ class OrchestratorStore {
   private mcpSetupEvents = new Map<string, number>();
   /** The launcher turn that opened a setup card: its reply must not take the card's place. */
   private mcpSetupTurnMs: number | null = null;
+  private replyTurnSeq = 0;
 
   private lastInteractionAt = 0;
   private chatTaskMap = new Map<string, string>();
@@ -865,7 +867,7 @@ class OrchestratorStore {
       const res = await api.resetOrchestrator();
       this.chat = res.chat;
       this.replyCards = [];
-      this.pendingReplyTurn = null;
+      this.pendingReplyTurns = [];
       this.replyCardsChatId = res.chat?.id ?? null;
       saveReplyCardsForChat(this.replyCardsChatId, []);
       this.liveActivity = {};
@@ -916,38 +918,65 @@ class OrchestratorStore {
     this.replyCards = loadReplyCardsForChat(chatId);
   }
 
+  /** why: questions are answered in the order sent, so the oldest pending one is being answered. */
+  get answeringReplyTurn(): PendingLauncherReplyTurn | null {
+    return this.pendingReplyTurns[0] ?? null;
+  }
+
   beginLauncherTurn(params: {
     targetReplyCardId?: string | null;
     promptText: string;
     attachedThreads: AttachedContextItem[];
-    baselineAssistantMessageId: string | null;
-  }) {
-    this.pendingReplyTurn = {
-      targetReplyCardId: params.targetReplyCardId ?? null,
-      submittedAtMs: Date.now(),
-      promptText: params.promptText,
-      attachedThreads: [...params.attachedThreads],
-      baselineAssistantMessageId: params.baselineAssistantMessageId,
-      baselineTaskIds: this.tasks.map((t) => t.id),
-      baselineRunningTaskIds: this.tasks
-        .filter((t) => t.status === 'running')
-        .map((t) => t.id),
-      dispatchedTaskIds: [],
-      publishedArtifactIds: []
-    };
+  }): string {
+    const id = `turn-${Date.now()}-${++this.replyTurnSeq}`;
+    this.pendingReplyTurns = [
+      ...this.pendingReplyTurns,
+      {
+        id,
+        userMessageId: null,
+        targetReplyCardId: params.targetReplyCardId ?? null,
+        submittedAtMs: Date.now(),
+        promptText: params.promptText,
+        attachedThreads: [...params.attachedThreads],
+        publishedArtifactIds: []
+      }
+    ];
+    return id;
   }
 
-  cancelPendingReplyTurn() {
-    this.pendingReplyTurn = null;
+  bindReplyTurn(turnId: string, userMessageId: string) {
+    this.pendingReplyTurns = this.pendingReplyTurns.map((t) =>
+      t.id === turnId ? { ...t, userMessageId } : t
+    );
+  }
+
+  cancelPendingReplyTurn(turnId: string | null = this.answeringReplyTurn?.id ?? null) {
+    if (!this.pendingReplyTurns.some((t) => t.id === turnId)) return;
+    this.pendingReplyTurns = this.pendingReplyTurns.filter((t) => t.id !== turnId);
+  }
+
+  /** why: its stream has ended for good, so a turn still waiting can never be answered. */
+  finishReplyTurn(turnId: string, messages: readonly ChatMessage[]) {
+    if (this.reconcilePendingReply(turnId, messages) === 'waiting') {
+      this.cancelPendingReplyTurn(turnId);
+    }
+  }
+
+  /** why: after a restart nothing is streaming, so a saved question without a reply never gets one. */
+  finishAskedReplyTurns(messages: readonly ChatMessage[]) {
+    for (const turn of this.pendingReplyTurns) {
+      if (turn.userMessageId) this.finishReplyTurn(turn.id, messages);
+    }
   }
 
   private attachArtifactToPendingReply(artifactId: string) {
-    const turn = this.pendingReplyTurn;
+    const turn = this.answeringReplyTurn;
     if (!turn || turn.publishedArtifactIds.includes(artifactId)) return;
-    this.pendingReplyTurn = {
-      ...turn,
-      publishedArtifactIds: [...turn.publishedArtifactIds, artifactId]
-    };
+    this.pendingReplyTurns = this.pendingReplyTurns.map((t) =>
+      t.id === turn.id
+        ? { ...t, publishedArtifactIds: [...t.publishedArtifactIds, artifactId] }
+        : t
+    );
   }
 
   openBlockedCard(taskId: string) {
@@ -964,28 +993,27 @@ class OrchestratorStore {
     const next = this.replyCards.filter((c) => c.id !== cardId);
     this.replyCards = next;
     saveReplyCardsForChat(this.chat?.id ?? this.replyCardsChatId, next);
-    if (this.pendingReplyTurn?.targetReplyCardId === cardId) {
-      this.pendingReplyTurn = null;
+    if (this.pendingReplyTurns.some((t) => t.targetReplyCardId === cardId)) {
+      this.pendingReplyTurns = this.pendingReplyTurns.filter((t) => t.targetReplyCardId !== cardId);
     }
   }
 
-  reconcilePendingReply(params: {
-    messages: readonly ChatMessage[];
-    streaming: boolean;
-  }): 'waiting' | 'created' | 'appended' | 'auto_cleared' | 'echo' {
-    const turn = this.pendingReplyTurn;
-    if (!turn || params.streaming) return 'waiting';
+  reconcilePendingReplies(messages: readonly ChatMessage[]) {
+    for (const turn of this.pendingReplyTurns) this.reconcilePendingReply(turn.id, messages);
+  }
 
-    const outcome = reconcilePendingReplyTurn({
-      pendingTurn: turn,
-      messages: params.messages,
-      currentTaskIds: this.tasks.map((t) => t.id),
-      streaming: params.streaming
-    });
+  reconcilePendingReply(
+    turnId: string,
+    messages: readonly ChatMessage[]
+  ): 'waiting' | 'created' | 'appended' | 'auto_cleared' | 'echo' {
+    const turn = this.pendingReplyTurns.find((t) => t.id === turnId);
+    if (!turn) return 'waiting';
+
+    const outcome = reconcilePendingReplyTurn({ pendingTurn: turn, messages });
 
     if (outcome.kind === 'waiting') return 'waiting';
 
-    this.pendingReplyTurn = null;
+    this.cancelPendingReplyTurn(turn.id);
 
     if (outcome.kind === 'auto_clear_card') {
       this.dismissReplyCard(outcome.cardId);
@@ -1081,7 +1109,7 @@ class OrchestratorStore {
 
   /** The user just asked for a new card, so show it unless they are typing in another. */
   private focusNewMcpSetup(id: string) {
-    this.mcpSetupTurnMs = this.pendingReplyTurn?.submittedAtMs ?? this.mcpSetupTurnMs;
+    this.mcpSetupTurnMs = this.answeringReplyTurn?.submittedAtMs ?? this.mcpSetupTurnMs;
     const focused = typeof document === 'undefined' ? null : document.activeElement;
     if (isEditableElement(focused) && focused?.closest('.deck-shell')) return;
     this.activeCardKey = `mcp_setup:${id}`;
@@ -1878,32 +1906,10 @@ class OrchestratorStore {
         this.lastLaunchEcho = isThreadBlocked(ev.task)
           ? `On hold: ${ev.task.title}`
           : `Started thread: ${ev.task.title}`;
-        if (
-          this.pendingReplyTurn &&
-          !this.pendingReplyTurn.dispatchedTaskIds.includes(ev.task.id)
-        ) {
-          this.pendingReplyTurn = {
-            ...this.pendingReplyTurn,
-            dispatchedTaskIds: [...this.pendingReplyTurn.dispatchedTaskIds, ev.task.id]
-          };
-        }
         break;
       }
       case 'task_updated': {
         this.tasks = upsertById(this.tasks, ev.task);
-        if (
-          this.pendingReplyTurn &&
-          !isAutoFixTask(ev.task) &&
-          !ev.task.parent_task_id &&
-          ev.task.status === 'running' &&
-          !this.pendingReplyTurn.baselineRunningTaskIds.includes(ev.task.id) &&
-          !this.pendingReplyTurn.dispatchedTaskIds.includes(ev.task.id)
-        ) {
-          this.pendingReplyTurn = {
-            ...this.pendingReplyTurn,
-            dispatchedTaskIds: [...this.pendingReplyTurn.dispatchedTaskIds, ev.task.id]
-          };
-        }
         if (isTaskClosedOrMerging(ev.task)) {
           this.acknowledgeTask(ev.task.id);
         } else if (
@@ -1925,6 +1931,11 @@ class OrchestratorStore {
           const { [ev.task.id]: _done, ...rest } = this.liveActivity;
           this.liveActivity = rest;
         }
+        break;
+      }
+      case 'wakeup_status': {
+        if (this.pendingReplyTurns.length > 0 || this.dispatchSubmitting) break;
+        this.lastLaunchEcho = firstEchoLine(ev.text) ?? this.lastLaunchEcho;
         break;
       }
       case 'task_progress': {

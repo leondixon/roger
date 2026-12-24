@@ -8,6 +8,7 @@
   import { statusChips } from '../../statusRefMount';
   import type { OrchPlanChange } from '../../types';
   import IssueLinkedText from '../IssueLinkedText.svelte';
+  import { useFileThread } from './fileThread';
 
   interface Props {
     planMarkdown: string;
@@ -16,6 +17,8 @@
   }
 
   let { planMarkdown, change, onMarkdownClick }: Props = $props();
+
+  const liveRefs = statusChips(useFileThread());
 
   const SIGNS = { add: '+', del: '−', eq: ' ', gap: ' ' };
   const CHANGE_LABELS = { add: 'Added', del: 'Removed' };
@@ -64,7 +67,7 @@
 {#snippet markdown(html: string, className: string)}
   <!-- svelte-ignore a11y_click_events_have_key_events -->
   <!-- svelte-ignore a11y_no_static_element_interactions -->
-  <div class={`md-content selectable ${className}`} onclick={onMarkdownClick} {@attach statusChips}>
+  <div class={`md-content selectable ${className}`} onclick={onMarkdownClick} {@attach liveRefs}>
     {@html html}
   </div>
 {/snippet}

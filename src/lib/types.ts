@@ -490,6 +490,7 @@ export type OrchEvent =
   | { kind: 'task_activity_summary_updated'; summary: OrchActivitySummary }
   | { kind: 'plan_reply_updated'; reply: OrchPlanReply }
   | { kind: 'mcp_setup_updated'; setup_id: string; setup: McpSetup | null }
+  | { kind: 'wakeup_status'; text: string }
   | {
       kind: 'plan_reply_progress';
       task_id: string;

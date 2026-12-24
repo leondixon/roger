@@ -315,7 +315,7 @@
             <div class="live">{@render live(sub)}</div>
             <div class="tile-text">
               <h3 class="tile-name">{names[sub.id]}</h3>
-              <p class="tile-detail"><IssueLinkedText text={describeSub(sub)} status /></p>
+              <p class="tile-detail"><IssueLinkedText text={describeSub(sub)} status threadId={optionById.get(sub.id)?.description ? undefined : sub.id} /></p>
             </div>
             {#if made.length > 0}
               {@render files(made, `Files from ${names[sub.id]}`)}

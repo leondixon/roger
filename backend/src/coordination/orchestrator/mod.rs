@@ -22,6 +22,7 @@ pub mod ticket_graph;
 pub mod ticket_manager;
 pub mod types;
 pub mod waits;
+pub mod wakeups;
 pub mod worktree_gc;
 
 pub use bus::{
@@ -54,6 +55,8 @@ mod queued_messages_tests;
 mod status_refs_tests;
 #[cfg(test)]
 mod subthreads_tests;
+#[cfg(test)]
+mod wakeups_tests;
 
 #[cfg(test)]
 mod tests {
@@ -874,14 +877,6 @@ mod tests {
         }
         assert_eq!(q.events.len(), MAX_PENDING_WAKEUPS);
         assert_eq!(q.events.first().unwrap().task_id(), Some("otask_15"));
-        assert_eq!(q.events.last().unwrap().task_id(), Some("otask_64"));
-
-        q.prepend_bounded(vec![OrchEvent::TaskFailed {
-            task_id: "otask_old".into(),
-            title: "Old".into(),
-            error: "err".into(),
-        }]);
-        assert_eq!(q.events.len(), MAX_PENDING_WAKEUPS);
         assert_eq!(q.events.last().unwrap().task_id(), Some("otask_64"));
     }
 

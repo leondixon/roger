@@ -21,6 +21,8 @@
   let { content, streaming = false, messageId, baseFilePath, fileThreadId, imageUrl }: Props = $props();
 
   const fileThread = useFileThread();
+  const threadId = () => fileThreadId ?? fileThread();
+  const liveRefs = statusChips(threadId);
 
   const CODE_COLLAPSE_LINES = 24;
 
@@ -124,7 +126,7 @@
     handleMarkdownClickEvent(e, {
       onOpenFile: (filePath, lineStart, lineEnd) => {
         const path = baseFilePath ? resolveDocRelativePath(baseFilePath, filePath) : filePath;
-        void store.openDocFile(path, lineStart, lineEnd, fileThreadId ?? fileThread());
+        void store.openDocFile(path, lineStart, lineEnd, threadId());
       },
       onOpenImage: (imgEl) => {
         const src = imgEl.getAttribute('src') || imgEl.currentSrc || imgEl.src;
@@ -170,7 +172,7 @@
   {#if hasStreamText}
     <!-- svelte-ignore a11y_click_events_have_key_events -->
     <!-- svelte-ignore a11y_no_static_element_interactions -->
-    <div class="md-content assistant-content selectable" onclick={handleMarkdownClick} {@attach statusChips}>
+    <div class="md-content assistant-content selectable" onclick={handleMarkdownClick} {@attach liveRefs}>
       {#each streamCompletedHtml as block, idx (idx)}{@html block.html}{/each}{@html streamTailHtml}
     </div>
   {/if}
@@ -181,7 +183,7 @@
     bind:this={contentEl}
     class="md-content assistant-content selectable"
     onclick={handleMarkdownClick}
-    {@attach statusChips}
+    {@attach liveRefs}
   >
     {@html renderedHtml}
   </div>

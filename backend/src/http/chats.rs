@@ -355,7 +355,7 @@ pub async fn resume_after_restart(state: AppState) {
             attachments: Vec::new(),
             context_items: Vec::new(),
         };
-        let prepared = match prepare_chat_send(&state, chat, req, false) {
+        let prepared = match prepare_chat_send(&state, chat, req) {
             Ok(p) => p,
             Err(_) => {
                 let mut map = state.active_streams.lock().await;
@@ -435,7 +435,6 @@ fn prepare_chat_send(
     state: &AppState,
     mut chat: Chat,
     req: SendChatMessageReq,
-    hidden: bool,
 ) -> Result<PreparedChatSend, Response> {
     let requested_model = req
         .model
@@ -475,7 +474,7 @@ fn prepare_chat_send(
         .or(synced_orch_agent.clone())
         .unwrap_or_else(|| chat.agent_id.clone());
 
-    let needs_title = !hidden && (chat.title.trim().is_empty() || chat.title == "New Chat");
+    let needs_title = chat.title.trim().is_empty() || chat.title == "New Chat";
     let needs_model_update = effective_model != chat.model;
     let needs_agent_update = effective_agent_id != chat.agent_id;
     let mut updated_chat: Option<Chat> = None;
@@ -511,7 +510,7 @@ fn prepare_chat_send(
     let context_items = req.context_items.clone();
     let user_message = state
         .db
-        .create_message_full_hidden(
+        .create_message_full(
             &chat.id,
             "user",
             &req.content,
@@ -521,7 +520,6 @@ fn prepare_chat_send(
             vec![],
             vec![],
             context_items.clone(),
-            hidden,
         )
         .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
@@ -589,74 +587,6 @@ async fn try_register_active_stream(
     }
     map.insert(chat.id.clone(), entry);
     Ok((stream_id, cancel_rx, snapshot))
-}
-
-pub(crate) async fn dispatch_internal_chat_message_hidden(
-    state: &AppState,
-    chat_id: &str,
-    content: String,
-) -> Result<(), String> {
-    dispatch_internal_chat_message_inner(state, chat_id, content, true).await
-}
-
-async fn dispatch_internal_chat_message_inner(
-    state: &AppState,
-    chat_id: &str,
-    content: String,
-    hidden: bool,
-) -> Result<(), String> {
-    if content.trim().is_empty() {
-        return Err("Message content cannot be empty".to_string());
-    }
-    let chat = match state.db.get_chat(chat_id) {
-        Ok(Some(c)) => c,
-        Ok(None) => return Err(format!("Chat '{chat_id}' not found")),
-        Err(e) => return Err(e),
-    };
-    let (stream_id, cancel_rx, initial_snapshot) = match try_register_active_stream(state, &chat).await {
-        Ok(v) => v,
-        Err(resp) => {
-            return if resp.status() == StatusCode::CONFLICT {
-                Err("Chat is already streaming".to_string())
-            } else {
-                Err(format!("Failed to register active stream ({})", resp.status()))
-            };
-        }
-    };
-
-    let req = SendChatMessageReq {
-        content,
-        model: None,
-        agent_id: None,
-        attachments: Vec::new(),
-        context_items: Vec::new(),
-    };
-    let prepared = match prepare_chat_send(state, chat, req, hidden) {
-        Ok(p) => p,
-        Err(resp) => {
-            let mut map = state.active_streams.lock().await;
-            if map.get(chat_id).is_some_and(|e| e.stream_id == stream_id) {
-                map.remove(chat_id);
-            }
-            return Err(format!("Failed to prepare chat message ({})", resp.status()));
-        }
-    };
-
-    spawn_chat_stream_task(
-        state.clone(),
-        prepared.chat,
-        Some(prepared.user_message),
-        prepared.updated_chat,
-        prepared.effective_model,
-        prepared.effective_agent_id,
-        prepared.auto_routed,
-        prepared.context_items,
-        stream_id,
-        cancel_rx,
-        initial_snapshot,
-        None,
-    );
-    Ok(())
 }
 
 async fn chat_context_block(state: &AppState, chat: &Chat, attached_context: &str) -> String {
@@ -1144,7 +1074,7 @@ async fn send_chat_message(
             Err(resp) => return resp,
         };
 
-    let prepared = match prepare_chat_send(&state, chat, req, false) {
+    let prepared = match prepare_chat_send(&state, chat, req) {
         Ok(p) => p,
         Err(resp) => {
             let mut map = state.active_streams.lock().await;
@@ -1205,7 +1135,7 @@ async fn stream_chat_message(
         Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
     };
 
-    let prepared = match prepare_chat_send(&state, chat, req, false) {
+    let prepared = match prepare_chat_send(&state, chat, req) {
         Ok(p) => p,
         Err(resp) => return resp,
     };
@@ -1419,7 +1349,7 @@ async fn delete_attachment(
 
 /// Agents stream each text block between tool calls without its own separator,
 /// so without this break consecutive blocks run together.
-fn with_paragraph_break(text: String, after_tool_call: &mut bool, accumulated: &str) -> String {
+pub(crate) fn with_paragraph_break(text: String, after_tool_call: &mut bool, accumulated: &str) -> String {
     if !*after_tool_call || text.trim().is_empty() {
         return text;
     }

@@ -401,33 +401,32 @@ export function extractThreadPreviewFromContextItem(
   };
 }
 
-/**
- * Find the newest non-hidden assistant message created after `baselineAssistantMessageId`,
- * ignoring replies that belong to internal hidden wakeup turns.
- */
-export function findLatestVisibleTurnReply(
+export function findTurnReply(
   messages: readonly ChatMessage[],
-  baselineAssistantMessageId: string | null
+  userMessageId: string | null
 ): ChatMessage | null {
-  let startIdx = 0;
-  if (baselineAssistantMessageId) {
-    const foundIdx = messages.findIndex((m) => m.id === baselineAssistantMessageId);
-    if (foundIdx >= 0) startIdx = foundIdx + 1;
-  }
-
-  let lastUserHidden = false;
-  let candidate: ChatMessage | null = null;
-  for (let i = startIdx; i < messages.length; i++) {
+  const start = messages.findIndex((m) => m.id === userMessageId);
+  if (start < 0) return null;
+  let reply: ChatMessage | null = null;
+  for (let i = start + 1; i < messages.length; i++) {
     const msg = messages[i];
-    if (msg.role === 'user') {
-      lastUserHidden = Boolean(msg.hidden);
-      continue;
-    }
-    if (msg.role === 'assistant' && !msg.hidden && !lastUserHidden && msg.content.trim()) {
-      candidate = msg;
-    }
+    if (msg.role === 'user') break;
+    if (msg.role !== 'assistant' || msg.hidden) continue;
+    if (msg.content.trim() || hasDispatchToolCall(msg.tool_calls)) reply = msg;
   }
-  return candidate;
+  return reply;
+}
+
+const ECHO_MAX_CHARS = 120;
+
+export function firstEchoLine(content: string): string | null {
+  const line = stripStatusRefs(content)
+    .trim()
+    .split(/\r?\n/)
+    .map((raw) => raw.replace(/^[#>*\-\s]+/, '').trim())
+    .find(Boolean);
+  if (!line) return null;
+  return line.length > ECHO_MAX_CHARS ? `${line.slice(0, ECHO_MAX_CHARS - 1)}…` : line;
 }
 
 // ============================================================================
@@ -455,36 +454,38 @@ export interface OrchReplyCard {
 }
 
 export interface PendingLauncherReplyTurn {
+  id: string;
+  /** why: null until the backend saves the question, and only then can a reply be matched to it. */
+  userMessageId: string | null;
   /** Non-null when the user replied inside an existing Reply Card; null for a fresh launcher prompt. */
   targetReplyCardId: string | null;
   submittedAtMs: number;
   promptText: string;
   attachedThreads: AttachedContextItem[];
-  baselineAssistantMessageId: string | null;
-  baselineTaskIds: string[];
-  /** Task IDs already running/queued before this turn started, so unrelated progress events don't look like task_send. */
-  baselineRunningTaskIds: string[];
-  /** Task IDs created or newly transitioned into running/queued during this turn. */
-  dispatchedTaskIds: string[];
   /** Artifacts Roger published or revised during this turn. */
   publishedArtifactIds: string[];
 }
 
 export type ReconcilePendingReplyOutcome =
   | { kind: 'waiting' }
-  | { kind: 'auto_clear_card'; cardId: string; replyMessageId: string | null }
+  | { kind: 'auto_clear_card'; cardId: string; replyMessageId: string }
   | { kind: 'append_turn'; cardId: string; entry: OrchReplyTurnEntry }
   | { kind: 'create_card'; card: OrchReplyCard }
   | { kind: 'keep_echo' };
 
 const SUBSTANTIVE_REPLY_CHAR_THRESHOLD = 120;
 
+// why: anchored so that a file read or shell search naming these tools does not count.
+const DISPATCH_TOOL_TITLE_RE =
+  /^(?:mcp tool\s+)?(?:mcp__[\w-]+__|roger-orchestrator[\s/.:_-]+)?task_(?:spawn|spawn_subthreads|send)(?![\w./-])/i;
+
 export function hasDispatchToolCall(toolCalls: readonly ToolCallRecord[] | undefined): boolean {
-  if (!toolCalls || toolCalls.length === 0) return false;
-  return toolCalls.some((tc) => {
-    const hay = `${tc.title ?? ''} ${tc.kind ?? ''}`.toLowerCase();
-    return /\b(task_spawn|task_send)\b/.test(hay);
-  });
+  return (toolCalls ?? []).some(
+    (tc) =>
+      tc.kind !== 'read' &&
+      !['failed', 'error', 'cancelled'].includes((tc.status ?? '').toLowerCase()) &&
+      DISPATCH_TOOL_TITLE_RE.test((tc.title ?? '').trim())
+  );
 }
 
 /**
@@ -534,21 +535,13 @@ export function mergeAttachedThreads(
  * orchestrator messages and task list.
  */
 export function reconcilePendingReplyTurn(params: {
-  pendingTurn: PendingLauncherReplyTurn | null;
+  pendingTurn: PendingLauncherReplyTurn;
   messages: readonly ChatMessage[];
-  currentTaskIds: readonly string[];
-  streaming: boolean;
 }): ReconcilePendingReplyOutcome {
-  const { pendingTurn, messages, currentTaskIds, streaming } = params;
-  if (!pendingTurn || streaming) return { kind: 'waiting' };
-
-  const reply = findLatestVisibleTurnReply(messages, pendingTurn.baselineAssistantMessageId);
-  const baselineSet = new Set(pendingTurn.baselineTaskIds);
-  const spawnedNewTask = currentTaskIds.some((id) => !baselineSet.has(id));
-  const dispatchedDuringTurn =
-    spawnedNewTask ||
-    pendingTurn.dispatchedTaskIds.length > 0 ||
-    hasDispatchToolCall(reply?.tool_calls);
+  const { pendingTurn, messages } = params;
+  const reply = findTurnReply(messages, pendingTurn.userMessageId);
+  if (!reply) return { kind: 'waiting' };
+  const dispatchedDuringTurn = hasDispatchToolCall(reply.tool_calls);
 
   // If the user replied inside an open Reply Card and Roger dispatched/messaged a thread,
   // auto-clear the Reply Card so the deck stays clean.
@@ -556,17 +549,11 @@ export function reconcilePendingReplyTurn(params: {
     return {
       kind: 'auto_clear_card',
       cardId: pendingTurn.targetReplyCardId,
-      replyMessageId: reply?.id ?? null
+      replyMessageId: reply.id
     };
   }
 
-  if (!reply) {
-    // Turn finished without producing a visible assistant reply (e.g. stopped/failed/cancelled).
-    return dispatchedDuringTurn ? { kind: 'keep_echo' } : { kind: 'waiting' };
-  }
-
   const content = reply.content.trim();
-  if (!content) return { kind: 'keep_echo' };
 
   const entry: OrchReplyTurnEntry = {
     id: reply.id,

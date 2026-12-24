@@ -1,5 +1,5 @@
 import { createSubscriber } from 'svelte/reactivity';
-import { isStatusRef, STATUS_TOKEN_RE, stripStatusRefs, unescapeLinkName } from './markdownInline';
+import { isArtifactTarget, isStatusRef, STATUS_TOKEN_RE, stripStatusRefs, unescapeLinkName } from './markdownInline';
 import type { LinearWorkspace } from './types';
 
 let workspace: LinearWorkspace | undefined;
@@ -84,6 +84,7 @@ export function splitIssueKeys(text: string): TextSegment[] {
 export interface StatusSegment {
   text: string;
   ref: string | undefined;
+  artifact?: string;
 }
 
 /** Like `splitIssueKeys`, for text that shows a live status beside what it names. */
@@ -96,12 +97,15 @@ export function splitStatusRefs(text: string): StatusSegment[] {
   };
   let cursor = 0;
   for (const match of text.matchAll(STATUS_TOKEN_RE)) {
-    const ref = match[2]?.trim() ?? match[0];
+    const { name, scheme, target } = match.groups ?? {};
+    const ref = target?.trim() ?? match[0];
+    const words = name === undefined ? match[0] : unescapeLinkName(name);
     pushPlain(text.slice(cursor, match.index));
-    segments.push({
-      text: match[1] === undefined ? match[0] : unescapeLinkName(match[1]),
-      ref: isStatusRef(ref) ? ref : undefined
-    });
+    segments.push(
+      scheme === 'artifact'
+        ? { text: words, ref: undefined, artifact: isArtifactTarget(ref) ? ref : undefined }
+        : { text: words, ref: isStatusRef(ref) ? ref : undefined }
+    );
     cursor = match.index + match[0].length;
   }
   pushPlain(text.slice(cursor));

@@ -7,12 +7,15 @@ use crate::http::AppState;
 use crate::integrations::external::LinearIssue;
 use axum::http::StatusCode;
 use serde::Serialize;
+use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
 pub const MAX_REFS: usize = 50;
 const MAX_QUERY_MATCHES: usize = 10;
 const MAX_DETAIL_CHARS: usize = 180;
 const LINK_TARGET: &str = "](status:";
+const ARTIFACT_TARGET: &str = "](artifact:";
+const MAX_ARTIFACT_REF_CHARS: usize = 40;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -359,7 +362,7 @@ pub fn search_threads(db: &Database, query: &str) -> Result<Vec<StatusItem>, Str
 pub fn link_warnings(db: &Database, texts: &[&str]) -> Result<Vec<String>, String> {
     let mut seen = HashSet::new();
     let mut warnings = Vec::new();
-    for reference in texts.iter().flat_map(|text| linked_refs(text)) {
+    for reference in texts.iter().flat_map(|text| linked_refs(text, LINK_TARGET)) {
         if !seen.insert(reference.clone()) {
             continue;
         }
@@ -378,12 +381,75 @@ pub fn link_warnings(db: &Database, texts: &[&str]) -> Result<Vec<String>, Strin
     Ok(warnings)
 }
 
-fn linked_refs(markdown: &str) -> Vec<String> {
+pub fn parse_artifact_ref(raw: &Value) -> Result<String, String> {
+    raw.as_str()
+        .filter(|r| {
+            (1..=MAX_ARTIFACT_REF_CHARS).contains(&r.len())
+                && !r.starts_with('-')
+                && r.chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+        })
+        .map(str::to_string)
+        .ok_or_else(|| {
+            format!(
+                "Invalid artifact ref {raw}: use 1 to {MAX_ARTIFACT_REF_CHARS} lowercase letters, digits or hyphens, starting with a letter or digit, such as \"events-board\""
+            )
+        })
+}
+
+pub fn check_artifact_links(
+    db: &Database,
+    task_id: &str,
+    call_refs: &[&str],
+    texts: &[&str],
+) -> Result<(), String> {
+    let mut seen = HashSet::new();
+    let targets: Vec<String> = texts
+        .iter()
+        .flat_map(|text| linked_refs(text, ARTIFACT_TARGET))
+        .filter(|target| seen.insert(target.clone()))
+        .collect();
+    if targets.is_empty() {
+        return Ok(());
+    }
+    let read_error = |e| format!("Cannot check the artifact links: {e}");
+    let on_thread = store::list_artifacts(db, Some(task_id)).map_err(read_error)?;
+    let mut valid = call_refs.to_vec();
+    valid.extend(on_thread.iter().filter_map(|a| a.metadata["ref"].as_str()));
+    valid.sort_unstable();
+    valid.dedup();
+
+    let mut bad = Vec::new();
+    for target in &targets {
+        let known = valid.contains(&target.as_str())
+            || (target.starts_with("oart_")
+                && store::get_artifact(db, target)
+                    .map_err(read_error)?
+                    .is_some());
+        if !known {
+            bad.push(format!("artifact:{target}"));
+        }
+    }
+    if bad.is_empty() {
+        return Ok(());
+    }
+    let hint = if valid.is_empty() {
+        "This thread has no artifact refs yet: set `ref` on an artifact (in this call or with `task_publish_artifact`) and link `artifact:<ref>`".to_string()
+    } else {
+        format!("Valid refs: {}", valid.join(", "))
+    };
+    Err(format!(
+        "Nothing was saved. No artifact matches the link target(s): {}. {hint}. An existing artifact id (`artifact:oart_…`) also works.",
+        bad.join(", ")
+    ))
+}
+
+fn linked_refs(markdown: &str, target: &str) -> Vec<String> {
     prose_paragraphs(markdown)
         .iter()
         .flat_map(|paragraph| {
             without_inline_code(paragraph)
-                .split(LINK_TARGET)
+                .split(target)
                 .skip(1)
                 .map(|rest| {
                     rest.split([')', '\n'])

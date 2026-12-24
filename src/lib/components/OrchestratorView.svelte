@@ -314,17 +314,13 @@
       Boolean(orchChatId && store.getQueuedMessages(orchChatId).length > 0)
   );
 
-  // Reconcile pending launcher / in-card Roger replies once streaming settles:
-  // promotes substantive direct answers into Reply Cards, appends follow-up answers in-place,
-  // or auto-clears Reply Cards when Roger dispatches/messages a background thread.
+  // why: not gated on an idle chat, or an answer would wait for every queued question to finish.
   $effect(() => {
-    const turn = orchestratorStore.pendingReplyTurn;
-    const streaming = Boolean(orchStream);
+    const turns = orchestratorStore.pendingReplyTurns;
     const messages = orchMessages;
-    void orchestratorStore.tasks.length;
-    if (!turn || streaming) return;
+    if (turns.length === 0) return;
     untrack(() => {
-      orchestratorStore.reconcilePendingReply({ messages, streaming });
+      orchestratorStore.reconcilePendingReplies(messages);
     });
   });
 
