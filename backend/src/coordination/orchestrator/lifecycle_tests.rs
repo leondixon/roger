@@ -953,6 +953,44 @@ impl Fixture {
 }
 
 #[tokio::test]
+async fn merging_finds_the_repository_when_the_project_folder_or_project_is_gone() {
+    within_deadline(async {
+        let f = fixture().await;
+        let mut settings = f.state.db.get_settings().unwrap();
+        settings.antigravity_working_dir = String::new();
+        f.state.db.save_settings(&settings).unwrap();
+        let (moved, moved_worktree) = f.thread("moved folder", None).await;
+        let (removed, removed_worktree) = f.thread("removed project", None).await;
+        commit_file(&moved_worktree, "moved.txt", "moved\n");
+        commit_file(&removed_worktree, "removed.txt", "removed\n");
+        f.set_status(&moved.id, OrchTaskStatus::ReadyToShip);
+        f.set_status(&removed.id, OrchTaskStatus::ReadyToShip);
+
+        f.state
+            .db
+            .update_project(
+                &f.project_id,
+                crate::models::UpdateProjectReq {
+                    path: Some(f.tmp.join("old-name").to_string_lossy().to_string()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let (status, body) = f.merge(&moved.id, None).await;
+        assert_eq!(status, 200, "{body}");
+        assert!(f.on_main("moved.txt"));
+
+        settings.antigravity_working_dir = f.tmp.to_string_lossy().to_string();
+        f.state.db.save_settings(&settings).unwrap();
+        assert!(f.state.db.delete_project(&f.project_id).unwrap());
+        let (status, body) = f.merge(&removed.id, None).await;
+        assert_eq!(status, 200, "{body}");
+        assert!(f.on_main("removed.txt"));
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn a_conflicting_merge_is_stored_announced_and_leaves_the_primary_checkout_alone() {
     within_deadline(async {
         let f = fixture().await;
