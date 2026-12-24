@@ -128,15 +128,183 @@ const SPAN_CROSSES_BLOCK_RE =
 // Headings and table rows end with their line.
 const SINGLE_LINE_BLOCK_RE = /^[ \t]*(?:#{1,6}[ \t]|\|)/;
 
+interface BacktickRun {
+  index: number;
+  len: number;
+}
+
+function hasOddBackslashesBefore(input: string, pos: number): boolean {
+  let count = 0;
+  let k = pos - 1;
+  while (k >= 0 && input[k] === '\\') {
+    count += 1;
+    k -= 1;
+  }
+  return (count & 1) === 1;
+}
+
+function isLikelyOpenerBacktick(input: string, pos: number): boolean {
+  const before = input[pos - 1] ?? '';
+  const after = input[pos + 1] ?? '';
+  return (!before || /[\s([{"']/.test(before)) && Boolean(after && !/[\s)\]}"'.,;:!?]/.test(after));
+}
+
+function isLikelyCloserBacktick(input: string, pos: number): boolean {
+  const before = input[pos - 1] ?? '';
+  const after = input[pos + 1] ?? '';
+  return (
+    Boolean(before && !/[\s([{"']/.test(before)) &&
+    (!after || /[\s)\]}"'.,;:!?*_~]/.test(after))
+  );
+}
+
+function stripEscapedBackticks(
+  input: string,
+  start: number,
+  end: number,
+  escapedPositions: number[]
+): string {
+  let out = '';
+  let cursor = start;
+  for (const pos of escapedPositions) {
+    out += input.slice(cursor, pos - 1);
+    cursor = pos;
+  }
+  return out + input.slice(cursor, end);
+}
+
+function hasUnmatchedSingleBacktick(
+  input: string,
+  allRuns: BacktickRun[],
+  fromRunIdx: number,
+  singleLine: boolean,
+  memo: Map<number, boolean>
+): boolean {
+  let inSpan = false;
+  let prevEnd = fromRunIdx > 0 ? allRuns[fromRunIdx - 1].index + allRuns[fromRunIdx - 1].len : 0;
+  const visited: number[] = [];
+
+  for (let k = fromRunIdx; k < allRuns.length; k++) {
+    const run = allRuns[k];
+    const gap = input.slice(prevEnd, run.index);
+    if (gap.includes('\n') && (singleLine || SPAN_CROSSES_BLOCK_RE.test(gap))) break;
+
+    if (!inSpan) {
+      const cached = memo.get(k);
+      if (cached !== undefined) {
+        for (const v of visited) memo.set(v, cached);
+        return cached;
+      }
+      visited.push(k);
+      const effectiveLen = hasOddBackslashesBefore(input, run.index) ? run.len - 1 : run.len;
+      if (effectiveLen === 1) {
+        inSpan = true;
+      } else if (effectiveLen >= 2) {
+        let closeIdx = -1;
+        let scanPrev = run.index + run.len;
+        for (let m = k + 1; m < allRuns.length; m++) {
+          const cand = allRuns[m];
+          const innerGap = input.slice(scanPrev, cand.index);
+          if (innerGap.includes('\n') && (singleLine || SPAN_CROSSES_BLOCK_RE.test(innerGap))) {
+            break;
+          }
+          if (cand.len === effectiveLen) {
+            closeIdx = m;
+            break;
+          }
+          scanPrev = cand.index + cand.len;
+        }
+        if (closeIdx !== -1) {
+          k = closeIdx;
+          prevEnd = allRuns[closeIdx].index + allRuns[closeIdx].len;
+          continue;
+        }
+      }
+    } else if (run.len === 1) {
+      inSpan = false;
+    }
+
+    prevEnd = run.index + run.len;
+  }
+
+  for (const v of visited) memo.set(v, inSpan);
+  return inSpan;
+}
+
+// why: models often escape inner backticks inside single-backtick code spans (e.g. `'Authorization': \`Bearer ${tok}\``), which would otherwise close early and invert every later code span in the paragraph.
+function resolveEscapedSingleBacktickSpan(
+  input: string,
+  openIndex: number,
+  allRuns: BacktickRun[],
+  startRunIdx: number,
+  unmatchedMemo: Map<number, boolean>
+): { body: string; nextIndex: number } | null {
+  const start = openIndex + 1;
+  const lineStart = input.slice(input.lastIndexOf('\n', openIndex - 1) + 1, openIndex);
+  const singleLine = SINGLE_LINE_BLOCK_RE.test(lineStart);
+  const escapedPositions: number[] = [];
+  let firstEscapedRunIdx = -1;
+
+  for (let k = startRunIdx; k < allRuns.length; k++) {
+    const run = allRuns[k];
+    const slice = input.slice(start, run.index);
+    if (slice.includes('\n') && (singleLine || SPAN_CROSSES_BLOCK_RE.test(slice))) break;
+
+    const oddBs = hasOddBackslashesBefore(input, run.index);
+    if (run.len === 2 && oddBs) {
+      escapedPositions.push(run.index);
+      return {
+        body: stripEscapedBackticks(input, start, run.index + 1, escapedPositions),
+        nextIndex: run.index + 2
+      };
+    }
+
+    if (run.len === 1 && oddBs) {
+      if (firstEscapedRunIdx === -1) firstEscapedRunIdx = k;
+      escapedPositions.push(run.index);
+      continue;
+    }
+
+    if (run.len === 1 && !oddBs) {
+      if (escapedPositions.length === 0) return null;
+      if (isLikelyOpenerBacktick(input, run.index)) return null;
+      const breaksCommonMark = hasUnmatchedSingleBacktick(
+        input,
+        allRuns,
+        firstEscapedRunIdx + 1,
+        singleLine,
+        unmatchedMemo
+      );
+      if (
+        breaksCommonMark ||
+        (escapedPositions.length >= 2 && isLikelyCloserBacktick(input, run.index))
+      ) {
+        return {
+          body: stripEscapedBackticks(input, start, run.index, escapedPositions),
+          nextIndex: run.index + 1
+        };
+      }
+      return null;
+    }
+  }
+
+  return null;
+}
+
 /** Replaces code spans, backslash escapes and HTML entities in raw (not yet HTML-escaped) text with slots. */
 export function protectLiterals(input: string, slots: InlineSlot[]): string {
   const runsByLength = new Map<number, number[]>();
+  const allRuns: BacktickRun[] = [];
   for (const run of input.matchAll(/`+/g)) {
-    const positions = runsByLength.get(run[0].length);
+    const len = run[0].length;
+    allRuns.push({ index: run.index, len });
+    const positions = runsByLength.get(len);
     if (positions) positions.push(run.index);
-    else runsByLength.set(run[0].length, [run.index]);
+    else runsByLength.set(len, [run.index]);
   }
   const nextRun = new Map<number, number>();
+  const unmatchedMemo = new Map<number, boolean>();
+  let allRunsCursor = 0;
 
   let out = '';
   let i = 0;
@@ -163,6 +331,26 @@ export function protectLiterals(input: string, slots: InlineSlot[]): string {
       let len = 1;
       while (input[i + len] === '`') len += 1;
       const start = i + len;
+      if (len === 1) {
+        while (allRunsCursor < allRuns.length && allRuns[allRunsCursor].index < start) {
+          allRunsCursor += 1;
+        }
+        const escaped = resolveEscapedSingleBacktickSpan(
+          input,
+          i,
+          allRuns,
+          allRunsCursor,
+          unmatchedMemo
+        );
+        if (escaped) {
+          const flat = escaped.body.replace(/\n[ \t]*/g, ' ');
+          const code =
+            flat.startsWith(' ') && flat.endsWith(' ') && flat.trim() ? flat.slice(1, -1) : flat;
+          out += holdSlot(slots, 'C', `<code>${escapeHtml(code)}</code>`, code);
+          i = escaped.nextIndex;
+          continue;
+        }
+      }
       const positions = runsByLength.get(len) ?? [];
       let cursor = nextRun.get(len) ?? 0;
       while (cursor < positions.length && positions[cursor] < start) cursor += 1;
