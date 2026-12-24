@@ -27,11 +27,23 @@ fi
 open "$TARGET"
 `;
 
+// why: electron-builder drops `build` from the packaged package.json and writes the publish target to app-update.yml.
+function parseAppUpdateYml(text) {
+  const read = (key) => {
+    const m = new RegExp(`^${key}:\\s*(.+)$`, 'm').exec(text);
+    return m ? m[1].trim().replace(/^['"]|['"]$/g, '') : undefined;
+  };
+  return { provider: read('provider'), owner: read('owner'), repo: read('repo') };
+}
+
 function readPublishConfig() {
-  const pkg = require('../package.json');
-  const publish = [].concat(pkg.build?.publish ?? []).find((p) => p.provider === 'github');
+  const source = app.isPackaged ? 'app-update.yml' : 'package.json build.publish';
+  const targets = app.isPackaged
+    ? parseAppUpdateYml(fs.readFileSync(path.join(process.resourcesPath, 'app-update.yml'), 'utf8'))
+    : require('../package.json').build?.publish;
+  const publish = [].concat(targets ?? []).find((p) => p.provider === 'github');
   if (!publish?.owner || !publish?.repo) {
-    throw new Error('package.json build.publish needs a github provider with owner and repo');
+    throw new Error(`${source} needs a github provider with owner and repo`);
   }
   return publish;
 }
@@ -274,4 +286,4 @@ function createUpdater() {
   return { enabled, snapshot, check, download, install, checkFromMenu, start };
 }
 
-module.exports = { createUpdater, isNewer };
+module.exports = { createUpdater, isNewer, parseAppUpdateYml };

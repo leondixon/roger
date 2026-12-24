@@ -83,21 +83,24 @@ const claudeChoices: TierChoices = {
   dispatcher: { agent: 'claude', model: 'sonnet-low' },
   main: { agent: 'claude', model: 'opus-medium' },
   build: { agent: 'claude', model: 'opus-orchestrator-medium' },
-  sub: { agent: 'claude', model: 'sonnet-medium' }
+  sub: { agent: 'claude', model: 'sonnet-medium' },
+  chat: { agent: 'claude', model: 'sonnet-medium' }
 };
 
 const geminiChoices: TierChoices = {
   dispatcher: { agent: 'agy', model: 'helium-medium' },
   main: { agent: 'agy', model: 'neon-high' },
   build: { agent: 'agy', model: 'gemini-pro-orchestrator-neon' },
-  sub: { agent: 'agy', model: 'helium-high' }
+  sub: { agent: 'agy', model: 'helium-high' },
+  chat: { agent: 'agy', model: 'helium-high' }
 };
 
 const hybridChoices: TierChoices = {
   dispatcher: { agent: 'agy', model: 'helium-medium' },
   main: { agent: 'claude', model: 'opus-medium' },
   build: { agent: 'agy', model: 'gemini-pro-orchestrator-neon' },
-  sub: { agent: 'agy', model: 'helium-high' }
+  sub: { agent: 'agy', model: 'helium-high' },
+  chat: { agent: 'agy', model: 'helium-high' }
 };
 
 describe('builtinModelPresets', () => {
@@ -118,7 +121,8 @@ describe('builtinModelPresets', () => {
       dispatcher: { agent: 'agy', model: 'gemini-helium-medium' },
       main: { agent: 'agy', model: 'gemini-neon-high' },
       build: { agent: 'agy', model: 'gemini-pro-orchestrator-neon' },
-      sub: { agent: 'agy', model: 'gemini-helium-high' }
+      sub: { agent: 'agy', model: 'gemini-helium-high' },
+      chat: { agent: 'agy', model: 'gemini-helium-high' }
     });
     expect(presets[0].summary).toBe('Neon · Helium');
   });
@@ -131,7 +135,8 @@ describe('builtinModelPresets', () => {
       dispatcher: { agent: 'agy', model: 'gemini-helium-medium' },
       main: { agent: 'claude', model: 'opus-medium' },
       build: { agent: 'agy', model: 'gemini-pro-orchestrator-neon' },
-      sub: { agent: 'agy', model: 'gemini-helium-high' }
+      sub: { agent: 'agy', model: 'gemini-helium-high' },
+      chat: { agent: 'agy', model: 'gemini-helium-high' }
     });
     expect(presets[2].summary).toBe('Opus · Orchestrator (Neon) · Helium');
   });
@@ -176,7 +181,8 @@ describe('choicesMatch and findMatchingPreset', () => {
       dispatcher: { agent: 'claude-cli', model: 'SONNET-LOW' },
       main: { agent: 'CLAUDE-CLI', model: 'Opus-Medium' },
       build: { agent: 'claude-cli', model: 'ORCHESTRATOR:Opus-Medium+Sonnet-High' },
-      sub: { agent: 'claude-cli', model: 'sonnet-medium' }
+      sub: { agent: 'claude-cli', model: 'sonnet-medium' },
+      chat: { agent: 'claude-cli', model: 'Sonnet-Medium' }
     };
     expect(choicesMatch(claudeChoices, normalized)).toBe(true);
   });
@@ -197,7 +203,7 @@ describe('choicesMatch and findMatchingPreset', () => {
         name: 'My Claude Copy',
         ...claudeChoices
       }
-    ]);
+    ], claudeChoices.chat);
     const all = [...builtins, ...duplicate];
 
     expect(findMatchingPreset(claudeChoices, all)?.id).toBe('builtin:claude');
@@ -223,7 +229,8 @@ describe('summarizePresetChoices', () => {
       dispatcher: { agent: 'claude', model: 'haiku-low' },
       main: { agent: 'claude', model: 'opus-xhigh' },
       build: { agent: 'claude', model: 'orchestrator:opus-high+helium-high' },
-      sub: { agent: 'agy', model: 'gemini-4-neon-max' }
+      sub: { agent: 'agy', model: 'gemini-4-neon-max' },
+      chat: { agent: 'claude', model: 'haiku-low' }
     };
     expect(summarizePresetChoices(custom, providerModels(true, true))).toBe(
       'Opus · Helium · Haiku · Neon'
@@ -234,7 +241,7 @@ describe('summarizePresetChoices', () => {
     const valid: ModelPreset = { id: 'preset_valid123', name: 'Valid', ...hybridChoices };
     const invalid = { id: '', name: 'Broken', ...hybridChoices } as ModelPreset;
     const missingTier = { id: 'preset_bad', name: 'Bad', main: hybridChoices.main } as ModelPreset;
-    const resolved = customModelPresets([valid, invalid, missingTier]);
+    const resolved = customModelPresets([valid, invalid, missingTier], claudeChoices.chat);
     expect(resolved).toHaveLength(1);
     expect(resolved[0]).toMatchObject({
       id: 'preset_valid123',
@@ -242,6 +249,17 @@ describe('summarizePresetChoices', () => {
       builtin: false,
       summary: 'Opus · Orchestrator (Neon) · Helium'
     });
+  });
+});
+
+describe('presets saved before the Chat tier', () => {
+  test('use the current Chat model', () => {
+    const { chat: _chat, ...older } = hybridChoices;
+    const [resolved] = customModelPresets(
+      [{ id: 'preset_older123', name: 'Older', ...older }],
+      claudeChoices.chat
+    );
+    expect(resolved.choices).toEqual({ ...hybridChoices, chat: claudeChoices.chat });
   });
 });
 
@@ -288,7 +306,7 @@ describe('custom preset CRUD and settings patch', () => {
     expect(deleteCustomPreset(initial, 'preset_missing')).toEqual(initial);
   });
 
-  test('presetSettingsPatch sets all four tiers and updates orchestration_build_writers', () => {
+  test('presetSettingsPatch sets all five tiers and updates orchestration_build_writers', () => {
     const catalog = engineCatalog([claude, agy]);
     const patch = presetSettingsPatch(
       {
@@ -307,6 +325,8 @@ describe('custom preset CRUD and settings patch', () => {
       orchestration_build_model: 'orchestrator:opus-high+helium-high',
       orchestration_sub_agent: 'claude',
       orchestration_sub_model: 'sonnet-medium',
+      orchestration_chat_agent: 'claude',
+      orchestration_chat_model: 'sonnet-medium',
       orchestration_build_writers: {
         'agy:neon': 'built-in',
         'claude:opus': 'helium-high'

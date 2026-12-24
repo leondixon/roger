@@ -86,14 +86,18 @@ Click a robot to open its card. When you merge, the robot flies home.
 
 ## Get started
 
-Roger is an early alpha, built for macOS on Apple silicon. For now you run it from source.
+Roger is an early alpha, built for macOS on Apple silicon. You need Git and at least one agent, installed and signed in: Claude Code (`claude`) or Antigravity (`agy`).
 
-You need:
+1. Download the `.dmg` from the [latest release](https://github.com/leondixon/roger/releases/latest) and drag Roger to Applications.
+2. Open Roger. macOS blocks it the first time, because the alpha isn't notarised by Apple.
+3. Go to **System Settings → Privacy & Security** and click **Open Anyway**.
+
+### Run from source
+
+You also need:
 
 - [Bun](https://bun.sh) and Node.js
 - [Rust](https://rustup.rs) (`cargo`)
-- Git
-- At least one agent, installed and signed in: Claude Code (`claude`) or Antigravity (`agy`)
 
 ```bash
 git clone https://github.com/leondixon/roger.git
