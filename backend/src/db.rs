@@ -1791,6 +1791,9 @@ impl Database {
         if let Some(v) = req.auto_resume_threads {
             s.auto_resume_threads = v;
         }
+        if let Some(v) = req.auto_generate_plan_explainer_video {
+            s.auto_generate_plan_explainer_video = v;
+        }
         if let Some(v) = req.onboarding_completed_at {
             s.onboarding_completed_at = v.trim().to_string();
         }
@@ -2070,6 +2073,38 @@ mod tests {
         assert_eq!(s.accent, "Blue");
         assert_eq!(s.claude_permission_mode, "acceptEdits");
         assert_eq!(s.antigravity_model, "hydrogen");
+    }
+
+    #[test]
+    fn test_settings_auto_generate_plan_explainer_default_and_patch() {
+        let db = Database::open_in_memory().unwrap();
+        {
+            let conn = db.conn.lock().unwrap();
+            conn.execute(
+                "INSERT OR REPLACE INTO settings (key, value_json) VALUES ('app', ?1)",
+                params![r#"{"theme":"Dark"}"#],
+            )
+            .unwrap();
+        }
+        assert!(db.get_settings().unwrap().auto_generate_plan_explainer_video);
+
+        let off = db
+            .patch_settings(PatchSettingsReq {
+                auto_generate_plan_explainer_video: Some(false),
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(!off.auto_generate_plan_explainer_video);
+        assert!(!db.get_settings().unwrap().auto_generate_plan_explainer_video);
+
+        let on = db
+            .patch_settings(PatchSettingsReq {
+                auto_generate_plan_explainer_video: Some(true),
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(on.auto_generate_plan_explainer_video);
+        assert!(db.get_settings().unwrap().auto_generate_plan_explainer_video);
     }
 
     #[test]

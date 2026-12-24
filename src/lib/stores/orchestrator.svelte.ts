@@ -74,6 +74,7 @@ import type {
   OrchTaskMergeResponse,
   OrchestratorResetResponse,
   PermissionRequestEvent,
+  PlanExplainerStatusState,
   ProjectRepoIndex,
   ToolCallRecord,
   UpdateOrchArtifactInput,
@@ -296,6 +297,7 @@ class OrchestratorStore {
   activitySummaryLoading = $state<Record<string, boolean>>({});
   activitySummaryErrors = $state<Record<string, string | null>>({});
   decisionArtifactIds = $state<Record<string, string[]>>({});
+  explainerStatusByDecision = $state<Record<string, PlanExplainerStatusState>>({});
   /** Counts merges seen by this window, so an open card can check again for conflicts. */
   completedMerges = $state(0);
   /** Plan documents read from workspace files, by artifact id. */
@@ -891,6 +893,7 @@ class OrchestratorStore {
       this.activitySummaryErrors = {};
       this.activitySummaryRequests.clear();
       this.decisionArtifactIds = {};
+      this.explainerStatusByDecision = {};
       this.loadedPlanText = {};
       this.planReplies = [];
       this.planSideChats = [];
@@ -1681,6 +1684,11 @@ class OrchestratorStore {
         if (!removedDecisionIds.has(did)) nextMap[did] = ids;
       }
       this.decisionArtifactIds = nextMap;
+      const nextExplainer: Record<string, PlanExplainerStatusState> = {};
+      for (const [did, status] of Object.entries(this.explainerStatusByDecision)) {
+        if (!removedDecisionIds.has(did)) nextExplainer[did] = status;
+      }
+      this.explainerStatusByDecision = nextExplainer;
     }
 
     if (this.selectedTaskId === id) {
@@ -2014,6 +2022,23 @@ class OrchestratorStore {
     return res.side_chat;
   }
 
+  async retryPlanExplainer(decisionId: string): Promise<void> {
+    this.explainerStatusByDecision = {
+      ...this.explainerStatusByDecision,
+      [decisionId]: { status: 'queued', reason: null, artifact_id: null }
+    };
+    try {
+      await api.retryPlanExplainer(decisionId);
+    } catch (e: unknown) {
+      this.explainerStatusByDecision = {
+        ...this.explainerStatusByDecision,
+        [decisionId]: {
+          status: 'failed',
+          reason: e instanceof Error ? e.message : 'Explainer retry failed'
+        }
+      };
+    }
+  }
   // --- Event reducer -----------------------------------------------------------
 
   handleEvent(ev: OrchEvent) {
@@ -2209,6 +2234,25 @@ class OrchestratorStore {
       }
       case 'decision_resolved': {
         this.decisions = upsertById(this.decisions, ev.decision);
+        const currentExplainer = this.explainerStatusByDecision[ev.decision.id];
+        if (
+          currentExplainer &&
+          (currentExplainer.status === 'queued' || currentExplainer.status === 'generating')
+        ) {
+          const { [ev.decision.id]: _cleared, ...restExplainer } = this.explainerStatusByDecision;
+          this.explainerStatusByDecision = restExplainer;
+        }
+        break;
+      }
+      case 'plan_explainer_status': {
+        this.explainerStatusByDecision = {
+          ...this.explainerStatusByDecision,
+          [ev.decision_id]: {
+            status: ev.status,
+            reason: ev.reason ?? null,
+            artifact_id: ev.artifact_id ?? null
+          }
+        };
         break;
       }
       case 'mcp_setup_updated': {
@@ -2242,6 +2286,20 @@ class OrchestratorStore {
         this.artifacts = upsertById(this.artifacts, ev.artifact);
         if (ev.kind === 'artifact_updated') {
           delete this.loadedPlanText[ev.artifact.id];
+        }
+        if (
+          ev.kind === 'artifact_published' &&
+          ev.artifact.decision_id &&
+          ev.artifact.kind === 'video' &&
+          ev.artifact.metadata?.ref === 'plan-explainer'
+        ) {
+          this.explainerStatusByDecision = {
+            ...this.explainerStatusByDecision,
+            [ev.artifact.decision_id]: {
+              status: 'ready',
+              artifact_id: ev.artifact.id
+            }
+          };
         }
         if (ev.by_roger) this.attachArtifactToPendingReply(ev.artifact.id);
         break;

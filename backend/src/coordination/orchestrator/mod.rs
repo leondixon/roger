@@ -6,6 +6,7 @@ pub mod decision_chat;
 pub mod fallback;
 pub mod media_snapshot;
 pub mod plan_change_summary;
+pub mod plan_explainer;
 pub mod plan_replies;
 pub mod plan_side_chat;
 pub mod presets;

@@ -13,6 +13,7 @@ use crate::http::AppState;
 use crate::models::{AttachedContextItem, Chat, ToolCallRecord};
 use crate::runtime::build_team::{agent_for_model, direct_build, lead_model};
 use super::fallback;
+use super::plan_explainer;
 use super::wakeups;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -282,6 +283,7 @@ impl OrchestratorCoordinator {
             | OrchEvent::PlanReplyProgress { .. }
             | OrchEvent::DecisionUpdated { .. }
             | OrchEvent::PlanSideChatUpdated { .. }
+            | OrchEvent::PlanExplainerStatus { .. }
             | OrchEvent::McpSetupUpdated { .. }
             | OrchEvent::WakeupStatus { .. } => None,
         };
@@ -290,6 +292,7 @@ impl OrchestratorCoordinator {
             .events
             .publish(ServerEvent::OrchestratorEvent(event.clone()));
         subthreads::on_event(state, &event);
+        plan_explainer::on_event(state, &event);
         if event.triggers_wakeup() && !subthreads::is_subthread_event(&state.db, &event) {
             self.queue_wakeup(event);
         }

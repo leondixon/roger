@@ -1,6 +1,6 @@
 <script lang="ts">
   import { untrack } from 'svelte';
-  import { ArrowUpRight, Check, GitCompare, ListChecks, Share2 } from 'lucide-svelte';
+  import { ArrowUpRight, Check, Film, GitCompare, ListChecks, Loader2, RotateCcw, Share2 } from 'lucide-svelte';
   import { api } from '../../api';
   import { reviewHunkCount } from '../../changeGuide';
   import {
@@ -12,7 +12,7 @@
     orchestratorStore,
     type OrchestratorInspectorTarget
   } from '../../stores/orchestrator.svelte';
-  import type { GitDiffResponse, OrchArtifact, OrchTask } from '../../types';
+  import type { GitDiffResponse, OrchArtifact, OrchTask, PlanExplainerStatusState } from '../../types';
   import { artifactDisplayIcon, artifactKindLabel } from './helpers';
 
   interface Props {
@@ -25,6 +25,8 @@
     skipDiffProbe?: boolean;
     recommendReviewGuide?: boolean;
     reviewGuideHint?: string | null;
+    explainerStatus?: PlanExplainerStatusState | null;
+    onRetryExplainer?: () => void;
     maxHeight?: number;
     diagramHeight?: string;
     onExpand?: (target: OrchestratorInspectorTarget) => void;
@@ -43,6 +45,8 @@
     skipDiffProbe = false,
     recommendReviewGuide,
     reviewGuideHint,
+    explainerStatus = null,
+    onRetryExplainer,
     onExpand,
     onOpenAllArtifacts,
     onDiffLoaded,
@@ -138,7 +142,21 @@
   const effectiveReviewGuideHint = $derived(
     reviewGuideHint ?? reviewGuideRecommendationTooltip(autoDiffStats)
   );
-  const hasAnyPill = $derived(artifacts.length > 0 || (includeDiffAndGuide && Boolean(task)));
+  const hasExplainerVideo = $derived(
+    artifacts.some((art) => art.kind === 'video' || art.metadata?.ref === 'plan-explainer')
+  );
+  const showExplainerPill = $derived(
+    Boolean(
+      !hasExplainerVideo &&
+        explainerStatus &&
+        (explainerStatus.status === 'queued' ||
+          explainerStatus.status === 'generating' ||
+          explainerStatus.status === 'failed')
+    )
+  );
+  const hasAnyPill = $derived(
+    artifacts.length > 0 || showExplainerPill || (includeDiffAndGuide && Boolean(task))
+  );
 
   function openReviewGuide(taskId: string) {
     orchestratorStore.reviewGuideRequest = taskId;
@@ -182,6 +200,38 @@
         <ArrowUpRight size={11} class="artifact-pill-open" aria-hidden="true" />
       </button>
     {/each}
+
+    {#if showExplainerPill && explainerStatus}
+      {#if explainerStatus.status === 'queued'}
+        <span
+          class="artifact-pill artifact-pill-status"
+          role="status"
+          title={explainerStatus.reason ?? 'Waiting for GPU/CPU capacity'}
+        >
+          <Film size={12} aria-hidden="true" />
+          <span class="artifact-pill-label">Explainer queued</span>
+        </span>
+      {:else if explainerStatus.status === 'generating'}
+        <span
+          class="artifact-pill artifact-pill-status"
+          role="status"
+          title={explainerStatus.reason ?? 'Rendering plan explainer video'}
+        >
+          <Loader2 size={12} class="spin" aria-hidden="true" />
+          <span class="artifact-pill-label">Generating explainer…</span>
+        </span>
+      {:else if explainerStatus.status === 'failed'}
+        <button
+          type="button"
+          class="artifact-pill artifact-pill-retry"
+          title={explainerStatus.reason ?? 'Explainer generation failed — click to retry'}
+          onclick={() => onRetryExplainer?.()}
+        >
+          <RotateCcw size={11} aria-hidden="true" />
+          <span class="artifact-pill-label">Retry explainer</span>
+        </button>
+      {/if}
+    {/if}
 
     {#if includeDiffAndGuide && task}
       <button
@@ -325,6 +375,45 @@
   .artifact-pill.script-ok {
     border-color: var(--success-border);
     background: var(--success-soft);
+  }
+
+  .artifact-pill.artifact-pill-status {
+    color: var(--text-muted);
+    background: color-mix(in srgb, var(--bg-surface-hover) 45%, transparent);
+    cursor: default;
+  }
+
+  .artifact-pill.artifact-pill-status:hover {
+    border-color: var(--border-subtle);
+    background: color-mix(in srgb, var(--bg-surface-hover) 45%, transparent);
+    color: var(--text-muted);
+  }
+
+  .artifact-pill.artifact-pill-status :global(.spin) {
+    flex: 0 0 auto;
+    animation: explainer-spin 1s linear infinite;
+  }
+
+  .artifact-pill.artifact-pill-retry {
+    color: var(--text-muted);
+  }
+
+  .artifact-pill.artifact-pill-retry:hover {
+    border-color: var(--border-medium);
+    background: var(--bg-surface-hover);
+    color: var(--text-primary);
+  }
+
+  @keyframes explainer-spin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .artifact-pill.artifact-pill-status :global(.spin) {
+      animation: none;
+    }
   }
 
   .artifact-pill-done {

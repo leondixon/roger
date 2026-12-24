@@ -254,6 +254,28 @@
       ? effectiveArtifacts.filter((a) => a.id !== primaryPlanArtifact.id)
       : effectiveArtifacts
   );
+  const explainerStatus = $derived(
+    isPlan ? (orchestratorStore.explainerStatusByDecision[decision.id] ?? null) : null
+  );
+  const hasExplainerVideo = $derived(
+    companionArtifacts.some(
+      (art) => art.kind === 'video' || art.metadata?.ref === 'plan-explainer'
+    )
+  );
+  const showExplainerInStage = $derived(
+    Boolean(
+      isPlan &&
+        !hasExplainerVideo &&
+        explainerStatus &&
+        explainerStatus.status !== 'ready'
+    )
+  );
+  const showPlanInlineStage = $derived(
+    companionArtifacts.length > 0 || showExplainerInStage
+  );
+  const showEffectiveInlineStage = $derived(
+    effectiveArtifacts.length > 0 || showExplainerInStage
+  );
   const currentPlanMarkdown = $derived(
     planDocumentText(primaryPlanArtifact, orchestratorStore.loadedPlanText)
   );
@@ -1714,12 +1736,14 @@
           {@render summaryBody()}
         {/if}
 
-        {#if companionArtifacts.length > 0}
+        {#if showPlanInlineStage}
           <InlineArtifactStage
             {task}
             resetKey={decision.id}
             artifacts={companionArtifacts}
             hiddenArtifactCount={curated.hiddenCount}
+            {explainerStatus}
+            onRetryExplainer={() => void orchestratorStore.retryPlanExplainer(decision.id)}
             onExpand={onExpandArtifact}
             onOpenAllArtifacts={task && onOpenAllArtifacts
               ? () => onOpenAllArtifacts?.(task.id)
@@ -2009,12 +2033,14 @@
         {@render fromReplies()}
       {/if}
 
-      {#if !isDocumentFirstPlan && effectiveArtifacts.length > 0}
+      {#if !isDocumentFirstPlan && showEffectiveInlineStage}
         <InlineArtifactStage
           {task}
           resetKey={decision.id}
           artifacts={effectiveArtifacts}
           hiddenArtifactCount={curated.hiddenCount}
+          {explainerStatus}
+          onRetryExplainer={() => void orchestratorStore.retryPlanExplainer(decision.id)}
           onExpand={onExpandArtifact}
           onOpenAllArtifacts={task && onOpenAllArtifacts
             ? () => onOpenAllArtifacts?.(task.id)
