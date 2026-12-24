@@ -14,6 +14,8 @@ import type { OrchestratorFileTarget } from '../fileTarget';
 import {
   appendQueuedFeedback,
   carryOverPlanDraft,
+  planFileMoves,
+  type PlanFileMove,
   createPlanDraft,
   decisionCardKey,
   findPreviousPlanDecision,
@@ -309,6 +311,7 @@ class OrchestratorStore {
   planReplyProgress = $state<Record<string, { activity: string | null; preview: string }>>({});
   /** Unsent Plan and Decision Card input by decision id, so switching cards loses nothing. */
   planDrafts = $state<Record<string, PlanDraft>>({});
+  movePendingFiles: ((moves: PlanFileMove[]) => void) | null = null;
   planReplyDrafts = $state<Record<string, string>>({});
   /** Feedback sent while a reply was working, by reply id; goes out when that turn ends. */
   planReplyQueue = $state<Record<string, QueuedPlanFeedback>>({});
@@ -1391,9 +1394,15 @@ class OrchestratorStore {
   async updateQueuedMessage(
     taskId: string,
     messageId: string,
-    content: string
+    content: string,
+    attachments?: Attachment[]
   ): Promise<OrchTask> {
-    const updated = await api.updateOrchestratorQueuedMessage(taskId, messageId, content);
+    const updated = await api.updateOrchestratorQueuedMessage(
+      taskId,
+      messageId,
+      content,
+      attachments
+    );
     this.tasks = upsertById(this.tasks, updated);
     return updated;
   }
@@ -1706,9 +1715,11 @@ class OrchestratorStore {
   private carryPlanDraft(decision: OrchDecision) {
     if (!isPlanDecision(decision) || this.planDrafts[decision.id]) return;
     const previous = findPreviousPlanDecision(this.decisions, decision);
-    const draft = previous ? this.planDrafts[previous.id] : undefined;
     // A plan still on screen keeps its own input.
-    if (!previous || !draft || previous.status === 'pending') return;
+    if (!previous || previous.status === 'pending') return;
+    this.movePendingFiles?.(planFileMoves(previous, decision));
+    const draft = this.planDrafts[previous.id];
+    if (!draft) return;
     this.planDrafts[decision.id] = carryOverPlanDraft(previous, draft, decision);
     this.clearPlanDraft(previous.id);
   }

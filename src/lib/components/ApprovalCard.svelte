@@ -24,7 +24,8 @@
   let busy = $state(false);
   let reason = $state('');
   let rejecting = $state(false);
-  let reasonInputEl = $state<HTMLInputElement | null>(null);
+  let reasonInput = $state<ReturnType<typeof OrchestratorFollowupInput> | null>(null);
+  let reasonUploading = $state(false);
   let rejectTriggerEl = $state<HTMLButtonElement | null>(null);
 
   // Editable copies of known payload fields
@@ -180,7 +181,7 @@
           editedText: slackEdited ? slackText : null,
           mentions: approval.payload?.mentions
         }),
-        { attachments: input.attachments }
+        { attachments: input.attachments, asRevision: true }
       );
       if (sent) revisionInput?.clearExtras();
     } finally {
@@ -191,10 +192,11 @@
   async function startReject() {
     rejecting = true;
     await tick();
-    reasonInputEl?.focus();
+    reasonInput?.focus();
   }
 
   async function cancelReject() {
+    reasonInput?.clearExtras();
     rejecting = false;
     reason = '';
     await tick();
@@ -202,15 +204,18 @@
   }
 
   async function confirmReject() {
-    if (busy) return;
+    const input = reasonInput?.getPayload();
+    if (busy || input?.uploading) return;
     busy = true;
     try {
-      await store.respondApproval(
+      const sent = await store.respondApproval(
         approval.id,
         'reject',
         undefined,
-        reason.trim() || undefined
+        reason.trim() || undefined,
+        { attachments: input?.attachments }
       );
+      if (sent) reasonInput?.clearExtras();
     } finally {
       busy = false;
     }
@@ -231,17 +236,6 @@
     if (e.key === 'Enter' && !target?.closest('button, a, input, textarea, select, summary')) {
       e.preventDefault();
       void approve(isEdited);
-    }
-  }
-
-  function handleReasonKeydown(e: KeyboardEvent) {
-    if (e.key === 'Escape') {
-      e.preventDefault();
-      e.stopPropagation();
-      void cancelReject();
-    } else if (e.key === 'Enter' && !e.isComposing) {
-      e.preventDefault();
-      void confirmReject();
     }
   }
 </script>
@@ -459,15 +453,22 @@
 
     {#if rejecting}
       <div class="appr-field">
-        <label for={`appr-reason-${approval.id}`}>Rejection reason (optional)</label>
-        <input
-          bind:this={reasonInputEl}
+        <span class="appr-reason-label" aria-hidden="true">Rejection reason (optional)</span>
+        <OrchestratorFollowupInput
+          bind:this={reasonInput}
           id={`appr-reason-${approval.id}`}
-          type="text"
-          placeholder="Tell the agent why… (⏎ confirm · Esc cancel)"
+          draftKey={`approval-reject:${approval.id}`}
           bind:value={reason}
+          variant="note"
+          ariaLabel="Rejection reason (optional)"
+          placeholder="Tell the agent why… (⏎ confirm · Esc cancel)"
           disabled={busy}
-          onkeydown={handleReasonKeydown}
+          {busy}
+          showSend={false}
+          submitOn="enter"
+          onSubmit={() => void confirmReject()}
+          onEscape={() => void cancelReject()}
+          onExtrasChange={(info) => (reasonUploading = info.uploading)}
         />
       </div>
     {/if}
@@ -494,7 +495,7 @@
       <button
         type="button"
         class="btn btn-danger"
-        disabled={busy}
+        disabled={busy || reasonUploading}
         onclick={() => void confirmReject()}
       >
         <X size={13} aria-hidden="true" />
@@ -762,7 +763,8 @@
     gap: 4px;
   }
 
-  .appr-field label {
+  .appr-field label,
+  .appr-reason-label {
     font-size: 11.5px;
     font-weight: 500;
     color: var(--text-secondary);

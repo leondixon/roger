@@ -1,4 +1,5 @@
 import { agentForModel, parseBuildTeam } from './buildTeam';
+import { formatFilesLine } from './composerAttachments';
 import { stripMarkdownForPlainText } from './markdown';
 import { stripStatusRefs } from './markdownInline';
 import { curateCardArtifacts } from './orchestratorArtifacts';
@@ -7,6 +8,7 @@ import {
   DEFAULT_STAGE2_BUILD_MODEL
 } from './models';
 import type {
+  Attachment,
   OrchArtifact,
   OrchDecision,
   OrchDecisionAction,
@@ -416,14 +418,15 @@ export function buildInitialPlanAnswers(
 
 export function getSettledAnswerLabel(
   question: OrchDecisionQuestion,
-  entry: PlanQuestionAnswerState | undefined
+  entry: PlanQuestionAnswerState | undefined,
+  files: readonly Attachment[] = []
 ): string {
   if (!entry) {
     const rec = question.options.find((o) => o.recommended) ?? question.options[0];
     return rec ? rec.label : 'Custom answer';
   }
   if (entry.optionId === PLAN_OTHER_OPTION_ID) {
-    return entry.customText.trim() || 'Custom direction';
+    return entry.customText.trim() || (files.length > 0 ? 'See attached files' : 'Custom direction');
   }
   const opt = question.options.find((o) => o.id === entry.optionId);
   return opt ? opt.label : entry.customText.trim() || 'Custom direction';
@@ -431,13 +434,14 @@ export function getSettledAnswerLabel(
 
 export function isQuestionStepValid(
   question: OrchDecisionQuestion,
-  entry: PlanQuestionAnswerState | undefined
+  entry: PlanQuestionAnswerState | undefined,
+  files: readonly Attachment[] = []
 ): boolean {
   if (!entry) return question.options.length > 0;
   if (entry.optionId !== PLAN_OTHER_OPTION_ID) {
     return question.options.some((o) => o.id === entry.optionId);
   }
-  return entry.customText.trim().length > 0;
+  return entry.customText.trim().length > 0 || files.length > 0;
 }
 
 export function formatRevisePlanLabel(queuedSectionNotesCount: number): string {
@@ -552,6 +556,7 @@ export function formatPlanSubmission(params: {
   discourse: string;
   selectedOptionLabel?: string | null;
   sectionHeadingsByQuestionId?: Record<string, string>;
+  filesByQuestionId?: Record<string, Attachment[]>;
 }): string {
   const {
     action,
@@ -559,7 +564,8 @@ export function formatPlanSubmission(params: {
     answers,
     discourse,
     selectedOptionLabel = null,
-    sectionHeadingsByQuestionId = {}
+    sectionHeadingsByQuestionId = {},
+    filesByQuestionId = {}
   } = params;
   const lines: string[] = [];
 
@@ -567,7 +573,8 @@ export function formatPlanSubmission(params: {
     lines.push('Settled decisions:');
     questions.forEach((q, idx) => {
       const entry = answers[q.id];
-      const label = getSettledAnswerLabel(q, entry);
+      const files = filesByQuestionId[q.id] ?? [];
+      const label = getSettledAnswerLabel(q, entry, files);
       const secHeading = sectionHeadingsByQuestionId[q.id] || q.section_heading?.trim() || '';
       const headingTag = secHeading ? ` [Section: ${secHeading}]` : '';
       lines.push(`${idx + 1}. ${q.prompt}${headingTag}`);
@@ -576,6 +583,7 @@ export function formatPlanSubmission(params: {
       if (note && entry?.optionId !== PLAN_OTHER_OPTION_ID) {
         lines.push(`   Note: ${note}`);
       }
+      if (files.length > 0) lines.push(`   ${formatFilesLine(files)}`);
     });
   } else if (selectedOptionLabel) {
     lines.push(selectedOptionLabel);

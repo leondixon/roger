@@ -434,6 +434,8 @@ pub struct OrchArtifactAnnotation {
     pub selector: Option<String>,
     pub element_label: Option<String>,
     pub viewport: Option<String>,
+    #[serde(default)]
+    pub attachments: Vec<Attachment>,
     pub created_at: String,
     pub updated_at: String,
 }

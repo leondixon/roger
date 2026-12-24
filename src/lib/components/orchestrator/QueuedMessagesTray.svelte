@@ -1,5 +1,5 @@
 <script module lang="ts">
-  import type { OrchTaskStatus } from '../../types';
+  import type { Attachment, OrchQueuedMessage, OrchTaskStatus } from '../../types';
 
   export function isQueuedTrayParked(taskStatus: OrchTaskStatus): boolean {
     return taskStatus !== 'running' && taskStatus !== 'shipping';
@@ -32,19 +32,33 @@
   export function canSaveQueuedEdit(draft: string, hasAttachments: boolean): boolean {
     return draft.trim().length > 0 || hasAttachments;
   }
+
+  export function isQueuedEditUnchanged(
+    message: Pick<OrchQueuedMessage, 'content' | 'attachments'>,
+    draft: string,
+    attachments: readonly Attachment[]
+  ): boolean {
+    return (
+      draft.trim() === message.content.trim() &&
+      attachments.length === message.attachments.length &&
+      attachments.every((a, i) => a.id === message.attachments[i].id)
+    );
+  }
 </script>
 
 <script lang="ts">
+  import { onDestroy, untrack } from 'svelte';
   import { Clock, Paperclip, Pencil, Send, X } from 'lucide-svelte';
   import { resolveAttachmentUrl } from '../../api';
+  import { toComposerAttachment } from '../../composerAttachments';
   import { store } from '../../stores/app.svelte';
-  import type { OrchQueuedMessage } from '../../types';
   import { Button, IconButton, Spinner } from '../ui';
+  import OrchestratorFollowupInput from './OrchestratorFollowupInput.svelte';
 
   interface Props {
     messages: OrchQueuedMessage[];
     taskStatus: OrchTaskStatus;
-    onEdit: (messageId: string, content: string) => Promise<void>;
+    onEdit: (messageId: string, content: string, attachments: Attachment[]) => Promise<void>;
     onDelete: (messageId: string) => Promise<void>;
     onSendNow: () => Promise<void>;
   }
@@ -56,54 +70,59 @@
   let savingId = $state<string | null>(null);
   let deletingId = $state<string | null>(null);
   let sendingNow = $state(false);
-  let editInputEl = $state<HTMLTextAreaElement | null>(null);
+  let editInput = $state<ReturnType<typeof OrchestratorFollowupInput> | null>(null);
+  let editExtras = $state({ hasExtras: false, uploading: false });
 
   const isParked = $derived(isQueuedTrayParked(taskStatus));
   const headerText = $derived(formatQueuedTrayHeader(taskStatus, messages.length));
   const busy = $derived(savingId !== null || deletingId !== null || sendingNow);
 
-  $effect(() => {
-    if (editingId && !messages.some((m) => m.id === editingId)) {
-      editingId = null;
-      editDraft = '';
-    }
-  });
+  const editKey = (id: string) => `queued-edit:${id}`;
 
-  $effect(() => {
-    if (editingId && editInputEl) {
-      editInputEl.focus();
-      const end = editInputEl.value.length;
-      editInputEl.setSelectionRange(end, end);
-    }
-  });
-
-  function startEdit(msg: OrchQueuedMessage) {
-    if (busy) return;
-    editingId = msg.id;
-    editDraft = msg.content;
-  }
-
-  function cancelEdit() {
-    if (savingId !== null) return;
+  function closeEdit() {
+    if (editingId) store.clearPendingAttachments(editKey(editingId));
     editingId = null;
     editDraft = '';
   }
 
-  async function handleSaveEdit(msg: OrchQueuedMessage) {
+  $effect(() => {
+    if (editingId && !messages.some((m) => m.id === editingId)) {
+      untrack(closeEdit);
+    }
+  });
+
+  onDestroy(closeEdit);
+
+  function startEdit(msg: OrchQueuedMessage) {
+    if (busy) return;
+    closeEdit();
+    store.clearPendingAttachments(editKey(msg.id));
+    store.addPendingAttachments(editKey(msg.id), msg.attachments.map(toComposerAttachment));
+    editExtras = { hasExtras: msg.attachments.length > 0, uploading: false };
+    editingId = msg.id;
+    editDraft = msg.content;
+    requestAnimationFrame(() => editInput?.focus());
+  }
+
+  function cancelEdit() {
     if (savingId !== null) return;
-    const trimmed = editDraft.trim();
-    if (!canSaveQueuedEdit(trimmed, msg.attachments.length > 0)) return;
-    if (trimmed === msg.content.trim()) {
+    closeEdit();
+  }
+
+  async function handleSaveEdit(msg: OrchQueuedMessage) {
+    if (savingId !== null || !editInput) return;
+    const { text, attachments, uploading } = editInput.getPayload();
+    if (uploading || !canSaveQueuedEdit(text, attachments.length > 0)) return;
+    if (isQueuedEditUnchanged(msg, text, attachments)) {
       cancelEdit();
       return;
     }
     savingId = msg.id;
     try {
-      await onEdit(msg.id, trimmed);
-      editingId = null;
-      editDraft = '';
+      await onEdit(msg.id, text, attachments);
+      closeEdit();
     } catch {
-      requestAnimationFrame(() => editInputEl?.focus());
+      requestAnimationFrame(() => editInput?.focus());
     } finally {
       savingId = null;
     }
@@ -114,10 +133,7 @@
     deletingId = messageId;
     try {
       await onDelete(messageId);
-      if (editingId === messageId) {
-        editingId = null;
-        editDraft = '';
-      }
+      if (editingId === messageId) closeEdit();
     } finally {
       deletingId = null;
     }
@@ -130,19 +146,6 @@
       await onSendNow();
     } finally {
       sendingNow = false;
-    }
-  }
-
-  function handleEditKeydown(e: KeyboardEvent, msg: OrchQueuedMessage) {
-    if (e.key === 'Escape') {
-      e.preventDefault();
-      e.stopPropagation();
-      cancelEdit();
-      return;
-    }
-    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
-      e.preventDefault();
-      void handleSaveEdit(msg);
     }
   }
 </script>
@@ -176,43 +179,21 @@
         <li class="queued-card" class:editing={editingId === msg.id}>
           {#if editingId === msg.id}
             <div class="queued-edit-wrap">
-              <label class="sr-only" for={`queued-edit-${msg.id}`}>Edit queued message</label>
-              <textarea
+              <OrchestratorFollowupInput
+                bind:this={editInput}
                 id={`queued-edit-${msg.id}`}
-                bind:this={editInputEl}
+                draftKey={editKey(msg.id)}
                 bind:value={editDraft}
-                class="queued-edit-input"
-                rows={2}
+                variant="note"
+                ariaLabel="Edit queued message"
+                placeholder="Queued message"
                 disabled={savingId === msg.id}
-                onkeydown={(e) => handleEditKeydown(e, msg)}
-              ></textarea>
-
-              {#if msg.attachments.length > 0}
-                <div class="queued-atts">
-                  {#each msg.attachments as att (att.id)}
-                    {#if att.is_image}
-                      <button
-                        type="button"
-                        class="queued-att-chip queued-att-btn"
-                        aria-label={`Preview ${att.original_name}`}
-                        onclick={() => (store.lightboxAttachment = att)}
-                      >
-                        <img
-                          class="queued-att-thumb"
-                          src={resolveAttachmentUrl(att.url)}
-                          alt={att.original_name}
-                        />
-                        <span>{att.original_name}</span>
-                      </button>
-                    {:else}
-                      <span class="queued-att-chip">
-                        <Paperclip size={11} aria-hidden="true" />
-                        <span>{att.original_name}</span>
-                      </span>
-                    {/if}
-                  {/each}
-                </div>
-              {/if}
+                showSend={false}
+                submitOn="enter"
+                onSubmit={() => void handleSaveEdit(msg)}
+                onEscape={cancelEdit}
+                onExtrasChange={(info) => (editExtras = info)}
+              />
 
               <div class="queued-edit-actions">
                 <span class="queued-edit-hint">Enter to save · Shift+Enter for newline · Esc to cancel</span>
@@ -229,7 +210,9 @@
                     size="xs"
                     variant="primary"
                     loading={savingId === msg.id}
-                    disabled={savingId === msg.id || !canSaveQueuedEdit(editDraft, msg.attachments.length > 0)}
+                    disabled={savingId === msg.id ||
+                      editExtras.uploading ||
+                      !canSaveQueuedEdit(editDraft, editExtras.hasExtras)}
                     onclick={() => void handleSaveEdit(msg)}
                   >
                     Save
@@ -486,32 +469,6 @@
     display: flex;
     flex-direction: column;
     gap: 7px;
-  }
-
-  .queued-edit-input {
-    width: 100%;
-    min-height: 46px;
-    max-height: 120px;
-    padding: 6px 8px;
-    box-sizing: border-box;
-    border: 1px solid var(--border-medium);
-    border-radius: var(--radius-sm);
-    background: var(--bg-composer);
-    color: var(--text-primary);
-    font-family: inherit;
-    font-size: var(--text-sm);
-    line-height: 1.42;
-    resize: vertical;
-    outline: none;
-  }
-
-  .queued-edit-input:focus-visible {
-    border-color: var(--accent-border);
-    box-shadow: 0 0 0 2px var(--accent-soft);
-  }
-
-  .queued-edit-input:disabled {
-    opacity: 0.6;
   }
 
   .queued-edit-actions {

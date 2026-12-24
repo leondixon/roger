@@ -814,12 +814,17 @@ export const api = {
         attachments && attachments.length > 0 ? { content, attachments } : { content }
       )
     }),
-  updateOrchestratorQueuedMessage: (taskId: string, messageId: string, content: string) =>
+  updateOrchestratorQueuedMessage: (
+    taskId: string,
+    messageId: string,
+    content: string,
+    attachments?: Attachment[]
+  ) =>
     req<OrchTask>(
       `/api/orchestrator/tasks/${encodeURIComponent(taskId)}/queued-messages/${encodeURIComponent(messageId)}`,
       {
         method: 'PATCH',
-        body: JSON.stringify({ content })
+        body: JSON.stringify({ content, attachments })
       }
     ),
   deleteOrchestratorQueuedMessage: (taskId: string, messageId: string) =>

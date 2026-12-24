@@ -37,6 +37,11 @@
     onStop?: () => void;
     stopping?: boolean;
     onExtrasChange?: (info: { hasExtras: boolean; uploading: boolean }) => void;
+    showSend?: boolean;
+    sendDisabled?: boolean;
+    submitOn?: 'setting' | 'enter' | 'mod-enter';
+    submitWhileUploading?: boolean;
+    onEscape?: () => void;
   }
 
   let {
@@ -53,7 +58,12 @@
     onSubmit,
     onStop,
     stopping = false,
-    onExtrasChange
+    onExtrasChange,
+    showSend = true,
+    sendDisabled = false,
+    submitOn = 'setting',
+    submitWhileUploading = false,
+    onEscape
   }: Props = $props();
 
   const EMPTY_LINEAR_MAP = new Map<string, never>();
@@ -85,7 +95,9 @@
   const hasTray = $derived(pendingItems.length > 0);
   const hasExtras = $derived(readyAttachments.length > 0);
   const hasContent = $derived(value.trim().length > 0 || hasExtras);
-  const canSubmit = $derived(hasContent && !disabled && !busy && !uploading);
+  const canSubmit = $derived(
+    hasContent && !disabled && !busy && !uploading && !sendDisabled
+  );
 
   let lastDraftKey: string | null = null;
   $effect(() => {
@@ -264,7 +276,19 @@
     }
   }
 
+  function submitFromForm() {
+    if (disabled || busy || sendDisabled || (uploading && !submitWhileUploading)) return;
+    onSubmit?.();
+  }
+
   function handleKeydown(e: KeyboardEvent) {
+    if (e.key === 'Escape' && !e.isComposing && onEscape) {
+      e.preventDefault();
+      e.stopPropagation();
+      onEscape();
+      return;
+    }
+
     if (
       (isMac ? e.metaKey : e.ctrlKey) &&
       !e.shiftKey &&
@@ -304,14 +328,11 @@
     }
 
     if (e.key !== 'Enter' || e.isComposing) return;
-    if (store.settings.send_with_cmd_enter) {
-      if (e.metaKey || e.ctrlKey) {
-        e.preventDefault();
-        if (!disabled && !busy && !uploading) onSubmit?.();
-      }
-    } else if (!e.shiftKey) {
+    const needsModifier =
+      submitOn === 'mod-enter' || (submitOn === 'setting' && store.settings.send_with_cmd_enter);
+    if (needsModifier ? e.metaKey || e.ctrlKey : !e.shiftKey) {
       e.preventDefault();
-      if (!disabled && !busy && !uploading) onSubmit?.();
+      submitFromForm();
     }
   }
 
@@ -354,7 +375,7 @@
   ondrop={handleDrop}
   onsubmit={(e) => {
     e.preventDefault();
-    if (!disabled && !busy && !uploading) onSubmit?.();
+    submitFromForm();
   }}
 >
   {#if hasTray}
@@ -433,7 +454,7 @@
           <Square size={12} fill="currentColor" aria-hidden="true" />
         {/if}
       </button>
-    {:else}
+    {:else if showSend}
       <SendButton
         label={sendLabel}
         loading={uploading || (busy && hasContent)}

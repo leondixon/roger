@@ -106,12 +106,12 @@ async fn store_crud_hydration_attachments_and_ordering() {
         assert_eq!(listed_task.queued_messages.len(), 2);
 
         let updated =
-            store::update_queued_message_content(&f.state.db, &task.id, &first.id, "Edited note")
+            store::update_queued_message(&f.state.db, &task.id, &first.id, "Edited note", None)
                 .unwrap()
                 .unwrap();
         assert_eq!(updated.content, "Edited note");
         assert!(updated.updated_at >= first.updated_at);
-        assert!(store::update_queued_message_content(&f.state.db, &task.id, "missing", "x")
+        assert!(store::update_queued_message(&f.state.db, &task.id, "missing", "x", None)
             .unwrap()
             .is_none());
 

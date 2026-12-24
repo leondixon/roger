@@ -9,6 +9,7 @@ const { orchestratorStore } = await import('../src/lib/stores/orchestrator.svelt
 const {
   canSaveQueuedEdit,
   formatQueuedTrayHeader,
+  isQueuedEditUnchanged,
   isQueuedTrayParked
 } = await import('../src/lib/components/orchestrator/QueuedMessagesTray.svelte');
 
@@ -74,9 +75,9 @@ describe('orchestrator queued messages store actions', () => {
     const spy = spyOn(api, 'updateOrchestratorQueuedMessage').mockResolvedValue(
       makeTask('otask_q2', { queued_messages: [q1Edited] })
     );
-    const res = await orchestratorStore.updateQueuedMessage('otask_q2', 'qm_1', 'New text');
+    const res = await orchestratorStore.updateQueuedMessage('otask_q2', 'qm_1', 'New text', []);
 
-    expect(spy).toHaveBeenCalledWith('otask_q2', 'qm_1', 'New text');
+    expect(spy).toHaveBeenCalledWith('otask_q2', 'qm_1', 'New text', []);
     expect(res.queued_messages?.[0].content).toBe('New text');
     expect(orchestratorStore.taskById.otask_q2.queued_messages?.[0].content).toBe('New text');
     spy.mockRestore();
@@ -161,5 +162,16 @@ describe('QueuedMessagesTray helpers', () => {
     expect(canSaveQueuedEdit('   \n  ', false)).toBe(false);
     expect(canSaveQueuedEdit('hello', false)).toBe(true);
     expect(canSaveQueuedEdit('', true)).toBe(true);
+  });
+
+  test('counts a file-only change as an edit', () => {
+    const file = (id: string) => ({ id }) as Attachment;
+    const message = makeQueued('qm_1', 'otask_q6', 'Same text', [file('a')]);
+
+    expect(isQueuedEditUnchanged(message, ' Same text ', [file('a')])).toBe(true);
+    expect(isQueuedEditUnchanged(message, 'New text', [file('a')])).toBe(false);
+    expect(isQueuedEditUnchanged(message, 'Same text', [])).toBe(false);
+    expect(isQueuedEditUnchanged(message, 'Same text', [file('b')])).toBe(false);
+    expect(isQueuedEditUnchanged(message, 'Same text', [file('a'), file('b')])).toBe(false);
   });
 });

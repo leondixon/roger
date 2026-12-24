@@ -25,6 +25,24 @@ export function toComposerAttachment(attachment: Attachment): ComposerAttachment
   };
 }
 
+export function planNoteDraftKey(decisionId: string): string {
+  return `orch-dec:${decisionId}`;
+}
+
+export function planQuestionDraftKey(decisionId: string, questionId: string): string {
+  return `orch-dec:${decisionId}:${questionId}`;
+}
+
+export function readyAttachments(items: readonly ComposerAttachment[]): Attachment[] {
+  return items.map((item) => item.attachment).filter((a): a is Attachment => a !== null);
+}
+
+export function formatFilesLine(attachments: readonly Attachment[]): string {
+  if (attachments.length === 0) return '';
+  // why: pasted images share a name, so only the stored name tells them apart.
+  return `Files: ${attachments.map((a) => `${a.original_name} (${a.filename})`).join(', ')}`;
+}
+
 export type ContextAttachResult = {
   byChat: Record<string, AttachedContextItem[]>;
   status: 'added' | 'updated' | 'duplicate';
@@ -146,6 +164,25 @@ export function updateChatAttachment(
     ...byChat,
     [key]: current.map((item) => (item.key === attachmentKey ? updater(item) : item))
   };
+}
+
+// why: a file can move to the next plan version while it is still uploading.
+export function findChatAttachmentKey(
+  byChat: Record<string, ComposerAttachment[]>,
+  attachmentKey: string
+): string | null {
+  return (
+    Object.keys(byChat).find((key) => byChat[key].some((item) => item.key === attachmentKey)) ?? null
+  );
+}
+
+export function moveChatAttachments(
+  byChat: Record<string, ComposerAttachment[]>,
+  from: string,
+  to: string
+): Record<string, ComposerAttachment[]> {
+  const { byChat: rest, removed } = removeChatAttachments(byChat, from);
+  return addChatAttachments(rest, to, removed);
 }
 
 export function removeChatAttachments(

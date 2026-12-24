@@ -53,6 +53,7 @@
   import { store } from '../../stores/app.svelte';
   import { orchestratorStore } from '../../stores/orchestrator.svelte';
   import type {
+    Attachment,
     ChangeGuideResponse,
     GitDiffResponse,
     OrchArtifact,
@@ -434,11 +435,15 @@
     }
   }
 
-  async function handleEditQueuedMessage(messageId: string, content: string) {
+  async function handleEditQueuedMessage(
+    messageId: string,
+    content: string,
+    attachments: Attachment[]
+  ) {
     const task = currentTask;
     if (!task) return;
     try {
-      await orchestratorStore.updateQueuedMessage(task.id, messageId, content);
+      await orchestratorStore.updateQueuedMessage(task.id, messageId, content, attachments);
       store.showToast('Updated queued message', { variant: 'success' });
     } catch (err: unknown) {
       store.showErrorToast(err instanceof Error ? err.message : 'Failed to update queued message', {

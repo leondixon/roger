@@ -10,8 +10,9 @@ function nextOrchAttachmentKey(): string {
   return `orch-att-${Date.now()}-${orchAttSeq}`;
 }
 
-function finishPendingUpload(draftKey: string, key: string, uploaded: Attachment) {
-  if (!store.hasPendingAttachment(draftKey, key)) {
+function finishPendingUpload(key: string, uploaded: Attachment) {
+  const draftKey = store.pendingAttachmentDraftKey(key);
+  if (!draftKey) {
     void api.deleteAttachment(uploaded.filename).catch(() => {});
     return;
   }
@@ -24,7 +25,9 @@ function finishPendingUpload(draftKey: string, key: string, uploaded: Attachment
   }));
 }
 
-function failPendingUpload(draftKey: string, key: string, message: string) {
+function failPendingUpload(key: string, message: string) {
+  const draftKey = store.pendingAttachmentDraftKey(key);
+  if (!draftKey) return;
   store.updatePendingAttachment(draftKey, key, (item) => ({
     ...item,
     uploading: false,
@@ -33,15 +36,11 @@ function failPendingUpload(draftKey: string, key: string, message: string) {
   store.showToast(message, { variant: 'error', autoFix: false });
 }
 
-async function runUpload(
-  draftKey: string,
-  key: string,
-  upload: () => Promise<Attachment>
-) {
+async function runUpload(key: string, upload: () => Promise<Attachment>) {
   try {
-    finishPendingUpload(draftKey, key, await upload());
+    finishPendingUpload(key, await upload());
   } catch (e: unknown) {
-    failPendingUpload(draftKey, key, e instanceof Error ? e.message : 'Upload failed');
+    failPendingUpload(key, e instanceof Error ? e.message : 'Upload failed');
   }
 }
 
@@ -75,7 +74,7 @@ export async function addOrchestratorFiles(
     entries.map((e) => e.item)
   );
 
-  await Promise.all(entries.map(({ item }) => runUpload(draftKey, item.key, item.upload)));
+  await Promise.all(entries.map(({ item }) => runUpload(item.key, item.upload)));
 }
 
 /** Retry a failed pending attachment upload under `draftKey`. */
@@ -88,7 +87,7 @@ export function retryOrchestratorAttachment(draftKey: string, key: string): void
     uploading: true,
     error: undefined
   }));
-  void runUpload(draftKey, key, upload);
+  void runUpload(key, upload);
 }
 
 /**
@@ -124,7 +123,7 @@ export async function pickOrchestratorFiles(
       draftKey,
       entries.map((e) => e.item)
     );
-    await Promise.all(entries.map(({ item }) => runUpload(draftKey, item.key, item.upload)));
+    await Promise.all(entries.map(({ item }) => runUpload(item.key, item.upload)));
     return;
   }
 
@@ -152,7 +151,7 @@ export async function pickOrchestratorFiles(
       draftKey,
       entries.map((e) => e.item)
     );
-    await Promise.all(entries.map(({ item }) => runUpload(draftKey, item.key, item.upload)));
+    await Promise.all(entries.map(({ item }) => runUpload(item.key, item.upload)));
     return;
   }
 

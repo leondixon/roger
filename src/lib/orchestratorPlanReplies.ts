@@ -9,6 +9,11 @@ import {
   PLAN_OTHER_OPTION_ID,
   type PlanQuestionAnswerState
 } from './orchestratorPlanCard';
+import {
+  formatFilesLine,
+  planNoteDraftKey,
+  planQuestionDraftKey
+} from './composerAttachments';
 import { formatInlineQuote } from './inlineQuote';
 import type {
   Attachment,
@@ -25,6 +30,7 @@ export interface PlanDraft {
   answers: Record<string, PlanQuestionAnswerState>;
   /** Decision-note text already sent to the thread, by question id, so it is not sent twice. */
   sentNotes: Record<string, string>;
+  sentFiles: Record<string, string[]>;
   selectedOptionId: string;
   stepIndex: number;
   visitedMaxStep: number;
@@ -40,6 +46,7 @@ export function createPlanDraft(
     quotes: [],
     answers: buildInitialPlanAnswers(getPlanQuestions(decision)),
     sentNotes: {},
+    sentFiles: {},
     selectedOptionId: recommended ? recommended.id : PLAN_OTHER_OPTION_ID,
     stepIndex: 0,
     visitedMaxStep: 0,
@@ -110,11 +117,13 @@ function decisionNoteText(entry: PlanQuestionAnswerState | undefined): string {
 
 export function unsentDecisionNotes(
   questions: readonly OrchDecisionQuestion[],
-  draft: Pick<PlanDraft, 'answers' | 'sentNotes'>
+  draft: Pick<PlanDraft, 'answers' | 'sentNotes' | 'sentFiles'>,
+  filesByQuestionId: Record<string, Attachment[]> = {}
 ): OrchDecisionQuestion[] {
   return questions.filter((q) => {
     const text = decisionNoteText(draft.answers[q.id]);
-    return text.length > 0 && draft.sentNotes[q.id] !== text;
+    if (text.length > 0 && draft.sentNotes[q.id] !== text) return true;
+    return (filesByQuestionId[q.id] ?? []).some((a) => !draft.sentFiles[q.id]?.includes(a.id));
   });
 }
 
@@ -130,15 +139,37 @@ export function markDecisionNotesSent(
   return sent;
 }
 
+export function markDecisionFilesSent(
+  questions: readonly OrchDecisionQuestion[],
+  draft: Pick<PlanDraft, 'sentFiles'>,
+  filesByQuestionId: Record<string, Attachment[]>
+): Record<string, string[]> {
+  const sent = { ...draft.sentFiles };
+  for (const q of questions) {
+    const ids = (filesByQuestionId[q.id] ?? []).map((a) => a.id);
+    if (ids.length > 0) sent[q.id] = [...new Set([...(sent[q.id] ?? []), ...ids])];
+  }
+  return sent;
+}
+
 /** Body of a note held for the combined update: only the decisions the user wrote something on. */
 export function formatHeldPlanNote(params: {
   questions: readonly OrchDecisionQuestion[];
-  draft: Pick<PlanDraft, 'answers' | 'sentNotes'>;
+  draft: Pick<PlanDraft, 'answers' | 'sentNotes' | 'sentFiles'>;
   discourse: string;
   sectionHeadingsByQuestionId?: Record<string, string>;
+  filesByQuestionId?: Record<string, Attachment[]>;
 }): string {
-  const { questions, draft, discourse, sectionHeadingsByQuestionId = {} } = params;
-  const noted = new Set(unsentDecisionNotes(questions, draft).map((q) => q.id));
+  const {
+    questions,
+    draft,
+    discourse,
+    sectionHeadingsByQuestionId = {},
+    filesByQuestionId = {}
+  } = params;
+  const noted = new Set(
+    unsentDecisionNotes(questions, draft, filesByQuestionId).map((q) => q.id)
+  );
   const lines: string[] = [];
   questions.forEach((q, idx) => {
     if (!noted.has(q.id)) return;
@@ -146,9 +177,11 @@ export function formatHeldPlanNote(params: {
     const entry = draft.answers[q.id];
     const heading = sectionHeadingsByQuestionId[q.id] || q.section_heading?.trim() || '';
     lines.push(`${idx + 1}. ${q.prompt}${heading ? ` [Section: ${heading}]` : ''}`);
-    lines.push(`   Answer: ${getSettledAnswerLabel(q, entry)}`);
+    const files = filesByQuestionId[q.id] ?? [];
+    lines.push(`   Answer: ${getSettledAnswerLabel(q, entry, files)}`);
     const note = entry.optionId === PLAN_OTHER_OPTION_ID ? '' : entry.note.trim();
     if (note) lines.push(`   Note: ${note}`);
+    if (files.length > 0) lines.push(`   ${formatFilesLine(files)}`);
   });
   const trimmed = discourse.trim();
   if (trimmed) {
@@ -180,6 +213,37 @@ function mapOptionId(
   return to[from.findIndex((o) => o.id === optionId)]?.id ?? null;
 }
 
+function matchPreviousQuestion(
+  question: OrchDecisionQuestion,
+  previousQuestions: readonly OrchDecisionQuestion[]
+): OrchDecisionQuestion | undefined {
+  return previousQuestions.find(
+    (p) => p.prompt === question.prompt && sameOptions(p.options, question.options)
+  );
+}
+
+export interface PlanFileMove {
+  from: string;
+  to: string;
+}
+
+export function planFileMoves(
+  previous: Pick<OrchDecision, 'id' | 'kind' | 'questions'>,
+  next: Pick<OrchDecision, 'id' | 'kind' | 'questions'>
+): PlanFileMove[] {
+  const previousQuestions = getPlanQuestions(previous);
+  const moves = [{ from: planNoteDraftKey(previous.id), to: planNoteDraftKey(next.id) }];
+  for (const question of getPlanQuestions(next)) {
+    const match = matchPreviousQuestion(question, previousQuestions);
+    if (!match) continue;
+    moves.push({
+      from: planQuestionDraftKey(previous.id, match.id),
+      to: planQuestionDraftKey(next.id, question.id)
+    });
+  }
+  return moves;
+}
+
 /** Start the draft for a new plan version from what the user had on the previous one. */
 export function carryOverPlanDraft(
   previous: Pick<OrchDecision, 'kind' | 'questions' | 'options'>,
@@ -197,9 +261,7 @@ export function carryOverPlanDraft(
 
   const previousQuestions = getPlanQuestions(previous);
   for (const question of getPlanQuestions(next)) {
-    const match = previousQuestions.find(
-      (p) => p.prompt === question.prompt && sameOptions(p.options, question.options)
-    );
+    const match = matchPreviousQuestion(question, previousQuestions);
     const entry = match ? draft.answers[match.id] : undefined;
     if (!match || !entry) continue;
     const optionId = mapOptionId(entry.optionId, match.options, question.options);
@@ -212,6 +274,10 @@ export function carryOverPlanDraft(
     };
     if (wasSent && optionId === PLAN_OTHER_OPTION_ID) {
       out.sentNotes[question.id] = entry.customText.trim();
+    }
+    const sentFiles = draft.sentFiles[match.id];
+    if (sentFiles && optionId === PLAN_OTHER_OPTION_ID) {
+      out.sentFiles[question.id] = [...sentFiles];
     }
   }
   return out;

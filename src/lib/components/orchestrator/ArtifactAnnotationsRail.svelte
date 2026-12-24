@@ -1,7 +1,16 @@
 <script lang="ts">
   import { Check, MapPin, MessageSquareText, Pencil, RotateCcw, Send, Trash2, X } from 'lucide-svelte';
+  import { toComposerAttachment } from '../../composerAttachments';
   import { formatArtifactTimestamp } from '../../orchestratorArtifacts';
-  import type { OrchAnnotationStatus, OrchArtifact, OrchArtifactAnnotation } from '../../types';
+  import { store } from '../../stores/app.svelte';
+  import type {
+    Attachment,
+    OrchArtifact,
+    OrchArtifactAnnotation,
+    UpdateOrchAnnotationInput
+  } from '../../types';
+  import MessageAttachments from '../message/MessageAttachments.svelte';
+  import OrchestratorFollowupInput from './OrchestratorFollowupInput.svelte';
 
   type FilterMode = 'open' | 'all' | 'sent' | 'resolved';
 
@@ -12,8 +21,8 @@
     sending?: boolean;
     hint?: string | null;
     onSelect?: (annotation: OrchArtifactAnnotation) => void;
-    onCreateNote?: (body: string) => Promise<void> | void;
-    onUpdate?: (id: string, patch: { body?: string; status?: OrchAnnotationStatus }) => Promise<void> | void;
+    onCreateNote?: (body: string, attachments: Attachment[]) => Promise<boolean>;
+    onUpdate?: (id: string, patch: UpdateOrchAnnotationInput) => Promise<boolean>;
     onDelete?: (id: string) => Promise<void> | void;
     onSendToThread?: (openAnnotations: OrchArtifactAnnotation[]) => Promise<void> | void;
     onClose?: () => void;
@@ -38,6 +47,14 @@
   let addingNote = $state(false);
   let editingId = $state<string | null>(null);
   let editDraft = $state('');
+  let savingEdit = $state(false);
+  let noteInput = $state<ReturnType<typeof OrchestratorFollowupInput> | null>(null);
+  let editInput = $state<ReturnType<typeof OrchestratorFollowupInput> | null>(null);
+  let noteExtras = $state({ hasExtras: false, uploading: false });
+  let editExtras = $state({ hasExtras: false, uploading: false });
+
+  const noteKey = $derived(`ann-note:${artifact.id}`);
+  const editKey = (id: string) => `ann-edit:${id}`;
 
   const openAnnotations = $derived(annotations.filter((a) => a.status === 'open'));
   const sentCount = $derived(annotations.filter((a) => a.status === 'sent').length);
@@ -60,45 +77,47 @@
   });
 
   async function submitGeneralNote() {
-    const body = noteDraft.trim();
-    if (!body || !onCreateNote || addingNote) return;
+    if (!noteInput || !onCreateNote || addingNote) return;
+    const { text, attachments, uploading } = noteInput.getPayload();
+    if (uploading || (!text && attachments.length === 0)) return;
+    const key = noteKey;
+    const sentKeys = new Set(store.getPendingAttachments(key).map((item) => item.key));
     addingNote = true;
     try {
-      await onCreateNote(body);
+      if (!(await onCreateNote(text, attachments))) return;
       noteDraft = '';
+      store.clearPendingAttachments(key, sentKeys);
       if (filter === 'resolved' || filter === 'sent') filter = 'open';
     } finally {
       addingNote = false;
     }
   }
 
-  function startEdit(ann: OrchArtifactAnnotation) {
-    editingId = ann.id;
-    editDraft = ann.body;
-  }
-
-  async function saveEdit(id: string) {
-    const body = editDraft.trim();
-    if (!body || !onUpdate) return;
-    await onUpdate(id, { body });
+  function closeEdit() {
+    if (editingId) store.clearPendingAttachments(editKey(editingId));
     editingId = null;
     editDraft = '';
   }
 
-  function handleNoteKeydown(e: KeyboardEvent) {
-    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
-      e.preventDefault();
-      void submitGeneralNote();
-    }
+  function startEdit(ann: OrchArtifactAnnotation) {
+    closeEdit();
+    store.clearPendingAttachments(editKey(ann.id));
+    store.addPendingAttachments(editKey(ann.id), ann.attachments.map(toComposerAttachment));
+    editExtras = { hasExtras: ann.attachments.length > 0, uploading: false };
+    editingId = ann.id;
+    editDraft = ann.body;
+    requestAnimationFrame(() => editInput?.focus());
   }
 
-  function handleEditKeydown(e: KeyboardEvent, id: string) {
-    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
-      e.preventDefault();
-      void saveEdit(id);
-    } else if (e.key === 'Escape') {
-      e.stopPropagation();
-      editingId = null;
+  async function saveEdit(id: string) {
+    if (!editInput || !onUpdate || savingEdit) return;
+    const { text, attachments, uploading } = editInput.getPayload();
+    if (uploading || (!text && attachments.length === 0)) return;
+    savingEdit = true;
+    try {
+      if ((await onUpdate(id, { body: text, attachments })) && editingId === id) closeEdit();
+    } finally {
+      savingEdit = false;
     }
   }
 
@@ -241,20 +260,30 @@
           {#if editingId === ann.id}
             <!-- svelte-ignore a11y_no_static_element_interactions -->
             <div class="ann-edit-box" onclick={(e) => e.stopPropagation()} onkeydown={(e) => e.stopPropagation()}>
-              <textarea
+              <OrchestratorFollowupInput
+                bind:this={editInput}
+                id={`ann-edit-${ann.id}`}
+                draftKey={editKey(ann.id)}
                 bind:value={editDraft}
-                rows="3"
-                aria-label="Edit annotation"
-                onkeydown={(e) => handleEditKeydown(e, ann.id)}
-              ></textarea>
+                variant="note"
+                ariaLabel="Edit annotation"
+                placeholder=""
+                showSend={false}
+                submitOn="mod-enter"
+                onSubmit={() => void saveEdit(ann.id)}
+                onEscape={closeEdit}
+                onExtrasChange={(info) => (editExtras = info)}
+              />
               <div class="ann-edit-actions">
-                <button type="button" class="ann-mini-btn" onclick={() => (editingId = null)}>
+                <button type="button" class="ann-mini-btn" onclick={closeEdit}>
                   Cancel
                 </button>
                 <button
                   type="button"
                   class="ann-mini-btn primary"
-                  disabled={!editDraft.trim()}
+                  disabled={savingEdit ||
+                    editExtras.uploading ||
+                    (!editDraft.trim() && !editExtras.hasExtras)}
                   onclick={() => void saveEdit(ann.id)}
                 >
                   Save
@@ -262,7 +291,15 @@
               </div>
             </div>
           {:else}
-            <p class="ann-body selectable">{ann.body}</p>
+            {#if ann.body}
+              <p class="ann-body selectable">{ann.body}</p>
+            {/if}
+            {#if ann.attachments.length > 0}
+              <!-- svelte-ignore a11y_no_static_element_interactions -->
+              <div onclick={(e) => e.stopPropagation()} onkeydown={(e) => e.stopPropagation()}>
+                <MessageAttachments attachments={ann.attachments} />
+              </div>
+            {/if}
           {/if}
 
           <div class="ann-card-foot">
@@ -335,17 +372,25 @@
   <footer class="ann-foot">
     {#if onCreateNote}
       <div class="ann-composer">
-        <textarea
+        <OrchestratorFollowupInput
+          bind:this={noteInput}
+          id={`ann-note-${artifact.id}`}
+          draftKey={noteKey}
           bind:value={noteDraft}
-          rows="2"
+          variant="note"
+          ariaLabel="New annotation note"
           placeholder="Add a note for this artifact…"
-          aria-label="New annotation note"
-          onkeydown={handleNoteKeydown}
-        ></textarea>
+          showSend={false}
+          submitOn="mod-enter"
+          onSubmit={() => void submitGeneralNote()}
+          onExtrasChange={(info) => (noteExtras = info)}
+        />
         <button
           type="button"
           class="ann-add-btn"
-          disabled={!noteDraft.trim() || addingNote}
+          disabled={addingNote ||
+            noteExtras.uploading ||
+            (!noteDraft.trim() && !noteExtras.hasExtras)}
           onclick={() => void submitGeneralNote()}
         >
           {addingNote ? 'Adding…' : 'Add note'}
@@ -612,26 +657,6 @@
     display: flex;
     flex-direction: column;
     gap: 6px;
-  }
-
-  .ann-edit-box textarea,
-  .ann-composer textarea {
-    width: 100%;
-    resize: none;
-    padding: 6px 8px;
-    border: 1px solid var(--border-medium);
-    border-radius: var(--radius-sm);
-    background: var(--bg-chat);
-    color: var(--text-primary);
-    font: inherit;
-    font-size: var(--text-xs);
-    line-height: 1.4;
-    outline: none;
-  }
-
-  .ann-edit-box textarea:focus,
-  .ann-composer textarea:focus {
-    border-color: var(--focus-ring);
   }
 
   .ann-edit-actions {

@@ -12,6 +12,7 @@
   } from 'lucide-svelte';
   import { api } from '../../api';
   import {
+    collectAnnotationFiles,
     detectScriptLanguage,
     formatAnnotationsForThreadPrompt
   } from '../../designCanvas';
@@ -20,14 +21,16 @@
   import { store } from '../../stores/app.svelte';
   import { orchestratorStore } from '../../stores/orchestrator.svelte';
   import type {
-    OrchAnnotationStatus,
+    Attachment,
     OrchArtifact,
     OrchArtifactAnnotation,
-    OrchArtifactRevision
+    OrchArtifactRevision,
+    UpdateOrchAnnotationInput
   } from '../../types';
   import MermaidCanvas from '../MermaidCanvas.svelte';
   import MessageMarkdown from '../message/MessageMarkdown.svelte';
   import ArtifactAnnotationsRail from './ArtifactAnnotationsRail.svelte';
+  import OrchestratorFollowupInput from './OrchestratorFollowupInput.svelte';
   import OrchestratorPlanDocument from './OrchestratorPlanDocument.svelte';
 
   type DocMode = 'read' | 'split' | 'source';
@@ -63,6 +66,9 @@
   let selectedQuote = $state<string | null>(null);
   let quoteNoteDraft = $state('');
   let quoteComposerOpen = $state(false);
+  let quoteInput = $state<ReturnType<typeof OrchestratorFollowupInput> | null>(null);
+  let quoteExtras = $state({ hasExtras: false, uploading: false });
+  let addingQuote = $state(false);
   let docScrollEl = $state<HTMLDivElement | null>(null);
 
   let lastArtifactId = '';
@@ -77,6 +83,7 @@
   const scriptLang = $derived(isScript ? detectScriptLanguage(artifact) : null);
   const isDirty = $derived(draft !== rawContent);
   const openCount = $derived(annotations.filter((a) => a.status === 'open').length);
+  const quoteKey = $derived(`ann-quote:${artifact.id}`);
 
   const compareRevision = $derived(
     compareVersion !== null
@@ -108,6 +115,7 @@
         selectedQuote = null;
         quoteComposerOpen = false;
         quoteNoteDraft = '';
+        store.clearPendingAttachments(`ann-quote:${id}`);
         selectedAnnotationId = null;
         annotationsOpen = annotations.some((a) => a.status === 'open');
       }
@@ -164,14 +172,19 @@
   }
 
   async function submitQuoteAnnotation() {
-    const body = quoteNoteDraft.trim();
-    if (!body || !selectedQuote) return;
+    if (!quoteInput || !selectedQuote || addingQuote) return;
+    const { text, attachments, uploading } = quoteInput.getPayload();
+    if (uploading || (!text && attachments.length === 0)) return;
+    const key = quoteKey;
+    addingQuote = true;
     try {
       const created = await api.createOrchestratorArtifactAnnotation(artifact.id, {
         kind: 'text',
-        body,
+        body: text,
+        attachments,
         quote: selectedQuote
       });
+      store.clearPendingAttachments(key);
       onAnnotationsChange?.([...annotations, created]);
       selectedAnnotationId = created.id;
       annotationsOpen = true;
@@ -181,31 +194,41 @@
       store.showToast('Added inline comment');
     } catch (err: unknown) {
       store.showErrorToast(err instanceof Error ? err.message : 'Failed to add comment');
+    } finally {
+      addingQuote = false;
     }
   }
 
-  async function createGeneralNote(body: string) {
+  function cancelQuoteAnnotation() {
+    quoteComposerOpen = false;
+    quoteNoteDraft = '';
+    store.clearPendingAttachments(quoteKey);
+  }
+
+  async function createGeneralNote(body: string, attachments: Attachment[]) {
     try {
       const created = await api.createOrchestratorArtifactAnnotation(artifact.id, {
         kind: 'text',
-        body
+        body,
+        attachments
       });
       onAnnotationsChange?.([...annotations, created]);
       selectedAnnotationId = created.id;
+      return true;
     } catch (err: unknown) {
       store.showErrorToast(err instanceof Error ? err.message : 'Failed to add note');
+      return false;
     }
   }
 
-  async function updateAnnotation(
-    id: string,
-    patch: { body?: string; status?: OrchAnnotationStatus }
-  ) {
+  async function updateAnnotation(id: string, patch: UpdateOrchAnnotationInput) {
     try {
       const updated = await api.updateOrchestratorAnnotation(id, patch);
       onAnnotationsChange?.(annotations.map((a) => (a.id === id ? updated : a)));
+      return true;
     } catch (err: unknown) {
       store.showErrorToast(err instanceof Error ? err.message : 'Failed to update annotation');
+      return false;
     }
   }
 
@@ -228,7 +251,11 @@
         annotations: openAnns,
         includeUserEdits: Boolean(artifact.edited_by_user)
       });
-      await orchestratorStore.sendTaskFollowup(artifact.task_id, prompt, []);
+      await orchestratorStore.sendTaskFollowup(
+        artifact.task_id,
+        prompt,
+        collectAnnotationFiles(openAnns)
+      );
       const refreshed = await api.markOrchestratorArtifactAnnotationsSent(
         artifact.id,
         openAnns.map((a) => a.id)
@@ -463,35 +490,30 @@
       {#if quoteComposerOpen && selectedQuote}
         <div class="ed-quote-pop" role="dialog" aria-label="Annotate selected text">
           <blockquote class="ed-quote-preview">{selectedQuote}</blockquote>
-          <textarea
+          <OrchestratorFollowupInput
+            bind:this={quoteInput}
+            id={`ann-quote-${artifact.id}`}
+            draftKey={quoteKey}
             bind:value={quoteNoteDraft}
-            rows="3"
+            variant="note"
+            ariaLabel="Write your comment on this passage…"
             placeholder="Write your comment on this passage…"
-            onkeydown={(e) => {
-              if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
-                e.preventDefault();
-                void submitQuoteAnnotation();
-              } else if (e.key === 'Escape') {
-                e.stopPropagation();
-                quoteComposerOpen = false;
-              }
-            }}
-          ></textarea>
+            showSend={false}
+            submitOn="mod-enter"
+            onSubmit={() => void submitQuoteAnnotation()}
+            onEscape={() => (quoteComposerOpen = false)}
+            onExtrasChange={(info) => (quoteExtras = info)}
+          />
           <div class="ed-quote-acts">
-            <button
-              type="button"
-              class="ed-btn"
-              onclick={() => {
-                quoteComposerOpen = false;
-                quoteNoteDraft = '';
-              }}
-            >
+            <button type="button" class="ed-btn" onclick={cancelQuoteAnnotation}>
               Cancel
             </button>
             <button
               type="button"
               class="ed-btn amber"
-              disabled={!quoteNoteDraft.trim()}
+              disabled={addingQuote ||
+                quoteExtras.uploading ||
+                (!quoteNoteDraft.trim() && !quoteExtras.hasExtras)}
               onclick={() => void submitQuoteAnnotation()}
             >
               Add comment
@@ -866,19 +888,6 @@
     font-size: 11px;
     max-height: 64px;
     overflow: auto;
-  }
-
-  .ed-quote-pop textarea {
-    width: 100%;
-    resize: none;
-    padding: 8px;
-    border: 1px solid var(--border-medium);
-    border-radius: var(--radius-sm);
-    background: var(--bg-chat);
-    color: var(--text-primary);
-    font: inherit;
-    font-size: var(--text-xs);
-    outline: none;
   }
 
   .ed-quote-acts {
