@@ -1,6 +1,7 @@
 use super::bus::{
     normalize_routing_tier, resolve_model_for_tier, sync_active_orchestrator_chat_model,
     DEFAULT_ORCHESTRATOR_AGENT, DEFAULT_ORCHESTRATOR_BUILD_AGENT, DEFAULT_ORCHESTRATOR_BUILD_MODEL,
+    DEFAULT_ORCHESTRATOR_CHAT_AGENT, DEFAULT_ORCHESTRATOR_CHAT_MODEL,
     DEFAULT_ORCHESTRATOR_DISPATCHER_AGENT, DEFAULT_ORCHESTRATOR_DISPATCHER_MODEL,
     DEFAULT_ORCHESTRATOR_MODEL, DEFAULT_ORCHESTRATOR_SUB_AGENT, DEFAULT_ORCHESTRATOR_SUB_MODEL,
 };
@@ -59,6 +60,7 @@ pub struct TierChoices {
     pub main: TierModelChoice,
     pub build: TierModelChoice,
     pub sub: TierModelChoice,
+    pub chat: TierModelChoice,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -175,6 +177,12 @@ pub fn saved_choices(settings: &AppSettings) -> TierChoices {
             DEFAULT_ORCHESTRATOR_SUB_AGENT,
             DEFAULT_ORCHESTRATOR_SUB_MODEL,
         ),
+        chat: choice(
+            &settings.orchestration_chat_agent,
+            &settings.orchestration_chat_model,
+            DEFAULT_ORCHESTRATOR_CHAT_AGENT,
+            DEFAULT_ORCHESTRATOR_CHAT_MODEL,
+        ),
     }
 }
 
@@ -198,11 +206,12 @@ fn smart_defaults(engine: &FallbackEngine) -> TierChoices {
             .cloned()
             .unwrap_or_else(any_model)
     };
-    let [dispatcher, main, build, sub] = match LimitProvider::from_agent(&engine.id) {
+    let [dispatcher, main, build, sub, chat] = match LimitProvider::from_agent(&engine.id) {
         Some(LimitProvider::Claude) => [
             DEFAULT_ORCHESTRATOR_DISPATCHER_MODEL,
             DEFAULT_ORCHESTRATOR_MODEL,
             CLAUDE_FALLBACK_BUILD_MODEL,
+            DEFAULT_ORCHESTRATOR_SUB_MODEL,
             DEFAULT_ORCHESTRATOR_SUB_MODEL,
         ]
         .map(str::to_string),
@@ -210,6 +219,7 @@ fn smart_defaults(engine: &FallbackEngine) -> TierChoices {
             gemini("helium", "medium"),
             gemini("neon", "high"),
             engine.orchestrator_model.clone().unwrap_or_else(any_model),
+            gemini("helium", "high"),
             gemini("helium", "high"),
         ],
         None => std::array::from_fn(|_| any_model()),
@@ -223,6 +233,7 @@ fn smart_defaults(engine: &FallbackEngine) -> TierChoices {
         main,
         build,
         sub,
+        chat,
     }
 }
 
@@ -274,6 +285,7 @@ pub fn profile_for(db: &Database, provider: LimitProvider) -> Option<TierChoices
         main: pick(overrides.main, defaults.main),
         build: pick(overrides.build, defaults.build),
         sub: pick(overrides.sub, defaults.sub),
+        chat: pick(overrides.chat, defaults.chat),
     })
 }
 
@@ -287,7 +299,13 @@ fn exhausted_saved_provider(db: &Database) -> Option<LimitProvider> {
         return None;
     }
     let saved = saved_choices(&settings);
-    let used = [saved.dispatcher, saved.main, saved.build, saved.sub];
+    let used = [
+        saved.dispatcher,
+        saved.main,
+        saved.build,
+        saved.sub,
+        saved.chat,
+    ];
     exhausted.into_iter().find(|provider| {
         used.iter()
             .flat_map(|c| agents_needed(&c.agent, &c.model))
@@ -330,6 +348,7 @@ pub fn turn_target(
     };
     let target = match tier.as_deref() {
         Some("sub") => profile.sub,
+        Some("chat") => profile.chat,
         Some("orchestrator_neon") => {
             let mut build = profile.build;
             if !orchestrator {
@@ -377,7 +396,9 @@ pub fn primary_for_new_thread(
     active_fallback(db)?;
     let tiers = match normalize_routing_tier(model_tier).ok().flatten() {
         Some(tier) => vec![tier],
-        None => ["main", "sub", "orchestrator_neon"].map(str::to_string).to_vec(),
+        None => ["main", "sub", "orchestrator_neon", "chat"]
+            .map(str::to_string)
+            .to_vec(),
     };
     let tier = tiers.into_iter().find(|tier| {
         resolve_model_for_tier(db, Some(tier))
@@ -386,6 +407,7 @@ pub fn primary_for_new_thread(
     let saved = saved_choices(&db.get_settings().unwrap_or_default());
     let mut primary = match tier.as_str() {
         "sub" => saved.sub,
+        "chat" => saved.chat,
         "orchestrator_neon" => saved.build,
         _ => saved.main,
     };

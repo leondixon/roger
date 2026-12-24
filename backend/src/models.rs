@@ -77,6 +77,14 @@ fn default_orchestration_sub_model() -> String {
     "sonnet-medium".to_string()
 }
 
+fn default_orchestration_chat_agent() -> String {
+    "agy".to_string()
+}
+
+fn default_orchestration_chat_model() -> String {
+    "gemini-4-helium-high".to_string()
+}
+
 fn default_project_color() -> String {
     "#1884fc".to_string()
 }
@@ -156,6 +164,8 @@ pub struct TierFallbackProfile {
     pub build: Option<TierModelChoice>,
     #[serde(default)]
     pub sub: Option<TierModelChoice>,
+    #[serde(default)]
+    pub chat: Option<TierModelChoice>,
 }
 
 impl TierFallbackProfile {
@@ -166,6 +176,7 @@ impl TierFallbackProfile {
             main: clean(self.main),
             build: clean(self.build),
             sub: clean(self.sub),
+            chat: clean(self.chat),
         }
     }
 }
@@ -178,6 +189,8 @@ pub struct ModelPreset {
     pub main: TierModelChoice,
     pub build: TierModelChoice,
     pub sub: TierModelChoice,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat: Option<TierModelChoice>,
 }
 
 impl ModelPreset {
@@ -194,6 +207,7 @@ impl ModelPreset {
             main: self.main.normalized()?,
             build: self.build.normalized()?,
             sub: self.sub.normalized()?,
+            chat: self.chat.and_then(TierModelChoice::normalized),
         })
     }
 }
@@ -256,6 +270,10 @@ pub struct AppSettings {
     pub orchestration_sub_agent: String,
     #[serde(default = "default_orchestration_sub_model")]
     pub orchestration_sub_model: String,
+    #[serde(default = "default_orchestration_chat_agent")]
+    pub orchestration_chat_agent: String,
+    #[serde(default = "default_orchestration_chat_model")]
+    pub orchestration_chat_model: String,
     #[serde(default = "default_orchestrator_canvas_mode")]
     pub orchestrator_canvas_mode: String,
     #[serde(default = "default_auto_resume_threads")]
@@ -381,6 +399,8 @@ impl Default for AppSettings {
             orchestration_build_writers: BTreeMap::new(),
             orchestration_sub_agent: default_orchestration_sub_agent(),
             orchestration_sub_model: default_orchestration_sub_model(),
+            orchestration_chat_agent: default_orchestration_chat_agent(),
+            orchestration_chat_model: default_orchestration_chat_model(),
             orchestrator_canvas_mode: default_orchestrator_canvas_mode(),
             auto_resume_threads: default_auto_resume_threads(),
             onboarding_completed_at: String::new(),
@@ -432,6 +452,8 @@ pub struct PatchSettingsReq {
     pub orchestration_build_writers: Option<BTreeMap<String, String>>,
     pub orchestration_sub_agent: Option<String>,
     pub orchestration_sub_model: Option<String>,
+    pub orchestration_chat_agent: Option<String>,
+    pub orchestration_chat_model: Option<String>,
     pub orchestrator_canvas_mode: Option<String>,
     pub auto_resume_threads: Option<bool>,
     pub onboarding_completed_at: Option<String>,

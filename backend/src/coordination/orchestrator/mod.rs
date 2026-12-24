@@ -8094,6 +8094,7 @@ mod tests {
         assert!(ctx_block.contains("[project: `roger`]"));
         assert!(ctx_block.contains("Pull the next highest-priority Linear issue in roger"));
         assert!(ctx_block.contains("`model_tier: \"sub\"` (`gemini-4-helium-xhigh`)"));
+        assert!(ctx_block.contains("`model_tier: \"chat\"` (`gemini-4-helium-high`)"));
         assert!(ctx_block.contains("Simple Linear lookup — should use fast sub tier"));
 
         // 2. Flag paused thread with explicit specific model override + switch_active_thread = true

@@ -1,5 +1,5 @@
 use super::bus::{
-    infer_model_tier_for_task, resolve_orchestrator_agent_and_model,
+    infer_model_tier_for_task, resolve_model_for_tier, resolve_orchestrator_agent_and_model,
     resolve_orchestrator_build_agent_and_model, resolve_orchestrator_dispatcher_agent_and_model,
     resolve_orchestrator_sub_agent_and_model,
 };
@@ -183,6 +183,7 @@ fn overrides_win_unless_their_engine_is_unready_or_out() {
             main: Some(pick("codex", "unready")),
             build: None,
             sub: Some(pick("claude", "excluded")),
+            chat: Some(pick("agy", "written")),
         };
     });
     exhaust(&db, LimitProvider::Claude);
@@ -191,6 +192,7 @@ fn overrides_win_unless_their_engine_is_unready_or_out() {
     assert_eq!(choices.dispatcher, pick("agy", "picked"));
     assert_eq!(choices.main, pick("agy", "gemini-4-neon-high"));
     assert_eq!(choices.sub, pick("agy", "gemini-helium-high"));
+    assert_eq!(choices.chat, pick("agy", "written"));
 }
 
 #[test]
@@ -338,6 +340,68 @@ fn a_direct_build_on_a_stand_in_team_goes_to_that_teams_writer() {
     assert_eq!(
         turn_target(&db, "claude", "opus-orchestrator-high", None),
         Some(pair("agy", team))
+    );
+}
+
+#[test]
+fn chat_threads_fall_back_to_the_chat_stand_in() {
+    let db = ready_db(vec![claude_engine(), agy_engine()]);
+    save_with(&db, |s| {
+        s.fallback_on_antigravity_limit.main = Some(pick("claude", "main-stand-in"));
+        s.fallback_on_antigravity_limit.chat = Some(pick("claude", "chat-stand-in"));
+    });
+    assert_eq!(
+        resolve_model_for_tier(&db, Some("chat")).unwrap(),
+        pair("agy", "gemini-4-helium-high")
+    );
+    exhaust(&db, LimitProvider::Antigravity);
+
+    assert_eq!(status(&db).active_profile, "antigravity_limit");
+    assert_eq!(
+        resolve_model_for_tier(&db, Some("chat")).unwrap(),
+        pair("claude", "chat-stand-in")
+    );
+    assert_eq!(
+        turn_target(&db, "agy", "gemini-4-helium-high", Some("chat")),
+        Some(pair("claude", "chat-stand-in"))
+    );
+    assert_eq!(
+        primary_for_new_thread(&db, "claude", "chat-stand-in", Some("chat")),
+        Some(pick("agy", "gemini-4-helium-high"))
+    );
+    assert_eq!(
+        primary_for_new_thread(&db, "claude", "chat-stand-in", None),
+        Some(pick("agy", "gemini-4-helium-high"))
+    );
+}
+
+#[test]
+fn a_model_shared_by_sub_and_chat_stays_sub_without_a_stored_tier() {
+    let db = ready_db(vec![claude_engine(), agy_engine()]);
+    save_with(&db, |s| {
+        s.orchestration_sub_agent = "agy".into();
+        s.orchestration_sub_model = "gemini-4-helium-high".into();
+        s.fallback_on_antigravity_limit.sub = Some(pick("claude", "sub-stand-in"));
+        s.fallback_on_antigravity_limit.chat = Some(pick("claude", "chat-stand-in"));
+    });
+    let tier = |stored: Option<&str>| infer_model_tier_for_task(&db, "gemini-4-helium-high", stored);
+    assert_eq!(tier(None).as_deref(), Some("sub"));
+    assert_eq!(tier(Some("chat")).as_deref(), Some("chat"));
+
+    exhaust(&db, LimitProvider::Antigravity);
+    assert_eq!(tier(None).as_deref(), Some("sub"));
+    assert_eq!(
+        turn_target(&db, "agy", "gemini-4-helium-high", None),
+        Some(pair("claude", "sub-stand-in"))
+    );
+}
+
+#[test]
+fn a_legacy_thread_is_never_relabelled_as_chat_from_its_model() {
+    let db = ready_db(vec![claude_engine(), agy_engine()]);
+    assert_eq!(
+        infer_model_tier_for_task(&db, "gemini-4-helium-high", None).as_deref(),
+        Some("sub")
     );
 }
 
