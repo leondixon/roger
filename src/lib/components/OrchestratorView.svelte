@@ -47,8 +47,9 @@
   } from '../orchestratorSubthreads';
   import {
     HUD_TICK_INTERVAL_MS,
-    THREAD_HUD_GROUP_LABELS,
-    THREAD_HUD_GROUP_ORDER,
+    THREAD_DOCK_SECTION_LABELS,
+    THREAD_DOCK_SECTION_ORDER,
+    THREAD_STEP_TONES,
     canCancelMerge,
     computeCardDeckStagePadding,
     computeSlackPanelLayout,
@@ -57,14 +58,21 @@
     describeMergePill,
     formatThreadAge,
     hasSidePaneRoom,
+    isThreadStepSection,
+    loadCollapsedThreadSections,
+    saveCollapsedThreadSections,
     selectRecentEndedThreads,
     selectThreadsHudState,
+    splitDockSections,
+    threadStepsByTaskId,
     SLACK_PANEL_WIDTH,
     SLACK_PANEL_MIN_CANVAS_WIDTH,
     THREADS_DOCK_LIFTED_BOTTOM,
     THREADS_DOCK_EDGE_INSET,
-    THREADS_DOCK_MAX_WIDTH
+    THREADS_DOCK_MAX_WIDTH,
+    type ThreadDockSectionKey
   } from '../orchestratorThreadsHud';
+  import { DECK_TONE_COLORS, deckCardTaskIds } from '../orchestratorDeckCards';
   import { isLiveTaskStatus } from '../orchestratorActivity';
   import { repoIndexProjectSet } from '../orchestratorRetention';
   import { withStandingInNote } from '../providerLimits';
@@ -129,7 +137,13 @@
   import ThreadPicker from './orchestrator/ThreadPicker.svelte';
   import { isMac } from './shell/platform';
   import { Badge, Banner, Button, IconButton, Spinner } from './ui';
-  import { isAutoFixTask } from '../orchestratorAssignments';
+  import {
+    isAutoFixTask,
+    secondaryTicketId,
+    threadDisplayTitle,
+    threadLabel,
+    threadTicketId
+  } from '../orchestratorAssignments';
 
   let {
     anchorToasts = false
@@ -331,10 +345,9 @@
   const cardKeyByTaskId = $derived.by(() => {
     const map: Record<string, string> = {};
     for (const card of deckCards) {
-      // why: Opening it must not move the thread from Blocked to "Needs card".
+      // why: Opening it must not move the thread out of Blocked into a step section.
       if (card.kind === 'blocked') continue;
-      const taskIds = ('ask' in card && card.ask?.taskIds) || (card.task ? [card.task.id] : []);
-      for (const tid of taskIds) map[tid] ??= card.key;
+      for (const tid of deckCardTaskIds(card)) map[tid] ??= card.key;
     }
     return map;
   });
@@ -398,10 +411,21 @@
   let dockQueuedOnly = $state(false);
   const showQueuedFilter = $derived(perfStripStyle === 'compact' && dockView === 'recent');
   const queuedFilterActive = $derived(showQueuedFilter && dockQueuedOnly);
-  const visibleGroupOrder = $derived(
-    queuedFilterActive ? (['queued'] as const) : THREAD_HUD_GROUP_ORDER
+  const visibleSectionOrder = $derived(
+    queuedFilterActive ? (['queued'] as const) : THREAD_DOCK_SECTION_ORDER
   );
   const displayedGroups = $derived(dockView === 'history' ? threadsHud.all : threadsHud.visible);
+  const displayedSections = $derived(
+    splitDockSections(displayedGroups, threadStepsByTaskId(deckCards))
+  );
+  let collapsedSections = $state(loadCollapsedThreadSections());
+
+  function toggleSection(section: ThreadDockSectionKey) {
+    collapsedSections = collapsedSections.includes(section)
+      ? collapsedSections.filter((key) => key !== section)
+      : [...collapsedSections, section];
+    saveCollapsedThreadSections(collapsedSections);
+  }
   const endedThreadsInWindow = $derived(
     selectRecentEndedThreads(threadsHud.all.ended, nowMs, {})
   );
@@ -793,41 +817,42 @@
 
   function threadRowTooltip(task: OrchTask): string {
     const shiftHint = 'Shift+Click to attach';
+    const name = [threadLabel(task), secondaryTicketId(task)].filter(Boolean).join(' · ');
     if (isThreadBlocked(task)) {
-      return `${task.title} — Blocked. ${blockedRowDetail(task)} · ${shiftHint}`;
+      return `${name} — Blocked. ${blockedRowDetail(task)} · ${shiftHint}`;
     }
     const mergePill = describeMergePill(task);
     if (mergePill) {
-      return `${task.title} — ${mergePill.title} · ${shiftHint}`;
+      return `${name} — ${mergePill.title} · ${shiftHint}`;
     }
     if (cardKeyByTaskId[task.id]) {
-      return `${task.title} — Click to open card · ${shiftHint}`;
+      return `${name} — Click to open card · ${shiftHint}`;
     }
     const act = liveActivityText(task);
     if (act && (isLiveTaskStatus(task.status) || task.status === 'ready_to_ship')) {
-      return `${task.title} — ${act} · ${shiftHint}`;
+      return `${name} — ${act} · ${shiftHint}`;
     }
     if (isWaitingOnSubthreads(task)) {
-      return `${task.title} — Waiting for its sub-threads · ${shiftHint}`;
+      return `${name} — Waiting for its sub-threads · ${shiftHint}`;
     }
     if (task.status === 'queued' && task.queue_reason) {
-      return `${task.title} — ${task.queue_reason} · ${shiftHint}`;
+      return `${name} — ${task.queue_reason} · ${shiftHint}`;
     }
     if (task.status === 'paused' || task.status === 'queued') {
-      return `${task.title} — ${act || 'Paused — click Resume to continue'} · ${shiftHint}`;
+      return `${name} — ${act || 'Paused — click Resume to continue'} · ${shiftHint}`;
     }
     if (task.error && task.status === 'failed') {
-      return `${task.title} — ${task.error} · ${shiftHint}`;
+      return `${name} — ${task.error} · ${shiftHint}`;
     }
     if (task.latest_summary) {
-      return `${task.title} — ${task.latest_summary} · ${shiftHint}`;
+      return `${name} — ${task.latest_summary} · ${shiftHint}`;
     }
-    return `${task.title} — Click to view activity · ${shiftHint}`;
+    return `${name} — Click to view activity · ${shiftHint}`;
   }
 
   function endedThreadDetail(task: OrchTask): string {
     const projectName = store.projects.find((p) => p.id === task.project_id)?.name;
-    return [task.work_key || projectName, task.status === 'failed' ? task.error : null]
+    return [projectName, task.status === 'failed' ? task.error : null]
       .filter(Boolean)
       .map((part) => ` · ${part}`)
       .join('');
@@ -1426,11 +1451,17 @@
     type="button"
     class="dock-resume-pill neutral"
     title="See why this thread is blocked"
-    aria-label={`Why is ${task.title} blocked?`}
+    aria-label={`Why is ${threadLabel(task)} blocked?`}
     onclick={() => openBlockedCard(task)}
   >
     Why?
   </button>
+{/snippet}
+
+{#snippet ticketTitle(task: OrchTask)}
+  {@const ticketId = threadTicketId(task)}
+  {#if ticketId}<span class="dock-row-ticket">{ticketId}:</span>{/if}
+  {threadDisplayTitle(task)}
 {/snippet}
 
 {#snippet threadStatusIndicator(
@@ -1928,7 +1959,7 @@
                         {@render threadStatusIndicator(task.status, false)}
                       </span>
                       <span class="dock-row-text">
-                        <span class="dock-row-title">{task.title}</span>
+                        <span class="dock-row-title">{@render ticketTitle(task)}</span>
                         <span class="dock-row-detail">
                           <span class:failed={task.status === 'failed'}
                             >{task.status === 'failed' ? 'Failed' : 'Cancelled'}</span
@@ -1951,7 +1982,7 @@
                       </button>
                       <IconButton
                         size="xs"
-                        ariaLabel={`Dismiss ${task.title}`}
+                        ariaLabel={`Dismiss ${threadLabel(task)}`}
                         title="Dismiss — stays in History"
                         disabled={busy}
                         onclick={() => orchestratorStore.dismissEndedTask(task.id)}
@@ -1971,18 +2002,41 @@
         {:else if queuedFilterActive && displayedGroups.queued.length === 0}
           <p class="dock-empty">No queued threads.</p>
         {:else}
-          {#each visibleGroupOrder as group (group)}
-            {#if displayedGroups[group].length > 0}
-              <section class="dock-group" aria-label={THREAD_HUD_GROUP_LABELS[group]}>
-                <h3 class="dock-group-title" class:warn={group === 'attention'}>
-                  <span>{THREAD_HUD_GROUP_LABELS[group]}</span>
-                  <span>{displayedGroups[group].length}</span>
+          {#each visibleSectionOrder as group (group)}
+            {#if displayedSections[group].length > 0}
+              {@const collapsed = !queuedFilterActive && collapsedSections.includes(group)}
+              <section class="dock-group" aria-label={THREAD_DOCK_SECTION_LABELS[group]}>
+                <h3 class="dock-group-title">
+                  <button
+                    type="button"
+                    class="dock-group-toggle"
+                    aria-expanded={!collapsed}
+                    aria-controls={`dock-section-${group}`}
+                    disabled={queuedFilterActive}
+                    onclick={() => toggleSection(group)}
+                  >
+                    <ChevronDown
+                      size={10}
+                      class={collapsed ? 'dock-group-chevron collapsed' : 'dock-group-chevron'}
+                      aria-hidden="true"
+                    />
+                    {#if isThreadStepSection(group)}
+                      <span
+                        class="dock-step-dot"
+                        style:background={DECK_TONE_COLORS[THREAD_STEP_TONES[group]]}
+                        aria-hidden="true"
+                      ></span>
+                    {/if}
+                    <span>{THREAD_DOCK_SECTION_LABELS[group]}</span>
+                    <span class="dock-group-count">{displayedSections[group].length}</span>
+                  </button>
                 </h3>
 
-                <div class="dock-group-list">
-                  {#each displayedGroups[group] as task (task.id)}
+                <div class="dock-group-list" id={`dock-section-${group}`}>
+                  {#each collapsed ? [] : displayedSections[group] as task (task.id)}
                     {@const busy = busyTaskId === task.id}
                     {@const mergePill = describeMergePill(task)}
+                    {@const needsCard = isThreadStepSection(group)}
                     {@const blocked = group === 'blocked'}
                     {@const isQueued = group === 'queued'}
                     {@const cardKey = cardKeyByTaskId[task.id] ?? null}
@@ -2046,7 +2100,7 @@
                         <span class="dock-row-indicator" aria-hidden="true">
                           {@render threadStatusIndicator(
                             task.status,
-                            group === 'attention',
+                            needsCard,
                             crewIdentity,
                             Boolean(task.merge_queued || task.merge_in_progress || waiting),
                             group === 'blocked'
@@ -2055,7 +2109,7 @@
                         <span class="dock-row-text">
                           <span class="dock-row-title">
                             {#if isAutoFixTask(task)}<Badge size="xs" tone="accent">Auto-fix</Badge>{/if}
-                            {task.title}
+                            {@render ticketTitle(task)}
                           </span>
                           {#if blocked}
                             <span class="dock-row-detail">{blockedRowDetail(task)}</span>
@@ -2081,7 +2135,7 @@
                                 <Flag size={8} class="dock-flag-icon" aria-hidden="true" />
                               {/if}
                               <span>
-                                {#if group === 'working' || group === 'attention'}
+                                {#if group === 'working' || needsCard}
                                   <!-- The merge pill already says when a merge is queued. -->
                                   {describeThreadStatus({ ...task, merge_queued: false }).label} ·
                                 {/if}
@@ -2172,7 +2226,7 @@
                         {#if isActiveStatus(task.status)}
                           <IconButton
                             size="xs"
-                            ariaLabel={`Cancel thread ${task.title}`}
+                            ariaLabel={`Cancel thread ${threadLabel(task)}`}
                             title="Cancel thread"
                             disabled={busy}
                             onclick={() => void cancelThread(task)}
@@ -2182,7 +2236,7 @@
                         {:else}
                           <IconButton
                             size="xs"
-                            ariaLabel={`Remove thread ${task.title}`}
+                            ariaLabel={`Remove thread ${threadLabel(task)}`}
                             title="Remove thread"
                             disabled={busy}
                             onclick={() => void deleteThread(task)}
@@ -2205,7 +2259,7 @@
                       {#if subs.length > 0}
                         <IconButton
                           size="xs"
-                          ariaLabel={`${folded ? 'Show' : 'Hide'} sub-threads of ${task.title}`}
+                          ariaLabel={`${folded ? 'Show' : 'Hide'} sub-threads of ${threadLabel(task)}`}
                           aria-expanded={!folded}
                           onclick={() => (foldedParents[task.id] = !folded)}
                         >
@@ -2215,7 +2269,7 @@
                     </div>
                     {#if subs.length > 0 && !folded}
                       {@const subNames = shortSubthreadNames(subs)}
-                      <ul class="dock-subs" aria-label={`Sub-threads of ${task.title}`}>
+                      <ul class="dock-subs" aria-label={`Sub-threads of ${threadLabel(task)}`}>
                         {#each subs as sub (sub.id)}
                           {@const state = subthreadState(sub)}
                           <li>
@@ -2448,7 +2502,8 @@
   .orch-update-pill:focus-visible,
   .threads-pill:focus-visible,
   .dock-row-main:focus-visible,
-  .dock-history-btn:focus-visible {
+  .dock-history-btn:focus-visible,
+  .dock-group-toggle:focus-visible {
     outline: 2px solid var(--focus-ring);
     outline-offset: 1px;
   }
@@ -2805,12 +2860,8 @@
   }
 
   .dock-group-title {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    margin: 0 7px 2px;
+    margin: 0 0 2px;
     color: var(--text-muted);
-    opacity: 0.72;
     font-size: 9.5px;
     font-weight: 600;
     letter-spacing: 0.06em;
@@ -2818,9 +2869,60 @@
     font-variant-numeric: tabular-nums;
   }
 
-  .dock-group-title.warn {
-    color: var(--warning);
-    opacity: 0.92;
+  .dock-group-toggle {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    width: 100%;
+    padding: 1px 7px;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    letter-spacing: inherit;
+    text-transform: inherit;
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .dock-group-toggle:disabled {
+    cursor: default;
+  }
+
+  .dock-group-toggle:not(:disabled):hover {
+    background: var(--sidebar-row-hover);
+    color: var(--text-primary);
+  }
+
+  .dock-group-toggle > :global(:not(.dock-step-dot)) {
+    opacity: 0.72;
+  }
+
+  .dock-group-toggle > :global(.dock-group-chevron) {
+    flex: 0 0 auto;
+    transition: transform var(--dur-fast) var(--ease-out);
+  }
+
+  .dock-group-toggle > :global(.dock-group-chevron.collapsed) {
+    transform: rotate(-90deg);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .dock-group-toggle > :global(.dock-group-chevron) {
+      transition: none;
+    }
+  }
+
+  .dock-step-dot {
+    width: 6px;
+    height: 6px;
+    flex: 0 0 auto;
+    border-radius: 50%;
+  }
+
+  .dock-group-count {
+    margin-left: auto;
   }
 
   .dock-group-list {
@@ -3122,6 +3224,10 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  .dock-row-ticket {
+    color: var(--text-secondary);
   }
 
   .dock-row-detail {

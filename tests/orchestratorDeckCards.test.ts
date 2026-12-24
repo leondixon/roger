@@ -1,0 +1,78 @@
+import { describe, expect, test } from 'bun:test';
+import {
+  deckCardTabText,
+  deckCardTaskIds,
+  deckCardThread,
+  deckCardTone,
+  deckCardTooltip
+} from '../src/lib/orchestratorDeckCards';
+import type { OrchDeckCard } from '../src/lib/stores/orchestrator.svelte';
+import type { OrchTask } from '../src/lib/types';
+
+const task = (id: string, over: Partial<OrchTask> = {}) =>
+  ({ id, title: 'Plan CA-964: Tighten TLS', work_key: 'CA-964', ticket_number: 158, ...over }) as OrchTask;
+
+const card = (over: Record<string, unknown>) =>
+  ({ key: 'k', task: task('t1'), ...over }) as unknown as OrchDeckCard;
+
+describe('deck cards', () => {
+  test('a tab shows the ticket ID, with the step and title in its tooltip', () => {
+    const kinds: [Record<string, unknown>, string, string][] = [
+      [{ kind: 'decision', decision: { kind: 'plan' } }, 'Plan', 'plan'],
+      [{ kind: 'decision', decision: { kind: 'decision' } }, 'Decision', 'warn'],
+      [{ kind: 'approval' }, 'Approval', 'danger'],
+      [{ kind: 'permission' }, 'Permission', 'danger'],
+      [{ kind: 'review' }, 'Review', 'accent'],
+      [{ kind: 'results' }, 'Results', 'accent'],
+      [{ kind: 'blocked' }, 'Blocked', 'muted']
+    ];
+    for (const [over, step, tone] of kinds) {
+      expect(deckCardTabText(card(over))).toBe('CA-964');
+      expect(deckCardTooltip(card(over))).toBe(`CA-964: Tighten TLS — ${step} · R-158`);
+      expect(deckCardTone(card(over))).toBe(tone as ReturnType<typeof deckCardTone>);
+    }
+  });
+
+  test('an internal ID is not repeated in the tooltip', () => {
+    const review = card({ kind: 'review', task: task('t1', { title: 'Tidy', work_key: null }) });
+    expect(deckCardTabText(review)).toBe('R-158');
+    expect(deckCardTooltip(review)).toBe('R-158: Tidy — Review');
+  });
+
+  test('cards without a thread or an ID keep their step word', () => {
+    const reply = card({ kind: 'reply', task: null, reply: { turns: [{ promptText: 'Why?' }] } });
+    expect(deckCardTabText(reply)).toBe('Reply');
+    expect(deckCardTooltip(reply)).toBe('Why?');
+    expect(deckCardTone(reply)).toBe('reply');
+
+    const setup = card({ kind: 'mcp_setup', task: null, setup: { query: 'linear' } });
+    expect(deckCardTabText(setup)).toBe('MCP setup');
+    expect(deckCardTooltip(setup)).toBe('MCP setup: linear');
+    expect(deckCardTone(setup)).toBe('accent');
+
+    const old = card({
+      kind: 'review',
+      task: task('t1', { title: 'Tidy', work_key: null, ticket_number: undefined })
+    });
+    expect(deckCardTabText(old)).toBe('Review');
+    expect(deckCardTooltip(old)).toBe('Tidy — Review');
+
+    const orphan = card({ kind: 'decision', task: null, decision: { kind: 'decision' } });
+    expect(deckCardTabText(orphan)).toBe('Decision');
+    expect(deckCardTooltip(orphan)).toBe('Decision');
+  });
+
+  test("a sub-thread's question shows its parent and names the sub-thread", () => {
+    const parent = task('p', { title: 'Compare logins', work_key: null, ticket_number: 7 });
+    const ask = card({
+      kind: 'decision',
+      decision: { kind: 'decision' },
+      task: task('s1', { title: 'B: OAuth', work_key: null, ticket_number: 9 }),
+      ask: { parent, taskIds: ['s1', 's2'] }
+    });
+    expect(deckCardThread(ask)).toBe(parent);
+    expect(deckCardTabText(ask)).toBe('R-7');
+    expect(deckCardTooltip(ask)).toBe('R-7: Compare logins — Decision · from B: OAuth');
+    expect(deckCardTaskIds(ask)).toEqual(['s1', 's2']);
+  });
+});

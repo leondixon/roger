@@ -1,5 +1,8 @@
 import { isLiveTaskStatus } from './orchestratorActivity';
+import { deckCardTaskIds, type DeckCardTone } from './orchestratorDeckCards';
+import { isPlanDecision } from './orchestratorPlanCard';
 import { isWaitingOnSubthreads } from './orchestratorSubthreads';
+import type { OrchDeckCard } from './stores/orchestrator.svelte';
 import { isThreadBlocked } from './threadBlocking';
 import type { OrchTask } from './types';
 
@@ -12,8 +15,15 @@ export type ThreadHudGroupKey =
   | 'completed'
   | 'ended';
 
-export const THREAD_HUD_GROUP_ORDER: readonly ThreadHudGroupKey[] = [
-  'attention',
+export type ThreadStepKey = 'plan' | 'decision' | 'approval' | 'review';
+
+export type ThreadDockSectionKey = ThreadStepKey | Exclude<ThreadHudGroupKey, 'attention'>;
+
+export const THREAD_DOCK_SECTION_ORDER: readonly ThreadDockSectionKey[] = [
+  'plan',
+  'decision',
+  'approval',
+  'review',
   'working',
   'queued',
   'blocked',
@@ -22,8 +32,11 @@ export const THREAD_HUD_GROUP_ORDER: readonly ThreadHudGroupKey[] = [
   'ended'
 ] as const;
 
-export const THREAD_HUD_GROUP_LABELS: Record<ThreadHudGroupKey, string> = {
-  attention: 'Needs card',
+export const THREAD_DOCK_SECTION_LABELS: Record<ThreadDockSectionKey, string> = {
+  plan: 'Plan',
+  decision: 'Decision',
+  approval: 'Approval',
+  review: 'Review',
   working: 'Working',
   queued: 'Queued · Compute',
   blocked: 'Blocked',
@@ -31,6 +44,17 @@ export const THREAD_HUD_GROUP_LABELS: Record<ThreadHudGroupKey, string> = {
   completed: 'Completed',
   ended: 'Failed / Cancelled'
 };
+
+export const THREAD_STEP_TONES: Record<ThreadStepKey, DeckCardTone> = {
+  plan: 'plan',
+  decision: 'warn',
+  approval: 'danger',
+  review: 'accent'
+};
+
+export function isThreadStepSection(key: ThreadDockSectionKey): key is ThreadStepKey {
+  return key in THREAD_STEP_TONES;
+}
 
 /** Completed (and failed/cancelled) threads age out of the compact dock after 5 minutes. */
 export const COMPLETED_THREAD_TTL_MS = 5 * 60 * 1000;
@@ -193,6 +217,90 @@ export function classifyThreadGroup(
     return 'completed';
   }
   return 'ended';
+}
+
+function deckCardStep(card: OrchDeckCard): ThreadStepKey | null {
+  switch (card.kind) {
+    case 'decision':
+      return isPlanDecision(card.decision) ? 'plan' : 'decision';
+    case 'approval':
+    case 'permission':
+      return 'approval';
+    case 'review':
+    case 'results':
+      return 'review';
+    default:
+      return null;
+  }
+}
+
+export function threadStepsByTaskId(
+  cards: readonly OrchDeckCard[]
+): Record<string, ThreadStepKey> {
+  const steps: Record<string, ThreadStepKey> = {};
+  for (const card of cards) {
+    const step = deckCardStep(card);
+    if (!step) continue;
+    for (const taskId of deckCardTaskIds(card)) steps[taskId] ??= step;
+  }
+  return steps;
+}
+
+function threadStep(
+  task: Pick<OrchTask, 'id' | 'status'>,
+  steps: Readonly<Record<string, ThreadStepKey>>
+): ThreadStepKey {
+  if (steps[task.id]) return steps[task.id];
+  if (task.status === 'needs_decision') return 'decision';
+  if (task.status === 'needs_approval') return 'approval';
+  return 'review';
+}
+
+export function splitDockSections(
+  groups: ThreadsHudGroups,
+  steps: Readonly<Record<string, ThreadStepKey>>
+): Record<ThreadDockSectionKey, OrchTask[]> {
+  const { attention, ...rest } = groups;
+  const sections: Record<ThreadDockSectionKey, OrchTask[]> = {
+    plan: [],
+    decision: [],
+    approval: [],
+    review: [],
+    ...rest
+  };
+  for (const task of attention) sections[threadStep(task, steps)].push(task);
+  return sections;
+}
+
+export const COLLAPSED_THREAD_SECTIONS_STORAGE_KEY = 'roger.orchestrator.collapsedThreadSections';
+
+export function parseCollapsedThreadSections(raw: string | null): ThreadDockSectionKey[] {
+  if (!raw) return [];
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return THREAD_DOCK_SECTION_ORDER.filter((key) => parsed.includes(key));
+  } catch {
+    return [];
+  }
+}
+
+export function loadCollapsedThreadSections(): ThreadDockSectionKey[] {
+  try {
+    return parseCollapsedThreadSections(
+      localStorage.getItem(COLLAPSED_THREAD_SECTIONS_STORAGE_KEY)
+    );
+  } catch {
+    return [];
+  }
+}
+
+export function saveCollapsedThreadSections(keys: readonly ThreadDockSectionKey[]): void {
+  try {
+    localStorage.setItem(COLLAPSED_THREAD_SECTIONS_STORAGE_KEY, JSON.stringify(keys));
+  } catch {
+    return;
+  }
 }
 
 /**

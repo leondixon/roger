@@ -1,8 +1,19 @@
 import { setupName } from './mcpSetup';
+import { secondaryTicketId, threadLabel, threadTicketId } from './orchestratorAssignments';
 import { isPlanDecision } from './orchestratorPlanCard';
 import type { OrchDeckCard } from './stores/orchestrator.svelte';
+import type { OrchTask } from './types';
 
 export type DeckCardTone = 'reply' | 'plan' | 'warn' | 'danger' | 'accent' | 'muted';
+
+export const DECK_TONE_COLORS: Record<DeckCardTone, string> = {
+  reply: 'var(--warning)',
+  plan: 'var(--success)',
+  warn: 'var(--warning)',
+  danger: 'var(--danger)',
+  accent: 'var(--accent-text)',
+  muted: 'var(--text-muted)'
+};
 
 export function deckCardLabel(card: OrchDeckCard): string {
   switch (card.kind) {
@@ -38,7 +49,6 @@ export function deckCardTone(card: OrchDeckCard): DeckCardTone {
     case 'decision':
       return isPlanDecision(card.decision) ? 'plan' : 'warn';
     case 'approval':
-      return 'warn';
     case 'permission':
       return 'danger';
     case 'review':
@@ -48,4 +58,29 @@ export function deckCardTone(card: OrchDeckCard): DeckCardTone {
     case 'blocked':
       return 'muted';
   }
+}
+
+export function deckCardTaskIds(card: OrchDeckCard): string[] {
+  return ('ask' in card && card.ask?.taskIds) || (card.task ? [card.task.id] : []);
+}
+
+export function deckCardThread(card: OrchDeckCard): OrchTask | null {
+  return ('ask' in card && card.ask?.parent) || card.task;
+}
+
+export function deckCardTabText(card: OrchDeckCard): string {
+  return threadTicketId(deckCardThread(card)) ?? deckCardLabel(card);
+}
+
+export function deckCardTooltip(card: OrchDeckCard): string {
+  const thread = deckCardThread(card);
+  if (!thread) return deckCardTitle(card);
+  const subthread = 'ask' in card && card.ask ? card.task?.title : null;
+  return [
+    `${threadLabel(thread)} — ${deckCardLabel(card)}`,
+    secondaryTicketId(thread),
+    subthread ? `from ${subthread}` : null
+  ]
+    .filter(Boolean)
+    .join(' · ');
 }

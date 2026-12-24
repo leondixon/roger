@@ -4,6 +4,7 @@
   import { formatCompactTaskModelLabel } from '../models';
   import { formatThreadAge } from '../orchestratorThreadsHud';
   import { stripStatusRefs } from '../markdownInline';
+  import { threadTicketId } from '../orchestratorAssignments';
   import { RECENT_THREAD_LIMIT, searchThreads } from '../threadSearch';
   import { describeThreadStatus } from '../threadStatus';
   import { store } from '../stores/app.svelte';
@@ -205,7 +206,7 @@
       subtitle: [
         describeThreadStatus(thread).label,
         projectFor(thread.project_id)?.name ?? 'No project',
-        thread.work_key,
+        threadTicketId(thread),
         formatThreadAge(thread, nowMs)
       ]
         .filter(Boolean)
@@ -415,6 +416,7 @@
     {@const thread = hit.thread}
     {@const project = projectFor(thread.project_id)}
     {@const model = formatCompactTaskModelLabel(thread.model, store.providerModels)}
+    {@const ticketId = threadTicketId(thread)}
     <div class="preview-head">
       <Workflow size={15} class="preview-ico" aria-hidden="true" />
       <h3 class="preview-title">{thread.title}</h3>
@@ -429,9 +431,9 @@
           No project
         {/if}
       </dd>
-      {#if thread.work_key}
-        <dt><SquareKanban size={12} aria-hidden="true" /><span class="sr-only">Issue</span></dt>
-        <dd>{thread.work_key}</dd>
+      {#if ticketId}
+        <dt><SquareKanban size={12} aria-hidden="true" /><span class="sr-only">Ticket</span></dt>
+        <dd>{ticketId}</dd>
       {/if}
       {#if thread.branch}
         <dt><GitBranch size={12} aria-hidden="true" /><span class="sr-only">Branch</span></dt>

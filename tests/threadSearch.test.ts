@@ -45,4 +45,16 @@ describe('searchThreads', () => {
     ];
     expect(ids(searchThreads(list, 'sidebar icons'))).toEqual(['newer', 'older']);
   });
+
+  test('finds a thread by its issue key or its R- number', () => {
+    const list = [
+      thread('linear', { work_key: 'CA-964', ticket_number: 163 }),
+      thread('internal', { ticket_number: 16 }),
+      thread('titled', { title: 'Follow up r-16', updated_at: '2025-01-01T00:00:00Z' })
+    ];
+    expect(ids(searchThreads(list, 'R-163'))).toEqual(['linear']);
+    expect(ids(searchThreads(list, 'ca-964'))).toEqual(['linear']);
+    expect(ids(searchThreads(list, 'r-16'))).toEqual(['internal', 'titled', 'linear']);
+    expect(ids(searchThreads(list, 'r-1'))).toEqual(['titled', 'linear', 'internal']);
+  });
 });

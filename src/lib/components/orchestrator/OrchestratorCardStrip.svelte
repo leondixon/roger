@@ -1,9 +1,12 @@
 <script lang="ts">
   import {
+    DECK_TONE_COLORS,
     deckCardLabel,
+    deckCardTabText,
+    deckCardThread,
     deckCardTitle,
     deckCardTone,
-    type DeckCardTone
+    deckCardTooltip
   } from '../../orchestratorDeckCards';
   import type { OrchDeckCard } from '../../stores/orchestrator.svelte';
 
@@ -15,15 +18,6 @@
   }
 
   let { cards, isQuiet = false, onOpenCard, onHoverThread }: Props = $props();
-
-  const TONE_COLORS: Record<DeckCardTone, string> = {
-    reply: 'var(--warning)',
-    plan: 'var(--success)',
-    warn: 'var(--warning)',
-    danger: 'var(--danger)',
-    accent: 'var(--accent-text)',
-    muted: 'var(--text-muted)'
-  };
 </script>
 
 <nav class="card-strip" aria-label="Cards waiting for you">
@@ -42,18 +36,20 @@
       <button
         type="button"
         class="strip-pill"
-        title={deckCardTitle(card)}
-        aria-label={`Open ${deckCardLabel(card)}: ${deckCardTitle(card)}`}
+        title={deckCardTooltip(card)}
+        aria-label={deckCardThread(card)
+          ? `Open ${deckCardTooltip(card)}`
+          : `Open ${deckCardLabel(card)}: ${deckCardTitle(card)}`}
         onclick={() => onOpenCard(card.key)}
         onpointerenter={() => onHoverThread?.(card.task?.id ?? null)}
         onpointerleave={() => onHoverThread?.(null)}
       >
         <span
           class="strip-dot"
-          style:background={TONE_COLORS[deckCardTone(card)]}
+          style:background={DECK_TONE_COLORS[deckCardTone(card)]}
           aria-hidden="true"
         ></span>
-        <span>{deckCardLabel(card)}</span>
+        <span>{deckCardTabText(card)}</span>
       </button>
     {/each}
   {/if}

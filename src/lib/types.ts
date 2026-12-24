@@ -121,6 +121,7 @@ export interface OrchTask {
   task_class?: string | null;
   model_tier?: OrchModelTier | string | null;
   work_key?: string | null;
+  ticket_number?: number;
   latest_summary: string;
   current_activity: string | null;
   error: string | null;

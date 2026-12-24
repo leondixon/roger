@@ -4,6 +4,10 @@ import {
   DEFAULT_HUD_MAX_ROWS,
   FAILED_THREADS_WINDOW_MS,
   ORCH_STAGE_MIN_PADDING_X,
+  THREAD_DOCK_SECTION_ORDER,
+  parseCollapsedThreadSections,
+  splitDockSections,
+  threadStepsByTaskId,
   THREADS_DOCK_EDGE_INSET,
   THREADS_DOCK_EXPANDED_MAX_WIDTH,
   THREADS_DOCK_LAUNCHER_GAP,
@@ -22,6 +26,7 @@ import {
   selectThreadsHudState,
   shouldAnchorOrchestratorToast
 } from '../src/lib/orchestratorThreadsHud';
+import type { OrchDeckCard } from '../src/lib/stores/orchestrator.svelte';
 import type { OrchTask, OrchTaskStatus } from '../src/lib/types';
 
 const NOW = Date.parse('2026-12-19T22:40:00.000Z');
@@ -650,5 +655,86 @@ describe('shouldAnchorOrchestratorToast', () => {
         shellModalOpen: true
       })
     ).toBe(false);
+  });
+});
+
+describe('dock step sections', () => {
+  const deckCard = (kind: string, taskId: string, over: Record<string, unknown> = {}) =>
+    ({ key: `${kind}:${taskId}`, kind, task: { id: taskId }, ...over }) as unknown as OrchDeckCard;
+
+  test("a thread takes its first card's step, and blocked cards give none", () => {
+    const steps = threadStepsByTaskId([
+      deckCard('blocked', 'blocked'),
+      deckCard('decision', 'plan', { decision: { kind: 'plan' } }),
+      deckCard('review', 'plan'),
+      deckCard('decision', 'decision', { decision: { kind: 'decision' } }),
+      deckCard('approval', 'approval'),
+      deckCard('permission', 'permission'),
+      deckCard('review', 'review'),
+      deckCard('results', 'results'),
+      deckCard('permission', 's1', { ask: { parent: { id: 'p' }, taskIds: ['s1', 's2'] } }),
+      deckCard('reply', 'none', { task: null })
+    ]);
+    expect(steps).toEqual({
+      plan: 'plan',
+      decision: 'decision',
+      approval: 'approval',
+      permission: 'approval',
+      review: 'review',
+      results: 'review',
+      s1: 'approval',
+      s2: 'approval'
+    });
+  });
+
+  test('splits attention by card, then status, keeping order and the other groups', () => {
+    const running = makeTask('run', 'running');
+    const { all } = selectThreadsHudState(
+      [
+        makeTask('carded', 'completed'),
+        makeTask('asks', 'needs_decision'),
+        makeTask('allows', 'needs_approval'),
+        makeTask('ready', 'ready_to_ship'),
+        makeTask('planned', 'needs_decision'),
+        makeTask('also-asks', 'needs_decision'),
+        running
+      ],
+      { nowMs: NOW, cardTaskIds: { carded: 'review:carded', planned: 'decision:d' } }
+    );
+    const sections = splitDockSections(all, { carded: 'review', planned: 'plan' });
+    const ids = (tasks: OrchTask[]) => tasks.map((t) => t.id);
+
+    expect(ids(sections.plan)).toEqual(['planned']);
+    expect(ids(sections.decision)).toEqual(['asks', 'also-asks']);
+    expect(ids(sections.approval)).toEqual(['allows']);
+    expect(ids(sections.review)).toEqual(['carded', 'ready']);
+    expect(sections.working).toEqual([running]);
+    expect(THREAD_DOCK_SECTION_ORDER.slice(0, 5)).toEqual([
+      'plan',
+      'decision',
+      'approval',
+      'review',
+      'working'
+    ]);
+  });
+
+  test('a testing thread with an early review card stays under Working', () => {
+    const { all } = selectThreadsHudState([makeTask('t', 'testing')], {
+      nowMs: NOW,
+      cardTaskIds: { t: 'review:t' }
+    });
+    const sections = splitDockSections(all, { t: 'review' });
+    expect(sections.working.map((t) => t.id)).toEqual(['t']);
+    expect(sections.review).toEqual([]);
+  });
+
+  test('collapsed sections survive missing or corrupt storage', () => {
+    expect(parseCollapsedThreadSections(null)).toEqual([]);
+    expect(parseCollapsedThreadSections('{nope')).toEqual([]);
+    expect(parseCollapsedThreadSections('{"plan":true}')).toEqual([]);
+    expect(parseCollapsedThreadSections('["working","nope",3,"plan"]')).toEqual([
+      'plan',
+      'working'
+    ]);
   });
 });
