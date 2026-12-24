@@ -137,12 +137,41 @@ describe('inline code', () => {
     ['double backticks hold a backtick', '`` a`b ``', '<code>a`b</code>'],
     ['triple backticks inline', '```a``` b', '<code>a</code> b'],
     ['backslash is literal', '`a\\` b', '<code>a\\</code> b'],
+    ['two trailing-backslash spans stay separate', '`C:\\` and `D:\\`', '<code>C:\\</code> and <code>D:\\</code>'],
+    ['trailing-backslash span before normal span', '`C:\\` and `foo`', '<code>C:\\</code> and <code>foo</code>'],
+    ['trailing-backslash span before parenthesized span', '`C:\\` (`foo`)', '<code>C:\\</code> (<code>foo</code>)'],
+    ['trailing-backslash span before unclosed backtick', '`C:\\` and `unclosed', '<code>C:\\</code> and `unclosed'],
+    ['trailing-backslash span before prose escape and code', '`a\\` foo \\` bar `baz`', '<code>a\\</code> foo ` bar <code>baz</code>'],
+    ['even backslashes before closer stay literal', '`a\\\\` and `b`', '<code>a\\\\</code> and <code>b</code>'],
+    ['trailing-backslash span before escaped-backtick span', '`C:\\` and `\\`foo\\``', '<code>C:\\</code> and <code>`foo`</code>'],
+    ['escaped template literal does not invert later code spans', "Switch `'X-Roger-Auth': AUTH_TOKEN` to `'Authorization': \\`Bearer ${AUTH_TOKEN}\\`` (matching `fetchLocalBackendBuffer`, `uploadLocalFileToBackend`, and `electron/devErrorReports.cjs`). Check `res.statusCode`: on non-2xx, log a `console.warn` with the HTTP status before resolving `{ pausedThreads: 0 }`.", "Switch <code>'X-Roger-Auth': AUTH_TOKEN</code> to <code>'Authorization': `Bearer ${AUTH_TOKEN}`</code> (matching <code>fetchLocalBackendBuffer</code>, <code>uploadLocalFileToBackend</code>, and <code>electron/devErrorReports.cjs</code>). Check <code>res.statusCode</code>: on non-2xx, log a <code>console.warn</code> with the HTTP status before resolving <code>{ pausedThreads: 0 }</code>."],
+    ['escaped backticks at both ends of code span', '`\\`Bearer ${AUTH_TOKEN}\\`` and `ok`', '<code>`Bearer ${AUTH_TOKEN}`</code> and <code>ok</code>'],
+    ['escaped backticks inside a single-backtick span', '`Use \\`foo\\` here` and `bar`', '<code>Use `foo` here</code> and <code>bar</code>'],
+    ['multiple escaped template literals in one span', '`a = \\`x\\`, b = \\`y\\`` and `c`', '<code>a = `x`, b = `y`</code> and <code>c</code>'],
+    ['single escaped backtick inside a code span', '`the \\` char` and `foo`', '<code>the ` char</code> and <code>foo</code>'],
+    ['single escaped backtick at end of a code span', '`ends with \\`` and `foo`', '<code>ends with `</code> and <code>foo</code>'],
+    ['escaped-backtick span before trailing-backslash span', '`Use \\`foo\\` here` and `C:\\`', '<code>Use `foo` here</code> and <code>C:\\</code>'],
+    ['escaped backticks wrapped over a soft line break', "Use `'Authorization': \\`Bearer\n${AUTH_TOKEN}\\`` with `foo`", "Use <code>'Authorization': `Bearer ${AUTH_TOKEN}`</code> with <code>foo</code>"],
     ['unclosed backtick', 'a `b **c**', 'a `b <strong>c</strong>'],
     ['wraps over a line break', 'a `b\nc` d', 'a <code>b c</code> d']
   ]);
 
   test('an unclosed backtick does not swallow the next list item', () => {
     expect(html('- a ` b\n- c ` d')).toBe('<ul><li>a ` b</li><li>c ` d</li></ul>');
+    expect(html('- a `b \\` c\n- d ` e')).toBe('<ul><li>a <code>b \\</code> c</li><li>d ` e</li></ul>');
+    expect(html('- a `b\n- c \\` d')).toBe('<ul><li>a `b</li><li>c ` d</li></ul>');
+  });
+
+  test('escaped backticks in a table cell stay inside the row', () => {
+    expect(html("| Col |\n|---|\n| `'Authorization': \\`Bearer ${tok}\\`` and `ok` |")).toBe(
+      "<table><thead><tr><th scope=\"col\">Col</th></tr></thead><tbody><tr><td><code>'Authorization': `Bearer ${tok}`</code> and <code>ok</code></td></tr></tbody></table>"
+    );
+  });
+
+  test('plain-text stripping unescapes inner backticks cleanly', () => {
+    expect(stripMarkdownForPlainText("Switch `'Authorization': \\`Bearer ${tok}\\`` with `ok`")).toBe(
+      "Switch 'Authorization': `Bearer ${tok}` with ok"
+    );
   });
 });
 
