@@ -40,6 +40,8 @@ mod fallback_tests;
 #[cfg(test)]
 mod lifecycle_tests;
 #[cfg(test)]
+mod queued_messages_tests;
+#[cfg(test)]
 mod status_refs_tests;
 #[cfg(test)]
 mod subthreads_tests;
@@ -1033,6 +1035,7 @@ mod tests {
             parent_task_id: None,
             unfinished_subthreads: 0,
             waits_held: false,
+            queued_messages: vec![],
             created_at: "2026-01-01T00:00:00Z".into(),
             updated_at: "2026-01-01T00:00:00Z".into(),
         };
@@ -2168,6 +2171,7 @@ mod tests {
             parent_task_id: None,
             unfinished_subthreads: 0,
             waits_held: false,
+            queued_messages: vec![],
             created_at: "2026-12-20T00:00:00Z".into(),
             updated_at: "2026-12-20T00:00:00Z".into(),
         };
@@ -2261,6 +2265,7 @@ mod tests {
             parent_task_id: None,
             unfinished_subthreads: 0,
             waits_held: false,
+            queued_messages: vec![],
             created_at: "2026-12-20T00:00:00Z".into(),
             updated_at: "2026-12-20T00:00:00Z".into(),
         };
@@ -8240,6 +8245,7 @@ mod tests {
             parent_task_id: None,
             unfinished_subthreads: 0,
             waits_held: false,
+            queued_messages: vec![],
             created_at: String::new(),
             updated_at: String::new(),
         };

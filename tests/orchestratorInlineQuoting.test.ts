@@ -130,7 +130,7 @@ describe('Thread Inspector pill composer wiring', () => {
     const source = readComponent('src/lib/components/orchestrator/OrchestratorInspector.svelte');
     expect(source).toContain('class="insp-content-col"');
     expect(source).toContain('variant="pill"');
-    expect(source).toContain('sendLabel="Send follow-up"');
+    expect(source).toContain("sendLabel={currentTask.status === 'running' ? 'Queue follow-up' : 'Send follow-up'}");
 
     const contentColIdx = source.indexOf('class="insp-content-col"');
     const bodyIdx = source.indexOf('class="insp-body"');

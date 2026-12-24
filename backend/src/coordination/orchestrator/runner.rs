@@ -1225,6 +1225,110 @@ pub async fn spawn_task_turn_with_attachments(
     start_turn(state, task_id, prompt, attachments, ResolutionChange::Clear, false).await
 }
 
+pub async fn send_or_queue_task_message(
+    state: AppState,
+    task_id: String,
+    content: String,
+    attachments: Vec<Attachment>,
+) -> Result<(OrchTask, bool), String> {
+    let trimmed = content.trim().to_string();
+    if trimmed.is_empty() && attachments.is_empty() {
+        return Err("content or attachments is required".to_string());
+    }
+    let existing = store::get_task(&state.db, &task_id)?
+        .ok_or_else(|| format!("Task '{task_id}' not found"))?;
+    if let Some(refusal) = super::blockers::refusal(&existing) {
+        return Err(refusal);
+    }
+    let queued = state
+        .orchestrator
+        .while_task_busy(&task_id, || {
+            store::enqueue_task_message(&state.db, &task_id, &trimmed, &attachments)
+        })
+        .await;
+    if let Some(res) = queued {
+        res?;
+        let task = store::get_task(&state.db, &task_id)?
+            .ok_or_else(|| format!("Task '{task_id}' not found"))?;
+        state
+            .orchestrator
+            .publish_event(&state, OrchEvent::TaskUpdated { task: task.clone() });
+        return Ok((task, true));
+    }
+    match spawn_task_turn_with_attachments(
+        state.clone(),
+        task_id.clone(),
+        trimmed.clone(),
+        attachments.clone(),
+    )
+    .await
+    {
+        Ok(task) => Ok((task, false)),
+        Err(e) if e.contains("already running") && !e.contains("already running a merge") => {
+            let retried = state
+                .orchestrator
+                .while_task_busy(&task_id, || {
+                    store::enqueue_task_message(&state.db, &task_id, &trimmed, &attachments)
+                })
+                .await;
+            if let Some(res) = retried {
+                res?;
+                let task = store::get_task(&state.db, &task_id)?
+                    .ok_or_else(|| format!("Task '{task_id}' not found"))?;
+                state
+                    .orchestrator
+                    .publish_event(&state, OrchEvent::TaskUpdated { task: task.clone() });
+                return Ok((task, true));
+            }
+            Err(e)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+pub fn drain_queued_messages(
+    state: AppState,
+    task_id: String,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Option<OrchTask>, String>> + Send>> {
+    Box::pin(async move {
+        let queued = store::list_queued_messages(&state.db, &task_id)?;
+        if queued.is_empty() {
+            return Ok(None);
+        }
+        let combined_content = queued
+            .iter()
+            .map(|m| m.content.trim())
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        let combined_attachments: Vec<Attachment> = queued
+            .iter()
+            .flat_map(|m| m.attachments.iter().cloned())
+            .collect();
+        let ids: Vec<String> = queued.iter().map(|m| m.id.clone()).collect();
+        store::delete_queued_messages_by_ids(&state.db, &task_id, &ids)?;
+        match spawn_task_turn_with_attachments(
+            state.clone(),
+            task_id.clone(),
+            combined_content,
+            combined_attachments,
+        )
+        .await
+        {
+            Ok(task) => Ok(Some(task)),
+            Err(e) => {
+                let _ = store::restore_queued_messages(&state.db, &queued);
+                if let Ok(Some(refreshed)) = store::get_task(&state.db, &task_id) {
+                    state
+                        .orchestrator
+                        .publish_event(&state, OrchEvent::TaskUpdated { task: refreshed });
+                }
+                Err(e)
+            }
+        }
+    })
+}
+
 /// Starts the turn a backend restart cut off, keeping the counters that stop a crash loop.
 pub(super) async fn spawn_restart_resume_turn(
     state: AppState,
@@ -1833,14 +1937,28 @@ async fn start_turn(
             } else {
                 "Task turn finished".to_string()
             };
-            let settled = match store::update_task(
+            let updated_for_drain = store::update_task(
                 &state.db,
                 &task.id,
                 UpdateOrchTaskParams {
                     latest_summary: Some(summary),
                     ..Default::default()
                 },
-            ) {
+            );
+            if !fresh_task.is_blocked()
+                && (fresh_task.unfinished_subthreads == 0 || fresh_task.waits_held)
+                && updated_for_drain.is_ok()
+            {
+                match drain_queued_messages(state.clone(), task.id.clone()).await {
+                    Ok(Some(_)) => return,
+                    Ok(None) => {}
+                    Err(e) => eprintln!(
+                        "[orchestrator] failed to drain queued messages for {}: {e}",
+                        task.id
+                    ),
+                }
+            }
+            let settled = match updated_for_drain {
                 Ok(Some(updated)) => {
                     let finished = OrchEvent::TaskTurnFinished {
                         task_id: updated.id.clone(),
@@ -1909,6 +2027,21 @@ async fn start_turn(
                 &task.id,
                 SummaryRefreshPriority::Immediate,
             );
+            if matches!(
+                latest_task.status,
+                OrchTaskStatus::Testing | OrchTaskStatus::Completed | OrchTaskStatus::ReadyToShip
+            ) && !latest_task.is_blocked()
+                && !latest_task.is_waiting_on_subthreads()
+            {
+                match drain_queued_messages(state.clone(), task.id.clone()).await {
+                    Ok(Some(_)) => return,
+                    Ok(None) => {}
+                    Err(e) => eprintln!(
+                        "[orchestrator] failed to drain queued messages for {}: {e}",
+                        task.id
+                    ),
+                }
+            }
             // The final checks are over: ship a queued merge, or leave the work for the user.
             if latest_task.status == OrchTaskStatus::Testing
                 || latest_task.merge_queued

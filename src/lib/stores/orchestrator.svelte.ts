@@ -1397,6 +1397,29 @@ class OrchestratorStore {
     return updated;
   }
 
+  async updateQueuedMessage(
+    taskId: string,
+    messageId: string,
+    content: string
+  ): Promise<OrchTask> {
+    const updated = await api.updateOrchestratorQueuedMessage(taskId, messageId, content);
+    this.tasks = upsertById(this.tasks, updated);
+    return updated;
+  }
+
+  async deleteQueuedMessage(taskId: string, messageId: string): Promise<OrchTask> {
+    const updated = await api.deleteOrchestratorQueuedMessage(taskId, messageId);
+    this.tasks = upsertById(this.tasks, updated);
+    return updated;
+  }
+
+  async drainQueuedMessages(taskId: string): Promise<OrchTask> {
+    const updated = await api.drainOrchestratorQueuedMessages(taskId);
+    this.tasks = upsertById(this.tasks, updated);
+    this.unacknowledgeTask(taskId);
+    return updated;
+  }
+
   /**
    * Start one thread per payload, in order, because parallel `git worktree add` calls in one
    * repo contend for its locks. A failed item does not stop the rest.

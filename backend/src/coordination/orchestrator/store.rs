@@ -5,7 +5,8 @@ use super::types::{
     normalize_decision_kind, ConflictResolution, OrchActivitySummary, OrchArtifact, OrchArtifactAnnotation,
     OrchArtifactRevision, OrchDecision, OrchDecisionChatMessage, OrchDecisionOption,
     OrchDecisionQuestion, OrchEventRecord, OrchPlanChange, OrchPlanReply, OrchPlanReplyQuote,
-    OrchRoutingFeedback, OrchSuggestedAction, OrchTask, OrchTaskMessage, OrchTaskStatus,
+    OrchQueuedMessage, OrchRoutingFeedback, OrchSuggestedAction, OrchTask, OrchTaskMessage,
+    OrchTaskStatus,
 };
 use crate::coordination::work::extract_linear_keys;
 use crate::db::Database;
@@ -86,6 +87,18 @@ pub fn init_orchestrator_tables(conn: &Connection) -> Result<(), String> {
 
         CREATE INDEX IF NOT EXISTS idx_orch_task_messages_task_created
             ON orch_task_messages(task_id, created_at);
+
+        CREATE TABLE IF NOT EXISTS orch_queued_messages (
+            id TEXT PRIMARY KEY,
+            task_id TEXT NOT NULL REFERENCES orch_tasks(id) ON DELETE CASCADE,
+            content TEXT NOT NULL DEFAULT '',
+            attachments_json TEXT NOT NULL DEFAULT '[]',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_orch_queued_messages_task_created
+            ON orch_queued_messages(task_id, created_at);
 
         CREATE TABLE IF NOT EXISTS orch_decisions (
             id TEXT PRIMARY KEY,
@@ -507,6 +520,7 @@ fn row_to_task(r: &Row<'_>) -> rusqlite::Result<OrchTask> {
     let merge_blocker_json: Option<String> = r.get(27)?;
     let conflict_resolution_json: Option<String> = r.get(28)?;
     let blocked_by_json: String = r.get(30)?;
+    let queued_messages_json: String = r.get(38)?;
     Ok(OrchTask {
         id: r.get(0)?,
         title: r.get(1)?,
@@ -549,6 +563,9 @@ fn row_to_task(r: &Row<'_>) -> rusqlite::Result<OrchTask> {
         waits_held: r.get(35)?,
         preferred_agent_id: r.get(36)?,
         preferred_model: r.get(37)?,
+        queued_messages: serde_json::from_str(&queued_messages_json).map_err(|e| {
+            rusqlite::Error::FromSqlConversionFailure(38, rusqlite::types::Type::Text, e.into())
+        })?,
     })
 }
 
@@ -856,7 +873,14 @@ const TASK_COLS: &str = concat!("id, title, goal, status, project_id, branch, ba
        AND ", finished_outcome_sql!(), " IS NULL),
     EXISTS (SELECT 1 FROM orch_task_waits w
             WHERE w.task_id = orch_tasks.id AND w.rule = 'finished' AND w.released_at IS NULL AND w.held),
-    preferred_agent_id, preferred_model");
+    preferred_agent_id, preferred_model,
+    (SELECT json_group_array(json_object(
+                'id', q.id, 'task_id', q.task_id, 'content', q.content,
+                'attachments', json(q.attachments_json),
+                'created_at', q.created_at, 'updated_at', q.updated_at))
+     FROM (SELECT * FROM orch_queued_messages
+           WHERE task_id = orch_tasks.id
+           ORDER BY created_at, rowid) q)");
 
 /// An item stays held until its thread is merged, accepted, cancelled, or deleted.
 const ACTIVE_ASSIGNMENT: &str = "work_key IS NOT NULL AND status != 'cancelled' AND merged_at IS NULL AND acknowledged_at IS NULL";
@@ -1463,6 +1487,10 @@ pub fn delete_task(db: &Database, id: &str) -> Result<bool, String> {
         }
         let _ = conn.execute(
             "DELETE FROM orch_task_messages WHERE task_id = ?1",
+            params![id],
+        );
+        let _ = conn.execute(
+            "DELETE FROM orch_queued_messages WHERE task_id = ?1",
             params![id],
         );
         let _ = conn.execute(
@@ -2985,5 +3013,171 @@ pub fn clear_routing_feedback(db: &Database) -> Result<usize, String> {
             .execute("DELETE FROM orch_routing_feedback", [])
             .map_err(|e| e.to_string())?;
         Ok(affected)
+    })
+}
+
+fn row_to_queued_message(r: &Row<'_>) -> rusqlite::Result<OrchQueuedMessage> {
+    let attachments_json: String = r.get(3)?;
+    Ok(OrchQueuedMessage {
+        id: r.get(0)?,
+        task_id: r.get(1)?,
+        content: r.get(2)?,
+        attachments: serde_json::from_str(&attachments_json).unwrap_or_default(),
+        created_at: r.get(4)?,
+        updated_at: r.get(5)?,
+    })
+}
+
+pub fn enqueue_task_message(
+    db: &Database,
+    task_id: &str,
+    content: &str,
+    attachments: &[Attachment],
+) -> Result<OrchQueuedMessage, String> {
+    let id = format!("oqm_{}", Uuid::new_v4());
+    let now = now_rfc3339();
+    let attachments_json = serde_json::to_string(attachments).map_err(|e| e.to_string())?;
+    db.with_conn(|conn| {
+        conn.execute(
+            "INSERT INTO orch_queued_messages (id, task_id, content, attachments_json, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?5)",
+            params![id, task_id, content, attachments_json, now],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    })?;
+    Ok(OrchQueuedMessage {
+        id,
+        task_id: task_id.to_string(),
+        content: content.to_string(),
+        attachments: attachments.to_vec(),
+        created_at: now.clone(),
+        updated_at: now,
+    })
+}
+
+pub fn list_queued_messages(db: &Database, task_id: &str) -> Result<Vec<OrchQueuedMessage>, String> {
+    db.with_conn(|conn| {
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, task_id, content, attachments_json, created_at, updated_at
+                 FROM orch_queued_messages
+                 WHERE task_id = ?1
+                 ORDER BY created_at, rowid",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![task_id], row_to_queued_message)
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+        Ok(rows)
+    })
+}
+
+pub fn get_queued_message(
+    db: &Database,
+    task_id: &str,
+    message_id: &str,
+) -> Result<Option<OrchQueuedMessage>, String> {
+    db.with_conn(|conn| {
+        conn.query_row(
+            "SELECT id, task_id, content, attachments_json, created_at, updated_at
+             FROM orch_queued_messages
+             WHERE task_id = ?1 AND id = ?2",
+            params![task_id, message_id],
+            row_to_queued_message,
+        )
+        .optional()
+        .map_err(|e| e.to_string())
+    })
+}
+
+pub fn update_queued_message_content(
+    db: &Database,
+    task_id: &str,
+    message_id: &str,
+    content: &str,
+) -> Result<Option<OrchQueuedMessage>, String> {
+    let now = now_rfc3339();
+    let affected = db.with_conn(|conn| {
+        conn.execute(
+            "UPDATE orch_queued_messages SET content = ?1, updated_at = ?2 WHERE task_id = ?3 AND id = ?4",
+            params![content, now, task_id, message_id],
+        )
+        .map_err(|e| e.to_string())
+    })?;
+    if affected == 0 {
+        return Ok(None);
+    }
+    get_queued_message(db, task_id, message_id)
+}
+
+pub fn delete_queued_message(
+    db: &Database,
+    task_id: &str,
+    message_id: &str,
+) -> Result<bool, String> {
+    db.with_conn(|conn| {
+        let affected = conn
+            .execute(
+                "DELETE FROM orch_queued_messages WHERE task_id = ?1 AND id = ?2",
+                params![task_id, message_id],
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(affected > 0)
+    })
+}
+
+pub fn delete_queued_messages_by_ids(
+    db: &Database,
+    task_id: &str,
+    ids: &[String],
+) -> Result<(), String> {
+    if ids.is_empty() {
+        return Ok(());
+    }
+    db.with_conn(|conn| {
+        for id in ids {
+            conn.execute(
+                "DELETE FROM orch_queued_messages WHERE task_id = ?1 AND id = ?2",
+                params![task_id, id],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    })
+}
+
+pub fn restore_queued_messages(
+    db: &Database,
+    messages: &[OrchQueuedMessage],
+) -> Result<(), String> {
+    if messages.is_empty() {
+        return Ok(());
+    }
+    db.with_conn(|conn| {
+        for m in messages {
+            let attachments_json =
+                serde_json::to_string(&m.attachments).map_err(|e| e.to_string())?;
+            conn.execute(
+                "INSERT OR IGNORE INTO orch_queued_messages (id, task_id, content, attachments_json, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![m.id, m.task_id, m.content, attachments_json, m.created_at, m.updated_at],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    })
+}
+
+pub fn clear_queued_messages(db: &Database, task_id: &str) -> Result<(), String> {
+    db.with_conn(|conn| {
+        conn.execute(
+            "DELETE FROM orch_queued_messages WHERE task_id = ?1",
+            params![task_id],
+        )
+        .map(|_| ())
+        .map_err(|e| e.to_string())
     })
 }

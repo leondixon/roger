@@ -95,6 +95,15 @@ export interface OrchTaskBlocker {
 
 export type OrchModelTier = 'sub' | 'main' | 'orchestrator_neon';
 
+export interface OrchQueuedMessage {
+  id: string;
+  task_id: string;
+  content: string;
+  attachments: Attachment[];
+  created_at: string;
+  updated_at: string;
+}
+
 export interface OrchTask {
   id: string;
   title: string;
@@ -134,6 +143,7 @@ export interface OrchTask {
   parent_task_id?: string | null;
   unfinished_subthreads?: number;
   waits_held?: boolean;
+  queued_messages?: OrchQueuedMessage[];
   created_at: string;
   updated_at: string;
 }

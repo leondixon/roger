@@ -9,7 +9,8 @@ use crate::coordination::orchestrator::routes::{
     resolve_decision_with_attachments, SafeFileError,
 };
 use crate::coordination::orchestrator::runner::{
-    promote_task_worktree, require_project_folder, resolve_task_workspace, spawn_task_turn,
+    promote_task_worktree, require_project_folder, resolve_task_workspace,
+    send_or_queue_task_message, spawn_task_turn,
 };
 use crate::coordination::orchestrator::settle::{has_unmerged_changes, settle_finished_task};
 use crate::coordination::orchestrator::status_refs;
@@ -1762,8 +1763,12 @@ async fn execute_tool(
                 Some(v) if !v.trim().is_empty() => v,
                 _ => return ToolOutput::err("Missing required string argument 'content'"),
             };
-            match spawn_task_turn(state.clone(), task_id, content).await {
-                Ok(task) => ToolOutput::ok_json(&json!({ "task": task, "started": true })),
+            match send_or_queue_task_message(state.clone(), task_id, content, Vec::new()).await {
+                Ok((task, queued)) => ToolOutput::ok_json(&json!({
+                    "task": task,
+                    "started": !queued,
+                    "queued": queued
+                })),
                 Err(e) => ToolOutput::err(e),
             }
         }

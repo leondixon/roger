@@ -130,6 +130,19 @@ pub struct OrchTask {
     pub unfinished_subthreads: i64,
     #[serde(default)]
     pub waits_held: bool,
+    #[serde(default)]
+    pub queued_messages: Vec<OrchQueuedMessage>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OrchQueuedMessage {
+    pub id: String,
+    pub task_id: String,
+    pub content: String,
+    #[serde(default)]
+    pub attachments: Vec<Attachment>,
     pub created_at: String,
     pub updated_at: String,
 }
