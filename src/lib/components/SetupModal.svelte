@@ -22,9 +22,18 @@
     type TierPicker,
     type TierSelections
   } from '../engineSetup';
+  import {
+    builtinModelPresets,
+    createCustomPreset,
+    customModelPresets,
+    deleteCustomPreset,
+    updateCustomPreset,
+    type ResolvedPreset
+  } from '../modelPresets';
   import { store } from '../stores/app.svelte';
   import type { SetupEngine, SetupInstallAction, SetupTool } from '../types';
   import Modal from './Modal.svelte';
+  import ModelPresetPicker from './settings/ModelPresetPicker.svelte';
   import SettingsSelectMenu from './settings/SettingsSelectMenu.svelte';
   import StatusBadge from './settings/StatusBadge.svelte';
   import type { StatusTone } from './settings/model';
@@ -55,6 +64,10 @@
   const catalog = $derived(engineCatalog(engines));
   const selections = $derived(
     step === 'models' && status?.ready ? initialSelections(saved, engines, draft) : null
+  );
+  const builtinPresets = $derived(builtinModelPresets(engines, store.providerModels));
+  const customPresets = $derived(
+    customModelPresets(store.settings.model_presets, store.providerModels)
   );
   const readyNames = $derived(
     new Intl.ListFormat('en', { type: 'conjunction' }).format(ready.map((e) => e.name))
@@ -102,6 +115,35 @@
   function useRecommended() {
     draft = recommendedSelections(saved, engines);
     if (draft) draftWriters = rememberBuildWriter(draft.build, draftWriters, catalog);
+  }
+
+  function applyPreset(preset: ResolvedPreset) {
+    draft = {
+      dispatcher: { ...preset.choices.dispatcher, changed: false },
+      main: { ...preset.choices.main, changed: false },
+      build: { ...preset.choices.build, changed: false },
+      sub: { ...preset.choices.sub, changed: false }
+    };
+    draftWriters = rememberBuildWriter(preset.choices.build, draftWriters, catalog);
+  }
+
+  async function createPreset(name: string) {
+    if (!selections) return null;
+    const result = createCustomPreset(store.settings.model_presets ?? [], name, selections);
+    if (!result) return null;
+    const ok = await store.patchSettings({ model_presets: result.next });
+    return ok ? result.preset : null;
+  }
+
+  async function updatePreset(id: string) {
+    if (!selections) return false;
+    const next = updateCustomPreset(store.settings.model_presets ?? [], id, selections);
+    return await store.patchSettings({ model_presets: next });
+  }
+
+  async function deletePreset(id: string) {
+    const next = deleteCustomPreset(store.settings.model_presets ?? [], id);
+    return await store.patchSettings({ model_presets: next });
   }
 
   function select(tier: TierId, choice: TierChoice | null) {
@@ -257,6 +299,28 @@
         <Banner tone="error" compact>Couldn't save your choices. Try again.</Banner>
       {/if}
       <ul class="rows">
+        <li class="row">
+          <div class="row-main">
+            <div class="row-title">
+              <strong id="setup-preset-label">Preset</strong>
+            </div>
+            <span class="description">Switch all four models at once, or save your own.</span>
+          </div>
+          <div class="pick-preset">
+            <ModelPresetPicker
+              id="setup-preset"
+              labelId="setup-preset-label"
+              choices={selections}
+              {builtinPresets}
+              {customPresets}
+              disabled={saving}
+              onSelect={applyPreset}
+              onCreate={createPreset}
+              onUpdate={updatePreset}
+              onDelete={deletePreset}
+            />
+          </div>
+        </li>
         {#each TIER_IDS as tier (tier)}
           {@const choice = selections[tier]}
           {@const picker = buildTierPicker(tier, choice, catalog)}
@@ -507,6 +571,14 @@
     gap: 6px;
   }
 
+  .pick-preset {
+    flex: none;
+  }
+
+  .pick-preset :global(.preset-trigger) {
+    width: 288px;
+  }
+
   .roles {
     flex-direction: column;
   }
@@ -574,6 +646,10 @@
     }
 
     .roles .pick-model :global(.menu-trigger) {
+      width: 100%;
+    }
+
+    .pick-preset :global(.preset-trigger) {
       width: 100%;
     }
   }

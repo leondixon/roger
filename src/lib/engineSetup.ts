@@ -204,7 +204,7 @@ export function defaultModelForEngine(engine: SetupEngine, effort: EffortLevel):
   return family ? resolveModelForEffort(family, effort) : engine.default_model;
 }
 
-function recommendedModel(tier: TierId, engine: SetupEngine): string {
+export function recommendedModel(tier: TierId, engine: SetupEngine): string {
   const fallbackEffort = TIERS[tier].effort;
   if (engine.id !== 'claude' && engine.id !== 'agy') {
     return defaultModelForEngine(engine, fallbackEffort);

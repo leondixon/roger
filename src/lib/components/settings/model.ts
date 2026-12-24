@@ -215,7 +215,7 @@ export const BASE_ENTRIES: SettingEntry[] = [
     section: 'providers',
     label: 'Orchestration',
     description: 'Model routing tiers and learned routing refinements for Roger dispatcher, complex specs/plans, and fast queries/scouting.',
-    keywords: 'orchestrator orchestration build builder opus sonnet dispatcher roger model routing classification tier helium neon sub-agent fast flag wrong model feedback refinements rules auto switch auto-switch fallback credit credits limit quota runs out overage backup'
+    keywords: 'orchestrator orchestration build builder opus sonnet dispatcher roger model routing classification tier helium neon sub-agent fast flag wrong model feedback refinements rules auto switch auto-switch fallback credit credits limit quota runs out overage backup preset presets hybrid'
   },
   {
     id: 'linear-key',

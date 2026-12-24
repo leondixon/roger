@@ -25,6 +25,15 @@
     type TierId
   } from '../../engineSetup';
   import {
+    builtinModelPresets,
+    createCustomPreset,
+    customModelPresets,
+    deleteCustomPreset,
+    presetSettingsPatch,
+    updateCustomPreset,
+    type ResolvedPreset
+  } from '../../modelPresets';
+  import {
     buildModelFamiliesForAgent,
     buildUnifiedModelFamilies,
     findFamilyForModel,
@@ -51,6 +60,7 @@
   import Switch from '../ui/Switch.svelte';
   import HighlightText from './HighlightText.svelte';
   import type { SectionId, StatusTone } from './model';
+  import ModelPresetPicker from './ModelPresetPicker.svelte';
   import type { SettingsSearch } from './search.svelte';
   import SettingRow from './SettingRow.svelte';
   import SettingsCard from './SettingsCard.svelte';
@@ -77,6 +87,7 @@
     | ModelKey
     | EffortFeedbackKey
     | PermissionKey
+    | 'orch-preset'
     | `${string}-${TierId}-${'model' | 'effort'}`
     | `${string}-writer-${'model' | 'effort'}`;
   type IntegrationId = 'antigravity' | 'claude_code';
@@ -227,6 +238,41 @@
           buildUnifiedModelFamilies(store.providerModels, store.agents, store.integrations)
         )
   );
+  const builtinPresets = $derived(
+    builtinModelPresets(store.setupStatus?.engines ?? null, store.providerModels)
+  );
+  const customPresets = $derived(
+    customModelPresets(store.settings.model_presets, store.providerModels)
+  );
+
+  async function applyPreset(preset: ResolvedPreset) {
+    const saved = await store.patchSettings(
+      presetSettingsPatch(preset.choices, savedBuildWriters, tierCatalog)
+    );
+    if (saved && !destroyed) flashSaved('orch-preset');
+  }
+
+  async function createPreset(name: string) {
+    const result = createCustomPreset(store.settings.model_presets ?? [], name, savedTiers);
+    if (!result) return null;
+    const saved = await store.patchSettings({ model_presets: result.next });
+    if (saved && !destroyed) flashSaved('orch-preset');
+    return saved ? result.preset : null;
+  }
+
+  async function updatePreset(id: string) {
+    const next = updateCustomPreset(store.settings.model_presets ?? [], id, savedTiers);
+    const saved = await store.patchSettings({ model_presets: next });
+    if (saved && !destroyed) flashSaved('orch-preset');
+    return saved;
+  }
+
+  async function deletePreset(id: string) {
+    const next = deleteCustomPreset(store.settings.model_presets ?? [], id);
+    const saved = await store.patchSettings({ model_presets: next });
+    if (saved && !destroyed) flashSaved('orch-preset');
+    return saved;
+  }
 
   async function saveTier(
     tier: TierId,
@@ -881,6 +927,26 @@
       {#key profileTab}
         <div class="setting-rows">
           {#if !fallback}
+            <SettingRow
+              label="Preset"
+              labelId="orch-preset-label"
+              description="Switch all four model tiers at once, or save your current setup."
+            >
+              {#if savedField === 'orch-preset'}
+                <span class="saved-hint" role="status">Saved</span>
+              {/if}
+              <ModelPresetPicker
+                id="orch-preset"
+                labelId="orch-preset-label"
+                choices={savedTiers}
+                {builtinPresets}
+                {customPresets}
+                onSelect={(preset) => void applyPreset(preset)}
+                onCreate={createPreset}
+                onUpdate={updatePreset}
+                onDelete={deletePreset}
+              />
+            </SettingRow>
             {#each TIER_IDS as tier (tier)}
               {@render tierRow(
                 tier,
