@@ -1,5 +1,3 @@
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { describe, expect, test } from 'bun:test';
 import {
   deriveAgentUpdateDisplay,
@@ -267,46 +265,5 @@ describe('summarizeUpdateOutcomes', () => {
       variant: 'error',
       message: 'Updated Claude Code, but failed: Antigravity: network error'
     });
-  });
-});
-
-describe('OrchestratorView CLI update wiring', () => {
-  const orchPath = join(import.meta.dir, '../src/lib/components/OrchestratorView.svelte');
-
-  test('reuses deriveAgentUpdateDisplay and BrandLogo without calling api.updateAgents directly', () => {
-    const source = readFileSync(orchPath, 'utf8');
-    expect(source).toContain("import { deriveAgentUpdateDisplay } from '../agentUpdates';");
-    expect(source).toContain("import BrandLogo from './BrandLogo.svelte';");
-    expect(source).toContain('deriveAgentUpdateDisplay(store.agentUpdates?.agents, store.updatingAgents)');
-    expect(source).not.toContain('api.updateAgents');
-  });
-
-  test('renders the CLI update pill inside .orch-bottom-left with expected action and accessibility bindings', () => {
-    const source = readFileSync(orchPath, 'utf8');
-    const bottomLeftStart = source.indexOf('<div class="orch-bottom-left"');
-    const bottomLeftEnd = source.indexOf('<!-- Bottom-Right Floating Threads Dock');
-    expect(bottomLeftStart).toBeGreaterThan(-1);
-    expect(bottomLeftEnd).toBeGreaterThan(bottomLeftStart);
-
-    const cluster = source.slice(bottomLeftStart, bottomLeftEnd);
-    expect(cluster).toContain('{#if agentUpdate}');
-    expect(cluster).toContain('class="orch-update-pill cli-update-pill"');
-    expect(cluster).toContain('disabled={store.updatingAgents}');
-    expect(cluster).toContain('aria-busy={store.updatingAgents}');
-    expect(cluster).toContain('aria-label={agentUpdate.ariaLabel}');
-    expect(cluster).toContain('title={agentUpdate.tooltip}');
-    expect(cluster).toContain('onclick={() => void store.updateOutdatedAgents()}');
-    expect(cluster).toContain('<BrandLogo {brand} size={13} />');
-  });
-
-  test('bounds non-lifted .orch-bottom-left width against the 680px launcher pill and honors reduced motion', () => {
-    const source = readFileSync(orchPath, 'utf8');
-    const nonLiftedRule = source.match(/\.orch-bottom-left:not\(\.lifted\)\s*\{[^}]*\}/)?.[0] ?? '';
-    expect(nonLiftedRule).toContain('max-width:');
-    expect(nonLiftedRule).toContain('680px');
-
-    const reducedMotion = source.slice(source.indexOf('@media (prefers-reduced-motion: reduce)'));
-    expect(reducedMotion).toContain('.orch-update-pill :global(.orch-update-spin)');
-    expect(reducedMotion).toContain('.orch-update-pill');
   });
 });

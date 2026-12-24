@@ -1,19 +1,9 @@
-import { readFileSync } from 'node:fs';
-import { plugin } from 'bun';
 import { describe, expect, test } from 'bun:test';
-import { compile } from 'svelte/compiler';
 import { render } from 'svelte/server';
 import type { OrchArtifact } from '../src/lib/types';
+import { registerSvelteServer } from './fixtures/svelteServer';
 
-plugin({
-  name: 'svelte-ssr',
-  setup(build) {
-    build.onLoad({ filter: /\.svelte$/ }, ({ path }) => ({
-      contents: compile(readFileSync(path, 'utf8'), { filename: path, generate: 'server' }).js.code,
-      loader: 'js'
-    }));
-  }
-});
+registerSvelteServer();
 
 const { default: ArtifactVersionTabs } = await import(
   '../src/lib/components/orchestrator/ArtifactVersionTabs.svelte'

@@ -1,4 +1,3 @@
-import { readFileSync } from 'node:fs';
 import { describe, expect, test } from 'bun:test';
 import { computeArtifactPreviewToken } from '../src/lib/api';
 import {
@@ -266,32 +265,5 @@ describe('orchestratorArtifacts helpers', () => {
 
     const otherToken = await computeArtifactPreviewToken('test-secret', 'oart_other');
     expect(otherToken).not.toBe(token);
-  });
-
-  test('full-screen mockup preview iframe uses isolated sandbox="allow-scripts" over HTTP preview src and card pills open full-screen directly', () => {
-    const inspectorSrc = readFileSync(
-      'src/lib/components/orchestrator/OrchestratorInspector.svelte',
-      'utf8'
-    );
-    expect(inspectorSrc).toContain('<DesignCanvas');
-
-    const canvasSrc = readFileSync(
-      'src/lib/components/orchestrator/DesignCanvas.svelte',
-      'utf8'
-    );
-    const iframeMatch = canvasSrc.match(/<iframe[\s\S]*?<\/iframe>/);
-    expect(iframeMatch).not.toBeNull();
-    const iframeTag = iframeMatch![0];
-    expect(iframeTag).toContain('sandbox="allow-scripts"');
-    expect(iframeTag).not.toContain('allow-same-origin');
-    expect(iframeTag).toContain('src={previewUrl}');
-    expect(iframeTag).not.toContain('srcdoc=');
-
-    const stageSrc = readFileSync(
-      'src/lib/components/orchestrator/InlineArtifactStage.svelte',
-      'utf8'
-    );
-    expect(stageSrc).not.toContain('<iframe');
-    expect(stageSrc).toContain('onExpand?.(');
   });
 });

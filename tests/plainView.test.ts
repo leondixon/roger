@@ -6,11 +6,11 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { svelteClient } from './fixtures/svelteClient';
 
 const outdir = mkdtempSync(join(tmpdir(), 'plain-view-'));
-let app: typeof import('./fixtures/plainView');
+let app: typeof import('./fixtures/orchestratorView');
 
 beforeAll(async () => {
   const bundle = await Bun.build({
-    entrypoints: [join(import.meta.dir, 'fixtures/plainView.ts')],
+    entrypoints: [join(import.meta.dir, 'fixtures/orchestratorView.ts')],
     outdir,
     target: 'browser',
     conditions: ['browser'],
@@ -19,7 +19,7 @@ beforeAll(async () => {
   if (!bundle.success) throw new AggregateError(bundle.logs, 'Harness bundle failed');
   GlobalRegistrator.register();
   globalThis.fetch = (async () => Response.json({ error: 'offline' }, { status: 503 })) as any;
-  app = await import(join(outdir, 'plainView.js'));
+  app = await import(join(outdir, 'orchestratorView.js'));
 }, 60_000);
 
 afterAll(async () => {

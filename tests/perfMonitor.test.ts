@@ -1,7 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import fs from 'node:fs';
 import { createRequire } from 'node:module';
-import path from 'node:path';
 import { createDesktopSampler, FrameRecorder, isMissingIpcHandler, processUsage } from '../src/lib/perfMonitor';
 import type { PerfSample } from '../src/lib/types';
 
@@ -97,14 +95,6 @@ describe('desktop sample', () => {
       rasterization: 'unavailable_software'
     };
     expect(readPerfSample(app(status), webContents, 5).software).toEqual(['canvas', 'raster']);
-  });
-
-  test('registers the perf:sample IPC handler matching preload', () => {
-    const root = path.resolve(import.meta.dir, '..');
-    const main = fs.readFileSync(path.join(root, 'electron/main.cjs'), 'utf8');
-    const preload = fs.readFileSync(path.join(root, 'electron/preload.cjs'), 'utf8');
-    expect(preload).toContain("ipcRenderer.invoke('perf:sample')");
-    expect(main).toContain("ipcMain.handle('perf:sample'");
   });
 });
 

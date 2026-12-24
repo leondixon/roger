@@ -1,26 +1,9 @@
-import { readFileSync } from 'node:fs';
-import { plugin } from 'bun';
 import { describe, expect, test } from 'bun:test';
-import { compile, compileModule } from 'svelte/compiler';
 import { render } from 'svelte/server';
 import type { ChatMessage, OrchArtifact, OrchTask } from '../src/lib/types';
+import { registerSvelteServer } from './fixtures/svelteServer';
 
-plugin({
-  name: 'svelte-ssr',
-  setup(build) {
-    build.onLoad({ filter: /\.svelte$/ }, ({ path }) => ({
-      contents: compile(readFileSync(path, 'utf8'), { filename: path, generate: 'server' }).js.code,
-      loader: 'js'
-    }));
-    build.onLoad({ filter: /\.svelte\.ts$/ }, ({ path }) => {
-      const js = new Bun.Transpiler({ loader: 'ts' }).transformSync(readFileSync(path, 'utf8'));
-      return {
-        contents: compileModule(js, { filename: path, generate: 'server' }).js.code,
-        loader: 'js'
-      };
-    });
-  }
-});
+registerSvelteServer();
 
 const { orchestratorStore } = await import('../src/lib/stores/orchestrator.svelte');
 const { default: OrchestratorReplyCard } = await import(

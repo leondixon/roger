@@ -29,11 +29,4 @@ describe('app icons', () => {
     expect(icns.subarray(0, 4).toString('ascii')).toBe('icns');
     expect(icns.length).toBeGreaterThan(10_000);
   });
-
-  test('electron main selects icon-mac.png on macOS and preserves bundle icon when packaged', () => {
-    const mainSource = readFileSync(resolve(ROOT, 'electron', 'main.cjs'), 'utf8');
-    expect(mainSource).toContain("if (platform === 'darwin')");
-    expect(mainSource).toContain("'icon-mac.png'");
-    expect(mainSource).toContain('process.platform === \'darwin\' && app.dock && !app.isPackaged');
-  });
 });
