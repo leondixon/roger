@@ -18,6 +18,7 @@
     formatLinearPillText,
     groupLinearIssues,
     isLinearGroupExpanded,
+    leadingLinearGroup,
     linearPriorityLabel,
     summarizeIssueDependencies,
     toAttachableLinearIssue,
@@ -26,8 +27,11 @@
   import { linearPaneStore } from '../../stores/linearPane.svelte';
   import { orchestratorStore } from '../../stores/orchestrator.svelte';
   import { ticketManagerStore } from '../../stores/ticketManager.svelte';
+  import { originalStatusName } from '../../ticketStatus';
   import type { LinearAssignedIssue, LinearIssue, OrchTask } from '../../types';
   import { isMac } from '../shell/platform';
+  import TicketStatusIcon from '../TicketStatusIcon.svelte';
+  import TicketStatusPill from '../TicketStatusPill.svelte';
   import { Button, IconButton, Spinner } from '../ui';
   import LinearFilterMenu from './LinearFilterMenu.svelte';
   import LinearIssuePopover from './LinearIssuePopover.svelte';
@@ -107,7 +111,6 @@
       ? visibleIssues.find((i) => i.id === selection?.id && !threadLinks.get(i.id))
       : undefined
   );
-  const startedColor = $derived(groups.find((g) => g.type === 'started')?.color);
   const overlayOpen = $derived(open && overlay);
   const showFilterButton = $derived(error?.code !== 'not_configured' && error?.code !== 'auth');
 
@@ -171,34 +174,6 @@
     onStart(issue);
   }
 </script>
-
-{#snippet statusIcon(color: string, fill: number | null)}
-  <span class="lin-icon" style:--state-color={color} aria-hidden="true">
-    <svg width="12" height="12" viewBox="0 0 12 12">
-      <circle
-        cx="6"
-        cy="6"
-        r="4.8"
-        fill="none"
-        stroke="currentColor"
-        stroke-width="1.4"
-        stroke-dasharray={fill === null ? '1.6 1.4' : undefined}
-      />
-      {#if fill}
-        <circle
-          cx="6"
-          cy="6"
-          r="1.5"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="3"
-          stroke-dasharray={`${9.42 * fill} 9.42`}
-          transform="rotate(-90 6 6)"
-        />
-      {/if}
-    </svg>
-  </span>
-{/snippet}
 
 {#snippet message(title: string, detail: string | null, action: string | null, onAction?: () => void)}
   <div class="lin-msg">
@@ -353,7 +328,7 @@
                 onclick={() => linearPaneStore.setGroupExpanded(group.key, !expanded)}
               >
                 <ChevronRight size={9} class="lin-chevron" aria-hidden="true" />
-                <span class="lin-group-label">{group.label}</span>
+                <TicketStatusPill status={group.status} name={group.label} />
                 <span class="lin-group-count">{group.issues.length}</span>
               </button>
             </h3>
@@ -365,6 +340,7 @@
                   {@const link = links[0] ?? null}
                   {@const dep = depSummaryById.get(issue.id)}
                   {@const priority = linearPriorityLabel(issue)}
+                  {@const originalName = originalStatusName(group.status, issue.state.name)}
                   <div
                     class="lin-row"
                     class:startable={!link}
@@ -374,7 +350,9 @@
                     <button
                       type="button"
                       class="lin-row-main"
-                      title={issue.title}
+                      title={originalName
+                        ? `${issue.title}\nLinear status: ${originalName}`
+                        : issue.title}
                       aria-haspopup={link ? undefined : 'dialog'}
                       aria-expanded={link ? undefined : selectedIssue?.id === issue.id}
                       onmousedown={(e) => {
@@ -382,7 +360,9 @@
                       }}
                       onclick={(e) => handleRowClick(issue, link, e)}
                     >
-                      {@render statusIcon(issue.state.color, group.fill)}
+                      <span class="lin-icon">
+                        <TicketStatusIcon status={group.status} />
+                      </span>
                       <span class="lin-text">
                         <span class="lin-title">{issue.title}</span>
                         <span class="lin-meta">
@@ -509,7 +489,7 @@
     title={`Show ${filterCount > 0 ? 'filtered ' : ''}Linear issues (${shortcutLabel})`}
     onclick={() => linearPaneStore.show()}
   >
-    <span class="lin-dot" style:--state-color={startedColor} aria-hidden="true"></span>
+    <TicketStatusIcon status={leadingLinearGroup(groups)?.status ?? null} />
     <span>{formatLinearPillText(groups, loaded)}</span>
     {#if filterCount > 0}
       <ListFilter size={10} aria-hidden="true" />
@@ -749,9 +729,7 @@
     font: inherit;
     font-size: 9.5px;
     font-weight: 600;
-    letter-spacing: 0.06em;
     text-align: left;
-    text-transform: uppercase;
     cursor: pointer;
   }
 
@@ -766,13 +744,6 @@
 
   .lin-group-heading button[aria-expanded='true'] :global(.lin-chevron) {
     transform: rotate(90deg);
-  }
-
-  .lin-group-label {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
   }
 
   .lin-group-count {
@@ -825,8 +796,6 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    /* Linear colours can be near-white; mixing in the text colour keeps them visible on light. */
-    color: color-mix(in srgb, var(--state-color) 68%, var(--text-primary));
   }
 
   .lin-text {
@@ -965,10 +934,6 @@
   .linear-pill:hover {
     background: var(--sidebar-row-hover);
     color: var(--text-primary);
-  }
-
-  .linear-pill .lin-dot {
-    background: color-mix(in srgb, var(--state-color, var(--text-muted)) 68%, var(--text-primary));
   }
 
   .linear-pill :global(.lin-pill-chevron) {
