@@ -9,6 +9,7 @@ import {
   PLAN_OTHER_OPTION_ID,
   type PlanQuestionAnswerState
 } from './orchestratorPlanCard';
+import { planNoteDraftKey, planQuestionDraftKey } from './composerAttachments';
 import { formatInlineQuote } from './inlineQuote';
 import type {
   Attachment,
@@ -180,6 +181,37 @@ function mapOptionId(
   return to[from.findIndex((o) => o.id === optionId)]?.id ?? null;
 }
 
+function matchPreviousQuestion(
+  question: OrchDecisionQuestion,
+  previousQuestions: readonly OrchDecisionQuestion[]
+): OrchDecisionQuestion | undefined {
+  return previousQuestions.find(
+    (p) => p.prompt === question.prompt && sameOptions(p.options, question.options)
+  );
+}
+
+export interface PlanFileMove {
+  from: string;
+  to: string;
+}
+
+export function planFileMoves(
+  previous: Pick<OrchDecision, 'id' | 'kind' | 'questions'>,
+  next: Pick<OrchDecision, 'id' | 'kind' | 'questions'>
+): PlanFileMove[] {
+  const previousQuestions = getPlanQuestions(previous);
+  const moves = [{ from: planNoteDraftKey(previous.id), to: planNoteDraftKey(next.id) }];
+  for (const question of getPlanQuestions(next)) {
+    const match = matchPreviousQuestion(question, previousQuestions);
+    if (!match) continue;
+    moves.push({
+      from: planQuestionDraftKey(previous.id, match.id),
+      to: planQuestionDraftKey(next.id, question.id)
+    });
+  }
+  return moves;
+}
+
 /** Start the draft for a new plan version from what the user had on the previous one. */
 export function carryOverPlanDraft(
   previous: Pick<OrchDecision, 'kind' | 'questions' | 'options'>,
@@ -197,9 +229,7 @@ export function carryOverPlanDraft(
 
   const previousQuestions = getPlanQuestions(previous);
   for (const question of getPlanQuestions(next)) {
-    const match = previousQuestions.find(
-      (p) => p.prompt === question.prompt && sameOptions(p.options, question.options)
-    );
+    const match = matchPreviousQuestion(question, previousQuestions);
     const entry = match ? draft.answers[match.id] : undefined;
     if (!match || !entry) continue;
     const optionId = mapOptionId(entry.optionId, match.options, question.options);

@@ -333,6 +333,7 @@ export interface OrchArtifactAnnotation {
   selector: string | null;
   element_label: string | null;
   viewport: string | null;
+  attachments: Attachment[];
   created_at: string;
   updated_at: string;
 }
@@ -383,10 +384,12 @@ export interface CreateOrchAnnotationInput {
   selector?: string | null;
   element_label?: string | null;
   viewport?: string | null;
+  attachments?: Attachment[];
 }
 
 export interface UpdateOrchAnnotationInput {
   body?: string;
+  attachments?: Attachment[];
   status?: OrchAnnotationStatus;
 }
 

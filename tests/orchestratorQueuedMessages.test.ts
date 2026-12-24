@@ -74,9 +74,9 @@ describe('orchestrator queued messages store actions', () => {
     const spy = spyOn(api, 'updateOrchestratorQueuedMessage').mockResolvedValue(
       makeTask('otask_q2', { queued_messages: [q1Edited] })
     );
-    const res = await orchestratorStore.updateQueuedMessage('otask_q2', 'qm_1', 'New text');
+    const res = await orchestratorStore.updateQueuedMessage('otask_q2', 'qm_1', 'New text', []);
 
-    expect(spy).toHaveBeenCalledWith('otask_q2', 'qm_1', 'New text');
+    expect(spy).toHaveBeenCalledWith('otask_q2', 'qm_1', 'New text', []);
     expect(res.queued_messages?.[0].content).toBe('New text');
     expect(orchestratorStore.taskById.otask_q2.queued_messages?.[0].content).toBe('New text');
     spy.mockRestore();

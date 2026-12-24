@@ -37,6 +37,10 @@
     onStop?: () => void;
     stopping?: boolean;
     onExtrasChange?: (info: { hasExtras: boolean; uploading: boolean }) => void;
+    showSend?: boolean;
+    submitOn?: 'setting' | 'enter' | 'mod-enter';
+    submitWhileUploading?: boolean;
+    onEscape?: () => void;
   }
 
   let {
@@ -53,7 +57,11 @@
     onSubmit,
     onStop,
     stopping = false,
-    onExtrasChange
+    onExtrasChange,
+    showSend = true,
+    submitOn = 'setting',
+    submitWhileUploading = false,
+    onEscape
   }: Props = $props();
 
   const EMPTY_LINEAR_MAP = new Map<string, never>();
@@ -264,7 +272,19 @@
     }
   }
 
+  function submitFromForm() {
+    if (disabled || busy || (uploading && !submitWhileUploading)) return;
+    onSubmit?.();
+  }
+
   function handleKeydown(e: KeyboardEvent) {
+    if (e.key === 'Escape' && !e.isComposing && onEscape) {
+      e.preventDefault();
+      e.stopPropagation();
+      onEscape();
+      return;
+    }
+
     if (
       (isMac ? e.metaKey : e.ctrlKey) &&
       !e.shiftKey &&
@@ -304,14 +324,11 @@
     }
 
     if (e.key !== 'Enter' || e.isComposing) return;
-    if (store.settings.send_with_cmd_enter) {
-      if (e.metaKey || e.ctrlKey) {
-        e.preventDefault();
-        if (!disabled && !busy && !uploading) onSubmit?.();
-      }
-    } else if (!e.shiftKey) {
+    const needsModifier =
+      submitOn === 'mod-enter' || (submitOn === 'setting' && store.settings.send_with_cmd_enter);
+    if (needsModifier ? e.metaKey || e.ctrlKey : !e.shiftKey) {
       e.preventDefault();
-      if (!disabled && !busy && !uploading) onSubmit?.();
+      submitFromForm();
     }
   }
 
@@ -354,7 +371,7 @@
   ondrop={handleDrop}
   onsubmit={(e) => {
     e.preventDefault();
-    if (!disabled && !busy && !uploading) onSubmit?.();
+    submitFromForm();
   }}
 >
   {#if hasTray}
@@ -433,7 +450,7 @@
           <Square size={12} fill="currentColor" aria-hidden="true" />
         {/if}
       </button>
-    {:else}
+    {:else if showSend}
       <SendButton
         label={sendLabel}
         loading={uploading || (busy && hasContent)}

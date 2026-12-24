@@ -53,6 +53,8 @@ import {
 } from '../permissions';
 import {
   addChatAttachments,
+  findChatAttachmentKey,
+  moveChatAttachments,
   attachChatContextItem,
   clearChatContextItems,
   getChatAttachments,
@@ -947,10 +949,12 @@ class AppStore {
     return getChatAttachments(this.pendingAttachmentsByChat, draftKey);
   }
 
-  hasPendingAttachment(draftKey: string, key: string): boolean {
-    return getChatAttachments(this.pendingAttachmentsByChat, draftKey).some(
-      (item) => item.key === key
-    );
+  pendingAttachmentDraftKey(key: string): string | null {
+    return findChatAttachmentKey(this.pendingAttachmentsByChat, key);
+  }
+
+  movePendingAttachments(from: string, to: string) {
+    this.pendingAttachmentsByChat = moveChatAttachments(this.pendingAttachmentsByChat, from, to);
   }
 
   addPendingAttachments(draftKey: string, items: ComposerAttachment[]) {
@@ -1706,21 +1710,21 @@ class AppStore {
     decision: 'approve' | 'reject',
     editedPayload?: any,
     reason?: string,
-    revision?: { attachments: Attachment[] }
+    options: { attachments?: Attachment[]; asRevision?: boolean } = {}
   ): Promise<boolean> {
     try {
       await api.respondApproval(id, {
         decision,
         edited_payload: editedPayload,
         reason,
-        attachments: revision?.attachments
+        attachments: options.attachments
       });
       this.pendingApprovals = this.pendingApprovals.filter((a) => a.id !== id);
       orchestratorStore.removeApproval(id);
       this.showToast(
         decision === 'approve'
           ? 'Action approved'
-          : revision
+          : options.asRevision
             ? 'Sent back for changes'
             : 'Action rejected'
       );
@@ -2320,3 +2324,7 @@ class AppStore {
 }
 
 export const store = new AppStore();
+
+orchestratorStore.movePendingFiles = (moves) => {
+  for (const { from, to } of moves) store.movePendingAttachments(from, to);
+};
