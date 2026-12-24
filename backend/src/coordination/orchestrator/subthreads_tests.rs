@@ -63,16 +63,6 @@ impl Fixture {
         self.card(parent_id).unwrap()
     }
 
-    async fn working(&self, id: &str) {
-        tokio::time::timeout(Duration::from_secs(20), async {
-            while !self.state.orchestrator.is_task_active(id).await {
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-        })
-        .await
-        .expect("thread should be working");
-    }
-
     fn worktree(&self, id: &str) -> PathBuf {
         PathBuf::from(self.get(id).worktree_path.unwrap())
     }

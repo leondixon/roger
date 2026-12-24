@@ -1,38 +1,9 @@
 use crate::runtime::providers;
-#[cfg(test)]
-use crate::models::AppSettings;
 use crate::models::{Attachment, ChatMessage, Project};
 use std::path::Path;
 
 const MAX_HISTORY_TURNS: usize = 24;
 const MAX_HISTORY_MESSAGE_CHARS: usize = 6_000;
-
-#[cfg(test)]
-pub fn is_claude_model_id(model: &str) -> bool {
-    let m = model.trim().to_ascii_lowercase();
-    m.starts_with("claude") || matches!(m.as_str(), "opus" | "sonnet" | "haiku")
-}
-
-#[cfg(test)]
-pub fn resolve_provider_and_model(
-    requested: Option<&str>,
-    settings: &AppSettings,
-) -> (&'static str, String) {
-    if let Some(m) = requested.map(str::trim).filter(|s| !s.is_empty()) {
-        if is_claude_model_id(m) {
-            return ("claude_code", m.to_string());
-        }
-        return ("antigravity", m.to_string());
-    }
-    let fallback = settings.antigravity_model.trim();
-    if fallback.is_empty() {
-        ("antigravity", "neon".to_string())
-    } else if is_claude_model_id(fallback) {
-        ("claude_code", fallback.to_string())
-    } else {
-        ("antigravity", fallback.to_string())
-    }
-}
 
 pub fn truncate_middle_chars(text: &str, max_chars: usize) -> String {
     let total = text.chars().count();
@@ -162,27 +133,6 @@ pub fn build_system_prompt_with_workspace(
 mod tests {
     use super::*;
     use crate::models::Attachment;
-
-    #[test]
-    fn test_resolve_provider_and_model() {
-        let settings = AppSettings::default();
-        assert_eq!(
-            resolve_provider_and_model(None, &settings),
-            ("antigravity", "neon".to_string())
-        );
-        assert_eq!(
-            resolve_provider_and_model(Some("hydrogen"), &settings),
-            ("antigravity", "hydrogen".to_string())
-        );
-        assert_eq!(
-            resolve_provider_and_model(Some("claude-sonnet-4-6"), &settings),
-            ("claude_code", "claude-sonnet-4-6".to_string())
-        );
-        assert_eq!(
-            resolve_provider_and_model(Some("opus"), &settings),
-            ("claude_code", "opus".to_string())
-        );
-    }
 
     #[test]
     fn test_truncate_middle_chars_utf8_safe() {

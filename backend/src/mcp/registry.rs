@@ -731,7 +731,6 @@ impl McpRegistry {
         self.servers.read().map(|g| g.clone()).unwrap_or_default()
     }
 
-    #[allow(dead_code)]
     pub fn get(&self, id: &str) -> Option<McpServerConfig> {
         let trimmed = id.trim();
         self.servers

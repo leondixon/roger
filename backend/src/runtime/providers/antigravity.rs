@@ -75,7 +75,6 @@ pub async fn check_antigravity(settings: &AppSettings) -> IntegrationCheck {
     }
 }
 
-#[allow(dead_code)]
 fn find_matching_acp_model_id(arr: &[Value], desired: &str) -> Option<String> {
     let desired_trimmed = desired.trim();
     if desired_trimmed.is_empty() {
@@ -113,7 +112,6 @@ fn find_matching_acp_model_id(arr: &[Value], desired: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-#[allow(dead_code)]
 pub(super) fn match_acp_available_model(session_resp: &Value, desired: &str) -> Option<String> {
     let desired_trimmed = desired.trim();
     if desired_trimmed.is_empty() {
@@ -156,7 +154,6 @@ pub(super) fn match_acp_available_model(session_resp: &Value, desired: &str) -> 
     Some(matched)
 }
 
-#[allow(dead_code)]
 fn extract_acp_chunk_texts(content: &Value) -> Vec<String> {
     let mut out = Vec::new();
     if let Some(obj) = content.as_object() {
@@ -200,11 +197,8 @@ async fn send_acp_jsonrpc(
 
 const MAX_IDLE_ACP_WORKERS: usize = 6;
 const IDLE_ACP_WORKER_TTL: Duration = Duration::from_secs(15 * 60);
-#[allow(dead_code)]
 const MAX_SESSIONS_PER_WORKER: usize = 32;
-#[allow(dead_code)]
 pub(super) const ACP_SESSION_MAX_TURNS: u32 = 20;
-#[allow(dead_code)]
 pub(super) const ACP_SESSION_MAX_ESTIMATED_TOKENS: usize = 160_000;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -236,7 +230,6 @@ pub struct AcpHistoryTurn {
     pub is_self_assistant: bool,
 }
 
-#[allow(dead_code)]
 #[derive(Debug, Clone)]
 pub struct AcpSessionRequest {
     pub key: AcpSessionKey,
@@ -244,7 +237,6 @@ pub struct AcpSessionRequest {
     pub delta_suffix: Option<String>,
 }
 
-#[allow(dead_code)]
 #[derive(Debug, Clone)]
 pub(super) struct CachedAcpSession {
     pub(super) session_id: String,
@@ -255,7 +247,6 @@ pub(super) struct CachedAcpSession {
     pub(super) estimated_tokens: usize,
 }
 
-#[allow(dead_code)]
 pub(super) struct AcpWorker {
     child: tokio::process::Child,
     stdin: tokio::process::ChildStdin,
@@ -267,7 +258,6 @@ pub(super) struct AcpWorker {
     pub(super) sessions: HashMap<AcpSessionKey, CachedAcpSession>,
 }
 
-#[allow(dead_code)]
 impl AcpWorker {
     fn alloc_rpc_id(&mut self) -> u64 {
         let id = self.next_rpc_id;
@@ -366,7 +356,6 @@ impl AcpPool {
         evicted
     }
 
-    #[allow(dead_code)]
     fn lease(
         &mut self,
         pool_key: &AcpPoolKey,
@@ -582,7 +571,6 @@ pub(super) fn compute_delta_from_history(
     Some(parts.join("\n\n"))
 }
 
-#[allow(dead_code)]
 pub(super) fn compute_delta_prompt(cached: &CachedAcpSession, req: &AcpSessionRequest) -> Option<String> {
     if cached.turn_count >= ACP_SESSION_MAX_TURNS
         || cached.estimated_tokens >= ACP_SESSION_MAX_ESTIMATED_TOKENS
@@ -597,14 +585,12 @@ pub(super) fn compute_delta_prompt(cached: &CachedAcpSession, req: &AcpSessionRe
     )
 }
 
-#[allow(dead_code)]
 async fn kill_acp_worker(mut worker: AcpWorker) {
     drop(worker.stdin);
     let _ = worker.child.kill().await;
     let _ = tokio::time::timeout(Duration::from_secs(1), worker.child.wait()).await;
 }
 
-#[allow(dead_code)]
 async fn lease_acp_worker(
     pool_key: &AcpPoolKey,
     session_key: Option<&AcpSessionKey>,
@@ -743,7 +729,6 @@ async fn spawn_acp_worker(pool_key: &AcpPoolKey) -> Result<AcpWorker, String> {
     })
 }
 
-#[allow(dead_code)]
 enum AcpTurnOutcome {
     Completed {
         worker: Box<AcpWorker>,
@@ -760,7 +745,7 @@ enum AcpTurnOutcome {
     },
 }
 
-#[allow(dead_code, clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)]
 async fn run_acp_turn(
     mut worker: AcpWorker,
     pool_key: &AcpPoolKey,
@@ -1226,7 +1211,7 @@ async fn run_acp_turn(
 
 /// Streams a response from Antigravity via the warm `agy acp` process pool,
 /// optionally reusing a live cached ACP session and sending only delta turns.
-#[allow(dead_code, clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)]
 pub async fn stream_antigravity_acp_with_session(
     system_prompt: &str,
     full_prompt: &str,

@@ -36,7 +36,6 @@ use crate::http::workspace::stream_file_range;
 use crate::http::AppState;
 use crate::models::{Attachment, ChangeGuideResponse, GitDiffResponse, RankingState, UpdateChatReq};
 use crate::workspace::{
-    change_guide,
     git_diff::{
         self, MergeBlockerCode, MergeBlockerInfo, MergeStrategy, MergeWorktreeError,
         MergeWorktreeOptions, MergeWorktreeResult,

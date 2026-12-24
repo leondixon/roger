@@ -29,7 +29,7 @@ use std::env;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, RwLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Child;
 use tokio::sync::{mpsc, oneshot, Mutex, Notify};
@@ -44,16 +44,11 @@ const CANCEL_GRACE_SECS: u64 = 5;
 // ============================================================================
 
 #[derive(Debug, Clone)]
-#[allow(dead_code)]
 pub struct SessionTokenInfo {
     pub token: String,
     pub chat_id: String,
-    pub agent_id: String,
-    /// The provider behind the session, which scopes MCP servers. Swarm workers have their
-    /// member name as `agent_id`.
     pub provider_id: String,
     pub workspace_dir: String,
-    pub created_at: String,
 }
 
 #[derive(Clone, Default)]
@@ -68,17 +63,7 @@ impl SessionTokenStore {
         }
     }
 
-    pub fn mint(&self, chat_id: &str, agent_id: &str, workspace_dir: &str) -> SessionTokenInfo {
-        self.mint_for_provider(chat_id, agent_id, agent_id, workspace_dir)
-    }
-
-    pub fn mint_for_provider(
-        &self,
-        chat_id: &str,
-        agent_id: &str,
-        provider_id: &str,
-        workspace_dir: &str,
-    ) -> SessionTokenInfo {
+    pub fn mint(&self, chat_id: &str, provider_id: &str, workspace_dir: &str) -> SessionTokenInfo {
         let mut bytes = [0u8; 24];
         let rng = SystemRandom::new();
         let token = if rng.fill(&mut bytes).is_ok() {
@@ -95,10 +80,8 @@ impl SessionTokenStore {
         let info = SessionTokenInfo {
             token: token.clone(),
             chat_id: chat_id.to_string(),
-            agent_id: agent_id.to_string(),
             provider_id: provider_id.to_string(),
             workspace_dir: workspace_dir.to_string(),
-            created_at: Utc::now().to_rfc3339(),
         };
 
         if let Ok(mut guard) = self.tokens.write() {
@@ -287,7 +270,6 @@ impl McpNoticeState {
     }
 }
 
-#[allow(dead_code)]
 struct LiveAcpSession {
     child: Child,
     transport: AcpTransport,
@@ -306,7 +288,6 @@ struct LiveAcpSession {
     builder: ClaudeBuilder,
     mcp_notices: McpNoticeState,
     token: String,
-    last_used: Instant,
 }
 
 impl LiveAcpSession {
@@ -1220,7 +1201,6 @@ impl AcpSessionManager {
         };
 
         let mut session = session_arc.lock().await;
-        session.last_used = Instant::now();
 
         // Update permission mode if changed on a reused live session
         if session.current_permission_mode != effective_mode {
@@ -1766,7 +1746,6 @@ impl AcpSessionManager {
             for m in &req.history {
                 session.sent_message_ids.insert(m.id.clone());
             }
-            session.last_used = Instant::now();
             let persisted = PersistedAcpSession {
                 chat_id: req.chat_id.clone(),
                 agent_id: agent_cfg.id.clone(),
@@ -1928,7 +1907,6 @@ impl AcpSessionManager {
             builder,
             mcp_notices: McpNoticeState::default(),
             token: token_info.token,
-            last_used: Instant::now(),
         };
 
         // 1. ACP `initialize`

@@ -528,10 +528,8 @@ mod auth_tests {
         SessionTokenInfo {
             token: "clks_test".into(),
             chat_id: chat_id.into(),
-            agent_id: agent_id.into(),
             provider_id: agent_id.into(),
             workspace_dir: "/tmp".into(),
-            created_at: "2026-01-01T00:00:00Z".into(),
         }
     }
 

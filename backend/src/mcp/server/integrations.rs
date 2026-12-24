@@ -211,9 +211,7 @@ async fn execute_tool(
                 )
                 .await
             {
-                Ok(ApprovalOutcome::Approved {
-                    edited, payload, ..
-                }) => {
+                Ok(ApprovalOutcome::Approved { edited, payload }) => {
                     let final_body = payload
                         .get("body")
                         .and_then(Value::as_str)
@@ -221,7 +219,7 @@ async fn execute_tool(
                         .to_string();
                     (final_body, edited)
                 }
-                Ok(ApprovalOutcome::Rejected { reason, .. }) => {
+                Ok(ApprovalOutcome::Rejected { reason }) => {
                     let detail = reason.unwrap_or_else(|| "Rejected by user".to_string());
                     return ToolOutput::err(format!("Approval rejected: {detail}"));
                 }
@@ -284,14 +282,12 @@ async fn execute_tool(
                 )
                 .await
             {
-                Ok(ApprovalOutcome::Approved {
-                    edited, payload, ..
-                }) => {
+                Ok(ApprovalOutcome::Approved { edited, payload }) => {
                     let parsed =
                         serde_json::from_value::<LinearUpdateReq>(payload).unwrap_or(req);
                     (parsed, edited)
                 }
-                Ok(ApprovalOutcome::Rejected { reason, .. }) => {
+                Ok(ApprovalOutcome::Rejected { reason }) => {
                     let detail = reason.unwrap_or_else(|| "Rejected by user".to_string());
                     return ToolOutput::err(format!("Approval rejected: {detail}"));
                 }
@@ -375,10 +371,8 @@ async fn execute_tool(
                 )
                 .await
             {
-                Ok(ApprovalOutcome::Approved {
-                    edited, payload, ..
-                }) => (payload, edited),
-                Ok(ApprovalOutcome::Rejected { reason, .. }) => {
+                Ok(ApprovalOutcome::Approved { edited, payload }) => (payload, edited),
+                Ok(ApprovalOutcome::Rejected { reason }) => {
                     let detail = reason.unwrap_or_else(|| "Rejected by user".to_string());
                     return ToolOutput::err(format!("Approval rejected: {detail}"));
                 }

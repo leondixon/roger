@@ -457,9 +457,7 @@ async fn add_linear_comment(
             )
             .await
         {
-            Ok(ApprovalOutcome::Approved {
-                edited, payload, ..
-            }) => {
+            Ok(ApprovalOutcome::Approved { edited, payload }) => {
                 let final_body = payload
                     .get("body")
                     .and_then(Value::as_str)
@@ -467,7 +465,7 @@ async fn add_linear_comment(
                     .to_string();
                 (final_body, edited)
             }
-            Ok(ApprovalOutcome::Rejected { reason, .. }) => {
+            Ok(ApprovalOutcome::Rejected { reason }) => {
                 return (
                     StatusCode::FORBIDDEN,
                     Json(json!({ "error": "Rejected by user", "reason": reason })),
@@ -533,14 +531,12 @@ async fn update_linear_issue(
                 )
                 .await
             {
-                Ok(ApprovalOutcome::Approved {
-                    edited, payload, ..
-                }) => {
+                Ok(ApprovalOutcome::Approved { edited, payload }) => {
                     let parsed =
                         serde_json::from_value::<LinearUpdateReq>(payload).unwrap_or(req);
                     (parsed, edited)
                 }
-                Ok(ApprovalOutcome::Rejected { reason, .. }) => {
+                Ok(ApprovalOutcome::Rejected { reason }) => {
                     return (
                         StatusCode::FORBIDDEN,
                         Json(json!({ "error": "Rejected by user", "reason": reason })),
@@ -654,10 +650,8 @@ async fn post_slack_message(
             )
             .await
         {
-            Ok(ApprovalOutcome::Approved {
-                edited, payload, ..
-            }) => (payload, edited),
-            Ok(ApprovalOutcome::Rejected { reason, .. }) => {
+            Ok(ApprovalOutcome::Approved { edited, payload }) => (payload, edited),
+            Ok(ApprovalOutcome::Rejected { reason }) => {
                 return (
                     StatusCode::FORBIDDEN,
                     Json(json!({ "error": "Rejected by user", "reason": reason })),
