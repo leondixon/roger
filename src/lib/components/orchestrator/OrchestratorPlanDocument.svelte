@@ -135,6 +135,8 @@
   const nextNavSection = $derived(
     activeIndex >= 0 && activeIndex < navSections.length - 1 ? navSections[activeIndex + 1] : null
   );
+  const prevNavHeading = $derived(prevNavSection?.heading ?? '');
+  const nextNavHeading = $derived(nextNavSection?.heading ?? '');
   const removedHeadings = $derived(
     docDiff.sections.filter((s) => s.status === 'removed').map((s) => s.heading)
   );
@@ -677,7 +679,7 @@
           <ArrowLeft size={13} aria-hidden="true" />
           <span class="pager-btn-label">
             {#if prevNavSection}
-              <IssueLinkedText text={prevNavSection.heading} interactive={false} />
+              <IssueLinkedText text={prevNavHeading} interactive={false} />
             {:else}
               Previous
             {/if}
@@ -694,7 +696,7 @@
         >
           <span class="pager-btn-label">
             {#if nextNavSection}
-              Next: <IssueLinkedText text={nextNavSection.heading} interactive={false} />
+              Next: <IssueLinkedText text={nextNavHeading} interactive={false} />
             {:else}
               Next
             {/if}
@@ -765,7 +767,7 @@
           <ArrowLeft size={13} aria-hidden="true" />
           <span class="pager-btn-label">
             {#if prevNavSection}
-              <IssueLinkedText text={prevNavSection.heading} interactive={false} />
+              <IssueLinkedText text={prevNavHeading} interactive={false} />
             {:else}
               Previous
             {/if}
@@ -782,7 +784,7 @@
         >
           <span class="pager-btn-label">
             {#if nextNavSection}
-              Next: <IssueLinkedText text={nextNavSection.heading} interactive={false} />
+              Next: <IssueLinkedText text={nextNavHeading} interactive={false} />
             {:else}
               Next
             {/if}
