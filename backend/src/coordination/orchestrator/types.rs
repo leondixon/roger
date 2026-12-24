@@ -63,6 +63,8 @@ impl OrchTaskStatus {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OrchTask {
     pub id: String,
+    #[serde(default)]
+    pub ticket_number: i64,
     pub title: String,
     pub goal: String,
     pub status: OrchTaskStatus,

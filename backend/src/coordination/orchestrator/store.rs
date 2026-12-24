@@ -67,12 +67,18 @@ pub fn init_orchestrator_tables(conn: &Connection) -> Result<(), String> {
             pre_merge_status TEXT,
             auto_resumed_at TEXT,
             auto_resume_count INTEGER NOT NULL DEFAULT 0,
+            ticket_number INTEGER,
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL
         );
 
         CREATE INDEX IF NOT EXISTS idx_orch_tasks_updated
             ON orch_tasks(updated_at DESC);
+
+        CREATE TABLE IF NOT EXISTS orch_ticket_counter (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            last INTEGER NOT NULL
+        );
 
         CREATE TABLE IF NOT EXISTS orch_task_messages (
             id TEXT PRIMARY KEY,
@@ -418,6 +424,35 @@ pub fn init_orchestrator_tables(conn: &Connection) -> Result<(), String> {
         "CREATE INDEX IF NOT EXISTS idx_orch_tasks_parent ON orch_tasks(parent_task_id);",
     )
     .map_err(|e| format!("index orch_tasks.parent_task_id: {e}"))?;
+
+    if !task_cols.iter().any(|c| c == "ticket_number") {
+        conn.execute("ALTER TABLE orch_tasks ADD COLUMN ticket_number INTEGER", [])
+            .map_err(|e| format!("migrate orch_tasks.ticket_number: {e}"))?;
+    }
+    // why: a trigger also numbers rows inserted by an older build that shares this database file.
+    conn.execute_batch(
+        "BEGIN IMMEDIATE;
+         INSERT OR IGNORE INTO orch_ticket_counter (id, last) VALUES (1, 0);
+         UPDATE orch_ticket_counter
+            SET last = max(last, (SELECT COALESCE(max(ticket_number), 0) FROM orch_tasks));
+         UPDATE orch_tasks
+            SET ticket_number = (SELECT last FROM orch_ticket_counter) + unnumbered.position
+           FROM (SELECT rowid AS task_rowid, row_number() OVER (ORDER BY created_at, rowid) AS position
+                 FROM orch_tasks WHERE ticket_number IS NULL) AS unnumbered
+          WHERE orch_tasks.rowid = unnumbered.task_rowid;
+         UPDATE orch_ticket_counter
+            SET last = max(last, (SELECT COALESCE(max(ticket_number), 0) FROM orch_tasks));
+         CREATE UNIQUE INDEX IF NOT EXISTS idx_orch_tasks_ticket_number ON orch_tasks(ticket_number);
+         CREATE TRIGGER IF NOT EXISTS trg_orch_tasks_ticket_number
+         AFTER INSERT ON orch_tasks WHEN NEW.ticket_number IS NULL
+         BEGIN
+             UPDATE orch_ticket_counter SET last = last + 1;
+             UPDATE orch_tasks SET ticket_number = (SELECT last FROM orch_ticket_counter)
+             WHERE rowid = NEW.rowid;
+         END;
+         COMMIT;",
+    )
+    .map_err(|e| format!("number orch_tasks tickets: {e}"))?;
     super::waits::init_table(conn)?;
 
     // Migrate existing orch_decisions tables that predate kind / questions_json.
@@ -567,6 +602,7 @@ fn row_to_task(r: &Row<'_>) -> rusqlite::Result<OrchTask> {
             rusqlite::Error::FromSqlConversionFailure(38, rusqlite::types::Type::Text, e.into())
         })?,
         queue_reason: r.get(39)?,
+        ticket_number: r.get(40)?,
     })
 }
 
@@ -883,7 +919,8 @@ const TASK_COLS: &str = concat!("id, title, goal, status, project_id, branch, ba
      FROM (SELECT * FROM orch_queued_messages
            WHERE task_id = orch_tasks.id
            ORDER BY created_at, rowid) q),
-    queue_reason");
+    queue_reason,
+    ticket_number");
 
 /// An item stays held until its thread is merged, accepted, cancelled, or deleted.
 const ACTIVE_ASSIGNMENT: &str = "work_key IS NOT NULL AND status != 'cancelled' AND merged_at IS NULL AND acknowledged_at IS NULL";
