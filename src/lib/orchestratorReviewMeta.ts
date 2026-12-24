@@ -1,3 +1,4 @@
+import { isTableStart } from './markdown';
 import { dunderLength, STATUS_LINK_RE, STATUS_TOKEN_RE, stripStatusRefs } from './markdownInline';
 import { isReadOnlyAuditTask } from './orchestratorPlanCard';
 import type {
@@ -74,7 +75,8 @@ export interface OutcomeTextRun {
 export type OutcomeBlock =
   | { kind: 'heading'; runs: OutcomeTextRun[] }
   | { kind: 'paragraph'; runs: OutcomeTextRun[] }
-  | { kind: 'list'; items: OutcomeTextRun[][] };
+  | { kind: 'list'; items: OutcomeTextRun[][] }
+  | { kind: 'table'; markdown: string };
 
 export interface FormatReviewOutcomeOptions {
   /** Optional cap on rendered bullets. Unlimited by default so full notes render without truncation. */
@@ -468,7 +470,8 @@ export function formatReviewOutcome(
   type RawBlock =
     | { kind: 'heading'; raw: string }
     | { kind: 'paragraph'; raw: string }
-    | { kind: 'list'; items: string[] };
+    | { kind: 'list'; items: string[] }
+    | { kind: 'table'; markdown: string };
 
   const rawLines = working.split(/\r?\n/);
   const rawBlocks: RawBlock[] = [];
@@ -501,7 +504,8 @@ export function formatReviewOutcome(
     }
   };
 
-  for (const rawLine of rawLines) {
+  for (let i = 0; i < rawLines.length; i++) {
+    const rawLine = rawLines[i];
     const trimmed = rawLine.trim();
     if (!trimmed) {
       flushParagraph();
@@ -563,6 +567,18 @@ export function formatReviewOutcome(
         continue;
       }
       pushBullet(bodyRaw);
+      continue;
+    }
+
+    if (isTableStart(rawLines, i)) {
+      flushParagraph();
+      const tableLines = [trimmed, rawLines[i + 1].trim()];
+      i += 1;
+      while (rawLines[i + 1]?.includes('|')) {
+        i += 1;
+        tableLines.push(rawLines[i].trim());
+      }
+      rawBlocks.push({ kind: 'table', markdown: tableLines.join('\n') });
       continue;
     }
 
@@ -628,6 +644,8 @@ export function formatReviewOutcome(
         if (listItems.length > 0) {
           blocks.push({ kind: 'list', items: listItems });
         }
+      } else if (blk.kind === 'table') {
+        blocks.push(blk);
       } else {
         const runs = parseOutcomeInlineRuns(blk.raw);
         const res = trimRunsAtWordBoundary(runs, maxLeadChars);
@@ -674,12 +692,16 @@ export function formatReviewOutcome(
   }
 
   // Multi-block prose (multiple paragraphs or heading + paragraph) -> preserve every block cleanly in order.
-  if (rawBlocks.length >= 2 || rawBlocks[0].kind === 'heading') {
+  if (rawBlocks.length >= 2 || rawBlocks[0].kind !== 'paragraph') {
     const leadParagraphs: OutcomeTextRun[][] = [];
     const leadPlainParts: string[] = [];
     const blocks: OutcomeBlock[] = [];
     for (const blk of rawBlocks) {
       if (blk.kind === 'list') continue;
+      if (blk.kind === 'table') {
+        blocks.push(blk);
+        continue;
+      }
       const runs = parseOutcomeInlineRuns(blk.raw);
       const res = trimRunsAtWordBoundary(runs, maxLeadChars);
       if (res.trimmed) truncated = true;

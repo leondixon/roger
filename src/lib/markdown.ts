@@ -691,7 +691,7 @@ function formatInline(text: string, ctx: RenderContext): string {
 }
 
 /** GFM needs a pipe in the delimiter row too, unless the table has a single column. */
-function isTableStart(lines: string[], index: number): boolean {
+export function isTableStart(lines: string[], index: number): boolean {
   const header = lines[index].trim();
   const separator = lines[index + 1];
   if (!header.includes('|') || separator === undefined || !isTableSeparator(separator)) return false;
