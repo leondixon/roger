@@ -26,12 +26,13 @@
 
   const fileThread = useFileThread();
 
-  const chipSegments = $derived(status ? splitStatusRefs(text) : []);
+  const safeText = $derived(text ?? '');
+  const chipSegments = $derived(status ? splitStatusRefs(safeText) : []);
   const linkSegments = $derived(
     status
       ? []
       : splitIssueKeys(
-          stripStatusRefs(text).replace(
+          stripStatusRefs(safeText).replace(
             BARE_THREAD_ID_RE,
             (id) => orchestratorStore.taskById[id]?.title ?? id
           )
