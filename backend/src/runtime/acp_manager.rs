@@ -101,6 +101,16 @@ impl SessionTokenStore {
             .and_then(|g| g.get(trimmed).cloned())
     }
 
+    #[cfg(test)]
+    pub fn tokens_for_chat_prefix(&self, prefix: &str) -> Vec<SessionTokenInfo> {
+        let guard = self.tokens.read().unwrap();
+        guard
+            .values()
+            .filter(|info| info.chat_id.starts_with(prefix))
+            .cloned()
+            .collect()
+    }
+
     pub fn revoke_for_chat(&self, chat_id: &str) {
         if let Ok(mut guard) = self.tokens.write() {
             guard.retain(|_, info| info.chat_id != chat_id);
@@ -149,6 +159,19 @@ struct SessionKey {
 
 pub(crate) fn is_decision_chat_id(chat_id: &str) -> bool {
     chat_id.starts_with("dchat_")
+}
+
+pub(crate) const WAKEUP_SESSION_PREFIX: &str = "wakeup_";
+
+pub(crate) fn is_wakeup_session_id(chat_id: &str) -> bool {
+    chat_id.starts_with(WAKEUP_SESSION_PREFIX)
+}
+
+pub(crate) fn is_orchestrator_session(db: &Database, chat_id: &str) -> Result<bool, String> {
+    if is_wakeup_session_id(chat_id) {
+        return Ok(true);
+    }
+    Ok(db.get_chat(chat_id)?.is_some_and(|c| c.is_orchestrator))
 }
 
 pub(crate) fn is_readonly_permission_request(tc_kind: &str, title: &str) -> bool {
@@ -939,6 +962,9 @@ impl AcpSessionManager {
         }
         let db_removed = self.db.delete_acp_sessions_for_chat(chat_id).unwrap_or(0);
         self.session_tokens.revoke_for_chat(chat_id);
+        if let Ok(mut pids) = self.child_pids.lock() {
+            pids.retain(|k, _| k.chat_id != chat_id);
+        }
         count.max(db_removed)
     }
 
@@ -1009,6 +1035,12 @@ impl AcpSessionManager {
                 let _ = guard.child.kill().await;
             }
         }
+    }
+
+    #[cfg(test)]
+    pub async fn live_chat_ids(&self) -> Vec<String> {
+        let sessions = self.sessions.lock().await;
+        sessions.keys().map(|k| k.chat_id.clone()).collect()
     }
 
     #[cfg(test)]
@@ -1141,6 +1173,7 @@ impl AcpSessionManager {
         };
 
         let is_decision_chat = is_decision_chat_id(&req.chat_id);
+        let skips_diff = is_decision_chat || is_wakeup_session_id(&req.chat_id);
         let (effective_mode, mut is_bypass) =
             resolve_effective_permission_mode(&agent_cfg, &req.settings);
         if is_decision_chat {
@@ -1445,7 +1478,7 @@ impl AcpSessionManager {
                             }
                             let _ = tx.send(AcpStreamEvent::ToolCall(tc)).await;
 
-                            if is_mutating_complete && !is_decision_chat {
+                            if is_mutating_complete && !skips_diff {
                                 let events_c = self.events.clone();
                                 let chat_id_c = req.chat_id.clone();
                                 let cwd_c = cwd_path.clone();
@@ -1773,8 +1806,7 @@ impl AcpSessionManager {
             self.refresh_stale_antigravity_usage(req.settings.clone());
         }
 
-        // Refresh git diff at turn end (skip for read-only decision chats)
-        if !is_decision_chat {
+        if !skips_diff {
             let diff = git_diff::capture_git_diff(&cwd_path).await;
             if diff.available {
                 self.events.publish(ServerEvent::ChatDiff {
@@ -1797,13 +1829,7 @@ impl AcpSessionManager {
         if chat_id.starts_with("otask_") {
             return ChatMcpProfile::TaskWorker;
         }
-        if self
-            .db
-            .get_chat(chat_id)
-            .ok()
-            .flatten()
-            .is_some_and(|c| c.is_orchestrator)
-        {
+        if is_orchestrator_session(&self.db, chat_id).unwrap_or(false) {
             return ChatMcpProfile::Orchestrator;
         }
         ChatMcpProfile::Normal
@@ -2288,7 +2314,7 @@ impl AcpSessionManager {
                 .await;
         }
 
-        if !is_decision_chat_id(&req.chat_id) {
+        if !is_decision_chat_id(&req.chat_id) && !is_wakeup_session_id(&req.chat_id) {
             let diff = git_diff::capture_git_diff(cwd).await;
             if diff.available {
                 self.events.publish(ServerEvent::ChatDiff {

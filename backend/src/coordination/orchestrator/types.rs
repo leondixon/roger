@@ -607,6 +607,9 @@ pub enum OrchEvent {
         #[serde(flatten)]
         update: McpSetupUpdate,
     },
+    WakeupStatus {
+        text: String,
+    },
 }
 
 impl OrchEvent {
@@ -634,6 +637,7 @@ impl OrchEvent {
             Self::PlanReplyUpdated { .. } => "plan_reply_updated",
             Self::PlanReplyProgress { .. } => "plan_reply_progress",
             Self::McpSetupUpdated { .. } => "mcp_setup_updated",
+            Self::WakeupStatus { .. } => "wakeup_status",
         }
     }
 
@@ -659,7 +663,7 @@ impl OrchEvent {
             Self::ArtifactPublished { artifact, .. }
             | Self::ArtifactUpdated { artifact, .. } => Some(artifact.task_id.as_str()),
             Self::TaskActivitySummaryUpdated { summary } => Some(summary.task_id.as_str()),
-            Self::McpSetupUpdated { .. } => None,
+            Self::McpSetupUpdated { .. } | Self::WakeupStatus { .. } => None,
         }
     }
 
@@ -671,6 +675,7 @@ impl OrchEvent {
                 | Self::PlanReplyUpdated { .. }
                 | Self::PlanReplyProgress { .. }
                 | Self::McpSetupUpdated { .. }
+                | Self::WakeupStatus { .. }
         )
     }
 

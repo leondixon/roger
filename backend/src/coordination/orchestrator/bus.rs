@@ -9,10 +9,11 @@ use super::subthreads;
 use super::types::{compact_single_line, OrchEvent, OrchTask, OrchTaskStatus};
 use crate::db::Database;
 use crate::http::ws::ServerEvent;
-use crate::http::{dispatch_internal_chat_message_hidden, AppState};
+use crate::http::AppState;
 use crate::models::{AttachedContextItem, Chat, ToolCallRecord};
 use crate::runtime::build_team::{agent_for_model, direct_build, lead_model};
 use super::fallback;
+use super::wakeups;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -37,9 +38,7 @@ pub const DEFAULT_ORCHESTRATOR_SUB_MODEL: &str = "sonnet-medium";
 pub const DEFAULT_ORCHESTRATOR_CHAT_AGENT: &str = "agy";
 pub const DEFAULT_ORCHESTRATOR_CHAT_MODEL: &str = "gemini-4-helium-high";
 pub const STAGE2_BUILD_ORCHESTRATOR_MODEL: &str = "gemini-pro-orchestrator-neon";
-const DISPATCH_RETRY_INTERVAL: Duration = Duration::from_secs(2);
-const WAKEUP_DEBOUNCE: Duration = Duration::from_secs(2);
-const WAKEUP_MAX_WAIT: Duration = Duration::from_secs(6);
+pub(super) const DISPATCH_RETRY_INTERVAL: Duration = Duration::from_secs(2);
 pub(crate) const MAX_PENDING_WAKEUPS: usize = 50;
 const BUS_CAPACITY: usize = 256;
 
@@ -62,18 +61,6 @@ impl WakeupQueue {
             let overflow = self.events.len() - MAX_PENDING_WAKEUPS;
             self.events.drain(0..overflow);
         }
-    }
-
-    pub(crate) fn prepend_bounded(&mut self, mut batch: Vec<OrchEvent>) {
-        batch.append(&mut self.events);
-        if batch.len() > MAX_PENDING_WAKEUPS {
-            let overflow = batch.len() - MAX_PENDING_WAKEUPS;
-            batch.drain(0..overflow);
-        }
-        self.events = batch;
-        let retry_at = Instant::now();
-        self.first_enqueued_at.get_or_insert(retry_at);
-        self.last_enqueued_at = Some(retry_at);
     }
 }
 
@@ -132,6 +119,7 @@ pub struct OrchestratorCoordinator {
     bus_tx: broadcast::Sender<OrchEvent>,
     wakeup_notify: Arc<Notify>,
     pub(super) wakeup_queue: Arc<Mutex<WakeupQueue>>,
+    pub(super) wakeup_turn_limit: Duration,
     pub(crate) orch_chat_lock: Arc<Mutex<()>>,
     active_tasks: Arc<Mutex<HashMap<String, ActiveTaskEntry>>>,
     active_task_counter: Arc<AtomicUsize>,
@@ -192,6 +180,7 @@ impl OrchestratorCoordinator {
             bus_tx,
             wakeup_notify: Arc::new(Notify::new()),
             wakeup_queue: Arc::new(Mutex::new(WakeupQueue::default())),
+            wakeup_turn_limit: wakeups::WAKEUP_TURN_LIMIT,
             orch_chat_lock: Arc::new(Mutex::new(())),
             active_tasks: Arc::new(Mutex::new(HashMap::new())),
             active_task_counter: Arc::new(AtomicUsize::new(0)),
@@ -287,7 +276,8 @@ impl OrchestratorCoordinator {
             | OrchEvent::TaskMergeBlocked { .. }
             | OrchEvent::PlanReplyUpdated { .. }
             | OrchEvent::PlanReplyProgress { .. }
-            | OrchEvent::McpSetupUpdated { .. } => None,
+            | OrchEvent::McpSetupUpdated { .. }
+            | OrchEvent::WakeupStatus { .. } => None,
         };
         let _ = self.bus_tx.send(event.clone());
         state
@@ -891,6 +881,7 @@ async fn status_after_gate(state: &AppState, task_id: &str) -> OrchTaskStatus {
 }
 
 pub fn spawn_dispatcher(state: AppState) -> tokio::task::JoinHandle<()> {
+    wakeups::delete_leftover_sessions(&state.db);
     let bridge_state = state.clone();
     let mut rx = bridge_state.events.subscribe();
     tokio::spawn(async move {
@@ -1100,183 +1091,11 @@ pub fn spawn_dispatcher(state: AppState) -> tokio::task::JoinHandle<()> {
                 _ = tokio::time::sleep(sleep_dur) => {}
                 _ = state.orchestrator.wakeup_notify.notified() => {}
             }
-            sleep_dur = try_flush_wakeups(&state)
+            sleep_dur = wakeups::try_flush_wakeups(&state)
                 .await
                 .unwrap_or(DISPATCH_RETRY_INTERVAL);
         }
     })
-}
-
-/// `statuses` are the current ones, so a hand-over still under test is not reported as completed.
-pub(crate) fn format_wakeup_prompt(
-    events: &[OrchEvent],
-    statuses: &HashMap<String, OrchTaskStatus>,
-) -> String {
-    let mut lines = vec![
-        "[ORCHESTRATOR_EVENT_WAKEUP]".to_string(),
-        "The following task events arrived from your isolated Orchestrator tasks:".to_string(),
-        String::new(),
-    ];
-
-    for ev in events {
-        match ev {
-            OrchEvent::DecisionRequested {
-                decision,
-                task_title,
-                artifacts,
-            } => {
-                lines.push(format!(
-                    "- **[DECISION REQUESTED]** {} (task_id: `{}`, decision_id: `{}`): {}",
-                    task_title, decision.task_id, decision.id, decision.question
-                ));
-                if !decision.summary.trim().is_empty() {
-                    lines.push(format!(
-                        "  Summary: {}",
-                        compact_single_line(&decision.summary, 280)
-                    ));
-                }
-                if !decision.options.is_empty() {
-                    let opts: Vec<String> = decision
-                        .options
-                        .iter()
-                        .map(|o| {
-                            if o.recommended {
-                                format!("{} (recommended)", o.label)
-                            } else {
-                                o.label.clone()
-                            }
-                        })
-                        .collect();
-                    lines.push(format!("  Options: {}", opts.join(" | ")));
-                }
-                if !artifacts.is_empty() {
-                    let refs: Vec<String> = artifacts
-                        .iter()
-                        .map(|a| format!("{}:{}", a.kind, a.title))
-                        .collect();
-                    lines.push(format!("  Artifacts: {}", refs.join(", ")));
-                }
-            }
-            OrchEvent::TaskCompleted {
-                task_id,
-                title,
-                summary,
-                artifacts,
-            } => {
-                let status = statuses
-                    .get(task_id)
-                    .copied()
-                    .unwrap_or(OrchTaskStatus::Completed);
-                lines.push(format!(
-                    "- **[TASK {}]** {} (task_id: `{}`): {}",
-                    status.as_str().replace('_', " ").to_uppercase(),
-                    title,
-                    task_id,
-                    compact_single_line(summary, 320)
-                ));
-                if !artifacts.is_empty() {
-                    let refs: Vec<String> = artifacts
-                        .iter()
-                        .map(|a| format!("{}:{}", a.kind, a.title))
-                        .collect();
-                    lines.push(format!("  Artifacts: {}", refs.join(", ")));
-                }
-            }
-            OrchEvent::TaskTurnFinished {
-                task_id,
-                title,
-                summary,
-                assistant_message,
-            } => {
-                let preview = if !summary.trim().is_empty() {
-                    compact_single_line(summary, 280)
-                } else {
-                    compact_single_line(assistant_message, 280)
-                };
-                lines.push(format!(
-                    "- **[TASK TURN FINISHED]** {} (task_id: `{}`): {}",
-                    title, task_id, preview
-                ));
-            }
-            OrchEvent::TaskFailed {
-                task_id,
-                title,
-                error,
-            } => {
-                lines.push(format!(
-                    "- **[TASK FAILED]** {} (task_id: `{}`): {}",
-                    title,
-                    task_id,
-                    compact_single_line(error, 280)
-                ));
-            }
-            _ => {}
-        }
-    }
-
-    lines.push(String::new());
-    lines.push(
-        "The user reviews work via Cards in the Card Deck (not a long chat transcript). Keep any status line ultra-brief (1 sentence max). Use `task_get` only if you need details; if a finished thread returned a plan or open questions without a card yet, call `task_publish_decision` (use `kind: \"plan\"` with discrete `questions[]` and a `spec` artifact for plans, or `kind: \"decision\"` for mid-flight choices)."
-            .to_string(),
-    );
-    lines.join("\n")
-}
-
-async fn try_flush_wakeups(state: &AppState) -> Option<Duration> {
-    let now = Instant::now();
-    let drained_events = {
-        let mut guard = state.orchestrator.wakeup_queue.lock().await;
-        if guard.events.is_empty() {
-            return None;
-        }
-        let since_last = guard
-            .last_enqueued_at
-            .map(|t| now.duration_since(t))
-            .unwrap_or(WAKEUP_DEBOUNCE);
-        let since_first = guard
-            .first_enqueued_at
-            .map(|t| now.duration_since(t))
-            .unwrap_or(WAKEUP_MAX_WAIT);
-        if since_last < WAKEUP_DEBOUNCE && since_first < WAKEUP_MAX_WAIT {
-            let rem_last = WAKEUP_DEBOUNCE.saturating_sub(since_last);
-            let rem_first = WAKEUP_MAX_WAIT.saturating_sub(since_first);
-            return Some(rem_last.min(rem_first).max(Duration::from_millis(50)));
-        }
-
-        let Ok(Some(orch_chat)) = state.db.get_active_orchestrator_chat() else {
-            return Some(DISPATCH_RETRY_INTERVAL);
-        };
-        if state.active_streams.lock().await.contains_key(&orch_chat.id) {
-            return Some(DISPATCH_RETRY_INTERVAL);
-        }
-
-        let events = std::mem::take(&mut guard.events);
-        guard.first_enqueued_at = None;
-        guard.last_enqueued_at = None;
-        (orch_chat.id, events)
-    };
-
-    let (orch_chat_id, events) = drained_events;
-    let statuses: HashMap<String, OrchTaskStatus> = events
-        .iter()
-        .filter_map(OrchEvent::task_id)
-        .filter_map(|id| store::get_task(&state.db, id).ok().flatten())
-        .map(|task| (task.id, task.status))
-        .collect();
-    let prompt = format_wakeup_prompt(&events, &statuses);
-    if let Err(err) = dispatch_internal_chat_message_hidden(state, &orch_chat_id, prompt).await {
-        if err.to_ascii_lowercase().contains("already streaming") {
-            let mut guard = state.orchestrator.wakeup_queue.lock().await;
-            guard.prepend_bounded(events);
-            return Some(DISPATCH_RETRY_INTERVAL);
-        }
-        eprintln!(
-            "[orchestrator] dropping {} wakeup event(s) after permanent dispatch error for {orch_chat_id}: {err}",
-            events.len()
-        );
-    }
-
-    None
 }
 
 pub async fn build_orchestrator_context_block(state: &AppState) -> String {

@@ -57,13 +57,20 @@ pub fn build_chat_history_turns(
     messages: &[ChatMessage],
     attachments_dir: &Path,
 ) -> Vec<providers::AcpHistoryTurn> {
-    let window: Vec<&ChatMessage> = messages
+    // why: wakeups used to be stored as hidden user messages whose replies are still visible.
+    let mut in_hidden_turn = false;
+    let shown: Vec<&ChatMessage> = messages
         .iter()
-        .rev()
-        .take(MAX_HISTORY_TURNS)
-        .collect::<Vec<_>>()
-        .into_iter()
-        .rev()
+        .filter(|m| {
+            if m.role == "user" {
+                in_hidden_turn = m.hidden;
+            }
+            !in_hidden_turn
+        })
+        .collect();
+    let window: Vec<&ChatMessage> = shown[shown.len().saturating_sub(MAX_HISTORY_TURNS)..]
+        .iter()
+        .copied()
         .filter(|m| {
             !m.content.trim().is_empty() || !m.attachments.is_empty() || !m.context_items.is_empty()
         })
@@ -173,5 +180,49 @@ mod tests {
         assert_eq!(turns.len(), 1);
         assert!(turns[0].formatted.contains("Check this screenshot"));
         assert!(turns[0].formatted.contains("screen.png (/tmp/att/att-1.png)"));
+    }
+
+    fn message(id: &str, role: &str, hidden: bool) -> ChatMessage {
+        ChatMessage {
+            id: id.into(),
+            chat_id: "c1".into(),
+            role: role.into(),
+            content: id.into(),
+            model: None,
+            attachments: vec![],
+            thoughts: vec![],
+            tool_calls: vec![],
+            plan: vec![],
+            context_items: vec![],
+            hidden,
+            created_at: String::new(),
+        }
+    }
+
+    fn turn_ids(messages: &[ChatMessage]) -> Vec<String> {
+        build_chat_history_turns(messages, Path::new("/tmp/att"))
+            .into_iter()
+            .map(|t| t.id)
+            .collect()
+    }
+
+    #[test]
+    fn history_leaves_out_hidden_turns_before_taking_the_window() {
+        let mut msgs = vec![
+            message("u1", "user", false),
+            message("a1", "assistant", false),
+            message("wake", "user", true),
+            message("wake-reply", "assistant", false),
+            message("wake-reply-2", "assistant", false),
+            message("u2", "user", false),
+            message("a2", "assistant", false),
+        ];
+        assert_eq!(turn_ids(&msgs), ["u1", "a1", "u2", "a2"]);
+
+        for i in 0..MAX_HISTORY_TURNS {
+            msgs.push(message(&format!("h{i}"), "user", true));
+            msgs.push(message(&format!("hr{i}"), "assistant", false));
+        }
+        assert_eq!(turn_ids(&msgs), ["u1", "a1", "u2", "a2"]);
     }
 }

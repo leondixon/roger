@@ -638,9 +638,21 @@ async fn refused_dispatcher_turn_is_retried_on_the_stand_in() {
     let db = &harness.state.db;
     let chat = db.create_orchestrator_chat("claude", "sonnet-low").unwrap();
 
-    crate::http::dispatch_internal_chat_message_hidden(&harness.state, &chat.id, "Hello".into())
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!(
+        "http://{}/api/chats/{}/messages",
+        listener.local_addr().unwrap(),
+        chat.id
+    );
+    let router = crate::http::build_router(harness.state.clone());
+    tokio::spawn(async move { axum::serve(listener, router).await });
+    let sent = reqwest::Client::new()
+        .post(url)
+        .json(&json!({ "content": "Hello" }))
+        .send()
         .await
         .unwrap();
+    assert_eq!(sent.status(), 202);
     tokio::time::timeout(Duration::from_secs(30), async {
         while harness
             .state

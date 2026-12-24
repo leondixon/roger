@@ -30,6 +30,7 @@ use crate::mcp::server::protocol::{
     arg_bool, arg_required_str, arg_str, arg_str_raw, arg_usize, handle_mcp_http, ToolDef,
     ToolOutput,
 };
+use crate::runtime::acp_manager::is_orchestrator_session;
 use crate::runtime::build_team::BuildTeam;
 use crate::workspace::git_diff;
 use axum::{
@@ -692,13 +693,7 @@ pub async fn handle_orchestrator_mcp(
     // Enforce server-side authorization: non-orchestrator agent sessions cannot access role=orchestrator.
     if role == OrchestratorRole::Orchestrator {
         if let AuthContext::AgentSession(ref info) = auth {
-            let is_orch = state
-                .db
-                .get_chat(&info.chat_id)
-                .ok()
-                .flatten()
-                .is_some_and(|c| c.is_orchestrator);
-            if !is_orch {
+            if !is_orchestrator_session(&state.db, &info.chat_id).unwrap_or(false) {
                 return (
                     StatusCode::FORBIDDEN,
                     Json(json!({
@@ -733,13 +728,7 @@ fn resolve_worker_task_id(
     match auth {
         AuthContext::UiClient => explicit.ok_or_else(|| "Missing required string argument 'task_id'".to_string()),
         AuthContext::AgentSession(info) => {
-            if state
-                .db
-                .get_chat(&info.chat_id)
-                .ok()
-                .flatten()
-                .is_some_and(|c| c.is_orchestrator)
-            {
+            if is_orchestrator_session(&state.db, &info.chat_id).unwrap_or(false) {
                 return explicit
                     .ok_or_else(|| "Missing required string argument 'task_id'".to_string());
             }
