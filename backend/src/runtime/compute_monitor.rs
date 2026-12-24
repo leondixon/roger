@@ -351,6 +351,24 @@ impl ComputeMonitor {
         Ok(())
     }
 
+    pub fn evaluate_background_render(&self, settings: &AppSettings) -> Result<(), String> {
+        if !settings.compute_caps_enabled {
+            return Ok(());
+        }
+        if settings.compute_queue_paused {
+            return Err("Queue paused".to_string());
+        }
+        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let ram = inner.ram.average();
+        if ram >= STARVATION_RAM_SAFETY_CAP_PCT {
+            return Err(format!("RAM {ram:.0}% >= 92% safety cap"));
+        }
+        if let Some(reason) = inner.metric_throttle_reason(settings) {
+            return Err(reason);
+        }
+        Ok(())
+    }
+
     pub fn record_spawn(&self) {
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         inner.last_spawn_at = Some(Instant::now());
@@ -626,5 +644,63 @@ mod tests {
         assert_eq!(snap.gpu_pct, None);
         assert_eq!(snap.gpu_memory_used_mb, None);
         assert!(monitor.evaluate_admission(&settings, 1, false).is_ok());
+    }
+
+    #[test]
+    fn background_render_enforces_hysteresis_with_zero_active_tasks() {
+        let settings = default_settings();
+
+        let ram_monitor = ComputeMonitor::new();
+        ram_monitor.ingest_sample(10.0, None, None, 86.0, 27.5, 32.0, &settings, 0, 0);
+        let err = ram_monitor
+            .evaluate_background_render(&settings)
+            .expect_err("should throttle RAM even when active_tasks == 0");
+        assert!(err.starts_with("RAM "), "unexpected reason: {err}");
+        ram_monitor.ingest_sample(10.0, None, None, 74.0, 23.7, 32.0, &settings, 0, 0);
+        assert!(ram_monitor.evaluate_background_render(&settings).is_err());
+        ram_monitor.ingest_sample(10.0, None, None, 73.0, 23.4, 32.0, &settings, 0, 0);
+        assert!(ram_monitor.evaluate_background_render(&settings).is_ok());
+
+        let cpu_monitor = ComputeMonitor::new();
+        cpu_monitor.ingest_sample(95.0, None, None, 40.0, 12.8, 32.0, &settings, 0, 0);
+        let err = cpu_monitor
+            .evaluate_background_render(&settings)
+            .expect_err("should throttle CPU even when active_tasks == 0");
+        assert!(err.starts_with("CPU "), "unexpected reason: {err}");
+        cpu_monitor.ingest_sample(50.0, None, None, 40.0, 12.8, 32.0, &settings, 0, 0);
+        assert!(cpu_monitor.evaluate_background_render(&settings).is_err());
+        cpu_monitor.ingest_sample(50.0, None, None, 40.0, 12.8, 32.0, &settings, 0, 0);
+        assert!(cpu_monitor.evaluate_background_render(&settings).is_ok());
+
+        let gpu_monitor = ComputeMonitor::new();
+        gpu_monitor.ingest_sample(10.0, Some(90.0), None, 40.0, 12.8, 32.0, &settings, 0, 0);
+        let err = gpu_monitor
+            .evaluate_background_render(&settings)
+            .expect_err("should throttle GPU even when active_tasks == 0");
+        assert!(err.starts_with("GPU "), "unexpected reason: {err}");
+        gpu_monitor.ingest_sample(10.0, Some(70.0), None, 40.0, 12.8, 32.0, &settings, 0, 0);
+        assert!(gpu_monitor.evaluate_background_render(&settings).is_err());
+        gpu_monitor.ingest_sample(10.0, Some(70.0), None, 40.0, 12.8, 32.0, &settings, 0, 0);
+        assert!(gpu_monitor.evaluate_background_render(&settings).is_ok());
+    }
+
+    #[test]
+    fn background_render_rejects_pause_and_ignores_disabled_and_task_cap() {
+        let monitor = ComputeMonitor::new();
+        let mut settings = default_settings();
+        settings.compute_max_concurrent_tasks = 1;
+        monitor.ingest_sample(10.0, None, None, 40.0, 12.8, 32.0, &settings, 4, 0);
+
+        assert!(monitor.evaluate_background_render(&settings).is_ok());
+
+        settings.compute_queue_paused = true;
+        assert_eq!(
+            monitor.evaluate_background_render(&settings),
+            Err("Queue paused".to_string())
+        );
+
+        monitor.ingest_sample(99.0, Some(99.0), None, 98.0, 31.3, 32.0, &settings, 4, 0);
+        settings.compute_caps_enabled = false;
+        assert!(monitor.evaluate_background_render(&settings).is_ok());
     }
 }

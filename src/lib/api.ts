@@ -1065,6 +1065,11 @@ export const api = {
     req<OrchDecision>(`/api/orchestrator/decisions/${encodeURIComponent(id)}/dismiss`, {
       method: 'POST'
     }),
+  retryPlanExplainer: (decisionId: string) =>
+    req<{ ok: boolean; status: string }>(
+      `/api/orchestrator/decisions/${encodeURIComponent(decisionId)}/explainer/retry`,
+      { method: 'POST' }
+    ),
   listOrchestratorDecisionChat: (id: string, questionId?: string) => {
     const suffix =
       questionId !== undefined ? `?question_id=${encodeURIComponent(questionId)}` : '';

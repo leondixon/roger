@@ -68,6 +68,7 @@
   const sendEntry = $derived(search.entry('send-shortcut'));
   const autoFixEntry = $derived(search.entry('auto-fix-errors'));
   const autoResumeEntry = $derived(search.entry('auto-resume-threads'));
+  const autoPlanExplainerEntry = $derived(search.entry('auto-plan-explainer-video'));
   const setupEntry = $derived(search.entry('setup-updates'));
   let checkingUpdate = $state(false);
 
@@ -141,6 +142,24 @@
         describedBy="setting-auto-resume-label-desc"
         checked={store.settings.auto_resume_threads ?? true}
         onChange={(checked) => void store.patchSettings({ auto_resume_threads: checked })}
+      />
+    </SettingRow>
+  {/if}
+
+  {#if search.show('auto-plan-explainer-video')}
+    <SettingRow
+      labelId="setting-auto-plan-explainer-label"
+      label={autoPlanExplainerEntry.label}
+      description={autoPlanExplainerEntry.description}
+      {search}
+    >
+      <Switch
+        id="setting-auto-plan-explainer"
+        labelledBy="setting-auto-plan-explainer-label"
+        describedBy="setting-auto-plan-explainer-label-desc"
+        checked={store.settings.auto_generate_plan_explainer_video ?? true}
+        onChange={(checked) =>
+          void store.patchSettings({ auto_generate_plan_explainer_video: checked })}
       />
     </SettingRow>
   {/if}

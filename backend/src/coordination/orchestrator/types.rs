@@ -663,6 +663,15 @@ pub enum OrchEvent {
     PlanSideChatUpdated {
         side_chat: OrchPlanSideChat,
     },
+    PlanExplainerStatus {
+        task_id: String,
+        decision_id: String,
+        status: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        artifact_id: Option<String>,
+    },
     McpSetupUpdated {
         #[serde(flatten)]
         update: McpSetupUpdate,
@@ -698,6 +707,7 @@ impl OrchEvent {
             Self::PlanReplyUpdated { .. } => "plan_reply_updated",
             Self::PlanReplyProgress { .. } => "plan_reply_progress",
             Self::PlanSideChatUpdated { .. } => "plan_side_chat_updated",
+            Self::PlanExplainerStatus { .. } => "plan_explainer_status",
             Self::McpSetupUpdated { .. } => "mcp_setup_updated",
             Self::WakeupStatus { .. } => "wakeup_status",
         }
@@ -718,7 +728,8 @@ impl OrchEvent {
             | Self::ApprovalResolved { task_id, .. }
             | Self::TaskMergeCompleted { task_id, .. }
             | Self::TaskMergeBlocked { task_id, .. }
-            | Self::PlanReplyProgress { task_id, .. } => Some(task_id.as_str()),
+            | Self::PlanReplyProgress { task_id, .. }
+            | Self::PlanExplainerStatus { task_id, .. } => Some(task_id.as_str()),
             Self::PlanReplyUpdated { reply } => Some(reply.task_id.as_str()),
             Self::PlanSideChatUpdated { side_chat } => Some(side_chat.task_id.as_str()),
             Self::DecisionRequested { decision, .. }
@@ -739,6 +750,7 @@ impl OrchEvent {
                 | Self::PlanReplyUpdated { .. }
                 | Self::PlanReplyProgress { .. }
                 | Self::PlanSideChatUpdated { .. }
+                | Self::PlanExplainerStatus { .. }
                 | Self::McpSetupUpdated { .. }
                 | Self::WakeupStatus { .. }
         )

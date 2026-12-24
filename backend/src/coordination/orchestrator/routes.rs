@@ -14,6 +14,7 @@ use super::runner::{
     OUTSIDE_WORKTREE_REFUSAL, PROJECT_FOLDER_MISSING,
 };
 use super::plan_change_summary::{self, ChangeSummaryError, ChangeSummaryRequest};
+use super::plan_explainer;
 use super::plan_replies;
 use super::plan_side_chat;
 use super::status_refs;
@@ -261,6 +262,10 @@ pub fn orchestrator_router() -> Router<AppState> {
         .route(
             "/api/orchestrator/decisions/{id}/continue",
             post(api_continue_results),
+        )
+        .route(
+            "/api/orchestrator/decisions/{id}/explainer/retry",
+            post(api_retry_plan_explainer),
         )
         .route(
             "/api/orchestrator/tasks/{id}/show-results",
@@ -6636,4 +6641,25 @@ async fn api_prune_orphan_worktrees(State(state): State<AppState>) -> Response {
         Ok(report) => Json(report).into_response(),
         Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
     }
+}
+
+async fn api_retry_plan_explainer(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Response {
+    let decision = match store::get_decision(&state.db, &id) {
+        Ok(Some(d)) => d,
+        Ok(None) => return err_resp(StatusCode::NOT_FOUND, "Decision not found"),
+        Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+    if decision.kind != "plan" {
+        return err_resp(
+            StatusCode::BAD_REQUEST,
+            "Only plan decisions support explainer videos",
+        );
+    }
+    if let Err(e) = plan_explainer::retry_for_decision(&state, &decision) {
+        return err_resp(StatusCode::BAD_REQUEST, e);
+    }
+    Json(json!({ "ok": true, "status": "queued" })).into_response()
 }

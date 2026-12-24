@@ -90,6 +90,13 @@ export const BASE_ENTRIES: SettingEntry[] = [
     keywords: 'orchestrator automatic continue crash quit reopen paused interrupted backend'
   },
   {
+    id: 'auto-plan-explainer-video',
+    section: 'general',
+    label: 'Auto-generate plan explainer videos',
+    description: 'Automatically render a short narrated infographic video in the background whenever an initial Plan Card is returned.',
+    keywords: 'explainer video plan infographic helium narration'
+  },
+  {
     id: 'setup-updates',
     section: 'general',
     label: 'Setup & updates',

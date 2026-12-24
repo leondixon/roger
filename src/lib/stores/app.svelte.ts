@@ -211,6 +211,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   orchestrator_canvas_mode: 'network',
   dev_auto_fix_errors: true,
   auto_resume_threads: true,
+  auto_generate_plan_explainer_video: true,
   onboarding_completed_at: '',
   compute_caps_enabled: true,
   compute_max_cpu_pct: 90,

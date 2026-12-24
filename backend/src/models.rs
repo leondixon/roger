@@ -296,6 +296,8 @@ pub struct AppSettings {
     pub orchestrator_canvas_mode: String,
     #[serde(default = "default_auto_resume_threads")]
     pub auto_resume_threads: bool,
+    #[serde(default = "default_true")]
+    pub auto_generate_plan_explainer_video: bool,
     /// RFC3339 time first-run setup was finished; empty until then.
     #[serde(default)]
     pub onboarding_completed_at: String,
@@ -435,6 +437,7 @@ impl Default for AppSettings {
             orchestration_modeling_3d_model: default_orchestration_modeling_3d_model(),
             orchestrator_canvas_mode: default_orchestrator_canvas_mode(),
             auto_resume_threads: default_auto_resume_threads(),
+            auto_generate_plan_explainer_video: true,
             onboarding_completed_at: String::new(),
             dev_auto_fix_errors: default_dev_auto_fix_errors(),
             auto_switch_on_provider_limit: default_auto_switch_on_provider_limit(),
@@ -492,6 +495,7 @@ pub struct PatchSettingsReq {
     pub orchestration_modeling_3d_model: Option<String>,
     pub orchestrator_canvas_mode: Option<String>,
     pub auto_resume_threads: Option<bool>,
+    pub auto_generate_plan_explainer_video: Option<bool>,
     pub onboarding_completed_at: Option<String>,
     pub dev_auto_fix_errors: Option<bool>,
     pub auto_switch_on_provider_limit: Option<bool>,

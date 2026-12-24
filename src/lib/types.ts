@@ -477,6 +477,14 @@ export interface OrchEventRecord {
   created_at: string;
 }
 
+export type PlanExplainerStatus = 'queued' | 'generating' | 'ready' | 'failed';
+
+export interface PlanExplainerStatusState {
+  status: PlanExplainerStatus;
+  reason?: string | null;
+  artifact_id?: string | null;
+}
+
 export type OrchEvent =
   | { kind: 'task_created'; task: OrchTask }
   | { kind: 'task_updated'; task: OrchTask }
@@ -547,6 +555,14 @@ export type OrchEvent =
       task_id: string;
       title: string;
       merge: OrchTaskMergeResult;
+    }
+  | {
+      kind: 'plan_explainer_status';
+      task_id: string;
+      decision_id: string;
+      status: PlanExplainerStatus;
+      reason?: string | null;
+      artifact_id?: string | null;
     }
   | {
       kind: 'task_merge_blocked';
@@ -926,6 +942,7 @@ export interface AppSettings {
   orchestrator_canvas_mode: OrchestratorCanvasMode;
   dev_auto_fix_errors: boolean;
   auto_resume_threads: boolean;
+  auto_generate_plan_explainer_video: boolean;
   /** RFC3339 once first-run setup is done, otherwise empty. */
   onboarding_completed_at: string;
   compute_caps_enabled?: boolean;
