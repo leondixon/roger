@@ -2326,7 +2326,11 @@ async fn test_follow_up_takes_over_turn_left_open_after_worker_hands_back() {
         .send()
         .await
         .unwrap();
-    assert_eq!(busy.status(), 409, "a turn that is still working must not be interrupted");
+    assert_eq!(busy.status(), 200);
+    let queued = store::list_queued_messages(&state.db, &task_id).unwrap();
+    assert_eq!(queued.len(), 1, "a turn that is still working must not be interrupted");
+    assert_eq!(queued[0].content, "Too early");
+    assert!(store::delete_queued_message(&state.db, &task_id, &queued[0].id).unwrap());
 
     mcp_call_ok(
         &client,
@@ -2338,7 +2342,6 @@ async fn test_follow_up_takes_over_turn_left_open_after_worker_hands_back() {
     .await;
     assert!(state.orchestrator.is_task_active(&task_id).await);
 
-    // Two follow-ups at once: one takes over, the other is refused.
     let send = |content: &'static str| {
         client
             .post(&send_url)
@@ -2347,9 +2350,16 @@ async fn test_follow_up_takes_over_turn_left_open_after_worker_hands_back() {
             .send()
     };
     let (a, b) = tokio::join!(send("waitcancel second"), send("waitcancel second"));
-    let mut statuses = [a.unwrap().status().as_u16(), b.unwrap().status().as_u16()];
-    statuses.sort_unstable();
-    assert_eq!(statuses, [200, 409]);
+    let statuses = [a.unwrap().status().as_u16(), b.unwrap().status().as_u16()];
+    assert!(statuses.iter().all(|s| [200, 409].contains(s)), "{statuses:?}");
+    let accepted = statuses.iter().filter(|s| **s == 200).count();
+    let queued = store::list_queued_messages(&state.db, &task_id).unwrap();
+    assert_eq!(
+        accepted - queued.len(),
+        1,
+        "exactly one follow-up takes over; the other is refused or queued"
+    );
+    store::clear_queued_messages(&state.db, &task_id).unwrap();
     wait_for_open_turn(&state, &task_id).await;
     let running = store::get_task(&state.db, &task_id).unwrap().unwrap();
     assert_eq!(running.status, OrchTaskStatus::Running);
