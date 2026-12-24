@@ -1529,7 +1529,6 @@
   <RogerOrbit25
     world={orbitWorld}
     isQuiet={isOrbitLight}
-    {isPlain}
     identities={crewIdentities}
     forging={isDispatching}
     hasReply={replyCardKey !== null}

@@ -51,15 +51,18 @@ describe('Plain view toggle', () => {
   test('is off by default, switches both ways and survives a restart', async () => {
     app.api.listOrchestratorRoutingFeedback = async () => ({ items: [] });
     app.store.ready = true;
+    localStorage.setItem('roger.repoNetworkViewMode', 'orbit');
 
     const first = await open();
     expect(first.canvas.hasAttribute('data-plain')).toBe(false);
+    expect(first.canvas.querySelector('.orbit-stage')).not.toBeNull();
     expect(first.toggle.getAttribute('aria-pressed')).toBe('false');
 
     first.toggle.click();
     await settle();
     expect(first.canvas.hasAttribute('data-plain')).toBe(true);
     expect(first.toggle.getAttribute('aria-pressed')).toBe('true');
+    expect(first.canvas.querySelector('.orbit-stage')).toBeNull();
     await app.unmount(first.view);
 
     const second = await open();
@@ -67,6 +70,7 @@ describe('Plain view toggle', () => {
     second.toggle.click();
     await settle();
     expect(second.canvas.hasAttribute('data-plain')).toBe(false);
+    expect(second.canvas.querySelector('.orbit-stage')).not.toBeNull();
     await app.unmount(second.view);
 
     const third = await open();

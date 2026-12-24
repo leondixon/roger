@@ -57,7 +57,6 @@ export const botHit = (taskId: string): string => `bot:${taskId}`;
 
 export interface OrbitView {
   isQuiet: boolean;
-  isPlain: boolean;
   sideInset: number;
   liftedChrome: boolean;
   hoveredTaskId: string | null;
@@ -328,11 +327,7 @@ export class OrbitEngine {
   }
 
   private get isStill(): boolean {
-    return this.reducedMotion.matches || this.view.isPlain;
-  }
-
-  private get isBare(): boolean {
-    return this.view.isQuiet || this.view.isPlain;
+    return this.reducedMotion.matches;
   }
 
   private launchFlight(bot: BotBody): void {
@@ -820,15 +815,15 @@ export class OrbitEngine {
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     ctx.imageSmoothingEnabled = false;
     this.paintSky();
-    if (!this.isBare) {
+    if (!this.view.isQuiet) {
       this.stamp(scenery.floor, stage.centerX, stage.centerY, (stage.radius * FLOOR_REACH) / FLOOR_HALF);
     }
-    if (!this.view.isPlain) this.paintOrbits();
+    this.paintOrbits();
     this.paintShadows();
 
     const layers: { depth: number; draw: Draw }[] = [];
     const add = (depth: number, draw: Draw) => layers.push({ depth, draw });
-    if (!this.isBare) this.addRocks(add);
+    if (!this.view.isQuiet) this.addRocks(add);
     for (const planet of this.planets) this.addPlanet(planet, add);
     const slots = this.slotsByBot();
     for (const bot of this.bots) this.addBot(bot, slots.get(bot) ?? 0, add);
@@ -850,7 +845,7 @@ export class OrbitEngine {
     ctx.globalAlpha = 1;
     ctx.fillStyle = scenery.sky;
     ctx.fillRect(0, 0, width, height);
-    if (this.isBare) return;
+    if (this.view.isQuiet) return;
     this.stamp(
       scenery.haze,
       stage.centerX - parallax.x * 5,
@@ -1000,7 +995,7 @@ export class OrbitEngine {
         add(p.depth - 0.001, () => this.dot(p.x, p.y, 2, palette.B, 0.55));
       }
     }
-    if (this.isBare) return;
+    if (this.view.isQuiet) return;
     const angle = this.lapAngle(bot);
     for (let i = 1; i < 9; i++) {
       const p = this.lapPoint(bot, slot, angle - 0.2 - i * 0.13);
