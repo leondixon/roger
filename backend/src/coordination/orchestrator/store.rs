@@ -2444,7 +2444,11 @@ pub fn update_artifact(
         };
     }
     if let Some(meta) = patch.metadata {
-        art.metadata = normalize_metadata_obj(Some(meta));
+        let mut meta = normalize_metadata_obj(Some(meta));
+        if !meta["ref"].is_string() && art.metadata["ref"].is_string() {
+            meta["ref"] = art.metadata["ref"].clone();
+        }
+        art.metadata = meta;
     }
     let author = match patch.author.trim().to_ascii_lowercase().as_str() {
         "user" => "user".to_string(),
