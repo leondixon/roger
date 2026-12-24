@@ -248,7 +248,7 @@ fn linear_node(identifier: &str, state: &str, state_type: &str) -> Value {
         "priorityLabel": "High",
         "url": format!("https://linear.app/test/issue/{identifier}"),
         "updatedAt": "2026-12-23T10:00:00.000Z",
-        "state": { "name": state, "type": state_type },
+        "state": { "name": state, "type": state_type, "color": "#f2c94c" },
         "assignee": { "name": "Alice" },
         "labels": { "nodes": [{ "name": "backend" }] }
     })
@@ -293,8 +293,10 @@ async fn linear_issues_are_fetched_in_one_request_and_never_fail_the_threads() {
         }
 
         set_linear_key(&f, "lin_test_key");
+        let mut uncoloured = linear_node("XY2-7", "Todo", "unstarted");
+        uncoloured["state"].as_object_mut().unwrap().remove("color");
         let reply = json!({ "data": { "issues": { "nodes": [
-            linear_node("XY2-7", "Todo", "unstarted"),
+            uncoloured,
             linear_node("ABC-2", "Done", "completed"),
             linear_node("ABC-1", "In Review", "started"),
         ] } } });
@@ -314,10 +316,12 @@ async fn linear_issues_are_fetched_in_one_request_and_never_fail_the_threads() {
         assert_eq!(items[0]["link"], "[ABC-1](status:ABC-1)");
         assert_eq!(items[0]["updated_at"], "2026-12-23T10:00:00.000Z");
         assert_eq!(items[0]["issue"]["status_type"], "started");
+        assert_eq!(items[0]["issue"]["status_color"], "#f2c94c");
         assert_eq!(items[0]["issue"]["assignee"], "Alice");
         assert_eq!(items[0]["issue"]["labels"], json!(["backend"]));
         assert_eq!(summary(&items[2]), ("live", "Done", "done"));
         assert_eq!(summary(&items[3]), ("live", "Todo", "muted"));
+        assert!(items[3]["issue"].get("status_color").is_none());
         assert_eq!(summary(&items[4]), ("unknown", "Unknown issue", "muted"));
         assert_eq!(items[4]["title"], Value::Null);
         assert_eq!(items[4]["link"], Value::Null);
@@ -331,7 +335,9 @@ async fn linear_issues_are_fetched_in_one_request_and_never_fail_the_threads() {
                 { "team": { "key": { "eq": "XY2" } }, "number": { "in": [7] } }
             ] })
         );
-        assert!(!requests[0]["query"].as_str().unwrap().contains("ABC"));
+        let query = requests[0]["query"].as_str().unwrap();
+        assert!(query.contains("state { name type color }"));
+        assert!(!query.contains("ABC"));
 
         let partial = json!({ "data": { "issues": { "nodes": [{ "identifier": "ABC-1" }] } } });
         for (code, reply, message) in [

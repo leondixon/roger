@@ -1429,6 +1429,8 @@ export interface LinearIssue {
   updated_at?: string;
   created_at?: string;
   comments?: LinearComment[];
+  status_type?: string;
+  status_color?: string;
 }
 
 export interface LinearIssuesResponse {

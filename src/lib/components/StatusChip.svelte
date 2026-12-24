@@ -2,6 +2,7 @@
   import { onDestroy } from 'svelte';
   import { issueUrl } from '../linearIssueLinks';
   import { issueToPreviewData } from '../linearMentions';
+  import { linearStatusColor } from '../linearStatusColor';
   import { isThreadRef } from '../markdownInline';
   import { store } from '../stores/app.svelte';
   import { orchestratorStore } from '../stores/orchestrator.svelte';
@@ -57,6 +58,9 @@
       gone: answer.found !== 'live'
     };
   });
+  const linearColor = $derived(
+    !isThread && answer?.found === 'live' && answer.issue ? linearStatusColor(answer.issue) : null
+  );
   const spoken = $derived(view.status === null ? undefined : `${view.name}, status: ${view.status}`);
   const threadItem = $derived(interactive && task ? buildThreadContextItem(task) : null);
   const url = $derived(
@@ -109,9 +113,9 @@
 <!-- No whitespace inside a chip: its text must be exactly the name, for selecting and quoting. -->
 {#snippet content()}<span class="sc-name">{view.name}</span>{/snippet}
 
-{#snippet issueLink(trigger?: TriggerProps)}<a class="status-chip issue-link" class:sc-flash={flashing} href={url} target="_blank" rel="noopener noreferrer" data-md-link="true" data-status={view.status} data-tone={view.tone} aria-label={spoken} onmouseenter={trigger?.onmouseenter} onmouseleave={trigger?.onmouseleave} onfocus={trigger?.onfocus} onblur={trigger?.onblur}>{@render content()}</a>{/snippet}
+{#snippet issueLink(trigger?: TriggerProps)}<a class="status-chip issue-link" class:sc-flash={flashing} class:sc-linear={linearColor !== null} style:--sc-color={linearColor} href={url} target="_blank" rel="noopener noreferrer" data-md-link="true" data-status={view.status} data-tone={view.tone} aria-label={spoken} onmouseenter={trigger?.onmouseenter} onmouseleave={trigger?.onmouseleave} onfocus={trigger?.onfocus} onblur={trigger?.onblur}>{@render content()}</a>{/snippet}
 
-{#if threadItem}<span class="sc-wrap"><ThreadHoverPreview item={threadItem} onOpenThread={openThread}>{#snippet trigger(props)}<button type="button" class="status-chip" class:sc-flash={flashing} data-status={view.status} data-tone={view.tone} aria-label={spoken} onmouseenter={props.onmouseenter} onmouseleave={props.onmouseleave} onfocus={props.onfocus} onblur={props.onblur} onclick={props.onclick}>{@render content()}</button>{/snippet}</ThreadHoverPreview></span>{:else if url && issuePreview}<span class="sc-wrap"><LinearIssueHoverPreview preview={issuePreview}>{#snippet trigger(props)}{@render issueLink(props)}{/snippet}</LinearIssueHoverPreview></span>{:else if url}{@render issueLink()}{:else}<span class="status-chip" class:sc-gone={view.gone} class:sc-flash={flashing} data-status={view.status} data-tone={view.tone} aria-label={spoken}>{@render content()}</span>{/if}
+{#if threadItem}<span class="sc-wrap"><ThreadHoverPreview item={threadItem} onOpenThread={openThread}>{#snippet trigger(props)}<button type="button" class="status-chip" class:sc-flash={flashing} data-status={view.status} data-tone={view.tone} aria-label={spoken} onmouseenter={props.onmouseenter} onmouseleave={props.onmouseleave} onfocus={props.onfocus} onblur={props.onblur} onclick={props.onclick}>{@render content()}</button>{/snippet}</ThreadHoverPreview></span>{:else if url && issuePreview}<span class="sc-wrap"><LinearIssueHoverPreview preview={issuePreview}>{#snippet trigger(props)}{@render issueLink(props)}{/snippet}</LinearIssueHoverPreview></span>{:else if url}{@render issueLink()}{:else}<span class="status-chip" class:sc-gone={view.gone} class:sc-flash={flashing} class:sc-linear={linearColor !== null} style:--sc-color={linearColor} data-status={view.status} data-tone={view.tone} aria-label={spoken}>{@render content()}</span>{/if}
 
 <style>
   /* Nothing here may be flex or grid: selected text would gain line breaks around the name. */
@@ -191,6 +195,27 @@
 
   .status-chip[data-tone='muted'] {
     --sc-tone: var(--text-muted);
+  }
+
+  .status-chip.sc-linear[data-status] {
+    border-color: color-mix(in srgb, var(--sc-color) 30%, var(--border-medium));
+    background: color-mix(in srgb, var(--sc-color) 12%, var(--bg-surface-hover));
+  }
+
+  .status-chip.sc-linear[data-status]::before {
+    background: color-mix(in srgb, var(--sc-color) 68%, var(--text-primary));
+  }
+
+  .status-chip.sc-linear[data-status]::after {
+    color: color-mix(in srgb, var(--sc-color) 55%, var(--text-primary));
+  }
+
+  :global(:root[data-theme='light']) .status-chip.sc-linear[data-status]::before {
+    background: color-mix(in srgb, var(--sc-color) 50%, var(--text-primary));
+  }
+
+  :global(:root[data-theme='light']) .status-chip.sc-linear[data-status]::after {
+    color: color-mix(in srgb, var(--sc-color) 35%, var(--text-primary));
   }
 
   button.status-chip {

@@ -68,6 +68,8 @@ pub struct LinearIssue {
     /// The workflow state's type ("started", "completed", …), where the query asks for it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status_color: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -249,7 +251,7 @@ const LINEAR_ISSUES_BY_IDENTIFIER_QUERY: &str = r#"
                 priorityLabel
                 url
                 updatedAt
-                state { name type }
+                state { name type color }
                 assignee { name }
                 labels(first: 10) { nodes { name } }
             }
@@ -2053,6 +2055,10 @@ fn parse_linear_issue_node(node: &Value) -> LinearIssue {
             .into(),
         status_type: node
             .pointer("/state/type")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        status_color: node
+            .pointer("/state/color")
             .and_then(Value::as_str)
             .map(str::to_string),
     }
