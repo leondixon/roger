@@ -15,6 +15,7 @@ export interface LinearIssuePreviewData {
   title: string;
   description: string;
   status: string;
+  statusType?: string;
   priority: string;
   assignee: string;
   labels: string[];
@@ -64,6 +65,7 @@ export function issueToPreviewData(issue: LinearIssue): LinearIssuePreviewData {
     title: issue.title || issueCode(issue),
     description: (issue.description ?? '').trim(),
     status: issueStateText(issue),
+    statusType: issue.status_type,
     priority: /^(none|no priority)$/i.test(priority) ? '' : priority,
     assignee: issueAssigneeText(issue),
     labels: Array.isArray(issue.labels) ? issue.labels.filter((l): l is string => typeof l === 'string' && l.trim().length > 0) : [],

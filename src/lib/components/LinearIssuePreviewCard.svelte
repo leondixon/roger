@@ -8,7 +8,9 @@
   } from '../linearMentions';
   import { handleMarkdownClickEvent, renderMarkdown } from '../markdown';
   import { store } from '../stores/app.svelte';
+  import { linearTicketStatus, originalStatusName } from '../ticketStatus';
   import { useFileThread } from './orchestrator/fileThread';
+  import TicketStatusPill from './TicketStatusPill.svelte';
 
   interface Props {
     preview: LinearIssuePreviewData;
@@ -38,6 +40,10 @@
   const renderedDescHtml = $derived(
     truncatedDesc.text ? renderMarkdown(truncatedDesc.text) : ''
   );
+  const ticketStatus = $derived(
+    linearTicketStatus({ type: preview.statusType, name: preview.status })
+  );
+  const originalStatus = $derived(originalStatusName(ticketStatus, preview.status));
   const visibleLabels = $derived(preview.labels.slice(0, 3));
   const extraLabelCount = $derived(Math.max(0, preview.labels.length - visibleLabels.length));
   const hasFooter = $derived(
@@ -81,7 +87,10 @@
       <span>{preview.code}</span>
     </span>
     {#if preview.status}
-      <Badge size="xs" pill>{preview.status}</Badge>
+      <TicketStatusPill status={ticketStatus} name={preview.status} />
+      {#if originalStatus}
+        <span class="lip-original">{originalStatus}</span>
+      {/if}
     {/if}
     {#if preview.priority}
       <Badge
@@ -157,6 +166,11 @@
     flex-wrap: wrap;
     gap: 5px;
     min-width: 0;
+  }
+
+  .lip-original {
+    color: var(--text-muted);
+    font-size: var(--text-xs);
   }
 
   .lip-code {

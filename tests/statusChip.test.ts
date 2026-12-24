@@ -135,8 +135,8 @@ function thread(patch: Partial<OrchTask> = {}): OrchTask {
 const status = (root: ParentNode) =>
   root.querySelector('[data-status]')?.getAttribute('data-status') ?? null;
 
-const chipColor = (root: ParentNode) =>
-  root.querySelector<HTMLElement>('.sc-linear')?.style.getPropertyValue('--sc-color') ?? null;
+const ticketIcon = (root: ParentNode) =>
+  root.querySelector('.ticket-status-icon')?.getAttribute('data-ticket-status') ?? null;
 
 async function tick(elapsed: number) {
   setSystemTime(now + elapsed);
@@ -296,7 +296,7 @@ describe('Linear statuses', () => {
 
   test('a failed refresh keeps the last status, quietly and without retrying', async () => {
     const { target } = await render(fx.StatusChip, { refId: 'ENG-4', label: 'ENG-4' });
-    expect(status(target)).toBe('In Progress');
+    expect(status(target)).toBe('In progress');
 
     failing = true;
     requests = [];
@@ -304,7 +304,7 @@ describe('Linear statuses', () => {
     await settle();
 
     expect(requests).toEqual([['ENG-4']]);
-    expect(status(target)).toBe('In Progress');
+    expect(status(target)).toBe('In progress');
     expect(fx.store.toasts).toEqual([]);
   });
 
@@ -325,36 +325,74 @@ describe('Linear statuses', () => {
     expect(target.textContent).toBe('the bug');
   });
 
-  test('a live issue takes Linear\'s colour, falling back to its state type', async () => {
-    const cases: [string, Partial<LinearIssue>, string][] = [
-      ['ENG-10', { status_color: '#1A2b3C', status_type: 'started' }, '#1A2b3C'],
-      ['ENG-11', { status_color: 'red', status_type: 'completed' }, '#5e6ad2'],
-      ['ENG-12', { status_type: 'triage' }, '#fc7840'],
-      ['ENG-13', { status_type: 'constructor' }, '#95a2b3']
+  test('a live issue shows Roger\'s status and icon, whatever Linear calls it', async () => {
+    const cases: [string, string, string | undefined, string, string, string | null][] = [
+      ['ENG-10', 'In Progress', 'started', 'In progress', 'in_progress', null],
+      ['ENG-11', 'Ready for QA', 'started', 'In review', 'in_review', 'Ready for QA'],
+      ['ENG-12', 'Duplicate', 'duplicate', 'Cancelled', 'cancelled', 'Duplicate'],
+      ['ENG-13', 'Canceled', undefined, 'Cancelled', 'cancelled', null]
     ];
-    for (const [ref, patch, color] of cases) {
-      answers[ref] = { issue: issue(patch) };
+    for (const [ref, label, status_type, shown, icon, original] of cases) {
+      answers[ref] = { label, issue: issue({ status: label, status_type, status_color: '#123456' }) };
       const { target } = await render(fx.StatusChip, { refId: ref, label: ref });
-      expect(chipColor(target)).toBe(color);
-      expect(target.querySelector('a.sc-linear')?.getAttribute('data-tone')).toBe('live');
+      expect(status(target)).toBe(shown);
+      expect(ticketIcon(target)).toBe(icon);
+      expect(target.textContent).toBe(ref);
+      expect(target.innerHTML).not.toContain('#123456');
+      const spoken = original ? `${ref}, status: ${shown} (${original})` : `${ref}, status: ${shown}`;
+      expect(target.querySelector('a')!.getAttribute('aria-label')).toBe(spoken);
     }
 
     const plain = await render(fx.StatusChip, {
-      refId: 'ENG-10',
-      label: 'ENG-10',
+      refId: 'ENG-11',
+      label: 'ENG-11',
       interactive: false
     });
-    expect(plain.target.querySelector('span.sc-linear')).not.toBeNull();
+    expect(ticketIcon(plain.target)).toBe('in_review');
+    expect(plain.target.querySelector('span[title="Ready for QA"]')).not.toBeNull();
   });
 
-  test('only a live Linear issue is coloured', async () => {
+  test('an unrecognised state keeps its own name and a grey dot', async () => {
+    answers['ENG-22'] = { label: 'Parked', issue: issue({ status_type: 'constructor' }) };
+    const { target } = await render(fx.StatusChip, { refId: 'ENG-22', label: 'ENG-22' });
+
+    expect(status(target)).toBe('Parked');
+    expect(ticketIcon(target)).toBeNull();
+    expect(target.querySelector('a')!.getAttribute('data-tone')).toBe('muted');
+  });
+
+  test('threads and unknown issues have no ticket icon', async () => {
     fx.orchestratorStore.tasks = [thread()];
     answers['ENG-14'] = { found: 'unknown', label: 'Unknown issue', tone: 'muted' };
     const threadChip = await render(fx.StatusChip, { refId: ID, label: 'x' });
     const unknown = await render(fx.StatusChip, { refId: 'ENG-14', label: 'ENG-14' });
 
-    expect(threadChip.target.querySelector('.sc-linear')).toBeNull();
-    expect(unknown.target.querySelector('.sc-linear')).toBeNull();
+    expect(ticketIcon(threadChip.target)).toBeNull();
+    expect(ticketIcon(unknown.target)).toBeNull();
+  });
+
+  test('the hover card shows the same status, with the original name beside it', async () => {
+    const preview = {
+      code: 'ENG-1',
+      title: 'Bug',
+      description: '',
+      status: 'Ready for QA',
+      statusType: 'started',
+      priority: '',
+      assignee: '',
+      labels: [],
+      url: null
+    };
+    const custom = await render(fx.LinearIssuePreviewCard, { preview });
+    expect(ticketIcon(custom.target)).toBe('in_review');
+    expect(custom.target.querySelector('.ticket-status-pill')!.textContent?.trim()).toBe('In review');
+    expect(custom.target.querySelector('.lip-original')!.textContent).toBe('Ready for QA');
+
+    const plain = await render(fx.LinearIssuePreviewCard, {
+      preview: { ...preview, status: 'In Review', statusType: undefined }
+    });
+    expect(ticketIcon(plain.target)).toBe('in_review');
+    expect(plain.target.querySelector('.lip-original')).toBeNull();
   });
 
   test('returning to the window refreshes once, after a short gap', async () => {
@@ -420,7 +458,7 @@ describe('Linear statuses', () => {
       if (!failing) answers[ref] = unavailable;
 
       await tick(fx.STATUS_EXPIRY_MS - 1);
-      expect(status(target)).toBe('In Progress');
+      expect(status(target)).toBe('In progress');
 
       await tick(fx.STATUS_EXPIRY_MS + fx.STATUS_RETRY_MS);
       expect(status(target)).toBeNull();
