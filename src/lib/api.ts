@@ -58,6 +58,7 @@ import type {
   UpsertAgentRequest,
   MergeBlockerInfo,
   MergeOrchestratorTaskRequest,
+  SummarizeOrchPlanChangesInput,
   AcceptOrchestratorTaskRequest,
   OrchActivitySummary,
   OrchArtifact,
@@ -66,6 +67,7 @@ import type {
   OrchArtifactRevision,
   OrchDecision,
   OrchDecisionChatMessage,
+  OrchPlanChangeSummary,
   OrchPlanQuote,
   OrchPlanReply,
   OrchRoutingFeedback,
@@ -943,6 +945,14 @@ export const api = {
     req<OrchArtifact>(
       `/api/orchestrator/artifacts/${encodeURIComponent(artifactId)}/revisions/${version}/restore`,
       { method: 'POST' }
+    ),
+  summarizeOrchestratorPlanChanges: (artifactId: string, input: SummarizeOrchPlanChangesInput) =>
+    req<OrchPlanChangeSummary>(
+      `/api/orchestrator/artifacts/${encodeURIComponent(artifactId)}/change-summary`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ refresh: input.refresh ?? false, changes: input.changes })
+      }
     ),
   listOrchestratorArtifactAnnotations: async (
     artifactId: string

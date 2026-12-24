@@ -5,12 +5,18 @@ import {
   type PlanMarkdownParseOptions,
   type PlanMarkdownSection
 } from './orchestratorPlanCard';
-import type { OrchArtifact, OrchDecision } from './types';
+import type {
+  OrchArtifact,
+  OrchDecision,
+  OrchPlanChangePassage,
+  OrchPlanChangeSection
+} from './types';
 
 export interface PlanRevisionContext {
   current: OrchArtifact;
   previous: OrchArtifact | null;
   version: number;
+  previousVersion: number | null;
   totalVersions: number;
 }
 
@@ -115,6 +121,7 @@ export function findPlanRevisionContext(
     current,
     previous,
     version: resolvedIdx + 1,
+    previousVersion: previous ? ordered.indexOf(previous) + 1 : null,
     totalVersions: ordered.length
   };
 }
@@ -586,4 +593,34 @@ export function diffPlanDocuments(
       deletions: totalDeletions
     }
   };
+}
+
+function changePassage(block: PlanDiffBlock): OrchPlanChangePassage[] {
+  switch (block.kind) {
+    case 'unchanged':
+      return [];
+    case 'added':
+      return [{ kind: 'added', before: null, after: block.text }];
+    case 'removed':
+      return [{ kind: 'removed', before: block.text, after: null }];
+    case 'modified':
+      return [{ kind: 'changed', before: block.oldText, after: block.newText }];
+  }
+}
+
+export function buildPlanChangePayload(diff: PlanDocumentDiff): OrchPlanChangeSection[] {
+  return diff.sections.flatMap((sec) => {
+    if (sec.status === 'unchanged') return [];
+    const renamed =
+      sec.previousHeading !== null &&
+      normalizePlanHeading(sec.previousHeading) !== normalizePlanHeading(sec.heading);
+    return [
+      {
+        section: sec.heading,
+        previous_section: renamed ? sec.previousHeading : null,
+        status: sec.status,
+        passages: sec.blocks.flatMap(changePassage)
+      }
+    ];
+  });
 }

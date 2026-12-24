@@ -313,6 +313,41 @@ export interface OrchArtifactRevision {
   created_at: string;
 }
 
+export interface OrchPlanChangePassage {
+  kind: 'added' | 'removed' | 'changed';
+  before: string | null;
+  after: string | null;
+}
+
+export interface OrchPlanChangeSection {
+  section: string;
+  previous_section: string | null;
+  status: 'added' | 'updated' | 'removed';
+  passages: OrchPlanChangePassage[];
+}
+
+export interface SummarizeOrchPlanChangesInput {
+  changes: OrchPlanChangeSection[];
+  refresh?: boolean;
+}
+
+export interface OrchPlanChangePoint {
+  kind: 'added' | 'changed' | 'removed';
+  text: string;
+}
+
+export interface OrchPlanChangeSummary {
+  headline: string;
+  points: OrchPlanChangePoint[];
+  omitted_sections: string[];
+  model: string;
+  cached: boolean;
+}
+
+export type OrchPlanChangeSummaryLoad =
+  | { status: 'idle' | 'loading' | 'failed' | 'no_model' }
+  | { status: 'ready'; summary: OrchPlanChangeSummary };
+
 export type OrchAnnotationKind = 'text' | 'pin';
 export type OrchAnnotationStatus = 'open' | 'sent' | 'resolved';
 

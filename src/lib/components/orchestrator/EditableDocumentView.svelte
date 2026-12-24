@@ -386,6 +386,8 @@
               currentMarkdown={draft}
               previousMarkdown={compareRevision.content ?? ''}
               revisionVersion={artifact.version ?? 1}
+              previousVersionNumber={compareRevision.version}
+              artifactId={artifact.id}
               initialComparing={true}
             />
           {:else}

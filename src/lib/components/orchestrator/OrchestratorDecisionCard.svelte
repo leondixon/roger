@@ -1601,6 +1601,8 @@
           previousMarkdown={previousPlanMarkdown}
           {docDiff}
           revisionVersion={displayPlanVersion}
+          previousVersionNumber={planRevision?.previousVersion ?? null}
+          artifactId={primaryPlanArtifact?.id ?? null}
           questions={planQuestions}
           {questionSectionMap}
           initialScrollSectionId={pendingScrollSectionId}
