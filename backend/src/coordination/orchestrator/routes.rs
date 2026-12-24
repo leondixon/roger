@@ -9,8 +9,9 @@ use super::bus::{
     resolve_orchestrator_sub_agent_and_model,
 };
 use super::runner::{
-    continue_task_turn, ensure_task_worktree, resolve_task_workspace, spawn_resolution_turn,
-    spawn_task_turn_with_attachments, OUTSIDE_WORKTREE_REFUSAL, PROJECT_FOLDER_MISSING,
+    continue_task_turn, drain_queued_messages, ensure_task_worktree, resolve_task_workspace,
+    send_or_queue_task_message, spawn_resolution_turn, spawn_task_turn_with_attachments,
+    OUTSIDE_WORKTREE_REFUSAL, PROJECT_FOLDER_MISSING,
 };
 use super::plan_replies;
 use super::status_refs;
@@ -137,6 +138,14 @@ pub fn orchestrator_router() -> Router<AppState> {
         .route(
             "/api/orchestrator/tasks/{id}/send",
             post(api_send_task_message),
+        )
+        .route(
+            "/api/orchestrator/tasks/{id}/queued-messages/drain",
+            post(api_drain_queued_messages),
+        )
+        .route(
+            "/api/orchestrator/tasks/{id}/queued-messages/{message_id}",
+            patch(api_update_queued_message).delete(api_delete_queued_message),
         )
         .route(
             "/api/orchestrator/tasks/{id}/spawn-followup",
@@ -327,6 +336,12 @@ pub struct SendTaskMessageBody {
     pub content: String,
     #[serde(default)]
     pub attachments: Vec<Attachment>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UpdateQueuedMessageBody {
+    #[serde(default)]
+    pub content: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -795,6 +810,7 @@ pub async fn cancel_task_impl(state: &AppState, id: &str) -> Result<Option<super
     };
     state.orchestrator.stop_active_task(id).await;
     state.orchestrator.clear_queued_merge_state(id).await;
+    let _ = store::clear_queued_messages(&state.db, id);
     let updated = store::update_task(
         &state.db,
         id,
@@ -1004,8 +1020,96 @@ async fn api_send_task_message(
     if let Some(refusal) = blockers::refusal(&task) {
         return err_resp(StatusCode::CONFLICT, refusal);
     }
-    match spawn_task_turn_with_attachments(state, id, content, body.attachments).await {
-        Ok(task) => Json(task).into_response(),
+    match send_or_queue_task_message(state, id, content, body.attachments).await {
+        Ok((task, _queued)) => Json(task).into_response(),
+        Err(e) => err_resp(turn_start_error_status(&e), e),
+    }
+}
+
+async fn api_update_queued_message(
+    State(state): State<AppState>,
+    Path((id, message_id)): Path<(String, String)>,
+    Json(body): Json<UpdateQueuedMessageBody>,
+) -> Response {
+    match store::get_task(&state.db, &id) {
+        Ok(Some(_)) => {}
+        Ok(None) => return err_resp(StatusCode::NOT_FOUND, "Task not found"),
+        Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+    let existing = match store::get_queued_message(&state.db, &id, &message_id) {
+        Ok(Some(msg)) => msg,
+        Ok(None) => return err_resp(StatusCode::NOT_FOUND, "Queued message not found"),
+        Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+    let content = body.content.trim().to_string();
+    if content.is_empty() && existing.attachments.is_empty() {
+        return err_resp(StatusCode::BAD_REQUEST, "content or attachments is required");
+    }
+    match store::update_queued_message_content(&state.db, &id, &message_id, &content) {
+        Ok(Some(_)) => {}
+        Ok(None) => return err_resp(StatusCode::NOT_FOUND, "Queued message not found"),
+        Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+    let task = match store::get_task(&state.db, &id) {
+        Ok(Some(t)) => t,
+        Ok(None) => return err_resp(StatusCode::NOT_FOUND, "Task not found"),
+        Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+    state
+        .orchestrator
+        .publish_event(&state, OrchEvent::TaskUpdated { task: task.clone() });
+    Json(task).into_response()
+}
+
+async fn api_delete_queued_message(
+    State(state): State<AppState>,
+    Path((id, message_id)): Path<(String, String)>,
+) -> Response {
+    match store::get_task(&state.db, &id) {
+        Ok(Some(_)) => {}
+        Ok(None) => return err_resp(StatusCode::NOT_FOUND, "Task not found"),
+        Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+    match store::delete_queued_message(&state.db, &id, &message_id) {
+        Ok(true) => {}
+        Ok(false) => return err_resp(StatusCode::NOT_FOUND, "Queued message not found"),
+        Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+    let task = match store::get_task(&state.db, &id) {
+        Ok(Some(t)) => t,
+        Ok(None) => return err_resp(StatusCode::NOT_FOUND, "Task not found"),
+        Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+    state
+        .orchestrator
+        .publish_event(&state, OrchEvent::TaskUpdated { task: task.clone() });
+    Json(task).into_response()
+}
+
+async fn api_drain_queued_messages(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Response {
+    let task = match store::get_task(&state.db, &id) {
+        Ok(Some(t)) => t,
+        Ok(None) => return err_resp(StatusCode::NOT_FOUND, "Task not found"),
+        Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+    if let Some(refusal) = blockers::refusal(&task) {
+        return err_resp(StatusCode::CONFLICT, refusal);
+    }
+    if state.orchestrator.is_task_busy(&id).await {
+        return err_resp(StatusCode::CONFLICT, format!("Task '{id}' is already running"));
+    }
+    if state.orchestrator.is_merge_active(&id).await {
+        return err_resp(
+            StatusCode::CONFLICT,
+            format!("Task '{id}' is already running a merge — try again when it finishes"),
+        );
+    }
+    match drain_queued_messages(state, id).await {
+        Ok(Some(updated)) => Json(updated).into_response(),
+        Ok(None) => Json(task).into_response(),
         Err(e) => err_resp(turn_start_error_status(&e), e),
     }
 }

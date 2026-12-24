@@ -808,6 +808,28 @@ export const api = {
         attachments && attachments.length > 0 ? { content, attachments } : { content }
       )
     }),
+  updateOrchestratorQueuedMessage: (taskId: string, messageId: string, content: string) =>
+    req<OrchTask>(
+      `/api/orchestrator/tasks/${encodeURIComponent(taskId)}/queued-messages/${encodeURIComponent(messageId)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ content })
+      }
+    ),
+  deleteOrchestratorQueuedMessage: (taskId: string, messageId: string) =>
+    req<OrchTask>(
+      `/api/orchestrator/tasks/${encodeURIComponent(taskId)}/queued-messages/${encodeURIComponent(messageId)}`,
+      {
+        method: 'DELETE'
+      }
+    ),
+  drainOrchestratorQueuedMessages: (taskId: string) =>
+    req<OrchTask>(
+      `/api/orchestrator/tasks/${encodeURIComponent(taskId)}/queued-messages/drain`,
+      {
+        method: 'POST'
+      }
+    ),
   spawnOrchestratorFollowupTask: (
     id: string,
     body: {

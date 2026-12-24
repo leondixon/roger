@@ -88,6 +88,7 @@
   import ArtifactActions from './ArtifactActions.svelte';
   import ArtifactVersionTabs from './ArtifactVersionTabs.svelte';
   import OrchestratorFollowupInput from './OrchestratorFollowupInput.svelte';
+  import QueuedMessagesTray from './QueuedMessagesTray.svelte';
   import RepoDomainNetwork from './RepoDomainNetwork.svelte';
   import ShellScriptArtifactView, { type ShellRunState } from './ShellScriptArtifactView.svelte';
   import ImageArtifactView from './ImageArtifactView.svelte';
@@ -413,18 +414,69 @@
     const content = payload ? payload.text : steerDraft.trim();
     const attachments = payload?.attachments ?? [];
     if (!content && attachments.length === 0) return;
+    const prevQueuedIds = new Set((task.queued_messages ?? []).map((m) => m.id));
     steering = true;
     try {
-      await orchestratorStore.sendTaskFollowup(task.id, content, attachments);
+      const updated = await orchestratorStore.sendTaskFollowup(task.id, content, attachments);
       steerDraft = '';
       followupInputRef?.clearExtras();
-      store.showToast(`Sent follow-up to “${task.title}”`, { variant: 'success' });
+      const wasQueued = (updated.queued_messages ?? []).some((m) => !prevQueuedIds.has(m.id));
+      store.showToast(
+        wasQueued ? `Queued follow-up for “${task.title}”` : `Sent follow-up to “${task.title}”`,
+        { variant: 'success' }
+      );
     } catch (err: unknown) {
       store.showErrorToast(err instanceof Error ? err.message : 'Failed to send follow-up', {
         autoFix: false
       });
     } finally {
       steering = false;
+    }
+  }
+
+  async function handleEditQueuedMessage(messageId: string, content: string) {
+    const task = currentTask;
+    if (!task) return;
+    try {
+      await orchestratorStore.updateQueuedMessage(task.id, messageId, content);
+      store.showToast('Updated queued message', { variant: 'success' });
+    } catch (err: unknown) {
+      store.showErrorToast(err instanceof Error ? err.message : 'Failed to update queued message', {
+        autoFix: false
+      });
+      throw err;
+    }
+  }
+
+  async function handleDeleteQueuedMessage(messageId: string) {
+    const task = currentTask;
+    if (!task) return;
+    try {
+      await orchestratorStore.deleteQueuedMessage(task.id, messageId);
+      store.showToast('Cancelled queued message');
+    } catch (err: unknown) {
+      store.showErrorToast(err instanceof Error ? err.message : 'Failed to cancel queued message', {
+        autoFix: false
+      });
+    }
+  }
+
+  async function handleSendQueuedNow() {
+    const task = currentTask;
+    if (!task) return;
+    const count = task.queued_messages?.length ?? 0;
+    try {
+      await orchestratorStore.drainQueuedMessages(task.id);
+      store.showToast(
+        count > 1
+          ? `Sent ${count} queued follow-ups to “${task.title}”`
+          : `Sent queued follow-up to “${task.title}”`,
+        { variant: 'success' }
+      );
+    } catch (err: unknown) {
+      store.showErrorToast(err instanceof Error ? err.message : 'Failed to send queued messages', {
+        autoFix: false
+      });
     }
   }
 
@@ -1791,15 +1843,26 @@
     {#if currentTask}
       <div class="insp-steer-wrap">
         <div class="insp-steer-inner">
+          {#if (currentTask.queued_messages?.length ?? 0) > 0}
+            <QueuedMessagesTray
+              messages={currentTask.queued_messages ?? []}
+              taskStatus={currentTask.status}
+              onEdit={handleEditQueuedMessage}
+              onDelete={handleDeleteQueuedMessage}
+              onSendNow={handleSendQueuedNow}
+            />
+          {/if}
           <OrchestratorFollowupInput
             bind:this={followupInputRef}
             id="insp-steer-input"
             draftKey={`orch-insp:${currentTask.id}`}
             bind:value={steerDraft}
             variant="pill"
-            sendLabel="Send follow-up"
+            sendLabel={currentTask.status === 'running' ? 'Queue follow-up' : 'Send follow-up'}
             ariaLabel={`Follow up on ${currentTask.title}`}
-            placeholder="Steer or follow up on this thread…"
+            placeholder={currentTask.status === 'running'
+              ? 'Queue a follow-up for when this turn finishes…'
+              : 'Steer or follow up on this thread…'}
             disabled={steering}
             busy={steering}
             onSubmit={() => void sendThreadFollowup()}
@@ -2307,6 +2370,9 @@
   }
 
   .insp-steer-inner {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
     width: 100%;
     max-width: 680px;
     margin: 0 auto;

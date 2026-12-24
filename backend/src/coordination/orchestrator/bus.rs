@@ -379,6 +379,14 @@ impl OrchestratorCoordinator {
         (!guard.contains_key(task_id)).then(write)
     }
 
+    pub async fn while_task_busy<T>(&self, task_id: &str, write: impl FnOnce() -> T) -> Option<T> {
+        let guard = self.active_tasks.lock().await;
+        guard
+            .get(task_id)
+            .is_some_and(|e| !e.handed_back)
+            .then(write)
+    }
+
     pub async fn is_current_run(&self, task_id: &str, run_id: &str) -> bool {
         self.active_tasks
             .lock()
