@@ -1091,6 +1091,9 @@ mod tests {
         );
         assert_eq!(preserved, "- First outcome bullet\n- Second outcome bullet");
 
+        let table = "Two left.\n\n| Address | Still to do |\n|---|---|\n| uat.app | Add DNS |";
+        assert_eq!(super::runner::compact_outcome_fallback(table, 400), table);
+
         let tools = crate::mcp::server::orchestrator::task_worker_tools();
         let complete = tools
             .iter()

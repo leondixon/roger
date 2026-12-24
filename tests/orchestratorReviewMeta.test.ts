@@ -18,6 +18,7 @@ import {
   shouldShowCompletedTaskInReviewDeck,
   shouldShowReviewDiffPills
 } from '../src/lib/orchestratorReviewMeta';
+import { renderMarkdown } from '../src/lib/markdown';
 import { isReadOnlyAuditTask } from '../src/lib/orchestratorPlanCard';
 import type {
   Attachment,
@@ -280,6 +281,42 @@ describe('formatReviewOutcome', () => {
     });
     expect(out.bullets).toHaveLength(4);
     expect(out.bullets.every((b) => !b.includes('**'))).toBe(true);
+  });
+
+  const table = [
+    '| Address | Still to do |',
+    '|---|---|',
+    '| uat.app (customer app) | Add **DNS** |',
+    '| uat.api | Update `CORS` |'
+  ].join('\n');
+
+  test('keeps a table as its own block between paragraphs, with every row intact', () => {
+    const out = formatReviewOutcome(`Two addresses left.\n${table}\n\nEverything else is live.`);
+    expect(out.blocks).toEqual([
+      { kind: 'paragraph', runs: [{ text: 'Two addresses left.' }] },
+      { kind: 'table', markdown: table },
+      { kind: 'paragraph', runs: [{ text: 'Everything else is live.' }] }
+    ]);
+
+    const html = renderMarkdown(table);
+    expect(html).toContain('<th scope="col">Still to do</th>');
+    expect(html).toContain('<td>uat.app (customer app)</td><td>Add <strong>DNS</strong></td>');
+    expect(html).toContain('<td>uat.api</td><td>Update <code>CORS</code></td>');
+  });
+
+  test('keeps a table that directly follows bullets or is the whole summary', () => {
+    const afterBullets = formatReviewOutcome(`- One\n- Two\n${table}\n- Three`);
+    expect(afterBullets.blocks.map((b) => b.kind)).toEqual(['list', 'table', 'list']);
+    expect(afterBullets.bullets).toEqual(['One', 'Two', 'Three']);
+
+    expect(formatReviewOutcome(table).blocks).toEqual([{ kind: 'table', markdown: table }]);
+  });
+
+  test('leaves prose containing a pipe as a paragraph', () => {
+    const out = formatReviewOutcome('Accepts a | b as input\nand nothing else.');
+    expect(out.blocks).toEqual([
+      { kind: 'paragraph', runs: [{ text: 'Accepts a | b as input and nothing else.' }] }
+    ]);
   });
 });
 

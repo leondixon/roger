@@ -73,6 +73,7 @@
   } from '../../types';
   import { Badge, Banner, Button, ConfirmBar, Spinner } from '../ui';
   import { writeClipboard } from '../message/clipboard';
+  import MessageMarkdown from '../message/MessageMarkdown.svelte';
   import HoldBar from './HoldBar.svelte';
   import InlineArtifactStage from './InlineArtifactStage.svelte';
   import OrchestratorFollowupInput from './OrchestratorFollowupInput.svelte';
@@ -904,6 +905,8 @@
                 <li class="outcome-item">{@render renderRuns(runs)}</li>
               {/each}
             </ul>
+          {:else if block.kind === 'table'}
+            <MessageMarkdown content={block.markdown} messageId={`review-table:${task.id}:${bIdx}`} />
           {/if}
         {/each}
       {/if}
