@@ -1,4 +1,5 @@
 use super::media_snapshot;
+use super::plan_change_summary::ChangeSummary;
 use super::waits::finished_outcome_sql;
 use super::types::{
     cap_text, coerce_markdown_mermaid_kind, normalize_annotation_kind, normalize_annotation_status, normalize_artifact_kind,
@@ -238,6 +239,14 @@ pub fn init_orchestrator_tables(conn: &Connection) -> Result<(), String> {
             fingerprint TEXT NOT NULL,
             summary_json TEXT NOT NULL,
             updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS orch_plan_change_summaries (
+            artifact_id TEXT NOT NULL REFERENCES orch_artifacts(id) ON DELETE CASCADE,
+            changes_hash TEXT NOT NULL,
+            summary_json TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            PRIMARY KEY(artifact_id, changes_hash)
         );
 
         CREATE TABLE IF NOT EXISTS orch_routing_feedback (
@@ -1612,6 +1621,11 @@ pub fn delete_task(db: &Database, id: &str) -> Result<bool, String> {
             "DELETE FROM orch_artifact_revisions WHERE artifact_id IN (SELECT id FROM orch_artifacts WHERE task_id = ?1)",
             params![id],
         );
+        conn.execute(
+            "DELETE FROM orch_plan_change_summaries WHERE artifact_id IN (SELECT id FROM orch_artifacts WHERE task_id = ?1)",
+            params![id],
+        )
+        .map_err(|e| format!("delete plan change summaries: {e}"))?;
         let _ = conn.execute("DELETE FROM orch_artifacts WHERE task_id = ?1", params![id]);
         let _ = conn.execute(
             "DELETE FROM orch_activity_summaries WHERE task_id = ?1",
@@ -2966,6 +2980,55 @@ pub fn upsert_cached_activity_summary(
                 summary_json = excluded.summary_json,
                 updated_at = excluded.updated_at",
             params![summary.task_id, summary.fingerprint, json_str, now],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    })
+}
+
+pub fn get_plan_change_summary(
+    db: &Database,
+    artifact_id: &str,
+    changes_hash: &str,
+) -> Result<Option<ChangeSummary>, String> {
+    db.with_conn(|conn| {
+        let raw: Option<String> = conn
+            .query_row(
+                "SELECT summary_json FROM orch_plan_change_summaries
+                 WHERE artifact_id = ?1 AND changes_hash = ?2",
+                params![artifact_id, changes_hash],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        raw.map(|json_str| {
+            serde_json::from_str::<ChangeSummary>(&json_str)
+                .map(|summary| ChangeSummary {
+                    cached: true,
+                    ..summary
+                })
+                .map_err(|e| format!("corrupt plan change summary: {e}"))
+        })
+        .transpose()
+    })
+}
+
+pub fn upsert_plan_change_summary(
+    db: &Database,
+    artifact_id: &str,
+    changes_hash: &str,
+    summary: &ChangeSummary,
+) -> Result<(), String> {
+    let json_str = serde_json::to_string(summary).map_err(|e| e.to_string())?;
+    let now = now_rfc3339();
+    db.with_conn(|conn| {
+        conn.execute(
+            "INSERT INTO orch_plan_change_summaries (artifact_id, changes_hash, summary_json, created_at)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(artifact_id, changes_hash) DO UPDATE SET
+                summary_json = excluded.summary_json,
+                created_at = excluded.created_at",
+            params![artifact_id, changes_hash, json_str, now],
         )
         .map_err(|e| e.to_string())?;
         Ok(())

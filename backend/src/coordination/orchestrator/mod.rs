@@ -5,6 +5,7 @@ pub mod bus;
 pub mod decision_chat;
 pub mod fallback;
 pub mod media_snapshot;
+pub mod plan_change_summary;
 pub mod plan_replies;
 pub mod restart_resume;
 pub mod review_jobs;
@@ -44,6 +45,8 @@ mod build_teams_tests;
 mod fallback_tests;
 #[cfg(test)]
 mod lifecycle_tests;
+#[cfg(test)]
+mod plan_change_summary_tests;
 #[cfg(test)]
 mod queued_messages_tests;
 #[cfg(test)]

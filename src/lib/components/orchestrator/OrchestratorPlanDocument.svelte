@@ -1,18 +1,28 @@
 <script lang="ts">
-  import { untrack, type Snippet } from 'svelte';
-  import { ArrowRight, Columns2, ListFilter } from 'lucide-svelte';
+  import { tick, untrack, type Snippet } from 'svelte';
+  import { ArrowRight, Columns2, ListFilter, Sparkles } from 'lucide-svelte';
+  import { api, ApiError } from '../../api';
   import { UNANCHORED_SECTION_ID } from '../../orchestratorPlanCard';
-  import { diffPlanDocuments, type PlanDocumentDiff } from '../../orchestratorPlanDiff';
+  import {
+    buildPlanChangePayload,
+    diffPlanDocuments,
+    type PlanDocumentDiff
+  } from '../../orchestratorPlanDiff';
   import {
     clearPaneQuotedHighlightRanges,
     createRangeFromOffsets,
     resolveTextOffsetInText,
     setPaneQuotedHighlightRanges
   } from '../../quotedHighlights';
-  import type { OrchDecisionQuestion, OrchPlanQuote } from '../../types';
+  import type {
+    OrchDecisionQuestion,
+    OrchPlanChangeSummaryLoad,
+    OrchPlanQuote
+  } from '../../types';
   import MessageMarkdown from '../message/MessageMarkdown.svelte';
   import IssueLinkedText from '../IssueLinkedText.svelte';
   import { stripStatusRefs } from '../../markdownInline';
+  import PlanChangeSummary from './PlanChangeSummary.svelte';
 
   interface Props {
     decisionId: string;
@@ -21,6 +31,8 @@
     previousMarkdown?: string | null;
     docDiff?: PlanDocumentDiff | null;
     revisionVersion?: number;
+    previousVersionNumber?: number | null;
+    artifactId?: string | null;
     initialComparing?: boolean;
     questions?: readonly OrchDecisionQuestion[];
     questionSectionMap?: Record<string, string>;
@@ -40,6 +52,8 @@
     previousMarkdown = null,
     docDiff: providedDocDiff = null,
     revisionVersion = 1,
+    previousVersionNumber = null,
+    artifactId = null,
     initialComparing = false,
     questions = [],
     questionSectionMap = {},
@@ -56,20 +70,30 @@
   let filterChoice = $state<boolean | null>(null);
   let pulsedSectionId = $state<string | null>(null);
   let pulseTimer: ReturnType<typeof setTimeout> | null = null;
+  let summaryOpen = $state(false);
+  let summaryLoad = $state<OrchPlanChangeSummaryLoad>({ status: 'idle' });
+  let summaryRequest = 0;
 
   const docDiff = $derived(
     providedDocDiff ?? diffPlanDocuments(previousMarkdown, currentMarkdown, { headerTitle })
   );
-  const previousVersion = $derived(Math.max(1, revisionVersion - 1));
+  const previousVersion = $derived(previousVersionNumber ?? Math.max(1, revisionVersion - 1));
   const hasPreviousVersion = $derived(
     revisionVersion >= 2 &&
       (Boolean(previousMarkdown && previousMarkdown.trim().length > 0) || docDiff.hasDiff)
   );
-  const showCompare = $derived(comparing && hasPreviousVersion);
+  const canSummarize = $derived(
+    Boolean(artifactId) && hasPreviousVersion && docDiff.summary.changedSections > 0
+  );
+  const showSummary = $derived(summaryOpen && canSummarize);
+  const showCompare = $derived(comparing && hasPreviousVersion && !showSummary);
   // On by default, except when nothing differs: filtering would then hide the whole Plan.
   const showChangesOnly = $derived(
     hasPreviousVersion && (filterChoice ?? docDiff.summary.changedSections > 0)
   );
+  const filterActive = $derived(showChangesOnly && !showSummary);
+  const planChanges = $derived(buildPlanChangePayload(docDiff));
+  const summaryKey = $derived(`${decisionId}:${revisionVersion}:${JSON.stringify(planChanges)}`);
   const visibleSections = $derived(
     showChangesOnly ? docDiff.sections.filter((s) => s.status !== 'unchanged') : docDiff.sections
   );
@@ -112,6 +136,17 @@
     });
   });
 
+  let lastSummaryKey: string | null = null;
+  $effect(() => {
+    if (summaryKey === lastSummaryKey) return;
+    lastSummaryKey = summaryKey;
+    untrack(() => {
+      summaryRequest += 1;
+      summaryOpen = false;
+      summaryLoad = { status: 'idle' };
+    });
+  });
+
   $effect(() => {
     onCompareChange?.(showCompare);
   });
@@ -127,7 +162,7 @@
     const targetId = initialScrollSectionId;
     if (!targetId) return;
     untrack(() => {
-      scrollToSection(targetId, true);
+      void scrollToSection(targetId, true);
       onInitialScrollHandled?.();
     });
   });
@@ -163,7 +198,7 @@
   $effect(() => {
     const root = rootEl;
     const quotes = highlightQuotes;
-    if (!root || quotes.length === 0) return;
+    if (!root || quotes.length === 0 || showSummary) return;
     let frame = 0;
     const schedule = () => {
       cancelAnimationFrame(frame);
@@ -182,10 +217,43 @@
     };
   });
 
-  export function scrollToSection(sectionId: string, pulse = false) {
+  function pressShowChanges() {
+    filterChoice = showSummary ? true : !showChangesOnly;
+    summaryOpen = false;
+  }
+
+  function pressCompare() {
+    comparing = showSummary ? true : !comparing;
+    summaryOpen = false;
+  }
+
+  function toggleSummary() {
+    summaryOpen = !showSummary;
+    if (summaryOpen && summaryLoad.status !== 'ready') void loadSummary();
+  }
+
+  async function loadSummary() {
+    if (!artifactId || summaryLoad.status === 'loading') return;
+    const request = ++summaryRequest;
+    summaryLoad = { status: 'loading' };
+    try {
+      const summary = await api.summarizeOrchestratorPlanChanges(artifactId, {
+        changes: planChanges
+      });
+      if (request === summaryRequest) summaryLoad = { status: 'ready', summary };
+    } catch (err: unknown) {
+      if (request !== summaryRequest) return;
+      const noModel = err instanceof ApiError && err.data?.code === 'no_model';
+      summaryLoad = { status: noModel ? 'no_model' : 'failed' };
+    }
+  }
+
+  export async function scrollToSection(sectionId: string, pulse = false) {
     if (!rootEl) return;
+    summaryOpen = false;
     // A jump to a section the filter hides must still land on it.
     if (!visibleSections.some((s) => s.id === sectionId)) filterChoice = false;
+    await tick();
     requestAnimationFrame(() => {
       if (!rootEl) return;
       const el = rootEl.querySelector<HTMLElement>(`[data-plan-section="${sectionId}"]`);
@@ -214,12 +282,24 @@
       </div>
 
       <div class="rev-strip-actions">
+        {#if canSummarize}
+          <button
+            type="button"
+            class="compare-toggle-btn"
+            class:active={showSummary}
+            aria-pressed={showSummary}
+            onclick={toggleSummary}
+          >
+            <Sparkles size={13} aria-hidden="true" />
+            <span>AI Summary</span>
+          </button>
+        {/if}
         <button
           type="button"
           class="compare-toggle-btn"
-          class:active={showChangesOnly}
-          aria-pressed={showChangesOnly}
-          onclick={() => (filterChoice = !showChangesOnly)}
+          class:active={filterActive}
+          aria-pressed={filterActive}
+          onclick={pressShowChanges}
         >
           <ListFilter size={13} aria-hidden="true" />
           <span>Show changes</span>
@@ -229,7 +309,7 @@
           class="compare-toggle-btn"
           class:active={showCompare}
           aria-pressed={showCompare}
-          onclick={() => (comparing = !comparing)}
+          onclick={pressCompare}
         >
           <Columns2 size={13} aria-hidden="true" />
           <span>{showCompare ? 'Hide comparison' : `Compare with v${previousVersion}`}</span>
@@ -240,7 +320,14 @@
 
   {@render intro?.()}
 
-  {#if showChangesOnly && visibleSections.length === 0}
+  {#if showSummary}
+    <PlanChangeSummary
+      load={summaryLoad}
+      changes={planChanges}
+      {previousVersion}
+      onRetry={() => void loadSummary()}
+    />
+  {:else if showChangesOnly && visibleSections.length === 0}
     <p class="changes-note" role="status">No changes since v{previousVersion}.</p>
   {:else if showCompare}
     <div class="compare-grid" role="region" aria-label={`Side-by-side comparison of v${previousVersion} and v${revisionVersion}`}>

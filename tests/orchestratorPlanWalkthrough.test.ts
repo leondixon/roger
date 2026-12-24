@@ -13,6 +13,7 @@ import {
   UNANCHORED_SECTION_ID
 } from '../src/lib/orchestratorPlanCard';
 import {
+  buildPlanChangePayload,
   diffPlanDocuments,
   diffWords,
   findPlanRevisionContext
@@ -640,5 +641,101 @@ describe('orchestratorPlanCard — stepped Plan → Decisions → Approve flow',
         queuedSectionNotesCount: 0
       })
     ).toBe(false);
+  });
+});
+
+describe('orchestratorPlanDiff — change summary payload', () => {
+  const v1 = [
+    '## Overview',
+    'Untouched overview.',
+    '',
+    '## Icons',
+    '- Keep the toolbar glyphs.',
+    '- Replace all 32 icons on a 20x20 grid.',
+    '- Drop the legacy sprite sheet entirely.',
+    '',
+    '## Links',
+    'Download links point at the release bucket for every platform build.',
+    '',
+    '## Old Section',
+    'Legacy cleanup step.'
+  ].join('\n');
+  const v2 = [
+    '## Overview',
+    'Untouched overview.',
+    '',
+    '## Icons',
+    '- Keep the toolbar glyphs.',
+    '- Replace only 9 icons on a 16x16 grid.',
+    '',
+    '## Download links',
+    'Download links point at the release bucket for every platform build.',
+    '',
+    '## Rollout',
+    'Ship behind a flag.'
+  ].join('\n');
+
+  test('maps added, removed, modified and renamed sections', () => {
+    expect(buildPlanChangePayload(diffPlanDocuments(v1, v2))).toEqual([
+      {
+        section: 'Icons',
+        previous_section: null,
+        status: 'updated',
+        passages: [
+          {
+            kind: 'changed',
+            before: '- Replace all 32 icons on a 20x20 grid.',
+            after: '- Replace only 9 icons on a 16x16 grid.'
+          },
+          { kind: 'removed', before: '- Drop the legacy sprite sheet entirely.', after: null }
+        ]
+      },
+      { section: 'Download links', previous_section: 'Links', status: 'updated', passages: [] },
+      {
+        section: 'Rollout',
+        previous_section: null,
+        status: 'added',
+        passages: [{ kind: 'added', before: null, after: 'Ship behind a flag.' }]
+      },
+      {
+        section: 'Old Section',
+        previous_section: null,
+        status: 'removed',
+        passages: [{ kind: 'removed', before: 'Legacy cleanup step.', after: null }]
+      }
+    ]);
+  });
+
+  test('never includes unchanged text', () => {
+    const payload = JSON.stringify(buildPlanChangePayload(diffPlanDocuments(v1, v2)));
+    expect(payload).not.toContain('Untouched overview');
+    expect(payload).not.toContain('Keep the toolbar glyphs');
+    expect(payload).not.toContain('release bucket');
+  });
+
+  test('is empty for identical documents', () => {
+    expect(buildPlanChangePayload(diffPlanDocuments(v1, v1))).toEqual([]);
+  });
+
+  test('reports the real previous version when an unanswered draft is skipped', () => {
+    const drafts = [1, 2, 3].map((n) =>
+      makeArtifact({
+        id: `spec_v${n}`,
+        decision_id: `dec_${n}`,
+        content: `## Overview\nDraft ${n}`,
+        created_at: `2026-12-20T10:0${n}:00Z`
+      })
+    );
+    const decisions: Array<Pick<OrchDecision, 'id' | 'kind' | 'status'>> = [
+      { id: 'dec_1', kind: 'plan', status: 'resolved' },
+      { id: 'dec_2', kind: 'plan', status: 'pending' },
+      { id: 'dec_3', kind: 'plan', status: 'pending' }
+    ];
+
+    const revision = findPlanRevisionContext(drafts, drafts[2], decisions);
+    expect(revision.version).toBe(3);
+    expect(revision.previous?.id).toBe('spec_v1');
+    expect(revision.previousVersion).toBe(1);
+    expect(findPlanRevisionContext([drafts[0]], drafts[0], decisions).previousVersion).toBeNull();
   });
 });

@@ -143,6 +143,10 @@ pub struct OrchestratorCoordinator {
     summary_locks: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>,
     plan_reply_locks: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>,
     plan_reply_turns: Arc<Mutex<HashMap<String, PlanReplyTurn>>>,
+    plan_change_summary_locks: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>,
+    #[cfg(test)]
+    pub(crate) plan_change_summary_test_hook:
+        Arc<std::sync::Mutex<Option<PlanChangeSummaryTestHook>>>,
     #[cfg(test)]
     pub(crate) plan_split_test_hook: Arc<std::sync::Mutex<Option<PlanSplitTestHook>>>,
     pub(crate) summary_scheduler: Arc<Mutex<HashMap<String, TaskSummaryScheduleState>>>,
@@ -167,6 +171,10 @@ impl Drop for StartupRecoveryGuard {
 
 #[cfg(test)]
 pub(crate) type PlanSplitTestHook = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
+
+#[cfg(test)]
+pub(crate) type PlanChangeSummaryTestHook =
+    Arc<dyn Fn(&str) -> Result<String, String> + Send + Sync>;
 
 #[cfg(test)]
 pub(crate) type ReviewTestHook = Arc<dyn Fn(&str) -> Result<String, String> + Send + Sync>;
@@ -195,6 +203,9 @@ impl OrchestratorCoordinator {
             summary_locks: Arc::new(Mutex::new(HashMap::new())),
             plan_reply_locks: Arc::new(Mutex::new(HashMap::new())),
             plan_reply_turns: Arc::new(Mutex::new(HashMap::new())),
+            plan_change_summary_locks: Arc::new(Mutex::new(HashMap::new())),
+            #[cfg(test)]
+            plan_change_summary_test_hook: Arc::new(std::sync::Mutex::new(None)),
             #[cfg(test)]
             plan_split_test_hook: Arc::new(std::sync::Mutex::new(None)),
             summary_scheduler: Arc::new(Mutex::new(HashMap::new())),
@@ -495,6 +506,14 @@ impl OrchestratorCoordinator {
         let mut guard = self.summary_locks.lock().await;
         guard
             .entry(task_id.to_string())
+            .or_insert_with(|| Arc::new(Mutex::new(())))
+            .clone()
+    }
+
+    pub async fn plan_change_summary_lock_for(&self, artifact_id: &str) -> Arc<Mutex<()>> {
+        let mut guard = self.plan_change_summary_locks.lock().await;
+        guard
+            .entry(artifact_id.to_string())
             .or_insert_with(|| Arc::new(Mutex::new(())))
             .clone()
     }
