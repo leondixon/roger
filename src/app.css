@@ -63,6 +63,13 @@
   --quoted-highlight-underline: rgba(217, 155, 82, 0.78);
 
   /* Status */
+  --ticket-triage: #e3b341;
+  --ticket-backlog: #8b9099;
+  --ticket-todo: #c3c8d0;
+  --ticket-in_progress: #58a6ff;
+  --ticket-in_review: #b392f0;
+  --ticket-done: #3fb950;
+  --ticket-cancelled: #8b9099;
   --success: #3fb950;
   --success-soft: rgba(63, 185, 80, 0.14);
   --success-border: rgba(63, 185, 80, 0.36);
@@ -189,6 +196,13 @@
   --brand-gemini-gradient: linear-gradient(90deg, #1a73e8 0%, #5b5ce6 55%, #8b5cf6 100%);
   --brand-grok-text: #7e22ce;
 
+  --ticket-triage: #8a5a00;
+  --ticket-backlog: #5f646c;
+  --ticket-todo: #3f434a;
+  --ticket-in_progress: #0b5cad;
+  --ticket-in_review: #6b3fc0;
+  --ticket-done: #1a7330;
+  --ticket-cancelled: #5f646c;
   --success: #1a7330;
   --success-soft: rgba(26, 115, 48, 0.1);
   --success-border: rgba(26, 115, 48, 0.3);
