@@ -58,6 +58,7 @@
     describeMergePill,
     formatThreadAge,
     hasSidePaneRoom,
+    isComputePausedTask,
     isThreadStepSection,
     loadCollapsedThreadSections,
     saveCollapsedThreadSections,
@@ -841,6 +842,9 @@
     if (isWaitingOnSubthreads(task)) {
       return `${name} — Waiting for its sub-threads · ${shiftHint}`;
     }
+    if (isComputePausedTask(task)) {
+      return `${name} — ${task.queue_reason || 'Paused for compute — will resume automatically'} · ${shiftHint}`;
+    }
     if (task.status === 'queued' && task.queue_reason) {
       return `${name} — ${task.queue_reason} · ${shiftHint}`;
     }
@@ -1111,12 +1115,15 @@
 
   async function startQueuedNow(task: OrchTask) {
     if (busyTaskId) return;
+    const resumed = isComputePausedTask(task);
     busyTaskId = task.id;
     try {
       await api.startQueuedTaskNow(task.id);
       await orchestratorStore.refresh();
       void computeStore.refresh();
-      store.showToast(`Started “${task.title}”`, { variant: 'success' });
+      store.showToast(`${resumed ? 'Resumed' : 'Started'} “${task.title}”`, {
+        variant: 'success'
+      });
     } catch (e: unknown) {
       store.showErrorToast(e instanceof Error ? e.message : 'Failed to start queued thread', {
         autoFix: false
@@ -1904,10 +1911,15 @@
       <ComputeStrip
         snapshot={computeStore.snapshot}
         styleMode={perfStripStyle}
+        autoPauseEnabled={store.settings.compute_auto_pause_enabled ?? true}
         autopilot={Boolean(store.settings.ticket_manager_autopilot)}
         onToggleQueuePaused={() =>
           void store.patchSettings({
             compute_queue_paused: !store.settings.compute_queue_paused
+          })}
+        onToggleAutoPause={() =>
+          void store.patchSettings({
+            compute_auto_pause_enabled: !(store.settings.compute_auto_pause_enabled ?? true)
           })}
         onToggleAutopilot={() =>
           void store.patchSettings({
@@ -2089,6 +2101,7 @@
                     {@const needsCard = isThreadStepSection(group)}
                     {@const blocked = group === 'blocked'}
                     {@const isQueued = group === 'queued'}
+                    {@const computePaused = isComputePausedTask(task)}
                     {@const cardKey = cardKeyByTaskId[task.id] ?? null}
                     {@const crewIdentity = crewIdentities[task.id]}
                     {@const canHoverBoard = isHoverTrackableTask(task)}
@@ -2162,13 +2175,17 @@
                         <span class="dock-row-text">
                           <span class="dock-row-title">
                             {#if isAutoFixTask(task)}<Badge size="xs" tone="accent">Auto-fix</Badge>{/if}
+                            {#if computePaused}<Badge size="xs" tone="warning">Paused · Compute</Badge>{/if}
                             {@render ticketTitle(task)}
                           </span>
                           {#if blocked}
                             <span class="dock-row-detail">{blockedRowDetail(task)}</span>
-                          {:else if isQueued && task.queue_reason}
-                            <span class="dock-row-detail" title={task.queue_reason}>
-                              {task.queue_reason}
+                          {:else if isQueued && (task.queue_reason || computePaused)}
+                            <span
+                              class="dock-row-detail"
+                              title={task.queue_reason || 'Paused for compute — will resume automatically'}
+                            >
+                              {task.queue_reason || 'Paused for compute — will resume automatically'}
                             </span>
                           {:else if openSubs.length > 0}
                             <span class="dock-row-model">{describeGroupProgress(task, openSubs)}</span>
@@ -2211,11 +2228,16 @@
                           type="button"
                           class="dock-resume-pill"
                           disabled={busy}
-                          title="Start queued thread now"
+                          title={computePaused
+                            ? 'Resume now (override compute pause for this turn)'
+                            : 'Start queued thread now'}
+                          aria-label={computePaused
+                            ? 'Resume now (override compute pause for this turn)'
+                            : undefined}
                           onclick={() => void startQueuedNow(task)}
                         >
                           <Play size={8} aria-hidden="true" />
-                          <span>Start now</span>
+                          <span>{computePaused ? 'Resume now' : 'Start now'}</span>
                         </button>
                       {:else if mergePill}
                         <span class="dock-merge-pill" title={mergePill.title}>
@@ -2243,11 +2265,16 @@
                             type="button"
                             class="dock-resume-pill"
                             disabled={busy}
-                            title="Start queued thread now"
+                            title={computePaused
+                              ? 'Resume now (override compute pause for this turn)'
+                              : 'Start queued thread now'}
+                            aria-label={computePaused
+                              ? 'Resume now (override compute pause for this turn)'
+                              : undefined}
                             onclick={() => void startQueuedNow(task)}
                           >
                             <Play size={8} aria-hidden="true" />
-                            <span>Start now</span>
+                            <span>{computePaused ? 'Resume now' : 'Start now'}</span>
                           </button>
                         {:else if canCancelMerge(task)}
                           <button

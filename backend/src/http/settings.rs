@@ -270,6 +270,7 @@ async fn patch_settings(
 
 fn changes_compute_or_ticket(req: &PatchSettingsReq) -> bool {
     req.compute_caps_enabled.is_some()
+        || req.compute_auto_pause_enabled.is_some()
         || req.compute_max_cpu_pct.is_some()
         || req.compute_max_gpu_pct.is_some()
         || req.compute_max_ram_pct.is_some()

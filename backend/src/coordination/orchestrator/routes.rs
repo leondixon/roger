@@ -863,6 +863,7 @@ pub async fn cancel_task_impl(state: &AppState, id: &str) -> Result<Option<super
     state.orchestrator.stop_active_task(id).await;
     state.orchestrator.clear_queued_merge_state(id).await;
     let _ = store::clear_queued_messages(&state.db, id);
+    let _ = store::set_queue_reason(&state.db, id, None);
     let updated = store::update_task(
         &state.db,
         id,
@@ -939,6 +940,9 @@ pub async fn stop_task_impl(
             return Ok(Some((settled.unwrap_or(task), stopped)));
         }
         return Ok(Some((task, stopped)));
+    }
+    if should_pause {
+        let _ = store::set_queue_reason(&state.db, id, None);
     }
     let next_status = if should_pause {
         Some(OrchTaskStatus::Paused)
@@ -1020,7 +1024,9 @@ async fn api_resume_task(
     if let Some(refusal) = blockers::refusal(&task) {
         return err_resp(StatusCode::CONFLICT, refusal);
     }
-    if task.status == OrchTaskStatus::Queued && task.queue_reason.is_some() {
+    if task.status == OrchTaskStatus::Queued
+        && (task.queue_reason.is_some() || task.compute_paused_at.is_some())
+    {
         return match super::ticket_manager::force_start_queued_task(&state, &id).await {
             Ok(updated) => Json(updated).into_response(),
             Err(e) => err_resp(start_now_error_status(&e), e),

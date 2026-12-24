@@ -1226,6 +1226,8 @@ pub(crate) fn resolve_turn_join_error(
     }
 }
 
+pub(super) const COMPUTE_PAUSE_RESUME_PROMPT: &str = "This thread was briefly paused by Roger's compute cap to free system resources. Review your recent progress in this workspace and continue from where you left off.";
+
 pub async fn spawn_task_turn(
     state: AppState,
     task_id: String,
@@ -1867,6 +1869,10 @@ async fn start_turn(
         }
 
         let handed_back = state.orchestrator.has_turn_handed_back(&task.id).await;
+        let compute_pause_reason = state
+            .orchestrator
+            .compute_pause_reason(&task.id, &run_id)
+            .await;
         let finish_outcome = state.orchestrator.finish_active_task(&task.id, &run_id).await;
         run_guard.disarmed = true;
         state.compute.notify_change();
@@ -1874,6 +1880,46 @@ async fn start_turn(
             finish_outcome,
             FinishTaskOutcome::NotActive | FinishTaskOutcome::Superseded
         ) {
+            return;
+        }
+
+        if finish_outcome == FinishTaskOutcome::ComputePaused {
+            let leftovers = state.acp_manager.snapshot_chat_processes(&task.id).await;
+            state
+                .acp_manager
+                .terminate_chat_processes(&task.id, leftovers)
+                .await;
+            if let Ok(Some(current)) = store::get_task(&state.db, &task.id) {
+                if !matches!(
+                    current.status,
+                    OrchTaskStatus::Cancelled
+                        | OrchTaskStatus::Completed
+                        | OrchTaskStatus::Failed
+                        | OrchTaskStatus::Paused
+                ) {
+                    let reason = format!(
+                        "Paused for compute: {}",
+                        compute_pause_reason.unwrap_or_else(|| "High compute load".to_string())
+                    );
+                    let _ = store::hold_prompt(&state.db, &task.id, COMPUTE_PAUSE_RESUME_PROMPT);
+                    let _ = store::set_queue_reason(&state.db, &task.id, Some(&reason));
+                    if let Ok(Some(updated)) = store::update_task(
+                        &state.db,
+                        &task.id,
+                        UpdateOrchTaskParams {
+                            status: Some(OrchTaskStatus::Queued),
+                            current_activity: Some(None),
+                            compute_paused_at: Some(Some(store::now_rfc3339())),
+                            ..Default::default()
+                        },
+                    ) {
+                        state
+                            .orchestrator
+                            .publish_event(&state, OrchEvent::TaskUpdated { task: updated });
+                    }
+                }
+            }
+            state.compute.notify_change();
             return;
         }
 
@@ -2118,6 +2164,7 @@ mod tests {
             latest_summary: String::new(),
             current_activity: None,
             queue_reason: None,
+            compute_paused_at: None,
             error: None,
             suggested_actions: vec![],
             merge_queued: false,

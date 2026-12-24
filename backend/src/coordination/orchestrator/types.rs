@@ -125,6 +125,8 @@ pub struct OrchTask {
     pub block_note: Option<String>,
     #[serde(default)]
     pub queue_reason: Option<String>,
+    #[serde(default)]
+    pub compute_paused_at: Option<String>,
     /// The thread's job was to change code, whether or not a worktree was recorded for it.
     #[serde(default)]
     pub changed_code: bool,

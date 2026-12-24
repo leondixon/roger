@@ -32,7 +32,7 @@
   } from '../../designCanvas';
   import { formatMergeBlockedToast, formatMergeSuccessToast } from '../../mergeRecovery';
   import { parentOf } from '../../orchestratorSubthreads';
-  import { canCancelMerge } from '../../orchestratorThreadsHud';
+  import { canCancelMerge, isComputePausedTask } from '../../orchestratorThreadsHud';
   import {
     formatActivityModelLabel,
     formatRawLogToggleLabel,
@@ -1026,8 +1026,9 @@
         </IconButton>
       {:else if activeMode === 'activity' && currentTask}
         {@const threadStatus = describeThreadStatus(currentTask)}
-        <Badge size="xs" tone={STATUS_BADGE_TONES[threadStatus.tone]}>
-          {threadStatus.label}
+        {@const computePaused = isComputePausedTask(currentTask)}
+        <Badge size="xs" tone={computePaused ? 'warning' : STATUS_BADGE_TONES[threadStatus.tone]}>
+          {computePaused ? 'Paused · Compute' : threadStatus.label}
         </Badge>
         <IconButton
           size="xs"
@@ -1345,8 +1346,27 @@
             {stripStatusRefs(currentTask.current_activity)}
           </Banner>
         {:else if currentTask.status === 'paused' || currentTask.status === 'queued'}
-          <Banner tone="warning" compact title={currentTask.status === 'paused' ? 'Thread paused' : 'Thread idle'}>
-            {stripStatusRefs(currentTask.current_activity || 'This thread is paused and not currently running.')}
+          {@const computePaused = isComputePausedTask(currentTask)}
+          {@const computeQueued =
+            !computePaused && currentTask.status === 'queued' && Boolean(currentTask.queue_reason)}
+          <Banner
+            tone="warning"
+            compact
+            title={computePaused
+              ? 'Paused for compute'
+              : computeQueued
+                ? 'Queued for compute'
+                : currentTask.status === 'paused'
+                  ? 'Thread paused'
+                  : 'Thread idle'}
+          >
+            {#if computePaused}
+              {currentTask.queue_reason || 'Paused automatically while compute is above cap. Will resume once headroom returns.'}
+            {:else if computeQueued}
+              {currentTask.queue_reason}
+            {:else}
+              {stripStatusRefs(currentTask.current_activity || 'This thread is paused and not currently running.')}
+            {/if}
             {#snippet actions()}
               <Button
                 size="xs"
@@ -1355,7 +1375,15 @@
                 onclick={() => void resumeCurrentTask()}
               >
                 <Play size={11} aria-hidden="true" />
-                <span>{resumingTask ? 'Resuming…' : 'Resume thread'}</span>
+                <span>
+                  {resumingTask
+                    ? 'Resuming…'
+                    : computePaused
+                      ? 'Resume now'
+                      : computeQueued
+                        ? 'Start now'
+                        : 'Resume thread'}
+                </span>
               </Button>
             {/snippet}
           </Banner>

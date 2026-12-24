@@ -175,6 +175,12 @@ export function describeMergePill(
   };
 }
 
+export function isComputePausedTask(
+  task: Pick<OrchTask, 'status' | 'compute_paused_at'>
+): boolean {
+  return task.status === 'queued' && Boolean(task.compute_paused_at);
+}
+
 /**
  * Classify a task into its Orchestrator Threads HUD status group.
  */
@@ -196,7 +202,7 @@ export function classifyThreadGroup(
   ) {
     return 'attention';
   }
-  if (task.status === 'queued' && Boolean(task.queue_reason)) {
+  if (task.status === 'queued' && (Boolean(task.queue_reason) || Boolean(task.compute_paused_at))) {
     return 'queued';
   }
   if (

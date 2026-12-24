@@ -22,6 +22,7 @@ import {
   describeMergePill,
   formatThreadAge,
   hasSidePaneRoom,
+  isComputePausedTask,
   selectRecentEndedThreads,
   selectThreadsHudState,
   shouldAnchorOrchestratorToast
@@ -86,6 +87,35 @@ describe('classifyThreadGroup', () => {
     expect(classifyThreadGroup(makeTask('c', 'completed'))).toBe('completed');
     expect(classifyThreadGroup(makeTask('f', 'failed'))).toBe('ended');
     expect(classifyThreadGroup(makeTask('x', 'cancelled'))).toBe('ended');
+  });
+
+  test('identifies and classifies compute-paused queued tasks into queued', () => {
+    const computePaused = makeTask('cp1', 'queued', 0, {
+      compute_paused_at: '2026-12-24T10:00:00Z',
+      queue_reason: 'Paused for compute: RAM 91% >= 85% cap'
+    });
+    const computePausedNoReason = makeTask('cp2', 'queued', 0, {
+      compute_paused_at: '2026-12-24T10:00:00Z'
+    });
+    const capQueued = makeTask('cq', 'queued', 0, {
+      queue_reason: 'RAM 89% >= 85% cap'
+    });
+    const idleQueued = makeTask('iq', 'queued');
+    const manuallyPaused = makeTask('mp', 'paused', 0, {
+      compute_paused_at: '2026-12-24T10:00:00Z'
+    });
+
+    expect(isComputePausedTask(computePaused)).toBe(true);
+    expect(isComputePausedTask(computePausedNoReason)).toBe(true);
+    expect(isComputePausedTask(capQueued)).toBe(false);
+    expect(isComputePausedTask(idleQueued)).toBe(false);
+    expect(isComputePausedTask(manuallyPaused)).toBe(false);
+
+    expect(classifyThreadGroup(computePaused)).toBe('queued');
+    expect(classifyThreadGroup(computePausedNoReason)).toBe('queued');
+    expect(classifyThreadGroup(capQueued)).toBe('queued');
+    expect(classifyThreadGroup(idleQueued)).toBe('paused');
+    expect(classifyThreadGroup(manuallyPaused)).toBe('paused');
   });
 
   test('keeps testing and shipping in working, even beside the early Review Card', () => {

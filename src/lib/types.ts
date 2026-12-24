@@ -150,6 +150,7 @@ export interface OrchTask {
   blocked_by?: OrchTaskBlocker[];
   block_note?: string | null;
   queue_reason?: string | null;
+  compute_paused_at?: string | null;
   /** The thread's job was to change code, whether or not a worktree was recorded for it. */
   changed_code?: boolean;
   parent_task_id?: string | null;
@@ -856,6 +857,7 @@ export interface ComputeSnapshot {
   ram_total_gb: number;
   active_tasks: number;
   queued_tasks: number;
+  auto_paused_tasks?: number;
   max_cpu_pct: number;
   max_gpu_pct: number;
   max_ram_pct: number;
@@ -956,6 +958,7 @@ export interface AppSettings {
   /** RFC3339 once first-run setup is done, otherwise empty. */
   onboarding_completed_at: string;
   compute_caps_enabled?: boolean;
+  compute_auto_pause_enabled?: boolean;
   compute_max_cpu_pct?: number;
   compute_max_gpu_pct?: number;
   compute_max_ram_pct?: number;
