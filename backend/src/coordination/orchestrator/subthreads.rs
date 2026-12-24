@@ -12,6 +12,7 @@ use super::runner::{
 };
 use super::settle::{close_task, has_unmerged_changes};
 use super::store::{self, CreateOrchDecisionParams, CreateOrchTaskParams, UpdateOrchTaskParams};
+use super::ticket_manager::start_new_thread;
 use super::types::{
     compact_single_line, OrchDecision, OrchDecisionOption, OrchEvent, OrchTask, OrchTaskStatus,
 };
@@ -246,21 +247,34 @@ async fn start_subthread(
     task: OrchTask,
     prompt: String,
 ) -> Result<OrchTask, String> {
-    let error = match spawn_task_turn(state.clone(), task.id.clone(), prompt).await {
-        Ok(running) => return Ok(running),
-        Err(e) => e,
+    let started = if build_teams::is_writer(&task) {
+        spawn_task_turn(state.clone(), task.id.clone(), prompt).await
+    } else {
+        start_new_thread(state, &task.id, prompt, Vec::new()).await
     };
+    match started {
+        Ok(started) => Ok(started),
+        Err(e) => Ok(fail_unstarted(state, &task.id, e)?.unwrap_or(task)),
+    }
+}
+
+pub(super) fn fail_unstarted(
+    state: &AppState,
+    task_id: &str,
+    error: String,
+) -> Result<Option<OrchTask>, String> {
     let failed = store::update_task(
         &state.db,
-        &task.id,
+        task_id,
         UpdateOrchTaskParams {
             status: Some(OrchTaskStatus::Failed),
             error: Some(Some(error)),
             ..Default::default()
         },
-    )?
-    .unwrap_or(task);
-    publish_task(state, failed.clone());
+    )?;
+    if let Some(ref task) = failed {
+        publish_task(state, task.clone());
+    }
     Ok(failed)
 }
 

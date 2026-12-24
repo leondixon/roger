@@ -15,7 +15,7 @@ use crate::models::{Attachment, ToolCallRecord};
 use crate::workspace::git_diff::MergeBlockerInfo;
 use chrono::{SecondsFormat, Utc};
 use rusqlite::{params, Connection, OptionalExtension, Row};
-use serde::{de::DeserializeOwned, Deserialize};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use uuid::Uuid;
@@ -435,7 +435,7 @@ pub fn init_orchestrator_tables(conn: &Connection) -> Result<(), String> {
         .map_err(|e| format!("migrate orch_tasks.auto_resume_count: {e}"))?;
     }
 
-    for column in ["block_note", "held_prompt", "queue_reason"] {
+    for column in ["block_note", "held_prompt", "queue_reason", "queued_start"] {
         if !task_cols.iter().any(|c| c == column) {
             conn.execute(&format!("ALTER TABLE orch_tasks ADD COLUMN {column} TEXT"), [])
                 .map_err(|e| format!("migrate orch_tasks.{column}: {e}"))?;
@@ -1032,11 +1032,61 @@ pub fn set_queue_reason(db: &Database, task_id: &str, reason: Option<&str>) -> R
     let now = now_rfc3339();
     db.with_conn(|conn| {
         conn.execute(
-            "UPDATE orch_tasks SET queue_reason = ?1, updated_at = ?2 WHERE id = ?3",
+            "UPDATE orch_tasks SET queue_reason = ?1, updated_at = ?2, queued_start = CASE WHEN ?1 IS NULL THEN NULL ELSE queued_start END WHERE id = ?3",
             params![cleaned, now, task_id],
         )
         .map_err(|e| e.to_string())?;
         Ok(())
+    })
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct QueuedStart {
+    pub attachments: Vec<Attachment>,
+    pub restart_resume: bool,
+}
+
+pub fn set_queued_start(db: &Database, task_id: &str, start: &QueuedStart) -> Result<(), String> {
+    let json = serde_json::to_string(start).map_err(|e| e.to_string())?;
+    db.with_conn(|conn| {
+        conn.execute(
+            "UPDATE orch_tasks SET queued_start = ?2 WHERE id = ?1",
+            params![task_id, json],
+        )
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+    })
+}
+
+pub fn queued_start(db: &Database, task_id: &str) -> Result<Option<QueuedStart>, String> {
+    let json: Option<String> = db.with_conn(|conn| {
+        conn.query_row(
+            "SELECT queued_start FROM orch_tasks WHERE id = ?1",
+            params![task_id],
+            |r| r.get(0),
+        )
+        .optional()
+        .map(Option::flatten)
+        .map_err(|e| e.to_string())
+    })?;
+    json.map(|raw| {
+        serde_json::from_str(&raw)
+            .map_err(|e| format!("unreadable queued start of {task_id}: {e}"))
+    })
+    .transpose()
+}
+
+pub fn list_queued_start_ids(db: &Database) -> Result<Vec<String>, String> {
+    db.with_conn(|conn| {
+        let mut stmt = conn
+            .prepare("SELECT id FROM orch_tasks WHERE status = 'queued' AND queued_start IS NOT NULL")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| r.get(0))
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+        Ok(rows)
     })
 }
 
@@ -1416,7 +1466,7 @@ pub fn update_task(
     db.with_conn(|conn| {
         conn.execute(
             "UPDATE orch_tasks
-             SET status = ?1, agent_id = ?2, model = ?3, task_class = ?4, model_tier = ?5, latest_summary = ?6, current_activity = ?7, error = ?8, branch = ?9, base_branch = ?10, worktree_path = ?11, suggested_actions_json = ?12, merge_queued = ?13, merge_queued_strategy = ?14, merge_in_progress = ?15, merged_at = ?16, acknowledged_at = ?17, merge_push_error = ?18, updated_at = ?19, pre_merge_status = COALESCE(?21, pre_merge_status), auto_resumed_at = ?22, auto_resume_count = ?23, merge_blocker_json = ?24, conflict_resolution_json = ?25, preferred_agent_id = ?26, preferred_model = ?27
+             SET status = ?1, agent_id = ?2, model = ?3, task_class = ?4, model_tier = ?5, latest_summary = ?6, current_activity = ?7, error = ?8, branch = ?9, base_branch = ?10, worktree_path = ?11, suggested_actions_json = ?12, merge_queued = ?13, merge_queued_strategy = ?14, merge_in_progress = ?15, merged_at = ?16, acknowledged_at = ?17, merge_push_error = ?18, updated_at = ?19, pre_merge_status = COALESCE(?21, pre_merge_status), auto_resumed_at = ?22, auto_resume_count = ?23, merge_blocker_json = ?24, conflict_resolution_json = ?25, preferred_agent_id = ?26, preferred_model = ?27, queued_start = CASE WHEN ?1 = 'cancelled' THEN NULL ELSE queued_start END
              WHERE id = ?20",
             params![
                 task.status.as_str(),
@@ -1495,7 +1545,7 @@ pub fn held_prompt(db: &Database, id: &str) -> Result<Option<String>, String> {
 pub fn clear_hold(db: &Database, id: &str) -> Result<(), String> {
     db.with_conn(|conn| {
         conn.execute(
-            "UPDATE orch_tasks SET block_note = NULL, held_prompt = NULL WHERE id = ?1",
+            "UPDATE orch_tasks SET block_note = NULL, held_prompt = NULL, queued_start = NULL WHERE id = ?1",
             params![id],
         )
         .map(|_| ())

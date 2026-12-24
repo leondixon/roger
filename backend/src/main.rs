@@ -476,7 +476,12 @@ async fn serve(auth_token: Arc<String>) {
             compute_state
                 .events
                 .publish(http::ws::ServerEvent::ComputeStatsUpdated(snap));
-            if should_tick {
+            let released = has_queued
+                && crate::coordination::orchestrator::ticket_manager::release_next_cap_queued(
+                    &compute_state,
+                )
+                .await;
+            if should_tick && !released {
                 if has_queued {
                     crate::coordination::orchestrator::ticket_manager::release_next_compute_queued(
                         &compute_state,

@@ -133,6 +133,7 @@ pub struct OrchestratorCoordinator {
     wakeup_notify: Arc<Notify>,
     pub(super) wakeup_queue: Arc<Mutex<WakeupQueue>>,
     pub(crate) orch_chat_lock: Arc<Mutex<()>>,
+    start_lock: Arc<Mutex<()>>,
     active_tasks: Arc<Mutex<HashMap<String, ActiveTaskEntry>>>,
     active_task_counter: Arc<AtomicUsize>,
     live_transcripts: Arc<Mutex<HashMap<String, LiveTaskTranscript>>>,
@@ -193,6 +194,7 @@ impl OrchestratorCoordinator {
             wakeup_notify: Arc::new(Notify::new()),
             wakeup_queue: Arc::new(Mutex::new(WakeupQueue::default())),
             orch_chat_lock: Arc::new(Mutex::new(())),
+            start_lock: Arc::new(Mutex::new(())),
             active_tasks: Arc::new(Mutex::new(HashMap::new())),
             active_task_counter: Arc::new(AtomicUsize::new(0)),
             live_transcripts: Arc::new(Mutex::new(HashMap::new())),
@@ -300,6 +302,10 @@ impl OrchestratorCoordinator {
         if let Some((task_id, priority)) = refresh_trigger {
             activity_summary::schedule_background_refresh(state, task_id, priority);
         }
+    }
+
+    pub async fn lock_starts(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.start_lock.lock().await
     }
 
     pub async fn register_active_task(&self, task_id: &str) -> (String, oneshot::Receiver<()>) {

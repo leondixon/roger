@@ -36,6 +36,25 @@ pub async fn promote_task_worktree(
     branch: Option<&str>,
     worktree_hint: Option<&str>,
 ) -> Result<PromoteWorktreeResult, String> {
+    let is_cancelled = store::get_task(&state.db, task_id)?.is_some_and(|task| {
+        task.status == OrchTaskStatus::Cancelled
+            && !task
+                .worktree_path
+                .as_deref()
+                .is_some_and(|path| Path::new(path.trim()).is_dir())
+    });
+    if is_cancelled {
+        return Err("Cannot promote a cancelled task to a worktree".to_string());
+    }
+    give_task_worktree(state, task_id, branch, worktree_hint).await
+}
+
+async fn give_task_worktree(
+    state: &AppState,
+    task_id: &str,
+    branch: Option<&str>,
+    worktree_hint: Option<&str>,
+) -> Result<PromoteWorktreeResult, String> {
     let task = store::get_task(&state.db, task_id)?
         .ok_or_else(|| format!("Task '{task_id}' not found"))?;
 
@@ -51,9 +70,6 @@ pub async fn promote_task_worktree(
         });
     }
 
-    if task.status == OrchTaskStatus::Cancelled {
-        return Err("Cannot promote a cancelled task to a worktree".to_string());
-    }
     if state.orchestrator.is_task_active(task_id).await {
         return Err(format!(
             "Task '{task_id}' is currently running — wait for it to finish or stop it before promoting to a worktree"
@@ -247,7 +263,7 @@ pub async fn ensure_task_worktree(state: &AppState, task: &OrchTask) -> Result<O
     if repo_dir.as_os_str().is_empty() || !git_diff::is_git_repo(&repo_dir).await {
         return Ok(None);
     }
-    let promo = promote_task_worktree(state, &task.id, None, None)
+    let promo = give_task_worktree(state, &task.id, None, None)
         .await
         .map_err(|e| format!("{OUTSIDE_WORKTREE_REFUSAL}: {e}"))?;
     Ok(Some(promo.task))
@@ -1061,6 +1077,7 @@ pub(crate) fn build_worker_context_block(task: &OrchTask) -> String {
     lines.push("- `status_get`: Read what any thread or Linear issue is doing right now, by id or part of a thread title. When text in a card mentions another thread or a Linear issue, write it as `[Name](status:<id>)` (a thread id from **Open Threads** or `status_get`, or `[ABC-123](status:ABC-123)` for an issue), which shows a live status; do not write its status in words beside it, because words go stale. Never use it in Slack or Linear posts, where it shows as a raw link.".to_string());
     lines.push("When presenting mockups or visual plans, publish self-contained HTML/CSS/SVG as a `design` (preferred for interactive multi-variant prototypes using `<template data-variant=\"Option A\">...</template>` blocks or a JSON variant bundle) or `mockup` artifact, or a `mermaid` diagram artifact.".to_string());
     lines.push("A mockup of Roger's own UI can be tried against a sandbox; when the user presses Try it live, `window.roger` exists with `api` and `ws` (the clients in src/lib/api.ts and src/lib/ws.ts); `await window.roger.ready` first; use built-in fake data when `window.roger` is undefined; inline all scripts, styles, images and fonts.".to_string());
+    lines.push("Builds and tests share a few slots across all threads. `[roger] Waiting for a build slot` means yours is queued, not stuck: leave it running (in the background if it may take long) instead of cancelling or retrying it.".to_string());
     lines.push("When working on Roger itself, check its UI with `bun run dev --test` in the checkout (starts hidden with demo data); inspect with `bun run dev --test tree`, `--test run steps.mjs` or `--test shot`, and run `--test stop` when done; never launch Electron or `Roger.app` directly, and add `--show` only when the user asks to watch.".to_string());
     lines.push("When a user approves a Decision Card while adding substantial new visual, UX, or design ideas in their guidance (for example, a new animation concept or visual variant), prototype and confirm the new visual idea in this same thread via `task_request_decision` (with an updated `mockup` or visual artifact) before jumping straight into unreviewed code changes — unless they explicitly say to skip prototyping and build immediately.".to_string());
     lines.push("For `mermaid` diagrams rendered in Cards: prefer `flowchart TD` (or `LR` only for <=5 linear stages), max 2 subgraph levels, concise labels (<=5 words; put longer explanations in a companion `spec`/`doc`), and <=16 nodes per diagram.".to_string());
@@ -1468,6 +1485,10 @@ async fn start_turn(
         return Err(format!("Task '{task_id}' is already running"));
     }
     subthreads::detach_if_over(&state.db, &existing)?;
+    let attachments = match store::queued_start(&state.db, &task_id)? {
+        Some(held) => held.attachments.into_iter().chain(attachments).collect(),
+        None => attachments,
+    };
     let effective_prompt = match store::held_prompt(&state.db, &task_id)? {
         Some(held) if effective_prompt == super::routes::DEFAULT_RESUME_PROMPT => held,
         Some(held) => format!("{held}\n\n{effective_prompt}"),

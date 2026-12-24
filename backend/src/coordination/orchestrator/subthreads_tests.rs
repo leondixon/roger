@@ -679,3 +679,69 @@ async fn closing_a_round_releases_what_waited_for_its_subthreads() {
     })
     .await;
 }
+
+fn cap(f: &Fixture, threads: u32) {
+    f.state
+        .db
+        .patch_settings(crate::models::PatchSettingsReq {
+            compute_max_concurrent_tasks: Some(threads),
+            ..Default::default()
+        })
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_queued_sub_thread_keeps_its_parent_waiting() {
+    within_deadline(async {
+        let f = fixture().await;
+        cap(&f, 1);
+        let (parent, subs) = f.round(&["A", "B"]).await;
+        assert_eq!(subs[1].status, OrchTaskStatus::Queued);
+        assert_eq!(parent.current_activity.as_deref(), Some("Waiting for 2 sub-threads"));
+
+        f.release("A");
+        f.wait_for(&subs[0].id, "the first one", |t| {
+            t.status == OrchTaskStatus::Completed
+        })
+        .await;
+        super::subthreads::sweep(&f.state).await;
+        assert_eq!(f.get(&parent.id).unfinished_subthreads, 1);
+        assert!(f.card(&parent.id).is_none());
+
+        assert!(super::ticket_manager::release_next_cap_queued(&f.state).await);
+        f.release("B");
+        assert_eq!(f.card_shown(&parent.id).await.options.len(), 2);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn sub_threads_start_once_their_parent_ends_its_turn() {
+    within_deadline(async {
+        let f = fixture().await;
+        cap(&f, 1);
+        let (parent, _) = f.thread("Pick a card design", None).await;
+        f.open_turn(&parent.id, &format!("holdturn={}", f.release_path("parent").display()))
+            .await;
+        f.tool(
+            "task-worker",
+            "task_spawn_subthreads",
+            json!({ "task_id": parent.id, "items": f.items(&["A"]) }),
+        )
+        .await
+        .unwrap();
+        let sub = store::list_subthreads(&f.state.db, &parent.id).unwrap().remove(0);
+        assert_eq!(sub.status, OrchTaskStatus::Queued);
+        assert!(!super::ticket_manager::release_next_cap_queued(&f.state).await);
+
+        f.release("parent");
+        f.wait_for(&parent.id, "the parent to rest", |t| {
+            t.status == OrchTaskStatus::Paused
+        })
+        .await;
+        assert!(super::ticket_manager::release_next_cap_queued(&f.state).await);
+        f.release("A");
+        assert_eq!(f.card_shown(&parent.id).await.options.len(), 1);
+    })
+    .await;
+}
