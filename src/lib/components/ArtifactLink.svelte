@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { resolveArtifactLink } from '../orchestratorArtifacts';
+  import { isArtifactSuppressed, resolveArtifactLink } from '../orchestratorArtifacts';
   import { orchestratorStore } from '../stores/orchestrator.svelte';
   import { artifactDisplayIcon } from './orchestrator/helpers';
 
@@ -7,9 +7,10 @@
     target: string;
     label: string;
     threadId: string | null;
+    suppressArtifactIds?: ReadonlySet<string> | readonly string[] | null;
   }
 
-  let { target, label, threadId }: Props = $props();
+  let { target, label, threadId, suppressArtifactIds = null }: Props = $props();
 
   const artifact = $derived(
     resolveArtifactLink(
@@ -17,6 +18,9 @@
       orchestratorStore.artifactById,
       orchestratorStore.artifactsByTask[threadId ?? ''] ?? []
     )
+  );
+  const suppressed = $derived(
+    Boolean(artifact && isArtifactSuppressed(artifact.id, suppressArtifactIds))
   );
 
   function open(e: Event) {
@@ -32,7 +36,7 @@
 </script>
 
 <!-- why: a real button cannot wrap across lines within a sentence, and whitespace would end up in quoted text. -->
-{#if artifact}{@const Icon = artifactDisplayIcon(artifact)}<span role="button" tabindex="0" class="artifact-link" title={`Open ${artifact.title}`} onclick={open} {onkeydown}><Icon size={12} aria-hidden="true" />{label}</span>{:else}{label}{/if}
+{#if artifact && !suppressed}{@const Icon = artifactDisplayIcon(artifact)}<span role="button" tabindex="0" class="artifact-link" title={`Open ${artifact.title}`} onclick={open} {onkeydown}><Icon size={12} aria-hidden="true" />{label}</span>{:else}{label}{/if}
 
 <style>
   .artifact-link {

@@ -16,13 +16,22 @@
     fileThreadId?: string;
     /** Loads local images. */
     imageUrl?: (path: string) => string | null;
+    suppressArtifactIds?: ReadonlySet<string> | readonly string[] | null;
   }
 
-  let { content, streaming = false, messageId, baseFilePath, fileThreadId, imageUrl }: Props = $props();
+  let {
+    content,
+    streaming = false,
+    messageId,
+    baseFilePath,
+    fileThreadId,
+    imageUrl,
+    suppressArtifactIds = null
+  }: Props = $props();
 
   const fileThread = useFileThread();
   const threadId = () => fileThreadId ?? fileThread();
-  const liveRefs = statusChips(threadId);
+  const liveRefs = statusChips(threadId, () => suppressArtifactIds ?? null);
 
   const CODE_COLLAPSE_LINES = 24;
 

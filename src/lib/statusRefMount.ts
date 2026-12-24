@@ -14,7 +14,10 @@ const claimed = new WeakSet<Element>();
  * Attachment for a container of rendered Markdown: puts a live StatusChip into every status
  * placeholder, and follows the HTML as it is replaced.
  */
-export function statusChips(threadId: () => string | null | undefined) {
+export function statusChips(
+  threadId: () => string | null | undefined,
+  suppressArtifactIds?: () => ReadonlySet<string> | readonly string[] | null | undefined
+) {
   function mountRef(host: HTMLElement, label: string, inControl: boolean) {
     const target = host.dataset.artifactRef;
     if (target === undefined) {
@@ -30,6 +33,9 @@ export function statusChips(threadId: () => string | null | undefined) {
         label,
         get threadId() {
           return threadId() ?? null;
+        },
+        get suppressArtifactIds() {
+          return suppressArtifactIds?.() ?? null;
         }
       }
     });
