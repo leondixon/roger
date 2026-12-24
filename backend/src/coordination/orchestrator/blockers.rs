@@ -9,6 +9,7 @@ use super::routes::{
 use super::runner::continue_task_turn;
 use super::settle::has_unmerged_changes;
 use super::store::{self, UpdateOrchTaskParams};
+use super::ticket_manager::start_held_or_wait;
 use super::types::{
     compact_single_line, AfterResolve, OrchEvent, OrchTask, OrchTaskBlocker, OrchTaskStatus,
 };
@@ -347,6 +348,13 @@ fn run_release<'a>(
             || has_remaining_pending_gates(state, task_id).await
         {
             return Ok(());
+        }
+        let _starts = state.orchestrator.lock_starts().await;
+        if let Some(start) = store::queued_start(&state.db, task_id)? {
+            return match start_held_or_wait(state, &task, &start).await {
+                Err(e) if !e.contains("already running") => Err(e),
+                _ => Ok(()),
+            };
         }
         let settings = state.db.get_settings().unwrap_or_default();
         if let Err(reason) = state.compute.evaluate_admission(

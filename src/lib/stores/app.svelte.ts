@@ -215,6 +215,8 @@ const DEFAULT_SETTINGS: AppSettings = {
   compute_max_gpu_pct: 85,
   compute_max_ram_pct: 85,
   compute_max_concurrent_tasks: 4,
+  compute_max_heavy_commands: 2,
+  compute_sleep_idle_minutes: 10,
   compute_queue_paused: false,
   performance_strip_style: 'chips',
   ticket_manager_autopilot: false,

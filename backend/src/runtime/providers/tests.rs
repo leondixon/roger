@@ -248,6 +248,7 @@ print(json.dumps({"type": "result", "is_error": False, "result": "dup"}), flush=
 async fn test_stream_antigravity_acp_streams_chunks_sets_model_and_handles_permissions() {
     use std::os::unix::fs::PermissionsExt;
 
+    let _guard = pool_test_guard().lock().await;
     let script_path = std::env::temp_dir().join(format!(
         "mock-agy-stream-{}.py",
         uuid::Uuid::new_v4()
@@ -356,6 +357,7 @@ for raw in sys.stdin:
 async fn test_stream_antigravity_acp_claude_parity_features() {
     use std::os::unix::fs::PermissionsExt;
 
+    let _guard = pool_test_guard().lock().await;
     let dir = std::env::temp_dir().join(format!("roger-agy-parity-{}", uuid::Uuid::new_v4()));
     let ws1 = dir.join("ws1");
     let ws2 = dir.join("ws2");
@@ -1359,6 +1361,64 @@ for raw in sys.stdin:
     assert_ne!(pid_a, pid_b, "concurrent turns must use distinct worker processes");
 
     evict_pool_for_bin(&script_path).await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn test_acp_pool_keeps_two_idle_workers_and_prunes_expired_ones() {
+    let _guard = pool_test_guard().lock().await;
+    let dir = std::env::temp_dir().join(format!("roger-acp-prune-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let script_path = dir.join("mock-agy-warm.py");
+    let log_path = dir.join("events.jsonl");
+    write_mock_script(&script_path, &warm_mock_script(&log_path));
+    let settings = AppSettings {
+        antigravity_cli_path: script_path.to_string_lossy().to_string(),
+        antigravity_permission_mode: "default".to_string(),
+        ..Default::default()
+    };
+    let wd = dir.to_string_lossy().to_string();
+
+    tokio::join!(
+        collect_stream("Sys", "Task A", None, Some(&wd), &settings, None),
+        collect_stream("Sys", "Task B", None, Some(&wd), &settings, None),
+        collect_stream("Sys", "Task C", None, Some(&wd), &settings, None),
+    );
+    let pids: Vec<u32> = read_jsonl_events(&log_path)
+        .iter()
+        .filter(|e| e["method"] == "initialize")
+        .map(|e| e["pid"].as_u64().unwrap() as u32)
+        .collect();
+    assert_eq!(pids.len(), 3);
+
+    {
+        let mut pool = acp_pool().lock().await;
+        let ours: Vec<_> = pool
+            .idle
+            .iter_mut()
+            .filter(|entry| entry.key.bin_path == script_path)
+            .collect();
+        assert_eq!(ours.len(), 2);
+        for entry in ours {
+            entry.worker.last_used = Instant::now().checked_sub(IDLE_ACP_WORKER_TTL).unwrap();
+        }
+    }
+    assert!(prune_idle_acp_workers().await >= 2);
+    assert!(acp_pool()
+        .lock()
+        .await
+        .idle
+        .iter()
+        .all(|entry| entry.key.bin_path != script_path));
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        for pid in pids {
+            while crate::runtime::process_tree::start_time(pid).await.is_some() {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        }
+    })
+    .await
+    .expect("expired workers should be killed");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

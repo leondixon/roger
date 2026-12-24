@@ -12,6 +12,7 @@ pub mod acp_manager;
 pub mod acp_transport;
 pub mod agent_registry;
 pub mod agent_updates;
+pub mod build_slots;
 pub mod build_team;
 pub mod compute_monitor;
 pub mod engine_errors;

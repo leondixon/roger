@@ -222,7 +222,7 @@ export const BASE_ENTRIES: SettingEntry[] = [
     section: 'providers',
     label: 'Compute Caps & Ticket Manager',
     description: 'Hardware ceilings, queue throttling, performance strip style, and Linear ticket auto-pilot controls.',
-    keywords: 'compute caps cpu gpu ram memory concurrent threads queue pause throttle performance strip compact chips ticket manager autopilot auto-pilot linear started in progress wave'
+    keywords: 'compute caps cpu gpu ram memory builds tests heavy commands sleep idle agents concurrent threads queue pause throttle performance strip compact chips ticket manager autopilot auto-pilot linear started in progress wave'
   },
   {
     id: 'linear-key',

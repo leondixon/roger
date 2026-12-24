@@ -27,6 +27,7 @@ use super::store::{
 };
 use super::media_snapshot;
 use super::subthreads;
+use super::sleep::stop_thread_processes;
 use super::waits::{self, WaitRule};
 use super::types::{
     cap_text, compact_single_line, AfterResolve, ConflictResolution, OrchArtifact,
@@ -826,6 +827,7 @@ pub async fn cancel_task_impl(state: &AppState, id: &str) -> Result<Option<super
     let Some(_) = store::get_task(&state.db, id)? else {
         return Ok(None);
     };
+    let leftovers = state.acp_manager.snapshot_chat_processes(id).await;
     state.orchestrator.stop_active_task(id).await;
     state.orchestrator.clear_queued_merge_state(id).await;
     let _ = store::clear_queued_messages(&state.db, id);
@@ -855,6 +857,10 @@ pub async fn cancel_task_impl(state: &AppState, id: &str) -> Result<Option<super
         );
     }
     blockers::settle(state, id);
+    state
+        .acp_manager
+        .terminate_chat_processes(id, leftovers)
+        .await;
     Ok(updated)
 }
 
@@ -1573,9 +1579,9 @@ async fn api_spawn_followup_task(
         },
     );
 
-    match spawn_task_turn_with_attachments(
-        state.clone(),
-        created.id.clone(),
+    match super::ticket_manager::start_new_thread(
+        &state,
+        &created.id,
         seeded_prompt,
         body.attachments,
     )
@@ -1855,6 +1861,7 @@ async fn finalize_merged_task(
     emit_merge_completed: bool,
 ) -> OrchTask {
     state.orchestrator.clear_queued_merge_state(&task.id).await;
+    stop_thread_processes(state, &task.id).await;
     let _ = state.acp_manager.evict_chat_sessions(&task.id).await;
     let now = store::now_rfc3339();
     let push_error = merge_res
@@ -3971,6 +3978,7 @@ async fn accept_claimed_task(state: &AppState, id: &str, close_unmerged: bool) -
         AcceptWorktree::None => (None, false),
     };
 
+    stop_thread_processes(state, id).await;
     let cleaned_worktree = if let Some((repo_dir, wt_path, wt_branch)) = remove_target {
         media_snapshot::refresh(&state.db, id);
         git_diff::remove_git_worktree(

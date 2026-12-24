@@ -1817,6 +1817,12 @@ impl Database {
         if let Some(v) = req.compute_max_concurrent_tasks {
             s.compute_max_concurrent_tasks = v.clamp(1, 16);
         }
+        if let Some(v) = req.compute_max_heavy_commands {
+            s.compute_max_heavy_commands = v.clamp(1, 8);
+        }
+        if let Some(v) = req.compute_sleep_idle_minutes {
+            s.compute_sleep_idle_minutes = v.min(120);
+        }
         if let Some(v) = req.compute_queue_paused {
             s.compute_queue_paused = v;
         }

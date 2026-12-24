@@ -180,6 +180,14 @@ impl MonitorInner {
     }
 }
 
+pub fn evaluate_thread_cap(settings: &AppSettings, active_tasks: usize) -> Result<(), String> {
+    let cap = settings.compute_max_concurrent_tasks as usize;
+    if !settings.compute_caps_enabled || active_tasks < cap {
+        return Ok(());
+    }
+    Err(format!("Waiting for a free thread ({active_tasks}/{cap} running)"))
+}
+
 pub struct ComputeMonitor {
     system: Mutex<System>,
     inner: Mutex<MonitorInner>,
@@ -563,6 +571,19 @@ mod tests {
             .expect_err("should block at 4/4");
         assert_eq!(err, "Active thread cap (4/4)");
         assert!(monitor.evaluate_admission(&settings, 4, true).is_ok());
+    }
+
+    #[test]
+    fn thread_cap_ignores_pause_and_disabled_caps() {
+        let mut settings = default_settings();
+        settings.compute_queue_paused = true;
+        assert!(evaluate_thread_cap(&settings, 3).is_ok());
+        assert_eq!(
+            evaluate_thread_cap(&settings, 4),
+            Err("Waiting for a free thread (4/4 running)".to_string())
+        );
+        settings.compute_caps_enabled = false;
+        assert!(evaluate_thread_cap(&settings, 10).is_ok());
     }
 
     #[test]

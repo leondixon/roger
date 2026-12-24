@@ -390,6 +390,9 @@ fn take_auth_token() -> Arc<String> {
 }
 
 fn main() {
+    if let Some(code) = runtime::build_slots::run_if_requested() {
+        std::process::exit(code);
+    }
     // Before the runtime starts: changing the environment is not safe once threads are running.
     let auth_token = take_auth_token();
     if sandbox_mode::enabled() {
@@ -453,6 +456,11 @@ async fn serve(auth_token: Arc<String>) {
     let _limit_coordinator =
         crate::coordination::orchestrator::fallback::spawn_limit_coordinator(state.clone());
     let compute_state = state.clone();
+    let _sleeper = coordination::orchestrator::sleep::spawn_sleeper(state.clone());
+    if !sandbox_mode::enabled() {
+        runtime::build_slots::install(&state.data_dir, &state.db.get_settings().unwrap_or_default());
+        let _sweeper = coordination::orchestrator::worktree_gc::spawn_sweeper(state.clone());
+    }
     let _compute_monitor = tokio::spawn(async move {
         loop {
             let settings = compute_state.db.get_settings().unwrap_or_default();
@@ -468,7 +476,12 @@ async fn serve(auth_token: Arc<String>) {
             compute_state
                 .events
                 .publish(http::ws::ServerEvent::ComputeStatsUpdated(snap));
-            if should_tick {
+            let released = has_queued
+                && crate::coordination::orchestrator::ticket_manager::release_next_cap_queued(
+                    &compute_state,
+                )
+                .await;
+            if should_tick && !released {
                 if has_queued {
                     crate::coordination::orchestrator::ticket_manager::release_next_compute_queued(
                         &compute_state,

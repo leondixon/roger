@@ -17,7 +17,7 @@ const THREAD_BRANCH_PREFIX: &str = "roger/";
 // why: threads created before the rename still sit on clankers/ branches.
 const LEGACY_THREAD_BRANCH_PREFIX: &str = "clankers/";
 
-async fn run_git_with_timeout(dir: &Path, args: &[&str], timeout_secs: u64) -> Result<String, String> {
+pub(crate) async fn run_git_with_timeout(dir: &Path, args: &[&str], timeout_secs: u64) -> Result<String, String> {
     let mut cmd = Command::new("git");
     cmd.args(args)
         .current_dir(dir)
@@ -40,7 +40,7 @@ async fn run_git_with_timeout(dir: &Path, args: &[&str], timeout_secs: u64) -> R
     }
 }
 
-async fn run_git(dir: &Path, args: &[&str]) -> Result<String, String> {
+pub(super) async fn run_git(dir: &Path, args: &[&str]) -> Result<String, String> {
     run_git_with_timeout(dir, args, 6).await
 }
 
@@ -428,6 +428,8 @@ pub async fn create_git_worktree(
         20,
     )
     .await?;
+
+    crate::workspace::cargo_seed::seed(repo_dir, &wt_path).await;
 
     Ok(CreatedWorktree {
         branch: new_branch,
@@ -950,7 +952,14 @@ pub async fn remove_git_worktree(
                 .await;
         }
         if worktree_dir.exists() {
-            let _ = tokio::fs::remove_dir_all(worktree_dir).await;
+            if let Err(e) = tokio::fs::remove_dir_all(worktree_dir).await {
+                if worktree_dir.exists() {
+                    return Err(format!(
+                        "Failed to remove worktree {}: {e}",
+                        worktree_dir.display()
+                    ));
+                }
+            }
         }
     }
 

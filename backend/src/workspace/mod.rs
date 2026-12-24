@@ -6,6 +6,7 @@
 //! - `terminal`: interactive PTY terminal sessions
 //! - `skills`: slash commands and built-in skills
 
+pub mod cargo_seed;
 pub mod change_guide;
 pub mod git_diff;
 pub mod markdown_files;

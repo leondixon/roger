@@ -1,7 +1,7 @@
 //! Resumes the threads a backend restart cut off.
 use super::bus::has_remaining_pending_gates;
-use super::runner::spawn_restart_resume_turn;
-use super::store::{self, UpdateOrchTaskParams};
+use super::store::{self, QueuedStart, UpdateOrchTaskParams};
+use super::ticket_manager::start_or_hold;
 use super::types::{OrchEvent, OrchTask, OrchTaskStatus};
 use crate::http::AppState;
 use std::collections::HashSet;
@@ -16,6 +16,7 @@ const RESTART_RESUME_PROMPT: &str = "Roger's backend restarted and cut off your 
 
 pub struct ClaimedThreads {
     pub ids: Vec<String>,
+    waiting: Vec<String>,
     claimed_at: String,
 }
 
@@ -61,6 +62,7 @@ pub async fn claim_interrupted_threads(
     let claimed_at = store::now_rfc3339();
     let mut claimed = ClaimedThreads {
         ids: Vec::new(),
+        waiting: Vec::new(),
         claimed_at: claimed_at.clone(),
     };
     let (tasks, enabled) = match (
@@ -74,10 +76,16 @@ pub async fn claim_interrupted_threads(
         }
     };
 
+    match store::list_queued_start_ids(&state.db) {
+        Ok(ids) => claimed.waiting = ids,
+        Err(e) => eprintln!("[orchestrator] cannot look for waiting threads: {e}"),
+    }
+
     let mut interrupted = Vec::new();
     for task in tasks {
         let reloaded = reload_ids.contains(&task.id);
-        if !(reloaded || enabled)
+        if claimed.waiting.contains(&task.id)
+            || !(reloaded || enabled)
             || task.is_blocked()
             || state.orchestrator.is_task_active(&task.id).await
             || state.orchestrator.is_merge_active(&task.id).await
@@ -128,7 +136,7 @@ pub async fn claim_interrupted_threads(
 
 impl ClaimedThreads {
     pub fn id_set(&self) -> HashSet<String> {
-        self.ids.iter().cloned().collect()
+        self.ids.iter().chain(&self.waiting).cloned().collect()
     }
 
     /// False once the user stopped or messaged the thread while it waited in line.
@@ -147,47 +155,55 @@ impl ClaimedThreads {
             if i > 0 {
                 tokio::time::sleep(START_GAP).await;
             }
+            let starts = state.orchestrator.lock_starts().await;
             if !self.still_waiting(state, id).await {
                 continue;
             }
-            let Err(err) = spawn_restart_resume_turn(
-                state.clone(),
-                id.clone(),
-                RESTART_RESUME_PROMPT.to_string(),
-            )
-            .await
-            else {
+            let start = QueuedStart {
+                attachments: Vec::new(),
+                restart_resume: true,
+            };
+            let resumed = start_or_hold(state, id, RESTART_RESUME_PROMPT.to_string(), start).await;
+            drop(starts);
+            let Err(err) = resumed else {
                 continue;
             };
             if err.contains("already running") {
                 continue;
             }
             eprintln!("[orchestrator] could not resume {id} after restart: {err}");
-            let paused = store::update_task(
-                &state.db,
-                id,
-                UpdateOrchTaskParams {
-                    status: Some(OrchTaskStatus::Paused),
-                    current_activity: Some(Some(format!("Could not resume after restart: {err}"))),
-                    auto_resumed_at: Some(None),
-                    auto_resume_count: Some(0),
-                    ..Default::default()
-                },
-            );
-            match paused {
-                Ok(Some(updated)) => publish(state, updated),
-                Ok(None) => {}
-                Err(e) => eprintln!("[orchestrator] failed to pause {id}: {e}"),
+            if let Err(e) = pause_unresumable(state, id, &err) {
+                eprintln!("[orchestrator] failed to pause {id}: {e}");
             }
         }
     }
+}
+
+pub(super) fn pause_unresumable(state: &AppState, id: &str, error: &str) -> Result<(), String> {
+    let paused = store::update_task(
+        &state.db,
+        id,
+        UpdateOrchTaskParams {
+            status: Some(OrchTaskStatus::Paused),
+            current_activity: Some(Some(format!("Could not resume after restart: {error}"))),
+            auto_resumed_at: Some(None),
+            auto_resume_count: Some(0),
+            ..Default::default()
+        },
+    )?;
+    if let Some(task) = paused {
+        publish(state, task);
+    }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::coordination::orchestrator::reconcile_stale_runtime_tasks;
+    use crate::coordination::orchestrator::routes::reconcile_interrupted_tasks;
     use crate::coordination::orchestrator::store::CreateOrchTaskParams;
+    use crate::coordination::orchestrator::types::{AfterResolve, ConflictResolution};
     use crate::models::PatchSettingsReq;
 
     struct Fixture {
@@ -431,6 +447,107 @@ mod tests {
         let reason = task.current_activity.unwrap();
         assert!(reason.starts_with("Could not resume after restart:"), "{reason}");
         assert!(reason.contains("disk is full"), "{reason}");
+    }
+
+    fn cap(f: &Fixture, threads: u32) {
+        f.state
+            .db
+            .patch_settings(PatchSettingsReq {
+                compute_max_concurrent_tasks: Some(threads),
+                ..Default::default()
+            })
+            .unwrap();
+    }
+
+    async fn active<'a>(f: &Fixture, ids: &'a [String]) -> Vec<&'a String> {
+        let mut active = Vec::new();
+        for id in ids {
+            if f.state.orchestrator.is_task_active(id).await {
+                active.push(id);
+            }
+        }
+        active
+    }
+
+    #[tokio::test]
+    async fn cut_off_threads_over_the_cap_wait_and_resume_as_resumes() {
+        let f = Fixture::new();
+        cap(&f, 1);
+        let ids: Vec<String> = (0..3).map(|_| f.thread(OrchTaskStatus::Running)).collect();
+        for id in &ids {
+            f.patch(
+                id,
+                UpdateOrchTaskParams {
+                    conflict_resolution: Some(Some(ConflictResolution {
+                        mode: AfterResolve::Merge,
+                        base_branch: "main".into(),
+                        files: Vec::new(),
+                        attempts: 1,
+                        original_summary: String::new(),
+                        handed_over: false,
+                    })),
+                    ..Default::default()
+                },
+            );
+        }
+        claim_interrupted_threads(&f.state, &[], &[])
+            .await
+            .start(&f.state)
+            .await;
+
+        let running = active(&f, &ids).await;
+        assert_eq!(running.len(), 1);
+        let running = running[0].clone();
+        for id in ids.iter().filter(|id| **id != running) {
+            let task = f.get(id);
+            assert_eq!(task.status, OrchTaskStatus::Queued);
+            assert!(task.queue_reason.is_some());
+            assert_eq!(task.auto_resume_count, 1);
+            assert_eq!(f.resume_prompts(id), 0);
+        }
+
+        f.state.orchestrator.stop_active_task(&running).await;
+        assert!(super::super::ticket_manager::release_next_cap_queued(&f.state).await);
+        let released = active(&f, &ids).await[0].clone();
+        assert_ne!(released, running);
+        let task = f.get(&released);
+        assert_eq!(f.resume_prompts(&released), 1);
+        assert_eq!(task.auto_resume_count, 1);
+        assert!(task.auto_resumed_at.is_some());
+        assert!(task.conflict_resolution.is_some());
+        f.state.orchestrator.stop_active_task(&released).await;
+    }
+
+    #[tokio::test]
+    async fn a_queued_resume_survives_another_restart() {
+        let f = Fixture::new();
+        cap(&f, 1);
+        let ids = [
+            f.thread(OrchTaskStatus::Running),
+            f.thread(OrchTaskStatus::Running),
+        ]
+        .to_vec();
+        claim_interrupted_threads(&f.state, &[], &[])
+            .await
+            .start(&f.state)
+            .await;
+        let running = active(&f, &ids).await[0].clone();
+        let queued = ids.iter().find(|id| **id != running).unwrap().clone();
+        f.state.orchestrator.stop_active_task(&running).await;
+
+        let claimed = claim_interrupted_threads(&f.state, &[], &[]).await;
+        assert_eq!(claimed.ids, vec![running.clone()]);
+        reconcile_interrupted_tasks(&f.state, &claimed.id_set()).await;
+        claimed.start(&f.state).await;
+        assert_eq!(active(&f, &ids).await, [&running]);
+        assert_eq!(f.get(&queued).status, OrchTaskStatus::Queued);
+        assert_eq!(f.get(&queued).auto_resume_count, 1);
+        assert_eq!(f.resume_prompts(&queued), 0);
+
+        f.state.orchestrator.stop_active_task(&running).await;
+        assert!(super::super::ticket_manager::release_next_cap_queued(&f.state).await);
+        assert_eq!(f.resume_prompts(&queued), 1);
+        f.state.orchestrator.stop_active_task(&queued).await;
     }
 
     #[tokio::test]

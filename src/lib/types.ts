@@ -887,6 +887,8 @@ export interface AppSettings {
   compute_max_gpu_pct?: number;
   compute_max_ram_pct?: number;
   compute_max_concurrent_tasks?: number;
+  compute_max_heavy_commands?: number;
+  compute_sleep_idle_minutes?: number;
   compute_queue_paused?: boolean;
   performance_strip_style?: PerformanceStripStyle;
   ticket_manager_autopilot?: boolean;

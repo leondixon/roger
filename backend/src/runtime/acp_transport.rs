@@ -63,6 +63,10 @@ pub struct AcpSessionCapabilities {
 }
 
 impl AcpSessionCapabilities {
+    pub fn can_reopen(&self) -> bool {
+        self.supports_resume || self.supports_load
+    }
+
     pub fn from_initialize_response(init_resp: &Value) -> Self {
         let caps = init_resp.pointer("/result/agentCapabilities");
         let supports_resume = caps

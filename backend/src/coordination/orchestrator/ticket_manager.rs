@@ -1,11 +1,15 @@
-use super::store::{self, CreateOrchTaskParams};
+use super::runner::{
+    spawn_restart_resume_turn, spawn_task_turn, spawn_task_turn_with_attachments,
+};
+use super::store::{self, CreateOrchTaskParams, QueuedStart, UpdateOrchTaskParams};
 use super::ticket_graph::{
     build_ticket_waves, TicketReadiness, TicketWaveCandidate, TicketWaveResponse,
 };
-use super::types::{OrchEvent, OrchTask};
+use super::types::{OrchEvent, OrchTask, OrchTaskStatus};
 use crate::http::AppState;
 use crate::integrations::external::{ExternalIntegrations, LinearIssueScope, LinearUpdateReq};
 use crate::models::AppSettings;
+use crate::runtime::compute_monitor::evaluate_thread_cap;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
@@ -332,12 +336,145 @@ pub async fn spawn_ticket_batch(
     Ok(TicketBatchSpawnResponse { spawned, skipped })
 }
 
+pub async fn start_new_thread(
+    state: &AppState,
+    task_id: &str,
+    prompt: String,
+    attachments: Vec<crate::models::Attachment>,
+) -> Result<OrchTask, String> {
+    let _starts = state.orchestrator.lock_starts().await;
+    let start = QueuedStart {
+        attachments,
+        restart_resume: false,
+    };
+    start_or_hold(state, task_id, prompt, start).await
+}
+
+/// why: The caller holds `lock_starts`, so two starts cannot both take the last free place.
+pub(super) async fn start_or_hold(
+    state: &AppState,
+    task_id: &str,
+    prompt: String,
+    start: QueuedStart,
+) -> Result<OrchTask, String> {
+    let task = store::get_task(&state.db, task_id)?
+        .ok_or_else(|| format!("Task '{task_id}' not found"))?;
+    if let Some(refusal) = super::blockers::refusal(&task) {
+        return Err(refusal);
+    }
+    if state.orchestrator.is_task_busy(task_id).await {
+        return Err(format!("Task '{task_id}' is already running"));
+    }
+
+    let settings = state.db.get_settings().unwrap_or_default();
+    let wait = match evaluate_thread_cap(&settings, state.orchestrator.active_task_count()) {
+        Err(reason) => Some(reason),
+        Ok(())
+            if settings.compute_caps_enabled
+                && !start.restart_resume
+                && next_cap_queued(state, Some(task_id)).await?.is_some() =>
+        {
+            state.compute.notify_change();
+            Some("Waiting for a free thread (others are ahead in line)".to_string())
+        }
+        Ok(()) => None,
+    };
+
+    let Some(reason) = wait else {
+        let (state, id) = (state.clone(), task_id.to_string());
+        return if start.restart_resume {
+            spawn_restart_resume_turn(state, id, prompt).await
+        } else {
+            spawn_task_turn_with_attachments(state, id, prompt, start.attachments).await
+        };
+    };
+
+    let prompt = if !prompt.trim().is_empty() {
+        prompt
+    } else if !start.attachments.is_empty() {
+        "See attached files.".to_string()
+    } else {
+        return Err("Task prompt cannot be empty".to_string());
+    };
+    store::hold_prompt(&state.db, task_id, &prompt)?;
+    store::set_queued_start(&state.db, task_id, &start)?;
+    wait_in_line(state, task_id, &reason)
+}
+
+fn wait_in_line(state: &AppState, task_id: &str, reason: &str) -> Result<OrchTask, String> {
+    store::set_queue_reason(&state.db, task_id, Some(reason))?;
+    let task = store::update_task(
+        &state.db,
+        task_id,
+        UpdateOrchTaskParams {
+            status: Some(OrchTaskStatus::Queued),
+            current_activity: Some(None),
+            ..Default::default()
+        },
+    )?
+    .ok_or_else(|| format!("Task '{task_id}' not found"))?;
+    state
+        .orchestrator
+        .publish_event(state, OrchEvent::TaskUpdated { task: task.clone() });
+    Ok(task)
+}
+
+/// why: The caller holds `lock_starts`. Waits for the thread cap only, never for load or Pause.
+pub(super) async fn start_held_or_wait(
+    state: &AppState,
+    task: &OrchTask,
+    start: &QueuedStart,
+) -> Result<bool, String> {
+    let settings = state.db.get_settings().unwrap_or_default();
+    if let Err(reason) = evaluate_thread_cap(&settings, state.orchestrator.active_task_count()) {
+        if task.status != OrchTaskStatus::Queued || task.queue_reason.as_ref() != Some(&reason) {
+            wait_in_line(state, &task.id, &reason)?;
+        }
+        return Ok(false);
+    }
+    start_held(state, task, start.restart_resume).await?;
+    Ok(true)
+}
+
+async fn start_held(state: &AppState, task: &OrchTask, restart_resume: bool) -> Result<(), String> {
+    let prompt = resolve_held_or_goal_prompt(state, task)?;
+    state.compute.record_spawn();
+    if restart_resume {
+        spawn_restart_resume_turn(state.clone(), task.id.clone(), prompt).await?;
+    } else {
+        spawn_task_turn(state.clone(), task.id.clone(), prompt).await?;
+    }
+    Ok(())
+}
+
+async fn next_cap_queued(
+    state: &AppState,
+    except: Option<&str>,
+) -> Result<Option<(OrchTask, QueuedStart)>, String> {
+    for task in store::list_compute_queued_tasks(&state.db)? {
+        if except == Some(task.id.as_str()) || !can_leave_queue(state, &task).await {
+            continue;
+        }
+        if let Some(start) = store::queued_start(&state.db, &task.id)? {
+            return Ok(Some((task, start)));
+        }
+    }
+    Ok(None)
+}
+
+async fn can_leave_queue(state: &AppState, task: &OrchTask) -> bool {
+    !task.is_blocked()
+        && !state.orchestrator.is_task_busy(&task.id).await
+        && !state.orchestrator.is_merge_active(&task.id).await
+}
+
 pub async fn admit_or_queue_task(
     state: &AppState,
     task_id: &str,
     prompt: String,
     force_override: bool,
 ) -> Result<bool, String> {
+    let _starts = state.orchestrator.lock_starts().await;
     let settings = state.db.get_settings().unwrap_or_default();
     if let Err(reason) = state.compute.evaluate_admission(
         &settings,
@@ -356,11 +493,70 @@ pub async fn admit_or_queue_task(
 
     store::set_queue_reason(&state.db, task_id, None)?;
     state.compute.record_spawn();
-    super::runner::spawn_task_turn(state.clone(), task_id.to_string(), prompt).await?;
+    spawn_task_turn(state.clone(), task_id.to_string(), prompt).await?;
     Ok(false)
 }
 
+pub async fn release_next_cap_queued(state: &AppState) -> bool {
+    if state.orchestrator.in_startup_recovery() {
+        return false;
+    }
+    let _starts = state.orchestrator.lock_starts().await;
+    let (task, start) = match next_cap_queued(state, None).await {
+        Ok(Some(next)) => next,
+        Ok(None) => return false,
+        Err(err) => {
+            eprintln!("[ticket_manager] cannot look for waiting threads: {err}");
+            return false;
+        }
+    };
+    match start_held_or_wait(state, &task, &start).await {
+        Ok(true) => {
+            state.compute.notify_change();
+            true
+        }
+        Ok(false) => false,
+        Err(err) => {
+            eprintln!("[ticket_manager] failed to start waiting task {}: {err}", task.id);
+            if !err.contains("already running") {
+                give_up_on_held(state, &task, start.restart_resume, err);
+            }
+            false
+        }
+    }
+}
+
+/// why: A start that keeps failing must not stay first in line and block every thread behind it.
+fn give_up_on_held(state: &AppState, task: &OrchTask, restart_resume: bool, error: String) {
+    let outcome = if restart_resume {
+        super::restart_resume::pause_unresumable(state, &task.id, &error)
+    } else if task.parent_task_id.is_some() {
+        super::subthreads::fail_unstarted(state, &task.id, error).map(|_| ())
+    } else {
+        store::update_task(
+            &state.db,
+            &task.id,
+            UpdateOrchTaskParams {
+                status: Some(OrchTaskStatus::Paused),
+                current_activity: Some(Some(format!("Could not start: {error}"))),
+                ..Default::default()
+            },
+        )
+        .map(|updated| {
+            if let Some(task) = updated {
+                state
+                    .orchestrator
+                    .publish_event(state, OrchEvent::TaskUpdated { task });
+            }
+        })
+    };
+    if let Err(e) = outcome {
+        eprintln!("[ticket_manager] failed to take {} out of the queue: {e}", task.id);
+    }
+}
+
 pub async fn release_next_compute_queued(state: &AppState) -> bool {
+    let _starts = state.orchestrator.lock_starts().await;
     let settings = state.db.get_settings().unwrap_or_default();
     let queued = match store::list_compute_queued_tasks(&state.db) {
         Ok(list) => list,
@@ -369,7 +565,8 @@ pub async fn release_next_compute_queued(state: &AppState) -> bool {
 
     let mut next_task = None;
     for task in queued {
-        if !task.is_blocked() && !state.orchestrator.is_task_busy(&task.id).await {
+        let waits_for_cap_only = !matches!(store::queued_start(&state.db, &task.id), Ok(None));
+        if !waits_for_cap_only && can_leave_queue(state, &task).await {
             next_task = Some(task);
             break;
         }
@@ -394,29 +591,7 @@ pub async fn release_next_compute_queued(state: &AppState) -> bool {
         return false;
     }
 
-    let prompt = match resolve_held_or_goal_prompt(state, &task) {
-        Ok(p) => p,
-        Err(err) => {
-            eprintln!(
-                "[ticket_manager] failed to load held prompt for {}: {err}",
-                task.id
-            );
-            return false;
-        }
-    };
-
-    if let Err(err) = store::set_queue_reason(&state.db, &task.id, None) {
-        eprintln!(
-            "[ticket_manager] failed to clear queue_reason for {}: {err}",
-            task.id
-        );
-        return false;
-    }
-
-    state.compute.record_spawn();
-    if let Err(err) =
-        super::runner::spawn_task_turn(state.clone(), task.id.clone(), prompt).await
-    {
+    if let Err(err) = start_held(state, &task, false).await {
         eprintln!(
             "[ticket_manager] failed to start compute-queued task {}: {err}",
             task.id
@@ -435,6 +610,7 @@ pub async fn release_next_compute_queued(state: &AppState) -> bool {
 }
 
 pub async fn force_start_queued_task(state: &AppState, task_id: &str) -> Result<OrchTask, String> {
+    let _starts = state.orchestrator.lock_starts().await;
     let task = store::get_task(&state.db, task_id)?
         .ok_or_else(|| format!("Task '{task_id}' not found"))?;
     if task.is_blocked() {
@@ -446,16 +622,9 @@ pub async fn force_start_queued_task(state: &AppState, task_id: &str) -> Result<
         return Err(format!("Task '{task_id}' is already running"));
     }
 
-    let prompt = resolve_held_or_goal_prompt(state, &task)?;
-    let previous_reason = task.queue_reason.clone();
-    store::set_queue_reason(&state.db, &task.id, None)?;
-    state.compute.record_spawn();
-    if let Err(err) =
-        super::runner::spawn_task_turn(state.clone(), task.id.clone(), prompt).await
-    {
-        let _ = store::set_queue_reason(&state.db, &task.id, previous_reason.as_deref());
-        return Err(err);
-    }
+    let restart_resume =
+        store::queued_start(&state.db, &task.id)?.is_some_and(|s| s.restart_resume);
+    start_held(state, &task, restart_resume).await?;
 
     state.compute.notify_change();
     store::get_task(&state.db, &task.id)?
@@ -596,4 +765,245 @@ fn build_ticket_prompt(candidate: &TicketWaveCandidate, kind: &str) -> String {
     }
 
     lines.join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::{Attachment, PatchSettingsReq};
+    use std::time::Duration;
+
+    struct Fixture {
+        state: AppState,
+        dir: std::path::PathBuf,
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    impl Fixture {
+        fn new(cap: u32) -> Self {
+            let dir = std::env::temp_dir().join(format!("roger-thread-cap-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let db = crate::db::Database::open(&dir).unwrap();
+            let agents = crate::runtime::agent_registry::AgentRegistry::open(&dir).unwrap();
+            agents.register_fast_mock();
+            let state = AppState::new_with_data_dir(db, agents, dir.clone(), 0);
+            state
+                .db
+                .patch_settings(PatchSettingsReq {
+                    compute_max_concurrent_tasks: Some(cap),
+                    ..Default::default()
+                })
+                .unwrap();
+            Self { state, dir }
+        }
+
+        fn thread(&self) -> String {
+            store::create_task(
+                &self.state.db,
+                CreateOrchTaskParams {
+                    title: "Thread".into(),
+                    goal: "Work".into(),
+                    agent_id: "mock".into(),
+                    model: "mock-default".into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .id
+        }
+
+        fn held_open(&self, id: &str) -> String {
+            format!("holdturn={}", self.dir.join(id).display())
+        }
+
+        async fn start(&self, id: &str, attachments: Vec<Attachment>) -> OrchTask {
+            start_new_thread(&self.state, id, self.held_open(id), attachments)
+                .await
+                .unwrap()
+        }
+
+        async fn finish(&self, id: &str) {
+            std::fs::write(self.dir.join(id), "").unwrap();
+            let deadline = std::time::Instant::now() + Duration::from_secs(20);
+            while self.state.orchestrator.is_task_active(id).await {
+                assert!(std::time::Instant::now() < deadline, "turn never finished: {:?}", self.get(id));
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
+
+        async fn stop_all(&self) {
+            for task in store::list_tasks(&self.state.db, None, None, None).unwrap() {
+                self.state.orchestrator.stop_active_task(&task.id).await;
+            }
+        }
+
+        fn get(&self, id: &str) -> OrchTask {
+            store::get_task(&self.state.db, id).unwrap().unwrap()
+        }
+
+        fn sent(&self, id: &str) -> Vec<(String, Vec<String>)> {
+            store::list_task_messages(&self.state.db, id)
+                .unwrap()
+                .into_iter()
+                .filter(|m| m.role == "user")
+                .map(|m| (m.content, m.attachments.into_iter().map(|a| a.id).collect()))
+                .collect()
+        }
+    }
+
+    fn attachment(id: &str) -> Attachment {
+        Attachment {
+            id: id.into(),
+            filename: format!("{id}.txt"),
+            original_name: format!("{id}.txt"),
+            mime: "text/plain".into(),
+            size: 1,
+            url: format!("/api/attachments/{id}.txt"),
+            is_image: false,
+            created_at: store::now_rfc3339(),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_new_thread_waits_for_a_free_place_and_keeps_its_attachments() {
+        let f = Fixture::new(1);
+        let (first, second, third) = (f.thread(), f.thread(), f.thread());
+        assert_eq!(f.start(&first, Vec::new()).await.status, OrchTaskStatus::Running);
+        let queued = f.start(&second, vec![attachment("shot")]).await;
+        assert_eq!(queued.status, OrchTaskStatus::Queued);
+        assert_eq!(queued.queue_reason.as_deref(), Some("Waiting for a free thread (1/1 running)"));
+        f.start(&third, Vec::new()).await;
+        assert!(f.sent(&second).is_empty());
+        assert!(!release_next_cap_queued(&f.state).await);
+
+        f.finish(&first).await;
+        assert!(release_next_cap_queued(&f.state).await);
+        let started = f.get(&second);
+        assert_eq!(started.status, OrchTaskStatus::Running);
+        assert!(started.queue_reason.is_none());
+        assert_eq!(f.sent(&second), [(f.held_open(&second), vec!["shot".to_string()])]);
+        assert!(store::queued_start(&f.state.db, &second).unwrap().is_none());
+        assert_eq!(f.get(&third).status, OrchTaskStatus::Queued);
+        f.stop_all().await;
+    }
+
+    #[tokio::test]
+    async fn pause_and_high_load_do_not_hold_a_new_thread() {
+        let f = Fixture::new(4);
+        let settings = f
+            .state
+            .db
+            .patch_settings(PatchSettingsReq {
+                compute_queue_paused: Some(true),
+                ..Default::default()
+            })
+            .unwrap();
+        f.state
+            .compute
+            .ingest_sample(99.0, None, None, 99.0, 31.7, 32.0, &settings, 1, 0);
+        let (first, second) = (f.thread(), f.thread());
+        assert_eq!(f.start(&first, Vec::new()).await.status, OrchTaskStatus::Running);
+        assert_eq!(f.start(&second, Vec::new()).await.status, OrchTaskStatus::Running);
+        f.stop_all().await;
+    }
+
+    #[tokio::test]
+    async fn nothing_waits_with_caps_off() {
+        let f = Fixture::new(1);
+        f.state
+            .db
+            .patch_settings(PatchSettingsReq {
+                compute_caps_enabled: Some(false),
+                ..Default::default()
+            })
+            .unwrap();
+        let (first, second) = (f.thread(), f.thread());
+        f.start(&first, Vec::new()).await;
+        assert_eq!(f.start(&second, Vec::new()).await.status, OrchTaskStatus::Running);
+        f.stop_all().await;
+    }
+
+    #[tokio::test]
+    async fn two_starts_cannot_both_take_the_last_place() {
+        let f = Fixture::new(1);
+        let (first, second) = (f.thread(), f.thread());
+        let (a, b) = tokio::join!(f.start(&first, Vec::new()), f.start(&second, Vec::new()));
+        let mut statuses = [a.status.as_str(), b.status.as_str()];
+        statuses.sort_unstable();
+        assert_eq!(statuses, ["queued", "running"]);
+        f.stop_all().await;
+    }
+
+    #[tokio::test]
+    async fn a_message_starts_at_once_and_keeps_what_the_queued_thread_held() {
+        let f = Fixture::new(1);
+        let (first, existing, queued) = (f.thread(), f.thread(), f.thread());
+        f.start(&first, Vec::new()).await;
+        f.start(&queued, vec![attachment("held")]).await;
+
+        for (id, content) in [(&existing, "Reply"), (&queued, "Also this")] {
+            let (task, waits) = super::super::runner::send_or_queue_task_message(
+                f.state.clone(),
+                id.clone(),
+                content.into(),
+                vec![attachment("new")],
+            )
+            .await
+            .unwrap();
+            assert!(!waits);
+            assert_eq!(task.status, OrchTaskStatus::Running);
+        }
+        let expected = format!("{}\n\nAlso this", f.held_open(&queued));
+        assert_eq!(
+            f.sent(&queued),
+            [(expected, vec!["held".to_string(), "new".to_string()])]
+        );
+        assert!(store::queued_start(&f.state.db, &queued).unwrap().is_none());
+        f.stop_all().await;
+    }
+
+    #[tokio::test]
+    async fn start_now_passes_what_was_held_and_cancel_forgets_it() {
+        let f = Fixture::new(1);
+        let (first, second, third) = (f.thread(), f.thread(), f.thread());
+        f.start(&first, Vec::new()).await;
+        f.start(&second, vec![attachment("shot")]).await;
+        f.start(&third, vec![attachment("other")]).await;
+
+        force_start_queued_task(&f.state, &second).await.unwrap();
+        assert_eq!(f.sent(&second), [(f.held_open(&second), vec!["shot".to_string()])]);
+
+        super::super::routes::cancel_task_impl(&f.state, &third).await.unwrap();
+        assert!(store::queued_start(&f.state.db, &third).unwrap().is_none());
+        f.stop_all().await;
+    }
+
+    #[tokio::test]
+    async fn a_thread_held_for_load_does_not_hold_up_one_held_for_the_cap() {
+        let f = Fixture::new(1);
+        f.state
+            .db
+            .patch_settings(PatchSettingsReq {
+                compute_queue_paused: Some(true),
+                ..Default::default()
+            })
+            .unwrap();
+        let (ticket, first, second) = (f.thread(), f.thread(), f.thread());
+        assert!(admit_or_queue_task(&f.state, &ticket, f.held_open(&ticket), false)
+            .await
+            .unwrap());
+        f.start(&first, Vec::new()).await;
+        f.start(&second, Vec::new()).await;
+        f.finish(&first).await;
+
+        assert!(release_next_cap_queued(&f.state).await);
+        assert_eq!(f.get(&second).status, OrchTaskStatus::Running);
+        assert_eq!(f.get(&ticket).status, OrchTaskStatus::Queued);
+        f.stop_all().await;
+    }
 }

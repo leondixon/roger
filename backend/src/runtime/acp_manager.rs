@@ -29,7 +29,7 @@ use std::env;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, RwLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Child;
 use tokio::sync::{mpsc, oneshot, Mutex, Notify};
@@ -311,6 +311,8 @@ struct LiveAcpSession {
     builder: ClaudeBuilder,
     mcp_notices: McpNoticeState,
     token: String,
+    resumable: bool,
+    last_used: Instant,
 }
 
 impl LiveAcpSession {
@@ -343,6 +345,64 @@ struct PendingPermission {
     tx: oneshot::Sender<PermissionDecisionReq>,
 }
 
+type LiveSessions = HashMap<SessionKey, Arc<Mutex<LiveAcpSession>>>;
+
+pub struct LockedSessions<'a> {
+    manager: &'a AcpSessionManager,
+    sessions: tokio::sync::MutexGuard<'a, LiveSessions>,
+}
+
+pub struct DetachedSessions(Vec<Arc<Mutex<LiveAcpSession>>>);
+
+impl LockedSessions<'_> {
+    pub fn idle_chats(&self, idle_for: Duration, now: Instant) -> Vec<String> {
+        let chats: HashSet<&str> = self.sessions.keys().map(|k| k.chat_id.as_str()).collect();
+        chats
+            .into_iter()
+            .filter(|chat_id| self.is_chat_idle(chat_id, idle_for, now))
+            .map(str::to_string)
+            .collect()
+    }
+
+    pub fn detach_if_idle(
+        &mut self,
+        chat_id: &str,
+        idle_for: Duration,
+        now: Instant,
+    ) -> Option<DetachedSessions> {
+        self.is_chat_idle(chat_id, idle_for, now)
+            .then(|| self.detach(chat_id))
+    }
+
+    fn is_chat_idle(&self, chat_id: &str, idle_for: Duration, now: Instant) -> bool {
+        let mut of_chat = self
+            .sessions
+            .iter()
+            .filter(|(k, _)| k.chat_id == chat_id)
+            .peekable();
+        of_chat.peek().is_some()
+            && of_chat.all(|(k, session)| self.manager.can_sleep(k, session, idle_for, now))
+    }
+
+    fn detach(&mut self, chat_id: &str) -> DetachedSessions {
+        let keys: Vec<SessionKey> = self
+            .sessions
+            .keys()
+            .filter(|k| k.chat_id == chat_id)
+            .cloned()
+            .collect();
+        let removed: Vec<_> = keys
+            .iter()
+            .filter_map(|k| self.sessions.remove(k))
+            .collect();
+        // why: revoked before the lock is released, so a later turn's new token survives.
+        if !removed.is_empty() {
+            self.manager.session_tokens.revoke_for_chat(chat_id);
+        }
+        DetachedSessions(removed)
+    }
+}
+
 type AvailableCommandsMap = Arc<RwLock<HashMap<(String, String), Vec<SkillInfo>>>>;
 type CommandProbeLocksMap = Arc<Mutex<HashMap<(String, String), Arc<Mutex<()>>>>>;
 
@@ -354,7 +414,7 @@ pub struct AcpSessionManager {
     session_tokens: SessionTokenStore,
     events: EventHub,
     port: u16,
-    sessions: Arc<Mutex<HashMap<SessionKey, Arc<Mutex<LiveAcpSession>>>>>,
+    sessions: Arc<Mutex<LiveSessions>>,
     /// Kept apart from `sessions` because a streaming turn holds its session lock throughout.
     child_pids: Arc<std::sync::Mutex<HashMap<SessionKey, u32>>>,
     pending_permissions: Arc<Mutex<HashMap<String, PendingPermission>>>,
@@ -1009,30 +1069,64 @@ impl AcpSessionManager {
             Ok(pids) => keys.iter().filter_map(|k| pids.get(k).copied()).collect(),
             Err(_) => Vec::new(),
         };
-        process_tree::snapshot_descendants(&pids).await
+        let mut snapshot = process_tree::snapshot_descendants(&pids).await;
+        snapshot.include_tagged(chat_id).await;
+        snapshot
     }
 
     /// Kills the chat's live agent and what it left running. The persisted ACP session id stays,
     /// so the next turn resumes the conversation.
     pub async fn terminate_chat_processes(&self, chat_id: &str, snapshot: ProcessSnapshot) {
-        let removed: Vec<Arc<Mutex<LiveAcpSession>>> = {
-            let mut guard = self.sessions.lock().await;
-            let keys: Vec<SessionKey> = guard
-                .keys()
-                .filter(|k| k.chat_id == chat_id)
-                .cloned()
-                .collect();
-            keys.iter().filter_map(|k| guard.remove(k)).collect()
-        };
-        snapshot.terminate().await;
-        if removed.is_empty() {
-            return;
+        let detached = self.lock_sessions().await.detach(chat_id);
+        self.terminate_detached(detached, snapshot).await;
+    }
+
+    pub async fn lock_sessions(&self) -> LockedSessions<'_> {
+        LockedSessions {
+            manager: self,
+            sessions: self.sessions.lock().await,
         }
-        self.session_tokens.revoke_for_chat(chat_id);
-        for sess in removed {
+    }
+
+    pub async fn terminate_detached(&self, detached: DetachedSessions, snapshot: ProcessSnapshot) {
+        snapshot.terminate().await;
+        for sess in detached.0 {
             // A turn that ignored cancellation still holds the lock; `kill_on_drop` covers it.
             if let Ok(mut guard) = sess.try_lock() {
                 let _ = guard.child.kill().await;
+            }
+        }
+    }
+
+    fn can_sleep(
+        &self,
+        key: &SessionKey,
+        session: &Arc<Mutex<LiveAcpSession>>,
+        idle_for: Duration,
+        now: Instant,
+    ) -> bool {
+        // why: a turn clones the handle under the sessions lock, so a sole owner has no turn.
+        if Arc::strong_count(session) > 1 {
+            return false;
+        }
+        let Ok(session) = session.try_lock() else {
+            return false;
+        };
+        if !session.resumable || now.saturating_duration_since(session.last_used) < idle_for {
+            return false;
+        }
+        let agent_id = key
+            .agent_id
+            .strip_prefix("orchestration:")
+            .unwrap_or(&key.agent_id);
+        match self.db.get_acp_session(&key.chat_id, agent_id, &key.cwd) {
+            Ok(persisted) => persisted.is_some_and(|p| !p.session_id.trim().is_empty()),
+            Err(e) => {
+                eprintln!(
+                    "[acp] keeping {} awake, its saved session is unreadable: {e}",
+                    key.chat_id
+                );
+                false
             }
         }
     }
@@ -1234,6 +1328,7 @@ impl AcpSessionManager {
         };
 
         let mut session = session_arc.lock().await;
+        session.last_used = Instant::now();
 
         // Update permission mode if changed on a reused live session
         if session.current_permission_mode != effective_mode {
@@ -1775,6 +1870,8 @@ impl AcpSessionManager {
             }
         }
 
+        session.last_used = Instant::now();
+
         if turn_result.is_ok() {
             for m in &req.history {
                 session.sent_message_ids.insert(m.id.clone());
@@ -1874,7 +1971,7 @@ impl AcpSessionManager {
 
         cmd.env("ROGER_API_URL", format!("http://127.0.0.1:{}", self.port));
         cmd.env("ROGER_SESSION_TOKEN", &token_info.token);
-        cmd.env("ROGER_CHAT_ID", chat_id);
+        cmd.env(process_tree::CHAT_ID_ENV, chat_id);
 
         // A thread keeps one session from planning into building, so builder support has to be
         // present from the start, not only once Orchestrator (Opus) is picked.
@@ -1933,6 +2030,8 @@ impl AcpSessionManager {
             builder,
             mcp_notices: McpNoticeState::default(),
             token: token_info.token,
+            resumable: false,
+            last_used: Instant::now(),
         };
 
         // 1. ACP `initialize`
@@ -1965,6 +2064,8 @@ impl AcpSessionManager {
                 return Err(engine_errors::translate_startup_error(agent_cfg, settings, e));
             }
         };
+
+        session.resumable = init.session_caps.can_reopen();
 
         // 2. Assemble MCP servers and try to resume or load a persisted ACP session so backend
         //    restarts/refreshes preserve conversation state and LLM prompt cache.
@@ -2107,6 +2208,7 @@ impl AcpSessionManager {
         // 4. Best-effort model + effort application
         self.apply_model_and_effort(&mut session, agent_cfg, &cwd_str, effective_model)
             .await;
+        session.last_used = Instant::now();
 
         Ok(session)
     }
