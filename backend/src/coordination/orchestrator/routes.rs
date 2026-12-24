@@ -13,6 +13,7 @@ use super::runner::{
     send_or_queue_task_message, spawn_resolution_turn, spawn_task_turn_with_attachments,
     OUTSIDE_WORKTREE_REFUSAL, PROJECT_FOLDER_MISSING,
 };
+use super::plan_change_summary::{self, ChangeSummaryError, ChangeSummaryRequest};
 use super::plan_replies;
 use super::status_refs;
 use super::settle::{
@@ -202,6 +203,10 @@ pub fn orchestrator_router() -> Router<AppState> {
         .route(
             "/api/orchestrator/artifacts/{id}/revisions",
             get(api_list_artifact_revisions),
+        )
+        .route(
+            "/api/orchestrator/artifacts/{id}/change-summary",
+            post(api_artifact_change_summary),
         )
         .route(
             "/api/orchestrator/artifacts/{id}/revisions/{version}/restore",
@@ -4915,6 +4920,31 @@ async fn api_list_artifact_revisions(
     match store::list_artifact_revisions(&state.db, &id) {
         Ok(revisions) => Json(json!({ "revisions": revisions })).into_response(),
         Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+async fn api_artifact_change_summary(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<ChangeSummaryRequest>,
+) -> Response {
+    match plan_change_summary::load_or_generate(&state, &id, body).await {
+        Ok(summary) => Json(summary).into_response(),
+        Err(error) => {
+            let (status, code) = match &error {
+                ChangeSummaryError::ArtifactNotFound => (StatusCode::NOT_FOUND, None),
+                ChangeSummaryError::NoChanges => (StatusCode::BAD_REQUEST, None),
+                ChangeSummaryError::NoModel => (StatusCode::CONFLICT, Some("no_model")),
+                ChangeSummaryError::Failed(_) => (StatusCode::BAD_GATEWAY, Some("failed")),
+                ChangeSummaryError::Storage(_) => (StatusCode::INTERNAL_SERVER_ERROR, None),
+            };
+            match code {
+                Some(code) => {
+                    (status, Json(json!({ "error": error.to_string(), "code": code }))).into_response()
+                }
+                None => err_resp(status, error.to_string()),
+            }
+        }
     }
 }
 

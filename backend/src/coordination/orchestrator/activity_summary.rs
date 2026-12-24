@@ -1017,16 +1017,36 @@ pub(crate) async fn run_helium_quick_prompt(
     settings: &AppSettings,
     timeout_secs: u64,
 ) -> Result<String, String> {
+    let model =
+        env_non_empty("ROGER_ACTIVITY_SUMMARY_MODEL").unwrap_or_else(|| "helium-low".to_string());
+    run_antigravity_oneshot(
+        workspace,
+        system_prompt,
+        user_prompt,
+        &model,
+        settings,
+        timeout_secs,
+    )
+    .await
+}
+
+#[cfg_attr(test, allow(dead_code))]
+pub(crate) async fn run_antigravity_oneshot(
+    workspace: &Path,
+    system_prompt: &str,
+    user_prompt: &str,
+    model: &str,
+    settings: &AppSettings,
+    timeout_secs: u64,
+) -> Result<String, String> {
     if providers::resolve_antigravity_cli(settings).is_none() {
         return Err("Antigravity CLI not found".to_string());
     }
-    let desired_model =
-        env_non_empty("ROGER_ACTIVITY_SUMMARY_MODEL").unwrap_or_else(|| "helium-low".to_string());
     let (tx, mut rx) = mpsc::channel::<Result<String, String>>(32);
     let working_dir = workspace.to_string_lossy().to_string();
     let sys = system_prompt.to_string();
     let prompt = user_prompt.to_string();
-    let model_for_spawn = desired_model;
+    let model_for_spawn = model.to_string();
     let mut settings_clone = settings.clone();
     settings_clone.execution_mode = "Off".to_string();
     settings_clone.antigravity_permission_mode = "default".to_string();
@@ -1063,7 +1083,7 @@ pub(crate) async fn run_helium_quick_prompt(
                     Ok(out)
                 }
             }
-            Err(e) => Err(format!("Helium quick prompt join error: {e}")),
+            Err(e) => Err(format!("Antigravity prompt join error: {e}")),
         }
     })
     .await;
@@ -1072,13 +1092,13 @@ pub(crate) async fn run_helium_quick_prompt(
         Ok(res) => res?,
         Err(_) => {
             driver.abort();
-            return Err(format!("Helium quick prompt timed out after {timeout_secs}s"));
+            return Err(format!("Antigravity prompt timed out after {timeout_secs}s"));
         }
     };
 
     let trimmed = collected.trim().to_string();
     if trimmed.is_empty() {
-        Err("Helium returned empty response".to_string())
+        Err("Antigravity returned empty response".to_string())
     } else {
         Ok(trimmed)
     }
@@ -1205,12 +1225,14 @@ async fn call_gemini_flash_api(
 }
 
 #[cfg_attr(test, allow(dead_code))]
-async fn run_claude_haiku_oneshot(
+pub(crate) async fn run_claude_oneshot(
     bin: &Path,
     workspace: &Path,
     system_prompt: &str,
     prompt: &str,
-) -> Result<(String, String), String> {
+    extra_args: &[String],
+    timeout: Duration,
+) -> Result<String, String> {
     let mut cmd = Command::new(bin);
     strip_integration_credentials(cmd.as_std_mut());
     cmd.env_remove("ANTHROPIC_API_KEY")
@@ -1224,11 +1246,10 @@ async fn run_claude_haiku_oneshot(
         "",
         "--max-turns",
         "1",
-        "--model",
-        "haiku",
         "--system-prompt",
         system_prompt,
     ])
+    .args(extra_args)
     .current_dir(workspace)
     .stdin(Stdio::piped())
     .stdout(Stdio::piped())
@@ -1241,45 +1262,40 @@ async fn run_claude_haiku_oneshot(
     let stdin_opt = child.stdin.take();
     let prompt_bytes = prompt.as_bytes().to_vec();
 
-    let output = tokio::time::timeout(
-        Duration::from_secs(ACTIVITY_SUMMARY_TIMEOUT_SECS),
-        async move {
-            let write_fut = async {
-                if let Some(mut stdin) = stdin_opt {
-                    let res = stdin.write_all(&prompt_bytes).await;
-                    let _ = stdin.shutdown().await;
-                    res.map_err(|e| format!("Failed to write prompt to claude stdin: {e}"))
-                } else {
-                    Ok(())
-                }
-            };
-            let wait_fut = async {
-                child
-                    .wait_with_output()
-                    .await
-                    .map_err(|e| format!("Claude CLI wait failed: {e}"))
-            };
-            let (write_res, wait_res) = tokio::join!(write_fut, wait_fut);
-            match wait_res {
-                Ok(out) => {
-                    if let Err(e) = write_res {
-                        if out.status.success() {
-                            Ok(out)
-                        } else {
-                            Err(e)
-                        }
-                    } else {
-                        Ok(out)
-                    }
-                }
-                Err(e) => Err(e),
+    let output = tokio::time::timeout(timeout, async move {
+        let write_fut = async {
+            if let Some(mut stdin) = stdin_opt {
+                let res = stdin.write_all(&prompt_bytes).await;
+                let _ = stdin.shutdown().await;
+                res.map_err(|e| format!("Failed to write prompt to claude stdin: {e}"))
+            } else {
+                Ok(())
             }
-        },
-    )
+        };
+        let wait_fut = async {
+            child
+                .wait_with_output()
+                .await
+                .map_err(|e| format!("Claude CLI wait failed: {e}"))
+        };
+        let (write_res, wait_res) = tokio::join!(write_fut, wait_fut);
+        match wait_res {
+            Ok(out) => {
+                if let Err(e) = write_res {
+                    if out.status.success() {
+                        Ok(out)
+                    } else {
+                        Err(e)
+                    }
+                } else {
+                    Ok(out)
+                }
+            }
+            Err(e) => Err(e),
+        }
+    })
     .await
-    .map_err(|_| {
-        format!("Claude Haiku activity summary timed out after {ACTIVITY_SUMMARY_TIMEOUT_SECS}s")
-    })??;
+    .map_err(|_| format!("Claude CLI timed out after {}s", timeout.as_secs()))??;
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
@@ -1293,7 +1309,7 @@ async fn run_claude_haiku_oneshot(
     if text.is_empty() {
         Err("Claude CLI returned empty response".to_string())
     } else {
-        Ok((text, "Claude Haiku".to_string()))
+        Ok(text)
     }
 }
 
@@ -1325,10 +1341,18 @@ pub(crate) async fn run_fast_summarizer(
 
     // 3. Fallback: Local Claude CLI with Haiku
     if let Some(bin) = providers::resolve_claude_cli(settings) {
-        if let Ok((raw, model_label)) =
-            run_claude_haiku_oneshot(&bin, workspace, system_prompt, user_prompt).await
+        let haiku = ["--model".to_string(), "haiku".to_string()];
+        if let Ok(raw) = run_claude_oneshot(
+            &bin,
+            workspace,
+            system_prompt,
+            user_prompt,
+            &haiku,
+            Duration::from_secs(ACTIVITY_SUMMARY_TIMEOUT_SECS),
+        )
+        .await
         {
-            return Some((raw, "claude_haiku", model_label));
+            return Some((raw, "claude_haiku", "Claude Haiku".to_string()));
         }
     }
 

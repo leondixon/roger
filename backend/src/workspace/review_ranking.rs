@@ -442,7 +442,7 @@ async fn run_model(
 }
 
 /// The setting carries the effort as a suffix (`sonnet-high`), which the CLI takes separately.
-fn claude_model_args(configured: &str) -> Vec<String> {
+pub(crate) fn claude_model_args(configured: &str) -> Vec<String> {
     let (model, effort) = providers::split_claude_model_and_effort(configured);
     let mut args = Vec::new();
     if !model.is_empty() {
