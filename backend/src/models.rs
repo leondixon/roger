@@ -85,6 +85,14 @@ fn default_orchestration_chat_model() -> String {
     "gemini-4-helium-high".to_string()
 }
 
+fn default_orchestration_modeling_3d_agent() -> String {
+    "claude".to_string()
+}
+
+fn default_orchestration_modeling_3d_model() -> String {
+    "opus-medium".to_string()
+}
+
 fn default_project_color() -> String {
     "#1884fc".to_string()
 }
@@ -166,6 +174,8 @@ pub struct TierFallbackProfile {
     pub sub: Option<TierModelChoice>,
     #[serde(default)]
     pub chat: Option<TierModelChoice>,
+    #[serde(default)]
+    pub modeling_3d: Option<TierModelChoice>,
 }
 
 impl TierFallbackProfile {
@@ -177,6 +187,7 @@ impl TierFallbackProfile {
             build: clean(self.build),
             sub: clean(self.sub),
             chat: clean(self.chat),
+            modeling_3d: clean(self.modeling_3d),
         }
     }
 }
@@ -191,6 +202,8 @@ pub struct ModelPreset {
     pub sub: TierModelChoice,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chat: Option<TierModelChoice>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modeling_3d: Option<TierModelChoice>,
 }
 
 impl ModelPreset {
@@ -208,6 +221,7 @@ impl ModelPreset {
             build: self.build.normalized()?,
             sub: self.sub.normalized()?,
             chat: self.chat.and_then(TierModelChoice::normalized),
+            modeling_3d: self.modeling_3d.and_then(TierModelChoice::normalized),
         })
     }
 }
@@ -274,6 +288,10 @@ pub struct AppSettings {
     pub orchestration_chat_agent: String,
     #[serde(default = "default_orchestration_chat_model")]
     pub orchestration_chat_model: String,
+    #[serde(default = "default_orchestration_modeling_3d_agent")]
+    pub orchestration_modeling_3d_agent: String,
+    #[serde(default = "default_orchestration_modeling_3d_model")]
+    pub orchestration_modeling_3d_model: String,
     #[serde(default = "default_orchestrator_canvas_mode")]
     pub orchestrator_canvas_mode: String,
     #[serde(default = "default_auto_resume_threads")]
@@ -413,6 +431,8 @@ impl Default for AppSettings {
             orchestration_sub_model: default_orchestration_sub_model(),
             orchestration_chat_agent: default_orchestration_chat_agent(),
             orchestration_chat_model: default_orchestration_chat_model(),
+            orchestration_modeling_3d_agent: default_orchestration_modeling_3d_agent(),
+            orchestration_modeling_3d_model: default_orchestration_modeling_3d_model(),
             orchestrator_canvas_mode: default_orchestrator_canvas_mode(),
             auto_resume_threads: default_auto_resume_threads(),
             onboarding_completed_at: String::new(),
@@ -468,6 +488,8 @@ pub struct PatchSettingsReq {
     pub orchestration_sub_model: Option<String>,
     pub orchestration_chat_agent: Option<String>,
     pub orchestration_chat_model: Option<String>,
+    pub orchestration_modeling_3d_agent: Option<String>,
+    pub orchestration_modeling_3d_model: Option<String>,
     pub orchestrator_canvas_mode: Option<String>,
     pub auto_resume_threads: Option<bool>,
     pub onboarding_completed_at: Option<String>,

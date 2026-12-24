@@ -203,6 +203,8 @@ const DEFAULT_SETTINGS: AppSettings = {
   orchestration_sub_model: 'sonnet-medium',
   orchestration_chat_agent: 'agy',
   orchestration_chat_model: 'gemini-4-helium-high',
+  orchestration_modeling_3d_agent: 'claude',
+  orchestration_modeling_3d_model: 'opus-medium',
   auto_switch_on_provider_limit: true,
   fallback_on_claude_limit: {},
   fallback_on_antigravity_limit: {},
@@ -807,6 +809,10 @@ class AppStore {
       }
       case 'provider_limits:updated': {
         this.applyProviderLimits(event.payload);
+        break;
+      }
+      case 'settings:updated': {
+        this.settings = { ...DEFAULT_SETTINGS, ...event.payload };
         break;
       }
       case 'system:compute_updated': {
@@ -2110,7 +2116,8 @@ class AppStore {
         this.settings.orchestration_main_agent,
         this.settings.orchestration_build_agent,
         this.settings.orchestration_sub_agent,
-        this.settings.orchestration_chat_agent
+        this.settings.orchestration_chat_agent,
+        this.settings.orchestration_modeling_3d_agent
       ].map((agent) => (agent || 'agy').trim().toLowerCase() || 'agy');
       if (tierAgents.some((agent) => providerFromAgentId(agent) === 'antigravity')) {
         void this.refreshAntigravityUsage(force);

@@ -259,6 +259,9 @@ async fn patch_settings(
                 crate::runtime::build_slots::apply_settings(&s);
                 state.compute.notify_change();
             }
+            state
+                .events
+                .publish(crate::http::ws::ServerEvent::SettingsUpdated(s.clone()));
             Json(s).into_response()
         }
         Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
@@ -290,6 +293,8 @@ fn changes_routing(req: &PatchSettingsReq) -> bool {
         &req.orchestration_sub_model,
         &req.orchestration_chat_agent,
         &req.orchestration_chat_model,
+        &req.orchestration_modeling_3d_agent,
+        &req.orchestration_modeling_3d_model,
     ]
     .iter()
     .any(|field| field.is_some())

@@ -41,7 +41,8 @@ const FALLBACK_CLAUDE: TierChoices = {
   main: { agent: 'claude', model: 'opus-medium' },
   build: { agent: 'claude', model: 'opus-orchestrator-medium' },
   sub: { agent: 'claude', model: 'sonnet-medium' },
-  chat: { agent: 'claude', model: 'sonnet-medium' }
+  chat: { agent: 'claude', model: 'sonnet-medium' },
+  modeling_3d: { agent: 'claude', model: 'opus-medium' }
 };
 
 const FALLBACK_GEMINI: TierChoices = {
@@ -49,7 +50,8 @@ const FALLBACK_GEMINI: TierChoices = {
   main: { agent: 'agy', model: 'neon-high' },
   build: { agent: 'agy', model: STAGE2_ORCHESTRATOR_NEON_MODEL },
   sub: { agent: 'agy', model: 'helium-high' },
-  chat: { agent: 'agy', model: 'helium-high' }
+  chat: { agent: 'agy', model: 'helium-high' },
+  modeling_3d: { agent: 'agy', model: 'neon-high' }
 };
 
 const FALLBACK_HYBRID: TierChoices = {
@@ -57,7 +59,8 @@ const FALLBACK_HYBRID: TierChoices = {
   main: { agent: 'claude', model: 'opus-medium' },
   build: { agent: 'agy', model: STAGE2_ORCHESTRATOR_NEON_MODEL },
   sub: { agent: 'agy', model: 'helium-high' },
-  chat: { agent: 'agy', model: 'helium-high' }
+  chat: { agent: 'agy', model: 'helium-high' },
+  modeling_3d: { agent: 'claude', model: 'opus-medium' }
 };
 
 function cloneChoice(choice: TierChoice): TierChoice {
@@ -70,7 +73,8 @@ function cloneChoices(choices: TierChoices): TierChoices {
     main: cloneChoice(choices.main),
     build: cloneChoice(choices.build),
     sub: cloneChoice(choices.sub),
-    chat: cloneChoice(choices.chat)
+    chat: cloneChoice(choices.chat),
+    modeling_3d: cloneChoice(choices.modeling_3d)
   };
 }
 
@@ -83,7 +87,7 @@ function claudeOpusMedium(engine: SetupEngine): string | null {
 
 function claudePresetModel(tier: TierId, engine: SetupEngine): string {
   const base = recommendedModel(tier, engine);
-  if (tier === 'main') {
+  if (tier === 'main' || tier === 'modeling_3d') {
     return claudeOpusMedium(engine) ?? base;
   }
   if (tier === 'build') {
@@ -104,7 +108,8 @@ function choicesForEngine(engine: SetupEngine): TierChoices {
     main: { agent: engine.id, model: pick('main') },
     build: { agent: engine.id, model: pick('build') },
     sub: { agent: engine.id, model: pick('sub') },
-    chat: { agent: engine.id, model: pick('chat') }
+    chat: { agent: engine.id, model: pick('chat') },
+    modeling_3d: { agent: engine.id, model: pick('modeling_3d') }
   };
 }
 
@@ -164,7 +169,7 @@ export function summarizePresetChoices(
     labels.push(label);
   };
 
-  for (const tier of ['main', 'build', 'dispatcher', 'sub', 'chat'] as TierId[]) {
+  for (const tier of ['main', 'build', 'dispatcher', 'sub', 'chat', 'modeling_3d'] as TierId[]) {
     const model = choices[tier].model;
     if (tier === 'build') {
       const team = parseBuildTeam(model);
@@ -225,7 +230,8 @@ export function builtinModelPresets(
             main: { agent: 'claude', model: claudePresetModel('main', claude) },
             build: { agent: 'agy', model: recommendedModel('build', agy) },
             sub: { agent: 'agy', model: recommendedModel('sub', agy) },
-            chat: { agent: 'agy', model: recommendedModel('chat', agy) }
+            chat: { agent: 'agy', model: recommendedModel('chat', agy) },
+            modeling_3d: { agent: 'claude', model: claudePresetModel('modeling_3d', claude) }
           },
           providerModels
         )
@@ -258,6 +264,7 @@ export function builtinModelPresets(
 export function customModelPresets(
   saved: ModelPreset[] | undefined,
   currentChat: TierChoice,
+  currentModeling3d: TierChoice,
   providerModels?: IntegrationsModelsResponse | null
 ): ResolvedPreset[] {
   if (!Array.isArray(saved)) return [];
@@ -286,7 +293,8 @@ export function customModelPresets(
           main: preset.main,
           build: preset.build,
           sub: preset.sub,
-          chat: isTierChoice(preset.chat) ? preset.chat : currentChat
+          chat: isTierChoice(preset.chat) ? preset.chat : currentChat,
+          modeling_3d: isTierChoice(preset.modeling_3d) ? preset.modeling_3d : currentModeling3d
         },
         providerModels
       )

@@ -343,7 +343,8 @@ describe('build readiness', () => {
     main: build('claude', 'opus-high'),
     build: mixed,
     sub: build('claude', 'sonnet-medium'),
-    chat: build('claude', 'sonnet-medium')
+    chat: build('claude', 'sonnet-medium'),
+    modeling_3d: build('claude', 'opus-medium')
   };
 
   test('needs the writer engine as well as the lead engine', () => {

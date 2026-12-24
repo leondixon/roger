@@ -66,12 +66,16 @@ export function normalizeOrchModelTier(raw: string | null | undefined): OrchMode
     cleaned === 'sub' ||
     cleaned === 'main' ||
     cleaned === 'orchestrator_neon' ||
-    cleaned === 'chat'
+    cleaned === 'chat' ||
+    cleaned === 'modeling_3d'
   ) {
     return cleaned;
   }
   if (cleaned === 'build') {
     return 'orchestrator_neon';
+  }
+  if (cleaned === '3d' || cleaned === '3d_modeling' || cleaned === 'three_d') {
+    return 'modeling_3d';
   }
   return null;
 }
@@ -86,6 +90,8 @@ export function formatRoutingTierLabel(tier: string | null | undefined): string 
       return 'Build';
     case 'chat':
       return 'Chat';
+    case 'modeling_3d':
+      return '3D modeling';
     default:
       return tier?.trim() || 'Custom';
   }
@@ -101,6 +107,8 @@ export function resolveConfiguredTierOptions(
   const mainAgent = (settings.orchestration_main_agent || '').trim() || 'claude';
   const chatModel = (settings.orchestration_chat_model || '').trim() || 'gemini-4-helium-high';
   const chatAgent = (settings.orchestration_chat_agent || '').trim() || 'agy';
+  const modeling3dModel = (settings.orchestration_modeling_3d_model || '').trim() || 'opus-medium';
+  const modeling3dAgent = (settings.orchestration_modeling_3d_agent || '').trim() || 'claude';
   const savedBuildModel =
     (settings.orchestration_build_model || '').trim() || DEFAULT_STAGE2_BUILD_MODEL;
   const buildModel = resolveDirectBuildModel(savedBuildModel);
@@ -134,7 +142,15 @@ export function resolveConfiguredTierOptions(
     make('sub', 'Fast (sub)', 'Fast', 'Lookups, triage, audits', subAgent, subModel),
     make('main', 'Specs (main)', 'Specs', 'Plans, complex bugs', mainAgent, mainModel),
     make('orchestrator_neon', 'Build', 'Build', 'Direct implementation', buildAgent, buildModel),
-    make('chat', 'Chat', 'Chat', 'Slack questions, writing', chatAgent, chatModel)
+    make('chat', 'Chat', 'Chat', 'Slack questions, writing', chatAgent, chatModel),
+    make(
+      'modeling_3d',
+      '3D modeling',
+      '3D',
+      '3D assets, meshes, geometry, Blender & procedural scenes',
+      modeling3dAgent,
+      modeling3dModel
+    )
   ];
 }
 
@@ -152,6 +168,9 @@ export function inferTaskRoutingTier(
   }
   const subModel = (settings.orchestration_sub_model || 'sonnet-medium').trim().toLowerCase();
   const mainModel = (settings.orchestration_main_model || 'opus-high').trim().toLowerCase();
+  const modeling3dModel = (settings.orchestration_modeling_3d_model || 'opus-medium')
+    .trim()
+    .toLowerCase();
   const buildModel = resolveDirectBuildModel(
     (settings.orchestration_build_model || DEFAULT_STAGE2_BUILD_MODEL).trim().toLowerCase()
   );
@@ -160,6 +179,9 @@ export function inferTaskRoutingTier(
   }
   if (model === subModel) return 'sub';
   if (model === mainModel) return 'main';
+  if (model === modeling3dModel && modeling3dModel !== mainModel && modeling3dModel !== subModel) {
+    return 'modeling_3d';
+  }
   if (model.includes('helium') || model.includes('haiku')) return 'sub';
   return null;
 }
@@ -168,6 +190,7 @@ export function pickDefaultExpectedTier(actualTier: OrchModelTier | null): OrchM
   if (actualTier === 'sub') return 'main';
   if (actualTier === 'main') return 'sub';
   if (actualTier === 'orchestrator_neon') return 'main';
+  if (actualTier === 'modeling_3d') return 'main';
   return 'sub';
 }
 

@@ -842,6 +842,9 @@ async fn test_mcp_orchestrator_and_task_worker_scopes_and_lifecycle() {
             "task_block",
             "task_unblock",
             "mcp_setup_open",
+            "models_get",
+            "models_update",
+            "models_preset_manage",
             "status_get",
         ]
         .into_iter()

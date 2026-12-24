@@ -37,6 +37,8 @@ pub const DEFAULT_ORCHESTRATOR_SUB_AGENT: &str = "claude";
 pub const DEFAULT_ORCHESTRATOR_SUB_MODEL: &str = "sonnet-medium";
 pub const DEFAULT_ORCHESTRATOR_CHAT_AGENT: &str = "agy";
 pub const DEFAULT_ORCHESTRATOR_CHAT_MODEL: &str = "gemini-4-helium-high";
+pub const DEFAULT_ORCHESTRATOR_MODELING_3D_AGENT: &str = "claude";
+pub const DEFAULT_ORCHESTRATOR_MODELING_3D_MODEL: &str = "opus-medium";
 pub const STAGE2_BUILD_ORCHESTRATOR_MODEL: &str = "gemini-pro-orchestrator-neon";
 pub(super) const DISPATCH_RETRY_INTERVAL: Duration = Duration::from_secs(2);
 pub(crate) const MAX_PENDING_WAKEUPS: usize = 50;
@@ -699,6 +701,11 @@ pub fn resolve_orchestrator_chat_agent_and_model(db: &Database) -> (String, Stri
     (tier.agent, tier.model)
 }
 
+pub fn resolve_orchestrator_modeling_3d_agent_and_model(db: &Database) -> (String, String) {
+    let tier = fallback::effective_choices(db).modeling_3d;
+    (tier.agent, tier.model)
+}
+
 /// Map a semantic `task_class` label to a structured Orchestrator `model_tier`.
 pub fn resolve_tier_for_task_class(task_class: Option<&str>) -> Result<Option<&'static str>, String> {
     let normalized = task_class
@@ -714,8 +721,9 @@ pub fn resolve_tier_for_task_class(task_class: Option<&str>) -> Result<Option<&'
             Ok(Some("main"))
         }
         Some("build" | "implementation" | "implement") => Ok(Some("orchestrator_neon")),
+        Some("3d" | "3d_modeling" | "modeling_3d" | "three_d") => Ok(Some("modeling_3d")),
         Some(other) => Err(format!(
-            "Invalid task_class '{other}': expected one of query, audit, ops, run, spec, complex_fix, build"
+            "Invalid task_class '{other}': expected one of query, audit, ops, run, spec, complex_fix, build, 3d"
         )),
     }
 }
@@ -730,9 +738,12 @@ pub fn normalize_routing_tier(tier: Option<&str>) -> Result<Option<String>, Stri
         Some("main") => Ok(Some("main".to_string())),
         Some("sub") => Ok(Some("sub".to_string())),
         Some("chat") => Ok(Some("chat".to_string())),
+        Some("modeling_3d" | "3d" | "3d_modeling" | "three_d") => {
+            Ok(Some("modeling_3d".to_string()))
+        }
         Some("orchestrator_neon") | Some("build") => Ok(Some("orchestrator_neon".to_string())),
         Some(other) => Err(format!(
-            "Invalid model_tier '{other}': expected 'main', 'sub', 'orchestrator_neon', or 'chat'"
+            "Invalid model_tier '{other}': expected 'main', 'sub', 'orchestrator_neon', 'chat', or 'modeling_3d'"
         )),
     }
 }
@@ -760,10 +771,20 @@ pub fn infer_model_tier_for_task(
     for choices in std::iter::once(saved).chain(stand_in) {
         let main = choices.main.model.to_ascii_lowercase();
         let sub = choices.sub.model.to_ascii_lowercase();
+        let chat = choices.chat.model.to_ascii_lowercase();
+        let modeling_3d = choices.modeling_3d.model.to_ascii_lowercase();
         let (_, build) = direct_build(&choices.build.agent, &choices.build.model);
         let build = build.to_ascii_lowercase();
         if lower == build && build != main && build != sub {
             return Some("orchestrator_neon".to_string());
+        }
+        if lower == modeling_3d
+            && modeling_3d != main
+            && modeling_3d != sub
+            && modeling_3d != build
+            && modeling_3d != chat
+        {
+            return Some("modeling_3d".to_string());
         }
         if lower == sub {
             return Some("sub".to_string());
@@ -791,11 +812,14 @@ pub fn resolve_model_for_tier(db: &Database, tier: Option<&str>) -> Result<(Stri
         None | Some("main") => Ok(resolve_orchestrator_agent_and_model(db)),
         Some("sub") => Ok(resolve_orchestrator_sub_agent_and_model(db)),
         Some("chat") => Ok(resolve_orchestrator_chat_agent_and_model(db)),
+        Some("modeling_3d" | "3d" | "3d_modeling" | "three_d") => {
+            Ok(resolve_orchestrator_modeling_3d_agent_and_model(db))
+        }
         Some("orchestrator_neon") | Some("build") => {
             Ok(resolve_orchestrator_build_agent_and_model(db))
         }
         Some(other) => Err(format!(
-            "Invalid model_tier '{other}': expected 'main', 'sub', 'orchestrator_neon', or 'chat'"
+            "Invalid model_tier '{other}': expected 'main', 'sub', 'orchestrator_neon', 'chat', or 'modeling_3d'"
         )),
     }
 }
@@ -1124,6 +1148,7 @@ pub async fn build_orchestrator_context_block(state: &AppState) -> String {
     let (_, build_model) = resolve_orchestrator_build_agent_and_model(&state.db);
     let (_, sub_model) = resolve_orchestrator_sub_agent_and_model(&state.db);
     let (_, chat_model) = resolve_orchestrator_chat_agent_and_model(&state.db);
+    let (_, modeling_3d_model) = resolve_orchestrator_modeling_3d_agent_and_model(&state.db);
 
     let mut lines = vec![
         "## Roger Orchestrator Context".to_string(),
@@ -1131,12 +1156,13 @@ pub async fn build_orchestrator_context_block(state: &AppState) -> String {
             "You are **Roger**, the Orchestrator dispatcher (running on `{dispatcher_model}`) behind a minimal single-line launcher pill. You spawn isolated background **Threads** (`otask_*`) that surface interactive **Cards** (Plans, Decisions, Reviews, Permissions, Replies, MCP setup) in the user's Card Deck. There is NO normal multi-chat flow here."
         ),
         "- **MCP servers & integrations:** When the user asks to add, connect, set up, change or remove an MCP server or integration, call `mcp_setup_open` and reply in 1 sentence. Do not spawn a thread or research it, and never ask for keys: the card handles all of that.".to_string(),
+        "- **Models & presets:** When the user asks about configured models or presets, or asks to switch models, update a tier, or create/update/delete a preset, answer or apply the change directly with `models_get`, `models_update`, or `models_preset_manage` instead of spawning a worker thread.".to_string(),
         "- **Do NOT edit repository files directly.** Delegate research, specs, mockups, and implementation using the `roger-orchestrator` MCP tools.".to_string(),
         "- **Reply in 1 short sentence max** for routine task dispatches (displayed as a lightweight 1-line status echo above the launcher pill, e.g., \"Started thread: Pull next Linear issue.\"). Avoid multi-paragraph narration for routine launches.".to_string(),
         "- **Direct answers & attached-thread questions (`<attached_thread_context>`):** When the user asks a direct question, asks for status/options, or attaches one or more threads for a read-only check, answer **directly and clearly** (2–5 crisp bullets or 1–3 concise sentences). Substantive or multi-line answers automatically surface as an interactive **Reply Card** in the user's Card Deck so the user can respond or turn your answer into action directly. Do **NOT** spawn a new thread or message a worker for a read-only question unless the user asks to act, steer, or follow up — and if they do ask to modify an attached thread, call `task_send` and confirm in 1 short sentence.".to_string(),
         "- **3-Stage Plan → Decisions → Work Review workflow (default for non-trivial changes):** For any non-trivial feature, refactor, or ambiguous task, spawn the thread (it always runs in its own isolated git worktree) and instruct the worker to explore without editing yet, draft a concise Plan (`spec` artifact), and pause with `task_request_decision(kind: \"plan\", questions: [...], artifacts: [...])` — putting each open question as its own discrete entry in `questions[]` (NEVER cramming multiple open questions into one combined radio list). Clicking **Approve & Build** on a Plan Card resumes the same thread in its worktree to build.".to_string(),
         format!(
-            "- **Request classification & model routing (`task_class` + `model_tier` on `task_spawn`):** ALWAYS classify every spawned task before calling `task_spawn`, give it a short descriptive title (never a raw reply like \"yes\" or \"do this\"), and assign the right tier instead of defaulting everything to `main`:\n  - `task_class: \"query\" | \"audit\" | \"ops\"` → `model_tier: \"sub\"` (`{sub_model}`): Linear lookups/triage (e.g., \"Pull next Linear issue\"), status/CI/deploy checks, read-only codebase scouting & audits, Slack checks, or simple mechanical tweaks.\n  - `task_class: \"spec\" | \"complex_fix\" | \"run\"` → `model_tier: \"main\"` (`{main_model}`): Stage-1 specs & plans, architecture/UX design, tricky or stateful bug fixes, direct user-approved operations (`run`, for permission-mode parity), and multi-subsystem refactors.\n  - `task_class: \"build\"` → `model_tier: \"orchestrator_neon\"` (`{build_model}`): direct well-specced implementation turns when the spec is already explicit (for planned work, the user can also toggle the Build model on the Plan Card's **Approve & Build** step).\n  - **Slack questions & writing for people** → `model_tier: \"chat\"` (`{chat_model}`) with `task_class: \"ops\"`: spawn a thread for drafting the answer to a Slack question, and for any other prose a person will read (Slack or Linear messages, emails, announcements, release notes). This overrides the `sub` default for `ops`. Code, planning and research keep the tiers above, and questions the user asks you directly are still answered by you."
+            "- **Request classification & model routing (`task_class` + `model_tier` on `task_spawn`):** ALWAYS classify every spawned task before calling `task_spawn`, give it a short descriptive title (never a raw reply like \"yes\" or \"do this\"), and assign the right tier instead of defaulting everything to `main`:\n  - `task_class: \"query\" | \"audit\" | \"ops\"` → `model_tier: \"sub\"` (`{sub_model}`): Linear lookups/triage (e.g., \"Pull next Linear issue\"), status/CI/deploy checks, read-only codebase scouting & audits, Slack checks, or simple mechanical tweaks.\n  - `task_class: \"spec\" | \"complex_fix\" | \"run\"` → `model_tier: \"main\"` (`{main_model}`): Stage-1 specs & plans, architecture/UX design, tricky or stateful bug fixes, direct user-approved operations (`run`, for permission-mode parity), and multi-subsystem refactors.\n  - `task_class: \"build\"` → `model_tier: \"orchestrator_neon\"` (`{build_model}`): direct well-specced implementation turns when the spec is already explicit (for planned work, the user can also toggle the Build model on the Plan Card's **Approve & Build** step).\n  - `task_class: \"3d\"` → `model_tier: \"modeling_3d\"` (`{modeling_3d_model}`): 3D modeling, meshes, geometry, Blender, CAD, procedural 3D assets, and 3D scenes.\n  - **Slack questions & writing for people** → `model_tier: \"chat\"` (`{chat_model}`) with `task_class: \"ops\"`: spawn a thread for drafting the answer to a Slack question, and for any other prose a person will read (Slack or Linear messages, emails, announcements, release notes). This overrides the `sub` default for `ops`. Code, planning and research keep the tiers above, and questions the user asks you directly are still answered by you."
         ),
         "- Every `task_spawn` thread on a git repo runs in its own isolated git worktree (unless the repo has `default_use_worktree` off); `use_worktree: false` is ignored. Never edit the primary checkout.".to_string(),
         "- **Keep one topic in one Thread:** Never spawn a duplicate thread for follow-ups, refinements, prototype iterations, or moving an existing prototype/spec thread into implementation — always reuse the existing thread via `task_send` (calling `task_promote_worktree` first if it needs to edit code).".to_string(),
@@ -1203,6 +1229,7 @@ pub async fn build_orchestrator_context_block(state: &AppState) -> String {
         "- Threads: `task_spawn`, `task_spawn_subthreads`, `task_group`, `task_promote_worktree`, `task_list`, `task_get`, `task_send`, `task_diff`, `task_read_file`, `task_stop`, `task_cancel`, `task_block`, `task_unblock`".to_string(),
         "- Cards & Artifacts: `task_decide`, `task_publish_decision`, `task_publish_artifact`".to_string(),
         "- MCP servers: `mcp_setup_open`".to_string(),
+        "- Models & presets: `models_get`, `models_update`, `models_preset_manage`".to_string(),
         "- Status: `status_get` reads what any thread or Linear issue is doing right now, by id or part of a thread title. When text in a card mentions a thread or a Linear issue, write it as `[Name](status:<id>)` (`[ABC-123](status:ABC-123)` for an issue), which shows a live status; do not write its status in words beside it, because words go stale. Not in Slack or Linear posts, where it shows as a raw link.".to_string(),
         "- Artifact links: when your reply, a card or a document mentions a thread's artifact, link the words the first time they appear, using natural words, not the artifact's title, with the artifact's id, which `task_get` returns: `[the events board](artifact:oart_…)`. A `ref` set on an artifact (`[the events board](artifact:events-board)`) only works in that thread's own cards and documents; reuse it when you publish a newer version. For something not attached to a thread, use a normal web link. Never use an artifact link in Slack or Linear posts, where it shows as a raw link.".to_string(),
         String::new(),

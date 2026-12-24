@@ -184,6 +184,7 @@ fn overrides_win_unless_their_engine_is_unready_or_out() {
             build: None,
             sub: Some(pick("claude", "excluded")),
             chat: Some(pick("agy", "written")),
+            modeling_3d: Some(pick("agy", "sculpted")),
         };
     });
     exhaust(&db, LimitProvider::Claude);
@@ -193,6 +194,7 @@ fn overrides_win_unless_their_engine_is_unready_or_out() {
     assert_eq!(choices.main, pick("agy", "gemini-4-neon-high"));
     assert_eq!(choices.sub, pick("agy", "gemini-helium-high"));
     assert_eq!(choices.chat, pick("agy", "written"));
+    assert_eq!(choices.modeling_3d, pick("agy", "sculpted"));
 }
 
 #[test]
@@ -402,6 +404,53 @@ fn a_legacy_thread_is_never_relabelled_as_chat_from_its_model() {
     assert_eq!(
         infer_model_tier_for_task(&db, "gemini-4-helium-high", None).as_deref(),
         Some("sub")
+    );
+}
+
+#[test]
+fn modeling_3d_threads_fall_back_across_providers_and_honor_overrides() {
+    let db = ready_db(vec![claude_engine(), agy_engine()]);
+    assert_eq!(
+        resolve_model_for_tier(&db, Some("modeling_3d")).unwrap(),
+        pair("claude", "opus-medium")
+    );
+    assert_eq!(
+        infer_model_tier_for_task(&db, "opus-medium", None).as_deref(),
+        Some("modeling_3d")
+    );
+
+    exhaust(&db, LimitProvider::Claude);
+    assert_eq!(
+        resolve_model_for_tier(&db, Some("modeling_3d")).unwrap(),
+        pair("agy", "gemini-4-neon-high")
+    );
+    assert_eq!(
+        turn_target(&db, "claude", "opus-medium", Some("modeling_3d")),
+        Some(pair("agy", "gemini-4-neon-high"))
+    );
+    assert_eq!(
+        turn_target(&db, "claude", "opus-medium", None),
+        Some(pair("agy", "gemini-4-neon-high"))
+    );
+    assert_eq!(
+        primary_for_new_thread(&db, "agy", "gemini-4-neon-high", Some("modeling_3d")),
+        Some(pick("claude", "opus-medium"))
+    );
+
+    clear(&db, LimitProvider::Claude);
+    save_with(&db, |s| {
+        s.orchestration_modeling_3d_agent = "agy".into();
+        s.orchestration_modeling_3d_model = "gemini-4-neon-high".into();
+        s.fallback_on_antigravity_limit.modeling_3d = Some(pick("claude", "opus-medium"));
+    });
+    exhaust(&db, LimitProvider::Antigravity);
+    assert_eq!(
+        resolve_model_for_tier(&db, Some("modeling_3d")).unwrap(),
+        pair("claude", "opus-medium")
+    );
+    assert_eq!(
+        turn_target(&db, "agy", "gemini-4-neon-high", Some("modeling_3d")),
+        Some(pair("claude", "opus-medium"))
     );
 }
 
