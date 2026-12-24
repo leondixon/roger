@@ -373,6 +373,7 @@ pub(super) async fn resume_shipping(state: &AppState, task: &OrchTask) -> Result
 
 /// Closing a plan finishes the thread; it does not cancel it.
 pub(super) async fn close_task(state: &AppState, task_id: &str) -> Result<(), String> {
+    let leftovers = state.acp_manager.snapshot_chat_processes(task_id).await;
     state.orchestrator.stop_active_task(task_id).await;
     state.orchestrator.clear_queued_merge_state(task_id).await;
     if let Some(task) = store::update_task(
@@ -393,6 +394,10 @@ pub(super) async fn close_task(state: &AppState, task_id: &str) -> Result<(), St
             .publish_event(state, OrchEvent::TaskUpdated { task });
     }
     super::blockers::settle(state, task_id);
+    state
+        .acp_manager
+        .terminate_chat_processes(task_id, leftovers)
+        .await;
     Ok(())
 }
 

@@ -195,8 +195,8 @@ async fn send_acp_jsonrpc(
 // Warm `agy acp` Process Pool & Reusable Sessions
 // ============================================================================
 
-const MAX_IDLE_ACP_WORKERS: usize = 6;
-const IDLE_ACP_WORKER_TTL: Duration = Duration::from_secs(15 * 60);
+const MAX_IDLE_ACP_WORKERS: usize = 2;
+pub(super) const IDLE_ACP_WORKER_TTL: Duration = Duration::from_secs(5 * 60);
 const MAX_SESSIONS_PER_WORKER: usize = 32;
 pub(super) const ACP_SESSION_MAX_TURNS: u32 = 20;
 pub(super) const ACP_SESSION_MAX_ESTIMATED_TOKENS: usize = 160_000;
@@ -254,7 +254,7 @@ pub(super) struct AcpWorker {
     stderr_lines: Arc<std::sync::Mutex<VecDeque<String>>>,
     supports_sys_append: bool,
     next_rpc_id: u64,
-    last_used: Instant,
+    pub(super) last_used: Instant,
     pub(super) sessions: HashMap<AcpSessionKey, CachedAcpSession>,
 }
 
@@ -457,6 +457,11 @@ pub async fn evict_idle_acp_workers() -> usize {
     let count = pool.idle.len();
     pool.idle.clear();
     count
+}
+
+pub async fn prune_idle_acp_workers() -> usize {
+    let evicted = acp_pool().lock().await.prune_expired_and_dead();
+    evicted.len()
 }
 
 pub fn hash_acp_text(input: &str) -> String {
