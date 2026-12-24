@@ -353,6 +353,8 @@ pub struct SendTaskMessageBody {
 pub struct UpdateQueuedMessageBody {
     #[serde(default)]
     pub content: String,
+    #[serde(default)]
+    pub attachments: Option<Vec<Attachment>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1107,10 +1109,11 @@ async fn api_update_queued_message(
         Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
     };
     let content = body.content.trim().to_string();
-    if content.is_empty() && existing.attachments.is_empty() {
+    let attachments = body.attachments.as_deref();
+    if content.is_empty() && attachments.unwrap_or(&existing.attachments).is_empty() {
         return err_resp(StatusCode::BAD_REQUEST, "content or attachments is required");
     }
-    match store::update_queued_message_content(&state.db, &id, &message_id, &content) {
+    match store::update_queued_message(&state.db, &id, &message_id, &content, attachments) {
         Ok(Some(_)) => {}
         Ok(None) => return err_resp(StatusCode::NOT_FOUND, "Queued message not found"),
         Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
@@ -4335,12 +4338,16 @@ struct CreateAnnotationBody {
     element_label: Option<String>,
     #[serde(default)]
     viewport: Option<String>,
+    #[serde(default)]
+    attachments: Vec<Attachment>,
 }
 
 #[derive(Debug, Deserialize, Default)]
 struct UpdateAnnotationBody {
     #[serde(default)]
     body: Option<String>,
+    #[serde(default)]
+    attachments: Option<Vec<Attachment>>,
     #[serde(default)]
     status: Option<String>,
 }
@@ -4968,6 +4975,7 @@ async fn api_create_artifact_annotation(
             selector: body.selector,
             element_label: body.element_label,
             viewport: body.viewport,
+            attachments: body.attachments,
         },
     ) {
         Ok(ann) => (StatusCode::CREATED, Json(ann)).into_response(),
@@ -4985,6 +4993,7 @@ async fn api_update_artifact_annotation(
         &id,
         UpdateOrchAnnotationParams {
             body: body.body,
+            attachments: body.attachments,
             status: body.status,
         },
     ) {
@@ -5835,16 +5844,29 @@ fn format_open_annotations_for_prompt(
             }
             bits.join(" · ")
         };
+        let body = if ann.body.is_empty() {
+            "See attached files"
+        } else {
+            ann.body.as_str()
+        };
         if loc.is_empty() {
-            out.push(format!("{}. **{}**: {}", idx + 1, art_title, ann.body));
+            out.push(format!("{}. **{}**: {}", idx + 1, art_title, body));
         } else {
             out.push(format!(
                 "{}. **{}** ({}): {}",
                 idx + 1,
                 art_title,
                 loc,
-                ann.body
+                body
             ));
+        }
+        if !ann.attachments.is_empty() {
+            let files: Vec<String> = ann
+                .attachments
+                .iter()
+                .map(|a| format!("{} ({})", a.original_name, a.filename))
+                .collect();
+            out.push(format!("   Files: {}", files.join(", ")));
         }
     }
     out.join("\n")
@@ -5854,7 +5876,7 @@ pub fn build_plan_approval_artifact_context(
     state: &AppState,
     task_id: &str,
     decision_id: &str,
-) -> (String, Vec<(String, Vec<String>)>) {
+) -> (String, Vec<(String, Vec<String>)>, Vec<Attachment>) {
     let all_artifacts = store::list_artifacts(&state.db, Some(task_id)).unwrap_or_default();
     let linked: Vec<OrchArtifact> = all_artifacts
         .into_iter()
@@ -5892,7 +5914,19 @@ pub fn build_plan_approval_artifact_context(
         }
         sent_groups = by_art.into_iter().collect();
     }
-    (sections.join("\n\n"), sent_groups)
+    let files = open_anns.into_iter().flat_map(|a| a.attachments).collect();
+    (sections.join("\n\n"), sent_groups, files)
+}
+
+fn append_new_attachments(
+    target: &mut Vec<Attachment>,
+    extra: impl IntoIterator<Item = Attachment>,
+) {
+    for attachment in extra {
+        if !target.iter().any(|a| a.id == attachment.id) {
+            target.push(attachment);
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -6108,8 +6142,9 @@ pub(super) async fn resolve_decision_locked(
                         }
                         _ => String::new(),
                     };
-                    let (artifact_ctx, sent_groups) =
+                    let (artifact_ctx, sent_groups, comment_files) =
                         build_plan_approval_artifact_context(state, &t.id, &resolved.id);
+                    append_new_attachments(&mut attachments, comment_files);
                     for (aid, ids) in sent_groups {
                         let _ = store::mark_artifact_annotations_sent(&state.db, &aid, Some(&ids));
                     }
@@ -6130,7 +6165,7 @@ pub(super) async fn resolve_decision_locked(
                 };
                 let prompt = match &agreed {
                     Some(agreed) => {
-                        attachments.extend(agreed.attachments.iter().cloned());
+                        append_new_attachments(&mut attachments, agreed.attachments.iter().cloned());
                         format!("{prompt}\n\n{}", agreed.prompt)
                     }
                     None => prompt,

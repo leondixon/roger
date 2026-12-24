@@ -15,6 +15,7 @@
   } from 'lucide-svelte';
   import { api } from '../../api';
   import {
+    collectAnnotationFiles,
     compileDesignBundleToHtml,
     DESIGN_VIEWPORT_WIDTHS,
     formatAnnotationsForThreadPrompt,
@@ -32,12 +33,14 @@
   import { store } from '../../stores/app.svelte';
   import { orchestratorStore } from '../../stores/orchestrator.svelte';
   import type {
-    OrchAnnotationStatus,
+    Attachment,
     OrchArtifact,
     OrchArtifactAnnotation,
-    OrchArtifactRevision
+    OrchArtifactRevision,
+    UpdateOrchAnnotationInput
   } from '../../types';
   import ArtifactAnnotationsRail from './ArtifactAnnotationsRail.svelte';
+  import OrchestratorFollowupInput from './OrchestratorFollowupInput.svelte';
   import SandboxStrip from './SandboxStrip.svelte';
 
   interface Props {
@@ -90,7 +93,8 @@
   let pendingPin = $state<PendingPin | null>(null);
   let pendingPinText = $state('');
   let droppingPin = $state(false);
-  let pinInputEl = $state<HTMLTextAreaElement | null>(null);
+  let pinInput = $state<ReturnType<typeof OrchestratorFollowupInput> | null>(null);
+  let pinExtras = $state({ hasExtras: false, uploading: false });
 
   let sandbox = $state.raw<SandboxState>(HIDDEN_SANDBOX);
   let sandboxSession: SandboxSession | null = null;
@@ -112,6 +116,7 @@
   );
 
   const artifactId = $derived(artifact.id);
+  const pinKey = $derived(`ann-pin:${artifact.id}`);
   const sandboxKey = $derived(
     sandbox.connection ? `${sandbox.connection.id}:${sandbox.connection.load}` : ''
   );
@@ -287,7 +292,8 @@
             yPct: typeof msg.yPct === 'number' ? msg.yPct : 50
           };
           pendingPinText = '';
-          requestAnimationFrame(() => pinInputEl?.focus());
+          store.clearPendingAttachments(pinKey);
+          requestAnimationFrame(() => pinInput?.focus());
           break;
         }
         case 'roger:pin-select': {
@@ -375,13 +381,23 @@
     }
   }
 
+  function cancelPendingPin() {
+    pendingPin = null;
+    pendingPinText = '';
+    store.clearPendingAttachments(pinKey);
+  }
+
   async function submitPendingPin() {
-    if (!pendingPin || !pendingPinText.trim() || droppingPin) return;
+    if (!pendingPin || !pinInput || droppingPin) return;
+    const { text, attachments, uploading } = pinInput.getPayload();
+    if (uploading || (!text && attachments.length === 0)) return;
+    const key = pinKey;
     droppingPin = true;
     try {
       const created = await api.createOrchestratorArtifactAnnotation(artifact.id, {
         kind: 'pin',
-        body: pendingPinText.trim(),
+        body: text,
+        attachments,
         variant_id: pendingPin.variantId,
         selector: pendingPin.selector || null,
         element_label: pendingPin.elementLabel || null,
@@ -389,6 +405,7 @@
         y_pct: pendingPin.yPct,
         viewport
       });
+      store.clearPendingAttachments(key);
       onAnnotationsChange?.([...annotations, created]);
       selectedAnnotationId = created.id;
       annotationsOpen = true;
@@ -402,30 +419,32 @@
     }
   }
 
-  async function createGeneralNote(body: string) {
+  async function createGeneralNote(body: string, attachments: Attachment[]) {
     try {
       const created = await api.createOrchestratorArtifactAnnotation(artifact.id, {
         kind: 'text',
         body,
+        attachments,
         variant_id: activeVariantId !== 'default' ? activeVariantId : null,
         viewport
       });
       onAnnotationsChange?.([...annotations, created]);
       selectedAnnotationId = created.id;
+      return true;
     } catch (err: unknown) {
       store.showErrorToast(err instanceof Error ? err.message : 'Failed to add note');
+      return false;
     }
   }
 
-  async function updateAnnotation(
-    id: string,
-    patch: { body?: string; status?: OrchAnnotationStatus }
-  ) {
+  async function updateAnnotation(id: string, patch: UpdateOrchAnnotationInput) {
     try {
       const updated = await api.updateOrchestratorAnnotation(id, patch);
       onAnnotationsChange?.(annotations.map((a) => (a.id === id ? updated : a)));
+      return true;
     } catch (err: unknown) {
       store.showErrorToast(err instanceof Error ? err.message : 'Failed to update annotation');
+      return false;
     }
   }
 
@@ -461,7 +480,11 @@
         annotations: openAnns,
         includeUserEdits: Boolean(artifact.edited_by_user)
       });
-      await orchestratorStore.sendTaskFollowup(artifact.task_id, prompt, []);
+      await orchestratorStore.sendTaskFollowup(
+        artifact.task_id,
+        prompt,
+        collectAnnotationFiles(openAnns)
+      );
       const refreshed = await api.markOrchestratorArtifactAnnotationsSent(
         artifact.id,
         openAnns.map((a) => a.id)
@@ -712,36 +735,30 @@
               {pendingPin.elementLabel}
             </span>
           </div>
-          <textarea
-            bind:this={pinInputEl}
+          <OrchestratorFollowupInput
+            bind:this={pinInput}
+            id={`ann-pin-${artifact.id}`}
+            draftKey={pinKey}
             bind:value={pendingPinText}
-            rows="3"
+            variant="note"
+            ariaLabel="Describe the change you want on this element…"
             placeholder="Describe the change you want on this element…"
-            onkeydown={(e) => {
-              if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
-                e.preventDefault();
-                void submitPendingPin();
-              } else if (e.key === 'Escape') {
-                e.stopPropagation();
-                pendingPin = null;
-              }
-            }}
-          ></textarea>
+            showSend={false}
+            submitOn="mod-enter"
+            onSubmit={() => void submitPendingPin()}
+            onEscape={() => (pendingPin = null)}
+            onExtrasChange={(info) => (pinExtras = info)}
+          />
           <div class="dc-pin-actions">
-            <button
-              type="button"
-              class="dc-btn"
-              onclick={() => {
-                pendingPin = null;
-                pendingPinText = '';
-              }}
-            >
+            <button type="button" class="dc-btn" onclick={cancelPendingPin}>
               Cancel
             </button>
             <button
               type="button"
               class="dc-btn amber"
-              disabled={!pendingPinText.trim() || droppingPin}
+              disabled={droppingPin ||
+                pinExtras.uploading ||
+                (!pendingPinText.trim() && !pinExtras.hasExtras)}
               onclick={() => void submitPendingPin()}
             >
               {droppingPin ? 'Dropping…' : 'Drop Pin'}
@@ -1062,24 +1079,6 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-  }
-
-  .dc-pin-composer textarea {
-    width: 100%;
-    resize: none;
-    padding: 8px;
-    border: 1px solid var(--border-medium);
-    border-radius: var(--radius-sm);
-    background: var(--bg-chat);
-    color: var(--text-primary);
-    font: inherit;
-    font-size: var(--text-xs);
-    line-height: 1.45;
-    outline: none;
-  }
-
-  .dc-pin-composer textarea:focus {
-    border-color: var(--focus-ring);
   }
 
   .dc-pin-actions {

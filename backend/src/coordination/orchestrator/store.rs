@@ -205,6 +205,7 @@ pub fn init_orchestrator_tables(conn: &Connection) -> Result<(), String> {
             selector TEXT,
             element_label TEXT,
             viewport TEXT,
+            attachments_json TEXT NOT NULL DEFAULT '[]',
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL
         );
@@ -296,6 +297,22 @@ pub fn init_orchestrator_tables(conn: &Connection) -> Result<(), String> {
             [],
         )
         .map_err(|e| format!("migrate orch_task_messages.attachments_json: {e}"))?;
+    }
+
+    let mut ann_stmt = conn
+        .prepare("PRAGMA table_info(orch_artifact_annotations)")
+        .map_err(|e| format!("inspect orch_artifact_annotations: {e}"))?;
+    let ann_cols: Vec<String> = ann_stmt
+        .query_map([], |row| row.get::<_, String>(1))
+        .map_err(|e| format!("query orch_artifact_annotations columns: {e}"))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("read orch_artifact_annotations columns: {e}"))?;
+    if !ann_cols.iter().any(|c| c == "attachments_json") {
+        conn.execute(
+            "ALTER TABLE orch_artifact_annotations ADD COLUMN attachments_json TEXT NOT NULL DEFAULT '[]'",
+            [],
+        )
+        .map_err(|e| format!("migrate orch_artifact_annotations.attachments_json: {e}"))?;
     }
 
     // Migrate existing orch_tasks tables that predate base_branch.
@@ -689,9 +706,10 @@ fn row_to_artifact_revision(r: &Row<'_>) -> rusqlite::Result<OrchArtifactRevisio
     })
 }
 
-const ANNOTATION_COLS: &str = "id, artifact_id, task_id, kind, status, body, quote, heading, line_start, line_end, variant_id, x_pct, y_pct, selector, element_label, viewport, created_at, updated_at";
+const ANNOTATION_COLS: &str = "id, artifact_id, task_id, kind, status, body, quote, heading, line_start, line_end, variant_id, x_pct, y_pct, selector, element_label, viewport, created_at, updated_at, attachments_json";
 
 fn row_to_annotation(r: &Row<'_>) -> rusqlite::Result<OrchArtifactAnnotation> {
+    let attachments_json: String = r.get(18)?;
     Ok(OrchArtifactAnnotation {
         id: r.get(0)?,
         artifact_id: r.get(1)?,
@@ -709,6 +727,7 @@ fn row_to_annotation(r: &Row<'_>) -> rusqlite::Result<OrchArtifactAnnotation> {
         selector: r.get(13)?,
         element_label: r.get(14)?,
         viewport: r.get(15)?,
+        attachments: serde_json::from_str(&attachments_json).unwrap_or_default(),
         created_at: r.get(16)?,
         updated_at: r.get(17)?,
     })
@@ -820,11 +839,13 @@ pub struct CreateOrchAnnotationParams {
     pub selector: Option<String>,
     pub element_label: Option<String>,
     pub viewport: Option<String>,
+    pub attachments: Vec<Attachment>,
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct UpdateOrchAnnotationParams {
     pub body: Option<String>,
+    pub attachments: Option<Vec<Attachment>>,
     pub status: Option<String>,
 }
 
@@ -2511,7 +2532,7 @@ pub fn create_artifact_annotation(
 ) -> Result<OrchArtifactAnnotation, String> {
     let kind = normalize_annotation_kind(p.kind.as_deref())?;
     let body = cap_text(&p.body, MAX_ANNOTATION_BODY_CHARS);
-    if body.is_empty() {
+    if body.is_empty() && p.attachments.is_empty() {
         return Err("Annotation body cannot be empty".to_string());
     }
     let quote = opt_trimmed(p.quote.as_deref()).map(|s| cap_text(&s, 1_200));
@@ -2524,11 +2545,12 @@ pub fn create_artifact_annotation(
     let y_pct = p.y_pct.map(|v| v.clamp(0.0, 100.0));
     let id = format!("oann_{}", Uuid::new_v4());
     let now = now_rfc3339();
+    let attachments_json = serde_json::to_string(&p.attachments).map_err(|e| e.to_string())?;
 
     db.with_conn(|conn| {
         conn.execute(
-            "INSERT INTO orch_artifact_annotations (id, artifact_id, task_id, kind, status, body, quote, heading, line_start, line_end, variant_id, x_pct, y_pct, selector, element_label, viewport, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, 'open', ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?16)",
+            "INSERT INTO orch_artifact_annotations (id, artifact_id, task_id, kind, status, body, quote, heading, line_start, line_end, variant_id, x_pct, y_pct, selector, element_label, viewport, created_at, updated_at, attachments_json)
+             VALUES (?1, ?2, ?3, ?4, 'open', ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?16, ?17)",
             params![
                 id,
                 p.artifact_id,
@@ -2545,7 +2567,8 @@ pub fn create_artifact_annotation(
                 selector,
                 element_label,
                 viewport,
-                now
+                now,
+                attachments_json
             ],
         )
         .map_err(|e| e.to_string())?;
@@ -2569,6 +2592,7 @@ pub fn create_artifact_annotation(
         selector,
         element_label,
         viewport,
+        attachments: p.attachments,
         created_at: now.clone(),
         updated_at: now,
     })
@@ -2637,20 +2661,23 @@ pub fn update_artifact_annotation(
         return Ok(None);
     };
     if let Some(body) = patch.body {
-        let capped = cap_text(&body, MAX_ANNOTATION_BODY_CHARS);
-        if capped.is_empty() {
-            return Err("Annotation body cannot be empty".to_string());
-        }
-        ann.body = capped;
+        ann.body = cap_text(&body, MAX_ANNOTATION_BODY_CHARS);
+    }
+    if let Some(attachments) = patch.attachments {
+        ann.attachments = attachments;
+    }
+    if ann.body.is_empty() && ann.attachments.is_empty() {
+        return Err("Annotation body cannot be empty".to_string());
     }
     if let Some(status) = patch.status {
         ann.status = normalize_annotation_status(&status)?;
     }
     ann.updated_at = now_rfc3339();
+    let attachments_json = serde_json::to_string(&ann.attachments).map_err(|e| e.to_string())?;
     db.with_conn(|conn| {
         conn.execute(
-            "UPDATE orch_artifact_annotations SET body = ?1, status = ?2, updated_at = ?3 WHERE id = ?4",
-            params![ann.body, ann.status, ann.updated_at, id],
+            "UPDATE orch_artifact_annotations SET body = ?1, status = ?2, updated_at = ?3, attachments_json = ?4 WHERE id = ?5",
+            params![ann.body, ann.status, ann.updated_at, attachments_json, id],
         )
         .map_err(|e| e.to_string())?;
         Ok(())
@@ -3141,17 +3168,22 @@ pub fn get_queued_message(
     })
 }
 
-pub fn update_queued_message_content(
+pub fn update_queued_message(
     db: &Database,
     task_id: &str,
     message_id: &str,
     content: &str,
+    attachments: Option<&[Attachment]>,
 ) -> Result<Option<OrchQueuedMessage>, String> {
     let now = now_rfc3339();
+    let attachments_json = attachments
+        .map(serde_json::to_string)
+        .transpose()
+        .map_err(|e| e.to_string())?;
     let affected = db.with_conn(|conn| {
         conn.execute(
-            "UPDATE orch_queued_messages SET content = ?1, updated_at = ?2 WHERE task_id = ?3 AND id = ?4",
-            params![content, now, task_id, message_id],
+            "UPDATE orch_queued_messages SET content = ?1, attachments_json = COALESCE(?2, attachments_json), updated_at = ?3 WHERE task_id = ?4 AND id = ?5",
+            params![content, attachments_json, now, task_id, message_id],
         )
         .map_err(|e| e.to_string())
     })?;

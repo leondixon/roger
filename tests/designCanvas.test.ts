@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import {
+  collectAnnotationFiles,
   compileDesignBundleToHtml,
   detectScriptLanguage,
   formatAnnotationsForThreadPrompt,
@@ -127,6 +128,7 @@ describe('formatAnnotationsForThreadPrompt', () => {
         selector: '#cta-primary',
         element_label: 'Primary CTA',
         viewport: 'desktop',
+        attachments: [],
         created_at: '2026-12-21T00:00:00Z',
         updated_at: '2026-12-21T00:00:00Z'
       },
@@ -147,6 +149,7 @@ describe('formatAnnotationsForThreadPrompt', () => {
         selector: null,
         element_label: null,
         viewport: null,
+        attachments: [],
         created_at: '2026-12-21T00:00:01Z',
         updated_at: '2026-12-21T00:00:01Z'
       }
@@ -175,5 +178,60 @@ describe('formatAnnotationsForThreadPrompt', () => {
     expect(prompt).toContain('§ Error Handling · L12-14');
     expect(prompt).toContain('> Something went wrong.');
     expect(prompt).toContain('task_publish_artifact');
+  });
+});
+
+describe('annotation files', () => {
+  const file = (id: string) => ({
+    id,
+    filename: `${id}.png`,
+    original_name: 'shot.png',
+    mime: 'image/png',
+    size: 12,
+    url: `/api/attachments/${id}.png`,
+    is_image: true,
+    created_at: '2026-12-21T00:00:00Z'
+  });
+
+  const comment = (
+    patch: Pick<OrchArtifactAnnotation, 'id' | 'kind' | 'body' | 'attachments'>
+  ): OrchArtifactAnnotation => ({
+    artifact_id: 'oart_1',
+    task_id: 'otask_1',
+    status: 'open',
+    quote: null,
+    heading: null,
+    line_start: null,
+    line_end: null,
+    variant_id: null,
+    x_pct: null,
+    y_pct: null,
+    selector: null,
+    element_label: null,
+    viewport: null,
+    created_at: '2026-12-21T00:00:00Z',
+    updated_at: '2026-12-21T00:00:00Z',
+    ...patch
+  });
+
+  const comments = [
+    comment({ id: 'ann_1', kind: 'pin', body: '', attachments: [file('a'), file('b')] }),
+    comment({ id: 'ann_2', kind: 'text', body: 'Like this', attachments: [file('b')] })
+  ];
+
+  test('lists the files under each comment and reads sensibly without text', () => {
+    const prompt = formatAnnotationsForThreadPrompt({
+      artifact: { id: 'oart_1', kind: 'design', title: 'Flow', version: 1, edited_by_user: false },
+      annotations: comments
+    });
+
+    expect(prompt).toContain(
+      '1. **Canvas area** — See attached files\n   Files: shot.png (a.png), shot.png (b.png)'
+    );
+    expect(prompt).toContain('2. Like this\n   Files: shot.png (b.png)');
+  });
+
+  test('collects each comment file once', () => {
+    expect(collectAnnotationFiles(comments).map((f) => f.id)).toEqual(['a', 'b']);
   });
 });

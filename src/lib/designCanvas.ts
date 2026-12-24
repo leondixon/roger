@@ -1,5 +1,6 @@
+import { formatFilesLine } from './composerAttachments';
 import { detectLanguageFromPath } from './highlight';
-import type { OrchArtifact, OrchArtifactAnnotation, OrchArtifactKind } from './types';
+import type { Attachment, OrchArtifact, OrchArtifactAnnotation, OrchArtifactKind } from './types';
 
 export interface DesignVariant {
   id: string;
@@ -152,6 +153,13 @@ export interface FormatAnnotationsPromptOptions {
   userEditSummary?: string | null;
 }
 
+export function collectAnnotationFiles(
+  annotations: readonly OrchArtifactAnnotation[]
+): Attachment[] {
+  const files = annotations.flatMap((ann) => ann.attachments);
+  return [...new Map(files.map((file) => [file.id, file])).values()];
+}
+
 /** Build a structured prompt sending pinned spatial/text annotations back to the owning thread. */
 export function formatAnnotationsForThreadPrompt(
   opts: FormatAnnotationsPromptOptions
@@ -198,7 +206,8 @@ export function formatAnnotationsForThreadPrompt(
       }
       if (pin.viewport) targetBits.push(pin.viewport);
       const header = targetBits.length > 0 ? targetBits.join(' · ') : 'Canvas area';
-      lines.push(`${ordinal}. **${header}** — ${pin.body.trim()}`);
+      lines.push(`${ordinal}. **${header}** — ${pin.body.trim() || 'See attached files'}`);
+      if (pin.attachments.length > 0) lines.push(`   ${formatFilesLine(pin.attachments)}`);
       ordinal += 1;
     }
     lines.push('');
@@ -217,7 +226,8 @@ export function formatAnnotationsForThreadPrompt(
         );
       }
       const loc = locBits.length > 0 ? ` (${locBits.join(' · ')})` : '';
-      lines.push(`${ordinal}.${loc} ${note.body.trim()}`);
+      lines.push(`${ordinal}.${loc} ${note.body.trim() || 'See attached files'}`);
+      if (note.attachments.length > 0) lines.push(`   ${formatFilesLine(note.attachments)}`);
       if (note.quote?.trim()) {
         lines.push(`   > ${note.quote.trim().replace(/\n+/g, ' ')}`);
       }

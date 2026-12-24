@@ -35,6 +35,8 @@ pub use store::{init_orchestrator_tables, reset_interrupted_plan_replies};
 pub use types::OrchEvent;
 
 #[cfg(test)]
+mod annotation_attachments_tests;
+#[cfg(test)]
 mod blocker_tests;
 #[cfg(test)]
 mod build_teams_tests;
@@ -9557,7 +9559,7 @@ mod tests {
         assert!(preview_html.contains("testnonce123"));
 
         // 9. Plan approval context includes user-edited spec + open annotations and marks them sent
-        let (approval_ctx, sent_groups) =
+        let (approval_ctx, sent_groups, _) =
             super::routes::build_plan_approval_artifact_context(&state, &task.id, &decision.id);
         assert!(approval_ctx.contains("User-Edited Plan Spec (v3 — authoritative)"));
         assert!(approval_ctx.contains("Clarify rollback step."));
