@@ -390,24 +390,18 @@
     orchestratorStore.updatePlanDraft(decision, patch);
   }
 
-  // If a Plan artifact references a workspace file path instead of inline content, load it once.
-  $effect(() => {
-    const t = task;
+  const unreadPlanKey = $derived.by(() => {
     const art = primaryPlanArtifact;
-    if (!t || !art || (art.content && art.content.trim()) || !art.path) return;
-    if (untrack(() => orchestratorStore.loadedPlanText[art.id] !== undefined)) return;
-    const artId = art.id;
-    const path = art.path;
-    void api
-      .readOrchestratorTaskFile(t.id, path)
-      .then((res) => {
-        if (typeof res.content === 'string') {
-          orchestratorStore.loadedPlanText[artId] = res.content;
-        }
-      })
-      .catch(() => {
-        // Ignore read failures; the user can still expand the artifact directly.
-      });
+    if (!art?.path || art.content?.trim()) return null;
+    return [art.id, art.path, art.version ?? 1, art.updated_at ?? ''].join('|');
+  });
+
+  // why: live events replace the artifact object, so depending on it would repeat a failed read.
+  $effect(() => {
+    if (!unreadPlanKey) return;
+    untrack(() => {
+      if (primaryPlanArtifact) void orchestratorStore.loadPlanText(primaryPlanArtifact.id);
+    });
   });
 
   let lastDecisionId: string | null = null;
