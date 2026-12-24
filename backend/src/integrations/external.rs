@@ -57,6 +57,8 @@ pub struct LinearIssue {
     pub status_type: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status_color: Option<String>,
+    #[serde(default)]
+    pub relations: Vec<LinearIssueRelation>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -241,6 +243,30 @@ const LINEAR_ISSUES_BY_IDENTIFIER_QUERY: &str = r#"
                 state { name type color }
                 assignee { name }
                 labels(first: 10) { nodes { name } }
+                relations(first: 20) {
+                    nodes {
+                        id
+                        type
+                        relatedIssue {
+                            id
+                            identifier
+                            title
+                            state { name type }
+                        }
+                    }
+                }
+                inverseRelations(first: 20) {
+                    nodes {
+                        id
+                        type
+                        issue {
+                            id
+                            identifier
+                            title
+                            state { name type }
+                        }
+                    }
+                }
             }
         }
     }
@@ -1225,9 +1251,33 @@ impl ExternalIntegrations {
                     priorityLabel
                     url
                     updatedAt
-                    state { name }
+                    state { name type color }
                     assignee { name }
                     labels { nodes { name } }
+                    relations(first: 20) {
+                        nodes {
+                            id
+                            type
+                            relatedIssue {
+                                id
+                                identifier
+                                title
+                                state { name type }
+                            }
+                        }
+                    }
+                    inverseRelations(first: 20) {
+                        nodes {
+                            id
+                            type
+                            issue {
+                                id
+                                identifier
+                                title
+                                state { name type }
+                            }
+                        }
+                    }
                     comments(first: 30) {
                         nodes {
                             id
@@ -1981,6 +2031,75 @@ fn parse_linear_issue_node(node: &Value) -> LinearIssue {
         })
         .unwrap_or_default();
 
+    let mut relations = Vec::new();
+    if let Some(arr) = node.pointer("/relations/nodes").and_then(Value::as_array) {
+        for rel in arr {
+            if let Some(target) = rel.get("relatedIssue").filter(|v| !v.is_null()) {
+                relations.push(LinearIssueRelation {
+                    id: rel.get("id").and_then(Value::as_str).unwrap_or("").into(),
+                    relation_type: rel.get("type").and_then(Value::as_str).unwrap_or("").into(),
+                    issue_id: target.get("id").and_then(Value::as_str).unwrap_or("").into(),
+                    issue_identifier: target
+                        .get("identifier")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .into(),
+                    issue_title: target
+                        .get("title")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .into(),
+                    issue_state_name: target
+                        .pointer("/state/name")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .into(),
+                    issue_state_type: target
+                        .pointer("/state/type")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .into(),
+                    inverse: false,
+                });
+            }
+        }
+    }
+    if let Some(arr) = node
+        .pointer("/inverseRelations/nodes")
+        .and_then(Value::as_array)
+    {
+        for rel in arr {
+            if let Some(target) = rel.get("issue").filter(|v| !v.is_null()) {
+                relations.push(LinearIssueRelation {
+                    id: rel.get("id").and_then(Value::as_str).unwrap_or("").into(),
+                    relation_type: rel.get("type").and_then(Value::as_str).unwrap_or("").into(),
+                    issue_id: target.get("id").and_then(Value::as_str).unwrap_or("").into(),
+                    issue_identifier: target
+                        .get("identifier")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .into(),
+                    issue_title: target
+                        .get("title")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .into(),
+                    issue_state_name: target
+                        .pointer("/state/name")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .into(),
+                    issue_state_type: target
+                        .pointer("/state/type")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .into(),
+                    inverse: true,
+                });
+            }
+        }
+    }
+
     LinearIssue {
         id: node.get("id").and_then(Value::as_str).unwrap_or("").into(),
         identifier: node
@@ -2041,6 +2160,7 @@ fn parse_linear_issue_node(node: &Value) -> LinearIssue {
             .pointer("/state/color")
             .and_then(Value::as_str)
             .map(str::to_string),
+        relations,
     }
 }
 

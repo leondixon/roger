@@ -1409,6 +1409,15 @@ class OrchestratorStore {
     return updated;
   }
 
+  async unblockTask(taskId: string, blockerIds?: string[]): Promise<OrchTask> {
+    const updated = await api.unblockOrchestratorTask(taskId, blockerIds);
+    this.tasks = upsertById(this.tasks, updated);
+    if (this.blockedCardTaskId === taskId) {
+      this.blockedCardTaskId = null;
+    }
+    return updated;
+  }
+
   async sendTaskFollowup(
     id: string,
     content: string,

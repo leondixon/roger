@@ -462,6 +462,7 @@ async fn serve(auth_token: Arc<String>) {
         let _sweeper = coordination::orchestrator::worktree_gc::spawn_sweeper(state.clone());
     }
     let _compute_monitor = tokio::spawn(async move {
+        let mut last_linear_blocker_sweep = tokio::time::Instant::now();
         loop {
             let settings = compute_state.db.get_settings().unwrap_or_default();
             let active_tasks = compute_state.orchestrator.active_task_count();
@@ -493,6 +494,13 @@ async fn serve(auth_token: Arc<String>) {
                     )
                     .await;
                 }
+            }
+            if last_linear_blocker_sweep.elapsed() >= std::time::Duration::from_secs(45) {
+                last_linear_blocker_sweep = tokio::time::Instant::now();
+                crate::coordination::orchestrator::linear_blockers::sweep_linear_waits(
+                    &compute_state,
+                )
+                .await;
             }
             let changed = compute_state.compute.changed_notify();
             tokio::select! {

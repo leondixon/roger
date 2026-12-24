@@ -18,12 +18,19 @@ export function isThreadUnblocked(task: BlockableTask | null | undefined): boole
   return Boolean(task?.blocked_by?.length) && !isThreadBlocked(task);
 }
 
+export function isLinearBlocker(blocker: Pick<OrchTaskBlocker, 'kind' | 'task_id'>): boolean {
+  return blocker.kind === 'linear' || !blocker.task_id.startsWith('otask_');
+}
+
 export function formatWaitingLabel(task: BlockableTask): string {
   const waiting = waitingBlockers(task);
   const total = (task.blocked_by ?? []).filter((b) => b.outcome !== 'removed').length;
   if (total === 1 && waiting.length === 1) return `Waiting for ${waiting[0].title}`;
-  if (waiting.length === total) return `Waiting for ${total} threads`;
-  return `Waiting for ${waiting.length} of ${total} threads`;
+  const allLinear = waiting.length > 0 && waiting.every(isLinearBlocker);
+  const anyLinear = waiting.some(isLinearBlocker);
+  const noun = allLinear ? 'tickets' : anyLinear ? 'blockers' : 'threads';
+  if (waiting.length === total) return `Waiting for ${total} ${noun}`;
+  return `Waiting for ${waiting.length} of ${total} ${noun}`;
 }
 
 export const OUTCOME_LABELS: Record<OrchBlockerOutcome, string> = {
@@ -31,7 +38,9 @@ export const OUTCOME_LABELS: Record<OrchBlockerOutcome, string> = {
   closed: 'Closed',
   cancelled: 'Cancelled',
   discarded: 'Deleted',
-  removed: 'Removed'
+  removed: 'Removed',
+  completed: 'Completed',
+  canceled: 'Canceled'
 };
 
 function joinNames(names: string[]): string {
@@ -42,10 +51,22 @@ function joinNames(names: string[]): string {
 /** Say how the blockers ended, e.g. "Orbit mock A was merged. 5 threads were deleted." */
 export function formatBlockerOutcomes(blockers: readonly OrchTaskBlocker[]): string {
   const sentences: string[] = [];
-  for (const outcome of ['merged', 'closed', 'cancelled', 'discarded', 'removed'] as const) {
-    const titles = blockers.filter((b) => b.outcome === outcome).map((b) => `“${b.title}”`);
-    if (titles.length === 0) continue;
-    const subject = titles.length > 2 ? `${titles.length} threads` : joinNames(titles);
+  for (const outcome of [
+    'merged',
+    'closed',
+    'cancelled',
+    'discarded',
+    'completed',
+    'canceled',
+    'removed'
+  ] as const) {
+    const matched = blockers.filter((b) => b.outcome === outcome);
+    if (matched.length === 0) continue;
+    const titles = matched.map((b) => `“${b.title}”`);
+    const allLinear = matched.every(isLinearBlocker);
+    const anyLinear = matched.some(isLinearBlocker);
+    const noun = allLinear ? 'tickets' : anyLinear ? 'blockers' : 'threads';
+    const subject = titles.length > 2 ? `${titles.length} ${noun}` : joinNames(titles);
     const verb = titles.length === 1 ? 'was' : 'were';
     const ending = outcome === 'removed' ? 'taken off the list' : OUTCOME_LABELS[outcome].toLowerCase();
     sentences.push(`${subject} ${verb} ${ending}.`);

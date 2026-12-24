@@ -3,8 +3,10 @@ import {
   blockCandidates,
   formatBlockerOutcomes,
   formatWaitingLabel,
+  isLinearBlocker,
   isThreadBlocked,
   isThreadUnblocked,
+  OUTCOME_LABELS,
   suggestBlock
 } from '../src/lib/threadBlocking';
 import type { OrchBlockerOutcome, OrchTask, OrchTaskBlocker } from '../src/lib/types';
@@ -22,8 +24,27 @@ function thread(id: string, title: string, patch: Partial<OrchTask> = {}): OrchT
   } as OrchTask;
 }
 
-function blocker(id: string, outcome: OrchBlockerOutcome | null = null): OrchTaskBlocker {
-  return { task_id: id, title: id, outcome, created_at: '2026-12-23T10:00:00Z', resolved_at: null };
+function blocker(
+  id: string,
+  outcome: OrchBlockerOutcome | null = null,
+  patch: Partial<OrchTaskBlocker> = {}
+): OrchTaskBlocker {
+  return {
+    task_id: id,
+    title: id,
+    outcome,
+    created_at: '2026-12-23T10:00:00Z',
+    resolved_at: null,
+    ...patch
+  };
+}
+
+function threadBlocker(id: string, outcome: OrchBlockerOutcome | null = null): OrchTaskBlocker {
+  return blocker(`otask_${id}`, outcome, { title: id, kind: 'thread' });
+}
+
+function linearBlocker(id: string, outcome: OrchBlockerOutcome | null = null): OrchTaskBlocker {
+  return blocker(id, outcome, { kind: 'linear' });
 }
 
 const threads = [
@@ -140,28 +161,66 @@ describe('describing a block', () => {
   });
 
   test('counts what is left', () => {
-    expect(formatWaitingLabel({ blocked_by: [blocker('Mock A')] })).toBe('Waiting for Mock A');
-    expect(formatWaitingLabel({ blocked_by: [blocker('a'), blocker('b')] })).toBe(
+    expect(formatWaitingLabel({ blocked_by: [threadBlocker('Mock A')] })).toBe('Waiting for Mock A');
+    expect(formatWaitingLabel({ blocked_by: [threadBlocker('a'), threadBlocker('b')] })).toBe(
       'Waiting for 2 threads'
     );
     expect(
-      formatWaitingLabel({ blocked_by: [blocker('a'), blocker('b', 'merged'), blocker('c')] })
+      formatWaitingLabel({
+        blocked_by: [threadBlocker('a'), threadBlocker('b', 'merged'), threadBlocker('c')]
+      })
     ).toBe('Waiting for 2 of 3 threads');
-    expect(formatWaitingLabel({ blocked_by: [blocker('Mock A'), blocker('b', 'removed')] })).toBe(
-      'Waiting for Mock A'
-    );
+    expect(
+      formatWaitingLabel({ blocked_by: [threadBlocker('Mock A'), threadBlocker('b', 'removed')] })
+    ).toBe('Waiting for Mock A');
+    expect(formatWaitingLabel({ blocked_by: [linearBlocker('ENG-1')] })).toBe('Waiting for ENG-1');
+    expect(
+      formatWaitingLabel({ blocked_by: [linearBlocker('ENG-1'), linearBlocker('ENG-2')] })
+    ).toBe('Waiting for 2 tickets');
+    expect(
+      formatWaitingLabel({
+        blocked_by: [linearBlocker('ENG-1'), linearBlocker('ENG-2', 'completed'), linearBlocker('ENG-3')]
+      })
+    ).toBe('Waiting for 2 of 3 tickets');
+    expect(
+      formatWaitingLabel({ blocked_by: [linearBlocker('ENG-1'), threadBlocker('a')] })
+    ).toBe('Waiting for 2 blockers');
+  });
+
+  test('identifies linear blockers by kind or non-otask id', () => {
+    expect(isLinearBlocker({ kind: 'linear', task_id: 'otask_weird' })).toBe(true);
+    expect(isLinearBlocker({ task_id: 'ENG-42' })).toBe(true);
+    expect(isLinearBlocker({ kind: 'thread', task_id: 'otask_123' })).toBe(false);
+    expect(isLinearBlocker({ task_id: 'otask_123' })).toBe(false);
   });
 
   test('says how each blocker ended', () => {
+    expect(OUTCOME_LABELS.completed).toBe('Completed');
+    expect(OUTCOME_LABELS.canceled).toBe('Canceled');
     expect(
       formatBlockerOutcomes([
-        blocker('A', 'merged'),
-        blocker('B', 'discarded'),
-        blocker('C', 'discarded'),
-        blocker('D', 'discarded'),
-        blocker('E', 'closed'),
-        blocker('F', 'closed')
+        threadBlocker('A', 'merged'),
+        threadBlocker('B', 'discarded'),
+        threadBlocker('C', 'discarded'),
+        threadBlocker('D', 'discarded'),
+        threadBlocker('E', 'closed'),
+        threadBlocker('F', 'closed')
       ])
     ).toBe('“A” was merged. “E” and “F” were closed. 3 threads were deleted.');
+    expect(
+      formatBlockerOutcomes([
+        linearBlocker('ENG-1', 'completed'),
+        linearBlocker('ENG-2', 'completed'),
+        linearBlocker('ENG-3', 'completed'),
+        linearBlocker('ENG-4', 'canceled')
+      ])
+    ).toBe('3 tickets were completed. “ENG-4” was canceled.');
+    expect(
+      formatBlockerOutcomes([
+        linearBlocker('ENG-1', 'removed'),
+        threadBlocker('A', 'removed'),
+        linearBlocker('ENG-2', 'removed')
+      ])
+    ).toBe('3 blockers were taken off the list.');
   });
 });

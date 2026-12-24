@@ -82,11 +82,21 @@ export interface OrchSuggestedAction {
   work_key?: string | null;
 }
 
-export type OrchBlockerOutcome = 'merged' | 'closed' | 'cancelled' | 'discarded' | 'removed';
+export type OrchBlockerKind = 'thread' | 'linear';
+
+export type OrchBlockerOutcome =
+  | 'merged'
+  | 'closed'
+  | 'cancelled'
+  | 'discarded'
+  | 'removed'
+  | 'completed'
+  | 'canceled';
 
 export interface OrchTaskBlocker {
   task_id: string;
   title: string;
+  kind?: OrchBlockerKind;
   /** How the blocker ended; null while the thread still waits for it. */
   outcome: OrchBlockerOutcome | null;
   created_at: string;
@@ -1476,6 +1486,7 @@ export interface LinearIssue {
   comments?: LinearComment[];
   status_type?: string;
   status_color?: string;
+  relations?: LinearIssueRelation[];
 }
 
 export interface LinearIssuesResponse {

@@ -809,6 +809,11 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ blocker_task_ids: blockerTaskIds, note: note?.trim() || undefined })
     }),
+  unblockOrchestratorTask: (taskId: string, blockerIds?: string[]) =>
+    req<OrchTask>(`/api/orchestrator/tasks/${encodeURIComponent(taskId)}/unblock`, {
+      method: 'POST',
+      body: JSON.stringify(blockerIds ? { blocker_task_ids: blockerIds } : {})
+    }),
   sendOrchestratorTaskMessage: (id: string, content: string, attachments?: Attachment[]) =>
     req<OrchTask>(`/api/orchestrator/tasks/${encodeURIComponent(id)}/send`, {
       method: 'POST',

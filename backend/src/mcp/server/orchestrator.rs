@@ -1,4 +1,5 @@
 use crate::coordination::orchestrator::blockers;
+use crate::coordination::orchestrator::linear_blockers;
 use crate::coordination::orchestrator::build_teams;
 use crate::coordination::orchestrator::bus::{
     infer_model_tier_for_task, normalize_routing_tier, resolve_agent_for_model_switch,
@@ -1514,14 +1515,30 @@ async fn execute_tool(
                 }
             }
 
-            let blocker_ids = match parse_ids_input(&args, "blocked_by") {
+            let mut blocker_ids = match parse_ids_input(&args, "blocked_by") {
                 Ok(Some(ids)) if !ids.is_empty() => match blockers::check(state, &ids).await {
-                    Ok(ids) => Some(ids),
+                    Ok(ids) => ids,
                     Err((_, e)) => return ToolOutput::err(e),
                 },
-                Ok(_) => None,
+                Ok(_) => Vec::new(),
                 Err(e) => return ToolOutput::err(e),
             };
+            let resolved_linear = if let Some(key) = work_key
+                .as_deref()
+                .and_then(|k| linear_blockers::linear_work_key(Some(k)))
+            {
+                linear_blockers::resolve_work_key_blockers(state, &key, None).await
+            } else {
+                linear_blockers::ResolvedLinearBlockers::default()
+            };
+            for tid in &resolved_linear.thread_ids {
+                if !blocker_ids.contains(tid) {
+                    blocker_ids.push(tid.clone());
+                }
+            }
+            let linear_note = linear_blockers::format_block_note(&resolved_linear);
+            let linear_blockers_list = resolved_linear.linear_blockers;
+            let has_blockers = !blocker_ids.is_empty() || !linear_blockers_list.is_empty();
 
             let loaded_project = if let Some(ref pid) = project_id {
                 match state.db.get_project(pid) {
@@ -1579,7 +1596,7 @@ async fn execute_tool(
                     })
                     .or(git_diff::current_git_branch(&repo_path).await);
                 // Created when the thread starts, so it includes what its blockers merge.
-                if blocker_ids.is_some() && repo_default_worktree {
+                if has_blockers && repo_default_worktree {
                     base_branch = resolved_base;
                     branch = None;
                 } else {
@@ -1642,22 +1659,34 @@ async fn execute_tool(
                     return ToolOutput::err(e);
                 }
             };
-            if let Some(ids) = blocker_ids {
-                let note = arg_str_raw(&args, "block_note");
-                let held = match store::hold_prompt(&state.db, &task.id, &prompt) {
-                    Ok(()) => blockers::block(state, &task.id, &ids, note.as_deref())
-                        .await
-                        .map_err(|(_, e)| e),
-                    Err(e) => Err(e),
+            if has_blockers {
+                let explicit_note = arg_str_raw(&args, "block_note");
+                let note = match (explicit_note, linear_note) {
+                    (Some(a), Some(b)) => Some(format!("{a}\n{b}")),
+                    (a, b) => a.or(b),
                 };
+                let held = linear_blockers::apply_initial_holds(
+                    state,
+                    &task.id,
+                    &prompt,
+                    &blocker_ids,
+                    &linear_blockers_list,
+                    note.as_deref(),
+                )
+                .await;
                 return match held {
                     Ok(task) => {
                         state
                             .orchestrator
                             .publish_event(state, OrchEvent::TaskCreated { task: task.clone() });
-                        ToolOutput::ok_json(
-                            &json!({ "task": task, "started": false, "blocked": true }),
-                        )
+                        let linear_keys: Vec<&str> =
+                            linear_blockers_list.iter().map(|(k, _)| k.as_str()).collect();
+                        ToolOutput::ok_json(&json!({
+                            "task": task,
+                            "started": false,
+                            "blocked": true,
+                            "linear_blockers": linear_keys
+                        }))
                     }
                     Err(e) => {
                         discard_unstarted_task(state, &task.id).await;

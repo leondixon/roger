@@ -1,6 +1,7 @@
 use super::fallback;
 use super::activity_summary;
 use super::blockers;
+use super::linear_blockers;
 use super::review_jobs::{self, ReviewJob};
 use super::bus::{
     ensure_active_orchestrator_chat, has_remaining_pending_gates, infer_model_tier_for_task,
@@ -1535,13 +1536,25 @@ async fn api_spawn_followup_task(
             return err_resp(StatusCode::CONFLICT, e);
         }
     }
+    let resolved_blockers = if let Some(key) =
+        work_key.as_deref().and_then(|k| linear_blockers::linear_work_key(Some(k)))
+    {
+        linear_blockers::resolve_work_key_blockers(&state, &key, None).await
+    } else {
+        linear_blockers::ResolvedLinearBlockers::default()
+    };
+    let has_blockers = !resolved_blockers.is_empty();
     let created = match store::create_task(
         &state.db,
         CreateOrchTaskParams {
             title,
             goal: requested_prompt,
             project_id: source.project_id.clone(),
-            branch: source.base_branch.clone().or(source.branch.clone()),
+            branch: if has_blockers {
+                None
+            } else {
+                source.base_branch.clone().or(source.branch.clone())
+            },
             base_branch: source.base_branch.clone(),
             worktree_path: None,
             agent_id,
@@ -1560,6 +1573,34 @@ async fn api_spawn_followup_task(
         Ok(t) => t,
         Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
     };
+
+    if has_blockers {
+        let note = linear_blockers::format_block_note(&resolved_blockers);
+        return match linear_blockers::apply_initial_holds(
+            &state,
+            &created.id,
+            &seeded_prompt,
+            &resolved_blockers.thread_ids,
+            &resolved_blockers.linear_blockers,
+            note.as_deref(),
+        )
+        .await
+        {
+            Ok(blocked_task) => {
+                state.orchestrator.publish_event(
+                    &state,
+                    OrchEvent::TaskCreated {
+                        task: blocked_task.clone(),
+                    },
+                );
+                Json(blocked_task).into_response()
+            }
+            Err(e) => {
+                discard_unstarted_task(&state, &created.id).await;
+                err_resp(StatusCode::CONFLICT, e)
+            }
+        };
+    }
 
     // Create the worktree before announcing the thread, so a failure leaves nothing on screen.
     let created = match ensure_task_worktree(&state, &created).await {

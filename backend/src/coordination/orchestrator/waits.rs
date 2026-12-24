@@ -11,6 +11,7 @@ pub enum WaitRule {
     /// The user dealt with the other thread: merged, closed, cancelled or discarded it. A failed
     /// thread can still be resumed, so it is not settled.
     Settled,
+    LinearSettled,
     /// The other thread's agent is no longer working, whatever the outcome.
     Finished,
 }
@@ -31,6 +32,7 @@ impl WaitRule {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Settled => "settled",
+            Self::LinearSettled => "linear_settled",
             Self::Finished => "finished",
         }
     }
@@ -38,6 +40,7 @@ impl WaitRule {
     fn parse(raw: &str) -> Result<Self, String> {
         match raw {
             "settled" => Ok(Self::Settled),
+            "linear_settled" => Ok(Self::LinearSettled),
             "finished" => Ok(Self::Finished),
             other => Err(format!("Unknown wait rule '{other}'")),
         }
@@ -53,6 +56,7 @@ impl WaitRule {
                       WHEN t.status = 'completed' AND t.merged_at IS NOT NULL THEN 'merged'
                       WHEN t.status = 'completed' AND t.acknowledged_at IS NOT NULL THEN 'closed' END"
             }
+            Self::LinearSettled => "NULL",
             Self::Finished => finished_outcome_sql!(),
         }
     }
@@ -227,6 +231,162 @@ fn has_open(conn: &Connection, task_id: &str, rule: WaitRule) -> Result<bool, St
     .map_err(|e| e.to_string())
 }
 
+fn has_open_hold(conn: &Connection, task_id: &str) -> Result<bool, String> {
+    conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM orch_task_waits
+                        WHERE task_id = ?1 AND rule IN ('settled', 'linear_settled')
+                          AND released_at IS NULL)",
+        params![task_id],
+        |r| r.get(0),
+    )
+    .map_err(|e| e.to_string())
+}
+
+pub fn add_linear_waits(
+    db: &Database,
+    task_id: &str,
+    blockers: &[(String, String)],
+) -> Result<(), String> {
+    db.with_conn(|conn| {
+        let exists: bool = conn
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM orch_tasks WHERE id = ?1)",
+                params![task_id],
+                |r| r.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        if !exists {
+            return Err(format!("Thread '{task_id}' not found"));
+        }
+        let now = now_rfc3339();
+        let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+        let mut seen = HashSet::new();
+        for (raw_key, raw_title) in blockers {
+            let key = raw_key.trim().to_ascii_uppercase();
+            if key.is_empty() || !seen.insert(key.clone()) {
+                continue;
+            }
+            let title = raw_title.trim();
+            let display = if title.is_empty() { key.as_str() } else { title };
+            tx.execute(
+                "INSERT INTO orch_task_waits (task_id, waits_for_id, waits_for_title, rule, held, created_at, released_at, outcome)
+                 VALUES (?1, ?2, ?3, 'linear_settled', 0, ?4, NULL, NULL)
+                 ON CONFLICT (task_id, waits_for_id) DO UPDATE SET
+                     waits_for_title = excluded.waits_for_title, rule = 'linear_settled', held = 0,
+                     created_at = excluded.created_at, released_at = NULL, outcome = NULL",
+                params![task_id, key, display, now],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        tx.commit().map_err(|e| e.to_string())
+    })
+}
+
+pub fn open_linear_waits(db: &Database) -> Result<Vec<Wait>, String> {
+    open_waits(db, WaitRule::LinearSettled)
+}
+
+pub fn release_linear_wait(
+    db: &Database,
+    task_id: &str,
+    key: &str,
+    outcome: &str,
+) -> Result<bool, String> {
+    let upper = key.trim().to_ascii_uppercase();
+    db.with_conn(|conn| {
+        let updated = conn
+            .execute(
+                "UPDATE orch_task_waits SET released_at = ?3, outcome = ?4, held = 0
+                 WHERE task_id = ?1 AND waits_for_id = ?2 AND rule = 'linear_settled'
+                   AND released_at IS NULL",
+                params![task_id, upper, now_rfc3339(), outcome],
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(updated > 0 && !has_open_hold(conn, task_id)?)
+    })
+}
+
+pub fn release_linear_waits_for_key(
+    db: &Database,
+    key: &str,
+    outcome: &str,
+) -> Result<(Vec<String>, Vec<String>), String> {
+    let upper = key.trim().to_ascii_uppercase();
+    db.with_conn(|conn| {
+        let waiting = query(
+            conn,
+            "waits_for_id = ?1 AND rule = 'linear_settled' AND released_at IS NULL",
+            &[&upper],
+        )?;
+        if waiting.is_empty() {
+            return Ok((Vec::new(), Vec::new()));
+        }
+        conn.execute(
+            "UPDATE orch_task_waits SET released_at = ?2, outcome = ?3, held = 0
+             WHERE waits_for_id = ?1 AND rule = 'linear_settled' AND released_at IS NULL",
+            params![upper, now_rfc3339(), outcome],
+        )
+        .map_err(|e| e.to_string())?;
+        let mut seen = HashSet::new();
+        let mut affected = Vec::new();
+        let mut freed = Vec::new();
+        for wait in waiting {
+            if seen.insert(wait.task_id.clone()) {
+                if !has_open_hold(conn, &wait.task_id)? {
+                    freed.push(wait.task_id.clone());
+                }
+                affected.push(wait.task_id);
+            }
+        }
+        Ok((affected, freed))
+    })
+}
+
+pub fn remove_hold_waits(
+    db: &Database,
+    task_id: &str,
+    waits_for_id: Option<&str>,
+) -> Result<bool, String> {
+    db.with_conn(|conn| {
+        let removed = match waits_for_id {
+            None => conn
+                .execute(
+                    "UPDATE orch_task_waits SET released_at = ?2, outcome = 'removed', held = 0
+                     WHERE task_id = ?1 AND rule IN ('settled', 'linear_settled')
+                       AND released_at IS NULL",
+                    params![task_id, now_rfc3339()],
+                )
+                .map_err(|e| e.to_string())?,
+            Some(id) => {
+                let trimmed = id.trim();
+                let upper = trimmed.to_ascii_uppercase();
+                conn.execute(
+                    "UPDATE orch_task_waits SET released_at = ?4, outcome = 'removed', held = 0
+                     WHERE task_id = ?1 AND rule IN ('settled', 'linear_settled')
+                       AND (waits_for_id = ?2 OR (rule = 'linear_settled' AND waits_for_id = ?3))
+                       AND released_at IS NULL",
+                    params![task_id, trimmed, upper, now_rfc3339()],
+                )
+                .map_err(|e| e.to_string())?
+            }
+        };
+        Ok(removed > 0 && !has_open_hold(conn, task_id)?)
+    })
+}
+
+pub fn clear_released_holds(db: &Database, task_id: &str) -> Result<(), String> {
+    db.with_conn(|conn| {
+        conn.execute(
+            "DELETE FROM orch_task_waits
+             WHERE task_id = ?1 AND rule IN ('settled', 'linear_settled')
+               AND released_at IS NOT NULL",
+            params![task_id],
+        )
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+    })
+}
+
 /// Releases the open waits on a thread that is done under `rule`. Returns the waiting threads that
 /// have no open wait under `rule` left; each is returned once.
 pub fn mark_done(db: &Database, waits_for_id: &str, rule: WaitRule) -> Result<Vec<String>, String> {
@@ -257,7 +417,12 @@ pub fn mark_done(db: &Database, waits_for_id: &str, rule: WaitRule) -> Result<Ve
         .map_err(|e| e.to_string())?;
         let mut free = Vec::new();
         for wait in waiting {
-            if !has_open(conn, &wait.task_id, rule)? {
+            let still_open = if matches!(rule, WaitRule::Settled | WaitRule::LinearSettled) {
+                has_open_hold(conn, &wait.task_id)?
+            } else {
+                has_open(conn, &wait.task_id, rule)?
+            };
+            if !still_open {
                 free.push(wait.task_id);
             }
         }
@@ -306,7 +471,12 @@ pub fn remove_waits(
                 params![task_id, rule.as_str(), waits_for_id, now_rfc3339()],
             )
             .map_err(|e| e.to_string())?;
-        Ok(removed > 0 && !has_open(conn, task_id, rule)?)
+        let still_open = if matches!(rule, WaitRule::Settled | WaitRule::LinearSettled) {
+            has_open_hold(conn, task_id)?
+        } else {
+            has_open(conn, task_id, rule)?
+        };
+        Ok(removed > 0 && !still_open)
     })
 }
 
@@ -323,6 +493,7 @@ pub fn set_held(db: &Database, task_id: &str, rule: WaitRule, held: bool) -> Res
 }
 
 /// Forgets the thread's released waits.
+#[cfg(test)]
 pub fn clear_released(db: &Database, task_id: &str, rule: WaitRule) -> Result<(), String> {
     db.with_conn(|conn| {
         conn.execute(
