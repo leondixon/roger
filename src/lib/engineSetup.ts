@@ -36,7 +36,7 @@ export interface TierSelection extends TierChoice {
 
 export type TierSelections = Record<TierId, TierSelection>;
 
-export const TIER_IDS: TierId[] = ['dispatcher', 'main', 'build', 'sub'];
+export const TIER_IDS: TierId[] = ['dispatcher', 'main', 'build', 'sub', 'chat'];
 
 const TIERS = {
   dispatcher: {
@@ -66,6 +66,13 @@ const TIERS = {
     fallbackAgent: 'claude',
     fallbackModel: 'sonnet-medium',
     effort: 'medium'
+  },
+  chat: {
+    agentKey: 'orchestration_chat_agent',
+    modelKey: 'orchestration_chat_model',
+    fallbackAgent: 'agy',
+    fallbackModel: 'gemini-4-helium-high',
+    effort: 'high'
   }
 } as const;
 
@@ -78,12 +85,14 @@ const RECOMMENDED: Record<'claude' | 'agy', Record<Exclude<TierId, 'build'>, Rec
   claude: {
     dispatcher: { word: 'sonnet', effort: 'low' },
     main: { word: 'opus', effort: 'high' },
-    sub: { word: 'sonnet', effort: 'medium' }
+    sub: { word: 'sonnet', effort: 'medium' },
+    chat: { word: 'sonnet', effort: 'medium' }
   },
   agy: {
     dispatcher: { word: 'helium', effort: 'medium' },
     main: { word: 'neon', effort: 'high' },
-    sub: { word: 'helium', effort: 'high' }
+    sub: { word: 'helium', effort: 'high' },
+    chat: { word: 'helium', effort: 'high' }
   }
 };
 
@@ -102,7 +111,13 @@ export function savedTierChoices(settings: AppSettings): TierChoices {
       model: settings[spec.modelKey] || spec.fallbackModel
     };
   };
-  return { dispatcher: read('dispatcher'), main: read('main'), build: read('build'), sub: read('sub') };
+  return {
+    dispatcher: read('dispatcher'),
+    main: read('main'),
+    build: read('build'),
+    sub: read('sub'),
+    chat: read('chat')
+  };
 }
 
 export function tierSettingsPatch(tier: TierId, choice: TierChoice): Partial<AppSettings> {
@@ -189,7 +204,8 @@ export function tierOptions(engines: SetupEngine[]): Record<TierId, ModelFamily[
     dispatcher: all,
     main: all.filter((f) => isOrchestratorCapableFamily(f) || added.has(f.agentId ?? '')),
     build: [...(neonModel ? [neonOrchestratorFamily(neonModel)] : []), ...all],
-    sub: all
+    sub: all,
+    chat: all
   };
 }
 
@@ -229,9 +245,12 @@ export function recommendedSelections(
   saved: TierChoices,
   engines: SetupEngine[]
 ): TierSelections | null {
-  const engine = readyEngines(engines)[0];
-  if (!engine) return null;
+  const ready = readyEngines(engines);
+  const preferred = ready[0];
+  if (!preferred) return null;
+  const writingEngine = ready.find((e) => e.id === 'agy') ?? preferred;
   const pick = (tier: TierId): TierSelection => {
+    const engine = tier === 'chat' ? writingEngine : preferred;
     const model = recommendedModel(tier, engine);
     return {
       agent: engine.id,
@@ -239,7 +258,13 @@ export function recommendedSelections(
       changed: saved[tier].agent !== engine.id || saved[tier].model !== model
     };
   };
-  return { dispatcher: pick('dispatcher'), main: pick('main'), build: pick('build'), sub: pick('sub') };
+  return {
+    dispatcher: pick('dispatcher'),
+    main: pick('main'),
+    build: pick('build'),
+    sub: pick('sub'),
+    chat: pick('chat')
+  };
 }
 
 /**
@@ -258,7 +283,13 @@ export function initialSelections(
     if (!missingAgent(tier, saved[tier], engines)) return { ...saved[tier], changed: false };
     return recommended[tier];
   };
-  return { dispatcher: pick('dispatcher'), main: pick('main'), build: pick('build'), sub: pick('sub') };
+  return {
+    dispatcher: pick('dispatcher'),
+    main: pick('main'),
+    build: pick('build'),
+    sub: pick('sub'),
+    chat: pick('chat')
+  };
 }
 
 export type SetupLaunchAction = 'none' | 'complete' | 'open';
@@ -297,7 +328,8 @@ export function providerCatalog(families: ModelFamily[]): TierCatalog {
       dispatcher: families,
       main: families.filter(isOrchestratorCapableFamily),
       build: [...families, neonOrchestratorFamily(STAGE2_ORCHESTRATOR_NEON_MODEL)],
-      sub: families
+      sub: families,
+      chat: families
     },
     engines: null
   };
@@ -625,7 +657,13 @@ export function pickWriterEffort(
 export function excludeAgentFromCatalog(catalog: TierCatalog, agentId: string): TierCatalog {
   const keep = (tier: TierId) => catalog.options[tier].filter((f) => (f.agentId ?? 'agy') !== agentId);
   return {
-    options: { dispatcher: keep('dispatcher'), main: keep('main'), build: keep('build'), sub: keep('sub') },
+    options: {
+      dispatcher: keep('dispatcher'),
+      main: keep('main'),
+      build: keep('build'),
+      sub: keep('sub'),
+      chat: keep('chat')
+    },
     engines: catalog.engines?.filter((engine) => engine.id !== agentId) ?? null
   };
 }
@@ -641,5 +679,11 @@ export function fallbackTierChoices(
     if (!override || (engines && missingAgent(tier, override, engines))) return defaults[tier];
     return override;
   };
-  return { dispatcher: pick('dispatcher'), main: pick('main'), build: pick('build'), sub: pick('sub') };
+  return {
+    dispatcher: pick('dispatcher'),
+    main: pick('main'),
+    build: pick('build'),
+    sub: pick('sub'),
+    chat: pick('chat')
+  };
 }

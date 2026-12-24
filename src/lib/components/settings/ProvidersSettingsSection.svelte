@@ -151,6 +151,12 @@
       description: 'Fast worker tier for Linear lookups, status checks, read-only audits, scouting, and simple ops.',
       effortLabel: 'Fast & queries effort',
       effortDescription: 'Reasoning depth for fast query, lookup, and scouting threads.'
+    },
+    chat: {
+      label: 'Chat model',
+      description: 'Answers Slack questions and writes messages and announcements for people to read. Launcher replies use the dispatcher.',
+      effortLabel: 'Chat effort',
+      effortDescription: 'Reasoning depth for Slack questions and writing.'
     }
   };
 
@@ -247,7 +253,7 @@
     builtinModelPresets(store.setupStatus?.engines ?? null, store.providerModels)
   );
   const customPresets = $derived(
-    customModelPresets(store.settings.model_presets, store.providerModels)
+    customModelPresets(store.settings.model_presets, savedTiers.chat, store.providerModels)
   );
 
   async function applyPreset(preset: ResolvedPreset) {
@@ -958,7 +964,7 @@
             <SettingRow
               label="Preset"
               labelId="orch-preset-label"
-              description="Switch all four model tiers at once, or save your current setup."
+              description="Switch all five model tiers at once, or save your current setup."
             >
               {#if savedField === 'orch-preset'}
                 <span class="saved-hint" role="status">Saved</span>

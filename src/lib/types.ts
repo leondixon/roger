@@ -93,7 +93,7 @@ export interface OrchTaskBlocker {
   resolved_at: string | null;
 }
 
-export type OrchModelTier = 'sub' | 'main' | 'orchestrator_neon';
+export type OrchModelTier = 'sub' | 'main' | 'orchestrator_neon' | 'chat';
 
 export interface OrchQueuedMessage {
   id: string;
@@ -760,7 +760,7 @@ export interface ComputeSnapshot {
 
 export type OrchestratorCanvasMode = 'network' | 'orbit' | 'orbit25' | 'orbit25light';
 
-export type TierId = 'dispatcher' | 'main' | 'build' | 'sub';
+export type TierId = 'dispatcher' | 'main' | 'build' | 'sub' | 'chat';
 
 export interface TierChoice {
   agent: string;
@@ -774,6 +774,7 @@ export interface ModelPreset {
   main: TierChoice;
   build: TierChoice;
   sub: TierChoice;
+  chat?: TierChoice;
 }
 
 export type TierFallbackProfile = Partial<Record<TierId, TierChoice | null>>;
@@ -831,6 +832,8 @@ export interface AppSettings {
   model_presets?: ModelPreset[];
   orchestration_sub_agent: string;
   orchestration_sub_model: string;
+  orchestration_chat_agent: string;
+  orchestration_chat_model: string;
   auto_switch_on_provider_limit: boolean;
   fallback_on_claude_limit: TierFallbackProfile;
   fallback_on_antigravity_limit: TierFallbackProfile;

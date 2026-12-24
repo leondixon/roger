@@ -40,21 +40,24 @@ const FALLBACK_CLAUDE: TierChoices = {
   dispatcher: { agent: 'claude', model: 'sonnet-low' },
   main: { agent: 'claude', model: 'opus-medium' },
   build: { agent: 'claude', model: 'opus-orchestrator-medium' },
-  sub: { agent: 'claude', model: 'sonnet-medium' }
+  sub: { agent: 'claude', model: 'sonnet-medium' },
+  chat: { agent: 'claude', model: 'sonnet-medium' }
 };
 
 const FALLBACK_GEMINI: TierChoices = {
   dispatcher: { agent: 'agy', model: 'helium-medium' },
   main: { agent: 'agy', model: 'neon-high' },
   build: { agent: 'agy', model: STAGE2_ORCHESTRATOR_NEON_MODEL },
-  sub: { agent: 'agy', model: 'helium-high' }
+  sub: { agent: 'agy', model: 'helium-high' },
+  chat: { agent: 'agy', model: 'helium-high' }
 };
 
 const FALLBACK_HYBRID: TierChoices = {
   dispatcher: { agent: 'agy', model: 'helium-medium' },
   main: { agent: 'claude', model: 'opus-medium' },
   build: { agent: 'agy', model: STAGE2_ORCHESTRATOR_NEON_MODEL },
-  sub: { agent: 'agy', model: 'helium-high' }
+  sub: { agent: 'agy', model: 'helium-high' },
+  chat: { agent: 'agy', model: 'helium-high' }
 };
 
 function cloneChoice(choice: TierChoice): TierChoice {
@@ -66,7 +69,8 @@ function cloneChoices(choices: TierChoices): TierChoices {
     dispatcher: cloneChoice(choices.dispatcher),
     main: cloneChoice(choices.main),
     build: cloneChoice(choices.build),
-    sub: cloneChoice(choices.sub)
+    sub: cloneChoice(choices.sub),
+    chat: cloneChoice(choices.chat)
   };
 }
 
@@ -99,7 +103,8 @@ function choicesForEngine(engine: SetupEngine): TierChoices {
     dispatcher: { agent: engine.id, model: pick('dispatcher') },
     main: { agent: engine.id, model: pick('main') },
     build: { agent: engine.id, model: pick('build') },
-    sub: { agent: engine.id, model: pick('sub') }
+    sub: { agent: engine.id, model: pick('sub') },
+    chat: { agent: engine.id, model: pick('chat') }
   };
 }
 
@@ -159,7 +164,7 @@ export function summarizePresetChoices(
     labels.push(label);
   };
 
-  for (const tier of ['main', 'build', 'dispatcher', 'sub'] as TierId[]) {
+  for (const tier of ['main', 'build', 'dispatcher', 'sub', 'chat'] as TierId[]) {
     const model = choices[tier].model;
     if (tier === 'build') {
       const team = parseBuildTeam(model);
@@ -219,7 +224,8 @@ export function builtinModelPresets(
             dispatcher: { agent: 'agy', model: recommendedModel('dispatcher', agy) },
             main: { agent: 'claude', model: claudePresetModel('main', claude) },
             build: { agent: 'agy', model: recommendedModel('build', agy) },
-            sub: { agent: 'agy', model: recommendedModel('sub', agy) }
+            sub: { agent: 'agy', model: recommendedModel('sub', agy) },
+            chat: { agent: 'agy', model: recommendedModel('chat', agy) }
           },
           providerModels
         )
@@ -251,6 +257,7 @@ export function builtinModelPresets(
 
 export function customModelPresets(
   saved: ModelPreset[] | undefined,
+  currentChat: TierChoice,
   providerModels?: IntegrationsModelsResponse | null
 ): ResolvedPreset[] {
   if (!Array.isArray(saved)) return [];
@@ -278,7 +285,8 @@ export function customModelPresets(
           dispatcher: preset.dispatcher,
           main: preset.main,
           build: preset.build,
-          sub: preset.sub
+          sub: preset.sub,
+          chat: isTierChoice(preset.chat) ? preset.chat : currentChat
         },
         providerModels
       )
