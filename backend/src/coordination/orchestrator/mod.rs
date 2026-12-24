@@ -26,8 +26,9 @@ pub use bus::{
 };
 pub use routes::{
     orchestrator_router, reconcile_interrupted_merges, reconcile_interrupted_tasks,
-    reconcile_stale_runtime_tasks,
 };
+#[cfg(test)]
+pub use routes::reconcile_stale_runtime_tasks;
 pub use store::{init_orchestrator_tables, reset_interrupted_plan_replies};
 pub use types::OrchEvent;
 

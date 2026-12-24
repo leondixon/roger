@@ -207,30 +207,9 @@ impl Database {
                 PRIMARY KEY (subject, ranking_key)
             );
 
-            CREATE TABLE IF NOT EXISTS change_guide_reviewed (
-                chat_id TEXT NOT NULL,
-                diff_fingerprint TEXT NOT NULL,
-                reviewed_files_json TEXT NOT NULL DEFAULT '[]',
-                updated_at TEXT NOT NULL,
-                PRIMARY KEY (chat_id, diff_fingerprint)
-            );
-
-            CREATE TABLE IF NOT EXISTS doc_comments (
-                id TEXT PRIMARY KEY,
-                chat_id TEXT NOT NULL,
-                file_path TEXT NOT NULL,
-                quote TEXT NOT NULL DEFAULT '',
-                heading TEXT,
-                block_index INTEGER,
-                line_start INTEGER,
-                line_end INTEGER,
-                body TEXT NOT NULL,
-                status TEXT NOT NULL DEFAULT 'open',
-                sent_message_id TEXT,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL,
-                FOREIGN KEY (chat_id) REFERENCES chats(id) ON DELETE CASCADE
-            );
+            DROP TABLE IF EXISTS doc_comments;
+            DROP TABLE IF EXISTS change_guide_reviewed;
+            DROP TABLE IF EXISTS claude_desktop_handoffs;
 
             CREATE INDEX IF NOT EXISTS idx_chat_messages_chat_created
                 ON chat_messages(chat_id, created_at);
@@ -238,33 +217,12 @@ impl Database {
             CREATE INDEX IF NOT EXISTS idx_acp_sessions_chat
                 ON acp_sessions(chat_id);
 
-            CREATE INDEX IF NOT EXISTS idx_doc_comments_chat_file
-                ON doc_comments(chat_id, file_path, created_at);
-
-            CREATE TABLE IF NOT EXISTS claude_desktop_handoffs (
-                id TEXT PRIMARY KEY,
-                title TEXT NOT NULL,
-                prompt TEXT NOT NULL DEFAULT '',
-                ticket_code TEXT,
-                ticket_url TEXT,
-                project_id TEXT,
-                source_chat_id TEXT,
-                claude_chat_url TEXT,
-                artifact_url TEXT,
-                archived INTEGER NOT NULL DEFAULT 0,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            );
-
             CREATE TABLE IF NOT EXISTS project_repo_indexes (
                 project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
                 structural_hash TEXT NOT NULL,
                 index_json TEXT NOT NULL,
                 indexed_at TEXT NOT NULL
             );
-
-            CREATE INDEX IF NOT EXISTS idx_claude_desktop_handoffs_archived_updated
-                ON claude_desktop_handoffs(archived, updated_at DESC);
             ",
         )
         .map_err(|e| format!("init schema: {e}"))?;
@@ -441,9 +399,7 @@ impl Database {
         conn.execute_batch(&format!(
             "SAVEPOINT delete_normal_chats;
              DELETE FROM chat_messages WHERE chat_id IN ({normal_chats});
-             DELETE FROM doc_comments WHERE chat_id IN ({normal_chats});
              DELETE FROM acp_sessions WHERE chat_id IN ({normal_chats});
-             DELETE FROM change_guide_reviewed WHERE chat_id IN ({normal_chats});
              DELETE FROM screenshots WHERE chat_id IN ({normal_chats});
              DELETE FROM approval_requests WHERE chat_id IN ({normal_chats});
              DELETE FROM review_rankings WHERE subject IN (SELECT 'chat:' || id FROM ({normal_chats}));
@@ -1905,70 +1861,6 @@ impl Database {
         .map_err(|e| e.to_string())?;
         Ok(())
     }
-
-    // ========================================================================
-    // Inline Document Comments
-    // ========================================================================
-
-    fn map_doc_comment_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<DocComment> {
-        Ok(DocComment {
-            id: r.get(0)?,
-            chat_id: r.get(1)?,
-            file_path: r.get(2)?,
-            quote: r.get(3)?,
-            heading: r.get(4)?,
-            block_index: r.get(5)?,
-            line_start: r.get(6)?,
-            line_end: r.get(7)?,
-            body: r.get(8)?,
-            status: r.get(9)?,
-            sent_message_id: r.get(10)?,
-            created_at: r.get(11)?,
-            updated_at: r.get(12)?,
-        })
-    }
-
-    pub fn list_doc_comments(
-        &self,
-        chat_id: &str,
-        file_path: Option<&str>,
-    ) -> Result<Vec<DocComment>, String> {
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
-        let filter_path = file_path.map(str::trim).filter(|s| !s.is_empty());
-        let mut out = Vec::new();
-        if let Some(fp) = filter_path {
-            let mut stmt = conn
-                .prepare(
-                    "SELECT id, chat_id, file_path, quote, heading, block_index, line_start, line_end, body, status, sent_message_id, created_at, updated_at
-                     FROM doc_comments
-                     WHERE chat_id = ?1 AND file_path = ?2
-                     ORDER BY created_at ASC, rowid ASC",
-                )
-                .map_err(|e| e.to_string())?;
-            let rows = stmt
-                .query_map(params![chat_id, fp], Self::map_doc_comment_row)
-                .map_err(|e| e.to_string())?;
-            for row in rows {
-                out.push(row.map_err(|e| e.to_string())?);
-            }
-        } else {
-            let mut stmt = conn
-                .prepare(
-                    "SELECT id, chat_id, file_path, quote, heading, block_index, line_start, line_end, body, status, sent_message_id, created_at, updated_at
-                     FROM doc_comments
-                     WHERE chat_id = ?1
-                     ORDER BY created_at ASC, rowid ASC",
-                )
-                .map_err(|e| e.to_string())?;
-            let rows = stmt
-                .query_map(params![chat_id], Self::map_doc_comment_row)
-                .map_err(|e| e.to_string())?;
-            for row in rows {
-                out.push(row.map_err(|e| e.to_string())?);
-            }
-        }
-        Ok(out)
-    }
 }
 
 #[cfg(test)]
@@ -2258,7 +2150,7 @@ mod tests {
             })
             .unwrap()
         };
-        let per_chat_tables = ["acp_sessions", "change_guide_reviewed", "screenshots", "approval_requests"];
+        let per_chat_tables = ["acp_sessions", "screenshots", "approval_requests"];
 
         let launcher_id = {
             let db = Database::open(&tmp).unwrap();
@@ -2292,15 +2184,13 @@ mod tests {
                 for id in [&launcher.id, &open.id, &archived.id, "otask_1", "dchat_1"] {
                     conn.execute_batch(&format!(
                         "INSERT INTO acp_sessions (chat_id, agent_id, cwd, session_id, updated_at) VALUES ('{id}', 'mock', '/tmp', 's', '');
-                         INSERT INTO change_guide_reviewed (chat_id, diff_fingerprint, updated_at) VALUES ('{id}', 'fp', '');
                          INSERT INTO screenshots (id, chat_id, page_url, filename, path, url, created_at) VALUES ('shot-{id}', '{id}', '', '', '', '', '');
                          INSERT INTO approval_requests (id, chat_id, source, action, summary, payload_json, status, created_at) VALUES ('appr-{id}', '{id}', '', '', '', '{{}}', 'approved', '');"
                     ))
                     .map_err(|e| e.to_string())?;
                 }
                 conn.execute_batch(&format!(
-                    "INSERT INTO doc_comments (id, chat_id, file_path, body, created_at, updated_at) VALUES ('d', '{open}', 'a.md', 'b', '', '');
-                     INSERT INTO review_rankings VALUES ('chat:{open}', 'k', '{{}}', ''), ('task:otask_1', 'k', '{{}}', '');
+                    "INSERT INTO review_rankings VALUES ('chat:{open}', 'k', '{{}}', ''), ('task:otask_1', 'k', '{{}}', '');
                      INSERT INTO work_items (id, title, chat_id, created_at, updated_at) VALUES ('w', 'Work', '{open}', '', '');
                      DELETE FROM settings WHERE key = 'migration_delete_normal_chats_v1';",
                     open = open.id
@@ -2323,7 +2213,6 @@ mod tests {
                 "{table}"
             );
         }
-        assert_eq!(count(&db, "doc_comments", "1"), 0);
         assert_eq!(count(&db, "review_rankings", "subject = 'task:otask_1'"), 1);
         assert_eq!(count(&db, "review_rankings", "1"), 1);
         assert_eq!(count(&db, "projects", "1"), 1);
@@ -2659,5 +2548,65 @@ mod tests {
         assert_eq!(s_custom.orchestration_dispatcher_agent, "claude");
         assert_eq!(s_custom.orchestration_dispatcher_model, "haiku-high");
         let _ = fs::remove_dir_all(&tmp_custom);
+    }
+
+    #[test]
+    fn retired_tables_are_dropped_on_open() {
+        let tmp = std::env::temp_dir().join(format!("roger-drop-retired-{}", Uuid::new_v4()));
+        fs::create_dir_all(&tmp).unwrap();
+        let db_path = tmp.join("clankers.db");
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE doc_comments (
+                    id TEXT PRIMARY KEY,
+                    chat_id TEXT NOT NULL,
+                    file_path TEXT NOT NULL,
+                    body TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                INSERT INTO doc_comments (id, chat_id, file_path, body, created_at, updated_at)
+                VALUES ('dc1', 'c1', 'a.md', 'note', '', '');
+                CREATE INDEX idx_doc_comments_chat_file
+                    ON doc_comments(chat_id, file_path, created_at);
+
+                CREATE TABLE change_guide_reviewed (
+                    chat_id TEXT NOT NULL,
+                    diff_fingerprint TEXT NOT NULL,
+                    reviewed_files_json TEXT NOT NULL DEFAULT '[]',
+                    updated_at TEXT NOT NULL,
+                    PRIMARY KEY (chat_id, diff_fingerprint)
+                );
+                INSERT INTO change_guide_reviewed (chat_id, diff_fingerprint, updated_at)
+                VALUES ('c1', 'fp1', '');
+
+                CREATE TABLE claude_desktop_handoffs (
+                    id TEXT PRIMARY KEY,
+                    title TEXT NOT NULL,
+                    prompt TEXT NOT NULL DEFAULT '',
+                    archived INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                INSERT INTO claude_desktop_handoffs (id, title, created_at, updated_at)
+                VALUES ('h1', 'handoff', '', '');",
+            )
+            .unwrap();
+        }
+
+        let db = Database::open(&tmp).unwrap();
+        let remaining: i64 = db
+            .with_conn(|conn| {
+                conn.query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('doc_comments', 'change_guide_reviewed', 'claude_desktop_handoffs')",
+                    [],
+                    |r| r.get(0),
+                )
+                .map_err(|e| e.to_string())
+            })
+            .unwrap();
+        assert_eq!(remaining, 0);
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

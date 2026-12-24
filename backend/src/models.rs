@@ -1057,23 +1057,6 @@ pub struct FileViewerContent {
     pub outside_workspace: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct DocComment {
-    pub id: String,
-    pub chat_id: String,
-    pub file_path: String,
-    pub quote: String,
-    pub heading: Option<String>,
-    pub block_index: Option<i64>,
-    pub line_start: Option<i64>,
-    pub line_end: Option<i64>,
-    pub body: String,
-    pub status: String, // "open" | "sent" | "resolved"
-    pub sent_message_id: Option<String>,
-    pub created_at: String,
-    pub updated_at: String,
-}
-
 // ============================================================================
 // UI State & Command Bridge
 // ============================================================================

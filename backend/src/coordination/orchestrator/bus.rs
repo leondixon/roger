@@ -214,6 +214,7 @@ impl OrchestratorCoordinator {
         self.startup_recovery.load(Ordering::SeqCst)
     }
 
+    #[cfg(test)]
     pub fn subscribe(&self) -> broadcast::Receiver<OrchEvent> {
         self.bus_tx.subscribe()
     }

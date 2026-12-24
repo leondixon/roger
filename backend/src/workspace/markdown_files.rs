@@ -865,7 +865,6 @@ fn collect_allowed_external_file_paths(
     db: &Database,
     chat_id: &str,
     canonical_workspace: &Path,
-    include_comments: bool,
 ) -> Result<HashSet<PathBuf>, String> {
     let mut allowed: HashSet<PathBuf> = HashSet::new();
     let mut referenced_markdown_docs: HashSet<PathBuf> = HashSet::new();
@@ -902,13 +901,6 @@ fn collect_allowed_external_file_paths(
         }
         for raw_path in extract_any_file_refs_from_text(&msg.content) {
             try_register(&raw_path);
-        }
-    }
-
-    if include_comments {
-        let comments = db.list_doc_comments(chat_id, None)?;
-        for c in &comments {
-            try_register(&c.file_path);
         }
     }
 
@@ -1017,7 +1009,7 @@ async fn resolve_chat_file_access_with_referrer(
 
     if outside_workspace {
         let allowed =
-            collect_allowed_external_file_paths(db, chat_id, &canonical_workspace, true)
+            collect_allowed_external_file_paths(db, chat_id, &canonical_workspace)
                 .map_err(ReadMarkdownError::Internal)?;
         let mut permitted = allowed.contains(&canonical_target);
         if !permitted {

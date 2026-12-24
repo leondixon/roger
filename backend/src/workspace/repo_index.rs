@@ -3676,11 +3676,6 @@ pub fn list_worktree_file_changes(
     changes
 }
 
-#[allow(dead_code)]
-pub fn list_worktree_modified_files(worktree_path: &Path) -> Vec<String> {
-    list_worktree_file_changes(worktree_path, None).modified_files
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

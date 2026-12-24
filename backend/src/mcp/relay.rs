@@ -510,7 +510,7 @@ mod tests {
         let other_agent = roger
             .state
             .session_tokens
-            .mint_for_provider("chat-2", "worker-1", "agy", "/tmp")
+            .mint("chat-2", "agy", "/tmp")
             .token;
         assert_eq!(roger.status("api", &other_agent).await, 200);
 

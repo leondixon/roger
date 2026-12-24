@@ -967,7 +967,6 @@ pub async fn remove_git_worktree(
     Ok(())
 }
 
-#[allow(dead_code)]
 pub async fn merge_worktree_to_base(
     repo_dir: &Path,
     worktrees_root: &Path,

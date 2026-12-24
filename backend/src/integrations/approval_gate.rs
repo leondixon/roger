@@ -14,15 +14,12 @@ struct PendingApproval {
 }
 
 #[derive(Debug, Clone)]
-#[allow(dead_code)]
 pub enum ApprovalOutcome {
     Approved {
-        record: ApprovalRequestRecord,
         edited: bool,
         payload: Value,
     },
     Rejected {
-        record: ApprovalRequestRecord,
         reason: Option<String>,
     },
 }
@@ -171,7 +168,6 @@ impl ApprovalGate {
             record.payload = final_payload.clone();
             record.status = "approved".to_string();
             ApprovalOutcome::Approved {
-                record: record.clone(),
                 edited,
                 payload: final_payload,
             }
@@ -179,7 +175,6 @@ impl ApprovalGate {
             record.status = "rejected".to_string();
             record.reason = decision.reason.clone();
             ApprovalOutcome::Rejected {
-                record: record.clone(),
                 reason: decision.reason,
             }
         };
@@ -237,9 +232,7 @@ mod tests {
         .unwrap();
 
         match handle.await.unwrap() {
-            ApprovalOutcome::Approved {
-                edited, payload, ..
-            } => {
+            ApprovalOutcome::Approved { edited, payload } => {
                 assert!(edited);
                 assert_eq!(payload["text"], "edited by human");
             }
@@ -280,7 +273,7 @@ mod tests {
         .unwrap();
 
         match handle2.await.unwrap() {
-            ApprovalOutcome::Rejected { reason, .. } => {
+            ApprovalOutcome::Rejected { reason } => {
                 assert_eq!(reason.as_deref(), Some("Not ready yet"));
             }
             other => panic!("expected Rejected, got {other:?}"),
