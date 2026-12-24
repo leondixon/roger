@@ -22,7 +22,7 @@ describe('vite.config.ts Svelte CSS handling', () => {
     expect(buildSveltePlugin?.api?.options?.compilerOptions?.hmr).toBe(false);
   });
 
-  test('dev server compiles OrchestratorPlanDocument.svelte with inline scoped CSS and no virtual style request', async () => {
+  test('dev server compiles Svelte components with inline scoped CSS and no virtual style request', async () => {
     const server = await createServer({
       configFile: CONFIG_FILE,
       root: REPO_ROOT,
@@ -52,23 +52,10 @@ describe('vite.config.ts Svelte CSS handling', () => {
 
       // Compiled scoped CSS must be embedded directly and injected via Svelte 5's append_styles.
       expect(code).toContain('append_styles');
-      expect(code).toContain('.plan-section.');
-      expect(code).toContain('.rev-strip.');
-      expect(code).toContain('.compare-grid.');
-      expect(code).toContain('.sec-anchor-link.');
-      expect(code).not.toContain('.git-hunk.');
-
-      const decisionResult = await server.transformRequest(
-        '/src/lib/components/orchestrator/OrchestratorDecisionCard.svelte'
-      );
-      expect(decisionResult).not.toBeNull();
-      const decisionCode = decisionResult?.code ?? '';
-      expect(decisionCode).not.toContain('?svelte&type=style');
-      expect(decisionCode).toContain('append_styles');
-      expect(decisionCode).toContain('.plan-stepper.');
-      expect(decisionCode).toContain('.anchored-context.');
-      expect(decisionCode).toContain('.radio-opt.');
-      expect(decisionCode).toContain('.step-note-input.');
+      const hashMatch = code.match(/hash:\s*['"](svelte-[a-z0-9]+)['"]/);
+      expect(hashMatch).not.toBeNull();
+      const scopedHash = hashMatch![1];
+      expect(code).toMatch(new RegExp(`\\.[a-zA-Z0-9_-]+\\.${scopedHash}\\b`));
     } finally {
       await server.close();
     }

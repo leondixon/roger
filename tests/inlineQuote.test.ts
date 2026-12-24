@@ -85,6 +85,13 @@ describe('inline composer quoting', () => {
       cursorPos: 2,
       inserted: false
     });
+
+    const replacing = insertInlineQuote('Update THIS part soon', 'footer spacing', 7, 11);
+    expect(replacing).toEqual({
+      text: 'Update “footer spacing” part soon',
+      cursorPos: 'Update “footer spacing” '.length,
+      inserted: true
+    });
   });
 
   test('deleteInlineQuoteOnBackspace removes a single quote with or without trailing space', () => {
