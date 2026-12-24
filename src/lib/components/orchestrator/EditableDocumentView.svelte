@@ -18,6 +18,7 @@
   } from '../../designCanvas';
   import { highlightDiffLine } from '../../highlight';
   import { isMarkdownDocument } from '../../mermaid';
+  import { collectSuppressedArtifactIds } from '../../orchestratorArtifacts';
   import { store } from '../../stores/app.svelte';
   import { orchestratorStore } from '../../stores/orchestrator.svelte';
   import type {
@@ -59,6 +60,9 @@
 
   const artifactKey = $derived(`${artifact.id}\0${artifact.version ?? 1}`);
   let mode = $state<DocMode>('read');
+  const suppressedArtifactIds = $derived(
+    collectSuppressedArtifactIds(artifact, orchestratorStore.artifactsByTask[artifact.task_id] ?? [])
+  );
   let draft = $derived.by(() => {
     void artifactKey;
     return rawContent;
@@ -409,6 +413,7 @@
               previousVersionNumber={compareRevision.version}
               artifactId={artifact.id}
               initialComparing={true}
+              suppressArtifactIds={suppressedArtifactIds}
             />
           {:else}
             <div class="ed-diff-grid">
@@ -442,7 +447,11 @@
               <MermaidCanvas source={draft} title={artifact.title} fillHeight />
             {:else}
               <div class="ed-md-wrap">
-                <MessageMarkdown messageId={`orch-edit-${artifact.id}`} content={draft} />
+                <MessageMarkdown
+                  messageId={`orch-edit-${artifact.id}`}
+                  content={draft}
+                  suppressArtifactIds={suppressedArtifactIds}
+                />
               </div>
             {/if}
           </div>
@@ -477,7 +486,11 @@
           onmouseup={handleSelectionChange}
         >
           <div class="ed-md-wrap selectable">
-            <MessageMarkdown messageId={`orch-art-${artifact.id}`} content={draft} />
+            <MessageMarkdown
+              messageId={`orch-art-${artifact.id}`}
+              content={draft}
+              suppressArtifactIds={suppressedArtifactIds}
+            />
           </div>
         </div>
       {/if}

@@ -1,9 +1,11 @@
 import { describe, expect, test } from 'bun:test';
 import { computeArtifactPreviewToken } from '../src/lib/api';
 import {
+  collectSuppressedArtifactIds,
   curateCardArtifacts,
   formatArtifactTimestamp,
   groupArtifactVersions,
+  isArtifactSuppressed,
   pickPreferredArtifact,
   sortArtifactsNewestFirst
 } from '../src/lib/orchestratorArtifacts';
@@ -265,5 +267,41 @@ describe('orchestratorArtifacts helpers', () => {
 
     const otherToken = await computeArtifactPreviewToken('test-secret', 'oart_other');
     expect(otherToken).not.toBe(token);
+  });
+
+  test('collectSuppressedArtifactIds collects the current artifact and all revisions in its version group', () => {
+    const planV1 = makeArtifact('oart_plan_1', 'spec', '2026-12-19T10:00:00Z', {
+      title: 'Plan'
+    });
+    const planV2 = makeArtifact('oart_plan_2', 'spec', '2026-12-19T11:00:00Z', {
+      title: 'Plan (v2)'
+    });
+    const mockup = makeArtifact('oart_mock_1', 'mockup', '2026-12-19T10:30:00Z', {
+      title: 'Plan'
+    });
+    const otherSpec = makeArtifact('oart_other_1', 'spec', '2026-12-19T10:45:00Z', {
+      title: 'Architecture notes'
+    });
+
+    const suppressed = collectSuppressedArtifactIds(planV2, [planV1, mockup, otherSpec]);
+    expect([...suppressed].sort()).toEqual(['oart_plan_1', 'oart_plan_2']);
+    expect(isArtifactSuppressed('oart_plan_1', suppressed)).toBe(true);
+    expect(isArtifactSuppressed('oart_plan_2', suppressed)).toBe(true);
+    expect(isArtifactSuppressed('oart_mock_1', suppressed)).toBe(false);
+    expect(isArtifactSuppressed('oart_other_1', suppressed)).toBe(false);
+  });
+
+  test('collectSuppressedArtifactIds and isArtifactSuppressed handle null, undefined, and arrays', () => {
+    expect(collectSuppressedArtifactIds(null, []).size).toBe(0);
+    expect(collectSuppressedArtifactIds(undefined, []).size).toBe(0);
+
+    const lone = makeArtifact('oart_solo', 'spec', '2026-12-19T10:00:00Z', { title: 'Solo' });
+    const suppressed = collectSuppressedArtifactIds(lone, []);
+    expect([...suppressed]).toEqual(['oart_solo']);
+
+    expect(isArtifactSuppressed('oart_solo', null)).toBe(false);
+    expect(isArtifactSuppressed('oart_solo', undefined)).toBe(false);
+    expect(isArtifactSuppressed('oart_solo', ['oart_solo', 'oart_other'])).toBe(true);
+    expect(isArtifactSuppressed('oart_missing', ['oart_solo'])).toBe(false);
   });
 });

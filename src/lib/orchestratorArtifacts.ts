@@ -112,6 +112,33 @@ export function resolveArtifactLink(
   return sortArtifactsNewestFirst(named)[0] ?? null;
 }
 
+export function collectSuppressedArtifactIds(
+  currentArtifact: OrchArtifact | null | undefined,
+  threadArtifacts: readonly OrchArtifact[]
+): ReadonlySet<string> {
+  const ids = new Set<string>();
+  if (!currentArtifact) return ids;
+  ids.add(currentArtifact.id);
+  const groups = groupArtifactVersions([currentArtifact, ...threadArtifacts]);
+  const match = groups.find((group) =>
+    group.versions.some((version) => version.id === currentArtifact.id)
+  );
+  if (match) {
+    for (const version of match.versions) {
+      ids.add(version.id);
+    }
+  }
+  return ids;
+}
+
+export function isArtifactSuppressed(
+  artifactId: string,
+  suppressed: ReadonlySet<string> | readonly string[] | null | undefined
+): boolean {
+  if (!suppressed) return false;
+  return 'has' in suppressed ? suppressed.has(artifactId) : suppressed.includes(artifactId);
+}
+
 export interface ArtifactVersionGroup {
   /** Logical identity shared by every revision. */
   key: string;

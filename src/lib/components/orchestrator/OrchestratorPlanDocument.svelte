@@ -1,13 +1,19 @@
 <script lang="ts">
   import { tick, untrack, type Snippet } from 'svelte';
-  import { ArrowRight, Columns2, ListFilter, Sparkles } from 'lucide-svelte';
+  import { ArrowLeft, ArrowRight, Columns2, ListFilter, Sparkles } from 'lucide-svelte';
   import { api, ApiError } from '../../api';
-  import { UNANCHORED_SECTION_ID } from '../../orchestratorPlanCard';
+  import { normalizePlanHeading, UNANCHORED_SECTION_ID } from '../../orchestratorPlanCard';
   import {
     buildPlanChangePayload,
     diffPlanDocuments,
     type PlanDocumentDiff
   } from '../../orchestratorPlanDiff';
+  import {
+    findDisplaySectionByHeading,
+    findDisplaySectionById,
+    groupPlanDisplaySections,
+    pickDefaultPlanSectionId
+  } from '../../orchestratorPlanSections';
   import {
     clearPaneQuotedHighlightRanges,
     createRangeFromOffsets,
@@ -38,6 +44,8 @@
     questionSectionMap?: Record<string, string>;
     initialScrollSectionId?: string | null;
     intro?: Snippet;
+    sectioned?: boolean;
+    suppressArtifactIds?: ReadonlySet<string> | readonly string[] | null;
     /** Passages with an open reply, marked in the document. */
     highlightQuotes?: readonly OrchPlanQuote[];
     onJumpToQuestion?: (questionIndex: number) => void;
@@ -59,6 +67,8 @@
     questionSectionMap = {},
     initialScrollSectionId = null,
     intro,
+    sectioned = false,
+    suppressArtifactIds = null,
     highlightQuotes = [],
     onJumpToQuestion,
     onInitialScrollHandled,
@@ -66,8 +76,11 @@
   }: Props = $props();
 
   let rootEl = $state<HTMLDivElement | null>(null);
+  let tabListEl = $state<HTMLDivElement | null>(null);
   let comparing = $state(false);
   let filterChoice = $state<boolean | null>(null);
+  let activeSectionId = $state<string | null>(null);
+  let showAllSections = $state(false);
   let pulsedSectionId = $state<string | null>(null);
   let pulseTimer: ReturnType<typeof setTimeout> | null = null;
   let summaryOpen = $state(false);
@@ -94,10 +107,34 @@
   const filterActive = $derived(showChangesOnly && !showSummary);
   const planChanges = $derived(buildPlanChangePayload(docDiff));
   const summaryKey = $derived(`${decisionId}:${revisionVersion}:${JSON.stringify(planChanges)}`);
-  const visibleSections = $derived(
-    showChangesOnly ? docDiff.sections.filter((s) => s.status !== 'unchanged') : docDiff.sections
+  const allDisplaySections = $derived(groupPlanDisplaySections(docDiff.sections));
+  const visibleDisplaySections = $derived(
+    showChangesOnly
+      ? allDisplaySections.filter((s) => s.status !== 'unchanged')
+      : allDisplaySections
   );
-  const currentSections = $derived(visibleSections.filter((s) => s.status !== 'removed'));
+  const currentDisplaySections = $derived(
+    visibleDisplaySections.filter((s) => s.status !== 'removed')
+  );
+  const navSections = $derived(showCompare ? visibleDisplaySections : currentDisplaySections);
+  const useSectionTabs = $derived(sectioned && !showSummary && navSections.length > 1);
+  const effectiveActiveSectionId = $derived(
+    activeSectionId && navSections.some((s) => s.id === activeSectionId)
+      ? activeSectionId
+      : pickDefaultPlanSectionId(navSections, { hasPreviousVersion })
+  );
+  const activeIndex = $derived(
+    navSections.findIndex((s) => s.id === effectiveActiveSectionId)
+  );
+  const renderedSections = $derived(
+    useSectionTabs && !showAllSections && activeIndex >= 0
+      ? [navSections[activeIndex]]
+      : navSections
+  );
+  const prevNavSection = $derived(activeIndex > 0 ? navSections[activeIndex - 1] : null);
+  const nextNavSection = $derived(
+    activeIndex >= 0 && activeIndex < navSections.length - 1 ? navSections[activeIndex + 1] : null
+  );
   const removedHeadings = $derived(
     docDiff.sections.filter((s) => s.status === 'removed').map((s) => s.heading)
   );
@@ -116,12 +153,30 @@
 
   const questionsBySection = $derived.by(() => {
     const grouped: Record<string, Array<{ question: OrchDecisionQuestion; index: number }>> = {};
-    questions.forEach((q, index) => {
-      const secId = questionSectionMap[q.id] ?? UNANCHORED_SECTION_ID;
-      if (!grouped[secId]) grouped[secId] = [];
-      grouped[secId].push({ question: q, index });
-    });
+    for (const sec of allDisplaySections) {
+      const ids = new Set([sec.id, ...sec.childSectionIds]);
+      const seen = new Set<string>();
+      const items: Array<{ question: OrchDecisionQuestion; index: number }> = [];
+      questions.forEach((question, index) => {
+        if (seen.has(question.id)) return;
+        const secId = questionSectionMap[question.id] ?? UNANCHORED_SECTION_ID;
+        if (ids.has(secId)) {
+          seen.add(question.id);
+          items.push({ question, index });
+        }
+      });
+      if (items.length > 0) grouped[sec.id] = items;
+    }
     return grouped;
+  });
+
+  const replyHighlightSectionIds = $derived.by(() => {
+    const ids = new Set<string>();
+    for (const quote of highlightQuotes) {
+      const match = findDisplaySectionByHeading(allDisplaySections, quote.section_heading);
+      if (match) ids.add(match.id);
+    }
+    return ids;
   });
 
   let lastRevisionKey: string | null = null;
@@ -133,6 +188,8 @@
       comparing = initialComparing;
       filterChoice = null;
       pulsedSectionId = null;
+      showAllSections = false;
+      activeSectionId = pickDefaultPlanSectionId(navSections, { hasPreviousVersion });
     });
   });
 
@@ -175,13 +232,48 @@
 
   const HIGHLIGHT_PANE = 'orch-plan-replies';
 
+  function parseChildHeadings(el: HTMLElement): string[] {
+    const raw = el.getAttribute('data-plan-child-headings');
+    if (!raw) return [];
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === 'string') : [];
+    } catch {
+      return [];
+    }
+  }
+
   /** A passage that can't be found again (reworded, or spanning markup) is left unmarked. */
   function findQuoteRanges(root: HTMLElement, quotes: readonly OrchPlanQuote[]): Range[] {
     const sections = [...root.querySelectorAll<HTMLElement>('[data-plan-section]')];
+    const focused = useSectionTabs && !showAllSections;
     return quotes.flatMap((quote) => {
-      const section = sections.find(
-        (el) => el.getAttribute('data-plan-heading') === quote.section_heading
-      );
+      const targetHeading = quote.section_heading;
+      const normTarget = targetHeading ? normalizePlanHeading(targetHeading) : '';
+      const section = targetHeading
+        ? sections.find(
+            (el) =>
+              el.getAttribute('data-plan-heading') === targetHeading ||
+              parseChildHeadings(el).includes(targetHeading)
+          ) ??
+          (normTarget
+            ? sections.find((el) => {
+                const heading = el.getAttribute('data-plan-heading') ?? '';
+                if (normalizePlanHeading(heading) === normTarget) return true;
+                return parseChildHeadings(el).some(
+                  (child) => normalizePlanHeading(child) === normTarget
+                );
+              })
+            : undefined)
+        : undefined;
+      if (
+        !section &&
+        focused &&
+        targetHeading &&
+        findDisplaySectionByHeading(navSections, targetHeading)
+      ) {
+        return [];
+      }
       const container = section?.querySelector('.compare-cell.curr') ?? section ?? root;
       const match = resolveTextOffsetInText(container.textContent ?? '', {
         exactText: quote.text,
@@ -248,19 +340,80 @@
     }
   }
 
+  function selectSectionTab(sectionId: string, tabEl?: HTMLElement | null) {
+    showAllSections = false;
+    activeSectionId = sectionId;
+    tabEl?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }
+
+  function handleTabKeydown(event: KeyboardEvent, idx: number) {
+    const count = navSections.length;
+    if (count === 0) return;
+    let nextIdx = -1;
+    if (event.key === 'ArrowRight') nextIdx = (idx + 1) % count;
+    else if (event.key === 'ArrowLeft') nextIdx = (idx - 1 + count) % count;
+    else if (event.key === 'Home') nextIdx = 0;
+    else if (event.key === 'End') nextIdx = count - 1;
+    if (nextIdx < 0) return;
+    event.preventDefault();
+    const target = navSections[nextIdx];
+    showAllSections = false;
+    activeSectionId = target.id;
+    void tick().then(() => {
+      const nextBtn = tabListEl?.querySelector<HTMLElement>(`[data-plan-tab="${target.id}"]`);
+      nextBtn?.focus();
+      nextBtn?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    });
+  }
+
+  function scrollPlanTopIntoView() {
+    if (!rootEl) return;
+    let ancestor: HTMLElement | null = rootEl.parentElement;
+    let containerTop = 0;
+    while (ancestor) {
+      const overflowY = getComputedStyle(ancestor).overflowY;
+      if (overflowY === 'auto' || overflowY === 'scroll') {
+        containerTop = ancestor.getBoundingClientRect().top;
+        break;
+      }
+      ancestor = ancestor.parentElement;
+    }
+    if (rootEl.getBoundingClientRect().top < containerTop) {
+      rootEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  }
+
+  function goToAdjacentSection(sectionId: string) {
+    showAllSections = false;
+    activeSectionId = sectionId;
+    void tick().then(() => {
+      scrollPlanTopIntoView();
+      const tabBtn = tabListEl?.querySelector<HTMLElement>(`[data-plan-tab="${sectionId}"]`);
+      tabBtn?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    });
+  }
+
   export async function scrollToSection(sectionId: string, pulse = false) {
     if (!rootEl) return;
     summaryOpen = false;
-    // A jump to a section the filter hides must still land on it.
-    if (!visibleSections.some((s) => s.id === sectionId)) filterChoice = false;
+    const displaySec = findDisplaySectionById(allDisplaySections, sectionId);
+    const targetId = displaySec?.id ?? sectionId;
+    if (displaySec) {
+      if (!visibleDisplaySections.some((s) => s.id === displaySec.id)) filterChoice = false;
+      activeSectionId = displaySec.id;
+    } else if (!visibleDisplaySections.some((s) => s.id === sectionId)) {
+      filterChoice = false;
+    }
     await tick();
     requestAnimationFrame(() => {
       if (!rootEl) return;
-      const el = rootEl.querySelector<HTMLElement>(`[data-plan-section="${sectionId}"]`);
+      const el = rootEl.querySelector<HTMLElement>(`[data-plan-section="${targetId}"]`);
       if (!el) return;
       el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      const tabBtn = tabListEl?.querySelector<HTMLElement>(`[data-plan-tab="${targetId}"]`);
+      tabBtn?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
       if (pulse) {
-        pulsedSectionId = sectionId;
+        pulsedSectionId = targetId;
         if (pulseTimer) clearTimeout(pulseTimer);
         pulseTimer = setTimeout(() => {
           pulsedSectionId = null;
@@ -320,6 +473,69 @@
 
   {@render intro?.()}
 
+  {#if useSectionTabs}
+    <div class="section-tabs-bar">
+      <div
+        class="section-tabs-list"
+        role="tablist"
+        aria-label="Plan sections"
+        bind:this={tabListEl}
+      >
+        {#each navSections as sec, idx (sec.id)}
+          {@const isSelected = !showAllSections && sec.id === effectiveActiveSectionId}
+          {@const isTabStop = showAllSections ? idx === 0 : isSelected}
+          {@const anchored = questionsBySection[sec.id] ?? []}
+          {@const hasReply = replyHighlightSectionIds.has(sec.id)}
+          <button
+            type="button"
+            role="tab"
+            class="section-tab"
+            class:active={isSelected}
+            aria-selected={isSelected}
+            tabindex={isTabStop ? 0 : -1}
+            data-plan-tab={sec.id}
+            onclick={(e) => selectSectionTab(sec.id, e.currentTarget)}
+            onkeydown={(e) => handleTabKeydown(e, idx)}
+          >
+            {#if hasPreviousVersion && sec.status !== 'unchanged'}
+              <span
+                class="sec-tab-changed-dot"
+                title={`Changed since v${previousVersion}`}
+                aria-hidden="true"
+              ></span>
+            {/if}
+            <span class="sec-tab-label"><IssueLinkedText text={sec.heading} interactive={false} /></span>
+            {#if anchored.length > 0}
+              <span
+                class="sec-tab-decision"
+                title={anchored
+                  .map(
+                    (item) => `Decision ${item.index + 1}: ${stripStatusRefs(item.question.prompt)}`
+                  )
+                  .join(' · ')}
+              >
+                {anchored.length === 1 ? `D${anchored[0].index + 1}` : `${anchored.length}D`}
+              </span>
+            {/if}
+            {#if hasReply}
+              <span class="sec-tab-reply-dot" title="Has open reply" aria-hidden="true"></span>
+            {/if}
+          </button>
+        {/each}
+      </div>
+
+      <button
+        type="button"
+        class="section-all-toggle"
+        class:active={showAllSections}
+        aria-pressed={showAllSections}
+        onclick={() => (showAllSections = !showAllSections)}
+      >
+        All sections
+      </button>
+    </div>
+  {/if}
+
   {#if showSummary}
     <PlanChangeSummary
       load={summaryLoad}
@@ -327,7 +543,7 @@
       {previousVersion}
       onRetry={() => void loadSummary()}
     />
-  {:else if showChangesOnly && visibleSections.length === 0}
+  {:else if showChangesOnly && visibleDisplaySections.length === 0}
     <p class="changes-note" role="status">No changes since v{previousVersion}.</p>
   {:else if showCompare}
     <div class="compare-grid" role="region" aria-label={`Side-by-side comparison of v${previousVersion} and v${revisionVersion}`}>
@@ -336,13 +552,14 @@
         <div class="compare-col-head curr">v{revisionVersion} · Current</div>
       </div>
 
-      {#each visibleSections as sec (sec.id)}
+      {#each renderedSections as sec (sec.id)}
         {@const anchoredItems = questionsBySection[sec.id] ?? []}
         <section
           class="compare-row"
           class:hunk-pulse={pulsedSectionId === sec.id}
           data-plan-section={sec.id}
           data-plan-heading={sec.heading}
+          data-plan-child-headings={sec.childHeadings.length > 0 ? JSON.stringify(sec.childHeadings) : undefined}
         >
           <div class="compare-cell prev">
             <span class="compare-cell-kicker">v{previousVersion} · Previous</span>
@@ -365,6 +582,7 @@
                   <MessageMarkdown
                     content={sec.previousRawBody ?? ''}
                     messageId={`plan-doc-prev-${decisionId}-${sec.id}`}
+                    {suppressArtifactIds}
                   />
                 </div>
               {/if}
@@ -408,6 +626,7 @@
                   <MessageMarkdown
                     content={sec.rawBody}
                     messageId={`plan-doc-curr-${decisionId}-${sec.id}`}
+                    {suppressArtifactIds}
                   />
                 </div>
               {/if}
@@ -416,9 +635,46 @@
         </section>
       {/each}
     </div>
+    {#if useSectionTabs && !showAllSections && activeIndex >= 0}
+      <nav class="section-pager" aria-label="Plan section navigation">
+        <button
+          type="button"
+          class="pager-btn prev"
+          disabled={!prevNavSection}
+          onclick={() => prevNavSection && goToAdjacentSection(prevNavSection.id)}
+        >
+          <ArrowLeft size={13} aria-hidden="true" />
+          <span class="pager-btn-label">
+            {#if prevNavSection}
+              <IssueLinkedText text={prevNavSection.heading} interactive={false} />
+            {:else}
+              Previous
+            {/if}
+          </span>
+        </button>
+
+        <span class="pager-counter">{activeIndex + 1} / {navSections.length}</span>
+
+        <button
+          type="button"
+          class="pager-btn next"
+          disabled={!nextNavSection}
+          onclick={() => nextNavSection && goToAdjacentSection(nextNavSection.id)}
+        >
+          <span class="pager-btn-label">
+            {#if nextNavSection}
+              Next: <IssueLinkedText text={nextNavSection.heading} interactive={false} />
+            {:else}
+              Next
+            {/if}
+          </span>
+          <ArrowRight size={13} aria-hidden="true" />
+        </button>
+      </nav>
+    {/if}
   {:else}
     <div class="plan-sections">
-      {#each currentSections as sec (sec.id)}
+      {#each renderedSections as sec (sec.id)}
         {@const anchoredItems = questionsBySection[sec.id] ?? []}
         <section
           class="plan-section"
@@ -426,6 +682,7 @@
           class:hunk-pulse={pulsedSectionId === sec.id}
           data-plan-section={sec.id}
           data-plan-heading={sec.heading}
+          data-plan-child-headings={sec.childHeadings.length > 0 ? JSON.stringify(sec.childHeadings) : undefined}
         >
           <header class="sec-head">
             <div class="sec-title-wrap">
@@ -454,6 +711,7 @@
               <MessageMarkdown
                 content={sec.rawBody}
                 messageId={`plan-doc-${decisionId}-${sec.id}`}
+                {suppressArtifactIds}
               />
             </div>
           {/if}
@@ -464,6 +722,43 @@
       <p class="changes-note selectable">
         Removed since v{previousVersion}: {removedHeadings.join(' · ')}
       </p>
+    {/if}
+    {#if useSectionTabs && !showAllSections && activeIndex >= 0}
+      <nav class="section-pager" aria-label="Plan section navigation">
+        <button
+          type="button"
+          class="pager-btn prev"
+          disabled={!prevNavSection}
+          onclick={() => prevNavSection && goToAdjacentSection(prevNavSection.id)}
+        >
+          <ArrowLeft size={13} aria-hidden="true" />
+          <span class="pager-btn-label">
+            {#if prevNavSection}
+              <IssueLinkedText text={prevNavSection.heading} interactive={false} />
+            {:else}
+              Previous
+            {/if}
+          </span>
+        </button>
+
+        <span class="pager-counter">{activeIndex + 1} / {navSections.length}</span>
+
+        <button
+          type="button"
+          class="pager-btn next"
+          disabled={!nextNavSection}
+          onclick={() => nextNavSection && goToAdjacentSection(nextNavSection.id)}
+        >
+          <span class="pager-btn-label">
+            {#if nextNavSection}
+              Next: <IssueLinkedText text={nextNavSection.heading} interactive={false} />
+            {:else}
+              Next
+            {/if}
+          </span>
+          <ArrowRight size={13} aria-hidden="true" />
+        </button>
+      </nav>
     {/if}
   {/if}
 </div>
@@ -553,6 +848,201 @@
   .compare-toggle-btn.active {
     background: var(--bg-surface-active);
     color: var(--text-strong);
+  }
+
+  .section-tabs-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    border-bottom: 1px solid var(--border-subtle);
+    min-width: 0;
+  }
+
+  .section-tabs-list {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    overflow-x: auto;
+    scrollbar-width: none;
+    min-width: 0;
+    flex: 1 1 auto;
+  }
+
+  .section-tabs-list::-webkit-scrollbar {
+    display: none;
+  }
+
+  .section-tab {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex: 0 0 auto;
+    padding: 9px 10px;
+    border: none;
+    border-radius: 0;
+    background: transparent;
+    color: var(--text-muted);
+    font: inherit;
+    font-size: var(--text-xs);
+    font-weight: 500;
+    white-space: nowrap;
+    cursor: pointer;
+    transition:
+      color var(--dur-fast) var(--ease-out),
+      background-color var(--dur-fast) var(--ease-out);
+  }
+
+  .section-tab::after {
+    content: '';
+    position: absolute;
+    left: 10px;
+    right: 10px;
+    bottom: 0;
+    height: 2px;
+    background: transparent;
+    transition: background-color var(--dur-fast) var(--ease-out);
+  }
+
+  .section-tab:hover {
+    color: var(--text-primary);
+    background: var(--bg-surface-hover);
+  }
+
+  .section-tab.active {
+    color: var(--text-strong);
+    font-weight: 600;
+  }
+
+  .section-tab.active::after {
+    background: var(--accent-color);
+  }
+
+  .sec-tab-label {
+    max-width: 200px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .sec-tab-changed-dot,
+  .sec-tab-reply-dot {
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    flex-shrink: 0;
+  }
+
+  .sec-tab-changed-dot {
+    background: var(--accent-text);
+  }
+
+  .sec-tab-reply-dot {
+    background: var(--warning);
+  }
+
+  .sec-tab-decision {
+    display: inline-flex;
+    align-items: center;
+    padding: 0 4px;
+    border-radius: var(--radius-sm);
+    background: var(--bg-surface-hover);
+    color: var(--text-secondary);
+    font-family: var(--font-mono);
+    font-size: var(--text-2xs);
+    font-weight: 500;
+    line-height: 1.5;
+  }
+
+  .section-tab.active .sec-tab-decision {
+    background: var(--accent-soft);
+    color: var(--accent-text);
+  }
+
+  .section-all-toggle {
+    flex: 0 0 auto;
+    padding: 3px 8px;
+    border: none;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--text-muted);
+    font: inherit;
+    font-size: var(--text-xs);
+    font-weight: 500;
+    white-space: nowrap;
+    cursor: pointer;
+    transition:
+      background-color var(--dur-fast) var(--ease-out),
+      color var(--dur-fast) var(--ease-out);
+  }
+
+  .section-all-toggle:hover {
+    background: var(--bg-surface-hover);
+    color: var(--text-strong);
+  }
+
+  .section-all-toggle.active {
+    background: var(--bg-surface-active);
+    color: var(--text-strong);
+  }
+
+  .section-pager {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 12px 0 4px;
+    border-top: 1px solid var(--border-subtle);
+  }
+
+  .pager-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    max-width: 44%;
+    padding: 4px 8px;
+    border: none;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--text-secondary);
+    font: inherit;
+    font-size: var(--text-xs);
+    font-weight: 500;
+    cursor: pointer;
+    transition:
+      background-color var(--dur-fast) var(--ease-out),
+      color var(--dur-fast) var(--ease-out);
+  }
+
+  .pager-btn:hover:not(:disabled) {
+    background: var(--bg-surface-hover);
+    color: var(--text-strong);
+  }
+
+  .pager-btn:disabled {
+    opacity: 0.4;
+    cursor: default;
+  }
+
+  .pager-btn-label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .pager-counter {
+    flex: 0 0 auto;
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    color: var(--text-muted);
+  }
+
+  .section-tab:focus-visible,
+  .section-all-toggle:focus-visible,
+  .pager-btn:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: -2px;
   }
 
   .plan-sections {

@@ -32,7 +32,7 @@
     isAntigravityProviderDetected,
     isClaudeProviderDetected
   } from '../../models';
-  import { curateCardArtifacts } from '../../orchestratorArtifacts';
+  import { collectSuppressedArtifactIds, curateCardArtifacts } from '../../orchestratorArtifacts';
   import { assignedIssueKey, isAutoFixTask } from '../../orchestratorAssignments';
   import { shouldShowCardHeaderTitle } from '../../orchestratorCardDeck';
   import {
@@ -109,6 +109,7 @@
   import OrchestratorFollowupInput from './OrchestratorFollowupInput.svelte';
   import OrchestratorPlanDocument from './OrchestratorPlanDocument.svelte';
   import PlanReplyPane from './PlanReplyPane.svelte';
+  import PlanTicketContext from './PlanTicketContext.svelte';
   import UnblockedStrip from './UnblockedStrip.svelte';
   import { provideFileThread } from './fileThread';
 
@@ -330,6 +331,11 @@
   );
   const isPlanReadStep = $derived(
     activeStep?.kind === 'plan' || (isDocumentFirstPlan && !hasStepper)
+  );
+  const planSuppressedArtifactIds = $derived(
+    isPlanReadStep && primaryPlanArtifact
+      ? collectSuppressedArtifactIds(primaryPlanArtifact, threadArtifacts)
+      : null
   );
   const isApproveStep = $derived(activeStep?.kind === 'approve');
   // A decision step has its own note field, so the card note is out of sight there.
@@ -1148,7 +1154,11 @@
 </script>
 
 {#snippet summaryBody()}
-  <MessageMarkdown content={decision.summary} messageId={`decision-summary-${decision.id}`} />
+  <MessageMarkdown
+    content={decision.summary}
+    messageId={`decision-summary-${decision.id}`}
+    suppressArtifactIds={planSuppressedArtifactIds}
+  />
 {/snippet}
 
 <article
@@ -1460,6 +1470,13 @@
             {/if}
           </div>
         </div>
+        {#if issueKey}
+          <PlanTicketContext
+            {issueKey}
+            collapsedByDefault={displayPlanVersion >= 2}
+            resetKey={`${decision.id}:${displayPlanVersion}`}
+          />
+        {/if}
         {#if decision.summary && decision.summary.trim()}
           {@render summaryBody()}
         {/if}
@@ -1533,6 +1550,7 @@
                 <MessageMarkdown
                   messageId={`plan-inline-preview-${decision.id}`}
                   content={planDraft}
+                  suppressArtifactIds={planSuppressedArtifactIds}
                 />
               </div>
             {/if}
@@ -1553,6 +1571,8 @@
           {questionSectionMap}
           initialScrollSectionId={pendingScrollSectionId}
           intro={fromReplies}
+          sectioned={true}
+          suppressArtifactIds={planSuppressedArtifactIds}
           highlightQuotes={openReplyQuotes}
           onJumpToQuestion={hasStepper ? jumpToQuestionIndex : undefined}
           onInitialScrollHandled={() => {

@@ -1070,12 +1070,12 @@ pub(crate) fn build_worker_context_block(task: &OrchTask) -> String {
     }
     lines.push(String::new());
     lines.push("You have the `roger-task-worker` MCP tools (`task_id` defaults to your task automatically):".to_string());
-    lines.push("- `task_request_decision`: Pause and present either a **Document-First Plan Card** (`kind: \"plan\"`, attaching your `spec` artifact + any discrete open questions in `questions[]` — set `section_heading` on each question to match its markdown heading in the `spec` so it anchors inline under that section!) OR a standalone mid-flight **Decision Card** (`kind: \"decision\"` for blockers/trade-offs). Never cram multiple open questions into one combined radio list. If the user tells this thread to take on a Linear issue itself, pass its key as `work_key` so the issue is assigned to this thread.".to_string());
+    lines.push("- `task_request_decision`: Pause and present either a **Document-First Plan Card** (`kind: \"plan\"`, attaching your `spec` artifact + any discrete open questions in `questions[]` — set `section_heading` on each question to match its markdown heading in the `spec` so it anchors inline under that section!) OR a standalone mid-flight **Decision Card** (`kind: \"decision\"` for blockers/trade-offs). Plan `spec` documents should use 4–5 clean top-level `##` sections (`Overview`, `Design`, `Implementation`, `Verification`, plus `Risks` only when needed), using `###` for subsections inside them. Never cram multiple open questions into one combined radio list. If the user tells this thread to take on a Linear issue itself, pass its key as `work_key` so the issue is assigned to this thread.".to_string());
     lines.push("- `task_publish_artifact`: Attach or revise an artifact (`spec`, `doc`, `design`, `mockup`, `mermaid`, `script`, `image`, `video`, `diff`, `review_guide`, `url`) on this task. Pass `artifact_id` to publish a new revision in-place.".to_string());
     lines.push("- `task_complete`: Mark finished work complete with a crisp, plain-English `summary` for the Review Card (2–3 short outcome bullets or 1–2 sentences covering what changed for the user and key verification results — skip file paths, symbol names, and low-level code details already shown in the Diff and Logs) and optional `artifacts`. For read-only Audit/Research completions, also include concrete `suggested_actions` (`{ label, description, prompt, kind, work_key }`): the user ticks one or more and each starts its own thread, so give every item a self-contained `prompt` and the `kind` that fits it: `run` for one simple operation such as pushing a branch (starts straight away, no plan), `plan` for real changes, `research` for read-only investigation. Use 2–3 for audit follow-ups. When asked to find work to pick up, ALWAYS finish this way instead of with a Decision Card: one item per candidate (up to 8), with `work_key` set to its Linear issue key. Do NOT call `task_complete` at the end of a read-only planning pass when waiting for Plan approval — use `task_request_decision(kind: \"plan\", ...)` instead.".to_string());
     lines.push("- `task_block`: Put this thread on hold until other threads are settled, when it cannot continue without their work or the user asks it to wait for them. Pass their ids from **Open Threads** as `blocked_by`, then end your turn. The app hides the card and starts this thread again with their results once each one is merged, closed, cancelled or discarded. Never poll or wait for another thread yourself.".to_string());
     lines.push("- `status_get`: Read what any thread or Linear issue is doing right now, by id or part of a thread title. When text in a card mentions another thread or a Linear issue, write it as `[Name](status:<id>)` (a thread id from **Open Threads** or `status_get`, or `[ABC-123](status:ABC-123)` for an issue), which shows a live status; do not write its status in words beside it, because words go stale. Never use it in Slack or Linear posts, where it shows as a raw link.".to_string());
-    lines.push("- Artifact links: when card text or a document mentions an artifact attached to this thread, give the artifact a `ref` and link the words the first time they appear, e.g. `[the events board](artifact:events-board)`, using natural words, not the artifact's title. Reuse the same `ref` when you publish a newer version. An artifact id (`artifact:oart_…`) also works, and is needed for another thread's artifact. For something not attached, use a normal web link. Never use an artifact link in Slack or Linear posts, where it shows as a raw link.".to_string());
+    lines.push("- Artifact links: when card text or a document mentions an artifact attached to this thread, give the artifact a `ref` and link the words the first time they appear, e.g. `[the events board](artifact:events-board)`, using natural words, not the artifact's title. Reuse the same `ref` when you publish a newer version. An artifact id (`artifact:oart_…`) also works, and is needed for another thread's artifact. In a Plan Card's `summary`, do NOT link the Plan `spec` artifact itself because the user is already reading it inline — only link companion artifacts such as diagrams, mockups, or prototypes. For something not attached, use a normal web link. Never use an artifact link in Slack or Linear posts, where it shows as a raw link.".to_string());
     lines.push("When presenting mockups or visual plans, publish self-contained HTML/CSS/SVG as a `design` (preferred for interactive multi-variant prototypes using `<template data-variant=\"Option A\">...</template>` blocks or a JSON variant bundle) or `mockup` artifact, or a `mermaid` diagram artifact.".to_string());
     lines.push("A mockup of Roger's own UI can be tried against a sandbox; when the user presses Try it live, `window.roger` exists with `api` and `ws` (the clients in src/lib/api.ts and src/lib/ws.ts); `await window.roger.ready` first; use built-in fake data when `window.roger` is undefined; inline all scripts, styles, images and fonts.".to_string());
     lines.push("Builds and tests share a few slots across all threads. `[roger] Waiting for a build slot` means yours is queued, not stuck: leave it running (in the background if it may take long) instead of cancelling or retrying it.".to_string());
@@ -2086,4 +2086,62 @@ async fn start_turn(
     });
 
     Ok(returned_task)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::build_worker_context_block;
+    use crate::coordination::orchestrator::types::{OrchTask, OrchTaskStatus};
+
+    #[test]
+    fn worker_context_guides_sectioned_plans_and_no_plan_spec_self_links() {
+        let task = OrchTask {
+            ticket_number: 1,
+            blocked_by: Vec::new(),
+            block_note: None,
+            changed_code: false,
+            id: "otask_plan_prompt".into(),
+            title: "Plan prompt test".into(),
+            goal: "Verify plan guidance".into(),
+            status: OrchTaskStatus::Running,
+            project_id: None,
+            branch: None,
+            base_branch: None,
+            worktree_path: None,
+            agent_id: "agy".into(),
+            model: "gemini-4-neon-high".into(),
+            preferred_agent_id: None,
+            preferred_model: None,
+            task_class: None,
+            model_tier: None,
+            work_key: None,
+            latest_summary: String::new(),
+            current_activity: None,
+            queue_reason: None,
+            error: None,
+            suggested_actions: vec![],
+            merge_queued: false,
+            merge_queued_strategy: None,
+            merge_in_progress: false,
+            merged_at: None,
+            acknowledged_at: None,
+            merge_push_error: None,
+            auto_resumed_at: None,
+            auto_resume_count: 0,
+            merge_blocker: None,
+            conflict_resolution: None,
+            work_stage: "planning".into(),
+            parent_task_id: None,
+            unfinished_subthreads: 0,
+            waits_held: false,
+            queued_messages: vec![],
+            created_at: "2026-01-01T00:00:00Z".into(),
+            updated_at: "2026-01-01T00:00:00Z".into(),
+        };
+
+        let ctx = build_worker_context_block(&task);
+        assert!(ctx.contains("4–5 clean top-level `##` sections"));
+        assert!(ctx.contains("`Overview`, `Design`, `Implementation`, `Verification`"));
+        assert!(ctx.contains("do NOT link the Plan `spec` artifact itself"));
+    }
 }
