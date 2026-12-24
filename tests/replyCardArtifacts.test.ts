@@ -48,14 +48,15 @@ function publish(artifact: OrchArtifact, byRoger: boolean) {
 }
 
 function finishTurn(targetReplyCardId: string | null, message: ChatMessage, publishNow: () => void) {
-  orchestratorStore.beginLauncherTurn({
+  const turnId = orchestratorStore.beginLauncherTurn({
     targetReplyCardId,
     promptText: 'draw it',
-    attachedThreads: [],
-    baselineAssistantMessageId: null
+    attachedThreads: []
   });
+  const question: ChatMessage = { ...reply(`q_${message.id}`, 'draw it'), role: 'user' };
+  orchestratorStore.bindReplyTurn(turnId, question.id);
   publishNow();
-  return orchestratorStore.reconcilePendingReply({ messages: [message], streaming: false });
+  return orchestratorStore.reconcilePendingReply(turnId, [question, message]);
 }
 
 describe('Reply Card artifacts', () => {
@@ -83,20 +84,12 @@ describe('Reply Card artifacts', () => {
   });
 });
 
-describe('pending reply', () => {
-  test('a fix thread that starts while Roger is replying is not something Roger dispatched', () => {
-    orchestratorStore.beginLauncherTurn({
-      targetReplyCardId: null,
-      promptText: 'what broke?',
-      attachedThreads: [],
-      baselineAssistantMessageId: null
-    });
-    const echo = orchestratorStore.lastLaunchEcho;
+describe('launcher echo', () => {
+  test('a fix thread that starts while Roger is replying does not replace it', () => {
+    orchestratorStore.lastLaunchEcho = 'Dispatching: what broke?';
     const task = { id: 'otask_fix', title: 'Fix: boom', work_key: 'autofix/3f9a', status: 'running' } as OrchTask;
     orchestratorStore.handleEvent({ kind: 'task_created', task });
-    orchestratorStore.handleEvent({ kind: 'task_updated', task });
 
-    expect(orchestratorStore.pendingReplyTurn?.dispatchedTaskIds).toEqual([]);
-    expect(orchestratorStore.lastLaunchEcho).toBe(echo);
+    expect(orchestratorStore.lastLaunchEcho).toBe('Dispatching: what broke?');
   });
 });

@@ -232,7 +232,7 @@ describe('MCP setup card in the deck', () => {
     orchestratorStore.mcpSetups = [];
     orchestratorStore.replyCards = [];
     orchestratorStore.decisions = [];
-    orchestratorStore.pendingReplyTurn = null;
+    orchestratorStore.pendingReplyTurns = [];
     orchestratorStore.activeCardKey = null;
     store.projects = [
       { id: 'p1', name: 'roger', path: '/code/roger' },
@@ -467,29 +467,27 @@ describe('MCP setup card in the deck', () => {
 
   test("keeps the card in front when Roger's reply arrives after opening it", () => {
     const { orchestratorStore } = ui;
-    orchestratorStore.beginLauncherTurn({
+    const turnId = orchestratorStore.beginLauncherTurn({
       promptText: 'Why does this thread want a Linear MCP?',
-      attachedThreads: [{ id: 'thread:t1', kind: 'thread', ref_id: 't1', title: 'x' } as never],
-      baselineAssistantMessageId: null
+      attachedThreads: [{ id: 'thread:t1', kind: 'thread', ref_id: 't1', title: 'x' } as never]
     });
+    orchestratorStore.bindReplyTurn(turnId, 'q1');
     orchestratorStore.handleEvent({ kind: 'mcp_setup_updated', setup_id: 's1', setup: setup() });
-    const outcome = orchestratorStore.reconcilePendingReply({
-      messages: [
-        {
-          id: 'm1',
-          chat_id: 'c',
-          role: 'assistant',
-          content: 'I opened a card for it.',
-          model: null,
-          attachments: [],
-          thoughts: [],
-          tool_calls: [],
-          context_items: [],
-          created_at: new Date().toISOString()
-        }
-      ],
-      streaming: false
-    });
+    const outcome = orchestratorStore.reconcilePendingReply(turnId, [
+      { id: 'q1', role: 'user', content: 'Why?' } as never,
+      {
+        id: 'm1',
+        chat_id: 'c',
+        role: 'assistant',
+        content: 'I opened a card for it.',
+        model: null,
+        attachments: [],
+        thoughts: [],
+        tool_calls: [],
+        context_items: [],
+        created_at: new Date().toISOString()
+      }
+    ]);
 
     expect(outcome).toBe('created');
     expect(orchestratorStore.activeCardKey).toBe('mcp_setup:s1');

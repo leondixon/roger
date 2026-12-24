@@ -15,7 +15,8 @@ function makeQueued(overrides: Partial<QueuedMessage> = {}): QueuedMessage {
     content: overrides.content ?? 'Follow up message',
     draft: overrides.draft ?? 'Follow up message',
     attachments: overrides.attachments ?? [],
-    contextItems: overrides.contextItems ?? []
+    contextItems: overrides.contextItems ?? [],
+    turnId: overrides.turnId ?? null
   };
 }
 
