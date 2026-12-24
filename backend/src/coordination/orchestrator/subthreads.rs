@@ -227,6 +227,7 @@ async fn create_subthread(
             task_class: spec.task_class,
             model_tier: spec.model_tier,
             work_key: None,
+            allow_duplicate_work_key: false,
             parent_task_id: Some(parent.id.clone()),
         },
     )?;

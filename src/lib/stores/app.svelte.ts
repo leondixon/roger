@@ -67,6 +67,7 @@ import {
   type ComposerAttachment
 } from '../composerAttachments';
 import { wsClient } from '../ws';
+import { computeStore } from './compute.svelte';
 import { slackThreadsStore } from './slackThreads.svelte';
 import { isOrchestratorTaskChatId, orchestratorStore } from './orchestrator.svelte';
 import { findArtifactForPath } from '../fileTarget';
@@ -203,7 +204,16 @@ const DEFAULT_SETTINGS: AppSettings = {
   orchestrator_canvas_mode: 'network',
   dev_auto_fix_errors: true,
   auto_resume_threads: true,
-  onboarding_completed_at: ''
+  onboarding_completed_at: '',
+  compute_caps_enabled: true,
+  compute_max_cpu_pct: 90,
+  compute_max_gpu_pct: 85,
+  compute_max_ram_pct: 85,
+  compute_max_concurrent_tasks: 4,
+  compute_queue_paused: false,
+  performance_strip_style: 'chips',
+  ticket_manager_autopilot: false,
+  ticket_manager_move_to_started: false
 };
 
 function appendMessageOnce(list: ChatMessage[], msg: ChatMessage): ChatMessage[] {
@@ -584,6 +594,7 @@ class AppStore {
     void this.refreshPermissions();
     void this.refreshApprovals();
     void this.loadProviderLimits();
+    void computeStore.refresh();
     await orchestratorStore.refresh();
 
     try {
@@ -780,6 +791,10 @@ class AppStore {
         this.applyProviderLimits(event.payload);
         break;
       }
+      case 'system:compute_updated': {
+        computeStore.handleWsSnapshot(event.payload);
+        break;
+      }
       case 'repo_index:updated': {
         orchestratorStore.upsertRepoIndex(event.payload);
         break;
@@ -841,6 +856,7 @@ class AppStore {
         void this.refreshProviderModels(false);
         void this.refreshAllUsage(false);
         void this.loadProviderLimits();
+        void computeStore.refresh();
       } catch (e: any) {
         this.initError = e?.message || 'Failed to connect to Roger backend';
         this.ready = true;
@@ -1741,6 +1757,8 @@ class AppStore {
     color?: string;
     default_use_worktree?: boolean;
     auto_push_on_merge?: boolean;
+    linear_team_keys?: string[];
+    linear_project_ids?: string[];
   }) {
     const created = await api.createProject(body);
     this.projects = [...this.projects, created].sort((a, b) => a.name.localeCompare(b.name));
@@ -1762,6 +1780,8 @@ class AppStore {
       default_branch?: string;
       default_use_worktree?: boolean;
       auto_push_on_merge?: boolean;
+      linear_team_keys?: string[];
+      linear_project_ids?: string[];
     }
   ) {
     const updated = await api.updateProject(id, body);

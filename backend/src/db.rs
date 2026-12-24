@@ -26,6 +26,25 @@ fn preview_from_content(content: &str, attachments: &[Attachment]) -> String {
     }
 }
 
+fn normalize_string_list(items: Vec<String>, uppercase: bool) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for raw in items {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let val = if uppercase {
+            trimmed.to_ascii_uppercase()
+        } else {
+            trimmed.to_string()
+        };
+        if !out.iter().any(|existing| existing == &val) {
+            out.push(val);
+        }
+    }
+    out
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PersistedAcpSession {
     pub chat_id: String,
@@ -240,6 +259,18 @@ impl Database {
             "projects",
             "auto_push_on_merge",
             "INTEGER NOT NULL DEFAULT 1",
+        )?;
+        Self::ensure_column(
+            &conn,
+            "projects",
+            "linear_team_keys_json",
+            "TEXT NOT NULL DEFAULT '[]'",
+        )?;
+        Self::ensure_column(
+            &conn,
+            "projects",
+            "linear_project_ids_json",
+            "TEXT NOT NULL DEFAULT '[]'",
         )?;
         Self::ensure_column(&conn, "chats", "title_locked", "INTEGER NOT NULL DEFAULT 0")?;
         Self::ensure_column(&conn, "chats", "topic_divergence_json", "TEXT")?;
@@ -1253,12 +1284,14 @@ impl Database {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         let mut stmt = conn
             .prepare(
-                "SELECT id, name, description, path, color, default_branch, default_use_worktree, auto_push_on_merge, created_at, updated_at
+                "SELECT id, name, description, path, color, default_branch, default_use_worktree, auto_push_on_merge, created_at, updated_at, linear_team_keys_json, linear_project_ids_json
                  FROM projects ORDER BY name COLLATE NOCASE ASC",
             )
             .map_err(|e| e.to_string())?;
         let rows = stmt
             .query_map([], |r| {
+                let team_keys_raw: String = r.get::<_, Option<String>>(10)?.unwrap_or_default();
+                let proj_ids_raw: String = r.get::<_, Option<String>>(11)?.unwrap_or_default();
                 Ok(Project {
                     id: r.get(0)?,
                     name: r.get(1)?,
@@ -1268,6 +1301,8 @@ impl Database {
                     default_branch: r.get(5)?,
                     default_use_worktree: r.get::<_, i64>(6).unwrap_or(1) != 0,
                     auto_push_on_merge: r.get::<_, i64>(7).unwrap_or(1) != 0,
+                    linear_team_keys: serde_json::from_str(&team_keys_raw).unwrap_or_default(),
+                    linear_project_ids: serde_json::from_str(&proj_ids_raw).unwrap_or_default(),
                     created_at: r.get(8)?,
                     updated_at: r.get(9)?,
                 })
@@ -1283,10 +1318,12 @@ impl Database {
     pub fn get_project(&self, id: &str) -> Result<Option<Project>, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         conn.query_row(
-            "SELECT id, name, description, path, color, default_branch, default_use_worktree, auto_push_on_merge, created_at, updated_at
+            "SELECT id, name, description, path, color, default_branch, default_use_worktree, auto_push_on_merge, created_at, updated_at, linear_team_keys_json, linear_project_ids_json
              FROM projects WHERE id = ?1",
             params![id],
             |r| {
+                let team_keys_raw: String = r.get::<_, Option<String>>(10)?.unwrap_or_default();
+                let proj_ids_raw: String = r.get::<_, Option<String>>(11)?.unwrap_or_default();
                 Ok(Project {
                     id: r.get(0)?,
                     name: r.get(1)?,
@@ -1296,6 +1333,8 @@ impl Database {
                     default_branch: r.get(5)?,
                     default_use_worktree: r.get::<_, i64>(6).unwrap_or(1) != 0,
                     auto_push_on_merge: r.get::<_, i64>(7).unwrap_or(1) != 0,
+                    linear_team_keys: serde_json::from_str(&team_keys_raw).unwrap_or_default(),
+                    linear_project_ids: serde_json::from_str(&proj_ids_raw).unwrap_or_default(),
                     created_at: r.get(8)?,
                     updated_at: r.get(9)?,
                 })
@@ -1321,11 +1360,15 @@ impl Database {
         let description = req.description.trim().to_string();
         let default_use_worktree = req.default_use_worktree.unwrap_or(true);
         let auto_push_on_merge = req.auto_push_on_merge.unwrap_or(true);
+        let linear_team_keys = normalize_string_list(req.linear_team_keys.unwrap_or_default(), true);
+        let linear_project_ids = normalize_string_list(req.linear_project_ids.unwrap_or_default(), false);
+        let team_keys_json = serde_json::to_string(&linear_team_keys).unwrap_or_else(|_| "[]".into());
+        let proj_ids_json = serde_json::to_string(&linear_project_ids).unwrap_or_else(|_| "[]".into());
 
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         conn.execute(
-            "INSERT INTO projects (id, name, description, path, color, default_branch, default_use_worktree, auto_push_on_merge, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, NULL, ?6, ?7, ?8, ?8)",
+            "INSERT INTO projects (id, name, description, path, color, default_branch, default_use_worktree, auto_push_on_merge, linear_team_keys_json, linear_project_ids_json, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, NULL, ?6, ?7, ?8, ?9, ?10, ?10)",
             params![
                 id,
                 name,
@@ -1334,6 +1377,8 @@ impl Database {
                 color,
                 if default_use_worktree { 1 } else { 0 },
                 if auto_push_on_merge { 1 } else { 0 },
+                team_keys_json,
+                proj_ids_json,
                 now
             ],
         )
@@ -1348,6 +1393,8 @@ impl Database {
             default_branch: None,
             default_use_worktree,
             auto_push_on_merge,
+            linear_team_keys,
+            linear_project_ids,
             created_at: now.clone(),
             updated_at: now,
         })
@@ -1389,11 +1436,19 @@ impl Database {
         if let Some(auto_push_on_merge) = req.auto_push_on_merge {
             proj.auto_push_on_merge = auto_push_on_merge;
         }
+        if let Some(keys) = req.linear_team_keys {
+            proj.linear_team_keys = normalize_string_list(keys, true);
+        }
+        if let Some(ids) = req.linear_project_ids {
+            proj.linear_project_ids = normalize_string_list(ids, false);
+        }
         proj.updated_at = Utc::now().to_rfc3339();
+        let team_keys_json = serde_json::to_string(&proj.linear_team_keys).unwrap_or_else(|_| "[]".into());
+        let proj_ids_json = serde_json::to_string(&proj.linear_project_ids).unwrap_or_else(|_| "[]".into());
 
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         conn.execute(
-            "UPDATE projects SET name = ?1, description = ?2, path = ?3, color = ?4, default_branch = ?5, default_use_worktree = ?6, auto_push_on_merge = ?7, updated_at = ?8 WHERE id = ?9",
+            "UPDATE projects SET name = ?1, description = ?2, path = ?3, color = ?4, default_branch = ?5, default_use_worktree = ?6, auto_push_on_merge = ?7, linear_team_keys_json = ?8, linear_project_ids_json = ?9, updated_at = ?10 WHERE id = ?11",
             params![
                 proj.name,
                 proj.description,
@@ -1402,6 +1457,8 @@ impl Database {
                 proj.default_branch,
                 if proj.default_use_worktree { 1 } else { 0 },
                 if proj.auto_push_on_merge { 1 } else { 0 },
+                team_keys_json,
+                proj_ids_json,
                 proj.updated_at,
                 proj.id
             ],
@@ -1733,6 +1790,33 @@ impl Database {
                 .filter(|preset| seen.insert(preset.id.clone()))
                 .collect();
         }
+        if let Some(v) = req.compute_caps_enabled {
+            s.compute_caps_enabled = v;
+        }
+        if let Some(v) = req.compute_max_cpu_pct {
+            s.compute_max_cpu_pct = v.clamp(20, 100);
+        }
+        if let Some(v) = req.compute_max_gpu_pct {
+            s.compute_max_gpu_pct = v.clamp(20, 100);
+        }
+        if let Some(v) = req.compute_max_ram_pct {
+            s.compute_max_ram_pct = v.clamp(20, 100);
+        }
+        if let Some(v) = req.compute_max_concurrent_tasks {
+            s.compute_max_concurrent_tasks = v.clamp(1, 16);
+        }
+        if let Some(v) = req.compute_queue_paused {
+            s.compute_queue_paused = v;
+        }
+        if let Some(v) = req.performance_strip_style {
+            s.performance_strip_style = crate::models::normalize_performance_strip_style(&v);
+        }
+        if let Some(v) = req.ticket_manager_autopilot {
+            s.ticket_manager_autopilot = v;
+        }
+        if let Some(v) = req.ticket_manager_move_to_started {
+            s.ticket_manager_move_to_started = v;
+        }
         self.save_settings(&s)?;
         Ok(s)
     }
@@ -1904,6 +1988,8 @@ mod tests {
                 color: "#1884fc".into(),
                 default_use_worktree: None,
                 auto_push_on_merge: None,
+                linear_team_keys: None,
+                linear_project_ids: None,
             })
             .unwrap();
         let chat = db
@@ -2175,6 +2261,8 @@ mod tests {
                 color: String::new(),
                 default_use_worktree: None,
                 auto_push_on_merge: None,
+                linear_team_keys: None,
+                linear_project_ids: None,
             })
             .unwrap();
             for id in [&launcher.id, &old_launcher.id, &open.id, &archived.id] {
@@ -2281,6 +2369,8 @@ mod tests {
                 color: String::new(),
                 default_use_worktree: None,
                 auto_push_on_merge: None,
+                linear_team_keys: None,
+                linear_project_ids: None,
             })
             .unwrap();
         assert!(new_default.default_use_worktree);
@@ -2294,6 +2384,8 @@ mod tests {
                 color: String::new(),
                 default_use_worktree: Some(false),
                 auto_push_on_merge: Some(false),
+                linear_team_keys: None,
+                linear_project_ids: None,
             })
             .unwrap();
         assert!(!new_in_place.default_use_worktree);

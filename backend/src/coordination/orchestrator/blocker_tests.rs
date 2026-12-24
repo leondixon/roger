@@ -343,6 +343,13 @@ async fn a_thread_spawned_on_hold_starts_from_the_merged_work() {
 async fn only_an_unchanged_worktree_moves_to_the_new_base() {
     within_deadline(async {
         let f = fixture().await;
+        f.state
+            .db
+            .patch_settings(crate::models::PatchSettingsReq {
+                compute_caps_enabled: Some(false),
+                ..Default::default()
+            })
+            .unwrap();
         let (blocker, wt) = f.thread("mock", None).await;
         commit_file(&wt, "mock.txt", "mock\n");
         f.set_status(&blocker.id, OrchTaskStatus::ReadyToShip);

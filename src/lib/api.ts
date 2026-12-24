@@ -9,6 +9,7 @@ import type {
   Attachment,
   Chat,
   ChatMessage,
+  ComputeSnapshot,
   ContextWindowUsage,
   CreateOrchAnnotationInput,
   CreateOrchRoutingFeedbackRequest,
@@ -46,6 +47,9 @@ import type {
   DevErrorReport,
   DevErrorReportResponse,
   TerminalBufferResponse,
+  TicketBatchSpawnRequest,
+  TicketBatchSpawnResponse,
+  TicketWaveResponse,
   ToolCallRecord,
   UpdateAgentsResponse,
   UpdateOrchAnnotationInput,
@@ -621,6 +625,7 @@ export const api = {
     color?: string;
     default_use_worktree?: boolean;
     auto_push_on_merge?: boolean;
+    linear_team_keys?: string[];
   }) => req<Project>('/api/projects', { method: 'POST', body: JSON.stringify(body) }),
   updateProject: (
     id: string,
@@ -632,6 +637,7 @@ export const api = {
       default_branch?: string;
       default_use_worktree?: boolean;
       auto_push_on_merge?: boolean;
+      linear_team_keys?: string[];
     }
   ) => req<Project>(`/api/projects/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
   deleteProject: (id: string) =>
@@ -1131,4 +1137,21 @@ export const api = {
     req<{ cleared: boolean; deleted: number }>('/api/orchestrator/routing-feedback', {
       method: 'DELETE'
     }),
+  getComputeSnapshot: () => req<ComputeSnapshot>('/api/system/compute'),
+  getTicketWaves: (params?: { assignee?: LinearAssigneeScope; force?: boolean }) => {
+    const qs = new URLSearchParams();
+    if (params?.assignee) qs.set('assignee', params.assignee);
+    if (params?.force) qs.set('force', 'true');
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return req<TicketWaveResponse>(`/api/orchestrator/tickets/waves${suffix}`);
+  },
+  spawnTicketBatch: (body: TicketBatchSpawnRequest) =>
+    req<TicketBatchSpawnResponse>('/api/orchestrator/tickets/spawn', {
+      method: 'POST',
+      body: JSON.stringify(body)
+    }),
+  startQueuedTaskNow: (taskId: string) =>
+    req<OrchTask>(`/api/orchestrator/tasks/${encodeURIComponent(taskId)}/start-now`, {
+      method: 'POST'
+    })
 };

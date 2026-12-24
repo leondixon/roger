@@ -403,7 +403,7 @@ pub fn init_orchestrator_tables(conn: &Connection) -> Result<(), String> {
         .map_err(|e| format!("migrate orch_tasks.auto_resume_count: {e}"))?;
     }
 
-    for column in ["block_note", "held_prompt"] {
+    for column in ["block_note", "held_prompt", "queue_reason"] {
         if !task_cols.iter().any(|c| c == column) {
             conn.execute(&format!("ALTER TABLE orch_tasks ADD COLUMN {column} TEXT"), [])
                 .map_err(|e| format!("migrate orch_tasks.{column}: {e}"))?;
@@ -566,6 +566,7 @@ fn row_to_task(r: &Row<'_>) -> rusqlite::Result<OrchTask> {
         queued_messages: serde_json::from_str(&queued_messages_json).map_err(|e| {
             rusqlite::Error::FromSqlConversionFailure(38, rusqlite::types::Type::Text, e.into())
         })?,
+        queue_reason: r.get(39)?,
     })
 }
 
@@ -737,6 +738,7 @@ pub struct CreateOrchTaskParams {
     pub task_class: Option<String>,
     pub model_tier: Option<String>,
     pub work_key: Option<String>,
+    pub allow_duplicate_work_key: bool,
     pub parent_task_id: Option<String>,
 }
 
@@ -880,7 +882,8 @@ const TASK_COLS: &str = concat!("id, title, goal, status, project_id, branch, ba
                 'created_at', q.created_at, 'updated_at', q.updated_at))
      FROM (SELECT * FROM orch_queued_messages
            WHERE task_id = orch_tasks.id
-           ORDER BY created_at, rowid) q)");
+           ORDER BY created_at, rowid) q),
+    queue_reason");
 
 /// An item stays held until its thread is merged, accepted, cancelled, or deleted.
 const ACTIVE_ASSIGNMENT: &str = "work_key IS NOT NULL AND status != 'cancelled' AND merged_at IS NULL AND acknowledged_at IS NULL";
@@ -955,6 +958,49 @@ pub fn list_active_assignments(db: &Database) -> Result<Vec<OrchTask>, String> {
             .map_err(|e| e.to_string())?;
         Ok(rows)
     })
+}
+
+pub fn set_queue_reason(db: &Database, task_id: &str, reason: Option<&str>) -> Result<(), String> {
+    let cleaned = opt_trimmed(reason).map(|s| cap_text(&s, 240));
+    let now = now_rfc3339();
+    db.with_conn(|conn| {
+        conn.execute(
+            "UPDATE orch_tasks SET queue_reason = ?1, updated_at = ?2 WHERE id = ?3",
+            params![cleaned, now, task_id],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    })
+}
+
+pub fn list_compute_queued_tasks(db: &Database) -> Result<Vec<OrchTask>, String> {
+    db.with_conn(|conn| {
+        let mut stmt = conn
+            .prepare(&format!(
+                "SELECT {TASK_COLS} FROM orch_tasks WHERE status = 'queued' AND queue_reason IS NOT NULL ORDER BY created_at ASC, rowid ASC"
+            ))
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], row_to_task)
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+        Ok(rows)
+    })
+}
+
+pub fn count_compute_queued_tasks(db: &Database) -> usize {
+    db.with_conn(|conn| {
+        let count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM orch_tasks WHERE status = 'queued' AND queue_reason IS NOT NULL",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        Ok(count.max(0) as usize)
+    })
+    .unwrap_or(0)
 }
 
 /// Every thread ever given a key under `prefix`, newest first, closed ones included.
@@ -1076,8 +1122,10 @@ pub fn create_task(db: &Database, p: CreateOrchTaskParams) -> Result<OrchTask, S
     let (preferred_agent_id, preferred_model) = primary.map(|c| (c.agent, c.model)).unzip();
 
     db.with_conn(|conn| {
-        if let Some(ref key) = work_key {
-            ensure_work_key_free(conn, key, None)?;
+        if !p.allow_duplicate_work_key {
+            if let Some(ref key) = work_key {
+                ensure_work_key_free(conn, key, None)?;
+            }
         }
         conn.execute(
             "INSERT INTO orch_tasks (id, title, goal, status, project_id, branch, base_branch, worktree_path, agent_id, model, task_class, model_tier, latest_summary, current_activity, error, suggested_actions_json, created_at, updated_at, work_key, parent_task_id, preferred_agent_id, preferred_model)

@@ -185,6 +185,7 @@ mod tests {
                 task_class: None,
                 model_tier: None,
                 work_key: None,
+                allow_duplicate_work_key: false,
                 parent_task_id: None,
             },
         )

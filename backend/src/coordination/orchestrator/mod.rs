@@ -16,6 +16,8 @@ pub mod status_refs;
 pub mod stills;
 pub mod store;
 pub mod subthreads;
+pub mod ticket_graph;
+pub mod ticket_manager;
 pub mod types;
 pub mod waits;
 pub mod worktree_gc;
@@ -469,6 +471,8 @@ mod tests {
                 color: String::new(),
                 default_use_worktree: None,
                 auto_push_on_merge: None,
+                linear_team_keys: None,
+                linear_project_ids: None,
             })
             .unwrap();
 
@@ -1020,6 +1024,7 @@ mod tests {
             work_key: None,
             latest_summary: String::new(),
             current_activity: None,
+            queue_reason: None,
             error: None,
             suggested_actions: vec![],
             merge_queued: false,
@@ -1263,6 +1268,8 @@ mod tests {
                 color: String::new(),
                 default_use_worktree: None,
                 auto_push_on_merge: None,
+                linear_team_keys: None,
+                linear_project_ids: None,
             })
             .unwrap();
 
@@ -1471,6 +1478,8 @@ mod tests {
                 color: String::new(),
                 default_use_worktree: None,
                 auto_push_on_merge: None,
+                linear_team_keys: None,
+                linear_project_ids: None,
             })
             .unwrap();
 
@@ -1885,6 +1894,8 @@ mod tests {
                 color: String::new(),
                 default_use_worktree: None,
                 auto_push_on_merge: None,
+                linear_team_keys: None,
+                linear_project_ids: None,
             })
             .unwrap();
 
@@ -2045,6 +2056,8 @@ mod tests {
                 color: String::new(),
                 default_use_worktree: None,
                 auto_push_on_merge: None,
+                linear_team_keys: None,
+                linear_project_ids: None,
             })
             .unwrap();
         let non_git_task = store::create_task(
@@ -2156,6 +2169,7 @@ mod tests {
             work_key: None,
             latest_summary: String::new(),
             current_activity: Some("Running tests".into()),
+            queue_reason: None,
             error: None,
             suggested_actions: vec![],
             merge_queued: false,
@@ -2250,6 +2264,7 @@ mod tests {
             work_key: None,
             latest_summary: String::new(),
             current_activity: Some("Editing inspector component".into()),
+            queue_reason: None,
             error: None,
             suggested_actions: vec![],
             merge_queued: false,
@@ -2669,6 +2684,8 @@ mod tests {
                 color: String::new(),
                 default_use_worktree: None,
                 auto_push_on_merge: None,
+                linear_team_keys: None,
+                linear_project_ids: None,
             })
             .unwrap();
 
@@ -2823,6 +2840,8 @@ mod tests {
                 color: "#888888".into(),
                 default_use_worktree: None,
                 auto_push_on_merge: None,
+                linear_team_keys: None,
+                linear_project_ids: None,
             })
             .unwrap();
 
@@ -3875,6 +3894,8 @@ mod tests {
                 color: "#5e6ad2".into(),
                 default_use_worktree: None,
                 auto_push_on_merge: None,
+                linear_team_keys: None,
+                linear_project_ids: None,
             })
             .unwrap();
 
@@ -4353,6 +4374,8 @@ mod tests {
                 color: String::new(),
                 default_use_worktree: None,
                 auto_push_on_merge: None,
+                linear_team_keys: None,
+                linear_project_ids: None,
             })
             .unwrap();
         assert!(proj.default_use_worktree);
@@ -4547,6 +4570,8 @@ mod tests {
                 color: String::new(),
                 default_use_worktree: None,
                 auto_push_on_merge: None,
+                linear_team_keys: None,
+                linear_project_ids: None,
             })
             .unwrap()
     }
@@ -4842,6 +4867,8 @@ mod tests {
                 color: String::new(),
                 default_use_worktree: Some(true),
                 auto_push_on_merge: None,
+                linear_team_keys: None,
+                linear_project_ids: None,
             })
             .unwrap();
         let new_search = |title: &str| {
@@ -5615,6 +5642,8 @@ mod tests {
                 color: String::new(),
                 default_use_worktree: None,
                 auto_push_on_merge: None,
+                linear_team_keys: None,
+                linear_project_ids: None,
             })
             .unwrap();
 
@@ -5822,6 +5851,8 @@ mod tests {
                 color: String::new(),
                 default_use_worktree: Some(true),
                 auto_push_on_merge: None,
+                linear_team_keys: None,
+                linear_project_ids: None,
             })
             .unwrap();
 
@@ -6030,6 +6061,8 @@ mod tests {
                 color: String::new(),
                 default_use_worktree: Some(true),
                 auto_push_on_merge: None,
+                linear_team_keys: None,
+                linear_project_ids: None,
             })
             .unwrap();
 
@@ -6910,6 +6943,8 @@ mod tests {
                 color: String::new(),
                 default_use_worktree: Some(true),
                 auto_push_on_merge: None,
+                linear_team_keys: None,
+                linear_project_ids: None,
             })
             .unwrap();
         assert!(proj1.auto_push_on_merge);
@@ -6972,6 +7007,8 @@ mod tests {
                 color: String::new(),
                 default_use_worktree: Some(true),
                 auto_push_on_merge: None,
+                linear_team_keys: None,
+                linear_project_ids: None,
             })
             .unwrap();
         let t3 = create_completed_wt_task(
@@ -7026,6 +7063,8 @@ mod tests {
                 color: String::new(),
                 default_use_worktree: Some(true),
                 auto_push_on_merge: None,
+                linear_team_keys: None,
+                linear_project_ids: None,
             })
             .unwrap();
         let t4 = create_completed_wt_task(
@@ -7139,6 +7178,8 @@ mod tests {
                 color: String::new(),
                 default_use_worktree: Some(true),
                 auto_push_on_merge: Some(true),
+                linear_team_keys: None,
+                linear_project_ids: None,
             })
             .unwrap();
         let t5 = create_completed_wt_task(
@@ -7171,6 +7212,8 @@ mod tests {
                 color: String::new(),
                 default_use_worktree: Some(true),
                 auto_push_on_merge: Some(false),
+                linear_team_keys: None,
+                linear_project_ids: None,
             })
             .unwrap();
         let t6 = create_completed_wt_task(
@@ -7316,6 +7359,8 @@ mod tests {
                 color: String::new(),
                 default_use_worktree: None,
                 auto_push_on_merge: None,
+                linear_team_keys: None,
+                linear_project_ids: None,
             })
             .unwrap();
         store::create_task(
@@ -7678,6 +7723,8 @@ mod tests {
                 color: String::new(),
                 default_use_worktree: None,
                 auto_push_on_merge: None,
+                linear_team_keys: None,
+                linear_project_ids: None,
             })
             .unwrap();
 
@@ -7963,6 +8010,8 @@ mod tests {
                 color: String::new(),
                 default_use_worktree: None,
                             auto_push_on_merge: None,
+                            linear_team_keys: None,
+                            linear_project_ids: None,
             })
             .unwrap();
 
@@ -8230,6 +8279,7 @@ mod tests {
             work_key: None,
             latest_summary: "Found existing SNS topic.".into(),
             current_activity: None,
+            queue_reason: None,
             error: None,
             suggested_actions: vec![],
             merge_queued: false,
@@ -9295,6 +9345,8 @@ mod tests {
                 color: String::new(),
                 default_use_worktree: Some(false),
                 auto_push_on_merge: None,
+                linear_team_keys: None,
+                linear_project_ids: None,
             })
             .unwrap();
         let task = store::create_task(

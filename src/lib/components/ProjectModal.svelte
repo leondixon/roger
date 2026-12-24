@@ -18,6 +18,7 @@
     name: store.editingProject?.name ?? '',
     path: store.editingProject?.path ?? '',
     description: store.editingProject?.description ?? '',
+    linear_team_keys: (store.editingProject?.linear_team_keys ?? []).join(', '),
     color: store.editingProject?.color ?? '#1884fc',
     default_use_worktree: store.editingProject?.default_use_worktree ?? true,
     auto_push_on_merge: store.editingProject?.auto_push_on_merge ?? true
@@ -26,6 +27,7 @@
   let name = $state(initial.name);
   let path = $state(initial.path);
   let description = $state(initial.description);
+  let linearTeamKeysInput = $state(initial.linear_team_keys);
   let color = $state(initial.color);
   let defaultUseWorktree = $state(initial.default_use_worktree);
   let autoPushOnMerge = $state(initial.auto_push_on_merge);
@@ -38,10 +40,23 @@
     name !== initial.name ||
       path !== initial.path ||
       description !== initial.description ||
+      linearTeamKeysInput !== initial.linear_team_keys ||
       color !== initial.color ||
       defaultUseWorktree !== initial.default_use_worktree ||
       autoPushOnMerge !== initial.auto_push_on_merge
   );
+
+  function parseTeamKeys(raw: string): string[] {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const part of raw.split(/[\s,]+/)) {
+      const key = part.trim().toUpperCase();
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      out.push(key);
+    }
+    return out;
+  }
 
   function closeModal() {
     store.projectModalOpen = false;
@@ -70,24 +85,29 @@
     if (!trimmedName || saving || deleting) return;
     saving = true;
     try {
+      const linearTeamKeys = parseTeamKeys(linearTeamKeysInput);
       if (editing) {
-        await store.updateProject(editing.id, {
+        const payload = {
           name: trimmedName,
           description: description.trim(),
           path: path.trim(),
           color,
           default_use_worktree: defaultUseWorktree,
-          auto_push_on_merge: autoPushOnMerge
-        });
+          auto_push_on_merge: autoPushOnMerge,
+          linear_team_keys: linearTeamKeys
+        };
+        await store.updateProject(editing.id, payload);
       } else {
-        await store.createProject({
+        const payload = {
           name: trimmedName,
           description: description.trim(),
           path: path.trim() || null,
           color,
           default_use_worktree: defaultUseWorktree,
-          auto_push_on_merge: autoPushOnMerge
-        });
+          auto_push_on_merge: autoPushOnMerge,
+          linear_team_keys: linearTeamKeys
+        };
+        await store.createProject(payload);
       }
     } catch (err: any) {
       store.showToast(err?.message || 'Failed to save repo', { variant: 'error' });
@@ -194,6 +214,18 @@
         type="text"
         bind:value={description}
         placeholder="Short note about this repo"
+      />
+    </div>
+
+    <div class="field">
+      <label for="proj-linear-teams">Linear team keys (optional)</label>
+      <input
+        id="proj-linear-teams"
+        type="text"
+        bind:value={linearTeamKeysInput}
+        placeholder="ENG, AOE"
+        autocomplete="off"
+        spellcheck="false"
       />
     </div>
 

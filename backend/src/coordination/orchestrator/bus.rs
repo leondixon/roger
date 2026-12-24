@@ -14,7 +14,7 @@ use crate::models::{AttachedContextItem, Chat, ToolCallRecord};
 use crate::runtime::build_team::{agent_for_model, direct_build, lead_model};
 use super::fallback;
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::{broadcast, oneshot, Mutex, Notify, Semaphore};
@@ -132,6 +132,7 @@ pub struct OrchestratorCoordinator {
     pub(super) wakeup_queue: Arc<Mutex<WakeupQueue>>,
     pub(crate) orch_chat_lock: Arc<Mutex<()>>,
     active_tasks: Arc<Mutex<HashMap<String, ActiveTaskEntry>>>,
+    active_task_counter: Arc<AtomicUsize>,
     live_transcripts: Arc<Mutex<HashMap<String, LiveTaskTranscript>>>,
     repo_merge_locks: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>,
     queued_merge_wip_messages: Arc<Mutex<HashMap<String, Option<String>>>>,
@@ -183,6 +184,7 @@ impl OrchestratorCoordinator {
             wakeup_queue: Arc::new(Mutex::new(WakeupQueue::default())),
             orch_chat_lock: Arc::new(Mutex::new(())),
             active_tasks: Arc::new(Mutex::new(HashMap::new())),
+            active_task_counter: Arc::new(AtomicUsize::new(0)),
             live_transcripts: Arc::new(Mutex::new(HashMap::new())),
             repo_merge_locks: Arc::new(Mutex::new(HashMap::new())),
             queued_merge_wip_messages: Arc::new(Mutex::new(HashMap::new())),
@@ -299,6 +301,7 @@ impl OrchestratorCoordinator {
                 let _ = prev_cancel.send(());
             }
         }
+        self.active_task_counter.store(guard.len(), Ordering::Relaxed);
         (run_id, cancel_rx)
     }
 
@@ -316,6 +319,7 @@ impl OrchestratorCoordinator {
             task_id.to_string(),
             ActiveTaskEntry::new(run_id.clone(), cancel_tx),
         );
+        self.active_task_counter.store(guard.len(), Ordering::Relaxed);
         Some((run_id, cancel_rx))
     }
 
@@ -336,6 +340,10 @@ impl OrchestratorCoordinator {
         !self.active_tasks.lock().await.is_empty()
     }
 
+    pub fn active_task_count(&self) -> usize {
+        self.active_task_counter.load(Ordering::Relaxed)
+    }
+
     pub async fn stop_active_task(&self, task_id: &str) -> bool {
         let mut guard = self.active_tasks.lock().await;
         let stopped = if let Some(entry) = guard.remove(task_id) {
@@ -346,6 +354,7 @@ impl OrchestratorCoordinator {
         } else {
             false
         };
+        self.active_task_counter.store(guard.len(), Ordering::Relaxed);
         drop(guard);
         self.clear_live_transcript(task_id).await;
         stopped
@@ -363,6 +372,7 @@ impl OrchestratorCoordinator {
         } else {
             FinishTaskOutcome::NotActive
         };
+        self.active_task_counter.store(guard.len(), Ordering::Relaxed);
         drop(guard);
         if outcome != FinishTaskOutcome::NotActive {
             self.clear_live_transcript(task_id).await;

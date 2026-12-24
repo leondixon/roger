@@ -86,6 +86,8 @@ pub(super) async fn fixture() -> Fixture {
             color: String::new(),
             default_use_worktree: None,
             auto_push_on_merge: None,
+            linear_team_keys: None,
+            linear_project_ids: None,
         })
         .unwrap()
         .id;
@@ -1391,6 +1393,8 @@ async fn follow_up_after_a_failed_push_gets_the_output_and_a_fresh_worktree() {
                     default_branch: None,
                     default_use_worktree: Some(false),
                     auto_push_on_merge: None,
+                    linear_team_keys: None,
+                    linear_project_ids: None,
                 },
             )
             .unwrap();

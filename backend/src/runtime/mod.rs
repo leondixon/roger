@@ -13,6 +13,7 @@ pub mod acp_transport;
 pub mod agent_registry;
 pub mod agent_updates;
 pub mod build_team;
+pub mod compute_monitor;
 pub mod engine_errors;
 pub mod engine_probe;
 pub mod process_tree;

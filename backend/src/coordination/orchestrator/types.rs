@@ -121,6 +121,8 @@ pub struct OrchTask {
     pub blocked_by: Vec<OrchTaskBlocker>,
     #[serde(default)]
     pub block_note: Option<String>,
+    #[serde(default)]
+    pub queue_reason: Option<String>,
     /// The thread's job was to change code, whether or not a worktree was recorded for it.
     #[serde(default)]
     pub changed_code: bool,

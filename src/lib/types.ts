@@ -138,6 +138,7 @@ export interface OrchTask {
   /** Threads this one waits for. Kept once all have ended, until its next turn starts. */
   blocked_by?: OrchTaskBlocker[];
   block_note?: string | null;
+  queue_reason?: string | null;
   /** The thread's job was to change code, whether or not a worktree was recorded for it. */
   changed_code?: boolean;
   parent_task_id?: string | null;
@@ -729,8 +730,32 @@ export interface Project {
   default_branch: string | null;
   default_use_worktree: boolean;
   auto_push_on_merge?: boolean;
+  linear_team_keys?: string[];
+  linear_project_ids?: string[];
   created_at: string;
   updated_at: string;
+}
+
+export type PerformanceStripStyle = 'chips' | 'compact';
+
+export interface ComputeSnapshot {
+  cpu_pct: number;
+  gpu_pct: number | null;
+  gpu_memory_used_mb: number | null;
+  ram_pct: number;
+  ram_used_gb: number;
+  ram_total_gb: number;
+  active_tasks: number;
+  queued_tasks: number;
+  max_cpu_pct: number;
+  max_gpu_pct: number;
+  max_ram_pct: number;
+  max_concurrent_tasks: number;
+  caps_enabled: boolean;
+  queue_paused: boolean;
+  throttled: boolean;
+  throttle_reason: string | null;
+  sampled_at: string;
 }
 
 export type OrchestratorCanvasMode = 'network' | 'orbit' | 'orbit25' | 'orbit25light';
@@ -814,6 +839,15 @@ export interface AppSettings {
   auto_resume_threads: boolean;
   /** RFC3339 once first-run setup is done, otherwise empty. */
   onboarding_completed_at: string;
+  compute_caps_enabled?: boolean;
+  compute_max_cpu_pct?: number;
+  compute_max_gpu_pct?: number;
+  compute_max_ram_pct?: number;
+  compute_max_concurrent_tasks?: number;
+  compute_queue_paused?: boolean;
+  performance_strip_style?: PerformanceStripStyle;
+  ticket_manager_autopilot?: boolean;
+  ticket_manager_move_to_started?: boolean;
 }
 
 export interface SkillInfo {
@@ -1448,6 +1482,25 @@ export interface LinearIssueProject extends LinearIssueRef {
 /** Whose open issues the Linear pane lists. */
 export type LinearAssigneeScope = 'me' | 'all';
 
+export interface LinearIssueRelation {
+  id: string;
+  relation_type: string;
+  issue_id: string;
+  issue_identifier: string;
+  issue_title: string;
+  issue_state_name: string;
+  issue_state_type: string;
+  inverse: boolean;
+}
+
+export interface LinearIssueParentRef {
+  id: string;
+  identifier: string;
+  title: string;
+  state_name: string;
+  state_type: string;
+}
+
 export interface LinearAssignedIssue {
   id: string;
   identifier: string;
@@ -1461,6 +1514,70 @@ export interface LinearAssignedIssue {
   team_key: string;
   assignee: LinearIssueRef | null;
   project: LinearIssueProject | null;
+  labels?: string[];
+  relations?: LinearIssueRelation[];
+  parent?: LinearIssueParentRef | null;
+  children?: LinearIssueParentRef[];
+}
+
+export type TicketReadiness = 'ready' | 'staged' | 'blocked_in_linear' | 'held';
+
+export interface TicketWaveCandidate {
+  identifier: string;
+  id: string;
+  title: string;
+  url: string;
+  priority: number;
+  priority_label: string;
+  state_name: string;
+  state_type: string;
+  team_key: string;
+  project_name: string | null;
+  target_project_id: string | null;
+  target_project_name: string | null;
+  wave: number;
+  readiness: TicketReadiness;
+  unblock_count: number;
+  blocked_by_keys: string[];
+  blocks_keys: string[];
+  related_keys: string[];
+  related_cluster_id: string | null;
+  cycle_warning: boolean;
+  active_thread_ids: string[];
+  updated_at: string;
+}
+
+export interface TicketWaveResponse {
+  configured: boolean;
+  autopilot: boolean;
+  fetched_at: string | null;
+  truncated: boolean;
+  candidates: TicketWaveCandidate[];
+  error: string | null;
+}
+
+export interface TicketBatchSpawnItem {
+  identifier: string;
+  project_id?: string | null;
+  kind?: 'plan' | 'research' | 'run';
+  allow_multiple?: boolean;
+}
+
+export interface TicketBatchSpawnRequest {
+  items: TicketBatchSpawnItem[];
+  serialize_related?: boolean;
+}
+
+export interface TicketBatchSpawnedTask {
+  identifier: string;
+  task: OrchTask;
+  blocked_by_keys: string[];
+  queued_for_compute: boolean;
+}
+
+export interface TicketBatchSpawnResponse {
+  spawned: TicketBatchSpawnedTask[];
+  skipped: { identifier: string; reason: string }[];
 }
 
 export interface LinearAssignedIssuesResponse {
@@ -1572,6 +1689,7 @@ export type ServerWsEvent =
   | { type: 'terminal:exit'; payload: { id: string; exit_code: number | null } }
   | { type: 'repo_index:updated'; payload: ProjectRepoIndex }
   | { type: 'slack_thread:updated'; payload: SlackThread }
+  | { type: 'system:compute_updated'; payload: ComputeSnapshot }
   | { type: 'orchestrator:event'; payload: OrchestratorEventPayload };
 
 export interface PickedFile {
