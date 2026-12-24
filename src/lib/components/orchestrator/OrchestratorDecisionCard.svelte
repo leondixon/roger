@@ -19,7 +19,11 @@
   } from 'lucide-svelte';
   import { api } from '../../api';
   import { describeBuild } from '../../buildCopy';
-  import { tokenizeComposerRichText } from '../../linearMentions';
+  import {
+    planNoteDraftKey,
+    planQuestionDraftKey,
+    readyAttachments
+  } from '../../composerAttachments';
   import {
     DEFAULT_STAGE2_BUILD_AGENT,
     DEFAULT_STAGE2_BUILD_MODEL,
@@ -69,6 +73,7 @@
     findPreviousPlanReplies,
     formatChangesWaiting,
     formatHeldPlanNote,
+    markDecisionFilesSent,
     markDecisionNotesSent,
     openPlanReplies,
     planReplyPosition,
@@ -79,7 +84,6 @@
     type PlanDraft,
     type PlanReplyState
   } from '../../orchestratorPlanReplies';
-  import { deleteInlineQuoteOnBackspace, insertInlineQuote } from '../../inlineQuote';
   import { store } from '../../stores/app.svelte';
   import { HoldRequest } from '../../stores/holdRequest.svelte';
   import {
@@ -91,6 +95,7 @@
     Attachment,
     OrchArtifact,
     OrchDecision,
+    OrchDecisionQuestion,
     OrchDecisionChatMessage,
     OrchTask
   } from '../../types';
@@ -138,7 +143,6 @@
   provideFileThread(() => decision.task_id);
 
   const OTHER_OPTION_ID = PLAN_OTHER_OPTION_ID;
-  const EMPTY_LINEAR_MAP = new Map<string, never>();
   const REPLY_STATE_LABELS: Record<PlanReplyState, string> = {
     working: 'Working',
     failed: 'Failed',
@@ -168,9 +172,7 @@
   let cardBodyEl = $state<HTMLDivElement | null>(null);
   let followupInputRef = $state<ReturnType<typeof OrchestratorFollowupInput> | undefined>();
   let planDocRef = $state<ReturnType<typeof OrchestratorPlanDocument> | undefined>();
-  let stepNoteRef = $state<HTMLTextAreaElement | undefined>();
-  let stepNoteBackdropEl = $state<HTMLDivElement | null>(null);
-  let stepNoteSelection = $state<{ start: number; end: number } | null>(null);
+  let stepNoteRef = $state<ReturnType<typeof OrchestratorFollowupInput> | undefined>();
 
   let excerptExpandedByQuestionId = $state<Record<string, boolean>>({});
   let pendingScrollSectionId = $state<string | null>(null);
@@ -347,7 +349,21 @@
     activeAnchoredSection ? extractSectionPreview(activeAnchoredSection.rawBody, 190) : ''
   );
 
-  const queuedSectionNotesCount = $derived(unsentDecisionNotes(planQuestions, draft).length);
+  const filesByQuestionId = $derived(
+    Object.fromEntries(
+      planQuestions.map((q) => [
+        q.id,
+        readyAttachments(store.getPendingAttachments(planQuestionDraftKey(decision.id, q.id)))
+      ])
+    )
+  );
+  const activeQuestionFiles = $derived(
+    activeQuestion ? (filesByQuestionId[activeQuestion.id] ?? []) : []
+  );
+
+  const queuedSectionNotesCount = $derived(
+    unsentDecisionNotes(planQuestions, draft, filesByQuestionId).length
+  );
 
   const openReplies = $derived(
     isPlan ? openPlanReplies(orchestratorStore.planReplies, decision.id) : []
@@ -482,7 +498,7 @@
   const inputId = $derived(`orch-dec-input-${decision.id}`);
   const buildModelLabelId = $derived(`orch-dec-build-model-label-${decision.id}`);
   const buildModelDescId = $derived(`orch-dec-build-model-desc-${decision.id}`);
-  const followupDraftKey = $derived(`orch-dec:${decision.id}`);
+  const followupDraftKey = $derived(planNoteDraftKey(decision.id));
   const project = $derived(
     task?.project_id ? (store.projects.find((p) => p.id === task.project_id) ?? null) : null
   );
@@ -553,7 +569,9 @@
   });
 
   const canAdvanceSubStep = $derived(
-    activeQuestion ? isQuestionStepValid(activeQuestion, activeQuestionAnswer ?? undefined) : true
+    activeQuestion
+      ? isQuestionStepValid(activeQuestion, activeQuestionAnswer ?? undefined, activeQuestionFiles)
+      : true
   );
 
   const canDiscussCurrentView = $derived(Boolean(activeQuestion) || !isPlan);
@@ -590,88 +608,22 @@
         : activeQuestionAnswer.note
       : ''
   );
-  const stepNoteSegments = $derived(tokenizeComposerRichText(stepNoteValue, [], EMPTY_LINEAR_MAP));
-  const stepNoteHasQuotes = $derived(stepNoteSegments.some((seg) => Boolean(seg.quote)));
-
-  let lastStepNoteKey: string | null = null;
-  $effect(() => {
-    const key =
-      activeQuestion && activeQuestionAnswer
-        ? `${decision.id}:${activeQuestion.id}:${activeQuestionAnswer.optionId}`
-        : null;
-    if (key === lastStepNoteKey) return;
-    lastStepNoteKey = key;
-    untrack(() => {
-      stepNoteSelection = null;
-    });
-  });
-
-  $effect(() => {
-    void stepNoteValue;
-    void activeQuestion?.id;
-    void stepNoteRef;
-    requestAnimationFrame(() => autoResizeStepNote());
-  });
-
-  $effect(() => {
-    if (!stepNoteHasQuotes || !stepNoteBackdropEl || !stepNoteRef) return;
-    void stepNoteValue;
-    syncStepNoteHighlightScroll();
-    const raf = requestAnimationFrame(syncStepNoteHighlightScroll);
-    return () => cancelAnimationFrame(raf);
-  });
-
-  $effect(() => {
-    const el = stepNoteRef;
-    if (!el || typeof ResizeObserver === 'undefined') return;
-    let lastWidth = el.clientWidth;
-    const ro = new ResizeObserver(() => {
-      const width = el.clientWidth;
-      if (width === lastWidth) return;
-      lastWidth = width;
-      autoResizeStepNote();
-    });
-    ro.observe(el);
-    return () => ro.disconnect();
-  });
-
-  function syncStepNoteSelection() {
-    if (!stepNoteRef) return;
-    const start = stepNoteRef.selectionStart ?? stepNoteValue.length;
-    const end = stepNoteRef.selectionEnd ?? start;
-    stepNoteSelection = { start, end };
-  }
-
-  function syncStepNoteHighlightScroll() {
-    if (!stepNoteRef || !stepNoteBackdropEl) return;
-    const scrollbarWidth = Math.max(0, stepNoteRef.offsetWidth - stepNoteRef.clientWidth);
-    stepNoteBackdropEl.style.right = `${scrollbarWidth}px`;
-    stepNoteBackdropEl.scrollTop = stepNoteRef.scrollTop;
-    stepNoteBackdropEl.scrollLeft = stepNoteRef.scrollLeft;
-  }
-
-  function autoResizeStepNote() {
-    if (!stepNoteRef) return;
-    if (stepNoteValue.length === 0) {
-      stepNoteRef.style.height = '';
-      syncStepNoteHighlightScroll();
-      return;
-    }
-    if (stepNoteRef.clientWidth === 0) return;
-    const prevScrollTop = stepNoteRef.scrollTop;
-    stepNoteRef.style.height = 'auto';
-    stepNoteRef.style.height = `${Math.min(stepNoteRef.scrollHeight, 124)}px`;
-    if (prevScrollTop > 0) {
-      stepNoteRef.scrollTop = prevScrollTop;
-    }
-    syncStepNoteHighlightScroll();
+  function setStepNote(value: string) {
+    if (!activeQuestion || !activeQuestionAnswer) return;
+    updatePlanQuestionAnswer(
+      activeQuestion.id,
+      activeQuestionAnswer.optionId === OTHER_OPTION_ID ? { customText: value } : { note: value }
+    );
   }
 
   const pendingFollowupExtras = $derived(
     store.getPendingAttachments(followupDraftKey).length > 0
   );
   const anyFollowupUploading = $derived(
-    store.getPendingAttachments(followupDraftKey).some((item) => item.uploading)
+    [
+      followupDraftKey,
+      ...planQuestions.map((q) => planQuestionDraftKey(decision.id, q.id))
+    ].some((key) => store.getPendingAttachments(key).some((item) => item.uploading))
   );
   const hasDiscourse = $derived(
     noteDraft.trim().length > 0 || pendingFollowupExtras
@@ -819,7 +771,6 @@
         patch.note = applied.note;
       }
       updatePlanQuestionAnswer(activeQuestion.id, patch);
-      requestAnimationFrame(() => autoResizeStepNote());
     } else {
       patchDraft({ selectedOptionId: applied.optionId });
       const chatNote = applied.customText ?? applied.note;
@@ -854,25 +805,7 @@
       return;
     }
     if (activeQuestion && activeQuestionAnswer) {
-      const q = activeQuestion;
-      const isOther = activeQuestionAnswer.optionId === OTHER_OPTION_ID;
-      const currentText = isOther ? activeQuestionAnswer.customText : activeQuestionAnswer.note;
-      const sel = stepNoteSelection;
-      const applied = insertInlineQuote(currentText, quotedText, sel?.start, sel?.end);
-      if (!applied.inserted) return;
-      if (isOther) {
-        updatePlanQuestionAnswer(q.id, { customText: applied.text });
-      } else {
-        updatePlanQuestionAnswer(q.id, { note: applied.text });
-      }
-      stepNoteSelection = { start: applied.cursorPos, end: applied.cursorPos };
-      requestAnimationFrame(() => {
-        autoResizeStepNote();
-        if (!stepNoteRef) return;
-        stepNoteRef.focus();
-        stepNoteRef.setSelectionRange(applied.cursorPos, applied.cursorPos);
-        syncStepNoteHighlightScroll();
-      });
+      stepNoteRef?.insertQuote(quotedText, sourceLabel ?? activeChatScopeLabel);
       return;
     }
     if (isPlan) {
@@ -910,6 +843,29 @@
       // With replies open, an empty Enter would close them and start the build.
       void submitPlan('approve');
     }
+  }
+
+  function captureQuestionFiles() {
+    return planQuestions.map((q) => {
+      const draftKey = planQuestionDraftKey(decision.id, q.id);
+      const items = store.getPendingAttachments(draftKey);
+      const custom = planAnswers[q.id]?.optionId === OTHER_OPTION_ID;
+      return {
+        draftKey,
+        keys: new Set(items.map((item) => item.key)),
+        spentKeys: new Set(
+          custom ? [] : items.filter((item) => item.attachment).map((item) => item.key)
+        )
+      };
+    });
+  }
+
+  function withQuestionFiles(
+    noteFiles: Attachment[],
+    questions: readonly OrchDecisionQuestion[] = planQuestions
+  ): Attachment[] {
+    const all = [...questions.flatMap((q) => filesByQuestionId[q.id] ?? []), ...noteFiles];
+    return [...new Map(all.map((a) => [a.id, a])).values()];
   }
 
   /** `updateRequest` asks for a new plan version even without a note, or while replies are open. */
@@ -1001,7 +957,8 @@
         answers: planAnswers,
         discourse,
         selectedOptionLabel: !hasSubDecisions && selectedOption ? selectedOption.label : null,
-        sectionHeadingsByQuestionId
+        sectionHeadingsByQuestionId,
+        filesByQuestionId
       });
       const stage2Model = resolvePlanApprovalBuildModel({
         isPlan,
@@ -1011,6 +968,8 @@
         targetBuildModel: buildModel
       });
       const sentNotes = markDecisionNotesSent(planQuestions, draft);
+      const sentFiles = markDecisionFilesSent(planQuestions, draft, filesByQuestionId);
+      const questionFiles = captureQuestionFiles();
       const promotesWorktree = willPromoteWorktree;
       const stage2ModelLabel = build.name;
       await orchestratorStore.resolveDecision(
@@ -1018,7 +977,7 @@
         answer,
         !hasSubDecisions && selectedOption ? selectedOption.id : undefined,
         true,
-        attachments,
+        withQuestionFiles(attachments),
         action,
         stage2Model,
         stage2Model ? buildAgent : undefined
@@ -1039,9 +998,20 @@
       if (action === 'approve') {
         orchestratorStore.clearPlanDraft(target.id);
       } else {
-        orchestratorStore.updatePlanDraft(target, { note: '', quotes: [], sentNotes });
+        orchestratorStore.updatePlanDraft(target, {
+          note: '',
+          quotes: [],
+          sentNotes,
+          sentFiles
+        });
       }
       store.clearPendingAttachments(attachmentDraftKey, attachmentKeys);
+      for (const file of questionFiles) {
+        store.clearPendingAttachments(
+          file.draftKey,
+          action === 'approve' ? file.keys : file.spentKeys
+        );
+      }
     } catch (e: unknown) {
       store.showErrorToast(
         e instanceof Error
@@ -1064,19 +1034,31 @@
     const target = decision;
     const attachmentDraftKey = followupDraftKey;
     const sentNotes = markDecisionNotesSent(planQuestions, draft);
+    const sentFiles = markDecisionFilesSent(planQuestions, draft, filesByQuestionId);
+    const questionFiles = captureQuestionFiles();
     const content =
       formatHeldPlanNote({
         questions: planQuestions,
         draft,
         discourse,
-        sectionHeadingsByQuestionId
+        sectionHeadingsByQuestionId,
+        filesByQuestionId
       }) || 'See the attached files.';
     submitting = true;
     busyAction = 'revise';
     try {
-      await orchestratorStore.addPlanNote(target, { content, attachments });
-      orchestratorStore.updatePlanDraft(target, { note: '', quotes: [], sentNotes });
+      await orchestratorStore.addPlanNote(target, {
+        content,
+        attachments: withQuestionFiles(
+          attachments,
+          unsentDecisionNotes(planQuestions, draft, filesByQuestionId)
+        )
+      });
+      orchestratorStore.updatePlanDraft(target, { note: '', quotes: [], sentNotes, sentFiles });
       store.clearPendingAttachments(attachmentDraftKey, attachmentKeys);
+      for (const file of questionFiles) {
+        store.clearPendingAttachments(file.draftKey, file.spentKeys);
+      }
       store.showToast('Added to the next plan update', { variant: 'success' });
     } catch (e: unknown) {
       store.showErrorToast(e instanceof Error ? e.message : 'Failed to add your note');
@@ -1147,9 +1129,18 @@
     busyAction = 'dismiss';
     const target = decision;
     const dismissingPlan = isPlan;
+    const noteDraftKey = followupDraftKey;
+    const noteKeys = new Set(store.getPendingAttachments(noteDraftKey).map((item) => item.key));
+    const questionFiles = captureQuestionFiles();
     try {
       await orchestratorStore.dismissDecision(target.id);
       orchestratorStore.clearPlanDraft(target.id);
+      if (dismissingPlan) {
+        store.clearPendingAttachments(noteDraftKey, noteKeys);
+        for (const file of questionFiles) {
+          store.clearPendingAttachments(file.draftKey, file.keys);
+        }
+      }
       store.showToast(
         dismissingPlan ? 'Plan dismissed — thread closed' : 'Decision dismissed — thread cancelled'
       );
@@ -1158,45 +1149,6 @@
     } finally {
       submitting = false;
       busyAction = null;
-    }
-  }
-
-  function handleStepNoteKeydown(e: KeyboardEvent) {
-    if (
-      e.key === 'Backspace' &&
-      !e.metaKey &&
-      !e.ctrlKey &&
-      !e.altKey &&
-      !e.shiftKey &&
-      !e.isComposing &&
-      activeQuestion &&
-      activeQuestionAnswer &&
-      stepNoteRef
-    ) {
-      const res = deleteInlineQuoteOnBackspace(
-        stepNoteValue,
-        stepNoteRef.selectionStart ?? stepNoteValue.length,
-        stepNoteRef.selectionEnd ?? stepNoteValue.length
-      );
-      if (res.deleted) {
-        e.preventDefault();
-        if (activeQuestionAnswer.optionId === OTHER_OPTION_ID) {
-          updatePlanQuestionAnswer(activeQuestion.id, { customText: res.text });
-        } else {
-          updatePlanQuestionAnswer(activeQuestion.id, { note: res.text });
-        }
-        stepNoteRef.value = res.text;
-        stepNoteRef.setSelectionRange(res.cursorPos, res.cursorPos);
-        stepNoteSelection = { start: res.cursorPos, end: res.cursorPos };
-        autoResizeStepNote();
-        requestAnimationFrame(() => autoResizeStepNote());
-        return;
-      }
-    }
-
-    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
-      e.preventDefault();
-      nextStep();
     }
   }
 </script>
@@ -1622,9 +1574,7 @@
     {:else if activeQuestion && activeQuestionAnswer}
       <!-- Steps 1..N: Focused single Decision step with compact collapsible anchored Plan excerpt -->
       {@const isOther = activeQuestionAnswer.optionId === OTHER_OPTION_ID}
-      {@const hasNote = isOther
-        ? activeQuestionAnswer.customText.trim().length > 0
-        : activeQuestionAnswer.note.trim().length > 0}
+      {@const hasNote = stepNoteValue.trim().length > 0 || activeQuestionFiles.length > 0}
       {@const excerptExpanded = Boolean(excerptExpandedByQuestionId[activeQuestion.id])}
 
       <div class="card-copy">
@@ -1759,60 +1709,26 @@
         {/if}
       </div>
 
-      <div class="step-note-wrap">
-        <label class="sr-only" for={`step-note-${decision.id}-${activeQuestion.id}`}>
-          {isOther
+      {#key `${decision.id}:${activeQuestion.id}:${isOther}`}
+        <OrchestratorFollowupInput
+          bind:this={stepNoteRef}
+          id={`step-note-${decision.id}-${activeQuestion.id}`}
+          draftKey={planQuestionDraftKey(decision.id, activeQuestion.id)}
+          bind:value={() => stepNoteValue, setStepNote}
+          variant="note"
+          showSend={false}
+          submitOn="mod-enter"
+          submitWhileUploading
+          ariaLabel={isOther
             ? `Custom answer for ${stripStatusRefs(activeQuestion.prompt)}`
             : `Optional note for ${stripStatusRefs(activeQuestion.prompt)}`}
-        </label>
-        <div class="step-note-input-wrap">
-          {#if stepNoteHasQuotes}
-            <div
-              bind:this={stepNoteBackdropEl}
-              class="step-note-highlight-backdrop"
-              aria-hidden="true"
-            >{#each stepNoteSegments as seg}{#if seg.quote}<mark class="composer-quote-mark">{seg.text}</mark>{:else}{seg.text}{/if}{/each}{'\u200B'}</div>
-          {/if}
-          <textarea
-            id={`step-note-${decision.id}-${activeQuestion.id}`}
-            bind:this={stepNoteRef}
-            class="step-note-input"
-            class:has-quote-highlight={stepNoteHasQuotes}
-            rows="1"
-            placeholder={isOther
-              ? 'Write your custom answer for this decision…'
-              : 'Add a note or nuance for this decision… (optional)'}
-            value={stepNoteValue}
-            disabled={busy}
-            oninput={(e) => {
-              const val = e.currentTarget.value;
-              if (isOther) {
-                updatePlanQuestionAnswer(activeQuestion.id, { customText: val });
-              } else {
-                updatePlanQuestionAnswer(activeQuestion.id, { note: val });
-              }
-              syncStepNoteSelection();
-              autoResizeStepNote();
-            }}
-            onscroll={syncStepNoteHighlightScroll}
-            onclick={syncStepNoteSelection}
-            onselect={syncStepNoteSelection}
-            onkeyup={(e) => {
-              if (
-                e.key === 'ArrowLeft' ||
-                e.key === 'ArrowRight' ||
-                e.key === 'ArrowUp' ||
-                e.key === 'ArrowDown' ||
-                e.key === 'Home' ||
-                e.key === 'End'
-              ) {
-                syncStepNoteSelection();
-              }
-            }}
-            onkeydown={handleStepNoteKeydown}
-          ></textarea>
-        </div>
-      </div>
+          placeholder={isOther
+            ? 'Write your custom answer for this decision…'
+            : 'Add a note or nuance for this decision… (optional)'}
+          disabled={busy}
+          onSubmit={nextStep}
+        />
+      {/key}
     {:else if isPlan}
       <!-- Final Step: Approve (flat hairline summary table of settled decisions) -->
       <div class="card-copy">
@@ -1868,6 +1784,10 @@
               {@const entry = planAnswers[q.id]}
               {@const note = entry?.optionId !== OTHER_OPTION_ID ? entry?.note?.trim() : ''}
               {@const secHeading = sectionHeadingsByQuestionId[q.id] || q.section_heading?.trim() || ''}
+              {@const files = filesByQuestionId[q.id] ?? []}
+              {@const failedCount = store
+                .getPendingAttachments(planQuestionDraftKey(decision.id, q.id))
+                .filter((item) => item.error).length}
               <button
                 type="button"
                 class="settled-row"
@@ -1881,9 +1801,17 @@
                       <span class="settled-sec">· {stripStatusRefs(secHeading)}</span>
                     {/if}
                   </span>
-                  <span class="settled-a"><IssueLinkedText text={getSettledAnswerLabel(q, entry)} status interactive={false} /></span>
+                  <span class="settled-a"><IssueLinkedText text={getSettledAnswerLabel(q, entry, files)} status interactive={false} /></span>
                   {#if note}
                     <span class="settled-note">Note: {stripStatusRefs(note)}</span>
+                  {/if}
+                  {#if files.length > 0}
+                    <span class="settled-files">{files.length} {files.length === 1 ? 'file' : 'files'}</span>
+                  {/if}
+                  {#if failedCount > 0}
+                    <span class="settled-failed">
+                      {failedCount} {failedCount === 1 ? 'file' : 'files'} failed to upload
+                    </span>
                   {/if}
                 </span>
                 <span class="settled-edit">Edit</span>
@@ -2061,6 +1989,7 @@
         disabled={busy}
         {busy}
         sendLabel={holding ? 'Hold card' : reviseButtonLabel}
+        sendDisabled={anyFollowupUploading}
         onSubmit={submitFromPlanComposer}
       />
     </div>
@@ -2943,93 +2872,6 @@
     line-height: 1.45;
   }
 
-  /* Flat single-line decision note input */
-  .step-note-wrap {
-    display: flex;
-    flex-direction: column;
-    border-bottom: 1px solid var(--border-subtle);
-    transition: border-color var(--dur-fast) var(--ease-out);
-  }
-
-  .step-note-wrap:focus-within {
-    border-bottom-color: var(--accent-border);
-  }
-
-  .step-note-input-wrap {
-    position: relative;
-    width: 100%;
-  }
-
-  .step-note-highlight-backdrop,
-  .step-note-input {
-    font-family: inherit;
-    font-size: var(--text-sm);
-    font-weight: 400;
-    font-style: normal;
-    line-height: 1.45;
-    letter-spacing: normal;
-    word-spacing: normal;
-    font-kerning: auto;
-    font-variant-ligatures: normal;
-    text-align: left;
-    text-indent: 0;
-    text-transform: none;
-    white-space: pre-wrap;
-    word-wrap: break-word;
-    overflow-wrap: break-word;
-    tab-size: 4;
-    margin: 0;
-    padding: 8px 0;
-    box-sizing: border-box;
-    border: none;
-  }
-
-  .step-note-highlight-backdrop {
-    position: absolute;
-    inset: 0;
-    pointer-events: none;
-    overflow: hidden;
-    color: var(--text-primary);
-  }
-
-  .composer-quote-mark {
-    background: var(--bg-surface-hover);
-    color: var(--text-secondary);
-    border-radius: 3px;
-  }
-
-  .step-note-input {
-    position: relative;
-    display: block;
-    width: 100%;
-    min-height: 36px;
-    border-radius: 0;
-    background: transparent;
-    color: var(--text-primary);
-    resize: none;
-    overflow-y: auto;
-    overflow-x: hidden;
-  }
-
-  .step-note-input.has-quote-highlight {
-    color: transparent;
-    -webkit-text-fill-color: transparent;
-    caret-color: var(--text-primary);
-  }
-
-  .step-note-input.has-quote-highlight::selection {
-    background: rgba(59, 130, 246, 0.32);
-  }
-
-  .step-note-input::placeholder {
-    color: var(--text-muted);
-    -webkit-text-fill-color: var(--text-muted);
-  }
-
-  .step-note-input:focus {
-    outline: none;
-  }
-
   /* Flat hairline settled decisions summary table on Approve step */
   .settled-section {
     display: flex;
@@ -3113,6 +2955,18 @@
 
   .settled-note {
     color: var(--warning);
+    font-size: var(--text-xs);
+    line-height: 1.4;
+  }
+
+  .settled-files {
+    color: var(--text-muted);
+    font-size: var(--text-xs);
+    line-height: 1.4;
+  }
+
+  .settled-failed {
+    color: var(--danger);
     font-size: var(--text-xs);
     line-height: 1.4;
   }

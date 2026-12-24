@@ -10,11 +10,13 @@ import {
   formatHeldPlanNote,
   formatReplyStatusLine,
   groupPlanQuotes,
+  markDecisionFilesSent,
   markDecisionNotesSent,
   mergePlanReply,
   mergePlanReplySnapshot,
   nextReplyAfter,
   planReplyPosition,
+  planFileMoves,
   planReplyState,
   routePlanSend,
   trackPlanQuote,
@@ -326,6 +328,52 @@ describe('draft carry-over', () => {
     expect(content).toBe(
       'Decision notes:\n1. Prompt q1\n   Answer: B\n   Note: unsent\n\nand this'
     );
+  });
+});
+
+describe('files on decision notes', () => {
+  const questions = [question('q1'), question('q2')];
+  const before = plan('dec-1', { status: 'resolved', questions });
+  const after = plan('dec-2', {
+    questions: [
+      question('n2', { prompt: 'Prompt q2', options: questions[1].options }),
+      question('n1', { prompt: 'Reworded' })
+    ]
+  });
+  const file = { id: 'att-1', filename: 'att-1.png', original_name: 'shot.png' } as Attachment;
+  const files = { q2: [file] };
+  const draft = createPlanDraft(before);
+
+  test('a file alone is an unsent note until it is sent', () => {
+    expect(unsentDecisionNotes(questions, draft, files).map((q) => q.id)).toEqual(['q2']);
+    expect(formatHeldPlanNote({ questions, draft, discourse: '', filesByQuestionId: files })).toBe(
+      'Decision notes:\n2. Prompt q2\n   Answer: A\n   Files: shot.png (att-1.png)'
+    );
+
+    const sentFiles = markDecisionFilesSent(questions, draft, files);
+    expect(unsentDecisionNotes(questions, { ...draft, sentFiles }, files)).toEqual([]);
+    expect(
+      unsentDecisionNotes(questions, { ...draft, sentFiles }, { q2: [file, { ...file, id: 'att-2' }] })
+    ).toHaveLength(1);
+  });
+
+  test('sent files of a custom answer stay sent in the next plan version', () => {
+    const answers = {
+      ...draft.answers,
+      q2: { optionId: PLAN_OTHER_OPTION_ID, customText: '', note: '' }
+    };
+    const sentFiles = markDecisionFilesSent(questions, draft, files);
+    const next = carryOverPlanDraft(before, { ...draft, answers, sentFiles }, after);
+
+    expect(next.sentFiles).toEqual({ n2: ['att-1'] });
+    expect(unsentDecisionNotes(after.questions!, next, { n2: [file] })).toEqual([]);
+  });
+
+  test('pending files move with the note and the unchanged questions', () => {
+    expect(planFileMoves(before, after)).toEqual([
+      { from: 'orch-dec:dec-1', to: 'orch-dec:dec-2' },
+      { from: 'orch-dec:dec-1:q2', to: 'orch-dec:dec-2:n2' }
+    ]);
   });
 });
 

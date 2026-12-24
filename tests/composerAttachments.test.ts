@@ -3,9 +3,13 @@ import {
   addChatAttachments,
   attachChatContextItem,
   clearChatContextItems,
+  findChatAttachmentKey,
+  formatFilesLine,
   getChatAttachments,
   getChatContextItems,
   LAUNCHER_DRAFT_KEY,
+  moveChatAttachments,
+  readyAttachments,
   removeChatAttachments,
   restoreChatContextItems,
   toComposerAttachment,
@@ -171,5 +175,40 @@ describe('per-chat composer file attachments', () => {
     const restored = toComposerAttachment(uploaded);
     expect(restored).toMatchObject({ name: 'a.png', isImage: true, uploading: false, attachment: uploaded });
     expect(toComposerAttachment({ ...uploaded, id: 'srv-2' }).key).not.toBe(restored.key);
+  });
+});
+
+describe('files moving between inputs', () => {
+  const uploaded = {
+    id: 'a1',
+    filename: 'att-a1.png',
+    original_name: 'pasted-image.png'
+  } as Attachment;
+
+  test('a file still uploading is found in the input it moved to', () => {
+    const start = { old: [makePendingAttachment({ key: 'k1' })], next: [makePendingAttachment({ key: 'k2' })] };
+    const moved = moveChatAttachments(start, 'old', 'next');
+
+    expect(moved.old).toBeUndefined();
+    expect(moved.next.map((item) => item.key)).toEqual(['k2', 'k1']);
+    expect(findChatAttachmentKey(moved, 'k1')).toBe('next');
+    expect(findChatAttachmentKey(moved, 'removed')).toBeNull();
+  });
+
+  test('moving from an empty input changes nothing', () => {
+    const start = { next: [makePendingAttachment()] };
+    expect(moveChatAttachments(start, 'old', 'next')).toBe(start);
+  });
+
+  test('only uploaded files are ready, and same-named files stay distinguishable', () => {
+    const ready = readyAttachments([
+      makePendingAttachment(),
+      makePendingAttachment({ uploading: false, attachment: uploaded })
+    ]);
+    expect(ready).toEqual([uploaded]);
+    expect(formatFilesLine([uploaded, { ...uploaded, filename: 'att-a2.png' }])).toBe(
+      'Files: pasted-image.png (att-a1.png), pasted-image.png (att-a2.png)'
+    );
+    expect(formatFilesLine([])).toBe('');
   });
 });

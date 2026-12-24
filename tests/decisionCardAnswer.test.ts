@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { GlobalRegistrator } from '@happy-dom/global-registrator';
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import type { OrchDecision, OrchTask } from '../src/lib/types';
+import type { Attachment, OrchDecision, OrchTask } from '../src/lib/types';
 import { svelteClient } from './fixtures/svelteClient';
 
 const outdir = mkdtempSync(join(tmpdir(), 'decision-deck-'));
@@ -97,6 +97,125 @@ describe('answering a Decision Card', () => {
 
     expect(calls).toEqual([[card.task_id, ['orbit'], 'wait for the orbit mock']]);
     expect(store.toasts.map((t) => t.message)).toEqual(['On hold until “Orbit mock” is done']);
+    await unmount(harness);
+  });
+});
+
+describe('files on Plan Card decisions', () => {
+  const file = (id: string) =>
+    ({ id, filename: `${id}.png`, original_name: 'shot.png', is_image: false }) as Attachment;
+  const pending = (id: string) => ({
+    key: `att-${id}`,
+    name: 'shot.png',
+    isImage: false,
+    uploading: false,
+    attachment: file(id)
+  });
+
+  function mountPlan(id: string) {
+    const { api, store, orchestratorStore, Harness, mount, flushSync } = deck;
+    const options = [{ id: 'a', label: 'Keep', recommended: true }];
+    const card = {
+      ...decision(id),
+      kind: 'plan',
+      questions: [
+        { id: 'q1', prompt: 'First?', options },
+        { id: 'q2', prompt: 'Second?', options }
+      ]
+    } as OrchDecision;
+    orchestratorStore.decisions = [card];
+    orchestratorStore.updatePlanDraft(card, {
+      answers: {
+        q1: { optionId: '__other__', customText: '', note: '' },
+        q2: { optionId: 'a', customText: '', note: '' }
+      }
+    });
+    const sent: { answer: string; attachments?: Attachment[] }[] = [];
+    api.listOrchestratorDecisionChat = async () => ({ messages: [] });
+    api.resolveOrchestratorDecision = async (_, answer, options) => {
+      sent.push({ answer, attachments: options?.attachments });
+      return { ...card, status: options?.action === 'approve' ? 'resolved' : 'pending' };
+    };
+    store.addPendingAttachments(`orch-dec:${id}:q1`, [pending(`${id}-1`)]);
+    store.addPendingAttachments(`orch-dec:${id}:q2`, [pending(`${id}-2`)]);
+    const harness = mount(Harness, { target: document.body });
+    flushSync();
+    return { card, harness, sent };
+  }
+
+  function pressModEnter() {
+    document
+      .querySelector('textarea[id^="step-note-"]')
+      ?.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', metaKey: true, ctrlKey: true, bubbles: true })
+      );
+    deck.flushSync();
+  }
+
+  test('approving sends each file under its decision and clears them', async () => {
+    const { store, unmount, flushSync } = deck;
+    const { harness, sent } = mountPlan('approved');
+    store.addPendingAttachments('orch-dec:approved:q2', [
+      { ...pending('broken'), attachment: null, error: 'Upload failed' }
+    ]);
+
+    pressModEnter();
+    pressModEnter();
+
+    const rows = [...document.querySelectorAll('.settled-row')].map((row) =>
+      row.textContent?.replace(/\s+/g, ' ')
+    );
+    expect(rows[0]).toContain('See attached files');
+    expect(rows[0]).toContain('1 file');
+    expect(rows[1]).toContain('1 file failed to upload');
+
+    await harness.confirm();
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0].attachments?.map((a) => a.id)).toEqual(['approved-1', 'approved-2']);
+    expect(sent[0].answer).toContain(
+      '1. First?\n   Answer: See attached files\n   Files: shot.png (approved-1.png)\n' +
+        '2. Second?\n   Answer: Keep\n   Files: shot.png (approved-2.png)'
+    );
+    expect(store.getPendingAttachments('orch-dec:approved:q1')).toEqual([]);
+    expect(store.getPendingAttachments('orch-dec:approved:q2')).toEqual([]);
+    await unmount(harness);
+  });
+
+  test('revising keeps a custom answer file and spends an option note file', async () => {
+    const { store, orchestratorStore, unmount, flushSync } = deck;
+    const { card, harness, sent } = mountPlan('revised');
+    await harness.confirm();
+    flushSync();
+
+    const revise = [...document.querySelectorAll('button')].find((button) =>
+      button.textContent?.includes('Revise Plan (2 notes)')
+    );
+    revise?.click();
+    await Bun.sleep(0);
+    flushSync();
+
+    expect(sent[0]?.attachments?.map((a) => a.id)).toEqual(['revised-1', 'revised-2']);
+    expect(store.getPendingAttachments('orch-dec:revised:q1')).toHaveLength(1);
+    expect(store.getPendingAttachments('orch-dec:revised:q2')).toEqual([]);
+    expect(orchestratorStore.planDrafts[card.id].sentFiles.q1).toEqual(['revised-1']);
+    expect(document.body.textContent).not.toContain('Revise Plan (');
+    await unmount(harness);
+  });
+
+  test('an upload on any decision holds back approval but not the next step', async () => {
+    const { store, unmount, flushSync } = deck;
+    const { harness, sent } = mountPlan('uploading');
+    store.addPendingAttachments('orch-dec:uploading:q1', [
+      { ...pending('slow'), attachment: null, uploading: true }
+    ]);
+
+    pressModEnter();
+    pressModEnter();
+    await harness.confirm();
+
+    expect(document.querySelector('.settled-row')).not.toBeNull();
+    expect(sent).toEqual([]);
     await unmount(harness);
   });
 });

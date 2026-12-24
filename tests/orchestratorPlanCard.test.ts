@@ -16,7 +16,11 @@ import {
   PLAN_OTHER_OPTION_ID,
   resolvePlanApprovalBuildModel
 } from '../src/lib/orchestratorPlanCard';
-import type { IntegrationsModelsResponse, OrchDecisionQuestion } from '../src/lib/types';
+import type {
+  Attachment,
+  IntegrationsModelsResponse,
+  OrchDecisionQuestion
+} from '../src/lib/types';
 
 const SAMPLE_QUESTIONS: OrchDecisionQuestion[] = [
   {
@@ -123,6 +127,26 @@ describe('orchestratorPlanCard helpers', () => {
         note: ''
       })
     ).toBe('Skip only doc edits');
+  });
+
+  test('a custom answer made only of files is valid and listed under its decision', () => {
+    const q = SAMPLE_QUESTIONS[0];
+    const entry = { optionId: PLAN_OTHER_OPTION_ID, customText: ' ', note: '' };
+    const file = { id: 'att-1', filename: 'att-1.png', original_name: 'shot.png' } as Attachment;
+
+    expect(isQuestionStepValid(q, entry, [file])).toBe(true);
+    expect(getSettledAnswerLabel(q, entry, [file])).toBe('See attached files');
+    expect(
+      formatPlanSubmission({
+        action: 'approve',
+        questions: [q],
+        answers: { [q.id]: entry },
+        discourse: '',
+        filesByQuestionId: { [q.id]: [file] }
+      })
+    ).toBe(
+      `Settled decisions:\n1. ${q.prompt}\n   Answer: See attached files\n   Files: shot.png (att-1.png)`
+    );
   });
 
   test('formats settled decisions and discourse for approve and revise actions', () => {

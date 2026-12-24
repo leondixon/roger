@@ -38,6 +38,7 @@
     stopping?: boolean;
     onExtrasChange?: (info: { hasExtras: boolean; uploading: boolean }) => void;
     showSend?: boolean;
+    sendDisabled?: boolean;
     submitOn?: 'setting' | 'enter' | 'mod-enter';
     submitWhileUploading?: boolean;
     onEscape?: () => void;
@@ -59,6 +60,7 @@
     stopping = false,
     onExtrasChange,
     showSend = true,
+    sendDisabled = false,
     submitOn = 'setting',
     submitWhileUploading = false,
     onEscape
@@ -93,7 +95,9 @@
   const hasTray = $derived(pendingItems.length > 0);
   const hasExtras = $derived(readyAttachments.length > 0);
   const hasContent = $derived(value.trim().length > 0 || hasExtras);
-  const canSubmit = $derived(hasContent && !disabled && !busy && !uploading);
+  const canSubmit = $derived(
+    hasContent && !disabled && !busy && !uploading && !sendDisabled
+  );
 
   let lastDraftKey: string | null = null;
   $effect(() => {
@@ -273,7 +277,7 @@
   }
 
   function submitFromForm() {
-    if (disabled || busy || (uploading && !submitWhileUploading)) return;
+    if (disabled || busy || sendDisabled || (uploading && !submitWhileUploading)) return;
     onSubmit?.();
   }
 
