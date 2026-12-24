@@ -46,13 +46,12 @@ Follow this checklist whenever cutting a release of Roger (`leondixon/roger`). N
 Keep all application manifests in lockstep on the exact `X.Y.Z` version:
 
 1. `package.json` — set top-level `"version": "X.Y.Z"`.
-2. `package-lock.json` — set both root `"version"` and `packages[""].version` to `"X.Y.Z"`.
-3. `backend/Cargo.toml` — set `[package] version = "X.Y.Z"`.
-4. `backend/Cargo.lock` — if `backend/Cargo.toml` changed, run `cargo check --manifest-path backend/Cargo.toml` so `Cargo.lock` updates cleanly.
+2. `backend/Cargo.toml` — set `[package] version = "X.Y.Z"`.
+3. `backend/Cargo.lock` — if `backend/Cargo.toml` changed, run `cargo check --manifest-path backend/Cargo.toml` so `Cargo.lock` updates cleanly.
 
 Verify no stale version references remain in those manifests:
 ```bash
-git diff package.json package-lock.json backend/Cargo.toml backend/Cargo.lock
+git diff package.json backend/Cargo.toml backend/Cargo.lock
 ```
 
 ## 4. Run Automated Verification Gates
@@ -136,7 +135,7 @@ Unless the user already approved these exact parameters in a Plan Card, pause an
 
 1. Commit the version bump (and any release-prep files; never commit `release/`, which is gitignored):
    ```bash
-   git add package.json package-lock.json backend/Cargo.toml backend/Cargo.lock
+   git add package.json backend/Cargo.toml backend/Cargo.lock
    git commit -m "chore(release): vX.Y.Z"
    ```
 2. Create an annotated git tag on the release commit and push the tag to `origin`:

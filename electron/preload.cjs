@@ -43,8 +43,6 @@ contextBridge.exposeInMainWorld('rogerDesktop', {
     void ipcRenderer.invoke('window:is-focused').then(callback);
     return () => ipcRenderer.removeListener('window:focus-changed', handler);
   },
-  getAppVersion: () => ipcRenderer.invoke('get-app-version'),
-  getDeviceInfo: () => ipcRenderer.invoke('get-device-info'),
   onNavCommand: (callback) => {
     const handler = (_event, dir) => callback(dir);
     ipcRenderer.on('nav-command', handler);
