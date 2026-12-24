@@ -45,7 +45,8 @@
     dispatcher: { label: 'Dispatcher', description: 'Reads each request and starts the right thread.' },
     main: { label: 'Specs and planning', description: 'Plans, architecture and difficult fixes.' },
     build: { label: 'Build', description: 'Writes the code, with or without a plan.' },
-    sub: { label: 'Fast and queries', description: 'Lookups, status checks and read-only audits.' }
+    sub: { label: 'Fast and queries', description: 'Lookups, status checks and read-only audits.' },
+    chat: { label: 'Chat and writing', description: 'Slack questions and writing that people read.' }
   };
 
   let step = $state<'engines' | 'models'>('engines');
@@ -67,7 +68,11 @@
   );
   const builtinPresets = $derived(builtinModelPresets(engines, store.providerModels));
   const customPresets = $derived(
-    customModelPresets(store.settings.model_presets, store.providerModels)
+    customModelPresets(
+      store.settings.model_presets,
+      selections?.chat ?? saved.chat,
+      store.providerModels
+    )
   );
   const readyNames = $derived(
     new Intl.ListFormat('en', { type: 'conjunction' }).format(ready.map((e) => e.name))
@@ -122,7 +127,8 @@
       dispatcher: { ...preset.choices.dispatcher, changed: false },
       main: { ...preset.choices.main, changed: false },
       build: { ...preset.choices.build, changed: false },
-      sub: { ...preset.choices.sub, changed: false }
+      sub: { ...preset.choices.sub, changed: false },
+      chat: { ...preset.choices.chat, changed: false }
     };
     draftWriters = rememberBuildWriter(preset.choices.build, draftWriters, catalog);
   }
@@ -304,7 +310,7 @@
             <div class="row-title">
               <strong id="setup-preset-label">Preset</strong>
             </div>
-            <span class="description">Switch all four models at once, or save your own.</span>
+            <span class="description">Switch all five models at once, or save your own.</span>
           </div>
           <div class="pick-preset">
             <ModelPresetPicker

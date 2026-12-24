@@ -173,7 +173,7 @@ fn subthread_items_schema() -> Value {
                 "prompt": { "type": "string", "description": "Complete instructions for this sub-thread, including the context it needs." },
                 "goal": { "type": "string", "description": "Goal and success criteria (defaults to prompt)." },
                 "task_class": { "type": "string", "enum": ["query", "audit", "ops", "run", "spec", "complex_fix", "build"] },
-                "model_tier": { "type": "string", "enum": ["main", "sub", "orchestrator_neon"] },
+                "model_tier": { "type": "string", "enum": ["main", "sub", "orchestrator_neon", "chat"] },
                 "agent_id": { "type": "string" },
                 "model": { "type": "string" }
             },
@@ -228,8 +228,8 @@ pub fn orchestrator_tools() -> Vec<ToolDef> {
                     },
                     "model_tier": {
                         "type": "string",
-                        "enum": ["main", "sub", "orchestrator_neon"],
-                        "description": "Explicit model routing tier: 'sub' (fast model via orchestration_sub_model for queries, Linear lookups, scouting, audits, and simple ops), 'main' (Stage-1 specs/plans, architecture, and complex/stateful bug fixes via orchestration_main_model), or 'orchestrator_neon' (well-specced build/implementation turns on the configured Build model, or Sonnet High when Build is set to Orchestrator (Opus), which only runs approved plans). Overrides task_class; overridden by explicit agent_id/model."
+                        "enum": ["main", "sub", "orchestrator_neon", "chat"],
+                        "description": "Explicit model routing tier: 'sub' (fast model via orchestration_sub_model for queries, Linear lookups, scouting, audits, and simple ops), 'main' (Stage-1 specs/plans, architecture, and complex/stateful bug fixes via orchestration_main_model), 'orchestrator_neon' (well-specced build/implementation turns on the configured Build model, or Sonnet High when Build is set to Orchestrator (Opus), which only runs approved plans), or 'chat' (drafting answers to Slack questions and other human-facing writing via orchestration_chat_model; not for code, planning or research). Overrides task_class; overridden by explicit agent_id/model."
                     },
                     "agent_id": { "type": "string", "description": "Optional agent ID override." },
                     "model": { "type": "string", "description": "Optional model override." },
@@ -2139,6 +2139,48 @@ mod tests {
         assert_eq!(spec_req.model, "opus-high");
         assert_eq!(spec_req.agent_id, "claude");
         assert_eq!(spec_req.model_tier.as_deref(), Some("main"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn chat_model_tier_is_accepted_and_resolves_to_the_saved_chat_choice() {
+        let (db, dir) = temp_db();
+
+        let default = resolve_requested_model(
+            &db,
+            &json!({ "task_class": "ops", "model_tier": "chat" }),
+            "main",
+        )
+        .unwrap();
+        assert_eq!(default.agent_id, "agy");
+        assert_eq!(default.model, "gemini-4-helium-high");
+        assert_eq!(default.model_tier.as_deref(), Some("chat"));
+
+        db.patch_settings(PatchSettingsReq {
+            orchestration_chat_agent: Some("claude".to_string()),
+            orchestration_chat_model: Some("sonnet-high".to_string()),
+            ..Default::default()
+        })
+        .unwrap();
+        let saved =
+            resolve_requested_model(&db, &json!({ "model_tier": "chat" }), "main").unwrap();
+        assert_eq!(saved.agent_id, "claude");
+        assert_eq!(saved.model, "sonnet-high");
+
+        let tools = orchestrator_tools();
+        let spawn = tools.iter().find(|t| t.name == "task_spawn").unwrap();
+        let subthreads = subthread_items_schema();
+        for tiers in [
+            &spawn.input_schema["properties"]["model_tier"]["enum"],
+            &subthreads["items"]["properties"]["model_tier"]["enum"],
+        ] {
+            assert!(tiers
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v.as_str() == Some("chat")));
+        }
 
         let _ = std::fs::remove_dir_all(&dir);
     }

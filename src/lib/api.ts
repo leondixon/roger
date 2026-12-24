@@ -844,7 +844,7 @@ export const api = {
       action_id?: string;
       sibling_titles?: string[];
       start_in_plan_mode?: boolean;
-      model_tier?: 'main' | 'sub' | 'orchestrator_neon';
+      model_tier?: 'main' | 'sub' | 'orchestrator_neon' | 'chat';
       model?: string;
       attachments?: Attachment[];
     }

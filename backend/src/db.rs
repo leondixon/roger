@@ -1761,6 +1761,18 @@ impl Database {
                 s.orchestration_sub_model = trimmed.to_string();
             }
         }
+        if let Some(v) = req.orchestration_chat_agent {
+            let trimmed = v.trim();
+            if !trimmed.is_empty() {
+                s.orchestration_chat_agent = trimmed.to_string();
+            }
+        }
+        if let Some(v) = req.orchestration_chat_model {
+            let trimmed = v.trim();
+            if !trimmed.is_empty() {
+                s.orchestration_chat_model = trimmed.to_string();
+            }
+        }
         if let Some(v) = req.orchestrator_canvas_mode {
             s.orchestrator_canvas_mode = crate::models::normalize_orchestrator_canvas_mode(&v);
         }
@@ -2121,6 +2133,49 @@ mod tests {
     }
 
     #[test]
+    fn chat_tier_settings_default_save_and_reload() {
+        let dir = std::env::temp_dir().join(format!("roger-chat-tier-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("app.db");
+        let chat = |db: &Database| {
+            let s = db.get_settings().unwrap();
+            (s.orchestration_chat_agent, s.orchestration_chat_model)
+        };
+        let default = ("agy".to_string(), "gemini-4-helium-high".to_string());
+        let db = Database::open(&path).unwrap();
+        assert_eq!(chat(&db), default);
+        db.with_conn(|conn| {
+            conn.execute(
+                "INSERT OR REPLACE INTO settings (key, value_json) VALUES ('app', '{\"user_name\":\"Sam\"}')",
+                [],
+            )
+            .map_err(|e| e.to_string())
+        })
+        .unwrap();
+        assert_eq!(chat(&db), default);
+
+        db.patch_settings(PatchSettingsReq {
+            orchestration_chat_agent: Some(" claude ".into()),
+            orchestration_chat_model: Some(" sonnet-high ".into()),
+            ..Default::default()
+        })
+        .unwrap();
+        db.patch_settings(PatchSettingsReq {
+            orchestration_chat_model: Some("  ".into()),
+            theme: Some("dark".into()),
+            ..Default::default()
+        })
+        .unwrap();
+        drop(db);
+        let reopened = Database::open(&path).unwrap();
+        assert_eq!(
+            chat(&reopened),
+            ("claude".to_string(), "sonnet-high".to_string())
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn test_patch_settings_round_trips_model_presets() {
         let db = Database::open_in_memory().unwrap();
         assert!(db.get_settings().unwrap().model_presets.is_empty());
@@ -2137,6 +2192,7 @@ mod tests {
                 main: choice("claude", " sonnet "),
                 build: choice(" antigravity ", "flash-lite"),
                 sub: choice("claude", " haiku "),
+                chat: Some(choice(" agy ", " helium ")),
             },
             ModelPreset {
                 id: "   ".to_string(),
@@ -2145,6 +2201,7 @@ mod tests {
                 main: choice("claude", "opus"),
                 build: choice("claude", "opus"),
                 sub: choice("claude", "opus"),
+                chat: None,
             },
             ModelPreset {
                 id: "empty-name".to_string(),
@@ -2153,6 +2210,7 @@ mod tests {
                 main: choice("claude", "opus"),
                 build: choice("claude", "opus"),
                 sub: choice("claude", "opus"),
+                chat: None,
             },
             ModelPreset {
                 id: "empty-agent".to_string(),
@@ -2161,6 +2219,7 @@ mod tests {
                 main: choice("claude", "opus"),
                 build: choice("claude", "opus"),
                 sub: choice("claude", "opus"),
+                chat: None,
             },
             ModelPreset {
                 id: "empty-model".to_string(),
@@ -2169,6 +2228,7 @@ mod tests {
                 main: choice("claude", "  "),
                 build: choice("claude", "opus"),
                 sub: choice("claude", "opus"),
+                chat: None,
             },
             ModelPreset {
                 id: "preset-a".to_string(),
@@ -2177,6 +2237,7 @@ mod tests {
                 main: choice("claude", "opus"),
                 build: choice("claude", "opus"),
                 sub: choice("claude", "opus"),
+                chat: None,
             },
             ModelPreset {
                 id: "preset-b".to_string(),
@@ -2185,6 +2246,7 @@ mod tests {
                 main: choice("claude", "opus"),
                 build: choice("antigravity", "pro"),
                 sub: choice("claude", "sonnet"),
+                chat: None,
             },
         ];
 
@@ -2210,6 +2272,7 @@ mod tests {
                     main: choice("claude", "sonnet"),
                     build: choice("antigravity", "flash-lite"),
                     sub: choice("claude", "haiku"),
+                    chat: Some(choice("agy", "helium")),
                 },
                 ModelPreset {
                     id: "preset-b".to_string(),
@@ -2218,6 +2281,7 @@ mod tests {
                     main: choice("claude", "opus"),
                     build: choice("antigravity", "pro"),
                     sub: choice("claude", "sonnet"),
+                    chat: None,
                 },
             ]
         );

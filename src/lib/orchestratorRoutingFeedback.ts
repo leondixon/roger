@@ -62,7 +62,12 @@ export const ROUTING_REASON_PRESETS: RoutingReasonPreset[] = [
 
 export function normalizeOrchModelTier(raw: string | null | undefined): OrchModelTier | null {
   const cleaned = (raw ?? '').trim().toLowerCase().replace(/-/g, '_');
-  if (cleaned === 'sub' || cleaned === 'main' || cleaned === 'orchestrator_neon') {
+  if (
+    cleaned === 'sub' ||
+    cleaned === 'main' ||
+    cleaned === 'orchestrator_neon' ||
+    cleaned === 'chat'
+  ) {
     return cleaned;
   }
   if (cleaned === 'build') {
@@ -79,6 +84,8 @@ export function formatRoutingTierLabel(tier: string | null | undefined): string 
       return 'Specs (main)';
     case 'orchestrator_neon':
       return 'Build';
+    case 'chat':
+      return 'Chat';
     default:
       return tier?.trim() || 'Custom';
   }
@@ -92,6 +99,8 @@ export function resolveConfiguredTierOptions(
   const subAgent = (settings.orchestration_sub_agent || '').trim() || 'claude';
   const mainModel = (settings.orchestration_main_model || '').trim() || 'opus-high';
   const mainAgent = (settings.orchestration_main_agent || '').trim() || 'claude';
+  const chatModel = (settings.orchestration_chat_model || '').trim() || 'gemini-4-helium-high';
+  const chatAgent = (settings.orchestration_chat_agent || '').trim() || 'agy';
   const savedBuildModel =
     (settings.orchestration_build_model || '').trim() || DEFAULT_STAGE2_BUILD_MODEL;
   const buildModel = resolveDirectBuildModel(savedBuildModel);
@@ -124,7 +133,8 @@ export function resolveConfiguredTierOptions(
   return [
     make('sub', 'Fast (sub)', 'Fast', 'Lookups, triage, audits', subAgent, subModel),
     make('main', 'Specs (main)', 'Specs', 'Plans, complex bugs', mainAgent, mainModel),
-    make('orchestrator_neon', 'Build', 'Build', 'Direct implementation', buildAgent, buildModel)
+    make('orchestrator_neon', 'Build', 'Build', 'Direct implementation', buildAgent, buildModel),
+    make('chat', 'Chat', 'Chat', 'Slack questions, writing', chatAgent, chatModel)
   ];
 }
 
