@@ -4,7 +4,12 @@ import {
   assignmentKey,
   findAssignmentHolder,
   holdsAssignment,
-  isAutoFixTask
+  internalTicketId,
+  isAutoFixTask,
+  secondaryTicketId,
+  threadDisplayTitle,
+  threadLabel,
+  threadTicketId
 } from '../src/lib/orchestratorAssignments';
 import type { OrchTask } from '../src/lib/types';
 
@@ -50,5 +55,62 @@ describe('orchestrator assignments', () => {
     expect(assignmentKey('otask_1', { ...action, work_key: 'ABC-983' })).toBe('ABC-983');
     expect(assignedIssueKey({ work_key: 'otask_1/a' })).toBeNull();
     expect(assignedIssueKey({ work_key: 'ABC-983' })).toBe('ABC-983');
+  });
+});
+
+describe('ticket IDs', () => {
+  const titled = (title: string, over: Partial<OrchTask> = {}) => ({
+    title,
+    work_key: 'CA-964',
+    ticket_number: 158,
+    ...over
+  });
+
+  test('the issue key wins over the internal number, which covers everything else', () => {
+    expect(threadTicketId(titled('A'))).toBe('CA-964');
+    expect(threadTicketId(titled('A', { work_key: null }))).toBe('R-158');
+    expect(threadTicketId(titled('A', { work_key: 'otask_1/a' }))).toBe('R-158');
+    expect(threadTicketId(titled('A', { work_key: 'autofix/3f9a' }))).toBe('R-158');
+    expect(threadTicketId(titled('A', { work_key: null, ticket_number: undefined }))).toBeNull();
+    expect(threadTicketId(null)).toBeNull();
+    expect(internalTicketId(titled('A'))).toBe('R-158');
+    expect(secondaryTicketId(titled('A'))).toBe('R-158');
+    expect(secondaryTicketId(titled('A', { work_key: null }))).toBeNull();
+  });
+
+  test('a leading copy of the shown ID is dropped from the title', () => {
+    for (const title of [
+      'Plan CA-964: Tighten TLS',
+      'CA-964: Tighten TLS',
+      'CA-964 - Tighten TLS',
+      'CA-964 – Tighten TLS',
+      'CA-964—Tighten TLS',
+      'CA-964 Tighten TLS'
+    ]) {
+      expect(threadDisplayTitle(titled(title))).toBe('Tighten TLS');
+    }
+    expect(threadDisplayTitle(titled('R-158: Tidy', { work_key: null }))).toBe('Tidy');
+  });
+
+  test('other keys and words stay, and the title is never emptied', () => {
+    for (const title of [
+      'CA-9641: Tighten TLS',
+      'CA-12: Tighten TLS',
+      'Plan UAT rename',
+      'Fix CA-964: again',
+      'CA-964',
+      'CA-964:',
+      'Plan CA-964'
+    ]) {
+      expect(threadDisplayTitle(titled(title))).toBe(title);
+    }
+    expect(threadDisplayTitle(titled('R-158: Tidy'))).toBe('R-158: Tidy');
+  });
+
+  test('the combined label is the ID and title, or the title alone', () => {
+    const task = titled('Plan CA-964: Tighten TLS');
+    expect(threadLabel(task)).toBe('CA-964: Tighten TLS');
+    expect(task.title).toBe('Plan CA-964: Tighten TLS');
+    expect(threadLabel(titled('Tidy', { work_key: null, ticket_number: undefined }))).toBe('Tidy');
   });
 });

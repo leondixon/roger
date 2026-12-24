@@ -4,7 +4,13 @@
   import { isEditableElement } from '../../clipboardPaste';
   import { resolveDeckSelection } from '../../orchestratorCardDeck';
   import { setupName } from '../../mcpSetup';
-  import { deckCardLabel, deckCardTitle, deckCardTone } from '../../orchestratorDeckCards';
+  import {
+    deckCardLabel,
+    deckCardTabText,
+    deckCardThread,
+    deckCardTone,
+    deckCardTooltip
+  } from '../../orchestratorDeckCards';
   import { shortSubthreadNames } from '../../orchestratorSubthreads';
   import { linearPaneStore } from '../../stores/linearPane.svelte';
   import {
@@ -262,11 +268,12 @@
             aria-selected={idx === safeIndex}
             class="deck-pill"
             class:active={idx === safeIndex}
-            title={deckCardTitle(card)}
+            title={deckCardTooltip(card)}
+            aria-label={deckCardThread(card) ? deckCardTooltip(card) : undefined}
             onclick={() => selectCardAt(idx)}
           >
             <span class={`deck-pill-dot ${deckCardTone(card)}`} aria-hidden="true"></span>
-            <span>{deckCardLabel(card)}</span>
+            <span>{deckCardTabText(card)}</span>
           </button>
         {/each}
       </div>

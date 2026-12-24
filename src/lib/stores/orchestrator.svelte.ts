@@ -632,9 +632,9 @@ class OrchestratorStore {
 
   taskIdForChatId(chatId: string | null | undefined): string | null {
     if (!chatId) return null;
+    if (this.taskById[chatId]) return chatId;
     const mapped = this.chatTaskMap.get(chatId);
     if (mapped) return mapped;
-    if (this.taskById[chatId]) return chatId;
     if (chatId.startsWith('otask_')) {
       const stripped = chatId.slice('otask_'.length);
       if (this.taskById[stripped]) return stripped;

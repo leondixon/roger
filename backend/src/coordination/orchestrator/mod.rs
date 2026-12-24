@@ -1006,6 +1006,7 @@ mod tests {
     #[test]
     fn worker_context_and_task_complete_guide_plain_english_outcome_notes() {
         let task = OrchTask {
+            ticket_number: 1,
             blocked_by: Vec::new(),
             block_note: None,
             changed_code: false,
@@ -2154,6 +2155,7 @@ mod tests {
     #[test]
     fn activity_summary_parses_helium_json_and_strips_fences() {
         let running_task = OrchTask {
+            ticket_number: 1,
             blocked_by: Vec::new(),
             block_note: None,
             changed_code: false,
@@ -2249,6 +2251,7 @@ mod tests {
     #[test]
     fn activity_summary_deterministic_fallback_groups_raw_tools_and_includes_live_state() {
         let task = OrchTask {
+            ticket_number: 1,
             blocked_by: Vec::new(),
             block_note: None,
             changed_code: false,
@@ -4854,6 +4857,82 @@ mod tests {
         let reloaded = store::get_task(&db, &task.id).unwrap().unwrap();
         assert_eq!(reloaded.title, "Old thread");
         assert!(reloaded.work_key.is_none());
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    fn ticket_test_db() -> (Database, std::path::PathBuf) {
+        let tmp = std::env::temp_dir().join(format!("roger-orch-ticket-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        (Database::open(&tmp).unwrap(), tmp)
+    }
+
+    fn numbered_thread(db: &Database, title: &str) -> OrchTask {
+        store::create_task(db, CreateOrchTaskParams { title: title.into(), ..Default::default() })
+            .unwrap()
+    }
+
+    fn ticket_number(db: &Database, id: &str) -> i64 {
+        store::get_task(db, id).unwrap().unwrap().ticket_number
+    }
+
+    #[test]
+    fn ticket_number_column_migrates_legacy_tasks_oldest_first() {
+        let (db, tmp) = ticket_test_db();
+        let ids: Vec<String> = ["Newest", "Oldest", "Middle"]
+            .iter()
+            .map(|title| numbered_thread(&db, title).id)
+            .collect();
+        db.with_conn(|conn| {
+            conn.execute_batch(
+                "DROP TRIGGER trg_orch_tasks_ticket_number;
+                 DROP INDEX idx_orch_tasks_ticket_number;
+                 DROP TABLE orch_ticket_counter;
+                 ALTER TABLE orch_tasks DROP COLUMN ticket_number;
+                 UPDATE orch_tasks SET created_at = CASE title
+                     WHEN 'Oldest' THEN '2026-01-01T00:00:00Z'
+                     WHEN 'Middle' THEN '2026-01-02T00:00:00Z'
+                     ELSE '2026-01-03T00:00:00Z' END;",
+            )
+            .map_err(|e| e.to_string())?;
+            store::init_orchestrator_tables(conn)
+        })
+        .unwrap();
+        let numbers = || ids.iter().map(|id| ticket_number(&db, id)).collect::<Vec<_>>();
+        assert_eq!(numbers(), [3, 1, 2]);
+
+        db.with_conn(store::init_orchestrator_tables).unwrap();
+        assert_eq!(numbers(), [3, 1, 2]);
+        assert_eq!(numbered_thread(&db, "Next").ticket_number, 4);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn ticket_numbers_are_permanent_and_never_reused() {
+        let (db, tmp) = ticket_test_db();
+        let first = numbered_thread(&db, "First");
+        let second = numbered_thread(&db, "Second");
+        assert_eq!((first.ticket_number, second.ticket_number), (1, 2));
+
+        assert!(store::delete_task(&db, &second.id).unwrap());
+        db.with_conn(store::init_orchestrator_tables).unwrap();
+        assert_eq!(numbered_thread(&db, "Third").ticket_number, 3);
+
+        store::claim_work_key(&db, &first.id, "ABC-123").unwrap();
+        assert_eq!(ticket_number(&db, &first.id), 1);
+        store::clear_work_key(&db, &first.id).unwrap();
+        assert_eq!(ticket_number(&db, &first.id), 1);
+
+        db.with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO orch_tasks (id, title, created_at, updated_at)
+                 VALUES ('otask_raw', 'Raw', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+                [],
+            )
+            .map_err(|e| e.to_string())
+        })
+        .unwrap();
+        let raw = store::get_task(&db, "otask_raw").unwrap().unwrap();
+        assert_eq!(serde_json::to_value(&raw).unwrap()["ticket_number"], 4);
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
@@ -8265,6 +8344,7 @@ mod tests {
         assert!(colon.starts_with("dchat_odec_abc__"));
 
         let task = OrchTask {
+            ticket_number: 1,
             blocked_by: Vec::new(),
             block_note: None,
             changed_code: false,

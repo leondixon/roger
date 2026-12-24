@@ -117,7 +117,9 @@ describe('a blocked thread', () => {
     expect(document.querySelector('section[aria-label="Blocked"]')?.textContent).toContain(
       'Orbit mocks'
     );
-    expect(Boolean(document.querySelector('section[aria-label="Needs card"]'))).toBe(false);
+    for (const step of ['Plan', 'Decision', 'Approval', 'Review']) {
+      expect(Boolean(document.querySelector(`section[aria-label="${step}"]`))).toBe(false);
+    }
   });
 
   test('closes the card on Dismiss and stays blocked', async () => {

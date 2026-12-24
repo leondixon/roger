@@ -31,3 +31,33 @@ export function assignedIssueKey(task: Pick<OrchTask, 'work_key'> | null | undef
   const key = task?.work_key;
   return key && !key.includes('/') ? key : null;
 }
+
+type TicketFields = Pick<OrchTask, 'work_key' | 'ticket_number'>;
+type TitledTicketFields = TicketFields & Pick<OrchTask, 'title'>;
+
+export function internalTicketId(
+  task: Pick<OrchTask, 'ticket_number'> | null | undefined
+): string | null {
+  return task?.ticket_number ? `R-${task.ticket_number}` : null;
+}
+
+export function threadTicketId(task: TicketFields | null | undefined): string | null {
+  return assignedIssueKey(task) ?? internalTicketId(task);
+}
+
+export function secondaryTicketId(task: TicketFields): string | null {
+  return assignedIssueKey(task) ? internalTicketId(task) : null;
+}
+
+export function threadDisplayTitle(task: TitledTicketFields): string {
+  const id = threadTicketId(task);
+  if (!id) return task.title;
+  const escaped = id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const prefix = new RegExp(`^(?:Plan\\s+)?${escaped}(?:\\s*[:\\-–—]\\s*|\\s+)`);
+  return task.title.replace(prefix, '').trim() || task.title;
+}
+
+export function threadLabel(task: TitledTicketFields): string {
+  const id = threadTicketId(task);
+  return id ? `${id}: ${threadDisplayTitle(task)}` : task.title;
+}
