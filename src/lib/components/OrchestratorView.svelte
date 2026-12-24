@@ -72,7 +72,7 @@
     THREADS_DOCK_MAX_WIDTH,
     type ThreadDockSectionKey
   } from '../orchestratorThreadsHud';
-  import { DECK_TONE_COLORS, deckCardTaskIds } from '../orchestratorDeckCards';
+  import { DECK_TONE_COLORS, deckCardTaskIds, deckCardThread } from '../orchestratorDeckCards';
   import { isLiveTaskStatus } from '../orchestratorActivity';
   import { repoIndexProjectSet } from '../orchestratorRetention';
   import { withStandingInNote } from '../providerLimits';
@@ -502,6 +502,13 @@
   const activeDeckTaskId = $derived(
     deckCards.find((c) => c.key === orchestratorStore.activeCardKey)?.task?.id ?? null
   );
+  const openCardTaskIds = $derived.by(() => {
+    const card =
+      !isCanvasShown || isDeckShown
+        ? deckCards.find((c) => c.key === orchestratorStore.activeCardKey)
+        : undefined;
+    return new Set(card ? [...deckCardTaskIds(card), deckCardThread(card)?.id] : []);
+  });
   const replyCardKey = $derived(deckCards.find((c) => c.kind === 'reply')?.key ?? null);
   const orbitRepos = $derived(
     [...store.projects].sort((a, b) => a.created_at.localeCompare(b.created_at))
@@ -2066,12 +2073,14 @@
                       !openSubs.some(isWriterThread) &&
                       openSubs.some((s) => subthreadState(s) === 'ready')}
                     {@const folded = Boolean(foldedParents[task.id])}
+                    {@const isCardOpen = openCardTaskIds.has(task.id)}
                     <!-- svelte-ignore a11y_no_static_element_interactions -->
                     <div
                       class="dock-row"
                       class:crew-highlighted={isCrewHighlighted}
                       class:context-open={threadContextMenu?.task.id === task.id}
                       class:thread-hovered={hoveredCrewTaskId === task.id}
+                      class:card-open={isCardOpen}
                       style:--crew-accent={crewIdentity?.accent}
                       transition:slide={{ duration: ms(160) }}
                       oncontextmenu={(e) => openThreadContextMenu(task, e)}
@@ -2079,6 +2088,7 @@
                       <button
                         type="button"
                         class="dock-row-main"
+                        aria-current={isCardOpen ? 'true' : undefined}
                         title={`${stripStatusRefs(threadRowTooltip(task))} · Right-click for options`}
                         onmouseenter={() => {
                           if (canHoverBoard || crewIdentity) handleThreadHover(task.id, 'dock');
@@ -2277,6 +2287,8 @@
                               type="button"
                               class="dock-sub"
                               class:thread-hovered={hoveredCrewTaskId === sub.id}
+                              class:card-open={openCardTaskIds.has(sub.id)}
+                              aria-current={openCardTaskIds.has(sub.id) ? 'true' : undefined}
                               title={`${threadRowTooltip(sub)} · Right-click for options`}
                               onmouseenter={() => handleThreadHover(sub.id, 'dock')}
                               onmouseleave={() =>
@@ -2944,7 +2956,8 @@
 
   .dock-row:hover,
   .dock-row:focus-within,
-  .dock-row.context-open {
+  .dock-row.context-open,
+  .dock-row.card-open {
     background: var(--sidebar-row-hover);
   }
 
@@ -3163,7 +3176,8 @@
   }
 
   .dock-sub:hover,
-  .dock-sub.thread-hovered {
+  .dock-sub.thread-hovered,
+  .dock-sub.card-open {
     background: var(--sidebar-row-hover);
     color: var(--text-primary);
   }

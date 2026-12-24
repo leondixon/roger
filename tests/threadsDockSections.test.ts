@@ -134,6 +134,35 @@ describe('the Threads dock', () => {
     expect(rowTitles('Plan')).toEqual([]);
   });
 
+  test('marks the row whose card is open in the deck', async () => {
+    const { orchestratorStore } = app;
+    const current = () =>
+      [...document.querySelectorAll('.dock-row.card-open [aria-current="true"] .dock-row-title')].map(
+        (el) => el.textContent!.replace(/\s+/g, ' ').trim()
+      );
+    const openCard = async (taskId: string) => {
+      orchestratorStore.activeCardKey = orchestratorStore.deckCards.find(
+        (c) => c.task?.id === taskId
+      )!.key;
+      await settle();
+    };
+    toggle('Plan').click();
+    orchestratorStore.pendingDecisions = [
+      ...orchestratorStore.pendingDecisions,
+      { ...orchestratorStore.pendingDecisions[0], id: 'd2', task_id: 'otask_ask', kind: 'decision' }
+    ];
+    await settle();
+
+    await openCard('otask_plan');
+    expect(current()).toEqual(['CA-964: Tighten TLS']);
+
+    await openCard('otask_ask');
+    expect(current()).toEqual(['R-4: Pick a font']);
+    // why: Lets the row transitions end, or the next test's teardown aborts them.
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    await settle();
+  });
+
   test('a permission request that arrives before its thread still finds it', () => {
     const { orchestratorStore } = app;
     orchestratorStore.tasks = [];
