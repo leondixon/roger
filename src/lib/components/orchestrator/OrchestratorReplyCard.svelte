@@ -51,20 +51,24 @@
   const followupDraftKey = $derived(`orch-reply:${replyCard.id}`);
 
   const orchChatId = $derived(orchestratorStore.chat?.id ?? null);
-  const orchMessages = $derived(orchChatId ? store.getChatMessages(orchChatId) : []);
   const orchStream = $derived(orchChatId ? store.getChatStream(orchChatId) : null);
 
   const pendingTurnForCard = $derived(
-    orchestratorStore.pendingReplyTurn?.targetReplyCardId === replyCard.id
-      ? orchestratorStore.pendingReplyTurn
-      : null
+    orchestratorStore.pendingReplyTurns.find((t) => t.targetReplyCardId === replyCard.id) ?? null
   );
   const isWaitingReply = $derived(Boolean(pendingTurnForCard));
+  // why: until its question is saved, the stream still belongs to the previous one.
+  const isAnsweringThisCard = $derived(
+    orchestratorStore.answeringReplyTurn?.targetReplyCardId === replyCard.id &&
+      orchestratorStore.answeringReplyTurn.userMessageId !== null
+  );
   const liveStreamContent = $derived(
-    isWaitingReply && orchStream ? orchStream.content.trim() : ''
+    isAnsweringThisCard && orchStream ? orchStream.content.trim() : ''
   );
   const liveStreamStatus = $derived(
-    isWaitingReply && orchStream ? deriveLiveStatusLabel(orchStream) || 'Roger is replying…' : null
+    isAnsweringThisCard && orchStream
+      ? deriveLiveStatusLabel(orchStream) || 'Roger is replying…'
+      : null
   );
 
   const latestTurn = $derived(replyCard.turns[replyCard.turns.length - 1] ?? null);
@@ -114,14 +118,6 @@
     });
   });
 
-  function latestVisibleAssistantMessageId(): string | null {
-    for (let i = orchMessages.length - 1; i >= 0; i--) {
-      const m = orchMessages[i];
-      if (m.role === 'assistant' && !m.hidden) return m.id;
-    }
-    return null;
-  }
-
   export function insertQuote(text: string, sourceLabel?: string | null) {
     followupInputRef?.insertQuote(text, sourceLabel ?? 'Roger');
   }
@@ -159,13 +155,11 @@
       replyCard,
       replyText || 'Please review the attached files in the context of your previous reply.'
     );
-    const baselineId = latestVisibleAssistantMessageId();
 
-    orchestratorStore.beginLauncherTurn({
+    const turnId = orchestratorStore.beginLauncherTurn({
       targetReplyCardId: replyCard.id,
       promptText: replyText || `Sent ${payload.attachments.length} attachment(s)`,
-      attachedThreads: replyCard.attachedThreads,
-      baselineAssistantMessageId: baselineId
+      attachedThreads: replyCard.attachedThreads
     });
     orchestratorStore.lastLaunchEcho = `Replying: ${
       replyText.length > 72 ? `${replyText.slice(0, 71)}…` : replyText || 'Follow-up'
@@ -179,15 +173,16 @@
         promptForRoger,
         null,
         payload.attachments,
-        replyCard.attachedThreads
+        replyCard.attachedThreads,
+        turnId
       );
       if (!ok) {
-        orchestratorStore.cancelPendingReplyTurn();
+        orchestratorStore.cancelPendingReplyTurn(turnId);
         draft = replyText;
         store.showErrorToast('Orchestrator is still initializing — try again', { autoFix: false });
       }
     } catch (e: unknown) {
-      orchestratorStore.cancelPendingReplyTurn();
+      orchestratorStore.cancelPendingReplyTurn(turnId);
       draft = replyText;
       store.showErrorToast(e instanceof Error ? e.message : 'Failed to send reply to Roger', {
         autoFix: false

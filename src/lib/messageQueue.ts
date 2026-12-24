@@ -7,6 +7,7 @@ export interface QueuedMessage {
   draft: string;
   attachments: Attachment[];
   contextItems: AttachedContextItem[];
+  turnId: string | null;
 }
 
 export type MessageQueueMap = Record<string, QueuedMessage[]>;

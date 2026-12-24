@@ -6,7 +6,7 @@ use crate::mcp::oauth::{CallbackQuery, GrantSlot};
 use crate::mcp::registry::{
     expand_env_placeholders, host_label, is_secure_url, McpServerConfig, RelayRefusal,
 };
-use crate::runtime::acp_manager::SessionTokenInfo;
+use crate::runtime::acp_manager::{is_orchestrator_session, SessionTokenInfo};
 use axum::body::{Body, Bytes};
 use axum::extract::{DefaultBodyLimit, Extension, Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
@@ -93,11 +93,9 @@ fn resolve(
             ),
         })?;
     if !server.repos.is_empty() {
-        let chat = state
-            .db
-            .get_chat(&session.chat_id)
+        let is_orchestrator = is_orchestrator_session(&state.db, &session.chat_id)
             .map_err(|e| refuse(StatusCode::INTERNAL_SERVER_ERROR, &e))?;
-        if chat.is_some_and(|c| c.is_orchestrator) {
+        if is_orchestrator {
             return Err(refuse(
                 StatusCode::FORBIDDEN,
                 "This MCP server is limited to certain repos",

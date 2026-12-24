@@ -40,7 +40,7 @@ use uuid::Uuid;
 use ws::EventHub;
 
 pub(crate) use chats::{
-    dispatch_internal_chat_message_hidden, hand_off_threads_for_shutdown, resume_after_restart,
+    hand_off_threads_for_shutdown, resume_after_restart, with_paragraph_break,
 };
 
 pub(super) const MAX_ATTACHMENT_BYTES: usize = 25 * 1024 * 1024;
@@ -161,7 +161,7 @@ pub(super) fn err_resp(status: StatusCode, msg: String) -> Response {
     (status, Json(json!({ "error": msg }))).into_response()
 }
 
-pub(super) fn resolve_chat_workspace(
+pub(crate) fn resolve_chat_workspace(
     state: &AppState,
     chat: &Chat,
     settings: &AppSettings,

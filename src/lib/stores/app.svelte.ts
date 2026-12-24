@@ -138,6 +138,7 @@ interface LauncherPrompt {
   draft: string;
   attachments: Attachment[];
   contextItems: AttachedContextItem[];
+  turnId: string | null;
 }
 
 export interface Toast {
@@ -602,8 +603,10 @@ class AppStore {
     slackThreadsStore.resyncAfterReconnect();
     await orchestratorStore.refresh();
 
+    let streamsKnown = false;
     try {
       this.hydrateActiveStreams(await api.listActiveStreams());
+      streamsKnown = true;
     } catch {
       // active streams snapshot is best-effort
     }
@@ -613,6 +616,9 @@ class AppStore {
       !chatId ||
       this.sseStreamingChatIds.has(chatId) ||
       (await this.refreshLauncherMessages(chatId));
+    if (chatId && synced && streamsKnown && !this.isChatStreaming(chatId)) {
+      orchestratorStore.finishAskedReplyTurns(this.messages);
+    }
     if (chatId) this.drainNextQueuedMessage(chatId);
 
     if (!synced || orchestratorStore.error) {
@@ -726,6 +732,11 @@ class AppStore {
         this.flushPendingDeltas(chat_id);
         if (message) this.appendLauncherMessage(message);
         this.activeStreams = endChatStream(this.activeStreams, chat_id);
+        const turn = orchestratorStore.answeringReplyTurn;
+        const endedEmpty = !message?.content.trim() && chat_id === orchestratorStore.chat?.id;
+        if (endedEmpty && turn?.userMessageId) {
+          orchestratorStore.finishReplyTurn(turn.id, this.messages);
+        }
         this.notifyChatFinished(chat_id, message?.content);
         this.refreshUsageForAgent(orchestratorStore.chat?.agent_id ?? '');
         this.drainNextQueuedMessage(chat_id);
@@ -1038,6 +1049,9 @@ class AppStore {
     const currentId = orchestratorStore.chat?.id ?? null;
     try {
       if (currentId) {
+        for (const queued of this.getQueuedMessages(currentId)) {
+          orchestratorStore.cancelPendingReplyTurn(queued.turnId);
+        }
         this.queuedMessagesByChat = clearChatQueue(this.queuedMessagesByChat, currentId);
         await this.stopGeneration();
       }
@@ -1060,17 +1074,10 @@ class AppStore {
   ): Promise<void> {
     const threads = contextItems.filter((c) => c.kind === 'thread');
     if (threads.length === 0) orchestratorStore.beginDispatch();
-    const launcherChatId = orchestratorStore.chat?.id ?? null;
-    // Without the history, the previous reply would be mistaken for the answer to this request.
-    if (launcherChatId) await this.loadLauncherHistory(launcherChatId);
-    const lastReply = this.getChatMessages(launcherChatId).findLast(
-      (m) => m.role === 'assistant' && !m.hidden
-    );
-    orchestratorStore.beginLauncherTurn({
+    const turnId = orchestratorStore.beginLauncherTurn({
       targetReplyCardId: null,
       promptText: text,
-      attachedThreads: threads,
-      baselineAssistantMessageId: lastReply?.id ?? null
+      attachedThreads: threads
     });
     const label = stripStatusRefs(
       text ||
@@ -1083,22 +1090,29 @@ class AppStore {
     }`;
     let problem: string;
     try {
-      if (await this.sendOrchestratorPrompt(text, projectId, attachments, contextItems)) return;
+      const sent = await this.sendOrchestratorPrompt(
+        text,
+        projectId,
+        attachments,
+        contextItems,
+        turnId
+      );
+      if (sent) return;
       problem = 'Orchestrator is still initializing — try again';
     } catch (e: unknown) {
       problem = e instanceof Error ? e.message : 'Failed to start thread';
     } finally {
       orchestratorStore.endDispatchSubmit();
     }
-    this.returnToLauncher({ draft: text, attachments, contextItems }, problem);
+    this.returnToLauncher({ draft: text, attachments, contextItems, turnId }, problem);
   }
 
   /** Hands a request that never reached Roger back to the launcher and says why. */
   private returnToLauncher(
-    prompt: Pick<LauncherPrompt, 'draft' | 'attachments' | 'contextItems'>,
+    prompt: Pick<LauncherPrompt, 'draft' | 'attachments' | 'contextItems' | 'turnId'>,
     problem: string
   ) {
-    orchestratorStore.cancelPendingReplyTurn();
+    orchestratorStore.cancelPendingReplyTurn(prompt.turnId);
     orchestratorStore.lastLaunchEcho = null;
     this.addPendingAttachments(LAUNCHER_DRAFT_KEY, prompt.attachments.map(toComposerAttachment));
     this.pendingContextItemsByChat = restoreChatContextItems(
@@ -1115,16 +1129,13 @@ class AppStore {
     this.launcherRequest = request;
   }
 
-  /**
-   * Sends straight into the single Orchestrator intake session (queues if already streaming).
-   * `draft` is what goes back in the launcher when `text` wraps what the user typed.
-   */
+  /** Sends straight into the single Orchestrator intake session (queues if already streaming). */
   async sendOrchestratorPrompt(
     text: string,
     projectId?: string | null,
     attachments: Attachment[] = [],
     contextItems: AttachedContextItem[] = [],
-    draft = text
+    turnId: string | null = null
   ): Promise<boolean> {
     const trimmed = text.trim();
     if (!trimmed && attachments.length === 0 && contextItems.length === 0) return false;
@@ -1134,9 +1145,10 @@ class AppStore {
     const project = this.projects.find((p) => p.id === projectId);
     this.sendToChat(chat, {
       content: withTargetProject(trimmed, project),
-      draft,
+      draft: text,
       attachments,
-      contextItems
+      contextItems,
+      turnId
     });
     return true;
   }
@@ -1156,6 +1168,11 @@ class AppStore {
 
   private handleOrchestratorEvent(payload: OrchestratorEventPayload) {
     orchestratorStore.handleEvent(payload);
+    if (payload.kind === 'wakeup_status') {
+      const chatId = orchestratorStore.chat?.id;
+      if (chatId) this.notifyChatFinished(chatId, payload.text);
+      return;
+    }
     if (
       payload.kind === 'task_completed' ||
       payload.kind === 'task_failed' ||
@@ -1243,6 +1260,7 @@ class AppStore {
         {
           onUserMessage: (msg) => {
             userMessageConfirmed = true;
+            if (prompt.turnId) orchestratorStore.bindReplyTurn(prompt.turnId, msg.id);
             this.messages = reconcileOptimisticUserMessage(this.messages, pendingId, msg);
           },
           onChatUpdated: (updated) => {
@@ -1266,6 +1284,7 @@ class AppStore {
           onDone: (assistantMsg) => {
             this.flushPendingDeltas(chatId);
             if (assistantMsg) this.appendLauncherMessage(assistantMsg);
+            if (prompt.turnId) orchestratorStore.finishReplyTurn(prompt.turnId, this.messages);
             this.notifyChatFinished(chatId, assistantMsg?.content);
           },
           onError: (err) => {
@@ -1293,8 +1312,12 @@ class AppStore {
         this.activeStreams = endChatStream(this.activeStreams, chatId);
       }
       this.refreshUsageForAgent(chat.agent_id);
+      // why: without its saved id no reply can ever be matched to this question.
+      if (!userMessageConfirmed) orchestratorStore.cancelPendingReplyTurn(prompt.turnId);
       // A stopped reply is saved as far as it got.
-      if (abort.signal.aborted) await this.refreshLauncherMessages(chatId);
+      if (abort.signal.aborted && (await this.refreshLauncherMessages(chatId)) && prompt.turnId) {
+        orchestratorStore.finishReplyTurn(prompt.turnId, this.messages);
+      }
       if (isCurrentStream) this.drainNextQueuedMessage(chatId);
     }
   }
@@ -2120,7 +2143,8 @@ class AppStore {
               content: prompt.content,
               draft: withoutTargetProject(prompt.content),
               attachments: prompt.attachments,
-              contextItems: prompt.context_items
+              contextItems: prompt.context_items,
+              turnId: orchestratorStore.answeringReplyTurn?.id ?? null
             }
           : null,
         reason
@@ -2136,7 +2160,7 @@ class AppStore {
 
   /** Roger got the message but his reply failed. */
   private reportReplyFailure(prompt: LauncherPrompt | null, reason: string) {
-    orchestratorStore.cancelPendingReplyTurn();
+    orchestratorStore.cancelPendingReplyTurn(prompt ? prompt.turnId : undefined);
     orchestratorStore.lastLaunchEcho = null;
     this.showErrorToast(reason, {
       autoFix: false,

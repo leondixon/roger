@@ -42,7 +42,7 @@
     filterSlashSkills,
     matchSlashTrigger
   } from '../../slashSkills';
-  import { buildThreadContextItem } from '../../threadContext';
+  import { buildThreadContextItem, firstEchoLine } from '../../threadContext';
   import { store } from '../../stores/app.svelte';
   import { orchestratorStore } from '../../stores/orchestrator.svelte';
   import type { Attachment, LinearIssue, OrchTask, SkillInfo } from '../../types';
@@ -320,14 +320,7 @@
   const latestAssistantEcho = $derived.by((): string | null => {
     for (let i = orchMessages.length - 1; i >= 0; i--) {
       const m = orchMessages[i];
-      if (m.role === 'assistant' && !m.hidden && m.content.trim()) {
-        const firstLine = stripStatusRefs(m.content)
-          .trim()
-          .split(/\r?\n/)
-          .map((line) => line.replace(/^[#>*\-\s]+/, '').trim())
-          .find(Boolean);
-        return firstLine ? (firstLine.length > 120 ? `${firstLine.slice(0, 119)}…` : firstLine) : null;
-      }
+      if (m.role === 'assistant' && !m.hidden && m.content.trim()) return firstEchoLine(m.content);
     }
     return null;
   });

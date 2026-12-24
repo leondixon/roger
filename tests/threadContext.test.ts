@@ -7,6 +7,9 @@ import {
   extractThreadPreviewFromContextItem,
   formatThreadStatusLabel,
   reconcilePendingReplyTurn,
+  findTurnReply,
+  firstEchoLine,
+  hasDispatchToolCall,
   resolveThreadAccent,
   resolveThreadStatusTone,
   shouldPromoteReplyToDeckCard,
@@ -253,19 +256,30 @@ describe('Roger Reply Card promotion & reconciliation', () => {
     ).toBe(false);
   });
 
-  test('reconcilePendingReplyTurn creates card, appends follow-up in-card, and auto-clears on dispatch', () => {
-    const baseTurn: PendingLauncherReplyTurn = {
-      targetReplyCardId: null,
+  function pendingTurn(
+    userMessageId: string | null,
+    promptText: string,
+    targetReplyCardId: string | null = null
+  ): PendingLauncherReplyTurn {
+    return {
+      id: `turn-${userMessageId}`,
+      userMessageId,
+      targetReplyCardId,
       submittedAtMs: Date.now(),
-      promptText: 'What models are configured?',
+      promptText,
       attachedThreads: [],
-      baselineAssistantMessageId: 'm0',
-      baselineTaskIds: ['otask_1'],
-      baselineRunningTaskIds: ['otask_1'],
-      dispatchedTaskIds: [],
       publishedArtifactIds: []
     };
+  }
 
+  const toolCall = (title: string, kind = 'other', status = 'completed') => ({
+    id: 'tc1',
+    title,
+    kind,
+    status
+  });
+
+  test('reconcilePendingReplyTurn creates card, appends follow-up in-card, and auto-clears on dispatch', () => {
     const msgs: ChatMessage[] = [
       makeMessage('m0', 'assistant', 'Old echo'),
       makeMessage('m1', 'user', 'What models are configured?'),
@@ -280,10 +294,8 @@ describe('Roger Reply Card promotion & reconciliation', () => {
     ];
 
     const created = reconcilePendingReplyTurn({
-      pendingTurn: baseTurn,
-      messages: msgs,
-      currentTaskIds: ['otask_1'],
-      streaming: false
+      pendingTurn: pendingTurn('m1', 'What models are configured?'),
+      messages: msgs
     });
     expect(created.kind).toBe('create_card');
     if (created.kind !== 'create_card') return;
@@ -291,27 +303,13 @@ describe('Roger Reply Card promotion & reconciliation', () => {
     expect(created.card.model).toBe('gemini-4-helium-medium');
     expect(created.card.turns).toHaveLength(1);
 
-    // Replying inside the card with another Q&A appends in-place
-    const followupTurn: PendingLauncherReplyTurn = {
-      targetReplyCardId: created.card.id,
-      submittedAtMs: Date.now(),
-      promptText: 'What about sub-agent?',
-      attachedThreads: [],
-      baselineAssistantMessageId: 'm2',
-      baselineTaskIds: ['otask_1'],
-      baselineRunningTaskIds: ['otask_1'],
-      dispatchedTaskIds: [],
-      publishedArtifactIds: []
-    };
     const appended = reconcilePendingReplyTurn({
-      pendingTurn: followupTurn,
+      pendingTurn: pendingTurn('m3', 'What about sub-agent?', created.card.id),
       messages: [
         ...msgs,
         makeMessage('m3', 'user', 'What about sub-agent?'),
         makeMessage('m4', 'assistant', 'Sub-agent uses Gemini 4 Helium (High).')
-      ],
-      currentTaskIds: ['otask_1'],
-      streaming: false
+      ]
     });
     expect(appended.kind).toBe('append_turn');
     if (appended.kind === 'append_turn') {
@@ -319,59 +317,78 @@ describe('Roger Reply Card promotion & reconciliation', () => {
       expect(appended.entry.id).toBe('m4');
     }
 
-    // Replying inside the card and Roger spawns a new thread -> auto-clears the card
-    const actionTurn: PendingLauncherReplyTurn = {
-      targetReplyCardId: created.card.id,
-      submittedAtMs: Date.now(),
-      promptText: 'Go ahead and pull the next Linear issue',
-      attachedThreads: [],
-      baselineAssistantMessageId: 'm4',
-      baselineTaskIds: ['otask_1'],
-      baselineRunningTaskIds: ['otask_1'],
-      dispatchedTaskIds: ['otask_new']
-    };
     const cleared = reconcilePendingReplyTurn({
-      pendingTurn: actionTurn,
+      pendingTurn: pendingTurn('m5', 'Go ahead and pull the next Linear issue', created.card.id),
       messages: [
         ...msgs,
         makeMessage('m5', 'user', 'Go ahead and pull the next Linear issue'),
-        makeMessage('m6', 'assistant', 'Started thread: Pull next Linear issue.')
-      ],
-      currentTaskIds: ['otask_1', 'otask_new'],
-      streaming: false
+        {
+          ...makeMessage('m6', 'assistant', 'Started thread: Pull next Linear issue.'),
+          tool_calls: [toolCall('mcp__roger-orchestrator__task_spawn')]
+        }
+      ]
     });
-    expect(cleared).toEqual({
-      kind: 'auto_clear_card',
-      cardId: 'm2',
-      replyMessageId: 'm6'
-    });
+    expect(cleared).toEqual({ kind: 'auto_clear_card', cardId: 'm2', replyMessageId: 'm6' });
   });
 
-  test('reconcilePendingReplyTurn detects task_send via tool_calls to auto-clear Reply Card', () => {
-    const turn: PendingLauncherReplyTurn = {
-      targetReplyCardId: 'm2',
-      submittedAtMs: Date.now(),
-      promptText: 'Tell that thread to add unit tests too',
-      attachedThreads: [],
-      baselineAssistantMessageId: 'm2',
-      baselineTaskIds: ['otask_1'],
-      baselineRunningTaskIds: ['otask_1'],
-      dispatchedTaskIds: [],
-      publishedArtifactIds: []
-    };
+  test('findTurnReply takes the last answer before the next question and nothing else', () => {
+    const messages = [
+      makeMessage('u1', 'user', 'first'),
+      makeMessage('a1', 'assistant', 'Looking.'),
+      makeMessage('a2', 'assistant', 'First answer'),
+      makeMessage('a3', 'assistant', '  '),
+      makeMessage('u2', 'user', 'second'),
+      makeMessage('u3', 'user', 'third'),
+      makeMessage('a4', 'assistant', 'Third answer')
+    ];
 
-    const replyWithTaskSend: ChatMessage = {
-      ...makeMessage('m3', 'assistant', 'Sent follow-up to Fix WS race.'),
-      tool_calls: [{ id: 'tc1', title: 'task_send', kind: 'mcp', status: 'completed' }]
-    };
+    expect(findTurnReply(messages, 'u1')?.id).toBe('a2');
+    expect(findTurnReply(messages, 'u2')).toBeNull();
+    expect(findTurnReply(messages, 'u3')?.id).toBe('a4');
+    expect(findTurnReply(messages, 'missing')).toBeNull();
+    expect(findTurnReply(messages, null)).toBeNull();
+  });
 
-    const outcome = reconcilePendingReplyTurn({
-      pendingTurn: turn,
-      messages: [makeMessage('m2', 'assistant', 'Previous'), replyWithTaskSend],
-      currentTaskIds: ['otask_1'],
-      streaming: false
-    });
-    expect(outcome.kind).toBe('auto_clear_card');
+  test("an old hidden update's reply never answers a question", () => {
+    const messages = [
+      makeMessage('u1', 'user', 'What broke?'),
+      { ...makeMessage('wake', 'user', '[ORCHESTRATOR_EVENT_WAKEUP] done'), hidden: true },
+      makeMessage('a_wake', 'assistant', 'Thread finished.\nReady for review.')
+    ];
+
+    expect(
+      reconcilePendingReplyTurn({ pendingTurn: pendingTurn('u1', 'What broke?'), messages }).kind
+    ).toBe('waiting');
+    expect(
+      reconcilePendingReplyTurn({ pendingTurn: pendingTurn(null, 'What broke?'), messages }).kind
+    ).toBe('waiting');
+  });
+
+  test.each([
+    'task_send',
+    'MCP Tool task_spawn',
+    'MCP Tool task_spawn_subthreads',
+    'mcp__roger-orchestrator__task_spawn',
+    'mcp__roger-orchestrator__task_spawn_subthreads',
+    'mcp__roger-orchestrator__task_send'
+  ])('counts %s as starting or messaging a thread', (title) => {
+    expect(hasDispatchToolCall([toolCall(title)])).toBe(true);
+  });
+
+  test.each([
+    toolCall('MCP Tool task_spawn', 'other', 'failed'),
+    toolCall('mcp__roger-orchestrator__task_send', 'other', 'error'),
+    toolCall('File ../mcp/roger-orchestrator/task_send.json', 'read'),
+    toolCall('rg "task_spawn" src', 'execute'),
+    toolCall('mcp__roger-orchestrator__task_status')
+  ])('does not count $title ($status)', (call) => {
+    expect(hasDispatchToolCall([call])).toBe(false);
+  });
+
+  test('firstEchoLine trims markdown marks and caps the length', () => {
+    expect(firstEchoLine('\n## Deploy finished\nMore')).toBe('Deploy finished');
+    expect(firstEchoLine('- ' + 'x'.repeat(200))).toHaveLength(120);
+    expect(firstEchoLine('  \n')).toBeNull();
   });
 
   test('buildReplyCardFollowupPrompt includes prior Q&A context and routing instruction', () => {
