@@ -170,6 +170,34 @@ impl TierFallbackProfile {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelPreset {
+    pub id: String,
+    pub name: String,
+    pub dispatcher: TierModelChoice,
+    pub main: TierModelChoice,
+    pub build: TierModelChoice,
+    pub sub: TierModelChoice,
+}
+
+impl ModelPreset {
+    pub fn normalized(self) -> Option<Self> {
+        let id = self.id.trim().to_string();
+        let name = self.name.trim().to_string();
+        if id.is_empty() || name.is_empty() {
+            return None;
+        }
+        Some(Self {
+            id,
+            name,
+            dispatcher: self.dispatcher.normalized()?,
+            main: self.main.normalized()?,
+            build: self.build.normalized()?,
+            sub: self.sub.normalized()?,
+        })
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppSettings {
     #[serde(default = "default_user_name")]
@@ -244,6 +272,8 @@ pub struct AppSettings {
     pub fallback_on_claude_limit: TierFallbackProfile,
     #[serde(default)]
     pub fallback_on_antigravity_limit: TierFallbackProfile,
+    #[serde(default)]
+    pub model_presets: Vec<ModelPreset>,
 }
 
 fn default_auto_switch_on_provider_limit() -> bool {
@@ -292,6 +322,7 @@ impl Default for AppSettings {
             auto_switch_on_provider_limit: default_auto_switch_on_provider_limit(),
             fallback_on_claude_limit: TierFallbackProfile::default(),
             fallback_on_antigravity_limit: TierFallbackProfile::default(),
+            model_presets: Vec::new(),
         }
     }
 }
@@ -333,6 +364,7 @@ pub struct PatchSettingsReq {
     pub auto_switch_on_provider_limit: Option<bool>,
     pub fallback_on_claude_limit: Option<TierFallbackProfile>,
     pub fallback_on_antigravity_limit: Option<TierFallbackProfile>,
+    pub model_presets: Option<Vec<ModelPreset>>,
 }
 
 // ============================================================================

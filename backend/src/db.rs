@@ -1769,6 +1769,14 @@ impl Database {
         if let Some(v) = req.fallback_on_antigravity_limit {
             s.fallback_on_antigravity_limit = v.normalized();
         }
+        if let Some(v) = req.model_presets {
+            let mut seen = std::collections::HashSet::new();
+            s.model_presets = v
+                .into_iter()
+                .filter_map(ModelPreset::normalized)
+                .filter(|preset| seen.insert(preset.id.clone()))
+                .collect();
+        }
         self.save_settings(&s)?;
         Ok(s)
     }
@@ -2132,6 +2140,109 @@ mod tests {
         assert_eq!(saved.len(), 2);
         assert_eq!(saved.get("claude:opus").map(String::as_str), Some("haiku-low"));
         assert_eq!(saved.get("agy:neon").map(String::as_str), Some("sonnet-high"));
+    }
+
+    #[test]
+    fn test_patch_settings_round_trips_model_presets() {
+        let db = Database::open_in_memory().unwrap();
+        assert!(db.get_settings().unwrap().model_presets.is_empty());
+
+        let choice = |agent: &str, model: &str| TierModelChoice {
+            agent: agent.to_string(),
+            model: model.to_string(),
+        };
+        let presets = vec![
+            ModelPreset {
+                id: " preset-a ".to_string(),
+                name: " Fast ".to_string(),
+                dispatcher: choice(" antigravity ", " flash "),
+                main: choice("claude", " sonnet "),
+                build: choice(" antigravity ", "flash-lite"),
+                sub: choice("claude", " haiku "),
+            },
+            ModelPreset {
+                id: "   ".to_string(),
+                name: "Empty ID".to_string(),
+                dispatcher: choice("claude", "opus"),
+                main: choice("claude", "opus"),
+                build: choice("claude", "opus"),
+                sub: choice("claude", "opus"),
+            },
+            ModelPreset {
+                id: "empty-name".to_string(),
+                name: "  ".to_string(),
+                dispatcher: choice("claude", "opus"),
+                main: choice("claude", "opus"),
+                build: choice("claude", "opus"),
+                sub: choice("claude", "opus"),
+            },
+            ModelPreset {
+                id: "empty-agent".to_string(),
+                name: "Bad Agent".to_string(),
+                dispatcher: choice("  ", "opus"),
+                main: choice("claude", "opus"),
+                build: choice("claude", "opus"),
+                sub: choice("claude", "opus"),
+            },
+            ModelPreset {
+                id: "empty-model".to_string(),
+                name: "Bad Model".to_string(),
+                dispatcher: choice("claude", "opus"),
+                main: choice("claude", "  "),
+                build: choice("claude", "opus"),
+                sub: choice("claude", "opus"),
+            },
+            ModelPreset {
+                id: "preset-a".to_string(),
+                name: "Duplicate Should Be Dropped".to_string(),
+                dispatcher: choice("claude", "opus"),
+                main: choice("claude", "opus"),
+                build: choice("claude", "opus"),
+                sub: choice("claude", "opus"),
+            },
+            ModelPreset {
+                id: "preset-b".to_string(),
+                name: "Deep".to_string(),
+                dispatcher: choice("claude", "sonnet"),
+                main: choice("claude", "opus"),
+                build: choice("antigravity", "pro"),
+                sub: choice("claude", "sonnet"),
+            },
+        ];
+
+        db.patch_settings(PatchSettingsReq {
+            model_presets: Some(presets),
+            ..Default::default()
+        })
+        .unwrap();
+        db.patch_settings(PatchSettingsReq {
+            theme: Some("dark".into()),
+            ..Default::default()
+        })
+        .unwrap();
+
+        let saved = db.get_settings().unwrap().model_presets;
+        assert_eq!(
+            saved,
+            vec![
+                ModelPreset {
+                    id: "preset-a".to_string(),
+                    name: "Fast".to_string(),
+                    dispatcher: choice("antigravity", "flash"),
+                    main: choice("claude", "sonnet"),
+                    build: choice("antigravity", "flash-lite"),
+                    sub: choice("claude", "haiku"),
+                },
+                ModelPreset {
+                    id: "preset-b".to_string(),
+                    name: "Deep".to_string(),
+                    dispatcher: choice("claude", "sonnet"),
+                    main: choice("claude", "opus"),
+                    build: choice("antigravity", "pro"),
+                    sub: choice("claude", "sonnet"),
+                },
+            ]
+        );
     }
 
     #[test]

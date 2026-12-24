@@ -228,4 +228,150 @@ describe('Models button', () => {
     });
     await unmount(modal);
   });
+
+  test('applies built-in presets and creates, updates, and deletes custom presets', async () => {
+    const { api, store, mount, unmount, SetupModal } = app;
+    const patches: Record<string, unknown>[] = [];
+    api.getSetupStatus = async () => ({ ...status, engines: [...status.engines, gemini] });
+    api.patchSettings = async (patch) => {
+      patches.push(patch);
+      store.settings = { ...store.settings, ...patch };
+      return store.settings;
+    };
+    store.settings = {
+      ...store.settings,
+      orchestration_dispatcher_agent: 'claude',
+      orchestration_dispatcher_model: 'sonnet-low',
+      orchestration_main_agent: 'claude',
+      orchestration_main_model: 'opus-high',
+      orchestration_build_agent: 'claude',
+      orchestration_build_model: 'opus-orchestrator-high',
+      orchestration_sub_agent: 'claude',
+      orchestration_sub_model: 'sonnet-medium',
+      orchestration_build_writers: {},
+      model_presets: []
+    };
+    store.setupStatus = null;
+    await store.refreshSetupStatus();
+    store.openSetup('models');
+    const modal = mount(SetupModal, { target: document.body });
+    await settle();
+
+    const presetTrigger = () =>
+      document.querySelector<HTMLButtonElement>('#setup-preset-trigger')!;
+    const presetPopover = () => document.querySelector<HTMLElement>('#setup-preset-popover');
+    const triggerText = (menu: string) =>
+      document.querySelector<HTMLButtonElement>(`#setup-${menu}-trigger`)?.textContent?.trim();
+    const choose = async (menu: string, option: string) => {
+      document.querySelector<HTMLButtonElement>(`#setup-${menu}-trigger`)!.click();
+      await settle();
+      Array.from(document.querySelectorAll<HTMLElement>(`#setup-${menu}-list [role="option"]`))
+        .find((el) => el.querySelector('.menu-option-name')!.textContent === option)!
+        .click();
+      await settle();
+    };
+    const openPresets = async () => {
+      presetTrigger().click();
+      await settle();
+      return presetPopover()!;
+    };
+    const popoverButton = (name: string) =>
+      Array.from(presetPopover()!.querySelectorAll<HTMLButtonElement>('button')).find(
+        (b) => b.textContent?.trim() === name
+      );
+
+    expect(presetTrigger()).not.toBeNull();
+    let popover = await openPresets();
+    const optionNames = Array.from(popover.querySelectorAll('.preset-option-name')).map((el) =>
+      el.textContent?.trim()
+    );
+    expect(optionNames).toEqual(['Claude', 'Gemini', 'Hybrid']);
+
+    popover
+      .querySelectorAll<HTMLButtonElement>('.preset-option')[2]
+      .click();
+    await settle();
+
+    expect(presetTrigger().textContent?.trim()).toBe('Hybrid');
+    expect(triggerText('dispatcher-model')).toBe('Gemini 4 Helium');
+    expect(triggerText('main-model')).toBe('Claude Opus 5.6');
+    expect(triggerText('main-effort')).toBe('Medium');
+    expect(triggerText('build-model')).toBe('Orchestrator (Neon)');
+    expect(triggerText('sub-model')).toBe('Gemini 4 Helium');
+
+    await choose('dispatcher-model', 'Claude Sonnet 5.6');
+    expect(presetTrigger().textContent?.trim()).toBe('Custom');
+
+    popover = await openPresets();
+    popoverButton('Create preset…')!.click();
+    await settle();
+    const nameInput = popover.querySelector<HTMLInputElement>('input[aria-label="Preset name"]')!;
+    nameInput.value = 'My Fast Setup';
+    nameInput.dispatchEvent(new Event('input', { bubbles: true }));
+    await settle();
+    popover.querySelector<HTMLButtonElement>('button[type="submit"]')!.click();
+    await settle();
+
+    expect(patches).toHaveLength(1);
+    const createdPresets = patches[0].model_presets as Array<Record<string, any>>;
+    expect(createdPresets).toHaveLength(1);
+    expect(createdPresets[0]).toMatchObject({
+      name: 'My Fast Setup',
+      dispatcher: { agent: 'claude' },
+      main: { agent: 'claude' },
+      build: { agent: 'agy', model: 'gemini-pro-orchestrator-neon' },
+      sub: { agent: 'agy' }
+    });
+    const createdId = createdPresets[0].id;
+    expect(presetTrigger().textContent?.trim()).toBe('My Fast Setup');
+
+    await choose('sub-model', 'Claude Haiku 5.5');
+    expect(presetTrigger().textContent?.replace(/\s+/g, ' ').trim()).toBe('My Fast Setup modified');
+
+    popover = await openPresets();
+    popoverButton('Update "My Fast Setup"')!.click();
+    await settle();
+
+    expect(patches).toHaveLength(2);
+    const updatedPresets = patches[1].model_presets as Array<Record<string, any>>;
+    expect(updatedPresets).toHaveLength(1);
+    expect(updatedPresets[0]).toMatchObject({
+      id: createdId,
+      name: 'My Fast Setup',
+      sub: { agent: 'claude' }
+    });
+    expect(updatedPresets[0].sub.model).toMatch(/haiku/i);
+    expect(presetTrigger().textContent?.trim()).toBe('My Fast Setup');
+
+    popover = await openPresets();
+    popover
+      .querySelector<HTMLButtonElement>('button[aria-label="Delete preset My Fast Setup"]')!
+      .click();
+    await settle();
+    expect(popover.textContent).toContain('Delete "My Fast Setup"?');
+    popoverButton('Delete')!.click();
+    await settle();
+
+    expect(patches).toHaveLength(3);
+    expect(patches[2].model_presets).toEqual([]);
+    expect(presetTrigger().textContent?.trim()).toBe('Custom');
+
+    const modalSave = Array.from(document.querySelectorAll<HTMLButtonElement>('button')).find(
+      (b) => b.textContent?.trim() === 'Save' && !presetPopover()?.contains(b)
+    )!;
+    modalSave.click();
+    await settle();
+
+    expect(patches).toHaveLength(4);
+    expect(patches[3]).toMatchObject({
+      orchestration_dispatcher_agent: 'claude',
+      orchestration_main_agent: 'claude',
+      orchestration_build_agent: 'agy',
+      orchestration_build_model: 'gemini-pro-orchestrator-neon',
+      orchestration_sub_agent: 'claude'
+    });
+    expect(String(patches[3].orchestration_sub_model)).toMatch(/haiku/i);
+
+    await unmount(modal);
+  });
 });

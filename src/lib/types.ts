@@ -732,6 +732,15 @@ export interface TierChoice {
   model: string;
 }
 
+export interface ModelPreset {
+  id: string;
+  name: string;
+  dispatcher: TierChoice;
+  main: TierChoice;
+  build: TierChoice;
+  sub: TierChoice;
+}
+
 export type TierFallbackProfile = Partial<Record<TierId, TierChoice | null>>;
 
 export interface ProviderLimitState {
@@ -784,6 +793,7 @@ export interface AppSettings {
   orchestration_build_agent: string;
   orchestration_build_model: string;
   orchestration_build_writers?: Record<string, string>;
+  model_presets?: ModelPreset[];
   orchestration_sub_agent: string;
   orchestration_sub_model: string;
   auto_switch_on_provider_limit: boolean;

@@ -194,6 +194,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   orchestration_build_agent: 'claude',
   orchestration_build_model: 'opus-orchestrator-high',
   orchestration_build_writers: {},
+  model_presets: [],
   orchestration_sub_agent: 'claude',
   orchestration_sub_model: 'sonnet-medium',
   auto_switch_on_provider_limit: true,
