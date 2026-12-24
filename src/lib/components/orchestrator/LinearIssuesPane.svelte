@@ -98,6 +98,7 @@
   const groups = $derived(groupLinearIssues(visibleIssues));
   const loaded = $derived(linearPaneStore.loadedAt > 0);
   const error = $derived(linearPaneStore.error);
+  const errorDetail = $derived(error?.code === 'upstream' ? error.message : null);
   const loading = $derived(linearPaneStore.loading);
   const assignee = $derived(linearPaneStore.assignee);
   const age = $derived(formatLinearAge(linearPaneStore.loadedAt, nowMs));
@@ -203,7 +204,7 @@
   <div class="lin-msg">
     <strong>{title}</strong>
     {#if detail}
-      <span>{detail}</span>
+      <span class="lin-detail" title={detail}>{detail}</span>
     {/if}
     {#if action && onAction}
       <div class="lin-msg-action">
@@ -295,8 +296,13 @@
 
     {#if loaded && error}
       <p class="lin-notice" role="status">
-        {error.code === 'rate_limited' ? 'Linear rate limit reached.' : 'Couldn’t reach Linear.'}
+        {error.code === 'rate_limited'
+          ? 'Linear rate limit reached.'
+          : 'Couldn’t refresh Linear issues.'}
         Showing issues from {age}.
+        {#if errorDetail}
+          <span class="lin-detail" title={errorDetail}>{errorDetail}</span>
+        {/if}
       </p>
     {/if}
 
@@ -312,8 +318,10 @@
         {@render message('Linear rejected the API key', null, 'Settings', onOpenSettings)}
       {:else if !loaded && error}
         {@render message(
-          error.code === 'rate_limited' ? 'Linear rate limit reached' : 'Couldn’t reach Linear',
-          null,
+          error.code === 'rate_limited'
+            ? 'Linear rate limit reached'
+            : 'Couldn’t load Linear issues',
+          errorDetail,
           'Retry',
           refreshNow
         )}
@@ -690,6 +698,20 @@
     margin-bottom: 3px;
     color: var(--text-primary);
     font-weight: 500;
+  }
+
+  .lin-detail {
+    display: -webkit-box;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 5;
+    line-clamp: 5;
+  }
+
+  .lin-notice .lin-detail {
+    margin-top: 2px;
+    color: var(--text-muted);
   }
 
   .lin-msg-action {
