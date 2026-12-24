@@ -84,7 +84,8 @@ const claudeChoices: TierChoices = {
   main: { agent: 'claude', model: 'opus-medium' },
   build: { agent: 'claude', model: 'opus-orchestrator-medium' },
   sub: { agent: 'claude', model: 'sonnet-medium' },
-  chat: { agent: 'claude', model: 'sonnet-medium' }
+  chat: { agent: 'claude', model: 'sonnet-medium' },
+  modeling_3d: { agent: 'claude', model: 'opus-medium' }
 };
 
 const geminiChoices: TierChoices = {
@@ -92,7 +93,8 @@ const geminiChoices: TierChoices = {
   main: { agent: 'agy', model: 'neon-high' },
   build: { agent: 'agy', model: 'gemini-pro-orchestrator-neon' },
   sub: { agent: 'agy', model: 'helium-high' },
-  chat: { agent: 'agy', model: 'helium-high' }
+  chat: { agent: 'agy', model: 'helium-high' },
+  modeling_3d: { agent: 'agy', model: 'neon-high' }
 };
 
 const hybridChoices: TierChoices = {
@@ -100,7 +102,8 @@ const hybridChoices: TierChoices = {
   main: { agent: 'claude', model: 'opus-medium' },
   build: { agent: 'agy', model: 'gemini-pro-orchestrator-neon' },
   sub: { agent: 'agy', model: 'helium-high' },
-  chat: { agent: 'agy', model: 'helium-high' }
+  chat: { agent: 'agy', model: 'helium-high' },
+  modeling_3d: { agent: 'claude', model: 'opus-medium' }
 };
 
 describe('builtinModelPresets', () => {
@@ -122,7 +125,8 @@ describe('builtinModelPresets', () => {
       main: { agent: 'agy', model: 'gemini-neon-high' },
       build: { agent: 'agy', model: 'gemini-pro-orchestrator-neon' },
       sub: { agent: 'agy', model: 'gemini-helium-high' },
-      chat: { agent: 'agy', model: 'gemini-helium-high' }
+      chat: { agent: 'agy', model: 'gemini-helium-high' },
+      modeling_3d: { agent: 'agy', model: 'gemini-neon-high' }
     });
     expect(presets[0].summary).toBe('Neon · Helium');
   });
@@ -136,7 +140,8 @@ describe('builtinModelPresets', () => {
       main: { agent: 'claude', model: 'opus-medium' },
       build: { agent: 'agy', model: 'gemini-pro-orchestrator-neon' },
       sub: { agent: 'agy', model: 'gemini-helium-high' },
-      chat: { agent: 'agy', model: 'gemini-helium-high' }
+      chat: { agent: 'agy', model: 'gemini-helium-high' },
+      modeling_3d: { agent: 'claude', model: 'opus-medium' }
     });
     expect(presets[2].summary).toBe('Opus · Orchestrator (Neon) · Helium');
   });
@@ -182,7 +187,8 @@ describe('choicesMatch and findMatchingPreset', () => {
       main: { agent: 'CLAUDE-CLI', model: 'Opus-Medium' },
       build: { agent: 'claude-cli', model: 'ORCHESTRATOR:Opus-Medium+Sonnet-High' },
       sub: { agent: 'claude-cli', model: 'sonnet-medium' },
-      chat: { agent: 'claude-cli', model: 'Sonnet-Medium' }
+      chat: { agent: 'claude-cli', model: 'Sonnet-Medium' },
+      modeling_3d: { agent: 'CLAUDE-CLI', model: 'Opus-Medium' }
     };
     expect(choicesMatch(claudeChoices, normalized)).toBe(true);
   });
@@ -197,13 +203,17 @@ describe('choicesMatch and findMatchingPreset', () => {
 
   test('respects preferredId when multiple presets share identical choices', () => {
     const builtins = builtinModelPresets([claude, agy]);
-    const duplicate = customModelPresets([
-      {
-        id: 'preset_dup12345',
-        name: 'My Claude Copy',
-        ...claudeChoices
-      }
-    ], claudeChoices.chat);
+    const duplicate = customModelPresets(
+      [
+        {
+          id: 'preset_dup12345',
+          name: 'My Claude Copy',
+          ...claudeChoices
+        }
+      ],
+      claudeChoices.chat,
+      claudeChoices.modeling_3d
+    );
     const all = [...builtins, ...duplicate];
 
     expect(findMatchingPreset(claudeChoices, all)?.id).toBe('builtin:claude');
@@ -230,7 +240,8 @@ describe('summarizePresetChoices', () => {
       main: { agent: 'claude', model: 'opus-xhigh' },
       build: { agent: 'claude', model: 'orchestrator:opus-high+helium-high' },
       sub: { agent: 'agy', model: 'gemini-4-neon-max' },
-      chat: { agent: 'claude', model: 'haiku-low' }
+      chat: { agent: 'claude', model: 'haiku-low' },
+      modeling_3d: { agent: 'claude', model: 'opus-medium' }
     };
     expect(summarizePresetChoices(custom, providerModels(true, true))).toBe(
       'Opus · Helium · Haiku · Neon'
@@ -241,7 +252,11 @@ describe('summarizePresetChoices', () => {
     const valid: ModelPreset = { id: 'preset_valid123', name: 'Valid', ...hybridChoices };
     const invalid = { id: '', name: 'Broken', ...hybridChoices } as ModelPreset;
     const missingTier = { id: 'preset_bad', name: 'Bad', main: hybridChoices.main } as ModelPreset;
-    const resolved = customModelPresets([valid, invalid, missingTier], claudeChoices.chat);
+    const resolved = customModelPresets(
+      [valid, invalid, missingTier],
+      claudeChoices.chat,
+      claudeChoices.modeling_3d
+    );
     expect(resolved).toHaveLength(1);
     expect(resolved[0]).toMatchObject({
       id: 'preset_valid123',
@@ -257,9 +272,25 @@ describe('presets saved before the Chat tier', () => {
     const { chat: _chat, ...older } = hybridChoices;
     const [resolved] = customModelPresets(
       [{ id: 'preset_older123', name: 'Older', ...older }],
-      claudeChoices.chat
+      claudeChoices.chat,
+      geminiChoices.modeling_3d
     );
     expect(resolved.choices).toEqual({ ...hybridChoices, chat: claudeChoices.chat });
+  });
+});
+
+describe('presets saved before the 3D modeling tier', () => {
+  test('keep the current 3D modeling choice', () => {
+    const { modeling_3d: _modeling3d, ...older } = hybridChoices;
+    const [resolved] = customModelPresets(
+      [{ id: 'preset_legacy3d', name: 'Legacy', ...older }],
+      claudeChoices.chat,
+      geminiChoices.modeling_3d
+    );
+    expect(resolved.choices).toEqual({
+      ...hybridChoices,
+      modeling_3d: geminiChoices.modeling_3d
+    });
   });
 });
 
@@ -306,7 +337,7 @@ describe('custom preset CRUD and settings patch', () => {
     expect(deleteCustomPreset(initial, 'preset_missing')).toEqual(initial);
   });
 
-  test('presetSettingsPatch sets all five tiers and updates orchestration_build_writers', () => {
+  test('presetSettingsPatch sets all six tiers and updates orchestration_build_writers', () => {
     const catalog = engineCatalog([claude, agy]);
     const patch = presetSettingsPatch(
       {
@@ -327,6 +358,8 @@ describe('custom preset CRUD and settings patch', () => {
       orchestration_sub_model: 'sonnet-medium',
       orchestration_chat_agent: 'claude',
       orchestration_chat_model: 'sonnet-medium',
+      orchestration_modeling_3d_agent: 'claude',
+      orchestration_modeling_3d_model: 'opus-medium',
       orchestration_build_writers: {
         'agy:neon': 'built-in',
         'claude:opus': 'helium-high'

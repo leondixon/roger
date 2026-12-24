@@ -157,6 +157,12 @@
       description: 'Answers Slack questions and writes messages and announcements for people to read. Launcher replies use the dispatcher.',
       effortLabel: 'Chat effort',
       effortDescription: 'Reasoning depth for Slack questions and writing.'
+    },
+    modeling_3d: {
+      label: '3D modeling',
+      description: '3D assets, meshes, geometry, Blender, CAD and procedural 3D scenes.',
+      effortLabel: '3D modeling effort',
+      effortDescription: 'Reasoning depth for 3D modeling threads.'
     }
   };
 
@@ -253,7 +259,12 @@
     builtinModelPresets(store.setupStatus?.engines ?? null, store.providerModels)
   );
   const customPresets = $derived(
-    customModelPresets(store.settings.model_presets, savedTiers.chat, store.providerModels)
+    customModelPresets(
+      store.settings.model_presets,
+      savedTiers.chat,
+      savedTiers.modeling_3d,
+      store.providerModels
+    )
   );
 
   async function applyPreset(preset: ResolvedPreset) {
@@ -966,7 +977,7 @@
             <SettingRow
               label="Preset"
               labelId="orch-preset-label"
-              description="Switch all five model tiers at once, or save your current setup."
+              description="Switch all six model tiers at once, or save your current setup."
             >
               {#if savedField === 'orch-preset'}
                 <span class="saved-hint" role="status">Saved</span>
@@ -1080,7 +1091,11 @@
                     <span class="route-badge from" title={fromModel?.fullLabel || item.actual_model}>
                       {fromModel?.label || item.actual_model}
                       {#if item.actual_tier}
-                        ({item.actual_tier === 'orchestrator_neon' ? 'build' : item.actual_tier})
+                        ({item.actual_tier === 'orchestrator_neon'
+                          ? 'build'
+                          : item.actual_tier === 'modeling_3d'
+                            ? '3D'
+                            : item.actual_tier})
                       {/if}
                     </span>
                     <span class="route-arrow" aria-hidden="true">→</span>

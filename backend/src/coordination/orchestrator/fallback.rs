@@ -3,7 +3,9 @@ use super::bus::{
     DEFAULT_ORCHESTRATOR_AGENT, DEFAULT_ORCHESTRATOR_BUILD_AGENT, DEFAULT_ORCHESTRATOR_BUILD_MODEL,
     DEFAULT_ORCHESTRATOR_CHAT_AGENT, DEFAULT_ORCHESTRATOR_CHAT_MODEL,
     DEFAULT_ORCHESTRATOR_DISPATCHER_AGENT, DEFAULT_ORCHESTRATOR_DISPATCHER_MODEL,
-    DEFAULT_ORCHESTRATOR_MODEL, DEFAULT_ORCHESTRATOR_SUB_AGENT, DEFAULT_ORCHESTRATOR_SUB_MODEL,
+    DEFAULT_ORCHESTRATOR_MODEL, DEFAULT_ORCHESTRATOR_MODELING_3D_AGENT,
+    DEFAULT_ORCHESTRATOR_MODELING_3D_MODEL, DEFAULT_ORCHESTRATOR_SUB_AGENT,
+    DEFAULT_ORCHESTRATOR_SUB_MODEL,
 };
 use super::types::OrchTask;
 use crate::db::Database;
@@ -61,6 +63,7 @@ pub struct TierChoices {
     pub build: TierModelChoice,
     pub sub: TierModelChoice,
     pub chat: TierModelChoice,
+    pub modeling_3d: TierModelChoice,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -183,6 +186,12 @@ pub fn saved_choices(settings: &AppSettings) -> TierChoices {
             DEFAULT_ORCHESTRATOR_CHAT_AGENT,
             DEFAULT_ORCHESTRATOR_CHAT_MODEL,
         ),
+        modeling_3d: choice(
+            &settings.orchestration_modeling_3d_agent,
+            &settings.orchestration_modeling_3d_model,
+            DEFAULT_ORCHESTRATOR_MODELING_3D_AGENT,
+            DEFAULT_ORCHESTRATOR_MODELING_3D_MODEL,
+        ),
     }
 }
 
@@ -206,13 +215,14 @@ fn smart_defaults(engine: &FallbackEngine) -> TierChoices {
             .cloned()
             .unwrap_or_else(any_model)
     };
-    let [dispatcher, main, build, sub, chat] = match LimitProvider::from_agent(&engine.id) {
+    let [dispatcher, main, build, sub, chat, modeling_3d] = match LimitProvider::from_agent(&engine.id) {
         Some(LimitProvider::Claude) => [
             DEFAULT_ORCHESTRATOR_DISPATCHER_MODEL,
             DEFAULT_ORCHESTRATOR_MODEL,
             CLAUDE_FALLBACK_BUILD_MODEL,
             DEFAULT_ORCHESTRATOR_SUB_MODEL,
             DEFAULT_ORCHESTRATOR_SUB_MODEL,
+            DEFAULT_ORCHESTRATOR_MODELING_3D_MODEL,
         ]
         .map(str::to_string),
         Some(LimitProvider::Antigravity) => [
@@ -221,6 +231,7 @@ fn smart_defaults(engine: &FallbackEngine) -> TierChoices {
             engine.orchestrator_model.clone().unwrap_or_else(any_model),
             gemini("helium", "high"),
             gemini("helium", "high"),
+            gemini("neon", "high"),
         ],
         None => std::array::from_fn(|_| any_model()),
     }
@@ -234,6 +245,7 @@ fn smart_defaults(engine: &FallbackEngine) -> TierChoices {
         build,
         sub,
         chat,
+        modeling_3d,
     }
 }
 
@@ -286,6 +298,7 @@ pub fn profile_for(db: &Database, provider: LimitProvider) -> Option<TierChoices
         build: pick(overrides.build, defaults.build),
         sub: pick(overrides.sub, defaults.sub),
         chat: pick(overrides.chat, defaults.chat),
+        modeling_3d: pick(overrides.modeling_3d, defaults.modeling_3d),
     })
 }
 
@@ -305,6 +318,7 @@ fn exhausted_saved_provider(db: &Database) -> Option<LimitProvider> {
         saved.build,
         saved.sub,
         saved.chat,
+        saved.modeling_3d,
     ];
     exhausted.into_iter().find(|provider| {
         used.iter()
@@ -340,7 +354,8 @@ pub fn turn_target(
     let same = |c: &TierModelChoice| c.model.eq_ignore_ascii_case(model);
     let explicit_tier = normalize_routing_tier(model_tier).ok().flatten();
     let orchestrator = model.to_ascii_lowercase().contains("orchestrator");
-    let saved_build_model = same(&saved.build) && !same(&saved.main) && !same(&saved.sub);
+    let saved_build_model =
+        same(&saved.build) && !same(&saved.main) && !same(&saved.sub) && !same(&saved.modeling_3d);
     let tier = match explicit_tier {
         Some(tier) => Some(tier),
         None if orchestrator || saved_build_model => Some("orchestrator_neon".to_string()),
@@ -349,6 +364,7 @@ pub fn turn_target(
     let target = match tier.as_deref() {
         Some("sub") => profile.sub,
         Some("chat") => profile.chat,
+        Some("modeling_3d") => profile.modeling_3d,
         Some("orchestrator_neon") => {
             let mut build = profile.build;
             if !orchestrator {
@@ -396,7 +412,7 @@ pub fn primary_for_new_thread(
     active_fallback(db)?;
     let tiers = match normalize_routing_tier(model_tier).ok().flatten() {
         Some(tier) => vec![tier],
-        None => ["main", "sub", "orchestrator_neon", "chat"]
+        None => ["main", "sub", "orchestrator_neon", "chat", "modeling_3d"]
             .map(str::to_string)
             .to_vec(),
     };
@@ -408,6 +424,7 @@ pub fn primary_for_new_thread(
     let mut primary = match tier.as_str() {
         "sub" => saved.sub,
         "chat" => saved.chat,
+        "modeling_3d" => saved.modeling_3d,
         "orchestrator_neon" => saved.build,
         _ => saved.main,
     };

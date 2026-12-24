@@ -82,6 +82,8 @@ pub enum ServerEvent {
     ClaudeUsageUpdated(AntigravityUsageResponse),
     #[serde(rename = "provider_limits:updated")]
     ProviderLimitsUpdated(crate::coordination::orchestrator::fallback::ProviderLimitsStatus),
+    #[serde(rename = "settings:updated")]
+    SettingsUpdated(crate::models::AppSettings),
     #[serde(rename = "terminal:output")]
     TerminalOutput { id: String, data_b64: String },
     #[serde(rename = "terminal:exit")]

@@ -525,6 +525,10 @@
     cursor: not-allowed;
   }
 
+  .tier-card:last-child:nth-child(odd) {
+    grid-column: 1 / -1;
+  }
+
   .tier-name {
     display: flex;
     align-items: center;

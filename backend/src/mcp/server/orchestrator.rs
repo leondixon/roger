@@ -4,6 +4,8 @@ use crate::coordination::orchestrator::bus::{
     infer_model_tier_for_task, normalize_routing_tier, resolve_agent_for_model_switch,
     resolve_model_for_tier, resolve_tier_for_task_class, STAGE2_BUILD_ORCHESTRATOR_MODEL,
 };
+use crate::coordination::orchestrator::fallback;
+use crate::coordination::orchestrator::presets;
 use crate::coordination::orchestrator::routes::{
     capture_task_git_diff, discard_unstarted_task, read_safe_workspace_text,
     resolve_decision_with_attachments, SafeFileError,
@@ -26,14 +28,18 @@ use crate::coordination::orchestrator::types::{
     OrchTask, OrchTaskStatus,
 };
 use crate::db::Database;
+use crate::http::ws::ServerEvent;
 use crate::http::{AppState, AuthContext};
 use crate::mcp::server::protocol::{
     arg_bool, arg_required_str, arg_str, arg_str_raw, arg_usize, handle_mcp_http, ToolDef,
     ToolOutput,
 };
+use crate::models::{ModelPreset, PatchSettingsReq, TierFallbackProfile, TierModelChoice};
 use crate::runtime::acp_manager::is_orchestrator_session;
 use crate::runtime::build_team::BuildTeam;
+use crate::runtime::providers;
 use crate::workspace::git_diff;
+use uuid::Uuid;
 use axum::{
     body::Bytes,
     extract::{Extension, Query, State},
@@ -186,8 +192,8 @@ fn subthread_items_schema() -> Value {
                 "title": { "type": "string", "description": "Short name that tells this result apart from its siblings." },
                 "prompt": { "type": "string", "description": "Complete instructions for this sub-thread, including the context it needs." },
                 "goal": { "type": "string", "description": "Goal and success criteria (defaults to prompt)." },
-                "task_class": { "type": "string", "enum": ["query", "audit", "ops", "run", "spec", "complex_fix", "build"] },
-                "model_tier": { "type": "string", "enum": ["main", "sub", "orchestrator_neon", "chat"] },
+                "task_class": { "type": "string", "enum": ["query", "audit", "ops", "run", "spec", "complex_fix", "build", "3d"] },
+                "model_tier": { "type": "string", "enum": ["main", "sub", "orchestrator_neon", "chat", "modeling_3d"] },
                 "agent_id": { "type": "string" },
                 "model": { "type": "string" }
             },
@@ -223,6 +229,77 @@ pub fn orchestrator_tools() -> Vec<ToolDef> {
             }),
         ),
         ToolDef::new(
+            "models_get",
+            "Read configured model assignments across all orchestration tiers (dispatcher, main, build, sub, chat, modeling_3d), effective routing under provider limits, fallback overrides, presets, active preset match, and optionally cached available models.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "include_available": {
+                        "type": "boolean",
+                        "description": "Include cached available provider models and ready engines (default: true)."
+                    }
+                },
+                "additionalProperties": false
+            }),
+        ),
+        ToolDef::new(
+            "models_update",
+            "Update configured orchestration models immediately: apply a preset by id/name, override individual tier assignments, toggle auto_switch_on_provider_limit, or update fallback overrides.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "preset": {
+                        "type": "string",
+                        "description": "Built-in or custom preset id or name to apply (e.g. 'builtin:claude', 'Gemini', 'Hybrid')."
+                    },
+                    "tiers": {
+                        "type": "object",
+                        "description": "Per-tier model overrides. Keys: dispatcher, main, build, sub, chat, modeling_3d (aliases: 3d, 3d_modeling). Values: { model, agent? } or model string."
+                    },
+                    "auto_switch_on_provider_limit": {
+                        "type": "boolean",
+                        "description": "Automatically switch to the fallback profile when a provider hits its usage limit."
+                    },
+                    "fallback_on_claude_limit": {
+                        "type": "object",
+                        "description": "Partial update of tier overrides used when Claude hits its limit. Pass null for a tier to clear its override."
+                    },
+                    "fallback_on_antigravity_limit": {
+                        "type": "object",
+                        "description": "Partial update of tier overrides used when Antigravity hits its limit. Pass null for a tier to clear its override."
+                    }
+                },
+                "additionalProperties": false
+            }),
+        ),
+        ToolDef::new(
+            "models_preset_manage",
+            "Create, update, or delete custom model presets. Built-in presets cannot be mutated or deleted.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["create", "update", "delete"]
+                    },
+                    "name": {
+                        "type": "string",
+                        "description": "Preset name (required for create; used to look up or rename for update; used to look up for delete)."
+                    },
+                    "preset_id": {
+                        "type": "string",
+                        "description": "Custom preset id for update or delete."
+                    },
+                    "tiers": {
+                        "type": "object",
+                        "description": "Optional per-tier model overrides overlaid onto current choices (create) or existing preset choices (update)."
+                    }
+                },
+                "required": ["action"],
+                "additionalProperties": false
+            }),
+        ),
+        ToolDef::new(
             "task_spawn",
             "Spawn a new isolated Orchestrator task (otask_*). Every thread on a git repo runs in its own git worktree (unless the repo disabled worktrees); use_worktree=false is ignored. Do NOT use this to duplicate an existing thread — reuse it with task_send.",
             json!({
@@ -237,13 +314,13 @@ pub fn orchestrator_tools() -> Vec<ToolDef> {
                     "worktree_hint": { "type": "string", "description": "Optional slug hint for worktree branch/directory." },
                     "task_class": {
                         "type": "string",
-                        "enum": ["query", "audit", "ops", "run", "spec", "complex_fix", "build"],
-                        "description": "Semantic request classification used to pick the right model tier automatically when model_tier is omitted: 'query'/'audit'/'ops' -> 'sub' (fast model for Linear lookups, status checks, scouting, simple mechanical edits); 'spec'/'complex_fix'/'run' -> 'main' (deep reasoning for plans, architecture, tricky/stateful bugs, and direct user-approved operations needing permission-mode parity); 'build' -> 'orchestrator_neon' (well-specced direct implementation)."
+                        "enum": ["query", "audit", "ops", "run", "spec", "complex_fix", "build", "3d"],
+                        "description": "Semantic request classification used to pick the right model tier automatically when model_tier is omitted: 'query'/'audit'/'ops' -> 'sub' (fast model for Linear lookups, status checks, scouting, simple mechanical edits); 'spec'/'complex_fix'/'run' -> 'main' (deep reasoning for plans, architecture, tricky/stateful bugs, and direct user-approved operations needing permission-mode parity); 'build' -> 'orchestrator_neon' (well-specced direct implementation); '3d' -> 'modeling_3d' (3D modeling, meshes, geometry, Blender, CAD, procedural 3D assets, and 3D scenes)."
                     },
                     "model_tier": {
                         "type": "string",
-                        "enum": ["main", "sub", "orchestrator_neon", "chat"],
-                        "description": "Explicit model routing tier: 'sub' (fast model via orchestration_sub_model for queries, Linear lookups, scouting, audits, and simple ops), 'main' (Stage-1 specs/plans, architecture, and complex/stateful bug fixes via orchestration_main_model), 'orchestrator_neon' (well-specced build/implementation turns on the configured Build model, or Sonnet High when Build is set to Orchestrator (Opus), which only runs approved plans), or 'chat' (drafting answers to Slack questions and other human-facing writing via orchestration_chat_model; not for code, planning or research). Overrides task_class; overridden by explicit agent_id/model."
+                        "enum": ["main", "sub", "orchestrator_neon", "chat", "modeling_3d"],
+                        "description": "Explicit model routing tier: 'sub' (fast model via orchestration_sub_model for queries, Linear lookups, scouting, audits, and simple ops), 'main' (Stage-1 specs/plans, architecture, and complex/stateful bug fixes via orchestration_main_model), 'orchestrator_neon' (well-specced build/implementation turns on the configured Build model, or Sonnet High when Build is set to Orchestrator (Opus), which only runs approved plans), 'chat' (drafting answers to Slack questions and other human-facing writing via orchestration_chat_model; not for code, planning or research), or 'modeling_3d' (3D modeling, Blender, CAD, and procedural 3D assets via orchestration_modeling_3d_model). Overrides task_class; overridden by explicit agent_id/model."
                     },
                     "agent_id": { "type": "string", "description": "Optional agent ID override." },
                     "model": { "type": "string", "description": "Optional model override." },
@@ -269,7 +346,7 @@ pub fn orchestrator_tools() -> Vec<ToolDef> {
                     "title": { "type": "string", "description": "Title of the new parent thread." },
                     "goal": { "type": "string", "description": "What the parent thread does overall, including what happens after the user picks." },
                     "project_id": { "type": "string" },
-                    "task_class": { "type": "string", "enum": ["query", "audit", "ops", "run", "spec", "complex_fix", "build"] },
+                    "task_class": { "type": "string", "enum": ["query", "audit", "ops", "run", "spec", "complex_fix", "build", "3d"] },
                     "parent_task_id": { "type": "string", "description": "Existing thread to add the sub-threads to, instead of title, goal and project_id." },
                     "items": subthread_items_schema()
                 },
@@ -286,7 +363,7 @@ pub fn orchestrator_tools() -> Vec<ToolDef> {
                     "task_ids": { "type": "array", "items": { "type": "string" }, "minItems": 1, "maxItems": subthreads::MAX_SUBTHREADS },
                     "title": { "type": "string", "description": "Title of the new parent thread." },
                     "goal": { "type": "string", "description": "What the parent thread does after the user picks." },
-                    "task_class": { "type": "string", "enum": ["query", "audit", "ops", "run", "spec", "complex_fix", "build"] },
+                    "task_class": { "type": "string", "enum": ["query", "audit", "ops", "run", "spec", "complex_fix", "build", "3d"] },
                     "parent_task_id": { "type": "string" }
                 },
                 "required": ["task_ids"],
@@ -1256,6 +1333,511 @@ async fn execute_status_get(state: &AppState, args: &Value) -> ToolOutput {
     ToolOutput::ok_json(&json!({ "items": items }))
 }
 
+fn canonical_tier_key(raw: &str) -> Result<&'static str, String> {
+    match raw.trim().to_ascii_lowercase().replace('-', "_").as_str() {
+        "dispatcher" => Ok("dispatcher"),
+        "main" => Ok("main"),
+        "build" | "orchestrator_neon" => Ok("build"),
+        "sub" => Ok("sub"),
+        "chat" => Ok("chat"),
+        "modeling_3d" | "3d" | "3d_modeling" | "three_d" => Ok("modeling_3d"),
+        other => Err(format!(
+            "Unknown tier '{other}': expected dispatcher, main, build, sub, chat, or modeling_3d"
+        )),
+    }
+}
+
+fn tier_choice_mut<'a>(choices: &'a mut fallback::TierChoices, key: &str) -> &'a mut TierModelChoice {
+    match key {
+        "dispatcher" => &mut choices.dispatcher,
+        "main" => &mut choices.main,
+        "build" => &mut choices.build,
+        "sub" => &mut choices.sub,
+        "chat" => &mut choices.chat,
+        _ => &mut choices.modeling_3d,
+    }
+}
+
+fn fallback_slot_mut<'a>(
+    profile: &'a mut TierFallbackProfile,
+    key: &str,
+) -> &'a mut Option<TierModelChoice> {
+    match key {
+        "dispatcher" => &mut profile.dispatcher,
+        "main" => &mut profile.main,
+        "build" => &mut profile.build,
+        "sub" => &mut profile.sub,
+        "chat" => &mut profile.chat,
+        _ => &mut profile.modeling_3d,
+    }
+}
+
+fn parse_tier_choice(value: &Value, current_agent: &str) -> Result<TierModelChoice, String> {
+    match value {
+        Value::String(raw) => {
+            let model = raw.trim();
+            if model.is_empty() {
+                return Err("Model string cannot be empty".to_string());
+            }
+            let agent = resolve_agent_for_model_switch(current_agent, None, model);
+            Ok(TierModelChoice {
+                agent,
+                model: model.to_string(),
+            })
+        }
+        Value::Object(map) => {
+            let model = map
+                .get("model")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "Tier choice object requires a non-empty 'model' string".to_string())?;
+            let explicit_agent = map
+                .get("agent")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let agent = resolve_agent_for_model_switch(current_agent, explicit_agent, model);
+            Ok(TierModelChoice {
+                agent,
+                model: model.to_string(),
+            })
+        }
+        _ => Err("Tier choice must be a model string or { model, agent? } object".to_string()),
+    }
+}
+
+fn apply_tiers_override(choices: &mut fallback::TierChoices, value: &Value) -> Result<(), String> {
+    let map = value
+        .as_object()
+        .ok_or_else(|| "'tiers' must be an object".to_string())?;
+    for (raw_key, val) in map {
+        let key = canonical_tier_key(raw_key)?;
+        let slot = tier_choice_mut(choices, key);
+        let parsed = parse_tier_choice(val, &slot.agent)?;
+        *slot = parsed;
+    }
+    Ok(())
+}
+
+fn apply_fallback_override(
+    existing: &TierFallbackProfile,
+    value: &Value,
+    default_choices: &fallback::TierChoices,
+) -> Result<TierFallbackProfile, String> {
+    let map = value
+        .as_object()
+        .ok_or_else(|| "Fallback profile update must be an object".to_string())?;
+    let mut next = existing.clone();
+    for (raw_key, val) in map {
+        let key = canonical_tier_key(raw_key)?;
+        let fallback_agent = match key {
+            "dispatcher" => &default_choices.dispatcher.agent,
+            "main" => &default_choices.main.agent,
+            "build" => &default_choices.build.agent,
+            "sub" => &default_choices.sub.agent,
+            "chat" => &default_choices.chat.agent,
+            _ => &default_choices.modeling_3d.agent,
+        };
+        let slot = fallback_slot_mut(&mut next, key);
+        if val.is_null() {
+            *slot = None;
+        } else {
+            let current_agent = slot
+                .as_ref()
+                .map(|c| c.agent.as_str())
+                .unwrap_or(fallback_agent.as_str());
+            *slot = Some(parse_tier_choice(val, current_agent)?);
+        }
+    }
+    Ok(next.normalized())
+}
+
+fn generate_preset_id(existing: &[ModelPreset]) -> String {
+    let taken: HashSet<&str> = existing.iter().map(|p| p.id.as_str()).collect();
+    for _ in 0..64 {
+        let raw = Uuid::new_v4().simple().to_string();
+        let id = format!("preset_{}", &raw[..8]);
+        if !taken.contains(id.as_str()) {
+            return id;
+        }
+    }
+    format!("preset_{}", &Uuid::new_v4().simple().to_string()[..12])
+}
+
+async fn execute_models_get(state: &AppState, args: &Value) -> ToolOutput {
+    let include_available = arg_bool(args, "include_available").unwrap_or(true);
+    let settings = match state.db.get_settings() {
+        Ok(s) => s,
+        Err(e) => return ToolOutput::err(e),
+    };
+    let configured = fallback::saved_choices(&settings);
+    let limits = fallback::status(&state.db);
+    let presets = presets::all_presets(&state.db, &settings);
+    let active_preset_id = presets::find_matching_preset(&configured, &presets);
+
+    let mut payload = json!({
+        "configured": configured,
+        "build_writers": settings.orchestration_build_writers,
+        "effective": limits.effective,
+        "active_profile": limits.active_profile,
+        "auto_switch_on_provider_limit": settings.auto_switch_on_provider_limit,
+        "fallback_on_claude_limit": settings.fallback_on_claude_limit,
+        "fallback_on_antigravity_limit": settings.fallback_on_antigravity_limit,
+        "active_preset_id": active_preset_id,
+        "presets": presets,
+    });
+    if include_available {
+        let available_models = providers::fetch_all_integration_models(&settings, false).await;
+        let ready_engines = fallback::ready_engines(&state.db);
+        if let Some(obj) = payload.as_object_mut() {
+            obj.insert(
+                "available_models".to_string(),
+                serde_json::to_value(available_models).unwrap_or(Value::Null),
+            );
+            obj.insert(
+                "ready_engines".to_string(),
+                serde_json::to_value(ready_engines).unwrap_or(Value::Null),
+            );
+        }
+    }
+    ToolOutput::ok_json(&payload)
+}
+
+fn execute_models_update(state: &AppState, args: &Value) -> ToolOutput {
+    let preset_arg = arg_str(args, "preset");
+    let tiers_arg = args.get("tiers").filter(|v| !v.is_null());
+    let auto_switch_arg = arg_bool(args, "auto_switch_on_provider_limit");
+    let claude_fb_arg = args
+        .get("fallback_on_claude_limit")
+        .filter(|v| !v.is_null());
+    let agy_fb_arg = args
+        .get("fallback_on_antigravity_limit")
+        .filter(|v| !v.is_null());
+
+    if preset_arg.is_none()
+        && tiers_arg.is_none()
+        && auto_switch_arg.is_none()
+        && claude_fb_arg.is_none()
+        && agy_fb_arg.is_none()
+    {
+        return ToolOutput::err(
+            "Provide at least one field to update: preset, tiers, auto_switch_on_provider_limit, fallback_on_claude_limit, or fallback_on_antigravity_limit".to_string(),
+        );
+    }
+
+    let settings = match state.db.get_settings() {
+        Ok(s) => s,
+        Err(e) => return ToolOutput::err(e),
+    };
+    let before = fallback::saved_choices(&settings);
+    let mut next = before.clone();
+    let presets = presets::all_presets(&state.db, &settings);
+    let mut preset_applied: Option<String> = None;
+
+    if let Some(ref query) = preset_arg {
+        let Some(found) = presets::find_preset_by_id_or_name(&presets, query) else {
+            return ToolOutput::err(format!("Preset '{query}' not found"));
+        };
+        next = found.choices.clone();
+        preset_applied = Some(found.id.clone());
+    }
+
+    if let Some(tiers_val) = tiers_arg {
+        if let Err(e) = apply_tiers_override(&mut next, tiers_val) {
+            return ToolOutput::err(e);
+        }
+    }
+
+    let mut patch = PatchSettingsReq::default();
+    let mut changed = Vec::new();
+    for (tier, before_choice, after_choice) in [
+        ("dispatcher", &before.dispatcher, &next.dispatcher),
+        ("main", &before.main, &next.main),
+        ("build", &before.build, &next.build),
+        ("sub", &before.sub, &next.sub),
+        ("chat", &before.chat, &next.chat),
+        ("modeling_3d", &before.modeling_3d, &next.modeling_3d),
+    ] {
+        if before_choice != after_choice {
+            changed.push(json!({
+                "tier": tier,
+                "before": before_choice,
+                "after": after_choice,
+            }));
+            match tier {
+                "dispatcher" => {
+                    patch.orchestration_dispatcher_agent = Some(after_choice.agent.clone());
+                    patch.orchestration_dispatcher_model = Some(after_choice.model.clone());
+                }
+                "main" => {
+                    patch.orchestration_main_agent = Some(after_choice.agent.clone());
+                    patch.orchestration_main_model = Some(after_choice.model.clone());
+                }
+                "build" => {
+                    patch.orchestration_build_agent = Some(after_choice.agent.clone());
+                    patch.orchestration_build_model = Some(after_choice.model.clone());
+                }
+                "sub" => {
+                    patch.orchestration_sub_agent = Some(after_choice.agent.clone());
+                    patch.orchestration_sub_model = Some(after_choice.model.clone());
+                }
+                "chat" => {
+                    patch.orchestration_chat_agent = Some(after_choice.agent.clone());
+                    patch.orchestration_chat_model = Some(after_choice.model.clone());
+                }
+                _ => {
+                    patch.orchestration_modeling_3d_agent = Some(after_choice.agent.clone());
+                    patch.orchestration_modeling_3d_model = Some(after_choice.model.clone());
+                }
+            }
+        }
+    }
+
+    if let Some(enabled) = auto_switch_arg {
+        patch.auto_switch_on_provider_limit = Some(enabled);
+    }
+    if let Some(val) = claude_fb_arg {
+        match apply_fallback_override(&settings.fallback_on_claude_limit, val, &next) {
+            Ok(profile) => patch.fallback_on_claude_limit = Some(profile),
+            Err(e) => return ToolOutput::err(e),
+        }
+    }
+    if let Some(val) = agy_fb_arg {
+        match apply_fallback_override(&settings.fallback_on_antigravity_limit, val, &next) {
+            Ok(profile) => patch.fallback_on_antigravity_limit = Some(profile),
+            Err(e) => return ToolOutput::err(e),
+        }
+    }
+
+    let updated = match state.db.patch_settings(patch) {
+        Ok(s) => s,
+        Err(e) => return ToolOutput::err(e),
+    };
+    fallback::refresh_routing(state);
+    state
+        .events
+        .publish(ServerEvent::SettingsUpdated(updated.clone()));
+
+    let configured = fallback::saved_choices(&updated);
+    let limits = fallback::status(&state.db);
+    let updated_presets = presets::all_presets(&state.db, &updated);
+    let active_preset_id = presets::find_matching_preset(&configured, &updated_presets);
+
+    let mut payload = json!({
+        "changed": changed,
+        "configured": configured,
+        "effective": limits.effective,
+        "active_profile": limits.active_profile,
+        "active_preset_id": active_preset_id,
+    });
+    if let (Some(pid), Some(obj)) = (preset_applied, payload.as_object_mut()) {
+        obj.insert("preset_applied".to_string(), Value::String(pid));
+    }
+    ToolOutput::ok_json(&payload)
+}
+
+fn find_custom_preset_index(
+    custom: &[ModelPreset],
+    all: &[presets::ResolvedPreset],
+    preset_id: Option<&str>,
+    name: Option<&str>,
+) -> Result<usize, String> {
+    if let Some(id) = preset_id.map(str::trim).filter(|s| !s.is_empty()) {
+        if id.starts_with("builtin:") {
+            return Err(format!("Built-in preset '{id}' cannot be modified or deleted"));
+        }
+        return custom
+            .iter()
+            .position(|p| p.id == id)
+            .ok_or_else(|| format!("Custom preset '{id}' not found"));
+    }
+    let query = name
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "Provide 'preset_id' or 'name'".to_string())?;
+    if let Some(idx) = custom
+        .iter()
+        .position(|p| p.name.trim().eq_ignore_ascii_case(query))
+    {
+        return Ok(idx);
+    }
+    if presets::is_builtin_preset_name(all, query) {
+        return Err(format!(
+            "Built-in preset '{query}' cannot be modified or deleted"
+        ));
+    }
+    Err(format!("Custom preset '{query}' not found"))
+}
+
+fn execute_models_preset_manage(state: &AppState, args: &Value) -> ToolOutput {
+    let action = match arg_required_str(args, &["action"]) {
+        Ok(v) => v.trim().to_ascii_lowercase(),
+        Err(e) => return ToolOutput::err(e),
+    };
+    let name_arg = arg_str(args, "name");
+    let preset_id_arg = arg_str(args, "preset_id");
+    let tiers_arg = args.get("tiers").filter(|v| !v.is_null());
+
+    let settings = match state.db.get_settings() {
+        Ok(s) => s,
+        Err(e) => return ToolOutput::err(e),
+    };
+    let all = presets::all_presets(&state.db, &settings);
+    let current = fallback::saved_choices(&settings);
+    let mut custom = settings.model_presets.clone();
+
+    let affected = match action.as_str() {
+        "create" => {
+            let Some(name) = name_arg
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+            else {
+                return ToolOutput::err("Preset 'name' is required for action 'create'".to_string());
+            };
+            if presets::is_builtin_preset_name(&all, &name)
+                || custom
+                    .iter()
+                    .any(|p| p.name.trim().eq_ignore_ascii_case(&name))
+            {
+                return ToolOutput::err(format!("A preset named '{name}' already exists"));
+            }
+            let mut choices = current.clone();
+            if let Some(tiers_val) = tiers_arg {
+                if let Err(e) = apply_tiers_override(&mut choices, tiers_val) {
+                    return ToolOutput::err(e);
+                }
+            }
+            let preset = ModelPreset {
+                id: generate_preset_id(&custom),
+                name,
+                dispatcher: choices.dispatcher,
+                main: choices.main,
+                build: choices.build,
+                sub: choices.sub,
+                chat: Some(choices.chat),
+                modeling_3d: Some(choices.modeling_3d),
+            };
+            custom.push(preset.clone());
+            preset
+        }
+        "update" => {
+            let idx = match find_custom_preset_index(
+                &custom,
+                &all,
+                preset_id_arg.as_deref(),
+                name_arg.as_deref(),
+            ) {
+                Ok(i) => i,
+                Err(e) => return ToolOutput::err(e),
+            };
+            let existing = custom[idx].clone();
+            let renamed = if preset_id_arg.is_some() {
+                name_arg
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case(existing.name.trim()))
+                    .map(str::to_string)
+            } else {
+                None
+            };
+            if let Some(ref new_name) = renamed {
+                if presets::is_builtin_preset_name(&all, new_name)
+                    || custom.iter().enumerate().any(|(i, p)| {
+                        i != idx && p.name.trim().eq_ignore_ascii_case(new_name)
+                    })
+                {
+                    return ToolOutput::err(format!("A preset named '{new_name}' already exists"));
+                }
+            }
+            let updated_preset = if let Some(tiers_val) = tiers_arg {
+                let mut choices = fallback::TierChoices {
+                    dispatcher: existing.dispatcher,
+                    main: existing.main,
+                    build: existing.build,
+                    sub: existing.sub,
+                    chat: existing.chat.unwrap_or_else(|| current.chat.clone()),
+                    modeling_3d: existing
+                        .modeling_3d
+                        .unwrap_or_else(|| current.modeling_3d.clone()),
+                };
+                if let Err(e) = apply_tiers_override(&mut choices, tiers_val) {
+                    return ToolOutput::err(e);
+                }
+                ModelPreset {
+                    id: existing.id,
+                    name: renamed.unwrap_or(existing.name),
+                    dispatcher: choices.dispatcher,
+                    main: choices.main,
+                    build: choices.build,
+                    sub: choices.sub,
+                    chat: Some(choices.chat),
+                    modeling_3d: Some(choices.modeling_3d),
+                }
+            } else if let Some(new_name) = renamed {
+                ModelPreset {
+                    name: new_name,
+                    ..existing
+                }
+            } else {
+                ModelPreset {
+                    id: existing.id,
+                    name: existing.name,
+                    dispatcher: current.dispatcher.clone(),
+                    main: current.main.clone(),
+                    build: current.build.clone(),
+                    sub: current.sub.clone(),
+                    chat: Some(current.chat.clone()),
+                    modeling_3d: Some(current.modeling_3d.clone()),
+                }
+            };
+            custom[idx] = updated_preset.clone();
+            updated_preset
+        }
+        "delete" => {
+            let idx = match find_custom_preset_index(
+                &custom,
+                &all,
+                preset_id_arg.as_deref(),
+                name_arg.as_deref(),
+            ) {
+                Ok(i) => i,
+                Err(e) => return ToolOutput::err(e),
+            };
+            custom.remove(idx)
+        }
+        other => {
+            return ToolOutput::err(format!(
+                "Invalid action '{other}': expected 'create', 'update', or 'delete'"
+            ));
+        }
+    };
+
+    let updated = match state.db.patch_settings(PatchSettingsReq {
+        model_presets: Some(custom),
+        ..Default::default()
+    }) {
+        Ok(s) => s,
+        Err(e) => return ToolOutput::err(e),
+    };
+    state
+        .events
+        .publish(ServerEvent::SettingsUpdated(updated.clone()));
+
+    let updated_presets = presets::all_presets(&state.db, &updated);
+    let configured = fallback::saved_choices(&updated);
+    let active_preset_id = presets::find_matching_preset(&configured, &updated_presets);
+
+    ToolOutput::ok_json(&json!({
+        "action": action,
+        "preset": affected,
+        "presets": updated_presets,
+        "active_preset_id": active_preset_id,
+    }))
+}
+
 fn persist_inline_artifacts(
     state: &AppState,
     task_id: &str,
@@ -1482,6 +2064,15 @@ async fn execute_tool(
     match name {
         "mcp_setup_open" if role == OrchestratorRole::Orchestrator => {
             crate::mcp::setup::tool::open(state, auth, &args)
+        }
+        "models_get" if role == OrchestratorRole::Orchestrator => {
+            execute_models_get(state, &args).await
+        }
+        "models_update" if role == OrchestratorRole::Orchestrator => {
+            execute_models_update(state, &args)
+        }
+        "models_preset_manage" if role == OrchestratorRole::Orchestrator => {
+            execute_models_preset_manage(state, &args)
         }
         "status_get" => execute_status_get(state, &args).await,
         "projects_list" => match state.db.list_projects() {
@@ -2314,5 +2905,306 @@ mod tests {
             .as_array()
             .unwrap();
         assert!(classes.iter().any(|v| v.as_str() == Some("run")));
+        assert!(classes.iter().any(|v| v.as_str() == Some("3d")));
+        let tiers = spawn.input_schema["properties"]["model_tier"]["enum"]
+            .as_array()
+            .unwrap();
+        assert!(tiers.iter().any(|v| v.as_str() == Some("modeling_3d")));
+    }
+
+    fn temp_state() -> (AppState, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("roger-mcp-models-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Database::open(&dir).unwrap();
+        db.with_conn(store::init_orchestrator_tables).unwrap();
+        let agents = crate::runtime::agent_registry::AgentRegistry::open(&dir).unwrap();
+        let state = AppState::new_with_data_dir(db, agents, dir.clone(), 0);
+        (state, dir)
+    }
+
+    fn parse_ok_json(out: ToolOutput) -> Value {
+        match out {
+            ToolOutput::Json(v) => v,
+            ToolOutput::Error(msg) => panic!("unexpected tool error: {msg}"),
+        }
+    }
+
+    #[test]
+    fn modeling_3d_task_class_and_tier_aliases_resolve_correctly() {
+        let (db, dir) = temp_db();
+
+        for args in [
+            json!({ "task_class": "3d" }),
+            json!({ "model_tier": "modeling_3d" }),
+            json!({ "model_tier": "3d" }),
+            json!({ "model_tier": "3d_modeling" }),
+        ] {
+            let resolved = resolve_requested_model(&db, &args, "main").unwrap();
+            assert_eq!(resolved.agent_id, "claude");
+            assert_eq!(resolved.model, "opus-medium");
+            assert_eq!(resolved.model_tier.as_deref(), Some("modeling_3d"));
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn models_get_update_and_preset_manage_end_to_end() {
+        let (state, dir) = temp_state();
+        let auth = AuthContext::UiClient;
+        let role = OrchestratorRole::Orchestrator;
+        let mut rx = state.events.subscribe();
+
+        let initial = parse_ok_json(
+            execute_tool(
+                &state,
+                &auth,
+                role,
+                "models_get",
+                json!({ "include_available": false }),
+            )
+            .await,
+        );
+        assert_eq!(initial["configured"]["modeling_3d"]["agent"], "claude");
+        assert_eq!(initial["configured"]["modeling_3d"]["model"], "opus-medium");
+        assert_eq!(initial["presets"].as_array().unwrap().len(), 3);
+        assert!(initial["active_preset_id"].is_null());
+
+        let applied = parse_ok_json(
+            execute_tool(
+                &state,
+                &auth,
+                role,
+                "models_update",
+                json!({ "preset": "Claude" }),
+            )
+            .await,
+        );
+        assert_eq!(applied["preset_applied"], "builtin:claude");
+        assert_eq!(applied["active_preset_id"], "builtin:claude");
+        assert_eq!(applied["configured"]["main"]["model"], "opus-medium");
+        assert_eq!(applied["configured"]["modeling_3d"]["model"], "opus-medium");
+        let mut saw_settings_updated = false;
+        while let Ok(ev) = rx.try_recv() {
+            if matches!(ev, ServerEvent::SettingsUpdated(_)) {
+                saw_settings_updated = true;
+            }
+        }
+        assert!(saw_settings_updated);
+
+        let patched = parse_ok_json(
+            execute_tool(
+                &state,
+                &auth,
+                role,
+                "models_update",
+                json!({
+                    "tiers": {
+                        "3d": "gemini-4-neon-high",
+                        "sub": { "agent": "claude", "model": "haiku-low" }
+                    },
+                    "fallback_on_claude_limit": {
+                        "modeling_3d": { "agent": "agy", "model": "gemini-4-neon-high" }
+                    }
+                }),
+            )
+            .await,
+        );
+        assert_eq!(patched["configured"]["modeling_3d"]["agent"], "agy");
+        assert_eq!(
+            patched["configured"]["modeling_3d"]["model"],
+            "gemini-4-neon-high"
+        );
+        assert_eq!(patched["configured"]["sub"]["model"], "haiku-low");
+        let changed_tiers: HashSet<&str> = patched["changed"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["tier"].as_str().unwrap())
+            .collect();
+        assert_eq!(changed_tiers, HashSet::from(["modeling_3d", "sub"]));
+        assert_eq!(
+            state
+                .db
+                .get_settings()
+                .unwrap()
+                .fallback_on_claude_limit
+                .modeling_3d,
+            Some(TierModelChoice {
+                agent: "agy".to_string(),
+                model: "gemini-4-neon-high".to_string(),
+            })
+        );
+
+        let cleared_fb = parse_ok_json(
+            execute_tool(
+                &state,
+                &auth,
+                role,
+                "models_update",
+                json!({ "fallback_on_claude_limit": { "modeling_3d": null } }),
+            )
+            .await,
+        );
+        assert_eq!(cleared_fb["configured"]["modeling_3d"]["agent"], "agy");
+        assert!(state
+            .db
+            .get_settings()
+            .unwrap()
+            .fallback_on_claude_limit
+            .modeling_3d
+            .is_none());
+
+        state
+            .db
+            .patch_settings(PatchSettingsReq {
+                model_presets: Some(vec![ModelPreset {
+                    id: "legacy_1".to_string(),
+                    name: "Legacy".to_string(),
+                    dispatcher: TierModelChoice {
+                        agent: "claude".to_string(),
+                        model: "sonnet-low".to_string(),
+                    },
+                    main: TierModelChoice {
+                        agent: "claude".to_string(),
+                        model: "opus-high".to_string(),
+                    },
+                    build: TierModelChoice {
+                        agent: "claude".to_string(),
+                        model: "opus-orchestrator-high".to_string(),
+                    },
+                    sub: TierModelChoice {
+                        agent: "claude".to_string(),
+                        model: "sonnet-medium".to_string(),
+                    },
+                    chat: None,
+                    modeling_3d: None,
+                }]),
+                ..Default::default()
+            })
+            .unwrap();
+        let legacy_applied = parse_ok_json(
+            execute_tool(
+                &state,
+                &auth,
+                role,
+                "models_update",
+                json!({ "preset": "legacy_1" }),
+            )
+            .await,
+        );
+        assert_eq!(legacy_applied["configured"]["main"]["model"], "opus-high");
+        assert_eq!(legacy_applied["configured"]["modeling_3d"]["agent"], "agy");
+        assert_eq!(
+            legacy_applied["configured"]["modeling_3d"]["model"],
+            "gemini-4-neon-high"
+        );
+
+        let bad_tier = execute_tool(
+            &state,
+            &auth,
+            role,
+            "models_update",
+            json!({ "tiers": { "nope": "opus-high" } }),
+        )
+        .await;
+        assert!(matches!(bad_tier, ToolOutput::Error(_)));
+
+        let bad_preset = execute_tool(
+            &state,
+            &auth,
+            role,
+            "models_update",
+            json!({ "preset": "nonexistent" }),
+        )
+        .await;
+        assert!(matches!(bad_preset, ToolOutput::Error(_)));
+
+        let created = parse_ok_json(
+            execute_tool(
+                &state,
+                &auth,
+                role,
+                "models_preset_manage",
+                json!({
+                    "action": "create",
+                    "name": "My Studio",
+                    "tiers": { "3d": { "agent": "claude", "model": "opus-medium" } }
+                }),
+            )
+            .await,
+        );
+        let created_id = created["preset"]["id"].as_str().unwrap().to_string();
+        assert!(created_id.starts_with("preset_"));
+        assert_eq!(created["preset"]["modeling_3d"]["model"], "opus-medium");
+
+        let dup_err = execute_tool(
+            &state,
+            &auth,
+            role,
+            "models_preset_manage",
+            json!({ "action": "create", "name": "my studio" }),
+        )
+        .await;
+        assert!(matches!(dup_err, ToolOutput::Error(_)));
+
+        let updated = parse_ok_json(
+            execute_tool(
+                &state,
+                &auth,
+                role,
+                "models_preset_manage",
+                json!({
+                    "action": "update",
+                    "preset_id": created_id,
+                    "name": "My Studio 2",
+                    "tiers": { "main": "sonnet-high" }
+                }),
+            )
+            .await,
+        );
+        assert_eq!(updated["preset"]["name"], "My Studio 2");
+        assert_eq!(updated["preset"]["main"]["model"], "sonnet-high");
+
+        let builtin_err = execute_tool(
+            &state,
+            &auth,
+            role,
+            "models_preset_manage",
+            json!({ "action": "delete", "preset_id": "builtin:claude" }),
+        )
+        .await;
+        assert!(matches!(builtin_err, ToolOutput::Error(_)));
+
+        let builtin_name_err = execute_tool(
+            &state,
+            &auth,
+            role,
+            "models_preset_manage",
+            json!({ "action": "delete", "name": "Claude" }),
+        )
+        .await;
+        assert!(matches!(builtin_name_err, ToolOutput::Error(_)));
+
+        let deleted = parse_ok_json(
+            execute_tool(
+                &state,
+                &auth,
+                role,
+                "models_preset_manage",
+                json!({ "action": "delete", "preset_id": created_id }),
+            )
+            .await,
+        );
+        assert_eq!(deleted["action"], "delete");
+        assert!(!state
+            .db
+            .get_settings()
+            .unwrap()
+            .model_presets
+            .iter()
+            .any(|p| p.id == created_id));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

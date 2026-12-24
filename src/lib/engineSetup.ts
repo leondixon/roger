@@ -36,7 +36,7 @@ export interface TierSelection extends TierChoice {
 
 export type TierSelections = Record<TierId, TierSelection>;
 
-export const TIER_IDS: TierId[] = ['dispatcher', 'main', 'build', 'sub', 'chat'];
+export const TIER_IDS: TierId[] = ['dispatcher', 'main', 'build', 'sub', 'chat', 'modeling_3d'];
 
 const TIERS = {
   dispatcher: {
@@ -73,6 +73,13 @@ const TIERS = {
     fallbackAgent: 'agy',
     fallbackModel: 'gemini-4-helium-high',
     effort: 'high'
+  },
+  modeling_3d: {
+    agentKey: 'orchestration_modeling_3d_agent',
+    modelKey: 'orchestration_modeling_3d_model',
+    fallbackAgent: 'claude',
+    fallbackModel: 'opus-medium',
+    effort: 'medium'
   }
 } as const;
 
@@ -86,13 +93,15 @@ const RECOMMENDED: Record<'claude' | 'agy', Record<Exclude<TierId, 'build'>, Rec
     dispatcher: { word: 'sonnet', effort: 'low' },
     main: { word: 'opus', effort: 'high' },
     sub: { word: 'sonnet', effort: 'medium' },
-    chat: { word: 'sonnet', effort: 'medium' }
+    chat: { word: 'sonnet', effort: 'medium' },
+    modeling_3d: { word: 'opus', effort: 'medium' }
   },
   agy: {
     dispatcher: { word: 'helium', effort: 'medium' },
     main: { word: 'neon', effort: 'high' },
     sub: { word: 'helium', effort: 'high' },
-    chat: { word: 'helium', effort: 'high' }
+    chat: { word: 'helium', effort: 'high' },
+    modeling_3d: { word: 'neon', effort: 'high' }
   }
 };
 
@@ -116,7 +125,8 @@ export function savedTierChoices(settings: AppSettings): TierChoices {
     main: read('main'),
     build: read('build'),
     sub: read('sub'),
-    chat: read('chat')
+    chat: read('chat'),
+    modeling_3d: read('modeling_3d')
   };
 }
 
@@ -205,7 +215,8 @@ export function tierOptions(engines: SetupEngine[]): Record<TierId, ModelFamily[
     main: all.filter((f) => isOrchestratorCapableFamily(f) || added.has(f.agentId ?? '')),
     build: [...(neonModel ? [neonOrchestratorFamily(neonModel)] : []), ...all],
     sub: all,
-    chat: all
+    chat: all,
+    modeling_3d: all
   };
 }
 
@@ -263,7 +274,8 @@ export function recommendedSelections(
     main: pick('main'),
     build: pick('build'),
     sub: pick('sub'),
-    chat: pick('chat')
+    chat: pick('chat'),
+    modeling_3d: pick('modeling_3d')
   };
 }
 
@@ -288,7 +300,8 @@ export function initialSelections(
     main: pick('main'),
     build: pick('build'),
     sub: pick('sub'),
-    chat: pick('chat')
+    chat: pick('chat'),
+    modeling_3d: pick('modeling_3d')
   };
 }
 
@@ -329,7 +342,8 @@ export function providerCatalog(families: ModelFamily[]): TierCatalog {
       main: families.filter(isOrchestratorCapableFamily),
       build: [...families, neonOrchestratorFamily(STAGE2_ORCHESTRATOR_NEON_MODEL)],
       sub: families,
-      chat: families
+      chat: families,
+      modeling_3d: families
     },
     engines: null
   };
@@ -662,7 +676,8 @@ export function excludeAgentFromCatalog(catalog: TierCatalog, agentId: string): 
       main: keep('main'),
       build: keep('build'),
       sub: keep('sub'),
-      chat: keep('chat')
+      chat: keep('chat'),
+      modeling_3d: keep('modeling_3d')
     },
     engines: catalog.engines?.filter((engine) => engine.id !== agentId) ?? null
   };
@@ -684,6 +699,7 @@ export function fallbackTierChoices(
     main: pick('main'),
     build: pick('build'),
     sub: pick('sub'),
-    chat: pick('chat')
+    chat: pick('chat'),
+    modeling_3d: pick('modeling_3d')
   };
 }

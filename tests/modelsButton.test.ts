@@ -248,6 +248,8 @@ describe('Models button', () => {
       orchestration_build_model: 'opus-orchestrator-high',
       orchestration_sub_agent: 'claude',
       orchestration_sub_model: 'sonnet-medium',
+      orchestration_modeling_3d_agent: 'claude',
+      orchestration_modeling_3d_model: 'opus-medium',
       orchestration_build_writers: {},
       model_presets: []
     };

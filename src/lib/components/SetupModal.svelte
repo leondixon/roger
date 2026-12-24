@@ -46,7 +46,11 @@
     main: { label: 'Specs and planning', description: 'Plans, architecture and difficult fixes.' },
     build: { label: 'Build', description: 'Writes the code, with or without a plan.' },
     sub: { label: 'Fast and queries', description: 'Lookups, status checks and read-only audits.' },
-    chat: { label: 'Chat and writing', description: 'Slack questions and writing that people read.' }
+    chat: { label: 'Chat and writing', description: 'Slack questions and writing that people read.' },
+    modeling_3d: {
+      label: '3D modeling',
+      description: '3D assets, meshes, geometry, Blender and procedural 3D scenes.'
+    }
   };
 
   let step = $state<'engines' | 'models'>('engines');
@@ -71,6 +75,7 @@
     customModelPresets(
       store.settings.model_presets,
       selections?.chat ?? saved.chat,
+      selections?.modeling_3d ?? saved.modeling_3d,
       store.providerModels
     )
   );
@@ -128,7 +133,8 @@
       main: { ...preset.choices.main, changed: false },
       build: { ...preset.choices.build, changed: false },
       sub: { ...preset.choices.sub, changed: false },
-      chat: { ...preset.choices.chat, changed: false }
+      chat: { ...preset.choices.chat, changed: false },
+      modeling_3d: { ...preset.choices.modeling_3d, changed: false }
     };
     draftWriters = rememberBuildWriter(preset.choices.build, draftWriters, catalog);
   }
@@ -310,7 +316,7 @@
             <div class="row-title">
               <strong id="setup-preset-label">Preset</strong>
             </div>
-            <span class="description">Switch all five models at once, or save your own.</span>
+            <span class="description">Switch all six models at once, or save your own.</span>
           </div>
           <div class="pick-preset">
             <ModelPresetPicker

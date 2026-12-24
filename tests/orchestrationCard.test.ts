@@ -75,9 +75,23 @@ const limited: ProviderLimitsStatus = {
   antigravity: idle,
   active_profile: 'claude_limit',
   all_exhausted: false,
-  effective: { dispatcher: neon, main: neon, build: neon, sub: neon, chat: neon },
+  effective: {
+    dispatcher: neon,
+    main: neon,
+    build: neon,
+    sub: neon,
+    chat: neon,
+    modeling_3d: neon
+  },
   defaults: {
-    claude_limit: { dispatcher: neon, main: neon, build: neon, sub: neon, chat: neon },
+    claude_limit: {
+      dispatcher: neon,
+      main: neon,
+      build: neon,
+      sub: neon,
+      chat: neon,
+      modeling_3d: neon
+    },
     antigravity_limit: null
   }
 };

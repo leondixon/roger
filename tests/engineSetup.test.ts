@@ -73,7 +73,8 @@ const claudeDefaults: TierChoices = {
   main: { agent: 'claude', model: 'opus-high' },
   build: { agent: 'claude', model: 'opus-orchestrator-high' },
   sub: { agent: 'claude', model: 'sonnet-medium' },
-  chat: { agent: 'claude', model: 'sonnet-medium' }
+  chat: { agent: 'claude', model: 'sonnet-medium' },
+  modeling_3d: { agent: 'claude', model: 'opus-medium' }
 };
 
 function summary(selections: TierSelections | null) {
@@ -92,14 +93,15 @@ function changedTiers(selections: TierSelections | null): string[] {
 const labels = (engines: SetupEngine[]) => buildEngineFamilies(engines).map((f) => f.label);
 
 describe('engine setup recommendations', () => {
-  test('Given Claude only, then its five tiers are recommended', () => {
+  test('Given Claude only, then its six tiers are recommended', () => {
     const engines = [claude, engine('agy', { state: 'not_installed' })];
     expect(summary(recommendedSelections(claudeDefaults, engines))).toEqual({
       dispatcher: 'claude:sonnet-low',
       main: 'claude:opus-high',
       build: 'claude:opus-orchestrator-high',
       sub: 'claude:sonnet-medium',
-      chat: 'claude:sonnet-medium'
+      chat: 'claude:sonnet-medium',
+      modeling_3d: 'claude:opus-medium'
     });
     expect(labels(engines)).toEqual(['Claude Opus 5.6', 'Claude Sonnet 5.6', 'Claude Haiku 5.5']);
   });
@@ -111,7 +113,8 @@ describe('engine setup recommendations', () => {
       main: 'agy:gemini-neon-high',
       build: 'agy:gemini-pro-orchestrator-neon',
       sub: 'agy:gemini-helium-high',
-      chat: 'agy:gemini-helium-high'
+      chat: 'agy:gemini-helium-high',
+      modeling_3d: 'agy:gemini-neon-high'
     });
     expect(labels(engines)).toEqual(['Gemini 4 Neon', 'Gemini 4 Helium']);
     expect(tierOptions(engines).build[0].label).toBe('Orchestrator (Neon)');
@@ -142,7 +145,8 @@ describe('engine setup recommendations', () => {
       main: 'codex:gpt-5-codex',
       build: 'codex:gpt-5-codex',
       sub: 'codex:gpt-5-codex',
-      chat: 'codex:gpt-5-codex'
+      chat: 'codex:gpt-5-codex',
+      modeling_3d: 'codex:gpt-5-codex'
     });
     expect(tierOptions(engines).main).toHaveLength(1);
   });
@@ -198,7 +202,7 @@ describe('engine setup initial selection', () => {
       sub: { agent: 'codex', model: 'gpt-5-codex' }
     };
     const selections = initialSelections(saved, [engine('claude', { state: 'error' }), agy, codex]);
-    expect(changedTiers(selections)).toEqual(['dispatcher', 'main', 'build', 'chat']);
+    expect(changedTiers(selections)).toEqual(['dispatcher', 'main', 'build', 'chat', 'modeling_3d']);
     expect(selections?.sub).toEqual({ agent: 'codex', model: 'gpt-5-codex', changed: false });
   });
 
@@ -303,7 +307,8 @@ describe('engine setup fallback profiles', () => {
     main: { agent: 'agy', model: 'gemini-neon-high' },
     build: { agent: 'agy', model: 'gemini-pro-orchestrator-neon' },
     sub: { agent: 'agy', model: 'gemini-helium-high' },
-    chat: { agent: 'agy', model: 'gemini-helium-high' }
+    chat: { agent: 'agy', model: 'gemini-helium-high' },
+    modeling_3d: { agent: 'agy', model: 'gemini-neon-high' }
   };
 
   test("Given a limited agent, then none of its models or engine remain", () => {

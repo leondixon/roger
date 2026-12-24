@@ -93,7 +93,7 @@ export interface OrchTaskBlocker {
   resolved_at: string | null;
 }
 
-export type OrchModelTier = 'sub' | 'main' | 'orchestrator_neon' | 'chat';
+export type OrchModelTier = 'sub' | 'main' | 'orchestrator_neon' | 'chat' | 'modeling_3d';
 
 export interface OrchQueuedMessage {
   id: string;
@@ -800,7 +800,7 @@ export interface ComputeSnapshot {
 
 export type OrchestratorCanvasMode = 'network' | 'orbit' | 'orbit25' | 'orbit25light';
 
-export type TierId = 'dispatcher' | 'main' | 'build' | 'sub' | 'chat';
+export type TierId = 'dispatcher' | 'main' | 'build' | 'sub' | 'chat' | 'modeling_3d';
 
 export interface TierChoice {
   agent: string;
@@ -815,6 +815,7 @@ export interface ModelPreset {
   build: TierChoice;
   sub: TierChoice;
   chat?: TierChoice;
+  modeling_3d?: TierChoice;
 }
 
 export type TierFallbackProfile = Partial<Record<TierId, TierChoice | null>>;
@@ -874,6 +875,8 @@ export interface AppSettings {
   orchestration_sub_model: string;
   orchestration_chat_agent: string;
   orchestration_chat_model: string;
+  orchestration_modeling_3d_agent: string;
+  orchestration_modeling_3d_model: string;
   auto_switch_on_provider_limit: boolean;
   fallback_on_claude_limit: TierFallbackProfile;
   fallback_on_antigravity_limit: TierFallbackProfile;
@@ -1732,6 +1735,7 @@ export type ServerWsEvent =
     }
   | { type: 'usage:claude_updated'; payload: AntigravityUsageResponse }
   | { type: 'provider_limits:updated'; payload: ProviderLimitsStatus }
+  | { type: 'settings:updated'; payload: AppSettings }
   | { type: 'terminal:output'; payload: { id: string; data_b64: string } }
   | { type: 'terminal:exit'; payload: { id: string; exit_code: number | null } }
   | { type: 'repo_index:updated'; payload: ProjectRepoIndex }
