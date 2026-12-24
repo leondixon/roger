@@ -1,6 +1,7 @@
 <script lang="ts">
   import { ShieldCheck, Check, X, Hash, Ticket, RotateCcw } from 'lucide-svelte';
   import { tick, untrack } from 'svelte';
+  import { isEditableElement } from '../clipboardPaste';
   import {
     describeSlackDmAccess,
     describeSlackPost,
@@ -11,7 +12,8 @@
   import type { ApprovalRequestRecord, SlackChannel } from '../types';
   import OrchestratorFollowupInput from './orchestrator/OrchestratorFollowupInput.svelte';
   import SlackDestinationPicker from './SlackDestinationPicker.svelte';
-  import { Banner } from './ui';
+  import SlackMessageEditor from './SlackMessageEditor.svelte';
+  import { Banner, SegmentedControl, type SegmentedOption } from './ui';
 
   interface Props {
     approval: ApprovalRequestRecord;
@@ -21,6 +23,12 @@
 
   let { approval, compact = false, embedded = false }: Props = $props();
 
+  type SlackView = 'formatted' | 'raw';
+  const SLACK_VIEWS: SegmentedOption<SlackView>[] = [
+    { value: 'formatted', label: 'Formatted' },
+    { value: 'raw', label: 'Raw' }
+  ];
+
   let busy = $state(false);
   let reason = $state('');
   let rejecting = $state(false);
@@ -29,6 +37,7 @@
 
   // Editable copies of known payload fields
   let slackText = $state('');
+  let slackView = $state<SlackView>('formatted');
   let slackDestination = $state<SlackChannel | null>(null);
   let revisionPrompt = $state('');
   let revisionInput = $state<ReturnType<typeof OrchestratorFollowupInput> | null>(null);
@@ -59,6 +68,7 @@
     hydratedId = id;
     untrack(() => {
       slackText = next.text;
+      slackView = 'formatted';
       slackDestination = null;
       revisionPrompt = '';
       linearBody = next.body;
@@ -221,14 +231,14 @@
     if (e.defaultPrevented || e.isComposing || rejecting || approval.status !== 'pending') return;
     const target = e.target as HTMLElement | null;
     if (e.key === 'Escape') {
-      if (target?.closest('input, textarea, select')) return;
+      if (isEditableElement(target)) return;
       e.preventDefault();
       e.stopPropagation();
       void startReject();
       return;
     }
     // Buttons already activate on Enter natively; only map Enter on non-interactive focus.
-    if (e.key === 'Enter' && !target?.closest('button, a, input, textarea, select, summary')) {
+    if (e.key === 'Enter' && !isEditableElement(target) && !target?.closest('button, a, summary')) {
       e.preventDefault();
       void approve(isEdited);
     }
@@ -291,6 +301,15 @@
       </span>
       <span class="appr-action">{approval.action}</span>
     </div>
+    {#if isSlackPost}
+      <SegmentedControl
+        size="xs"
+        ariaLabel="Message view"
+        options={SLACK_VIEWS}
+        value={slackView}
+        onChange={(view) => (slackView = view)}
+      />
+    {/if}
   </div>
 
   {#if !isSlackPost}
@@ -345,11 +364,19 @@
             {/if}
           </div>
         </dl>
+        <SlackMessageEditor
+          bind:value={slackText}
+          mentions={approval.payload?.mentions}
+          disabled={busy}
+          ariaLabel="Message text"
+          hidden={slackView !== 'formatted'}
+        />
         <textarea
           class="appr-draft"
           aria-label="Message text"
           bind:value={slackText}
           disabled={busy}
+          hidden={slackView !== 'raw'}
         ></textarea>
         {#if pingedNames.length > 0 || slackEdited}
           <div class="appr-composer-foot">
@@ -609,6 +636,10 @@
     gap: 6px;
   }
 
+  .appr-header :global(.ui-segmented) {
+    flex-shrink: 0;
+  }
+
   .appr-title-wrap :global(.appr-icon) {
     color: var(--text-secondary);
     flex-shrink: 0;
@@ -784,11 +815,16 @@
 
   /* Grows with the draft. The cap leaves room for the deck chrome so Approve stays on screen. */
   .appr-field textarea.appr-draft,
+  .appr-composer textarea.appr-draft,
+  .appr-composer :global(.smk-editor) {
+    min-height: 180px;
+    max-height: clamp(180px, 100vh - 500px, 60vh);
+  }
+
+  .appr-field textarea.appr-draft,
   .appr-composer textarea.appr-draft {
     field-sizing: content;
     width: 100%;
-    min-height: 180px;
-    max-height: clamp(180px, 100vh - 500px, 60vh);
     padding: 12px 14px;
     font-size: var(--text-md);
     line-height: 1.55;
@@ -798,13 +834,26 @@
   .appr-composer textarea.appr-draft {
     display: block;
     border: none;
-    border-radius: 0 0 var(--radius-lg) var(--radius-lg);
     background: transparent;
     color: var(--text-primary);
     font-family: inherit;
   }
 
-  .appr-card.compact textarea.appr-draft {
+  .appr-composer textarea.appr-draft:focus-visible {
+    outline-offset: -2px;
+  }
+
+  .appr-composer textarea.appr-draft[hidden] {
+    display: none;
+  }
+
+  .appr-composer textarea.appr-draft,
+  .appr-composer :global(.smk-editor) {
+    border-radius: 0 0 var(--radius-lg) var(--radius-lg);
+  }
+
+  .appr-card.compact textarea.appr-draft,
+  .appr-card.compact :global(.smk-editor) {
     min-height: 64px;
     max-height: 140px;
   }
