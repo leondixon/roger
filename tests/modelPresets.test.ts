@@ -81,8 +81,8 @@ function providerModels(claudeAvailable: boolean, agyAvailable: boolean): Integr
 
 const claudeChoices: TierChoices = {
   dispatcher: { agent: 'claude', model: 'sonnet-low' },
-  main: { agent: 'claude', model: 'opus-high' },
-  build: { agent: 'claude', model: 'opus-orchestrator-high' },
+  main: { agent: 'claude', model: 'opus-medium' },
+  build: { agent: 'claude', model: 'opus-orchestrator-medium' },
   sub: { agent: 'claude', model: 'sonnet-medium' }
 };
 
@@ -95,7 +95,7 @@ const geminiChoices: TierChoices = {
 
 const hybridChoices: TierChoices = {
   dispatcher: { agent: 'agy', model: 'helium-medium' },
-  main: { agent: 'claude', model: 'opus-high' },
+  main: { agent: 'claude', model: 'opus-medium' },
   build: { agent: 'agy', model: 'gemini-pro-orchestrator-neon' },
   sub: { agent: 'agy', model: 'helium-high' }
 };
@@ -129,7 +129,7 @@ describe('builtinModelPresets', () => {
     expect(presets[2].name).toBe('Hybrid');
     expect(presets[2].choices).toEqual({
       dispatcher: { agent: 'agy', model: 'gemini-helium-medium' },
-      main: { agent: 'claude', model: 'opus-high' },
+      main: { agent: 'claude', model: 'opus-medium' },
       build: { agent: 'agy', model: 'gemini-pro-orchestrator-neon' },
       sub: { agent: 'agy', model: 'gemini-helium-high' }
     });
@@ -162,10 +162,10 @@ describe('builtinModelPresets', () => {
 });
 
 describe('choicesMatch and findMatchingPreset', () => {
-  test('treats opus-orchestrator-high and orchestrator:opus-high+sonnet-high as equal', () => {
+  test('treats opus-orchestrator-medium and orchestrator:opus-medium+sonnet-high as equal', () => {
     const encoded: TierChoices = {
       ...claudeChoices,
-      build: { agent: 'claude', model: 'orchestrator:opus-high+sonnet-high' }
+      build: { agent: 'claude', model: 'orchestrator:opus-medium+sonnet-high' }
     };
     expect(choicesMatch(claudeChoices, encoded)).toBe(true);
     expect(choicesMatch(encoded, claudeChoices)).toBe(true);
@@ -174,8 +174,8 @@ describe('choicesMatch and findMatchingPreset', () => {
   test('normalizes claude-cli and casing', () => {
     const normalized: TierChoices = {
       dispatcher: { agent: 'claude-cli', model: 'SONNET-LOW' },
-      main: { agent: 'CLAUDE-CLI', model: 'Opus-High' },
-      build: { agent: 'claude-cli', model: 'ORCHESTRATOR:Opus-High+Sonnet-High' },
+      main: { agent: 'CLAUDE-CLI', model: 'Opus-Medium' },
+      build: { agent: 'claude-cli', model: 'ORCHESTRATOR:Opus-Medium+Sonnet-High' },
       sub: { agent: 'claude-cli', model: 'sonnet-medium' }
     };
     expect(choicesMatch(claudeChoices, normalized)).toBe(true);
@@ -276,7 +276,7 @@ describe('custom preset CRUD and settings patch', () => {
     const updated = updateCustomPreset(initial, 'preset_11111111', hybridChoices);
     expect(updated[0]).toEqual({ id: 'preset_11111111', name: 'One', ...hybridChoices });
     expect(updated[1]).toEqual(initial[1]);
-    expect(initial[0].build.model).toBe('opus-orchestrator-high');
+    expect(initial[0].build.model).toBe('opus-orchestrator-medium');
   });
 
   test('deleteCustomPreset removes only the matching preset', () => {
@@ -302,7 +302,7 @@ describe('custom preset CRUD and settings patch', () => {
       orchestration_dispatcher_agent: 'claude',
       orchestration_dispatcher_model: 'sonnet-low',
       orchestration_main_agent: 'claude',
-      orchestration_main_model: 'opus-high',
+      orchestration_main_model: 'opus-medium',
       orchestration_build_agent: 'claude',
       orchestration_build_model: 'orchestrator:opus-high+helium-high',
       orchestration_sub_agent: 'claude',

@@ -1,5 +1,6 @@
 import { encodeBuildTeam, parseBuildTeam } from './buildTeam';
 import {
+  buildEngineFamilies,
   recommendedModel,
   rememberBuildWriter,
   TIER_IDS,
@@ -11,6 +12,7 @@ import {
 import {
   formatCompactTaskModelLabel,
   formatTaskModelLabel,
+  resolveModelForEffort,
   STAGE2_ORCHESTRATOR_NEON_MODEL
 } from './models';
 import type {
@@ -36,8 +38,8 @@ const PROVIDER_PREFIX_RE = /^(?:claude|gemini(?:\s+\d+(?:\.\d+)*)?)\s+/i;
 
 const FALLBACK_CLAUDE: TierChoices = {
   dispatcher: { agent: 'claude', model: 'sonnet-low' },
-  main: { agent: 'claude', model: 'opus-high' },
-  build: { agent: 'claude', model: 'opus-orchestrator-high' },
+  main: { agent: 'claude', model: 'opus-medium' },
+  build: { agent: 'claude', model: 'opus-orchestrator-medium' },
   sub: { agent: 'claude', model: 'sonnet-medium' }
 };
 
@@ -50,7 +52,7 @@ const FALLBACK_GEMINI: TierChoices = {
 
 const FALLBACK_HYBRID: TierChoices = {
   dispatcher: { agent: 'agy', model: 'helium-medium' },
-  main: { agent: 'claude', model: 'opus-high' },
+  main: { agent: 'claude', model: 'opus-medium' },
   build: { agent: 'agy', model: STAGE2_ORCHESTRATOR_NEON_MODEL },
   sub: { agent: 'agy', model: 'helium-high' }
 };
@@ -68,12 +70,36 @@ function cloneChoices(choices: TierChoices): TierChoices {
   };
 }
 
+function claudeOpusMedium(engine: SetupEngine): string | null {
+  const opus = buildEngineFamilies([engine]).find((f) =>
+    /\bopus\b/i.test(`${f.label} ${f.fallbackModelId}`)
+  );
+  return opus ? resolveModelForEffort(opus, 'medium') : null;
+}
+
+function claudePresetModel(tier: TierId, engine: SetupEngine): string {
+  const base = recommendedModel(tier, engine);
+  if (tier === 'main') {
+    return claudeOpusMedium(engine) ?? base;
+  }
+  if (tier === 'build') {
+    const opusMedium = claudeOpusMedium(engine);
+    const team = parseBuildTeam(base);
+    if (opusMedium && team && /\bopus\b/i.test(team.lead)) {
+      return encodeBuildTeam(opusMedium, team.writer);
+    }
+  }
+  return base;
+}
+
 function choicesForEngine(engine: SetupEngine): TierChoices {
+  const pick = (tier: TierId) =>
+    engine.id === 'claude' ? claudePresetModel(tier, engine) : recommendedModel(tier, engine);
   return {
-    dispatcher: { agent: engine.id, model: recommendedModel('dispatcher', engine) },
-    main: { agent: engine.id, model: recommendedModel('main', engine) },
-    build: { agent: engine.id, model: recommendedModel('build', engine) },
-    sub: { agent: engine.id, model: recommendedModel('sub', engine) }
+    dispatcher: { agent: engine.id, model: pick('dispatcher') },
+    main: { agent: engine.id, model: pick('main') },
+    build: { agent: engine.id, model: pick('build') },
+    sub: { agent: engine.id, model: pick('sub') }
   };
 }
 
@@ -191,7 +217,7 @@ export function builtinModelPresets(
           true,
           {
             dispatcher: { agent: 'agy', model: recommendedModel('dispatcher', agy) },
-            main: { agent: 'claude', model: recommendedModel('main', claude) },
+            main: { agent: 'claude', model: claudePresetModel('main', claude) },
             build: { agent: 'agy', model: recommendedModel('build', agy) },
             sub: { agent: 'agy', model: recommendedModel('sub', agy) }
           },

@@ -295,6 +295,7 @@ describe('Models button', () => {
     expect(presetTrigger().textContent?.trim()).toBe('Hybrid');
     expect(triggerText('dispatcher-model')).toBe('Gemini 4 Helium');
     expect(triggerText('main-model')).toBe('Claude Opus 5.6');
+    expect(triggerText('main-effort')).toBe('Medium');
     expect(triggerText('build-model')).toBe('Orchestrator (Neon)');
     expect(triggerText('sub-model')).toBe('Gemini 4 Helium');
 
