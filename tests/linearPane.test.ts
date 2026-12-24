@@ -7,6 +7,7 @@ import {
   formatLinearPillText,
   groupLinearIssues,
   isLinearGroupExpanded,
+  leadingLinearGroup,
   linearPriorityLabel,
   parseLinearAssigneeScope,
   parseLinearErrorCode,
@@ -59,35 +60,54 @@ function task(overrides: Partial<OrchTask>): OrchTask {
 }
 
 describe('groupLinearIssues', () => {
-  test('merges states with the same type and name across teams', () => {
+  test('merges states that share a canonical status across teams and custom names', () => {
     const groups = groupLinearIssues([
-      issue('ABC-1', state('started', 'In Progress', 5)),
-      issue('ENG-1', state('started', 'in progress', 2))
+      issue('ABC-1', state('started', 'In Review')),
+      issue('ENG-1', state('started', 'Ready for QA')),
+      issue('ENG-2', state('started', 'Doing')),
+      issue('ABC-2', state('canceled', 'Canceled')),
+      issue('ABC-3', state('duplicate', 'Duplicate'))
     ]);
-    expect(groups).toHaveLength(1);
-    expect(groups[0].label).toBe('In Progress');
-    expect(groups[0].position).toBe(2);
-    expect(groups[0].issues).toHaveLength(2);
+    expect(groups.map((g) => [g.key, g.label, g.status, g.issues.length])).toEqual([
+      ['in_progress', 'In progress', 'in_progress', 1],
+      ['in_review', 'In review', 'in_review', 2],
+      ['cancelled', 'Cancelled', 'cancelled', 2]
+    ]);
   });
 
-  test('orders by state type, then position, then name, with unknown types last', () => {
+  test('orders by canonical status, with unknown states last by name', () => {
     const groups = groupLinearIssues([
-      issue('ABC-1', state('mystery', 'Odd')),
-      issue('ABC-2', state('backlog', 'Backlog')),
-      issue('ABC-3', state('triage', 'Triage')),
-      issue('ABC-4', state('unstarted', 'Todo')),
-      issue('ABC-5', state('started', 'In Review', 3)),
-      issue('ABC-6', state('started', 'In Progress', 2))
+      issue('ABC-1', state('mystery', 'Zed')),
+      issue('ABC-2', state('canceled', 'Canceled')),
+      issue('ABC-3', state('completed', 'Done')),
+      issue('ABC-4', state('backlog', 'Backlog')),
+      issue('ABC-5', state('triage', 'Triage')),
+      issue('ABC-6', state('unstarted', 'Todo')),
+      issue('ABC-7', state('started', 'In Review')),
+      issue('ABC-8', state('started', 'In Progress')),
+      issue('ABC-9', state('mystery', 'Odd'))
     ]);
     expect(groups.map((g) => g.label)).toEqual([
-      'In Progress',
-      'In Review',
+      'In progress',
+      'In review',
       'Todo',
       'Triage',
       'Backlog',
-      'Odd'
+      'Done',
+      'Cancelled',
+      'Odd',
+      'Zed'
     ]);
-    expect(groups.map((g) => g.fill)).toEqual([0.5, 0.75, 0, 0, null, 0]);
+  });
+
+  test('groups unknown states by trimmed name, ignoring case', () => {
+    const groups = groupLinearIssues([
+      issue('ABC-1', state('mystery', ' Parked ')),
+      issue('ENG-1', state('other', 'parked'))
+    ]);
+    expect(groups).toHaveLength(1);
+    expect(groups[0]).toMatchObject({ key: 'other:parked', label: 'Parked', status: null });
+    expect(groups[0].issues).toHaveLength(2);
   });
 
   test('orders issues by priority with none last, then newest update', () => {
@@ -103,16 +123,18 @@ describe('groupLinearIssues', () => {
 });
 
 describe('isLinearGroupExpanded', () => {
-  test('expands started and unstarted by default and respects overrides', () => {
-    expect(isLinearGroupExpanded({ key: 'started:x', type: 'started' }, {})).toBe(true);
-    expect(isLinearGroupExpanded({ key: 'unstarted:x', type: 'unstarted' }, {})).toBe(true);
-    expect(isLinearGroupExpanded({ key: 'backlog:x', type: 'backlog' }, {})).toBe(false);
-    expect(isLinearGroupExpanded({ key: 'triage:x', type: 'triage' }, { 'triage:x': true })).toBe(
-      true
-    );
-    expect(isLinearGroupExpanded({ key: 'started:x', type: 'started' }, { 'started:x': false })).toBe(
-      false
-    );
+  test('expands active and todo groups by default and respects overrides', () => {
+    for (const status of ['in_progress', 'in_review', 'todo'] as const) {
+      expect(isLinearGroupExpanded({ key: status, status }, {})).toBe(true);
+    }
+    for (const status of ['triage', 'backlog', 'done', 'cancelled', null] as const) {
+      expect(isLinearGroupExpanded({ key: 'x', status }, {})).toBe(false);
+    }
+    expect(isLinearGroupExpanded({ key: 'triage', status: 'triage' }, { triage: true })).toBe(true);
+    expect(isLinearGroupExpanded({ key: 'todo', status: 'todo' }, { todo: false })).toBe(false);
+    expect(
+      isLinearGroupExpanded({ key: 'todo', status: 'todo' }, { 'unstarted:todo': false })
+    ).toBe(true);
   });
 });
 
@@ -134,14 +156,24 @@ describe('findLinearThreadLink', () => {
 });
 
 describe('formatLinearPillText', () => {
-  test('leads with the first started group and totals every issue', () => {
+  test('leads with the first active group and totals every issue', () => {
     const groups = groupLinearIssues([
-      issue('ABC-1', state('started', 'In Progress', 1)),
+      issue('ABC-1', state('started', 'In Progress')),
       issue('ABC-2', state('unstarted', 'Todo'))
     ]);
     expect(formatLinearPillText(groups, true)).toBe('1 in progress · 2 Linear');
     expect(formatLinearPillText(groups.slice(1), true)).toBe('1 Linear');
     expect(formatLinearPillText([], false)).toBe('Linear');
+  });
+
+  test('leads with In review when nothing is in progress', () => {
+    const groups = groupLinearIssues([
+      issue('ABC-1', state('unstarted', 'Todo')),
+      issue('ABC-2', state('started', 'Ready for QA'))
+    ]);
+    expect(leadingLinearGroup(groups)?.status).toBe('in_review');
+    expect(formatLinearPillText(groups, true)).toBe('1 in review · 2 Linear');
+    expect(leadingLinearGroup(groups.slice(1))).toBeUndefined();
   });
 });
 
@@ -161,6 +193,7 @@ describe('toAttachableLinearIssue', () => {
     expect(attachable).toMatchObject({
       identifier: 'ABC-1',
       status: 'In Progress',
+      status_type: 'started',
       priority_label: 'High',
       team: 'ABC'
     });

@@ -4,6 +4,7 @@ import {
   formatThreadAge,
   type ThreadHudGroupKey
 } from './orchestratorThreadsHud';
+import { linearTicketStatus, ticketStatusLabel, type TicketStatus } from './ticketStatus';
 import type {
   LinearAssignedErrorCode,
   LinearAssignedIssue,
@@ -14,14 +15,9 @@ import type {
 } from './types';
 
 export interface LinearPaneGroup {
-  /** State type plus lowercased name, so teams sharing a state name share a group. */
   key: string;
   label: string;
-  type: string;
-  position: number;
-  color: string;
-  /** Pie fill of the status icon from 0 to 1, or null for the dashed backlog circle. */
-  fill: number | null;
+  status: TicketStatus | null;
   issues: LinearAssignedIssue[];
 }
 
@@ -50,7 +46,15 @@ const NONE_REFS: Record<LinearFacet, LinearIssueRef> = {
   initiatives: { id: LINEAR_NONE_ID, name: 'No initiative' }
 };
 
-const STATE_TYPE_ORDER: readonly string[] = ['started', 'unstarted', 'triage', 'backlog'];
+const STATUS_ORDER: readonly TicketStatus[] = [
+  'in_progress',
+  'in_review',
+  'todo',
+  'triage',
+  'backlog',
+  'done',
+  'cancelled'
+];
 
 export interface IssueDependencySummary {
   blocksCount: number;
@@ -71,9 +75,8 @@ const THREAD_LINK_LABELS: Record<ThreadHudGroupKey, string> = {
 
 const PRIORITY_LABELS: Record<number, string> = { 1: 'Urgent', 2: 'High', 3: 'Medium', 4: 'Low' };
 
-function typeRank(type: string): number {
-  const rank = STATE_TYPE_ORDER.indexOf(type);
-  return rank === -1 ? STATE_TYPE_ORDER.length : rank;
+function statusRank(status: TicketStatus | null): number {
+  return status ? STATUS_ORDER.indexOf(status) : STATUS_ORDER.length;
 }
 
 function priorityRank(priority: number): number {
@@ -90,37 +93,17 @@ function compareIssues(a: LinearAssignedIssue, b: LinearAssignedIssue): number {
 export function groupLinearIssues(issues: readonly LinearAssignedIssue[]): LinearPaneGroup[] {
   const byKey = new Map<string, LinearPaneGroup>();
   for (const issue of issues) {
-    const { type, name, position, color } = issue.state;
-    const key = `${type}:${name.trim().toLowerCase()}`;
+    const status = linearTicketStatus(issue.state);
+    const name = issue.state.name.trim();
+    const key = status ?? `other:${name.toLowerCase()}`;
     const group = byKey.get(key);
-    if (!group) {
-      byKey.set(key, {
-        key,
-        label: name,
-        type,
-        position,
-        color,
-        fill: type === 'backlog' ? null : 0,
-        issues: [issue]
-      });
-      continue;
-    }
-    group.position = Math.min(group.position, position);
-    group.issues.push(issue);
+    if (group) group.issues.push(issue);
+    else byKey.set(key, { key, label: ticketStatusLabel(status, name), status, issues: [issue] });
   }
 
   const groups = [...byKey.values()].sort(
-    (a, b) =>
-      typeRank(a.type) - typeRank(b.type) ||
-      a.type.localeCompare(b.type) ||
-      a.position - b.position ||
-      a.label.localeCompare(b.label)
+    (a, b) => statusRank(a.status) - statusRank(b.status) || a.label.localeCompare(b.label)
   );
-  const started = groups.filter((g) => g.type === 'started');
-  started.forEach((group, index) => {
-    // Later started states read as further along: half-filled first, three quarters last.
-    group.fill = 0.5 + (started.length > 1 ? (0.25 * index) / (started.length - 1) : 0);
-  });
   for (const group of groups) group.issues.sort(compareIssues);
   return groups;
 }
@@ -238,10 +221,13 @@ export function toggleLinearFilter(
 }
 
 export function isLinearGroupExpanded(
-  group: Pick<LinearPaneGroup, 'key' | 'type'>,
+  group: Pick<LinearPaneGroup, 'key' | 'status'>,
   overrides: Readonly<Record<string, boolean>>
 ): boolean {
-  return overrides[group.key] ?? (group.type === 'started' || group.type === 'unstarted');
+  return (
+    overrides[group.key] ??
+    (group.status === 'in_progress' || group.status === 'in_review' || group.status === 'todo')
+  );
 }
 
 export function findLinearThreadLinks(
@@ -322,15 +308,21 @@ export function linearPriorityLabel(
   return issue.priority_label?.trim() || PRIORITY_LABELS[issue.priority];
 }
 
+export function leadingLinearGroup(
+  groups: readonly LinearPaneGroup[]
+): LinearPaneGroup | undefined {
+  return groups.find((g) => g.status === 'in_progress' || g.status === 'in_review');
+}
+
 export function formatLinearPillText(
   groups: readonly LinearPaneGroup[],
   loaded: boolean
 ): string {
   if (!loaded) return 'Linear';
   const total = groups.reduce((sum, g) => sum + g.issues.length, 0);
-  const started = groups.find((g) => g.type === 'started');
-  if (!started) return `${total} Linear`;
-  return `${started.issues.length} ${started.label.toLowerCase()} · ${total} Linear`;
+  const leading = leadingLinearGroup(groups);
+  if (!leading) return `${total} Linear`;
+  return `${leading.issues.length} ${leading.label.toLowerCase()} · ${total} Linear`;
 }
 
 export function formatLinearAge(loadedAt: number, nowMs: number): string {
@@ -350,6 +342,7 @@ export function toAttachableLinearIssue(issue: LinearAssignedIssue): LinearIssue
     title: issue.title,
     url: issue.url,
     status: issue.state.name,
+    status_type: issue.state.type,
     priority: issue.priority,
     priority_label: linearPriorityLabel(issue),
     team: issue.team_key,

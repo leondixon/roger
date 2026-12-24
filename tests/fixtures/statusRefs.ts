@@ -13,5 +13,6 @@ export {
   STATUS_RETURN_MS
 } from '../../src/lib/stores/statusRefs.svelte';
 export { default as IssueLinkedText } from '../../src/lib/components/IssueLinkedText.svelte';
+export { default as LinearIssuePreviewCard } from '../../src/lib/components/LinearIssuePreviewCard.svelte';
 export { default as StatusChip } from '../../src/lib/components/StatusChip.svelte';
 export { default as Harness } from './DecisionDeckHarness.svelte';
