@@ -3,6 +3,7 @@ import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { spawn } from 'child_process';
+import { parseDevArgs } from './test-app-lib.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -122,17 +123,17 @@ function terminateChildren() {
   }
 }
 
-process.on('SIGINT', () => {
-  terminateChildren();
-  process.exit(130);
-});
-
-process.on('SIGTERM', () => {
-  terminateChildren();
-  process.exit(143);
-});
-
 async function main() {
+  process.on('SIGINT', () => {
+    terminateChildren();
+    process.exit(130);
+  });
+
+  process.on('SIGTERM', () => {
+    terminateChildren();
+    process.exit(143);
+  });
+
   await Promise.all([ensureBackendBinary(), ensureViteServer()]);
 
   console.log('[dev] Launching Electron...');
@@ -164,8 +165,23 @@ async function main() {
   });
 }
 
-main().catch((err) => {
-  console.error('[dev] Startup failed:', err instanceof Error ? err.message : err);
+async function runTestMode(request) {
+  if (request.agent) console.error('[dev] Agent session detected: running in --test mode.');
+  const { runTest } = await import('./test-app.mjs');
+  await runTest(request);
+  process.stdout.write('', () => process.exit(0));
+}
+
+let failureLabel = '[dev]';
+
+async function cli() {
+  const request = parseDevArgs(process.argv.slice(2), process.env);
+  failureLabel = request.test ? '[test]' : '[dev] Startup failed:';
+  await (request.test ? runTestMode(request) : main());
+}
+
+cli().catch((err) => {
+  console.error(failureLabel, err instanceof Error ? err.message : err);
   terminateChildren();
-  process.exit(1);
+  process.stderr.write('', () => process.exit(1));
 });

@@ -19,19 +19,6 @@ use uuid::Uuid;
 
 const PLAYWRIGHT_READY_MARKER: &str = ".chromium-ready";
 
-// Valid 1x1 PNG (transparent/indigo pixel) for offline browser capture fallback
-const MINIMAL_PNG_BYTES: &[u8] = &[
-    0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, // PNG signature
-    0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52, // IHDR chunk
-    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, // 1x1
-    0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53, 0xDE, // 8-bit RGB + CRC
-    0x00, 0x00, 0x00, 0x0C, 0x49, 0x44, 0x41, 0x54, // IDAT chunk
-    0x08, 0xD7, 0x63, 0x68, 0xA0, 0xF8, 0x0F, 0x00, 0x02, 0x08, 0x01, 0x7E, // zlib data
-    0x8B, 0x9F, 0x70, 0x7B, // CRC
-    0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, // IEND chunk
-    0xAE, 0x42, 0x60, 0x82, // CRC
-];
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LinearComment {
     pub id: String,
@@ -1515,34 +1502,27 @@ impl ExternalIntegrations {
             .unwrap_or(&page_url)
             .to_string();
 
-        let mut captured = false;
-
-        if let Some(src) = req
+        let source_path = req
             .source_path
             .as_deref()
             .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            let src_path = Path::new(src);
-            if src_path.is_file() {
-                tokio::fs::copy(src_path, &dest)
-                    .await
-                    .map_err(|e| format!("Failed to copy screenshot file: {e}"))?;
-                captured = true;
+            .filter(|s| !s.is_empty());
+        let saved = match source_path {
+            Some(src) if !Path::new(src).is_file() => {
+                return Err(format!("source_path is not an existing file: {src}"));
             }
-        }
-
-        if !captured {
-            match self.playwright_screenshot(&page_url, &dest, &[]).await {
-                Ok(()) => captured = true,
-                Err(e) => eprintln!("[browser] no screenshot of {page_url}: {e}"),
-            }
-        }
-
-        if !captured {
-            tokio::fs::write(&dest, MINIMAL_PNG_BYTES)
+            Some(src) => tokio::fs::copy(src, &dest)
                 .await
-                .map_err(|e| format!("Failed to write screenshot PNG: {e}"))?;
+                .map(|_| ())
+                .map_err(|e| format!("Failed to copy screenshot file: {e}")),
+            None => self
+                .playwright_screenshot(&page_url, &dest, &[])
+                .await
+                .map_err(|e| format!("No screenshot of {page_url}: {e}")),
+        };
+        if let Err(e) = saved {
+            let _ = tokio::fs::remove_file(&dest).await;
+            return Err(e);
         }
 
         let shot = BrowserScreenshot {
@@ -2814,11 +2794,96 @@ mod tests {
         stub_handle.abort();
     }
 
+    fn assert_nothing_saved(db: &Database) {
+        let rows: i64 = db
+            .with_conn(|conn| {
+                conn.query_row("SELECT COUNT(*) FROM screenshots", [], |r| r.get(0))
+                    .map_err(|e| e.to_string())
+            })
+            .unwrap();
+        assert_eq!(rows, 0);
+        assert_eq!(std::fs::read_dir(&db.attachments_dir).unwrap().count(), 0);
+    }
+
+    #[tokio::test]
+    async fn test_browser_capture_rejects_missing_source_path() {
+        let ext = ExternalIntegrations::new();
+        let db = Database::open_in_memory().unwrap();
+        let events = EventHub::new();
+        let mut published = events.subscribe();
+        let missing = std::env::temp_dir().join(format!("roger-missing-{}.png", Uuid::new_v4()));
+
+        let err = ext
+            .capture_browser_screenshot(
+                &db,
+                &events,
+                BrowserCaptureReq {
+                    url: "https://example.com".into(),
+                    title: None,
+                    source_path: Some(missing.to_string_lossy().to_string()),
+                    chat_id: None,
+                },
+            )
+            .await
+            .unwrap_err();
+
+        assert!(err.contains("source_path is not an existing file"), "{err}");
+        assert_nothing_saved(&db);
+        assert!(published.try_recv().is_err());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_browser_capture_reports_playwright_failure_and_saves_nothing() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp_data = std::env::temp_dir().join(format!("roger-pw-fail-{}", Uuid::new_v4()));
+        let bin = managed_playwright_binary(&tmp_data);
+        std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
+        std::fs::write(
+            managed_playwright_dir(&tmp_data).join(PLAYWRIGHT_READY_MARKER),
+            "ready\n",
+        )
+        .unwrap();
+        std::fs::write(
+            &bin,
+            "#!/bin/sh\nwhile [ $# -gt 1 ]; do shift; done\necho partial > \"$1\"\necho 'page did not load' >&2\nexit 1\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let ext = ExternalIntegrations::with_data_dir(tmp_data.clone());
+        let db = Database::open_in_memory().unwrap();
+        let events = EventHub::new();
+        let mut published = events.subscribe();
+
+        let err = ext
+            .capture_browser_screenshot(
+                &db,
+                &events,
+                BrowserCaptureReq {
+                    url: "https://example.com".into(),
+                    title: None,
+                    source_path: None,
+                    chat_id: None,
+                },
+            )
+            .await
+            .unwrap_err();
+
+        assert!(err.contains("page did not load"), "{err}");
+        assert_nothing_saved(&db);
+        assert!(published.try_recv().is_err());
+        let _ = std::fs::remove_dir_all(&tmp_data);
+    }
+
     #[tokio::test]
     async fn test_browser_capture_writes_png_and_persists() {
         let ext = ExternalIntegrations::new();
         let db = Database::open_in_memory().unwrap();
         let events = EventHub::new();
+        let source = std::env::temp_dir().join(format!("roger-source-{}.png", Uuid::new_v4()));
+        std::fs::write(&source, b"\x89PNG\r\n\x1a\n").unwrap();
 
         let shot = ext
             .capture_browser_screenshot(
@@ -2827,7 +2892,7 @@ mod tests {
                 BrowserCaptureReq {
                     url: "https://example.com".into(),
                     title: Some("Example Page".into()),
-                    source_path: None,
+                    source_path: Some(source.to_string_lossy().to_string()),
                     chat_id: Some("chat-99".into()),
                 },
             )
@@ -2845,6 +2910,7 @@ mod tests {
             })
             .unwrap();
         assert_eq!(saved_for, "chat-99");
+        let _ = std::fs::remove_file(&source);
     }
 
     #[tokio::test]

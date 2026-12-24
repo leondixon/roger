@@ -124,9 +124,9 @@ function installBlocker() {
   return null;
 }
 
-function createUpdater() {
+function createUpdater({ disabled = false } = {}) {
   const enabled =
-    process.platform === 'darwin' && (app.isPackaged || process.env.ROGER_UPDATER_ENABLED === '1');
+    !disabled && process.platform === 'darwin' && (app.isPackaged || process.env.ROGER_UPDATER_ENABLED === '1');
   const publish = enabled ? readPublishConfig() : null;
   const releaseBase = publish
     ? process.env.ROGER_UPDATE_RELEASES_URL || `https://github.com/${publish.owner}/${publish.repo}/releases`

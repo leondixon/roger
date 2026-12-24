@@ -1,17 +1,5 @@
-const {
-  app,
-  BrowserWindow,
-  ipcMain,
-  dialog,
-  clipboard,
-  shell,
-  Notification,
-  Menu,
-  screen,
-  nativeImage,
-  nativeTheme,
-  globalShortcut
-} = require('electron');
+const electron = require('electron');
+const { app, ipcMain, Notification, screen, nativeImage, nativeTheme, globalShortcut } = electron;
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
@@ -24,13 +12,31 @@ const { createIdleWindowCloser } = require('./idleWindowCloser.cjs');
 const { attachNavigationGuard } = require('./navigationGuard.cjs');
 const devErrors = require('./devErrorReports.cjs');
 const { readPerfSample } = require('./perfSample.cjs');
+const {
+  createTestMode,
+  guardElectron,
+  isolateProcess,
+  prepareReadyApp,
+  waitForBackend
+} = require('./testMode.cjs');
 
-const APP_NAME = 'Roger';
+let testMode;
+try {
+  testMode = createTestMode({ env: process.env, appData: app.getPath('appData') });
+} catch (err) {
+  fs.writeSync(2, `[test] refusing to start: ${err.message}\n`);
+  app.exit(1);
+  return;
+}
+const { BrowserWindow, Menu, dialog, clipboard, shell } = testMode ? guardElectron(testMode, electron) : electron;
+const failTest = testMode ? isolateProcess(testMode, { app }) : null;
+
+const APP_NAME = testMode ? testMode.appName : 'Roger';
 const BACKEND_PORT = Number(process.env.ROGER_PORT || 47821);
 const BACKEND_URL = `http://127.0.0.1:${BACKEND_PORT}`;
 const BACKEND_ORIGIN = new URL(BACKEND_URL).origin;
 const IS_DEV = process.env.ROGER_DEV === '1';
-const DEV_SERVER_ORIGIN = 'http://127.0.0.1:4000';
+const DEV_SERVER_ORIGIN = testMode ? testMode.devServerOrigin : IS_DEV ? 'http://127.0.0.1:4000' : null;
 const AUTH_TOKEN = process.env.ROGER_AUTH_TOKEN || crypto.randomBytes(32).toString('hex');
 const MAX_PICK_FILE_BYTES = 25 * 1024 * 1024; // 25MB
 const MAX_ARTIFACT_SAVE_BYTES = 512 * 1024 * 1024; // screen recordings outgrow attachment limits
@@ -39,7 +45,7 @@ const IS_UNPACKAGED_DEV = IS_DEV && !app.isPackaged;
 
 app.setName(APP_NAME);
 // Preserve existing Clankers userData directory (settings.json, window-state.json, localStorage)
-app.setPath('userData', path.join(app.getPath('appData'), 'Clankers'));
+app.setPath('userData', testMode ? testMode.userData : path.join(app.getPath('appData'), 'Clankers'));
 
 function resolveAppIconPath(platform = process.platform, baseDir = __dirname) {
   if (platform === 'darwin') {
@@ -85,12 +91,16 @@ if (shouldDisableHardwareAcceleration()) {
 
 const gotSingleInstanceLock = app.requestSingleInstanceLock();
 if (!gotSingleInstanceLock) {
+  if (testMode) {
+    failTest('Another Roger Test is already using this sandbox');
+    return;
+  }
   app.quit();
 }
 
 let backendProc = null;
 let mainWindow = null;
-const updater = createUpdater();
+const updater = createUpdater({ disabled: Boolean(testMode) });
 let quickEntryWindow = null;
 let backendRestartCount = 0;
 let isQuitting = false;
@@ -102,7 +112,7 @@ const devBackendWatchers = [];
 const devChangedFileSet = new Set();
 let devWatchDebounceTimer = null;
 const devBackendStatus = {
-  enabled: IS_DEV,
+  enabled: IS_DEV && !testMode,
   state: 'clean',
   changedFiles: [],
   error: null,
@@ -241,6 +251,7 @@ function checkHealth() {
 }
 
 async function ensureBackend() {
+  if (testMode) return waitForBackend(checkHealth, BACKEND_URL);
   if (await checkHealth()) return;
   const bin = findBackendBinary();
   if (!bin) {
@@ -361,7 +372,7 @@ function noteDevBackendFileChange(filename) {
 }
 
 function startDevBackendWatcher() {
-  if (!IS_DEV || app.isPackaged) return;
+  if (!IS_DEV || app.isPackaged || testMode) return;
   const root = path.resolve(__dirname, '..');
   const backendSrc = path.join(root, 'backend', 'src');
   const backendDir = path.join(root, 'backend');
@@ -527,7 +538,7 @@ function stopRunningBackendForReload() {
 }
 
 async function reloadDevBackend() {
-  if (!IS_DEV || app.isPackaged) {
+  if (!IS_DEV || app.isPackaged || testMode) {
     return {
       ok: false,
       error: 'Backend hot reload is only available in dev mode',
@@ -875,7 +886,7 @@ function isAllowedNavigationUrl(rawUrl) {
   try {
     const parsed = new URL(rawUrl);
     if (parsed.protocol === 'file:') return true;
-    if (IS_DEV && parsed.origin === DEV_SERVER_ORIGIN) return true;
+    if (parsed.origin === DEV_SERVER_ORIGIN) return true;
     return false;
   } catch {
     return false;
@@ -900,6 +911,7 @@ function createWindow() {
     y: Number.isFinite(saved.y) ? saved.y + offset : undefined,
     minWidth: 780,
     minHeight: 540,
+    ...testMode?.windowOptions,
     title: APP_NAME,
     ...(appIcon ? { icon: appIcon } : {}),
     backgroundColor: bgColor,
@@ -934,7 +946,7 @@ function createWindow() {
   });
   watchDevRendererCrash(win);
 
-  if (saved.isMaximized && existingCount === 0) {
+  if (saved.isMaximized && existingCount === 0 && !testMode?.size) {
     win.maximize();
   }
 
@@ -953,7 +965,7 @@ function createWindow() {
   win.on('closed', () => {
     if (mainWindow === win) mainWindow = getAppWindows()[0] || null;
     // A hidden quick-entry window would otherwise keep the app alive after the last real window closes.
-    if (process.platform !== 'darwin' && getAppWindows().length === 0) destroyQuickEntryWindow();
+    if ((process.platform !== 'darwin' || testMode) && getAppWindows().length === 0) destroyQuickEntryWindow();
   });
 
   let saveTimer = null;
@@ -992,7 +1004,7 @@ function createWindow() {
     }
   });
 
-  if (IS_DEV) {
+  if (DEV_SERVER_ORIGIN) {
     win.loadURL(`${DEV_SERVER_ORIGIN}/`);
   } else {
     win.loadFile(path.join(__dirname, '..', 'dist', 'index.html'));
@@ -1307,6 +1319,7 @@ const activeNotifications = new Set();
 
 ipcMain.handle('notify', (_event, opts) => {
   const { title, body, chatId } = opts && typeof opts === 'object' ? opts : {};
+  if (testMode) return { shown: false, reason: 'test' };
   if (!Notification.isSupported()) return { shown: false, reason: 'unsupported' };
   if (isMainWindowFocused()) return { shown: false, reason: 'focused' };
 
@@ -1408,7 +1421,7 @@ function applyQuickEntryShortcut() {
   unregisterQuickEntryShortcut();
   quickEntryShortcutError = null;
   const cfg = quickEntryConfig;
-  if (!cfg || !cfg.enabled) return;
+  if (!cfg || !cfg.enabled || testMode) return;
   let ok = false;
   try {
     ok = globalShortcut.register(cfg.shortcut, toggleQuickEntry);
@@ -1504,7 +1517,7 @@ function createQuickEntryWindow() {
     if (!isAllowedNavigationUrl(url)) event.preventDefault();
   });
 
-  if (IS_DEV) {
+  if (DEV_SERVER_ORIGIN) {
     win.loadURL(`${DEV_SERVER_ORIGIN}/quick-entry.html`);
   } else {
     win.loadFile(path.join(__dirname, '..', 'dist', 'quick-entry.html'));
@@ -1800,6 +1813,7 @@ ipcMain.handle('app-update:install', () => updater.install());
 
 if (gotSingleInstanceLock) {
   app.on('second-instance', () => {
+    if (testMode?.hidden) return;
     const windows = getAppWindows();
     if (windows.length > 0) {
       const win = windows[0];
@@ -1810,8 +1824,9 @@ if (gotSingleInstanceLock) {
     }
   });
 
-  app.whenReady().then(async () => {
-    if (process.platform === 'darwin' && app.dock && !app.isPackaged) {
+  const startup = app.whenReady().then(async () => {
+    if (testMode) prepareReadyApp(testMode, { app, nativeTheme, session: electron.session.defaultSession });
+    if (process.platform === 'darwin' && app.dock && !app.isPackaged && !testMode?.hidden) {
       const appIcon = getAppIcon();
       if (appIcon) {
         app.dock.setIcon(appIcon);
@@ -1840,6 +1855,7 @@ if (gotSingleInstanceLock) {
       createWindow();
       updater.start();
     } catch (err) {
+      if (testMode) throw err;
       const message = err instanceof Error ? err.message : String(err);
       console.error('Failed to start Roger:', err);
       dialog.showErrorBox('Roger Startup Error', `Failed to start the Roger backend:\n\n${message}`);
@@ -1847,9 +1863,10 @@ if (gotSingleInstanceLock) {
     }
 
     app.on('activate', () => {
-      if (getAppWindows().length === 0) createWindow();
+      if (!testMode?.hidden && getAppWindows().length === 0) createWindow();
     });
   });
+  if (testMode) startup.catch(failTest);
 }
 
 app.on('before-quit', (event) => {
@@ -1903,7 +1920,7 @@ app.on('will-quit', () => {
 });
 
 app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') {
+  if (process.platform !== 'darwin' || testMode) {
     app.quit();
   }
 });

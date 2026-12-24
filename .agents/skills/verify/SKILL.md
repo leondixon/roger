@@ -53,7 +53,15 @@ Run every check that applies to the touched layers and record the exact command,
 Unit tests alone do not prove visual layout or live interaction. Whenever the change touches UI, rendering, or runtime behavior:
 
 1. **Exercise the real behavior:**
-   - For **UI / Svelte / CSS changes**: render the affected view/component in a real browser (against the local Vite dev server or a minimal preview harness) with realistic data covering the changed states (e.g., default state, selected state, edge cases).
+   - For **Roger's own UI**: use Roger Test, a hidden separate copy of Roger with demo data. Never open Electron or `Roger.app` directly, and add `--show` only when the user asks to watch.
+     ```bash
+     bun run dev --test                # start; returns when ready
+     bun run dev --test tree           # inspect the accessibility tree
+     bun run dev --test run steps.mjs  # default export: async ({ page, context }) => {}
+     bun run dev --test shot proof.png # prints the PNG path
+     ```
+     Options at start are `--dark`, `--light`, `--size 1440x900` and `--app path/to/Roger.app`. Page state persists between commands. Native menus, file pickers, notifications and the Dock are not in screenshots, and `screencapture` cannot see the window.
+   - For **other UI / Svelte / CSS changes**: render the affected view/component in a real browser (against the local Vite dev server or a minimal preview harness) with realistic data covering the changed states (e.g., default state, selected state, edge cases).
    - Verify interactive states and accessibility semantics (`role`, `aria-label`, `aria-checked`, keyboard navigation) via Playwright / browser DOM checks where available.
    - For **API / MCP / backend changes**: invoke the real MCP tool or HTTP/WS endpoint and capture the actual response payload and status code.
 2. **Capture visual proof into the Roger chat:**
@@ -64,8 +72,8 @@ Unit tests alone do not prove visual layout or live interaction. Whenever the ch
      "title": "<what this screenshot proves>"
    }
    ```
-   Or ingest a locally rendered PNG by adding `"source_path": "/path/to/proof.png"`.
-3. **Clean up** any temporary servers, scratch scripts, or fixture processes before finishing (keep temporary files in the scratch directory, never pollute the repo).
+   Or ingest a local PNG by adding `"source_path": "/path/to/proof.png"`. For Roger's own UI, always set it to the path `shot` printed. A failed capture returns an error and attaches nothing.
+3. **Clean up**: run `bun run dev --test stop` if you started Roger Test, and remove any temporary servers, scratch scripts, or fixture processes before finishing (keep temporary files in the scratch directory, never pollute the repo).
 
 ## 4. Return the Evidence Report
 
