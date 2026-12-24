@@ -181,12 +181,12 @@ impl LinearError {
 }
 
 // `duplicate` is its own state type in Linear, not a flavour of `canceled`.
-// Initiatives are capped because Linear's default of 50, times 250 issues, risks its query
-// complexity limit.
+// why: Linear rejects any query costing over 10,000 points, and nested lists multiply by the page
+// size, so adding a list here means shrinking the page.
 macro_rules! linear_pane_issue_connection {
     () => {
         r#"(
-            first: 250,
+            first: 40,
             after: $after,
             orderBy: updatedAt,
             filter: { state: { type: { nin: ["completed","canceled","duplicate"] } } }
@@ -226,8 +226,8 @@ const LINEAR_ALL_ISSUES_QUERY: &str = concat!(
     " }"
 );
 
-/// Bounds the time and API quota one refresh costs: 2,000 issues at 250 a page.
-const LINEAR_PANE_MAX_PAGES: usize = 8;
+/// why: bounds the time and API quota one refresh costs, at 2,000 issues of 40 a page.
+const LINEAR_PANE_MAX_PAGES: usize = 50;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -3152,6 +3152,51 @@ mod tests {
         assert!(!query.contains("viewer"));
         assert!(query.contains(r#"nin: ["completed","canceled","duplicate"]"#));
         handle.abort();
+    }
+
+    fn linear_selection_cost<'a>(
+        tokens: &mut std::iter::Peekable<impl Iterator<Item = &'a str>>,
+    ) -> f64 {
+        let mut cost = 0.0;
+        while let Some(token) = tokens.next() {
+            if token == "}" {
+                break;
+            }
+            let mut page_size = None;
+            if tokens.next_if_eq(&"(").is_some() {
+                while let Some(arg) = tokens.next().filter(|arg| *arg != ")") {
+                    if arg == "first" {
+                        page_size = tokens.nth(1).and_then(|n| n.parse::<f64>().ok());
+                    }
+                }
+            }
+            cost += if tokens.next_if_eq(&"{").is_none() {
+                0.1
+            } else {
+                let inner = linear_selection_cost(tokens);
+                page_size.map_or(1.0 + inner, |size| size * inner)
+            };
+        }
+        cost
+    }
+
+    fn linear_query_complexity(query: &str) -> f64 {
+        let selection = query.split_once('{').unwrap().1;
+        let spaced = ["(", ")", "{", "}", ":", ","]
+            .iter()
+            .fold(selection.to_string(), |q, c| q.replace(c, &format!(" {c} ")));
+        linear_selection_cost(&mut spaced.split_whitespace().peekable()).ceil()
+    }
+
+    #[test]
+    fn test_linear_pane_queries_stay_within_the_complexity_limit() {
+        let documented_example =
+            "query { user { createdIssues(first: 50) { nodes { id title createdAt } } } }";
+        assert_eq!(linear_query_complexity(documented_example), 66.0);
+        for query in [LINEAR_ASSIGNED_ISSUES_QUERY, LINEAR_ALL_ISSUES_QUERY] {
+            let complexity = linear_query_complexity(query);
+            assert!(complexity <= 10_000.0, "complexity {complexity}");
+        }
     }
 
     #[tokio::test]
