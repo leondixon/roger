@@ -1,9 +1,25 @@
 import { describe, expect, mock, test } from 'bun:test';
 
 mock.module('electron', () => ({ app: {}, net: {}, BrowserWindow: {}, dialog: {} }));
-const { isNewer } = require('../electron/updater.cjs') as {
+const { isNewer, parseAppUpdateYml } = require('../electron/updater.cjs') as {
   isNewer: (latest: string, current: string) => boolean;
+  parseAppUpdateYml: (text: string) => { provider?: string; owner?: string; repo?: string };
 };
+
+describe('parseAppUpdateYml', () => {
+  test('reads the publish target electron-builder writes into the app', () => {
+    const yml = 'owner: leondixon\nrepo: roger\nprovider: github\nupdaterCacheDirName: roger-updater\n';
+    expect(parseAppUpdateYml(yml)).toEqual({ provider: 'github', owner: 'leondixon', repo: 'roger' });
+  });
+
+  test('strips quotes and leaves missing keys undefined', () => {
+    expect(parseAppUpdateYml("owner: 'leondixon'\nprovider: \"github\"\n")).toEqual({
+      provider: 'github',
+      owner: 'leondixon',
+      repo: undefined
+    });
+  });
+});
 
 describe('isNewer', () => {
   test('orders alphas, betas and full releases', () => {
