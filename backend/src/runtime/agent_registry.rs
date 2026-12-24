@@ -1,6 +1,7 @@
 use crate::models::{AgentConfig, AgentStatusView, AppSettings, UpsertAgentReq};
 use crate::runtime::acp_transport::CLAUDE_MCP_WAIT_ENV;
 use crate::runtime::acp_transport::STRIPPED_CREDENTIAL_ENV_VARS;
+use crate::runtime::build_slots;
 use crate::runtime::providers;
 use crate::runtime::providers::cli::find_in_path;
 use crate::sandbox_mode;
@@ -336,6 +337,13 @@ impl AgentRegistry {
                 cmd.env("CLAUDE_CODE_EXECUTABLE", claude_bin);
             }
             cmd.envs(CLAUDE_MCP_WAIT_ENV);
+        }
+        build_slots::forget_inherited_slot(&mut cmd);
+        if let Some(shims) = build_slots::shim_dir() {
+            cmd.env(
+                "PATH",
+                build_slots::path_with_shims(shims, env::var_os("PATH")),
+            );
         }
         cmd
     }
