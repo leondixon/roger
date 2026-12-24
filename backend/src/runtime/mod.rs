@@ -3,6 +3,7 @@
 //! - `acp_manager`: interactive chat ACP session lifecycle, permissions, MCP notices, session tokens
 //! - `agent_registry`: agent definitions and executable resolution
 //! - `agent_updates`: CLI version checks and in-place agent updates
+//! - `build_slots`: the queue that limits builds and tests across all threads
 //! - `engine_errors`: engine display names and the user-facing errors for an unusable engine
 //! - `engine_probe`: whether an engine can really open an ACP session
 //! - `process_tree`: cleanup of processes an agent turn leaves behind
@@ -12,6 +13,7 @@ pub mod acp_manager;
 pub mod acp_transport;
 pub mod agent_registry;
 pub mod agent_updates;
+pub mod build_slots;
 pub mod build_team;
 pub mod compute_monitor;
 pub mod engine_errors;

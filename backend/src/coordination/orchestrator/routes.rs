@@ -1573,9 +1573,9 @@ async fn api_spawn_followup_task(
         },
     );
 
-    match spawn_task_turn_with_attachments(
-        state.clone(),
-        created.id.clone(),
+    match super::ticket_manager::start_new_thread(
+        &state,
+        &created.id,
         seeded_prompt,
         body.attachments,
     )

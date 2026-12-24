@@ -12,6 +12,7 @@ pub mod review_jobs;
 pub mod routes;
 pub mod runner;
 pub mod settle;
+pub mod sleep;
 pub mod slack_threads;
 pub mod status_refs;
 pub mod stills;

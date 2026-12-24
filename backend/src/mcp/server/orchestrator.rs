@@ -10,7 +10,7 @@ use crate::coordination::orchestrator::routes::{
 };
 use crate::coordination::orchestrator::runner::{
     promote_task_worktree, require_project_folder, resolve_task_workspace,
-    send_or_queue_task_message, spawn_task_turn,
+    send_or_queue_task_message,
 };
 use crate::coordination::orchestrator::settle::{has_unmerged_changes, settle_finished_task};
 use crate::coordination::orchestrator::status_refs;
@@ -19,6 +19,7 @@ use crate::coordination::orchestrator::store::{
     self, CreateOrchArtifactParams, CreateOrchDecisionParams, CreateOrchTaskParams,
     UpdateOrchArtifactParams, UpdateOrchTaskParams,
 };
+use crate::coordination::orchestrator::ticket_manager;
 use crate::coordination::orchestrator::types::{
     normalize_decision_kind, OrchArtifact, OrchDecisionOption, OrchDecisionQuestion, OrchEvent,
     ConflictResolution, OrchSuggestedAction, OrchTask, OrchTaskStatus,
@@ -1599,11 +1600,15 @@ async fn execute_tool(
 
             let start = arg_bool(&args, "start").unwrap_or(true);
             if start && !prompt.trim().is_empty() {
-                match spawn_task_turn(state.clone(), task.id.clone(), prompt).await {
-                    Ok(running_task) => ToolOutput::ok_json(&json!({
-                        "task": running_task,
-                        "started": true
-                    })),
+                match ticket_manager::start_new_thread(state, &task.id, prompt, Vec::new()).await {
+                    Ok(task) => {
+                        let queued = task.status == OrchTaskStatus::Queued;
+                        ToolOutput::ok_json(&json!({
+                            "task": task,
+                            "started": !queued,
+                            "queued": queued
+                        }))
+                    }
                     Err(e) => {
                         discard_unstarted_task(state, &task.id).await;
                         ToolOutput::err(e)

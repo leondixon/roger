@@ -541,7 +541,9 @@
     | 'compute_max_cpu_pct'
     | 'compute_max_gpu_pct'
     | 'compute_max_ram_pct'
-    | 'compute_max_concurrent_tasks';
+    | 'compute_max_concurrent_tasks'
+    | 'compute_max_heavy_commands'
+    | 'compute_sleep_idle_minutes';
 
   function clampInt(raw: string, min: number, max: number, fallback: number): number {
     const parsed = Number.parseInt(raw, 10);
@@ -1223,6 +1225,42 @@
             value={store.settings.compute_max_concurrent_tasks ?? 4}
             onchange={(e) =>
               void saveComputeNumber('compute_max_concurrent_tasks', e.currentTarget.value, 1, 16, 4)}
+          />
+        </SettingRow>
+
+        <SettingRow
+          label="Builds and tests at once"
+          forId="compute-max-heavy"
+          description="How many builds and test runs can go at the same time across all threads (1–8). Others wait their turn."
+        >
+          <input
+            id="compute-max-heavy"
+            class="compute-num-input"
+            type="number"
+            min="1"
+            max="8"
+            step="1"
+            value={store.settings.compute_max_heavy_commands ?? 2}
+            onchange={(e) =>
+              void saveComputeNumber('compute_max_heavy_commands', e.currentTarget.value, 1, 8, 2)}
+          />
+        </SettingRow>
+
+        <SettingRow
+          label="Put waiting agents to sleep (minutes)"
+          forId="compute-sleep-idle"
+          description="Free the memory of agents that have waited this long. Your next message wakes them. 0 keeps them awake (0–120)."
+        >
+          <input
+            id="compute-sleep-idle"
+            class="compute-num-input"
+            type="number"
+            min="0"
+            max="120"
+            step="1"
+            value={store.settings.compute_sleep_idle_minutes ?? 10}
+            onchange={(e) =>
+              void saveComputeNumber('compute_sleep_idle_minutes', e.currentTarget.value, 0, 120, 10)}
           />
         </SettingRow>
 

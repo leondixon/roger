@@ -256,6 +256,7 @@ async fn patch_settings(
                 state.external.invalidate_linear_cache();
             }
             if compute_or_ticket_changed {
+                crate::runtime::build_slots::apply_settings(&s);
                 state.compute.notify_change();
             }
             Json(s).into_response()
@@ -270,6 +271,8 @@ fn changes_compute_or_ticket(req: &PatchSettingsReq) -> bool {
         || req.compute_max_gpu_pct.is_some()
         || req.compute_max_ram_pct.is_some()
         || req.compute_max_concurrent_tasks.is_some()
+        || req.compute_max_heavy_commands.is_some()
+        || req.compute_sleep_idle_minutes.is_some()
         || req.compute_queue_paused.is_some()
         || req.ticket_manager_autopilot.is_some()
         || req.ticket_manager_move_to_started.is_some()

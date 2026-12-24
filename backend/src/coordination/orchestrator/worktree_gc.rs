@@ -135,6 +135,10 @@ pub fn find_orphan_worktrees(db: &Database) -> Result<OrphanWorktreeReport, Stri
     })
 }
 
+pub fn spawn_sweeper(_state: crate::http::AppState) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async {})
+}
+
 pub async fn prune_orphan_worktrees(db: &Database) -> Result<PruneOrphanWorktreesReport, String> {
     let report = find_orphan_worktrees(db)?;
     let mut repo_by_slug: HashMap<String, PathBuf> = HashMap::new();

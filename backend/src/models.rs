@@ -300,6 +300,10 @@ pub struct AppSettings {
     pub compute_max_gpu_pct: u8,
     #[serde(default = "default_compute_max_ram_pct")]
     pub compute_max_ram_pct: u8,
+    #[serde(default = "default_compute_max_heavy_commands")]
+    pub compute_max_heavy_commands: u32,
+    #[serde(default = "default_compute_sleep_idle_minutes")]
+    pub compute_sleep_idle_minutes: u32,
     #[serde(default = "default_compute_max_concurrent_tasks")]
     pub compute_max_concurrent_tasks: u32,
     #[serde(default)]
@@ -322,6 +326,14 @@ fn default_compute_max_gpu_pct() -> u8 {
 
 fn default_compute_max_ram_pct() -> u8 {
     85
+}
+
+fn default_compute_max_heavy_commands() -> u32 {
+    2
+}
+
+fn default_compute_sleep_idle_minutes() -> u32 {
+    10
 }
 
 fn default_compute_max_concurrent_tasks() -> u32 {
@@ -414,6 +426,8 @@ impl Default for AppSettings {
             compute_max_gpu_pct: default_compute_max_gpu_pct(),
             compute_max_ram_pct: default_compute_max_ram_pct(),
             compute_max_concurrent_tasks: default_compute_max_concurrent_tasks(),
+            compute_max_heavy_commands: default_compute_max_heavy_commands(),
+            compute_sleep_idle_minutes: default_compute_sleep_idle_minutes(),
             compute_queue_paused: false,
             performance_strip_style: default_performance_strip_style(),
             ticket_manager_autopilot: false,
@@ -467,6 +481,10 @@ pub struct PatchSettingsReq {
     pub compute_max_gpu_pct: Option<u8>,
     pub compute_max_ram_pct: Option<u8>,
     pub compute_max_concurrent_tasks: Option<u32>,
+    #[serde(default)]
+    pub compute_max_heavy_commands: Option<u32>,
+    #[serde(default)]
+    pub compute_sleep_idle_minutes: Option<u32>,
     pub compute_queue_paused: Option<bool>,
     pub performance_strip_style: Option<String>,
     pub ticket_manager_autopilot: Option<bool>,

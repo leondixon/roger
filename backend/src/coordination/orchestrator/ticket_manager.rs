@@ -332,6 +332,21 @@ pub async fn spawn_ticket_batch(
     Ok(TicketBatchSpawnResponse { spawned, skipped })
 }
 
+pub async fn start_new_thread(
+    state: &AppState,
+    task_id: &str,
+    prompt: String,
+    attachments: Vec<crate::models::Attachment>,
+) -> Result<OrchTask, String> {
+    super::runner::spawn_task_turn_with_attachments(
+        state.clone(),
+        task_id.to_string(),
+        prompt,
+        attachments,
+    )
+    .await
+}
+
 pub async fn admit_or_queue_task(
     state: &AppState,
     task_id: &str,
