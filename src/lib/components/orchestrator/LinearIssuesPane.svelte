@@ -197,75 +197,82 @@
     aria-label={assignee === 'all' ? 'All Linear issues' : 'My Linear issues'}
   >
     <header class="lin-head">
-      <div class="lin-head-title">
-        <h2>Linear</h2>
-        {#if assignee === 'all'}
-          <span class="lin-scope">All</span>
-        {/if}
-        {#if loaded}
-          <span class="lin-count">
-            {filterCount > 0 ? `${visibleIssues.length} of ${issues.length}` : issues.length}
-          </span>
-        {/if}
+      <div class="lin-head-row">
+        <div class="lin-head-title">
+          <h2>Linear</h2>
+          {#if assignee === 'all'}
+            <span class="lin-scope">All</span>
+          {/if}
+          {#if loaded}
+            <span class="lin-count">
+              {filterCount > 0 || readyOnly
+                ? `${visibleIssues.length} of ${issues.length}`
+                : issues.length}
+            </span>
+          {/if}
+        </div>
+
+        <div class="lin-head-actions" class:shown={loading}>
+          <IconButton
+            size="xs"
+            ariaLabel="Refresh Linear issues"
+            title="Refresh"
+            disabled={loading}
+            aria-busy={loading}
+            onclick={refreshNow}
+          >
+            <RefreshCw size={11} class={loading ? 'lin-spin' : ''} />
+          </IconButton>
+          <IconButton
+            size="xs"
+            ariaLabel="Collapse Linear pane"
+            title={`Collapse Linear (${shortcutLabel})`}
+            onclick={() => linearPaneStore.close()}
+          >
+            <ChevronDown size={13} />
+          </IconButton>
+        </div>
       </div>
 
-      <div class="lin-head-end">
-        {#if age}
-          <span class="lin-age">{age}</span>
-        {/if}
-        <div class="lin-head-buttons">
+      {#if showFilterButton || age}
+        <div class="lin-head-sub">
           {#if showFilterButton}
-            <button
-              type="button"
-              class="lin-ready-toggle"
-              class:active={readyOnly}
-              aria-pressed={readyOnly}
-              title="Show only unblocked issues with no open thread"
-              onclick={() => (readyOnly = !readyOnly)}
-            >
-              Ready
-            </button>
-            <div class="lin-head-actions" class:shown={filterCount > 0 || filterMenuOpen}>
-              <IconButton
-                bind:el={filterButtonEl}
-                size="xs"
-                ariaLabel={filterCount > 0
+            <div class="lin-head-filters">
+              <button
+                type="button"
+                class="lin-filter-pill"
+                class:active={readyOnly}
+                aria-pressed={readyOnly}
+                title="Show only unblocked issues with no open thread"
+                onclick={() => (readyOnly = !readyOnly)}
+              >
+                Ready
+              </button>
+              <button
+                bind:this={filterButtonEl}
+                type="button"
+                class="lin-filter-pill"
+                class:active={filterCount > 0 || filterMenuOpen}
+                aria-label={filterCount > 0
                   ? `Filter Linear issues, ${filterCount} active`
                   : 'Filter Linear issues'}
-                active={filterMenuOpen}
                 aria-haspopup="menu"
                 aria-expanded={filterMenuOpen}
                 onclick={toggleFilterMenu}
               >
-                <ListFilter size={11} />
-              </IconButton>
-              {#if filterCount > 0}
-                <span class="lin-filter-dot" aria-hidden="true"></span>
-              {/if}
+                <ListFilter size={10} aria-hidden="true" />
+                <span>Filter</span>
+                {#if filterCount > 0}
+                  <span class="lin-filter-count">{filterCount}</span>
+                {/if}
+              </button>
             </div>
           {/if}
-          <div class="lin-head-actions" class:shown={loading}>
-            <IconButton
-              size="xs"
-              ariaLabel="Refresh Linear issues"
-              title="Refresh"
-              disabled={loading}
-              aria-busy={loading}
-              onclick={refreshNow}
-            >
-              <RefreshCw size={11} class={loading ? 'lin-spin' : ''} />
-            </IconButton>
-            <IconButton
-              size="xs"
-              ariaLabel="Collapse Linear pane"
-              title={`Collapse Linear (${shortcutLabel})`}
-              onclick={() => linearPaneStore.close()}
-            >
-              <ChevronDown size={13} />
-            </IconButton>
-          </div>
+          {#if age}
+            <span class="lin-age">{age}</span>
+          {/if}
         </div>
-      </div>
+      {/if}
     </header>
 
     {#if loaded && error}
@@ -540,15 +547,21 @@
   .lin-head {
     flex: 0 0 auto;
     display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    min-height: 28px;
+    flex-direction: column;
+    gap: 4px;
     padding: 4px 4px 4px 7px;
   }
 
   .linear-pane.overlay .lin-head {
     padding: 8px 8px 6px 11px;
+  }
+
+  .lin-head-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    min-height: 22px;
   }
 
   .lin-head-title {
@@ -564,6 +577,7 @@
     font-size: var(--text-xs);
     font-weight: 500;
     letter-spacing: 0.01em;
+    white-space: nowrap;
     transition: color var(--dur-fast) var(--ease-out);
   }
 
@@ -574,40 +588,52 @@
   }
 
   .lin-scope {
+    flex: 0 0 auto;
     color: var(--accent-text);
     font-size: var(--text-2xs);
     font-weight: 500;
+    white-space: nowrap;
   }
 
   .lin-count {
+    flex: 0 0 auto;
     color: var(--text-muted);
     opacity: 0.68;
     font-size: var(--text-2xs);
     font-weight: 500;
     font-variant-numeric: tabular-nums;
+    white-space: nowrap;
   }
 
-  .lin-head-end {
+  .lin-head-sub {
     display: flex;
     align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    padding-right: 4px;
+  }
+
+  .lin-head-filters {
+    display: inline-flex;
+    align-items: center;
     gap: 4px;
+    min-width: 0;
   }
 
   .lin-age {
+    margin-left: auto;
+    flex: 0 0 auto;
     color: var(--text-muted);
     font-size: var(--text-2xs);
     font-variant-numeric: tabular-nums;
+    white-space: nowrap;
   }
 
-  .lin-head-buttons,
   .lin-head-actions {
+    flex: 0 0 auto;
     display: flex;
     align-items: center;
     gap: 2px;
-  }
-
-  .lin-head-actions {
-    position: relative;
     opacity: 0;
     transition: opacity var(--dur-fast) var(--ease-out);
   }
@@ -617,17 +643,6 @@
   .linear-pane.overlay .lin-head-actions,
   .lin-head-actions.shown {
     opacity: 1;
-  }
-
-  .lin-filter-dot {
-    position: absolute;
-    top: 3px;
-    right: 3px;
-    width: 5px;
-    height: 5px;
-    border-radius: 50%;
-    background: var(--accent-color);
-    pointer-events: none;
   }
 
   .lin-head-actions :global(.lin-spin) {
@@ -962,9 +977,12 @@
     flex: 0 0 auto;
   }
 
-  .lin-ready-toggle {
+  .lin-filter-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
     height: 18px;
-    padding: 0 6px;
+    padding: 0 7px;
     border: 1px solid var(--border-subtle);
     border-radius: 999px;
     background: transparent;
@@ -973,6 +991,7 @@
     font-size: 9.5px;
     font-weight: 500;
     line-height: 1;
+    white-space: nowrap;
     cursor: pointer;
     transition:
       background-color var(--dur-fast) var(--ease-out),
@@ -980,15 +999,19 @@
       color var(--dur-fast) var(--ease-out);
   }
 
-  .lin-ready-toggle:hover {
+  .lin-filter-pill:hover {
     color: var(--text-primary);
     border-color: var(--border-medium);
   }
 
-  .lin-ready-toggle.active {
+  .lin-filter-pill.active {
     border-color: var(--accent-border);
     background: var(--accent-soft);
     color: var(--accent-text);
+  }
+
+  .lin-filter-count {
+    font-variant-numeric: tabular-nums;
   }
 
   .lin-dep-pill {
@@ -1064,7 +1087,7 @@
   .lin-group-heading button:focus-visible,
   .lin-row-main:focus-visible,
   .lin-start:focus-visible,
-  .lin-ready-toggle:focus-visible,
+  .lin-filter-pill:focus-visible,
   .lin-wave-btn:focus-visible,
   .linear-pill:focus-visible {
     outline: 2px solid var(--focus-ring);
