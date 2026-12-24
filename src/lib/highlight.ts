@@ -177,66 +177,6 @@ const EXT_TO_LANG: Record<string, string> = {
   make: 'makefile'
 };
 
-const LANG_DISPLAY_NAMES: Record<string, string> = {
-  rust: 'Rust',
-  typescript: 'TypeScript',
-  javascript: 'JavaScript',
-  svelte: 'Svelte',
-  xml: 'HTML / XML',
-  css: 'CSS',
-  scss: 'SCSS',
-  less: 'Less',
-  json: 'JSON',
-  python: 'Python',
-  go: 'Go',
-  swift: 'Swift',
-  kotlin: 'Kotlin',
-  java: 'Java',
-  ruby: 'Ruby',
-  sql: 'SQL',
-  bash: 'Shell',
-  powershell: 'PowerShell',
-  yaml: 'YAML',
-  ini: 'TOML / INI',
-  properties: 'Properties',
-  markdown: 'Markdown',
-  c: 'C',
-  cpp: 'C++',
-  csharp: 'C#',
-  php: 'PHP',
-  dockerfile: 'Dockerfile',
-  graphql: 'GraphQL',
-  diff: 'Diff',
-  makefile: 'Makefile',
-  lua: 'Lua',
-  dart: 'Dart',
-  elixir: 'Elixir',
-  scala: 'Scala',
-  r: 'R',
-  protobuf: 'Protobuf',
-  perl: 'Perl',
-  latex: 'LaTeX',
-  nix: 'Nix',
-  cmake: 'CMake',
-  groovy: 'Groovy',
-  haskell: 'Haskell',
-  nginx: 'Nginx'
-};
-
-export function getLanguageDisplayName(lang: string | null, ext?: string | null): string | null {
-  const lowerExt = ext?.toLowerCase();
-  if (lowerExt === 'toml') return 'TOML';
-  if (lowerExt === 'html' || lowerExt === 'htm') return 'HTML';
-  if (lowerExt === 'svg') return 'SVG';
-  if (lowerExt === 'xml' || lowerExt === 'plist') return 'XML';
-  if (lowerExt === 'tsx') return 'TSX';
-  if (lowerExt === 'jsx') return 'JSX';
-  if (lowerExt === 'jsonl' || lowerExt === 'ndjson') return 'JSONL';
-  if (lowerExt === 'vue') return 'Vue';
-  if (!lang) return null;
-  return LANG_DISPLAY_NAMES[lang] ?? lang.toUpperCase();
-}
-
 function escapeDiffHtml(text: string): string {
   return text
     .replace(/&/g, '&amp;')

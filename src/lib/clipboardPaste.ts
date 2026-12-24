@@ -93,38 +93,3 @@ export function shouldHandleGlobalPaste(
 ): boolean {
   return !isEditableElement(target) && !isEditableElement(activeElement);
 }
-
-export interface QuotedSnippetLike {
-  snippet: string;
-  subtitle?: string | null;
-}
-
-/**
- * Combine one or more quoted card snippets with a user's follow-up note into
- * a clean markdown prompt for task worker follow-ups or decision resolutions.
- */
-export function formatQuotedFollowup(
-  note: string,
-  quotes: readonly QuotedSnippetLike[]
-): string {
-  const blocks: string[] = [];
-  for (const q of quotes) {
-    const raw = q.snippet.trim();
-    if (!raw) continue;
-    const quoted = raw
-      .split(/\r?\n/)
-      .map((line) => (line.length > 0 ? `> ${line}` : '>'))
-      .join('\n');
-    const source = q.subtitle?.trim();
-    if (source && source.toLowerCase() !== 'quote') {
-      blocks.push(`Regarding ${source}:\n${quoted}`);
-    } else {
-      blocks.push(quoted);
-    }
-  }
-  const trimmedNote = note.trim();
-  if (trimmedNote) {
-    blocks.push(trimmedNote);
-  }
-  return blocks.join('\n\n');
-}

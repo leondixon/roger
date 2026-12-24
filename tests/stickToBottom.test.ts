@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import {
-  clearSavedScrollPosition,
   createStickToBottomController,
   getSavedScrollPosition,
   prefersReducedMotion,
@@ -94,7 +93,6 @@ function setReducedMotion(reduce: boolean) {
 
 beforeEach(() => {
   FakeResizeObserver.instances = [];
-  clearSavedScrollPosition();
   setReducedMotion(false);
   Object.defineProperty(globalThis, 'ResizeObserver', {
     configurable: true,
@@ -103,7 +101,6 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  clearSavedScrollPosition();
   if (originalWindow === undefined) {
     delete (globalThis as { window?: unknown }).window;
   } else {

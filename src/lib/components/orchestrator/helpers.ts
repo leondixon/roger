@@ -112,9 +112,3 @@ export function safeHttpUrl(raw: string | null | undefined): string | null {
     return null;
   }
 }
-
-export function mermaidFence(content: string): string {
-  const longestRun = Math.max(2, ...(content.match(/`+/g) ?? []).map((run) => run.length));
-  const fence = '`'.repeat(longestRun + 1);
-  return `${fence}mermaid\n${content}\n${fence}`;
-}

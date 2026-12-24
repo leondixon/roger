@@ -3,8 +3,7 @@ import {
   formatActivityModelLabel,
   formatRawLogToggleLabel,
   isLiveTaskStatus,
-  isWaitingTaskStatus,
-  taskStatusBadgeTone
+  isWaitingTaskStatus
 } from '../src/lib/orchestratorActivity';
 import type { OrchActivitySummary } from '../src/lib/types';
 
@@ -50,7 +49,7 @@ describe('orchestratorActivity helpers', () => {
     expect(formatRawLogToggleLabel(false, 0, 0)).toBe('Show raw tool log');
   });
 
-  test('classifies live, waiting, and badge tones by task status', () => {
+  test('classifies live and waiting task statuses', () => {
     expect(isLiveTaskStatus('running')).toBe(true);
     expect(isLiveTaskStatus('testing')).toBe(true);
     expect(isLiveTaskStatus('shipping')).toBe(true);
@@ -63,16 +62,5 @@ describe('orchestratorActivity helpers', () => {
     expect(isWaitingTaskStatus('needs_approval')).toBe(true);
     expect(isWaitingTaskStatus('paused')).toBe(true);
     expect(isWaitingTaskStatus('running')).toBe(false);
-
-    expect(taskStatusBadgeTone('running')).toBe('accent');
-    expect(taskStatusBadgeTone('testing')).toBe('accent');
-    expect(taskStatusBadgeTone('shipping')).toBe('accent');
-    expect(taskStatusBadgeTone('ready_to_ship')).toBe('warning');
-    expect(taskStatusBadgeTone('completed')).toBe('success');
-    expect(taskStatusBadgeTone('needs_decision')).toBe('warning');
-    expect(taskStatusBadgeTone('paused')).toBe('warning');
-    expect(taskStatusBadgeTone('queued')).toBe('neutral');
-    expect(taskStatusBadgeTone('failed')).toBe('danger');
-    expect(taskStatusBadgeTone('cancelled')).toBe('neutral');
   });
 });

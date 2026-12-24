@@ -45,12 +45,6 @@ function readStoredViewMode(storageKey: string): RepoNetworkViewMode | null {
   }
 }
 
-export function loadRepoNetworkViewMode(
-  storageKey = REPO_NETWORK_VIEW_MODE_STORAGE_KEY
-): RepoNetworkViewMode {
-  return readStoredViewMode(storageKey) ?? 'board';
-}
-
 export function saveRepoNetworkViewMode(
   mode: RepoNetworkViewMode,
   storageKey = REPO_NETWORK_VIEW_MODE_STORAGE_KEY

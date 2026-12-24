@@ -44,17 +44,6 @@ export function resolveDeckSelection(
 }
 
 /**
- * Convenience wrapper returning only the reconciled stable card ID (or `null` when empty).
- */
-export function resolveActiveCardId(
-  cards: readonly DeckCardIdentity[],
-  currentCardId: string | null,
-  lastKnownIndex = 0
-): string | null {
-  return resolveDeckSelection(cards, currentCardId, lastKnownIndex).activeCardId;
-}
-
-/**
  * Normalize card title text so superficial differences in casing, spacing,
  * or trailing punctuation do not cause the header bar to repeat the body heading.
  */

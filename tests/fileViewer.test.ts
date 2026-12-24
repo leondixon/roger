@@ -5,7 +5,7 @@ import {
   parseCsvTable,
   parseJsonForViewer
 } from '../src/lib/fileViewer';
-import { detectLanguageFromPath, getLanguageDisplayName, highlightDiffLine } from '../src/lib/highlight';
+import { detectLanguageFromPath, highlightDiffLine } from '../src/lib/highlight';
 
 describe('parseCsvTable', () => {
   test('parses standard CSV with quoted fields, escaped quotes, and embedded commas/newlines', () => {
@@ -95,7 +95,6 @@ describe('formatting and kind helpers', () => {
     expect(detectLanguageFromPath('Makefile')).toBe('makefile');
     expect(detectLanguageFromPath('changes.diff')).toBe('diff');
     expect(detectLanguageFromPath('schema.proto')).toBe('protobuf');
-    expect(getLanguageDisplayName('ini', 'toml')).toBe('TOML');
     expect(highlightDiffLine('pub fn main() {}', 'rust')).toContain('hljs-keyword');
   });
 });

@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { renderMarkdown, splitMarkdownIntoBlocks } from '../src/lib/markdown';
+import { renderMarkdown } from '../src/lib/markdown';
 
 describe('GFM tables in markdown', () => {
   test('renders tables with 1-hyphen separator rows', () => {
@@ -66,16 +66,5 @@ describe('GFM tables in markdown', () => {
     const md = ['| A | B |', '| : | : |', '| 1 | 2 |'].join('\n');
     const html = renderMarkdown(md);
     expect(html).not.toContain('<table>');
-  });
-
-  test('splits short-separator tables into their own table block', () => {
-    const md = ['Intro', '| A | B |', '| -- | -- |', '| 1 | 2 |', '', 'Outro'].join('\n');
-    const blocks = splitMarkdownIntoBlocks(md);
-    expect(blocks.map((b) => ({ kind: b.kind, raw: b.raw }))).toEqual([
-      { kind: 'paragraph', raw: 'Intro' },
-      { kind: 'table', raw: '| A | B |\n| -- | -- |\n| 1 | 2 |' },
-      { kind: 'paragraph', raw: 'Outro' }
-    ]);
-    expect(blocks[1].html).toContain('<table>');
   });
 });

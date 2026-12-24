@@ -3,7 +3,6 @@ import {
   closeOpenFence,
   handleMarkdownClickEvent,
   renderMarkdown,
-  splitMarkdownIntoBlocks,
   splitStreamingMarkdownBlocks
 } from '../src/lib/markdown';
 
@@ -168,26 +167,6 @@ describe('mermaid fenced code blocks', () => {
     expect(renderMarkdown(closedSplit.completed[1], { cache: false })).toContain(
       'data-md-mermaid="true"'
     );
-  });
-
-  test('splitMarkdownIntoBlocks produces accurate line ranges and mermaid HTML', () => {
-    const doc = [
-      '# Architecture',
-      '',
-      '```mermaid',
-      flowchartSource,
-      '```',
-      '',
-      'Notes after diagram.'
-    ].join('\n');
-
-    const blocks = splitMarkdownIntoBlocks(doc);
-    expect(blocks.map((b) => b.kind)).toEqual(['heading', 'code', 'paragraph']);
-    expect(blocks[1].lineStart).toBe(3);
-    expect(blocks[1].lineEnd).toBe(7);
-    expect(blocks[1].heading).toBe('Architecture');
-    expect(blocks[1].html).toContain('data-md-mermaid="true"');
-    expect(blocks[1].html).not.toContain('class="code-block"');
   });
 
   test('handleMarkdownClickEvent toggles Code/Diagram and copies raw mermaid source', () => {

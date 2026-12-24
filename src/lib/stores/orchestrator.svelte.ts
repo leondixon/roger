@@ -73,8 +73,6 @@ import type {
 
 export { pickPreferredArtifact };
 
-export type OrchestratorRightTab = 'tasks' | 'inspector';
-
 export type OrchestratorDockView = 'recent' | 'history' | 'failed';
 
 export type OrchestratorInspectorTarget =
@@ -324,8 +322,6 @@ class OrchestratorStore {
   error = $state<string | null>(null);
   resetting = $state(false);
 
-  rightTab = $state<OrchestratorRightTab>('tasks');
-  rightPanelOpen = $state(false);
   threadsDrawerOpen = $state(false);
   threadsDockCollapsed = $state(false);
   threadsDockNarrow = $state(false);
@@ -661,11 +657,6 @@ class OrchestratorStore {
 
   endDispatchSubmit() {
     this.dispatchSubmitting = false;
-  }
-
-  setRightTab(tab: OrchestratorRightTab) {
-    this.rightTab = tab;
-    this.rightPanelOpen = true;
   }
 
   // --- Loading & lifecycle -----------------------------------------------------
@@ -1505,12 +1496,6 @@ class OrchestratorStore {
     const next = this.acknowledgedTaskIds.filter((tid) => tid !== id);
     this.acknowledgedTaskIds = next;
     saveAcknowledgedTaskIds(next);
-  }
-
-  openModalArtifact(artifact: OrchArtifact) {
-    this.artifacts = upsertById(this.artifacts, artifact);
-    this.selectedTaskId = artifact.task_id;
-    this.modalTarget = { kind: 'artifact', artifactId: artifact.id };
   }
 
   openFile(file: Omit<OrchestratorFileTarget, 'kind'>) {

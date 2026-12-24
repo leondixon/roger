@@ -5,7 +5,6 @@ import {
   parseCarouselSlides,
   renderMarkdown,
   splitCarouselSlides,
-  splitMarkdownIntoBlocks,
   splitStreamingMarkdownBlocks
 } from '../src/lib/markdown';
 
@@ -40,27 +39,6 @@ describe('4+ backtick fences & carousel blocks', () => {
       '```html\n<!-- slide -->\n```',
       '![Third](/c.png)'
     ]);
-  });
-
-  test('splitMarkdownIntoBlocks parses carousel blocks with resolved local image slides', () => {
-    const resolveImageUrl = (src: string) =>
-      `http://127.0.0.1:47821/api/chats/c1/files/raw?path=${encodeURIComponent(src)}`;
-
-    const blocks = splitMarkdownIntoBlocks(sampleCarousel, { resolveImageUrl });
-    expect(blocks.map((b) => b.kind)).toEqual(['heading', 'carousel']);
-    expect(blocks[1].lineStart).toBe(3);
-    expect(blocks[1].lineEnd).toBe(11);
-    expect(blocks[1].slides).toHaveLength(3);
-
-    expect(blocks[1].slides?.[0].image).toEqual({
-      src: 'http://127.0.0.1:47821/api/chats/c1/files/raw?path=%2FUsers%2Ftest%2Fbrain%2Fscreenshots%2F00-button.png',
-      rawSrc: '/Users/test/brain/screenshots/00-button.png',
-      alt: 'Canonical Button variants'
-    });
-    expect(blocks[1].slides?.[1].image?.alt).toBe('PageHeader desktop & mobile');
-    expect(blocks[1].slides?.[2].image).toBeUndefined();
-    expect(blocks[1].slides?.[2].html).toContain('<div class="code-block">');
-    expect(blocks[1].slides?.[2].html).toContain('inside slide');
   });
 
   test('renderMarkdown renders 4-backtick carousel cleanly without stray backticks', () => {

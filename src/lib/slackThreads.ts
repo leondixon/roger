@@ -80,10 +80,6 @@ export function slackThreadKindLabel(kind: SlackThreadKind): string {
   return KIND_LABELS[kind];
 }
 
-export function isDirectSlackThread(thread: Pick<SlackThread, 'channel_kind'>): boolean {
-  return thread.channel_kind === 'dm' || thread.channel_kind === 'group_dm';
-}
-
 export function isSlackThreadForTask(
   thread: Pick<SlackThread, 'task_id' | 'work_key'>,
   task: Pick<OrchTask, 'id' | 'work_key'> | null

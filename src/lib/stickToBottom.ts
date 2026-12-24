@@ -114,14 +114,6 @@ export function getSavedScrollPosition(key: string): SavedScrollPosition | null 
   return entry ? { ...entry } : null;
 }
 
-export function clearSavedScrollPosition(key?: string): void {
-  if (key === undefined) {
-    savedScrollPositions.clear();
-  } else {
-    savedScrollPositions.delete(key);
-  }
-}
-
 function isEditableElement(target: EventTarget | null): boolean {
   if (!target || typeof HTMLElement === 'undefined' || !(target instanceof HTMLElement)) {
     return false;
