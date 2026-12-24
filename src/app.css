@@ -1264,16 +1264,12 @@ summary:focus-visible,
     .edge-pulse,
     .node-heat-glow,
     .hub-heat-halo,
-    .hub-impact-halo,
-    .orbit-rings-svg,
-    .orbit-trail,
-    .dispatch-ripple,
-    .forge-rig
+    .hub-impact-halo
   ) {
   display: none !important;
 }
 
-.orch-canvas[data-plain] :is(.roger-hub, .crew-bot, .port-dot, .legend-line) {
+.orch-canvas[data-plain] :is(.roger-hub, .port-dot, .legend-line) {
   box-shadow: none !important;
 }
 

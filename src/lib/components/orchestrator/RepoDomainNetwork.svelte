@@ -1773,7 +1773,9 @@
     role="region"
     aria-roledescription="interactive domain canvas"
     aria-label={isOrbitView
-      ? 'Generic Roger and orbiting crew robots'
+      ? isPlain
+        ? 'Plain background'
+        : 'Generic Roger and orbiting crew robots'
       : 'Repository neural domain canvas — drag or scroll to pan, pinch or hold Command/Control while scrolling to zoom'}
     tabindex="0"
     onpointerdown={handlePointerDown}
@@ -1785,20 +1787,24 @@
   >
     <div bind:this={dotGridEl} class="net-dot-grid" aria-hidden="true"></div>
     {#if isOrbit25ViewMode(effectiveViewMode)}
-      {@render orbit25?.()}
+      {#if !isPlain}
+        {@render orbit25?.()}
+      {/if}
     {:else if isOrbitView}
-      <div class="orbit-tab-stage">
-        <RogerCrewAmbient
-          tasks={runningTasks}
-          {identities}
-          {forging}
-          {dispatchSeq}
-          {hoveredTaskId}
-          {onHoverThread}
-          {onOpenThread}
-          {onAttachThread}
-        />
-      </div>
+      {#if !isPlain}
+        <div class="orbit-tab-stage">
+          <RogerCrewAmbient
+            tasks={runningTasks}
+            {identities}
+            {forging}
+            {dispatchSeq}
+            {hoveredTaskId}
+            {onHoverThread}
+            {onOpenThread}
+            {onAttachThread}
+          />
+        </div>
+      {/if}
     {:else if indexesLoading && effectiveIndexes.length === 0}
       <div class="net-empty-state">
         <Spinner size={16} label="Indexing repositories" />
@@ -2838,7 +2844,7 @@
         class="tool-pill"
         class:active={isPlain}
         aria-pressed={isPlain}
-        title="Hide background art, glows and idle animation"
+        title="Hide robots, background art, glows and idle animation"
         onclick={() => onTogglePlain?.()}
       >
         <EyeOff size={11} aria-hidden="true" />
