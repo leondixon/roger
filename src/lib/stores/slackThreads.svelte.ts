@@ -167,6 +167,10 @@ class SlackThreadsStore {
     };
   }
 
+  resyncAfterReconnect() {
+    this.wake();
+  }
+
   async load() {
     if (!this.configured || this.loading) return;
     const epoch = this.epoch;

@@ -595,6 +595,7 @@ class AppStore {
     void this.refreshApprovals();
     void this.loadProviderLimits();
     void computeStore.refresh();
+    slackThreadsStore.resyncAfterReconnect();
     await orchestratorStore.refresh();
 
     try {

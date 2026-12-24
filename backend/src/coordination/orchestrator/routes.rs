@@ -1606,6 +1606,20 @@ fn resolve_task_auto_push_on_merge(state: &AppState, task: &super::types::OrchTa
         .unwrap_or(true)
 }
 
+fn primary_repo_of_worktree(worktree: &str) -> Option<PathBuf> {
+    let worktree = FsPath::new(worktree.trim());
+    let link = std::fs::read_to_string(worktree.join(".git")).ok()?;
+    let git_dir = worktree.join(link.trim().strip_prefix("gitdir:")?.trim());
+    if !git_dir.is_dir() {
+        return None;
+    }
+    let common_dir = git_dir.parent()?.parent()?;
+    if common_dir.file_name()? != ".git" {
+        return None;
+    }
+    common_dir.parent().map(FsPath::to_path_buf)
+}
+
 pub(super) fn resolve_task_primary_repo_dir(state: &AppState, task: &super::types::OrchTask) -> Option<PathBuf> {
     if let Some(pid) = task.project_id.as_deref() {
         if let Ok(Some(proj)) = state.db.get_project(pid) {
@@ -1617,6 +1631,9 @@ pub(super) fn resolve_task_primary_repo_dir(state: &AppState, task: &super::type
                 }
             }
         }
+    }
+    if let Some(repo) = task.worktree_path.as_deref().and_then(primary_repo_of_worktree) {
+        return Some(repo);
     }
     let settings = state.db.get_settings().unwrap_or_default();
     let cfg_dir = settings.antigravity_working_dir.trim();
