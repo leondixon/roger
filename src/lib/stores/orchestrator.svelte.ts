@@ -358,6 +358,7 @@ class OrchestratorStore {
   private repoIndexPromise: Promise<ProjectRepoIndex[]> | null = null;
   private repoIndexProjectSet: string | null = null;
   private recentDetailIds: string[] = [];
+  private planTextRequests = new Set<string>();
   private activitySummaryRequests = new Map<
     string,
     { token: symbol; promise: Promise<OrchActivitySummary | null> }
@@ -1654,6 +1655,19 @@ class OrchestratorStore {
     this.selectedTaskId = artifact.task_id;
     this.selectedInspectorTarget = { kind: 'artifact', artifactId: artifact.id };
     this.modalTarget = { kind: 'artifact', artifactId: artifact.id };
+  }
+
+  async loadPlanText(artifactId: string): Promise<void> {
+    if (this.loadedPlanText[artifactId] !== undefined || this.planTextRequests.has(artifactId)) return;
+    this.planTextRequests.add(artifactId);
+    try {
+      const { content } = await api.getOrchestratorArtifactContent(artifactId);
+      if (content !== null) this.loadedPlanText[artifactId] ??= content;
+    } catch (err: unknown) {
+      console.warn('Failed to read plan document', artifactId, err);
+    } finally {
+      this.planTextRequests.delete(artifactId);
+    }
   }
 
   async updateArtifact(
