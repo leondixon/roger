@@ -133,4 +133,16 @@ describe('the Threads dock', () => {
     await settle();
     expect(rowTitles('Plan')).toEqual([]);
   });
+
+  test('a permission request that arrives before its thread still finds it', () => {
+    const { orchestratorStore } = app;
+    orchestratorStore.tasks = [];
+    orchestratorStore.upsertPermission({ id: 'p1', chat_id: 'otask_late' } as any);
+    orchestratorStore.tasks = [
+      task('otask_late', 'Run the tests', 'needs_approval', { ticket_number: 9 })
+    ];
+    const card = orchestratorStore.deckCards.find((c) => c.kind === 'permission');
+    expect(card?.task?.id).toBe('otask_late');
+    orchestratorStore.removePermission('p1');
+  });
 });
