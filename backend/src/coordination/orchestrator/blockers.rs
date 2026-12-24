@@ -348,6 +348,27 @@ fn run_release<'a>(
         {
             return Ok(());
         }
+        let settings = state.db.get_settings().unwrap_or_default();
+        if let Err(reason) = state.compute.evaluate_admission(
+            &settings,
+            state.orchestrator.active_task_count(),
+            false,
+        ) {
+            store::update_task(
+                &state.db,
+                &task.id,
+                UpdateOrchTaskParams {
+                    status: Some(OrchTaskStatus::Queued),
+                    current_activity: Some(None),
+                    ..Default::default()
+                },
+            )?;
+            store::set_queue_reason(&state.db, &task.id, Some(&reason))?;
+            publish_current(state, &task.id);
+            return Ok(());
+        }
+        store::set_queue_reason(&state.db, &task.id, None)?;
+        state.compute.record_spawn();
         match continue_task_turn(
             state.clone(),
             task_id.to_string(),

@@ -6,6 +6,7 @@ import type { OrchTask } from './types';
 export type ThreadHudGroupKey =
   | 'attention'
   | 'working'
+  | 'queued'
   | 'blocked'
   | 'paused'
   | 'completed'
@@ -14,6 +15,7 @@ export type ThreadHudGroupKey =
 export const THREAD_HUD_GROUP_ORDER: readonly ThreadHudGroupKey[] = [
   'attention',
   'working',
+  'queued',
   'blocked',
   'paused',
   'completed',
@@ -23,6 +25,7 @@ export const THREAD_HUD_GROUP_ORDER: readonly ThreadHudGroupKey[] = [
 export const THREAD_HUD_GROUP_LABELS: Record<ThreadHudGroupKey, string> = {
   attention: 'Needs card',
   working: 'Working',
+  queued: 'Queued · Compute',
   blocked: 'Blocked',
   paused: 'Paused',
   completed: 'Completed',
@@ -47,6 +50,7 @@ export type ThreadDismissals = Readonly<Record<string, number>>;
 export interface ThreadsHudGroups {
   attention: OrchTask[];
   working: OrchTask[];
+  queued: OrchTask[];
   blocked: OrchTask[];
   paused: OrchTask[];
   completed: OrchTask[];
@@ -168,6 +172,9 @@ export function classifyThreadGroup(
   ) {
     return 'attention';
   }
+  if (task.status === 'queued' && Boolean(task.queue_reason)) {
+    return 'queued';
+  }
   if (
     isLiveTaskStatus(task.status) ||
     isWaitingOnSubthreads(task) ||
@@ -210,6 +217,7 @@ export function selectThreadsHudState(
   const all: ThreadsHudGroups = {
     attention: [],
     working: [],
+    queued: [],
     blocked: [],
     paused: [],
     completed: [],
@@ -239,10 +247,15 @@ export function selectThreadsHudState(
   // Active threads (attention, working, blocked, paused) always stay visible.
   const visibleAttention = all.attention.slice();
   const visibleWorking = all.working.slice();
+  const visibleQueued = all.queued.slice();
   const visibleBlocked = all.blocked.slice();
   const visiblePaused = all.paused.slice();
   const activeCount =
-    visibleAttention.length + visibleWorking.length + visibleBlocked.length + visiblePaused.length;
+    visibleAttention.length +
+    visibleWorking.length +
+    visibleQueued.length +
+    visibleBlocked.length +
+    visiblePaused.length;
   const remainingSlots = Math.max(0, maxRows - activeCount);
 
   // Combine terminal candidates (completed + ended), preferring newest recent ones
@@ -303,6 +316,7 @@ export function selectThreadsHudState(
   const visible: ThreadsHudGroups = {
     attention: visibleAttention,
     working: visibleWorking,
+    queued: visibleQueued,
     blocked: visibleBlocked,
     paused: visiblePaused,
     completed: visibleCompleted,

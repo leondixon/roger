@@ -1146,6 +1146,7 @@ impl Drop for TaskRunGuard {
                 if outcome == FinishTaskOutcome::NotActive {
                     return;
                 }
+                state.compute.notify_change();
                 if let Ok(Some(current)) = store::get_task(&state.db, &task_id) {
                     if matches!(
                         current.status,
@@ -1535,6 +1536,10 @@ async fn start_turn(
         state.orchestrator.finish_active_task(&task_id, &run_id).await;
         return Err(err);
     }
+    if let Err(err) = store::set_queue_reason(&state.db, &task_id, None) {
+        state.orchestrator.finish_active_task(&task_id, &run_id).await;
+        return Err(err);
+    }
 
     let current = match store::get_task(&state.db, &task_id) {
         Ok(Some(current)) => current,
@@ -1841,6 +1846,7 @@ async fn start_turn(
         let handed_back = state.orchestrator.has_turn_handed_back(&task.id).await;
         let finish_outcome = state.orchestrator.finish_active_task(&task.id, &run_id).await;
         run_guard.disarmed = true;
+        state.compute.notify_change();
         if matches!(
             finish_outcome,
             FinishTaskOutcome::NotActive | FinishTaskOutcome::Superseded

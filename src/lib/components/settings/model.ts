@@ -218,6 +218,13 @@ export const BASE_ENTRIES: SettingEntry[] = [
     keywords: 'orchestrator orchestration build builder opus sonnet dispatcher roger model routing classification tier helium neon sub-agent fast flag wrong model feedback refinements rules auto switch auto-switch fallback credit credits limit quota runs out overage backup preset presets hybrid'
   },
   {
+    id: 'provider-compute',
+    section: 'providers',
+    label: 'Compute Caps & Ticket Manager',
+    description: 'Hardware ceilings, queue throttling, performance strip style, and Linear ticket auto-pilot controls.',
+    keywords: 'compute caps cpu gpu ram memory concurrent threads queue pause throttle performance strip compact chips ticket manager autopilot auto-pilot linear started in progress wave'
+  },
+  {
     id: 'linear-key',
     section: 'integrations',
     label: 'Linear API key',

@@ -127,6 +127,18 @@ pub fn orchestrator_router() -> Router<AppState> {
             post(api_resume_task),
         )
         .route(
+            "/api/orchestrator/tasks/{id}/start-now",
+            post(api_start_task_now),
+        )
+        .route(
+            "/api/orchestrator/tickets/waves",
+            get(api_get_ticket_waves),
+        )
+        .route(
+            "/api/orchestrator/tickets/spawn",
+            post(api_spawn_ticket_batch),
+        )
+        .route(
             "/api/orchestrator/tasks/{id}/blockers",
             post(api_block_task),
         )
@@ -963,6 +975,12 @@ async fn api_resume_task(
     if let Some(refusal) = blockers::refusal(&task) {
         return err_resp(StatusCode::CONFLICT, refusal);
     }
+    if task.status == OrchTaskStatus::Queued && task.queue_reason.is_some() {
+        return match super::ticket_manager::force_start_queued_task(&state, &id).await {
+            Ok(updated) => Json(updated).into_response(),
+            Err(e) => err_resp(start_now_error_status(&e), e),
+        };
+    }
     if state.orchestrator.is_task_busy(&id).await {
         return err_resp(StatusCode::CONFLICT, format!("Task '{id}' is already running"));
     }
@@ -999,6 +1017,54 @@ async fn api_resume_task(
     match continue_task_turn(state, id, prompt, Vec::new()).await {
         Ok(updated) => Json(updated).into_response(),
         Err(e) => err_resp(turn_start_error_status(&e), e),
+    }
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct TicketWavesQuery {
+    assignee: Option<String>,
+    force: Option<bool>,
+}
+
+async fn api_get_ticket_waves(
+    State(state): State<AppState>,
+    Query(query): Query<TicketWavesQuery>,
+) -> Response {
+    let scope = match query.assignee.as_deref().map(str::trim) {
+        Some(s) if s.eq_ignore_ascii_case("all") => {
+            crate::integrations::external::LinearIssueScope::All
+        }
+        _ => crate::integrations::external::LinearIssueScope::Me,
+    };
+    let force = query.force.unwrap_or(false);
+    Json(super::ticket_manager::get_ticket_waves(&state, scope, force).await).into_response()
+}
+
+async fn api_spawn_ticket_batch(
+    State(state): State<AppState>,
+    Json(req): Json<super::ticket_manager::TicketBatchSpawnRequest>,
+) -> Response {
+    match super::ticket_manager::spawn_ticket_batch(&state, req).await {
+        Ok(resp) => Json(resp).into_response(),
+        Err(e) => err_resp(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+fn start_now_error_status(err: &str) -> StatusCode {
+    let lower = err.to_ascii_lowercase();
+    if lower.contains("not found") {
+        StatusCode::NOT_FOUND
+    } else if lower.contains("already running") || lower.contains("blocked") {
+        StatusCode::CONFLICT
+    } else {
+        StatusCode::BAD_REQUEST
+    }
+}
+
+async fn api_start_task_now(State(state): State<AppState>, Path(id): Path<String>) -> Response {
+    match super::ticket_manager::force_start_queued_task(&state, &id).await {
+        Ok(task) => Json(task).into_response(),
+        Err(e) => err_resp(start_now_error_status(&e), e),
     }
 }
 
@@ -1473,6 +1539,7 @@ async fn api_spawn_followup_task(
                 resolved_tier_name
             },
             work_key,
+            allow_duplicate_work_key: false,
             parent_task_id: None,
         },
     ) {

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onDestroy, onMount } from 'svelte';
-  import { Cpu, Flag, Layers, RefreshCw, Sparkles, Trash2 } from 'lucide-svelte';
+  import { Cpu, Flag, Gauge, Layers, RefreshCw, Sparkles, Trash2 } from 'lucide-svelte';
   import { describeBuild } from '../../buildCopy';
   import {
     buildTierPicker,
@@ -52,7 +52,12 @@
   import { activeProfileBanner } from '../../providerLimits';
   import { store } from '../../stores/app.svelte';
   import { orchestratorStore } from '../../stores/orchestrator.svelte';
-  import type { AppSettings, IntegrationCheck, ProviderProfileId } from '../../types';
+  import type {
+    AppSettings,
+    IntegrationCheck,
+    PerformanceStripStyle,
+    ProviderProfileId
+  } from '../../types';
   import Badge from '../ui/Badge.svelte';
   import Banner from '../ui/Banner.svelte';
   import Button from '../ui/Button.svelte';
@@ -519,6 +524,29 @@
     } finally {
       deletingFeedbackId = null;
     }
+  }
+
+  const STRIP_STYLE_OPTIONS: { value: PerformanceStripStyle; label: string }[] = [
+    { value: 'chips', label: '3-Chip' },
+    { value: 'compact', label: 'Compact' }
+  ];
+
+  type ComputeNumKey =
+    | 'compute_max_cpu_pct'
+    | 'compute_max_gpu_pct'
+    | 'compute_max_ram_pct'
+    | 'compute_max_concurrent_tasks';
+
+  function clampInt(raw: string, min: number, max: number, fallback: number): number {
+    const parsed = Number.parseInt(raw, 10);
+    if (!Number.isFinite(parsed)) return fallback;
+    return Math.max(min, Math.min(max, parsed));
+  }
+
+  async function saveComputeNumber(key: ComputeNumKey, raw: string, min: number, max: number, fallback: number) {
+    const next = clampInt(raw, min, max, fallback);
+    if (store.settings[key] === next) return;
+    await store.patchSettings({ [key]: next });
   }
 
   async function clearAllRoutingFeedback() {
@@ -1094,6 +1122,166 @@
       </div>
     </SettingsCard>
   {/if}
+
+  {#if search.show('provider-compute')}
+    <SettingsCard as="section" aria-labelledby="compute-settings-card-title">
+      {#snippet icon()}<Gauge size={15} aria-hidden="true" />{/snippet}
+      {#snippet heading()}
+        <strong id="compute-settings-card-title">
+          <HighlightText text={search.entry('provider-compute').label} {search} />
+        </strong>
+      {/snippet}
+
+      <div class="setting-rows">
+        <SettingRow
+          label="Enable compute caps"
+          labelId="compute-caps-enabled-label"
+          descriptionId="compute-caps-enabled-desc"
+          description="Queue new threads automatically when CPU, GPU, or RAM exceeds your configured ceiling."
+        >
+          <Switch
+            id="compute-caps-enabled"
+            labelledBy="compute-caps-enabled-label"
+            describedBy="compute-caps-enabled-desc"
+            checked={store.settings.compute_caps_enabled ?? true}
+            onChange={(checked) => void store.patchSettings({ compute_caps_enabled: checked })}
+          />
+        </SettingRow>
+
+        <SettingRow
+          label="CPU cap (%)"
+          forId="compute-max-cpu"
+          description="Pause spawning when CPU usage meets or exceeds this percentage (20–100)."
+        >
+          <input
+            id="compute-max-cpu"
+            class="compute-num-input"
+            type="number"
+            min="20"
+            max="100"
+            step="1"
+            value={store.settings.compute_max_cpu_pct ?? 90}
+            onchange={(e) =>
+              void saveComputeNumber('compute_max_cpu_pct', e.currentTarget.value, 20, 100, 90)}
+          />
+        </SettingRow>
+
+        <SettingRow
+          label="GPU cap (%)"
+          forId="compute-max-gpu"
+          description="Pause spawning when GPU usage meets or exceeds this percentage (20–100)."
+        >
+          <input
+            id="compute-max-gpu"
+            class="compute-num-input"
+            type="number"
+            min="20"
+            max="100"
+            step="1"
+            value={store.settings.compute_max_gpu_pct ?? 85}
+            onchange={(e) =>
+              void saveComputeNumber('compute_max_gpu_pct', e.currentTarget.value, 20, 100, 85)}
+          />
+        </SettingRow>
+
+        <SettingRow
+          label="RAM cap (%)"
+          forId="compute-max-ram"
+          description="Pause spawning when system memory usage meets or exceeds this percentage (20–100)."
+        >
+          <input
+            id="compute-max-ram"
+            class="compute-num-input"
+            type="number"
+            min="20"
+            max="100"
+            step="1"
+            value={store.settings.compute_max_ram_pct ?? 85}
+            onchange={(e) =>
+              void saveComputeNumber('compute_max_ram_pct', e.currentTarget.value, 20, 100, 85)}
+          />
+        </SettingRow>
+
+        <SettingRow
+          label="Max active threads"
+          forId="compute-max-concurrent"
+          description="Maximum number of threads allowed to run concurrently (1–16)."
+        >
+          <input
+            id="compute-max-concurrent"
+            class="compute-num-input"
+            type="number"
+            min="1"
+            max="16"
+            step="1"
+            value={store.settings.compute_max_concurrent_tasks ?? 4}
+            onchange={(e) =>
+              void saveComputeNumber('compute_max_concurrent_tasks', e.currentTarget.value, 1, 16, 4)}
+          />
+        </SettingRow>
+
+        <SettingRow
+          label="Performance strip layout"
+          labelId="perf-strip-style-label"
+          description="Choose between three metric chips or a compact single-row bar inside the Threads dock."
+        >
+          <SegmentedControl
+            ariaLabelledBy="perf-strip-style-label"
+            size="xs"
+            options={STRIP_STYLE_OPTIONS}
+            value={store.settings.performance_strip_style ?? 'chips'}
+            onChange={(value) => void store.patchSettings({ performance_strip_style: value })}
+          />
+        </SettingRow>
+
+        <SettingRow
+          label="Pause compute queue"
+          labelId="compute-queue-paused-label"
+          descriptionId="compute-queue-paused-desc"
+          description="Hold all queued threads until you resume the queue or click Start now on a thread."
+        >
+          <Switch
+            id="compute-queue-paused"
+            labelledBy="compute-queue-paused-label"
+            describedBy="compute-queue-paused-desc"
+            checked={Boolean(store.settings.compute_queue_paused)}
+            onChange={(checked) => void store.patchSettings({ compute_queue_paused: checked })}
+          />
+        </SettingRow>
+
+        <SettingRow
+          label="Ticket Manager Auto-pilot"
+          labelId="tm-autopilot-label"
+          descriptionId="tm-autopilot-desc"
+          description="Automatically pull and queue ready Linear tickets as compute slots open up."
+        >
+          <Switch
+            id="tm-autopilot"
+            labelledBy="tm-autopilot-label"
+            describedBy="tm-autopilot-desc"
+            checked={Boolean(store.settings.ticket_manager_autopilot)}
+            onChange={(checked) => void store.patchSettings({ ticket_manager_autopilot: checked })}
+          />
+        </SettingRow>
+
+        <SettingRow
+          label="Move started Linear tickets to In Progress"
+          labelId="tm-move-started-label"
+          descriptionId="tm-move-started-desc"
+          description="Update Linear issue status to the team's first started state when a thread launches."
+        >
+          <Switch
+            id="tm-move-started"
+            labelledBy="tm-move-started-label"
+            describedBy="tm-move-started-desc"
+            checked={Boolean(store.settings.ticket_manager_move_to_started)}
+            onChange={(checked) =>
+              void store.patchSettings({ ticket_manager_move_to_started: checked })}
+          />
+        </SettingRow>
+      </div>
+    </SettingsCard>
+  {/if}
 </SettingsSection>
 
 <style>
@@ -1362,5 +1550,35 @@
   .refinement-delete:disabled {
     opacity: 0.45;
     cursor: default;
+  }
+
+  .compute-num-input {
+    width: 84px;
+    height: 30px;
+    padding: 0 10px;
+    border-radius: 7px;
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-subtle);
+    color: var(--text-primary);
+    font: inherit;
+    font-size: 12.5px;
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+    transition:
+      background-color var(--dur-fast) ease,
+      border-color var(--dur-fast) ease;
+  }
+
+  .compute-num-input:hover:not(:disabled, :focus) {
+    border-color: var(--border-medium);
+  }
+
+  .compute-num-input:focus {
+    border-color: var(--focus-ring);
+  }
+
+  .compute-num-input:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 1px;
   }
 </style>

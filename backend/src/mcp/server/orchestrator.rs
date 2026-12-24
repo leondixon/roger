@@ -1552,6 +1552,7 @@ async fn execute_tool(
                     task_class: requested.task_class,
                     model_tier: requested.model_tier,
                     work_key,
+                    allow_duplicate_work_key: false,
                     parent_task_id: None,
                 },
             ) {

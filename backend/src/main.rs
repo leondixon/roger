@@ -452,6 +452,42 @@ async fn serve(auth_token: Arc<String>) {
     let _orchestrator_dispatcher = crate::coordination::orchestrator::spawn_dispatcher(state.clone());
     let _limit_coordinator =
         crate::coordination::orchestrator::fallback::spawn_limit_coordinator(state.clone());
+    let compute_state = state.clone();
+    let _compute_monitor = tokio::spawn(async move {
+        loop {
+            let settings = compute_state.db.get_settings().unwrap_or_default();
+            let active_tasks = compute_state.orchestrator.active_task_count();
+            let queued_tasks =
+                crate::coordination::orchestrator::store::count_compute_queued_tasks(&compute_state.db);
+            let snap = compute_state
+                .compute
+                .sample_once(&settings, active_tasks, queued_tasks)
+                .await;
+            let should_tick = !snap.throttled;
+            let has_queued = snap.queued_tasks > 0;
+            compute_state
+                .events
+                .publish(http::ws::ServerEvent::ComputeStatsUpdated(snap));
+            if should_tick {
+                if has_queued {
+                    crate::coordination::orchestrator::ticket_manager::release_next_compute_queued(
+                        &compute_state,
+                    )
+                    .await;
+                } else {
+                    crate::coordination::orchestrator::ticket_manager::maybe_run_autopilot_tick(
+                        &compute_state,
+                    )
+                    .await;
+                }
+            }
+            let changed = compute_state.compute.changed_notify();
+            tokio::select! {
+                _ = tokio::time::sleep(std::time::Duration::from_secs(3)) => {}
+                _ = changed.notified() => {}
+            }
+        }
+    });
     if let Err(e) = crate::coordination::orchestrator::reset_interrupted_plan_replies(&state.db) {
         eprintln!("[orchestrator] failed to reset interrupted plan replies: {e}");
     }

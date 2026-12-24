@@ -274,6 +274,72 @@ pub struct AppSettings {
     pub fallback_on_antigravity_limit: TierFallbackProfile,
     #[serde(default)]
     pub model_presets: Vec<ModelPreset>,
+    #[serde(default = "default_true")]
+    pub compute_caps_enabled: bool,
+    #[serde(default = "default_compute_max_cpu_pct")]
+    pub compute_max_cpu_pct: u8,
+    #[serde(default = "default_compute_max_gpu_pct")]
+    pub compute_max_gpu_pct: u8,
+    #[serde(default = "default_compute_max_ram_pct")]
+    pub compute_max_ram_pct: u8,
+    #[serde(default = "default_compute_max_concurrent_tasks")]
+    pub compute_max_concurrent_tasks: u32,
+    #[serde(default)]
+    pub compute_queue_paused: bool,
+    #[serde(default = "default_performance_strip_style")]
+    pub performance_strip_style: String,
+    #[serde(default)]
+    pub ticket_manager_autopilot: bool,
+    #[serde(default)]
+    pub ticket_manager_move_to_started: bool,
+}
+
+fn default_compute_max_cpu_pct() -> u8 {
+    90
+}
+
+fn default_compute_max_gpu_pct() -> u8 {
+    85
+}
+
+fn default_compute_max_ram_pct() -> u8 {
+    85
+}
+
+fn default_compute_max_concurrent_tasks() -> u32 {
+    4
+}
+
+fn default_performance_strip_style() -> String {
+    "chips".to_string()
+}
+
+pub fn normalize_performance_strip_style(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "compact" => "compact".to_string(),
+        _ => "chips".to_string(),
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ComputeSnapshot {
+    pub cpu_pct: f32,
+    pub gpu_pct: Option<f32>,
+    pub gpu_memory_used_mb: Option<u64>,
+    pub ram_pct: f32,
+    pub ram_used_gb: f32,
+    pub ram_total_gb: f32,
+    pub active_tasks: usize,
+    pub queued_tasks: usize,
+    pub max_cpu_pct: u8,
+    pub max_gpu_pct: u8,
+    pub max_ram_pct: u8,
+    pub max_concurrent_tasks: u32,
+    pub caps_enabled: bool,
+    pub queue_paused: bool,
+    pub throttled: bool,
+    pub throttle_reason: Option<String>,
+    pub sampled_at: String,
 }
 
 fn default_auto_switch_on_provider_limit() -> bool {
@@ -323,6 +389,15 @@ impl Default for AppSettings {
             fallback_on_claude_limit: TierFallbackProfile::default(),
             fallback_on_antigravity_limit: TierFallbackProfile::default(),
             model_presets: Vec::new(),
+            compute_caps_enabled: true,
+            compute_max_cpu_pct: default_compute_max_cpu_pct(),
+            compute_max_gpu_pct: default_compute_max_gpu_pct(),
+            compute_max_ram_pct: default_compute_max_ram_pct(),
+            compute_max_concurrent_tasks: default_compute_max_concurrent_tasks(),
+            compute_queue_paused: false,
+            performance_strip_style: default_performance_strip_style(),
+            ticket_manager_autopilot: false,
+            ticket_manager_move_to_started: false,
         }
     }
 }
@@ -365,6 +440,15 @@ pub struct PatchSettingsReq {
     pub fallback_on_claude_limit: Option<TierFallbackProfile>,
     pub fallback_on_antigravity_limit: Option<TierFallbackProfile>,
     pub model_presets: Option<Vec<ModelPreset>>,
+    pub compute_caps_enabled: Option<bool>,
+    pub compute_max_cpu_pct: Option<u8>,
+    pub compute_max_gpu_pct: Option<u8>,
+    pub compute_max_ram_pct: Option<u8>,
+    pub compute_max_concurrent_tasks: Option<u32>,
+    pub compute_queue_paused: Option<bool>,
+    pub performance_strip_style: Option<String>,
+    pub ticket_manager_autopilot: Option<bool>,
+    pub ticket_manager_move_to_started: Option<bool>,
 }
 
 // ============================================================================
@@ -567,6 +651,10 @@ pub struct Project {
     pub default_use_worktree: bool,
     #[serde(default = "default_true")]
     pub auto_push_on_merge: bool,
+    #[serde(default)]
+    pub linear_team_keys: Vec<String>,
+    #[serde(default)]
+    pub linear_project_ids: Vec<String>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -584,6 +672,10 @@ pub struct CreateProjectReq {
     pub default_use_worktree: Option<bool>,
     #[serde(default)]
     pub auto_push_on_merge: Option<bool>,
+    #[serde(default)]
+    pub linear_team_keys: Option<Vec<String>>,
+    #[serde(default)]
+    pub linear_project_ids: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
@@ -596,6 +688,8 @@ pub struct UpdateProjectReq {
     pub default_branch: Option<String>,
     pub default_use_worktree: Option<bool>,
     pub auto_push_on_merge: Option<bool>,
+    pub linear_team_keys: Option<Vec<String>>,
+    pub linear_project_ids: Option<Vec<String>>,
 }
 
 // ============================================================================

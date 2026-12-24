@@ -20,6 +20,7 @@
     Upload,
     X
   } from 'lucide-svelte';
+  import { api } from '../api';
   import { deriveAgentUpdateDisplay } from '../agentUpdates';
   import { deriveAppUpdateDisplay } from '../appUpdate';
   import { isEditableElement, shouldHandleGlobalPaste } from '../clipboardPaste';
@@ -90,6 +91,7 @@
     type ThreadHoverSource
   } from '../repoDomainNetwork';
   import { store } from '../stores/app.svelte';
+  import { computeStore } from '../stores/compute.svelte';
   import { linearPaneStore } from '../stores/linearPane.svelte';
   import { perfStore } from '../stores/perf.svelte';
   import {
@@ -98,14 +100,23 @@
     type OrchestratorInspectorTarget
   } from '../stores/orchestrator.svelte';
   import { slackThreadsStore } from '../stores/slackThreads.svelte';
-  import type { LinearIssue, OrchTask, OrchTaskStatus, OrchestratorCanvasMode } from '../types';
+  import { ticketManagerStore } from '../stores/ticketManager.svelte';
+  import type {
+    LinearIssue,
+    OrchTask,
+    OrchTaskStatus,
+    OrchestratorCanvasMode,
+    TicketBatchSpawnItem
+  } from '../types';
   import BrandLogo from './BrandLogo.svelte';
+  import ComputeStrip from './orchestrator/ComputeStrip.svelte';
   import OrchestratorCardDeck from './orchestrator/OrchestratorCardDeck.svelte';
   import OrchestratorCardStrip from './orchestrator/OrchestratorCardStrip.svelte';
   import FlagWrongModelModal from './orchestrator/FlagWrongModelModal.svelte';
   import LinearIssuesPane from './orchestrator/LinearIssuesPane.svelte';
   import PerfReadout from './orchestrator/PerfReadout.svelte';
   import ProviderUsageStrip from './orchestrator/ProviderUsageStrip.svelte';
+  import TicketWaveCard from './orchestrator/TicketWaveCard.svelte';
   import OrchestratorInspector from './orchestrator/OrchestratorInspector.svelte';
   import OrchestratorLauncherPill from './orchestrator/OrchestratorLauncherPill.svelte';
   import OrchestratorSelectionToolbar from './orchestrator/OrchestratorSelectionToolbar.svelte';
@@ -366,6 +377,11 @@
       { kind: 'warn', count: cardCount, label: `${cardCount} ${cardCount === 1 ? 'card' : 'cards'}` },
       { kind: 'live', count: workingCount, label: `${workingCount} working` },
       {
+        kind: 'queued',
+        count: threadsHud.all.queued.length,
+        label: `${threadsHud.all.queued.length} queued`
+      },
+      {
         kind: 'blocked',
         count: threadsHud.all.blocked.length,
         label: `${threadsHud.all.blocked.length} blocked`
@@ -378,6 +394,13 @@
   const dockLayout = $derived(computeThreadsDockLayout(canvasWidth));
   const dockView = $derived(orchestratorStore.threadsDockView);
   const dockViewExpanded = $derived(dockView !== 'recent');
+  const perfStripStyle = $derived(store.settings.performance_strip_style ?? 'chips');
+  let dockQueuedOnly = $state(false);
+  const showQueuedFilter = $derived(perfStripStyle === 'compact' && dockView === 'recent');
+  const queuedFilterActive = $derived(showQueuedFilter && dockQueuedOnly);
+  const visibleGroupOrder = $derived(
+    queuedFilterActive ? (['queued'] as const) : THREAD_HUD_GROUP_ORDER
+  );
   const displayedGroups = $derived(dockView === 'history' ? threadsHud.all : threadsHud.visible);
   const endedThreadsInWindow = $derived(
     selectRecentEndedThreads(threadsHud.all.ended, nowMs, {})
@@ -718,6 +741,17 @@
 
   // Escape collapses an expanded dock view back to the compact bottom-right dock.
   $effect(() => {
+    if (!showQueuedFilter && dockQueuedOnly) dockQueuedOnly = false;
+  });
+
+  $effect(() => {
+    if (!ticketManagerStore.cardOpen) return;
+    return untrack(() =>
+      registerEscapeLayer('orch-ticket-wave-card', () => ticketManagerStore.closeWaveCard())
+    );
+  });
+
+  $effect(() => {
     if (!dockViewExpanded) return;
     return untrack(() =>
       registerEscapeLayer('orch-threads-history', () => {
@@ -775,6 +809,9 @@
     }
     if (isWaitingOnSubthreads(task)) {
       return `${task.title} — Waiting for its sub-threads · ${shiftHint}`;
+    }
+    if (task.status === 'queued' && task.queue_reason) {
+      return `${task.title} — ${task.queue_reason} · ${shiftHint}`;
     }
     if (task.status === 'paused' || task.status === 'queued') {
       return `${task.title} — ${act || 'Paused — click Resume to continue'} · ${shiftHint}`;
@@ -1038,6 +1075,56 @@
       store.showErrorToast(e instanceof Error ? e.message : 'Failed to resume thread');
     } finally {
       busyTaskId = null;
+    }
+  }
+
+  async function startQueuedNow(task: OrchTask) {
+    if (busyTaskId) return;
+    busyTaskId = task.id;
+    try {
+      await api.startQueuedTaskNow(task.id);
+      await orchestratorStore.refresh();
+      void computeStore.refresh();
+      store.showToast(`Started “${task.title}”`, { variant: 'success' });
+    } catch (e: unknown) {
+      store.showErrorToast(e instanceof Error ? e.message : 'Failed to start queued thread', {
+        autoFix: false
+      });
+    } finally {
+      busyTaskId = null;
+    }
+  }
+
+  async function handleSpawnTicketWave(items: TicketBatchSpawnItem[], serializeRelated: boolean) {
+    try {
+      const res = await ticketManagerStore.spawnBatch({
+        items,
+        serialize_related: serializeRelated
+      });
+      await orchestratorStore.refresh();
+      void computeStore.refresh();
+      const spawnedCount = res.spawned.length;
+      const skippedCount = res.skipped.length;
+      if (spawnedCount > 0 && skippedCount > 0) {
+        store.showToast(
+          `Queued ${spawnedCount} ${spawnedCount === 1 ? 'ticket' : 'tickets'} (${skippedCount} skipped)`,
+          { variant: 'warning', autoFix: false }
+        );
+      } else if (spawnedCount > 0) {
+        store.showToast(`Queued ${spawnedCount} ${spawnedCount === 1 ? 'ticket' : 'tickets'}`, {
+          variant: 'success'
+        });
+      } else if (skippedCount > 0) {
+        store.showToast(
+          `Skipped ${skippedCount} ${skippedCount === 1 ? 'ticket' : 'tickets'}: ${res.skipped[0].reason}`,
+          { variant: 'warning', autoFix: false }
+        );
+      }
+      if (spawnedCount > 0) ticketManagerStore.closeWaveCard();
+    } catch (e: unknown) {
+      store.showErrorToast(e instanceof Error ? e.message : 'Failed to queue ticket wave', {
+        autoFix: false
+      });
     }
   }
 
@@ -1538,6 +1625,32 @@
     {/if}
   </div>
 
+  {#if ticketManagerStore.cardOpen}
+    <div
+      class="deck-overlay ticket-wave-overlay"
+      style:padding-left={`${stagePadding.left}px`}
+      style:padding-right={`${stagePadding.right}px`}
+      style:bottom={`${dockLayout.liftPillAboveLauncher ? Math.max(launcherHeight, LIFTED_CHROME_REACH) : launcherHeight}px`}
+    >
+      <div class="ticket-wave-shell">
+        <TicketWaveCard
+          wave={ticketManagerStore.wave}
+          loading={ticketManagerStore.loading}
+          spawning={ticketManagerStore.spawning}
+          compute={computeStore.snapshot}
+          autopilot={Boolean(store.settings.ticket_manager_autopilot)}
+          onRefresh={() => void ticketManagerStore.refresh({ force: true })}
+          onToggleAutopilot={() =>
+            void store.patchSettings({
+              ticket_manager_autopilot: !store.settings.ticket_manager_autopilot
+            })}
+          onSpawn={handleSpawnTicketWave}
+          onDismiss={() => ticketManagerStore.closeWaveCard()}
+        />
+      </div>
+    </div>
+  {/if}
+
   {#if perfStore.recorder}
     <PerfReadout recorder={perfStore.recorder} onClose={() => perfStore.toggle()} />
   {/if}
@@ -1707,6 +1820,22 @@
         onRefresh={(id) => refreshProviderUsage(id)}
         onOpenSettings={openProviderSettings}
       />
+      <ComputeStrip
+        snapshot={computeStore.snapshot}
+        styleMode={perfStripStyle}
+        autopilot={Boolean(store.settings.ticket_manager_autopilot)}
+        onToggleQueuePaused={() =>
+          void store.patchSettings({
+            compute_queue_paused: !store.settings.compute_queue_paused
+          })}
+        onToggleAutopilot={() =>
+          void store.patchSettings({
+            ticket_manager_autopilot: !store.settings.ticket_manager_autopilot
+          })}
+        onChangeStyle={(style) =>
+          void store.patchSettings({ performance_strip_style: style })}
+        onOpenSettings={openProviderSettings}
+      />
       <header class="dock-head">
         <div class="dock-head-title">
           {#if dockView === 'failed'}
@@ -1721,24 +1850,48 @@
           {/if}
         </div>
 
-        <div class="dock-head-actions">
-          <IconButton
-            size="xs"
-            ariaLabel="Reset intake session"
-            title="Start fresh intake session"
-            disabled={orchestratorStore.resetting}
-            onclick={() => void store.resetOrchestratorSession()}
-          >
-            <RotateCcw size={11} />
-          </IconButton>
-          <IconButton
-            size="xs"
-            ariaLabel="Collapse threads dock"
-            title={`Collapse threads (${modKey}\\)`}
-            onclick={collapseDock}
-          >
-            <ChevronDown size={13} />
-          </IconButton>
+        <div class="dock-head-end">
+          {#if showQueuedFilter}
+            <div class="dock-filter-pills" role="group" aria-label="Filter threads">
+              <button
+                type="button"
+                class="dock-filter-pill"
+                class:active={!dockQueuedOnly}
+                aria-pressed={!dockQueuedOnly}
+                onclick={() => (dockQueuedOnly = false)}
+              >
+                All
+              </button>
+              <button
+                type="button"
+                class="dock-filter-pill"
+                class:active={dockQueuedOnly}
+                aria-pressed={dockQueuedOnly}
+                onclick={() => (dockQueuedOnly = true)}
+              >
+                Queued ({displayedGroups.queued.length})
+              </button>
+            </div>
+          {/if}
+          <div class="dock-head-actions">
+            <IconButton
+              size="xs"
+              ariaLabel="Reset intake session"
+              title="Start fresh intake session"
+              disabled={orchestratorStore.resetting}
+              onclick={() => void store.resetOrchestratorSession()}
+            >
+              <RotateCcw size={11} />
+            </IconButton>
+            <IconButton
+              size="xs"
+              ariaLabel="Collapse threads dock"
+              title={`Collapse threads (${modKey}\\)`}
+              onclick={collapseDock}
+            >
+              <ChevronDown size={13} />
+            </IconButton>
+          </div>
         </div>
       </header>
 
@@ -1815,8 +1968,10 @@
           <p class="dock-empty">No threads yet. Use the bar below to start one.</p>
         {:else if dockView === 'recent' && threadsHud.visibleCount === 0}
           <p class="dock-empty">All recent threads cleared.</p>
+        {:else if queuedFilterActive && displayedGroups.queued.length === 0}
+          <p class="dock-empty">No queued threads.</p>
         {:else}
-          {#each THREAD_HUD_GROUP_ORDER as group (group)}
+          {#each visibleGroupOrder as group (group)}
             {#if displayedGroups[group].length > 0}
               <section class="dock-group" aria-label={THREAD_HUD_GROUP_LABELS[group]}>
                 <h3 class="dock-group-title" class:warn={group === 'attention'}>
@@ -1829,6 +1984,7 @@
                     {@const busy = busyTaskId === task.id}
                     {@const mergePill = describeMergePill(task)}
                     {@const blocked = group === 'blocked'}
+                    {@const isQueued = group === 'queued'}
                     {@const cardKey = cardKeyByTaskId[task.id] ?? null}
                     {@const crewIdentity = crewIdentities[task.id]}
                     {@const canHoverBoard = isHoverTrackableTask(task)}
@@ -1845,7 +2001,10 @@
                     {@const isFlagged = orchestratorStore.flaggedTaskIds.has(task.id)}
                     {@const waiting = isWaitingOnSubthreads(task)}
                     {@const resumable =
-                      !cardKey && !waiting && (task.status === 'paused' || task.status === 'queued')}
+                      !cardKey &&
+                      !waiting &&
+                      !isQueued &&
+                      (task.status === 'paused' || task.status === 'queued')}
                     {@const subs = dockSubthreads(task)}
                     {@const openSubs = openSubthreads(subs)}
                     {@const canShowNow =
@@ -1900,6 +2059,10 @@
                           </span>
                           {#if blocked}
                             <span class="dock-row-detail">{blockedRowDetail(task)}</span>
+                          {:else if isQueued && task.queue_reason}
+                            <span class="dock-row-detail" title={task.queue_reason}>
+                              {task.queue_reason}
+                            </span>
                           {:else if openSubs.length > 0}
                             <span class="dock-row-model">{describeGroupProgress(task, openSubs)}</span>
                           {:else if taskModel}
@@ -1936,6 +2099,17 @@
 
                       {#if blocked}
                         {@render whyBlockedPill(task)}
+                      {:else if isQueued}
+                        <button
+                          type="button"
+                          class="dock-resume-pill"
+                          disabled={busy}
+                          title="Start queued thread now"
+                          onclick={() => void startQueuedNow(task)}
+                        >
+                          <Play size={8} aria-hidden="true" />
+                          <span>Start now</span>
+                        </button>
                       {:else if mergePill}
                         <span class="dock-merge-pill" title={mergePill.title}>
                           <GitMerge size={9} aria-hidden="true" />
@@ -1957,6 +2131,17 @@
                       <div class="dock-row-actions" class:inline={subs.length > 0}>
                         {#if blocked}
                           {@render whyBlockedPill(task)}
+                        {:else if isQueued}
+                          <button
+                            type="button"
+                            class="dock-resume-pill"
+                            disabled={busy}
+                            title="Start queued thread now"
+                            onclick={() => void startQueuedNow(task)}
+                          >
+                            <Play size={8} aria-hidden="true" />
+                            <span>Start now</span>
+                          </button>
                         {:else if canCancelMerge(task)}
                           <button
                             type="button"
@@ -2290,6 +2475,10 @@
     opacity: 0.8;
   }
 
+  .status-dot.queued {
+    background: var(--warning);
+  }
+
   .status-dot.done {
     background: var(--success);
   }
@@ -2377,6 +2566,22 @@
 
   .deck-overlay > :global(*) {
     pointer-events: auto;
+  }
+
+  .ticket-wave-overlay {
+    z-index: 31;
+    background: color-mix(in srgb, var(--bg-chat) 72%, transparent);
+    backdrop-filter: blur(3px);
+  }
+
+  .ticket-wave-shell {
+    width: 100%;
+    max-width: 820px;
+    max-height: 100%;
+    min-width: 0;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
   }
 
   .deck-overlay :global(.deck-nav) {
@@ -2498,6 +2703,56 @@
     opacity: 0.68;
     font-size: var(--text-2xs);
     white-space: nowrap;
+  }
+
+  .dock-head-end {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex: 0 0 auto;
+  }
+
+  .dock-filter-pills {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 1px;
+    border-radius: 999px;
+    border: 1px solid var(--border-subtle);
+    background: color-mix(in srgb, var(--bg-surface) 72%, transparent);
+  }
+
+  .dock-filter-pill {
+    height: 18px;
+    padding: 0 6px;
+    border: none;
+    border-radius: 999px;
+    background: transparent;
+    color: var(--text-muted);
+    font: inherit;
+    font-size: 9.5px;
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+    line-height: 1;
+    white-space: nowrap;
+    cursor: pointer;
+    transition:
+      background-color var(--dur-fast) var(--ease-out),
+      color var(--dur-fast) var(--ease-out);
+  }
+
+  .dock-filter-pill:hover {
+    color: var(--text-primary);
+  }
+
+  .dock-filter-pill.active {
+    background: var(--bg-surface-active);
+    color: var(--text-strong);
+  }
+
+  .dock-filter-pill:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 1px;
   }
 
   .dock-head-actions {

@@ -1,7 +1,8 @@
 use crate::models::{
     ActiveStreamSnapshot, AntigravityUsageResponse, ApprovalDecisionReq, ApprovalRequestRecord,
-    BrowserScreenshot, Chat, ChatMessage, ContextWindowUsage, GitDiffResponse,
-    PermissionDecisionReq, PermissionRequestEvent, PlanEntry, ToolCallRecord, };
+    BrowserScreenshot, Chat, ChatMessage, ComputeSnapshot, ContextWindowUsage, GitDiffResponse,
+    PermissionDecisionReq, PermissionRequestEvent, PlanEntry, ToolCallRecord,
+};
 use crate::http::AppState;
 use crate::workspace::skills::SkillInfo;
 use axum::{
@@ -92,6 +93,8 @@ pub enum ServerEvent {
     RepoIndexUpdated(crate::workspace::repo_index::ProjectRepoIndex),
     #[serde(rename = "slack_thread:updated")]
     SlackThreadUpdated(crate::coordination::orchestrator::slack_threads::SlackThread),
+    #[serde(rename = "system:compute_updated")]
+    ComputeStatsUpdated(ComputeSnapshot),
     #[serde(rename = "orchestrator:event")]
     OrchestratorEvent(crate::coordination::orchestrator::OrchEvent),
 }

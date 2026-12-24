@@ -26,6 +26,12 @@ struct Comment {
     created_at: String,
 }
 
+struct Relation {
+    id: &'static str,
+    kind: &'static str,
+    other: u64,
+}
+
 struct Issue {
     number: u64,
     title: String,
@@ -36,6 +42,9 @@ struct Issue {
     labels: &'static [&'static str],
     updated_at: String,
     comments: Vec<Comment>,
+    relations: Vec<Relation>,
+    parent: Option<u64>,
+    children: Vec<u64>,
 }
 
 impl Issue {
@@ -64,7 +73,47 @@ impl Issue {
             .map_or("unstarted", |state| state.1)
     }
 
-    fn node(&self) -> Value {
+    fn node(&self, all: &[Issue]) -> Value {
+        let issue_ref = |num: u64| {
+            all.iter().find(|i| i.number == num).map(|i| {
+                json!({
+                    "id": i.id(),
+                    "identifier": i.identifier(),
+                    "title": i.title,
+                    "state": { "name": i.state, "type": i.state_type() }
+                })
+            })
+        };
+        let relations: Vec<Value> = self
+            .relations
+            .iter()
+            .filter_map(|r| {
+                Some(json!({
+                    "id": r.id,
+                    "type": r.kind,
+                    "relatedIssue": issue_ref(r.other)?
+                }))
+            })
+            .collect();
+        let inverse_relations: Vec<Value> = all
+            .iter()
+            .flat_map(|other| {
+                other.relations.iter().filter_map(|r| {
+                    (r.other == self.number).then(|| {
+                        json!({
+                            "id": format!("inv-{}", r.id),
+                            "type": r.kind,
+                            "issue": issue_ref(other.number)
+                        })
+                    })
+                })
+            })
+            .collect();
+        let children: Vec<Value> = self
+            .children
+            .iter()
+            .filter_map(|&num| issue_ref(num))
+            .collect();
         let (_, kind, position, color) = STATES
             .iter()
             .find(|state| state.0 == self.state)
@@ -85,6 +134,10 @@ impl Issue {
                 json!({ "id": id, "name": name, "email": email })
             }),
             "labels": { "nodes": self.labels.iter().map(|l| json!({ "name": l })).collect::<Vec<_>>() },
+            "relations": { "nodes": relations },
+            "inverseRelations": { "nodes": inverse_relations },
+            "parent": self.parent.and_then(issue_ref),
+            "children": { "nodes": children },
             "project": {
                 "id": "project-winter",
                 "name": "Winter shop",
@@ -160,6 +213,9 @@ impl Workspace {
                     labels,
                     updated_at: hours_ago(age),
                     comments: Vec::new(),
+                    relations: Vec::new(),
+                    parent: None,
+                    children: Vec::new(),
                 }
             };
         let mut issues = vec![
@@ -214,6 +270,16 @@ impl Workspace {
                 40,
             ),
         ];
+        issues[0].relations.push(Relation {
+            id: "rel-1-blocks-2",
+            kind: "blocks",
+            other: 2,
+        });
+        issues[2].relations.push(Relation {
+            id: "rel-3-related-4",
+            kind: "related",
+            other: 4,
+        });
         issues[0].comments.push(Comment {
             author: MAYA.1,
             body: "Please make sure a wrong code says why it did not work.".to_string(),
@@ -231,8 +297,8 @@ impl Workspace {
     }
 }
 
-fn nodes<'a>(issues: impl Iterator<Item = &'a Issue>) -> Value {
-    json!({ "nodes": issues.map(Issue::node).collect::<Vec<_>>() })
+fn nodes<'a>(issues: impl Iterator<Item = &'a Issue>, all: &[Issue]) -> Value {
+    json!({ "nodes": issues.map(|i| i.node(all)).collect::<Vec<_>>() })
 }
 
 fn find<'a>(issues: &'a mut [Issue], target: &str) -> Option<&'a mut Issue> {
@@ -254,7 +320,7 @@ pub async fn handle(State(workspace): State<Workspace>, Json(request): Json<Valu
 
     let data = if is("query ListIssues") || is("query IssuesByIdentifier") {
         let listed = issues.iter().filter(|i| i.matches(&variables["filter"]));
-        json!({ "viewer": viewer, "issues": nodes(listed) })
+        json!({ "viewer": viewer, "issues": nodes(listed, &issues) })
     } else if is("query SearchIssues") {
         let term = variables["term"]
             .as_str()
@@ -266,13 +332,13 @@ pub async fn handle(State(workspace): State<Workspace>, Json(request): Json<Valu
                 .contains(&term)
                 && i.matches(&variables["statusFilter"])
         });
-        let mut data = json!({ "viewer": viewer, "searchIssues": nodes(found) });
+        let mut data = json!({ "viewer": viewer, "searchIssues": nodes(found, &issues) });
         for (alias, filter) in [
             ("exactIssues", "exactFilter"),
             ("filteredIssues", "filteredFilter"),
         ] {
             if let Some(filter) = variables.get(filter) {
-                data[alias] = nodes(issues.iter().filter(|i| i.matches(filter)));
+                data[alias] = nodes(issues.iter().filter(|i| i.matches(filter)), &issues);
             }
         }
         data
@@ -280,11 +346,11 @@ pub async fn handle(State(workspace): State<Workspace>, Json(request): Json<Valu
         let open = issues.iter().filter(|i| {
             i.assignee.is_some_and(|a| a.0 == VIEWER.0) && i.state_type() != "completed"
         });
-        let mut connection = nodes(open);
+        let mut connection = nodes(open, &issues);
         connection["pageInfo"] = json!({ "hasNextPage": false });
         json!({ "viewer": { "assignedIssues": connection } })
     } else if is("query AllIssues") {
-        let mut connection = nodes(issues.iter().filter(|i| i.state_type() != "completed"));
+        let mut connection = nodes(issues.iter().filter(|i| i.state_type() != "completed"), &issues);
         connection["pageInfo"] = json!({ "hasNextPage": false });
         json!({ "issues": connection })
     } else if is("organization { urlKey }") {
@@ -294,39 +360,53 @@ pub async fn handle(State(workspace): State<Workspace>, Json(request): Json<Valu
         })
     } else if is("query GetIssue") {
         let target = variables["id"].as_str().unwrap_or_default();
-        json!({ "issue": find(&mut issues, target).map(|i| i.node()) })
+        let snapshot = find(&mut issues, target).map(|i| i.number);
+        let node = snapshot.and_then(|num| issues.iter().find(|i| i.number == num).map(|i| i.node(&issues)));
+        json!({ "issue": node })
     } else if is("mutation CreateComment") {
         let target = variables["issueId"].as_str().unwrap_or_default();
-        let Some(issue) = find(&mut issues, target) else {
-            return refusal(format!("Issue '{target}' not found"));
+        let num = {
+            let Some(issue) = find(&mut issues, target) else {
+                return refusal(format!("Issue '{target}' not found"));
+            };
+            issue.comments.push(Comment {
+                author: VIEWER.1,
+                body: variables["body"].as_str().unwrap_or_default().to_string(),
+                created_at: Utc::now().to_rfc3339(),
+            });
+            issue.updated_at = Utc::now().to_rfc3339();
+            issue.number
         };
-        issue.comments.push(Comment {
-            author: VIEWER.1,
-            body: variables["body"].as_str().unwrap_or_default().to_string(),
-            created_at: Utc::now().to_rfc3339(),
-        });
-        issue.updated_at = Utc::now().to_rfc3339();
-        let created = issue.node()["comments"]["nodes"]
-            .as_array()
-            .and_then(|all| all.last().cloned());
+        let created = issues
+            .iter()
+            .find(|i| i.number == num)
+            .and_then(|i| {
+                i.node(&issues)["comments"]["nodes"]
+                    .as_array()
+                    .and_then(|all| all.last().cloned())
+            });
         json!({ "commentCreate": { "success": true, "comment": created } })
     } else if is("mutation UpdateIssue") {
         let target = variables["id"].as_str().unwrap_or_default();
-        let Some(issue) = find(&mut issues, target) else {
-            return refusal(format!("Issue '{target}' not found"));
+        let num = {
+            let Some(issue) = find(&mut issues, target) else {
+                return refusal(format!("Issue '{target}' not found"));
+            };
+            let input = &variables["input"];
+            if let Some(title) = input["title"].as_str() {
+                issue.title = title.to_string();
+            }
+            if let Some(description) = input["description"].as_str() {
+                issue.description = description.to_string();
+            }
+            if let Some(priority) = input["priority"].as_u64() {
+                issue.priority = priority;
+            }
+            issue.updated_at = Utc::now().to_rfc3339();
+            issue.number
         };
-        let input = &variables["input"];
-        if let Some(title) = input["title"].as_str() {
-            issue.title = title.to_string();
-        }
-        if let Some(description) = input["description"].as_str() {
-            issue.description = description.to_string();
-        }
-        if let Some(priority) = input["priority"].as_u64() {
-            issue.priority = priority;
-        }
-        issue.updated_at = Utc::now().to_rfc3339();
-        json!({ "issueUpdate": { "success": true, "issue": issue.node() } })
+        let node = issues.iter().find(|i| i.number == num).map(|i| i.node(&issues));
+        json!({ "issueUpdate": { "success": true, "issue": node } })
     } else {
         return refusal(format!("That Linear operation is {NOT_AVAILABLE}"));
     };

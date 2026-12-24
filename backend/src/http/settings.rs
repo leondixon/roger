@@ -245,15 +245,34 @@ async fn patch_settings(
         return resp;
     }
     let reroute = changes_routing(&req);
+    let linear_key_changed = req.linear_api_key.is_some();
+    let compute_or_ticket_changed = changes_compute_or_ticket(&req);
     match state.db.patch_settings(req) {
         Ok(s) => {
             if reroute {
                 fallback::refresh_routing(&state);
             }
+            if linear_key_changed {
+                state.external.invalidate_linear_cache();
+            }
+            if compute_or_ticket_changed {
+                state.compute.notify_change();
+            }
             Json(s).into_response()
         }
         Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
     }
+}
+
+fn changes_compute_or_ticket(req: &PatchSettingsReq) -> bool {
+    req.compute_caps_enabled.is_some()
+        || req.compute_max_cpu_pct.is_some()
+        || req.compute_max_gpu_pct.is_some()
+        || req.compute_max_ram_pct.is_some()
+        || req.compute_max_concurrent_tasks.is_some()
+        || req.compute_queue_paused.is_some()
+        || req.ticket_manager_autopilot.is_some()
+        || req.ticket_manager_move_to_started.is_some()
 }
 
 fn changes_routing(req: &PatchSettingsReq) -> bool {

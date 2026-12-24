@@ -116,7 +116,11 @@ describe('Orchestration card', () => {
       'Active now: using “If Claude runs out” models. Claude is on credits.'
     );
     expect(button('Check now')).toBeDefined();
-    const tabs = Array.from(document.querySelectorAll<HTMLButtonElement>('[role="radio"]'));
+    const tabs = Array.from(
+      document.querySelectorAll<HTMLButtonElement>(
+        'section[aria-labelledby="orch-settings-card-title"] [role="radio"]'
+      )
+    );
     expect(tabs.map((t) => t.textContent?.trim())).toEqual([
       'All available',
       'If Claude runs out',

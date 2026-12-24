@@ -1794,6 +1794,8 @@ async fn test_acp_keeps_session_after_transient_error() {
             color: String::new(),
             default_use_worktree: None,
             auto_push_on_merge: None,
+            linear_team_keys: None,
+            linear_project_ids: None,
         })
         .unwrap();
 
@@ -2464,6 +2466,8 @@ async fn test_universal_file_viewer_endpoints_e2e() {
             color: String::new(),
             default_use_worktree: None,
             auto_push_on_merge: None,
+            linear_team_keys: None,
+            linear_project_ids: None,
         })
         .unwrap();
     let chat = state
@@ -2897,6 +2901,8 @@ async fn test_update_project_validates_only_a_changed_folder_path() {
             color: "#1884fc".into(),
             default_use_worktree: None,
             auto_push_on_merge: None,
+            linear_team_keys: None,
+            linear_project_ids: None,
         })
         .unwrap();
     let url = format!("{base}/api/projects/{}", proj.id);

@@ -1,4 +1,4 @@
-import { findAssignmentHolder } from './orchestratorAssignments';
+import { findAssignmentHolder, holdsAssignment } from './orchestratorAssignments';
 import {
   classifyThreadGroup,
   formatThreadAge,
@@ -52,9 +52,17 @@ const NONE_REFS: Record<LinearFacet, LinearIssueRef> = {
 
 const STATE_TYPE_ORDER: readonly string[] = ['started', 'unstarted', 'triage', 'backlog'];
 
+export interface IssueDependencySummary {
+  blocksCount: number;
+  blockedByKeys: string[];
+  relatedKeys: string[];
+  isReady: boolean;
+}
+
 const THREAD_LINK_LABELS: Record<ThreadHudGroupKey, string> = {
   attention: 'Needs card',
   working: 'Thread working',
+  queued: 'Thread queued',
   blocked: 'Thread blocked',
   paused: 'Thread paused',
   completed: 'Thread done',
@@ -236,6 +244,19 @@ export function isLinearGroupExpanded(
   return overrides[group.key] ?? (group.type === 'started' || group.type === 'unstarted');
 }
 
+export function findLinearThreadLinks(
+  tasks: readonly OrchTask[],
+  identifier: string,
+  cardTaskIds?: Readonly<Record<string, string>>
+): LinearThreadLink[] {
+  return tasks
+    .filter((t) => t.work_key === identifier && holdsAssignment(t))
+    .map((task) => {
+      const state = classifyThreadGroup(task, cardTaskIds);
+      return { task, state, label: THREAD_LINK_LABELS[state] };
+    });
+}
+
 export function findLinearThreadLink(
   tasks: readonly OrchTask[],
   identifier: string,
@@ -245,6 +266,53 @@ export function findLinearThreadLink(
   if (!task) return null;
   const state = classifyThreadGroup(task, cardTaskIds);
   return { task, state, label: THREAD_LINK_LABELS[state] };
+}
+
+function isOpenLinearStateType(stateType: string): boolean {
+  const normalized = stateType.trim().toLowerCase();
+  return normalized !== 'completed' && normalized !== 'canceled' && normalized !== 'cancelled';
+}
+
+export function summarizeIssueDependencies(
+  issue: Pick<LinearAssignedIssue, 'identifier' | 'relations' | 'children'>
+): IssueDependencySummary {
+  const selfKey = issue.identifier.trim().toUpperCase();
+  const blocks = new Set<string>();
+  const blockedBy = new Set<string>();
+  const related = new Set<string>();
+
+  for (const rel of issue.relations ?? []) {
+    const otherKey = rel.issue_identifier.trim().toUpperCase();
+    if (!otherKey || otherKey === selfKey || !isOpenLinearStateType(rel.issue_state_type)) {
+      continue;
+    }
+    const relType = rel.relation_type.trim().toLowerCase();
+    if (relType === 'blocks') {
+      if (rel.inverse) blockedBy.add(otherKey);
+      else blocks.add(otherKey);
+    } else if (relType === 'blocked_by') {
+      if (rel.inverse) blocks.add(otherKey);
+      else blockedBy.add(otherKey);
+    } else if (relType === 'related') {
+      related.add(otherKey);
+    }
+  }
+
+  for (const child of issue.children ?? []) {
+    const childKey = child.identifier.trim().toUpperCase();
+    if (!childKey || childKey === selfKey || !isOpenLinearStateType(child.state_type)) {
+      continue;
+    }
+    blockedBy.add(childKey);
+  }
+
+  const blockedByKeys = [...blockedBy];
+  return {
+    blocksCount: blocks.size,
+    blockedByKeys,
+    relatedKeys: [...related],
+    isReady: blockedByKeys.length === 0
+  };
 }
 
 export function linearPriorityLabel(

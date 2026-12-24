@@ -1,21 +1,31 @@
 <script lang="ts">
   import { untrack } from 'svelte';
-  import { ChevronDown, ChevronRight, ChevronUp, ListFilter, RefreshCw } from 'lucide-svelte';
+  import {
+    ChevronDown,
+    ChevronRight,
+    ChevronUp,
+    ListFilter,
+    Plus,
+    RefreshCw,
+    Sparkles
+  } from 'lucide-svelte';
   import { registerEscapeLayer } from '../../escapeStack';
   import {
     buildLinearFilterOptions,
     filterLinearIssues,
-    findLinearThreadLink,
+    findLinearThreadLinks,
     formatLinearAge,
     formatLinearPillText,
     groupLinearIssues,
     isLinearGroupExpanded,
     linearPriorityLabel,
+    summarizeIssueDependencies,
     toAttachableLinearIssue,
     type LinearThreadLink
   } from '../../linearPane';
   import { linearPaneStore } from '../../stores/linearPane.svelte';
   import { orchestratorStore } from '../../stores/orchestrator.svelte';
+  import { ticketManagerStore } from '../../stores/ticketManager.svelte';
   import type { LinearAssignedIssue, LinearIssue, OrchTask } from '../../types';
   import { isMac } from '../shell/platform';
   import { Button, IconButton, Spinner } from '../ui';
@@ -50,11 +60,40 @@
 
   let filterButtonEl = $state<HTMLButtonElement | null>(null);
   let filterMenuOpen = $state(false);
+  let readyOnly = $state(false);
 
   const issues = $derived(linearPaneStore.issues);
   const filters = $derived(linearPaneStore.filters);
   const filterCount = $derived(filters.projects.length + filters.initiatives.length);
-  const visibleIssues = $derived(filterLinearIssues(issues, filters));
+  const threadLinksMap = $derived(
+    new Map(
+      issues.map((issue) => [
+        issue.id,
+        findLinearThreadLinks(orchestratorStore.tasks, issue.identifier, cardTaskIds)
+      ])
+    )
+  );
+  const threadLinks = $derived(
+    new Map(
+      issues.map((issue) => {
+        const list = threadLinksMap.get(issue.id) ?? [];
+        return [issue.id, list[0] ?? null];
+      })
+    )
+  );
+  const depSummaryById = $derived(
+    new Map(issues.map((issue) => [issue.id, summarizeIssueDependencies(issue)]))
+  );
+  const baseVisibleIssues = $derived(filterLinearIssues(issues, filters));
+  const visibleIssues = $derived(
+    readyOnly
+      ? baseVisibleIssues.filter((issue) => {
+          const dep = depSummaryById.get(issue.id);
+          const links = threadLinksMap.get(issue.id) ?? [];
+          return Boolean(dep?.isReady) && links.length === 0;
+        })
+      : baseVisibleIssues
+  );
   const filterOptions = $derived(buildLinearFilterOptions(issues, filters));
   const groups = $derived(groupLinearIssues(visibleIssues));
   const loaded = $derived(linearPaneStore.loadedAt > 0);
@@ -62,14 +101,6 @@
   const loading = $derived(linearPaneStore.loading);
   const assignee = $derived(linearPaneStore.assignee);
   const age = $derived(formatLinearAge(linearPaneStore.loadedAt, nowMs));
-  const threadLinks = $derived(
-    new Map(
-      issues.map((issue) => [
-        issue.id,
-        findLinearThreadLink(orchestratorStore.tasks, issue.identifier, cardTaskIds)
-      ])
-    )
-  );
   const selectedIssue = $derived(
     selection
       ? visibleIssues.find((i) => i.id === selection?.id && !threadLinks.get(i.id))
@@ -77,7 +108,6 @@
   );
   const startedColor = $derived(groups.find((g) => g.type === 'started')?.color);
   const overlayOpen = $derived(open && overlay);
-  // Stays up while loading and after a failed load, so the assignee choice can always be undone.
   const showFilterButton = $derived(error?.code !== 'not_configured' && error?.code !== 'auth');
 
   $effect(() => {
@@ -124,7 +154,15 @@
   }
 
   function clearFilters() {
+    readyOnly = false;
     linearPaneStore.clearFilters();
+  }
+
+  function openSuggestWave() {
+    selection = null;
+    filterMenuOpen = false;
+    linearPaneStore.drawerOpen = false;
+    ticketManagerStore.openWaveCard(assignee);
   }
 
   function start(issue: LinearIssue) {
@@ -202,6 +240,16 @@
         {/if}
         <div class="lin-head-buttons">
           {#if showFilterButton}
+            <button
+              type="button"
+              class="lin-ready-toggle"
+              class:active={readyOnly}
+              aria-pressed={readyOnly}
+              title="Show only unblocked issues with no open thread"
+              onclick={() => (readyOnly = !readyOnly)}
+            >
+              Ready
+            </button>
             <div class="lin-head-actions" class:shown={filterCount > 0 || filterMenuOpen}>
               <IconButton
                 bind:el={filterButtonEl}
@@ -280,7 +328,12 @@
           null
         )}
       {:else if visibleIssues.length === 0}
-        {@render message('No issues match your filters', null, 'Clear filters', clearFilters)}
+        {@render message(
+          readyOnly ? 'No ready unstarted issues' : 'No issues match your filters',
+          null,
+          readyOnly && filterCount === 0 ? 'Show all' : 'Clear filters',
+          clearFilters
+        )}
       {:else}
         {#each groups as group (group.key)}
           {@const expanded = isLinearGroupExpanded(group, linearPaneStore.groupOverrides)}
@@ -300,11 +353,14 @@
             {#if expanded}
               <div class="lin-group-list">
                 {#each group.issues as issue (issue.id)}
-                  {@const link = threadLinks.get(issue.id) ?? null}
+                  {@const links = threadLinksMap.get(issue.id) ?? []}
+                  {@const link = links[0] ?? null}
+                  {@const dep = depSummaryById.get(issue.id)}
                   {@const priority = linearPriorityLabel(issue)}
                   <div
                     class="lin-row"
                     class:startable={!link}
+                    class:has-link={Boolean(link)}
                     class:selected={selectedIssue?.id === issue.id}
                   >
                     <button
@@ -331,6 +387,27 @@
                               {priority}
                             </span>
                           {/if}
+                          {#if dep && dep.blockedByKeys.length > 0}
+                            <span
+                              class="lin-dep-pill blocked"
+                              title={`Blocked by ${dep.blockedByKeys.join(', ')}`}
+                            >
+                              blocked by {dep.blockedByKeys[0]}{dep.blockedByKeys.length > 1 ? ` +${dep.blockedByKeys.length - 1}` : ''}
+                            </span>
+                          {/if}
+                          {#if dep && dep.blocksCount > 0}
+                            <span class="lin-dep-pill blocks">
+                              blocks {dep.blocksCount}
+                            </span>
+                          {/if}
+                          {#if dep && dep.relatedKeys.length > 0}
+                            <span
+                              class="lin-dep-pill related"
+                              title={`Related: ${dep.relatedKeys.join(', ')}`}
+                            >
+                              related
+                            </span>
+                          {/if}
                           {#if assignee === 'all'}
                             <span class="lin-assignee" title={issue.assignee?.name}>
                               {issue.assignee?.name ?? 'Unassigned'}
@@ -339,7 +416,7 @@
                           {#if link}
                             <span class="lin-held" class:needs={link.state === 'attention'}>
                               <span class="lin-dot" aria-hidden="true"></span>
-                              {link.label}
+                              {links.length > 1 ? `${links.length} threads` : link.label}
                             </span>
                           {/if}
                         </span>
@@ -355,6 +432,16 @@
                       >
                         Start
                       </button>
+                    {:else}
+                      <button
+                        type="button"
+                        class="lin-start lin-start-extra"
+                        aria-label={`Start another thread for ${issue.identifier}`}
+                        title="Start another thread"
+                        onclick={() => start(toAttachableLinearIssue(issue))}
+                      >
+                        <Plus size={10} aria-hidden="true" />
+                      </button>
                     {/if}
                   </div>
                 {/each}
@@ -369,6 +456,15 @@
         </p>
       {/if}
     </div>
+
+    {#if showFilterButton}
+      <footer class="lin-foot">
+        <button type="button" class="lin-wave-btn" onclick={openSuggestWave}>
+          <Sparkles size={11} aria-hidden="true" />
+          <span>Suggest wave</span>
+        </button>
+      </footer>
+    {/if}
   </aside>
 
   {#if filterMenuOpen && filterButtonEl && paneEl}
@@ -731,14 +827,13 @@
 
   .lin-meta {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    gap: 5px;
-    overflow: hidden;
+    gap: 3px 5px;
     color: var(--text-muted);
     font-size: 9.5px;
     font-weight: 500;
     line-height: 1.3;
-    white-space: nowrap;
   }
 
   .lin-key {
@@ -859,9 +954,110 @@
     flex: 0 0 auto;
   }
 
+  .lin-ready-toggle {
+    height: 18px;
+    padding: 0 6px;
+    border: 1px solid var(--border-subtle);
+    border-radius: 999px;
+    background: transparent;
+    color: var(--text-muted);
+    font: inherit;
+    font-size: 9.5px;
+    font-weight: 500;
+    line-height: 1;
+    cursor: pointer;
+    transition:
+      background-color var(--dur-fast) var(--ease-out),
+      border-color var(--dur-fast) var(--ease-out),
+      color var(--dur-fast) var(--ease-out);
+  }
+
+  .lin-ready-toggle:hover {
+    color: var(--text-primary);
+    border-color: var(--border-medium);
+  }
+
+  .lin-ready-toggle.active {
+    border-color: var(--accent-border);
+    background: var(--accent-soft);
+    color: var(--accent-text);
+  }
+
+  .lin-dep-pill {
+    flex: 0 0 auto;
+    padding: 0 4px;
+    border-radius: 999px;
+    background: var(--bg-surface-active);
+    color: var(--text-muted);
+    font-size: 9px;
+    font-weight: 500;
+    line-height: 1.4;
+  }
+
+  .lin-dep-pill.blocked {
+    background: var(--warning-soft);
+    color: var(--warning);
+    font-family: var(--font-mono);
+  }
+
+  .lin-dep-pill.blocks {
+    background: var(--success-soft);
+    color: var(--success);
+  }
+
+  .lin-dep-pill.related {
+    background: var(--accent-soft);
+    color: var(--accent-text);
+  }
+
+  .lin-start-extra {
+    width: 18px;
+    padding: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .lin-foot {
+    flex: 0 0 auto;
+    display: flex;
+    align-items: center;
+    padding: 4px 6px 6px;
+    border-top: 1px solid var(--border-subtle);
+  }
+
+  .lin-wave-btn {
+    width: 100%;
+    height: 24px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm);
+    background: color-mix(in srgb, var(--bg-surface) 78%, transparent);
+    color: var(--text-secondary);
+    font: inherit;
+    font-size: var(--text-xs);
+    font-weight: 500;
+    cursor: pointer;
+    transition:
+      background-color var(--dur-fast) var(--ease-out),
+      border-color var(--dur-fast) var(--ease-out),
+      color var(--dur-fast) var(--ease-out);
+  }
+
+  .lin-wave-btn:hover {
+    background: var(--bg-surface-hover);
+    border-color: var(--accent-border);
+    color: var(--text-primary);
+  }
+
   .lin-group-heading button:focus-visible,
   .lin-row-main:focus-visible,
   .lin-start:focus-visible,
+  .lin-ready-toggle:focus-visible,
+  .lin-wave-btn:focus-visible,
   .linear-pill:focus-visible {
     outline: 2px solid var(--focus-ring);
     outline-offset: 1px;

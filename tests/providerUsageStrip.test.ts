@@ -205,10 +205,13 @@ describe('ProviderUsageStrip inside OrchestratorView', () => {
     const dock = document.body.querySelector('aside.threads-dock');
     expect(dock).not.toBeNull();
     const usageSection = dock?.querySelector('section.dock-usage-section');
+    const perfSection = dock?.querySelector('section.dock-perf-section');
     const dockHead = dock?.querySelector('header.dock-head');
     expect(usageSection).not.toBeNull();
+    expect(perfSection).not.toBeNull();
     expect(dockHead).not.toBeNull();
-    expect(usageSection?.nextElementSibling).toBe(dockHead);
+    expect(usageSection?.nextElementSibling).toBe(perfSection);
+    expect(perfSection?.nextElementSibling).toBe(dockHead);
 
     const chips = [...(usageSection?.querySelectorAll('button.usage-chip') ?? [])];
     expect(chips).toHaveLength(2);

@@ -6,14 +6,14 @@ use crate::http::ws::{EventHub, ServerEvent};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::env;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::process::Command;
 use uuid::Uuid;
 
@@ -79,6 +79,27 @@ pub struct LinearIssueState {
     pub color: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LinearIssueRelation {
+    pub id: String,
+    pub relation_type: String,
+    pub issue_id: String,
+    pub issue_identifier: String,
+    pub issue_title: String,
+    pub issue_state_name: String,
+    pub issue_state_type: String,
+    pub inverse: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LinearIssueParentRef {
+    pub id: String,
+    pub identifier: String,
+    pub title: String,
+    pub state_name: String,
+    pub state_type: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LinearAssignedIssue {
     pub id: String,
@@ -92,6 +113,14 @@ pub struct LinearAssignedIssue {
     pub team_key: String,
     pub assignee: Option<LinearIssueAssignee>,
     pub project: Option<LinearIssueProject>,
+    #[serde(default)]
+    pub labels: Vec<String>,
+    #[serde(default)]
+    pub relations: Vec<LinearIssueRelation>,
+    #[serde(default)]
+    pub parent: Option<LinearIssueParentRef>,
+    #[serde(default)]
+    pub children: Vec<LinearIssueParentRef>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -175,6 +204,11 @@ macro_rules! linear_pane_issue_connection {
                 team { key }
                 assignee { id name }
                 project { id name initiatives(first: 10) { nodes { id name } } }
+                labels(first: 10) { nodes { name } }
+                relations(first: 20) { nodes { id type relatedIssue { id identifier title state { name type } } } }
+                inverseRelations(first: 20) { nodes { id type issue { id identifier title state { name type } } } }
+                parent { id identifier title state { name type } }
+                children(first: 20) { nodes { id identifier title state { name type } } }
             }
         }"#
     };
@@ -252,6 +286,100 @@ struct AssignedIssueNode {
     team: AssignedIssueTeam,
     assignee: Option<LinearIssueAssignee>,
     project: Option<AssignedIssueProject>,
+    #[serde(default)]
+    labels: Option<AssignedIssueLabelsConnection>,
+    #[serde(default)]
+    relations: Option<AssignedIssueRelationsConnection>,
+    #[serde(default)]
+    inverse_relations: Option<AssignedIssueInverseRelationsConnection>,
+    #[serde(default)]
+    parent: Option<AssignedIssueRefNode>,
+    #[serde(default)]
+    children: Option<AssignedIssueChildrenConnection>,
+}
+
+#[derive(Deserialize, Default)]
+struct AssignedIssueLabelsConnection {
+    #[serde(default)]
+    nodes: Vec<AssignedIssueLabelNode>,
+}
+
+#[derive(Deserialize)]
+struct AssignedIssueLabelNode {
+    name: String,
+}
+
+#[derive(Deserialize, Default)]
+struct AssignedIssueRelationsConnection {
+    #[serde(default)]
+    nodes: Vec<AssignedIssueRelationNode>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AssignedIssueRelationNode {
+    #[serde(default)]
+    id: String,
+    #[serde(default, rename = "type")]
+    relation_type: String,
+    #[serde(default)]
+    related_issue: Option<AssignedIssueRefNode>,
+}
+
+#[derive(Deserialize, Default)]
+struct AssignedIssueInverseRelationsConnection {
+    #[serde(default)]
+    nodes: Vec<AssignedIssueInverseRelationNode>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AssignedIssueInverseRelationNode {
+    #[serde(default)]
+    id: String,
+    #[serde(default, rename = "type")]
+    relation_type: String,
+    #[serde(default)]
+    issue: Option<AssignedIssueRefNode>,
+}
+
+#[derive(Deserialize, Default)]
+struct AssignedIssueChildrenConnection {
+    #[serde(default)]
+    nodes: Vec<AssignedIssueRefNode>,
+}
+
+#[derive(Deserialize)]
+struct AssignedIssueRefNode {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    identifier: String,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    state: Option<AssignedIssueRefState>,
+}
+
+#[derive(Deserialize, Default)]
+struct AssignedIssueRefState {
+    #[serde(default)]
+    name: String,
+    #[serde(default, rename = "type")]
+    state_type: String,
+}
+
+impl From<AssignedIssueRefNode> for LinearIssueParentRef {
+    fn from(node: AssignedIssueRefNode) -> Self {
+        let state = node.state.unwrap_or_default();
+        Self {
+            id: node.id,
+            identifier: node.identifier,
+            title: node.title,
+            state_name: state.name,
+            state_type: state.state_type,
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -283,6 +411,50 @@ impl From<AssignedIssueProject> for LinearIssueProject {
 
 impl From<AssignedIssueNode> for LinearAssignedIssue {
     fn from(node: AssignedIssueNode) -> Self {
+        let labels = node
+            .labels
+            .map(|c| c.nodes.into_iter().map(|l| l.name).collect())
+            .unwrap_or_default();
+        let mut relations = Vec::new();
+        if let Some(conn) = node.relations {
+            for rel in conn.nodes {
+                if let Some(target) = rel.related_issue {
+                    let state = target.state.unwrap_or_default();
+                    relations.push(LinearIssueRelation {
+                        id: rel.id,
+                        relation_type: rel.relation_type,
+                        issue_id: target.id,
+                        issue_identifier: target.identifier,
+                        issue_title: target.title,
+                        issue_state_name: state.name,
+                        issue_state_type: state.state_type,
+                        inverse: false,
+                    });
+                }
+            }
+        }
+        if let Some(conn) = node.inverse_relations {
+            for rel in conn.nodes {
+                if let Some(target) = rel.issue {
+                    let state = target.state.unwrap_or_default();
+                    relations.push(LinearIssueRelation {
+                        id: rel.id,
+                        relation_type: rel.relation_type,
+                        issue_id: target.id,
+                        issue_identifier: target.identifier,
+                        issue_title: target.title,
+                        issue_state_name: state.name,
+                        issue_state_type: state.state_type,
+                        inverse: true,
+                    });
+                }
+            }
+        }
+        let parent = node.parent.map(LinearIssueParentRef::from);
+        let children = node
+            .children
+            .map(|c| c.nodes.into_iter().map(LinearIssueParentRef::from).collect())
+            .unwrap_or_default();
         Self {
             id: node.id,
             identifier: node.identifier,
@@ -295,6 +467,10 @@ impl From<AssignedIssueNode> for LinearAssignedIssue {
             team_key: node.team.key,
             assignee: node.assignee,
             project: node.project.map(Into::into),
+            labels,
+            relations,
+            parent,
+            children,
         }
     }
 }
@@ -487,6 +663,63 @@ fn summarize_command_error(label: &str, out: &std::process::Output) -> String {
     }
 }
 
+const LINEAR_ASSIGNED_CACHE_TTL: Duration = Duration::from_secs(60);
+
+struct CachedLinearAssigned {
+    issues: LinearAssignedIssues,
+    fetched_at: String,
+    inserted_at: Instant,
+}
+
+fn linear_cache_key(api_key: &str, scope: LinearIssueScope) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    api_key.hash(&mut hasher);
+    let scope_str = match scope {
+        LinearIssueScope::Me => "me",
+        LinearIssueScope::All => "all",
+    };
+    format!("{scope_str}:{}:{:016x}", api_key.len(), hasher.finish())
+}
+
+fn pick_linear_state_id(states: &[Value], target_status: &str) -> Option<String> {
+    let needle = target_status.trim();
+    if needle.is_empty() {
+        return None;
+    }
+    if let Some(id) = states
+        .iter()
+        .find(|s| {
+            s.get("name")
+                .and_then(Value::as_str)
+                .is_some_and(|n| n.trim().eq_ignore_ascii_case(needle))
+        })
+        .and_then(|s| s.get("id").and_then(Value::as_str))
+    {
+        return Some(id.to_string());
+    }
+    states
+        .iter()
+        .filter(|s| {
+            s.get("type")
+                .and_then(Value::as_str)
+                .is_some_and(|t| t.trim().eq_ignore_ascii_case(needle))
+        })
+        .min_by(|a, b| {
+            let pa = a
+                .get("position")
+                .and_then(Value::as_f64)
+                .unwrap_or(f64::INFINITY);
+            let pb = b
+                .get("position")
+                .and_then(Value::as_f64)
+                .unwrap_or(f64::INFINITY);
+            pa.total_cmp(&pb)
+        })
+        .and_then(|s| s.get("id").and_then(Value::as_str))
+        .map(str::to_string)
+}
+
 #[derive(Clone)]
 pub struct ExternalIntegrations {
     pub(super) http: reqwest::Client,
@@ -497,6 +730,7 @@ pub struct ExternalIntegrations {
     data_dir: Option<PathBuf>,
     playwright_installing: Arc<AtomicBool>,
     playwright_last_error: Arc<Mutex<Option<String>>>,
+    linear_assigned_cache: Arc<Mutex<HashMap<String, CachedLinearAssigned>>>,
 }
 
 impl Default for ExternalIntegrations {
@@ -539,6 +773,7 @@ impl ExternalIntegrations {
             data_dir: None,
             playwright_installing: Arc::new(AtomicBool::new(false)),
             playwright_last_error: Arc::new(Mutex::new(None)),
+            linear_assigned_cache: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -806,6 +1041,71 @@ impl ExternalIntegrations {
                 "Linear API key is not configured. Add a Linear API key in Settings → Integrations or set LINEAR_API_KEY.",
             )
         })?;
+        self.list_open_linear_issues_with_key(&api_key, scope).await
+    }
+
+    pub async fn list_open_linear_issues_cached(
+        &self,
+        api_key: &str,
+        scope: LinearIssueScope,
+        force_refresh: bool,
+    ) -> Result<(LinearAssignedIssues, String), LinearError> {
+        let trimmed_key = api_key.trim();
+        if trimmed_key.is_empty() {
+            return Err(LinearError::new(
+                LinearErrorCode::NotConfigured,
+                "Linear API key is not configured. Add a Linear API key in Settings → Integrations or set LINEAR_API_KEY.",
+            ));
+        }
+        let cache_key = linear_cache_key(trimmed_key, scope);
+        if !force_refresh {
+            if let Ok(cache) = self.linear_assigned_cache.lock() {
+                if let Some(entry) = cache.get(&cache_key) {
+                    if entry.inserted_at.elapsed() < LINEAR_ASSIGNED_CACHE_TTL {
+                        return Ok((entry.issues.clone(), entry.fetched_at.clone()));
+                    }
+                }
+            }
+        }
+        match self.list_open_linear_issues_with_key(trimmed_key, scope).await {
+            Ok(issues) => {
+                let fetched_at = Utc::now().to_rfc3339();
+                if let Ok(mut cache) = self.linear_assigned_cache.lock() {
+                    cache.insert(
+                        cache_key,
+                        CachedLinearAssigned {
+                            issues: issues.clone(),
+                            fetched_at: fetched_at.clone(),
+                            inserted_at: Instant::now(),
+                        },
+                    );
+                }
+                Ok((issues, fetched_at))
+            }
+            Err(err) => {
+                if err.code == LinearErrorCode::RateLimited && !force_refresh {
+                    if let Ok(cache) = self.linear_assigned_cache.lock() {
+                        if let Some(stale) = cache.get(&cache_key) {
+                            return Ok((stale.issues.clone(), stale.fetched_at.clone()));
+                        }
+                    }
+                }
+                Err(err)
+            }
+        }
+    }
+
+    pub fn invalidate_linear_cache(&self) {
+        if let Ok(mut cache) = self.linear_assigned_cache.lock() {
+            cache.clear();
+        }
+    }
+
+    async fn list_open_linear_issues_with_key(
+        &self,
+        api_key: &str,
+        scope: LinearIssueScope,
+    ) -> Result<LinearAssignedIssues, LinearError> {
         let query = match scope {
             LinearIssueScope::Me => LINEAR_ASSIGNED_ISSUES_QUERY,
             LinearIssueScope::All => LINEAR_ALL_ISSUES_QUERY,
@@ -817,7 +1117,7 @@ impl ExternalIntegrations {
             let resp = self
                 .http
                 .post(&self.linear_graphql_url)
-                .header("Authorization", &api_key)
+                .header("Authorization", api_key)
                 .json(&json!({ "query": query, "variables": { "after": after } }))
                 .send()
                 .await
@@ -1066,6 +1366,12 @@ impl ExternalIntegrations {
                 input.insert("priority".into(), json!(n));
             }
         }
+        if let Some(status_str) = req.status.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let state_id = self
+                .resolve_linear_state_id(&api_key, &existing.id, status_str)
+                .await?;
+            input.insert("stateId".into(), Value::String(state_id));
+        }
         let gql = r#"
             mutation UpdateIssue($id: String!, $input: IssueUpdateInput!) {
                 issueUpdate(id: $id, input: $input) {
@@ -1106,7 +1412,51 @@ impl ExternalIntegrations {
         let node = val
             .pointer("/data/issueUpdate/issue")
             .ok_or_else(|| format!("Linear update error: {val}"))?;
+        self.invalidate_linear_cache();
         Ok(parse_linear_issue_node(node))
+    }
+
+    async fn resolve_linear_state_id(
+        &self,
+        api_key: &str,
+        issue_id: &str,
+        target_status: &str,
+    ) -> Result<String, String> {
+        let gql = r#"
+            query GetIssueTeamStates($id: String!) {
+                issue(id: $id) {
+                    team {
+                        states {
+                            nodes { id name type position }
+                        }
+                    }
+                }
+            }
+        "#;
+        let resp = self
+            .http
+            .post(&self.linear_graphql_url)
+            .header("Authorization", api_key)
+            .json(&json!({
+                "query": gql,
+                "variables": { "id": issue_id }
+            }))
+            .send()
+            .await
+            .map_err(|e| format!("Linear request failed: {e}"))?;
+        let val: Value = resp
+            .json()
+            .await
+            .map_err(|e| format!("Invalid Linear response: {e}"))?;
+        if let Some(errs) = val.get("errors") {
+            return Err(format!("Linear GraphQL error: {errs}"));
+        }
+        let states = val
+            .pointer("/data/issue/team/states/nodes")
+            .and_then(Value::as_array)
+            .ok_or_else(|| format!("Linear issue team states missing for '{issue_id}'"))?;
+        pick_linear_state_id(states, target_status)
+            .ok_or_else(|| format!("Linear status '{target_status}' not found in issue team states"))
     }
 
     // ========================================================================
@@ -2897,7 +3247,11 @@ mod tests {
                     "id": "proj-1",
                     "name": "Project One",
                     "initiatives": [{ "id": "init-1", "name": "Initiative One" }]
-                }
+                },
+                "labels": [],
+                "relations": [],
+                "parent": null,
+                "children": []
             })
         );
         let projects: Vec<Value> = assigned.issues[1..]
@@ -3052,5 +3406,265 @@ mod tests {
             .unwrap_err();
         assert_eq!(err.code, LinearErrorCode::Upstream);
         assert!(err.message.contains("Linear request failed"));
+    }
+
+    #[tokio::test]
+    async fn test_assigned_linear_issues_parses_relations_hierarchy_and_labels() {
+        let mut node = assigned_issue_node("ENG-10", "started", json!(2));
+        node["labels"] = json!({ "nodes": [{ "name": "backend" }, { "name": "urgent" }] });
+        node["relations"] = json!({
+            "nodes": [
+                {
+                    "id": "rel-1",
+                    "type": "blocks",
+                    "relatedIssue": {
+                        "id": "lin-ENG-11",
+                        "identifier": "ENG-11",
+                        "title": "Downstream",
+                        "state": { "name": "Todo", "type": "unstarted" }
+                    }
+                },
+                {
+                    "id": "rel-null",
+                    "type": "related",
+                    "relatedIssue": null
+                }
+            ]
+        });
+        node["inverseRelations"] = json!({
+            "nodes": [
+                {
+                    "id": "rel-2",
+                    "type": "blocks",
+                    "issue": {
+                        "id": "lin-ENG-9",
+                        "identifier": "ENG-9",
+                        "title": "Upstream",
+                        "state": { "name": "In Progress", "type": "started" }
+                    }
+                }
+            ]
+        });
+        node["parent"] = json!({
+            "id": "lin-ENG-1",
+            "identifier": "ENG-1",
+            "title": "Parent epic",
+            "state": { "name": "Backlog", "type": "backlog" }
+        });
+        node["children"] = json!({
+            "nodes": [
+                {
+                    "id": "lin-ENG-12",
+                    "identifier": "ENG-12",
+                    "title": "Child task",
+                    "state": { "name": "Todo", "type": "unstarted" }
+                }
+            ]
+        });
+        let (ext, _, handle) =
+            test_stub::spawn_linear_reply_stub(200, all_issues_reply(vec![node], None)).await;
+        let settings = AppSettings {
+            linear_api_key: "lin_test_key".into(),
+            ..Default::default()
+        };
+
+        let result = ext
+            .list_open_linear_issues(LinearIssueScope::All, &settings)
+            .await
+            .unwrap();
+        assert_eq!(result.issues.len(), 1);
+        let issue = &result.issues[0];
+        assert_eq!(issue.labels, vec!["backend", "urgent"]);
+        assert_eq!(issue.relations.len(), 2);
+        assert!(!issue.relations[0].inverse);
+        assert_eq!(issue.relations[0].relation_type, "blocks");
+        assert_eq!(issue.relations[0].issue_identifier, "ENG-11");
+        assert!(issue.relations[1].inverse);
+        assert_eq!(issue.relations[1].issue_identifier, "ENG-9");
+        assert_eq!(
+            issue.parent.as_ref().map(|p| p.identifier.as_str()),
+            Some("ENG-1")
+        );
+        assert_eq!(issue.children.len(), 1);
+        assert_eq!(issue.children[0].identifier, "ENG-12");
+        handle.abort();
+    }
+
+    #[tokio::test]
+    async fn test_list_open_linear_issues_cached_ttl_force_and_ratelimit_fallback() {
+        let reply = all_issues_reply(vec![assigned_issue_node("ENG-1", "started", json!(1))], None);
+        let (ext, requests, handle) = test_stub::spawn_linear_reply_stub(200, reply).await;
+
+        let (first, fetched_at_1) = ext
+            .list_open_linear_issues_cached("lin_key_1", LinearIssueScope::All, false)
+            .await
+            .unwrap();
+        assert_eq!(first.issues.len(), 1);
+        assert_eq!(requests.read().unwrap().len(), 1);
+
+        let (second, fetched_at_2) = ext
+            .list_open_linear_issues_cached("lin_key_1", LinearIssueScope::All, false)
+            .await
+            .unwrap();
+        assert_eq!(second.issues.len(), 1);
+        assert_eq!(fetched_at_1, fetched_at_2);
+        assert_eq!(requests.read().unwrap().len(), 1);
+
+        ext.list_open_linear_issues_cached("lin_key_1", LinearIssueScope::All, true)
+            .await
+            .unwrap();
+        assert_eq!(requests.read().unwrap().len(), 2);
+
+        ext.invalidate_linear_cache();
+        ext.list_open_linear_issues_cached("lin_key_1", LinearIssueScope::All, false)
+            .await
+            .unwrap();
+        assert_eq!(requests.read().unwrap().len(), 3);
+        handle.abort();
+
+        let (ext_rl, _, handle_rl) = test_stub::spawn_linear_sequence_stub(
+            200,
+            vec![
+                all_issues_reply(vec![assigned_issue_node("ENG-5", "started", json!(1))], None),
+                json!({ "errors": [{ "message": "Limited", "extensions": { "code": "RATELIMITED" } }] })
+                    .to_string(),
+            ],
+        )
+        .await;
+        let (initial, _) = ext_rl
+            .list_open_linear_issues_cached("lin_key_rl", LinearIssueScope::All, false)
+            .await
+            .unwrap();
+        assert_eq!(initial.issues[0].identifier, "ENG-5");
+        let cache_key = linear_cache_key("lin_key_rl", LinearIssueScope::All);
+        {
+            let mut cache = ext_rl.linear_assigned_cache.lock().unwrap();
+            if let Some(entry) = cache.get_mut(&cache_key) {
+                entry.inserted_at = Instant::now() - Duration::from_secs(120);
+            }
+        }
+        let (stale, _) = ext_rl
+            .list_open_linear_issues_cached("lin_key_rl", LinearIssueScope::All, false)
+            .await
+            .unwrap();
+        assert_eq!(stale.issues[0].identifier, "ENG-5");
+        let forced_err = ext_rl
+            .list_open_linear_issues_cached("lin_key_rl", LinearIssueScope::All, true)
+            .await
+            .unwrap_err();
+        assert_eq!(forced_err.code, LinearErrorCode::RateLimited);
+        handle_rl.abort();
+    }
+
+    #[test]
+    fn test_pick_linear_state_id_prefers_exact_name_then_lowest_position_type() {
+        let states = vec![
+            json!({ "id": "st-review", "name": "In Review", "type": "started", "position": 3.0 }),
+            json!({ "id": "st-prog", "name": "In Progress", "type": "started", "position": 2.0 }),
+            json!({ "id": "st-todo", "name": "Todo", "type": "unstarted", "position": 1.0 }),
+            json!({ "id": "st-done", "name": "Done", "type": "completed", "position": 4.0 }),
+        ];
+        assert_eq!(
+            pick_linear_state_id(&states, "in review").as_deref(),
+            Some("st-review")
+        );
+        assert_eq!(
+            pick_linear_state_id(&states, "started").as_deref(),
+            Some("st-prog")
+        );
+        assert_eq!(
+            pick_linear_state_id(&states, "completed").as_deref(),
+            Some("st-done")
+        );
+        assert_eq!(pick_linear_state_id(&states, "canceled"), None);
+    }
+
+    #[tokio::test]
+    async fn test_update_linear_issue_resolves_and_sends_state_id() {
+        let get_issue_reply = json!({
+            "data": {
+                "issue": {
+                    "id": "issue-42",
+                    "identifier": "ENG-42",
+                    "title": "Test",
+                    "description": "",
+                    "priorityLabel": "High",
+                    "url": "https://linear.app/test/issue/ENG-42",
+                    "updatedAt": "2026-04-12T10:00:00.000Z",
+                    "state": { "name": "Todo" },
+                    "assignee": { "name": "Robin" },
+                    "labels": { "nodes": [] },
+                    "comments": { "nodes": [] }
+                }
+            }
+        })
+        .to_string();
+        let team_states_reply = json!({
+            "data": {
+                "issue": {
+                    "team": {
+                        "states": {
+                            "nodes": [
+                                { "id": "st-2", "name": "In Review", "type": "started", "position": 3.0 },
+                                { "id": "st-1", "name": "In Progress", "type": "started", "position": 2.0 }
+                            ]
+                        }
+                    }
+                }
+            }
+        })
+        .to_string();
+        let update_reply = json!({
+            "data": {
+                "issueUpdate": {
+                    "success": true,
+                    "issue": {
+                        "id": "issue-42",
+                        "identifier": "ENG-42",
+                        "title": "Test",
+                        "description": "",
+                        "priorityLabel": "High",
+                        "url": "https://linear.app/test/issue/ENG-42",
+                        "updatedAt": "2026-04-12T10:01:00.000Z",
+                        "state": { "name": "In Progress" },
+                        "assignee": { "name": "Robin" },
+                        "labels": { "nodes": [] },
+                        "comments": { "nodes": [] }
+                    }
+                }
+            }
+        })
+        .to_string();
+
+        let (ext, requests, handle) = test_stub::spawn_linear_sequence_stub(
+            200,
+            vec![get_issue_reply, team_states_reply, update_reply],
+        )
+        .await;
+        let settings = AppSettings {
+            linear_api_key: "lin_test_key".into(),
+            ..Default::default()
+        };
+
+        let updated = ext
+            .update_linear_issue(
+                "ENG-42",
+                LinearUpdateReq {
+                    status: Some("started".into()),
+                    ..Default::default()
+                },
+                &settings,
+            )
+            .await
+            .unwrap();
+        assert_eq!(updated.status, "In Progress");
+        let sent = requests.read().unwrap();
+        assert_eq!(sent.len(), 3);
+        assert!(sent[1]["query"]
+            .as_str()
+            .unwrap()
+            .contains("query GetIssueTeamStates"));
+        assert_eq!(sent[2]["variables"]["input"]["stateId"], "st-1");
+        handle.abort();
     }
 }
