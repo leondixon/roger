@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { GlobalRegistrator } from '@happy-dom/global-registrator';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, setSystemTime, test } from 'bun:test';
-import type { OrchDecision, OrchTask, StatusRefItem } from '../src/lib/types';
+import type { LinearIssue, OrchDecision, OrchTask, StatusRefItem } from '../src/lib/types';
 import { svelteClient } from './fixtures/svelteClient';
 
 const outdir = mkdtempSync(join(tmpdir(), 'status-refs-'));
@@ -132,6 +132,11 @@ function thread(patch: Partial<OrchTask> = {}): OrchTask {
 
 const status = (root: ParentNode) =>
   root.querySelector('[data-status]')?.getAttribute('data-status') ?? null;
+
+const chipColor = (root: ParentNode) =>
+  root.querySelector<HTMLElement>('.sc-linear')?.style.getPropertyValue('--sc-color') ?? null;
+
+const issue = (patch: Partial<LinearIssue>): LinearIssue => ({ id: 'lin', title: 'Bug', ...patch });
 
 describe('a thread chip', () => {
   test('shows the live status outside its text, and follows the thread', async () => {
@@ -297,6 +302,38 @@ describe('Linear statuses', () => {
     expect(link.dataset.mdLink).toBe('true');
     expect(status(target)).toBeNull();
     expect(target.textContent).toBe('the bug');
+  });
+
+  test('a live issue takes Linear\'s colour, falling back to its state type', async () => {
+    const cases: [string, Partial<LinearIssue>, string][] = [
+      ['ENG-10', { status_color: '#1A2b3C', status_type: 'started' }, '#1A2b3C'],
+      ['ENG-11', { status_color: 'red', status_type: 'completed' }, '#5e6ad2'],
+      ['ENG-12', { status_type: 'triage' }, '#fc7840'],
+      ['ENG-13', { status_type: 'constructor' }, '#95a2b3']
+    ];
+    for (const [ref, patch, color] of cases) {
+      answers[ref] = { issue: issue(patch) };
+      const { target } = await render(fx.StatusChip, { refId: ref, label: ref });
+      expect(chipColor(target)).toBe(color);
+      expect(target.querySelector('a.sc-linear')?.getAttribute('data-tone')).toBe('live');
+    }
+
+    const plain = await render(fx.StatusChip, {
+      refId: 'ENG-10',
+      label: 'ENG-10',
+      interactive: false
+    });
+    expect(plain.target.querySelector('span.sc-linear')).not.toBeNull();
+  });
+
+  test('only a live Linear issue is coloured', async () => {
+    fx.orchestratorStore.tasks = [thread()];
+    answers['ENG-14'] = { found: 'unknown', label: 'Unknown issue', tone: 'muted' };
+    const threadChip = await render(fx.StatusChip, { refId: ID, label: 'x' });
+    const unknown = await render(fx.StatusChip, { refId: 'ENG-14', label: 'ENG-14' });
+
+    expect(threadChip.target.querySelector('.sc-linear')).toBeNull();
+    expect(unknown.target.querySelector('.sc-linear')).toBeNull();
   });
 });
 
