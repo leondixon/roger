@@ -374,10 +374,12 @@ async fn test_external_integrations_and_session_token_least_privilege() {
     assert_eq!(ch_resp.status(), 200);
 
     // Allowed: Browser capture (automatically inherits chat_id from AgentSession!)
+    let source = std::env::temp_dir().join(format!("e2e-shot-{}.png", uuid::Uuid::new_v4()));
+    std::fs::write(&source, b"\x89PNG\r\n\x1a\n").unwrap();
     let cap_resp = client
         .post(format!("{base}/api/integrations/browser/capture"))
         .bearer_auth(&session_tok.token)
-        .json(&json!({ "url": "https://example.org", "title": "Example Org" }))
+        .json(&json!({ "url": "https://example.org", "title": "Example Org", "source_path": source }))
         .send()
         .await
         .unwrap();
@@ -385,6 +387,7 @@ async fn test_external_integrations_and_session_token_least_privilege() {
     let shot: Value = cap_resp.json().await.unwrap();
     assert_eq!(shot["chat_id"], "chat-sec");
     let shot_filename = shot["filename"].as_str().unwrap().to_string();
+    let _ = std::fs::remove_file(&source);
 
     // Allowed: GET /api/attachments/{filename}
     let att_get = client
