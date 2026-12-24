@@ -25,6 +25,11 @@ import {
   type PlanDraft,
   type QueuedPlanFeedback
 } from '../orchestratorPlanReplies';
+import {
+  nextSideChatAfterDiscard,
+  sideChatsForDecision as filterSideChatsForDecision,
+  upsertPlanSideChat as mergePlanSideChatIntoList
+} from '../orchestratorPlanSideChats';
 import { isLiveTaskStatus } from '../orchestratorActivity';
 import { keptTaskDetailIds, withoutToolOutput } from '../orchestratorRetention';
 import { FAILED_THREADS_WINDOW_MS, type ThreadDismissals } from '../orchestratorThreadsHud';
@@ -61,6 +66,7 @@ import type {
   OrchEvent,
   OrchPlanQuote,
   OrchPlanReply,
+  OrchPlanSideChat,
   OrchRoutingFeedback,
   OrchTask,
   OrchTaskAcceptResponse,
@@ -309,6 +315,9 @@ class OrchestratorStore {
   routingFeedbackLoading = $state(false);
 
   planReplies = $state<OrchPlanReply[]>([]);
+  planSideChats = $state<OrchPlanSideChat[]>([]);
+  activeSideChatByDecision = $state<Record<string, string | null>>({});
+  sideChatOpenByDecision = $state<Record<string, boolean>>({});
   planReplyProgress = $state<Record<string, { activity: string | null; preview: string }>>({});
   /** Unsent Plan and Decision Card input by decision id, so switching cards loses nothing. */
   planDrafts = $state<Record<string, PlanDraft>>({});
@@ -698,6 +707,10 @@ class OrchestratorStore {
         this.decisions = snap.decisions ?? [];
         this.artifacts = snap.artifacts ?? [];
         this.planReplies = mergePlanReplySnapshot(this.planReplies, snap.plan_replies ?? []);
+        this.planSideChats = (snap.plan_side_chats ?? []).reduce<OrchPlanSideChat[]>(
+          (acc, chat) => mergePlanSideChatIntoList(acc, chat),
+          []
+        );
         for (const reply of this.planReplies) {
           if (!reply.working) this.clearPlanReplyProgress(reply.id);
           void this.sendQueuedPlanReply(reply.id);
@@ -880,6 +893,9 @@ class OrchestratorStore {
       this.decisionArtifactIds = {};
       this.loadedPlanText = {};
       this.planReplies = [];
+      this.planSideChats = [];
+      this.activeSideChatByDecision = {};
+      this.sideChatOpenByDecision = {};
       this.planReplyProgress = {};
       this.planDrafts = {};
       this.planReplyDrafts = {};
@@ -1626,6 +1642,7 @@ class OrchestratorStore {
     );
     this.decisions = this.decisions.filter((d) => d.task_id !== id);
     this.planReplies = this.planReplies.filter((r) => r.task_id !== id);
+    this.planSideChats = this.planSideChats.filter((c) => c.task_id !== id);
     const removedArtifactIds = new Set(
       this.artifacts.filter((a) => a.task_id === id).map((a) => a.id)
     );
@@ -1894,6 +1911,109 @@ class OrchestratorStore {
     return res.update_started;
   }
 
+  sideChatsForDecision(decisionId: string): OrchPlanSideChat[] {
+    return filterSideChatsForDecision(this.planSideChats, decisionId);
+  }
+
+  upsertPlanSideChat(sideChat: OrchPlanSideChat) {
+    this.planSideChats = mergePlanSideChatIntoList(this.planSideChats, sideChat);
+    if (
+      sideChat.status === 'discarded' &&
+      this.activeSideChatByDecision[sideChat.decision_id] === sideChat.id
+    ) {
+      const nextId = nextSideChatAfterDiscard(
+        this.planSideChats,
+        sideChat.decision_id,
+        sideChat.id
+      );
+      this.activeSideChatByDecision[sideChat.decision_id] = nextId;
+      if (!nextId) {
+        this.sideChatOpenByDecision[sideChat.decision_id] = false;
+      }
+    }
+  }
+
+  async loadPlanSideChats(decisionId: string): Promise<OrchPlanSideChat[]> {
+    const res = await api.listOrchestratorPlanSideChats(decisionId);
+    const others = this.planSideChats.filter((chat) => chat.decision_id !== decisionId);
+    let merged = others;
+    for (const chat of res.side_chats ?? []) {
+      merged = mergePlanSideChatIntoList(merged, chat);
+    }
+    this.planSideChats = merged;
+    return this.sideChatsForDecision(decisionId);
+  }
+
+  async createPlanSideChat(
+    decisionId: string,
+    body: { highlight_text: string; section_heading?: string | null; title?: string | null }
+  ): Promise<OrchPlanSideChat> {
+    const res = await api.createOrchestratorPlanSideChat(decisionId, body);
+    this.upsertPlanSideChat(res.side_chat);
+    this.activeSideChatByDecision[decisionId] = res.side_chat.id;
+    this.sideChatOpenByDecision[decisionId] = true;
+    return res.side_chat;
+  }
+
+  selectPlanSideChat(decisionId: string, chatId: string | null) {
+    this.activeSideChatByDecision[decisionId] = chatId;
+    this.sideChatOpenByDecision[decisionId] = Boolean(chatId);
+  }
+
+  closePlanSideChat(decisionId: string) {
+    this.sideChatOpenByDecision[decisionId] = false;
+  }
+
+  async updatePlanSideChatModel(
+    decisionId: string,
+    chatId: string,
+    modelOverride: string | null
+  ): Promise<OrchPlanSideChat> {
+    const res = await api.updateOrchestratorPlanSideChat(decisionId, chatId, {
+      model_override: modelOverride
+    });
+    this.upsertPlanSideChat(res.side_chat);
+    return res.side_chat;
+  }
+
+  async undoPlanSideChatEdit(
+    decisionId: string,
+    chatId: string,
+    editId: string,
+    undone?: boolean
+  ): Promise<OrchPlanSideChat> {
+    const res = await api.undoOrchestratorPlanSideChatEdit(
+      decisionId,
+      chatId,
+      editId,
+      undone === undefined ? undefined : { undone }
+    );
+    this.upsertPlanSideChat(res.side_chat);
+    return res.side_chat;
+  }
+
+  async mergePlanSideChat(decisionId: string, chatId: string): Promise<OrchPlanSideChat> {
+    const res = await api.mergeOrchestratorPlanSideChat(decisionId, chatId);
+    if (res.artifact) {
+      this.artifacts = upsertById(this.artifacts, res.artifact);
+      delete this.loadedPlanText[res.artifact.id];
+    }
+    if (res.decision) {
+      this.decisions = upsertById(this.decisions, res.decision);
+    }
+    this.upsertPlanSideChat(res.side_chat);
+    for (const rebased of res.rebased_side_chats ?? []) {
+      this.upsertPlanSideChat(rebased);
+    }
+    return res.side_chat;
+  }
+
+  async discardPlanSideChat(decisionId: string, chatId: string): Promise<OrchPlanSideChat> {
+    const res = await api.discardOrchestratorPlanSideChat(decisionId, chatId);
+    this.upsertPlanSideChat(res.side_chat);
+    return res.side_chat;
+  }
+
   // --- Event reducer -----------------------------------------------------------
 
   handleEvent(ev: OrchEvent) {
@@ -2083,6 +2203,10 @@ class OrchestratorStore {
         }
         break;
       }
+      case 'decision_updated': {
+        this.decisions = upsertById(this.decisions, ev.decision);
+        break;
+      }
       case 'decision_resolved': {
         this.decisions = upsertById(this.decisions, ev.decision);
         break;
@@ -2102,6 +2226,10 @@ class OrchestratorStore {
         this.upsertPlanReply(ev.reply);
         break;
       }
+      case 'plan_side_chat_updated': {
+        this.upsertPlanSideChat(ev.side_chat);
+        break;
+      }
       case 'plan_reply_progress': {
         // A throttled frame can land after the turn has already ended.
         const reply = this.planReplies.find((r) => r.id === ev.reply_id);
@@ -2112,6 +2240,9 @@ class OrchestratorStore {
       case 'artifact_published':
       case 'artifact_updated': {
         this.artifacts = upsertById(this.artifacts, ev.artifact);
+        if (ev.kind === 'artifact_updated') {
+          delete this.loadedPlanText[ev.artifact.id];
+        }
         if (ev.by_roger) this.attachArtifactToPendingReply(ev.artifact.id);
         break;
       }

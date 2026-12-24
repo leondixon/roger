@@ -275,6 +275,46 @@ export interface OrchPlanReply {
   messages: OrchDecisionChatMessage[];
 }
 
+export type OrchPlanSideChatStatus = 'open' | 'merged' | 'discarded';
+
+export interface OrchPlanQuestionUpdate {
+  op: 'add' | 'update' | 'remove';
+  id?: string | null;
+  prompt?: string | null;
+  section_heading?: string | null;
+  options?: OrchDecisionOption[] | null;
+  allow_custom?: boolean | null;
+}
+
+export interface OrchPlanSideChatEdit {
+  id: string;
+  summary: string;
+  spec_edits: { section_heading: string | null; before: string; after: string }[];
+  question_updates: OrchPlanQuestionUpdate[];
+  undone: boolean;
+  message_id?: string | null;
+  created_at: string;
+}
+
+export interface OrchPlanSideChat {
+  id: string;
+  decision_id: string;
+  task_id: string;
+  title: string;
+  highlight_text: string;
+  section_heading: string | null;
+  status: OrchPlanSideChatStatus;
+  model_override: string | null;
+  draft_spec_markdown: string | null;
+  draft_questions: OrchDecisionQuestion[] | null;
+  edits: OrchPlanSideChatEdit[];
+  conflict_note: string | null;
+  position: number;
+  created_at: string;
+  updated_at: string;
+  messages: OrchDecisionChatMessage[];
+}
+
 export type OrchArtifactKind =
   | 'spec'
   | 'doc'
@@ -470,6 +510,7 @@ export type OrchEvent =
       task_title: string;
       artifacts: OrchArtifact[];
     }
+  | { kind: 'decision_updated'; decision: OrchDecision; task_title: string }
   | { kind: 'decision_resolved'; decision: OrchDecision; task_title: string }
   | { kind: 'artifact_published'; artifact: OrchArtifact; task_title: string; by_roger?: boolean }
   | { kind: 'artifact_updated'; artifact: OrchArtifact; task_title: string; by_roger?: boolean }
@@ -489,6 +530,7 @@ export type OrchEvent =
   | { kind: 'approval_resolved'; task_id: string; approval: ApprovalRequestRecord }
   | { kind: 'task_activity_summary_updated'; summary: OrchActivitySummary }
   | { kind: 'plan_reply_updated'; reply: OrchPlanReply }
+  | { kind: 'plan_side_chat_updated'; side_chat: OrchPlanSideChat }
   | { kind: 'mcp_setup_updated'; setup_id: string; setup: McpSetup | null }
   | { kind: 'wakeup_status'; text: string }
   | {
@@ -531,6 +573,7 @@ export interface OrchestratorSnapshotResponse {
   events: OrchEventRecord[];
   live_task_activity?: Record<string, OrchLiveTaskTelemetry>;
   plan_replies?: OrchPlanReply[];
+  plan_side_chats?: OrchPlanSideChat[];
 }
 
 export interface RepoSubmodule {

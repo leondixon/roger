@@ -520,7 +520,8 @@ export function computeCardDeckStagePadding(
   canvasWidth: number,
   dockWidth: number,
   dockVisible: boolean,
-  leftDockWidth = 0
+  leftDockWidth = 0,
+  cardMaxWidth = THREADS_DOCK_LAUNCHER_MAX_WIDTH
 ): CardDeckStagePadding {
   if (!Number.isFinite(canvasWidth) || canvasWidth <= 0) {
     return { left: ORCH_STAGE_MIN_PADDING_X, right: ORCH_STAGE_MIN_PADDING_X };
@@ -530,7 +531,7 @@ export function computeCardDeckStagePadding(
   const mirror = (side: number, other: number) =>
     Math.max(
       side,
-      Math.min(other, Math.floor(canvasWidth - THREADS_DOCK_LAUNCHER_MAX_WIDTH - other))
+      Math.min(other, Math.floor(canvasWidth - cardMaxWidth - other))
     );
   const right = mirror(rightClearance, leftClearance);
   return { left: mirror(leftClearance, right), right };

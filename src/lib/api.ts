@@ -70,6 +70,8 @@ import type {
   OrchPlanChangeSummary,
   OrchPlanQuote,
   OrchPlanReply,
+  OrchPlanSideChat,
+  OrchPlanSideChatEdit,
   OrchRoutingFeedback,
   OrchTask,
   OrchTaskAcceptResponse,
@@ -358,6 +360,16 @@ export interface DecisionChatStreamHandlers {
   onThought?: (text: string) => void;
   onToolCall?: (toolCall: ToolCallRecord) => void;
   onDone?: (msg: OrchDecisionChatMessage | null) => void;
+  onError?: (err: string) => void;
+}
+
+export interface PlanSideChatStreamHandlers {
+  onUserMessage?: (msg: OrchDecisionChatMessage) => void;
+  onDelta?: (text: string) => void;
+  onThought?: (text: string) => void;
+  onToolCall?: (toolCall: ToolCallRecord) => void;
+  onLiveEdit?: (edit: OrchPlanSideChatEdit, sideChat: OrchPlanSideChat) => void;
+  onDone?: (msg: OrchDecisionChatMessage | null, sideChat: OrchPlanSideChat | null) => void;
   onError?: (err: string) => void;
 }
 
@@ -1131,6 +1143,144 @@ export const api = {
   dismissOrchestratorPlanReply: (replyId: string) =>
     req<{ reply: OrchPlanReply; update_started: boolean }>(
       `/api/orchestrator/plan-replies/${encodeURIComponent(replyId)}/dismiss`,
+      { method: 'POST' }
+    ),
+  listOrchestratorPlanSideChats: (decisionId: string) =>
+    req<{ side_chats: OrchPlanSideChat[] }>(
+      `/api/orchestrator/decisions/${encodeURIComponent(decisionId)}/side-chats`
+    ),
+  createOrchestratorPlanSideChat: (
+    decisionId: string,
+    body: { highlight_text: string; section_heading?: string | null; title?: string | null }
+  ) =>
+    req<{ side_chat: OrchPlanSideChat }>(
+      `/api/orchestrator/decisions/${encodeURIComponent(decisionId)}/side-chats`,
+      { method: 'POST', body: JSON.stringify(body) }
+    ),
+  updateOrchestratorPlanSideChat: (
+    decisionId: string,
+    chatId: string,
+    body: { model_override: string | null }
+  ) =>
+    req<{ side_chat: OrchPlanSideChat }>(
+      `/api/orchestrator/decisions/${encodeURIComponent(decisionId)}/side-chats/${encodeURIComponent(chatId)}`,
+      { method: 'PATCH', body: JSON.stringify(body) }
+    ),
+  streamOrchestratorPlanSideChat: async (
+    decisionId: string,
+    chatId: string,
+    body: { content: string; attachments: Attachment[]; model_override?: string | null },
+    handlers: PlanSideChatStreamHandlers,
+    signal?: AbortSignal
+  ): Promise<void> => {
+    const path = `/api/orchestrator/decisions/${encodeURIComponent(decisionId)}/side-chats/${encodeURIComponent(chatId)}/stream`;
+    const { res, done: noteCall } = await observedFetch(path, {
+      method: 'POST',
+      headers: buildHeaders({ Accept: 'text/event-stream' }),
+      body: JSON.stringify(body),
+      signal
+    });
+    if (!res.ok) {
+      let msg = `${res.status} ${res.statusText}`;
+      try {
+        const data = await res.json();
+        if (data?.error) msg = data.error;
+      } catch {}
+      noteCall(msg);
+      throw new Error(msg);
+    }
+    noteCall();
+    const reader = res.body?.getReader();
+    if (!reader) throw new Error('No response body');
+    const decoder = new TextDecoder();
+    let buffer = '';
+    const dispatchEvent = (rawBlock: string) => {
+      const lines = rawBlock.split(/\r?\n/);
+      let eventName = 'message';
+      const dataLines: string[] = [];
+      for (const line of lines) {
+        if (line.startsWith('event:')) {
+          eventName = line.slice(6).trim();
+        } else if (line.startsWith('data:')) {
+          dataLines.push(line.slice(5).trimStart());
+        }
+      }
+      if (dataLines.length === 0) return;
+      try {
+        const parsed = JSON.parse(dataLines.join('\n'));
+        if (eventName === 'user_message') {
+          const msg = parsed?.message ?? parsed;
+          if (msg && typeof msg === 'object') {
+            handlers.onUserMessage?.(msg as OrchDecisionChatMessage);
+          }
+        } else if (eventName === 'delta') {
+          if (typeof parsed?.text === 'string') {
+            handlers.onDelta?.(parsed.text);
+          }
+        } else if (eventName === 'thought') {
+          if (typeof parsed?.text === 'string') {
+            handlers.onThought?.(parsed.text);
+          }
+        } else if (eventName === 'tool_call') {
+          const tc = parsed?.tool_call ?? parsed;
+          if (tc && typeof tc === 'object') {
+            handlers.onToolCall?.(tc as ToolCallRecord);
+          }
+        } else if (eventName === 'live_edit') {
+          if (parsed?.edit && parsed?.side_chat) {
+            handlers.onLiveEdit?.(
+              parsed.edit as OrchPlanSideChatEdit,
+              parsed.side_chat as OrchPlanSideChat
+            );
+          }
+        } else if (eventName === 'done') {
+          handlers.onDone?.(
+            (parsed?.message as OrchDecisionChatMessage | undefined) ?? null,
+            (parsed?.side_chat as OrchPlanSideChat | undefined) ?? null
+          );
+        } else if (eventName === 'error') {
+          handlers.onError?.(parsed?.error || 'Stream error');
+        }
+      } catch {}
+    };
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let idx: number;
+      while ((idx = buffer.indexOf('\n\n')) !== -1) {
+        const block = buffer.slice(0, idx);
+        buffer = buffer.slice(idx + 2);
+        if (block.trim()) dispatchEvent(block);
+      }
+    }
+    if (buffer.trim()) {
+      dispatchEvent(buffer);
+    }
+  },
+  undoOrchestratorPlanSideChatEdit: (
+    decisionId: string,
+    chatId: string,
+    editId: string,
+    body?: { undone?: boolean }
+  ) =>
+    req<{ side_chat: OrchPlanSideChat }>(
+      `/api/orchestrator/decisions/${encodeURIComponent(decisionId)}/side-chats/${encodeURIComponent(chatId)}/edits/${encodeURIComponent(editId)}/undo`,
+      { method: 'POST', body: JSON.stringify(body ?? {}) }
+    ),
+  mergeOrchestratorPlanSideChat: (decisionId: string, chatId: string) =>
+    req<{
+      side_chat: OrchPlanSideChat;
+      artifact: OrchArtifact | null;
+      decision: OrchDecision;
+      rebased_side_chats: OrchPlanSideChat[];
+    }>(
+      `/api/orchestrator/decisions/${encodeURIComponent(decisionId)}/side-chats/${encodeURIComponent(chatId)}/merge`,
+      { method: 'POST' }
+    ),
+  discardOrchestratorPlanSideChat: (decisionId: string, chatId: string) =>
+    req<{ side_chat: OrchPlanSideChat }>(
+      `/api/orchestrator/decisions/${encodeURIComponent(decisionId)}/side-chats/${encodeURIComponent(chatId)}/discard`,
       { method: 'POST' }
     ),
   submitOrchestratorRoutingFeedback: (id: string, body: CreateOrchRoutingFeedbackRequest) =>

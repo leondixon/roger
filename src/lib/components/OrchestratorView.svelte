@@ -243,6 +243,7 @@
     text: string;
     source: 'card' | 'modal';
     hasCardFollowup: boolean;
+    canSideChat: boolean;
     sourceLabel: string | null;
     planHeading: string | null;
     top: number;
@@ -481,12 +482,14 @@
       slackInlineOpen ? SLACK_PANEL_WIDTH : 0
     )
   );
+  let deckCompareWide = $state(false);
   const stagePadding = $derived(
     computeCardDeckStagePadding(
       canvasWidth,
       rightPaneWidth,
       deckCards.length > 0 && rightPaneWidth > 0,
-      deckCards.length > 0 && linearInlineOpen ? THREADS_DOCK_MAX_WIDTH : 0
+      deckCards.length > 0 && linearInlineOpen ? THREADS_DOCK_MAX_WIDTH : 0,
+      deckCompareWide ? 1240 : undefined
     )
   );
   const CARD_STRIP_ROW_MIN_CANVAS = 1250;
@@ -1260,7 +1263,7 @@
       !anchorEl ||
       isEditableElement(anchorEl) ||
       anchorEl.closest(
-        '.selection-toolbar, .stage-bar, .card-foot, .deck-nav, .launcher-dock, .orch-bottom-left, .orch-settings-btn, .orch-update-pill, .dev-backend-pill, .threads-dock, .threads-pill, .linear-pane, .linear-pill, .linear-popover, .linear-filter-menu, .slack-panel, .slack-pill, .insp-topbar, .insp-all-rail, .insp-steer-wrap, .steer-box, .mermaid-canvas, .sh-terminal-pane, .sh-subbar'
+        '.selection-toolbar, .stage-bar, .card-foot, .deck-nav, .launcher-dock, .orch-bottom-left, .orch-settings-btn, .orch-update-pill, .dev-backend-pill, .threads-dock, .threads-pill, .linear-pane, .linear-pill, .linear-popover, .linear-filter-menu, .slack-panel, .slack-pill, .insp-topbar, .insp-all-rail, .insp-steer-wrap, .steer-box, .mermaid-canvas, .sh-terminal-pane, .sh-subbar, .plan-side-chat'
       )
     ) {
       activeSelection = null;
@@ -1287,7 +1290,8 @@
     }
 
     const hasCardFollowup = inModal ? Boolean(inspectorRef) : Boolean(deckRef?.hasActiveCardFollowup());
-    const popoverWidth = hasCardFollowup ? 196 : 92;
+    const canSideChat = !inModal && inCard && Boolean(deckRef?.isActiveCardPendingPlan());
+    const popoverWidth = canSideChat ? 296 : hasCardFollowup ? 196 : 92;
     const pos = computeSelectionPopoverPosition(rect, containerRect, {
       width: popoverWidth,
       height: 36
@@ -1303,6 +1307,7 @@
       text,
       source: inModal ? 'modal' : 'card',
       hasCardFollowup,
+      canSideChat,
       sourceLabel,
       planHeading,
       top: pos.top,
@@ -1326,6 +1331,13 @@
       return;
     }
     launcherRef?.insertQuote(text, sourceLabel);
+  }
+
+  function handleSideChat() {
+    if (!activeSelection) return;
+    const { text, planHeading } = activeSelection;
+    clearSelectionToolbar(true);
+    deckRef?.openPlanSideChat(text, planHeading);
   }
 
   function handleQuoteToLauncher() {
@@ -1517,6 +1529,7 @@
     onOpenAllArtifacts={openAllArtifactsModal}
     onOpenLogs={openLogsModal}
     onFlagWrongModel={openFlagWrongModel}
+    onCompareWideChange={(wide) => (deckCompareWide = wide)}
     {onPutAway}
   />
 {/snippet}
@@ -1566,8 +1579,10 @@
       top={activeSelection.top}
       left={activeSelection.left}
       primaryLabel="Quote"
+      sideChatLabel={activeSelection.canSideChat ? 'Side chat' : null}
       secondaryLabel={activeSelection.hasCardFollowup ? 'To launcher' : null}
       onPrimary={handleQuotePrimary}
+      onSideChat={activeSelection.canSideChat ? handleSideChat : undefined}
       onSecondary={activeSelection.hasCardFollowup ? handleQuoteToLauncher : undefined}
       onDismiss={() => clearSelectionToolbar(true)}
     />

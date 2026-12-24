@@ -280,6 +280,8 @@ impl OrchestratorCoordinator {
             | OrchEvent::TaskMergeBlocked { .. }
             | OrchEvent::PlanReplyUpdated { .. }
             | OrchEvent::PlanReplyProgress { .. }
+            | OrchEvent::DecisionUpdated { .. }
+            | OrchEvent::PlanSideChatUpdated { .. }
             | OrchEvent::McpSetupUpdated { .. }
             | OrchEvent::WakeupStatus { .. } => None,
         };
