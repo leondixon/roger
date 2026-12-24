@@ -31,7 +31,6 @@
   import type { LinearAssignedIssue, LinearIssue, OrchTask } from '../../types';
   import { isMac } from '../shell/platform';
   import TicketStatusIcon from '../TicketStatusIcon.svelte';
-  import TicketStatusPill from '../TicketStatusPill.svelte';
   import { Button, IconButton, Spinner } from '../ui';
   import LinearFilterMenu from './LinearFilterMenu.svelte';
   import LinearIssuePopover from './LinearIssuePopover.svelte';
@@ -328,7 +327,13 @@
                 onclick={() => linearPaneStore.setGroupExpanded(group.key, !expanded)}
               >
                 <ChevronRight size={9} class="lin-chevron" aria-hidden="true" />
-                <TicketStatusPill status={group.status} name={group.label} />
+                <span
+                  class="lin-group-status"
+                  style:color={group.status ? `var(--ticket-${group.status})` : 'var(--text-secondary)'}
+                >
+                  <TicketStatusIcon status={group.status} size={11} />
+                  <span class="lin-group-label">{group.label}</span>
+                </span>
                 <span class="lin-group-count">{group.issues.length}</span>
               </button>
             </h3>
@@ -744,6 +749,22 @@
 
   .lin-group-heading button[aria-expanded='true'] :global(.lin-chevron) {
     transform: rotate(90deg);
+  }
+
+  .lin-group-status {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    min-width: 0;
+    font-size: var(--text-xs);
+    font-weight: 500;
+    line-height: 17px;
+    white-space: nowrap;
+  }
+
+  .lin-group-label {
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .lin-group-count {
