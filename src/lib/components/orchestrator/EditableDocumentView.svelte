@@ -57,8 +57,12 @@
     onAnnotationsChange
   }: Props = $props();
 
+  const artifactKey = $derived(`${artifact.id}\0${artifact.version ?? 1}`);
   let mode = $state<DocMode>('read');
-  let draft = $state('');
+  let draft = $derived.by(() => {
+    void artifactKey;
+    return rawContent;
+  });
   let saving = $state(false);
   let sending = $state(false);
   let annotationsOpen = $state(false);
@@ -72,8 +76,6 @@
   let docScrollEl = $state<HTMLDivElement | null>(null);
 
   let lastArtifactId = '';
-  let lastVersion = -1;
-  let lastContent = '';
 
   const isMermaid = $derived(artifact.kind === 'mermaid' && !isMarkdownDocument(draft));
   const isMarkdown = $derived(
@@ -100,25 +102,16 @@
 
   $effect(() => {
     const id = artifact.id;
-    const version = artifact.version ?? 1;
-    const content = rawContent;
-    // rawContent can arrive after the version bump, so it must trigger a resync on its own.
-    if (id === lastArtifactId && version === lastVersion && content === lastContent) return;
-    const switched = id !== lastArtifactId;
+    if (id === lastArtifactId) return;
     lastArtifactId = id;
-    lastVersion = version;
-    lastContent = content;
     untrack(() => {
-      draft = content;
-      if (switched) {
-        mode = 'read';
-        selectedQuote = null;
-        quoteComposerOpen = false;
-        quoteNoteDraft = '';
-        store.clearPendingAttachments(`ann-quote:${id}`);
-        selectedAnnotationId = null;
-        annotationsOpen = annotations.some((a) => a.status === 'open');
-      }
+      mode = 'read';
+      selectedQuote = null;
+      quoteComposerOpen = false;
+      quoteNoteDraft = '';
+      store.clearPendingAttachments(`ann-quote:${id}`);
+      selectedAnnotationId = null;
+      annotationsOpen = annotations.some((a) => a.status === 'open');
     });
   });
 
