@@ -271,7 +271,7 @@ function createUpdater() {
     timer = setInterval(() => void check(), CHECK_INTERVAL_MS);
   }
 
-  return { enabled, snapshot, check, download, install, checkFromMenu, start, STATUS_CHANNEL };
+  return { enabled, snapshot, check, download, install, checkFromMenu, start };
 }
 
-module.exports = { createUpdater, parseLatestMacYml, isNewer };
+module.exports = { createUpdater, isNewer };

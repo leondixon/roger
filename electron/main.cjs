@@ -649,20 +649,13 @@ function buildWindowStatePayload(win) {
   );
 }
 
-function saveWindowState(win, sync = false) {
+function saveWindowState(win) {
   if (!win || win.isDestroyed()) return;
   try {
     const filePath = getWindowStatePath();
     const json = buildWindowStatePayload(win);
-    if (sync) {
-      fs.mkdirSync(path.dirname(filePath), { recursive: true });
-      fs.writeFileSync(filePath, json, 'utf8');
-    } else {
-      fs.promises
-        .mkdir(path.dirname(filePath), { recursive: true })
-        .then(() => fs.promises.writeFile(filePath, json, 'utf8'))
-        .catch(() => {});
-    }
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    fs.writeFileSync(filePath, json, 'utf8');
   } catch {
     // ignore persistence errors
   }
@@ -968,7 +961,7 @@ function createWindow() {
     if (saveTimer) clearTimeout(saveTimer);
     saveTimer = setTimeout(() => {
       saveTimer = null;
-      saveWindowState(win, true);
+      saveWindowState(win);
     }, 250);
   };
   win.on('resize', scheduleSave);
@@ -978,7 +971,7 @@ function createWindow() {
       clearTimeout(saveTimer);
       saveTimer = null;
     }
-    saveWindowState(win, true);
+    saveWindowState(win);
   });
 
   win.on('app-command', (_event, cmd) => {
@@ -1800,18 +1793,10 @@ ipcMain.handle('pick-directory', async () => {
   return res.filePaths[0];
 });
 
-ipcMain.handle('get-app-version', () => app.getVersion());
 ipcMain.handle('app-update:get-status', () => updater.snapshot());
 ipcMain.handle('app-update:check', () => updater.check());
 ipcMain.handle('app-update:download', () => updater.download());
 ipcMain.handle('app-update:install', () => updater.install());
-
-ipcMain.handle('get-device-info', () => ({
-  hostname: os.hostname(),
-  platform: process.platform,
-  arch: process.arch,
-  osVersion: os.release()
-}));
 
 if (gotSingleInstanceLock) {
   app.on('second-instance', () => {
