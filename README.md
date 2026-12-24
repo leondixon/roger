@@ -115,6 +115,8 @@ To build the app itself, run `bun run package:mac`. The `.dmg` and `.zip` land i
 | Command | What it does |
 | --- | --- |
 | `bun run dev` | Builds the backend, starts Vite on port 4000 and opens the app |
+| `bun run dev --test` | Starts Roger Test, a hidden copy with demo data, for agents to inspect and screenshot |
+| `bun run dev --test --show` | The same, with its window visible |
 | `bun run build` | Builds the UI and the release backend |
 | `bun run package:mac` | Builds the macOS app |
 | `bun run test` | Runs the Rust tests, then the type and style checks |

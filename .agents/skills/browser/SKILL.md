@@ -19,8 +19,21 @@ Use the built-in **`roger-integrations`** MCP server (`/mcp/integrations`, injec
   }
   ```
 
+## Roger's own UI
+
+Do not point `browser_capture` at Roger or open Electron. Start Roger Test, a hidden copy with demo data, take a screenshot and attach it:
+
+```bash
+bun run dev --test
+bun run dev --test shot   # prints the PNG path
+bun run dev --test stop
+```
+
+Pass the printed path as `source_path`. The `verify` skill covers inspecting and driving the page.
+
 ## Notes
 
 - `chat_id` defaults automatically to the caller's active chat via the scoped session token.
 - Pass `source_path` if you already captured a PNG/image locally and want Roger to store and display it for `url` instead of launching a headless browser.
+- A failed capture, or a `source_path` that is not an existing file, returns an error and attaches nothing.
 - Authentication is handled automatically over Roger's stateless local HTTP MCP endpoint.
