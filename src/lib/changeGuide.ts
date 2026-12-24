@@ -1,7 +1,6 @@
 import { parseUnifiedDiff, type ParsedDiffFile } from './diff';
 import type {
   ChangeGuideFile,
-  ChangeGuideResponse,
   HunkReview,
   ReviewHunk,
   ReviewLevel,
@@ -17,8 +16,6 @@ export interface GuideDisplayOptions {
 export const DEFAULT_GUIDE_DISPLAY_OPTIONS: GuideDisplayOptions = {
   hideReviewed: false
 };
-
-export const GUIDE_DISPLAY_OPTIONS_STORAGE_KEY = 'roger.changeGuide.displayOptions';
 
 export const DIFF_TIER_FILTERS: { id: DiffTierFilter; label: string; hint: string }[] = [
   { id: 'all', label: 'All', hint: 'Every changed file' },
@@ -51,11 +48,6 @@ export function splitPath(path: string): { dir: string; name: string } {
   const idx = path.lastIndexOf('/');
   if (idx === -1) return { dir: '', name: path };
   return { dir: path.slice(0, idx + 1), name: path.slice(idx + 1) };
-}
-
-export function guideFiles(guide: ChangeGuideResponse | null | undefined): ChangeGuideFile[] {
-  if (!guide) return [];
-  return [...guide.chapters.flatMap((chapter) => chapter.files), ...guide.low_priority.files];
 }
 
 /** Path used to key a parsed diff file against guide metadata and reviewed state. */
@@ -172,15 +164,4 @@ export function stepIndex(current: number, delta: number, length: number): numbe
   if (length <= 0) return -1;
   if (current < 0) return delta >= 0 ? 0 : length - 1;
   return Math.min(length - 1, Math.max(0, current + delta));
-}
-
-export function parseDisplayOptions(raw: unknown): GuideDisplayOptions {
-  if (!raw || typeof raw !== 'object') return { ...DEFAULT_GUIDE_DISPLAY_OPTIONS };
-  const value = raw as Record<string, unknown>;
-  return {
-    hideReviewed:
-      typeof value.hideReviewed === 'boolean'
-        ? value.hideReviewed
-        : DEFAULT_GUIDE_DISPLAY_OPTIONS.hideReviewed
-  };
 }

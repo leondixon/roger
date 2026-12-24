@@ -440,21 +440,6 @@ export function isQuestionStepValid(
   return entry.customText.trim().length > 0;
 }
 
-export function countQueuedSectionNotes(
-  questions: readonly OrchDecisionQuestion[],
-  answers: Record<string, PlanQuestionAnswerState>
-): number {
-  let count = 0;
-  for (const q of questions) {
-    const entry = answers[q.id];
-    if (!entry) continue;
-    const text =
-      entry.optionId === PLAN_OTHER_OPTION_ID ? entry.customText.trim() : entry.note.trim();
-    if (text.length > 0) count++;
-  }
-  return count;
-}
-
 export function formatRevisePlanLabel(queuedSectionNotesCount: number): string {
   if (queuedSectionNotesCount <= 0) return 'Revise Plan';
   return `Revise Plan (${queuedSectionNotesCount} ${queuedSectionNotesCount === 1 ? 'note' : 'notes'})`;
@@ -478,17 +463,6 @@ export function needsRevisionComment(params: {
     params.readyAttachmentsCount === 0 &&
     params.queuedSectionNotesCount === 0
   );
-}
-
-/**
- * Number of subtle stacked-card edges rendered below the active sub-step:
- * 2 when >= 2 sub-steps remain, 1 when 1 remains, 0 on Confirm Plan.
- */
-export function planStackGhostDepth(totalQuestions: number, currentStep: number): 0 | 1 | 2 {
-  const remaining = Math.max(0, totalQuestions - currentStep);
-  if (remaining >= 2) return 2;
-  if (remaining === 1) return 1;
-  return 0;
 }
 
 /**
@@ -571,18 +545,6 @@ export function extractSectionPreview(markdownBody: string, maxChars = 180): str
   return `${clipped.replace(/[.,;:\-·]+$/, '')}…`;
 }
 
-/** Short scannable label for the sub-decision stepper chip. */
-export function shortStepLabel(prompt: string, index: number): string {
-  const clean = stripStatusRefs(prompt)
-    .replace(/\?+$/, '')
-    .replace(/^(?:should|how\s+should|when\s+should|which|what|where\s+should|do\s+you\s+want\s+to)\s+/i, '')
-    .trim();
-  if (!clean) return `Decision ${index + 1}`;
-  const words = clean.split(/\s+/).slice(0, 3).join(' ');
-  const capped = words.length > 22 ? `${words.slice(0, 21).trimEnd()}…` : words;
-  return capped.charAt(0).toUpperCase() + capped.slice(1);
-}
-
 export function formatPlanSubmission(params: {
   action: OrchDecisionAction;
   questions: readonly OrchDecisionQuestion[];
@@ -634,7 +596,6 @@ export function formatPlanSubmission(params: {
 }
 
 export const DEFAULT_USE_ORCHESTRATOR_NEON = true;
-export const DEFAULT_USE_STAGE2_BUILD_MODEL = true;
 
 export function canOfferOrchestratorNeonToggle(params: {
   isPlan: boolean;

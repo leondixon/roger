@@ -57,11 +57,6 @@ export function filterSlashSkills(skills: SkillInfo[], query: string): SkillInfo
   return scored.map((entry) => entry.skill);
 }
 
-export interface SlashSkillSegment {
-  text: string;
-  skill?: SkillInfo;
-}
-
 /**
  * Replace the active `/query` token with `/<skill.name> ` and return the new
  * draft text and caret position.

@@ -14,9 +14,7 @@ import {
   isPlanDecision,
   isQuestionStepValid,
   PLAN_OTHER_OPTION_ID,
-  planStackGhostDepth,
-  resolvePlanApprovalBuildModel,
-  shortStepLabel
+  resolvePlanApprovalBuildModel
 } from '../src/lib/orchestratorPlanCard';
 import type { IntegrationsModelsResponse, OrchDecisionQuestion } from '../src/lib/types';
 
@@ -125,19 +123,6 @@ describe('orchestratorPlanCard helpers', () => {
         note: ''
       })
     ).toBe('Skip only doc edits');
-  });
-
-  test('computes stacked ghost depth as user advances through sub-decisions to Confirm Plan', () => {
-    expect(planStackGhostDepth(3, 0)).toBe(2);
-    expect(planStackGhostDepth(3, 1)).toBe(2);
-    expect(planStackGhostDepth(3, 2)).toBe(1);
-    expect(planStackGhostDepth(3, 3)).toBe(0);
-    expect(planStackGhostDepth(0, 0)).toBe(0);
-  });
-
-  test('formats short step labels cleanly', () => {
-    expect(shortStepLabel('When should a thread skip the Plan Card?', 0)).toBe('A thread skip');
-    expect(shortStepLabel('   ', 2)).toBe('Decision 3');
   });
 
   test('formats settled decisions and discourse for approve and revise actions', () => {

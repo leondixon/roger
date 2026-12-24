@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { extractSectionPreview, shortStepLabel } from '../src/lib/orchestratorPlanCard';
+import { extractSectionPreview } from '../src/lib/orchestratorPlanCard';
 import {
   buildReplyCardFollowupPrompt,
   buildThreadContextItem,
@@ -67,7 +67,6 @@ describe('plain text surfaces', () => {
   });
 
   test('plan step labels and section previews show only the name', () => {
-    expect(shortStepLabel(`Should ${link} ship?`, 0)).toBe('Orbit mock ship');
     expect(extractSectionPreview(`Waits for ${link} first.`)).toBe('Waits for Orbit mock first.');
   });
 

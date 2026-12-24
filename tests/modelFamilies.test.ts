@@ -4,7 +4,6 @@ import {
   buildUnifiedModelFamilies,
   findFamilyForModel,
   formatEffortLabel,
-  getModelFamilyDescription,
   isOrchestratorCapableFamily,
   parseModelEffort,
   resolveDirectBuildModel,
@@ -217,10 +216,6 @@ describe('unified multi-provider model routing', () => {
     const matched = findFamilyForModel('claude-opus-5-5-high', families, 'claude');
     expect(matched?.label).toBe('Claude Opus 5.6');
     expect(matched?.agentId).toBe('claude');
-
-    expect(getModelFamilyDescription(opus)).toBe('Flagship coding, specs & complex work');
-    const sonnet = families.find((f) => f.label === 'Claude Sonnet 5.6')!;
-    expect(getModelFamilyDescription(sonnet)).toBe('Everyday coding, builds & audits');
   });
 
   test('only Claude detected exposes Fable, Opus, Sonnet, Haiku in power order with effort stops even for bare static aliases', () => {
@@ -257,17 +252,6 @@ describe('unified multi-provider model routing', () => {
     for (const fam of families) {
       expect(fam.supportedEfforts.map((e) => e.id)).toEqual(['low', 'medium', 'high', 'xhigh', 'max']);
     }
-  });
-
-  test('provides official Antigravity Gemini 4 descriptions for Helium, Neon, and Carbon', () => {
-    const families = buildModelFamiliesForAgent('agy', liveAgyModels, []);
-    const carbon = families.find((f) => f.label === 'Gemini 4 Carbon')!;
-    const neon = families.find((f) => f.label === 'Gemini 4 Neon')!;
-    const helium = families.find((f) => f.label === 'Gemini 4 Helium')!;
-
-    expect(getModelFamilyDescription(helium)).toBe('Fast everyday agentic & chat');
-    expect(getModelFamilyDescription(neon)).toBe('Coding & complex work');
-    expect(getModelFamilyDescription(carbon)).toBe('Deepest long-horizon debugging');
   });
 
   test('a build without a plan goes straight to the team writer', () => {

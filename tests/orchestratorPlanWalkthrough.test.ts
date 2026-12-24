@@ -2,7 +2,6 @@ import { describe, expect, test } from 'bun:test';
 import {
   anchorQuestionsToSections,
   buildPlanWalkthroughSteps,
-  countQueuedSectionNotes,
   extractSectionPreview,
   formatPlanSubmission,
   formatRevisePlanLabel,
@@ -227,7 +226,6 @@ describe('orchestratorPlanCard — document parsing & section anchoring', () => 
       q1: { optionId: 'static', customText: '', note: 'Preserve display casing for kB/s' }
     };
 
-    expect(countQueuedSectionNotes(questions, answers)).toBe(1);
     const formatted = formatPlanSubmission({
       action: 'revise',
       questions,

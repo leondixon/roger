@@ -536,28 +536,6 @@ export interface RichComposerSegment {
 }
 
 /**
- * Find an external URL associated with the rich segment at `offset` (either a
- * plain http(s) link or a Linear mention that carries an issue URL).
- */
-export function findRichUrlAtOffset(
-  segments: RichComposerSegment[],
-  offset: number
-): string | null {
-  if (offset < 0) return null;
-  let cursor = 0;
-  for (const seg of segments) {
-    const start = cursor;
-    const end = cursor + seg.text.length;
-    if (offset >= start && offset <= end) {
-      if (seg.link) return seg.link;
-      if (seg.linear?.url) return seg.linear.url;
-    }
-    cursor = end;
-  }
-  return null;
-}
-
-/**
  * Tokenize message text into plain text, inline `“...”` quotes, matched
  * `/skill` tokens, and matched `@CODE` Linear issue mentions so both the
  * composer backdrop and sent message bubbles can highlight them together

@@ -2,7 +2,6 @@ import { describe, expect, test } from 'bun:test';
 import {
   handleMarkdownClickEvent,
   parseFileLinkHref,
-  parseMarkdownFileHref,
   parseMarkdownPathRef,
   parseRelativeFileHref,
   renderMarkdown,
@@ -332,12 +331,7 @@ describe('markdown file (.md/.markdown/.mdx) links', () => {
     expect(html).toContain('mention-pill');
   });
 
-  test('parseMarkdownFileHref and parseMarkdownPathRef parse line ranges and reject non-markdown', () => {
-    expect(parseMarkdownFileHref('./SPEC.md#L12-L24')).toMatchObject({
-      filePath: './SPEC.md',
-      lineStart: 12,
-      lineEnd: 24
-    });
+  test('parseMarkdownPathRef parses line ranges and rejects non-markdown', () => {
     expect(parseMarkdownPathRef('docs/a.md:3')).toMatchObject({ filePath: 'docs/a.md', lineStart: 3 });
     expect(parseMarkdownPathRef('docs/a.ts')).toBeNull();
   });
@@ -355,15 +349,10 @@ describe('markdown file link hardening', () => {
       '\u007fjavascript:alert(1)//a.md'
     ];
     for (const href of hrefs) {
-      expect(parseMarkdownFileHref(href)).toBeNull();
       const html = renderMarkdown(`[x](${href})`);
       expect(html).not.toContain('data-md-file="true"');
       expect(html).not.toMatch(/href="[^"]*javascript:/i);
     }
-  });
-
-  test('percent-encoded schemes are rejected after decoding', () => {
-    expect(parseMarkdownFileHref('%6Aavascript:alert(1)//a.md')).toBeNull();
   });
 
   test('quotes and angle brackets in .md link targets stay escaped inside attributes', () => {

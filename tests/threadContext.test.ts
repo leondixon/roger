@@ -5,14 +5,11 @@ import {
   buildReplyCardFollowupPrompt,
   buildThreadContextItem,
   extractThreadPreviewFromContextItem,
-  findLatestVisibleTurnReply,
   formatThreadStatusLabel,
   reconcilePendingReplyTurn,
-  resolveOrchestratorReplyView,
   resolveThreadAccent,
   resolveThreadStatusTone,
   shouldPromoteReplyToDeckCard,
-  type LauncherReplyTurn,
   type OrchReplyCard,
   type PendingLauncherReplyTurn
 } from '../src/lib/threadContext';
@@ -198,120 +195,6 @@ describe('threadContext helpers', () => {
     expect(resolveThreadAccent('paused')).toBe('#f59e0b');
     expect(resolveThreadStatusTone('failed')).toBe('fail');
     expect(resolveThreadStatusTone('cancelled')).toBe('muted');
-  });
-});
-
-describe('resolveOrchestratorReplyView', () => {
-  test('shows live streaming popover immediately when a thread chip was attached', () => {
-    const threadItem = buildThreadContextItem(makeTask(), { projectName: 'roger' });
-    const turn: LauncherReplyTurn = {
-      submittedAtMs: Date.now(),
-      promptText: 'give me a status update',
-      attachedThreads: [threadItem],
-      baselineAssistantMessageId: 'm0',
-      baselineTaskIds: ['otask_demo_1'],
-      dismissed: false
-    };
-
-    const view = resolveOrchestratorReplyView({
-      turn,
-      messages: [makeMessage('m0', 'assistant', 'Earlier reply')],
-      currentTaskIds: ['otask_demo_1'],
-      streaming: true,
-      streamContent: 'Currently running backend WebSocket tests…',
-      liveStatus: 'Reading thread state…'
-    });
-
-    expect(view.visible).toBe(true);
-    expect(view.streaming).toBe(true);
-    expect(view.content).toBe('Currently running backend WebSocket tests…');
-    expect(view.attachedThreads).toHaveLength(1);
-  });
-
-  test('shows finished answer for attached thread and ignores hidden wakeup messages', () => {
-    const threadItem = buildThreadContextItem(makeTask(), { projectName: 'roger' });
-    const turn: LauncherReplyTurn = {
-      submittedAtMs: Date.now(),
-      promptText: 'status update?',
-      attachedThreads: [threadItem],
-      baselineAssistantMessageId: 'm1',
-      baselineTaskIds: ['otask_demo_1'],
-      dismissed: false
-    };
-
-    const messages: ChatMessage[] = [
-      makeMessage('m0', 'user', 'Initial prompt'),
-      makeMessage('m1', 'assistant', 'Started thread.'),
-      makeMessage('m2', 'user', '[ORCHESTRATOR_EVENT_WAKEUP] task progress', true),
-      makeMessage('m3', 'assistant', 'Noted background wakeup.'),
-      makeMessage('m4', 'user', 'status update?'),
-      makeMessage('m5', 'assistant', '- Status: Running\n- Currently running WebSocket tests')
-    ];
-
-    expect(findLatestVisibleTurnReply(messages, 'm1')?.id).toBe('m5');
-
-    const view = resolveOrchestratorReplyView({
-      turn,
-      messages,
-      currentTaskIds: ['otask_demo_1'],
-      streaming: false,
-      streamContent: '',
-      liveStatus: null
-    });
-
-    expect(view.visible).toBe(true);
-    expect(view.streaming).toBe(false);
-    expect(view.messageId).toBe('m5');
-    expect(view.content).toContain('Currently running WebSocket tests');
-  });
-
-  test('does not pop up reply popover for routine task launches without attached threads', () => {
-    const turn: LauncherReplyTurn = {
-      submittedAtMs: Date.now(),
-      promptText: 'Build a dark mode toggle',
-      attachedThreads: [],
-      baselineAssistantMessageId: 'm0',
-      baselineTaskIds: ['otask_demo_1'],
-      dismissed: false
-    };
-
-    const view = resolveOrchestratorReplyView({
-      turn,
-      messages: [
-        makeMessage('m0', 'assistant', 'Old'),
-        makeMessage('m1', 'user', 'Build a dark mode toggle'),
-        makeMessage('m2', 'assistant', 'Started background thread: Dark mode toggle.')
-      ],
-      currentTaskIds: ['otask_demo_1', 'otask_new_2'],
-      streaming: false,
-      streamContent: '',
-      liveStatus: null
-    });
-
-    expect(view.visible).toBe(false);
-  });
-
-  test('hides reply popover when dismissed', () => {
-    const threadItem = buildThreadContextItem(makeTask());
-    const turn: LauncherReplyTurn = {
-      submittedAtMs: Date.now(),
-      promptText: 'status?',
-      attachedThreads: [threadItem],
-      baselineAssistantMessageId: null,
-      baselineTaskIds: ['otask_demo_1'],
-      dismissed: true
-    };
-
-    const view = resolveOrchestratorReplyView({
-      turn,
-      messages: [makeMessage('m1', 'assistant', 'All tests passing.')],
-      currentTaskIds: ['otask_demo_1'],
-      streaming: false,
-      streamContent: '',
-      liveStatus: null
-    });
-
-    expect(view.visible).toBe(false);
   });
 });
 

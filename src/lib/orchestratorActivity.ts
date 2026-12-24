@@ -35,25 +35,3 @@ export function isLiveTaskStatus(status: OrchTaskStatus): boolean {
 export function isWaitingTaskStatus(status: OrchTaskStatus): boolean {
   return status === 'needs_decision' || status === 'needs_approval' || status === 'paused';
 }
-
-export function taskStatusBadgeTone(
-  status: OrchTaskStatus
-): 'neutral' | 'success' | 'warning' | 'danger' | 'accent' {
-  switch (status) {
-    case 'running':
-    case 'testing':
-    case 'shipping':
-      return 'accent';
-    case 'completed':
-      return 'success';
-    case 'needs_decision':
-    case 'needs_approval':
-    case 'paused':
-    case 'ready_to_ship':
-      return 'warning';
-    case 'failed':
-      return 'danger';
-    default:
-      return 'neutral';
-  }
-}

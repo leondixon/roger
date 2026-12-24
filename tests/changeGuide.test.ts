@@ -1,12 +1,9 @@
 import { describe, expect, test } from 'bun:test';
 import {
-  DEFAULT_GUIDE_DISPLAY_OPTIONS,
   buildReviewLayout,
   filterParsedFilesByTier,
   formatCount,
-  guideFiles,
   isHunkReviewed,
-  parseDisplayOptions,
   parseHunkPatch,
   parsedFileKey,
   reviewHunkCount,
@@ -17,13 +14,7 @@ import {
   toggleReviewedPath
 } from '../src/lib/changeGuide';
 import { parseUnifiedDiff } from '../src/lib/diff';
-import type {
-  ChangeGuideChapter,
-  ChangeGuideFile,
-  ChangeGuideResponse,
-  HunkReview,
-  ReviewHunk
-} from '../src/lib/types';
+import type { ChangeGuideFile, HunkReview, ReviewHunk } from '../src/lib/types';
 
 function file(path: string, overrides: Partial<ChangeGuideFile> = {}): ChangeGuideFile {
   return {
@@ -38,76 +29,6 @@ function file(path: string, overrides: Partial<ChangeGuideFile> = {}): ChangeGui
     reason: '',
     signals: [],
     default_collapsed: false,
-    ...overrides
-  };
-}
-
-function chapter(id: string, files: ChangeGuideFile[], overrides: Partial<ChangeGuideChapter> = {}): ChangeGuideChapter {
-  return {
-    id,
-    index: 1,
-    title: `Chapter ${id}`,
-    tier: 'must_review',
-    risk: 'typical',
-    reversibility: 'two_way',
-    narrative: 'Why this exists.',
-    why_review: '',
-    intent_mismatch: null,
-    files,
-    ...overrides
-  };
-}
-
-function guide(overrides: Partial<ChangeGuideResponse> = {}): ChangeGuideResponse {
-  return {
-    available: true,
-    error: null,
-    source: 'deterministic',
-    scope: 'branch',
-    requested_scope: 'auto',
-    branch: 'feat/guide',
-    base_ref: 'main',
-    diff_fingerprint: 'abc',
-    generated_at: '2026-12-14T00:00:00Z',
-    title: 'Add change guide',
-    summary: 'Summary',
-    overall_risk: 'high',
-    overall_reversibility: 'one_way',
-    stats: {
-      reviewable_additions: 30,
-      reviewable_deletions: 6,
-      total_additions: 1300,
-      total_deletions: 806,
-      must_review_files: 2,
-      skim_files: 1,
-      low_priority_files: 1
-    },
-    changed_files: [],
-    chapters: [
-      chapter('ch-1', [
-        file('backend/src/db.rs', { category: 'schema_migration', reversibility: 'one_way' }),
-        file('backend/src/routes.rs')
-      ]),
-      chapter('ch-2', [file('src/App.svelte', { tier: 'skim', category: 'ui', default_collapsed: true })], {
-        tier: 'skim'
-      })
-    ],
-    low_priority: {
-      summary: 'Lockfiles',
-      files: [
-        file('bun.lock', {
-          tier: 'low_priority',
-          category: 'lockfile',
-          additions: 1270,
-          deletions: 800,
-          default_collapsed: true
-        })
-      ]
-    },
-    reviewed_files: [],
-    raw_diff: '',
-    truncated: false,
-    review: review([]),
     ...overrides
   };
 }
@@ -191,17 +112,6 @@ describe('formatting helpers', () => {
 });
 
 describe('guide indexing', () => {
-
-  test('guideFiles lists chapter files then low-priority files', () => {
-    expect(guideFiles(guide()).map((f) => f.path)).toEqual([
-      'backend/src/db.rs',
-      'backend/src/routes.rs',
-      'src/App.svelte',
-      'bun.lock'
-    ]);
-    expect(guideFiles(null)).toEqual([]);
-  });
-
   test('parsedFileKey prefers the new path', () => {
     expect(parsedFileKey({ newPath: 'b.ts', displayPath: 'a.ts → b.ts' })).toBe('b.ts');
     expect(parsedFileKey({ newPath: '', displayPath: 'a.ts' })).toBe('a.ts');
@@ -317,13 +227,5 @@ describe('keyboard stepping', () => {
     expect(stepIndex(2, 1, 3)).toBe(2);
     expect(stepIndex(1, 1, 3)).toBe(2);
     expect(stepIndex(0, 1, 0)).toBe(-1);
-  });
-});
-
-describe('display options persistence', () => {
-  test('parseDisplayOptions falls back per field', () => {
-    expect(parseDisplayOptions(null)).toEqual(DEFAULT_GUIDE_DISPLAY_OPTIONS);
-    expect(parseDisplayOptions({ hideReviewed: true, minimizeTests: 'yes' })).toEqual({ hideReviewed: true });
-    expect(parseDisplayOptions({ hideReviewed: 'yes' })).toEqual(DEFAULT_GUIDE_DISPLAY_OPTIONS);
   });
 });

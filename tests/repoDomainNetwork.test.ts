@@ -13,7 +13,6 @@ import {
   layoutRepoGraph,
   layoutUnifiedNetworkCanvas,
   layoutUnifiedObsidianCanvas,
-  loadRepoNetworkViewMode,
   matchPathToDomain,
   normalizeRepoRelativePath,
   resolveBoardThreadIsolation,
@@ -662,7 +661,7 @@ describe('Obsidian-style Graph View layout & view mode persistence', () => {
     expect(isOrbitViewMode('graph')).toBe(false);
   });
 
-  test('loadRepoNetworkViewMode defaults to board and persists board/graph/orbit selections', () => {
+  test('resolveInitialViewMode defaults to board and persists board/graph/orbit selections', () => {
     const store = new Map<string, string>();
     const prevStorage = globalThis.localStorage;
     Object.defineProperty(globalThis, 'localStorage', {
@@ -680,16 +679,15 @@ describe('Obsidian-style Graph View layout & view mode persistence', () => {
 
     try {
       const key = 'test.repoNetworkViewMode';
-      expect(loadRepoNetworkViewMode(key)).toBe('board');
+      expect(resolveInitialViewMode('network', key)).toBe('board');
 
       saveRepoNetworkViewMode('graph', key);
-      expect(loadRepoNetworkViewMode(key)).toBe('graph');
+      expect(resolveInitialViewMode('network', key)).toBe('graph');
 
       saveRepoNetworkViewMode('orbit', key);
-      expect(loadRepoNetworkViewMode(key)).toBe('orbit');
+      expect(resolveInitialViewMode('network', key)).toBe('orbit');
 
       saveRepoNetworkViewMode('orbit25', key);
-      expect(loadRepoNetworkViewMode(key)).toBe('orbit25');
       expect(resolveInitialViewMode('network', key)).toBe('orbit25');
 
       expect(loadOrbitStyle('never-saved')).toBe('orbit');
@@ -699,10 +697,10 @@ describe('Obsidian-style Graph View layout & view mode persistence', () => {
       expect(resolveInitialViewMode('network', 'never-saved')).toBe('board');
 
       saveRepoNetworkViewMode('board', key);
-      expect(loadRepoNetworkViewMode(key)).toBe('board');
+      expect(resolveInitialViewMode('network', key)).toBe('board');
 
       store.set(key, 'unexpected-value');
-      expect(loadRepoNetworkViewMode(key)).toBe('board');
+      expect(resolveInitialViewMode('network', key)).toBe('board');
     } finally {
       Object.defineProperty(globalThis, 'localStorage', {
         configurable: true,

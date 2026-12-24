@@ -401,25 +401,6 @@ export function extractThreadPreviewFromContextItem(
   };
 }
 
-export interface LauncherReplyTurn {
-  submittedAtMs: number;
-  promptText: string;
-  attachedThreads: AttachedContextItem[];
-  baselineAssistantMessageId: string | null;
-  baselineTaskIds: readonly string[];
-  dismissed: boolean;
-}
-
-export interface OrchestratorReplyView {
-  visible: boolean;
-  streaming: boolean;
-  messageId: string | null;
-  content: string;
-  liveStatus: string | null;
-  attachedThreads: AttachedContextItem[];
-  promptText: string;
-}
-
 /**
  * Find the newest non-hidden assistant message created after `baselineAssistantMessageId`,
  * ignoring replies that belong to internal hidden wakeup turns.
@@ -447,74 +428,6 @@ export function findLatestVisibleTurnReply(
     }
   }
   return candidate;
-}
-
-/**
- * Decide whether the compact reply popover above the Orchestrator launcher pill should
- * display for the current user-initiated launcher turn.
- */
-export function resolveOrchestratorReplyView(params: {
-  turn: LauncherReplyTurn | null;
-  messages: readonly ChatMessage[];
-  currentTaskIds: readonly string[];
-  streaming: boolean;
-  streamContent: string;
-  liveStatus: string | null;
-}): OrchestratorReplyView {
-  const { turn, messages, currentTaskIds, streaming, streamContent, liveStatus } = params;
-  const hidden: OrchestratorReplyView = {
-    visible: false,
-    streaming: false,
-    messageId: null,
-    content: '',
-    liveStatus: null,
-    attachedThreads: [],
-    promptText: ''
-  };
-
-  if (!turn || turn.dismissed) return hidden;
-
-  const hasAttachedThreads = turn.attachedThreads.length > 0;
-  const baselineSet = new Set(turn.baselineTaskIds);
-  const spawnedNewTask = currentTaskIds.some((id) => !baselineSet.has(id));
-
-  if (streaming) {
-    if (!hasAttachedThreads) return hidden;
-    return {
-      visible: true,
-      streaming: true,
-      messageId: null,
-      content: streamContent.trim(),
-      liveStatus: liveStatus || 'Checking attached thread…',
-      attachedThreads: turn.attachedThreads,
-      promptText: turn.promptText
-    };
-  }
-
-  const reply = findLatestVisibleTurnReply(messages, turn.baselineAssistantMessageId);
-  if (!reply) return hidden;
-
-  const content = reply.content.trim();
-  if (!content) return hidden;
-
-  const isMultiLine = content.includes('\n');
-  const isLongAnswer = content.length > 100;
-  const looksLikeQuestion = /\?\s*$/.test(turn.promptText.trim());
-
-  const shouldShow =
-    hasAttachedThreads || (!spawnedNewTask && (isMultiLine || isLongAnswer || looksLikeQuestion));
-
-  if (!shouldShow) return hidden;
-
-  return {
-    visible: true,
-    streaming: false,
-    messageId: reply.id,
-    content,
-    liveStatus: null,
-    attachedThreads: turn.attachedThreads,
-    promptText: turn.promptText
-  };
 }
 
 // ============================================================================

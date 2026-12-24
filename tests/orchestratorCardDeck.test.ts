@@ -1,7 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import {
   normalizeCardTitle,
-  resolveActiveCardId,
   resolveDeckSelection,
   shouldShowCardHeaderTitle,
   type DeckCardIdentity
@@ -17,7 +16,6 @@ describe('resolveDeckSelection', () => {
     const selection = resolveDeckSelection(updated, 'review:1', 0);
 
     expect(selection).toEqual({ activeCardId: 'review:1', activeIndex: 1 });
-    expect(resolveActiveCardId(updated, 'review:1', 0)).toBe('review:1');
   });
 
   test('keeps the viewed card selected when multiple cards are inserted ahead of it', () => {

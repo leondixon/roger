@@ -1,6 +1,5 @@
 import type {
   AgentStatusView,
-  AppSettings,
   ApprovalScope,
   IntegrationsModelsResponse,
   PermissionOption,
@@ -9,11 +8,6 @@ import type {
   ProviderPermissionModeOption,
   SavedApprovalRule
 } from './types';
-
-export type PermissionSettingKey =
-  | 'antigravity_permission_mode'
-  | 'claude_permission_mode'
-  | 'acp_permission_mode';
 
 export interface PermissionModeOption {
   id: string;
@@ -108,16 +102,6 @@ function isClaudeAgent(agentId: string, agents: AgentStatusView[]): boolean {
   if (normalized === 'claude' || normalized === 'claude-cli') return true;
   const match = agents.find((a) => a.id.trim().toLowerCase() === normalized);
   return match?.transport === 'claude_cli';
-}
-
-export function getPermissionSettingKeyForAgent(
-  agentId: string,
-  agents: AgentStatusView[] = []
-): PermissionSettingKey {
-  const normalized = (agentId || 'agy').trim().toLowerCase();
-  if (normalized === 'agy') return 'antigravity_permission_mode';
-  if (isClaudeAgent(normalized, agents)) return 'claude_permission_mode';
-  return 'acp_permission_mode';
 }
 
 function mapAntigravityLiveModes(live: ProviderPermissionModeOption[]): PermissionModeOption[] {
@@ -218,30 +202,6 @@ export function getPermissionModesForAgent(
   }
 
   return DEFAULT_GENERIC_ACP_PERMISSION_MODES.map((m) => ({ ...m }));
-}
-
-export function resolveActivePermissionMode(
-  agentId: string,
-  settings: Pick<
-    AppSettings,
-    'antigravity_permission_mode' | 'claude_permission_mode' | 'acp_permission_mode'
-  >,
-  providerModels: IntegrationsModelsResponse | null,
-  agents: AgentStatusView[] = []
-): PermissionModeOption {
-  const modes = getPermissionModesForAgent(agentId, providerModels, agents);
-  const key = getPermissionSettingKeyForAgent(agentId, agents);
-  const raw = (settings[key] || 'default').trim().toLowerCase();
-
-  const exact = modes.find((m) => m.id.toLowerCase() === raw);
-  if (exact) return exact;
-
-  if (raw === 'turbo' || raw === 'bypass') {
-    const bypassOpt = modes.find((m) => m.isBypass);
-    if (bypassOpt) return bypassOpt;
-  }
-
-  return modes.find((m) => m.id === 'default') ?? modes[0];
 }
 
 // --- #16 Tiered approvals ----------------------------------------------------

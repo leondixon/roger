@@ -5,7 +5,6 @@ import {
   buildPendingLinearContextItem,
   extractLinearPreviewFromContextItem,
   filterLinearIssues,
-  findRichUrlAtOffset,
   issueToPreviewData,
   matchAtTrigger,
   mergeAndRankLinearIssues,
@@ -466,20 +465,5 @@ describe('parseLinearIssueUrl and replaceLinearIssueUrlsInText', () => {
       false
     );
     expect(fallbackItem.subtitle).toBe('Linear issue');
-  });
-});
-
-describe('findRichUrlAtOffset', () => {
-  test('resolves URLs for both plain links and Linear mentions at character offsets', () => {
-    const previews = new Map([['ENG-101', issueToPreviewData(SAMPLE_ISSUES[0])]]);
-    const text = 'See https://example.com/a and @ENG-101 please';
-    const segments = tokenizeComposerRichText(text, [], previews);
-
-    expect(findRichUrlAtOffset(segments, 0)).toBeNull();
-    expect(findRichUrlAtOffset(segments, 4)).toBe('https://example.com/a');
-    expect(findRichUrlAtOffset(segments, 12)).toBe('https://example.com/a');
-    expect(findRichUrlAtOffset(segments, 27)).toBeNull();
-    expect(findRichUrlAtOffset(segments, 31)).toBe('https://linear.app/acme/issue/ENG-101');
-    expect(findRichUrlAtOffset(segments, text.length)).toBeNull();
   });
 });

@@ -1,9 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import {
-  getPermissionModesForAgent,
-  getPermissionSettingKeyForAgent,
-  resolveActivePermissionMode
-} from '../src/lib/permissions';
+import { getPermissionModesForAgent } from '../src/lib/permissions';
 import type { AgentStatusView, IntegrationsModelsResponse } from '../src/lib/types';
 
 const liveModels: IntegrationsModelsResponse = {
@@ -111,49 +107,5 @@ describe('subscription-aware permission modes', () => {
       expect(modes[1].name).toBe('Turbo');
       expect(modes[1].isBypass).toBe(true);
     }
-  });
-
-  test('maps each subscription to its corresponding settings key', () => {
-    expect(getPermissionSettingKeyForAgent('agy', customAgents)).toBe(
-      'antigravity_permission_mode'
-    );
-    expect(getPermissionSettingKeyForAgent('claude', customAgents)).toBe('claude_permission_mode');
-    expect(getPermissionSettingKeyForAgent('claude-cli', customAgents)).toBe(
-      'claude_permission_mode'
-    );
-    expect(getPermissionSettingKeyForAgent('my-claude-cli', customAgents)).toBe(
-      'claude_permission_mode'
-    );
-    expect(getPermissionSettingKeyForAgent('mock', customAgents)).toBe('acp_permission_mode');
-    expect(getPermissionSettingKeyForAgent('my-acp', customAgents)).toBe('acp_permission_mode');
-  });
-
-  test('resolves active permission mode per subscription and falls back safely on invalid values', () => {
-    const settings = {
-      antigravity_permission_mode: 'bypass',
-      claude_permission_mode: 'dontAsk',
-      acp_permission_mode: 'unknown-mode'
-    };
-
-    expect(resolveActivePermissionMode('agy', settings, liveModels, customAgents).name).toBe(
-      'Turbo'
-    );
-    expect(resolveActivePermissionMode('claude-cli', settings, liveModels, customAgents).id).toBe(
-      'dontAsk'
-    );
-    expect(resolveActivePermissionMode('mock', settings, liveModels, customAgents).id).toBe(
-      'default'
-    );
-
-    const turboAliasSettings = {
-      antigravity_permission_mode: 'turbo',
-      claude_permission_mode: 'turbo',
-      acp_permission_mode: 'turbo'
-    };
-    expect(resolveActivePermissionMode('agy', turboAliasSettings, liveModels).id).toBe('bypass');
-    expect(resolveActivePermissionMode('claude', turboAliasSettings, liveModels).id).toBe(
-      'bypassPermissions'
-    );
-    expect(resolveActivePermissionMode('mock', turboAliasSettings, liveModels).id).toBe('bypass');
   });
 });

@@ -38,11 +38,6 @@ const EFFORT_RANK: Record<EffortLevel, number> = {
   max: 5
 };
 
-export interface ModelSelectGroup {
-  label: string;
-  models: ProviderModelOption[];
-}
-
 export interface ModelFamily {
   key: string;
   label: string;
@@ -81,25 +76,6 @@ export function isOrchestratorCapableFamily(
   return /\b(neon|carbon|fable|opus|sonnet)\b/.test(hay);
 }
 
-/** Short guidance hint shown in pickers for known model families. */
-export function getModelFamilyDescription(
-  fam: Pick<ModelFamily, 'key' | 'label' | 'fallbackModelId'>
-): string | undefined {
-  const hay = `${fam.label} ${fam.key} ${fam.fallbackModelId}`.toLowerCase();
-  if (/\bhelium\b/.test(hay)) return 'Fast everyday agentic & chat';
-  if (/\bneon\b/.test(hay)) return 'Coding & complex work';
-  if (/\bcarbon\b/.test(hay)) return 'Deepest long-horizon debugging';
-  if (/\bfable\b/.test(hay)) return 'Toughest long-horizon challenges';
-  if (/\bopus\b/.test(hay)) return 'Flagship coding, specs & complex work';
-  if (/\bsonnet\b/.test(hay)) return 'Everyday coding, builds & audits';
-  if (/\bhaiku\b/.test(hay)) return 'Fastest lightweight routing & lookups';
-  return undefined;
-}
-
-export function isGeminiModel(model: Pick<ProviderModelOption, 'id' | 'name'>): boolean {
-  return /gemini/i.test(model.id) || /gemini/i.test(model.name);
-}
-
 export function isClaudeModel(model: {
   id?: string;
   name?: string;
@@ -109,21 +85,6 @@ export function isClaudeModel(model: {
 }): boolean {
   const hay = `${model.id ?? ''} ${model.name ?? ''} ${model.key ?? ''} ${model.label ?? ''} ${model.fallbackModelId ?? ''}`;
   return /\b(claude|fable|opus|sonnet|haiku)\b/i.test(hay);
-}
-
-export function groupAntigravityModels(models: ProviderModelOption[]): ModelSelectGroup[] | null {
-  const filtered = models.filter((m) => !isOrchestratorModel(m) && !isRetiredModel(m));
-  if (filtered.length === 0) return null;
-  const geminiModels = filtered.filter(isGeminiModel);
-  const otherModels = filtered.filter((m) => !isGeminiModel(m));
-  const groups: ModelSelectGroup[] = [];
-  if (geminiModels.length > 0) {
-    groups.push({ label: 'Gemini Models', models: geminiModels });
-  }
-  if (otherModels.length > 0) {
-    groups.push({ label: 'Other Models', models: otherModels });
-  }
-  return groups;
 }
 
 export function getAntigravityModels(
@@ -677,19 +638,6 @@ export function findFamilyForModel(
   }
 
   return null;
-}
-
-export function formatModelLabel(
-  modelId: string | null | undefined,
-  providerModels: IntegrationsModelsResponse | null
-): string {
-  const id = (modelId || '').trim();
-  if (!id) return 'Claude Sonnet 5.6';
-  const agy = providerModels?.antigravity?.models.find((m) => m.id === id);
-  if (agy) return parseModelEffort(agy.name || agy.id).baseName;
-  const claude = providerModels?.claude_code?.models.find((m) => m.id === id);
-  if (claude) return parseModelEffort(claude.name || claude.id).baseName;
-  return parseModelEffort(id).baseName;
 }
 
 function formatNormalizedModelDisplay(raw: string): string {

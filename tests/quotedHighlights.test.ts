@@ -1,26 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import {
-  reconcileQuotedAnchorsWithDraft,
-  resolveTextOffsetInText,
-  type QuotedHighlightAnchor
-} from '../src/lib/quotedHighlights';
-
-function makeAnchor(
-  overrides: Partial<QuotedHighlightAnchor> & Pick<QuotedHighlightAnchor, 'id' | 'quoteToken'>
-): QuotedHighlightAnchor {
-  return {
-    chatId: 'chat-1',
-    source: 'transcript',
-    destination: 'composer',
-    messageId: 'msg-1',
-    exactText: 'quoted text',
-    startOffset: 0,
-    endOffset: 11,
-    prefix: '',
-    suffix: '',
-    ...overrides
-  };
-}
+import { resolveTextOffsetInText } from '../src/lib/quotedHighlights';
 
 describe('resolveTextOffsetInText', () => {
   test('returns exact offsets when slice matches exactText', () => {
@@ -109,67 +88,5 @@ describe('resolveTextOffsetInText', () => {
       suffix: ''
     });
     expect(match).toBeNull();
-  });
-});
-
-describe('reconcileQuotedAnchorsWithDraft', () => {
-  test('keeps anchors whose quote tokens are still present and drops deleted ones', () => {
-    const a1 = makeAnchor({ id: 'a1', quoteToken: '“alpha”' });
-    const a2 = makeAnchor({ id: 'a2', quoteToken: '“beta”' });
-    const result = reconcileQuotedAnchorsWithDraft([a1, a2], 'Reply about “beta” please', 'composer');
-    expect(result).toEqual([a2]);
-  });
-
-  test('handles duplicate quote tokens accurately (2 -> 1 -> 0)', () => {
-    const a1 = makeAnchor({ id: 'a1', quoteToken: '“same”' });
-    const a2 = makeAnchor({ id: 'a2', quoteToken: '“same”' });
-    const anchors = [a1, a2];
-
-    const keepTwo = reconcileQuotedAnchorsWithDraft(anchors, '“same” and “same”', 'composer');
-    expect(keepTwo).toBe(anchors);
-
-    const keepOne = reconcileQuotedAnchorsWithDraft(anchors, 'only “same” once', 'composer');
-    expect(keepOne).toEqual([a1]);
-
-    const keepZero = reconcileQuotedAnchorsWithDraft(keepOne, 'deleted quote', 'composer');
-    expect(keepZero).toEqual([]);
-  });
-
-  test('clears all matching destination anchors on empty draft', () => {
-    const c1 = makeAnchor({ id: 'c1', quoteToken: '“one”', destination: 'composer' });
-    const q1 = makeAnchor({
-      id: 'q1',
-      quoteToken: '“two”',
-      source: 'question-card',
-      destination: 'question-card'
-    });
-    const result = reconcileQuotedAnchorsWithDraft([c1, q1], '', 'composer');
-    expect(result).toEqual([q1]);
-  });
-
-  test('preserves anchors belonging to the other destination', () => {
-    const c1 = makeAnchor({ id: 'c1', quoteToken: '“one”', destination: 'composer' });
-    const q1 = makeAnchor({
-      id: 'q1',
-      quoteToken: '“two”',
-      source: 'question-card',
-      destination: 'question-card'
-    });
-    const anchors = [c1, q1];
-
-    const afterQuestionSync = reconcileQuotedAnchorsWithDraft(anchors, '“two”', 'question-card');
-    expect(afterQuestionSync).toBe(anchors);
-
-    const afterQuestionDelete = reconcileQuotedAnchorsWithDraft(anchors, '', 'question-card');
-    expect(afterQuestionDelete).toEqual([c1]);
-  });
-
-  test('returns the original array reference when unchanged', () => {
-    const anchors = [
-      makeAnchor({ id: 'a1', quoteToken: '“alpha”' }),
-      makeAnchor({ id: 'a2', quoteToken: '“beta”' })
-    ];
-    const result = reconcileQuotedAnchorsWithDraft(anchors, '“alpha” then “beta”', 'composer');
-    expect(result).toBe(anchors);
   });
 });

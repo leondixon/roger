@@ -5,12 +5,8 @@ import {
   curateCardArtifacts,
   formatArtifactTimestamp,
   groupArtifactVersions,
-  isSameStageChoice,
   pickPreferredArtifact,
-  resolveStageChoice,
-  shouldStageUseWideCard,
-  sortArtifactsNewestFirst,
-  toggleStageChoice
+  sortArtifactsNewestFirst
 } from '../src/lib/orchestratorArtifacts';
 import type { OrchArtifact, OrchArtifactKind } from '../src/lib/types';
 
@@ -261,66 +257,6 @@ describe('orchestratorArtifacts helpers', () => {
     expect(formatArtifactTimestamp('2026-12-17T12:00:00Z', now)).toBe('2d ago');
     expect(formatArtifactTimestamp('not-a-date', now)).toBe('');
     expect(formatArtifactTimestamp(null, now)).toBe('');
-  });
-
-  test('inline stage choice stays collapsed by default and toggles open/closed on pill click', () => {
-    const spec = makeArtifact('spec_1', 'spec', '2026-12-19T10:00:00Z');
-    const mockup = makeArtifact('mock_1', 'mockup', '2026-12-19T10:01:00Z');
-
-    // Collapsed by default — resolveStageChoice never auto-expands a null choice.
-    expect(resolveStageChoice(null, [spec, mockup], true)).toBeNull();
-
-    // Clicking a pill expands it; clicking the same pill collapses back to null.
-    const openedDiff = toggleStageChoice(null, { kind: 'diff' });
-    expect(openedDiff).toEqual({ kind: 'diff' });
-    expect(isSameStageChoice(openedDiff, { kind: 'diff' })).toBe(true);
-    expect(toggleStageChoice(openedDiff, { kind: 'diff' })).toBeNull();
-
-    // Clicking a different pill switches directly without collapsing.
-    const switchedToGuide = toggleStageChoice(openedDiff, { kind: 'guide' });
-    expect(switchedToGuide).toEqual({ kind: 'guide' });
-
-    const switchedToArtifact = toggleStageChoice(switchedToGuide, {
-      kind: 'artifact',
-      artifactId: 'mock_1'
-    });
-    expect(switchedToArtifact).toEqual({ kind: 'artifact', artifactId: 'mock_1' });
-    expect(toggleStageChoice(switchedToArtifact, { kind: 'artifact', artifactId: 'mock_1' })).toBeNull();
-
-    // If an expanded item disappears from props, resolveStageChoice collapses cleanly to null.
-    expect(resolveStageChoice(switchedToArtifact, [spec], true)).toBeNull();
-    expect(resolveStageChoice(openedDiff, [spec], false)).toBeNull();
-    expect(resolveStageChoice(openedDiff, [spec], true)).toEqual({ kind: 'diff' });
-  });
-
-  test('shouldStageUseWideCard stays false when collapsed and activates for expanded visual/diff stages', () => {
-    expect(
-      shouldStageUseWideCard({ expanded: false, mode: 'diff' })
-    ).toBe(false);
-    expect(
-      shouldStageUseWideCard({ expanded: false, mode: 'artifact', artifactKind: 'mockup' })
-    ).toBe(false);
-    expect(
-      shouldStageUseWideCard({ expanded: true, mode: 'diff' })
-    ).toBe(true);
-    expect(
-      shouldStageUseWideCard({ expanded: true, mode: 'artifact', artifactKind: 'mermaid', showSource: false })
-    ).toBe(true);
-    expect(
-      shouldStageUseWideCard({ expanded: true, mode: 'artifact', artifactKind: 'mermaid', showSource: true })
-    ).toBe(false);
-    expect(
-      shouldStageUseWideCard({ expanded: true, mode: 'artifact', artifactKind: 'mockup', showSource: false })
-    ).toBe(true);
-    expect(
-      shouldStageUseWideCard({ expanded: true, mode: 'artifact', artifactKind: 'image' })
-    ).toBe(true);
-    expect(
-      shouldStageUseWideCard({ expanded: true, mode: 'artifact', artifactKind: 'spec' })
-    ).toBe(false);
-    expect(
-      shouldStageUseWideCard({ expanded: true, mode: 'guide' })
-    ).toBe(false);
   });
 
   test('computeArtifactPreviewToken matches backend HMAC-SHA256 vector and scopes per artifact', async () => {

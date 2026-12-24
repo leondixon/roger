@@ -2,7 +2,6 @@ import { describe, expect, test } from 'bun:test';
 import {
   createLargePasteFile,
   extractClipboardFiles,
-  formatQuotedFollowup,
   isEditableElement,
   LARGE_PASTE_CHARS,
   shouldHandleGlobalPaste
@@ -69,22 +68,5 @@ describe('clipboardPaste helpers', () => {
       shouldHandleGlobalPaste(cardDiv as unknown as EventTarget, textarea as unknown as Element)
     ).toBe(false);
     expect(shouldHandleGlobalPaste(input as unknown as EventTarget, null)).toBe(false);
-  });
-
-  test('formats quoted card snippets with follow-up note as clean markdown blockquotes', () => {
-    const result = formatQuotedFollowup('Make the spacing tighter here.', [
-      { snippet: 'Line one\nLine two', subtitle: 'Pick layout' },
-      { snippet: 'Second quote', subtitle: 'Quote' }
-    ]);
-    expect(result).toBe(
-      'Regarding Pick layout:\n> Line one\n> Line two\n\n> Second quote\n\nMake the spacing tighter here.'
-    );
-  });
-
-  test('handles note-only and quote-only followups cleanly', () => {
-    expect(formatQuotedFollowup('  Just a note  ', [])).toBe('Just a note');
-    expect(formatQuotedFollowup('', [{ snippet: 'Quoted text', subtitle: 'Spec' }])).toBe(
-      'Regarding Spec:\n> Quoted text'
-    );
   });
 });

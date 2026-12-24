@@ -17,13 +17,6 @@ import {
 
 export { stripStatusRefs } from './markdownInline';
 
-interface ContextRef {
-  kind: string;
-  id: string;
-  label: string;
-  subtitle?: string;
-}
-
 export interface MarkdownHeading {
   id: string;
   level: number;
@@ -36,8 +29,6 @@ export interface RenderMarkdownOptions {
   imageBaseUrl?: string;
   /** Optional resolver for local/relative/file:// image paths (e.g. chat file raw URLs). */
   resolveImageUrl?: (src: string) => string | null;
-  contextRefs?: ContextRef[];
-  matchedRefIndices?: Set<number>;
   /** Render bare external URLs and citation-style source links as compact grey domain chips. */
   domainChips?: boolean;
 }
@@ -49,33 +40,12 @@ export interface MarkdownClickHandlers {
   onOpenFile?: (path: string, lineStart?: number, lineEnd?: number) => void;
   onOpenImage?: (imgEl: HTMLImageElement) => void;
   onAnchor?: (id: string) => void;
-  onOpenContextRef?: (index: number) => void;
   onAction?: (action: string, arg: string) => void;
 }
 
 // why: transcripts saved before the rename still carry clankers-action: links.
 const ACTION_HREF_RE = /^(?:roger|clankers)-action:([a-z-]+):(.+)$/;
 const STATUS_HREF_RE = /^status:(.*)$/i;
-
-export function parseTicketRefLabel(ref: Pick<ContextRef, 'label' | 'subtitle'>): {
-  code: string;
-  title: string;
-} {
-  const rawLabel = (ref.label || '').trim();
-  const rawSubtitle = (ref.subtitle || '').trim();
-  if (rawSubtitle) {
-    const idMatch = rawLabel.match(/^([A-Z][A-Z0-9]*-\d+)\b/i);
-    return {
-      code: idMatch ? idMatch[1].toUpperCase() : rawLabel,
-      title: rawSubtitle
-    };
-  }
-  const combined = rawLabel.match(/^([A-Z][A-Z0-9]*-\d+)\s*[-:·—]?\s*(.+)$/i);
-  if (combined) {
-    return { code: combined[1].toUpperCase(), title: combined[2].trim() };
-  }
-  return { code: rawLabel, title: '' };
-}
 
 export interface ParsedFileLink {
   href: string;
@@ -153,13 +123,8 @@ const BARE_MD_PATH_RE = new RegExp(
   `(^|[\\s(\\[*'])(${MD_PATH_PATTERN})(${MD_LINE_SUFFIX_PATTERN})?(?![\\p{L}\\p{N}_/-])(?!\\.[\\p{L}\\p{N}])`,
   'giu'
 );
-const MD_FILE_EXT_RE = /\.(?:md|markdown|mdx)$/i;
 const CONTROL_CHARS_RE = /[\u0000-\u001f\u007f]/;
 const HAS_URL_SCHEME_RE = /^[a-z][a-z0-9+.-]*:/i;
-
-export function isMarkdownFilePath(path: string): boolean {
-  return MD_FILE_EXT_RE.test(path.trim());
-}
 
 function parseLineRange(spec: string): { lineStart?: number; lineEnd?: number } {
   const match = spec.match(/^L?(\d+)(?:-L?(\d+))?$/i);
@@ -303,16 +268,6 @@ export function parseRelativeFileHref(rawHref: string): ParsedFileLink | null {
   return buildMarkdownFileRef(clean, decodedPath, range);
 }
 
-/**
- * Lenient parse of a markdown link target (`docs/a.md`, `./A.md#L3-L9`, `../x.md#heading`).
- * Rejects anything with a URL scheme; non-line fragments are dropped.
- */
-export function parseMarkdownFileHref(rawHref: string): ParsedFileLink | null {
-  const parsed = parseRelativeFileHref(rawHref);
-  if (!parsed || !isMarkdownFilePath(parsed.filePath)) return null;
-  return parsed;
-}
-
 function formatFileLinkLabel(rawLabel: string, parsed: ParsedFileLink, slots: InlineSlot[]): string {
   const plainCandidate = restoreSlotText(unescapeBasicEntities(rawLabel), slots).trim();
 
@@ -365,18 +320,6 @@ function getBotNamesRegex(botNames: string[]): RegExp | null {
       : null;
   return cachedBotNamesRe;
 }
-
-const clockTimeFormatter = new Intl.DateTimeFormat('en-US', {
-  hour: 'numeric',
-  minute: '2-digit',
-  hour12: true
-});
-
-const shortDateFormatter = new Intl.DateTimeFormat('en-US', {
-  weekday: 'short',
-  month: 'short',
-  day: 'numeric'
-});
 
 function escapeAttr(str: string): string {
   return escapeHtml(str).replace(/'/g, '&#39;').replace(/\n/g, '&#10;');
@@ -1577,91 +1520,6 @@ function renderCore(input: string, options?: RenderMarkdownOptions): string {
   // 3. Escape remaining HTML
   text = escapeHtml(text);
 
-  // 3.5 Inline @context reference pills (ticket, project, chat, person) BEFORE generic @mentions
-  if (options?.contextRefs && options.contextRefs.length > 0) {
-    interface RefMatcher {
-      refIndex: number;
-      pattern: string;
-      ref: ContextRef;
-    }
-    const matchers: RefMatcher[] = [];
-    const seenPatterns = new Set<string>();
-    const addMatcher = (refIndex: number, rawPattern: string, ref: ContextRef) => {
-      const trimmed = rawPattern.trim();
-      if (!trimmed) return;
-      const escaped = escapeHtml(trimmed);
-      const key = escaped.toLowerCase();
-      if (seenPatterns.has(key)) return;
-      seenPatterns.add(key);
-      matchers.push({ refIndex, pattern: escaped, ref });
-    };
-
-    options.contextRefs.forEach((ref, refIndex) => {
-      const label = (ref.label || '').trim();
-      if (!label) return;
-      if (ref.kind === 'ticket') {
-        const { code } = parseTicketRefLabel(ref);
-        addMatcher(refIndex, `@${label}`, ref);
-        if (code && code.toLowerCase() !== label.toLowerCase()) {
-          addMatcher(refIndex, `@${code}`, ref);
-        }
-        if (/^[A-Z][A-Z0-9]*-\d+$/i.test(code)) {
-          addMatcher(refIndex, code, ref);
-        }
-      } else if (ref.kind === 'chat') {
-        addMatcher(refIndex, `@${label}`, ref);
-        addMatcher(refIndex, `#${label}`, ref);
-      } else {
-        addMatcher(refIndex, `@${label}`, ref);
-      }
-    });
-
-    // Match longest patterns first so multi-word names and @-prefixed tokens win
-    matchers.sort((a, b) => b.pattern.length - a.pattern.length);
-
-    const buildInlineRefHtml = (ref: ContextRef, refIndex: number): string => {
-      if (ref.kind === 'ticket') {
-        const { code, title } = parseTicketRefLabel(ref);
-        const tooltip = title ? `${code} — ${title}` : code;
-        const aria = `Preview Linear ticket ${tooltip}`;
-        const icon =
-          '<svg class="icr-ico" viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 9a3 3 0 0 1 0 6v2a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-2a3 3 0 0 1 0-6V7a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2Z"/><path d="M13 5v2"/><path d="M13 17v2"/><path d="M13 11v2"/></svg>';
-        const titleHtml = title
-          ? `<span class="icr-sep" aria-hidden="true">·</span><span class="icr-title">${escapeHtml(title)}</span>`
-          : '';
-        return `<button type="button" class="inline-ctx-ref is-ticket" data-ctx-ref-idx="${refIndex}" title="${escapeAttr(tooltip)}" aria-label="${escapeAttr(aria)}">${icon}<span class="icr-id">${escapeHtml(code)}</span>${titleHtml}</button>`;
-      }
-      if (ref.kind === 'project') {
-        const tooltip = ref.subtitle ? `${ref.label} — ${ref.subtitle}` : ref.label;
-        const aria = `Preview project ${ref.label}`;
-        const icon =
-          '<svg class="icr-ico" viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>';
-        return `<button type="button" class="inline-ctx-ref is-project" data-ctx-ref-idx="${refIndex}" title="${escapeAttr(tooltip)}" aria-label="${escapeAttr(aria)}">${icon}<span class="icr-name">${escapeHtml(ref.label)}</span></button>`;
-      }
-      if (ref.kind === 'chat') {
-        const displayTitle = (ref.subtitle || '').trim() || ref.label;
-        const tooltip = ref.subtitle ? `#${ref.label} — ${ref.subtitle}` : `#${ref.label}`;
-        const aria = `Preview chat ${tooltip}`;
-        return `<button type="button" class="inline-ctx-ref is-chat" data-ctx-ref-idx="${refIndex}" title="${escapeAttr(tooltip)}" aria-label="${escapeAttr(aria)}"><span class="icr-glyph" aria-hidden="true">#</span><span class="icr-name">${escapeHtml(displayTitle)}</span></button>`;
-      }
-      const tooltip = ref.subtitle ? `${ref.label} (${ref.subtitle})` : ref.label;
-      const aria = `Preview teammate ${ref.label}`;
-      return `<button type="button" class="inline-ctx-ref is-person" data-ctx-ref-idx="${refIndex}" title="${escapeAttr(tooltip)}" aria-label="${escapeAttr(aria)}"><span class="icr-glyph" aria-hidden="true">@</span><span class="icr-name">${escapeHtml(ref.label)}</span></button>`;
-    };
-
-    for (const m of matchers) {
-      const re = new RegExp(
-        `(^|[\\s([{'"]|&quot;|&lt;)(${escapeRegExp(m.pattern)})(?=$|[\\s.,!?:;)\\}'"]|&quot;|&gt;|\\](?!\\())`,
-        'gi'
-      );
-      text = text.replace(re, (_full, prefix: string, matched: string) => {
-        options.matchedRefIndices?.add(m.refIndex);
-        const html = buildInlineRefHtml(m.ref, m.refIndex);
-        return `${prefix}${holdSlot(slots, 'R', html, unescapeBasicEntities(matched))}`;
-      });
-    }
-  }
-
   // 4. Optional @mention highlighting for threads (using dynamic botNames)
   if (options?.enableMentions) {
     const nameRe = options.botNames?.length ? getBotNamesRegex(options.botNames) : null;
@@ -1728,172 +1586,6 @@ export function extractMarkdownHeadings(input: string): MarkdownHeading[] {
   }
 
   return headings;
-}
-
-export type MarkdownDocBlockKind =
-  | 'heading'
-  | 'paragraph'
-  | 'list'
-  | 'code'
-  | 'carousel'
-  | 'blockquote'
-  | 'table'
-  | 'hr';
-
-export interface MarkdownDocBlock {
-  blockIndex: number;
-  kind: MarkdownDocBlockKind;
-  /** 1-based, inclusive */
-  lineStart: number;
-  lineEnd: number;
-  /** Nearest heading text at or above this block (the block's own text for headings). */
-  heading: string | null;
-  /** Slug of `heading`, identical to `extractMarkdownHeadings` ids. */
-  headingId: string | null;
-  raw: string;
-  html: string;
-  /** Parsed slides when `kind === 'carousel'`. */
-  slides?: MarkdownCarouselSlide[];
-}
-
-const BLOCK_QUOTE_RE = /^\s*>/;
-
-export interface SplitMarkdownOptions {
-  imageBaseUrl?: string;
-  resolveImageUrl?: (src: string) => string | null;
-}
-
-/**
- * Splits a document into top-level blocks mirroring how `renderMarkdown` groups lines,
- * with exact 1-based line ranges so inline comments can anchor deterministically.
- */
-export function splitMarkdownIntoBlocks(
-  content: string,
-  options?: SplitMarkdownOptions
-): MarkdownDocBlock[] {
-  if (!content) return [];
-  const lines = content.replace(/\r\n/g, '\n').split('\n');
-  const blocks: MarkdownDocBlock[] = [];
-  const usedHeadingIds = new Map<string, number>();
-  let currentHeading: string | null = null;
-  let currentHeadingId: string | null = null;
-  let i = 0;
-
-  const renderOpts =
-    options?.imageBaseUrl || options?.resolveImageUrl
-      ? { imageBaseUrl: options.imageBaseUrl, resolveImageUrl: options.resolveImageUrl }
-      : undefined;
-
-  const pushBlock = (
-    kind: MarkdownDocBlockKind,
-    start: number,
-    end: number,
-    slides?: MarkdownCarouselSlide[]
-  ) => {
-    const raw = lines.slice(start, end + 1).join('\n');
-    let html = kind === 'carousel' ? '' : renderMarkdown(raw, renderOpts);
-    if (kind === 'heading') {
-      const match = raw.trim().match(HEADING_RE);
-      const plain = match ? stripInlineSyntaxForPlainText(match[2].trim()) : '';
-      if (plain) {
-        currentHeading = plain;
-        currentHeadingId = slugifyHeading(plain, usedHeadingIds);
-        html = html.replace(/^<h([1-6]) id="[^"]*"/, `<h$1 id="${escapeAttr(currentHeadingId)}"`);
-      }
-    }
-    blocks.push({
-      blockIndex: blocks.length,
-      kind,
-      lineStart: start + 1,
-      lineEnd: end + 1,
-      heading: currentHeading,
-      headingId: currentHeadingId,
-      raw,
-      html,
-      ...(slides ? { slides } : {})
-    });
-  };
-
-  while (i < lines.length) {
-    const line = lines[i];
-    const trimmed = line.trim();
-    if (!trimmed) {
-      i += 1;
-      continue;
-    }
-
-    const fence = parseFenceOpenLine(line);
-    if (fence && isTopLevelFence(fence)) {
-      const start = i;
-      const { body, next } = scanFence(lines, i, fence);
-      i = next;
-      if (fence.lang.toLowerCase() === 'carousel') {
-        pushBlock('carousel', start, next - 1, parseCarouselSlides(body.join('\n'), renderOpts));
-      } else {
-        pushBlock('code', start, next - 1);
-      }
-      continue;
-    }
-
-    if (HR_RE.test(trimmed)) {
-      pushBlock('hr', i, i);
-      i += 1;
-      continue;
-    }
-
-    if (HEADING_RE.test(trimmed)) {
-      pushBlock('heading', i, i);
-      i += 1;
-      continue;
-    }
-
-    if (isTableStart(lines, i)) {
-      const start = i;
-      i += 2;
-      while (i < lines.length) {
-        const row = lines[i].trim();
-        if (!row || !row.includes('|') || parseFenceOpenLine(lines[i]) !== null) break;
-        i += 1;
-      }
-      pushBlock('table', start, i - 1);
-      continue;
-    }
-
-    if (BLOCK_QUOTE_RE.test(line)) {
-      const start = i;
-      while (i < lines.length && BLOCK_QUOTE_RE.test(lines[i])) i += 1;
-      pushBlock('blockquote', start, i - 1);
-      continue;
-    }
-
-    if (isListItemLine(line)) {
-      const start = i;
-      i = findListEnd(lines, start);
-      pushBlock('list', start, i - 1);
-      continue;
-    }
-
-    const start = i;
-    while (i < lines.length) {
-      const cur = lines[i];
-      const curTrim = cur.trim();
-      if (
-        !curTrim ||
-        parseFenceOpenLine(cur) !== null ||
-        HR_RE.test(curTrim) ||
-        HEADING_RE.test(curTrim) ||
-        BLOCK_QUOTE_RE.test(cur) ||
-        isListItemLine(cur) ||
-        isTableStart(lines, i)
-      ) {
-        break;
-      }
-      i += 1;
-    }
-    pushBlock('paragraph', start, i - 1);
-  }
-
-  return blocks;
 }
 
 /** Strips inline syntax while leaving fenced code exactly as written. */
@@ -1979,17 +1671,6 @@ export function handleMarkdownClickEvent(
     e.preventDefault();
     e.stopPropagation();
     handlers.onOpenImage(imgEl);
-    return true;
-  }
-
-  const ctxRefBtn = target.closest<HTMLButtonElement>('button.inline-ctx-ref[data-ctx-ref-idx]');
-  if (ctxRefBtn) {
-    e.preventDefault();
-    e.stopPropagation();
-    const parsedIdx = Number.parseInt(ctxRefBtn.dataset.ctxRefIdx ?? '', 10);
-    if (Number.isFinite(parsedIdx) && parsedIdx >= 0) {
-      handlers.onOpenContextRef?.(parsedIdx);
-    }
     return true;
   }
 
@@ -2119,30 +1800,6 @@ export function stripAcpActivityMarkers(raw: string): string {
   return kept.join('\n').replace(/^(?:[ \t]*\n)+/, '').trimEnd();
 }
 
-export function isTrivialStatusText(raw: string): boolean {
-  const cleaned = stripAcpActivityMarkers(raw)
-    .trim()
-    .replace(/[.!…:\s]+$/g, '')
-    .trim()
-    .toLowerCase();
-  if (!cleaned) return true;
-  return (
-    cleaned === 'done' ||
-    cleaned === 'working on it' ||
-    cleaned === 'working' ||
-    cleaned === 'completed' ||
-    cleaned === 'complete' ||
-    cleaned === 'finished' ||
-    cleaned === 'ok' ||
-    cleaned === 'okay' ||
-    cleaned === 'sure' ||
-    cleaned === 'got it' ||
-    cleaned === 'understood' ||
-    cleaned === 'on it' ||
-    cleaned === 'acknowledged'
-  );
-}
-
 function cachedRender(key: string, compute: () => string): string {
   const cacheKey = `${linearWorkspaceSignature()}\0${key}`;
   const hit = markdownCache.get(cacheKey);
@@ -2195,49 +1852,4 @@ export function renderThreadMarkdown(raw: string, botNames?: string[]): string {
   return cachedRender(`t\0${namesKey}\0${raw}`, () =>
     renderCore(stripAcpActivityMarkers(raw), { enableMentions: true, botNames })
   );
-}
-
-export function renderThreadMarkdownWithContextRefs(
-  raw: string,
-  botNames?: string[],
-  contextRefs?: ContextRef[]
-): { html: string; matchedIndices: Set<number> } {
-  const matchedIndices = new Set<number>();
-  if (!raw) return { html: '', matchedIndices };
-  if (!contextRefs || contextRefs.length === 0) {
-    return { html: renderThreadMarkdown(raw, botNames), matchedIndices };
-  }
-  const html = renderCore(stripAcpActivityMarkers(raw), {
-    enableMentions: true,
-    botNames,
-    contextRefs,
-    matchedRefIndices: matchedIndices
-  });
-  return { html, matchedIndices };
-}
-
-export function formatClockTime(iso: string): string {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return '';
-  return clockTimeFormatter.format(d);
-}
-
-export function formatMessageTimestamp(iso: string): string {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return '';
-  const now = new Date();
-  const timeStr = clockTimeFormatter.format(d);
-
-  const sameDay = (a: Date, b: Date) =>
-    a.getFullYear() === b.getFullYear() &&
-    a.getMonth() === b.getMonth() &&
-    a.getDate() === b.getDate();
-
-  const yesterday = new Date(now);
-  yesterday.setDate(now.getDate() - 1);
-
-  if (sameDay(d, now)) return `Today ${timeStr}`;
-  if (sameDay(d, yesterday)) return `Yesterday ${timeStr}`;
-
-  return `${shortDateFormatter.format(d)} ${timeStr}`;
 }

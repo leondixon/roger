@@ -3,7 +3,6 @@ import {
   extractMarkdownHeadings,
   renderMarkdown,
   renderThreadMarkdown,
-  splitMarkdownIntoBlocks,
   splitStreamingMarkdownBlocks,
   stripMarkdownForPlainText
 } from '../src/lib/markdown';
@@ -298,14 +297,6 @@ describe('raw html and unsafe links', () => {
 });
 
 describe('views that split or summarise markdown agree with the renderer', () => {
-  test('document blocks keep multi-part list items together with exact lines', () => {
-    const blocks = splitMarkdownIntoBlocks('1. a\n\n   ```sh\n   ls\n   ```\n\n   b\n2. c\n\nd');
-    expect(blocks.map((b) => [b.kind, b.lineStart, b.lineEnd])).toEqual([
-      ['list', 1, 8],
-      ['paragraph', 10, 10]
-    ]);
-  });
-
   test('heading ids match between the outline and the rendered document', () => {
     const md = '# **a** *b* `c_d`\n\n- x\n  # nested\n\n> # quoted\n\n## [e](https://x.com) __init__ \\*\n\n## C#';
     const ids = [...renderMarkdown(md, { cache: false }).matchAll(/<h\d id="([^"]*)"/g)].map((m) => m[1]);
