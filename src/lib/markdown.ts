@@ -4,6 +4,7 @@ import { linearWorkspaceSignature, replaceIssueKeys } from './linearIssueLinks';
 import {
   escapeHtml,
   holdSlot,
+  isArtifactTarget,
   isStatusRef,
   protectLiterals,
   renderEmphasis,
@@ -45,7 +46,7 @@ export interface MarkdownClickHandlers {
 
 // why: transcripts saved before the rename still carry clankers-action: links.
 const ACTION_HREF_RE = /^(?:roger|clankers)-action:([a-z-]+):(.+)$/;
-const STATUS_HREF_RE = /^status:(.*)$/i;
+const REF_HREF_RE = /^(status|artifact):(.*)$/i;
 
 export interface ParsedFileLink {
   href: string;
@@ -571,6 +572,10 @@ function statusRefHtml(ref: string, nameHtml: string): string {
   return `<span class="status-ref" data-status-ref="${escapeAttr(ref)}">${nameHtml}</span>`;
 }
 
+function artifactRefHtml(target: string, nameHtml: string): string {
+  return `<span class="artifact-ref" data-artifact-ref="${escapeAttr(target)}">${nameHtml}</span>`;
+}
+
 function formatInline(text: string, ctx: RenderContext): string {
   const { slots } = ctx;
   const plain = (value: string) => restoreSlotText(unescapeBasicEntities(value), slots);
@@ -602,11 +607,15 @@ function formatInline(text: string, ctx: RenderContext): string {
   out = replaceInlineLinks(out, false, ({ label, dest }) => {
     const href = plain(dest).trim();
     if (!href) return null;
-    const status = STATUS_HREF_RE.exec(href);
-    if (status) {
-      const ref = status[1].trim();
+    const refLink = REF_HREF_RE.exec(href);
+    if (refLink) {
+      const ref = refLink[2].trim();
       const name = renderEmphasis(label);
-      return holdLink(isStatusRef(ref) ? statusRefHtml(ref, name) : name, label);
+      const [isValid, toHtml] =
+        refLink[1].toLowerCase() === 'artifact'
+          ? [isArtifactTarget, artifactRefHtml]
+          : [isStatusRef, statusRefHtml];
+      return holdLink(isValid(ref) ? toHtml(ref, name) : name, label);
     }
     if (/^#\S+$/.test(href)) {
       return holdLink(

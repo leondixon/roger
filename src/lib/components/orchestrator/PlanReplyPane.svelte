@@ -24,6 +24,7 @@
 
   const EMPTY_LINEAR_MAP = new Map<string, never>();
   const fileThread = useFileThread();
+  const liveRefs = statusChips(fileThread);
 
   let busyAction = $state<'send' | 'retry' | 'apply' | 'dismiss' | null>(null);
   let bodyEl = $state<HTMLDivElement | null>(null);
@@ -190,7 +191,7 @@
           <article aria-label="Assistant reply">
             <!-- svelte-ignore a11y_click_events_have_key_events -->
             <!-- svelte-ignore a11y_no_static_element_interactions -->
-            <div class="md-content reply-md selectable" onclick={handleMarkdownClick} {@attach statusChips}>
+            <div class="md-content reply-md selectable" onclick={handleMarkdownClick} {@attach liveRefs}>
               {@html entry.html}
             </div>
           </article>
@@ -200,7 +201,7 @@
       {#if previewHtml}
         <!-- svelte-ignore a11y_click_events_have_key_events -->
         <!-- svelte-ignore a11y_no_static_element_interactions -->
-        <div class="md-content reply-md selectable" onclick={handleMarkdownClick} {@attach statusChips}>
+        <div class="md-content reply-md selectable" onclick={handleMarkdownClick} {@attach liveRefs}>
           {@html previewHtml}
         </div>
       {/if}

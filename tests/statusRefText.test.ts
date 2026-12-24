@@ -1,7 +1,9 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { setLinearWorkspace, splitIssueKeys, splitStatusRefs } from '../src/lib/linearIssueLinks';
 import { extractMarkdownHeadings, renderMarkdown, stripStatusRefs } from '../src/lib/markdown';
+import { resolveArtifactLink } from '../src/lib/orchestratorArtifacts';
 import { formatReviewOutcome, parseOutcomeInlineRuns } from '../src/lib/orchestratorReviewMeta';
+import type { OrchArtifact } from '../src/lib/types';
 
 const ID = 'otask_0f8a1c2e-1234-4abc-9def-0123456789ab';
 const placeholder = (ref: string, name: string) =>
@@ -132,5 +134,86 @@ describe('status refs in plain text', () => {
     const text = capped.bulletRuns[0].map((r) => r.text).join('');
     expect(capped.truncated).toBe(true);
     expect(text).not.toContain('](status');
+  });
+});
+
+describe('artifact links as text', () => {
+  const placeholder = (ref: string, name: string) =>
+    `<span class="artifact-ref" data-artifact-ref="${ref}">${name}</span>`;
+
+  test('Markdown holds the words in an inert placeholder, never a file link', () => {
+    const html = renderMarkdown(
+      'See [the board](artifact:events-board), [app.ts](artifact:oart_1a-B) and [notes.md](Artifact:notes).'
+    );
+
+    expect(html).toContain(placeholder('events-board', 'the board'));
+    expect(html).toContain(placeholder('oart_1a-B', 'app.ts'));
+    expect(html).toContain(placeholder('notes', 'notes.md'));
+    expect(html).not.toContain('<a');
+    expect(html).not.toContain('<button');
+    expect(html).not.toContain('md-file-link');
+  });
+
+  test.each(['', 'Board', '-board', 'a b', 'src/app.ts', 'notes.md', 'x'.repeat(41), 'oart_'])(
+    'a malformed target (%s) leaves only the name',
+    (target) => {
+      const link = `[the board](artifact:${target})`;
+      const html = renderMarkdown(`See ${link} now.`);
+
+      expect(html).toContain('See the board now.');
+      expect(html).not.toContain('<a');
+      expect(html).not.toContain('data-artifact-ref');
+      expect(splitStatusRefs(link)).toEqual([{ text: 'the board', ref: undefined }]);
+    }
+  );
+
+  test('a link inside code stays as written', () => {
+    const link = '[the board](artifact:board)';
+    const html = renderMarkdown([`\`${link}\``, '```', link, '```'].join('\n'));
+
+    expect(html).not.toContain('data-artifact-ref');
+    expect(html).toContain(`<code>${link}</code>`);
+  });
+
+  test('plain text shows the words, and a shortened note keeps a link whole or drops it', () => {
+    const link = '[Orbit mock. Second pass](artifact:orbit)';
+    expect(stripStatusRefs(`See ${link}.`)).toBe('See Orbit mock. Second pass.');
+    expect(splitIssueKeys(link).map((s) => s.text).join('')).toBe('Orbit mock. Second pass');
+    expect(splitStatusRefs(`In ${link}`)).toEqual([
+      { text: 'In ', ref: undefined },
+      { text: 'Orbit mock. Second pass', ref: undefined, artifact: 'orbit' }
+    ]);
+    expect(parseOutcomeInlineRuns(`Merged **${link}**`)).toEqual([
+      { text: 'Merged ' },
+      { text: link, bold: true }
+    ]);
+
+    expect(formatReviewOutcome(`First done. ${link} is building. Third too.`).bullets).toEqual([
+      'First done.',
+      'Orbit mock. Second pass is building.',
+      'Third too.'
+    ]);
+    const capped = (words: number) =>
+      formatReviewOutcome(`- ${'word '.repeat(words)}${link} and more`, null, {
+        maxBulletChars: 40
+      })
+        .bulletRuns[0].map((r) => r.text)
+        .join('');
+    expect(capped(7)).not.toContain('](artifact');
+    expect(capped(1)).toContain(link);
+  });
+
+  test('a ref resolves to the newest match in the thread, an id to that artifact', () => {
+    const make = (id: string, ref: string, created_at: string) =>
+      ({ id, task_id: ID, metadata: { ref }, created_at }) as unknown as OrchArtifact;
+    const old = make('oart_old', 'board', '2026-12-23T11:00:00Z');
+    const latest = make('oart_new', 'board', '2026-12-23T12:00:00Z');
+    const elsewhere = make('oart_far', 'spec', '2026-12-23T12:00:00Z');
+    const byId = { oart_far: elsewhere };
+
+    expect(resolveArtifactLink('board', byId, [old, latest])).toBe(latest);
+    expect(resolveArtifactLink('spec', byId, [old, latest])).toBeNull();
+    expect(resolveArtifactLink('oart_far', byId, [])).toBe(elsewhere);
+    expect(resolveArtifactLink('oart_gone', byId, [old])).toBeNull();
   });
 });

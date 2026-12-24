@@ -39,14 +39,19 @@ export function isStatusRef(ref: string): boolean {
   return isThreadRef(ref) || LINEAR_REF_RE.test(ref);
 }
 
-/** `[Name](status:ref)`: group 1 is the name, group 2 the ref. */
-export const STATUS_LINK_RE = /\[((?:\\.|[^\[\]\\\n]|\[[^\[\]\n]*\])*)\]\(\s*status:([^()\n]*)\)/g;
+const ARTIFACT_TARGET_RE = /^(?:oart_[A-Za-z0-9_-]+|[a-z0-9][a-z0-9-]{0,39})$/;
+
+export function isArtifactTarget(target: string): boolean {
+  return ARTIFACT_TARGET_RE.test(target);
+}
+
+export const STATUS_LINK_RE =
+  /\[(?<name>(?:\\.|[^\[\]\\\n]|\[[^\[\]\n]*\])*)\]\(\s*(?<scheme>status|artifact):(?<target>[^()\n]*)\)/g;
 
 /** A full thread id in prose, not one that is part of a path, URL, file name or code. */
 export const BARE_THREAD_ID_RE =
   /(?<![\p{L}\p{N}_#\\.=\/:@`-])otask_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![\p{L}\p{N}_=\/`]|-[\p{L}\p{N}]|\.[\p{L}\p{N}])/gu;
 
-/** Every mention of a thread or issue: a status link or a bare thread id. */
 export const STATUS_TOKEN_RE = new RegExp(`${STATUS_LINK_RE.source}|${BARE_THREAD_ID_RE.source}`, 'gu');
 
 /** `status_get` escapes these in the links it hands out, because titles may contain brackets. */

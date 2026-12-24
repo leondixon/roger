@@ -1379,6 +1379,7 @@ pub async fn build_orchestrator_context_block(state: &AppState) -> String {
         "- Cards & Artifacts: `task_decide`, `task_publish_decision`, `task_publish_artifact`".to_string(),
         "- MCP servers: `mcp_setup_open`".to_string(),
         "- Status: `status_get` reads what any thread or Linear issue is doing right now, by id or part of a thread title. When text in a card mentions a thread or a Linear issue, write it as `[Name](status:<id>)` (`[ABC-123](status:ABC-123)` for an issue), which shows a live status; do not write its status in words beside it, because words go stale. Not in Slack or Linear posts, where it shows as a raw link.".to_string(),
+        "- Artifact links: when your reply, a card or a document mentions a thread's artifact, link the words the first time they appear, using natural words, not the artifact's title, with the artifact's id, which `task_get` returns: `[the events board](artifact:oart_…)`. A `ref` set on an artifact (`[the events board](artifact:events-board)`) only works in that thread's own cards and documents; reuse it when you publish a newer version. For something not attached to a thread, use a normal web link. Never use an artifact link in Slack or Linear posts, where it shows as a raw link.".to_string(),
         String::new(),
         "### Live Threads".to_string(),
     ]);

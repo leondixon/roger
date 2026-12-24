@@ -102,6 +102,16 @@ export function sortArtifactsNewestFirst(artifacts: readonly OrchArtifact[]): Or
   return out;
 }
 
+export function resolveArtifactLink(
+  target: string,
+  artifactById: Record<string, OrchArtifact>,
+  threadArtifacts: readonly OrchArtifact[]
+): OrchArtifact | null {
+  if (target.startsWith('oart_')) return artifactById[target] ?? null;
+  const named = threadArtifacts.filter((artifact) => artifact.metadata?.ref === target);
+  return sortArtifactsNewestFirst(named)[0] ?? null;
+}
+
 export interface ArtifactVersionGroup {
   /** Logical identity shared by every revision. */
   key: string;

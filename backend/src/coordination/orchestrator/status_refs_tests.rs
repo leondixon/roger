@@ -590,3 +590,303 @@ async fn deleting_a_thread_tells_the_ui() {
     })
     .await
 }
+
+async fn worker_call(f: &Fixture, name: &str, args: Value) -> Result<Value, String> {
+    call_tool(f, "task-worker", None, name, args).await
+}
+
+fn saved(f: &Fixture, task_id: &str) -> (Value, usize, usize) {
+    let decisions = store::list_decisions(&f.state.db, Some(task_id)).unwrap();
+    let artifacts = store::list_artifacts(&f.state.db, Some(task_id)).unwrap();
+    (
+        serde_json::to_value(f.get(task_id)).unwrap(),
+        decisions.len(),
+        artifacts.len(),
+    )
+}
+
+#[tokio::test]
+async fn artifact_links_open_a_ref_from_the_call_or_the_thread_or_an_artifact_id() {
+    within_deadline(async {
+        let f = fixture().await;
+        let task = f.bare_thread("writer", None);
+        let other = f.bare_thread("other", None);
+        let elsewhere = worker_call(
+            &f,
+            "task_publish_artifact",
+            json!({ "task_id": other.id, "kind": "doc", "title": "Elsewhere" }),
+        )
+        .await
+        .unwrap();
+
+        let decided = worker_call(
+            &f,
+            "task_request_decision",
+            json!({
+                "task_id": task.id,
+                "kind": "plan",
+                "summary": "See [the events board](artifact:events-board).",
+                "artifacts": [
+                    { "kind": "spec", "title": "Plan", "ref": "plan",
+                      "content": "[board](artifact:events-board) and [me](artifact:plan)" },
+                    { "kind": "design", "title": "Events board", "ref": "events-board",
+                      "metadata": { "variant": "a" } },
+                    { "kind": "doc", "title": "By hand", "metadata": { "ref": "0-by-hand" } },
+                    { "kind": "doc", "title": "Both", "ref": "given",
+                      "metadata": { "ref": "Ignored!" } }
+                ]
+            }),
+        )
+        .await
+        .unwrap();
+        let refs: Vec<&Value> = decided["artifacts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| &a["metadata"]["ref"])
+            .collect();
+        assert_eq!(refs, ["plan", "events-board", "0-by-hand", "given"]);
+        assert_eq!(decided["artifacts"][1]["metadata"]["variant"], "a");
+
+        let link = format!(
+            "[the board](artifact:events-board), [the other doc](artifact:{})",
+            elsewhere["id"].as_str().unwrap()
+        );
+        for (role, tool) in [
+            ("task-worker", "task_publish_artifact"),
+            ("orchestrator", "task_publish_artifact"),
+        ] {
+            let args = json!({ "task_id": task.id, "kind": "doc", "title": "Notes", "content": link });
+            call_tool(&f, role, None, tool, args).await.unwrap();
+        }
+        worker_call(
+            &f,
+            "task_publish_artifact",
+            json!({ "task_id": task.id, "kind": "doc", "title": "Self", "ref": "self",
+                    "content": "[this](artifact:self)" }),
+        )
+        .await
+        .unwrap();
+
+        let code = "`[x](artifact:nope)` and ``a ` [x](artifact:nope)``\n\n\
+                    ```md\n[x](artifact:nope)\n```\n\n~~~\n[x](artifact:nope)\n~~~\n";
+        worker_call(
+            &f,
+            "task_publish_artifact",
+            json!({ "task_id": task.id, "kind": "spec", "title": "Code", "content": code }),
+        )
+        .await
+        .unwrap();
+        worker_call(
+            &f,
+            "task_publish_artifact",
+            json!({ "task_id": task.id, "kind": "script", "title": "Script",
+                    "content": "# [x](artifact:nope)" }),
+        )
+        .await
+        .unwrap();
+
+        let done = worker_call(
+            &f,
+            "task_complete",
+            json!({ "task_id": task.id, "summary": link }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(done["task"]["latest_summary"], link);
+    })
+    .await
+}
+
+#[tokio::test]
+async fn an_artifact_link_to_nothing_is_refused_before_anything_is_saved() {
+    within_deadline(async {
+        let f = fixture().await;
+        let task = f.bare_thread("writer", None);
+        let bare = worker_call(
+            &f,
+            "task_request_decision",
+            json!({ "task_id": task.id, "question": "[x](artifact:nope)?" }),
+        )
+        .await
+        .unwrap_err();
+        assert!(bare.contains("no artifact refs yet"), "{bare}");
+
+        let existing = worker_call(
+            &f,
+            "task_publish_artifact",
+            json!({ "task_id": task.id, "kind": "doc", "title": "Old", "ref": "old",
+                    "content": "Fine" }),
+        )
+        .await
+        .unwrap();
+        let before = saved(&f, &task.id);
+
+        let bad = "[a](artifact:nope) [b](artifact:oart_missing)";
+        let fine_artifact = json!({ "kind": "design", "title": "Board", "ref": "board" });
+        let mut refused = vec![
+            (
+                "task_request_decision",
+                json!({ "task_id": task.id, "kind": "plan", "work_key": "ABC-1",
+                        "summary": bad, "artifacts": [fine_artifact] }),
+            ),
+            (
+                "task_publish_artifact",
+                json!({ "task_id": task.id, "kind": "doc", "title": "New", "content": bad }),
+            ),
+            (
+                "task_publish_artifact",
+                json!({ "task_id": task.id, "artifact_id": existing["id"], "kind": "doc",
+                        "title": "Old", "content": bad }),
+            ),
+            (
+                "task_complete",
+                json!({ "task_id": task.id, "summary": bad, "artifacts": [fine_artifact] }),
+            ),
+            (
+                "task_complete",
+                json!({ "task_id": task.id, "summary": "Done", "suggested_actions":
+                        [{ "label": bad, "prompt": "Do it", "kind": "run" }] }),
+            ),
+            (
+                "task_request_decision",
+                json!({ "task_id": task.id, "kind": "results", "summary": bad }),
+            ),
+        ];
+        for kind in ["spec", "Doc", " DOC ", "mermaid"] {
+            refused.push((
+                "task_complete",
+                json!({ "task_id": task.id, "summary": "Done", "artifacts":
+                        [fine_artifact, { "kind": kind, "title": "Report",
+                                          "content": format!("# Report\n\n{bad}") }] }),
+            ));
+        }
+        for (tool, args) in refused {
+            let error = worker_call(&f, tool, args.clone()).await.unwrap_err();
+            assert!(
+                error.contains("artifact:nope, artifact:oart_missing") && error.contains("old"),
+                "{args}: {error}"
+            );
+            assert_eq!(saved(&f, &task.id), before, "{args}");
+        }
+        let published = call_tool(
+            &f,
+            "orchestrator",
+            None,
+            "task_publish_decision",
+            json!({ "task_id": task.id, "question": bad }),
+        )
+        .await
+        .unwrap_err();
+        assert!(published.contains("Valid refs: old."), "{published}");
+        assert_eq!(saved(&f, &task.id), before);
+        store::check_work_key_free(&f.state.db, "ABC-1", None).unwrap();
+    })
+    .await
+}
+
+#[tokio::test]
+async fn artifact_refs_must_be_well_formed_and_unique_within_a_call() {
+    within_deadline(async {
+        let f = fixture().await;
+        let task = f.bare_thread("writer", None);
+        let before = saved(&f, &task.id);
+        let long = "a".repeat(41);
+        for bad in [
+            json!(""),
+            json!("-a"),
+            json!("Board"),
+            json!("a_b"),
+            json!("a b"),
+            json!("é"),
+            json!(long),
+            json!(7),
+        ] {
+            for (tool, args) in [
+                (
+                    "task_publish_artifact",
+                    json!({ "task_id": task.id, "kind": "doc", "title": "T", "ref": bad }),
+                ),
+                (
+                    "task_publish_artifact",
+                    json!({ "task_id": task.id, "kind": "doc", "title": "T",
+                            "metadata": { "ref": bad } }),
+                ),
+                (
+                    "task_complete",
+                    json!({ "task_id": task.id,
+                            "artifacts": [{ "kind": "doc", "title": "T", "ref": bad }] }),
+                ),
+            ] {
+                let error = worker_call(&f, tool, args).await.unwrap_err();
+                assert!(error.starts_with("Invalid artifact ref"), "{bad}: {error}");
+            }
+        }
+        for tool in ["task_request_decision", "task_complete"] {
+            let error = worker_call(
+                &f,
+                tool,
+                json!({ "task_id": task.id, "question": "Which?", "artifacts": [
+                    { "kind": "doc", "title": "A", "ref": "same" },
+                    { "kind": "doc", "title": "B", "metadata": { "ref": "same" } }
+                ] }),
+            )
+            .await
+            .unwrap_err();
+            assert!(error.contains("the ref 'same'"), "{error}");
+        }
+        assert_eq!(saved(&f, &task.id), before);
+
+        let longest = "a".repeat(40);
+        worker_call(
+            &f,
+            "task_publish_artifact",
+            json!({ "task_id": task.id, "kind": "doc", "title": "T", "ref": longest }),
+        )
+        .await
+        .unwrap();
+    })
+    .await
+}
+
+#[tokio::test]
+async fn revising_an_artifact_keeps_its_ref() {
+    within_deadline(async {
+        let f = fixture().await;
+        let task = f.bare_thread("writer", None);
+        let first = worker_call(
+            &f,
+            "task_publish_artifact",
+            json!({ "task_id": task.id, "kind": "doc", "title": "T", "ref": "notes",
+                    "metadata": { "variant": "a" } }),
+        )
+        .await
+        .unwrap();
+        let revise = |extra: Value| {
+            let mut args = json!({
+                "task_id": task.id, "artifact_id": first["id"], "kind": "doc", "title": "T",
+                "content": "[me](artifact:notes)"
+            });
+            args.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            worker_call(&f, "task_publish_artifact", args)
+        };
+
+        let plain = revise(json!({})).await.unwrap();
+        assert_eq!(plain["metadata"], json!({ "variant": "a", "ref": "notes" }));
+        let replaced = revise(json!({ "metadata": { "variant": "b" } }))
+            .await
+            .unwrap();
+        assert_eq!(replaced["metadata"], json!({ "variant": "b", "ref": "notes" }));
+        let renamed = revise(json!({ "ref": "report", "content": "[me](artifact:report)" }))
+            .await
+            .unwrap();
+        assert_eq!(renamed["metadata"], json!({ "variant": "b", "ref": "report" }));
+        let both = revise(json!({ "ref": "final", "metadata": {}, "content": "Done" }))
+            .await
+            .unwrap();
+        assert_eq!(both["metadata"], json!({ "ref": "final" }));
+    })
+    .await
+}

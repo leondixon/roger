@@ -20,8 +20,9 @@ use crate::coordination::orchestrator::store::{
     UpdateOrchArtifactParams, UpdateOrchTaskParams,
 };
 use crate::coordination::orchestrator::types::{
-    normalize_decision_kind, OrchArtifact, OrchDecisionOption, OrchDecisionQuestion, OrchEvent,
-    ConflictResolution, OrchSuggestedAction, OrchTask, OrchTaskStatus,
+    coerce_markdown_mermaid_kind, normalize_artifact_kind, normalize_decision_kind, OrchArtifact,
+    OrchDecisionOption, OrchDecisionQuestion, OrchEvent, ConflictResolution, OrchSuggestedAction,
+    OrchTask, OrchTaskStatus,
 };
 use crate::db::Database;
 use crate::http::{AppState, AuthContext};
@@ -40,6 +41,7 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::collections::HashSet;
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,6 +53,15 @@ pub enum OrchestratorRole {
 #[derive(Debug, Deserialize, Default)]
 pub struct OrchestratorMcpQuery {
     pub role: Option<String>,
+}
+
+const ARTIFACT_LINK_HELP: &str = "Link the words that mention an attached artifact as `[the events board](artifact:<ref>)`.";
+
+fn ref_schema() -> Value {
+    json!({
+        "type": "string",
+        "description": "Short name for linking this artifact from card text, e.g. `events-board` for `[the events board](artifact:events-board)`. 1 to 40 lowercase letters, digits or hyphens, starting with a letter or digit. Reuse it for a newer version."
+    })
 }
 
 fn artifact_schema() -> Value {
@@ -67,7 +78,8 @@ fn artifact_schema() -> Value {
                 "title": { "type": "string" },
                 "path": { "type": "string" },
                 "content": { "type": "string" },
-                "metadata": { "type": "object" }
+                "metadata": { "type": "object" },
+                "ref": ref_schema()
             },
             "required": ["kind", "title"],
             "additionalProperties": false
@@ -374,8 +386,8 @@ pub fn orchestrator_tools() -> Vec<ToolDef> {
                         "description": "'plan' for a Stacked Plan Card (sub-decisions -> Confirm Plan -> auto-worktree build), or 'decision' (default) for a standalone mid-flight trade-off."
                     },
                     "title": { "type": "string" },
-                    "question": { "type": "string" },
-                    "summary": { "type": "string" },
+                    "question": { "type": "string", "description": ARTIFACT_LINK_HELP },
+                    "summary": { "type": "string", "description": ARTIFACT_LINK_HELP },
                     "options": decision_options_schema(),
                     "questions": decision_questions_schema(),
                     "artifacts": artifact_schema()
@@ -401,7 +413,8 @@ pub fn orchestrator_tools() -> Vec<ToolDef> {
                     "path": { "type": "string" },
                     "content": { "type": "string" },
                     "summary": { "type": "string", "description": "Optional short summary when updating an existing artifact revision." },
-                    "metadata": { "type": "object" }
+                    "metadata": { "type": "object" },
+                    "ref": ref_schema()
                 },
                 "required": ["task_id", "kind", "title"],
                 "additionalProperties": false
@@ -571,8 +584,8 @@ pub fn task_worker_tools() -> Vec<ToolDef> {
                         "description": "'plan' for a Stacked Plan Card (sub-decisions -> Confirm Plan -> auto-worktree build), 'decision' (default) for a standalone mid-flight trade-off, or 'results' to present this thread's sub-threads: summary compares them, and each option has the sub-thread's task_id as id and a one-line verdict as description."
                     },
                     "title": { "type": "string" },
-                    "question": { "type": "string" },
-                    "summary": { "type": "string" },
+                    "question": { "type": "string", "description": ARTIFACT_LINK_HELP },
+                    "summary": { "type": "string", "description": ARTIFACT_LINK_HELP },
                     "options": decision_options_schema(),
                     "questions": decision_questions_schema(),
                     "artifacts": artifact_schema(),
@@ -598,7 +611,8 @@ pub fn task_worker_tools() -> Vec<ToolDef> {
                     "path": { "type": "string" },
                     "content": { "type": "string" },
                     "summary": { "type": "string", "description": "Optional short summary when updating an existing artifact revision." },
-                    "metadata": { "type": "object" }
+                    "metadata": { "type": "object" },
+                    "ref": ref_schema()
                 },
                 "required": ["kind", "title"],
                 "additionalProperties": false
@@ -613,7 +627,7 @@ pub fn task_worker_tools() -> Vec<ToolDef> {
                     "task_id": { "type": "string" },
                     "summary": {
                         "type": "string",
-                        "description": "Plain-English outcome note shown on the Review Card: 2–3 short bullet points or 1–2 crisp sentences covering what changed for the user and key verification results. Skip file paths, symbol names, and low-level code minutiae already shown in the Diff and Logs."
+                        "description": "Plain-English outcome note shown on the Review Card: 2–3 short bullet points or 1–2 crisp sentences covering what changed for the user and key verification results. Skip file paths, symbol names, and low-level code minutiae already shown in the Diff and Logs. Link the words that mention an attached artifact as `[the events board](artifact:<ref>)`."
                     },
                     "artifacts": artifact_schema(),
                     "suggested_actions": suggested_actions_schema()
@@ -756,6 +770,28 @@ struct ArtifactInput {
     content: Option<String>,
     #[serde(default)]
     metadata: Option<Value>,
+    #[serde(default, rename = "ref")]
+    reference: Option<Value>,
+}
+
+fn apply_artifact_ref(
+    reference: Option<Value>,
+    metadata: &mut Option<Value>,
+) -> Result<Option<String>, String> {
+    let Some(raw) = reference
+        .or_else(|| metadata.as_ref().and_then(|m| m.get("ref")).cloned())
+        .filter(|r| !r.is_null())
+    else {
+        return Ok(None);
+    };
+    let reference = status_refs::parse_artifact_ref(&raw)?;
+    match metadata {
+        Some(Value::Object(map)) => {
+            map.insert("ref".to_string(), raw);
+        }
+        _ => *metadata = Some(json!({ "ref": raw })),
+    }
+    Ok(Some(reference))
 }
 
 fn parse_artifacts_input(args: &Value) -> Result<Vec<ArtifactInput>, String> {
@@ -765,8 +801,19 @@ fn parse_artifacts_input(args: &Value) -> Result<Vec<ArtifactInput>, String> {
     if val.is_null() {
         return Ok(Vec::new());
     }
-    serde_json::from_value::<Vec<ArtifactInput>>(val.clone())
-        .map_err(|e| format!("Invalid 'artifacts' array: {e}"))
+    let mut inputs = serde_json::from_value::<Vec<ArtifactInput>>(val.clone())
+        .map_err(|e| format!("Invalid 'artifacts' array: {e}"))?;
+    let mut refs = HashSet::new();
+    for input in &mut inputs {
+        if let Some(reference) = apply_artifact_ref(input.reference.take(), &mut input.metadata)? {
+            if !refs.insert(reference.clone()) {
+                return Err(format!(
+                    "Two artifacts in this call have the ref '{reference}': give each its own"
+                ));
+            }
+        }
+    }
+    Ok(inputs)
 }
 
 fn parse_options_input(args: &Value) -> Result<Vec<OrchDecisionOption>, String> {
@@ -1108,8 +1155,15 @@ fn parse_suggested_actions_input(args: &Value) -> Result<Option<Vec<OrchSuggeste
         .map_err(|e| format!("Invalid 'suggested_actions' array: {e}"))
 }
 
-fn is_document(artifact: &OrchArtifact) -> bool {
-    matches!(artifact.kind.as_str(), "spec" | "doc")
+fn is_document(kind: &str) -> bool {
+    matches!(kind, "spec" | "doc")
+}
+
+fn stored_artifact_kind(kind: &str, content: Option<&str>) -> Result<String, String> {
+    Ok(coerce_markdown_mermaid_kind(
+        normalize_artifact_kind(kind)?,
+        content,
+    ))
 }
 
 fn list_arg<'a>(value: &'a Value, key: &str) -> &'a [Value] {
@@ -1132,10 +1186,36 @@ fn card_texts<'a>(args: &'a Value, artifacts: &'a [OrchArtifact]) -> Vec<&'a str
         .chain(
             artifacts
                 .iter()
-                .filter(|a| is_document(a))
+                .filter(|a| is_document(&a.kind))
                 .filter_map(|a| a.content.as_deref()),
         )
         .collect()
+}
+
+fn document_texts(args: &Value) -> Vec<&str> {
+    ["title", "summary", "content"]
+        .iter()
+        .filter_map(|key| args[*key].as_str())
+        .collect()
+}
+
+fn check_card_links(
+    db: &Database,
+    task_id: &str,
+    args: &Value,
+    inputs: &[ArtifactInput],
+) -> Result<(), String> {
+    let mut texts = card_texts(args, &[]);
+    for input in inputs {
+        if is_document(&stored_artifact_kind(&input.kind, input.content.as_deref())?) {
+            texts.extend(input.content.as_deref());
+        }
+    }
+    let refs: Vec<&str> = inputs
+        .iter()
+        .filter_map(|input| input.metadata.as_ref()?.get("ref")?.as_str())
+        .collect();
+    status_refs::check_artifact_links(db, task_id, &refs, &texts)
 }
 
 /// Warns rather than fails: the publish has happened, and a retry would publish it twice.
@@ -1222,14 +1302,10 @@ fn persist_inline_artifacts(
 
 fn published_artifact_output(state: &AppState, artifact: &OrchArtifact, args: &Value) -> ToolOutput {
     let output = ToolOutput::ok_json(artifact);
-    if !is_document(artifact) {
+    if !is_document(&artifact.kind) {
         return output;
     }
-    let texts: Vec<&str> = ["title", "summary", "content"]
-        .iter()
-        .filter_map(|key| args[*key].as_str())
-        .collect();
-    with_status_warnings(state, output, &texts)
+    with_status_warnings(state, output, &document_texts(args))
 }
 
 async fn execute_decision_request(state: &AppState, task_id: &str, args: &Value) -> ToolOutput {
@@ -1248,6 +1324,9 @@ async fn execute_decision_request(state: &AppState, task_id: &str, args: &Value)
         ));
     }
     if kind == "results" {
+        if let Err(e) = check_card_links(&state.db, &task.id, args, &[]) {
+            return ToolOutput::err(e);
+        }
         let output = into_output(present_results(state, &task, args).await);
         return with_status_warnings(state, output, &card_texts(args, &[]));
     }
@@ -1272,6 +1351,9 @@ async fn execute_decision_request(state: &AppState, task_id: &str, args: &Value)
         Ok(a) => a,
         Err(e) => return ToolOutput::err(e),
     };
+    if let Err(e) = check_card_links(&state.db, &task.id, args, &art_inputs) {
+        return ToolOutput::err(e);
+    }
     match parse_work_key_input(args) {
         Ok(Some(_)) if task.parent_task_id.is_some() => {
             return ToolOutput::err("A sub-thread can't take an issue. Its parent thread can.");
@@ -1839,21 +1921,59 @@ async fn execute_tool(
                 Ok(v) => v,
                 Err(e) => return ToolOutput::err(e),
             };
-            let metadata = args.get("metadata").cloned().filter(|v| v.is_object());
-            if let Some(artifact_id) = arg_str(&args, "artifact_id") {
-                let existing = match store::get_artifact(&state.db, &artifact_id) {
-                    Ok(Some(a)) => a,
-                    Ok(None) => {
-                        return ToolOutput::err(format!("Artifact '{artifact_id}' not found"));
+            let existing = match arg_str(&args, "artifact_id") {
+                Some(artifact_id) => {
+                    let existing = match store::get_artifact(&state.db, &artifact_id) {
+                        Ok(Some(a)) => a,
+                        Ok(None) => {
+                            return ToolOutput::err(format!("Artifact '{artifact_id}' not found"));
+                        }
+                        Err(e) => return ToolOutput::err(e),
+                    };
+                    if existing.task_id != task.id {
+                        return ToolOutput::err(format!(
+                            "Artifact '{artifact_id}' does not belong to task '{}'",
+                            task.id
+                        ));
                     }
-                    Err(e) => return ToolOutput::err(e),
-                };
-                if existing.task_id != task.id {
-                    return ToolOutput::err(format!(
-                        "Artifact '{artifact_id}' does not belong to task '{}'",
-                        task.id
-                    ));
+                    Some(existing)
                 }
+                None => None,
+            };
+            let new_ref = args.get("ref").filter(|v| !v.is_null()).cloned();
+            let mut metadata = args
+                .get("metadata")
+                .cloned()
+                .filter(|v| v.is_object())
+                .or_else(|| {
+                    existing
+                        .as_ref()
+                        .filter(|_| new_ref.is_some())
+                        .map(|a| a.metadata.clone())
+                });
+            let reference = match apply_artifact_ref(new_ref, &mut metadata) {
+                Ok(r) => r,
+                Err(e) => return ToolOutput::err(e),
+            };
+            let stored_kind = match existing.as_ref().map_or_else(
+                || stored_artifact_kind(&kind, args["content"].as_str()),
+                |a| Ok(a.kind.clone()),
+            ) {
+                Ok(k) => k,
+                Err(e) => return ToolOutput::err(e),
+            };
+            if is_document(&stored_kind) {
+                let refs: Vec<&str> = reference.as_deref().into_iter().collect();
+                if let Err(e) = status_refs::check_artifact_links(
+                    &state.db,
+                    &task.id,
+                    &refs,
+                    &document_texts(&args),
+                ) {
+                    return ToolOutput::err(e);
+                }
+            }
+            if let Some(artifact_id) = existing.map(|a| a.id) {
                 return match store::update_artifact(
                     &state.db,
                     &artifact_id,
@@ -1930,6 +2050,9 @@ async fn execute_tool(
                 Ok(a) => a,
                 Err(e) => return ToolOutput::err(e),
             };
+            if let Err(e) = check_card_links(&state.db, &task.id, &args, &art_inputs) {
+                return ToolOutput::err(e);
+            }
             let artifacts =
                 match persist_inline_artifacts(state, &task.id, &task.title, None, art_inputs) {
                     Ok(a) => a,

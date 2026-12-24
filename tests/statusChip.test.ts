@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { GlobalRegistrator } from '@happy-dom/global-registrator';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, setSystemTime, test } from 'bun:test';
-import type { LinearIssue, OrchDecision, OrchTask, StatusRefItem } from '../src/lib/types';
+import type { LinearIssue, OrchArtifact, OrchDecision, OrchTask, StatusRefItem } from '../src/lib/types';
 import { svelteClient } from './fixtures/svelteClient';
 
 const outdir = mkdtempSync(join(tmpdir(), 'status-refs-'));
@@ -83,6 +83,7 @@ beforeEach(() => {
   fx.statusRefStore.items = {};
   fx.orchestratorStore.tasks = [];
   fx.orchestratorStore.decisions = [];
+  fx.orchestratorStore.artifacts = [];
   fx.orchestratorStore.loaded = true;
   fx.orchestratorStore.modalTarget = null;
   fx.store.workspaceView = 'orchestrator';
@@ -501,7 +502,7 @@ describe('chips in rendered Markdown', () => {
   test('follow the HTML as it is replaced, without doubling or leaking', async () => {
     fx.orchestratorStore.tasks = [thread()];
     const el = container(`Waits for [Orbit](status:${ID}) and ENG-6.`);
-    const release = fx.statusChips(el);
+    const release = fx.statusChips(() => null)(el);
     await settle();
 
     expect(el.querySelectorAll('[data-status]')).toHaveLength(2);
@@ -533,8 +534,8 @@ describe('chips in rendered Markdown', () => {
   test('release puts the placeholders back', async () => {
     const el = container('See ENG-8');
     const before = el.querySelector('.status-ref')!.innerHTML;
-    const release = fx.statusChips(el);
-    const second = fx.statusChips(el);
+    const release = fx.statusChips(() => null)(el);
+    const second = fx.statusChips(() => null)(el);
     await settle();
     expect(el.querySelectorAll('a')).toHaveLength(1);
 
@@ -588,5 +589,221 @@ describe('plain card text', () => {
     option.querySelector<HTMLElement>('[data-status]')!.click();
     await settle();
     expect(option.getAttribute('aria-checked')).toBe('true');
+  });
+});
+
+function artifact(patch: Partial<OrchArtifact> = {}): OrchArtifact {
+  return {
+    id: 'oart_board',
+    task_id: ID,
+    decision_id: null,
+    kind: 'mockup',
+    title: 'Proposed refund events',
+    path: null,
+    content: null,
+    metadata: { ref: 'board' },
+    created_at: '2026-12-23T11:00:00Z',
+    ...patch
+  };
+}
+
+const OTHER = 'otask_other';
+const links = (root: ParentNode) => [...root.querySelectorAll<HTMLElement>('.artifact-link')];
+
+function clicked(link: HTMLElement, activate = () => link.click()) {
+  fx.orchestratorStore.modalTarget = null;
+  activate();
+  return (fx.orchestratorStore.modalTarget as { artifactId?: string } | null)?.artifactId;
+}
+
+describe('artifact links', () => {
+  const message = (content: string, fileThreadId = ID) =>
+    render(fx.MessageMarkdown, { content, fileThreadId, messageId: 'm' });
+
+  test('open the newest artifact with that ref in this thread, and show only the words', async () => {
+    fx.orchestratorStore.artifacts = [
+      artifact({ id: 'oart_old', title: 'Old board' }),
+      artifact({ id: 'oart_new', title: 'New board', created_at: '2026-12-23T11:30:00Z' }),
+      artifact({ id: 'oart_elsewhere', task_id: OTHER, created_at: '2026-12-23T11:59:00Z' })
+    ];
+    const { target } = await message('Step 5 on [the **events** board](artifact:board) now works.');
+
+    const [link] = links(target);
+    expect(link.getAttribute('role')).toBe('button');
+    expect(link.tabIndex).toBe(0);
+    expect(link.title).toBe('Open New board');
+    expect(link.textContent).toBe('the events board');
+    expect(link.querySelector('svg')).not.toBeNull();
+    expect(target.textContent?.trim()).toBe('Step 5 on the events board now works.');
+    expect(target.innerHTML).not.toContain('artifact:');
+    expect(clicked(link)).toBe('oart_new');
+    const press = (key: string) => () => link.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }));
+    expect(clicked(link, press('Enter'))).toBe('oart_new');
+    expect(clicked(link, press(' '))).toBe('oart_new');
+    expect(clicked(link, press('Tab'))).toBeUndefined();
+  });
+
+  test('a ref waits as plain text for its artifact, and another thread does not supply it', async () => {
+    fx.orchestratorStore.artifacts = [artifact({ task_id: OTHER })];
+    const { target } = await message('See [the board](artifact:board).');
+    expect(links(target)).toHaveLength(0);
+    expect(target.textContent?.trim()).toBe('See the board.');
+
+    fx.orchestratorStore.artifacts = [...fx.orchestratorStore.artifacts, artifact({ id: 'oart_late' })];
+    await settle();
+    const [link] = links(target);
+    expect(clicked(link)).toBe('oart_late');
+    expect(target.textContent?.trim()).toBe('See the board.');
+
+    fx.orchestratorStore.artifacts = [
+      ...fx.orchestratorStore.artifacts,
+      artifact({ id: 'oart_unrelated', metadata: { ref: 'spec' } })
+    ];
+    await settle();
+    expect(links(target)[0]).toBe(link);
+  });
+
+  test('a full id works from any thread, and without one', async () => {
+    fx.orchestratorStore.artifacts = [artifact({ task_id: OTHER, metadata: {} })];
+    const { target } = await render(fx.MessageMarkdown, {
+      content: '[the board](artifact:oart_board), [a ref](artifact:board)',
+      messageId: 'm'
+    });
+
+    expect(links(target).map((link) => link.textContent)).toEqual(['the board']);
+    expect(clicked(links(target)[0])).toBe('oart_board');
+  });
+
+  test('are not controls inside another control, or in code', async () => {
+    fx.orchestratorStore.artifacts = [artifact()];
+    const el = document.body.appendChild(document.createElement('div'));
+    el.innerHTML = `<details><summary>${fx.renderMarkdown('[in summary](artifact:board)')}</summary></details>${fx.renderMarkdown('`[in code](artifact:board)`')}`;
+    const release = fx.statusChips(() => ID)(el);
+    await settle();
+
+    expect(links(el)).toHaveLength(0);
+    expect(el.querySelector('summary')!.textContent).toBe('in summary');
+    expect(el.querySelector('code')!.textContent).toBe('[in code](artifact:board)');
+    release();
+  });
+
+  test('keep a changed-text highlight, and release puts the placeholder back', async () => {
+    fx.orchestratorStore.artifacts = [artifact()];
+    const el = document.body.appendChild(document.createElement('div'));
+    el.innerHTML = fx.markChangedText(
+      fx.renderMarkdown('Follow [the old board](artifact:board) for every refund.'),
+      fx.renderMarkdown('Follow [the new board](artifact:board) for every refund.')
+    ).after;
+    const before = el.querySelector('.artifact-ref')!.innerHTML;
+    expect(before).toContain('<mark class="chg">');
+
+    const release = fx.statusChips(() => ID)(el);
+    await settle();
+    const host = el.querySelector('.artifact-ref')!;
+    expect(links(host)[0].textContent).toBe('the new board');
+    expect(host.classList.contains('status-ref-changed')).toBe(true);
+
+    release();
+    await settle();
+    expect(host.innerHTML).toBe(before);
+  });
+
+  test('a Decision Card links its question and shows plain words in an option', async () => {
+    fx.api.listOrchestratorDecisionChat = async () => ({ messages: [] });
+    const link = '[the board](artifact:board)';
+    fx.orchestratorStore.tasks = [thread()];
+    fx.orchestratorStore.artifacts = [artifact()];
+    fx.orchestratorStore.decisions = [
+      {
+        id: 'd1',
+        task_id: ID,
+        kind: 'decision',
+        title: 'Order',
+        summary: `Read ${link} first.`,
+        question: `Follow ${link}?`,
+        options: [{ id: 'yes', label: `Match ${link}`, description: `As ${link} shows` }],
+        status: 'pending',
+        created_at: '2026-12-23T12:00:00Z'
+      } as OrchDecision
+    ];
+    const { target } = await render(fx.Harness, {});
+
+    expect(links(target.querySelector('.card-question')!)).toHaveLength(1);
+    expect(links(target)).toHaveLength(2);
+    const option = target.querySelector<HTMLElement>('[role="radio"]')!;
+    expect(option.querySelector('button, a, [tabindex]')).toBeNull();
+    expect(option.textContent).toContain('Match the board');
+    expect(option.textContent).toContain('As the board shows');
+    expect(target.innerHTML).not.toContain('](artifact:');
+  });
+
+  test('a plan document links through the Decision Card', async () => {
+    fx.api.listOrchestratorDecisionChat = async () => ({ messages: [] });
+    fx.orchestratorStore.tasks = [thread()];
+    fx.orchestratorStore.artifacts = [
+      artifact(),
+      artifact({
+        id: 'oart_plan',
+        decision_id: 'd2',
+        kind: 'spec',
+        title: 'Plan',
+        metadata: {},
+        content: '## Approach\n\nBuild what [the board](artifact:board) shows.'
+      })
+    ];
+    fx.orchestratorStore.decisions = [
+      {
+        id: 'd2',
+        task_id: ID,
+        kind: 'plan',
+        title: 'Refunds',
+        summary: '',
+        question: '',
+        options: [],
+        status: 'pending',
+        created_at: '2026-12-23T12:00:00Z'
+      } as unknown as OrchDecision
+    ];
+    const { target } = await render(fx.Harness, {});
+
+    const [link] = links(target.querySelector('[data-plan-section]')!);
+    expect(clicked(link)).toBe('oart_board');
+  });
+
+  test('a Review Card links its body, including a bold run and a table', async () => {
+    fx.orchestratorStore.artifacts = [artifact()];
+    const summary = [
+      'Checked against [the board](artifact:board).',
+      '',
+      '- **[Bold board](artifact:board)** matches',
+      '',
+      '| Source |',
+      '| --- |',
+      '| [table board](artifact:board) |'
+    ].join('\n');
+    fx.orchestratorStore.tasks = [thread({ status: 'completed', latest_summary: summary })];
+    const { target } = await render(fx.ReviewCard, { task: fx.orchestratorStore.tasks[0] });
+
+    expect(links(target).map((link) => link.textContent)).toEqual([
+      'the board',
+      'Bold board',
+      'table board'
+    ]);
+  });
+
+  test('a Reply Card links by id', async () => {
+    fx.orchestratorStore.artifacts = [artifact()];
+    const { target } = await render(fx.ReplyCard, {
+      replyCard: {
+        id: 'r1',
+        turns: [{ id: 't1', promptText: '', replyContent: 'Open [the board](artifact:oart_board).' }],
+        attachedThreads: [],
+        latestMessageId: null,
+        model: null,
+        createdAt: '2026-12-23T12:00:00Z'
+      }
+    });
+
+    expect(clicked(links(target)[0])).toBe('oart_board');
   });
 });

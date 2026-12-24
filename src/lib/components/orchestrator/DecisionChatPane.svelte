@@ -76,6 +76,7 @@
   }: Props = $props();
 
   const fileThread = useFileThread();
+  const liveRefs = statusChips(fileThread);
   const STARTER_PROMPTS = [
     'Compare the main trade-offs between these options',
     'Verify the relevant details in the codebase read-only',
@@ -610,7 +611,7 @@
               {#if entry.html}
                 <!-- svelte-ignore a11y_click_events_have_key_events -->
                 <!-- svelte-ignore a11y_no_static_element_interactions -->
-                <div class="md-content dchat-md selectable" onclick={handleMarkdownClick} {@attach statusChips}>
+                <div class="md-content dchat-md selectable" onclick={handleMarkdownClick} {@attach liveRefs}>
                   {@html entry.html}
                 </div>
               {/if}
@@ -826,7 +827,7 @@
             {#if streamingHtml}
               <!-- svelte-ignore a11y_click_events_have_key_events -->
               <!-- svelte-ignore a11y_no_static_element_interactions -->
-              <div class="md-content dchat-md selectable" onclick={handleMarkdownClick} {@attach statusChips}>
+              <div class="md-content dchat-md selectable" onclick={handleMarkdownClick} {@attach liveRefs}>
                 {@html streamingHtml}
               </div>
             {:else}
