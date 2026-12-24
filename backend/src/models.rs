@@ -314,6 +314,8 @@ pub struct AppSettings {
     pub model_presets: Vec<ModelPreset>,
     #[serde(default = "default_true")]
     pub compute_caps_enabled: bool,
+    #[serde(default = "default_true")]
+    pub compute_auto_pause_enabled: bool,
     #[serde(default = "default_compute_max_cpu_pct")]
     pub compute_max_cpu_pct: u8,
     #[serde(default = "default_compute_max_gpu_pct")]
@@ -381,6 +383,8 @@ pub struct ComputeSnapshot {
     pub ram_total_gb: f32,
     pub active_tasks: usize,
     pub queued_tasks: usize,
+    #[serde(default)]
+    pub auto_paused_tasks: usize,
     pub max_cpu_pct: u8,
     pub max_gpu_pct: u8,
     pub max_ram_pct: u8,
@@ -445,6 +449,7 @@ impl Default for AppSettings {
             fallback_on_antigravity_limit: TierFallbackProfile::default(),
             model_presets: Vec::new(),
             compute_caps_enabled: true,
+            compute_auto_pause_enabled: true,
             compute_max_cpu_pct: default_compute_max_cpu_pct(),
             compute_max_gpu_pct: default_compute_max_gpu_pct(),
             compute_max_ram_pct: default_compute_max_ram_pct(),
@@ -503,6 +508,7 @@ pub struct PatchSettingsReq {
     pub fallback_on_antigravity_limit: Option<TierFallbackProfile>,
     pub model_presets: Option<Vec<ModelPreset>>,
     pub compute_caps_enabled: Option<bool>,
+    pub compute_auto_pause_enabled: Option<bool>,
     pub compute_max_cpu_pct: Option<u8>,
     pub compute_max_gpu_pct: Option<u8>,
     pub compute_max_ram_pct: Option<u8>,

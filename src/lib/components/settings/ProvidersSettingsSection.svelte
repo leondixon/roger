@@ -1172,6 +1172,23 @@
         </SettingRow>
 
         <SettingRow
+          label="Auto-pause running threads"
+          labelId="compute-auto-pause-enabled-label"
+          descriptionId="compute-auto-pause-enabled-desc"
+          description="Pause the newest running thread if CPU, GPU, or RAM stays over cap, and resume once headroom returns."
+        >
+          <Switch
+            id="compute-auto-pause-enabled"
+            labelledBy="compute-auto-pause-enabled-label"
+            describedBy="compute-auto-pause-enabled-desc"
+            checked={store.settings.compute_auto_pause_enabled ?? true}
+            disabled={!(store.settings.compute_caps_enabled ?? true)}
+            onChange={(checked) =>
+              void store.patchSettings({ compute_auto_pause_enabled: checked })}
+          />
+        </SettingRow>
+
+        <SettingRow
           label="CPU cap (%)"
           forId="compute-max-cpu"
           description="Pause spawning when CPU usage meets or exceeds this percentage (20–100)."

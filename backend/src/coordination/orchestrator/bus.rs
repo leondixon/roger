@@ -79,6 +79,7 @@ pub struct LiveTaskTranscript {
 pub enum TaskCancelReason {
     DevReload,
     Superseded,
+    ComputePause,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -87,6 +88,7 @@ pub enum FinishTaskOutcome {
     Normal,
     DevReload,
     Superseded,
+    ComputePaused,
 }
 
 struct ActiveTaskEntry {
@@ -98,6 +100,9 @@ struct ActiveTaskEntry {
     handed_back: bool,
     /// Dropped with the entry, which wakes the follow-up waiting to take over.
     released_tx: Option<oneshot::Sender<()>>,
+    started_at: Instant,
+    compute_pinned: bool,
+    compute_pause_reason: Option<String>,
 }
 
 impl ActiveTaskEntry {
@@ -108,6 +113,9 @@ impl ActiveTaskEntry {
             cancel_reason: None,
             handed_back: false,
             released_tx: None,
+            started_at: Instant::now(),
+            compute_pinned: false,
+            compute_pause_reason: None,
         }
     }
 }
@@ -352,6 +360,50 @@ impl OrchestratorCoordinator {
         ids
     }
 
+    pub async fn active_compute_pause_candidates(&self) -> Vec<(String, Instant)> {
+        let guard = self.active_tasks.lock().await;
+        let mut candidates: Vec<(String, Instant)> = guard
+            .iter()
+            .filter(|(_, entry)| {
+                !entry.handed_back && !entry.compute_pinned && entry.cancel_reason.is_none()
+            })
+            .map(|(task_id, entry)| (task_id.clone(), entry.started_at))
+            .collect();
+        candidates.sort_by(|a, b| b.1.cmp(&a.1));
+        candidates
+    }
+
+    pub async fn mark_task_compute_pinned(&self, task_id: &str) {
+        if let Some(entry) = self.active_tasks.lock().await.get_mut(task_id) {
+            entry.compute_pinned = true;
+        }
+    }
+
+    pub async fn pause_active_task_for_compute(&self, task_id: &str, reason: String) -> bool {
+        let mut guard = self.active_tasks.lock().await;
+        let Some(entry) = guard
+            .get_mut(task_id)
+            .filter(|e| !e.handed_back && !e.compute_pinned && e.cancel_reason.is_none())
+        else {
+            return false;
+        };
+        entry.cancel_reason = Some(TaskCancelReason::ComputePause);
+        entry.compute_pause_reason = Some(reason);
+        if let Some(cancel_tx) = entry.cancel_tx.take() {
+            let _ = cancel_tx.send(());
+        }
+        true
+    }
+
+    pub async fn compute_pause_reason(&self, task_id: &str, run_id: &str) -> Option<String> {
+        self.active_tasks
+            .lock()
+            .await
+            .get(task_id)
+            .filter(|e| e.run_id == run_id)
+            .and_then(|e| e.compute_pause_reason.clone())
+    }
+
     pub async fn has_active_tasks(&self) -> bool {
         !self.active_tasks.lock().await.is_empty()
     }
@@ -383,6 +435,7 @@ impl OrchestratorCoordinator {
             match entry.and_then(|e| e.cancel_reason) {
                 Some(TaskCancelReason::DevReload) => FinishTaskOutcome::DevReload,
                 Some(TaskCancelReason::Superseded) => FinishTaskOutcome::Superseded,
+                Some(TaskCancelReason::ComputePause) => FinishTaskOutcome::ComputePaused,
                 None => FinishTaskOutcome::Normal,
             }
         } else {

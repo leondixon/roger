@@ -11,6 +11,17 @@ const RESUME_HYSTERESIS_PCT: u8 = 10;
 const RESUME_STREAK_REQUIRED: u8 = 2;
 const SPAWN_COOLDOWN: Duration = Duration::from_secs(5);
 const STARVATION_RAM_SAFETY_CAP_PCT: f32 = 92.0;
+const AUTO_PAUSE_GRACE: Duration = Duration::from_secs(15);
+const AUTO_PAUSE_COOLDOWN: Duration = Duration::from_secs(30);
+const AUTO_RESUME_DWELL: Duration = Duration::from_secs(20);
+const POST_PAUSE_SPAWN_COOLDOWN: Duration = Duration::from_secs(10);
+const POST_PAUSE_RECOVERY_WINDOW: Duration = Duration::from_secs(300);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AutoPauseTrigger {
+    pub reason: String,
+    pub is_ram_safety_cap: bool,
+}
 
 #[derive(Default)]
 struct MetricHysteresis {
@@ -68,6 +79,9 @@ struct MonitorInner {
     gpu: MetricHysteresis,
     ram: MetricHysteresis,
     last_spawn_at: Option<Instant>,
+    over_cap_since: Option<Instant>,
+    ram_safety_over_since: Option<Instant>,
+    last_auto_pause_at: Option<Instant>,
     latest: Option<ComputeSnapshot>,
 }
 
@@ -78,6 +92,9 @@ impl MonitorInner {
             gpu: MetricHysteresis::default(),
             ram: MetricHysteresis::default(),
             last_spawn_at: None,
+            over_cap_since: None,
+            ram_safety_over_since: None,
+            last_auto_pause_at: None,
             latest: None,
         }
     }
@@ -153,6 +170,7 @@ impl MonitorInner {
         settings: &AppSettings,
         active_tasks: usize,
         queued_tasks: usize,
+        auto_paused_tasks: usize,
     ) -> ComputeSnapshot {
         let (throttled, throttle_reason) = self.snapshot_throttle_status(settings, active_tasks);
         let base = self.latest.as_ref();
@@ -165,6 +183,7 @@ impl MonitorInner {
             ram_total_gb: base.map(|s| s.ram_total_gb).unwrap_or(0.0),
             active_tasks,
             queued_tasks,
+            auto_paused_tasks,
             max_cpu_pct: settings.compute_max_cpu_pct,
             max_gpu_pct: settings.compute_max_gpu_pct,
             max_ram_pct: settings.compute_max_ram_pct,
@@ -217,9 +236,10 @@ impl ComputeMonitor {
         settings: &AppSettings,
         active_tasks: usize,
         queued_tasks: usize,
+        auto_paused_tasks: usize,
     ) -> ComputeSnapshot {
         let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        inner.build_snapshot(settings, active_tasks, queued_tasks)
+        inner.build_snapshot(settings, active_tasks, queued_tasks, auto_paused_tasks)
     }
 
     pub async fn sample_once(
@@ -227,6 +247,7 @@ impl ComputeMonitor {
         settings: &AppSettings,
         active_tasks: usize,
         queued_tasks: usize,
+        auto_paused_tasks: usize,
     ) -> ComputeSnapshot {
         let (gpu_pct, gpu_memory_used_mb) = sample_gpu().await;
         let (cpu_pct, ram_pct, ram_used_gb, ram_total_gb) = {
@@ -246,7 +267,7 @@ impl ComputeMonitor {
             (cpu, ram, used_gb, total_gb)
         };
 
-        self.ingest_sample(
+        self.ingest_sample_with_paused(
             cpu_pct,
             gpu_pct,
             gpu_memory_used_mb,
@@ -256,9 +277,11 @@ impl ComputeMonitor {
             settings,
             active_tasks,
             queued_tasks,
+            auto_paused_tasks,
         )
     }
 
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub fn ingest_sample(
         &self,
@@ -271,6 +294,64 @@ impl ComputeMonitor {
         settings: &AppSettings,
         active_tasks: usize,
         queued_tasks: usize,
+    ) -> ComputeSnapshot {
+        self.ingest_sample_with_paused(
+            cpu_pct,
+            gpu_pct,
+            gpu_memory_used_mb,
+            ram_pct,
+            ram_used_gb,
+            ram_total_gb,
+            settings,
+            active_tasks,
+            queued_tasks,
+            0,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn ingest_sample_with_paused(
+        &self,
+        cpu_pct: f32,
+        gpu_pct: Option<f32>,
+        gpu_memory_used_mb: Option<u64>,
+        ram_pct: f32,
+        ram_used_gb: f32,
+        ram_total_gb: f32,
+        settings: &AppSettings,
+        active_tasks: usize,
+        queued_tasks: usize,
+        auto_paused_tasks: usize,
+    ) -> ComputeSnapshot {
+        self.ingest_sample_at(
+            cpu_pct,
+            gpu_pct,
+            gpu_memory_used_mb,
+            ram_pct,
+            ram_used_gb,
+            ram_total_gb,
+            settings,
+            active_tasks,
+            queued_tasks,
+            auto_paused_tasks,
+            Instant::now(),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn ingest_sample_at(
+        &self,
+        cpu_pct: f32,
+        gpu_pct: Option<f32>,
+        gpu_memory_used_mb: Option<u64>,
+        ram_pct: f32,
+        ram_used_gb: f32,
+        ram_total_gb: f32,
+        settings: &AppSettings,
+        active_tasks: usize,
+        queued_tasks: usize,
+        auto_paused_tasks: usize,
+        now: Instant,
     ) -> ComputeSnapshot {
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let cpu_avg = inner.cpu.push(cpu_pct, settings.compute_max_cpu_pct);
@@ -286,6 +367,28 @@ impl ComputeMonitor {
             }
         };
 
+        if !settings.compute_caps_enabled
+            || !settings.compute_auto_pause_enabled
+            || active_tasks == 0
+        {
+            inner.over_cap_since = None;
+            inner.ram_safety_over_since = None;
+        } else {
+            let any_over_cap = ram_avg >= settings.compute_max_ram_pct as f32
+                || cpu_avg >= settings.compute_max_cpu_pct as f32
+                || gpu_avg.is_some_and(|g| g >= settings.compute_max_gpu_pct as f32);
+            if any_over_cap {
+                inner.over_cap_since.get_or_insert(now);
+            } else {
+                inner.over_cap_since = None;
+            }
+            if ram_avg >= STARVATION_RAM_SAFETY_CAP_PCT {
+                inner.ram_safety_over_since.get_or_insert(now);
+            } else {
+                inner.ram_safety_over_since = None;
+            }
+        }
+
         let (throttled, throttle_reason) = inner.snapshot_throttle_status(settings, active_tasks);
         let snapshot = ComputeSnapshot {
             cpu_pct: cpu_avg,
@@ -296,6 +399,7 @@ impl ComputeMonitor {
             ram_total_gb,
             active_tasks,
             queued_tasks,
+            auto_paused_tasks,
             max_cpu_pct: settings.compute_max_cpu_pct,
             max_gpu_pct: settings.compute_max_gpu_pct,
             max_ram_pct: settings.compute_max_ram_pct,
@@ -316,6 +420,16 @@ impl ComputeMonitor {
         active_tasks: usize,
         force_override: bool,
     ) -> Result<(), String> {
+        self.evaluate_admission_at(settings, active_tasks, force_override, Instant::now())
+    }
+
+    fn evaluate_admission_at(
+        &self,
+        settings: &AppSettings,
+        active_tasks: usize,
+        force_override: bool,
+        now: Instant,
+    ) -> Result<(), String> {
         if force_override {
             return Ok(());
         }
@@ -327,6 +441,12 @@ impl ComputeMonitor {
         }
 
         let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if inner
+            .last_auto_pause_at
+            .is_some_and(|t| now.saturating_duration_since(t) < AUTO_RESUME_DWELL)
+        {
+            return Err("Cooling after auto-pause (20s)".to_string());
+        }
         if active_tasks == 0 {
             let ram = inner.ram.average();
             if ram >= STARVATION_RAM_SAFETY_CAP_PCT {
@@ -344,8 +464,16 @@ impl ComputeMonitor {
             return Err(reason);
         }
         if let Some(last_spawn) = inner.last_spawn_at {
-            if last_spawn.elapsed() < SPAWN_COOLDOWN {
-                return Err("Spawn cooldown (5s)".to_string());
+            let cooldown = if inner
+                .last_auto_pause_at
+                .is_some_and(|t| now.saturating_duration_since(t) < POST_PAUSE_RECOVERY_WINDOW)
+            {
+                POST_PAUSE_SPAWN_COOLDOWN
+            } else {
+                SPAWN_COOLDOWN
+            };
+            if now.saturating_duration_since(last_spawn) < cooldown {
+                return Err(format!("Spawn cooldown ({}s)", cooldown.as_secs()));
             }
         }
         Ok(())
@@ -370,8 +498,107 @@ impl ComputeMonitor {
     }
 
     pub fn record_spawn(&self) {
+        self.record_spawn_at(Instant::now());
+    }
+
+    fn record_spawn_at(&self, now: Instant) {
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        inner.last_spawn_at = Some(Instant::now());
+        inner.last_spawn_at = Some(now);
+    }
+
+    pub fn is_metric_throttled(&self, settings: &AppSettings) -> bool {
+        if !settings.compute_caps_enabled {
+            return false;
+        }
+        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner.ram.average() >= STARVATION_RAM_SAFETY_CAP_PCT
+            || inner.metric_throttle_reason(settings).is_some()
+    }
+
+    pub fn evaluate_auto_pause(
+        &self,
+        settings: &AppSettings,
+        active_tasks: usize,
+    ) -> Option<AutoPauseTrigger> {
+        self.evaluate_auto_pause_at(settings, active_tasks, Instant::now())
+    }
+
+    fn evaluate_auto_pause_at(
+        &self,
+        settings: &AppSettings,
+        active_tasks: usize,
+        now: Instant,
+    ) -> Option<AutoPauseTrigger> {
+        if !settings.compute_caps_enabled
+            || !settings.compute_auto_pause_enabled
+            || active_tasks == 0
+        {
+            return None;
+        }
+        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if inner
+            .last_auto_pause_at
+            .is_some_and(|t| now.saturating_duration_since(t) < AUTO_PAUSE_COOLDOWN)
+        {
+            return None;
+        }
+        let ram_avg = inner.ram.average();
+        if ram_avg >= STARVATION_RAM_SAFETY_CAP_PCT
+            && inner
+                .ram_safety_over_since
+                .is_some_and(|t| now.saturating_duration_since(t) >= AUTO_PAUSE_GRACE)
+        {
+            return Some(AutoPauseTrigger {
+                reason: format!("RAM {ram_avg:.0}% >= 92% safety cap"),
+                is_ram_safety_cap: true,
+            });
+        }
+        if active_tasks <= 1 {
+            return None;
+        }
+        if inner
+            .over_cap_since
+            .is_some_and(|t| now.saturating_duration_since(t) >= AUTO_PAUSE_GRACE)
+        {
+            let cpu_avg = inner.cpu.average();
+            let reason = if ram_avg >= settings.compute_max_ram_pct as f32 {
+                Some(format!(
+                    "RAM {ram_avg:.0}% >= {}% cap",
+                    settings.compute_max_ram_pct
+                ))
+            } else if cpu_avg >= settings.compute_max_cpu_pct as f32 {
+                Some(format!(
+                    "CPU {cpu_avg:.0}% >= {}% cap",
+                    settings.compute_max_cpu_pct
+                ))
+            } else if !inner.gpu.window.is_empty()
+                && inner.gpu.average() >= settings.compute_max_gpu_pct as f32
+            {
+                Some(format!(
+                    "GPU {:.0}% >= {}% cap",
+                    inner.gpu.average(),
+                    settings.compute_max_gpu_pct
+                ))
+            } else {
+                None
+            };
+            return reason.map(|reason| AutoPauseTrigger {
+                reason,
+                is_ram_safety_cap: false,
+            });
+        }
+        None
+    }
+
+    pub fn record_auto_pause(&self) {
+        self.record_auto_pause_at(Instant::now());
+    }
+
+    fn record_auto_pause_at(&self, now: Instant) {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner.last_auto_pause_at = Some(now);
+        inner.over_cap_since = None;
+        inner.ram_safety_over_since = None;
     }
 
     pub fn notify_change(&self) {
@@ -504,6 +731,7 @@ mod tests {
     fn default_settings() -> AppSettings {
         AppSettings {
             compute_caps_enabled: true,
+            compute_auto_pause_enabled: true,
             compute_max_cpu_pct: 90,
             compute_max_gpu_pct: 85,
             compute_max_ram_pct: 85,
@@ -702,5 +930,347 @@ mod tests {
         monitor.ingest_sample(99.0, Some(99.0), None, 98.0, 31.3, 32.0, &settings, 4, 0);
         settings.compute_caps_enabled = false;
         assert!(monitor.evaluate_background_render(&settings).is_ok());
+    }
+
+    #[test]
+    fn auto_pause_ignores_short_spikes_even_with_rapid_samples() {
+        let monitor = ComputeMonitor::new();
+        let settings = default_settings();
+        let base = Instant::now();
+
+        for sec in 0..15 {
+            monitor.ingest_sample_at(
+                95.0,
+                None,
+                None,
+                40.0,
+                12.8,
+                32.0,
+                &settings,
+                2,
+                0,
+                0,
+                base + Duration::from_secs(sec),
+            );
+            assert_eq!(
+                monitor.evaluate_auto_pause_at(&settings, 2, base + Duration::from_secs(sec)),
+                None
+            );
+        }
+
+        monitor.ingest_sample_at(
+            95.0,
+            None,
+            None,
+            40.0,
+            12.8,
+            32.0,
+            &settings,
+            2,
+            0,
+            0,
+            base + Duration::from_secs(14),
+        );
+        assert_eq!(
+            monitor.evaluate_auto_pause_at(&settings, 2, base + Duration::from_secs(14)),
+            None
+        );
+
+        monitor.ingest_sample_at(
+            10.0,
+            None,
+            None,
+            40.0,
+            12.8,
+            32.0,
+            &settings,
+            2,
+            0,
+            0,
+            base + Duration::from_secs(14),
+        );
+        monitor.ingest_sample_at(
+            10.0,
+            None,
+            None,
+            40.0,
+            12.8,
+            32.0,
+            &settings,
+            2,
+            0,
+            0,
+            base + Duration::from_secs(15),
+        );
+        assert_eq!(
+            monitor.evaluate_auto_pause_at(&settings, 2, base + Duration::from_secs(20)),
+            None
+        );
+    }
+
+    #[test]
+    fn auto_pause_triggers_after_grace_in_metric_priority_order() {
+        let settings = default_settings();
+        let base = Instant::now();
+
+        let ram_monitor = ComputeMonitor::new();
+        ram_monitor.ingest_sample_at(95.0, Some(95.0), None, 88.0, 28.0, 32.0, &settings, 2, 0, 0, base);
+        assert_eq!(
+            ram_monitor.evaluate_auto_pause_at(&settings, 2, base + Duration::from_secs(15)),
+            Some(AutoPauseTrigger {
+                reason: "RAM 88% >= 85% cap".to_string(),
+                is_ram_safety_cap: false,
+            })
+        );
+
+        let cpu_monitor = ComputeMonitor::new();
+        cpu_monitor.ingest_sample_at(95.0, Some(95.0), None, 40.0, 12.8, 32.0, &settings, 3, 0, 0, base);
+        assert_eq!(
+            cpu_monitor.evaluate_auto_pause_at(&settings, 3, base + Duration::from_secs(15)),
+            Some(AutoPauseTrigger {
+                reason: "CPU 95% >= 90% cap".to_string(),
+                is_ram_safety_cap: false,
+            })
+        );
+
+        let gpu_monitor = ComputeMonitor::new();
+        gpu_monitor.ingest_sample_at(10.0, Some(90.0), Some(2048), 40.0, 12.8, 32.0, &settings, 2, 0, 0, base);
+        assert_eq!(
+            gpu_monitor.evaluate_auto_pause_at(&settings, 2, base + Duration::from_secs(15)),
+            Some(AutoPauseTrigger {
+                reason: "GPU 90% >= 85% cap".to_string(),
+                is_ram_safety_cap: false,
+            })
+        );
+    }
+
+    #[test]
+    fn auto_pause_enforces_30s_cooldown_after_record() {
+        let monitor = ComputeMonitor::new();
+        let settings = default_settings();
+        let base = Instant::now();
+
+        monitor.ingest_sample_at(95.0, None, None, 40.0, 12.8, 32.0, &settings, 2, 0, 0, base);
+        let t1 = base + Duration::from_secs(15);
+        assert!(monitor.evaluate_auto_pause_at(&settings, 2, t1).is_some());
+
+        monitor.record_auto_pause_at(t1);
+        monitor.ingest_sample_at(95.0, None, None, 40.0, 12.8, 32.0, &settings, 2, 0, 1, t1);
+        monitor.ingest_sample_at(
+            95.0,
+            None,
+            None,
+            40.0,
+            12.8,
+            32.0,
+            &settings,
+            2,
+            0,
+            1,
+            t1 + Duration::from_secs(20),
+        );
+        assert_eq!(
+            monitor.evaluate_auto_pause_at(&settings, 2, t1 + Duration::from_secs(29)),
+            None
+        );
+        assert!(monitor
+            .evaluate_auto_pause_at(&settings, 2, t1 + Duration::from_secs(30))
+            .is_some());
+    }
+
+    #[test]
+    fn auto_pause_minimum_floor_keeps_last_task_until_92_ram() {
+        let monitor = ComputeMonitor::new();
+        let settings = default_settings();
+        let base = Instant::now();
+
+        monitor.ingest_sample_at(99.0, Some(99.0), None, 89.0, 28.5, 32.0, &settings, 1, 0, 0, base);
+        assert_eq!(
+            monitor.evaluate_auto_pause_at(&settings, 1, base + Duration::from_secs(20)),
+            None
+        );
+
+        let ram_base = base + Duration::from_secs(25);
+        for i in 0..3 {
+            monitor.ingest_sample_at(
+                10.0,
+                None,
+                None,
+                95.0,
+                30.4,
+                32.0,
+                &settings,
+                1,
+                0,
+                0,
+                ram_base + Duration::from_secs(i),
+            );
+        }
+        assert_eq!(
+            monitor.evaluate_auto_pause_at(&settings, 1, ram_base + Duration::from_secs(14)),
+            None
+        );
+        assert_eq!(
+            monitor.evaluate_auto_pause_at(&settings, 1, ram_base + Duration::from_secs(15)),
+            Some(AutoPauseTrigger {
+                reason: "RAM 95% >= 92% safety cap".to_string(),
+                is_ram_safety_cap: true,
+            })
+        );
+    }
+
+    #[test]
+    fn auto_pause_disabled_and_caps_disabled_clear_timers() {
+        let base = Instant::now();
+        let settings = default_settings();
+
+        let monitor = ComputeMonitor::new();
+        monitor.ingest_sample_at(95.0, None, None, 95.0, 30.4, 32.0, &settings, 2, 0, 0, base);
+
+        let mut no_auto_pause = settings.clone();
+        no_auto_pause.compute_auto_pause_enabled = false;
+        assert_eq!(
+            monitor.evaluate_auto_pause_at(&no_auto_pause, 2, base + Duration::from_secs(20)),
+            None
+        );
+        monitor.ingest_sample_at(
+            95.0,
+            None,
+            None,
+            95.0,
+            30.4,
+            32.0,
+            &no_auto_pause,
+            2,
+            0,
+            0,
+            base + Duration::from_secs(20),
+        );
+        assert_eq!(
+            monitor.evaluate_auto_pause_at(&settings, 2, base + Duration::from_secs(21)),
+            None
+        );
+
+        monitor.ingest_sample_at(
+            95.0,
+            None,
+            None,
+            95.0,
+            30.4,
+            32.0,
+            &settings,
+            2,
+            0,
+            0,
+            base + Duration::from_secs(22),
+        );
+        let mut caps_off = settings.clone();
+        caps_off.compute_caps_enabled = false;
+        assert_eq!(
+            monitor.evaluate_auto_pause_at(&caps_off, 2, base + Duration::from_secs(40)),
+            None
+        );
+        monitor.ingest_sample_at(
+            95.0,
+            None,
+            None,
+            95.0,
+            30.4,
+            32.0,
+            &caps_off,
+            2,
+            0,
+            0,
+            base + Duration::from_secs(40),
+        );
+        assert_eq!(
+            monitor.evaluate_auto_pause_at(&settings, 2, base + Duration::from_secs(41)),
+            None
+        );
+    }
+
+    #[test]
+    fn admission_enforces_20s_resume_dwell_and_10s_post_pause_spawn_cooldown() {
+        let monitor = ComputeMonitor::new();
+        let settings = default_settings();
+        let base = Instant::now();
+
+        monitor.ingest_sample_at(10.0, None, None, 40.0, 12.8, 32.0, &settings, 1, 0, 0, base);
+        assert!(monitor.evaluate_admission_at(&settings, 0, false, base).is_ok());
+
+        monitor.record_auto_pause_at(base);
+        assert_eq!(
+            monitor.evaluate_admission_at(&settings, 0, false, base + Duration::from_secs(10)),
+            Err("Cooling after auto-pause (20s)".to_string())
+        );
+        assert_eq!(
+            monitor.evaluate_admission_at(&settings, 1, false, base + Duration::from_secs(19)),
+            Err("Cooling after auto-pause (20s)".to_string())
+        );
+        assert!(monitor
+            .evaluate_admission_at(&settings, 0, false, base + Duration::from_secs(20))
+            .is_ok());
+        assert!(monitor
+            .evaluate_admission_at(&settings, 1, false, base + Duration::from_secs(20))
+            .is_ok());
+
+        let spawn_at = base + Duration::from_secs(20);
+        monitor.record_spawn_at(spawn_at);
+        assert_eq!(
+            monitor.evaluate_admission_at(&settings, 1, false, spawn_at + Duration::from_secs(9)),
+            Err("Spawn cooldown (10s)".to_string())
+        );
+        assert!(monitor
+            .evaluate_admission_at(&settings, 1, false, spawn_at + Duration::from_secs(10))
+            .is_ok());
+
+        let after_window = base + Duration::from_secs(300);
+        monitor.record_spawn_at(after_window);
+        assert_eq!(
+            monitor.evaluate_admission_at(
+                &settings,
+                1,
+                false,
+                after_window + Duration::from_secs(4)
+            ),
+            Err("Spawn cooldown (5s)".to_string())
+        );
+        assert!(monitor
+            .evaluate_admission_at(
+                &settings,
+                1,
+                false,
+                after_window + Duration::from_secs(5)
+            )
+            .is_ok());
+    }
+
+    #[test]
+    fn is_metric_throttled_reflects_metrics_not_queue_pause_or_thread_cap() {
+        let mut settings = default_settings();
+
+        let idle_monitor = ComputeMonitor::new();
+        idle_monitor.ingest_sample(10.0, None, None, 40.0, 12.8, 32.0, &settings, 4, 1);
+        assert!(!idle_monitor.is_metric_throttled(&settings));
+
+        settings.compute_queue_paused = true;
+        assert!(!idle_monitor.is_metric_throttled(&settings));
+        settings.compute_queue_paused = false;
+
+        let ram_monitor = ComputeMonitor::new();
+        ram_monitor.ingest_sample(10.0, None, None, 86.0, 27.5, 32.0, &settings, 1, 0);
+        assert!(ram_monitor.is_metric_throttled(&settings));
+
+        let cpu_monitor = ComputeMonitor::new();
+        cpu_monitor.ingest_sample(92.0, None, None, 40.0, 12.8, 32.0, &settings, 1, 0);
+        assert!(cpu_monitor.is_metric_throttled(&settings));
+
+        let gpu_monitor = ComputeMonitor::new();
+        gpu_monitor.ingest_sample(10.0, Some(90.0), None, 40.0, 12.8, 32.0, &settings, 1, 0);
+        assert!(gpu_monitor.is_metric_throttled(&settings));
+
+        let mut caps_off = settings.clone();
+        caps_off.compute_caps_enabled = false;
+        assert!(!ram_monitor.is_metric_throttled(&caps_off));
     }
 }

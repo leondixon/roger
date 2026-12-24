@@ -9,7 +9,7 @@ use super::types::{OrchEvent, OrchTask, OrchTaskStatus};
 use crate::http::AppState;
 use crate::integrations::external::{ExternalIntegrations, LinearIssueScope, LinearUpdateReq};
 use crate::models::AppSettings;
-use crate::runtime::compute_monitor::evaluate_thread_cap;
+use crate::runtime::compute_monitor::{evaluate_thread_cap, AutoPauseTrigger};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
@@ -581,6 +581,69 @@ fn give_up_on_held(state: &AppState, task: &OrchTask, restart_resume: bool, erro
     }
 }
 
+pub(crate) async fn pause_running_task_for_compute_trigger(
+    state: &AppState,
+    trigger: &AutoPauseTrigger,
+) -> bool {
+    let active_tasks = state.orchestrator.active_task_count();
+    if active_tasks == 0 || (active_tasks == 1 && !trigger.is_ram_safety_cap) {
+        return false;
+    }
+    for (task_id, _) in state.orchestrator.active_compute_pause_candidates().await {
+        let Ok(Some(task)) = store::get_task(&state.db, &task_id) else {
+            continue;
+        };
+        if task.status != OrchTaskStatus::Running
+            || task.merge_in_progress
+            || state.orchestrator.is_merge_active(&task.id).await
+        {
+            continue;
+        }
+        if state
+            .orchestrator
+            .pause_active_task_for_compute(&task.id, trigger.reason.clone())
+            .await
+        {
+            state.compute.record_auto_pause();
+            state.compute.notify_change();
+            return true;
+        }
+    }
+    false
+}
+
+pub async fn maybe_auto_pause_running_task(state: &AppState) -> bool {
+    if state.orchestrator.in_startup_recovery() {
+        return false;
+    }
+    let settings = state.db.get_settings().unwrap_or_default();
+    let active_tasks = state.orchestrator.active_task_count();
+    let Some(trigger) = state.compute.evaluate_auto_pause(&settings, active_tasks) else {
+        return false;
+    };
+    pause_running_task_for_compute_trigger(state, &trigger).await
+}
+
+pub async fn refresh_compute_paused_reasons(state: &AppState, reason: &str) {
+    let Ok(queued) = store::list_compute_queued_tasks(&state.db) else {
+        return;
+    };
+    let formatted = format!("Paused for compute: {reason}");
+    for task in queued {
+        if task.compute_paused_at.is_none() {
+            continue;
+        }
+        if task.queue_reason.as_deref() != Some(formatted.as_str()) {
+            let _ = store::set_queue_reason(&state.db, &task.id, Some(&formatted));
+            if let Ok(Some(updated)) = store::get_task(&state.db, &task.id) {
+                state
+                    .orchestrator
+                    .publish_event(state, OrchEvent::TaskUpdated { task: updated });
+            }
+        }
+    }
+}
+
 pub async fn release_next_compute_queued(state: &AppState) -> bool {
     let _starts = state.orchestrator.lock_starts().await;
     let settings = state.db.get_settings().unwrap_or_default();
@@ -589,12 +652,15 @@ pub async fn release_next_compute_queued(state: &AppState) -> bool {
         Err(_) => return false,
     };
 
+    let mut compute_queued = Vec::new();
     let mut next_task = None;
     for task in queued {
         let waits_for_cap_only = !matches!(store::queued_start(&state.db, &task.id), Ok(None));
-        if !waits_for_cap_only && can_leave_queue(state, &task).await {
-            next_task = Some(task);
-            break;
+        if !waits_for_cap_only {
+            if next_task.is_none() && can_leave_queue(state, &task).await {
+                next_task = Some(task.clone());
+            }
+            compute_queued.push(task);
         }
     }
     let Some(task) = next_task else {
@@ -606,12 +672,22 @@ pub async fn release_next_compute_queued(state: &AppState) -> bool {
             .compute
             .evaluate_admission(&settings, state.orchestrator.active_task_count(), false)
     {
-        if task.queue_reason.as_deref() != Some(reason.as_str()) {
-            let _ = store::set_queue_reason(&state.db, &task.id, Some(&reason));
-            if let Ok(Some(updated)) = store::get_task(&state.db, &task.id) {
-                state
-                    .orchestrator
-                    .publish_event(state, OrchEvent::TaskUpdated { task: updated });
+        for queued_task in compute_queued {
+            if queued_task.id != task.id && queued_task.compute_paused_at.is_none() {
+                continue;
+            }
+            let formatted = if queued_task.compute_paused_at.is_some() {
+                format!("Paused for compute: {reason}")
+            } else {
+                reason.clone()
+            };
+            if queued_task.queue_reason.as_deref() != Some(formatted.as_str()) {
+                let _ = store::set_queue_reason(&state.db, &queued_task.id, Some(&formatted));
+                if let Ok(Some(updated)) = store::get_task(&state.db, &queued_task.id) {
+                    state
+                        .orchestrator
+                        .publish_event(state, OrchEvent::TaskUpdated { task: updated });
+                }
             }
         }
         return false;
@@ -648,9 +724,13 @@ pub async fn force_start_queued_task(state: &AppState, task_id: &str) -> Result<
         return Err(format!("Task '{task_id}' is already running"));
     }
 
+    let was_compute_paused = task.compute_paused_at.is_some();
     let restart_resume =
         store::queued_start(&state.db, &task.id)?.is_some_and(|s| s.restart_resume);
     start_held(state, &task, restart_resume).await?;
+    if was_compute_paused {
+        state.orchestrator.mark_task_compute_pinned(&task.id).await;
+    }
 
     state.compute.notify_change();
     store::get_task(&state.db, &task.id)?
@@ -1030,6 +1110,148 @@ mod tests {
         assert!(release_next_cap_queued(&f.state).await);
         assert_eq!(f.get(&second).status, OrchTaskStatus::Running);
         assert_eq!(f.get(&ticket).status, OrchTaskStatus::Queued);
+        f.stop_all().await;
+    }
+
+    async fn wait_for_queued(f: &Fixture, id: &str) -> OrchTask {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let task = f.get(id);
+            if task.status == OrchTaskStatus::Queued && !f.state.orchestrator.is_task_active(id).await {
+                return task;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "task {id} never transitioned to queued: {task:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn auto_pause_picks_newest_running_thread_and_requeues_for_compute() {
+        let f = Fixture::new(4);
+        let (first, second) = (f.thread(), f.thread());
+        assert_eq!(f.start(&first, Vec::new()).await.status, OrchTaskStatus::Running);
+        tokio::time::sleep(Duration::from_millis(15)).await;
+        assert_eq!(f.start(&second, Vec::new()).await.status, OrchTaskStatus::Running);
+
+        let trigger = AutoPauseTrigger {
+            reason: "CPU 95% > 80%".to_string(),
+            is_ram_safety_cap: false,
+        };
+        assert!(pause_running_task_for_compute_trigger(&f.state, &trigger).await);
+
+        let paused = wait_for_queued(&f, &second).await;
+        assert!(paused.compute_paused_at.is_some());
+        assert!(
+            paused
+                .queue_reason
+                .as_deref()
+                .is_some_and(|r| r.starts_with("Paused for compute:")),
+            "unexpected queue_reason: {:?}",
+            paused.queue_reason
+        );
+        assert!(store::held_prompt(&f.state.db, &second).unwrap().is_some());
+        assert_eq!(f.get(&first).status, OrchTaskStatus::Running);
+        f.stop_all().await;
+    }
+
+    #[tokio::test]
+    async fn auto_pause_keeps_last_thread_unless_ram_safety_cap() {
+        let f = Fixture::new(4);
+        let only = f.thread();
+        assert_eq!(f.start(&only, Vec::new()).await.status, OrchTaskStatus::Running);
+
+        let cpu_trigger = AutoPauseTrigger {
+            reason: "CPU 95% > 80%".to_string(),
+            is_ram_safety_cap: false,
+        };
+        assert!(!pause_running_task_for_compute_trigger(&f.state, &cpu_trigger).await);
+        assert_eq!(f.get(&only).status, OrchTaskStatus::Running);
+
+        let ram_trigger = AutoPauseTrigger {
+            reason: "RAM 96% > 92%".to_string(),
+            is_ram_safety_cap: true,
+        };
+        assert!(pause_running_task_for_compute_trigger(&f.state, &ram_trigger).await);
+        let paused = wait_for_queued(&f, &only).await;
+        assert!(paused.compute_paused_at.is_some());
+        f.stop_all().await;
+    }
+
+    #[tokio::test]
+    async fn auto_paused_thread_resumes_ahead_of_never_started_queued_thread_and_pins_on_force_start() {
+        let f = Fixture::new(4);
+        let (never_started, first, second) = (f.thread(), f.thread(), f.thread());
+        f.state
+            .db
+            .patch_settings(PatchSettingsReq {
+                compute_queue_paused: Some(true),
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(admit_or_queue_task(&f.state, &never_started, f.held_open(&never_started), false)
+            .await
+            .unwrap());
+        assert_eq!(f.get(&never_started).status, OrchTaskStatus::Queued);
+
+        assert_eq!(f.start(&first, Vec::new()).await.status, OrchTaskStatus::Running);
+        tokio::time::sleep(Duration::from_millis(15)).await;
+        assert_eq!(f.start(&second, Vec::new()).await.status, OrchTaskStatus::Running);
+
+        let trigger = AutoPauseTrigger {
+            reason: "CPU 95% > 80%".to_string(),
+            is_ram_safety_cap: false,
+        };
+        assert!(pause_running_task_for_compute_trigger(&f.state, &trigger).await);
+        wait_for_queued(&f, &second).await;
+
+        let settings = f
+            .state
+            .db
+            .patch_settings(PatchSettingsReq {
+                compute_queue_paused: Some(false),
+                ..Default::default()
+            })
+            .unwrap();
+        f.state
+            .compute
+            .ingest_sample(10.0, None, None, 20.0, 6.4, 32.0, &settings, 1, 2);
+
+        assert!(!release_next_compute_queued(&f.state).await);
+        assert_eq!(
+            f.get(&second).queue_reason.as_deref(),
+            Some("Paused for compute: Cooling after auto-pause (20s)")
+        );
+
+        f.state
+            .db
+            .patch_settings(PatchSettingsReq {
+                compute_caps_enabled: Some(false),
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(release_next_compute_queued(&f.state).await);
+        assert_eq!(f.get(&second).status, OrchTaskStatus::Running);
+        assert_eq!(f.get(&never_started).status, OrchTaskStatus::Queued);
+
+        f.state
+            .db
+            .patch_settings(PatchSettingsReq {
+                compute_caps_enabled: Some(true),
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(pause_running_task_for_compute_trigger(&f.state, &trigger).await);
+        wait_for_queued(&f, &second).await;
+
+        force_start_queued_task(&f.state, &second).await.unwrap();
+        assert_eq!(f.get(&second).status, OrchTaskStatus::Running);
+
+        assert!(pause_running_task_for_compute_trigger(&f.state, &trigger).await);
+        wait_for_queued(&f, &first).await;
+        assert_eq!(f.get(&second).status, OrchTaskStatus::Running);
         f.stop_all().await;
     }
 }

@@ -460,7 +460,13 @@ pub fn init_orchestrator_tables(conn: &Connection) -> Result<(), String> {
         .map_err(|e| format!("migrate orch_tasks.auto_resume_count: {e}"))?;
     }
 
-    for column in ["block_note", "held_prompt", "queue_reason", "queued_start"] {
+    for column in [
+        "block_note",
+        "held_prompt",
+        "queue_reason",
+        "queued_start",
+        "compute_paused_at",
+    ] {
         if !task_cols.iter().any(|c| c == column) {
             conn.execute(&format!("ALTER TABLE orch_tasks ADD COLUMN {column} TEXT"), [])
                 .map_err(|e| format!("migrate orch_tasks.{column}: {e}"))?;
@@ -654,6 +660,7 @@ fn row_to_task(r: &Row<'_>) -> rusqlite::Result<OrchTask> {
         })?,
         queue_reason: r.get(39)?,
         ticket_number: r.get(40)?,
+        compute_paused_at: r.get(41)?,
     })
 }
 
@@ -871,6 +878,7 @@ pub struct UpdateOrchTaskParams {
     pub merge_blocker: Option<Option<MergeBlockerInfo>>,
     /// Outer Option = whether to update; inner Option = Some(resolution) or None to clear.
     pub conflict_resolution: Option<Option<ConflictResolution>>,
+    pub compute_paused_at: Option<Option<String>>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -977,7 +985,8 @@ const TASK_COLS: &str = concat!("id, title, goal, status, project_id, branch, ba
            WHERE task_id = orch_tasks.id
            ORDER BY created_at, rowid) q),
     queue_reason,
-    ticket_number");
+    ticket_number,
+    compute_paused_at");
 
 /// An item stays held until its thread is merged, accepted, cancelled, or deleted.
 const ACTIVE_ASSIGNMENT: &str = "work_key IS NOT NULL AND status != 'cancelled' AND merged_at IS NULL AND acknowledged_at IS NULL";
@@ -1059,7 +1068,7 @@ pub fn set_queue_reason(db: &Database, task_id: &str, reason: Option<&str>) -> R
     let now = now_rfc3339();
     db.with_conn(|conn| {
         conn.execute(
-            "UPDATE orch_tasks SET queue_reason = ?1, updated_at = ?2, queued_start = CASE WHEN ?1 IS NULL THEN NULL ELSE queued_start END WHERE id = ?3",
+            "UPDATE orch_tasks SET queue_reason = ?1, updated_at = ?2, queued_start = CASE WHEN ?1 IS NULL THEN NULL ELSE queued_start END, compute_paused_at = CASE WHEN ?1 IS NULL THEN NULL ELSE compute_paused_at END WHERE id = ?3",
             params![cleaned, now, task_id],
         )
         .map_err(|e| e.to_string())?;
@@ -1121,7 +1130,7 @@ pub fn list_compute_queued_tasks(db: &Database) -> Result<Vec<OrchTask>, String>
     db.with_conn(|conn| {
         let mut stmt = conn
             .prepare(&format!(
-                "SELECT {TASK_COLS} FROM orch_tasks WHERE status = 'queued' AND queue_reason IS NOT NULL ORDER BY created_at ASC, rowid ASC"
+                "SELECT {TASK_COLS} FROM orch_tasks WHERE status = 'queued' AND queue_reason IS NOT NULL ORDER BY CASE WHEN compute_paused_at IS NOT NULL THEN 0 ELSE 1 END ASC, compute_paused_at ASC, created_at ASC, rowid ASC"
             ))
             .map_err(|e| e.to_string())?;
         let rows = stmt
@@ -1138,6 +1147,20 @@ pub fn count_compute_queued_tasks(db: &Database) -> usize {
         let count: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM orch_tasks WHERE status = 'queued' AND queue_reason IS NOT NULL",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        Ok(count.max(0) as usize)
+    })
+    .unwrap_or(0)
+}
+
+pub fn count_compute_paused_tasks(db: &Database) -> usize {
+    db.with_conn(|conn| {
+        let count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM orch_tasks WHERE status = 'queued' AND compute_paused_at IS NOT NULL",
                 [],
                 |r| r.get(0),
             )
@@ -1484,6 +1507,15 @@ pub fn update_task(
     if let Some(resolution) = patch.conflict_resolution {
         task.conflict_resolution = resolution;
     }
+    if let Some(compute_paused_at) = patch.compute_paused_at {
+        task.compute_paused_at = opt_trimmed(compute_paused_at.as_deref());
+    }
+    if matches!(
+        task.status,
+        OrchTaskStatus::Cancelled | OrchTaskStatus::Completed | OrchTaskStatus::Running | OrchTaskStatus::Failed
+    ) {
+        task.compute_paused_at = None;
+    }
     task.updated_at = now_rfc3339();
     let suggested_actions_json =
         serde_json::to_string(&task.suggested_actions).map_err(|e| e.to_string())?;
@@ -1493,7 +1525,7 @@ pub fn update_task(
     db.with_conn(|conn| {
         conn.execute(
             "UPDATE orch_tasks
-             SET status = ?1, agent_id = ?2, model = ?3, task_class = ?4, model_tier = ?5, latest_summary = ?6, current_activity = ?7, error = ?8, branch = ?9, base_branch = ?10, worktree_path = ?11, suggested_actions_json = ?12, merge_queued = ?13, merge_queued_strategy = ?14, merge_in_progress = ?15, merged_at = ?16, acknowledged_at = ?17, merge_push_error = ?18, updated_at = ?19, pre_merge_status = COALESCE(?21, pre_merge_status), auto_resumed_at = ?22, auto_resume_count = ?23, merge_blocker_json = ?24, conflict_resolution_json = ?25, preferred_agent_id = ?26, preferred_model = ?27, queued_start = CASE WHEN ?1 = 'cancelled' THEN NULL ELSE queued_start END
+             SET status = ?1, agent_id = ?2, model = ?3, task_class = ?4, model_tier = ?5, latest_summary = ?6, current_activity = ?7, error = ?8, branch = ?9, base_branch = ?10, worktree_path = ?11, suggested_actions_json = ?12, merge_queued = ?13, merge_queued_strategy = ?14, merge_in_progress = ?15, merged_at = ?16, acknowledged_at = ?17, merge_push_error = ?18, updated_at = ?19, pre_merge_status = COALESCE(?21, pre_merge_status), auto_resumed_at = ?22, auto_resume_count = ?23, merge_blocker_json = ?24, conflict_resolution_json = ?25, preferred_agent_id = ?26, preferred_model = ?27, queued_start = CASE WHEN ?1 = 'cancelled' THEN NULL ELSE queued_start END, compute_paused_at = ?28
              WHERE id = ?20",
             params![
                 task.status.as_str(),
@@ -1522,7 +1554,8 @@ pub fn update_task(
                 merge_blocker_json,
                 conflict_resolution_json,
                 task.preferred_agent_id,
-                task.preferred_model
+                task.preferred_model,
+                task.compute_paused_at
             ],
         )
         .map_err(|e| e.to_string())?;

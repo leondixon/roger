@@ -1820,6 +1820,9 @@ impl Database {
         if let Some(v) = req.compute_caps_enabled {
             s.compute_caps_enabled = v;
         }
+        if let Some(v) = req.compute_auto_pause_enabled {
+            s.compute_auto_pause_enabled = v;
+        }
         if let Some(v) = req.compute_max_cpu_pct {
             s.compute_max_cpu_pct = v.clamp(20, 100);
         }

@@ -437,7 +437,8 @@ class OrchestratorStore {
   pausedTasks = $derived(
     this.topLevelTasks.filter(
       (t) =>
-        (t.status === 'paused' || t.status === 'queued') &&
+        (t.status === 'paused' ||
+          (t.status === 'queued' && !t.queue_reason && !t.compute_paused_at)) &&
         !isWaitingOnSubthreads(t) &&
         !isThreadBlocked(t)
     )

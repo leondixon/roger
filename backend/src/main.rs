@@ -469,21 +469,42 @@ async fn serve(auth_token: Arc<String>) {
             let active_tasks = compute_state.orchestrator.active_task_count();
             let queued_tasks =
                 crate::coordination::orchestrator::store::count_compute_queued_tasks(&compute_state.db);
+            let auto_paused_tasks =
+                crate::coordination::orchestrator::store::count_compute_paused_tasks(&compute_state.db);
             let snap = compute_state
                 .compute
-                .sample_once(&settings, active_tasks, queued_tasks)
+                .sample_once(&settings, active_tasks, queued_tasks, auto_paused_tasks)
                 .await;
             let should_tick = !snap.throttled;
             let has_queued = snap.queued_tasks > 0;
+            let has_auto_paused = snap.auto_paused_tasks > 0;
+            let throttle_reason = snap.throttle_reason.clone();
+            let metric_throttled = compute_state.compute.is_metric_throttled(&settings);
             compute_state
                 .events
                 .publish(http::ws::ServerEvent::ComputeStatsUpdated(snap));
-            let released = has_queued
+            let paused_one =
+                crate::coordination::orchestrator::ticket_manager::maybe_auto_pause_running_task(
+                    &compute_state,
+                )
+                .await;
+            if !should_tick && !paused_one && has_auto_paused {
+                if let Some(reason) = throttle_reason.as_deref() {
+                    crate::coordination::orchestrator::ticket_manager::refresh_compute_paused_reasons(
+                        &compute_state,
+                        reason,
+                    )
+                    .await;
+                }
+            }
+            let released = !paused_one
+                && !metric_throttled
+                && has_queued
                 && crate::coordination::orchestrator::ticket_manager::release_next_cap_queued(
                     &compute_state,
                 )
                 .await;
-            if should_tick && !released {
+            if should_tick && !paused_one && !released {
                 if has_queued {
                     crate::coordination::orchestrator::ticket_manager::release_next_compute_queued(
                         &compute_state,

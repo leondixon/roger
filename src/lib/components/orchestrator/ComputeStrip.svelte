@@ -7,16 +7,20 @@
   let {
     snapshot,
     styleMode,
+    autoPauseEnabled = true,
     autopilot,
     onToggleQueuePaused,
+    onToggleAutoPause,
     onToggleAutopilot,
     onChangeStyle,
     onOpenSettings
   }: {
     snapshot: ComputeSnapshot | null;
     styleMode: PerformanceStripStyle;
+    autoPauseEnabled?: boolean;
     autopilot: boolean;
     onToggleQueuePaused: () => void;
+    onToggleAutoPause?: () => void;
     onToggleAutopilot: () => void;
     onChangeStyle: (style: PerformanceStripStyle) => void;
     onOpenSettings: () => void;
@@ -25,6 +29,7 @@
   const uid = $props.id();
   const popoverId = `${uid}-perf-popover`;
   const pauseLabelId = `${uid}-pause-label`;
+  const autoPauseLabelId = `${uid}-auto-pause-label`;
   const autopilotLabelId = `${uid}-autopilot-label`;
   const styleLabelId = `${uid}-style-label`;
 
@@ -121,7 +126,10 @@
     snapshot ? `${snapshot.active_tasks}/${snapshot.max_concurrent_tasks}` : '—'
   );
 
-  const isPaused = $derived(Boolean(snapshot?.queue_paused || snapshot?.throttled));
+  const capsEnabled = $derived(snapshot?.caps_enabled ?? true);
+  const autoPaused = $derived(snapshot?.auto_paused_tasks ?? 0);
+  const nonPausedQueued = $derived(Math.max(0, (snapshot?.queued_tasks ?? 0) - autoPaused));
+  const isPaused = $derived(Boolean(snapshot?.queue_paused || snapshot?.throttled || autoPaused > 0));
 
   const badgeText = $derived.by(() => {
     if (!snapshot) return 'Sampling…';
@@ -131,12 +139,14 @@
       const hot = metrics.find((m) => m.tone === 'danger');
       return hot && hot.pct !== null ? `Paused · ${hot.label} ${hot.pct}%` : 'Paused';
     }
+    if (autoPaused > 0) return `Paused (${autoPaused})`;
     return `${slotsText} slots`;
   });
 
   const compactPillText = $derived.by(() => {
     if (!snapshot) return '—';
     if (snapshot.queue_paused || snapshot.throttled) return 'Paused';
+    if (autoPaused > 0) return `Paused (${autoPaused})`;
     return slotsText;
   });
 
@@ -256,8 +266,11 @@
       <span class="perf-pop-slots" class:paused={isPaused}>
         {#if snapshot}
           {snapshot.active_tasks}/{snapshot.max_concurrent_tasks} active
-          {#if snapshot.queued_tasks > 0}
-            · {snapshot.queued_tasks} queued
+          {#if nonPausedQueued > 0}
+            · {nonPausedQueued} queued
+          {/if}
+          {#if autoPaused > 0}
+            · {autoPaused} paused
           {/if}
         {:else}
           Sampling…
@@ -265,16 +278,22 @@
       </span>
     </div>
 
-    {#if snapshot?.queue_paused || snapshot?.throttled}
+    {#if snapshot?.queue_paused || snapshot?.throttled || autoPaused > 0}
       <div class="perf-pop-banner" role="status">
         <Pause size={11} aria-hidden="true" />
         <span>
-          {#if snapshot.queue_paused}
+          {#if snapshot?.queue_paused}
             Compute queue paused manually.
-          {:else if snapshot.throttle_reason}
-            Throttled: {snapshot.throttle_reason}.
-          {:else}
-            Throttled by compute cap.
+          {:else if snapshot?.throttled}
+            {#if snapshot.throttle_reason}
+              Throttled: {snapshot.throttle_reason}.
+            {:else}
+              Throttled by compute cap.
+            {/if}
+          {/if}
+          {#if autoPaused > 0}
+            {snapshot?.queue_paused || snapshot?.throttled ? ' ' : ''}{autoPaused}
+            {autoPaused === 1 ? 'thread' : 'threads'} paused for compute — resumes automatically when load cools.
           {/if}
         </span>
       </div>
@@ -356,6 +375,17 @@
           labelledBy={pauseLabelId}
           checked={snapshot?.queue_paused ?? false}
           onChange={() => onToggleQueuePaused()}
+        />
+      </div>
+
+      <div class="perf-pop-control">
+        <span id={autoPauseLabelId} class="perf-pop-control-label">Auto-pause running threads</span>
+        <Switch
+          size="sm"
+          labelledBy={autoPauseLabelId}
+          checked={autoPauseEnabled}
+          disabled={!capsEnabled}
+          onChange={() => onToggleAutoPause?.()}
         />
       </div>
 
