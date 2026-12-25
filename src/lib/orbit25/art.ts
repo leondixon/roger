@@ -93,7 +93,8 @@ export function drawRows(
 export function paintBot(
   identity: CrewThreadIdentity,
   mood: OrbitMood,
-  eyesClosed: boolean
+  eyesClosed: boolean,
+  calm = false
 ): HTMLCanvasElement {
   const canvas = createCanvas(16, 16);
   const ctx = context(canvas);
@@ -104,6 +105,8 @@ export function paintBot(
     B = mixHex(B, '#333338', 0.5);
     M = mixHex(M, '#26262b', 0.4);
     H = '#ff524d';
+  } else if (calm) {
+    [B, M, H] = [B, M, H].map((c) => mixHex(c, '#5c616b', 0.28));
   }
   for (const rect of CREW_BOT_DEFS[identity.botId].rects) {
     const isEye = rect.ink === 'H' && rect.y >= 4;

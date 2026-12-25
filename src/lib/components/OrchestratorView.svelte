@@ -493,7 +493,7 @@
       deckCompareWide ? 1240 : undefined
     )
   );
-  const CARD_STRIP_ROW_MIN_CANVAS = 1250;
+  const CARD_STRIP_ROW_MIN_CANVAS = 1480;
   const LIFTED_CHROME_REACH = 156;
 
   let isDeckOpen = $state(false);
@@ -2737,7 +2737,7 @@
   }
 
   .card-strip-dock.second-row {
-    top: 50px;
+    top: 54px;
   }
 
   .orch-center-msg {
