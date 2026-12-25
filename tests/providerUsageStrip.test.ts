@@ -289,7 +289,7 @@ describe('ProviderUsageStrip inside OrchestratorView', () => {
     expect(splits[1].querySelector('.usage-fill')?.classList.contains('warning')).toBe(true);
   });
 
-  test('renders only the available window when a provider lacks 5h or weekly', async () => {
+  test('shows 100% 5h row when weekly is present without an active 5h bucket', async () => {
     app.store.claudeUsage = {
       available: true,
       description: 'Claude Code subscription limits',
@@ -304,10 +304,20 @@ describe('ProviderUsageStrip inside OrchestratorView', () => {
               id: 'claude-5h',
               name: '5-hour limit',
               window: '5h',
-              remaining_fraction: 0.77,
-              remaining_pct: 77,
-              used_pct: 23,
-              reset_time: futureIso(2 * 3_600_000),
+              remaining_fraction: 0.12,
+              remaining_pct: 12,
+              used_pct: 88,
+              reset_time: futureIso(-60_000),
+              description: null
+            },
+            {
+              id: 'claude-weekly',
+              name: 'Weekly limit',
+              window: 'weekly',
+              remaining_fraction: 0.52,
+              remaining_pct: 52,
+              used_pct: 48,
+              reset_time: futureIso(4 * 86_400_000),
               description: null
             }
           ]
@@ -348,12 +358,59 @@ describe('ProviderUsageStrip inside OrchestratorView', () => {
     const chips = [...document.body.querySelectorAll('section.dock-usage-section button.usage-chip')];
     expect(chips).toHaveLength(2);
     const claudeSplits = [...chips[0].querySelectorAll('.usage-split')];
-    expect(claudeSplits.map((s) => s.getAttribute('data-window'))).toEqual(['5h']);
-    expect(chips[0].getAttribute('aria-label')).toBe('Claude usage: 5h 77% left');
+    expect(claudeSplits.map((s) => s.getAttribute('data-window'))).toEqual(['5h', 'weekly']);
+    expect(claudeSplits[0].textContent).toContain('100%');
+    expect(claudeSplits[0].querySelector('.usage-chip-val')?.classList.contains('ok')).toBe(true);
+    expect(claudeSplits[0].querySelector<HTMLElement>('.usage-fill')?.style.width).toBe('100%');
+    expect(chips[0].getAttribute('aria-label')).toBe('Claude usage: 5h 100% left, weekly 52% left');
 
     const agySplits = [...chips[1].querySelectorAll('.usage-split')];
-    expect(agySplits.map((s) => s.getAttribute('data-window'))).toEqual(['weekly']);
-    expect(chips[1].getAttribute('aria-label')).toBe('Antigravity usage: weekly 65% left');
+    expect(agySplits.map((s) => s.getAttribute('data-window'))).toEqual(['5h', 'weekly']);
+    expect(agySplits[0].textContent).toContain('100%');
+    expect(agySplits[0].querySelector('.usage-chip-val')?.classList.contains('ok')).toBe(true);
+    expect(agySplits[0].querySelector<HTMLElement>('.usage-fill')?.style.width).toBe('100%');
+    expect(chips[1].getAttribute('aria-label')).toBe('Antigravity usage: 5h 100% left, weekly 65% left');
+  });
+
+  test('renders only 5h when a provider has live 5h data without weekly', async () => {
+    app.store.claudeUsage = {
+      available: true,
+      description: 'Claude Code subscription limits',
+      fetched_at: new Date().toISOString(),
+      error: null,
+      groups: [
+        {
+          name: 'Claude',
+          description: null,
+          buckets: [
+            {
+              id: 'claude-5h',
+              name: '5-hour limit',
+              window: '5h',
+              remaining_fraction: 0.77,
+              remaining_pct: 77,
+              used_pct: 23,
+              reset_time: futureIso(2 * 3_600_000),
+              description: null
+            }
+          ]
+        }
+      ]
+    };
+    app.store.antigravityUsage = null;
+    app.store.integrations = makeIntegrations(true, false);
+
+    view = app.mount(app.OrchestratorView, {
+      target: document.body,
+      props: { anchorToasts: false } as any
+    });
+    await settle();
+
+    const chips = [...document.body.querySelectorAll('section.dock-usage-section button.usage-chip')];
+    expect(chips).toHaveLength(1);
+    const claudeSplits = [...chips[0].querySelectorAll('.usage-split')];
+    expect(claudeSplits.map((s) => s.getAttribute('data-window'))).toEqual(['5h']);
+    expect(chips[0].getAttribute('aria-label')).toBe('Claude usage: 5h 77% left');
   });
 
   test('hides unconfigured provider and shows muted dash for connected unsynced provider', async () => {
