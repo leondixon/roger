@@ -206,7 +206,7 @@
       subtitle: [
         describeThreadStatus(thread).label,
         projectFor(thread.project_id)?.name ?? 'No project',
-        threadTicketId(thread),
+        threadTicketId(thread, store.projectPrefixById),
         formatThreadAge(thread, nowMs)
       ]
         .filter(Boolean)
@@ -219,8 +219,8 @@
 
   const threadHits = $derived(
     (trimmed || filter === 'threads'
-      ? searchThreads(orchestratorStore.tasks, trimmed)
-      : searchThreads(orchestratorStore.tasks, '', RECENT_THREAD_LIMIT)
+      ? searchThreads(orchestratorStore.tasks, trimmed, undefined, store.projectPrefixById)
+      : searchThreads(orchestratorStore.tasks, '', RECENT_THREAD_LIMIT, store.projectPrefixById)
     ).map(threadHit)
   );
 
@@ -416,7 +416,7 @@
     {@const thread = hit.thread}
     {@const project = projectFor(thread.project_id)}
     {@const model = formatCompactTaskModelLabel(thread.model, store.providerModels)}
-    {@const ticketId = threadTicketId(thread)}
+    {@const ticketId = threadTicketId(thread, store.projectPrefixById)}
     <div class="preview-head">
       <Workflow size={15} class="preview-ico" aria-hidden="true" />
       <h3 class="preview-title">{thread.title}</h3>

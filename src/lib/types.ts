@@ -834,6 +834,7 @@ export interface ChatMessage {
 export interface Project {
   id: string;
   name: string;
+  ticket_prefix: string;
   description: string;
   path: string;
   color: string;

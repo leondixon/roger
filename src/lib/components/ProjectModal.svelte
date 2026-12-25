@@ -1,9 +1,17 @@
 <script lang="ts">
   import { tick, untrack } from 'svelte';
   import { registerEscapeLayer } from '../escapeStack';
-  import { FolderOpen, GitFork, Trash2, Upload } from 'lucide-svelte';
+  import { AlertTriangle, FolderOpen, GitFork, Trash2, Upload } from 'lucide-svelte';
   import { BOT_SWATCHES } from '../colors';
+  import { linearWorkspaceTeamKeys } from '../linearIssueLinks';
   import { store } from '../stores/app.svelte';
+  import {
+    matchingLinearTeamKey,
+    normalizeTicketPrefix,
+    suggestTicketPrefix,
+    TICKET_PREFIX_RE,
+    validateTicketPrefix
+  } from '../ticketPrefix';
   import Modal from './Modal.svelte';
   import Switch from './ui/Switch.svelte';
 
@@ -16,6 +24,7 @@
 
   const initial = {
     name: store.editingProject?.name ?? '',
+    ticket_prefix: store.editingProject?.ticket_prefix ?? '',
     path: store.editingProject?.path ?? '',
     description: store.editingProject?.description ?? '',
     linear_team_keys: (store.editingProject?.linear_team_keys ?? []).join(', '),
@@ -25,6 +34,8 @@
   };
 
   let name = $state(initial.name);
+  let ticketPrefix = $state(initial.ticket_prefix);
+  let prefixTouched = $state(Boolean(store.editingProject));
   let path = $state(initial.path);
   let description = $state(initial.description);
   let linearTeamKeysInput = $state(initial.linear_team_keys);
@@ -35,9 +46,44 @@
   let deleting = $state(false);
   let confirmingRemove = $state(false);
 
-  const canSubmit = $derived(Boolean(name.trim() && !saving && !deleting));
+  const usedPrefixes = $derived(
+    new Set(
+      store.projects
+        .filter((p) => p.id !== editing?.id)
+        .map((p) => (p.ticket_prefix ?? '').toUpperCase())
+        .filter(Boolean)
+    )
+  );
+  const currentLinearKeys = $derived(parseTeamKeys(linearTeamKeysInput));
+  const workspaceTeamKeys = $derived(linearWorkspaceTeamKeys());
+  const avoidLinearKeys = $derived(
+    new Set([
+      ...currentLinearKeys,
+      ...workspaceTeamKeys,
+      ...store.projects.flatMap((p) => p.linear_team_keys ?? [])
+    ])
+  );
+  const normalizedPrefix = $derived(normalizeTicketPrefix(ticketPrefix));
+  const prefixPreview = $derived(
+    TICKET_PREFIX_RE.test(normalizedPrefix) ? `${normalizedPrefix}-42` : null
+  );
+  const prefixValidationError = $derived(
+    validateTicketPrefix(ticketPrefix, store.projects, editing?.id ?? null)
+  );
+  const showPrefixError = $derived(
+    Boolean(prefixValidationError && (editing || prefixTouched || ticketPrefix.length > 0))
+  );
+  const linearKeyWarning = $derived(
+    !prefixValidationError && normalizedPrefix
+      ? matchingLinearTeamKey(normalizedPrefix, store.projects, currentLinearKeys, workspaceTeamKeys)
+      : null
+  );
+  const canSubmit = $derived(
+    Boolean(name.trim() && !prefixValidationError && !saving && !deleting)
+  );
   const dirty = $derived(
     name !== initial.name ||
+      normalizedPrefix !== initial.ticket_prefix ||
       path !== initial.path ||
       description !== initial.description ||
       linearTeamKeysInput !== initial.linear_team_keys ||
@@ -45,6 +91,28 @@
       defaultUseWorktree !== initial.default_use_worktree ||
       autoPushOnMerge !== initial.auto_push_on_merge
   );
+
+  function syncSuggestedPrefix() {
+    if (editing || prefixTouched) return;
+    ticketPrefix = name.trim() ? suggestTicketPrefix(name, usedPrefixes, avoidLinearKeys) : '';
+  }
+
+  function handlePrefixInput(e: Event) {
+    const input = e.currentTarget as HTMLInputElement;
+    prefixTouched = true;
+    const cleaned = input.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6);
+    ticketPrefix = cleaned;
+    input.value = cleaned;
+  }
+
+  $effect(() => {
+    void name;
+    void usedPrefixes;
+    void avoidLinearKeys;
+    if (!editing && !prefixTouched) {
+      ticketPrefix = name.trim() ? suggestTicketPrefix(name, usedPrefixes, avoidLinearKeys) : '';
+    }
+  });
 
   function parseTeamKeys(raw: string): string[] {
     const seen = new Set<string>();
@@ -71,7 +139,10 @@
         path = picked;
         if (!name.trim()) {
           const base = picked.split(/[\\/]/).filter(Boolean).pop();
-          if (base) name = base;
+          if (base) {
+            name = base;
+            syncSuggestedPrefix();
+          }
         }
       }
     } catch (err: any) {
@@ -82,13 +153,15 @@
   async function submit(e: SubmitEvent) {
     e.preventDefault();
     const trimmedName = name.trim();
-    if (!trimmedName || saving || deleting) return;
+    if (!trimmedName || prefixValidationError || saving || deleting) return;
     saving = true;
     try {
       const linearTeamKeys = parseTeamKeys(linearTeamKeysInput);
+      const nextPrefix = normalizeTicketPrefix(ticketPrefix);
       if (editing) {
         const payload = {
           name: trimmedName,
+          ticket_prefix: nextPrefix,
           description: description.trim(),
           path: path.trim(),
           color,
@@ -100,6 +173,7 @@
       } else {
         const payload = {
           name: trimmedName,
+          ticket_prefix: nextPrefix,
           description: description.trim(),
           path: path.trim() || null,
           color,
@@ -184,9 +258,54 @@
   submitting={saving || deleting}
 >
   <form id="project-form" class="modal-form" onsubmit={submit}>
-    <div class="field">
-      <label for="proj-name">Name</label>
-      <input id="proj-name" type="text" bind:value={name} placeholder="my-app" required />
+    <div class="field-group">
+      <div class="field-row">
+        <div class="field field-name">
+          <label for="proj-name">Name</label>
+          <input
+            id="proj-name"
+            type="text"
+            bind:value={name}
+            oninput={syncSuggestedPrefix}
+            placeholder="my-app"
+            required
+          />
+        </div>
+        <div class="field field-prefix">
+          <label for="proj-ticket-prefix">Ticket prefix</label>
+          <input
+            id="proj-ticket-prefix"
+            class="prefix-input"
+            type="text"
+            value={ticketPrefix}
+            oninput={handlePrefixInput}
+            placeholder="APP"
+            maxlength="6"
+            autocomplete="off"
+            spellcheck="false"
+            aria-invalid={showPrefixError ? 'true' : undefined}
+            aria-describedby={showPrefixError
+              ? 'proj-ticket-prefix-error'
+              : linearKeyWarning
+                ? 'proj-ticket-prefix-warning'
+                : 'proj-ticket-prefix-preview'}
+          />
+        </div>
+      </div>
+      {#if showPrefixError}
+        <p id="proj-ticket-prefix-error" class="field-error" role="alert" data-no-autofix>
+          {prefixValidationError}
+        </p>
+      {:else if linearKeyWarning}
+        <p id="proj-ticket-prefix-warning" class="field-warning">
+          <AlertTriangle size={12} aria-hidden="true" />
+          <span>Matches Linear team key “{linearKeyWarning}” — internal tickets could look like Linear issues.</span>
+        </p>
+      {:else if prefixPreview}
+        <p id="proj-ticket-prefix-preview" class="field-hint">
+          Example ticket: <span class="prefix-preview">{prefixPreview}</span>
+        </p>
+      {/if}
     </div>
 
     <div class="field">
@@ -223,6 +342,7 @@
         id="proj-linear-teams"
         type="text"
         bind:value={linearTeamKeysInput}
+        oninput={syncSuggestedPrefix}
         placeholder="ENG, AOE"
         autocomplete="off"
         spellcheck="false"
@@ -360,6 +480,19 @@
     gap: 14px;
   }
 
+  .field-group {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .field-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 130px;
+    gap: 10px;
+    align-items: end;
+  }
+
   .field {
     display: flex;
     flex-direction: column;
@@ -376,6 +509,45 @@
     border: none;
     color: var(--text-primary);
     font-size: 13.5px;
+  }
+
+  .field .prefix-input {
+    font-family: var(--font-mono);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+  }
+
+  .field-hint,
+  .field-error,
+  .field-warning {
+    margin: 0;
+    font-size: 11.5px;
+    line-height: 1.35;
+  }
+
+  .field-hint {
+    color: var(--text-muted);
+  }
+
+  .prefix-preview {
+    font-family: var(--font-mono);
+    color: var(--text-secondary);
+  }
+
+  .field-error {
+    color: var(--danger);
+  }
+
+  .field-warning {
+    display: inline-flex;
+    align-items: flex-start;
+    gap: 5px;
+    color: var(--warning);
+  }
+
+  .field-warning :global(svg) {
+    flex: 0 0 auto;
+    margin-top: 1px;
   }
 
   .path-row {

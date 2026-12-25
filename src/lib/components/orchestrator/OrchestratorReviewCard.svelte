@@ -32,6 +32,7 @@
     assignedIssueKey,
     assignmentKey,
     findAssignmentHolder,
+    internalTicketId,
     isAutoFixTask
   } from '../../orchestratorAssignments';
   import { isReadOnlyAuditTask } from '../../orchestratorPlanCard';
@@ -275,6 +276,7 @@
     resolveNoDiffFollowupButton({ hasInputContent, busyAction })
   );
   const issueKey = $derived(assignedIssueKey(task));
+  const internalId = $derived(internalTicketId(task, store.projectPrefixById));
   const pickerRows = $derived(
     suggestedActions.map((action) => ({
       action,
@@ -833,6 +835,9 @@
       {#if issueKey}
         <span class="meta-sep" aria-hidden="true">·</span>
         <span class="meta-item issue-key" title={`This thread is assigned ${issueKey}`}><IssueLinkedText text={issueKey} /></span>
+      {:else if internalId}
+        <span class="meta-sep" aria-hidden="true">·</span>
+        <span class="meta-item internal-ticket-key" title="Internal ticket">{internalId}</span>
       {/if}
       {#if task.branch && !isNoDiffCard && !isReadOnlyCard}
         <span class="meta-sep" aria-hidden="true">·</span>
@@ -1654,6 +1659,14 @@
   .meta-item.issue-key {
     color: var(--text-primary);
     font-weight: 600;
+  }
+
+  .meta-item.internal-ticket-key {
+    color: var(--text-muted);
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
   }
 
   .meta-item.mono {

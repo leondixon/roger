@@ -1,6 +1,6 @@
 <script lang="ts">
   import { Play, X } from 'lucide-svelte';
-  import { assignedIssueKey } from '../../orchestratorAssignments';
+  import { assignedIssueKey, internalTicketId } from '../../orchestratorAssignments';
   import { store } from '../../stores/app.svelte';
   import { orchestratorStore } from '../../stores/orchestrator.svelte';
   import { isLinearBlocker, OUTCOME_LABELS } from '../../threadBlocking';
@@ -22,6 +22,7 @@
 
   const titleId = $derived(`orch-blocked-title-${task.id}`);
   const issueKey = $derived(assignedIssueKey(task));
+  const internalId = $derived(internalTicketId(task, store.projectPrefixById));
   const blockers = $derived(
     (task.blocked_by ?? [])
       .filter((b) => b.outcome !== 'removed')
@@ -51,6 +52,9 @@
       {#if issueKey}
         <span class="meta-sep" aria-hidden="true">·</span>
         <span class="meta-item issue-key" title={`This thread is assigned ${issueKey}`}><IssueLinkedText text={issueKey} /></span>
+      {:else if internalId}
+        <span class="meta-sep" aria-hidden="true">·</span>
+        <span class="meta-item internal-ticket-key" title="Internal ticket">{internalId}</span>
       {/if}
     </div>
     <span class="deck-pos">{deckIndex + 1} / {deckTotal}</span>
@@ -174,6 +178,14 @@
   .meta-item.issue-key {
     color: var(--text-primary);
     font-weight: 600;
+  }
+
+  .meta-item.internal-ticket-key {
+    color: var(--text-muted);
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
   }
 
   .kind-dot {

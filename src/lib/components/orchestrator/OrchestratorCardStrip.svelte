@@ -10,6 +10,7 @@
     deckCardTone,
     deckCardTooltip
   } from '../../orchestratorDeckCards';
+  import { store } from '../../stores/app.svelte';
   import type { OrchDeckCard } from '../../stores/orchestrator.svelte';
 
   interface Props {
@@ -35,7 +36,7 @@
   const hoveredCard = $derived(
     hoveredCardKey ? (cards.find((c) => c.key === hoveredCardKey) ?? null) : null
   );
-  const hoveredPopup = $derived(hoveredCard ? deckCardPopup(hoveredCard) : null);
+  const hoveredPopup = $derived(hoveredCard ? deckCardPopup(hoveredCard, store.projectPrefixById) : null);
 
   function showTip(card: OrchDeckCard, el: HTMLButtonElement) {
     hoveredCardKey = card.key;
@@ -128,7 +129,7 @@
           class="strip-pill"
           aria-describedby={hoveredCardKey === card.key ? tipId : undefined}
           aria-label={deckCardThread(card)
-            ? `Open ${deckCardTooltip(card)}`
+            ? `Open ${deckCardTooltip(card, store.projectPrefixById)}`
             : `Open ${deckCardLabel(card)}: ${deckCardTitle(card)}`}
           onclick={() => handleOpenCard(card.key)}
           onpointerenter={(e) => showTip(card, e.currentTarget)}
@@ -141,7 +142,7 @@
             style:background={DECK_TONE_COLORS[deckCardTone(card)]}
             aria-hidden="true"
           ></span>
-          <span>{deckCardTabText(card)}</span>
+          <span>{deckCardTabText(card, store.projectPrefixById)}</span>
         </button>
       {/each}
     {/if}

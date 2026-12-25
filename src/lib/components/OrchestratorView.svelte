@@ -824,7 +824,12 @@
 
   function threadRowTooltip(task: OrchTask): string {
     const shiftHint = 'Shift+Click to attach';
-    const name = [threadLabel(task), secondaryTicketId(task)].filter(Boolean).join(' · ');
+    const name = [
+      threadLabel(task, store.projectPrefixById),
+      secondaryTicketId(task, store.projectPrefixById)
+    ]
+      .filter(Boolean)
+      .join(' · ');
     if (isThreadBlocked(task)) {
       return `${name} — Blocked. ${blockedRowDetail(task)} · ${shiftHint}`;
     }
@@ -1487,7 +1492,7 @@
     type="button"
     class="dock-resume-pill neutral"
     title="See why this thread is blocked"
-    aria-label={`Why is ${threadLabel(task)} blocked?`}
+    aria-label={`Why is ${threadLabel(task, store.projectPrefixById)} blocked?`}
     onclick={() => openBlockedCard(task)}
   >
     Why?
@@ -1500,7 +1505,7 @@
     class="dock-resume-pill"
     disabled={busy}
     title="Start this blocked thread anyway"
-    aria-label={`Start ${threadLabel(task)} anyway`}
+    aria-label={`Start ${threadLabel(task, store.projectPrefixById)} anyway`}
     onclick={(e) => {
       e.stopPropagation();
       void startBlockedAnyway(task);
@@ -1512,9 +1517,9 @@
 {/snippet}
 
 {#snippet ticketTitle(task: OrchTask)}
-  {@const ticketId = threadTicketId(task)}
+  {@const ticketId = threadTicketId(task, store.projectPrefixById)}
   {#if ticketId}<span class="dock-row-ticket">{ticketId}:</span>{/if}
-  {threadDisplayTitle(task)}
+  {threadDisplayTitle(task, store.projectPrefixById)}
 {/snippet}
 
 {#snippet threadStatusIndicator(
@@ -2043,7 +2048,7 @@
                       </button>
                       <IconButton
                         size="xs"
-                        ariaLabel={`Dismiss ${threadLabel(task)}`}
+                        ariaLabel={`Dismiss ${threadLabel(task, store.projectPrefixById)}`}
                         title="Dismiss — stays in History"
                         disabled={busy}
                         onclick={() => orchestratorStore.dismissEndedTask(task.id)}
@@ -2305,7 +2310,7 @@
                         {#if isActiveStatus(task.status)}
                           <IconButton
                             size="xs"
-                            ariaLabel={`Cancel thread ${threadLabel(task)}`}
+                            ariaLabel={`Cancel thread ${threadLabel(task, store.projectPrefixById)}`}
                             title="Cancel thread"
                             disabled={busy}
                             onclick={() => void cancelThread(task)}
@@ -2315,7 +2320,7 @@
                         {:else}
                           <IconButton
                             size="xs"
-                            ariaLabel={`Remove thread ${threadLabel(task)}`}
+                            ariaLabel={`Remove thread ${threadLabel(task, store.projectPrefixById)}`}
                             title="Remove thread"
                             disabled={busy}
                             onclick={() => void deleteThread(task)}
@@ -2338,7 +2343,7 @@
                       {#if subs.length > 0}
                         <IconButton
                           size="xs"
-                          ariaLabel={`${folded ? 'Show' : 'Hide'} sub-threads of ${threadLabel(task)}`}
+                          ariaLabel={`${folded ? 'Show' : 'Hide'} sub-threads of ${threadLabel(task, store.projectPrefixById)}`}
                           aria-expanded={!folded}
                           onclick={() => (foldedParents[task.id] = !folded)}
                         >
@@ -2348,7 +2353,7 @@
                     </div>
                     {#if subs.length > 0 && !folded}
                       {@const subNames = shortSubthreadNames(subs)}
-                      <ul class="dock-subs" aria-label={`Sub-threads of ${threadLabel(task)}`}>
+                      <ul class="dock-subs" aria-label={`Sub-threads of ${threadLabel(task, store.projectPrefixById)}`}>
                         {#each subs as sub (sub.id)}
                           {@const state = subthreadState(sub)}
                           <li>

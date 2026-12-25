@@ -174,4 +174,34 @@ describe('the Threads dock', () => {
     expect(card?.task?.id).toBe('otask_late');
     orchestratorStore.removePermission('p1');
   });
+
+  test('updates dock ticket labels dynamically when a project ticket prefix changes', async () => {
+    const { store, orchestratorStore } = app;
+    store.projects = [
+      {
+        id: 'proj-aoe',
+        name: 'aoe-stats',
+        ticket_prefix: 'AOES',
+        description: '',
+        path: '/tmp/aoe-stats',
+        color: '#1884fc',
+        default_branch: 'main',
+        default_use_worktree: true,
+        created_at: at,
+        updated_at: at
+      }
+    ];
+    orchestratorStore.tasks = [
+      task('otask_prefixed', 'AOES-12: Update charts', 'running', {
+        project_id: 'proj-aoe',
+        ticket_number: 12
+      })
+    ];
+    await settle();
+    expect(rowTitles('Working')).toEqual(['AOES-12: Update charts']);
+
+    store.projects = [{ ...store.projects[0], ticket_prefix: 'STATS' }];
+    await settle();
+    expect(rowTitles('Working')).toEqual(['STATS-12: AOES-12: Update charts']);
+  });
 });

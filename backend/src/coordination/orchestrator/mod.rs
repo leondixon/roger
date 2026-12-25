@@ -486,6 +486,7 @@ mod tests {
                 auto_push_on_merge: None,
                 linear_team_keys: None,
                 linear_project_ids: None,
+                ticket_prefix: None,
             })
             .unwrap();
 
@@ -1280,6 +1281,7 @@ mod tests {
                 auto_push_on_merge: None,
                 linear_team_keys: None,
                 linear_project_ids: None,
+                ticket_prefix: None,
             })
             .unwrap();
 
@@ -1490,6 +1492,7 @@ mod tests {
                 auto_push_on_merge: None,
                 linear_team_keys: None,
                 linear_project_ids: None,
+                ticket_prefix: None,
             })
             .unwrap();
 
@@ -1906,6 +1909,7 @@ mod tests {
                 auto_push_on_merge: None,
                 linear_team_keys: None,
                 linear_project_ids: None,
+                ticket_prefix: None,
             })
             .unwrap();
 
@@ -2068,6 +2072,7 @@ mod tests {
                 auto_push_on_merge: None,
                 linear_team_keys: None,
                 linear_project_ids: None,
+                ticket_prefix: None,
             })
             .unwrap();
         let non_git_task = store::create_task(
@@ -2700,6 +2705,7 @@ mod tests {
                 auto_push_on_merge: None,
                 linear_team_keys: None,
                 linear_project_ids: None,
+                ticket_prefix: None,
             })
             .unwrap();
 
@@ -2856,6 +2862,7 @@ mod tests {
                 auto_push_on_merge: None,
                 linear_team_keys: None,
                 linear_project_ids: None,
+                ticket_prefix: None,
             })
             .unwrap();
 
@@ -3910,6 +3917,7 @@ mod tests {
                 auto_push_on_merge: None,
                 linear_team_keys: None,
                 linear_project_ids: None,
+                ticket_prefix: None,
             })
             .unwrap();
 
@@ -4390,6 +4398,7 @@ mod tests {
                 auto_push_on_merge: None,
                 linear_team_keys: None,
                 linear_project_ids: None,
+                ticket_prefix: None,
             })
             .unwrap();
         assert!(proj.default_use_worktree);
@@ -4586,6 +4595,7 @@ mod tests {
                 auto_push_on_merge: None,
                 linear_team_keys: None,
                 linear_project_ids: None,
+                ticket_prefix: None,
             })
             .unwrap()
     }
@@ -4959,6 +4969,7 @@ mod tests {
                 auto_push_on_merge: None,
                 linear_team_keys: None,
                 linear_project_ids: None,
+                ticket_prefix: None,
             })
             .unwrap();
         let new_search = |title: &str| {
@@ -5734,6 +5745,7 @@ mod tests {
                 auto_push_on_merge: None,
                 linear_team_keys: None,
                 linear_project_ids: None,
+                ticket_prefix: None,
             })
             .unwrap();
 
@@ -5943,6 +5955,7 @@ mod tests {
                 auto_push_on_merge: None,
                 linear_team_keys: None,
                 linear_project_ids: None,
+                ticket_prefix: None,
             })
             .unwrap();
 
@@ -6153,6 +6166,7 @@ mod tests {
                 auto_push_on_merge: None,
                 linear_team_keys: None,
                 linear_project_ids: None,
+                ticket_prefix: None,
             })
             .unwrap();
 
@@ -7035,6 +7049,7 @@ mod tests {
                 auto_push_on_merge: None,
                 linear_team_keys: None,
                 linear_project_ids: None,
+                ticket_prefix: None,
             })
             .unwrap();
         assert!(proj1.auto_push_on_merge);
@@ -7099,6 +7114,7 @@ mod tests {
                 auto_push_on_merge: None,
                 linear_team_keys: None,
                 linear_project_ids: None,
+                ticket_prefix: None,
             })
             .unwrap();
         let t3 = create_completed_wt_task(
@@ -7155,6 +7171,7 @@ mod tests {
                 auto_push_on_merge: None,
                 linear_team_keys: None,
                 linear_project_ids: None,
+                ticket_prefix: None,
             })
             .unwrap();
         let t4 = create_completed_wt_task(
@@ -7270,6 +7287,7 @@ mod tests {
                 auto_push_on_merge: Some(true),
                 linear_team_keys: None,
                 linear_project_ids: None,
+                ticket_prefix: None,
             })
             .unwrap();
         let t5 = create_completed_wt_task(
@@ -7304,6 +7322,7 @@ mod tests {
                 auto_push_on_merge: Some(false),
                 linear_team_keys: None,
                 linear_project_ids: None,
+                ticket_prefix: None,
             })
             .unwrap();
         let t6 = create_completed_wt_task(
@@ -7451,6 +7470,7 @@ mod tests {
                 auto_push_on_merge: None,
                 linear_team_keys: None,
                 linear_project_ids: None,
+                ticket_prefix: None,
             })
             .unwrap();
         store::create_task(
@@ -7815,6 +7835,7 @@ mod tests {
                 auto_push_on_merge: None,
                 linear_team_keys: None,
                 linear_project_ids: None,
+                ticket_prefix: None,
             })
             .unwrap();
 
@@ -8102,6 +8123,7 @@ mod tests {
                             auto_push_on_merge: None,
                             linear_team_keys: None,
                             linear_project_ids: None,
+                            ticket_prefix: None,
             })
             .unwrap();
 
@@ -9440,6 +9462,7 @@ mod tests {
                 auto_push_on_merge: None,
                 linear_team_keys: None,
                 linear_project_ids: None,
+                ticket_prefix: None,
             })
             .unwrap();
         let task = store::create_task(

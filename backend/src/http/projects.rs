@@ -1,4 +1,5 @@
 use super::{err_resp, AppState};
+use crate::db::ProjectWriteError;
 use crate::http::ws::ServerEvent;
 use crate::models::{
     CreateProjectReq, Project, UpdateProjectReq,
@@ -121,6 +122,14 @@ fn validate_project_path(raw: &str) -> Result<(), String> {
     }
 }
 
+fn project_write_error_resp(err: ProjectWriteError) -> Response {
+    match err {
+        ProjectWriteError::Invalid(msg) => err_resp(StatusCode::BAD_REQUEST, msg),
+        ProjectWriteError::Conflict(msg) => err_resp(StatusCode::CONFLICT, msg),
+        ProjectWriteError::Db(msg) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, msg),
+    }
+}
+
 async fn create_project(
     State(state): State<AppState>,
     Json(req): Json<CreateProjectReq>,
@@ -135,7 +144,7 @@ async fn create_project(
             spawn_project_repo_index(state, p.clone());
             (StatusCode::CREATED, Json(p)).into_response()
         }
-        Err(e) => err_resp(StatusCode::BAD_REQUEST, e),
+        Err(e) => project_write_error_resp(e),
     }
 }
 
@@ -166,7 +175,7 @@ async fn update_project(
             Json(p).into_response()
         }
         Ok(None) => err_resp(StatusCode::NOT_FOUND, "Project not found".into()),
-        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+        Err(e) => project_write_error_resp(e),
     }
 }
 

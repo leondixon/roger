@@ -232,6 +232,7 @@ async fn fixture(setup: Setup) -> Fixture {
                 auto_push_on_merge: None,
                 linear_team_keys: None,
                 linear_project_ids: None,
+                ticket_prefix: None,
             })
             .unwrap();
     }

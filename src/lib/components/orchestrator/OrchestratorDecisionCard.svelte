@@ -33,7 +33,7 @@
     isClaudeProviderDetected
   } from '../../models';
   import { collectSuppressedArtifactIds, curateCardArtifacts } from '../../orchestratorArtifacts';
-  import { assignedIssueKey, isAutoFixTask } from '../../orchestratorAssignments';
+  import { assignedIssueKey, internalTicketId, isAutoFixTask } from '../../orchestratorAssignments';
   import { shouldShowCardHeaderTitle } from '../../orchestratorCardDeck';
   import {
     groupDecisionChatMessagesByScope,
@@ -625,6 +625,7 @@
     task?.project_id ? (store.projects.find((p) => p.id === task.project_id) ?? null) : null
   );
   const issueKey = $derived(assignedIssueKey(task));
+  const internalId = $derived(internalTicketId(task, store.projectPrefixById));
   const projectName = $derived(project?.name ?? null);
   const antigravityAvailable = $derived(
     isAntigravityProviderDetected(store.providerModels, store.agents, store.integrations)
@@ -1391,6 +1392,9 @@
       {#if issueKey}
         <span class="meta-sep" aria-hidden="true">·</span>
         <span class="meta-item issue-key" title={`This thread is assigned ${issueKey}`}><IssueLinkedText text={issueKey} /></span>
+      {:else if internalId}
+        <span class="meta-sep" aria-hidden="true">·</span>
+        <span class="meta-item internal-ticket-key" title="Internal ticket">{internalId}</span>
       {/if}
       {#if showHeaderTitle && task}
         <span class="meta-sep" aria-hidden="true">·</span>
@@ -2558,6 +2562,14 @@
   .meta-item.issue-key {
     color: var(--text-primary);
     font-weight: 600;
+  }
+
+  .meta-item.internal-ticket-key {
+    color: var(--text-muted);
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
   }
 
   .meta-item.mono {

@@ -1010,6 +1010,11 @@
                 style:background={proj.color || 'var(--accent-color)'}
               ></span>
               <span class="repo-item-name">{proj.name}</span>
+              {#if proj.ticket_prefix}
+                <span class="repo-prefix-badge" title={`Ticket prefix: ${proj.ticket_prefix}`}>
+                  {proj.ticket_prefix}
+                </span>
+              {/if}
               {#if !proj.default_use_worktree}
                 <span class="repo-mode-tag" title="Worktrees disabled for this repo — edits run in place">
                   in-place
@@ -1516,6 +1521,18 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  .repo-prefix-badge {
+    flex: 0 0 auto;
+    font-family: var(--font-mono);
+    font-size: 10px;
+    font-weight: 500;
+    letter-spacing: 0.02em;
+    padding: 1px 5px;
+    border-radius: var(--radius-sm);
+    background: var(--bg-surface);
+    color: var(--text-muted);
   }
 
   .repo-mode-tag {

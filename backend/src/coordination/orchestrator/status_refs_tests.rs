@@ -890,3 +890,129 @@ async fn revising_an_artifact_keeps_its_ref() {
     })
     .await
 }
+
+#[tokio::test]
+async fn internal_ticket_ids_resolve_in_status_refs_search_and_mcp() {
+    within_deadline(async {
+        let f = fixture().await;
+        let proj = f
+            .state
+            .db
+            .create_project(crate::models::CreateProjectReq {
+                name: "roger".into(),
+                description: String::new(),
+                path: None,
+                color: String::new(),
+                default_use_worktree: None,
+                auto_push_on_merge: None,
+                linear_team_keys: None,
+                linear_project_ids: None,
+                ticket_prefix: None,
+            })
+            .unwrap();
+        assert_eq!(proj.ticket_prefix, "ROGER");
+
+        let scoped = store::create_task(
+            &f.state.db,
+            store::CreateOrchTaskParams {
+                title: "Scoped task".into(),
+                goal: "Scoped task".into(),
+                project_id: Some(proj.id.clone()),
+                agent_id: "mock".into(),
+                model: "mock-default".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let unscoped = f.bare_thread("Unscoped task", None);
+        let scoped_key = format!("ROGER-{}", scoped.ticket_number);
+        let unscoped_key = format!("R-{}", unscoped.ticket_number);
+
+        let unused = ExternalIntegrations::with_base_urls("http://127.0.0.1:1/graphql", "");
+        let items = look_up(&f, unused, &[&scoped_key, &unscoped_key, "R-99999"]).await;
+        assert_eq!(items.len(), 3);
+        assert_eq!(items[0]["ref"], scoped.id);
+        assert_eq!(items[0]["kind"], "thread");
+        assert_eq!(summary(&items[0]), ("live", "Queued", "muted"));
+        assert_eq!(items[1]["ref"], unscoped.id);
+        assert_eq!(items[1]["kind"], "thread");
+        assert_eq!(summary(&items[1]), ("live", "Queued", "muted"));
+        assert_eq!(items[2]["ref"], "R-99999");
+        assert_eq!(summary(&items[2]), ("unknown", "Unknown thread", "muted"));
+
+        let matches_scoped = status_refs::search_threads(&f.state.db, &scoped_key.to_lowercase()).unwrap();
+        assert_eq!(matches_scoped.len(), 1);
+        assert_eq!(matches_scoped[0].reference, scoped.id);
+
+        let matches_unscoped = status_refs::search_threads(&f.state.db, &unscoped_key).unwrap();
+        assert_eq!(matches_unscoped.len(), 1);
+        assert_eq!(matches_unscoped[0].reference, unscoped.id);
+
+        let warnings = status_refs::link_warnings(
+            &f.state.db,
+            &[&format!("[ok](status:{unscoped_key}) [bad](status:R-99999)")],
+        )
+        .unwrap();
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains("R-99999"), "{warnings:?}");
+
+        let list_res = call_tool(&f, "orchestrator", None, "task_list", json!({}))
+            .await
+            .unwrap();
+        let listed = list_res["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["id"] == scoped.id)
+            .unwrap();
+        assert_eq!(listed["ticket_id"], scoped_key);
+        assert_eq!(listed["internal_ticket_id"], scoped_key);
+
+        let got = call_tool(
+            &f,
+            "orchestrator",
+            None,
+            "task_get",
+            json!({ "task_id": scoped_key }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(got["task"]["id"], scoped.id);
+        assert_eq!(got["task"]["ticket_id"], scoped_key);
+        assert_eq!(got["task"]["internal_ticket_id"], scoped_key);
+
+        f.state
+            .db
+            .update_project(
+                &proj.id,
+                crate::models::UpdateProjectReq {
+                    ticket_prefix: Some("RGR".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .unwrap();
+        let renamed_key = format!("RGR-{}", scoped.ticket_number);
+        let got_renamed = call_tool(
+            &f,
+            "orchestrator",
+            None,
+            "task_get",
+            json!({ "task_id": renamed_key }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(got_renamed["task"]["id"], scoped.id);
+        assert_eq!(got_renamed["task"]["internal_ticket_id"], renamed_key);
+        assert!(call_tool(
+            &f,
+            "orchestrator",
+            None,
+            "task_get",
+            json!({ "task_id": scoped_key }),
+        )
+        .await
+        .is_err());
+    })
+    .await
+}

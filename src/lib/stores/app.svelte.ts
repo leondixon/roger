@@ -247,6 +247,7 @@ class AppStore {
   messages = $state<ChatMessage[]>([]);
   private launcherHistory: { chatId: string; promise: Promise<boolean> } | null = null;
   projects = $state<Project[]>([]);
+  projectPrefixById = $derived(new Map(this.projects.map((p) => [p.id, p.ticket_prefix])));
   settings = $state<AppSettings>({ ...DEFAULT_SETTINGS });
 
   integrations = $state<IntegrationsStatusResponse | null>(null);
@@ -1770,6 +1771,7 @@ class AppStore {
 
   async createProject(body: {
     name: string;
+    ticket_prefix?: string;
     description?: string;
     path?: string | null;
     color?: string;
@@ -1792,6 +1794,7 @@ class AppStore {
     id: string,
     body: {
       name?: string;
+      ticket_prefix?: string;
       description?: string;
       path?: string;
       color?: string;
