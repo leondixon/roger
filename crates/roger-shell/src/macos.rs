@@ -1,15 +1,12 @@
 use crate::{ShellError, WindowConfig, WindowRole};
 use anyhow::Result;
+use std::time::Duration;
 
 #[cfg(target_os = "macos")]
-pub fn configure_macos_window(
+fn nswindow_from_winit(
     window: &winit::window::Window,
-    config: &WindowConfig,
-) -> Result<()> {
-    use objc2_app_kit::{
-        NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
-        NSColor, NSView, NSWindowCollectionBehavior,
-    };
+) -> Result<objc2::rc::Retained<objc2_app_kit::NSWindow>> {
+    use objc2_app_kit::NSView;
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
     let raw = window
@@ -24,11 +21,19 @@ pub fn configure_macos_window(
     let ns_view_ptr = handle.ns_view.as_ptr().cast::<NSView>();
     // SAFETY: winit guarantees AppKitWindowHandle::ns_view is a valid live NSView on the main thread.
     let ns_view: &NSView = unsafe { &*ns_view_ptr };
-    let ns_window = ns_view.window().ok_or(ShellError::MissingNsWindow)?;
+    ns_view.window().ok_or_else(|| ShellError::MissingNsWindow.into())
+}
+
+#[cfg(target_os = "macos")]
+fn apply_appearance_and_bg(ns_window: &objc2_app_kit::NSWindow, dark_mode: bool, set_bg: bool) {
+    use objc2_app_kit::{
+        NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
+        NSColor,
+    };
 
     // SAFETY: NSAppearanceNameDarkAqua and NSAppearanceNameAqua are static AppKit constants.
     let appearance_name = unsafe {
-        if config.dark_mode {
+        if dark_mode {
             NSAppearanceNameDarkAqua
         } else {
             NSAppearanceNameAqua
@@ -38,29 +43,45 @@ pub fn configure_macos_window(
         ns_window.setAppearance(Some(&appearance));
     }
 
+    if set_bg {
+        let bg = if dark_mode {
+            NSColor::colorWithSRGBRed_green_blue_alpha(
+                8.0 / 255.0,
+                9.0 / 255.0,
+                10.0 / 255.0,
+                1.0,
+            )
+        } else {
+            NSColor::colorWithSRGBRed_green_blue_alpha(
+                244.0 / 255.0,
+                245.0 / 255.0,
+                247.0 / 255.0,
+                1.0,
+            )
+        };
+        ns_window.setBackgroundColor(Some(&bg));
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub fn configure_macos_window(
+    window: &winit::window::Window,
+    config: &WindowConfig,
+) -> Result<()> {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{
+        NSColor, NSTitlebarSeparatorStyle, NSToolbar, NSWindowCollectionBehavior,
+        NSWindowToolbarStyle,
+    };
+    use objc2_foundation::NSString;
+
+    let ns_window = nswindow_from_winit(window)?;
+
     match config.role {
         WindowRole::Main => {
-            use objc2::MainThreadMarker;
-            use objc2_app_kit::{NSTitlebarSeparatorStyle, NSToolbar, NSWindowToolbarStyle};
-            use objc2_foundation::NSString;
-
-            let bg = if config.dark_mode {
-                NSColor::colorWithSRGBRed_green_blue_alpha(
-                    8.0 / 255.0,
-                    9.0 / 255.0,
-                    10.0 / 255.0,
-                    1.0,
-                )
-            } else {
-                NSColor::colorWithSRGBRed_green_blue_alpha(
-                    244.0 / 255.0,
-                    245.0 / 255.0,
-                    247.0 / 255.0,
-                    1.0,
-                )
-            };
-            ns_window.setBackgroundColor(Some(&bg));
+            apply_appearance_and_bg(&ns_window, config.dark_mode, true);
             ns_window.setMovableByWindowBackground(false);
+            ns_window.setCollectionBehavior(NSWindowCollectionBehavior::FullScreenPrimary);
             if let Some(mtm) = MainThreadMarker::new() {
                 let id = NSString::from_str("roger.main.titlebar");
                 let toolbar = NSToolbar::initWithIdentifier(mtm.alloc(), &id);
@@ -71,6 +92,7 @@ pub fn configure_macos_window(
             position_traffic_lights_on_nswindow(&ns_window);
         }
         WindowRole::QuickEntry => {
+            apply_appearance_and_bg(&ns_window, config.dark_mode, false);
             ns_window.setLevel(3);
             ns_window.setCollectionBehavior(
                 NSWindowCollectionBehavior::CanJoinAllSpaces
@@ -88,8 +110,15 @@ pub fn configure_macos_window(
 
 #[cfg(target_os = "macos")]
 fn position_traffic_lights_on_nswindow(ns_window: &objc2_app_kit::NSWindow) {
-    use objc2_app_kit::NSWindowButton;
+    use objc2_app_kit::{NSWindowButton, NSWindowStyleMask};
     use objc2_foundation::NSPoint;
+
+    if ns_window
+        .styleMask()
+        .contains(NSWindowStyleMask::FullScreen)
+    {
+        return;
+    }
 
     let buttons = [
         (NSWindowButton::CloseButton, 16.0_f64),
@@ -117,25 +146,76 @@ fn position_traffic_lights_on_nswindow(ns_window: &objc2_app_kit::NSWindow) {
 
 #[cfg(target_os = "macos")]
 pub fn layout_macos_traffic_lights(window: &winit::window::Window) {
-    use objc2_app_kit::NSView;
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-
-    let Ok(raw) = window.window_handle() else {
-        return;
-    };
-    let RawWindowHandle::AppKit(handle) = raw.as_raw() else {
-        return;
-    };
-    let ns_view_ptr = handle.ns_view.as_ptr().cast::<NSView>();
-    // SAFETY: winit guarantees AppKitWindowHandle::ns_view is a valid live NSView on the main thread.
-    let ns_view: &NSView = unsafe { &*ns_view_ptr };
-    if let Some(ns_window) = ns_view.window() {
+    if let Ok(ns_window) = nswindow_from_winit(window) {
         position_traffic_lights_on_nswindow(&ns_window);
     }
 }
 
-#[cfg(not(target_os = "macos"))]
-pub fn layout_macos_traffic_lights(_window: &winit::window::Window) {}
+#[cfg(target_os = "macos")]
+pub fn sync_macos_window_appearance(window: &winit::window::Window, dark_mode: bool) {
+    if let Ok(ns_window) = nswindow_from_winit(window) {
+        apply_appearance_and_bg(&ns_window, dark_mode, true);
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub fn macos_double_click_interval() -> Duration {
+    use objc2_app_kit::NSEvent;
+
+    let secs = NSEvent::doubleClickInterval();
+    if secs.is_finite() && secs > 0.05 {
+        Duration::from_secs_f64(secs.clamp(0.15, 1.5))
+    } else {
+        Duration::from_millis(500)
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub fn perform_macos_titlebar_double_click(window: &winit::window::Window) {
+    use objc2_foundation::{ns_string, NSUserDefaults};
+
+    let Ok(ns_window) = nswindow_from_winit(window) else {
+        return;
+    };
+    let defaults = NSUserDefaults::standardUserDefaults();
+    let action = defaults.stringForKey(ns_string!("AppleActionOnDoubleClick"));
+    if let Some(action) = action {
+        if action.isEqualToString(ns_string!("Minimize")) {
+            ns_window.performMiniaturize(None);
+            return;
+        }
+        if action.isEqualToString(ns_string!("None")) {
+            return;
+        }
+    }
+    ns_window.performZoom(None);
+    position_traffic_lights_on_nswindow(&ns_window);
+}
+
+#[cfg(target_os = "macos")]
+pub fn minimize_macos_window(window: &winit::window::Window) {
+    if let Ok(ns_window) = nswindow_from_winit(window) {
+        ns_window.performMiniaturize(None);
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub fn toggle_macos_fullscreen(window: &winit::window::Window) {
+    if let Ok(ns_window) = nswindow_from_winit(window) {
+        ns_window.toggleFullScreen(None);
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub fn hide_macos_application() {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::NSApplication;
+
+    if let Some(mtm) = MainThreadMarker::new() {
+        let app = NSApplication::sharedApplication(mtm);
+        app.hide(None);
+    }
+}
 
 #[cfg(not(target_os = "macos"))]
 pub fn configure_macos_window(
@@ -144,3 +224,37 @@ pub fn configure_macos_window(
 ) -> Result<()> {
     Ok(())
 }
+
+#[cfg(not(target_os = "macos"))]
+pub fn layout_macos_traffic_lights(_window: &winit::window::Window) {}
+
+#[cfg(not(target_os = "macos"))]
+pub fn sync_macos_window_appearance(_window: &winit::window::Window, _dark_mode: bool) {}
+
+#[cfg(not(target_os = "macos"))]
+pub fn macos_double_click_interval() -> Duration {
+    Duration::from_millis(500)
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn perform_macos_titlebar_double_click(window: &winit::window::Window) {
+    window.set_maximized(!window.is_maximized());
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn minimize_macos_window(window: &winit::window::Window) {
+    window.set_minimized(true);
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn toggle_macos_fullscreen(window: &winit::window::Window) {
+    let next = if window.fullscreen().is_some() {
+        None
+    } else {
+        Some(winit::window::Fullscreen::Borderless(None))
+    };
+    window.set_fullscreen(next);
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn hide_macos_application() {}

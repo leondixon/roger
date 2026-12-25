@@ -2,7 +2,11 @@ pub mod a11y;
 pub mod macos;
 
 pub use a11y::{build_accesskit_tree_update, map_role, AccessKitBridge};
-pub use macos::{configure_macos_window, layout_macos_traffic_lights};
+pub use macos::{
+    configure_macos_window, hide_macos_application, layout_macos_traffic_lights,
+    macos_double_click_interval, minimize_macos_window, perform_macos_titlebar_double_click,
+    sync_macos_window_appearance, toggle_macos_fullscreen,
+};
 
 use anyhow::Result;
 use roger_core::{CursorKind, KeyCode, Modifiers, ViewMode};

@@ -2,13 +2,15 @@ use crate::hot_loader::HotViewEngine;
 use anyhow::Result;
 use roger_core::{
     compute_orbit_scene, CanvasMode, Color, CursorKind, FocusState, FrameOutput, KeyCode,
-    PaintCommand, Point, Rect, Size, UiAction, ViewMode,
+    PaintCommand, Point, Rect, Size, ThemeMode, UiAction, ViewMode,
 };
 use roger_gpu::{wgpu, GpuDevice, UiRenderer};
 use roger_protocol::ServerEvent;
 use roger_shell::{
-    configure_macos_window, layout_macos_traffic_lights, map_cursor, map_winit_key,
-    window_attributes, WindowConfig, WindowRole,
+    configure_macos_window, hide_macos_application, layout_macos_traffic_lights,
+    macos_double_click_interval, map_cursor, map_winit_key, minimize_macos_window,
+    perform_macos_titlebar_double_click, sync_macos_window_appearance, toggle_macos_fullscreen,
+    window_attributes, ClipboardBridge, WindowConfig, WindowRole,
 };
 use roger_state::{AppState, BackendClient, BackendEffect, ConnectionStatus};
 use roger_text::FontEngine;
@@ -66,6 +68,10 @@ struct RogerAppHandler {
     redraw_needed: bool,
     pointer_pos: Point,
     modifiers: ModifiersState,
+    titlebar_drag_origin: Option<Point>,
+    last_titlebar_click: Option<(Instant, Point)>,
+    last_dark_mode: bool,
+    clipboard: ClipboardBridge,
     started_at: Instant,
     orbit_time_sec: f32,
     last_anim_tick: Instant,
@@ -107,6 +113,7 @@ impl RogerAppHandler {
             }
         }
 
+        let last_dark_mode = matches!(state.theme, ThemeMode::Dark);
         Self {
             state,
             tokens: opts.tokens,
@@ -120,6 +127,10 @@ impl RogerAppHandler {
             redraw_needed: true,
             pointer_pos: Point::new(-1.0, -1.0),
             modifiers: ModifiersState::empty(),
+            titlebar_drag_origin: None,
+            last_titlebar_click: None,
+            last_dark_mode,
+            clipboard: ClipboardBridge::lazy(),
             started_at: Instant::now(),
             orbit_time_sec: 0.0,
             last_anim_tick: Instant::now(),
@@ -264,8 +275,26 @@ impl RogerAppHandler {
                 }
             }
         }
+        let dark_mode = matches!(self.state.theme, ThemeMode::Dark);
+        if dark_mode != self.last_dark_mode {
+            self.last_dark_mode = dark_mode;
+            if let Some(ws) = &self.window_state {
+                sync_macos_window_appearance(&ws.window, dark_mode);
+            }
+        }
         self.layout_dirty = true;
         self.redraw_needed = true;
+    }
+
+    fn has_dismissible_overlay(&self) -> bool {
+        self.state.settings_open
+            || self.state.setup_open
+            || self.state.inspector_task_id.is_some()
+            || self.state.linear_pane_open
+            || self.state.linear_filter_menu_open
+            || self.state.perf_popover_open
+            || self.state.slack_panel_open
+            || self.state.repo_popover_open
     }
 
     fn advance_orbit_in_place(&mut self, time_sec: f32) -> bool {
@@ -576,6 +605,11 @@ impl ApplicationHandler for RogerAppHandler {
     ) {
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::Focused(_) => {
+                if let Some(ws) = &self.window_state {
+                    layout_macos_traffic_lights(&ws.window);
+                }
+            }
             WindowEvent::Moved(_) => {
                 self.refresh_frame_interval();
             }
@@ -604,6 +638,17 @@ impl ApplicationHandler for RogerAppHandler {
                     .map(|ws| ws.window.scale_factor() as f32)
                     .unwrap_or(1.0);
                 self.pointer_pos = Point::new(position.x as f32 / scale, position.y as f32 / scale);
+                if let Some(origin) = self.titlebar_drag_origin {
+                    let moved = (self.pointer_pos.x - origin.x).hypot(self.pointer_pos.y - origin.y);
+                    if moved >= 2.0 {
+                        self.titlebar_drag_origin = None;
+                        self.last_titlebar_click = None;
+                        if let Some(ws) = &self.window_state {
+                            let _ = ws.window.drag_window();
+                        }
+                        return;
+                    }
+                }
                 let hit = self.last_frame.hit_test(self.pointer_pos);
                 let next_hover = hit.and_then(|h| h.test_id.clone());
                 let cursor = hit.map(|h| h.cursor).unwrap_or_default();
@@ -629,41 +674,101 @@ impl ApplicationHandler for RogerAppHandler {
                 }
             }
             WindowEvent::MouseInput {
+                state: ElementState::Released,
+                button: MouseButton::Left,
+                ..
+            } => {
+                self.titlebar_drag_origin = None;
+            }
+            WindowEvent::MouseInput {
                 state: ElementState::Pressed,
                 button: MouseButton::Left,
                 ..
             } => {
-                let in_titlebar_drag = self.state.view_mode == ViewMode::Main
+                let in_titlebar_zone = self.state.view_mode == ViewMode::Main
                     && self.pointer_pos.y >= 0.0
                     && self.pointer_pos.y <= 44.0
                     && self.pointer_pos.x >= 76.0
-                    && self.state.inspector_task_id.is_none()
                     && !self.state.settings_open
                     && !self.state.setup_open;
-                if let Some(hit) = self.last_frame.hit_test(self.pointer_pos).cloned() {
+                let hit = self.last_frame.hit_test(self.pointer_pos).cloned();
+                let has_action = hit.as_ref().is_some_and(|h| h.action.is_some());
+                if let Some(hit) = hit {
                     if hit.focusable {
                         self.focus.focused_test_id = hit.test_id.clone();
                     }
                     if let Some(action) = hit.action {
+                        self.titlebar_drag_origin = None;
+                        self.last_titlebar_click = None;
                         self.dispatch_action(action);
                         self.mark_dirty();
-                    } else if in_titlebar_drag {
+                        return;
+                    }
+                }
+                if in_titlebar_zone && !has_action {
+                    let now = Instant::now();
+                    let threshold = macos_double_click_interval();
+                    if is_titlebar_double_click(
+                        self.last_titlebar_click,
+                        now,
+                        self.pointer_pos,
+                        threshold,
+                    ) {
+                        self.last_titlebar_click = None;
+                        self.titlebar_drag_origin = None;
                         if let Some(ws) = &self.window_state {
-                            let _ = ws.window.drag_window();
+                            perform_macos_titlebar_double_click(&ws.window);
                         }
                     } else {
-                        self.mark_dirty();
+                        self.last_titlebar_click = Some((now, self.pointer_pos));
+                        self.titlebar_drag_origin = Some(self.pointer_pos);
                     }
-                } else if in_titlebar_drag {
-                    if let Some(ws) = &self.window_state {
-                        let _ = ws.window.drag_window();
-                    }
+                } else {
+                    self.titlebar_drag_origin = None;
+                    self.last_titlebar_click = None;
+                    self.mark_dirty();
                 }
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
                 let (key, mods) = map_winit_key(&event.logical_key, self.modifiers);
                 if mods.cmd {
                     match key {
+                        Some(KeyCode::Char('q')) | Some(KeyCode::Char('Q')) => {
+                            event_loop.exit();
+                            return;
+                        }
+                        Some(KeyCode::Char('h')) | Some(KeyCode::Char('H')) => {
+                            hide_macos_application();
+                            return;
+                        }
+                        Some(KeyCode::Char('m')) | Some(KeyCode::Char('M')) => {
+                            if let Some(ws) = &self.window_state {
+                                minimize_macos_window(&ws.window);
+                            }
+                            return;
+                        }
+                        Some(KeyCode::Char('f')) | Some(KeyCode::Char('F')) if mods.ctrl => {
+                            if let Some(ws) = &self.window_state {
+                                toggle_macos_fullscreen(&ws.window);
+                            }
+                            return;
+                        }
+                        Some(KeyCode::Char('w')) | Some(KeyCode::Char('W')) => {
+                            if self.has_dismissible_overlay() {
+                                self.focus.focused_test_id = None;
+                                self.dispatch_action(UiAction::CloseOverlay);
+                            } else {
+                                event_loop.exit();
+                                return;
+                            }
+                        }
+                        Some(KeyCode::Char('v')) | Some(KeyCode::Char('V')) => {
+                            if let Ok(text) = self.clipboard.get_text() {
+                                if !text.is_empty() {
+                                    self.dispatch_action(UiAction::TypeText(text));
+                                }
+                            }
+                        }
                         Some(KeyCode::Char('r')) | Some(KeyCode::Char('R')) => {
                             self.dispatch_action(UiAction::ReloadTokens);
                             self.dispatch_action(UiAction::ReloadViews);
@@ -761,6 +866,19 @@ impl ApplicationHandler for RogerAppHandler {
     }
 }
 
+pub fn is_titlebar_double_click(
+    last_click: Option<(Instant, Point)>,
+    now: Instant,
+    pos: Point,
+    interval: Duration,
+) -> bool {
+    let Some((prev_time, prev_pos)) = last_click else {
+        return false;
+    };
+    now.saturating_duration_since(prev_time) <= interval
+        && (pos.x - prev_pos.x).hypot(pos.y - prev_pos.y) <= 5.0
+}
+
 pub fn run_gui(opts: GuiLaunchOptions) -> Result<()> {
     let event_loop = EventLoop::new()?;
     let mut handler = RogerAppHandler::new(opts);
@@ -791,5 +909,32 @@ mod tests {
 
         let d_fallback = frame_interval_for_refresh(None, None);
         assert!((d_fallback.as_secs_f64() - 1.0 / 60.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn titlebar_double_click_respects_interval_and_distance() {
+        let t0 = Instant::now();
+        let interval = Duration::from_millis(500);
+        let p0 = Point::new(220.0, 20.0);
+
+        assert!(!is_titlebar_double_click(None, t0, p0, interval));
+        assert!(is_titlebar_double_click(
+            Some((t0, p0)),
+            t0 + Duration::from_millis(220),
+            Point::new(222.0, 21.0),
+            interval,
+        ));
+        assert!(!is_titlebar_double_click(
+            Some((t0, p0)),
+            t0 + Duration::from_millis(650),
+            p0,
+            interval,
+        ));
+        assert!(!is_titlebar_double_click(
+            Some((t0, p0)),
+            t0 + Duration::from_millis(120),
+            Point::new(235.0, 20.0),
+            interval,
+        ));
     }
 }

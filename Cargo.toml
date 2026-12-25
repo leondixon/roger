@@ -60,8 +60,8 @@ parking_lot = "0.12"
 tracing = "0.1"
 tracing-subscriber = "0.3"
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", features = ["NSWindow", "NSPanel", "NSView", "NSColor", "NSApplication", "NSResponder", "NSGraphics", "NSAppearance", "NSButton", "NSControl", "NSToolbar"] }
-objc2-foundation = { version = "0.3", features = ["NSGeometry", "NSString", "NSArray"] }
+objc2-app-kit = { version = "0.3", features = ["NSWindow", "NSPanel", "NSView", "NSColor", "NSApplication", "NSResponder", "NSGraphics", "NSAppearance", "NSButton", "NSControl", "NSToolbar", "NSEvent"] }
+objc2-foundation = { version = "0.3", features = ["NSGeometry", "NSString", "NSArray", "NSUserDefaults"] }
 objc2-quartz-core = { version = "0.3", features = ["CALayer", "CAMetalLayer"] }
 
 [profile.dev]
