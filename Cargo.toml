@@ -1,0 +1,75 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/roger-protocol",
+    "crates/roger-core",
+    "crates/roger-tokens",
+    "crates/roger-text",
+    "crates/roger-layout",
+    "crates/roger-gpu",
+    "crates/roger-state",
+    "crates/roger-kit",
+    "crates/roger-shell",
+    "crates/roger-test",
+    "crates/roger-views",
+    "crates/roger-app",
+]
+
+[workspace.package]
+version = "0.1.0-alpha.1"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+roger-protocol = { path = "crates/roger-protocol" }
+roger-core = { path = "crates/roger-core" }
+roger-tokens = { path = "crates/roger-tokens" }
+roger-text = { path = "crates/roger-text" }
+roger-layout = { path = "crates/roger-layout" }
+roger-gpu = { path = "crates/roger-gpu" }
+roger-state = { path = "crates/roger-state" }
+roger-kit = { path = "crates/roger-kit" }
+roger-shell = { path = "crates/roger-shell" }
+roger-test = { path = "crates/roger-test" }
+roger-views = { path = "crates/roger-views" }
+
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+toml = "0.8"
+thiserror = "2.0"
+anyhow = "1.0"
+tokio = { version = "1", features = ["full"] }
+futures-util = "0.3"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+tokio-tungstenite = "0.26"
+url = "2.5"
+taffy = "0.14"
+wgpu = "30.0"
+winit = "0.30"
+raw-window-handle = "0.6"
+pollster = "0.4"
+bytemuck = { version = "1.25", features = ["derive"] }
+ab_glyph = "0.2"
+png = "0.17"
+accesskit = "0.24"
+accesskit_winit = "0.33"
+arboard = "3.7"
+libloading = "0.8"
+clap = { version = "4.6", features = ["derive"] }
+parking_lot = "0.12"
+tracing = "0.1"
+tracing-subscriber = "0.3"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", features = ["NSWindow", "NSPanel", "NSView", "NSColor", "NSApplication", "NSResponder", "NSGraphics", "NSAppearance", "NSButton", "NSControl", "NSToolbar"] }
+objc2-foundation = { version = "0.3", features = ["NSGeometry", "NSString", "NSArray"] }
+objc2-quartz-core = { version = "0.3", features = ["CALayer", "CAMetalLayer"] }
+
+[profile.dev]
+opt-level = 2
+
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

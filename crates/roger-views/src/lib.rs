@@ -1,0 +1,634 @@
+pub mod abi;
+pub mod inspector_view;
+pub mod main_view;
+pub mod overlays;
+pub mod quick_entry;
+pub mod settings_modal;
+pub mod setup_modal;
+
+pub use abi::{roger_views_abi_version, roger_views_free_buf, roger_views_render_json};
+
+use crate::main_view::{build_main_view, RenderCtx};
+use crate::quick_entry::build_quick_entry_view;
+use roger_core::{
+    AccentName, FrameOutput, HotViewRenderRequest, HotViewRenderResponse, ResolvedTokens, Size,
+    TextMeasurer, ThemeMode, ViewMode,
+};
+use roger_layout::compute_frame;
+use roger_state::AppState;
+use roger_tokens::TokenBundle;
+
+pub fn resolve_embedded_tokens(theme: ThemeMode, accent: AccentName) -> ResolvedTokens {
+    TokenBundle::embedded().resolve(theme, accent, 1)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn render_view(
+    state: &AppState,
+    tokens: &ResolvedTokens,
+    viewport: Size,
+    mode: ViewMode,
+    time_sec: f32,
+    focused_test_id: Option<&str>,
+    hovered_test_id: Option<&str>,
+    hot_reload_generation: u64,
+    measurer: &dyn TextMeasurer,
+) -> FrameOutput {
+    let ctx = RenderCtx {
+        state,
+        tokens,
+        viewport,
+        time_sec,
+        focused_test_id,
+        hovered_test_id,
+        hot_reload_generation,
+    };
+
+    let root = match mode {
+        ViewMode::Main => build_main_view(&ctx),
+        ViewMode::QuickEntry => build_quick_entry_view(&ctx),
+    };
+
+    compute_frame(&root, viewport, measurer)
+}
+
+pub fn render_request(
+    req: &HotViewRenderRequest,
+    measurer: &dyn TextMeasurer,
+) -> Result<HotViewRenderResponse, String> {
+    let state: AppState = serde_json::from_str(&req.snapshot_json).map_err(|e| e.to_string())?;
+    let frame = render_view(
+        &state,
+        &req.tokens,
+        req.viewport,
+        req.mode,
+        req.time_sec,
+        req.focused_test_id.as_deref(),
+        req.hovered_test_id.as_deref(),
+        req.hot_reload_generation,
+        measurer,
+    );
+    Ok(HotViewRenderResponse { frame })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use roger_core::{
+        AccentName, CanvasMode, PaintCommand, PixelSpriteKind, Rect, ThemeMode, UiAction,
+        HOT_VIEW_ABI_VERSION,
+    };
+    use roger_text::FontEngine;
+    use roger_tokens::TokenBundle;
+
+    fn assert_in_viewport(bounds: Rect, viewport: Size, name: &str) {
+        assert!(
+            bounds.width > 0.0 && bounds.height > 0.0,
+            "{name} has non-positive bounds: {bounds:?}"
+        );
+        assert!(
+            bounds.x >= -0.5
+                && bounds.y >= -0.5
+                && bounds.right() <= viewport.width + 0.5
+                && bounds.bottom() <= viewport.height + 0.5,
+            "{name} bounds {bounds:?} exceed viewport {viewport:?}"
+        );
+    }
+
+    #[test]
+    fn renders_plan_card_and_steps_dark_and_light_within_viewport() {
+        let mut state = AppState::demo();
+        assert_eq!(state.canvas_mode, CanvasMode::Orbit25);
+        state.apply_action(UiAction::SetCanvasMode(CanvasMode::Cards));
+        state.composer_text = "Ship native UI".to_string();
+        let bundle = TokenBundle::embedded();
+        let engine = FontEngine::new();
+        let viewport = Size::new(1280.0, 820.0);
+
+        for theme in [ThemeMode::Dark, ThemeMode::Light] {
+            let tokens = bundle.resolve(theme, AccentName::Indigo, 3);
+            let frame = render_view(
+                &state,
+                &tokens,
+                viewport,
+                ViewMode::Main,
+                1.5,
+                Some("launcher-input"),
+                Some("decision-next-step"),
+                2,
+                &engine,
+            );
+
+            for id in [
+                "roger-window",
+                "titlebar",
+                "orchestrator-stage",
+                "deck-header",
+                "deck-tab-0",
+                "deck-tab-1",
+                "deck-prev",
+                "deck-next",
+                "active-deck-card",
+                "card-autonomy-toggle",
+                "plan-step-0",
+                "plan-step-1",
+                "plan-step-2",
+                "plan-note-dock",
+                "deck-dismiss",
+                "plan-artifacts",
+                "decision-next-step",
+                "threads-sidebar",
+                "orbit-mode-toggle",
+                "threads-list",
+                "task-row-otask_fruit_5",
+                "linear-pill",
+                "bottom-left-controls",
+                "open-settings-btn",
+                "open-models-btn",
+                "launcher-pill",
+                "launcher-input",
+                "autonomous-toggle",
+                "launcher-send",
+            ] {
+                let node = frame
+                    .ui_tree
+                    .find_by_test_id(id)
+                    .unwrap_or_else(|| panic!("missing test_id '{id}' in theme {theme:?}"));
+                assert_in_viewport(node.bounds, viewport, id);
+            }
+
+            let titlebar = frame.ui_tree.find_by_test_id("titlebar").unwrap();
+            assert_eq!(titlebar.children.len(), 2);
+
+            let card = frame.ui_tree.find_by_test_id("active-deck-card").unwrap();
+            let cta = frame.ui_tree.find_by_test_id("decision-next-step").unwrap();
+            let dock = frame.ui_tree.find_by_test_id("threads-sidebar").unwrap();
+            let launcher = frame.ui_tree.find_by_test_id("launcher-pill").unwrap();
+            assert!(cta.bounds.bottom() <= card.bounds.bottom() + 0.5);
+            assert!(card.bounds.right() <= dock.bounds.x + 0.5);
+            assert!(card.bounds.bottom() <= launcher.bounds.y + 0.5);
+            assert_eq!(
+                frame.action_for_test_id("decision-next-step"),
+                Some(&UiAction::SetPlanStep(1))
+            );
+            assert_eq!(
+                frame.action_for_test_id("launcher-send"),
+                Some(&UiAction::SubmitComposer)
+            );
+            assert!(frame
+                .paint_list
+                .commands
+                .iter()
+                .any(|c| matches!(c, PaintCommand::RadialGlow { .. })));
+            assert!(frame.paint_list.commands.iter().any(|c| matches!(
+                c,
+                PaintCommand::PixelArt {
+                    sprite: PixelSpriteKind::RogerAppIcon,
+                    ..
+                }
+            )));
+            assert!(frame.paint_list.commands.iter().any(|c| matches!(
+                c,
+                PaintCommand::PixelArt {
+                    sprite: PixelSpriteKind::CrewBot(_),
+                    ..
+                }
+            )));
+        }
+
+        let tokens = bundle.resolve(ThemeMode::Dark, AccentName::Indigo, 1);
+        state.apply_action(UiAction::SetPlanStep(1));
+        let step1 = render_view(
+            &state,
+            &tokens,
+            viewport,
+            ViewMode::Main,
+            0.0,
+            None,
+            None,
+            1,
+            &engine,
+        );
+        for id in [
+            "option-odec_plan_fruit_5-opt_per_basket",
+            "option-odec_plan_fruit_5-opt_per_item",
+            "decision-next-step",
+        ] {
+            let node = step1.ui_tree.find_by_test_id(id).unwrap();
+            assert_in_viewport(node.bounds, viewport, id);
+        }
+        assert_eq!(
+            step1.action_for_test_id("decision-next-step"),
+            Some(&UiAction::SetPlanStep(2))
+        );
+
+        state.apply_action(UiAction::SetPlanStep(2));
+        let step2 = render_view(
+            &state,
+            &tokens,
+            viewport,
+            ViewMode::Main,
+            0.0,
+            None,
+            None,
+            1,
+            &engine,
+        );
+        let approve = step2.ui_tree.find_by_test_id("decision-approve").unwrap();
+        assert_in_viewport(approve.bounds, viewport, "decision-approve");
+        assert_eq!(
+            step2.action_for_test_id("decision-approve"),
+            Some(&UiAction::ApproveDecision {
+                decision_id: "odec_plan_fruit_5".to_string()
+            })
+        );
+    }
+
+    #[test]
+    fn renders_decision_permission_review_and_orbit_views() {
+        let mut state = AppState::demo();
+        state.apply_action(UiAction::SetCanvasMode(CanvasMode::Cards));
+        let bundle = TokenBundle::embedded();
+        let tokens = bundle.resolve(ThemeMode::Dark, AccentName::Indigo, 1);
+        let engine = FontEngine::new();
+        let viewport = Size::new(1280.0, 820.0);
+
+        state.apply_action(UiAction::SelectDeckIndex(0));
+        let decision_frame = render_view(
+            &state,
+            &tokens,
+            viewport,
+            ViewMode::Main,
+            0.5,
+            None,
+            None,
+            1,
+            &engine,
+        );
+        for id in [
+            "decision-discuss",
+            "option-odec_fruit_4-opt_local_storage",
+            "option-odec_fruit_4-opt_session_storage",
+            "option-odec_fruit_4-opt_custom_storage",
+            "decision-approve",
+            "deck-dismiss",
+        ] {
+            let node = decision_frame.ui_tree.find_by_test_id(id).unwrap();
+            assert_in_viewport(node.bounds, viewport, id);
+        }
+        let dec_card = decision_frame
+            .ui_tree
+            .find_by_test_id("active-deck-card")
+            .unwrap();
+        let dec_opt = decision_frame
+            .ui_tree
+            .find_by_test_id("option-odec_fruit_4-opt_local_storage")
+            .unwrap();
+        let dec_cta = decision_frame
+            .ui_tree
+            .find_by_test_id("decision-approve")
+            .unwrap();
+        assert!((dec_opt.bounds.width - dec_card.bounds.width).abs() < 2.5);
+        assert!(dec_cta.bounds.bottom() <= dec_card.bounds.bottom() + 0.5);
+
+        state.apply_action(UiAction::SelectDeckIndex(2));
+        let perm_frame = render_view(
+            &state,
+            &tokens,
+            viewport,
+            ViewMode::Main,
+            0.5,
+            None,
+            None,
+            1,
+            &engine,
+        );
+        for id in [
+            "perm-allow-once",
+            "perm-allow-session",
+            "perm-always",
+            "perm-deny",
+        ] {
+            let node = perm_frame.ui_tree.find_by_test_id(id).unwrap();
+            assert_in_viewport(node.bounds, viewport, id);
+        }
+        assert_eq!(
+            perm_frame.action_for_test_id("perm-allow-once"),
+            Some(&UiAction::AcceptTask("otask_pfs_9".to_string()))
+        );
+
+        state.apply_action(UiAction::SelectDeckIndex(3));
+        let review_frame = render_view(
+            &state,
+            &tokens,
+            viewport,
+            ViewMode::Main,
+            0.5,
+            None,
+            None,
+            1,
+            &engine,
+        );
+        for id in [
+            "active-deck-card",
+            "deck-dismiss",
+            "review-activity",
+            "task-merge-otask_fruit_1",
+        ] {
+            let node = review_frame.ui_tree.find_by_test_id(id).unwrap();
+            assert_in_viewport(node.bounds, viewport, id);
+        }
+        assert_eq!(
+            review_frame.action_for_test_id("task-merge-otask_fruit_1"),
+            Some(&UiAction::MergeTask("otask_fruit_1".to_string()))
+        );
+        let rev_card = review_frame
+            .ui_tree
+            .find_by_test_id("active-deck-card")
+            .unwrap();
+        let rev_merge = review_frame
+            .ui_tree
+            .find_by_test_id("task-merge-otask_fruit_1")
+            .unwrap();
+        let rev_launcher = review_frame
+            .ui_tree
+            .find_by_test_id("launcher-pill")
+            .unwrap();
+        assert!(rev_merge.bounds.bottom() <= rev_card.bounds.bottom() + 0.5);
+        assert!(rev_card.bounds.bottom() <= rev_launcher.bounds.y + 0.5);
+
+        state.apply_action(UiAction::SetCanvasMode(CanvasMode::Orbit25));
+        let orbit_frame = render_view(
+            &state,
+            &tokens,
+            viewport,
+            ViewMode::Main,
+            2.25,
+            None,
+            None,
+            1,
+            &engine,
+        );
+        for id in [
+            "orbit-ambient",
+            "orbit-toolbar",
+            "orbit-status-pill",
+            "orbit-card-strip",
+            "orbit-mode-board",
+            "orbit-mode-orbit",
+            "threads-sidebar",
+            "launcher-pill",
+        ] {
+            let node = orbit_frame.ui_tree.find_by_test_id(id).unwrap();
+            assert_in_viewport(node.bounds, viewport, id);
+        }
+        assert!(orbit_frame
+            .paint_list
+            .commands
+            .iter()
+            .any(|c| matches!(c, PaintCommand::Orbit25 { .. })));
+        assert_eq!(
+            orbit_frame.action_for_test_id("orbit-card-strip"),
+            Some(&UiAction::SetCanvasMode(CanvasMode::Cards))
+        );
+    }
+
+    #[test]
+    fn renders_quick_entry_floating_pill_within_bounds() {
+        let state = AppState::demo();
+        let bundle = TokenBundle::embedded();
+        let tokens = bundle.resolve(ThemeMode::Dark, AccentName::Indigo, 1);
+        let engine = FontEngine::new();
+        let viewport = Size::new(600.0, 172.0);
+
+        let frame = render_view(
+            &state,
+            &tokens,
+            viewport,
+            ViewMode::QuickEntry,
+            0.0,
+            Some("launcher-input"),
+            None,
+            1,
+            &engine,
+        );
+
+        for id in [
+            "roger-window",
+            "quick-entry-pill",
+            "launcher-input",
+            "launcher-send",
+        ] {
+            let node = frame
+                .ui_tree
+                .find_by_test_id(id)
+                .unwrap_or_else(|| panic!("missing quick-entry node '{id}'"));
+            assert_in_viewport(node.bounds, viewport, id);
+        }
+
+        let pill = frame.ui_tree.find_by_test_id("quick-entry-pill").unwrap();
+        assert!((pill.bounds.x - 20.0).abs() < 0.5);
+        assert!((pill.bounds.y - 20.0).abs() < 0.5);
+        assert!((pill.bounds.width - 560.0).abs() < 0.5);
+        assert!((pill.bounds.height - 132.0).abs() < 0.5);
+        assert!(frame.action_for_test_id("launcher-send").is_none());
+
+        let mut typed_state = state.clone();
+        typed_state.composer_text = "Fix checkout tax rounding".to_string();
+        let typed_frame = render_view(
+            &typed_state,
+            &tokens,
+            viewport,
+            ViewMode::QuickEntry,
+            0.0,
+            Some("launcher-input"),
+            None,
+            1,
+            &engine,
+        );
+        assert_eq!(
+            typed_frame.action_for_test_id("launcher-send"),
+            Some(&UiAction::SubmitComposer)
+        );
+    }
+
+    #[test]
+    fn c_abi_round_trips_request_and_frees_buffer() {
+        assert_eq!(roger_views_abi_version(), HOT_VIEW_ABI_VERSION);
+
+        let mut state = AppState::demo();
+        state.apply_action(UiAction::SetCanvasMode(CanvasMode::Cards));
+        state.composer_text = "Run checks".to_string();
+        let bundle = TokenBundle::embedded();
+        let tokens = bundle.resolve(ThemeMode::Light, AccentName::Amber, 4);
+        let req = HotViewRenderRequest {
+            snapshot_json: serde_json::to_string(&state).unwrap(),
+            tokens,
+            viewport: Size::new(1280.0, 820.0),
+            mode: ViewMode::Main,
+            time_sec: 2.0,
+            focused_test_id: Some("launcher-input".to_string()),
+            hovered_test_id: None,
+            hot_reload_generation: 7,
+        };
+        let req_bytes = serde_json::to_vec(&req).unwrap();
+
+        let mut out_len: usize = 0;
+        let out_ptr =
+            unsafe { roger_views_render_json(req_bytes.as_ptr(), req_bytes.len(), &mut out_len) };
+        assert!(!out_ptr.is_null());
+        assert!(out_len > 0);
+
+        let resp_bytes = unsafe { std::slice::from_raw_parts(out_ptr, out_len) };
+        let resp: HotViewRenderResponse = serde_json::from_slice(resp_bytes).unwrap();
+        assert!(resp.frame.ui_tree.find_by_test_id("titlebar").is_some());
+        assert!(resp.frame.ui_tree.find_by_test_id("active-deck-card").is_some());
+        assert!(resp.frame.ui_tree.find_by_test_id("launcher-send").is_some());
+
+        unsafe {
+            roger_views_free_buf(out_ptr, out_len);
+        }
+
+        let mut err_len: usize = 99;
+        let null_ptr = unsafe { roger_views_render_json(std::ptr::null(), 0, &mut err_len) };
+        assert!(null_ptr.is_null());
+        assert_eq!(err_len, 0);
+    }
+
+    #[test]
+    fn renders_empty_deck_and_status_toast_within_viewport() {
+        let mut state = AppState::demo();
+        state.apply_action(UiAction::SetCanvasMode(CanvasMode::Cards));
+        let tokens = resolve_embedded_tokens(ThemeMode::Dark, AccentName::Graphite);
+        let engine = FontEngine::new();
+        let viewport = Size::new(1280.0, 820.0);
+
+        for card in state.deck_cards() {
+            state.apply_action(UiAction::DismissDeckCard(card.id));
+        }
+        assert!(state.deck_cards().is_empty());
+        assert!(state.status_toast.is_some());
+
+        let frame = render_view(
+            &state,
+            &tokens,
+            viewport,
+            ViewMode::Main,
+            0.0,
+            None,
+            None,
+            1,
+            &engine,
+        );
+
+        for id in ["active-deck-card", "status-toast", "launcher-pill"] {
+            let node = frame
+                .ui_tree
+                .find_by_test_id(id)
+                .unwrap_or_else(|| panic!("missing node '{id}'"));
+            assert_in_viewport(node.bounds, viewport, id);
+        }
+        assert!(frame
+            .ui_tree
+            .nodes
+            .iter()
+            .any(|n| n.label.contains("All caught up")));
+    }
+
+    #[test]
+    fn renders_all_modals_drawers_inspector_and_discuss_within_viewport() {
+        let mut state = AppState::demo();
+        let bundle = TokenBundle::embedded();
+        let engine = FontEngine::new();
+        let viewport = Size::new(1280.0, 820.0);
+
+        state.apply_action(UiAction::OpenSettings(roger_core::SettingsSection::General));
+        for section in roger_core::SettingsSection::ALL {
+            state.apply_action(UiAction::SelectSettingsSection(section));
+            let tokens = bundle.resolve(state.theme, state.accent, 1);
+            let frame = render_view(
+                &state,
+                &tokens,
+                viewport,
+                ViewMode::Main,
+                0.0,
+                None,
+                None,
+                1,
+                &engine,
+            );
+            let modal = frame.ui_tree.find_by_test_id("settings-modal").unwrap();
+            assert_in_viewport(modal.bounds, viewport, section.id());
+        }
+        state.apply_action(UiAction::CloseOverlay);
+        assert!(!state.settings_open);
+
+        state.apply_action(UiAction::OpenSetup(roger_core::SetupStep::Engines));
+        for step in [roger_core::SetupStep::Engines, roger_core::SetupStep::Models] {
+            state.apply_action(UiAction::OpenSetup(step));
+            let tokens = bundle.resolve(state.theme, state.accent, 1);
+            let frame = render_view(
+                &state,
+                &tokens,
+                viewport,
+                ViewMode::Main,
+                0.0,
+                None,
+                None,
+                1,
+                &engine,
+            );
+            let modal = frame.ui_tree.find_by_test_id("setup-modal").unwrap();
+            assert_in_viewport(modal.bounds, viewport, "setup-modal");
+        }
+        state.apply_action(UiAction::CloseOverlay);
+        assert!(!state.setup_open);
+
+        let tokens = bundle.resolve(ThemeMode::Dark, AccentName::Indigo, 1);
+        state.apply_action(UiAction::ToggleLinearPane);
+        let lin = render_view(&state, &tokens, viewport, ViewMode::Main, 0.0, None, None, 1, &engine);
+        assert_in_viewport(lin.ui_tree.find_by_test_id("linear-pane").unwrap().bounds, viewport, "linear-pane");
+        state.apply_action(UiAction::CloseOverlay);
+
+        state.apply_action(UiAction::ToggleSlackPanel);
+        let slk = render_view(&state, &tokens, viewport, ViewMode::Main, 0.0, None, None, 1, &engine);
+        assert_in_viewport(slk.ui_tree.find_by_test_id("slack-panel").unwrap().bounds, viewport, "slack-panel");
+        state.apply_action(UiAction::CloseOverlay);
+
+        state.apply_action(UiAction::ToggleRepoPopover);
+        let rep = render_view(&state, &tokens, viewport, ViewMode::Main, 0.0, None, None, 1, &engine);
+        assert_in_viewport(rep.ui_tree.find_by_test_id("repo-popover").unwrap().bounds, viewport, "repo-popover");
+        state.apply_action(UiAction::SelectProject(Some("Pixel Fruit Shop".to_string())));
+        assert!(!state.repo_popover_open);
+
+        state.apply_action(UiAction::SetThreadsDockView(roger_core::ThreadsDockView::History));
+        let hist = render_view(&state, &tokens, viewport, ViewMode::Main, 0.0, None, None, 1, &engine);
+        assert_in_viewport(hist.ui_tree.find_by_test_id("threads-history-card").unwrap().bounds, viewport, "threads-history-card");
+        state.apply_action(UiAction::SetThreadsDockView(roger_core::ThreadsDockView::Recent));
+
+        state.apply_action(UiAction::SetCanvasMode(CanvasMode::Cards));
+        state.apply_action(UiAction::SelectDeckIndex(0));
+        state.apply_action(UiAction::ToggleDecisionDiscuss);
+        state.apply_action(UiAction::AskDiscussPrompt("Compare the main trade-offs between these options".to_string()));
+        let disc = render_view(&state, &tokens, viewport, ViewMode::Main, 0.0, None, None, 1, &engine);
+        assert_in_viewport(disc.ui_tree.find_by_test_id("decision-discuss-pane").unwrap().bounds, viewport, "decision-discuss-pane");
+        state.apply_action(UiAction::CloseOverlay);
+
+        state.apply_action(UiAction::OpenInspector {
+            task_id: "otask_pfs_5".to_string(),
+            tab: roger_core::InspectorTab::Activity,
+        });
+        for tab in [
+            roger_core::InspectorTab::Activity,
+            roger_core::InspectorTab::Diff,
+            roger_core::InspectorTab::Impact,
+            roger_core::InspectorTab::ReviewGuide,
+        ] {
+            state.apply_action(UiAction::SelectInspectorTab(tab));
+            let insp = render_view(&state, &tokens, viewport, ViewMode::Main, 0.0, None, None, 1, &engine);
+            assert_in_viewport(insp.ui_tree.find_by_test_id("thread-inspector").unwrap().bounds, viewport, "thread-inspector");
+        }
+        state.apply_action(UiAction::CloseOverlay);
+        assert!(state.inspector_task_id.is_none());
+    }
+}

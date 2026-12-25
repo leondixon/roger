@@ -1,0 +1,10 @@
+[package]
+name = "roger-layout"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+roger-core.workspace = true
+taffy.workspace = true
+serde.workspace = true

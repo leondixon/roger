@@ -1,0 +1,167 @@
+[meta]
+version = 1
+
+[typography]
+size_2xs = 10.0
+size_xs = 11.0
+size_sm = 12.0
+size_base = 13.0
+size_ui = 13.5
+size_md = 14.0
+size_lg = 16.0
+line_height = 1.45
+
+[radii]
+sm = 6.0
+md = 8.0
+lg = 12.0
+xl = 18.0
+pill = 24.0
+
+[spacing]
+row_h = 32.0
+s1 = 4.0
+s2 = 8.0
+s3 = 12.0
+s4 = 16.0
+s5 = 20.0
+s6 = 24.0
+
+[motion]
+dur_fast_ms = 100
+dur_base_ms = 180
+dur_slow_ms = 280
+
+[themes.dark]
+bg_sidebar = "#08090a"
+bg_chat = "#101012"
+bg_surface = "#16171b"
+bg_surface_hover = "#1e2026"
+bg_surface_active = "#252730"
+bg_composer = "#1c1d22"
+bg_elevated = "#22242c"
+bg_selected = "rgba(255, 255, 255, 0.065)"
+glass_pill_bg = "#16171b"
+border_subtle = "rgba(255, 255, 255, 0.068)"
+border_medium = "rgba(255, 255, 255, 0.12)"
+border_strong = "rgba(255, 255, 255, 0.20)"
+text_primary = "#eef0f2"
+text_strong = "#f7f8f8"
+text_secondary = "#9aa0a9"
+text_muted = "#8b9099"
+spark = "#d99b52"
+success = "#3fb950"
+warning = "#d4a72c"
+danger = "#e5484d"
+danger_fill = "#c4262b"
+merged = "#a371f7"
+shadow_pop = "rgba(0, 0, 0, 0.38)"
+shadow_modal = "rgba(0, 0, 0, 0.40)"
+shadow_pill = "rgba(0, 0, 0, 0.42)"
+
+[themes.dark.accents.Indigo]
+accent_color = "#5e6ad2"
+accent_hover = "#4f5bc4"
+accent_soft = "rgba(94, 106, 210, 0.16)"
+accent_border = "rgba(94, 106, 210, 0.36)"
+accent_text = "#8c95ee"
+text_on_accent = "#ffffff"
+focus_ring = "#7b84e8"
+unread_dot = "#5e6ad2"
+
+[themes.dark.accents.Blue]
+accent_color = "#1a73e8"
+accent_hover = "#1662c4"
+accent_soft = "rgba(37, 132, 244, 0.18)"
+accent_border = "rgba(37, 132, 244, 0.42)"
+accent_text = "#7ab3fa"
+text_on_accent = "#ffffff"
+focus_ring = "#4c97f6"
+unread_dot = "#4c97f6"
+
+[themes.dark.accents.Graphite]
+accent_color = "#636366"
+accent_hover = "#56565a"
+accent_soft = "rgba(142, 142, 147, 0.18)"
+accent_border = "rgba(142, 142, 147, 0.42)"
+accent_text = "#c2c2c7"
+text_on_accent = "#ffffff"
+focus_ring = "#a1a1a6"
+unread_dot = "#a1a1a6"
+
+[themes.dark.accents.Amber]
+accent_color = "#d99b52"
+accent_hover = "#c98a42"
+accent_soft = "rgba(217, 155, 82, 0.16)"
+accent_border = "rgba(217, 155, 82, 0.38)"
+accent_text = "#e6b57a"
+text_on_accent = "#141210"
+focus_ring = "#d99b52"
+unread_dot = "#d99b52"
+
+[themes.light]
+bg_sidebar = "#f4f5f7"
+bg_chat = "#ffffff"
+bg_surface = "#eceef2"
+bg_surface_hover = "#e3e6ec"
+bg_surface_active = "#d9dde5"
+bg_composer = "#f2f3f6"
+bg_elevated = "#ffffff"
+bg_selected = "rgba(0, 0, 0, 0.055)"
+glass_pill_bg = "#ffffff"
+border_subtle = "rgba(0, 0, 0, 0.075)"
+border_medium = "rgba(0, 0, 0, 0.13)"
+border_strong = "rgba(0, 0, 0, 0.22)"
+text_primary = "#17181c"
+text_strong = "#08090a"
+text_secondary = "#4f535a"
+text_muted = "#5f646c"
+spark = "#9e651d"
+success = "#1a7330"
+warning = "#8a5a00"
+danger = "#c4262b"
+danger_fill = "#c4262b"
+merged = "#8250df"
+shadow_pop = "rgba(0, 0, 0, 0.14)"
+shadow_modal = "rgba(0, 0, 0, 0.18)"
+shadow_pill = "rgba(0, 0, 0, 0.14)"
+
+[themes.light.accents.Indigo]
+accent_color = "#5e6ad2"
+accent_hover = "#4e5bc4"
+accent_soft = "rgba(94, 106, 210, 0.12)"
+accent_border = "rgba(94, 106, 210, 0.32)"
+accent_text = "#4652bd"
+text_on_accent = "#ffffff"
+focus_ring = "#5e6ad2"
+unread_dot = "#5e6ad2"
+
+[themes.light.accents.Blue]
+accent_color = "#1a73e8"
+accent_hover = "#1662c4"
+accent_soft = "rgba(26, 115, 232, 0.12)"
+accent_border = "rgba(26, 115, 232, 0.32)"
+accent_text = "#1662c4"
+text_on_accent = "#ffffff"
+focus_ring = "#1a73e8"
+unread_dot = "#1a73e8"
+
+[themes.light.accents.Graphite]
+accent_color = "#636366"
+accent_hover = "#4e4e52"
+accent_soft = "rgba(99, 99, 102, 0.12)"
+accent_border = "rgba(99, 99, 102, 0.34)"
+accent_text = "#48484c"
+text_on_accent = "#ffffff"
+focus_ring = "#636366"
+unread_dot = "#636366"
+
+[themes.light.accents.Amber]
+accent_color = "#9c6118"
+accent_hover = "#84510f"
+accent_soft = "rgba(156, 97, 24, 0.12)"
+accent_border = "rgba(156, 97, 24, 0.32)"
+accent_text = "#8a5414"
+text_on_accent = "#ffffff"
+focus_ring = "#9c6118"
+unread_dot = "#9c6118"

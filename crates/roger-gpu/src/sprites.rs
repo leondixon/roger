@@ -1,0 +1,464 @@
+use crate::QuadInstance;
+use roger_core::{Color, PixelSpriteKind, Rect};
+
+pub const ROGER_APP_AVATAR_ROWS: [&str; 16] = [
+    "................",
+    "...GG......GG...",
+    "...GG......GG...",
+    "....G......G....",
+    ".....G....G.....",
+    "..HGGDDGGDDGDG..",
+    "..HGGGGGGGGGGG..",
+    "G.GVVVVVVVVVVG.G",
+    "G.GVGGGGGGGGVG.G",
+    "G.GVVVVVVVVVVG.G",
+    "DDGGGGGGGGGGGGDD",
+    "DDGGGGGGGGGGGGDD",
+    "..GGGGGGGGGGGG..",
+    "..DGGGGGGGGGDD..",
+    "..DDGGGGGGGDDD..",
+    "................",
+];
+
+pub const ROGER_GOLD: Color = rgb8(0xd4, 0x9a, 0x24);
+pub const ROGER_BRONZE: Color = rgb8(0x45, 0x22, 0x0d);
+pub const ROGER_HIGHLIGHT: Color = rgb8(0xea, 0xd2, 0x92);
+pub const ROGER_VISOR: Color = rgb8(0x15, 0x16, 0x19);
+pub const ROGER_ICON_BG: Color = rgb8(0x17, 0x18, 0x1c);
+
+#[derive(Clone, Copy)]
+pub struct CrewPalette {
+    pub body: Color,
+    pub mid: Color,
+    pub highlight: Color,
+    pub visor: Color,
+}
+
+const CREW_PALETTES: [CrewPalette; 8] = [
+    CrewPalette {
+        body: rgb8(0x8b, 0x7c, 0xf6),
+        mid: rgb8(0x5b, 0x4b, 0xc4),
+        highlight: rgb8(0xdd, 0xd6, 0xfe),
+        visor: ROGER_VISOR,
+    },
+    CrewPalette {
+        body: rgb8(0x38, 0xbd, 0xf8),
+        mid: rgb8(0x02, 0x84, 0xc7),
+        highlight: rgb8(0xba, 0xe6, 0xfd),
+        visor: ROGER_VISOR,
+    },
+    CrewPalette {
+        body: rgb8(0x3f, 0xb9, 0x50),
+        mid: rgb8(0x26, 0x7a, 0x34),
+        highlight: rgb8(0xa7, 0xf3, 0xb5),
+        visor: ROGER_VISOR,
+    },
+    CrewPalette {
+        body: rgb8(0xf4, 0x72, 0xb6),
+        mid: rgb8(0xb5, 0x3f, 0x7d),
+        highlight: rgb8(0xfb, 0xcf, 0xe8),
+        visor: ROGER_VISOR,
+    },
+    CrewPalette {
+        body: rgb8(0x2d, 0xd4, 0xbf),
+        mid: rgb8(0x0f, 0x8c, 0x7d),
+        highlight: rgb8(0xb5, 0xf5, 0xec),
+        visor: ROGER_VISOR,
+    },
+    CrewPalette {
+        body: rgb8(0xfb, 0x92, 0x3c),
+        mid: rgb8(0xbc, 0x5c, 0x15),
+        highlight: rgb8(0xfe, 0xd7, 0xaa),
+        visor: ROGER_VISOR,
+    },
+    CrewPalette {
+        body: rgb8(0x7f, 0x8a, 0xf2),
+        mid: rgb8(0x51, 0x5b, 0xc4),
+        highlight: rgb8(0xcf, 0xd4, 0xff),
+        visor: ROGER_VISOR,
+    },
+    CrewPalette {
+        body: rgb8(0xf8, 0x71, 0x71),
+        mid: rgb8(0xb8, 0x3c, 0x3c),
+        highlight: rgb8(0xfe, 0xca, 0xca),
+        visor: ROGER_VISOR,
+    },
+];
+
+const CREW_BOT_ROWS: [[&str; 16]; 8] = [
+    [
+        "................",
+        ".......HH.......",
+        ".......BB.......",
+        ".....BBBBBB.....",
+        "...BBBBBBBBBB...",
+        "..BBBBBBBBBBBB..",
+        "..BVVVVVVVVVVB..",
+        ".BBVHHHHHHHHVBB.",
+        ".BBVHHHHHHHHVBB.",
+        "..BVVVVVVVVVVB..",
+        "..BBBBBBBBBBBB..",
+        "..BBBBVVVVBBBB..",
+        "...BBBBBBBBBB...",
+        "....MMMMMMMM....",
+        "................",
+        "................",
+    ],
+    [
+        "................",
+        ".......BB.......",
+        ".....BBMMBB.....",
+        "...BBBBMMBBBB...",
+        "..BBBBBMMBBBBB..",
+        "..BBBBBBBBBBBB..",
+        ".BVVVVVVVVVVVVB.",
+        ".BVHHHVVVVHHHVB.",
+        ".BBVVVVVVVVVVBB.",
+        ".BBBBBBBBBBBBBB.",
+        ".MBBBBBBBBBBBBM.",
+        ".MBBBVVVVVVBBBM.",
+        "..MBBBBBBBBBBM..",
+        "...MMBBBBBBMM...",
+        "................",
+        "................",
+    ],
+    [
+        "................",
+        "...HH......HH...",
+        "..BBBB....BBBB..",
+        "...BB......BB...",
+        "..BBBB....BBBB..",
+        "..BBBBBBBBBBBB..",
+        "..BVVVVBBVVVVB..",
+        "..BVHHVBBVHHVB..",
+        "..BVVVVBBVVVVB..",
+        "..BBBBBBBBBBBB..",
+        "..BBVBBVVBBVBB..",
+        "..BBBVVBBVVBBB..",
+        "..BBBBBBBBBBBB..",
+        "...MMMMMMMMMM...",
+        "................",
+        "................",
+    ],
+    [
+        "................",
+        "................",
+        "................",
+        "..BBBB....BBBB..",
+        ".BVVVVB..BVVVVB.",
+        ".BVHHVBBBBVHHVB.",
+        ".BVHHVBBBBVHHVB.",
+        ".BVVVVB..BVVVVB.",
+        "..BBBBBBBBBBBB..",
+        "...BBBBBBBBBB...",
+        "...BBVVVVVVBB...",
+        "...BBBBBBBBBB...",
+        "....BBBBBBBB....",
+        ".....MMMMMM.....",
+        "................",
+        "................",
+    ],
+    [
+        "................",
+        "................",
+        "................",
+        "......BBBB......",
+        "....BBBBBBBB....",
+        ".B.BBBBBBBBBB.B.",
+        ".BBBVVVVVVVVBBB.",
+        ".BBBVHHHHHHVBBB.",
+        ".BBBVHHHHHHVBBB.",
+        "..BBVVVVVVVVBB..",
+        "...BBBBBBBBBB...",
+        "....BBVVVVBB....",
+        "......BBBB......",
+        "................",
+        "................",
+        "................",
+    ],
+    [
+        "................",
+        "....MM....MM....",
+        "....BB....BB....",
+        "..BBBBBBBBBBBB..",
+        "..BMBBBBBBBBMB..",
+        "..BVVVVBBVVVVB..",
+        "..BVHHVBBVHHVB..",
+        "..BVHHVBBVHHVB..",
+        "..BVVVVBBVVVVB..",
+        "..BBBBBBBBBBBB..",
+        ".BBBBBBBBBBBBBB.",
+        ".BVVBVVBBVVBVVB.",
+        ".BVVBVVBBVVBVVB.",
+        "..MMMMMMMMMMMM..",
+        "................",
+        "................",
+    ],
+    [
+        "................",
+        ".......HH.......",
+        ".......BB.......",
+        ".....BBBBBB.....",
+        "....BBBBBBBB....",
+        "...BBVVVVVVBB...",
+        "...BVVVVVVVVB...",
+        "...BVHHVVHHVB...",
+        "...BVHHVVHHVB...",
+        "...BBVVVVVVBB...",
+        "...BBBBBBBBBB...",
+        "...BBBVVVVBBB...",
+        "...BBBBBBBBBB...",
+        "....BBBBBBBB....",
+        ".....MMMMMM.....",
+        "................",
+    ],
+    [
+        "................",
+        "................",
+        ".......HH.......",
+        ".....BBBBBB.....",
+        "...BBBBBBBBBB...",
+        ".BBBBBBBBBBBBBB.",
+        ".BBVVVVBBVVVVBB.",
+        "..BVHHVBBVHHVB..",
+        "..BBVVBBBBVVBB..",
+        "...BBBBBBBBBB...",
+        "...BBBBBBBBBB...",
+        "....BBVVVVBB....",
+        ".....BBBBBB.....",
+        "......MMMM......",
+        "................",
+        "................",
+    ],
+];
+
+const fn rgb8(r: u8, g: u8, b: u8) -> Color {
+    Color::rgb(r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0)
+}
+
+pub fn crew_palette(idx: u8) -> CrewPalette {
+    CREW_PALETTES[(idx as usize) % CREW_PALETTES.len()]
+}
+
+pub fn emit_pixel_art(
+    out: &mut Vec<QuadInstance>,
+    clip_rect: [f32; 4],
+    bounds: Rect,
+    scale: f32,
+    sprite: PixelSpriteKind,
+) {
+    let logical_s = bounds.width.min(bounds.height);
+    if logical_s <= 0.0 {
+        return;
+    }
+    let s = (logical_s * scale).max(1.0);
+    let ox = (bounds.x * scale + (bounds.width * scale - s) * 0.5).round();
+    let oy = (bounds.y * scale + (bounds.height * scale - s) * 0.5).round();
+
+    match sprite {
+        PixelSpriteKind::RogerAppIcon => {
+            if logical_s <= 48.0 {
+                let radius = s * 0.25;
+                out.push(QuadInstance {
+                    bounds: [ox, oy, s, s],
+                    clip_rect,
+                    corner_radii: [radius; 4],
+                    bg_color: ROGER_ICON_BG.to_array(),
+                    border_color: [0.0; 4],
+                    params: [0.0, 0.0, 4.0, 0.0],
+                    uv_rect: [0.0; 4],
+                });
+                let k = (s * 0.88 / 16.0).round().max(1.0);
+                let inner = if 16.0 * k <= s - 2.0 && 16.0 * k >= s * 0.72 {
+                    16.0 * k
+                } else {
+                    (s * 0.84).round().max(1.0)
+                };
+                let sx = ox + ((s - inner) * 0.5).round();
+                let sy = oy + ((s - inner) * 0.5).round();
+                emit_roger_grid(out, clip_rect, sx, sy, inner, false, false, 1.0);
+            } else {
+                emit_roger_grid(out, clip_rect, ox, oy, s, false, false, 1.0);
+            }
+        }
+        PixelSpriteKind::CrewBot(idx) => {
+            emit_crew_bot_grid(out, clip_rect, ox, oy, s, idx, false, 1.0);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn emit_roger_grid(
+    out: &mut Vec<QuadInstance>,
+    clip_rect: [f32; 4],
+    origin_x: f32,
+    origin_y: f32,
+    size: f32,
+    eyes_closed: bool,
+    bright_tips_and_visor: bool,
+    alpha: f32,
+) {
+    if size <= 0.0 || alpha <= 0.001 {
+        return;
+    }
+    for (row_idx, row) in ROGER_APP_AVATAR_ROWS.iter().enumerate() {
+        let bytes = row.as_bytes();
+        let mut x = 0usize;
+        while x < bytes.len() {
+            let Some(col) = roger_cell_color(bytes[x], x, row_idx, eyes_closed, bright_tips_and_visor) else {
+                x += 1;
+                continue;
+            };
+            let mut end = x + 1;
+            while end < bytes.len()
+                && roger_cell_color(bytes[end], end, row_idx, eyes_closed, bright_tips_and_visor)
+                    == Some(col)
+            {
+                end += 1;
+            }
+            push_grid_run(
+                out,
+                clip_rect,
+                origin_x,
+                origin_y,
+                size,
+                16.0,
+                x,
+                end,
+                row_idx,
+                col.with_alpha(col.a * alpha),
+            );
+            x = end;
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn emit_crew_bot_grid(
+    out: &mut Vec<QuadInstance>,
+    clip_rect: [f32; 4],
+    origin_x: f32,
+    origin_y: f32,
+    size: f32,
+    idx: u8,
+    eyes_closed: bool,
+    alpha: f32,
+) {
+    if size <= 0.0 || alpha <= 0.001 {
+        return;
+    }
+    let slot = (idx as usize) % CREW_BOT_ROWS.len();
+    let rows = &CREW_BOT_ROWS[slot];
+    let pal = CREW_PALETTES[slot];
+
+    for (row_idx, row) in rows.iter().enumerate() {
+        let bytes = row.as_bytes();
+        let mut x = 0usize;
+        while x < bytes.len() {
+            let Some(col) = crew_cell_color(bytes[x], row_idx, pal, eyes_closed) else {
+                x += 1;
+                continue;
+            };
+            let mut end = x + 1;
+            while end < bytes.len()
+                && crew_cell_color(bytes[end], row_idx, pal, eyes_closed) == Some(col)
+            {
+                end += 1;
+            }
+            push_grid_run(
+                out,
+                clip_rect,
+                origin_x,
+                origin_y,
+                size,
+                16.0,
+                x,
+                end,
+                row_idx,
+                col.with_alpha(col.a * alpha),
+            );
+            x = end;
+        }
+    }
+}
+
+fn roger_cell_color(
+    ch: u8,
+    x: usize,
+    y: usize,
+    eyes_closed: bool,
+    bright_tips_and_visor: bool,
+) -> Option<Color> {
+    if bright_tips_and_visor {
+        let is_tip = (y == 1 || y == 2) && ((x == 3 || x == 4) || (x == 11 || x == 12));
+        if is_tip {
+            return Some(ROGER_HIGHLIGHT);
+        }
+        if y == 8 && (4..12).contains(&x) {
+            return Some(if eyes_closed {
+                ROGER_VISOR
+            } else {
+                ROGER_HIGHLIGHT
+            });
+        }
+    } else if eyes_closed && y == 8 && (4..12).contains(&x) {
+        return Some(ROGER_VISOR);
+    }
+
+    match ch {
+        b'G' => Some(ROGER_GOLD),
+        b'D' => Some(ROGER_BRONZE),
+        b'H' => Some(ROGER_HIGHLIGHT),
+        b'V' => Some(ROGER_VISOR),
+        _ => None,
+    }
+}
+
+fn crew_cell_color(ch: u8, y: usize, pal: CrewPalette, eyes_closed: bool) -> Option<Color> {
+    match ch {
+        b'B' => Some(pal.body),
+        b'M' => Some(pal.mid),
+        b'H' => {
+            if eyes_closed && y >= 4 {
+                Some(pal.visor)
+            } else {
+                Some(pal.highlight)
+            }
+        }
+        b'V' => Some(pal.visor),
+        _ => None,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn push_grid_run(
+    out: &mut Vec<QuadInstance>,
+    clip_rect: [f32; 4],
+    origin_x: f32,
+    origin_y: f32,
+    size: f32,
+    grid_dim: f32,
+    x0_cell: usize,
+    x1_cell: usize,
+    y_cell: usize,
+    color: Color,
+) {
+    let x0 = origin_x + (x0_cell as f32 * size / grid_dim).round();
+    let x1 = origin_x + (x1_cell as f32 * size / grid_dim).round();
+    let y0 = origin_y + (y_cell as f32 * size / grid_dim).round();
+    let y1 = origin_y + ((y_cell + 1) as f32 * size / grid_dim).round();
+    let w = x1 - x0;
+    let h = y1 - y0;
+    if w <= 0.0 || h <= 0.0 {
+        return;
+    }
+    out.push(QuadInstance {
+        bounds: [x0, y0, w, h],
+        clip_rect,
+        corner_radii: [0.0; 4],
+        bg_color: color.to_array(),
+        border_color: [0.0; 4],
+        params: [0.0, 0.0, 4.0, 0.0],
+        uv_rect: [0.0; 4],
+    });
+}

@@ -1,0 +1,1255 @@
+pub mod orbit;
+pub use orbit::{
+    compute_orbit_scene, compute_orbit_stage, default_demo_bots, lap_point_for, OrbitBotGeom,
+    OrbitBotInput, OrbitPlanetGeom, OrbitPose, OrbitSceneGeom, OrbitSceneParams, OrbitSign,
+    OrbitStageGeom, FIRST_ANGLE, INNER_RING, ORBIT_EDGE, ORBIT_TILT, PLANET_NAMES, PLANET_PIXEL,
+    PLANET_RADII, PLANET_RINGED, PLANET_TOP_GEAR, ROGER_PIXEL, BOT_PIXEL,
+};
+
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+
+pub const HOT_VIEW_ABI_VERSION: u32 = 1;
+
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+pub struct Point {
+    pub x: f32,
+    pub y: f32,
+}
+
+impl Point {
+    pub const fn new(x: f32, y: f32) -> Self {
+        Self { x, y }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+pub struct Size {
+    pub width: f32,
+    pub height: f32,
+}
+
+impl Size {
+    pub const fn new(width: f32, height: f32) -> Self {
+        Self { width, height }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+pub struct Rect {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+impl Rect {
+    pub const fn new(x: f32, y: f32, width: f32, height: f32) -> Self {
+        Self {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    pub fn right(self) -> f32 {
+        self.x + self.width
+    }
+
+    pub fn bottom(self) -> f32 {
+        self.y + self.height
+    }
+
+    pub fn center(self) -> Point {
+        Point::new(self.x + self.width * 0.5, self.y + self.height * 0.5)
+    }
+
+    pub fn contains(self, p: Point) -> bool {
+        p.x >= self.x && p.x <= self.right() && p.y >= self.y && p.y <= self.bottom()
+    }
+
+    pub fn inset(self, edges: Edges) -> Self {
+        Self {
+            x: self.x + edges.left,
+            y: self.y + edges.top,
+            width: (self.width - edges.left - edges.right).max(0.0),
+            height: (self.height - edges.top - edges.bottom).max(0.0),
+        }
+    }
+
+    pub fn intersect(self, other: Self) -> Self {
+        let x0 = self.x.max(other.x);
+        let y0 = self.y.max(other.y);
+        let x1 = self.right().min(other.right());
+        let y1 = self.bottom().min(other.bottom());
+        Self::new(x0, y0, (x1 - x0).max(0.0), (y1 - y0).max(0.0))
+    }
+
+    pub fn to_array(self) -> [f32; 4] {
+        [self.x, self.y, self.width, self.height]
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+pub struct Edges {
+    pub top: f32,
+    pub right: f32,
+    pub bottom: f32,
+    pub left: f32,
+}
+
+impl Edges {
+    pub const fn zero() -> Self {
+        Self {
+            top: 0.0,
+            right: 0.0,
+            bottom: 0.0,
+            left: 0.0,
+        }
+    }
+
+    pub const fn all(v: f32) -> Self {
+        Self {
+            top: v,
+            right: v,
+            bottom: v,
+            left: v,
+        }
+    }
+
+    pub const fn xy(x: f32, y: f32) -> Self {
+        Self {
+            top: y,
+            right: x,
+            bottom: y,
+            left: x,
+        }
+    }
+
+    pub const fn new(top: f32, right: f32, bottom: f32, left: f32) -> Self {
+        Self {
+            top,
+            right,
+            bottom,
+            left,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+pub struct CornerRadii {
+    pub tl: f32,
+    pub tr: f32,
+    pub br: f32,
+    pub bl: f32,
+}
+
+impl CornerRadii {
+    pub const fn zero() -> Self {
+        Self {
+            tl: 0.0,
+            tr: 0.0,
+            br: 0.0,
+            bl: 0.0,
+        }
+    }
+
+    pub const fn all(r: f32) -> Self {
+        Self {
+            tl: r,
+            tr: r,
+            br: r,
+            bl: r,
+        }
+    }
+
+    pub const fn to_array(self) -> [f32; 4] {
+        [self.tl, self.tr, self.br, self.bl]
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+pub struct Color {
+    pub r: f32,
+    pub g: f32,
+    pub b: f32,
+    pub a: f32,
+}
+
+impl Color {
+    pub const TRANSPARENT: Self = Self {
+        r: 0.0,
+        g: 0.0,
+        b: 0.0,
+        a: 0.0,
+    };
+    pub const WHITE: Self = Self {
+        r: 1.0,
+        g: 1.0,
+        b: 1.0,
+        a: 1.0,
+    };
+    pub const BLACK: Self = Self {
+        r: 0.0,
+        g: 0.0,
+        b: 0.0,
+        a: 1.0,
+    };
+
+    pub const fn rgba(r: f32, g: f32, b: f32, a: f32) -> Self {
+        Self { r, g, b, a }
+    }
+
+    pub const fn rgb(r: f32, g: f32, b: f32) -> Self {
+        Self { r, g, b, a: 1.0 }
+    }
+
+    pub fn from_rgba8(r: u8, g: u8, b: u8, a: u8) -> Self {
+        Self {
+            r: f32::from(r) / 255.0,
+            g: f32::from(g) / 255.0,
+            b: f32::from(b) / 255.0,
+            a: f32::from(a) / 255.0,
+        }
+    }
+
+    pub fn with_alpha(self, a: f32) -> Self {
+        Self {
+            a: a.clamp(0.0, 1.0),
+            ..self
+        }
+    }
+
+    pub fn to_array(self) -> [f32; 4] {
+        [self.r, self.g, self.b, self.a]
+    }
+
+    pub fn to_premultiplied(self) -> [f32; 4] {
+        [self.r * self.a, self.g * self.a, self.b * self.a, self.a]
+    }
+
+    pub fn parse_css(input: &str) -> Result<Self, String> {
+        let s = input.trim();
+        if let Some(hex) = s.strip_prefix('#') {
+            return match hex.len() {
+                6 => {
+                    let r = u8::from_str_radix(&hex[0..2], 16).map_err(|e| e.to_string())?;
+                    let g = u8::from_str_radix(&hex[2..4], 16).map_err(|e| e.to_string())?;
+                    let b = u8::from_str_radix(&hex[4..6], 16).map_err(|e| e.to_string())?;
+                    Ok(Self::from_rgba8(r, g, b, 255))
+                }
+                8 => {
+                    let r = u8::from_str_radix(&hex[0..2], 16).map_err(|e| e.to_string())?;
+                    let g = u8::from_str_radix(&hex[2..4], 16).map_err(|e| e.to_string())?;
+                    let b = u8::from_str_radix(&hex[4..6], 16).map_err(|e| e.to_string())?;
+                    let a = u8::from_str_radix(&hex[6..8], 16).map_err(|e| e.to_string())?;
+                    Ok(Self::from_rgba8(r, g, b, a))
+                }
+                3 => {
+                    let r = u8::from_str_radix(&hex[0..1], 16).map_err(|e| e.to_string())? * 17;
+                    let g = u8::from_str_radix(&hex[1..2], 16).map_err(|e| e.to_string())? * 17;
+                    let b = u8::from_str_radix(&hex[2..3], 16).map_err(|e| e.to_string())? * 17;
+                    Ok(Self::from_rgba8(r, g, b, 255))
+                }
+                _ => Err(format!("invalid hex color: {s}")),
+            };
+        }
+        if let Some(inner) = s.strip_prefix("rgba(").and_then(|v| v.strip_suffix(')')) {
+            let parts: Vec<&str> = inner.split(',').map(|p| p.trim()).collect();
+            if parts.len() != 4 {
+                return Err(format!("invalid rgba color: {s}"));
+            }
+            let r: f32 = parts[0].parse().map_err(|_| format!("bad r in {s}"))?;
+            let g: f32 = parts[1].parse().map_err(|_| format!("bad g in {s}"))?;
+            let b: f32 = parts[2].parse().map_err(|_| format!("bad b in {s}"))?;
+            let a: f32 = parts[3].parse().map_err(|_| format!("bad a in {s}"))?;
+            return Ok(Self::rgba(
+                (r / 255.0).clamp(0.0, 1.0),
+                (g / 255.0).clamp(0.0, 1.0),
+                (b / 255.0).clamp(0.0, 1.0),
+                a.clamp(0.0, 1.0),
+            ));
+        }
+        Err(format!("unsupported color format: {s}"))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+pub struct Border {
+    pub width: f32,
+    pub color: Color,
+}
+
+impl Border {
+    pub const fn new(width: f32, color: Color) -> Self {
+        Self { width, color }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+pub struct Shadow {
+    pub offset_x: f32,
+    pub offset_y: f32,
+    pub blur: f32,
+    pub spread: f32,
+    pub color: Color,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum FontKind {
+    #[default]
+    Sans,
+    Mono,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum FontWeight {
+    #[default]
+    Regular,
+    Medium,
+    SemiBold,
+    Bold,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum TextAlign {
+    #[default]
+    Left,
+    Center,
+    Right,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TextStyle {
+    pub font: FontKind,
+    pub size: f32,
+    pub weight: FontWeight,
+    pub line_height: f32,
+    pub color: Color,
+    pub align: TextAlign,
+    pub wrap: bool,
+}
+
+impl Default for TextStyle {
+    fn default() -> Self {
+        Self {
+            font: FontKind::Sans,
+            size: 13.0,
+            weight: FontWeight::Regular,
+            line_height: 1.45,
+            color: Color::WHITE,
+            align: TextAlign::Left,
+            wrap: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+pub struct TextMetrics {
+    pub width: f32,
+    pub height: f32,
+    pub line_count: usize,
+}
+
+pub trait TextMeasurer: Send + Sync {
+    fn measure(&self, text: &str, style: &TextStyle, max_width: Option<f32>) -> TextMetrics;
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ApproxTextMeasurer;
+
+impl TextMeasurer for ApproxTextMeasurer {
+    fn measure(&self, text: &str, style: &TextStyle, max_width: Option<f32>) -> TextMetrics {
+        let char_w = match style.font {
+            FontKind::Mono => style.size * 0.60,
+            FontKind::Sans => style.size * 0.54,
+        };
+        let line_h = (style.size * style.line_height).ceil();
+        if text.is_empty() {
+            return TextMetrics {
+                width: 0.0,
+                height: line_h,
+                line_count: 1,
+            };
+        }
+        let mut lines = 0usize;
+        let mut widest = 0.0f32;
+        for raw_line in text.split('\n') {
+            if !style.wrap {
+                let w = raw_line.chars().count() as f32 * char_w;
+                widest = widest.max(w);
+                lines += 1;
+                continue;
+            }
+            if let Some(limit) = max_width {
+                if limit > char_w {
+                    let max_chars = ((limit / char_w).floor() as usize).max(1);
+                    let mut current_len = 0usize;
+                    let mut line_started = false;
+                    for word in raw_line.split_whitespace() {
+                        let wlen = word.chars().count();
+                        if !line_started {
+                            current_len = wlen;
+                            line_started = true;
+                        } else if current_len + 1 + wlen <= max_chars {
+                            current_len += 1 + wlen;
+                        } else {
+                            widest = widest.max(current_len as f32 * char_w);
+                            lines += 1;
+                            current_len = wlen;
+                        }
+                    }
+                    widest = widest.max(current_len as f32 * char_w);
+                    lines += 1;
+                    continue;
+                }
+            }
+            let w = raw_line.chars().count() as f32 * char_w;
+            widest = widest.max(w);
+            lines += 1;
+        }
+        let line_count = lines.max(1);
+        TextMetrics {
+            width: widest.min(max_width.unwrap_or(f32::INFINITY)),
+            height: line_count as f32 * line_h,
+            line_count,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PositionedGlyph {
+    pub ch: char,
+    pub font: FontKind,
+    pub weight: FontWeight,
+    pub px_size: u16,
+    pub x: f32,
+    pub y: f32,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct RasterizedGlyph {
+    pub width: u32,
+    pub height: u32,
+    pub offset_x: f32,
+    pub offset_y: f32,
+    pub advance: f32,
+    pub alpha: Vec<u8>,
+}
+
+pub trait GlyphRasterizer: Send + Sync {
+    fn layout_text(&self, text: &str, style: &TextStyle, bounds: Rect, scale_factor: f32) -> Vec<PositionedGlyph>;
+    fn rasterize_glyph(
+        &self,
+        ch: char,
+        font: FontKind,
+        weight: FontWeight,
+        px_size: u16,
+    ) -> Option<RasterizedGlyph>;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum IconKind {
+    Sparkle,
+    Check,
+    X,
+    ChevronLeft,
+    ChevronRight,
+    ChevronUp,
+    ChevronDown,
+    Plus,
+    Send,
+    ArrowUp,
+    Stop,
+    Settings,
+    Folder,
+    GitBranch,
+    Bolt,
+    Sun,
+    Moon,
+    Refresh,
+    Dot,
+    AlertTriangle,
+    Info,
+    Terminal,
+    Layers,
+    Paperclip,
+    Cpu,
+    MessageSquare,
+    Flag,
+    Edit,
+    ExternalLink,
+    RotateCcw,
+    Activity,
+    Grid,
+    Share,
+    Orbit,
+    Database,
+    Lock,
+    Clock,
+    Linear,
+    CircleDot,
+    ArrowUpRight,
+    TicketBacklog,
+    TicketInReview,
+    TicketTodo,
+    ListChecks,
+    GitCompare,
+    Play,
+    FileText,
+    Filter,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum PixelSpriteKind {
+    RogerAppIcon,
+    CrewBot(u8),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum CanvasMode {
+    Cards,
+    #[default]
+    Orbit25,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum CanvasStyle {
+    Network,
+    Classic,
+    #[default]
+    Orbit25,
+    Orbit25Light,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum SettingsSection {
+    #[default]
+    General,
+    Shortcuts,
+    Approvals,
+    Agents,
+    McpServers,
+    Providers,
+    Integrations,
+}
+
+impl SettingsSection {
+    pub const ALL: [Self; 7] = [
+        Self::General,
+        Self::Shortcuts,
+        Self::Approvals,
+        Self::Agents,
+        Self::McpServers,
+        Self::Providers,
+        Self::Integrations,
+    ];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::General => "general",
+            Self::Shortcuts => "shortcuts",
+            Self::Approvals => "approvals",
+            Self::Agents => "agents",
+            Self::McpServers => "mcp",
+            Self::Providers => "providers",
+            Self::Integrations => "integrations",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::General => "General",
+            Self::Shortcuts => "Shortcuts",
+            Self::Approvals => "Approvals",
+            Self::Agents => "Agents",
+            Self::McpServers => "MCP Servers",
+            Self::Providers => "Models & Providers",
+            Self::Integrations => "Integrations",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum SetupStep {
+    #[default]
+    Engines,
+    Models,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum InspectorTab {
+    #[default]
+    Activity,
+    Diff,
+    Impact,
+    ReviewGuide,
+    Artifacts,
+}
+
+impl InspectorTab {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Activity => "Activity",
+            Self::Diff => "Diff",
+            Self::Impact => "Impact",
+            Self::ReviewGuide => "Review guide",
+            Self::Artifacts => "All artifacts",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum ArtifactViewMode {
+    #[default]
+    Read,
+    SplitEdit,
+    Source,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum PerfDisplayStyle {
+    #[default]
+    ThreeChip,
+    Compact,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum ThreadsDockView {
+    #[default]
+    Recent,
+    History,
+    Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum PaintCommand {
+    Rect {
+        bounds: Rect,
+        radii: CornerRadii,
+        fill: Color,
+        border: Option<Border>,
+        shadow: Option<Shadow>,
+    },
+    RadialGlow {
+        bounds: Rect,
+        center: Point,
+        radius_x: f32,
+        radius_y: f32,
+        color: Color,
+    },
+    Text {
+        bounds: Rect,
+        text: String,
+        style: TextStyle,
+    },
+    Icon {
+        bounds: Rect,
+        icon: IconKind,
+        color: Color,
+    },
+    PixelArt {
+        bounds: Rect,
+        sprite: PixelSpriteKind,
+    },
+    Orbit25 {
+        bounds: Rect,
+        time_sec: f32,
+        active_workers: u32,
+        dark_mode: bool,
+        accent: Color,
+        #[serde(default)]
+        scene: OrbitSceneParams,
+    },
+    PushClip {
+        bounds: Rect,
+    },
+    PopClip,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct PaintList {
+    pub commands: Vec<PaintCommand>,
+}
+
+impl PaintList {
+    pub fn push(&mut self, cmd: PaintCommand) {
+        self.commands.push(cmd);
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub struct NodeId(pub u64);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Role {
+    Window,
+    Region,
+    Heading,
+    Text,
+    Button,
+    TabList,
+    Tab,
+    TabPanel,
+    List,
+    ListItem,
+    TextBox,
+    Switch,
+    Badge,
+    Dialog,
+    Canvas,
+    Separator,
+    CodeBlock,
+    Alert,
+}
+
+impl Role {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Window => "window",
+            Self::Region => "region",
+            Self::Heading => "heading",
+            Self::Text => "text",
+            Self::Button => "button",
+            Self::TabList => "tablist",
+            Self::Tab => "tab",
+            Self::TabPanel => "tabpanel",
+            Self::List => "list",
+            Self::ListItem => "listitem",
+            Self::TextBox => "textbox",
+            Self::Switch => "switch",
+            Self::Badge => "badge",
+            Self::Dialog => "dialog",
+            Self::Canvas => "canvas",
+            Self::Separator => "separator",
+            Self::CodeBlock => "codeblock",
+            Self::Alert => "alert",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SemanticNode {
+    pub id: NodeId,
+    pub test_id: Option<String>,
+    pub role: Role,
+    pub label: String,
+    pub value: Option<String>,
+    pub bounds: Rect,
+    pub focused: bool,
+    pub selected: bool,
+    pub disabled: bool,
+    pub checked: Option<bool>,
+    pub children: Vec<NodeId>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct UiTree {
+    pub root: NodeId,
+    pub nodes: Vec<SemanticNode>,
+}
+
+impl UiTree {
+    pub fn get(&self, id: NodeId) -> Option<&SemanticNode> {
+        self.nodes.iter().find(|n| n.id == id)
+    }
+
+    pub fn find_by_test_id(&self, test_id: &str) -> Option<&SemanticNode> {
+        self.nodes
+            .iter()
+            .find(|n| n.test_id.as_deref() == Some(test_id))
+    }
+
+    pub fn find_by_label(&self, label: &str) -> Option<&SemanticNode> {
+        self.nodes.iter().find(|n| n.label == label)
+    }
+
+    pub fn format_indented(&self) -> String {
+        let map: HashMap<NodeId, &SemanticNode> = self.nodes.iter().map(|n| (n.id, n)).collect();
+        let mut out = String::new();
+        fn write_node(
+            id: NodeId,
+            depth: usize,
+            map: &HashMap<NodeId, &SemanticNode>,
+            out: &mut String,
+        ) {
+            let Some(node) = map.get(&id) else {
+                return;
+            };
+            for _ in 0..depth {
+                out.push_str("  ");
+            }
+            out.push_str("- ");
+            out.push_str(node.role.name());
+            if !node.label.is_empty() {
+                out.push_str(" \"");
+                out.push_str(&node.label.replace('\n', " "));
+                out.push('"');
+            }
+            if let Some(tid) = &node.test_id {
+                out.push_str(" [id=");
+                out.push_str(tid);
+                out.push(']');
+            }
+            if let Some(val) = &node.value {
+                if !val.is_empty() {
+                    out.push_str(" value=\"");
+                    out.push_str(&val.replace('\n', " "));
+                    out.push('"');
+                }
+            }
+            if node.selected {
+                out.push_str(" [selected]");
+            }
+            if node.focused {
+                out.push_str(" [focused]");
+            }
+            if let Some(c) = node.checked {
+                out.push_str(if c { " [checked]" } else { " [unchecked]" });
+            }
+            if node.disabled {
+                out.push_str(" [disabled]");
+            }
+            out.push('\n');
+            for child in &node.children {
+                write_node(*child, depth + 1, map, out);
+            }
+        }
+        write_node(self.root, 0, &map, &mut out);
+        out
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum CursorKind {
+    #[default]
+    Default,
+    Pointer,
+    Text,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum ThemeMode {
+    #[default]
+    Dark,
+    Light,
+}
+
+impl ThemeMode {
+    pub fn toggle(self) -> Self {
+        match self {
+            Self::Dark => Self::Light,
+            Self::Light => Self::Dark,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Dark => "Dark",
+            Self::Light => "Light",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum AccentName {
+    #[default]
+    Indigo,
+    Blue,
+    Graphite,
+    Amber,
+}
+
+impl AccentName {
+    pub fn cycle(self) -> Self {
+        match self {
+            Self::Indigo => Self::Blue,
+            Self::Blue => Self::Graphite,
+            Self::Graphite => Self::Amber,
+            Self::Amber => Self::Indigo,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Indigo => "Indigo",
+            Self::Blue => "Blue",
+            Self::Graphite => "Graphite",
+            Self::Amber => "Amber",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "indigo" => Some(Self::Indigo),
+            "blue" => Some(Self::Blue),
+            "graphite" => Some(Self::Graphite),
+            "amber" => Some(Self::Amber),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum TaskFilter {
+    #[default]
+    All,
+    Active,
+    NeedsAction,
+    Completed,
+}
+
+impl TaskFilter {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::All => "All",
+            Self::Active => "Active",
+            Self::NeedsAction => "Action",
+            Self::Completed => "Done",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum TextInputTarget {
+    #[default]
+    Launcher,
+    CardNote,
+    Discuss,
+    Inspector,
+    SettingsSearch,
+    CustomDecision,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum ViewMode {
+    #[default]
+    Main,
+    QuickEntry,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum UiAction {
+    NoOp,
+    SelectTask(String),
+    SelectDeckIndex(usize),
+    PrevDeckCard,
+    NextDeckCard,
+    DismissDeckCard(String),
+    SelectDecisionOption {
+        decision_id: String,
+        option_id: String,
+    },
+    ApproveDecision {
+        decision_id: String,
+    },
+    ReviseDecision {
+        decision_id: String,
+    },
+    ToggleAutonomous,
+    SetTheme(ThemeMode),
+    SetAccent(AccentName),
+    CycleTheme,
+    CycleAccent,
+    ReloadTokens,
+    ReloadViews,
+    FocusComposer,
+    FocusInput(TextInputTarget),
+    TypeText(String),
+    BackspaceInput,
+    SubmitActiveInput,
+    SubmitComposer,
+    ComposerInput(String),
+    SetThemeSystem,
+    ToggleClaudeAgent,
+    ToggleLinearKeyReveal,
+    ToggleSlackTokenReveal,
+    ToggleLinearInitiative(String),
+    ToggleLinearProject(String),
+    ToggleDiffFile(String),
+    ToggleGuideUnranked,
+    ToggleGuideSkip,
+    SetImpactZoom(i32),
+    ToggleCardAutonomy(String),
+    DenyPermission {
+        task_id: String,
+        decision_id: String,
+    },
+    RevokeApproval(String),
+    CycleProviderModel(String),
+    CycleSetupEffort(String),
+    TogglePerfMetric(String),
+    StopActiveThread(String),
+    SelectSidebarFilter(TaskFilter),
+    ToggleQuickEntry,
+    SetPlanStep(usize),
+    ToggleThreadsDock,
+    SetCanvasMode(CanvasMode),
+    SetCanvasStyle(CanvasStyle),
+    PlanNoteInput(String),
+    OpenSettings(SettingsSection),
+    CloseSettings,
+    SelectSettingsSection(SettingsSection),
+    ToggleSettingBool(String),
+    OpenSetup(SetupStep),
+    CloseSetup,
+    SelectModelPreset(String),
+    ToggleLinearPane,
+    ToggleLinearReadyFilter,
+    ToggleSlackPanel,
+    ToggleRepoPopover,
+    SelectProject(Option<String>),
+    SetThreadsDockView(ThreadsDockView),
+    OpenInspector {
+        task_id: String,
+        tab: InspectorTab,
+    },
+    CloseInspector,
+    SelectInspectorTab(InspectorTab),
+    ToggleInspectorDialogue,
+    ToggleDecisionDiscuss,
+    AskDiscussPrompt(String),
+    TogglePerfPopover,
+    SetPerfDisplayStyle(PerfDisplayStyle),
+    ToggleThreadGroup(String),
+    ToggleSetupOtherTools,
+    ToggleLinearFilterMenu,
+    SetLinearAssigneeFilter(String),
+    ToggleInspectorSwitcher,
+    SetArtifactViewMode(ArtifactViewMode),
+    ToggleAuditSuggestion(String),
+    SelectAllAuditSuggestions,
+    StartAuditThreads,
+    OpenBlockedCard(String),
+    StartBlockedThread(String),
+    RunToTest(String),
+    ToggleMcpAddTab(String),
+    FocusOrbitPlanet(Option<usize>),
+    OpenOrbitBot(String),
+    ToggleReposPopover,
+    ShowToast(String),
+    CloseOverlay,
+    MergeTask(String),
+    AcceptTask(String),
+    Custom(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HitRegion {
+    pub node_id: NodeId,
+    pub test_id: Option<String>,
+    pub bounds: Rect,
+    pub action: Option<UiAction>,
+    pub focusable: bool,
+    pub cursor: CursorKind,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct FrameOutput {
+    pub paint_list: PaintList,
+    pub ui_tree: UiTree,
+    pub hit_regions: Vec<HitRegion>,
+}
+
+impl FrameOutput {
+    pub fn hit_test(&self, point: Point) -> Option<&HitRegion> {
+        self.hit_regions
+            .iter()
+            .rev()
+            .find(|r| r.bounds.contains(point))
+    }
+
+    pub fn action_for_test_id(&self, test_id: &str) -> Option<&UiAction> {
+        self.hit_regions
+            .iter()
+            .rev()
+            .find(|r| r.test_id.as_deref() == Some(test_id))
+            .and_then(|r| r.action.as_ref())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Modifiers {
+    pub shift: bool,
+    pub ctrl: bool,
+    pub alt: bool,
+    pub cmd: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum KeyCode {
+    Enter,
+    Escape,
+    Backspace,
+    Delete,
+    Tab,
+    Left,
+    Right,
+    Up,
+    Down,
+    Home,
+    End,
+    Char(char),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum InputEvent {
+    PointerMove(Point),
+    PointerDown(Point),
+    PointerUp(Point),
+    Scroll { delta_x: f32, delta_y: f32 },
+    TextInput(String),
+    KeyDown { key: KeyCode, modifiers: Modifiers },
+    Resize(Size),
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FocusState {
+    pub focused_test_id: Option<String>,
+    pub hovered_test_id: Option<String>,
+    pub escape_stack: Vec<String>,
+}
+
+impl FocusState {
+    pub fn push_escape(&mut self, id: impl Into<String>) {
+        self.escape_stack.push(id.into());
+    }
+
+    pub fn pop_escape(&mut self) -> Option<String> {
+        self.escape_stack.pop()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ResolvedTokens {
+    pub theme: ThemeMode,
+    pub accent: AccentName,
+    pub generation: u64,
+    pub bg_sidebar: Color,
+    pub bg_chat: Color,
+    pub bg_surface: Color,
+    pub bg_surface_hover: Color,
+    pub bg_surface_active: Color,
+    pub bg_composer: Color,
+    pub bg_elevated: Color,
+    pub bg_selected: Color,
+    pub glass_pill_bg: Color,
+    pub border_subtle: Color,
+    pub border_medium: Color,
+    pub border_strong: Color,
+    pub text_primary: Color,
+    pub text_strong: Color,
+    pub text_secondary: Color,
+    pub text_muted: Color,
+    pub spark: Color,
+    pub success: Color,
+    pub warning: Color,
+    pub danger: Color,
+    pub danger_fill: Color,
+    pub merged: Color,
+    pub accent_color: Color,
+    pub accent_hover: Color,
+    pub accent_soft: Color,
+    pub accent_border: Color,
+    pub accent_text: Color,
+    pub text_on_accent: Color,
+    pub focus_ring: Color,
+    pub unread_dot: Color,
+    pub shadow_pop: Color,
+    pub shadow_modal: Color,
+    pub shadow_pill: Color,
+    pub size_2xs: f32,
+    pub size_xs: f32,
+    pub size_sm: f32,
+    pub size_base: f32,
+    pub size_ui: f32,
+    pub size_md: f32,
+    pub size_lg: f32,
+    pub line_height: f32,
+    pub radius_sm: f32,
+    pub radius_md: f32,
+    pub radius_lg: f32,
+    pub radius_xl: f32,
+    pub radius_pill: f32,
+    pub row_h: f32,
+    pub space_1: f32,
+    pub space_2: f32,
+    pub space_3: f32,
+    pub space_4: f32,
+    pub space_5: f32,
+    pub space_6: f32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HotViewRenderRequest {
+    pub snapshot_json: String,
+    pub tokens: ResolvedTokens,
+    pub viewport: Size,
+    pub mode: ViewMode,
+    pub time_sec: f32,
+    pub focused_test_id: Option<String>,
+    pub hovered_test_id: Option<String>,
+    pub hot_reload_generation: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HotViewRenderResponse {
+    pub frame: FrameOutput,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_hex_and_rgba_colors() {
+        let hex = Color::parse_css("#5e6ad2").unwrap();
+        assert!((hex.r - 94.0 / 255.0).abs() < 0.001);
+        assert!((hex.g - 106.0 / 255.0).abs() < 0.001);
+        assert!((hex.b - 210.0 / 255.0).abs() < 0.001);
+        assert!((hex.a - 1.0).abs() < 0.001);
+
+        let rgba = Color::parse_css("rgba(255, 255, 255, 0.068)").unwrap();
+        assert!((rgba.r - 1.0).abs() < 0.001);
+        assert!((rgba.a - 0.068).abs() < 0.001);
+    }
+
+    #[test]
+    fn formats_semantic_ui_tree() {
+        let tree = UiTree {
+            root: NodeId(1),
+            nodes: vec![
+                SemanticNode {
+                    id: NodeId(1),
+                    test_id: Some("app-root".into()),
+                    role: Role::Window,
+                    label: "Roger".into(),
+                    value: None,
+                    bounds: Rect::new(0.0, 0.0, 1280.0, 800.0),
+                    focused: false,
+                    selected: false,
+                    disabled: false,
+                    checked: None,
+                    children: vec![NodeId(2)],
+                },
+                SemanticNode {
+                    id: NodeId(2),
+                    test_id: Some("send-btn".into()),
+                    role: Role::Button,
+                    label: "Send".into(),
+                    value: None,
+                    bounds: Rect::new(10.0, 10.0, 80.0, 32.0),
+                    focused: true,
+                    selected: false,
+                    disabled: false,
+                    checked: None,
+                    children: vec![],
+                },
+            ],
+        };
+        let rendered = tree.format_indented();
+        assert!(rendered.contains("- window \"Roger\" [id=app-root]"));
+        assert!(rendered.contains("  - button \"Send\" [id=send-btn] [focused]"));
+    }
+}

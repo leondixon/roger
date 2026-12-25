@@ -1,0 +1,15 @@
+[package]
+name = "roger-test"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+roger-core.workspace = true
+roger-tokens.workspace = true
+roger-text.workspace = true
+roger-gpu.workspace = true
+roger-state.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true

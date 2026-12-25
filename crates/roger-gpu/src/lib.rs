@@ -1,0 +1,1465 @@
+pub mod atlas;
+pub mod icons;
+pub mod offscreen;
+pub mod orbit25;
+pub mod sprites;
+
+pub use atlas::{CachedGlyph, GlyphAtlas, GlyphKey, ATLAS_SIZE};
+pub use offscreen::{encode_png, OffscreenRenderer};
+pub use wgpu;
+
+use anyhow::{Context, Result};
+use bytemuck::{Pod, Zeroable};
+use roger_core::{Color, GlyphRasterizer, PaintCommand, PaintList};
+use std::collections::HashMap;
+use std::mem::size_of;
+
+const INITIAL_INSTANCE_CAPACITY: usize = 1024;
+const UI_SHADER_WGSL: &str = include_str!("ui.wgsl");
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+pub struct QuadInstance {
+    pub bounds: [f32; 4],
+    pub clip_rect: [f32; 4],
+    pub corner_radii: [f32; 4],
+    pub bg_color: [f32; 4],
+    pub border_color: [f32; 4],
+    pub params: [f32; 4],
+    pub uv_rect: [f32; 4],
+}
+
+impl QuadInstance {
+    const ATTRIBS: [wgpu::VertexAttribute; 7] = wgpu::vertex_attr_array![
+        0 => Float32x4,
+        1 => Float32x4,
+        2 => Float32x4,
+        3 => Float32x4,
+        4 => Float32x4,
+        5 => Float32x4,
+        6 => Float32x4,
+    ];
+
+    pub fn buffer_layout() -> wgpu::VertexBufferLayout<'static> {
+        wgpu::VertexBufferLayout {
+            array_stride: size_of::<Self>() as wgpu::BufferAddress,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &Self::ATTRIBS,
+        }
+    }
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+struct ViewportUniform {
+    viewport: [f32; 4],
+}
+
+pub struct GpuDevice {
+    pub instance: wgpu::Instance,
+    pub adapter: wgpu::Adapter,
+    pub device: wgpu::Device,
+    pub queue: wgpu::Queue,
+}
+
+impl GpuDevice {
+    pub fn create_instance() -> wgpu::Instance {
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle())
+    }
+
+    pub fn new_headless() -> Result<Self> {
+        let instance = Self::create_instance();
+        Self::init_with_surface(instance, None)
+    }
+
+    pub fn new_for_surface(
+        instance: wgpu::Instance,
+        surface: &wgpu::Surface<'_>,
+    ) -> Result<Self> {
+        Self::init_with_surface(instance, Some(surface))
+    }
+
+    fn init_with_surface(
+        instance: wgpu::Instance,
+        compatible_surface: Option<&wgpu::Surface<'_>>,
+    ) -> Result<Self> {
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            compatible_surface,
+            force_fallback_adapter: false,
+            apply_limit_buckets: false,
+        }))
+        .context("failed to request wgpu adapter")?;
+
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            label: Some("roger_gpu_device"),
+            required_features: wgpu::Features::empty(),
+            required_limits: wgpu::Limits::default(),
+            experimental_features: wgpu::ExperimentalFeatures::disabled(),
+            memory_hints: wgpu::MemoryHints::Performance,
+            trace: wgpu::Trace::Off,
+        }))
+        .context("failed to create wgpu device")?;
+
+        Ok(Self {
+            instance,
+            adapter,
+            device,
+            queue,
+        })
+    }
+}
+
+pub struct UiRenderer {
+    shader: wgpu::ShaderModule,
+    bind_group_layout: wgpu::BindGroupLayout,
+    pipeline_layout: wgpu::PipelineLayout,
+    pipelines: HashMap<wgpu::TextureFormat, wgpu::RenderPipeline>,
+    uniform_buffer: wgpu::Buffer,
+    bind_group: wgpu::BindGroup,
+    backdrop_bake_bind_group: wgpu::BindGroup,
+    _dummy_backdrop_tex: wgpu::Texture,
+    backdrop_tex: Option<wgpu::Texture>,
+    backdrop_view: Option<wgpu::TextureView>,
+    backdrop_size: (u32, u32),
+    backdrop_format: Option<wgpu::TextureFormat>,
+    baked_backdrop_version: u64,
+    backdrop_instance_buffer: wgpu::Buffer,
+    backdrop_instance_capacity: usize,
+    backdrop_staging: Vec<QuadInstance>,
+    instance_buffer: wgpu::Buffer,
+    instance_capacity: usize,
+    atlas: GlyphAtlas,
+    instances: Vec<QuadInstance>,
+    clip_stack: Vec<[f32; 4]>,
+    orbit_cache: orbit25::Orbit25Cache,
+    last_width: u32,
+    last_height: u32,
+    last_scale_bits: u32,
+    last_paint_list: Option<PaintList>,
+    last_uniform_key: Option<(u32, u32, bool)>,
+}
+
+impl UiRenderer {
+    pub fn new(device: &wgpu::Device, _queue: &wgpu::Queue) -> Self {
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("roger_ui_shader"),
+            source: wgpu::ShaderSource::Wgsl(UI_SHADER_WGSL.into()),
+        });
+
+        let atlas = GlyphAtlas::new(device);
+
+        let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("roger_ui_uniform_buffer"),
+            size: size_of::<ViewportUniform>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
+        let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("roger_ui_bind_group_layout"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+            ],
+        });
+
+        let dummy_backdrop_tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("roger_ui_dummy_backdrop"),
+            size: wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let dummy_backdrop_view =
+            dummy_backdrop_tex.create_view(&wgpu::TextureViewDescriptor::default());
+
+        let create_bg = |label: &str, backdrop_view: &wgpu::TextureView| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some(label),
+                layout: &bind_group_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: uniform_buffer.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(atlas.view()),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::Sampler(atlas.sampler()),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: wgpu::BindingResource::TextureView(backdrop_view),
+                    },
+                ],
+            })
+        };
+
+        let bind_group = create_bg("roger_ui_bind_group", &dummy_backdrop_view);
+        let backdrop_bake_bind_group =
+            create_bg("roger_ui_backdrop_bake_bind_group", &dummy_backdrop_view);
+
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("roger_ui_pipeline_layout"),
+            bind_group_layouts: &[Some(&bind_group_layout)],
+            immediate_size: 0,
+        });
+
+        let instance_buffer = create_instance_buffer(device, INITIAL_INSTANCE_CAPACITY);
+        let backdrop_instance_buffer = create_instance_buffer(device, INITIAL_INSTANCE_CAPACITY);
+
+        Self {
+            shader,
+            bind_group_layout,
+            pipeline_layout,
+            pipelines: HashMap::new(),
+            uniform_buffer,
+            bind_group,
+            backdrop_bake_bind_group,
+            _dummy_backdrop_tex: dummy_backdrop_tex,
+            backdrop_tex: None,
+            backdrop_view: None,
+            backdrop_size: (0, 0),
+            backdrop_format: None,
+            baked_backdrop_version: 0,
+            backdrop_instance_buffer,
+            backdrop_instance_capacity: INITIAL_INSTANCE_CAPACITY,
+            backdrop_staging: Vec::with_capacity(8192),
+            instance_buffer,
+            instance_capacity: INITIAL_INSTANCE_CAPACITY,
+            atlas,
+            instances: Vec::with_capacity(INITIAL_INSTANCE_CAPACITY),
+            clip_stack: Vec::with_capacity(16),
+            orbit_cache: orbit25::Orbit25Cache::new(),
+            last_width: 0,
+            last_height: 0,
+            last_scale_bits: 0,
+            last_paint_list: None,
+            last_uniform_key: None,
+        }
+    }
+
+    pub fn atlas_mut(&mut self) -> &mut GlyphAtlas {
+        &mut self.atlas
+    }
+
+    pub fn last_instance_count(&self) -> usize {
+        self.instances.len()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_to_view(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        view: &wgpu::TextureView,
+        target_format: wgpu::TextureFormat,
+        width: u32,
+        height: u32,
+        scale_factor: f32,
+        clear_color: Color,
+        paint_list: &PaintList,
+        rasterizer: &dyn GlyphRasterizer,
+    ) {
+        let scale = scale_factor.max(0.5);
+        let scale_bits = scale.to_bits();
+        let w = width.max(1);
+        let h = height.max(1);
+        let phys_w = w as f32;
+        let phys_h = h as f32;
+        let is_srgb = target_format.is_srgb();
+
+        self.ensure_pipeline(device, target_format);
+
+        let uniform_key = (w, h, is_srgb);
+        if self.last_uniform_key != Some(uniform_key) {
+            let uniform = ViewportUniform {
+                viewport: [phys_w, phys_h, if is_srgb { 1.0 } else { 0.0 }, 0.0],
+            };
+            queue.write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(&uniform));
+            self.last_uniform_key = Some(uniform_key);
+        }
+
+        let has_orbit = paint_list
+            .commands
+            .iter()
+            .any(|c| matches!(c, PaintCommand::Orbit25 { .. }));
+
+        let same_frame = !has_orbit
+            && self.last_width == w
+            && self.last_height == h
+            && self.last_scale_bits == scale_bits
+            && self.last_paint_list.as_ref() == Some(paint_list);
+
+        if !same_frame {
+            self.build_instances(queue, phys_w, phys_h, scale, paint_list, rasterizer);
+
+            if self.instances.len() > self.instance_capacity {
+                let new_cap = self.instances.len().next_power_of_two();
+                self.instance_buffer = create_instance_buffer(device, new_cap);
+                self.instance_capacity = new_cap;
+            }
+
+            if !self.instances.is_empty() {
+                queue.write_buffer(
+                    &self.instance_buffer,
+                    0,
+                    bytemuck::cast_slice(&self.instances),
+                );
+            }
+
+            self.last_width = w;
+            self.last_height = h;
+            self.last_scale_bits = scale_bits;
+            if has_orbit {
+                self.last_paint_list = None;
+            } else if let Some(prev) = &mut self.last_paint_list {
+                prev.commands.clone_from(&paint_list.commands);
+            } else {
+                self.last_paint_list = Some(paint_list.clone());
+            }
+        }
+
+        let needs_backdrop_bake = has_orbit
+            && self.orbit_cache.backdrop_version() > 0
+            && (self.baked_backdrop_version != self.orbit_cache.backdrop_version()
+                || self.backdrop_size != (w, h)
+                || self.backdrop_format != Some(target_format));
+
+        let mut backdrop_quad_count = 0u32;
+        if needs_backdrop_bake {
+            if self.backdrop_size != (w, h) || self.backdrop_format != Some(target_format) {
+                let tex = device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("roger_ui_orbit_backdrop"),
+                    size: wgpu::Extent3d {
+                        width: w,
+                        height: h,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: target_format,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                        | wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                });
+                let bview = tex.create_view(&wgpu::TextureViewDescriptor::default());
+                self.bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("roger_ui_bind_group"),
+                    layout: &self.bind_group_layout,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: self.uniform_buffer.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::TextureView(self.atlas.view()),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: wgpu::BindingResource::Sampler(self.atlas.sampler()),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 3,
+                            resource: wgpu::BindingResource::TextureView(&bview),
+                        },
+                    ],
+                });
+                self.backdrop_tex = Some(tex);
+                self.backdrop_view = Some(bview);
+                self.backdrop_size = (w, h);
+                self.backdrop_format = Some(target_format);
+            }
+
+            let (pre, floor) = self.orbit_cache.backdrop_quads();
+            self.backdrop_staging.clear();
+            self.backdrop_staging.extend_from_slice(pre);
+            self.backdrop_staging.extend_from_slice(floor);
+            backdrop_quad_count = self.backdrop_staging.len() as u32;
+            if self.backdrop_staging.len() > self.backdrop_instance_capacity {
+                let new_cap = self.backdrop_staging.len().next_power_of_two();
+                self.backdrop_instance_buffer = create_instance_buffer(device, new_cap);
+                self.backdrop_instance_capacity = new_cap;
+            }
+            if !self.backdrop_staging.is_empty() {
+                queue.write_buffer(
+                    &self.backdrop_instance_buffer,
+                    0,
+                    bytemuck::cast_slice(&self.backdrop_staging),
+                );
+            }
+            self.baked_backdrop_version = self.orbit_cache.backdrop_version();
+        }
+
+        let clear = color_to_wgpu(clear_color, is_srgb);
+
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("roger_ui_render_encoder"),
+        });
+
+        if needs_backdrop_bake {
+            if let Some(bview) = &self.backdrop_view {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("roger_ui_orbit_backdrop_pass"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: bview,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                if backdrop_quad_count > 0 {
+                    let pipeline = &self.pipelines[&target_format];
+                    pass.set_pipeline(pipeline);
+                    pass.set_bind_group(0, &self.backdrop_bake_bind_group, &[]);
+                    pass.set_vertex_buffer(0, self.backdrop_instance_buffer.slice(..));
+                    pass.draw(0..6, 0..backdrop_quad_count);
+                }
+            }
+        }
+
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("roger_ui_render_pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(clear),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+
+            if !self.instances.is_empty() {
+                let pipeline = &self.pipelines[&target_format];
+                pass.set_pipeline(pipeline);
+                pass.set_bind_group(0, &self.bind_group, &[]);
+                pass.set_vertex_buffer(0, self.instance_buffer.slice(..));
+                pass.draw(0..6, 0..self.instances.len() as u32);
+            }
+        }
+
+        queue.submit(std::iter::once(encoder.finish()));
+    }
+
+    fn ensure_pipeline(&mut self, device: &wgpu::Device, target_format: wgpu::TextureFormat) {
+        if self.pipelines.contains_key(&target_format) {
+            return;
+        }
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("roger_ui_pipeline"),
+            layout: Some(&self.pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &self.shader,
+                entry_point: Some("vs_main"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                buffers: &[Some(QuadInstance::buffer_layout())],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &self.shader,
+                entry_point: Some("fs_main"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: target_format,
+                    blend: Some(wgpu::BlendState {
+                        color: wgpu::BlendComponent {
+                            src_factor: wgpu::BlendFactor::SrcAlpha,
+                            dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                            operation: wgpu::BlendOperation::Add,
+                        },
+                        alpha: wgpu::BlendComponent {
+                            src_factor: wgpu::BlendFactor::One,
+                            dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                            operation: wgpu::BlendOperation::Add,
+                        },
+                    }),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                strip_index_format: None,
+                front_face: wgpu::FrontFace::Ccw,
+                cull_mode: None,
+                polygon_mode: wgpu::PolygonMode::Fill,
+                unclipped_depth: false,
+                conservative: false,
+            },
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        self.pipelines.insert(target_format, pipeline);
+    }
+
+    fn build_instances(
+        &mut self,
+        queue: &wgpu::Queue,
+        phys_w: f32,
+        phys_h: f32,
+        scale: f32,
+        paint_list: &PaintList,
+        rasterizer: &dyn GlyphRasterizer,
+    ) {
+        self.instances.clear();
+        self.clip_stack.clear();
+        self.clip_stack.push([0.0, 0.0, phys_w, phys_h]);
+
+        for cmd in &paint_list.commands {
+            let current_clip = *self.clip_stack.last().unwrap_or(&[0.0, 0.0, phys_w, phys_h]);
+            match cmd {
+                PaintCommand::PushClip { bounds } => {
+                    let bx0 = bounds.x * scale;
+                    let by0 = bounds.y * scale;
+                    let bx1 = (bounds.x + bounds.width) * scale;
+                    let by1 = (bounds.y + bounds.height) * scale;
+                    let x0 = current_clip[0].max(bx0);
+                    let y0 = current_clip[1].max(by0);
+                    let x1 = (current_clip[0] + current_clip[2]).min(bx1);
+                    let y1 = (current_clip[1] + current_clip[3]).min(by1);
+                    self.clip_stack
+                        .push([x0, y0, (x1 - x0).max(0.0), (y1 - y0).max(0.0)]);
+                }
+                PaintCommand::PopClip => {
+                    if self.clip_stack.len() > 1 {
+                        self.clip_stack.pop();
+                    }
+                }
+                PaintCommand::Rect {
+                    bounds,
+                    radii,
+                    fill,
+                    border,
+                    shadow,
+                } => {
+                    if let Some(sh) = shadow {
+                        if sh.color.a > 0.0 {
+                            let sx = (bounds.x + sh.offset_x - sh.spread) * scale;
+                            let sy = (bounds.y + sh.offset_y - sh.spread) * scale;
+                            let sw = (bounds.width + sh.spread * 2.0).max(0.0) * scale;
+                            let sh_h = (bounds.height + sh.spread * 2.0).max(0.0) * scale;
+                            let sr = [
+                                (radii.tl + sh.spread).max(0.0) * scale,
+                                (radii.tr + sh.spread).max(0.0) * scale,
+                                (radii.br + sh.spread).max(0.0) * scale,
+                                (radii.bl + sh.spread).max(0.0) * scale,
+                            ];
+                            self.instances.push(QuadInstance {
+                                bounds: [sx, sy, sw, sh_h],
+                                clip_rect: current_clip,
+                                corner_radii: sr,
+                                bg_color: sh.color.to_array(),
+                                border_color: [0.0; 4],
+                                params: [0.0, (sh.blur * scale).max(0.0), 1.0, 0.0],
+                                uv_rect: [0.0; 4],
+                            });
+                        }
+                    }
+
+                    let (border_w, border_col) = match border {
+                        Some(b) if b.width > 0.0 && b.color.a > 0.0 => {
+                            (b.width * scale, b.color.to_array())
+                        }
+                        _ => (0.0, [0.0; 4]),
+                    };
+
+                    if fill.a > 0.0 || border_w > 0.0 {
+                        let sharp_solid = border_w == 0.0
+                            && radii.tl == 0.0
+                            && radii.tr == 0.0
+                            && radii.br == 0.0
+                            && radii.bl == 0.0;
+                        self.instances.push(QuadInstance {
+                            bounds: [
+                                bounds.x * scale,
+                                bounds.y * scale,
+                                bounds.width * scale,
+                                bounds.height * scale,
+                            ],
+                            clip_rect: current_clip,
+                            corner_radii: [
+                                radii.tl * scale,
+                                radii.tr * scale,
+                                radii.br * scale,
+                                radii.bl * scale,
+                            ],
+                            bg_color: fill.to_array(),
+                            border_color: border_col,
+                            params: [border_w, 0.0, if sharp_solid { 4.0 } else { 0.0 }, 0.0],
+                            uv_rect: [0.0; 4],
+                        });
+                    }
+                }
+                PaintCommand::RadialGlow {
+                    bounds,
+                    center,
+                    radius_x,
+                    radius_y,
+                    color,
+                } => {
+                    if *radius_x <= 0.0 || *radius_y <= 0.0 || color.a <= 0.0 {
+                        continue;
+                    }
+                    let bx0 = bounds.x * scale;
+                    let by0 = bounds.y * scale;
+                    let bx1 = (bounds.x + bounds.width) * scale;
+                    let by1 = (bounds.y + bounds.height) * scale;
+                    let cx0 = current_clip[0].max(bx0);
+                    let cy0 = current_clip[1].max(by0);
+                    let cx1 = (current_clip[0] + current_clip[2]).min(bx1);
+                    let cy1 = (current_clip[1] + current_clip[3]).min(by1);
+                    let clip = [cx0, cy0, (cx1 - cx0).max(0.0), (cy1 - cy0).max(0.0)];
+                    if clip[2] <= 0.0 || clip[3] <= 0.0 {
+                        continue;
+                    }
+                    let rx = *radius_x * scale;
+                    let ry = *radius_y * scale;
+                    let gx = center.x * scale - rx;
+                    let gy = center.y * scale - ry;
+                    self.instances.push(QuadInstance {
+                        bounds: [gx, gy, rx * 2.0, ry * 2.0],
+                        clip_rect: clip,
+                        corner_radii: [0.0; 4],
+                        bg_color: color.to_array(),
+                        border_color: [0.0; 4],
+                        params: [0.0, 0.0, 3.0, 0.0],
+                        uv_rect: [0.0; 4],
+                    });
+                }
+                PaintCommand::Text {
+                    bounds,
+                    text,
+                    style,
+                } => {
+                    if text.is_empty() || style.color.a <= 0.0 {
+                        continue;
+                    }
+                    let glyphs = rasterizer.layout_text(text, style, *bounds, scale);
+                    let col = style.color.to_array();
+                    for glyph in glyphs {
+                        let key = GlyphKey {
+                            ch: glyph.ch,
+                            font: glyph.font,
+                            weight: glyph.weight,
+                            px_size: glyph.px_size,
+                        };
+                        let Some(cached) = self.atlas.get_or_insert(queue, key, rasterizer) else {
+                            continue;
+                        };
+                        let gx = (glyph.x * scale + cached.offset_x).round();
+                        let gy = (glyph.y * scale + cached.offset_y).round();
+                        self.instances.push(QuadInstance {
+                            bounds: [gx, gy, cached.width as f32, cached.height as f32],
+                            clip_rect: current_clip,
+                            corner_radii: [0.0; 4],
+                            bg_color: col,
+                            border_color: [0.0; 4],
+                            params: [0.0, 0.0, 2.0, 0.0],
+                            uv_rect: cached.uv_rect,
+                        });
+                    }
+                }
+                PaintCommand::Icon {
+                    bounds,
+                    icon,
+                    color,
+                } => {
+                    icons::emit_icon(
+                        &mut self.instances,
+                        current_clip,
+                        *bounds,
+                        scale,
+                        *icon,
+                        *color,
+                    );
+                }
+                PaintCommand::PixelArt { bounds, sprite } => {
+                    sprites::emit_pixel_art(
+                        &mut self.instances,
+                        current_clip,
+                        *bounds,
+                        scale,
+                        *sprite,
+                    );
+                }
+                PaintCommand::Orbit25 {
+                    bounds,
+                    time_sec,
+                    active_workers,
+                    dark_mode,
+                    accent,
+                    scene,
+                } => {
+                    orbit25::emit_orbit25_cached(
+                        &mut self.instances,
+                        &mut self.orbit_cache,
+                        current_clip,
+                        *bounds,
+                        (phys_w, phys_h),
+                        scale,
+                        *time_sec,
+                        *active_workers,
+                        *dark_mode,
+                        *accent,
+                        scene,
+                    );
+                }
+            }
+        }
+    }
+}
+
+fn create_instance_buffer(device: &wgpu::Device, capacity: usize) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("roger_ui_instance_buffer"),
+        size: (capacity * size_of::<QuadInstance>()) as u64,
+        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
+}
+
+fn srgb_to_linear_f64(c: f32) -> f64 {
+    let c = f64::from(c.clamp(0.0, 1.0));
+    if c <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+fn color_to_wgpu(color: Color, is_srgb: bool) -> wgpu::Color {
+    if is_srgb {
+        wgpu::Color {
+            r: srgb_to_linear_f64(color.r),
+            g: srgb_to_linear_f64(color.g),
+            b: srgb_to_linear_f64(color.b),
+            a: f64::from(color.a.clamp(0.0, 1.0)),
+        }
+    } else {
+        wgpu::Color {
+            r: f64::from(color.r.clamp(0.0, 1.0)),
+            g: f64::from(color.g.clamp(0.0, 1.0)),
+            b: f64::from(color.b.clamp(0.0, 1.0)),
+            a: f64::from(color.a.clamp(0.0, 1.0)),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use roger_core::{
+        Border, CornerRadii, FontKind, FontWeight, IconKind, PixelSpriteKind, Point,
+        PositionedGlyph, RasterizedGlyph, Rect, Shadow, Size, TextStyle,
+    };
+
+    struct TestBlockRasterizer;
+
+    impl GlyphRasterizer for TestBlockRasterizer {
+        fn layout_text(
+            &self,
+            text: &str,
+            style: &TextStyle,
+            bounds: Rect,
+            scale_factor: f32,
+        ) -> Vec<PositionedGlyph> {
+            let px_size = (style.size * scale_factor).round().max(8.0) as u16;
+            let step = style.size * 0.65;
+            let baseline = bounds.y + style.size;
+            text.chars()
+                .enumerate()
+                .map(|(i, ch)| PositionedGlyph {
+                    ch,
+                    font: style.font,
+                    weight: style.weight,
+                    px_size,
+                    x: bounds.x + i as f32 * step,
+                    y: baseline,
+                })
+                .collect()
+        }
+
+        fn rasterize_glyph(
+            &self,
+            ch: char,
+            _font: FontKind,
+            _weight: FontWeight,
+            px_size: u16,
+        ) -> Option<RasterizedGlyph> {
+            if ch.is_whitespace() {
+                return None;
+            }
+            let w = (u32::from(px_size) / 2).max(4);
+            let h = (u32::from(px_size) * 3 / 4).max(6);
+            Some(RasterizedGlyph {
+                width: w,
+                height: h,
+                offset_x: 0.0,
+                offset_y: -(h as f32),
+                advance: (w + 2) as f32,
+                alpha: vec![255u8; (w * h) as usize],
+            })
+        }
+    }
+
+    fn pixel_at(rgba: &[u8], width: u32, x: u32, y: u32) -> [u8; 4] {
+        let idx = ((y * width + x) * 4) as usize;
+        [rgba[idx], rgba[idx + 1], rgba[idx + 2], rgba[idx + 3]]
+    }
+
+    #[test]
+    fn offscreen_renders_card_shadow_orbit_icon_text_and_png() {
+        let mut offscreen = OffscreenRenderer::new().expect("Metal offscreen init");
+        let bg = Color::parse_css("#08090a").unwrap();
+        let indigo = Color::parse_css("#5e6ad2").unwrap();
+        let border_col = Color::parse_css("#ffffff").unwrap().with_alpha(0.5);
+
+        let mut list = PaintList::default();
+        list.push(PaintCommand::Rect {
+            bounds: Rect::new(40.0, 40.0, 140.0, 90.0),
+            radii: CornerRadii::all(12.0),
+            fill: indigo,
+            border: Some(Border::new(2.0, border_col)),
+            shadow: Some(Shadow {
+                offset_x: 0.0,
+                offset_y: 8.0,
+                blur: 16.0,
+                spread: 0.0,
+                color: Color::rgba(0.0, 0.0, 0.0, 0.55),
+            }),
+        });
+        list.push(PaintCommand::Icon {
+            bounds: Rect::new(56.0, 56.0, 20.0, 20.0),
+            icon: IconKind::Sparkle,
+            color: Color::WHITE,
+        });
+        list.push(PaintCommand::Text {
+            bounds: Rect::new(84.0, 56.0, 80.0, 24.0),
+            text: "ROGER".to_string(),
+            style: TextStyle {
+                size: 14.0,
+                color: Color::WHITE,
+                ..TextStyle::default()
+            },
+        });
+        list.push(PaintCommand::Orbit25 {
+            bounds: Rect::new(200.0, 30.0, 140.0, 140.0),
+            time_sec: 1.25,
+            active_workers: 4,
+            dark_mode: true,
+            accent: indigo,
+            scene: roger_core::OrbitSceneParams::default(),
+        });
+
+        let rasterizer = TestBlockRasterizer;
+        let viewport = Size::new(360.0, 200.0);
+        let (w, h, rgba) = offscreen
+            .render_rgba(&list, &rasterizer, viewport, 1.0, bg)
+            .expect("offscreen render_rgba");
+        assert_eq!((w, h), (360, 200));
+        assert_eq!(rgba.len(), (w * h * 4) as usize);
+
+        let bg_px = pixel_at(&rgba, w, 5, 5);
+        assert_eq!(bg_px, [0x08, 0x09, 0x0a, 0xff]);
+
+        let card_px = pixel_at(&rgba, w, 110, 105);
+        assert_eq!(card_px, [0x5e, 0x6a, 0xd2, 0xff]);
+
+        let text_px = pixel_at(&rgba, w, 87, 65);
+        assert_eq!(text_px, [0xff, 0xff, 0xff, 0xff]);
+
+        let orbit_center_px = pixel_at(&rgba, w, 270, 100);
+        assert_ne!(orbit_center_px, bg_px);
+
+        let png_bytes = offscreen
+            .render_png_bytes(&list, &rasterizer, viewport, 1.0, bg)
+            .expect("render_png_bytes");
+        assert!(png_bytes.len() > 100);
+        assert_eq!(&png_bytes[..8], b"\x89PNG\r\n\x1a\n");
+    }
+
+    #[test]
+    fn clip_rect_discards_pixels_outside_bounds() {
+        let mut offscreen = OffscreenRenderer::new().expect("Metal offscreen init");
+        let bg = Color::parse_css("#08090a").unwrap();
+        let indigo = Color::parse_css("#5e6ad2").unwrap();
+
+        let mut list = PaintList::default();
+        list.push(PaintCommand::PushClip {
+            bounds: Rect::new(20.0, 20.0, 40.0, 40.0),
+        });
+        list.push(PaintCommand::Rect {
+            bounds: Rect::new(0.0, 0.0, 100.0, 100.0),
+            radii: CornerRadii::zero(),
+            fill: indigo,
+            border: None,
+            shadow: None,
+        });
+        list.push(PaintCommand::PopClip);
+
+        let (w, _h, rgba) = offscreen
+            .render_rgba(
+                &list,
+                &TestBlockRasterizer,
+                Size::new(100.0, 100.0),
+                1.0,
+                bg,
+            )
+            .expect("clip render");
+
+        assert_eq!(pixel_at(&rgba, w, 40, 40), [0x5e, 0x6a, 0xd2, 0xff]);
+        assert_eq!(pixel_at(&rgba, w, 10, 10), [0x08, 0x09, 0x0a, 0xff]);
+        assert_eq!(pixel_at(&rgba, w, 80, 80), [0x08, 0x09, 0x0a, 0xff]);
+    }
+
+    #[test]
+    fn srgb_target_preserves_exact_hex_colors() {
+        let gpu = GpuDevice::new_headless().expect("Metal device");
+        let mut renderer = UiRenderer::new(&gpu.device, &gpu.queue);
+        let bg = Color::parse_css("#08090a").unwrap();
+        let indigo = Color::parse_css("#5e6ad2").unwrap();
+
+        let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+        let width = 64u32;
+        let height = 64u32;
+        let tex = gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("srgb_test_target"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+
+        let mut list = PaintList::default();
+        list.push(PaintCommand::Rect {
+            bounds: Rect::new(16.0, 16.0, 32.0, 32.0),
+            radii: CornerRadii::zero(),
+            fill: indigo,
+            border: None,
+            shadow: None,
+        });
+
+        renderer.render_to_view(
+            &gpu.device,
+            &gpu.queue,
+            &view,
+            format,
+            width,
+            height,
+            1.0,
+            bg,
+            &list,
+            &TestBlockRasterizer,
+        );
+
+        let padded_bpr = 256u32;
+        let staging = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("srgb_readback"),
+            size: u64::from(padded_bpr * height),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut enc = gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        enc.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: &tex,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &staging,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(padded_bpr),
+                    rows_per_image: Some(height),
+                },
+            },
+            wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+        );
+        gpu.queue.submit(std::iter::once(enc.finish()));
+
+        let slice = staging.slice(..);
+        let (tx, rx) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |r| {
+            let _ = tx.send(r);
+        });
+        gpu.device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .expect("poll");
+        rx.recv().unwrap().unwrap();
+        let mapped = slice.get_mapped_range().expect("mapped range");
+
+        let bg_px = [mapped[4], mapped[5], mapped[6], mapped[7]];
+        assert_eq!(bg_px, [0x08, 0x09, 0x0a, 0xff]);
+
+        let row_off = (32 * padded_bpr + 32 * 4) as usize;
+        let card_px = [
+            mapped[row_off],
+            mapped[row_off + 1],
+            mapped[row_off + 2],
+            mapped[row_off + 3],
+        ];
+        assert_eq!(card_px, [0x5e, 0x6a, 0xd2, 0xff]);
+    }
+
+    #[test]
+    fn all_icons_border_shadow_and_hidpi_render_cleanly() {
+        let mut offscreen = OffscreenRenderer::new().expect("Metal offscreen init");
+        let bg = Color::parse_css("#e8eaef").unwrap();
+        let card = Color::parse_css("#101012").unwrap();
+        let border_col = Color::parse_css("#5e6ad2").unwrap();
+
+        let all_icons = [
+            IconKind::Sparkle,
+            IconKind::Check,
+            IconKind::X,
+            IconKind::ChevronLeft,
+            IconKind::ChevronRight,
+            IconKind::ChevronUp,
+            IconKind::ChevronDown,
+            IconKind::Plus,
+            IconKind::Send,
+            IconKind::ArrowUp,
+            IconKind::Stop,
+            IconKind::Settings,
+            IconKind::Folder,
+            IconKind::GitBranch,
+            IconKind::Bolt,
+            IconKind::Sun,
+            IconKind::Moon,
+            IconKind::Refresh,
+            IconKind::Dot,
+            IconKind::AlertTriangle,
+            IconKind::Info,
+            IconKind::Terminal,
+            IconKind::Layers,
+            IconKind::Paperclip,
+            IconKind::Cpu,
+            IconKind::MessageSquare,
+            IconKind::Flag,
+            IconKind::Edit,
+            IconKind::ExternalLink,
+            IconKind::RotateCcw,
+            IconKind::Activity,
+            IconKind::Grid,
+            IconKind::Share,
+            IconKind::Orbit,
+            IconKind::Database,
+            IconKind::Lock,
+            IconKind::Clock,
+            IconKind::Linear,
+            IconKind::CircleDot,
+        ];
+
+        let mut list = PaintList::default();
+        list.push(PaintCommand::Rect {
+            bounds: Rect::new(20.0, 20.0, 100.0, 60.0),
+            radii: CornerRadii::all(10.0),
+            fill: card,
+            border: Some(Border::new(2.0, border_col)),
+            shadow: Some(Shadow {
+                offset_x: 0.0,
+                offset_y: 8.0,
+                blur: 14.0,
+                spread: 0.0,
+                color: Color::rgba(0.0, 0.0, 0.0, 0.45),
+            }),
+        });
+
+        for (idx, icon) in all_icons.iter().enumerate() {
+            let col = (idx % 10) as f32;
+            let row = (idx / 10) as f32;
+            list.push(PaintCommand::Icon {
+                bounds: Rect::new(10.0 + col * 24.0, 110.0 + row * 24.0, 18.0, 18.0),
+                icon: *icon,
+                color: card,
+            });
+        }
+
+        let viewport = Size::new(260.0, 220.0);
+        let (w, h, rgba) = offscreen
+            .render_rgba(&list, &TestBlockRasterizer, viewport, 2.0, bg)
+            .expect("hidpi render");
+        assert_eq!((w, h), (520, 440));
+
+        let center_px = pixel_at(&rgba, w, 140, 100);
+        assert_eq!(center_px, [0x10, 0x10, 0x12, 0xff]);
+
+        let border_px = pixel_at(&rgba, w, 140, 41);
+        assert_eq!(border_px, [0x5e, 0x6a, 0xd2, 0xff]);
+
+        let shadow_px = pixel_at(&rgba, w, 140, 168);
+        assert!(shadow_px[0] < 0xe0);
+
+        for (idx, icon) in all_icons.iter().enumerate() {
+            let col = (idx % 10) as u32;
+            let row = (idx / 10) as u32;
+            let x0 = (10 + col * 24) * 2;
+            let y0 = (110 + row * 24) * 2;
+            let mut non_bg = 0u32;
+            for y in y0..(y0 + 36) {
+                for x in x0..(x0 + 36) {
+                    if pixel_at(&rgba, w, x, y) != [0xe8, 0xea, 0xef, 0xff] {
+                        non_bg += 1;
+                    }
+                }
+            }
+            assert!(non_bg > 10, "icon {:?} produced too few pixels", icon);
+        }
+    }
+
+    #[test]
+    fn glyph_atlas_shelf_allocator_packs_without_overlap() {
+        let gpu = GpuDevice::new_headless().expect("Metal device");
+        let mut atlas = GlyphAtlas::new(&gpu.device);
+        let a = atlas.allocate(16, 20).expect("alloc a");
+        let b = atlas.allocate(16, 20).expect("alloc b");
+        assert_eq!(a.1, b.1);
+        assert!(b.0 >= a.0 + 16);
+        assert!(atlas.allocate(0, 10).is_none());
+        assert!(atlas.allocate(ATLAS_SIZE, ATLAS_SIZE).is_none());
+    }
+
+    #[test]
+    fn radial_glow_and_pixel_sprites_render_smoothly_and_crisply() {
+        let mut offscreen = OffscreenRenderer::new().expect("Metal offscreen init");
+        let bg = Color::parse_css("#08090a").unwrap();
+        let glow_col = Color::parse_css("#5e6ad2").unwrap().with_alpha(0.6);
+
+        let mut list = PaintList::default();
+        list.push(PaintCommand::RadialGlow {
+            bounds: Rect::new(0.0, 0.0, 320.0, 160.0),
+            center: Point::new(160.0, 40.0),
+            radius_x: 120.0,
+            radius_y: 60.0,
+            color: glow_col,
+        });
+        list.push(PaintCommand::PixelArt {
+            bounds: Rect::new(12.0, 110.0, 20.0, 20.0),
+            sprite: PixelSpriteKind::RogerAppIcon,
+        });
+        for idx in 0..8u8 {
+            list.push(PaintCommand::PixelArt {
+                bounds: Rect::new(44.0 + f32::from(idx) * 28.0, 110.0, 22.0, 22.0),
+                sprite: PixelSpriteKind::CrewBot(idx),
+            });
+        }
+
+        let (w, h, rgba) = offscreen
+            .render_rgba(&list, &TestBlockRasterizer, Size::new(320.0, 160.0), 1.0, bg)
+            .expect("radial glow + pixel art render");
+        assert_eq!((w, h), (320, 160));
+
+        let center_glow = pixel_at(&rgba, w, 160, 40);
+        let mid_glow = pixel_at(&rgba, w, 160, 70);
+        let far_px = pixel_at(&rgba, w, 10, 150);
+        assert!(center_glow[2] > mid_glow[2]);
+        assert!(mid_glow[2] > far_px[2]);
+        assert_eq!(far_px, [0x08, 0x09, 0x0a, 0xff]);
+
+        let mut roger_gold_hits = 0u32;
+        for y in 110..130 {
+            for x in 12..32 {
+                let px = pixel_at(&rgba, w, x, y);
+                if px[0] > 0xc0 && px[1] > 0x80 && px[2] < 0x50 {
+                    roger_gold_hits += 1;
+                }
+            }
+        }
+        assert!(roger_gold_hits > 20, "RogerAppIcon missing gold pixels");
+
+        for idx in 0..8u32 {
+            let x0 = 44 + idx * 28;
+            let mut non_bg = 0u32;
+            for y in 110..132 {
+                for x in x0..(x0 + 22) {
+                    if pixel_at(&rgba, w, x, y) != [0x08, 0x09, 0x0a, 0xff] {
+                        non_bg += 1;
+                    }
+                }
+            }
+            assert!(non_bg > 40, "CrewBot({idx}) produced too few pixels");
+        }
+    }
+
+    #[test]
+    fn orbit25_full_viewport_stays_under_quad_budget() {
+        let mut instances = Vec::new();
+        let mut cache = orbit25::Orbit25Cache::new();
+        let bounds = Rect::new(0.0, 0.0, 1280.0, 800.0);
+        let clip = [0.0, 0.0, 2560.0, 1600.0];
+        let accent = Color::parse_css("#5e6ad2").unwrap();
+
+        let scene = roger_core::OrbitSceneParams::default();
+        orbit25::emit_orbit25(
+            &mut instances,
+            &mut cache,
+            clip,
+            bounds,
+            2.0,
+            2.4,
+            6,
+            true,
+            accent,
+            &scene,
+        );
+        assert!(
+            instances.len() < 12_000,
+            "orbit25 emitted {} quads, exceeding 12,000 budget",
+            instances.len()
+        );
+        assert!(
+            instances.len() > 800,
+            "orbit25 emitted too few quads: {}",
+            instances.len()
+        );
+
+        let mut light_instances = Vec::new();
+        orbit25::emit_orbit25(
+            &mut light_instances,
+            &mut cache,
+            clip,
+            bounds,
+            2.0,
+            2.4,
+            6,
+            false,
+            accent,
+            &scene,
+        );
+        assert!(light_instances.len() < 12_000);
+    }
+
+    #[test]
+    fn orbit25_cache_is_deterministic_and_fast_at_retina() {
+        let bounds = Rect::new(0.0, 0.0, 1280.0, 820.0);
+        let clip = [0.0, 0.0, 2560.0, 1640.0];
+        let accent = Color::parse_css("#5e6ad2").unwrap();
+
+        let scene = roger_core::OrbitSceneParams::default();
+        let mut warm_cache = orbit25::Orbit25Cache::new();
+        let mut instances = Vec::with_capacity(8192);
+        orbit25::emit_orbit25(
+            &mut instances,
+            &mut warm_cache,
+            clip,
+            bounds,
+            2.0,
+            0.0,
+            6,
+            true,
+            accent,
+            &scene,
+        );
+
+        let frames = 120usize;
+        let start = std::time::Instant::now();
+        for f in 1..=frames {
+            instances.clear();
+            orbit25::emit_orbit25(
+                &mut instances,
+                &mut warm_cache,
+                clip,
+                bounds,
+                2.0,
+                f as f32 / 120.0,
+                6,
+                true,
+                accent,
+                &scene,
+            );
+        }
+        let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
+        let avg_ms = elapsed_ms / frames as f64;
+        assert!(
+            avg_ms < 1.5,
+            "orbit25 emit_orbit25 averaged {:.3}ms/frame at 2560x1640 (target <1.5ms)",
+            avg_ms
+        );
+
+        instances.clear();
+        orbit25::emit_orbit25(
+            &mut instances,
+            &mut warm_cache,
+            clip,
+            bounds,
+            2.0,
+            3.75,
+            6,
+            true,
+            accent,
+            &scene,
+        );
+        let mut cold_cache = orbit25::Orbit25Cache::new();
+        let mut cold_instances = Vec::with_capacity(8192);
+        orbit25::emit_orbit25(
+            &mut cold_instances,
+            &mut cold_cache,
+            clip,
+            bounds,
+            2.0,
+            3.75,
+            6,
+            true,
+            accent,
+            &scene,
+        );
+        assert_eq!(instances.len(), cold_instances.len());
+        assert_eq!(
+            bytemuck::cast_slice::<QuadInstance, u8>(&instances),
+            bytemuck::cast_slice::<QuadInstance, u8>(&cold_instances)
+        );
+    }
+
+    #[test]
+    fn offscreen_render_gpu_only_reuses_target_and_caches_static_frames() {
+        let mut offscreen = OffscreenRenderer::new().expect("Metal offscreen init");
+        let bg = Color::parse_css("#08090a").unwrap();
+        let accent = Color::parse_css("#5e6ad2").unwrap();
+        let viewport = Size::new(1280.0, 820.0);
+
+        let mut static_list = PaintList::default();
+        for i in 0..40 {
+            let x = 24.0 + (i % 4) as f32 * 300.0;
+            let y = 24.0 + (i / 4) as f32 * 76.0;
+            static_list.push(PaintCommand::Rect {
+                bounds: Rect::new(x, y, 280.0, 64.0),
+                radii: CornerRadii::all(10.0),
+                fill: accent.with_alpha(0.18),
+                border: Some(Border::new(1.0, accent)),
+                shadow: None,
+            });
+            static_list.push(PaintCommand::Text {
+                bounds: Rect::new(x + 12.0, y + 12.0, 240.0, 20.0),
+                text: format!("Card item {}", i),
+                style: TextStyle {
+                    size: 13.0,
+                    color: Color::WHITE,
+                    ..TextStyle::default()
+                },
+            });
+        }
+
+        let q1 = offscreen
+            .render_gpu_only(&static_list, &TestBlockRasterizer, viewport, 2.0, bg)
+            .expect("first static gpu render");
+        let q2 = offscreen
+            .render_gpu_only(&static_list, &TestBlockRasterizer, viewport, 2.0, bg)
+            .expect("cached static gpu render");
+        assert!(q1 > 100);
+        assert_eq!(q1, q2);
+
+        let mut orbit_list = PaintList::default();
+        orbit_list.push(PaintCommand::Orbit25 {
+            bounds: Rect::new(0.0, 0.0, viewport.width, viewport.height),
+            time_sec: 1.0,
+            active_workers: 6,
+            dark_mode: true,
+            accent,
+            scene: roger_core::OrbitSceneParams::default(),
+        });
+        let q_warm = offscreen
+            .render_gpu_only(&orbit_list, &TestBlockRasterizer, viewport, 2.0, bg)
+            .expect("orbit warm gpu render");
+        assert!(q_warm > 100 && q_warm < 4_000, "unexpected orbit quad count: {q_warm}");
+
+        let frames = 60usize;
+        let start = std::time::Instant::now();
+        for f in 1..=frames {
+            orbit_list.commands[0] = PaintCommand::Orbit25 {
+                bounds: Rect::new(0.0, 0.0, viewport.width, viewport.height),
+                time_sec: 1.0 + f as f32 / 120.0,
+                active_workers: 6,
+                dark_mode: true,
+                accent,
+                scene: roger_core::OrbitSceneParams::default(),
+            };
+            let count = offscreen
+                .render_gpu_only(&orbit_list, &TestBlockRasterizer, viewport, 2.0, bg)
+                .expect("orbit animated gpu render");
+            assert!(count > 100 && count < 4_000, "unexpected orbit quad count: {count}");
+        }
+        let avg_ms = (start.elapsed().as_secs_f64() * 1000.0) / frames as f64;
+        assert!(
+            avg_ms < 5.0,
+            "render_gpu_only averaged {:.3}ms/frame at 2560x1640",
+            avg_ms
+        );
+    }
+}

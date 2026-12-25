@@ -1,0 +1,11 @@
+[package]
+name = "roger-text"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+roger-core.workspace = true
+ab_glyph.workspace = true
+parking_lot.workspace = true
+serde.workspace = true

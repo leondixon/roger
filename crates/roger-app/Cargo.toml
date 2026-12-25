@@ -1,0 +1,24 @@
+[package]
+name = "roger-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+roger-protocol.workspace = true
+roger-core.workspace = true
+roger-tokens.workspace = true
+roger-text.workspace = true
+roger-gpu.workspace = true
+roger-state.workspace = true
+roger-shell.workspace = true
+roger-test.workspace = true
+roger-views.workspace = true
+libloading.workspace = true
+clap.workspace = true
+tokio.workspace = true
+winit.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
