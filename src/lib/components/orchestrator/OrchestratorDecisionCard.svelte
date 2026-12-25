@@ -283,7 +283,7 @@
   const effectivePlanState = $derived(
     resolveEffectivePlanState({
       canonicalMarkdown: currentPlanMarkdown,
-      canonicalQuestions: decision.questions ?? [],
+      canonicalQuestions: decision?.questions ?? [],
       sideChatOpen,
       activeSideChat,
       viewingBasePlan

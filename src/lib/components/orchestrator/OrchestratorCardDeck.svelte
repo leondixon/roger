@@ -350,97 +350,100 @@
 
     <div class="deck-stack" class:from-subthread={ask}>
       <div class="deck-front">
-        {#if activeCard.kind === 'reply'}
-          <OrchestratorReplyCard
-            bind:this={replyCardRef}
-            replyCard={activeCard.reply}
-            deckIndex={safeIndex}
-            deckTotal={cards.length}
-            {modKey}
-            onOpenThread={onOpenLogs}
-          />
-        {:else if activeCard.kind === 'results'}
-          {#key activeCard.key}
-            <OrchestratorResultsCard
-              bind:this={resultsCardRef}
-              decision={activeCard.decision}
-              task={activeCard.task}
+        <!-- why: keying by card.kind isolates each branch's reactive card source so an outgoing card never reads another kind's shape (e.g. undefined decision) during Svelte 5 teardown -->
+        {#each activeCard ? [activeCard] : [] as card (card.kind)}
+          {#if card.kind === 'reply'}
+            <OrchestratorReplyCard
+              bind:this={replyCardRef}
+              replyCard={card.reply}
+              deckIndex={safeIndex}
+              deckTotal={cards.length}
+              {modKey}
+              onOpenThread={onOpenLogs}
+            />
+          {:else if card.kind === 'results'}
+            {#key card.key}
+              <OrchestratorResultsCard
+                bind:this={resultsCardRef}
+                decision={card.decision}
+                task={card.task}
+                {modKey}
+                {onExpandArtifact}
+                {onOpenLogs}
+                onWideChange={(wide) => (wideCard = wide)}
+                onCompareWideChange={(wide) => (compareWideCard = wide)}
+              />
+            {/key}
+          {:else if card.kind === 'decision'}
+            <OrchestratorDecisionCard
+              bind:this={decisionCardRef}
+              decision={card.decision}
+              task={card.task}
+              artifacts={decisionArtifacts(card.decision)}
+              deckIndex={safeIndex}
+              deckTotal={cards.length}
               {modKey}
               {onExpandArtifact}
-              {onOpenLogs}
+              {onOpenAllArtifacts}
+              {onFlagWrongModel}
               onWideChange={(wide) => (wideCard = wide)}
               onCompareWideChange={(wide) => (compareWideCard = wide)}
             />
-          {/key}
-        {:else if activeCard.kind === 'decision'}
-          <OrchestratorDecisionCard
-            bind:this={decisionCardRef}
-            decision={activeCard.decision}
-            task={activeCard.task}
-            artifacts={decisionArtifacts(activeCard.decision)}
-            deckIndex={safeIndex}
-            deckTotal={cards.length}
-            {modKey}
-            {onExpandArtifact}
-            {onOpenAllArtifacts}
-            {onFlagWrongModel}
-            onWideChange={(wide) => (wideCard = wide)}
-            onCompareWideChange={(wide) => (compareWideCard = wide)}
-          />
-        {:else if activeCard.kind === 'review'}
-          <OrchestratorReviewCard
-            bind:this={reviewCardRef}
-            task={activeCard.task}
-            artifacts={orchestratorStore.artifactsByTask[activeCard.task.id] ?? []}
-            deckIndex={safeIndex}
-            deckTotal={cards.length}
-            {modKey}
-            {onExpandArtifact}
-            {onOpenAllArtifacts}
-            {onOpenLogs}
-            {onFlagWrongModel}
-            onWideChange={(wide) => (wideCard = wide)}
-          />
-        {:else if activeCard.kind === 'blocked'}
-          <OrchestratorBlockedCard
-            task={activeCard.task}
-            deckIndex={safeIndex}
-            deckTotal={cards.length}
-            {modKey}
-          />
-        {:else if activeCard.kind === 'permission'}
-          <OrchestratorPermissionCard
-            kind="permission"
-            permission={activeCard.permission}
-            task={activeCard.task}
-            artifactCount={activeCard.task
-              ? (orchestratorStore.artifactGroupsByTask[activeCard.task.id]?.length ?? 0)
-              : 0}
-            deckIndex={safeIndex}
-            deckTotal={cards.length}
-            {onOpenAllArtifacts}
-          />
-        {:else if activeCard.kind === 'mcp_setup'}
-          {#key activeCard.setup.id}
-            <OrchestratorMcpSetupCard
-              setup={activeCard.setup}
+          {:else if card.kind === 'review'}
+            <OrchestratorReviewCard
+              bind:this={reviewCardRef}
+              task={card.task}
+              artifacts={orchestratorStore.artifactsByTask[card.task.id] ?? []}
               deckIndex={safeIndex}
               deckTotal={cards.length}
+              {modKey}
+              {onExpandArtifact}
+              {onOpenAllArtifacts}
+              {onOpenLogs}
+              {onFlagWrongModel}
+              onWideChange={(wide) => (wideCard = wide)}
             />
-          {/key}
-        {:else}
-          <OrchestratorPermissionCard
-            kind="approval"
-            approval={activeCard.approval}
-            task={activeCard.task}
-            artifactCount={activeCard.task
-              ? (orchestratorStore.artifactGroupsByTask[activeCard.task.id]?.length ?? 0)
-              : 0}
-            deckIndex={safeIndex}
-            deckTotal={cards.length}
-            {onOpenAllArtifacts}
-          />
-        {/if}
+          {:else if card.kind === 'blocked'}
+            <OrchestratorBlockedCard
+              task={card.task}
+              deckIndex={safeIndex}
+              deckTotal={cards.length}
+              {modKey}
+            />
+          {:else if card.kind === 'permission'}
+            <OrchestratorPermissionCard
+              kind="permission"
+              permission={card.permission}
+              task={card.task}
+              artifactCount={card.task
+                ? (orchestratorStore.artifactGroupsByTask[card.task.id]?.length ?? 0)
+                : 0}
+              deckIndex={safeIndex}
+              deckTotal={cards.length}
+              {onOpenAllArtifacts}
+            />
+          {:else if card.kind === 'mcp_setup'}
+            {#key card.setup.id}
+              <OrchestratorMcpSetupCard
+                setup={card.setup}
+                deckIndex={safeIndex}
+                deckTotal={cards.length}
+              />
+            {/key}
+          {:else}
+            <OrchestratorPermissionCard
+              kind="approval"
+              approval={card.approval}
+              task={card.task}
+              artifactCount={card.task
+                ? (orchestratorStore.artifactGroupsByTask[card.task.id]?.length ?? 0)
+                : 0}
+              deckIndex={safeIndex}
+              deckTotal={cards.length}
+              {onOpenAllArtifacts}
+            />
+          {/if}
+        {/each}
       </div>
     </div>
   </div>
