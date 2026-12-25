@@ -363,6 +363,19 @@ impl OrchestratorCoordinator {
         ids
     }
 
+    pub async fn cancel_all_active_tasks(&self) -> Vec<String> {
+        let mut guard = self.active_tasks.lock().await;
+        let mut ids = Vec::with_capacity(guard.len());
+        for (task_id, mut entry) in guard.drain() {
+            ids.push(task_id);
+            if let Some(cancel_tx) = entry.cancel_tx.take() {
+                let _ = cancel_tx.send(());
+            }
+        }
+        self.active_task_counter.store(0, Ordering::Relaxed);
+        ids
+    }
+
     pub async fn active_compute_pause_candidates(&self) -> Vec<(String, Instant)> {
         let guard = self.active_tasks.lock().await;
         let mut candidates: Vec<(String, Instant)> = guard

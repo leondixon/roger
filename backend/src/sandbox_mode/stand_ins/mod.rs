@@ -15,18 +15,43 @@ pub const SLACK_USER_TOKEN: &str = "xoxp-sandbox";
 
 const NOT_AVAILABLE: &str = "not available in the sandbox";
 
+#[derive(Clone)]
+pub struct StandIns {
+    linear: linear::Workspace,
+    slack: slack::Workspace,
+}
+
+impl StandIns {
+    pub fn seeded() -> Self {
+        Self {
+            linear: linear::Workspace::seeded(),
+            slack: slack::Workspace::seeded(),
+        }
+    }
+
+    pub fn reset(&self) {
+        self.linear.reset();
+        self.slack.reset();
+    }
+
+    pub fn router<S: Clone + Send + Sync + 'static>(&self) -> Router<S> {
+        Router::new()
+            .merge(
+                Router::new()
+                    .route("/sandbox/linear", post(linear::handle))
+                    .with_state(self.linear.clone()),
+            )
+            .merge(
+                Router::new()
+                    .route("/sandbox/slack/{method}", any(slack::handle))
+                    .with_state(self.slack.clone()),
+            )
+    }
+}
+
+#[cfg(test)]
 pub fn router<S: Clone + Send + Sync + 'static>() -> Router<S> {
-    Router::new()
-        .merge(
-            Router::new()
-                .route("/sandbox/linear", post(linear::handle))
-                .with_state(linear::Workspace::seeded()),
-        )
-        .merge(
-            Router::new()
-                .route("/sandbox/slack/{method}", any(slack::handle))
-                .with_state(slack::Workspace::seeded()),
-        )
+    StandIns::seeded().router()
 }
 
 /// Where `ExternalIntegrations` sends its calls when this process is a sandbox.

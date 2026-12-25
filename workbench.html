@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self' http://127.0.0.1:*; style-src 'self' 'unsafe-inline'; img-src 'self' http://127.0.0.1:* data: blob:; media-src 'self' http://127.0.0.1:* data: blob:; font-src 'self' data:; connect-src 'self' http://127.0.0.1:* ws://127.0.0.1:*; frame-src 'self' http: https: data: blob:;"
+    />
+    <link rel="icon" type="image/png" href="./favicon.png" />
+    <title>Roger Workbench</title>
+  </head>
+  <body>
+    <div id="workbench"></div>
+    <script type="module" src="/src/workbench/main.ts"></script>
+  </body>
+</html>

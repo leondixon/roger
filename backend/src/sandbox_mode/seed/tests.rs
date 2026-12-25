@@ -141,3 +141,31 @@ async fn seeded_threads_stay_put_until_the_user_acts() {
     assert!(was_running);
     assert_eq!(stopped.status, OrchTaskStatus::Paused);
 }
+
+#[tokio::test]
+async fn reseed_restores_mutated_tasks_and_worktrees() {
+    let sandbox = seeded().await;
+    let state = &sandbox.state;
+
+    let codes = named(&tasks(state), "discount codes").clone();
+    store::update_task(
+        &state.db,
+        &codes.id,
+        store::UpdateOrchTaskParams {
+            status: Some(OrchTaskStatus::Cancelled),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let repo = sandbox.root.join("repos/pixel-fruit-shop");
+    std::fs::write(repo.join("dirty.txt"), "temp").unwrap();
+
+    reseed(state).await.unwrap();
+
+    let after = tasks(state);
+    assert_eq!(after.len(), 12);
+    let restored = named(&after, "discount codes");
+    assert_eq!(restored.status, OrchTaskStatus::ReadyToShip);
+    assert!(!repo.join("dirty.txt").exists());
+    assert_eq!(state.acp_manager.list_pending_permissions().await.len(), 1);
+}
