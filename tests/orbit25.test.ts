@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test';
+import { botHoverLook } from '../src/lib/orbit25/engine';
 import {
   ORBIT_FILL_PLANETS,
   buildOrbitWorld,
@@ -110,5 +111,30 @@ describe('2.5D orbit layout', () => {
     const light = computeOrbitStage({ ...room, isQuiet: true });
     expect(light.radius).toBeLessThan(full.radius / 2);
     expect(light.unit).toBeLessThan(full.unit);
+  });
+});
+
+describe('2.5D orbit bot hover look', () => {
+  test('waiting bots stay calm when idle and restore full color immediately when lit', () => {
+    expect(botHoverLook('park', 'awake', false, 0, true, 0)).toEqual({
+      alpha: 1,
+      botAlpha: 0.84,
+      signAlpha: 0.76,
+      calm: true,
+      colorMood: 'awake'
+    });
+    expect(botHoverLook('park', 'awake', true, 0.62, true, 0)).toEqual({
+      alpha: 1,
+      botAlpha: 1,
+      signAlpha: 1,
+      calm: false,
+      colorMood: 'awake'
+    });
+  });
+
+  test('asleep bots restore awake color palette when lit while failed bots keep red eyes', () => {
+    expect(botHoverLook('stand', 'asleep', true, 0.62, true, 0).colorMood).toBe('awake');
+    expect(botHoverLook('stand', 'asleep', false, 0, true, 0).colorMood).toBe('asleep');
+    expect(botHoverLook('stand', 'failed', true, 0, true, 0).colorMood).toBe('failed');
   });
 });

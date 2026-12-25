@@ -28,6 +28,7 @@ import {
   type OrbitBot,
   type OrbitMood,
   type OrbitPlanet,
+  type OrbitPose,
   type OrbitSign,
   type OrbitStage,
   type OrbitWorld
@@ -54,6 +55,25 @@ const MAX_SPARKS = 400;
 export const ROGER_HIT = 'roger';
 export const planetHit = (id: string): string => `planet:${id}`;
 export const botHit = (taskId: string): string => `bot:${taskId}`;
+
+export function botHoverLook(
+  pose: OrbitPose,
+  mood: OrbitMood,
+  isLit: boolean,
+  hostDim: number,
+  isSettled: boolean,
+  hot: number
+): { alpha: number; botAlpha: number; signAlpha: number; calm: boolean; colorMood: OrbitMood } {
+  const isWaiting = pose === 'park';
+  const alpha = isSettled && !isLit ? 1 - hostDim * DIMMED : 1;
+  return {
+    alpha,
+    botAlpha: isWaiting && !isLit ? alpha * lerp(0.84, 1, hot) : alpha,
+    signAlpha: isLit ? 1 : alpha * lerp(0.76, 1, hot),
+    calm: isWaiting && !isLit,
+    colorMood: isLit && mood === 'asleep' ? 'awake' : mood
+  };
+}
 
 export interface OrbitView {
   isQuiet: boolean;
@@ -962,30 +982,29 @@ export class OrbitEngine {
     if (isAway) return;
     const pixel = this.pixelOf(bot);
     const isSettled = bot.flight >= 1 && bot.forge <= 0;
-    const alpha = isSettled ? 1 - this.hostOf(bot).dim * DIMMED : 1;
+    const isHovered = this.view.hoveredTaskId === plan.taskId;
+    const isLit = isHovered || this.view.selectedTaskId === plan.taskId;
+    const look = botHoverLook(plan.pose, plan.mood, isLit, this.hostOf(bot).dim, isSettled, bot.hot);
 
-    if (isSettled && plan.pose === 'orbit') this.addTrail(bot, slot, alpha, pixel, add);
+    if (isSettled && plan.pose === 'orbit') this.addTrail(bot, slot, look.alpha, pixel, add);
 
     const isBlinking = !this.isStill && sin(this.time * 1.7 + bot.phase * 3) > 0.985;
     const isWaiting = plan.pose === 'park';
     const isHopping = !this.isStill && plan.pose !== 'orbit' && !isWaiting && plan.mood === 'awake';
     const hop = isHopping ? round(sin(this.time * 3 + bot.phase) * 0.6) * pixel * 0.5 : 0;
-    const calm = isWaiting && bot.hot < 0.5;
-    const image = this.botSprite(identity, plan.mood, plan.mood === 'asleep' || isBlinking, calm);
-    const botAlpha = isWaiting ? alpha * lerp(0.84, 1, bot.hot) : alpha;
+    const image = this.botSprite(identity, look.colorMood, plan.mood === 'asleep' || isBlinking, look.calm);
     add(at.depth, () => {
       if (isSettled && plan.pose === 'stand') {
-        this.stamp(this.shadow, at.x, at.y + 7 * pixel, pixel * 0.42, 0.5 * alpha);
+        this.stamp(this.shadow, at.x, at.y + 7 * pixel, pixel * 0.42, 0.5 * look.alpha);
       }
-      this.stamp(image, at.x, at.y + hop, pixel * (1 + bot.hot * 0.14), botAlpha);
+      this.stamp(image, at.x, at.y + hop, pixel * (1 + bot.hot * 0.14), look.botAlpha);
     });
     if (plan.sign && isSettled) {
       const sign = plan.sign;
-      add(at.depth + 0.01, () => this.paintBotSign(bot, sign, pixel, alpha));
+      add(at.depth + 0.01, () => this.paintBotSign(bot, sign, pixel, look.alpha, look.signAlpha));
     }
 
-    const isHovered = this.view.hoveredTaskId === plan.taskId;
-    this.placeHit(key, at.x, at.y, 15 * pixel, isHovered ? 900 : 500 + at.depth * 20);
+    this.placeHit(key, at.x, at.y, 15 * pixel, isHovered ? 1050 : 500 + at.depth * 20);
     this.hits.get(key)?.classList.toggle('hovered', isHovered);
   }
 
@@ -1013,7 +1032,13 @@ export class OrbitEngine {
     }
   }
 
-  private paintBotSign(bot: BotBody, sign: OrbitSign, pixel: number, alpha: number): void {
+  private paintBotSign(
+    bot: BotBody,
+    sign: OrbitSign,
+    pixel: number,
+    alpha: number,
+    signAlpha: number
+  ): void {
     const { at } = bot;
     const image = this.sprite(`sign:${sign}`, () => paintSign(sign));
     if (!this.view.focusedPlanetId && !this.view.isQuiet && !this.isStill) {
@@ -1026,7 +1051,6 @@ export class OrbitEngine {
         (1 - wave) * lerp(0.24, 0.45, bot.hot) * alpha
       );
     }
-    const signAlpha = alpha * lerp(0.76, 1, bot.hot);
     if (sign === 'review') {
       const flutter = this.isStill ? 0 : round(sin(this.time * 2) * 0.7) * pixel * 0.35;
       this.stamp(image, at.x + 11 * pixel, at.y - 6 * pixel + flutter, pixel * 0.82, signAlpha);
