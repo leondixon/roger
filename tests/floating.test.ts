@@ -57,6 +57,31 @@ describe('computeFloatingPosition', () => {
     expect(leftClamped.left).toBe(12);
   });
 
+  test('centers horizontally under anchor and clamps inside viewport padding', () => {
+    const centered = computeFloatingPosition(
+      { top: 12, bottom: 54, left: 460, right: 540 },
+      { width: 240, height: 52 },
+      { placement: 'bottom', align: 'center', offset: 8, padding: 8, viewport }
+    );
+    expect(centered.placement).toBe('bottom');
+    expect(centered.top).toBe(62);
+    expect(centered.left).toBe(380);
+
+    const clampedLeft = computeFloatingPosition(
+      { top: 12, bottom: 54, left: 10, right: 70 },
+      { width: 240, height: 52 },
+      { placement: 'bottom', align: 'center', offset: 8, padding: 8, viewport }
+    );
+    expect(clampedLeft.left).toBe(8);
+
+    const clampedRight = computeFloatingPosition(
+      { top: 12, bottom: 54, left: 930, right: 990 },
+      { width: 240, height: 52 },
+      { placement: 'bottom', align: 'center', offset: 8, padding: 8, viewport }
+    );
+    expect(clampedRight.left).toBe(1000 - 8 - 240);
+  });
+
   test('caps rendered top inside viewport when panel exceeds available height', () => {
     const pos = computeFloatingPosition(
       { top: 200, bottom: 230, left: 100, right: 200 },

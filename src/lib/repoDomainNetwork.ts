@@ -16,7 +16,7 @@ export type RepoViewFilter = 'auto' | 'all' | string;
 export type AppViewFilter = 'all' | string;
 export type OrbitViewMode = 'orbit' | 'orbit25' | 'orbit25light';
 export type RepoNetworkViewMode = 'board' | 'graph' | OrbitViewMode;
-export type ThreadHoverSource = 'dock' | 'canvas' | 'inspector';
+export type ThreadHoverSource = 'dock' | 'canvas' | 'inspector' | 'strip';
 export type BoardIsolationMode = 'edited' | 'touched_fallback' | 'none';
 
 export const REPO_NETWORK_VIEW_MODE_STORAGE_KEY = 'roger.repoNetworkViewMode';

@@ -17,6 +17,7 @@
     isCardOpen?: boolean;
     liftedChrome?: boolean;
     hoveredTaskId?: string | null;
+    showHoverTip?: boolean;
     selectedTaskId?: string | null;
     isMerged: (taskId: string) => boolean;
     statusLabel: (taskId: string) => string;
@@ -37,6 +38,7 @@
     isCardOpen = false,
     liftedChrome = false,
     hoveredTaskId = null,
+    showHoverTip = true,
     selectedTaskId = null,
     isMerged,
     statusLabel,
@@ -171,7 +173,7 @@
 <svelte:window onpointermove={handlePointerMove} onpointerup={endDrag} onpointercancel={endDrag} />
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<div class="orbit25" class:dragging onpointerdown={handlePointerDown}>
+<div class="orbit25" class:dragging class:suppress-hover-tip={!showHoverTip} onpointerdown={handlePointerDown}>
   <!-- svelte-ignore a11y_click_events_have_key_events -->
   <canvas bind:this={canvasEl} aria-hidden="true" onclick={handleSkyClick}></canvas>
 
@@ -332,7 +334,7 @@
     font-weight: 600;
   }
 
-  .hit:global(.hovered) .tip,
+  .orbit25:not(.suppress-hover-tip) .hit:global(.hovered) .tip,
   .hit:hover .tip,
   .hit:focus-visible .tip {
     opacity: 1;

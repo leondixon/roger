@@ -1585,6 +1585,7 @@
     isCardOpen={isDeckShown}
     liftedChrome={dockLayout.liftPillAboveLauncher}
     hoveredTaskId={hoveredCrewTaskId}
+    showHoverTip={hoveredTaskSource !== 'strip'}
     selectedTaskId={isDeckShown ? activeDeckTaskId : null}
     isMerged={(id) => orchestratorStore.taskById[id]?.status === 'completed'}
     statusLabel={orbitThreadStatus}
@@ -1706,7 +1707,7 @@
             cards={deckCards}
             isQuiet={isOrbitLight}
             onOpenCard={openCardFromStrip}
-            onHoverThread={(id) => handleThreadHover(id, 'canvas', { immediate: true })}
+            onHoverThread={(id) => handleThreadHover(id, 'strip', { immediate: true })}
           />
         </div>
       {/if}

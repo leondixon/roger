@@ -4,7 +4,7 @@
  */
 
 export type FloatingPlacement = 'top' | 'bottom';
-export type FloatingAlign = 'start' | 'end';
+export type FloatingAlign = 'start' | 'center' | 'end';
 
 export interface FloatingAnchorRect {
   top: number;
@@ -85,7 +85,12 @@ export function computeFloatingPosition(
     top = Math.max(padding, Math.min(rawTop, Math.max(padding, viewportHeight - padding - renderedHeight)));
   }
 
-  const rawLeft = align === 'end' ? anchorRect.right - panelSize.width : anchorRect.left;
+  const rawLeft =
+    align === 'end'
+      ? anchorRect.right - panelSize.width
+      : align === 'center'
+        ? (anchorRect.left + anchorRect.right - panelSize.width) / 2
+        : anchorRect.left;
   const maxLeft = Math.max(padding, viewportWidth - padding - panelSize.width);
   const left = Math.max(padding, Math.min(rawLeft, maxLeft));
 
