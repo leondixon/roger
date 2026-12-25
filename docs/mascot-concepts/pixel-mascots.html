@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Roger mascots in pixels</title>
+<style>
+  :root { --bg:#101012; --panel:#16171b; --line:#26282e; --text:#eef0f2; --soft:#9aa0a9; --amber:#d99b52; }
+  body.light { --bg:#ffffff; --panel:#f5f6f8; --line:#dfe2e7; --text:#17181b; --soft:#5a606c; --amber:#8a5a14; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:13px/1.45 Inter,-apple-system,BlinkMacSystemFont,system-ui,sans-serif; }
+  main { max-width:1080px; margin:0 auto; padding:24px; }
+  header { display:flex; flex-wrap:wrap; gap:12px 24px; align-items:center; justify-content:space-between; margin-bottom:20px; }
+  h1 { font-size:18px; margin:0; font-weight:600; }
+  h2 { font-size:13px; margin:28px 0 10px; font-weight:600; }
+  .controls { display:flex; flex-wrap:wrap; gap:6px; }
+  button { font:inherit; color:var(--soft); background:none; border:1px solid var(--line); border-radius:6px; padding:5px 10px; cursor:pointer; }
+  button[aria-pressed=true] { color:var(--text); background:var(--panel); border-color:var(--amber); }
+  button:focus-visible { outline:2px solid var(--amber); outline-offset:2px; }
+  svg { display:block; flex:none; shape-rendering:crispEdges; }
+  .heroes { display:grid; grid-template-columns:repeat(auto-fit,minmax(184px,1fr)); gap:10px; }
+  .hero { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:20px 14px 14px; text-align:center; }
+  .hero svg { margin:0 auto 14px; }
+  .hero b { display:block; font-weight:600; }
+  .hero span { color:var(--soft); font-size:12px; }
+  .scroll { overflow-x:auto; }
+  table { border-collapse:collapse; width:100%; }
+  th { font-weight:500; color:var(--soft); font-size:12px; text-align:left; padding:6px 10px 6px 0; white-space:nowrap; }
+  td { padding:8px 14px 8px 0; border-top:1px solid var(--line); vertical-align:middle; }
+  td:first-child { white-space:nowrap; }
+  .crew { display:flex; flex-wrap:wrap; gap:14px 22px; align-items:end; background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:16px; }
+  .crew div { text-align:center; font-size:12px; color:var(--soft); }
+  .crew svg { margin:0 auto 6px; }
+  .crew .sep { align-self:stretch; width:1px; background:var(--line); }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Roger mascots, redrawn in Roger's pixel style</h1>
+    <div class="controls" id="controls"></div>
+  </header>
+  <section class="heroes" id="heroes"></section>
+  <h2>Beside the sprites already in the app</h2>
+  <section class="crew" id="crew"></section>
+  <h2>Every state</h2>
+  <div class="scroll"><table id="states"></table></div>
+  <h2>Real sizes</h2>
+  <div class="scroll"><table id="sizes"></table></div>
+</main>
+<script>
+const INK = { B:'#d49a24', M:'#a8721c', H:'#ead292', V:'#151619', G:'#d49a24', D:'#45220d' };
+const ASLEEP = { ...INK, B:'#8a7950', M:'#796545', H:'#928c7a' };
+const STATES = ['Idle','Working','Needs you','Done','Asleep'];
+const eyes = (l, r, y) => ({
+  Idle:[[[l,y,2,2],[r,y,2,2]]],
+  'Needs you':[[[l,y-1,2,3],[r,y-1,2,3]],[[l,y,2,2],[r,y,2,2]]],
+  Done:[[[l-1,y+1,1,1],[l,y,1,1],[l+1,y+1,1,1],[r,y+1,1,1],[r+1,y,1,1],[r+2,y+1,1,1]]],
+  Asleep:[[[l,y+1,2,1],[r,y+1,2,1]]],
+  Blink:[[l,y+1,2,1],[r,y+1,2,1]]
+});
+const scan = (x, y, w, n) => Array.from({ length:n }, (_, i) => [[x+i,y,w,1]]);
+const smile = [[5,7,1,1],[6,8,4,1],[10,7,1,1]];
+
+const BOTS = [
+  { id:'v1', name:'Geometric Capsule', note:'Tall pill, floating ears and antenna light',
+    rows:['................','.......HH.......','.......HH.......','................','.....BBBBBB.....','....BBBBBBBB....','...BBBBBBBBBB...','...BVVVVVVVVB...','.B.BVVVVVVVVB.B.','.B.BVVVVVVVVB.B.','.M.BVVVVVVVVB.M.','...BBBBBBBBBB...','...BBBBBBBBBB...','....BBBBBBBB....','.....MMMMMM.....','................'],
+    face:{ ...eyes(5,9,8), Working:scan(4,9,3,6) } },
+  { id:'v2', name:'Soft Desk Companion', note:'Big headphones, small body, sly half-wink',
+    rows:['..H..........H..','...B........B...','....MMMMMMMM....','...MBBBBBBBBM...','..MBBBBBBBBBBM..','..MBVVVVVVVVBM..','.MMBVVVVVVVVBMM.','.MHBVVVVVVVVBHM.','.MHBVVVVVVVVBHM.','.MMBVVVVVVVVBMM.','...BBBBBBBBBB...','.....BBBBBB.....','...BBBBHHBBBB...','...B.BBBBBB.B...','.....MM..MM.....','................'],
+    face:{ ...eyes(5,9,6), Idle:[[[5,6,2,2],[9,7,2,1],[7,9,3,1]]], Blink:[[5,7,2,1],[9,7,2,1],[7,9,3,1]], Working:scan(4,7,3,6),
+      Done:[[[4,7,1,1],[5,6,1,1],[6,7,1,1],[9,7,1,1],[10,6,1,1],[11,7,1,1],[6,9,4,1]]] } },
+  { id:'v3', name:'Iconic Minimal Mark', note:'One-cell outline, star eyes, spark antenna',
+    rows:['...........H....','..........HHH...','...........H....','..........B.....','.........B......','...BBBBBBBBBB...','..BVVVVVVVVVVB..','..BVVVVVVVVVVB..','B.BVVVVVVVVVVB.B','B.BVVVVVVVVVVB.B','..BVVVVVVVVVVB..','..BVVVVVVVVVVB..','...BBBBBBBBBB...','................','................','................'],
+    face:{ Idle:[[[4,8,3,1],[5,7,1,3],[9,8,3,1],[10,7,1,3]]], Blink:[[4,8,3,1],[9,8,3,1]], Working:scan(3,8,3,8),
+      'Needs you':[[[4,8,3,1],[5,7,1,3],[9,8,3,1],[10,7,1,3]],[[5,8,1,1],[10,8,1,1]]],
+      Done:[[[4,9,1,1],[5,8,1,1],[6,9,1,1],[9,9,1,1],[10,8,1,1],[11,9,1,1]]], Asleep:[[[4,9,3,1],[9,9,3,1]]] } },
+  { id:'v4', name:'Terminal Buddy', note:'Wide screen face on a monitor stand',
+    rows:['...H........H...','....B......B....','.BBBBBBBBBBBBBB.','.BVVVVVVVVVVVVB.','.BVVVVVVVVVVVVB.','.BVVVVVVVVVVVVB.','.BVVVVVVVVVVVVB.','.BVVVVVVVVVVVVB.','.BVVVVVVVVVVVVB.','.BVVVVVVVVVVVVB.','.BBBBBBBBBBBBBB.','.BMBMBBBBBBBHHB.','.MMMMMMMMMMMMMM.','......BBBB......','....MMMMMMMM....','................'],
+    face:{ Idle:[[[3,4,2,3],[11,4,2,3],...smile]], Blink:[[3,6,2,1],[11,6,2,1],...smile],
+      Working:[[[3,4,1,1],[4,5,1,1],[3,6,1,1]],[[3,4,1,1],[4,5,1,1],[3,6,1,1],[6,6,3,1]]],
+      'Needs you':[[[3,4,2,3],[11,4,2,3],[7,7,2,2]],[[3,5,2,2],[11,5,2,2],[7,7,2,2]]],
+      Done:[[[3,5,1,1],[4,4,1,1],[5,5,1,1],[10,5,1,1],[11,4,1,1],[12,5,1,1],...smile]], Asleep:[[[3,6,2,1],[11,6,2,1]]] } },
+  { id:'v5', name:'Orbital Explorer', note:'Round dome, bent sprout, ring with a moon',
+    rows:['.........HH.....','.....BB..HH.....','......B.B.......','.......B........','.....BBBBBB.....','....BBBBBBBB....','....BVVVVVVB.MM.','....BVVVVVVB...M','.MM.BVVVVVVB...M','M...BVVVVVVB.MM.','M...BBBBBMMMM...','.MMMMMMMMB......','.....BBBBBB.....','......MMMM......','................','................'],
+    face:{ ...eyes(5,9,7), Done:[[[5,8,1,1],[6,7,1,1],[9,7,1,1],[10,8,1,1]]], Working:scan(5,8,3,4) },
+    moon:[[14,6],[12,9],[8,10],[4,11],[0,9],[1,7]] }
+];
+const APP = [
+  { name:'Roger icon', rows:['................','...GG......GG...','...GG......GG...','....G......G....','.....G....G.....','..HGGDDGGDDGDG..','..HGGGGGGGGGGG..','G.GVVVVVVVVVVG.G','G.GVGGGGGGGGVG.G','G.GVVVVVVVVVVG.G','DDGGGGGGGGGGGGDD','DDGGGGGGGGGGGGDD','..GGGGGGGGGGGG..','..DGGGGGGGGGDD..','..DDGGGGGGGDDD..','................'] },
+  { name:'Roger avatar', rows:['................','...H........H...','....B......B....','.....B....B.....','......B..B......','..BBBBBBBBBBBB..','..BVVVVVVVVVVB..','.MBVHHVVVVHHVBM.','.MBVHHVVVVHHVBM.','..BVVVVVVVVVVB..','..BBBBBBBBBBBB..','..BBVBBBBBBVBB..','..BBBVVVVVVBBB..','..MMMMMMMMMMMM..','................','................'] },
+  { name:'Nova', rows:['................','................','................','..BBBB....BBBB..','.BVVVVB..BVVVVB.','.BVHHVBBBBVHHVB.','.BVHHVBBBBVHHVB.','.BVVVVB..BVVVVB.','..BBBBBBBBBBBB..','...BBBBBBBBBB...','...BBVVVVVVBB...','...BBBBBBBBBB...','....BBBBBBBB....','.....MMMMMM.....','................','................'] }
+];
+for (const b of [...BOTS, ...APP]) if (b.rows.length !== 16 || b.rows.some(r => r.length !== 16)) throw new Error(`${b.name} is not 16x16`);
+
+const box = (x, y, w, h, fill) => `<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="${fill}"/>`;
+function cells(bot, state, tick) {
+  const ink = state === 'Asleep' ? ASLEEP : INK;
+  let out = '';
+  bot.rows.forEach((row, y) => {
+    for (let x = 0; x < 16;) {
+      let end = x + 1;
+      while (row[end] === row[x]) end++;
+      if (row[x] !== '.') out += box(x, y, end - x, 1, ink[row[x]]);
+      x = end;
+    }
+  });
+  if (bot.face) {
+    const frames = bot.face[state];
+    const face = state === 'Idle' && tick % 14 === 13 ? bot.face.Blink : frames[(state === 'Needs you' ? tick >> 1 : tick) % frames.length];
+    for (const [x, y, w, h] of face) out += box(x, y, w, h, ink.H);
+  }
+  if (bot.moon) {
+    const [x, y] = bot.moon[state === 'Working' ? tick % 6 : 0];
+    out += box(x, y, 2, 2, ink.H);
+  }
+  return out;
+}
+const live = [];
+function sprite(parent, bot, px, state, bob) {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', '0 0 16 16');
+  svg.setAttribute('width', px); svg.setAttribute('height', px);
+  svg.setAttribute('role', 'img'); svg.setAttribute('aria-label', bot.name);
+  parent.append(svg);
+  live.push({ svg, bot, px, state, bob });
+}
+const el = (tag, parent, text) => { const n = document.createElement(tag); if (text) n.textContent = text; parent.append(n); return n; };
+let current = 'Idle', tick = 0, still = matchMedia('(prefers-reduced-motion: reduce)').matches;
+function paint() {
+  for (const s of live) {
+    const state = s.state || current;
+    s.svg.innerHTML = cells(s.bot, state, tick);
+    if (s.bob) s.svg.style.transform = `translateY(${!still && state !== 'Asleep' && tick % 4 > 1 ? -s.px / 16 : 0}px)`;
+  }
+}
+const $ = id => document.getElementById(id);
+for (const bot of BOTS) {
+  const card = el('div', $('heroes')); card.className = 'hero';
+  sprite(card, bot, 128, null, true);
+  el('b', card, `${bot.id} ${bot.name}`); el('span', card, bot.note);
+}
+for (const bot of APP) { const d = el('div', $('crew')); sprite(d, bot, 48, 'Idle'); el('span', d, bot.name); }
+el('div', $('crew')).className = 'sep';
+for (const bot of BOTS) { const d = el('div', $('crew')); sprite(d, bot, 48, 'Idle'); el('span', d, bot.id); }
+function table(id, heads, draw) {
+  const top = el('tr', $(id)); ['', ...heads].forEach(h => el('th', top, h));
+  for (const bot of BOTS) { const tr = el('tr', $(id)); el('td', tr, `${bot.id} ${bot.name}`); heads.forEach(h => draw(el('td', tr), bot, h)); }
+}
+table('states', STATES, (td, bot, state) => sprite(td, bot, 64, state));
+table('sizes', ['16px','32px','48px','64px'], (td, bot, size) => sprite(td, bot, parseInt(size), 'Idle'));
+
+const stateButtons = STATES.map(state => {
+  const b = el('button', $('controls'), state);
+  b.onclick = () => { current = state; sync(); };
+  return b;
+});
+const light = el('button', $('controls'), 'Light');
+light.onclick = () => { document.body.classList.toggle('light'); sync(); };
+const pause = el('button', $('controls'), 'Still');
+pause.onclick = () => { still = !still; if (still) tick = 0; sync(); };
+function sync() {
+  stateButtons.forEach(b => b.setAttribute('aria-pressed', b.textContent === current));
+  light.setAttribute('aria-pressed', document.body.classList.contains('light'));
+  pause.setAttribute('aria-pressed', still);
+  paint();
+}
+if (location.hash.includes('light')) document.body.classList.add('light');
+sync();
+setInterval(() => { if (!still) { tick++; paint(); } }, 260);
+</script>
+</body>
+</html>
