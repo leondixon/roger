@@ -1364,7 +1364,7 @@ pub fn build_seeded_followup_prompt(
     }
     if start_in_plan_mode {
         parts.push(String::new());
-        parts.push("Start in Stage 1 (read-only — do NOT edit repository files yet). Produce a clear proposed Plan (`spec` artifact) and pause via `task_request_decision` (`kind: \"plan\"`, setting `section_heading` on any discrete open questions in `questions[]`) so the user can walk through and approve the plan before implementation.".to_string());
+        parts.push("Start in Stage 1 (read-only — do NOT edit repository files yet). Produce a clear domain-first proposed Plan (`spec` artifact structured around Domains & Subdomains, Data Contracts, and a compact 1–2 line Why / Mental model note in Overview) and pause via `task_request_decision` (`kind: \"plan\"`, setting `section_heading` on any discrete open questions in `questions[]`) so the user can walk through and approve the plan before implementation.".to_string());
     }
     parts.join("\n")
 }
@@ -6288,7 +6288,7 @@ pub(super) async fn resolve_decision_locked(
                         format!("\n\n{artifact_ctx}")
                     };
                     format!(
-                        "Plan approved for \"{}\" (decision_id: `{}`).{wt_note}\n\nSettled decisions & guidance:\n{}{extra_block}\n\nImplement the approved plan, verify end-to-end, and call `task_complete` with a crisp plain-English outcome summary.",
+                        "Plan approved for \"{}\" (decision_id: `{}`).{wt_note}\n\nSettled decisions & guidance:\n{}{extra_block}\n\nImplement the approved plan, verify end-to-end, and call `task_complete` with a domain-first summary (Capabilities Added, Domains & Subdomains, Data Contracts when changed, a compact 1–2 line `> [!TIP]` Why / Mental model note, and verification results — omit empty sections and skip file-by-file edit lists).",
                         resolved.title, resolved.id, final_answer
                     )
                 } else {

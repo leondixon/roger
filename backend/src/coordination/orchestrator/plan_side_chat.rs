@@ -2,6 +2,7 @@ use super::decision_chat::{
     decision_chat_messages_to_history, decision_chat_session_id, read_only_settings,
     upsert_tool_call,
 };
+use super::domain_context::{self, DomainContextDetail};
 use super::fallback;
 use super::routes::read_artifact_text;
 use super::store::{self, CreateOrchPlanSideChatParams, UpdateOrchArtifactParams};
@@ -849,6 +850,7 @@ fn build_side_chat_context_block(
     side_chat: &OrchPlanSideChat,
     effective_spec: Option<&str>,
     effective_questions: &[OrchDecisionQuestion],
+    domain_map: Option<&str>,
 ) -> String {
     let mut sections = vec![
         "## Plan Side Chat (Strictly Read-Only)".to_string(),
@@ -857,6 +859,7 @@ fn build_side_chat_context_block(
         "- Stay STRICTLY read-only on repository files: NEVER edit files, create files, run shell commands, or try to resolve/dismiss the Plan Card.".to_string(),
         "- Shell execution (run_command / Bash) is blocked in side chat; use only direct read-only file-read or search tools (such as read_file, Grep, Glob, or search_web) and the plan context below.".to_string(),
         "- Keep answers crisp, direct, and grounded in this highlighted passage and the codebase.".to_string(),
+        domain_context::SIDE_CHAT_DOMAIN_GUIDANCE.to_string(),
         String::new(),
         format!("### Thread: {}", task.title),
     ];
@@ -891,6 +894,11 @@ fn build_side_chat_context_block(
     sections.push(String::new());
     sections.push("### Effective Branch Decision Questions".to_string());
     sections.push(format_questions_block(effective_questions));
+
+    if let Some(map) = domain_map.map(str::trim).filter(|s| !s.is_empty()) {
+        sections.push(String::new());
+        sections.push(map.to_string());
+    }
 
     sections.push(String::new());
     sections.push(
@@ -1179,12 +1187,18 @@ pub(super) async fn api_stream_side_chat(
         .draft_questions
         .as_deref()
         .unwrap_or(&decision.questions);
+    let domain_map = domain_context::format_project_domain_context(
+        &state.db,
+        task.project_id.as_deref(),
+        DomainContextDetail::Compact,
+    );
     let context_block = build_side_chat_context_block(
         &task,
         &decision,
         &side_chat,
         effective_spec,
         effective_questions,
+        domain_map.as_deref(),
     );
 
     let project = task
@@ -2195,5 +2209,97 @@ mod tests {
         let session_id = decision_chat_session_id(&decision.id, &chat_id);
         let _ = state.acp_manager.evict_chat_sessions(&session_id).await;
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn side_chat_context_includes_domain_guidance_and_repo_map() {
+        let task = OrchTask {
+            ticket_number: 1,
+            blocked_by: vec![],
+            block_note: None,
+            changed_code: false,
+            id: "otask_sc".into(),
+            title: "Side chat domain test".into(),
+            goal: "Refine contracts".into(),
+            status: crate::coordination::orchestrator::types::OrchTaskStatus::NeedsDecision,
+            project_id: None,
+            branch: None,
+            base_branch: None,
+            worktree_path: None,
+            agent_id: "agy".into(),
+            model: "gemini-4-neon-high".into(),
+            preferred_agent_id: None,
+            preferred_model: None,
+            task_class: None,
+            model_tier: None,
+            work_key: None,
+            latest_summary: String::new(),
+            current_activity: None,
+            queue_reason: None,
+            compute_paused_at: None,
+            error: None,
+            suggested_actions: vec![],
+            merge_queued: false,
+            merge_queued_strategy: None,
+            merge_in_progress: false,
+            merged_at: None,
+            acknowledged_at: None,
+            merge_push_error: None,
+            auto_resumed_at: None,
+            auto_resume_count: 0,
+            merge_blocker: None,
+            conflict_resolution: None,
+            work_stage: "planning".into(),
+            parent_task_id: None,
+            unfinished_subthreads: 0,
+            waits_held: false,
+            queued_messages: vec![],
+            created_at: "2026-01-01T00:00:00Z".into(),
+            updated_at: "2026-01-01T00:00:00Z".into(),
+        };
+        let decision = OrchDecision {
+            id: "odec_sc".into(),
+            task_id: "otask_sc".into(),
+            title: "Plan".into(),
+            question: "Approve?".into(),
+            summary: String::new(),
+            kind: "plan".into(),
+            options: vec![],
+            questions: vec![],
+            status: "pending".into(),
+            answer: None,
+            created_at: String::new(),
+            resolved_at: None,
+            outcome: None,
+        };
+        let side_chat = OrchPlanSideChat {
+            id: "pschat_1".into(),
+            decision_id: "odec_sc".into(),
+            task_id: "otask_sc".into(),
+            title: "Data flow".into(),
+            highlight_text: "Contract shape".into(),
+            section_heading: Some("Design".into()),
+            status: "open".into(),
+            position: 0,
+            model_override: None,
+            draft_spec_markdown: None,
+            draft_questions: None,
+            edits: vec![],
+            conflict_note: None,
+            messages: vec![],
+            created_at: String::new(),
+            updated_at: String::new(),
+        };
+
+        let ctx = build_side_chat_context_block(
+            &task,
+            &decision,
+            &side_chat,
+            Some("# Plan"),
+            &[],
+            Some("### Repository Domain Map: roger\n- **Orchestrator** [core]"),
+        );
+        assert!(ctx.contains(domain_context::SIDE_CHAT_DOMAIN_GUIDANCE));
+        assert!(ctx.contains("### Repository Domain Map: roger"));
     }
 }

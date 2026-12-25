@@ -97,7 +97,7 @@ export interface PlanSideChatStreamState {
 
 export type OrchestratorInspectorTarget =
   | { kind: 'artifact'; artifactId: string }
-  | { kind: 'diff'; taskId: string }
+  | { kind: 'diff'; taskId: string; pathFilter?: string[] | null; filterLabel?: string | null }
   | { kind: 'guide'; taskId: string }
   | { kind: 'impact'; taskId: string }
   | { kind: 'activity'; taskId: string }

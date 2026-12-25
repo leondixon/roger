@@ -1,3 +1,4 @@
+use super::domain_context::{self, DomainContextDetail};
 use super::fallback;
 use super::routes::read_artifact_text;
 use super::store;
@@ -107,6 +108,7 @@ fn format_options_block(options: &[OrchDecisionOption], allow_custom: bool) -> S
     lines.join("\n")
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub fn build_decision_chat_context_block(
     task: &OrchTask,
@@ -117,6 +119,31 @@ pub fn build_decision_chat_context_block(
     anchored_section_heading: Option<&str>,
     anchored_section_body: Option<&str>,
     primary_plan_markdown: Option<&str>,
+) -> String {
+    build_decision_chat_context_block_with_domain(
+        task,
+        decision,
+        question_id,
+        current_option_id,
+        current_note,
+        anchored_section_heading,
+        anchored_section_body,
+        primary_plan_markdown,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn build_decision_chat_context_block_with_domain(
+    task: &OrchTask,
+    decision: &OrchDecision,
+    question_id: &str,
+    current_option_id: Option<&str>,
+    current_note: Option<&str>,
+    anchored_section_heading: Option<&str>,
+    anchored_section_body: Option<&str>,
+    primary_plan_markdown: Option<&str>,
+    domain_map: Option<&str>,
 ) -> String {
     let qid = question_id.trim();
     let matched_question = if decision.kind == "plan" && !qid.is_empty() {
@@ -154,6 +181,7 @@ pub fn build_decision_chat_context_block(
         "- Stay STRICTLY read-only: NEVER edit files, create files, run shell commands, or try to resolve/dismiss the decision card.".to_string(),
         "- Shell execution (run_command / Bash) is blocked in decision chat; use only direct read-only file-read or search tools (such as read_file, Grep, Glob, or search_web) and the context below.".to_string(),
         "- Keep answers crisp, direct, and grounded in this specific decision and the codebase.".to_string(),
+        domain_context::SIDE_CHAT_DOMAIN_GUIDANCE.to_string(),
         String::new(),
         format!("### Thread: {}", task.title),
     ];
@@ -216,6 +244,11 @@ pub fn build_decision_chat_context_block(
         sections.push(String::new());
         sections.push("### Plan Specification Excerpt".to_string());
         sections.push(cap_text(plan_md, MAX_PLAN_SPEC_CONTEXT_CHARS));
+    }
+
+    if let Some(map) = domain_map.map(str::trim).filter(|s| !s.is_empty()) {
+        sections.push(String::new());
+        sections.push(map.to_string());
     }
 
     sections.push(String::new());
@@ -482,7 +515,12 @@ pub async fn api_stream_decision_chat(
     let settings = read_only_settings(&state);
 
     let primary_plan_markdown = resolve_primary_plan_markdown(&state, &task, &decision.id);
-    let context_block = build_decision_chat_context_block(
+    let domain_map = domain_context::format_project_domain_context(
+        &state.db,
+        task.project_id.as_deref(),
+        DomainContextDetail::Compact,
+    );
+    let context_block = build_decision_chat_context_block_with_domain(
         &task,
         &decision,
         &question_id,
@@ -491,6 +529,7 @@ pub async fn api_stream_decision_chat(
         body.anchored_section_heading.as_deref(),
         body.anchored_section_body.as_deref(),
         primary_plan_markdown.as_deref(),
+        domain_map.as_deref(),
     );
 
     let project = task

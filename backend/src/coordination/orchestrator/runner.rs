@@ -1,6 +1,7 @@
 use super::activity_summary::{self, SummaryRefreshPriority};
 use super::build_teams;
 use super::bus::{FinishTaskOutcome, SUPERSEDE_RELEASE_TIMEOUT};
+use super::domain_context::{self, DomainContextDetail};
 use super::fallback::{self, Retarget};
 use super::store::{self, UpdateOrchTaskParams};
 use super::subthreads;
@@ -1072,7 +1073,7 @@ pub(crate) fn build_worker_context_block(task: &OrchTask) -> String {
     lines.push("You have the `roger-task-worker` MCP tools (`task_id` defaults to your task automatically):".to_string());
     lines.push("- `task_request_decision`: Pause and present either a **Document-First Plan Card** (`kind: \"plan\"`, attaching your `spec` artifact + any discrete open questions in `questions[]` — set `section_heading` on each question to match its markdown heading in the `spec` so it anchors inline under that section!) OR a standalone mid-flight **Decision Card** (`kind: \"decision\"` for blockers/trade-offs). Plan `spec` documents should use 4–5 clean top-level `##` sections (`Overview`, `Design`, `Implementation`, `Verification`, plus `Risks` only when needed), using `###` for subsections inside them. Never cram multiple open questions into one combined radio list. If the user tells this thread to take on a Linear issue itself, pass its key as `work_key` so the issue is assigned to this thread.".to_string());
     lines.push("- `task_publish_artifact`: Attach or revise an artifact (`spec`, `doc`, `design`, `mockup`, `mermaid`, `script`, `image`, `video`, `diff`, `review_guide`, `url`) on this task. Pass `artifact_id` to publish a new revision in-place.".to_string());
-    lines.push("- `task_complete`: Mark finished work complete with a crisp, plain-English `summary` for the Review Card (2–3 short outcome bullets or 1–2 sentences covering what changed for the user and key verification results — skip file paths, symbol names, and low-level code details already shown in the Diff and Logs) and optional `artifacts`. For read-only Audit/Research completions, also include concrete `suggested_actions` (`{ label, description, prompt, kind, work_key }`): the user ticks one or more and each starts its own thread, so give every item a self-contained `prompt` and the `kind` that fits it: `run` for one simple operation such as pushing a branch (starts straight away, no plan), `plan` for real changes, `research` for read-only investigation. Use 2–3 for audit follow-ups. When asked to find work to pick up, ALWAYS finish this way instead of with a Decision Card: one item per candidate (up to 8), with `work_key` set to its Linear issue key. Do NOT call `task_complete` at the end of a read-only planning pass when waiting for Plan approval — use `task_request_decision(kind: \"plan\", ...)` instead.".to_string());
+    lines.push(format!("- `task_complete`: {} Keep wording plain-English and crisp. For read-only Audit/Research completions, also include concrete `suggested_actions` (`{{ label, description, prompt, kind, work_key }}`): the user ticks one or more and each starts its own thread, so give every item a self-contained `prompt` and the `kind` that fits it: `run` for one simple operation such as pushing a branch (starts straight away, no plan), `plan` for real changes, `research` for read-only investigation. Use 2–3 for audit follow-ups. When asked to find work to pick up, ALWAYS finish this way instead of with a Decision Card: one item per candidate (up to 8), with `work_key` set to its Linear issue key. Do NOT call `task_complete` at the end of a read-only planning pass when waiting for Plan approval — use `task_request_decision(kind: \"plan\", ...)` instead.", domain_context::WORKER_COMPLETE_SUMMARY_DOMAIN_GUIDANCE));
     lines.push("- `task_block`: Put this thread on hold until other threads are settled, when it cannot continue without their work or the user asks it to wait for them. Pass their ids from **Open Threads** as `blocked_by`, then end your turn. The app hides the card and starts this thread again with their results once each one is merged, closed, cancelled or discarded. Never poll or wait for another thread yourself.".to_string());
     lines.push("- `status_get`: Read what any thread or Linear issue is doing right now, by id or part of a thread title. When text in a card mentions another thread or a Linear issue, write it as `[Name](status:<id>)` (a thread id from **Open Threads** or `status_get`, or `[ABC-123](status:ABC-123)` for an issue), which shows a live status; do not write its status in words beside it, because words go stale. Never use it in Slack or Linear posts, where it shows as a raw link.".to_string());
     lines.push("- Artifact links: when card text or a document mentions an artifact attached to this thread, give the artifact a `ref` and link the words the first time they appear, e.g. `[the events board](artifact:events-board)`, using natural words, not the artifact's title. Reuse the same `ref` when you publish a newer version. An artifact id (`artifact:oart_…`) also works, and is needed for another thread's artifact. In a Plan Card's `summary`, do NOT link the Plan `spec` artifact itself because the user is already reading it inline — only link companion artifacts such as diagrams, mockups, or prototypes. For something not attached, use a normal web link. Never use an artifact link in Slack or Linear posts, where it shows as a raw link.".to_string());
@@ -1082,7 +1083,7 @@ pub(crate) fn build_worker_context_block(task: &OrchTask) -> String {
     lines.push("When working on Roger itself, check its UI with `bun run dev --test` in the checkout (starts hidden with demo data); inspect with `bun run dev --test tree`, `--test run steps.mjs` or `--test shot`, and run `--test stop` when done; never launch Electron or `Roger.app` directly, and add `--show` only when the user asks to watch.".to_string());
     lines.push("When a user approves a Decision Card while adding substantial new visual, UX, or design ideas in their guidance (for example, a new animation concept or visual variant), prototype and confirm the new visual idea in this same thread via `task_request_decision` (with an updated `mockup` or visual artifact) before jumping straight into unreviewed code changes — unless they explicitly say to skip prototyping and build immediately.".to_string());
     lines.push("For `mermaid` diagrams rendered in Cards: prefer `flowchart TD` (or `LR` only for <=5 linear stages), max 2 subgraph levels, concise labels (<=5 words; put longer explanations in a companion `spec`/`doc`), and <=16 nodes per diagram.".to_string());
-    lines.push("In Plan Cards and `spec` artifacts, visualize proposed additions (database tables/columns, event or API payloads, data structures, function signatures, file trees, UI layouts, formats, and examples) with crisp fenced code blocks (`sql`, `ts`, `rust`, `json`, `text`, etc.) instead of dense prose or bullets packed with inline code pills. Keep prose to short lead-in lines explaining why.".to_string());
+    lines.push(domain_context::WORKER_PLAN_SPEC_DOMAIN_GUIDANCE.to_string());
     if task.parent_task_id.is_none() {
         lines.push(String::new());
         let guidance_model = if task.model_tier.as_deref() != Some("orchestrator_neon")
@@ -1404,6 +1405,14 @@ fn push_failure_section(task: &OrchTask) -> Option<String> {
 
 fn turn_context_block(state: &AppState, task: &OrchTask) -> String {
     let mut context_block = build_worker_context_block(task);
+    if let Some(domain_map) = domain_context::format_project_domain_context(
+        &state.db,
+        task.project_id.as_deref(),
+        DomainContextDetail::Full,
+    ) {
+        context_block.push_str("\n\n");
+        context_block.push_str(&domain_map);
+    }
     if let Some(assignments) = build_assignments_block(&state.db, Some(&task.id)) {
         context_block.push_str("\n\n");
         context_block.push_str(&assignments);
@@ -2191,7 +2200,90 @@ mod tests {
         assert!(ctx.contains("4–5 clean top-level `##` sections"));
         assert!(ctx.contains("`Overview`, `Design`, `Implementation`, `Verification`"));
         assert!(ctx.contains("do NOT link the Plan `spec` artifact itself"));
+        assert!(ctx.contains("Capabilities Added"));
+        assert!(ctx.contains("Domains & Subdomains"));
+        assert!(ctx.contains("Data Contracts"));
+        assert!(ctx.contains("Why / Mental model"));
         assert!(ctx.contains("crisp fenced code blocks"));
         assert!(ctx.contains("inline code pills"));
+    }
+
+    #[test]
+    fn turn_context_block_injects_full_project_domain_map() {
+        use crate::models::CreateProjectReq;
+        use crate::runtime::agent_registry::AgentRegistry;
+        use crate::workspace::repo_index::{ProjectRepoIndex, RepoDomainNode};
+        use uuid::Uuid;
+
+        let tmp = std::env::temp_dir().join(format!("roger-runner-domain-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let db = crate::db::Database::open(&tmp).unwrap();
+        let agents = AgentRegistry::open(&tmp).unwrap();
+        let state = crate::http::AppState::new_with_data_dir(db, agents, tmp.clone(), 0);
+        let proj = state
+            .db
+            .create_project(CreateProjectReq {
+                name: "DemoRepo".into(),
+                description: String::new(),
+                path: Some(tmp.to_string_lossy().to_string()),
+                color: "#3b82f6".into(),
+                default_use_worktree: Some(true),
+                auto_push_on_merge: None,
+                linear_team_keys: None,
+                linear_project_ids: None,
+            })
+            .unwrap();
+        state
+            .db
+            .upsert_repo_index(&ProjectRepoIndex {
+                project_id: proj.id.clone(),
+                repo_name: "DemoRepo".into(),
+                repo_path: tmp.to_string_lossy().to_string(),
+                structural_hash: "h".into(),
+                architecture_summary: "Demo architecture".into(),
+                domains: vec![RepoDomainNode {
+                    id: "billing".into(),
+                    label: "Billing".into(),
+                    layer: "core".into(),
+                    summary: "Handles invoices".into(),
+                    globs: vec!["src/billing/**".into()],
+                    entry_points: vec![],
+                    submodules: vec![],
+                    contracts: vec!["table: invoices".into()],
+                    file_count: 3,
+                    personal_commits_30d: 1,
+                    total_commits_30d: 2,
+                    last_touched_at: None,
+                    app_id: None,
+                }],
+                edges: vec![],
+                source: "inferred".into(),
+                total_files: 3,
+                indexed_at: "2026-01-01T00:00:00Z".into(),
+                indexer_version: 3,
+                is_monorepo: false,
+                apps: vec![],
+                app_edges: vec![],
+            })
+            .unwrap();
+        let task = super::store::create_task(
+            &state.db,
+            super::store::CreateOrchTaskParams {
+                title: "Add invoice export".into(),
+                goal: "Export invoices".into(),
+                project_id: Some(proj.id.clone()),
+                agent_id: "agy".into(),
+                model: "gemini-4-neon-high".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let ctx = super::turn_context_block(&state, &task);
+        assert!(ctx.contains("### Repository Domain Map: DemoRepo"));
+        assert!(ctx.contains("**Billing** [core]"));
+        assert!(ctx.contains("Contracts: table: invoices"));
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

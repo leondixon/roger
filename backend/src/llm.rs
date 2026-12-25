@@ -112,6 +112,8 @@ pub fn build_system_prompt_with_workspace(
     let mut parts = vec![
         "You are a helpful, concise AI assistant in Roger.".to_string(),
         "Respond clearly using markdown when helpful.".to_string(),
+        crate::coordination::orchestrator::domain_context::REGULAR_CHAT_DOMAIN_GUIDANCE
+            .to_string(),
         HARNESS_CAPABILITIES_NOTE.to_string(),
     ];
     if let Some(proj) = project {

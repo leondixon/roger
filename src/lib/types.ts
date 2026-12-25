@@ -638,6 +638,7 @@ export interface RepoDomainNode {
   globs: string[];
   entry_points: string[];
   submodules: RepoSubmodule[];
+  contracts?: string[];
   file_count: number;
   personal_commits_30d: number;
   total_commits_30d: number;

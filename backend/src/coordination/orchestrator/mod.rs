@@ -3,6 +3,7 @@ pub mod blockers;
 pub mod build_teams;
 pub mod bus;
 pub mod decision_chat;
+pub mod domain_context;
 pub mod fallback;
 pub mod linear_blockers;
 pub mod media_snapshot;

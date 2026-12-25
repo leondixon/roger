@@ -76,7 +76,9 @@ export type OutcomeBlock =
   | { kind: 'heading'; runs: OutcomeTextRun[] }
   | { kind: 'paragraph'; runs: OutcomeTextRun[] }
   | { kind: 'list'; items: OutcomeTextRun[][] }
-  | { kind: 'table'; markdown: string };
+  | { kind: 'table'; markdown: string }
+  | { kind: 'callout'; markdown: string }
+  | { kind: 'code'; markdown: string };
 
 export interface FormatReviewOutcomeOptions {
   /** Optional cap on rendered bullets. Unlimited by default so full notes render without truncation. */
@@ -119,6 +121,12 @@ const BARE_PATH_RE =
 
 const FILE_LIST_SECTION_RE =
   /^(?:files?\s+(?:changed|modified|updated|touched)|modified\s+files?)\s*:/i;
+
+const CALLOUT_HEADER_RE =
+  /^>\s*\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\](?:\s+(.*))?$/i;
+
+const MAX_REVIEW_CODE_LINES = 10;
+const MAX_REVIEW_CODE_CHARS = 500;
 
 function trimAtWordBoundary(text: string, maxChars: number): { text: string; trimmed: boolean } {
   const clean = text.trim();
@@ -460,18 +468,15 @@ export function formatReviewOutcome(
 
   let truncated = false;
 
-  // 1. Strip fenced code blocks completely (code belongs in Diff/Logs, not outcome notes).
-  const working = raw.replace(/```[\s\S]*?```/g, () => {
-    truncated = true;
-    return '\n';
-  });
+  const working = raw;
 
-  // 2. Walk lines to extract ordered blocks (headings, paragraphs, bullet lists) plus flat lead/bullets/tail.
   type RawBlock =
     | { kind: 'heading'; raw: string }
     | { kind: 'paragraph'; raw: string }
     | { kind: 'list'; items: string[] }
-    | { kind: 'table'; markdown: string };
+    | { kind: 'table'; markdown: string }
+    | { kind: 'callout'; markdown: string }
+    | { kind: 'code'; markdown: string };
 
   const rawLines = working.split(/\r?\n/);
   const rawBlocks: RawBlock[] = [];
@@ -510,6 +515,45 @@ export function formatReviewOutcome(
     if (!trimmed) {
       flushParagraph();
       if (inFileListSection) inFileListSection = false;
+      continue;
+    }
+
+    const fenceMatch = trimmed.match(/^(`{3,})(.*)$/);
+    if (fenceMatch) {
+      flushParagraph();
+      const fence = fenceMatch[1];
+      const openLine = rawLine;
+      const contentLines: string[] = [];
+      let closeLine: string | null = null;
+      while (i + 1 < rawLines.length) {
+        i += 1;
+        const nextRaw = rawLines[i];
+        if (nextRaw.trim().startsWith(fence) && nextRaw.trim().slice(fence.length).trim() === '') {
+          closeLine = nextRaw;
+          break;
+        }
+        contentLines.push(nextRaw);
+      }
+      const nonEmptyContentLines = contentLines.filter((l) => l.trim().length > 0);
+      const contentCharLen = contentLines.join('\n').length;
+      const isPurePaths =
+        nonEmptyContentLines.length > 0 &&
+        nonEmptyContentLines.every((l) => isPurePathLine(l.trim()));
+      const shouldKeep =
+        closeLine !== null &&
+        !inFileListSection &&
+        nonEmptyContentLines.length > 0 &&
+        nonEmptyContentLines.length <= MAX_REVIEW_CODE_LINES &&
+        contentCharLen <= MAX_REVIEW_CODE_CHARS &&
+        !isPurePaths;
+      if (shouldKeep) {
+        rawBlocks.push({
+          kind: 'code',
+          markdown: [openLine, ...contentLines, closeLine].join('\n')
+        });
+      } else {
+        truncated = true;
+      }
       continue;
     }
 
@@ -555,6 +599,31 @@ export function formatReviewOutcome(
         continue;
       }
       inFileListSection = false;
+    }
+
+    const calloutMatch = trimmed.match(CALLOUT_HEADER_RE);
+    if (calloutMatch) {
+      flushParagraph();
+      const kindToken = calloutMatch[1].toUpperCase();
+      const inlineTitle = (calloutMatch[2] ?? '').trim();
+      const bodyLines: string[] = [];
+      while (i + 1 < rawLines.length && /^\s*>/.test(rawLines[i + 1])) {
+        i += 1;
+        bodyLines.push(rawLines[i].trimStart());
+      }
+      if (bodyLines.length > 0 || inlineTitle) {
+        const linesOut = [`> [!${kindToken}]`];
+        if (inlineTitle) {
+          const formattedTitle =
+            bodyLines.length > 0 && !(inlineTitle.startsWith('**') && inlineTitle.endsWith('**'))
+              ? `**${inlineTitle}**`
+              : inlineTitle;
+          linesOut.push(`> ${formattedTitle}`);
+        }
+        linesOut.push(...bodyLines);
+        rawBlocks.push({ kind: 'callout', markdown: linesOut.join('\n') });
+      }
+      continue;
     }
 
     if (BULLET_PREFIX_RE.test(trimmed)) {
@@ -644,7 +713,7 @@ export function formatReviewOutcome(
         if (listItems.length > 0) {
           blocks.push({ kind: 'list', items: listItems });
         }
-      } else if (blk.kind === 'table') {
+      } else if (blk.kind === 'table' || blk.kind === 'callout' || blk.kind === 'code') {
         blocks.push(blk);
       } else {
         const runs = parseOutcomeInlineRuns(blk.raw);
@@ -698,7 +767,7 @@ export function formatReviewOutcome(
     const blocks: OutcomeBlock[] = [];
     for (const blk of rawBlocks) {
       if (blk.kind === 'list') continue;
-      if (blk.kind === 'table') {
+      if (blk.kind === 'table' || blk.kind === 'callout' || blk.kind === 'code') {
         blocks.push(blk);
         continue;
       }

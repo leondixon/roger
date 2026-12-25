@@ -1,4 +1,5 @@
 use super::bus::LiveTaskTranscript;
+use super::domain_context;
 use super::runner::resolve_task_workspace;
 use super::store;
 use super::types::{
@@ -343,28 +344,31 @@ pub fn build_summarizer_prompts(
     artifacts: &[OrchArtifact],
     live: Option<&LiveTaskTranscript>,
 ) -> (String, String) {
-    let system_prompt = r#"You summarize an autonomous coding agent's thread activity into a clean, plain-English breakdown for a human checking in on what the agent has been up to.
+    let system_prompt = format!(
+        r#"You summarize an autonomous coding agent's thread activity into a clean, plain-English breakdown for a human checking in on what the agent has been up to.
 
 Rules:
 - Write natural, crisp plain English — like a concise teammate giving a status update.
+- {}
 - Focus on WHAT the agent investigated, discovered, decided, built, or verified.
 - NEVER mention raw tool names (read_file, edit_file, run_command, grep, rg, bash) or dump long lists of filenames. Mention a component or area name only when it clarifies what happened.
 - Merge repetitive exploration or multiple small edits into a single clear milestone step.
 - Output ONLY strict JSON (no markdown fences, no commentary) with this exact shape:
-{
+{{
   "headline": "One clear sentence (max 130 chars) summarizing overall progress or outcome.",
   "current_focus": "Short phrase (max 90 chars) of what it is actively doing or waiting on right now, or null if completed/ended.",
   "steps": [
-    {
+    {{
       "phase": "1-2 word phase label (e.g. Explored, Planned, Built, Fixed, Verified, Waiting, Working)",
       "summary": "One plain-English sentence (max 180 chars) describing what happened in this stage.",
       "status": "done | in_progress | blocked | failed"
-    }
+    }}
   ]
-}
+}}
 - Provide 2 to 6 chronological steps (1 step is fine if the thread just started).
-- Use status "in_progress" only for the active ongoing step of a running thread, "blocked" when waiting on a user decision/approval, "failed" when a step failed, and "done" for completed stages."#
-        .to_string();
+- Use status "in_progress" only for the active ongoing step of a running thread, "blocked" when waiting on a user decision/approval, "failed" when a step failed, and "done" for completed stages."#,
+        domain_context::ACTIVITY_SUMMARY_DOMAIN_GUIDANCE
+    );
 
     let mut sections: Vec<String> = Vec::new();
     sections.push(format!("Thread title: {}", compact_single_line(&task.title, 120)));

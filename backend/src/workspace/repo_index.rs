@@ -9,7 +9,7 @@ use std::process::Command;
 
 /// Bump whenever the indexing algorithm or schema changes materially so cached SQLite
 /// indexes automatically refresh on load.
-pub const CURRENT_INDEXER_VERSION: u32 = 2;
+pub const CURRENT_INDEXER_VERSION: u32 = 3;
 
 const MAX_SCAN_DEPTH: usize = 8;
 const MAX_SCANNED_FILES: usize = 25_000;
@@ -225,6 +225,8 @@ pub struct RepoDomainNode {
     pub entry_points: Vec<String>,
     #[serde(default)]
     pub submodules: Vec<RepoSubmodule>,
+    #[serde(default)]
+    pub contracts: Vec<String>,
     pub file_count: usize,
     #[serde(default)]
     pub personal_commits_30d: u32,
@@ -298,6 +300,8 @@ struct DomainConfigEntry {
     #[serde(default)]
     entry_points: Vec<String>,
     #[serde(default)]
+    contracts: Vec<String>,
+    #[serde(default)]
     app_id: Option<String>,
 }
 
@@ -309,6 +313,214 @@ struct DomainConfigEdge {
     label: String,
     #[serde(default)]
     kind: Option<String>,
+}
+
+fn sanitize_contracts(raw: &[String], max_items: usize) -> Vec<String> {
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut out = Vec::new();
+    for item in raw {
+        let cleaned = truncate_summary(item, 96);
+        if cleaned.is_empty() {
+            continue;
+        }
+        let key = cleaned.to_lowercase();
+        if seen.insert(key) {
+            out.push(cleaned);
+            if out.len() >= max_items {
+                break;
+            }
+        }
+    }
+    out
+}
+
+fn infer_domain_contracts(
+    repo_path: &Path,
+    domain_files: &[String],
+    max_contracts: usize,
+) -> Vec<String> {
+    if max_contracts == 0 || domain_files.is_empty() {
+        return Vec::new();
+    }
+    let mut ranked: Vec<&String> = domain_files
+        .iter()
+        .filter(|p| {
+            let lower = p.to_lowercase();
+            (lower.ends_with(".rs")
+                || lower.ends_with(".ts")
+                || lower.ends_with(".tsx")
+                || lower.ends_with(".sql")
+                || lower.ends_with(".proto")
+                || lower.ends_with(".graphql"))
+                && !lower.contains("_test.")
+                && !lower.contains(".test.")
+                && !lower.contains(".spec.")
+                && !lower.ends_with("_tests.rs")
+        })
+        .collect();
+    ranked.sort_by_key(|p| {
+        let lower = p.to_lowercase();
+        let priority = if lower.contains("types")
+            || lower.contains("schema")
+            || lower.contains("models")
+            || lower.contains("db.rs")
+            || lower.contains("routes")
+            || lower.contains("api.")
+            || lower.contains("ws.")
+            || lower.contains("mcp/")
+        {
+            0
+        } else {
+            1
+        };
+        (priority, p.len(), p.as_str())
+    });
+
+    let mut tables: Vec<String> = Vec::new();
+    let mut apis: Vec<String> = Vec::new();
+    let mut tools: Vec<String> = Vec::new();
+    let mut types: Vec<String> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+
+    for rel in ranked.into_iter().take(18) {
+        let full = repo_path.join(rel);
+        let Ok(content) = fs::read_to_string(&full) else {
+            continue;
+        };
+        let snippet = if content.len() > 24_000 {
+            match content.char_indices().nth(24_000) {
+                Some((idx, _)) => &content[..idx],
+                None => content.as_str(),
+            }
+        } else {
+            content.as_str()
+        };
+
+        for line in snippet.lines() {
+            let trimmed = line.trim();
+            if tables.len() < 3 {
+                if let Some(name) = extract_sql_table_name(trimmed) {
+                    let entry = format!("table: {name}");
+                    if seen.insert(entry.to_lowercase()) {
+                        tables.push(entry);
+                    }
+                }
+            }
+            if apis.len() < 3 {
+                if let Some(route) = extract_api_route(trimmed) {
+                    let entry = format!("api: {route}");
+                    if seen.insert(entry.to_lowercase()) {
+                        apis.push(entry);
+                    }
+                }
+            }
+            if tools.len() < 3 {
+                if let Some(tool) = extract_tool_def_name(trimmed) {
+                    let entry = format!("tool: {tool}");
+                    if seen.insert(entry.to_lowercase()) {
+                        tools.push(entry);
+                    }
+                }
+            }
+            if types.len() < 4 {
+                if let Some(ty) = extract_exported_contract_type(trimmed) {
+                    let entry = format!("type: {ty}");
+                    if seen.insert(entry.to_lowercase()) {
+                        types.push(entry);
+                    }
+                }
+            }
+        }
+    }
+
+    let mut combined = Vec::new();
+    for bucket in [tables, apis, tools, types] {
+        for item in bucket {
+            combined.push(item);
+            if combined.len() >= max_contracts {
+                return combined;
+            }
+        }
+    }
+    combined
+}
+
+fn extract_sql_table_name(line: &str) -> Option<String> {
+    let upper = line.to_uppercase();
+    let idx = upper.find("CREATE TABLE")?;
+    let rest = line[idx + "CREATE TABLE".len()..].trim_start();
+    let rest_upper = rest.to_uppercase();
+    let after_exists = if rest_upper.starts_with("IF NOT EXISTS") {
+        rest["IF NOT EXISTS".len()..].trim_start()
+    } else {
+        rest
+    };
+    let ident: String = after_exists
+        .trim_start_matches(['"', '`', '['])
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+        .collect();
+    if ident.len() >= 2 {
+        Some(ident)
+    } else {
+        None
+    }
+}
+
+fn extract_api_route(line: &str) -> Option<String> {
+    if !line.contains(".route(") {
+        return None;
+    }
+    let start = line.find("\"/api/")?;
+    let rest = &line[start + 1..];
+    let end = rest.find('"')?;
+    let route = &rest[..end];
+    if route.len() >= 5 && route.len() <= 64 {
+        Some(route.to_string())
+    } else {
+        None
+    }
+}
+
+fn extract_tool_def_name(line: &str) -> Option<String> {
+    let marker = "ToolDef::new(";
+    let idx = line.find(marker)?;
+    let rest = line[idx + marker.len()..].trim_start();
+    if !rest.starts_with('"') {
+        return None;
+    }
+    let inner = &rest[1..];
+    let end = inner.find('"')?;
+    let name = &inner[..end];
+    if !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
+        Some(name.to_string())
+    } else {
+        None
+    }
+}
+
+fn extract_exported_contract_type(line: &str) -> Option<String> {
+    let prefixes = [
+        "pub struct ",
+        "pub enum ",
+        "export interface ",
+        "export type ",
+    ];
+    for prefix in prefixes {
+        if let Some(rest) = line.strip_prefix(prefix) {
+            let ident: String = rest
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                .collect();
+            if ident.len() >= 3
+                && ident.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+                && !matches!(ident.as_str(), "Props" | "State" | "Error" | "Config")
+            {
+                return Some(ident);
+            }
+        }
+    }
+    None
 }
 
 fn now_rfc3339() -> String {
@@ -2926,6 +3138,7 @@ fn build_monorepo_index_parts(
             globs: spec.globs.clone(),
             entry_points: Vec::new(),
             submodules: Vec::new(),
+            contracts: Vec::new(),
             file_count: 0,
             personal_commits_30d: 0,
             total_commits_30d: 0,
@@ -2963,6 +3176,7 @@ fn build_monorepo_index_parts(
         }
         node.entry_points = pick_entry_points(&d_files, 4);
         node.submodules = collect_submodules_for_globs(&node.globs, &d_files);
+        node.contracts = infer_domain_contracts(repo_path, &d_files, 6);
         if node.summary.trim().is_empty() {
             node.summary = extract_domain_doc_summary(repo_path, primary_prefix).unwrap_or_else(
                 || {
@@ -3093,6 +3307,7 @@ pub fn build_repo_index(
                     globs,
                     entry_points: entry.entry_points,
                     submodules: Vec::new(),
+                    contracts: sanitize_contracts(&entry.contracts, 8),
                     file_count: 0,
                     personal_commits_30d: 0,
                     total_commits_30d: 0,
@@ -3123,6 +3338,9 @@ pub fn build_repo_index(
                 .map(|g| g.trim_end_matches("/**").trim_end_matches("/*"))
                 .unwrap_or("");
             node.submodules = collect_submodules_for_globs(&node.globs, &d_files);
+            if node.contracts.is_empty() {
+                node.contracts = infer_domain_contracts(repo_path, &d_files, 6);
+            }
             if node.summary.trim().is_empty() {
                 node.summary =
                     extract_domain_doc_summary(repo_path, primary_prefix).unwrap_or_else(|| {
@@ -3219,6 +3437,7 @@ pub fn build_repo_index(
                     globs: vec![glob],
                     entry_points: Vec::new(),
                     submodules: Vec::new(),
+                    contracts: Vec::new(),
                     file_count: 0,
                     personal_commits_30d: 0,
                     total_commits_30d: 0,
@@ -3250,6 +3469,7 @@ pub fn build_repo_index(
             node.layer = infer_layer(&prefix, &d_files);
             node.entry_points = pick_entry_points(&d_files, 4);
             node.submodules = collect_submodules(&prefix, &d_files);
+            node.contracts = infer_domain_contracts(repo_path, &d_files, 6);
             node.summary = extract_domain_doc_summary(repo_path, &prefix).unwrap_or_else(|| {
                 synthesize_domain_summary(
                     &node.label,
@@ -3281,6 +3501,7 @@ pub fn build_repo_index(
                 globs,
                 entry_points,
                 submodules: Vec::new(),
+                contracts: Vec::new(),
                 file_count: root_files.len(),
                 personal_commits_30d: 0,
                 total_commits_30d: 0,
@@ -3416,6 +3637,8 @@ struct AiDomainRefinement {
     layer: Option<String>,
     #[serde(default)]
     summary: Option<String>,
+    #[serde(default)]
+    contracts: Option<Vec<String>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -3482,6 +3705,12 @@ fn apply_ai_refinement(mut index: ProjectRepoIndex, payload: AiRefinementPayload
             }
             if let Some(sum) = upd.summary.as_deref().map(str::trim).filter(|s| s.len() >= 10) {
                 dom.summary = truncate_summary(sum, 165);
+            }
+            if let Some(ref contracts) = upd.contracts {
+                let cleaned = sanitize_contracts(contracts, 8);
+                if !cleaned.is_empty() {
+                    dom.contracts = cleaned;
+                }
             }
         }
     }
@@ -3576,9 +3805,10 @@ pub async fn refine_repo_index_with_llm(
     let system_prompt = "You are a software architect refining a repository's domain map. \
 Return ONLY a valid JSON object matching: \
 {\"architecture_summary\":\"...\",\"apps\":[{\"id\":\"...\",\"label\":\"...\",\"summary\":\"...\"}],\
-\"domains\":[{\"id\":\"...\",\"label\":\"...\",\"layer\":\"ui|api|core|data|infra|docs|tools\",\"summary\":\"...\"}],\
+\"domains\":[{\"id\":\"...\",\"label\":\"...\",\"layer\":\"ui|api|core|data|infra|docs|tools\",\"summary\":\"...\",\"contracts\":[\"...\"]}],\
 \"edges\":[{\"from\":\"<domain_id>\",\"to\":\"<domain_id>\",\"label\":\"...\",\"kind\":\"dependency|data_flow|config\"}]}. \
-Keep IDs verbatim from the input. Keep labels concise (2-4 words) and summaries plain-English (<=140 chars). \
+Keep IDs verbatim from the input. Keep labels concise (2-4 words), summaries plain-English (<=140 chars), \
+and contracts to 1-5 key data contracts owned by each domain (tables, APIs, events, shared types, <=80 chars each). \
 Do NOT invent IDs or wrap JSON in markdown fences.";
 
     let user_prompt = prompt_lines.join("\n");
@@ -4027,6 +4257,119 @@ mod tests {
         assert!(changes.modified_files.contains(&"backend/src/integrations/mod.rs".to_string()));
         assert!(changes.modified_files.contains(&"backend/src/integrations/github.rs".to_string()));
         assert_eq!(changes.added_files, vec!["backend/src/integrations/github.rs".to_string()]);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn infers_domain_contracts_from_sql_routes_tools_and_types() {
+        let root = make_temp_repo("contracts-infer");
+        write_file(
+            &root,
+            "backend/src/billing/schema.sql",
+            "CREATE TABLE IF NOT EXISTS invoices (\n  id TEXT PRIMARY KEY\n);\n",
+        );
+        write_file(
+            &root,
+            "backend/src/billing/routes.rs",
+            "pub fn router() { app.route(\"/api/billing/invoices\", get(list)); }\n",
+        );
+        write_file(
+            &root,
+            "backend/src/billing/tools.rs",
+            "pub fn tools() { ToolDef::new(\"invoice_export\", \"desc\", json!({})); }\n",
+        );
+        write_file(
+            &root,
+            "backend/src/billing/types.rs",
+            "pub struct InvoiceRecord {\n  pub id: String,\n}\nexport interface InvoiceSummary {\n  id: string;\n}\n",
+        );
+
+        let idx = build_repo_index("proj_contracts", "billing-app", &root).unwrap();
+        let billing = idx
+            .domains
+            .iter()
+            .find(|d| d.globs.iter().any(|g| g.contains("billing")))
+            .expect("billing domain should exist");
+        assert!(billing.contracts.contains(&"table: invoices".to_string()));
+        assert!(billing.contracts.contains(&"api: /api/billing/invoices".to_string()));
+        assert!(billing.contracts.contains(&"tool: invoice_export".to_string()));
+        assert!(billing.contracts.contains(&"type: InvoiceRecord".to_string()));
+        assert!(billing.contracts.contains(&"type: InvoiceSummary".to_string()));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn roger_domains_json_overrides_contracts() {
+        let root = make_temp_repo("contracts-override");
+        write_file(
+            &root,
+            "services/billing/schema.sql",
+            "CREATE TABLE inferred_invoices (id TEXT);\n",
+        );
+        write_file(
+            &root,
+            ".roger/domains.json",
+            r#"{
+                "domains": [
+                    {
+                        "id": "billing",
+                        "label": "Billing",
+                        "layer": "core",
+                        "summary": "Billing domain",
+                        "globs": ["services/billing/**"],
+                        "contracts": ["table: canonical_invoices", "event: invoice.paid"]
+                    }
+                ]
+            }"#,
+        );
+
+        let idx = build_repo_index("proj_override", "billing", &root).unwrap();
+        assert_eq!(idx.domains.len(), 1);
+        assert_eq!(
+            idx.domains[0].contracts,
+            vec![
+                "table: canonical_invoices".to_string(),
+                "event: invoice.paid".to_string(),
+            ]
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn ai_refinement_updates_domain_contracts() {
+        let root = make_temp_repo("contracts-ai");
+        write_file(&root, "src/billing/index.ts", "export const a = 1;\n");
+        write_file(&root, "src/billing/stripe.ts", "export interface StripeInvoice { id: string; }\n");
+        write_file(&root, "src/users/index.ts", "export const u = 1;\n");
+        write_file(&root, "src/users/repo.ts", "export const r = 2;\n");
+
+        let base = build_repo_index("proj_ai_c", "acme", &root).unwrap();
+        let billing_id = base.domains.iter().find(|d| d.label == "Billing").unwrap().id.clone();
+
+        let payload: AiRefinementPayload = serde_json::from_str(&format!(
+            r#"{{
+                "domains": [
+                    {{
+                        "id": "{billing_id}",
+                        "contracts": ["table: invoices", "event: billing.settled", "table: invoices"]
+                    }}
+                ]
+            }}"#
+        ))
+        .unwrap();
+
+        let refined = apply_ai_refinement(base, payload);
+        let billing = refined.domains.iter().find(|d| d.id == billing_id).unwrap();
+        assert_eq!(
+            billing.contracts,
+            vec![
+                "table: invoices".to_string(),
+                "event: billing.settled".to_string(),
+            ]
+        );
 
         let _ = fs::remove_dir_all(&root);
     }
