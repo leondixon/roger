@@ -59,13 +59,14 @@
   .card-strip {
     display: flex;
     align-items: center;
-    gap: 2px;
+    gap: 4px;
     max-width: 100%;
-    padding: 2px;
+    padding: 4px;
     overflow-x: auto;
-    border: 1px solid var(--border-subtle);
-    border-radius: var(--radius-md);
+    border: 1px solid var(--border-medium);
+    border-radius: var(--radius-lg);
     background: var(--glass-pill-bg);
+    box-shadow: var(--shadow-pop);
     scrollbar-width: none;
   }
 
@@ -76,23 +77,23 @@
   .strip-pill {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
+    gap: 8px;
     flex: 0 0 auto;
-    height: 24px;
-    padding: 0 8px;
+    height: 34px;
+    padding: 0 13px;
     border: 0;
-    border-radius: var(--radius-sm);
+    border-radius: var(--radius-md);
     background: transparent;
-    color: var(--text-secondary);
+    color: var(--text-primary);
     font: inherit;
-    font-size: var(--text-xs);
+    font-size: var(--text-base);
     font-weight: 500;
     cursor: pointer;
   }
 
   .strip-pill:hover {
     background: var(--bg-surface-hover);
-    color: var(--text-primary);
+    color: var(--text-strong);
   }
 
   .strip-pill:focus-visible {
@@ -101,8 +102,8 @@
   }
 
   .strip-dot {
-    width: 6px;
-    height: 6px;
+    width: 8px;
+    height: 8px;
     border-radius: 50%;
   }
 </style>

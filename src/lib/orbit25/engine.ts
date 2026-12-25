@@ -45,7 +45,7 @@ const QUIET_LAP_SCALE = 0.74;
 const FLIGHT_SECONDS = 1.5;
 const FORGE_SECONDS = 1.25;
 const PLANET_PIXEL = 2.6;
-const BOT_PIXEL = 2.35;
+const BOT_PIXEL = 1.35;
 const ROGER_PIXEL = 4.9;
 const ROGER_RADIUS = 46;
 const DIMMED = 0.68;
@@ -516,7 +516,7 @@ export class OrbitEngine {
         radius: planet.radius,
         angle: planet.angle,
         topGear: planet.art.topGear,
-        gap: planet.art.ringed ? 13 : 9,
+        gap: planet.art.ringed ? 12 : 8,
         dim: planet.dim
       };
     }
@@ -526,7 +526,7 @@ export class OrbitEngine {
       radius: ROGER_RADIUS * unit,
       angle: 0,
       topGear: 0,
-      gap: 14,
+      gap: 12,
       dim: 0
     };
   }
@@ -560,21 +560,21 @@ export class OrbitEngine {
       case 'orbit':
         return this.lapPoint(bot, slot, this.lapAngle(bot));
       case 'park': {
-        const bob = this.isStill ? 0 : sin(time * 2.4 + bot.phase) * 2 * u;
+        const bob = this.isStill ? 0 : sin(time * 1.4 + bot.phase) * 1.2 * u;
         // why: 0, +1, -1, +2 … keeps a queue of waiting bots centred over the planet.
         const side = (slot % 2 ? 1 : -1) * ceil(slot / 2);
         return {
-          x: host.at.x + side * 40 * u,
-          y: host.at.y - host.radius - (host.topGear * 2.6 + 19) * u + bob,
-          scale: host.at.scale * 1.1,
+          x: host.at.x + side * 28 * u,
+          y: host.at.y - host.radius - (host.topGear * 2.6 + 21) * u + bob,
+          scale: host.at.scale * 0.96,
           depth: host.at.depth + 0.06
         };
       }
       case 'stand': {
         const angle = -0.55 - slot * 0.75;
         return {
-          x: host.at.x + sin(angle) * (host.radius + 8 * u),
-          y: host.at.y - cos(angle) * (host.radius + 11 * u),
+          x: host.at.x + sin(angle) * (host.radius + 11 * u),
+          y: host.at.y - cos(angle) * (host.radius + 12 * u),
           scale: host.at.scale,
           depth: host.at.depth - 0.01
         };
@@ -771,9 +771,14 @@ export class OrbitEngine {
     return canvas;
   }
 
-  private botSprite(identity: CrewThreadIdentity, mood: OrbitMood, eyesClosed: boolean): HTMLCanvasElement {
-    return this.sprite(`${identity.botId}:${identity.palette.id}:${mood}:${eyesClosed}`, () =>
-      paintBot(identity, mood, eyesClosed)
+  private botSprite(
+    identity: CrewThreadIdentity,
+    mood: OrbitMood,
+    eyesClosed: boolean,
+    calm: boolean
+  ): HTMLCanvasElement {
+    return this.sprite(`${identity.botId}:${identity.palette.id}:${mood}:${eyesClosed}:${calm}`, () =>
+      paintBot(identity, mood, eyesClosed, calm)
     );
   }
 
@@ -796,8 +801,8 @@ export class OrbitEngine {
   }
 
   private pixelCircle(x: number, y: number, radius: number, color: string, alpha: number): void {
-    const size = 2;
-    const steps = ceil((radius * 5.6) / size);
+    const size = 1;
+    const steps = ceil((radius * 4.8) / size);
     let last = '';
     for (let i = 0; i < steps; i++) {
       const angle = (i / steps) * TAU;
@@ -962,14 +967,17 @@ export class OrbitEngine {
     if (isSettled && plan.pose === 'orbit') this.addTrail(bot, slot, alpha, pixel, add);
 
     const isBlinking = !this.isStill && sin(this.time * 1.7 + bot.phase * 3) > 0.985;
-    const isHopping = !this.isStill && plan.pose !== 'orbit' && plan.mood === 'awake';
+    const isWaiting = plan.pose === 'park';
+    const isHopping = !this.isStill && plan.pose !== 'orbit' && !isWaiting && plan.mood === 'awake';
     const hop = isHopping ? round(sin(this.time * 3 + bot.phase) * 0.6) * pixel * 0.5 : 0;
-    const image = this.botSprite(identity, plan.mood, plan.mood === 'asleep' || isBlinking);
+    const calm = isWaiting && bot.hot < 0.5;
+    const image = this.botSprite(identity, plan.mood, plan.mood === 'asleep' || isBlinking, calm);
+    const botAlpha = isWaiting ? alpha * lerp(0.84, 1, bot.hot) : alpha;
     add(at.depth, () => {
       if (isSettled && plan.pose === 'stand') {
         this.stamp(this.shadow, at.x, at.y + 7 * pixel, pixel * 0.42, 0.5 * alpha);
       }
-      this.stamp(image, at.x, at.y + hop, pixel * (1 + bot.hot * 0.14), alpha);
+      this.stamp(image, at.x, at.y + hop, pixel * (1 + bot.hot * 0.14), botAlpha);
     });
     if (plan.sign && isSettled) {
       const sign = plan.sign;
@@ -999,7 +1007,7 @@ export class OrbitEngine {
     const angle = this.lapAngle(bot);
     for (let i = 1; i < 9; i++) {
       const p = this.lapPoint(bot, slot, angle - 0.2 - i * 0.13);
-      const size = max(2, round(pixel * (1.7 - i * 0.14)));
+      const size = max(1.5, round(pixel * (1.5 - i * 0.12)));
       const color = i < 4 ? palette.B : palette.M;
       add(p.depth - 0.001, () => this.dot(p.x, p.y, size, color, alpha * (1 - i * 0.09)));
     }
@@ -1009,15 +1017,22 @@ export class OrbitEngine {
     const { at } = bot;
     const image = this.sprite(`sign:${sign}`, () => paintSign(sign));
     if (!this.view.focusedPlanetId && !this.view.isQuiet && !this.isStill) {
-      const wave = (this.time * 0.45 + bot.phase) % 1;
-      this.pixelCircle(at.x, at.y, (10 + floor(wave * 6) * 2) * pixel, signColor(sign), (1 - wave) * 0.75);
+      const wave = (this.time * 0.25 + bot.phase) % 1;
+      this.pixelCircle(
+        at.x,
+        at.y,
+        (9 + floor(wave * 4) * 1.5) * pixel,
+        signColor(sign),
+        (1 - wave) * lerp(0.24, 0.45, bot.hot) * alpha
+      );
     }
+    const signAlpha = alpha * lerp(0.76, 1, bot.hot);
     if (sign === 'review') {
-      const flutter = this.isStill ? 0 : round(sin(this.time * 2) * 0.7) * pixel * 0.4;
-      this.stamp(image, at.x + 13 * pixel, at.y - 7 * pixel + flutter, pixel * 0.95, alpha);
+      const flutter = this.isStill ? 0 : round(sin(this.time * 2) * 0.7) * pixel * 0.35;
+      this.stamp(image, at.x + 11 * pixel, at.y - 6 * pixel + flutter, pixel * 0.82, signAlpha);
       return;
     }
-    this.stamp(image, at.x, at.y - (8 + image.height * 0.55) * pixel - bot.hot * 2, pixel, alpha);
+    this.stamp(image, at.x, at.y - (8.5 + image.height * 0.46) * pixel - bot.hot * 2, pixel * 0.82, signAlpha);
   }
 
   private paintRogerSprite(): void {
