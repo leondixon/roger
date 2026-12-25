@@ -846,7 +846,7 @@
   function toggleExcerpt(questionId: string) {
     excerptExpandedByQuestionId = {
       ...excerptExpandedByQuestionId,
-      [questionId]: !excerptExpandedByQuestionId[questionId]
+      [questionId]: !(excerptExpandedByQuestionId[questionId] ?? true)
     };
   }
 
@@ -1851,7 +1851,7 @@
       <!-- Steps 1..N: Focused single Decision step with compact collapsible anchored Plan excerpt -->
       {@const isOther = activeQuestionAnswer.optionId === OTHER_OPTION_ID}
       {@const hasNote = stepNoteValue.trim().length > 0 || activeQuestionFiles.length > 0}
-      {@const excerptExpanded = Boolean(excerptExpandedByQuestionId[activeQuestion.id])}
+      {@const excerptExpanded = excerptExpandedByQuestionId[activeQuestion.id] ?? true}
 
       <div class="card-copy">
         <div class="step-eyebrow-row">

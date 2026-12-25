@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { GlobalRegistrator } from '@happy-dom/global-registrator';
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import type { Attachment, OrchDecision, OrchTask } from '../src/lib/types';
+import type { Attachment, OrchArtifact, OrchDecision, OrchTask } from '../src/lib/types';
 import { svelteClient } from './fixtures/svelteClient';
 
 const outdir = mkdtempSync(join(tmpdir(), 'decision-deck-'));
@@ -216,6 +216,116 @@ describe('files on Plan Card decisions', () => {
 
     expect(document.querySelector('.settled-row')).not.toBeNull();
     expect(sent).toEqual([]);
+    await unmount(harness);
+  });
+});
+
+describe('anchored Plan section context', () => {
+  test('expands by default and collapses cleanly on first click per question', async () => {
+    const { api, orchestratorStore, Harness, mount, unmount, flushSync } = deck;
+    const planContent = [
+      '## Overview',
+      'Shared context for the first decision.',
+      '',
+      '## Storage',
+      'Shared context for the second decision.'
+    ].join('\n');
+    const task = {
+      id: 'task_anchored',
+      title: 'Anchored plan',
+      status: 'needs_decision',
+      created_at: '2026-12-23T12:00:00Z',
+      updated_at: '2026-12-23T12:00:00Z'
+    } as OrchTask;
+    const artifact = {
+      id: 'spec-1',
+      task_id: task.id,
+      decision_id: 'anchored',
+      kind: 'spec',
+      title: 'Plan Spec',
+      content: planContent,
+      version: 1,
+      created_at: '2026-12-23T12:00:00Z',
+      updated_at: '2026-12-23T12:00:00Z'
+    } as OrchArtifact;
+    const card = {
+      ...decision('anchored'),
+      task_id: task.id,
+      kind: 'plan',
+      artifact_ids: [artifact.id],
+      questions: [
+        {
+          id: 'q1',
+          prompt: 'First question?',
+          section_heading: 'Overview',
+          options: [{ id: 'a', label: 'Yes', recommended: true }]
+        },
+        {
+          id: 'q2',
+          prompt: 'Second question?',
+          section_heading: 'Storage',
+          options: [{ id: 'b', label: 'Keep', recommended: true }]
+        }
+      ]
+    } as OrchDecision;
+    orchestratorStore.tasks = [task];
+    orchestratorStore.artifacts = [artifact];
+    orchestratorStore.loadedPlanText[artifact.id] = planContent;
+    orchestratorStore.decisions = [card];
+    api.listOrchestratorDecisionChat = async () => ({ messages: [] });
+
+    const harness = mount(Harness, { target: document.body });
+    flushSync();
+
+    const step1 = [...document.querySelectorAll('button')].find((btn) =>
+      btn.textContent?.includes('Decision 1')
+    );
+    step1?.click();
+    flushSync();
+
+    const toggle = () => document.querySelector<HTMLButtonElement>('.anchored-toggle');
+    expect(toggle()?.getAttribute('aria-expanded')).toBe('true');
+    expect(document.querySelector('.anchored-body')?.textContent).toContain(
+      'Shared context for the first decision.'
+    );
+    expect(document.querySelector('.anchored-preview')).toBeNull();
+
+    toggle()?.click();
+    flushSync();
+
+    expect(toggle()?.getAttribute('aria-expanded')).toBe('false');
+    expect(document.querySelector('.anchored-body')).toBeNull();
+    expect(document.querySelector('.anchored-preview')?.textContent).toContain(
+      'Shared context for the first decision.'
+    );
+
+    const step2 = [...document.querySelectorAll('button')].find((btn) =>
+      btn.textContent?.includes('Decision 2')
+    );
+    step2?.click();
+    flushSync();
+
+    expect(toggle()?.getAttribute('aria-expanded')).toBe('true');
+    expect(document.querySelector('.anchored-body')?.textContent).toContain(
+      'Shared context for the second decision.'
+    );
+
+    const backToStep1 = [...document.querySelectorAll('button')].find((btn) =>
+      btn.textContent?.includes('Decision 1')
+    );
+    backToStep1?.click();
+    flushSync();
+
+    expect(toggle()?.getAttribute('aria-expanded')).toBe('false');
+
+    toggle()?.click();
+    flushSync();
+
+    expect(toggle()?.getAttribute('aria-expanded')).toBe('true');
+    expect(document.querySelector('.anchored-body')?.textContent).toContain(
+      'Shared context for the first decision.'
+    );
+
     await unmount(harness);
   });
 });
