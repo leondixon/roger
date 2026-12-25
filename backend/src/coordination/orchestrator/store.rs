@@ -4,10 +4,11 @@ use super::waits::finished_outcome_sql;
 use super::types::{
     cap_text, coerce_markdown_mermaid_kind, normalize_annotation_kind, normalize_annotation_status, normalize_artifact_kind,
     normalize_decision_kind, ConflictResolution, OrchActivitySummary, OrchArtifact, OrchArtifactAnnotation,
-    OrchArtifactRevision, OrchDecision, OrchDecisionChatMessage, OrchDecisionOption,
+    OrchArtifactRevision, OrchArtifactSideChat, OrchArtifactSideChatEdit, OrchArtifactSideChatMessage,
+    OrchDecision, OrchDecisionChatMessage, OrchDecisionOption,
     OrchDecisionQuestion, OrchEventRecord, OrchPlanChange, OrchPlanReply, OrchPlanReplyQuote,
     OrchPlanSideChat, OrchPlanSideChatEdit, OrchQueuedMessage, OrchRoutingFeedback,
-    OrchSuggestedAction, OrchTask, OrchTaskMessage, OrchTaskStatus,
+    OrchSideChatQuote, OrchSuggestedAction, OrchTask, OrchTaskMessage, OrchTaskStatus,
 };
 use crate::coordination::work::extract_linear_keys;
 use crate::db::Database;
@@ -30,6 +31,7 @@ const MAX_ARTIFACT_CONTENT_CHARS: usize = 512_000;
 const MAX_ANNOTATION_BODY_CHARS: usize = 4_000;
 pub(crate) const PLAN_REPLY_ID_PREFIX: &str = "oprep_";
 pub(crate) const PLAN_SIDE_CHAT_ID_PREFIX: &str = "pschat_";
+pub(crate) const ARTIFACT_SIDE_CHAT_ID_PREFIX: &str = "aschat_";
 
 pub(crate) fn now_rfc3339() -> String {
     Utc::now().to_rfc3339_opts(SecondsFormat::Micros, true)
@@ -244,6 +246,45 @@ pub fn init_orchestrator_tables(conn: &Connection) -> Result<(), String> {
 
         CREATE INDEX IF NOT EXISTS idx_orch_artifact_annotations_artifact_created
             ON orch_artifact_annotations(artifact_id, created_at ASC);
+
+        CREATE TABLE IF NOT EXISTS orch_artifact_side_chats (
+            id TEXT PRIMARY KEY,
+            artifact_id TEXT NOT NULL REFERENCES orch_artifacts(id) ON DELETE CASCADE,
+            task_id TEXT NOT NULL REFERENCES orch_tasks(id) ON DELETE CASCADE,
+            title TEXT NOT NULL,
+            anchor_kind TEXT NOT NULL DEFAULT 'general',
+            anchor_json TEXT,
+            status TEXT NOT NULL DEFAULT 'open',
+            model_override TEXT,
+            draft_content TEXT,
+            edits_json TEXT NOT NULL DEFAULT '[]',
+            conflict_note TEXT,
+            sent_to_thread_at TEXT,
+            position INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_orch_artifact_side_chats_artifact
+            ON orch_artifact_side_chats(artifact_id, position);
+
+        CREATE INDEX IF NOT EXISTS idx_orch_artifact_side_chats_task
+            ON orch_artifact_side_chats(task_id);
+
+        CREATE TABLE IF NOT EXISTS orch_artifact_side_chat_messages (
+            id TEXT PRIMARY KEY,
+            chat_id TEXT NOT NULL REFERENCES orch_artifact_side_chats(id) ON DELETE CASCADE,
+            role TEXT NOT NULL,
+            content TEXT NOT NULL,
+            attachments_json TEXT NOT NULL DEFAULT '[]',
+            quotes_json TEXT NOT NULL DEFAULT '[]',
+            thoughts_json TEXT NOT NULL DEFAULT '[]',
+            tool_calls_json TEXT NOT NULL DEFAULT '[]',
+            created_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_orch_artifact_side_chat_messages_chat
+            ON orch_artifact_side_chat_messages(chat_id, created_at ASC);
 
         CREATE TABLE IF NOT EXISTS orch_events (
             id TEXT PRIMARY KEY,
@@ -2499,6 +2540,297 @@ pub fn set_plan_side_chat_status(
         )
         .map(|affected| affected > 0)
         .map_err(|e| format!("set plan side chat status: {e}"))
+    })
+}
+
+const ARTIFACT_SIDE_CHAT_COLS: &str = "id, artifact_id, task_id, title, anchor_kind, anchor_json, status, model_override, draft_content, edits_json, conflict_note, sent_to_thread_at, position, created_at, updated_at";
+
+fn row_to_artifact_side_chat(r: &Row<'_>) -> rusqlite::Result<OrchArtifactSideChat> {
+    let anchor_json: Option<String> = r.get(5)?;
+    let edits_json: String = r.get(9)?;
+    Ok(OrchArtifactSideChat {
+        id: r.get(0)?,
+        artifact_id: r.get(1)?,
+        task_id: r.get(2)?,
+        title: r.get(3)?,
+        anchor_kind: r.get(4)?,
+        anchor: anchor_json.and_then(|raw| serde_json::from_str(&raw).ok()),
+        status: r.get(6)?,
+        model_override: r.get(7)?,
+        draft_content: r.get(8)?,
+        edits: serde_json::from_str(&edits_json).unwrap_or_default(),
+        conflict_note: r.get(10)?,
+        sent_to_thread_at: r.get(11)?,
+        position: r.get(12)?,
+        created_at: r.get(13)?,
+        updated_at: r.get(14)?,
+        messages: Vec::new(),
+    })
+}
+
+pub struct CreateOrchArtifactSideChatParams<'a> {
+    pub artifact_id: &'a str,
+    pub task_id: &'a str,
+    pub title: &'a str,
+    pub anchor_kind: &'a str,
+    pub anchor: Option<&'a OrchSideChatQuote>,
+}
+
+pub fn create_artifact_side_chat(
+    db: &Database,
+    p: CreateOrchArtifactSideChatParams<'_>,
+) -> Result<OrchArtifactSideChat, String> {
+    let id = format!("{ARTIFACT_SIDE_CHAT_ID_PREFIX}{}", Uuid::new_v4());
+    let now = now_rfc3339();
+    let title = cap_text(p.title, 80);
+    let anchor_kind = match p.anchor_kind {
+        "text" | "element" => p.anchor_kind,
+        _ => "general",
+    };
+    let anchor_json = p
+        .anchor
+        .map(serde_json::to_string)
+        .transpose()
+        .map_err(|e| e.to_string())?;
+    db.with_conn(|conn| {
+        conn.execute(
+            "INSERT INTO orch_artifact_side_chats (id, artifact_id, task_id, title, anchor_kind, anchor_json, status, position, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'open',
+                     (SELECT COALESCE(MAX(position), -1) + 1 FROM orch_artifact_side_chats WHERE artifact_id = ?2),
+                     ?7, ?7)",
+            params![id, p.artifact_id, p.task_id, title, anchor_kind, anchor_json, now],
+        )
+        .map_err(|e| format!("insert artifact side chat: {e}"))?;
+        Ok(())
+    })?;
+    get_artifact_side_chat(db, &id)?
+        .ok_or_else(|| "Failed to load created artifact side chat".to_string())
+}
+
+pub fn get_artifact_side_chat(
+    db: &Database,
+    id: &str,
+) -> Result<Option<OrchArtifactSideChat>, String> {
+    db.with_conn(|conn| {
+        conn.query_row(
+            &format!(
+                "SELECT {ARTIFACT_SIDE_CHAT_COLS} FROM orch_artifact_side_chats WHERE id = ?1"
+            ),
+            params![id],
+            row_to_artifact_side_chat,
+        )
+        .optional()
+        .map_err(|e| e.to_string())
+    })
+}
+
+fn query_artifact_side_chats(
+    db: &Database,
+    filter: &str,
+    args: impl rusqlite::Params,
+) -> Result<Vec<OrchArtifactSideChat>, String> {
+    db.with_conn(|conn| {
+        let mut stmt = conn
+            .prepare(&format!(
+                "SELECT {ARTIFACT_SIDE_CHAT_COLS} FROM orch_artifact_side_chats WHERE {filter} ORDER BY artifact_id, position"
+            ))
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(args, row_to_artifact_side_chat)
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string());
+        rows
+    })
+}
+
+pub fn list_artifact_side_chats(
+    db: &Database,
+    artifact_id: &str,
+) -> Result<Vec<OrchArtifactSideChat>, String> {
+    query_artifact_side_chats(db, "artifact_id = ?1", params![artifact_id])
+}
+
+pub fn list_task_artifact_side_chats(
+    db: &Database,
+    task_id: &str,
+) -> Result<Vec<OrchArtifactSideChat>, String> {
+    query_artifact_side_chats(db, "task_id = ?1", params![task_id])
+}
+
+pub fn update_artifact_side_chat_model(
+    db: &Database,
+    id: &str,
+    model_override: Option<&str>,
+) -> Result<Option<OrchArtifactSideChat>, String> {
+    let cleaned = opt_trimmed(model_override).map(|m| cap_text(&m, 160));
+    let updated = db.with_conn(|conn| {
+        conn.execute(
+            "UPDATE orch_artifact_side_chats SET model_override = ?2, updated_at = ?3 WHERE id = ?1",
+            params![id, cleaned, now_rfc3339()],
+        )
+        .map_err(|e| format!("update artifact side chat model: {e}"))
+    })?;
+    if updated == 0 {
+        return Ok(None);
+    }
+    get_artifact_side_chat(db, id)
+}
+
+pub fn save_artifact_side_chat_branch(
+    db: &Database,
+    id: &str,
+    draft_content: Option<&str>,
+    edits: &[OrchArtifactSideChatEdit],
+    conflict_note: Option<&str>,
+) -> Result<Option<OrchArtifactSideChat>, String> {
+    let content_capped = draft_content.map(|s| cap_text(s, MAX_ARTIFACT_CONTENT_CHARS));
+    let edits_json = serde_json::to_string(edits).map_err(|e| e.to_string())?;
+    let conflict = opt_trimmed(conflict_note).map(|c| cap_text(&c, 1_000));
+    let updated = db.with_conn(|conn| {
+        conn.execute(
+            "UPDATE orch_artifact_side_chats
+             SET draft_content = ?2,
+                 edits_json = ?3,
+                 conflict_note = ?4,
+                 updated_at = ?5
+             WHERE id = ?1",
+            params![id, content_capped, edits_json, conflict, now_rfc3339()],
+        )
+        .map_err(|e| format!("save artifact side chat branch: {e}"))
+    })?;
+    if updated == 0 {
+        return Ok(None);
+    }
+    get_artifact_side_chat(db, id)
+}
+
+pub fn set_artifact_side_chat_status(
+    db: &Database,
+    id: &str,
+    status: &str,
+) -> Result<bool, String> {
+    db.with_conn(|conn| {
+        conn.execute(
+            "UPDATE orch_artifact_side_chats SET status = ?2, updated_at = ?3 WHERE id = ?1",
+            params![id, status, now_rfc3339()],
+        )
+        .map(|affected| affected > 0)
+        .map_err(|e| format!("set artifact side chat status: {e}"))
+    })
+}
+
+pub fn mark_artifact_side_chat_sent(
+    db: &Database,
+    id: &str,
+) -> Result<Option<OrchArtifactSideChat>, String> {
+    let now = now_rfc3339();
+    let updated = db.with_conn(|conn| {
+        conn.execute(
+            "UPDATE orch_artifact_side_chats SET sent_to_thread_at = ?2, updated_at = ?2 WHERE id = ?1",
+            params![id, now],
+        )
+        .map_err(|e| format!("mark artifact side chat sent: {e}"))
+    })?;
+    if updated == 0 {
+        return Ok(None);
+    }
+    get_artifact_side_chat(db, id)
+}
+
+fn row_to_artifact_side_chat_message(
+    r: &Row<'_>,
+) -> rusqlite::Result<OrchArtifactSideChatMessage> {
+    let attachments_json: String = r.get(4)?;
+    let quotes_json: String = r.get(5)?;
+    let thoughts_json: String = r.get(6)?;
+    let tool_calls_json: String = r.get(7)?;
+    Ok(OrchArtifactSideChatMessage {
+        id: r.get(0)?,
+        chat_id: r.get(1)?,
+        role: r.get(2)?,
+        content: r.get(3)?,
+        attachments: serde_json::from_str(&attachments_json).unwrap_or_default(),
+        quotes: serde_json::from_str(&quotes_json).unwrap_or_default(),
+        thoughts: serde_json::from_str(&thoughts_json).unwrap_or_default(),
+        tool_calls: serde_json::from_str(&tool_calls_json).unwrap_or_default(),
+        created_at: r.get(8)?,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn add_artifact_side_chat_message(
+    db: &Database,
+    chat_id: &str,
+    role: &str,
+    content: &str,
+    attachments: &[Attachment],
+    quotes: &[OrchSideChatQuote],
+    thoughts: &[String],
+    tool_calls: &[ToolCallRecord],
+) -> Result<OrchArtifactSideChatMessage, String> {
+    let id = format!("asmsg_{}", Uuid::new_v4());
+    let now = now_rfc3339();
+    let content_capped = cap_text(content, 64_000);
+    let attachments_json = serde_json::to_string(attachments).map_err(|e| e.to_string())?;
+    let quotes_json = serde_json::to_string(quotes).map_err(|e| e.to_string())?;
+    let thoughts_json = serde_json::to_string(thoughts).map_err(|e| e.to_string())?;
+    let tool_calls_json = serde_json::to_string(tool_calls).map_err(|e| e.to_string())?;
+    db.with_conn(|conn| {
+        conn.execute(
+            "INSERT INTO orch_artifact_side_chat_messages (id, chat_id, role, content, attachments_json, quotes_json, thoughts_json, tool_calls_json, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                id,
+                chat_id,
+                role,
+                content_capped,
+                attachments_json,
+                quotes_json,
+                thoughts_json,
+                tool_calls_json,
+                now
+            ],
+        )
+        .map_err(|e| format!("insert artifact side chat message: {e}"))?;
+        let _ = conn.execute(
+            "UPDATE orch_artifact_side_chats SET updated_at = ?2 WHERE id = ?1",
+            params![chat_id, now],
+        );
+        Ok(())
+    })?;
+    Ok(OrchArtifactSideChatMessage {
+        id,
+        chat_id: chat_id.to_string(),
+        role: role.to_string(),
+        content: content_capped,
+        attachments: attachments.to_vec(),
+        quotes: quotes.to_vec(),
+        thoughts: thoughts.to_vec(),
+        tool_calls: tool_calls.to_vec(),
+        created_at: now,
+    })
+}
+
+pub fn list_artifact_side_chat_messages(
+    db: &Database,
+    chat_id: &str,
+) -> Result<Vec<OrchArtifactSideChatMessage>, String> {
+    db.with_conn(|conn| {
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, chat_id, role, content, attachments_json, quotes_json, thoughts_json, tool_calls_json, created_at
+                 FROM orch_artifact_side_chat_messages
+                 WHERE chat_id = ?1
+                 ORDER BY created_at ASC",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![chat_id], row_to_artifact_side_chat_message)
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string());
+        rows
     })
 }
 

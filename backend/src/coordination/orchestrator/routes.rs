@@ -1,5 +1,6 @@
 use super::fallback;
 use super::activity_summary;
+use super::artifact_side_chat;
 use super::blockers;
 use super::linear_blockers;
 use super::review_jobs::{self, ReviewJob};
@@ -70,7 +71,7 @@ use std::time::Duration;
 
 const MAX_FILE_READ_BYTES: usize = 512 * 1024;
 const MAX_PREVIEW_BYTES: u64 = 5 * 1024 * 1024;
-const MAX_IMAGE_READ_BYTES: u64 = 25 * 1024 * 1024;
+pub(super) const MAX_IMAGE_READ_BYTES: u64 = 25 * 1024 * 1024;
 pub(super) const MAX_ARTIFACT_DOWNLOAD_BYTES: u64 = 512 * 1024 * 1024;
 
 /// Dedicated CSP for isolated HTML mockup previews served over HTTP so `<iframe sandbox="allow-scripts">`
@@ -251,6 +252,35 @@ pub fn orchestrator_router() -> Router<AppState> {
         .route(
             "/api/orchestrator/artifacts/{id}/run-terminal",
             post(api_artifact_run_terminal),
+        )
+        .route(
+            "/api/orchestrator/artifacts/{id}/side-chats",
+            get(artifact_side_chat::api_list_side_chats)
+                .post(artifact_side_chat::api_create_side_chat),
+        )
+        .route(
+            "/api/orchestrator/artifacts/{id}/side-chats/{chat_id}",
+            patch(artifact_side_chat::api_patch_side_chat),
+        )
+        .route(
+            "/api/orchestrator/artifacts/{id}/side-chats/{chat_id}/stream",
+            post(artifact_side_chat::api_stream_side_chat),
+        )
+        .route(
+            "/api/orchestrator/artifacts/{id}/side-chats/{chat_id}/edits/{edit_id}/undo",
+            post(artifact_side_chat::api_undo_side_chat_edit),
+        )
+        .route(
+            "/api/orchestrator/artifacts/{id}/side-chats/{chat_id}/apply",
+            post(artifact_side_chat::api_apply_side_chat),
+        )
+        .route(
+            "/api/orchestrator/artifacts/{id}/side-chats/{chat_id}/send-to-thread",
+            post(artifact_side_chat::api_send_side_chat_to_thread),
+        )
+        .route(
+            "/api/orchestrator/artifacts/{id}/side-chats/{chat_id}/discard",
+            post(artifact_side_chat::api_discard_side_chat),
         )
         .route(
             "/api/orchestrator/decisions/{id}/resolve",
@@ -589,7 +619,7 @@ pub fn write_safe_workspace_text(
     Ok(display_path)
 }
 
-fn image_content_type(path: &FsPath) -> Option<&'static str> {
+pub(super) fn image_content_type(path: &FsPath) -> Option<&'static str> {
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
     match ext.as_str() {
         "png" => Some("image/png"),
@@ -4190,6 +4220,7 @@ async fn delete_thread(state: &AppState, task: &OrchTask) -> Result<bool, String
     state.session_tokens.revoke_for_chat(id);
     plan_replies::stop_task_replies(state, id).await;
     plan_side_chat::stop_task_side_chats(state, id).await;
+    artifact_side_chat::stop_task_side_chats(state, id).await;
 
     let mut cleaned_worktree = false;
     if let Some(wt_path_str) = task
@@ -4558,6 +4589,8 @@ fn build_design_bridge_script(nonce: &str, variant: Option<&str>, mode: Option<&
   var pins = [];
   var selectedPinId = null;
   var hoverEl = null;
+  var focusTimer = null;
+  var lastSelectionKey = '';
 
   var uiRoot = document.createElement('div');
   uiRoot.setAttribute('data-roger-bridge-ui', 'true');
@@ -4698,8 +4731,8 @@ fn build_design_bridge_script(nonce: &str, variant: Option<&str>, mode: Option<&
     return tag;
   }}
 
-  function renderHover(el) {{
-    if (mode !== 'annotate' || !el || el === document.body || el === document.documentElement || isBridgeNode(el)) {{
+  function renderHover(el, forceShow) {{
+    if ((!forceShow && mode !== 'annotate') || !el || el === document.body || el === document.documentElement || isBridgeNode(el)) {{
       hoverBox.style.display = 'none';
       hoverLabel.style.display = 'none';
       return;
@@ -4721,6 +4754,85 @@ fn build_design_bridge_script(nonce: &str, variant: Option<&str>, mode: Option<&
     hoverLabel.style.left = Math.max(4, Math.min(window.innerWidth - 180, r.left)) + 'px';
     var labelTop = r.top > 24 ? r.top - 22 : Math.min(window.innerHeight - 24, r.bottom + 4);
     hoverLabel.style.top = Math.max(4, labelTop) + 'px';
+  }}
+
+  function isEditableOrBridge(node) {{
+    if (!node) return false;
+    var el = node.nodeType === 1 ? node : node.parentElement;
+    if (!el) return false;
+    if (isBridgeNode(el)) return true;
+    return Boolean(el.closest && el.closest('input, textarea, [contenteditable="true"], [contenteditable=""]'));
+  }}
+
+  function extractHtmlSnippet(el) {{
+    try {{
+      var clone = el.cloneNode(true);
+      if (clone.querySelectorAll) {{
+        Array.prototype.slice.call(clone.querySelectorAll('[data-roger-bridge-ui]')).forEach(function(n) {{ n.remove(); }});
+      }}
+      return String(clone.outerHTML || '').replace(/\s+/g, ' ').trim().slice(0, 400);
+    }} catch (_) {{
+      return '';
+    }}
+  }}
+
+  function extractTextSnippet(el) {{
+    return String((el && (el.innerText || el.textContent)) || '').replace(/\s+/g, ' ').trim().slice(0, 240);
+  }}
+
+  function clearTextSelectionNotice() {{
+    if (lastSelectionKey !== '') {{
+      lastSelectionKey = '';
+      post('roger:text-selection', {{ text: '', rect: null }});
+    }}
+  }}
+
+  function reportTextSelection() {{
+    if (mode !== 'interact') {{
+      clearTextSelectionNotice();
+      return;
+    }}
+    var sel = window.getSelection ? window.getSelection() : null;
+    if (!sel || sel.rangeCount === 0 || sel.isCollapsed) {{
+      clearTextSelectionNotice();
+      return;
+    }}
+    var text = String(sel.toString() || '').replace(/\s+/g, ' ').trim();
+    if (!text) {{
+      clearTextSelectionNotice();
+      return;
+    }}
+    var range = sel.getRangeAt(0);
+    if (isEditableOrBridge(range.startContainer) || isEditableOrBridge(range.endContainer) || isEditableOrBridge(range.commonAncestorContainer)) {{
+      clearTextSelectionNotice();
+      return;
+    }}
+    var ancestor = range.commonAncestorContainer;
+    var el = ancestor && ancestor.nodeType === 1 ? ancestor : (ancestor && ancestor.parentElement ? ancestor.parentElement : document.body);
+    var r = range.getBoundingClientRect();
+    if (!r || (r.width === 0 && r.height === 0)) {{
+      clearTextSelectionNotice();
+      return;
+    }}
+    var rect = {{
+      left: Math.round(r.left),
+      top: Math.round(r.top),
+      right: Math.round(r.right),
+      bottom: Math.round(r.bottom),
+      width: Math.round(r.width),
+      height: Math.round(r.height)
+    }};
+    var selector = computeSelector(el);
+    var key = activeVariantId + '|' + selector + '|' + text + '|' + rect.left + ',' + rect.top + ',' + rect.width + ',' + rect.height;
+    if (key === lastSelectionKey) return;
+    lastSelectionKey = key;
+    post('roger:text-selection', {{
+      text: text.slice(0, 1000),
+      selector: selector,
+      elementLabel: computeLabel(el),
+      variantId: activeVariantId,
+      rect: rect
+    }});
   }}
 
   function renderPins() {{
@@ -4782,6 +4894,8 @@ fn build_design_bridge_script(nonce: &str, variant: Option<&str>, mode: Option<&
       hoverEl = null;
       hoverBox.style.display = 'none';
       hoverLabel.style.display = 'none';
+    }} else {{
+      clearTextSelectionNotice();
     }}
   }}
 
@@ -4835,6 +4949,7 @@ fn build_design_bridge_script(nonce: &str, variant: Option<&str>, mode: Option<&
     e.preventDefault();
     e.stopPropagation();
     var target = e.target && e.target.nodeType === 1 ? e.target : document.body;
+    var r = target.getBoundingClientRect();
     var vw = Math.max(1, window.innerWidth);
     var vh = Math.max(1, window.innerHeight);
     var xPct = Math.round(Math.max(0, Math.min(100, (e.clientX / vw) * 100)) * 10) / 10;
@@ -4844,12 +4959,38 @@ fn build_design_bridge_script(nonce: &str, variant: Option<&str>, mode: Option<&
       selector: computeSelector(target),
       elementLabel: computeLabel(target),
       xPct: xPct,
-      yPct: yPct
+      yPct: yPct,
+      textSnippet: extractTextSnippet(target),
+      htmlSnippet: extractHtmlSnippet(target),
+      rect: {{
+        x: Math.round(r.left),
+        y: Math.round(r.top),
+        width: Math.round(r.width),
+        height: Math.round(r.height)
+      }}
     }});
   }}, true);
 
-  window.addEventListener('scroll', function() {{ renderPins(); if (hoverEl && mode === 'annotate') renderHover(hoverEl); }}, true);
-  window.addEventListener('resize', function() {{ renderPins(); if (hoverEl && mode === 'annotate') renderHover(hoverEl); }});
+  document.addEventListener('mouseup', function() {{
+    setTimeout(reportTextSelection, 0);
+  }}, true);
+  document.addEventListener('keyup', function() {{
+    reportTextSelection();
+  }}, true);
+  document.addEventListener('selectionchange', function() {{
+    reportTextSelection();
+  }});
+
+  window.addEventListener('scroll', function() {{
+    renderPins();
+    if (hoverEl && mode === 'annotate') renderHover(hoverEl);
+    clearTextSelectionNotice();
+  }}, true);
+  window.addEventListener('resize', function() {{
+    renderPins();
+    if (hoverEl && mode === 'annotate') renderHover(hoverEl);
+    clearTextSelectionNotice();
+  }});
 
   window.addEventListener('message', function(e) {{
     var data = e.data;
@@ -4860,6 +5001,7 @@ fn build_design_bridge_script(nonce: &str, variant: Option<&str>, mode: Option<&
         setMode(data.mode);
         break;
       case 'roger:set-variant':
+        clearTextSelectionNotice();
         mountVariant(data.variantId);
         post('roger:variant-changed', {{ activeVariantId: activeVariantId }});
         break;
@@ -4880,6 +5022,27 @@ fn build_design_bridge_script(nonce: &str, variant: Option<&str>, mode: Option<&
           }}
         }}
         renderPins();
+        break;
+      case 'roger:focus-selector':
+        if (data.selector) {{
+          try {{
+            var focusEl = document.querySelector(data.selector);
+            if (focusEl && !isBridgeNode(focusEl)) {{
+              if (focusEl.scrollIntoView) focusEl.scrollIntoView({{ behavior: 'smooth', block: 'center' }});
+              renderHover(focusEl, true);
+              if (focusTimer) clearTimeout(focusTimer);
+              focusTimer = setTimeout(function() {{
+                focusTimer = null;
+                if (mode !== 'annotate') {{
+                  hoverBox.style.display = 'none';
+                  hoverLabel.style.display = 'none';
+                }} else if (hoverEl) {{
+                  renderHover(hoverEl);
+                }}
+              }}, 1600);
+            }}
+          }} catch (_) {{}}
+        }}
         break;
       case 'roger:apply-live-html':
         applyLiveHtml(data.html, data.variantId);
@@ -5359,7 +5522,7 @@ pub fn resolve_safe_artifact_file_path(
 }
 
 /// The published file while it exists, otherwise the copy taken when it was published.
-fn resolve_artifact_file(
+pub(super) fn resolve_artifact_file(
     state: &AppState,
     task: &OrchTask,
     artifact: &OrchArtifact,

@@ -326,6 +326,72 @@ export interface OrchPlanSideChat {
   messages: OrchDecisionChatMessage[];
 }
 
+export type OrchSideChatQuoteKind = 'text' | 'element';
+
+export interface OrchSideChatQuote {
+  id: string;
+  kind: OrchSideChatQuoteKind;
+  label: string;
+  text?: string | null;
+  section_heading?: string | null;
+  selector?: string | null;
+  element_label?: string | null;
+  variant_id?: string | null;
+  viewport?: string | null;
+  html_snippet?: string | null;
+  x_pct?: number | null;
+  y_pct?: number | null;
+}
+
+export type OrchArtifactSideChatStatus = 'open' | 'applied' | 'sent' | 'discarded';
+export type OrchArtifactSideChatAnchorKind = 'general' | 'text' | 'element';
+
+export interface OrchArtifactContentEdit {
+  section_heading: string | null;
+  before: string;
+  after: string;
+}
+
+export interface OrchArtifactSideChatEdit {
+  id: string;
+  summary: string;
+  content_edits: OrchArtifactContentEdit[];
+  undone: boolean;
+  message_id?: string | null;
+  created_at: string;
+}
+
+export interface OrchArtifactSideChatMessage {
+  id: string;
+  chat_id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  attachments?: Attachment[];
+  quotes?: OrchSideChatQuote[];
+  thoughts?: string[];
+  tool_calls?: ToolCallRecord[];
+  created_at: string;
+}
+
+export interface OrchArtifactSideChat {
+  id: string;
+  artifact_id: string;
+  task_id: string;
+  title: string;
+  anchor_kind: OrchArtifactSideChatAnchorKind;
+  anchor: OrchSideChatQuote | null;
+  status: OrchArtifactSideChatStatus;
+  model_override: string | null;
+  draft_content: string | null;
+  edits: OrchArtifactSideChatEdit[];
+  conflict_note: string | null;
+  sent_to_thread_at: string | null;
+  position: number;
+  created_at: string;
+  updated_at: string;
+  messages: OrchArtifactSideChatMessage[];
+}
+
 export type OrchArtifactKind =
   | 'spec'
   | 'doc'
@@ -550,6 +616,7 @@ export type OrchEvent =
   | { kind: 'task_activity_summary_updated'; summary: OrchActivitySummary }
   | { kind: 'plan_reply_updated'; reply: OrchPlanReply }
   | { kind: 'plan_side_chat_updated'; side_chat: OrchPlanSideChat }
+  | { kind: 'artifact_side_chat_updated'; side_chat: OrchArtifactSideChat }
   | { kind: 'mcp_setup_updated'; setup_id: string; setup: McpSetup | null }
   | { kind: 'wakeup_status'; text: string }
   | {

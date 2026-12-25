@@ -41,6 +41,7 @@
     sendDisabled?: boolean;
     submitOn?: 'setting' | 'enter' | 'mod-enter';
     submitWhileUploading?: boolean;
+    hasExternalExtras?: boolean;
     onEscape?: () => void;
   }
 
@@ -63,6 +64,7 @@
     sendDisabled = false,
     submitOn = 'setting',
     submitWhileUploading = false,
+    hasExternalExtras = false,
     onEscape
   }: Props = $props();
 
@@ -94,7 +96,7 @@
   const hasQuoteHighlights = $derived(draftSegments.some((seg) => Boolean(seg.quote)));
   const hasTray = $derived(pendingItems.length > 0);
   const hasExtras = $derived(readyAttachments.length > 0);
-  const hasContent = $derived(value.trim().length > 0 || hasExtras);
+  const hasContent = $derived(value.trim().length > 0 || hasExtras || hasExternalExtras);
   const canSubmit = $derived(
     hasContent && !disabled && !busy && !uploading && !sendDisabled
   );

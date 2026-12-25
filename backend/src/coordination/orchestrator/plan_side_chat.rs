@@ -781,7 +781,7 @@ fn derive_title(explicit: Option<&str>, highlight_text: &str) -> String {
     }
 }
 
-fn resolve_side_chat_target(
+pub(super) fn resolve_side_chat_target(
     db: &Database,
     task: &OrchTask,
     model_override: Option<&str>,

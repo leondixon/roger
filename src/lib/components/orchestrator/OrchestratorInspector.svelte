@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { untrack } from 'svelte';
+  import { tick, untrack } from 'svelte';
   import {
     Activity,
     AlertCircle,
@@ -13,6 +13,7 @@
     GitCompare,
     Layers,
     ListChecks,
+    MessageSquare,
     PanelLeftClose,
     Paperclip,
     Play,
@@ -41,8 +42,11 @@
   } from '../../orchestratorActivity';
   import {
     formatArtifactTimestamp,
-    formatFullTimestamp
+    formatFullTimestamp,
+    curateCardArtifacts
   } from '../../orchestratorArtifacts';
+  import { pickPrimaryPlanArtifact } from '../../orchestratorPlanCard';
+  import { activeEditCount } from '../../orchestratorPlanSideChats';
   import { inlineVideoSrc, isVideoArtifact } from '../../orchestratorVideo';
   import { resolveIndexForTaskDiff } from '../../repoChangeImpact';
   import { isShellScriptArtifact } from '../../orchestratorShellScript';
@@ -59,6 +63,8 @@
     OrchArtifact,
     OrchArtifactAnnotation,
     OrchArtifactRevision,
+    OrchDecision,
+    OrchSideChatQuote,
     OrchTask,
     StatusRefTone
   } from '../../types';
@@ -88,9 +94,11 @@
     safeHttpUrl
   } from './helpers';
   import ArtifactActions from './ArtifactActions.svelte';
+  import ArtifactSideChatPane from './ArtifactSideChatPane.svelte';
   import ArtifactVersionTabs from './ArtifactVersionTabs.svelte';
   import LinearRelationsStrip from './LinearRelationsStrip.svelte';
   import OrchestratorFollowupInput from './OrchestratorFollowupInput.svelte';
+  import PlanSideChatPane from './PlanSideChatPane.svelte';
   import QueuedMessagesTray from './QueuedMessagesTray.svelte';
   import RepoDomainNetwork from './RepoDomainNetwork.svelte';
   import ShellScriptArtifactView, { type ShellRunState } from './ShellScriptArtifactView.svelte';
@@ -275,6 +283,11 @@
   let shippingNow = $state(false);
   let followupInputRef = $state<ReturnType<typeof OrchestratorFollowupInput> | undefined>();
   let shellViewRef = $state<ReturnType<typeof ShellScriptArtifactView> | undefined>();
+  let designCanvasRef = $state<ReturnType<typeof DesignCanvas> | undefined>();
+  let editableDocRef = $state<ReturnType<typeof EditableDocumentView> | undefined>();
+  let planSideChatRef = $state<ReturnType<typeof PlanSideChatPane> | undefined>();
+  let artifactSideChatRef = $state<ReturnType<typeof ArtifactSideChatPane> | undefined>();
+  let viewingBaseArtifact = $state(false);
   let shellRunState = $state<ShellRunState>({
     sessionId: null,
     starting: false,
@@ -322,6 +335,267 @@
       ? resolveIndexForTaskDiff(currentTask, loaded.diff, orchestratorStore.repoIndexes)
       : null
   );
+
+  const pendingPlanDecision = $derived.by((): OrchDecision | null => {
+    const art = effectiveArtifact;
+    const task = currentTask;
+    if (!art || !task || activeMode !== 'artifact') return null;
+    if (art.kind !== 'spec' && art.kind !== 'doc') return null;
+    const taskArts = orchestratorStore.artifactsByTask[task.id] ?? [];
+    for (const d of orchestratorStore.pendingDecisions) {
+      if (d.task_id !== task.id || d.kind !== 'plan') continue;
+      const curated = curateCardArtifacts({
+        taskArtifacts: taskArts,
+        decisionArtifacts: taskArts.filter((a) => a.decision_id === d.id),
+        decisionId: d.id
+      });
+      const primary = pickPrimaryPlanArtifact(curated.visible);
+      if (primary && primary.id === art.id) return d;
+    }
+    return null;
+  });
+
+  const planSideChats = $derived(
+    pendingPlanDecision ? orchestratorStore.sideChatsForDecision(pendingPlanDecision.id) : []
+  );
+  const activePlanSideChatId = $derived(
+    pendingPlanDecision
+      ? (orchestratorStore.activeSideChatByDecision[pendingPlanDecision.id] ?? null)
+      : null
+  );
+  const activePlanSideChat = $derived(
+    planSideChats.find((chat) => chat.id === activePlanSideChatId) ?? null
+  );
+
+  const artifactSideChats = $derived(
+    activeMode === 'artifact' && effectiveArtifact && !pendingPlanDecision
+      ? orchestratorStore.sideChatsForArtifact(effectiveArtifact.id)
+      : []
+  );
+  const activeArtifactSideChatId = $derived(
+    effectiveArtifact
+      ? (orchestratorStore.activeSideChatByArtifact[effectiveArtifact.id] ?? null)
+      : null
+  );
+  const activeArtifactSideChat = $derived(
+    artifactSideChats.find((chat) => chat.id === activeArtifactSideChatId) ?? null
+  );
+
+  const sideChatOpen = $derived(
+    activeMode === 'artifact' &&
+      Boolean(effectiveArtifact) &&
+      (pendingPlanDecision
+        ? Boolean(orchestratorStore.sideChatOpenByDecision[pendingPlanDecision.id]) &&
+          Boolean(activePlanSideChat)
+        : Boolean(
+            effectiveArtifact && orchestratorStore.sideChatOpenByArtifact[effectiveArtifact.id]
+          ) && Boolean(activeArtifactSideChat))
+  );
+
+  const sideChatCount = $derived(
+    pendingPlanDecision ? planSideChats.length : artifactSideChats.length
+  );
+
+  const sideChatEditCount = $derived(
+    pendingPlanDecision
+      ? activeEditCount(activePlanSideChat)
+      : activeArtifactSideChat
+        ? activeArtifactSideChat.edits.filter((e) => !e.undone).length
+        : 0
+  );
+
+  const isArtifactEditable = $derived(
+    Boolean(
+      effectiveArtifact &&
+        (isDesignArtifactKind(effectiveArtifact.kind) ||
+          isEditableDocumentKind(effectiveArtifact.kind))
+    )
+  );
+
+  const activeDraftContent = $derived.by((): string | null => {
+    if (!sideChatOpen || viewingBaseArtifact) return null;
+    if (pendingPlanDecision) {
+      if (activePlanSideChat?.status !== 'open') return null;
+      return activePlanSideChat.draft_spec_markdown ?? null;
+    }
+    if (activeArtifactSideChat?.status !== 'open') return null;
+    return activeArtifactSideChat.draft_content ?? null;
+  });
+
+  const showBranchBanner = $derived(
+    activeMode === 'artifact' &&
+      sideChatOpen &&
+      (pendingPlanDecision
+        ? activePlanSideChat?.status === 'open' &&
+          (sideChatEditCount > 0 || activePlanSideChat.draft_spec_markdown !== null)
+        : activeArtifactSideChat?.status === 'open' &&
+          (sideChatEditCount > 0 || activeArtifactSideChat.draft_content !== null)) &&
+      isArtifactEditable
+  );
+
+  $effect(() => {
+    if (activeMode !== 'artifact' || !effectiveArtifact || pendingPlanDecision) return;
+    const artId = effectiveArtifact.id;
+    untrack(() => {
+      void orchestratorStore.loadArtifactSideChats(artId);
+    });
+  });
+
+  $effect(() => {
+    void effectiveArtifact?.id;
+    void activeArtifactSideChat?.id;
+    void activePlanSideChat?.id;
+    viewingBaseArtifact = false;
+  });
+
+  function closeSideChat() {
+    if (pendingPlanDecision) {
+      orchestratorStore.closePlanSideChat(pendingPlanDecision.id);
+      return;
+    }
+    if (effectiveArtifact) {
+      orchestratorStore.closeArtifactSideChat(effectiveArtifact.id);
+    }
+  }
+
+  async function createGeneralArtifactSideChat() {
+    const art = effectiveArtifact;
+    if (!art) return;
+    try {
+      await orchestratorStore.createArtifactSideChat(art.id, { anchor_kind: 'general' });
+      viewingBaseArtifact = false;
+    } catch (err: unknown) {
+      store.showErrorToast(err instanceof Error ? err.message : 'Failed to create side chat');
+    }
+  }
+
+  async function toggleSideChat() {
+    const art = effectiveArtifact;
+    if (!art) return;
+    if (sideChatOpen) {
+      closeSideChat();
+      return;
+    }
+    viewingBaseArtifact = false;
+    if (pendingPlanDecision) {
+      const decisionId = pendingPlanDecision.id;
+      const tabs = orchestratorStore.sideChatsForDecision(decisionId);
+      const activeId = orchestratorStore.activeSideChatByDecision[decisionId];
+      const targetTab = tabs.find((c) => c.id === activeId) ?? tabs[0] ?? null;
+      if (targetTab) {
+        orchestratorStore.selectPlanSideChat(decisionId, targetTab.id);
+      } else {
+        try {
+          await orchestratorStore.createPlanSideChat(decisionId, {
+            highlight_text: art.title,
+            section_heading: null
+          });
+        } catch (err: unknown) {
+          store.showErrorToast(err instanceof Error ? err.message : 'Failed to open side chat');
+        }
+      }
+      return;
+    }
+    const tabs = orchestratorStore.sideChatsForArtifact(art.id);
+    const activeId = orchestratorStore.activeSideChatByArtifact[art.id];
+    const targetTab = tabs.find((c) => c.id === activeId) ?? tabs[0] ?? null;
+    if (targetTab) {
+      orchestratorStore.selectArtifactSideChat(art.id, targetTab.id);
+      orchestratorStore.openArtifactSideChatPane(art.id);
+    } else {
+      await createGeneralArtifactSideChat();
+    }
+  }
+
+  function normalizeQuote(
+    quote: Omit<OrchSideChatQuote, 'id'> | OrchSideChatQuote
+  ): OrchSideChatQuote {
+    if ('id' in quote && quote.id) return quote;
+    return {
+      ...quote,
+      id: `q_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`
+    };
+  }
+
+  export function canSideChat(): boolean {
+    return activeMode === 'artifact' && Boolean(effectiveArtifact);
+  }
+
+  export async function quoteInSideChat(
+    quote: Omit<OrchSideChatQuote, 'id'> | OrchSideChatQuote
+  ): Promise<void> {
+    const art = effectiveArtifact;
+    if (!art || activeMode !== 'artifact') return;
+    const fullQuote = normalizeQuote(quote);
+    viewingBaseArtifact = false;
+
+    if (pendingPlanDecision) {
+      const decisionId = pendingPlanDecision.id;
+      const tabs = orchestratorStore.sideChatsForDecision(decisionId);
+      const activeId = orchestratorStore.activeSideChatByDecision[decisionId];
+      const current = tabs.find((c) => c.id === activeId) ?? null;
+      if (sideChatOpen && current && current.status === 'open') {
+        planSideChatRef?.addQuote(fullQuote);
+        return;
+      }
+      const existingOpen = tabs.find((c) => c.status === 'open') ?? null;
+      if (existingOpen) {
+        orchestratorStore.selectPlanSideChat(decisionId, existingOpen.id);
+        await tick();
+        planSideChatRef?.addQuote(fullQuote);
+        return;
+      }
+      try {
+        await orchestratorStore.createPlanSideChat(decisionId, {
+          highlight_text: fullQuote.text || fullQuote.label || art.title,
+          section_heading: fullQuote.section_heading ?? null
+        });
+      } catch (err: unknown) {
+        store.showErrorToast(err instanceof Error ? err.message : 'Failed to open side chat');
+      }
+      return;
+    }
+
+    const tabs = orchestratorStore.sideChatsForArtifact(art.id);
+    const activeId = orchestratorStore.activeSideChatByArtifact[art.id];
+    const current = tabs.find((c) => c.id === activeId) ?? null;
+    if (sideChatOpen && current && current.status === 'open') {
+      artifactSideChatRef?.addQuote(fullQuote);
+      return;
+    }
+    const existingOpen = tabs.find((c) => c.status === 'open') ?? null;
+    if (existingOpen) {
+      orchestratorStore.selectArtifactSideChat(art.id, existingOpen.id);
+      orchestratorStore.openArtifactSideChatPane(art.id);
+      await tick();
+      artifactSideChatRef?.addQuote(fullQuote);
+      return;
+    }
+    try {
+      await orchestratorStore.createArtifactSideChat(art.id, {
+        anchor_kind: fullQuote.kind,
+        anchor: fullQuote
+      });
+    } catch (err: unknown) {
+      store.showErrorToast(err instanceof Error ? err.message : 'Failed to open side chat');
+    }
+  }
+
+  function handleJumpToAnchor(anchor: OrchSideChatQuote) {
+    if (anchor.kind === 'element' && anchor.selector && designCanvasRef) {
+      designCanvasRef.focusSelector(anchor.selector, anchor.variant_id);
+      return;
+    }
+    if (anchor.kind === 'text' && editableDocRef) {
+      editableDocRef.scrollToQuote(anchor.text ?? '', anchor.section_heading ?? null);
+    }
+  }
+
+  function handleAnnotationsOpenChange(open: boolean) {
+    if (open && sideChatOpen) {
+      closeSideChat();
+    }
+  }
 
   export function insertQuote(quotedText: string, sourceLabel?: string | null) {
     followupInputRef?.insertQuote(quotedText, sourceLabel ?? currentTask?.title ?? null);
@@ -1120,6 +1394,20 @@
         {/if}
       {/if}
 
+      {#if activeMode === 'artifact' && effectiveArtifact}
+        <button
+          type="button"
+          class="insp-chip insp-side-chat-btn"
+          class:active={sideChatOpen}
+          aria-pressed={sideChatOpen}
+          title={sideChatOpen ? 'Hide side chat panel' : 'Open side chat panel'}
+          onclick={() => void toggleSideChat()}
+        >
+          <MessageSquare size={11} aria-hidden="true" />
+          <span>{sideChatCount > 1 ? `Side chats (${sideChatCount})` : 'Side chat'}</span>
+        </button>
+      {/if}
+
       {#if actionArtifact}
         {#key actionArtifact.id}
           <ArtifactActions artifact={actionArtifact} />
@@ -1148,7 +1436,7 @@
     <LinearRelationsStrip issueKey={issueKey} compact />
   {/if}
 
-  <div class="insp-main">
+  <div class="insp-main" class:split-open={sideChatOpen}>
     {#if showAllRail}
       <aside class="insp-all-rail" aria-label="All thread artifacts">
         <div class="insp-all-head">
@@ -1247,6 +1535,23 @@
         panelId="insp-artifact-body"
         onSelect={openArtifactChip}
       />
+    {/if}
+    {#if showBranchBanner}
+      <div class="insp-branch-bar" role="status">
+        <span class="insp-branch-pill">
+          <span class="insp-branch-dot" aria-hidden="true"></span>
+          <span>
+            Branch · {sideChatEditCount} live {sideChatEditCount === 1 ? 'edit' : 'edits'}
+          </span>
+          <button
+            type="button"
+            class="insp-branch-toggle"
+            onclick={() => (viewingBaseArtifact = !viewingBaseArtifact)}
+          >
+            {viewingBaseArtifact ? 'Back to branch' : 'View base'}
+          </button>
+        </span>
+      </div>
     {/if}
     <div
       id="insp-artifact-body"
@@ -1836,14 +2141,20 @@
       {:else if loaded.kind === 'file'}
         {#if isDesignArtifactKind(effectiveArtifact.kind)}
           <DesignCanvas
+            bind:this={designCanvasRef}
             artifact={effectiveArtifact}
             rawContent={loaded.content ?? ''}
+            draftContent={activeDraftContent}
             revisions={artifactRevisions}
             annotations={artifactAnnotations}
             {compareVersion}
+            {sideChatOpen}
             onClearCompare={() => (compareVersion = null)}
             onSaved={applySavedArtifact}
             onAnnotationsChange={(next) => (artifactAnnotations = next)}
+            onAnnotationsOpenChange={handleAnnotationsOpenChange}
+            onQuoteInSideChat={(quote) => void quoteInSideChat(quote)}
+            onQuoteToFollowup={(text, label) => insertQuote(text, label)}
           />
         {:else if isShellScript && loaded.content !== null}
           <ShellScriptArtifactView
@@ -1858,14 +2169,19 @@
           />
         {:else if isEditableDocumentKind(effectiveArtifact.kind)}
           <EditableDocumentView
+            bind:this={editableDocRef}
             artifact={effectiveArtifact}
             rawContent={loaded.content ?? ''}
+            draftContent={activeDraftContent}
             revisions={artifactRevisions}
             annotations={artifactAnnotations}
             {compareVersion}
+            {sideChatOpen}
             onClearCompare={() => (compareVersion = null)}
             onSaved={applySavedArtifact}
             onAnnotationsChange={(next) => (artifactAnnotations = next)}
+            onAnnotationsOpenChange={handleAnnotationsOpenChange}
+            onQuoteInSideChat={(quote) => void quoteInSideChat(quote)}
           />
         {:else}
           <div class="insp-doc-scroll">
@@ -1925,6 +2241,61 @@
       </div>
     {/if}
     </div>
+
+    {#if sideChatOpen && pendingPlanDecision && activePlanSideChat}
+      <aside class="insp-side-chat plan-side-chat" aria-label="Plan side chat">
+        <PlanSideChatPane
+          bind:this={planSideChatRef}
+          tabs={planSideChats}
+          sideChat={activePlanSideChat}
+          taskModel={currentTask?.model ?? null}
+          onSelectTab={(chatId) => {
+            viewingBaseArtifact = false;
+            orchestratorStore.selectPlanSideChat(pendingPlanDecision.id, chatId);
+          }}
+          onClose={() => orchestratorStore.closePlanSideChat(pendingPlanDecision.id)}
+          onJumpToHighlight={() => {
+            if (editableDocRef) {
+              editableDocRef.scrollToQuote(
+                activePlanSideChat.highlight_text,
+                activePlanSideChat.section_heading
+              );
+            }
+          }}
+          onLiveEdit={() => {
+            viewingBaseArtifact = false;
+          }}
+          onMerged={() => {
+            viewingBaseArtifact = false;
+          }}
+        />
+      </aside>
+    {:else if sideChatOpen && effectiveArtifact && activeArtifactSideChat}
+      <aside class="insp-side-chat plan-side-chat" aria-label="Artifact side chat">
+        <ArtifactSideChatPane
+          bind:this={artifactSideChatRef}
+          artifact={effectiveArtifact}
+          tabs={artifactSideChats}
+          sideChat={activeArtifactSideChat}
+          taskModel={currentTask?.model ?? null}
+          editable={isArtifactEditable}
+          onSelectTab={(chatId) => {
+            viewingBaseArtifact = false;
+            orchestratorStore.selectArtifactSideChat(effectiveArtifact.id, chatId);
+          }}
+          onNewTab={() => void createGeneralArtifactSideChat()}
+          onClose={() => orchestratorStore.closeArtifactSideChat(effectiveArtifact.id)}
+          onJumpToAnchor={handleJumpToAnchor}
+          onLiveEdit={() => {
+            viewingBaseArtifact = false;
+          }}
+          onApplied={(updated) => {
+            viewingBaseArtifact = false;
+            applySavedArtifact(updated);
+          }}
+        />
+      </aside>
+    {/if}
   </div>
 </div>
 
@@ -2246,6 +2617,86 @@
     min-height: 0;
     min-width: 0;
     overflow: hidden;
+    container-type: inline-size;
+  }
+
+  .insp-side-chat {
+    width: clamp(350px, 38%, 450px);
+    flex: none;
+    border-left: 1px solid var(--border-subtle);
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+
+  .insp-side-chat-btn {
+    -webkit-app-region: no-drag;
+    border-color: var(--border-subtle);
+  }
+
+  .insp-branch-bar {
+    flex: 0 0 auto;
+    display: flex;
+    align-items: center;
+    padding: 6px 14px;
+    background: var(--bg-surface);
+    border-bottom: 1px solid var(--border-subtle);
+  }
+
+  .insp-branch-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 3px 4px 3px 9px;
+    border: 1px solid var(--warning-border);
+    border-radius: 999px;
+    background: var(--warning-soft);
+    color: var(--text-primary);
+    font-size: 11px;
+    font-weight: 500;
+    white-space: nowrap;
+  }
+
+  .insp-branch-dot {
+    width: 6px;
+    height: 6px;
+    flex: none;
+    border-radius: 50%;
+    background: var(--roger-amber);
+  }
+
+  .insp-branch-toggle {
+    padding: 1px 7px;
+    border: 1px solid var(--border-subtle);
+    border-radius: 999px;
+    background: var(--bg-surface);
+    color: var(--text-primary);
+    font: inherit;
+    font-size: 11px;
+    font-weight: 500;
+    cursor: pointer;
+  }
+
+  .insp-branch-toggle:hover {
+    background: var(--bg-surface-hover);
+    color: var(--text-strong);
+  }
+
+  .insp-branch-toggle:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 1px;
+  }
+
+  @container (max-width: 780px) {
+    .insp-main.split-open .insp-content-col,
+    .insp-main.split-open .insp-all-rail {
+      display: none;
+    }
+
+    .insp-main.split-open .insp-side-chat {
+      width: 100%;
+      border-left: none;
+    }
   }
 
   .insp-all-rail {
