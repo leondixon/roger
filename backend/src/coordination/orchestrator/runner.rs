@@ -1082,6 +1082,7 @@ pub(crate) fn build_worker_context_block(task: &OrchTask) -> String {
     lines.push("When working on Roger itself, check its UI with `bun run dev --test` in the checkout (starts hidden with demo data); inspect with `bun run dev --test tree`, `--test run steps.mjs` or `--test shot`, and run `--test stop` when done; never launch Electron or `Roger.app` directly, and add `--show` only when the user asks to watch.".to_string());
     lines.push("When a user approves a Decision Card while adding substantial new visual, UX, or design ideas in their guidance (for example, a new animation concept or visual variant), prototype and confirm the new visual idea in this same thread via `task_request_decision` (with an updated `mockup` or visual artifact) before jumping straight into unreviewed code changes — unless they explicitly say to skip prototyping and build immediately.".to_string());
     lines.push("For `mermaid` diagrams rendered in Cards: prefer `flowchart TD` (or `LR` only for <=5 linear stages), max 2 subgraph levels, concise labels (<=5 words; put longer explanations in a companion `spec`/`doc`), and <=16 nodes per diagram.".to_string());
+    lines.push("In Plan Cards and `spec` artifacts, visualize proposed additions (database tables/columns, event or API payloads, data structures, function signatures, file trees, UI layouts, formats, and examples) with crisp fenced code blocks (`sql`, `ts`, `rust`, `json`, `text`, etc.) instead of dense prose or bullets packed with inline code pills. Keep prose to short lead-in lines explaining why.".to_string());
     if task.parent_task_id.is_none() {
         lines.push(String::new());
         let guidance_model = if task.model_tier.as_deref() != Some("orchestrator_neon")
@@ -2190,5 +2191,7 @@ mod tests {
         assert!(ctx.contains("4–5 clean top-level `##` sections"));
         assert!(ctx.contains("`Overview`, `Design`, `Implementation`, `Verification`"));
         assert!(ctx.contains("do NOT link the Plan `spec` artifact itself"));
+        assert!(ctx.contains("crisp fenced code blocks"));
+        assert!(ctx.contains("inline code pills"));
     }
 }

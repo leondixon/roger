@@ -65,6 +65,7 @@ pub struct OrchestratorMcpQuery {
 }
 
 const ARTIFACT_LINK_HELP: &str = "Link the words that mention an attached artifact as `[the events board](artifact:<ref>)`.";
+const SPEC_FORMAT_HELP: &str = "For `spec`/plan content, visualize proposed additions (schemas, payloads, signatures, file trees, UI layouts, formats, and examples) with fenced code blocks instead of dense prose packed with inline code pills.";
 
 fn ref_schema() -> Value {
     json!({
@@ -86,7 +87,7 @@ fn artifact_schema() -> Value {
                 },
                 "title": { "type": "string" },
                 "path": { "type": "string" },
-                "content": { "type": "string" },
+                "content": { "type": "string", "description": SPEC_FORMAT_HELP },
                 "metadata": { "type": "object" },
                 "ref": ref_schema()
             },
@@ -491,7 +492,7 @@ pub fn orchestrator_tools() -> Vec<ToolDef> {
                     },
                     "title": { "type": "string" },
                     "path": { "type": "string" },
-                    "content": { "type": "string" },
+                    "content": { "type": "string", "description": SPEC_FORMAT_HELP },
                     "summary": { "type": "string", "description": "Optional short summary when updating an existing artifact revision." },
                     "metadata": { "type": "object" },
                     "ref": ref_schema()
@@ -689,7 +690,7 @@ pub fn task_worker_tools() -> Vec<ToolDef> {
                     },
                     "title": { "type": "string" },
                     "path": { "type": "string" },
-                    "content": { "type": "string" },
+                    "content": { "type": "string", "description": SPEC_FORMAT_HELP },
                     "summary": { "type": "string", "description": "Optional short summary when updating an existing artifact revision." },
                     "metadata": { "type": "object" },
                     "ref": ref_schema()
