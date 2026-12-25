@@ -9,7 +9,9 @@ use crate::http::{AppState, AuthContext};
 use axum::{
     body::Bytes,
     extract::{Extension, State},
-    response::Response,
+    http::StatusCode,
+    response::{IntoResponse, Response},
+    Json,
 };
 use serde_json::{json, Value};
 
@@ -140,9 +142,13 @@ pub async fn handle_integrations_mcp(
     auth_ext: Option<Extension<AuthContext>>,
     body: Bytes,
 ) -> Response {
-    let auth = auth_ext
-        .map(|Extension(a)| a)
-        .unwrap_or(AuthContext::UiClient);
+    let Some(Extension(auth)) = auth_ext else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "Unauthorized: missing auth context" })),
+        )
+            .into_response();
+    };
     let tools = tool_definitions();
     handle_mcp_http(SERVER_NAME, &tools, body, move |name, args| {
         let state = state.clone();
@@ -423,7 +429,21 @@ async fn execute_tool(
             };
             let title = arg_str(&args, "title");
             let source_path = arg_str_any(&args, &["source_path", "file"]);
-            let chat_id = arg_str(&args, "chat_id").or_else(|| auth_chat_id(auth));
+            let chat_id = match auth {
+                AuthContext::AgentSession(info) => {
+                    let requested = arg_str(&args, "chat_id");
+                    if let Some(ref cid) = requested {
+                        if cid != &info.chat_id {
+                            return ToolOutput::err(format!(
+                                "Forbidden: agent session '{}' cannot capture screenshots into different chat '{cid}'",
+                                info.chat_id
+                            ));
+                        }
+                    }
+                    Some(info.chat_id.clone())
+                }
+                AuthContext::UiClient => arg_str(&args, "chat_id"),
+            };
 
             let req = BrowserCaptureReq {
                 url,

@@ -9,7 +9,7 @@ use crate::mcp::oauth::{GrantEvent, GrantSlot, GrantStatus};
 use crate::mcp::registry::{
     DiscoveredMcpServer, McpRegistry, McpServerConfig, ServerSecrets, UpsertMcpServerReq,
 };
-use crate::models::{CreateChatReq, CreateProjectReq};
+use crate::models::CreateProjectReq;
 use crate::runtime::agent_registry::AgentRegistry;
 use futures_util::future::BoxFuture;
 use serde_json::{json, Value};
@@ -1181,11 +1181,10 @@ async fn rogers_tool_opens_one_card_from_the_users_words() {
         "{reply}"
     );
 
-    let worker = h.state.db.create_chat(CreateChatReq::default()).unwrap();
     let worker_token = h
         .state
         .session_tokens
-        .mint(&worker.id, "claude", "/tmp")
+        .mint("otask_mcp_setup_worker", "claude", "/tmp")
         .token;
     let reply = call_tool(&h, &worker_token, "task-worker", json!({ "name": "acme2" })).await;
     assert!(

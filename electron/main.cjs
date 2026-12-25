@@ -10,6 +10,7 @@ const { createUpdater } = require('./updater.cjs');
 const { attachContextMenu } = require('./contextMenu.cjs');
 const { createIdleWindowCloser } = require('./idleWindowCloser.cjs');
 const { attachNavigationGuard } = require('./navigationGuard.cjs');
+const { requestPrepareDevReload: sendPrepareDevReload } = require('./devReload.cjs');
 const devErrors = require('./devErrorReports.cjs');
 const { readPerfSample } = require('./perfSample.cjs');
 const {
@@ -464,42 +465,7 @@ function runCargoBuild() {
 }
 
 function requestPrepareDevReload() {
-  return new Promise((resolve) => {
-    const req = http.request(
-      `${BACKEND_URL}/api/dev/prepare-reload`,
-      {
-        method: 'POST',
-        headers: {
-          'X-Roger-Auth': AUTH_TOKEN,
-          'Content-Type': 'application/json'
-        }
-      },
-      (res) => {
-        let body = '';
-        res.on('data', (chunk) => {
-          body += chunk;
-        });
-        res.on('end', () => {
-          try {
-            const parsed = JSON.parse(body || '{}');
-            resolve({
-              pausedThreads: Array.isArray(parsed.paused_orchestrator_tasks)
-                ? parsed.paused_orchestrator_tasks.length
-                : 0
-            });
-          } catch {
-            resolve({ pausedThreads: 0 });
-          }
-        });
-      }
-    );
-    req.on('error', () => resolve({ pausedThreads: 0 }));
-    req.setTimeout(12000, () => {
-      req.destroy();
-      resolve({ pausedThreads: 0 });
-    });
-    req.end();
-  });
+  return sendPrepareDevReload({ backendUrl: BACKEND_URL, authToken: AUTH_TOKEN });
 }
 
 function stopRunningBackendForReload() {
@@ -1516,6 +1482,7 @@ function createQuickEntryWindow() {
   win.webContents.on('will-navigate', (event, url) => {
     if (!isAllowedNavigationUrl(url)) event.preventDefault();
   });
+  attachNavigationGuard(win.webContents, BACKEND_ORIGIN);
 
   if (DEV_SERVER_ORIGIN) {
     win.loadURL(`${DEV_SERVER_ORIGIN}/quick-entry.html`);

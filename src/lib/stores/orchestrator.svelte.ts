@@ -357,7 +357,6 @@ class OrchestratorStore {
   activeCardKey = $state<string | null>(null);
   blockedCardTaskId = $state<string | null>(null);
   selectedTaskId = $state<string | null>(null);
-  selectedInspectorTarget = $state<OrchestratorInspectorTarget>(null);
   modalTarget = $state<OrchestratorInspectorTarget>(null);
   diffFilter = $state<OrchestratorDiffFilter | null>(null);
   artifactsListOpen = $state(false);
@@ -782,13 +781,13 @@ class OrchestratorStore {
         if (this.selectedTaskId && !taskIds.has(this.selectedTaskId)) {
           this.selectedTaskId = null;
         }
-        if (this.selectedInspectorTarget) {
-          const target = this.selectedInspectorTarget;
+        if (this.modalTarget) {
+          const target = this.modalTarget;
           if (target.kind === 'artifact') {
             const exists = this.artifacts.some((a) => a.id === target.artifactId);
-            if (!exists) this.selectedInspectorTarget = null;
+            if (!exists) this.closeModal();
           } else if (target.taskId && !taskIds.has(target.taskId)) {
-            this.selectedInspectorTarget = null;
+            this.closeModal();
           }
         }
 
@@ -808,7 +807,7 @@ class OrchestratorStore {
 
   private inspectedTaskIds(): Set<string> {
     const ids = new Set<string>();
-    for (const target of [this.selectedInspectorTarget, this.modalTarget]) {
+    for (const target of [this.modalTarget]) {
       if (!target) continue;
       const taskId =
         target.kind === 'artifact'
@@ -923,7 +922,6 @@ class OrchestratorStore {
       this.planReplyView = {};
       this.planSorting = {};
       this.planSectionJump = null;
-      this.selectedInspectorTarget = null;
       this.selectedTaskId = null;
       this.activeCardKey = null;
       this.blockedCardTaskId = null;
@@ -1610,7 +1608,6 @@ class OrchestratorStore {
     const target: OrchestratorFileTarget = { kind: 'file', ...file };
     if (target.taskId) this.selectedTaskId = target.taskId;
     this.artifactsListOpen = false;
-    this.selectedInspectorTarget = target;
     this.modalTarget = target;
   }
 
@@ -1635,10 +1632,8 @@ class OrchestratorStore {
     this.selectedTaskId = taskId;
     this.artifactsListOpen = true;
     if (targetArt) {
-      this.selectedInspectorTarget = { kind: 'artifact', artifactId: targetArt.id };
       this.modalTarget = { kind: 'artifact', artifactId: targetArt.id };
     } else {
-      this.selectedInspectorTarget = { kind: 'activity', taskId };
       this.modalTarget = { kind: 'activity', taskId };
       void this.loadTaskActivitySummary(taskId);
       void this.loadTaskDetail(taskId);
@@ -1733,7 +1728,6 @@ class OrchestratorStore {
       target?.kind === 'artifact'
         ? removedArtifactIds.has(target.artifactId)
         : target?.taskId === id;
-    if (showsRemoved(this.selectedInspectorTarget)) this.selectedInspectorTarget = null;
     // Left open, the full-screen inspector would fall back to showing some other thread.
     if (showsRemoved(this.modalTarget)) this.closeModal();
   }
@@ -1741,7 +1735,6 @@ class OrchestratorStore {
   openArtifact(artifact: OrchArtifact) {
     this.artifacts = upsertById(this.artifacts, artifact);
     this.selectedTaskId = artifact.task_id;
-    this.selectedInspectorTarget = { kind: 'artifact', artifactId: artifact.id };
     this.modalTarget = { kind: 'artifact', artifactId: artifact.id };
   }
 
@@ -1775,7 +1768,6 @@ class OrchestratorStore {
 
   openTaskInspector(taskId: string, mode: 'diff' | 'guide' | 'impact' | 'activity') {
     this.selectedTaskId = taskId;
-    this.selectedInspectorTarget = { kind: mode, taskId };
     this.modalTarget = { kind: mode, taskId };
     if (mode === 'activity') {
       void this.loadTaskActivitySummary(taskId);

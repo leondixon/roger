@@ -12,7 +12,8 @@
     "build": "npm run build:web && npm run build:rust",
     "lint": "node scripts/lint-ui.mjs && node scripts/lint-comments.mjs && svelte-check --tsconfig ./tsconfig.json --fail-on-warnings",
     "check": "svelte-check --tsconfig ./tsconfig.json --fail-on-warnings && node scripts/lint-ui.mjs && node scripts/lint-comments.mjs",
-    "test": "cargo build --manifest-path backend/Cargo.toml --bins && cargo test --manifest-path backend/Cargo.toml && bun run check",
+    "test:js": "bun test ./tests",
+    "test": "cargo build --manifest-path backend/Cargo.toml --bins && cargo test --manifest-path backend/Cargo.toml && bun run test:js && bun run check",
     "start": "electron electron/main.cjs",
     "dev": "node scripts/dev.mjs",
     "package:mac": "npm run build && electron-builder --mac --arm64"

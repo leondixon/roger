@@ -80,7 +80,6 @@ import type {
   AgentUpdatesStatusResponse,
   AntigravityUsageResponse,
   AppSettings,
-  ApprovalRequestRecord,
   AttachedContextItem,
   Attachment,
   ApprovalScope,
@@ -285,8 +284,6 @@ class AppStore {
   private lastUsageRefreshAt = 0;
   activeStreams = $state<ChatStreamMap>({});
   private queuedMessagesByChat = $state<MessageQueueMap>({});
-  pendingPermissions = $state<PermissionRequestEvent[]>([]);
-  pendingApprovals = $state<ApprovalRequestRecord[]>([]);
   /** Pending context items and file attachments, keyed by the input they were added to. */
   private pendingContextItemsByChat = $state<Record<string, AttachedContextItem[]>>({});
   private pendingAttachmentsByChat = $state<Record<string, ComposerAttachment[]>>({});
@@ -758,41 +755,29 @@ class AppStore {
       }
       case 'permission:requested': {
         const req = event.payload;
-        const known = this.pendingPermissions.some((p) => p.id === req.id);
+        const known = orchestratorStore.pendingPermissions.some((p) => p.id === req.id);
         if (!known && !isOrchestratorTaskChatId(req.chat_id) && this.autoApproveFromRule(req)) break;
         orchestratorStore.upsertPermission(req);
         if (known) break;
-        this.pendingPermissions = [...this.pendingPermissions, req];
         this.notifyChatNeedsInput(req.chat_id, req.title);
         break;
       }
       case 'permission:resolved': {
         const { id } = event.payload;
-        this.pendingPermissions = this.pendingPermissions.filter((p) => p.id !== id);
         orchestratorStore.removePermission(id);
         break;
       }
       case 'approval:requested': {
         const req = event.payload;
         if (req.status === 'pending') {
+          const known = orchestratorStore.pendingApprovals.some((a) => a.id === req.id);
           orchestratorStore.upsertApproval(req);
-          const idx = this.pendingApprovals.findIndex((a) => a.id === req.id);
-          if (idx >= 0) {
-            this.pendingApprovals = [
-              ...this.pendingApprovals.slice(0, idx),
-              req,
-              ...this.pendingApprovals.slice(idx + 1)
-            ];
-          } else {
-            this.pendingApprovals = [...this.pendingApprovals, req];
-            if (req.chat_id) this.notifyChatNeedsInput(req.chat_id, req.summary);
-          }
+          if (!known && req.chat_id) this.notifyChatNeedsInput(req.chat_id, req.summary);
         }
         break;
       }
       case 'approval:resolved': {
         const resolved = event.payload;
-        this.pendingApprovals = this.pendingApprovals.filter((a) => a.id !== resolved.id);
         orchestratorStore.removeApproval(resolved.id);
         break;
       }
@@ -1641,14 +1626,12 @@ class AppStore {
       : await api.createAgent(req);
     await this.refreshAgents();
     void this.refreshAgentUpdates(true);
-    this.showToast(`Saved agent "${saved.name}"`);
     return saved;
   }
 
   async deleteAgent(id: string) {
     await api.deleteAgent(id);
     this.agents = this.agents.filter((a) => a.id !== id);
-    this.showToast('Agent deleted');
   }
 
   // MCP Servers Registry
@@ -1708,7 +1691,6 @@ class AppStore {
         (req) => isOrchestratorTaskChatId(req.chat_id) || !this.autoApproveFromRule(req)
       );
       orchestratorStore.syncPermissionsFromList(pending);
-      this.pendingPermissions = pending;
     } catch {
       // ignore background error
     }
@@ -1721,7 +1703,6 @@ class AppStore {
   ) {
     try {
       await api.respondPermission(id, { outcome, option_id: optionId });
-      this.pendingPermissions = this.pendingPermissions.filter((p) => p.id !== id);
       orchestratorStore.removePermission(id);
     } catch (e: any) {
       this.showErrorToast(e?.message || 'Failed to send permission response');
@@ -1734,7 +1715,6 @@ class AppStore {
       const list = await api.listApprovals();
       const pending = list.filter((a) => a.status === 'pending');
       orchestratorStore.syncApprovalsFromList(pending);
-      this.pendingApprovals = pending;
     } catch {
       // ignore background error
     }
@@ -1754,7 +1734,6 @@ class AppStore {
         reason,
         attachments: options.attachments
       });
-      this.pendingApprovals = this.pendingApprovals.filter((a) => a.id !== id);
       orchestratorStore.removeApproval(id);
       this.showToast(
         decision === 'approve'
@@ -2352,10 +2331,7 @@ class AppStore {
       .finally(() => this.autoApprovingPermissionIds.delete(request.id))
       .catch(() => {
         // Surface the request for a manual answer rather than leaving the agent hanging.
-        if (!this.pendingPermissions.some((p) => p.id === request.id)) {
-          this.pendingPermissions = [...this.pendingPermissions, request];
-          orchestratorStore.upsertPermission(request);
-        }
+        orchestratorStore.upsertPermission(request);
       });
     return true;
   }

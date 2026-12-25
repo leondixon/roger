@@ -791,7 +791,6 @@ async fn test_mcp_orchestrator_and_task_worker_scopes_and_lifecycle() {
     let orch_url = format!("{base}/mcp/orchestrator?role=orchestrator");
     let worker_url = format!("{base}/mcp/orchestrator?role=task-worker");
 
-    // 1. Non-orchestrator chat cannot access role=orchestrator
     let forbidden = mcp_post(
         &client,
         &orch_url,
@@ -801,9 +800,37 @@ async fn test_mcp_orchestrator_and_task_worker_scopes_and_lifecycle() {
     .await;
     assert_eq!(forbidden.status(), 403);
 
+    let worker_list_forbidden = mcp_post(
+        &client,
+        &worker_url,
+        Some(&normal_tok),
+        json!({ "jsonrpc": "2.0", "id": 10, "method": "tools/list" }),
+    )
+    .await;
+    assert_eq!(worker_list_forbidden.status(), 403);
+
+    let worker_status_forbidden = mcp_post(
+        &client,
+        &worker_url,
+        Some(&normal_tok),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 11,
+            "method": "tools/call",
+            "params": { "name": "status_get", "arguments": {} }
+        }),
+    )
+    .await;
+    assert_eq!(worker_status_forbidden.status(), 403);
+
+    let early_worker_tok = state
+        .session_tokens
+        .mint("otask_scope_check", "claude", "/tmp")
+        .token;
+
     // 2. Stateless handshakes + exact orchestrator and task-worker tools
     assert_stateless_handshake(&client, &orch_url, &orch_tok, "roger-orchestrator").await;
-    assert_stateless_handshake(&client, &worker_url, &normal_tok, "roger-task-worker").await;
+    assert_stateless_handshake(&client, &worker_url, &early_worker_tok, "roger-task-worker").await;
 
     let orch_list: Value = mcp_post(
         &client,
@@ -855,7 +882,7 @@ async fn test_mcp_orchestrator_and_task_worker_scopes_and_lifecycle() {
     let worker_list: Value = mcp_post(
         &client,
         &worker_url,
-        Some(&normal_tok),
+        Some(&early_worker_tok),
         json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/list" }),
     )
     .await
@@ -890,7 +917,7 @@ async fn test_mcp_orchestrator_and_task_worker_scopes_and_lifecycle() {
     let worker_calls_orch: Value = mcp_post(
         &client,
         &worker_url,
-        Some(&normal_tok),
+        Some(&early_worker_tok),
         json!({
             "jsonrpc": "2.0",
             "id": 31,
@@ -1143,7 +1170,7 @@ async fn test_mcp_orchestrator_and_task_worker_scopes_and_lifecycle() {
     assert_eq!(stop_data["stopped"], false);
 
     // 4. Ownership enforcement on roger-task-worker
-    let normal_calls_worker: Value = mcp_post(
+    let normal_calls_worker = mcp_post(
         &client,
         &worker_url,
         Some(&normal_tok),
@@ -1157,11 +1184,8 @@ async fn test_mcp_orchestrator_and_task_worker_scopes_and_lifecycle() {
             }
         }),
     )
-    .await
-    .json()
-    .await
-    .unwrap();
-    assert_eq!(normal_calls_worker["result"]["isError"], true);
+    .await;
+    assert_eq!(normal_calls_worker.status(), 403);
 
     let cross_task_err: Value = mcp_post(
         &client,
@@ -1961,6 +1985,205 @@ async fn test_orchestrator_task_spawn_model_tier_routing_and_plan_decide_model_s
             .unwrap();
     assert_eq!(task_after.model, "gemini-pro-orchestrator-neon");
     assert_eq!(task_after.agent_id, "agy");
+
+    server_handle.abort();
+    stub_handle.abort();
+}
+
+#[tokio::test]
+async fn test_mcp_handlers_reject_missing_auth_context_without_middleware() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let db = Database::open_in_memory().unwrap();
+    let agents = AgentRegistry::open_in_temp().unwrap();
+    let state = AppState::new(db, agents, addr.port());
+    let app = crate::http::build_router(state);
+    let server_handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let base = format!("http://{addr}");
+    let client = reqwest::Client::new();
+    for path in [
+        "/mcp/orchestrator?role=orchestrator",
+        "/mcp/orchestrator?role=task-worker",
+        "/mcp/integrations",
+    ] {
+        let resp = mcp_post(
+            &client,
+            &format!("{base}{path}"),
+            None,
+            json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }),
+        )
+        .await;
+        assert_eq!(resp.status(), 401, "expected 401 without auth middleware on {path}");
+    }
+
+    server_handle.abort();
+}
+
+#[tokio::test]
+async fn test_mcp_browser_capture_scoped_to_agent_session() {
+    let (addr, state, server_handle, stub_handle) = spawn_mcp_test_server("").await;
+    let base = format!("http://{addr}");
+    let client = reqwest::Client::new();
+    let chat_a = state.db.create_chat(CreateChatReq::default()).unwrap();
+    let chat_b = state.db.create_chat(CreateChatReq::default()).unwrap();
+    let tok_a = state.session_tokens.mint(&chat_a.id, "claude", "/tmp").token;
+    let url = format!("{base}/mcp/integrations");
+
+    let tmp_png = std::env::temp_dir().join(format!("mcp-scope-shot-{}.png", uuid::Uuid::new_v4()));
+    let png_bytes: &[u8] = &[
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48,
+        0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00,
+        0x00, 0x90, 0x77, 0x53, 0xDE, 0x00, 0x00, 0x00, 0x0C, 0x49, 0x44, 0x41, 0x54, 0x08,
+        0xD7, 0x63, 0x68, 0xA0, 0xF8, 0x0F, 0x00, 0x02, 0x08, 0x01, 0x7E, 0x8B, 0x9F, 0x70,
+        0x7B, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+    ];
+    std::fs::write(&tmp_png, png_bytes).unwrap();
+
+    let wrong_chat_resp: Value = mcp_post(
+        &client,
+        &url,
+        Some(&tok_a),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "browser_capture",
+                "arguments": {
+                    "url": "http://localhost:4000",
+                    "source_path": tmp_png.to_string_lossy(),
+                    "chat_id": chat_b.id
+                }
+            }
+        }),
+    )
+    .await
+    .json()
+    .await
+    .unwrap();
+    assert_eq!(wrong_chat_resp["result"]["isError"], true);
+    let err_text = wrong_chat_resp["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .to_lowercase();
+    assert!(
+        err_text.contains("forbidden") && err_text.contains("different chat"),
+        "unexpected error text: {err_text}"
+    );
+
+    let omitted_resp: Value = mcp_post(
+        &client,
+        &url,
+        Some(&tok_a),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "browser_capture",
+                "arguments": {
+                    "url": "http://localhost:4000",
+                    "source_path": tmp_png.to_string_lossy()
+                }
+            }
+        }),
+    )
+    .await
+    .json()
+    .await
+    .unwrap();
+    let omitted_data = parse_tool_json(&omitted_resp);
+    assert_eq!(omitted_data["chat_id"], chat_a.id);
+
+    let matching_resp: Value = mcp_post(
+        &client,
+        &url,
+        Some(&tok_a),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": "browser_capture",
+                "arguments": {
+                    "url": "http://localhost:4000",
+                    "source_path": tmp_png.to_string_lossy(),
+                    "chat_id": chat_a.id
+                }
+            }
+        }),
+    )
+    .await
+    .json()
+    .await
+    .unwrap();
+    let matching_data = parse_tool_json(&matching_resp);
+    assert_eq!(matching_data["chat_id"], chat_a.id);
+
+    let _ = std::fs::remove_file(&tmp_png);
+    server_handle.abort();
+    stub_handle.abort();
+}
+
+#[tokio::test]
+async fn test_http_browser_capture_rejects_different_chat_for_agent_session() {
+    let (addr, state, server_handle, stub_handle) = spawn_mcp_test_server("").await;
+    let base = format!("http://{addr}");
+    let client = reqwest::Client::new();
+    let chat_a = state.db.create_chat(CreateChatReq::default()).unwrap();
+    let chat_b = state.db.create_chat(CreateChatReq::default()).unwrap();
+    let tok_a = state.session_tokens.mint(&chat_a.id, "claude", "/tmp").token;
+
+    let resp = client
+        .post(format!("{base}/api/integrations/browser/capture"))
+        .header("Authorization", format!("Bearer {tok_a}"))
+        .json(&json!({
+            "url": "http://localhost:4000",
+            "chat_id": chat_b.id
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 403);
+
+    server_handle.abort();
+    stub_handle.abort();
+}
+
+#[tokio::test]
+async fn test_dev_prepare_reload_auth_and_agent_session_forbidden() {
+    let (addr, state, server_handle, stub_handle) = spawn_mcp_test_server("dev-secret").await;
+    let base = format!("http://{addr}");
+    let client = reqwest::Client::new();
+    let chat = state.db.create_chat(CreateChatReq::default()).unwrap();
+    let agent_tok = state.session_tokens.mint(&chat.id, "claude", "/tmp").token;
+
+    let header_only = client
+        .post(format!("{base}/api/dev/prepare-reload"))
+        .header("X-Roger-Auth", "dev-secret")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(header_only.status(), 401);
+
+    let bearer_ok = client
+        .post(format!("{base}/api/dev/prepare-reload"))
+        .header("Authorization", "Bearer dev-secret")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bearer_ok.status(), 200);
+
+    let agent_forbidden = client
+        .post(format!("{base}/api/dev/prepare-reload"))
+        .header("Authorization", format!("Bearer {agent_tok}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(agent_forbidden.status(), 403);
 
     server_handle.abort();
     stub_handle.abort();

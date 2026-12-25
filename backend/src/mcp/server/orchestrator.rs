@@ -766,9 +766,13 @@ pub async fn handle_orchestrator_mcp(
         }
     };
 
-    let auth = auth_ext
-        .map(|Extension(a)| a)
-        .unwrap_or(AuthContext::UiClient);
+    let Some(Extension(auth)) = auth_ext else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "Unauthorized: missing auth context" })),
+        )
+            .into_response();
+    };
 
     // Enforce server-side authorization: non-orchestrator agent sessions cannot access role=orchestrator.
     if role == OrchestratorRole::Orchestrator {
@@ -778,6 +782,22 @@ pub async fn handle_orchestrator_mcp(
                     StatusCode::FORBIDDEN,
                     Json(json!({
                         "error": "Forbidden: only the orchestrator chat session may access role=orchestrator MCP tools"
+                    })),
+                )
+                    .into_response();
+            }
+        }
+    }
+
+    if role == OrchestratorRole::TaskWorker {
+        if let AuthContext::AgentSession(ref info) = auth {
+            let is_worker = info.chat_id.starts_with("otask_")
+                || is_orchestrator_session(&state.db, &info.chat_id).unwrap_or(false);
+            if !is_worker {
+                return (
+                    StatusCode::FORBIDDEN,
+                    Json(json!({
+                        "error": "Forbidden: only orchestrator task worker sessions may access role=task-worker MCP tools"
                     })),
                 )
                     .into_response();
