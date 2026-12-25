@@ -1,6 +1,7 @@
 <script lang="ts" module>
   export type ThreadContextAction =
     | 'flag'
+    | 'toggle_autonomy'
     | 'open_activity'
     | 'attach'
     | 'block'
@@ -10,7 +11,7 @@
 
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
-  import { Activity, Flag, Hourglass, Paperclip, Trash2, X } from 'lucide-svelte';
+  import { Activity, Flag, Hourglass, Paperclip, Trash2, X, Zap } from 'lucide-svelte';
   import { registerEscapeLayer } from '../../escapeStack';
   import { clampContextMenuPosition } from '../../orchestratorRoutingFeedback';
   import { listenOutsideClick } from '../../outsideClick';
@@ -28,6 +29,14 @@
   }
 
   let { task, x, y, active, canBlock, onAction, onClose }: Props = $props();
+
+  const canToggleAutonomy = $derived(
+    !task.merged_at &&
+      !task.acknowledged_at &&
+      task.status !== 'cancelled' &&
+      task.status !== 'completed'
+  );
+  const autonomyEnabled = $derived(task.autonomy_mode === 'full');
 
   let menuEl = $state<HTMLDivElement | null>(null);
   let left = $state(untrack(() => x));
@@ -110,6 +119,17 @@
     <Activity size={13} aria-hidden="true" />
     <span>Open activity</span>
   </button>
+  {#if canToggleAutonomy}
+    <button
+      type="button"
+      role="menuitem"
+      class="ctx-item"
+      onclick={() => onAction('toggle_autonomy')}
+    >
+      <Zap size={12} aria-hidden="true" />
+      <span>{autonomyEnabled ? 'Disable Autonomous mode' : 'Enable Autonomous mode'}</span>
+    </button>
+  {/if}
   <button type="button" role="menuitem" class="ctx-item" onclick={() => onAction('attach')}>
     <Paperclip size={13} aria-hidden="true" />
     <span>Attach to launcher</span>

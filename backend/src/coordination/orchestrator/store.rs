@@ -3,7 +3,7 @@ use super::plan_change_summary::ChangeSummary;
 use super::waits::finished_outcome_sql;
 use super::types::{
     cap_text, coerce_markdown_mermaid_kind, normalize_annotation_kind, normalize_annotation_status, normalize_artifact_kind,
-    normalize_decision_kind, ConflictResolution, OrchActivitySummary, OrchArtifact, OrchArtifactAnnotation,
+    normalize_decision_kind, AutonomyMode, ConflictResolution, OrchActivitySummary, OrchArtifact, OrchArtifactAnnotation,
     OrchArtifactRevision, OrchArtifactSideChat, OrchArtifactSideChatEdit, OrchArtifactSideChatMessage,
     OrchDecision, OrchDecisionChatMessage, OrchDecisionOption,
     OrchDecisionQuestion, OrchEventRecord, OrchPlanChange, OrchPlanReply, OrchPlanReplyQuote,
@@ -72,6 +72,7 @@ pub fn init_orchestrator_tables(conn: &Connection) -> Result<(), String> {
             auto_resumed_at TEXT,
             auto_resume_count INTEGER NOT NULL DEFAULT 0,
             ticket_number INTEGER,
+            autonomy_mode TEXT NOT NULL DEFAULT 'off',
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL
         );
@@ -527,6 +528,13 @@ pub fn init_orchestrator_tables(conn: &Connection) -> Result<(), String> {
         conn.execute("ALTER TABLE orch_tasks ADD COLUMN ticket_number INTEGER", [])
             .map_err(|e| format!("migrate orch_tasks.ticket_number: {e}"))?;
     }
+    if !task_cols.iter().any(|c| c == "autonomy_mode") {
+        conn.execute(
+            "ALTER TABLE orch_tasks ADD COLUMN autonomy_mode TEXT NOT NULL DEFAULT 'off'",
+            [],
+        )
+        .map_err(|e| format!("migrate orch_tasks.autonomy_mode: {e}"))?;
+    }
     // why: a trigger also numbers rows inserted by an older build that shares this database file.
     conn.execute_batch(
         "BEGIN IMMEDIATE;
@@ -702,6 +710,9 @@ fn row_to_task(r: &Row<'_>) -> rusqlite::Result<OrchTask> {
         queue_reason: r.get(39)?,
         ticket_number: r.get(40)?,
         compute_paused_at: r.get(41)?,
+        autonomy_mode: AutonomyMode::from_str_lossy(
+            &r.get::<_, Option<String>>(42)?.unwrap_or_default(),
+        ),
     })
 }
 
@@ -920,6 +931,7 @@ pub struct UpdateOrchTaskParams {
     /// Outer Option = whether to update; inner Option = Some(resolution) or None to clear.
     pub conflict_resolution: Option<Option<ConflictResolution>>,
     pub compute_paused_at: Option<Option<String>>,
+    pub autonomy_mode: Option<AutonomyMode>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -1027,7 +1039,8 @@ const TASK_COLS: &str = concat!("id, title, goal, status, project_id, branch, ba
            ORDER BY created_at, rowid) q),
     queue_reason,
     ticket_number,
-    compute_paused_at");
+    compute_paused_at,
+    autonomy_mode");
 
 /// An item stays held until its thread is merged, accepted, cancelled, or deleted.
 const ACTIVE_ASSIGNMENT: &str = "work_key IS NOT NULL AND status != 'cancelled' AND merged_at IS NULL AND acknowledged_at IS NULL";
@@ -1551,6 +1564,9 @@ pub fn update_task(
     if let Some(compute_paused_at) = patch.compute_paused_at {
         task.compute_paused_at = opt_trimmed(compute_paused_at.as_deref());
     }
+    if let Some(autonomy_mode) = patch.autonomy_mode {
+        task.autonomy_mode = autonomy_mode;
+    }
     if matches!(
         task.status,
         OrchTaskStatus::Cancelled | OrchTaskStatus::Completed | OrchTaskStatus::Running | OrchTaskStatus::Failed
@@ -1566,7 +1582,7 @@ pub fn update_task(
     db.with_conn(|conn| {
         conn.execute(
             "UPDATE orch_tasks
-             SET status = ?1, agent_id = ?2, model = ?3, task_class = ?4, model_tier = ?5, latest_summary = ?6, current_activity = ?7, error = ?8, branch = ?9, base_branch = ?10, worktree_path = ?11, suggested_actions_json = ?12, merge_queued = ?13, merge_queued_strategy = ?14, merge_in_progress = ?15, merged_at = ?16, acknowledged_at = ?17, merge_push_error = ?18, updated_at = ?19, pre_merge_status = COALESCE(?21, pre_merge_status), auto_resumed_at = ?22, auto_resume_count = ?23, merge_blocker_json = ?24, conflict_resolution_json = ?25, preferred_agent_id = ?26, preferred_model = ?27, queued_start = CASE WHEN ?1 = 'cancelled' THEN NULL ELSE queued_start END, compute_paused_at = ?28
+             SET status = ?1, agent_id = ?2, model = ?3, task_class = ?4, model_tier = ?5, latest_summary = ?6, current_activity = ?7, error = ?8, branch = ?9, base_branch = ?10, worktree_path = ?11, suggested_actions_json = ?12, merge_queued = ?13, merge_queued_strategy = ?14, merge_in_progress = ?15, merged_at = ?16, acknowledged_at = ?17, merge_push_error = ?18, updated_at = ?19, pre_merge_status = COALESCE(?21, pre_merge_status), auto_resumed_at = ?22, auto_resume_count = ?23, merge_blocker_json = ?24, conflict_resolution_json = ?25, preferred_agent_id = ?26, preferred_model = ?27, queued_start = CASE WHEN ?1 = 'cancelled' THEN NULL ELSE queued_start END, compute_paused_at = ?28, autonomy_mode = ?29
              WHERE id = ?20",
             params![
                 task.status.as_str(),
@@ -1596,7 +1612,8 @@ pub fn update_task(
                 conflict_resolution_json,
                 task.preferred_agent_id,
                 task.preferred_model,
-                task.compute_paused_at
+                task.compute_paused_at,
+                task.autonomy_mode.as_str()
             ],
         )
         .map_err(|e| e.to_string())?;

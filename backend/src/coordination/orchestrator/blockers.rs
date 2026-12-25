@@ -459,6 +459,15 @@ fn run_release<'a>(
         if super::subthreads::is_waiting(&state.db, task_id)? {
             return super::subthreads::check(state, task_id).await;
         }
+        if task.autonomy_mode.is_autonomous() && task.status == OrchTaskStatus::NeedsDecision {
+            let (_, resolved_ids) =
+                super::routes::auto_resolve_pending_decisions_for_task(state, &task)
+                    .await
+                    .map_err(|(_, e)| e)?;
+            if !resolved_ids.is_empty() {
+                return Ok(());
+            }
+        }
         if !starts_by_itself(&task)
             || store::count_pending_decisions_for_task(&state.db, task_id)? > 0
             || has_remaining_pending_gates(state, task_id).await

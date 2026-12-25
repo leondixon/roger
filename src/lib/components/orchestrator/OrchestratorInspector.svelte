@@ -22,7 +22,8 @@
     Sparkles,
     Upload,
     Wrench,
-    X
+    X,
+    Zap
   } from 'lucide-svelte';
   import { api, extractMergeBlocker, resolveAttachmentUrl } from '../../api';
   import { DEFAULT_GUIDE_DISPLAY_OPTIONS } from '../../changeGuide';
@@ -96,6 +97,7 @@
   import ArtifactActions from './ArtifactActions.svelte';
   import ArtifactSideChatPane from './ArtifactSideChatPane.svelte';
   import ArtifactVersionTabs from './ArtifactVersionTabs.svelte';
+  import AutonomyToggle from './AutonomyToggle.svelte';
   import LinearRelationsStrip from './LinearRelationsStrip.svelte';
   import OrchestratorFollowupInput from './OrchestratorFollowupInput.svelte';
   import PlanSideChatPane from './PlanSideChatPane.svelte';
@@ -1145,8 +1147,31 @@
       : null
   );
 
+  const showAutonomyToggle = $derived(
+    Boolean(
+      currentTask &&
+        currentTask.status !== 'cancelled' &&
+        currentTask.status !== 'completed' &&
+        !currentTask.merged_at
+    )
+  );
+
+  async function handleToggleAutonomy(next: boolean) {
+    const task = currentTask;
+    if (!task) return;
+    try {
+      await orchestratorStore.setTaskAutonomy(task.id, next ? 'full' : 'off');
+    } catch (err: unknown) {
+      store.showErrorToast(
+        err instanceof Error ? err.message : 'Failed to update autonomous mode',
+        { autoFix: false }
+      );
+    }
+  }
+
   const hasTopRightActions = $derived(
     Boolean(actionArtifact) ||
+      showAutonomyToggle ||
       activeMode === 'diff' ||
       activeMode === 'impact' ||
       activeMode === 'guide' ||
@@ -1414,6 +1439,15 @@
         {/key}
       {/if}
 
+      {#if showAutonomyToggle && currentTask}
+        <AutonomyToggle
+          enabled={currentTask.autonomy_mode === 'full'}
+          busy={orchestratorStore.isTaskAutonomyBusy(currentTask.id)}
+          taskTitle={currentTask.title}
+          onToggle={handleToggleAutonomy}
+        />
+      {/if}
+
       {#if onClose}
         {#if hasTopRightActions}
           <span class="insp-top-sep" aria-hidden="true"></span>
@@ -1586,6 +1620,22 @@
               {parentTask.title}
             </button>
           </p>
+        {/if}
+        {#if currentTask.autonomy_mode === 'full' && !currentTask.merged_at && currentTask.status !== 'cancelled' && currentTask.status !== 'completed'}
+          <div class="insp-autonomy-banner" role="status">
+            <span class="insp-autonomy-copy">
+              <Zap size={12} aria-hidden="true" />
+              <span>Autonomous mode active — plans and decisions auto-resolve with recommended defaults.</span>
+            </span>
+            <Button
+              size="xs"
+              variant="secondary"
+              disabled={orchestratorStore.isTaskAutonomyBusy(currentTask.id)}
+              onclick={() => void handleToggleAutonomy(false)}
+            >
+              Turn off
+            </Button>
+          </div>
         {/if}
         {#if currentTask.merge_in_progress}
           <Banner tone="info" compact title="Merging…">
@@ -2992,6 +3042,30 @@
     flex-direction: column;
     gap: 16px;
     min-width: 0;
+  }
+
+  .insp-autonomy-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 9px 12px;
+    border: 1px solid var(--accent-border);
+    border-radius: var(--radius-md);
+    background: var(--accent-soft);
+    color: var(--accent-text);
+    font-size: var(--text-xs);
+  }
+
+  .insp-autonomy-copy {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+  }
+
+  .insp-autonomy-copy :global(svg) {
+    flex: 0 0 auto;
   }
 
   .insp-breakdown {

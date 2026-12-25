@@ -105,6 +105,13 @@ export interface OrchTaskBlocker {
 
 export type OrchModelTier = 'sub' | 'main' | 'orchestrator_neon' | 'chat' | 'modeling_3d';
 
+export type OrchAutonomyMode = 'off' | 'full';
+
+export interface SetTaskAutonomyResponse {
+  task: OrchTask;
+  auto_resolved_decision_ids: string[];
+}
+
 export interface OrchQueuedMessage {
   id: string;
   task_id: string;
@@ -157,6 +164,7 @@ export interface OrchTask {
   unfinished_subthreads?: number;
   waits_held?: boolean;
   queued_messages?: OrchQueuedMessage[];
+  autonomy_mode?: OrchAutonomyMode;
   created_at: string;
   updated_at: string;
 }

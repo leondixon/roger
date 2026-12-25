@@ -1027,6 +1027,16 @@
       case 'flag':
         openFlagWrongModel(fresh);
         break;
+      case 'toggle_autonomy':
+        void orchestratorStore
+          .setTaskAutonomy(fresh.id, fresh.autonomy_mode === 'full' ? 'off' : 'full')
+          .catch((err: unknown) => {
+            store.showErrorToast(
+              err instanceof Error ? err.message : 'Failed to update autonomous mode',
+              { autoFix: false }
+            );
+          });
+        break;
       case 'open_activity':
         if (dockLayout.narrow) orchestratorStore.threadsDrawerOpen = false;
         openLogsModal(fresh.id);
@@ -2195,6 +2205,7 @@
                         <span class="dock-row-text">
                           <span class="dock-row-title">
                             {#if isAutoFixTask(task)}<Badge size="xs" tone="accent">Auto-fix</Badge>{/if}
+                            {#if task.autonomy_mode === 'full' && !task.merged_at && !task.acknowledged_at && task.status !== 'cancelled' && task.status !== 'completed'}<Badge size="xs" tone="accent">Auto</Badge>{/if}
                             {#if computePaused}<Badge size="xs" tone="warning">Paused · Compute</Badge>{/if}
                             {@render ticketTitle(task)}
                           </span>

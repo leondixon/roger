@@ -1,5 +1,6 @@
 pub mod activity_summary;
 pub mod artifact_side_chat;
+pub mod autonomy;
 pub mod blockers;
 pub mod build_teams;
 pub mod bus;
@@ -45,6 +46,8 @@ pub use types::OrchEvent;
 
 #[cfg(test)]
 mod annotation_attachments_tests;
+#[cfg(test)]
+mod autonomy_tests;
 #[cfg(test)]
 mod blocker_tests;
 #[cfg(test)]
@@ -1051,6 +1054,7 @@ mod tests {
             unfinished_subthreads: 0,
             waits_held: false,
             queued_messages: vec![],
+            autonomy_mode: AutonomyMode::Off,
             created_at: "2026-01-01T00:00:00Z".into(),
             updated_at: "2026-01-01T00:00:00Z".into(),
         };
@@ -2201,6 +2205,7 @@ mod tests {
             unfinished_subthreads: 0,
             waits_held: false,
             queued_messages: vec![],
+            autonomy_mode: AutonomyMode::Off,
             created_at: "2026-12-20T00:00:00Z".into(),
             updated_at: "2026-12-20T00:00:00Z".into(),
         };
@@ -2298,6 +2303,7 @@ mod tests {
             unfinished_subthreads: 0,
             waits_held: false,
             queued_messages: vec![],
+            autonomy_mode: AutonomyMode::Off,
             created_at: "2026-12-20T00:00:00Z".into(),
             updated_at: "2026-12-20T00:00:00Z".into(),
         };
@@ -8392,6 +8398,7 @@ mod tests {
             unfinished_subthreads: 0,
             waits_held: false,
             queued_messages: vec![],
+            autonomy_mode: AutonomyMode::Off,
             created_at: String::new(),
             updated_at: String::new(),
         };

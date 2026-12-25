@@ -113,6 +113,7 @@
   import { stripStatusRefs } from '../../markdown';
   import IssueLinkedText from '../IssueLinkedText.svelte';
   import { Badge, Button, Spinner, Switch } from '../ui';
+  import AutonomyToggle from './AutonomyToggle.svelte';
   import DecisionChatPane from './DecisionChatPane.svelte';
   import HoldBar from './HoldBar.svelte';
   import InlineArtifactStage from './InlineArtifactStage.svelte';
@@ -1358,6 +1359,22 @@
       busyAction = null;
     }
   }
+  async function handleToggleAutonomy(next: boolean) {
+    if (!task) return;
+    try {
+      const res = await orchestratorStore.setTaskAutonomy(task.id, next ? 'full' : 'off');
+      if (res && res.auto_resolved_decision_ids.length > 0) {
+        store.showToast('Autonomous mode enabled — auto-resolved pending card', {
+          variant: 'success'
+        });
+      }
+    } catch (err: unknown) {
+      store.showErrorToast(
+        err instanceof Error ? err.message : 'Failed to update autonomous mode',
+        { autoFix: false }
+      );
+    }
+  }
 </script>
 
 {#snippet summaryBody()}
@@ -1445,16 +1462,26 @@
       {/if}
     </div>
 
-    {#if activeReply}
-      {@const position = planReplyPosition(orchestratorStore.planReplies, activeReply)}
-      <span class="deck-pos">Reply {position.index} / {position.total}</span>
-    {:else if hasStepper}
-      <span class="deck-pos" class:confirm={isApproveStep}>
-        Step {safeStepIndex + 1} / {walkthroughSteps.length}
-      </span>
-    {:else}
-      <span class="deck-pos">{deckIndex + 1} / {deckTotal}</span>
-    {/if}
+    <div class="card-head-right">
+      {#if task && decision.kind !== 'results' && task.status !== 'cancelled'}
+        <AutonomyToggle
+          enabled={task.autonomy_mode === 'full'}
+          busy={orchestratorStore.isTaskAutonomyBusy(task.id)}
+          taskTitle={task.title}
+          onToggle={handleToggleAutonomy}
+        />
+      {/if}
+      {#if activeReply}
+        {@const position = planReplyPosition(orchestratorStore.planReplies, activeReply)}
+        <span class="deck-pos">Reply {position.index} / {position.total}</span>
+      {:else if hasStepper}
+        <span class="deck-pos" class:confirm={isApproveStep}>
+          Step {safeStepIndex + 1} / {walkthroughSteps.length}
+        </span>
+      {:else}
+        <span class="deck-pos">{deckIndex + 1} / {deckTotal}</span>
+      {/if}
+    </div>
   </header>
 
   <LinearRelationsStrip issueKey={issueKey} />
@@ -2618,6 +2645,13 @@
 
   .meta-model-flag.flagged {
     color: var(--roger-amber);
+  }
+
+  .card-head-right {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
   }
 
   .deck-pos {

@@ -69,6 +69,7 @@ import type {
   OrchArtifactSideChatAnchorKind,
   OrchArtifactSideChatEdit,
   OrchArtifactSideChatMessage,
+  OrchAutonomyMode,
   OrchDecision,
   OrchDecisionChatMessage,
   OrchPlanChangeSummary,
@@ -87,6 +88,7 @@ import type {
   RunArtifactTerminalResponse,
   Sandbox,
   SandboxListResponse,
+  SetTaskAutonomyResponse,
   WorkspaceTrust,
   SlackThread,
   SlackThreadMessage
@@ -822,6 +824,11 @@ export const api = {
   listOrchestratorTasks: () => req<{ tasks: OrchTask[] }>('/api/orchestrator/tasks'),
   getOrchestratorTask: (id: string) =>
     req<OrchTaskDetailResponse>(`/api/orchestrator/tasks/${encodeURIComponent(id)}`),
+  setOrchestratorTaskAutonomy: (id: string, autonomy_mode: OrchAutonomyMode) =>
+    req<SetTaskAutonomyResponse>(`/api/orchestrator/tasks/${encodeURIComponent(id)}/autonomy`, {
+      method: 'POST',
+      body: JSON.stringify({ autonomy_mode })
+    }),
   cancelOrchestratorTask: (id: string) =>
     req<OrchTask>(`/api/orchestrator/tasks/${encodeURIComponent(id)}/cancel`, { method: 'POST' }),
   stopOrchestratorTask: (id: string) =>
