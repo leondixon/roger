@@ -305,6 +305,12 @@
     color: var(--text);
   }
 
+  .hero-pill.is-active {
+    border-color: rgba(var(--accent-rgb), 0.78);
+    background: rgba(var(--accent-rgb), 0.14);
+    box-shadow: 0 0 18px rgba(var(--accent-rgb), 0.22);
+  }
+
   .hero-pill-dot {
     width: 8px;
     height: 8px;
@@ -420,6 +426,20 @@
     background: linear-gradient(180deg, rgba(var(--accent-rgb), 0.07), rgba(255, 255, 255, 0.025));
   }
 
+  .compare-col.is-active {
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1), 0 0 0 1px rgba(var(--accent-rgb), 0.45), 0 0 28px rgba(var(--accent-rgb), 0.2);
+  }
+
+  .compare-col.tone-bad.is-active {
+    border-color: rgba(var(--rose-rgb), 0.78);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 0 0 1px rgba(var(--rose-rgb), 0.35), 0 0 26px rgba(var(--rose-rgb), 0.2);
+  }
+
+  .compare-col.tone-good.is-active {
+    border-color: rgba(var(--emerald-rgb), 0.8);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 0 0 1px rgba(var(--emerald-rgb), 0.36), 0 0 26px rgba(var(--emerald-rgb), 0.2);
+  }
+
   .compare-head {
     display: flex;
     align-items: center;
@@ -477,6 +497,10 @@
     font-size: 16px;
     line-height: 1.4;
     color: #e4e9f4;
+  }
+
+  .compare-item.is-active {
+    color: #ffffff;
   }
 
   .compare-icon {
@@ -788,6 +812,12 @@
     line-height: 1.3;
   }
 
+  .check-row.is-active {
+    border-color: rgba(var(--emerald-rgb), 0.72);
+    background: rgba(var(--emerald-rgb), 0.14);
+    box-shadow: 0 0 18px rgba(var(--emerald-rgb), 0.18);
+  }
+
   .check-circle {
     width: 26px;
     height: 26px;
@@ -805,6 +835,11 @@
     font-size: 15px;
     line-height: 1.4;
     color: #e4e9f4;
+  }
+
+  .bullet-row.is-active {
+    border-color: rgba(var(--accent-rgb), 0.65);
+    background: rgba(var(--accent-rgb), 0.11);
   }
 
   .bullet-dot {
@@ -960,24 +995,111 @@
     return String(n).padStart(2, '0');
   }
 
-  function itemRevealTime(sceneTiming, cueName, index, count) {
+  const revealMapCache = new WeakMap();
+
+  function normalizeTargetIds(targetIds) {
+    if (!targetIds) return [];
+    const list = Array.isArray(targetIds) ? targetIds : [targetIds];
+    const seen = new Set();
+    const out = [];
+    for (const raw of list) {
+      if (typeof raw !== 'string') continue;
+      const trimmed = raw.trim();
+      if (!trimmed || seen.has(trimmed)) continue;
+      seen.add(trimmed);
+      out.push(trimmed);
+    }
+    return out;
+  }
+
+  function buildTargetRevealMap(sceneTiming) {
+    const map = new Map();
+    if (!sceneTiming) return map;
+    const sStart = typeof sceneTiming.start === 'number' ? sceneTiming.start : 0;
+
+    if (Array.isArray(sceneTiming.segments)) {
+      for (const seg of sceneTiming.segments) {
+        if (!seg || typeof seg.start !== 'number') continue;
+        const at = Math.max(sStart, seg.start - 0.06);
+        const ids = [];
+        if (Array.isArray(seg.reveals)) {
+          for (const r of seg.reveals) {
+            if (typeof r === 'string' && r.trim()) ids.push(r.trim());
+          }
+        }
+        if (typeof seg.active === 'string' && seg.active.trim()) {
+          ids.push(seg.active.trim());
+        }
+        for (const id of ids) {
+          if (!map.has(id) || at < map.get(id)) {
+            map.set(id, at);
+          }
+        }
+      }
+    }
+
+    if (sceneTiming.cues && typeof sceneTiming.cues === 'object') {
+      for (const [cueKey, cueTime] of Object.entries(sceneTiming.cues)) {
+        if (typeof cueTime !== 'number' || !cueKey.trim()) continue;
+        const key = cueKey.trim();
+        if (!map.has(key)) {
+          map.set(key, Math.max(sStart, cueTime - 0.06));
+        }
+      }
+    }
+
+    return map;
+  }
+
+  function getTargetRevealMap(sceneTiming) {
+    if (!sceneTiming || typeof sceneTiming !== 'object') return new Map();
+    let cached = revealMapCache.get(sceneTiming);
+    if (!cached) {
+      cached = buildTargetRevealMap(sceneTiming);
+      revealMapCache.set(sceneTiming, cached);
+    }
+    return cached;
+  }
+
+  function lookupMappedReveal(sceneTiming, targetIds) {
+    const map = getTargetRevealMap(sceneTiming);
+    const ids = normalizeTargetIds(targetIds);
+    for (const id of ids) {
+      if (map.has(id)) return map.get(id);
+    }
+    return null;
+  }
+
+  function itemRevealTime(sceneTiming, targetIds, index, count, fallbackRange) {
+    const mapped = lookupMappedReveal(sceneTiming, targetIds);
+    if (mapped !== null) return mapped;
+
     const sStart = sceneTiming ? sceneTiming.start : 0;
     const sEnd = sceneTiming ? sceneTiming.end : 4;
+    const segs = sceneTiming && Array.isArray(sceneTiming.segments) ? sceneTiming.segments : [];
     const speechStart =
       sceneTiming && sceneTiming.words && sceneTiming.words.length > 0
         ? sceneTiming.words[0].start
-        : sStart + 0.25;
+        : segs.length > 0 && typeof segs[0].start === 'number'
+          ? segs[0].start
+          : sStart + 0.25;
     const speechEnd =
       sceneTiming && sceneTiming.words && sceneTiming.words.length > 0
         ? sceneTiming.words[sceneTiming.words.length - 1].end
-        : Math.max(speechStart + 0.8, sEnd - 0.65);
+        : segs.length > 0 && typeof segs[segs.length - 1].end === 'number'
+          ? segs[segs.length - 1].end
+          : Math.max(speechStart + 0.8, sEnd - 0.65);
 
-    if (cueName && sceneTiming && sceneTiming.cues && typeof sceneTiming.cues[cueName] === 'number') {
-      return Math.max(sStart, sceneTiming.cues[cueName] - 0.12);
-    }
-    const usable = Math.max(0.6, (speechEnd - speechStart) * 0.78);
-    if (count <= 1) return speechStart;
-    return speechStart + (usable * index) / Math.max(1, count - 1);
+    const span = Math.max(0.6, speechEnd - speechStart);
+    const rStart = fallbackRange
+      ? speechStart + span * clamp01(fallbackRange[0])
+      : speechStart;
+    const rEnd = fallbackRange
+      ? speechStart + span * clamp01(fallbackRange[1])
+      : speechStart + span * 0.78;
+    const usable = Math.max(0.05, rEnd - rStart);
+    if (count <= 1) return rStart;
+    return rStart + (usable * index) / Math.max(1, count - 1);
   }
 
   function buildHeader(scene) {
@@ -992,23 +1114,25 @@
     return header;
   }
 
-  function buildFallbackBullets(items, sceneTiming, anims) {
+  function buildFallbackBullets(items, sceneTiming, anims, activeGroup) {
     const grid = el('div', 'fallback-grid');
-    items.slice(0, 6).forEach((text, idx) => {
+    const shown = items.slice(0, 6);
+    shown.forEach((text, idx) => {
       const card = el('div', 'glass-card fallback-step');
       card.appendChild(el('div', 'fallback-num', pad2(idx + 1)));
       card.appendChild(el('div', 'fallback-text', text));
       grid.appendChild(card);
-      anims.push({
-        el: card,
-        at: itemRevealTime(sceneTiming, null, idx, items.length),
-        dy: 16
-      });
+      const targets = [`bullet_${idx}`];
+      const at = itemRevealTime(sceneTiming, targets, idx, shown.length);
+      anims.push({ el: card, at, dy: 16 });
+      if (activeGroup) {
+        activeGroup.push({ el: card, at, targets });
+      }
     });
     return grid;
   }
 
-  function buildHeroOverview(scene, sceneTiming, anims) {
+  function buildHeroOverview(scene, sceneTiming, anims, activeGroup) {
     const wrap = el('div', 'hero-wrap');
     const deco = svgEl('svg', { viewBox: '0 0 300 300', class: 'hero-deco' });
     deco.appendChild(svgEl('circle', {
@@ -1043,11 +1167,12 @@
         pill.appendChild(el('span', 'hero-pill-dot'));
         pill.appendChild(el('span', '', b));
         pills.appendChild(pill);
-        anims.push({
-          el: pill,
-          at: itemRevealTime(sceneTiming, null, idx, pillsData.length),
-          dy: 14
-        });
+        const targets = [`bullet_${idx}`];
+        const at = itemRevealTime(sceneTiming, targets, idx, pillsData.length);
+        anims.push({ el: pill, at, dy: 14 });
+        if (activeGroup) {
+          activeGroup.push({ el: pill, at, targets });
+        }
       });
       wrap.appendChild(pills);
     }
@@ -1135,7 +1260,7 @@
 
     const nodes = (scene.nodes || []).slice(0, 8);
     if (nodes.length === 0) {
-      frag.appendChild(buildFallbackBullets(scene.bullets || [], sceneTiming, anims));
+      frag.appendChild(buildFallbackBullets(scene.bullets || [], sceneTiming, anims, activeGroup));
       return frag;
     }
 
@@ -1168,8 +1293,11 @@
     svg.appendChild(defs);
 
     const nodeTimes = new Map();
+    const nodeTargets = new Map();
     nodes.forEach((n, idx) => {
-      nodeTimes.set(n.id, itemRevealTime(sceneTiming, n.cue, idx, nodes.length));
+      const targets = normalizeTargetIds([n.cue, n.id, `node_${idx}`]);
+      nodeTargets.set(n.id, targets);
+      nodeTimes.set(n.id, itemRevealTime(sceneTiming, targets, idx, nodes.length));
     });
 
     edges.forEach((edge) => {
@@ -1246,7 +1374,7 @@
       board.appendChild(card);
       const at = nodeTimes.get(n.id);
       anims.push({ el: card, at, dy: 12, center: true });
-      activeGroup.push({ el: card, at });
+      activeGroup.push({ el: card, at, targets: nodeTargets.get(n.id) || [] });
     });
 
     frag.appendChild(board);
@@ -1260,51 +1388,88 @@
     return fallback;
   }
 
-  function buildBeforeAfter(scene, sceneTiming, anims) {
+  function buildBeforeAfter(scene, sceneTiming, anims, activeGroup) {
     const frag = document.createDocumentFragment();
     frag.appendChild(buildHeader(scene));
 
     if (!scene.left && !scene.right) {
-      frag.appendChild(buildFallbackBullets(scene.bullets || [], sceneTiming, anims));
+      frag.appendChild(buildFallbackBullets(scene.bullets || [], sceneTiming, anims, activeGroup));
       return frag;
     }
 
     const leftData = scene.left || { title: 'Before', items: [], tone: 'bad' };
     const rightData = scene.right || { title: 'After', items: [], tone: 'good' };
+    const leftItems = (leftData.items || []).slice(0, 5);
+    const rightItems = (rightData.items || []).slice(0, 5);
     const grid = el('div', 'compare-grid');
 
-    const totalItems = (leftData.items || []).length + (rightData.items || []).length + 2;
-    let cursor = 0;
+    function earliestMappedItemTime(prefix, count) {
+      let earliest = null;
+      for (let i = 0; i < count; i += 1) {
+        const mapped = lookupMappedReveal(sceneTiming, [`${prefix}_${i}`]);
+        if (mapped !== null && (earliest === null || mapped < earliest)) {
+          earliest = mapped;
+        }
+      }
+      return earliest;
+    }
 
-    function renderCol(data, fallbackTone) {
+    const leftColTargets = ['left_col', 'left', 'before'];
+    const leftColMapped = lookupMappedReveal(sceneTiming, leftColTargets);
+    const leftFirstItemMapped = earliestMappedItemTime('left', leftItems.length);
+    const leftColAt = leftColMapped !== null
+      ? leftColMapped
+      : leftFirstItemMapped !== null
+        ? leftFirstItemMapped
+        : itemRevealTime(sceneTiming, leftColTargets, 0, 1, [0.0, 0.45]);
+
+    const rightColTargets = ['right_col', 'right', 'after'];
+    const rightColMapped = lookupMappedReveal(sceneTiming, rightColTargets);
+    const rightFirstItemMapped = earliestMappedItemTime('right', rightItems.length);
+    const rightColAt = rightColMapped !== null
+      ? rightColMapped
+      : rightFirstItemMapped !== null
+        ? rightFirstItemMapped
+        : itemRevealTime(sceneTiming, rightColTargets, 0, 1, [0.50, 0.92]);
+
+    function renderCol(data, fallbackTone, prefix, colTargets, colAt, items, itemRange) {
       const tone = classifyTone(data.tone || data.title, fallbackTone);
       const col = el('div', `glass-card compare-col tone-${tone}`);
       const head = el('div', 'compare-head');
       head.appendChild(el('div', 'compare-title', data.title));
       head.appendChild(el('div', 'tone-badge', tone === 'bad' ? 'Before' : tone === 'good' ? 'After' : 'Compare'));
       col.appendChild(head);
-      anims.push({ el: col, at: itemRevealTime(sceneTiming, null, cursor++, totalItems), dy: 16 });
+      anims.push({ el: col, at: colAt, dy: 16 });
+      if (activeGroup) {
+        activeGroup.push({ el: col, at: colAt, targets: colTargets });
+      }
 
       const list = el('ul', 'compare-list');
-      (data.items || []).slice(0, 5).forEach((item) => {
+      items.forEach((item, idx) => {
         const li = el('li', 'compare-item');
         const symbol = tone === 'bad' ? '×' : tone === 'good' ? '✓' : '•';
         li.appendChild(el('span', 'compare-icon', symbol));
         li.appendChild(el('span', '', item));
         list.appendChild(li);
-        anims.push({ el: li, at: itemRevealTime(sceneTiming, null, cursor++, totalItems), dy: 10 });
+        const itemTargets = [`${prefix}_${idx}`];
+        const rawAt = itemRevealTime(sceneTiming, itemTargets, idx, items.length, itemRange);
+        const itemAt = Math.max(colAt, rawAt);
+        anims.push({ el: li, at: itemAt, dy: 10 });
+        if (activeGroup) {
+          activeGroup.push({ el: li, at: itemAt, targets: itemTargets });
+        }
       });
       col.appendChild(list);
       return col;
     }
 
-    grid.appendChild(renderCol(leftData, 'bad'));
+    grid.appendChild(renderCol(leftData, 'bad', 'left', leftColTargets, leftColAt, leftItems, [0.0, 0.45]));
     const arrowWrap = el('div', 'compare-arrow-wrap');
     const arrow = el('div', 'compare-arrow', '→');
     arrowWrap.appendChild(arrow);
     grid.appendChild(arrowWrap);
-    anims.push({ el: arrow, at: itemRevealTime(sceneTiming, null, 1, totalItems), dy: 0 });
-    grid.appendChild(renderCol(rightData, 'good'));
+    anims.push({ el: arrow, at: Math.max(sceneTiming.start, rightColAt - 0.04), dy: 0 });
+    grid.appendChild(renderCol(rightData, 'good', 'right', rightColTargets, rightColAt, rightItems, [0.50, 0.92]));
 
     frag.appendChild(grid);
     return frag;
@@ -1316,7 +1481,7 @@
 
     const cards = (scene.cards || []).slice(0, 6);
     if (cards.length === 0) {
-      frag.appendChild(buildFallbackBullets(scene.bullets || [], sceneTiming, anims));
+      frag.appendChild(buildFallbackBullets(scene.bullets || [], sceneTiming, anims, activeGroup));
       return frag;
     }
 
@@ -1333,9 +1498,10 @@
         tile.appendChild(el('div', 'card-detail', c.detail));
       }
       grid.appendChild(tile);
-      const at = itemRevealTime(sceneTiming, c.cue, idx, cards.length);
+      const targets = normalizeTargetIds([c.cue, `card_${idx}`]);
+      const at = itemRevealTime(sceneTiming, targets, idx, cards.length);
       anims.push({ el: tile, at, dy: 16 });
-      activeGroup.push({ el: tile, at });
+      activeGroup.push({ el: tile, at, targets });
     });
 
     frag.appendChild(grid);
@@ -1348,7 +1514,7 @@
 
     const lanes = (scene.lanes || []).slice(0, 5);
     if (lanes.length === 0) {
-      frag.appendChild(buildFallbackBullets(scene.bullets || [], sceneTiming, anims));
+      frag.appendChild(buildFallbackBullets(scene.bullets || [], sceneTiming, anims, activeGroup));
       return frag;
     }
 
@@ -1372,9 +1538,10 @@
       row.appendChild(itemsWrap);
       stack.appendChild(row);
 
-      const at = itemRevealTime(sceneTiming, lane.cue, idx, lanes.length);
+      const targets = normalizeTargetIds([lane.cue, `lane_${idx}`]);
+      const at = itemRevealTime(sceneTiming, targets, idx, lanes.length);
       anims.push({ el: row, at, dy: 14 });
-      activeGroup.push({ el: row, at });
+      activeGroup.push({ el: row, at, targets });
     });
 
     frag.appendChild(stack);
@@ -1387,7 +1554,7 @@
 
     const decisions = (scene.decisions || []).slice(0, 4);
     if (decisions.length === 0) {
-      frag.appendChild(buildFallbackBullets(scene.bullets || [], sceneTiming, anims));
+      frag.appendChild(buildFallbackBullets(scene.bullets || [], sceneTiming, anims, activeGroup));
       return frag;
     }
 
@@ -1396,11 +1563,12 @@
       const card = el('div', 'glass-card decision-card');
       const top = el('div', 'decision-top');
       top.appendChild(el('div', 'decision-prompt', d.prompt));
+      const targets = normalizeTargetIds([d.cue, `dec_${idx}`]);
+      const at = itemRevealTime(sceneTiming, targets, idx, decisions.length);
       if (d.recommendation) {
         const rec = el('div', 'decision-rec', `Recommended: ${d.recommendation}`);
         top.appendChild(rec);
-        const recAt = itemRevealTime(sceneTiming, d.cue, idx, decisions.length) + 0.25;
-        anims.push({ el: rec, at: recAt, dy: 6 });
+        anims.push({ el: rec, at: at + 0.25, dy: 6 });
       }
       card.appendChild(top);
 
@@ -1415,16 +1583,15 @@
       }
 
       stack.appendChild(card);
-      const at = itemRevealTime(sceneTiming, d.cue, idx, decisions.length);
       anims.push({ el: card, at, dy: 14 });
-      activeGroup.push({ el: card, at });
+      activeGroup.push({ el: card, at, targets });
     });
 
     frag.appendChild(stack);
     return frag;
   }
 
-  function buildVerificationSummary(scene, sceneTiming, anims, edgeAnims) {
+  function buildVerificationSummary(scene, sceneTiming, anims, edgeAnims, activeGroup) {
     const frag = document.createDocumentFragment();
     frag.appendChild(buildHeader(scene));
 
@@ -1442,7 +1609,7 @@
     if (checks.length > 0) {
       const panel = el('div', 'glass-card verify-panel');
       panel.appendChild(el('div', 'verify-panel-title', 'Verification Checks'));
-      checks.forEach((chk) => {
+      checks.forEach((chk, idx) => {
         const row = el('div', 'check-row');
         const svg = svgEl('svg', { viewBox: '0 0 28 28', class: 'check-circle' });
         svg.appendChild(svgEl('circle', {
@@ -1465,9 +1632,13 @@
         row.appendChild(svg);
         row.appendChild(el('span', '', chk));
         panel.appendChild(row);
-        const at = itemRevealTime(sceneTiming, null, cursor++, total);
+        const targets = [`check_${idx}`];
+        const at = itemRevealTime(sceneTiming, targets, cursor++, total);
         anims.push({ el: row, at, dy: 12 });
         edgeAnims.push({ path: tick, label: null, len: 20, at: at + 0.08 });
+        if (activeGroup) {
+          activeGroup.push({ el: row, at, targets });
+        }
       });
       grid.appendChild(panel);
     }
@@ -1475,13 +1646,17 @@
     if (bullets.length > 0) {
       const panel = el('div', 'glass-card verify-panel');
       panel.appendChild(el('div', 'verify-panel-title', checks.length > 0 ? 'Key Takeaways' : 'Summary'));
-      bullets.forEach((b) => {
+      bullets.forEach((b, idx) => {
         const row = el('div', 'bullet-row');
         row.appendChild(el('span', 'bullet-dot'));
         row.appendChild(el('span', '', b));
         panel.appendChild(row);
-        const at = itemRevealTime(sceneTiming, null, cursor++, total);
+        const targets = [`bullet_${idx}`];
+        const at = itemRevealTime(sceneTiming, targets, cursor++, total);
         anims.push({ el: row, at, dy: 12 });
+        if (activeGroup) {
+          activeGroup.push({ el: row, at, targets });
+        }
       });
       grid.appendChild(panel);
     }
@@ -1492,13 +1667,15 @@
 
   function findTimingForScene(scene, idx) {
     const list = (state.timing && state.timing.scenes) || [];
+    if (list[idx] && list[idx].id === scene.id) return list[idx];
     return list.find((s) => s.id === scene.id) || list[idx] || {
       id: scene.id,
       start: idx * 4,
       end: (idx + 1) * 4,
       words: [],
       cues: {},
-      captions: []
+      captions: [],
+      segments: []
     };
   }
 
@@ -1510,15 +1687,86 @@
     return Math.max(0, state.scenes.length - 1);
   }
 
+  function findActiveSegment(sceneTiming, tSec) {
+    const segs = sceneTiming && Array.isArray(sceneTiming.segments) ? sceneTiming.segments : [];
+    let active = null;
+    for (let i = 0; i < segs.length; i += 1) {
+      const seg = segs[i];
+      if (!seg || typeof seg.start !== 'number' || typeof seg.end !== 'number') continue;
+      const next = segs[i + 1];
+      const effectiveEnd = next && typeof next.start === 'number'
+        ? Math.min(seg.end + 0.15, Math.max(seg.start, next.start - 0.06))
+        : seg.end + 0.15;
+      if (tSec >= seg.start - 0.06 && tSec <= effectiveEnd) {
+        active = seg;
+      }
+    }
+    return active;
+  }
+
+  function computeActiveIndices(sceneObj, tSec) {
+    const group = sceneObj.activeGroup || [];
+    if (group.length === 0 || tSec >= sceneObj.timing.end) return [];
+
+    const activeSeg = findActiveSegment(sceneObj.timing, tSec);
+    if (activeSeg) {
+      const primary = typeof activeSeg.active === 'string' && activeSeg.active.trim()
+        ? activeSeg.active.trim()
+        : null;
+      if (primary) {
+        const matchedPrimary = [];
+        group.forEach((ag, idx) => {
+          if (ag.targets && ag.targets.includes(primary)) {
+            matchedPrimary.push(idx);
+          }
+        });
+        if (matchedPrimary.length > 0) return matchedPrimary;
+      }
+
+      if (Array.isArray(activeSeg.reveals) && activeSeg.reveals.length > 0) {
+        const revealSet = new Set(
+          activeSeg.reveals
+            .filter((r) => typeof r === 'string' && r.trim())
+            .map((r) => r.trim())
+        );
+        const matchedReveals = [];
+        group.forEach((ag, idx) => {
+          if (ag.targets && ag.targets.some((id) => revealSet.has(id))) {
+            matchedReveals.push(idx);
+          }
+        });
+        if (matchedReveals.length > 0) return matchedReveals;
+      }
+    }
+
+    let newestIdx = -1;
+    let newestTime = -1;
+    group.forEach((ag, idx) => {
+      if (tSec >= ag.at && ag.at >= newestTime) {
+        newestTime = ag.at;
+        newestIdx = idx;
+      }
+    });
+    return newestIdx >= 0 ? [newestIdx] : [];
+  }
+
+  function captionEffectiveEnd(caps, index) {
+    const c = caps[index];
+    const next = caps[index + 1];
+    if (!next) return c.end + 0.16;
+    return Math.min(c.end + 0.10, next.start - 0.02);
+  }
+
   function findActiveCaption(sceneObj, tSec) {
     const caps = (sceneObj.timing && sceneObj.timing.captions) || [];
     for (let i = 0; i < caps.length; i += 1) {
       const c = caps[i];
-      if (tSec >= c.start - 0.04 && tSec <= c.end + 0.16) {
-        return { index: i, caption: c };
+      const effectiveEnd = captionEffectiveEnd(caps, i);
+      if (tSec >= c.start - 0.04 && tSec <= effectiveEnd) {
+        return { index: i, caption: c, effectiveEnd };
       }
     }
-    return { index: -1, caption: null };
+    return { index: -1, caption: null, effectiveEnd: 0 };
   }
 
   window.__initExplainer = (payload) => {
@@ -1552,13 +1800,13 @@
       let content;
       switch (scene.layout) {
         case 'hero_overview':
-          content = buildHeroOverview(scene, timing, anims);
+          content = buildHeroOverview(scene, timing, anims, activeGroup);
           break;
         case 'architecture_flow':
           content = buildArchitectureFlow(scene, timing, anims, edgeAnims, activeGroup);
           break;
         case 'before_after':
-          content = buildBeforeAfter(scene, timing, anims);
+          content = buildBeforeAfter(scene, timing, anims, activeGroup);
           break;
         case 'key_changes':
           content = buildKeyChanges(scene, timing, anims, activeGroup);
@@ -1570,10 +1818,10 @@
           content = buildOpenDecisions(scene, timing, anims, activeGroup);
           break;
         case 'verification_summary':
-          content = buildVerificationSummary(scene, timing, anims, edgeAnims);
+          content = buildVerificationSummary(scene, timing, anims, edgeAnims, activeGroup);
           break;
         default:
-          content = buildHeroOverview(scene, timing, anims);
+          content = buildHeroOverview(scene, timing, anims, activeGroup);
       }
 
       root.appendChild(content);
@@ -1651,26 +1899,26 @@
         }
       }
 
-      let newestActive = null;
-      let newestTime = -1;
-      for (const ag of s.activeGroup) {
-        if (t >= ag.at && ag.at >= newestTime) {
-          newestTime = ag.at;
-          newestActive = ag.el;
+      const activeSet = new Set(computeActiveIndices(s, t));
+      const activeCols = new Set();
+      s.activeGroup.forEach((ag, idx) => {
+        if (activeSet.has(idx) && ag.el.classList.contains('compare-item')) {
+          const parentCol = ag.el.closest('.compare-col');
+          if (parentCol) activeCols.add(parentCol);
         }
-      }
-      for (const ag of s.activeGroup) {
-        ag.el.classList.toggle('is-active', ag.el === newestActive && t < s.timing.end);
-      }
+      });
+      s.activeGroup.forEach((ag, idx) => {
+        ag.el.classList.toggle('is-active', activeSet.has(idx) || activeCols.has(ag.el));
+      });
     }
 
     const capPill = document.getElementById('caption-pill');
     if (activeScene) {
-      const { caption } = findActiveCaption(activeScene, t);
+      const { caption, effectiveEnd } = findActiveCaption(activeScene, t);
       if (caption) {
         capPill.textContent = caption.text;
         const fadeIn = easeOutCubic((t - (caption.start - 0.04)) / 0.14);
-        const fadeOut = easeOutCubic(((caption.end + 0.16) - t) / 0.14);
+        const fadeOut = easeOutCubic((effectiveEnd - t) / 0.14);
         const op = Math.min(fadeIn, fadeOut);
         capPill.style.opacity = op.toFixed(4);
         capPill.style.transform = `translateY(${((1 - fadeIn) * 6).toFixed(2)}px)`;
@@ -1695,23 +1943,16 @@
 
     const animParts = s.anims.map((a) => Math.round(clamp01((t - a.at) / REVEAL_SEC) * 20));
     const edgeParts = s.edgeAnims.map((ea) => Math.round(clamp01((t - ea.at) / 0.45) * 20));
-    const { index: capIdx, caption } = findActiveCaption(s, t);
+    const { index: capIdx, caption, effectiveEnd } = findActiveCaption(s, t);
     let capKey = `${capIdx}:0`;
     if (caption) {
       const fadeIn = clamp01((t - (caption.start - 0.04)) / 0.14);
-      const fadeOut = clamp01(((caption.end + 0.16) - t) / 0.14);
+      const fadeOut = clamp01((effectiveEnd - t) / 0.14);
       capKey = `${capIdx}:${Math.round(Math.min(fadeIn, fadeOut) * 10)}`;
     }
-    let activeElIdx = -1;
-    let newestTime = -1;
-    s.activeGroup.forEach((ag, idx) => {
-      if (t >= ag.at && ag.at >= newestTime) {
-        newestTime = ag.at;
-        activeElIdx = idx;
-      }
-    });
+    const activeKey = computeActiveIndices(s, t).join('.');
 
-    return `${activeIdx}|${transKey}|${progBucket}|${capKey}|${activeElIdx}|${animParts.join(',')}|${edgeParts.join(',')}`;
+    return `${activeIdx}|${transKey}|${progBucket}|${capKey}|${activeKey}|${animParts.join(',')}|${edgeParts.join(',')}`;
   };
 })();
 </script>
