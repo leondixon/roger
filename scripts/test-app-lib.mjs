@@ -4,13 +4,24 @@ import { execFileSync } from 'node:child_process';
 
 export const USAGE = `Usage:
   bun run dev
-  bun run dev --test [--show] [--dark|--light] [--size 1440x900] [--app path/to/Roger.app]
+  bun run dev --test [--show] [--workbench] [--dark|--light] [--size 1440x900] [--app path/to/Roger.app]
+  bun run dev --test stories
+  bun run dev --test mount <story> [variant] [--dark|--light] [--accent Indigo|Blue|Graphite|Amber] [--width 640] [--chrome]
   bun run dev --test tree
   bun run dev --test run steps.mjs
   bun run dev --test shot [out.png]
   bun run dev --test stop`;
 
-const ARGUMENT_COUNTS = { start: [0, 0], tree: [0, 0], run: [1, 1], shot: [0, 1], stop: [0, 0] };
+const ARGUMENT_COUNTS = {
+  start: [0, 0],
+  stories: [0, 0],
+  mount: [1, 2],
+  tree: [0, 0],
+  run: [1, 1],
+  shot: [0, 1],
+  stop: [0, 0]
+};
+const WORKBENCH_ACCENTS = ['Indigo', 'Blue', 'Graphite', 'Amber'];
 const SYSTEM_PATH = '/usr/bin:/bin:/usr/sbin:/sbin';
 
 function usageError(message) {
@@ -26,6 +37,23 @@ export function parseSize(value) {
   return `${width}x${height}`;
 }
 
+export function parseAccent(value) {
+  const match = WORKBENCH_ACCENTS.find((accent) => accent.toLowerCase() === String(value ?? '').toLowerCase());
+  if (!match) {
+    throw usageError(`--accent expects one of ${WORKBENCH_ACCENTS.join(', ')}, got "${value ?? ''}"`);
+  }
+  return match;
+}
+
+export function parseWidth(value) {
+  const raw = String(value ?? '');
+  const width = /^\d+$/.test(raw) ? Number(raw) : NaN;
+  if (!Number.isInteger(width) || width < 240 || width > 2400) {
+    throw usageError(`--width expects an integer between 240 and 2400, got "${raw}"`);
+  }
+  return width;
+}
+
 export function parseDevArgs(argv, env) {
   const flagged = argv.includes('--test');
   const agent = !flagged && Boolean(env.ROGER_SESSION_TOKEN);
@@ -35,9 +63,12 @@ export function parseDevArgs(argv, env) {
     return { test: false };
   }
 
-  const options = { show: false, theme: null, size: null, app: null };
+  const options = { show: false, workbench: false, theme: null, size: null, app: null };
+  const mountOptions = { theme: null, accent: null, width: null, chrome: false };
   const positionals = [];
-  let optionUsed = null;
+  let startOptionUsed = null;
+  let mountOptionUsed = null;
+  let themeOptionUsed = null;
   for (let index = 0; index < args.length; index++) {
     const arg = args[index];
     if (!arg.startsWith('-')) {
@@ -52,18 +83,34 @@ export function parseDevArgs(argv, env) {
     };
     if (arg === '--show') {
       options.show = true;
+      startOptionUsed = flag;
+    } else if (arg === '--workbench') {
+      options.workbench = true;
+      startOptionUsed = flag;
     } else if (arg === '--dark' || arg === '--light') {
       const theme = arg.slice(2);
       if (options.theme && options.theme !== theme) throw usageError('Use only one of --dark and --light');
       options.theme = theme;
+      mountOptions.theme = theme;
+      themeOptionUsed = flag;
     } else if (flag === '--size') {
       options.size = parseSize(takeValue());
+      startOptionUsed = flag;
     } else if (flag === '--app') {
       options.app = path.resolve(takeValue());
+      startOptionUsed = flag;
+    } else if (flag === '--accent') {
+      mountOptions.accent = parseAccent(takeValue());
+      mountOptionUsed = flag;
+    } else if (flag === '--width') {
+      mountOptions.width = parseWidth(takeValue());
+      mountOptionUsed = flag;
+    } else if (arg === '--chrome') {
+      mountOptions.chrome = true;
+      mountOptionUsed = flag;
     } else {
       throw usageError(`Unknown argument "${arg}"`);
     }
-    optionUsed = flag;
   }
 
   const [command = 'start', ...rest] = positionals;
@@ -71,14 +118,41 @@ export function parseDevArgs(argv, env) {
     throw usageError(`Unknown command "${command}"`);
   }
   const [min, max] = ARGUMENT_COUNTS[command];
-  if (rest.length < min) throw usageError(`"${command}" needs a script path`);
+  if (rest.length < min) {
+    const label = command === 'mount' ? 'a story name' : 'a script path';
+    throw usageError(`"${command}" needs ${label}`);
+  }
   if (rest.length > max) throw usageError(`Unexpected argument "${rest[max]}" for "${command}"`);
-  if (command !== 'start' && optionUsed) throw usageError(`${optionUsed} only applies when starting`);
+  if (command === 'start') {
+    if (mountOptionUsed) throw usageError(`${mountOptionUsed} only applies to "mount"`);
+    if (options.workbench && options.app) throw usageError('--workbench cannot be combined with --app');
+    return { test: true, agent, command, target: null, options };
+  }
+  if (command === 'mount') {
+    if (startOptionUsed) throw usageError(`${startOptionUsed} only applies when starting`);
+    return { test: true, agent, command, target: rest[0], variant: rest[1] ?? null, options: mountOptions };
+  }
+  if (mountOptionUsed) throw usageError(`${mountOptionUsed} only applies to "mount"`);
+  if (startOptionUsed ?? themeOptionUsed) throw usageError(`${startOptionUsed ?? themeOptionUsed} only applies when starting`);
   return { test: true, agent, command, target: rest[0] ?? null, options };
 }
 
 export function sameOptions(a, b) {
-  return ['show', 'theme', 'size', 'app'].every((key) => a?.[key] === b?.[key]);
+  return ['show', 'workbench', 'theme', 'size', 'app'].every((key) => a?.[key] === b?.[key]);
+}
+
+export function workbenchMountUrl(origin, { story, variant, theme, accent, width, chrome } = {}) {
+  const base = String(origin ?? '').replace(/\/+$/, '');
+  const params = new URLSearchParams();
+  if (!chrome) params.set('isolated', '1');
+  if (story) params.set('story', story);
+  if (variant) params.set('variant', variant);
+  if (theme) params.set('theme', theme);
+  if (accent) params.set('accent', accent);
+  if (typeof width === 'number' && Number.isFinite(width)) params.set('width', String(Math.round(width)));
+  const encoded = params.toString();
+  if (!chrome) return encoded ? `${base}/workbench.html?${encoded}` : `${base}/workbench.html?isolated=1`;
+  return encoded ? `${base}/workbench.html#${encoded}` : `${base}/workbench.html`;
 }
 
 export function sessionHash(worktreeRealPath) {

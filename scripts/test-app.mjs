@@ -15,7 +15,8 @@ import {
   processStartTime,
   sameOptions,
   sessionPaths,
-  signalOwn
+  signalOwn,
+  workbenchMountUrl
 } from './test-app-lib.mjs';
 
 const SCRIPT = fileURLToPath(import.meta.url);
@@ -195,10 +196,15 @@ function summary(session) {
   const idle = session.options.show
     ? ''
     : `\nIt stops by itself after ${IDLE_LIMIT_MS / 60_000} minutes without a command.`;
-  return `Roger Test is running${session.options.show ? '' : ' hidden'} (${session.url})
-  bun run dev --test tree             accessibility tree
-  bun run dev --test run steps.mjs    drive it with Playwright
-  bun run dev --test shot [out.png]   screenshot
+  const workbenchUrl = session.options.workbench && session.viteOrigin ? `${session.viteOrigin}/workbench.html` : null;
+  const targetUrl = workbenchUrl ?? session.url;
+  const workbenchLine = workbenchUrl ? `\nWorkbench: ${workbenchUrl}` : '';
+  return `Roger Test is running${session.options.show ? '' : ' hidden'} (${targetUrl})${workbenchLine}
+  bun run dev --test stories                   list workbench stories
+  bun run dev --test mount <story> [variant]   mount a detached story
+  bun run dev --test tree                      accessibility tree
+  bun run dev --test run steps.mjs             drive it with Playwright
+  bun run dev --test shot [out.png]            screenshot
   bun run dev --test stop${idle}`;
 }
 
@@ -310,7 +316,9 @@ async function supervise({ root }, options, foreground) {
   process.on('uncaughtException', (error) => void shutdown(1, error.stack ?? error.message));
   for (const stream of [process.stdout, process.stderr]) stream.on('error', () => void shutdown(1));
 
-  const startVite = async (port, backendPort) => {
+  const startVite = async (port, backendPort, token) => {
+    process.env.ROGER_WORKBENCH_BACKEND_URL = `http://127.0.0.1:${backendPort}`;
+    process.env.ROGER_WORKBENCH_AUTH_TOKEN = token;
     const before = [process.listeners('SIGTERM'), process.stdin.listeners('end')];
     const { createServer } = await import('vite');
     const server = await createServer({
@@ -364,7 +372,7 @@ async function supervise({ root }, options, foreground) {
       const [vitePort, port] = await freePorts(2);
       const viteOrigin = options.app ? null : `http://127.0.0.1:${vitePort}`;
       try {
-        if (viteOrigin) await startVite(vitePort, port);
+        if (viteOrigin) await startVite(vitePort, port, token);
         return { port, viteOrigin, backend: await startBackend(port, token, viteOrigin) };
       } catch (error) {
         if (attempt > 0 || !/already in use|AddrInUse/i.test(error.message)) throw error;
@@ -374,7 +382,7 @@ async function supervise({ root }, options, foreground) {
     }
   };
 
-  const waitForUi = async (chromium, cdpPort, url, services) => {
+  const waitForUi = async (chromium, cdpPort, url, services, workbenchUrl) => {
     const deadline = Date.now() + UI_TIMEOUT_MS;
     let lastError = new Error(`no page at ${url}`);
     while (Date.now() < deadline) {
@@ -384,6 +392,21 @@ async function supervise({ root }, options, foreground) {
         try {
           const page = findPage(browser, url);
           if (page) {
+            if (workbenchUrl) {
+              if (!page.url().startsWith(workbenchUrl)) {
+                await page.goto(workbenchUrl, { waitUntil: 'domcontentloaded' });
+              }
+              await page
+                .locator('#workbench-stage[data-workbench-ready="true"], #workbench-stage[data-workbench-error]')
+                .first()
+                .waitFor({ timeout: 10_000 });
+              const mountError = await page
+                .locator('#workbench-stage')
+                .getAttribute('data-workbench-error')
+                .catch(() => null);
+              if (mountError) throw new Error(mountError);
+              return;
+            }
             await page.locator('button:visible').first().waitFor({ timeout: 5_000 });
             return;
           }
@@ -462,9 +485,10 @@ async function supervise({ root }, options, foreground) {
         options
       })
     );
-    await waitForUi(chromium, cdpPort, url, [backend, app]);
+    const workbenchUrl = options.workbench && viteOrigin ? `${viteOrigin}/workbench.html` : null;
+    await waitForUi(chromium, cdpPort, url, [backend, app], workbenchUrl);
 
-    Object.assign(session, { ready: true, url, cdpPort, port });
+    Object.assign(session, { ready: true, url, viteOrigin, cdpPort, port });
     save();
     touch(root);
     if (!options.show) {
@@ -555,15 +579,88 @@ async function withPage(use) {
     const context = page.context();
     const cdp = await context.newCDPSession(page);
     await cdp.send('Emulation.setFocusEmulationEnabled', { enabled: true });
-    return await use({ page, context }, found);
+    return await use({ page, context, session }, found);
   } finally {
     await browser.close();
     if (fs.existsSync(found.root)) touch(found.root);
   }
 }
 
+function findStoryIds(dir, baseDir = dir) {
+  if (!fs.existsSync(dir)) return [];
+  const ids = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      ids.push(...findStoryIds(full, baseDir));
+    } else if (entry.name.endsWith('.workbench.svelte')) {
+      const rel = path.relative(baseDir, full).split(path.sep).join('/');
+      ids.push(rel.slice(0, -'.workbench.svelte'.length));
+    }
+  }
+  return ids;
+}
+
+function stories() {
+  const ids = findStoryIds(path.join(ROOT, 'src/lib/components')).sort();
+  if (!ids.length) {
+    console.log('No workbench stories found under src/lib/components/.');
+    return;
+  }
+  console.log(ids.join('\n'));
+}
+
+function mount({ target: story, variant, options }) {
+  return withPage(async ({ page, session }) => {
+    if (!session.viteOrigin) {
+      throw new Error('mount requires a dev --test session with Vite (not --app packaged mode).');
+    }
+    const targetUrl = workbenchMountUrl(session.viteOrigin, {
+      story,
+      variant,
+      theme: options.theme,
+      accent: options.accent,
+      width: options.width,
+      chrome: options.chrome
+    });
+    await page.goto(targetUrl, { waitUntil: 'domcontentloaded' });
+    await page.waitForFunction(
+      ({ expectedStory, expectedVariant }) => {
+        const stage = document.querySelector('#workbench-stage');
+        if (!stage) return false;
+        if (stage.getAttribute('data-workbench-error')) return true;
+        if (stage.getAttribute('data-workbench-ready') !== 'true') return false;
+        const mounted = (stage.getAttribute('data-workbench-story') || '').toLowerCase();
+        const needle = expectedStory.toLowerCase();
+        const storyMatches =
+          mounted === needle || mounted.endsWith(`/${needle}`) || mounted.includes(needle);
+        if (!storyMatches) return false;
+        if (expectedVariant && stage.getAttribute('data-workbench-variant') !== expectedVariant) {
+          return false;
+        }
+        return true;
+      },
+      { expectedStory: story, expectedVariant: variant },
+      { timeout: 20_000 }
+    );
+    const mountError = await page.locator('#workbench-stage').getAttribute('data-workbench-error');
+    if (mountError) throw new Error(mountError);
+    const label = variant ? `${story} (${variant})` : story;
+    console.log(`Mounted ${label} at ${targetUrl}`);
+  });
+}
+
+async function isIsolatedStage(page) {
+  const isolated = await page.evaluate(() => document.documentElement.dataset.workbenchIsolated === 'true');
+  if (!isolated) return false;
+  return page.locator('#workbench-stage').isVisible();
+}
+
 function tree() {
-  return withPage(async ({ page }) => console.log(await page.locator('body').ariaSnapshot()));
+  return withPage(async ({ page }) => {
+    const target = (await isIsolatedStage(page)) ? '#workbench-stage' : 'body';
+    console.log(await page.locator(target).ariaSnapshot());
+  });
 }
 
 async function runSteps(script) {
@@ -581,15 +678,21 @@ function shot(out) {
   return withPage(async ({ page }, { hash, shots }) => {
     const stamp = new Date().toISOString().replace(/[:.]/g, '-');
     const file = out ? path.resolve(out) : path.join(shots, `${hash}-${stamp}.png`);
-    await page.screenshot({ path: file, type: 'png' });
+    if (await isIsolatedStage(page)) {
+      await page.locator('#workbench-stage').screenshot({ path: file, type: 'png' });
+    } else {
+      await page.screenshot({ path: file, type: 'png' });
+    }
     console.log(file);
   });
 }
 
-export async function runTest({ command, target, options }) {
+export async function runTest({ command, target, variant, options }) {
+  if (command === 'stories') return stories();
   if (process.platform !== 'darwin') throw new Error('bun run dev --test only works on macOS');
   if (command === 'start') return start(options);
   if (command === 'stop') return stop();
+  if (command === 'mount') return mount({ target, variant, options });
   if (command === 'tree') return tree();
   if (command === 'run') return runSteps(target);
   return shot(target);

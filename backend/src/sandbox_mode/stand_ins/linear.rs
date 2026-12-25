@@ -295,6 +295,18 @@ impl Workspace {
             issues: Arc::new(Mutex::new(issues)),
         }
     }
+
+    pub fn reset(&self) {
+        let fresh = Self::seeded();
+        let next = fresh
+            .issues
+            .lock()
+            .map(|mut g| std::mem::take(&mut *g))
+            .unwrap_or_default();
+        if let Ok(mut guard) = self.issues.lock() {
+            *guard = next;
+        }
+    }
 }
 
 fn nodes<'a>(issues: impl Iterator<Item = &'a Issue>, all: &[Issue]) -> Value {

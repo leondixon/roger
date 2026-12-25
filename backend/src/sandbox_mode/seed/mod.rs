@@ -24,6 +24,81 @@ pub async fn seed(state: &AppState) -> Result<(), String> {
     std::fs::write(&marker, "").map_err(|e| format!("write {}: {e}", marker.display()))
 }
 
+pub async fn reseed(state: &AppState) -> Result<(), String> {
+    let root = state
+        .data_dir
+        .parent()
+        .ok_or("The sandbox data folder has no parent")?;
+
+    let _ = state.orchestrator.cancel_all_active_tasks().await;
+    {
+        let mut streams = state.active_streams.lock().await;
+        for (_, mut entry) in streams.drain() {
+            if let Some(cancel) = entry.cancel_tx.take() {
+                let _ = cancel.send(());
+            }
+        }
+    }
+    for pending in state.acp_manager.list_pending_permissions().await {
+        let _ = state
+            .acp_manager
+            .resolve_permission(
+                &pending.id,
+                crate::models::PermissionDecisionReq {
+                    outcome: "cancelled".to_string(),
+                    option_id: None,
+                },
+            )
+            .await;
+    }
+
+    state.db.with_conn(|conn| {
+        let mut stmt = conn
+            .prepare(
+                "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
+            )
+            .map_err(|e| e.to_string())?;
+        let tables: Vec<String> = stmt
+            .query_map([], |row| row.get(0))
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+        conn.execute_batch("PRAGMA foreign_keys = OFF;")
+            .map_err(|e| e.to_string())?;
+        let clear_res = (|| -> Result<(), String> {
+            for table in &tables {
+                let escaped = table.replace('"', "\"\"");
+                conn.execute(&format!("DELETE FROM \"{escaped}\""), [])
+                    .map_err(|e| format!("clear {table}: {e}"))?;
+            }
+            if tables.iter().any(|t| t == "orch_ticket_counter") {
+                conn.execute(
+                    "INSERT OR REPLACE INTO orch_ticket_counter (id, last) VALUES (1, 0)",
+                    [],
+                )
+                .map_err(|e| format!("reset orch_ticket_counter: {e}"))?;
+            }
+            Ok(())
+        })();
+        let fk_res = conn
+            .execute_batch("PRAGMA foreign_keys = ON;")
+            .map_err(|e| e.to_string());
+        clear_res?;
+        fk_res
+    })?;
+
+    for dir in [root.join("repos"), state.db.worktrees_dir.clone()] {
+        if dir.exists() {
+            std::fs::remove_dir_all(&dir)
+                .map_err(|e| format!("remove {}: {e}", dir.display()))?;
+        }
+    }
+    std::fs::create_dir_all(&state.db.worktrees_dir)
+        .map_err(|e| format!("create {}: {e}", state.db.worktrees_dir.display()))?;
+
+    seed(state).await
+}
+
 async fn fill(state: &AppState) -> Result<(), String> {
     let root = state
         .data_dir

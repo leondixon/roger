@@ -106,6 +106,17 @@ export async function initApiBase(): Promise<string> {
   if (window.rogerDesktop?.getBackendUrl) {
     baseUrl = await window.rogerDesktop.getBackendUrl();
   } else if ((import.meta as any).env?.DEV && !window.rogerDesktop) {
+    const workbench = (
+      window as unknown as {
+        __ROGER_WORKBENCH__?: { baseUrl?: string; token?: string };
+      }
+    ).__ROGER_WORKBENCH__;
+    if (workbench?.baseUrl) {
+      baseUrl = workbench.baseUrl;
+    }
+    if (workbench?.token) {
+      authToken = workbench.token;
+    }
     const rawPort = new URLSearchParams(window.location.search).get('backendPort');
     if (rawPort && /^\d{4,5}$/.test(rawPort)) {
       const port = Number(rawPort);
@@ -282,9 +293,17 @@ export interface ApiCall {
 }
 
 let apiObserver: ((call: ApiCall) => void) | null = null;
+const apiListeners = new Set<(call: ApiCall) => void>();
 
 export function observeApiCalls(observer: ((call: ApiCall) => void) | null): void {
   apiObserver = observer;
+}
+
+export function addApiCallListener(listener: (call: ApiCall) => void): () => void {
+  apiListeners.add(listener);
+  return () => {
+    apiListeners.delete(listener);
+  };
 }
 
 /** `done` is separate so the observer gets the error message parsed from the response body. */
@@ -293,14 +312,23 @@ export async function observedFetch(
   init: RequestInit
 ): Promise<{ res: Response; done: (message?: string) => void }> {
   const startedAt = performance.now();
-  const notify = (status: number | null, message: string | null) =>
-    apiObserver?.({
+  const notify = (status: number | null, message: string | null) => {
+    const call: ApiCall = {
       method: init.method ?? 'GET',
       path,
       status,
       durationMs: Math.round(performance.now() - startedAt),
       message
-    });
+    };
+    apiObserver?.(call);
+    for (const listener of apiListeners) {
+      try {
+        listener(call);
+      } catch {
+        // why: isolate dev/workbench observers from app requests
+      }
+    }
+  };
   try {
     const res = await fetch(`${baseUrl}${path}`, init);
     return { res, done: (message) => notify(res.status, message ?? null) };
@@ -1542,5 +1570,9 @@ export const api = {
         ? `/api/orchestrator/tasks/${encodeURIComponent(taskId)}/run-test/${encodeURIComponent(runId)}`
         : `/api/orchestrator/tasks/${encodeURIComponent(taskId)}/run-test`,
       { method: 'DELETE' }
-    )
+    ),
+  reseedSandbox: () =>
+    req<{ ok: boolean; seeded_at: string }>('/api/sandbox/reseed', {
+      method: 'POST'
+    })
 };

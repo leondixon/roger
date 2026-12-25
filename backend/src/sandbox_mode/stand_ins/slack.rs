@@ -128,6 +128,18 @@ impl Workspace {
             messages: Arc::new(Mutex::new(messages)),
         }
     }
+
+    pub fn reset(&self) {
+        let fresh = Self::seeded();
+        let next = fresh
+            .messages
+            .lock()
+            .map(|mut g| std::mem::take(&mut *g))
+            .unwrap_or_default();
+        if let Ok(mut guard) = self.messages.lock() {
+            *guard = next;
+        }
+    }
 }
 
 fn channel_json(id: &str, name: &str, topic: &str) -> Value {

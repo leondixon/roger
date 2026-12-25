@@ -4,16 +4,19 @@ import {
   appEnv,
   backendEnv,
   isSameProcess,
+  parseAccent,
   parseDevArgs,
   parseSize,
+  parseWidth,
   processStartTime,
   sameOptions,
   sessionPaths,
-  signalOwn
+  signalOwn,
+  workbenchMountUrl
 } from '../scripts/test-app-lib.mjs';
 
 const agentEnv = { ROGER_SESSION_TOKEN: 'agent' };
-const defaults = { show: false, theme: null, size: null, app: null };
+const defaults = { show: false, workbench: false, theme: null, size: null, app: null };
 
 describe('dev arguments', () => {
   test('a human with no arguments gets the normal dev run', () => {
@@ -36,7 +39,36 @@ describe('dev arguments', () => {
   test('reads start options and commands', () => {
     expect(parseDevArgs(['--test', '--show', '--dark', '--size', '1440x900', '--app=/a/Roger.app'], {})).toMatchObject({
       command: 'start',
-      options: { show: true, theme: 'dark', size: '1440x900', app: '/a/Roger.app' }
+      options: { show: true, workbench: false, theme: 'dark', size: '1440x900', app: '/a/Roger.app' }
+    });
+    expect(parseDevArgs(['--test', '--workbench', '--light'], {})).toMatchObject({
+      command: 'start',
+      options: { show: false, workbench: true, theme: 'light', size: null, app: null }
+    });
+    expect(parseDevArgs(['--test', 'stories'], {})).toMatchObject({ command: 'stories', target: null });
+    expect(parseDevArgs(['--test', 'mount', 'ui/Button'], {})).toEqual({
+      test: true,
+      agent: false,
+      command: 'mount',
+      target: 'ui/Button',
+      variant: null,
+      options: { theme: null, accent: null, width: null, chrome: false }
+    });
+    expect(
+      parseDevArgs(['--test', 'mount', 'ui/Button', 'primary', '--dark', '--accent', 'indigo', '--width', '640', '--chrome'], {})
+    ).toEqual({
+      test: true,
+      agent: false,
+      command: 'mount',
+      target: 'ui/Button',
+      variant: 'primary',
+      options: { theme: 'dark', accent: 'Indigo', width: 640, chrome: true }
+    });
+    expect(parseDevArgs(['--test', 'mount', 'ui/Button', '--accent=amber', '--width=1200', '--light'], {})).toMatchObject({
+      command: 'mount',
+      target: 'ui/Button',
+      variant: null,
+      options: { theme: 'light', accent: 'Amber', width: 1200, chrome: false }
     });
     expect(parseDevArgs(['--test', 'run', 'steps.mjs'], {})).toMatchObject({ command: 'run', target: 'steps.mjs' });
     expect(parseDevArgs(['--test', 'shot'], {})).toMatchObject({ command: 'shot', target: null });
@@ -50,7 +82,24 @@ describe('dev arguments', () => {
     [['--test', 'start']],
     [['--test', 'run']],
     [['--test', 'tree', 'extra']],
+    [['--test', 'stories', 'extra']],
+    [['--test', 'stories', '--show']],
+    [['--test', 'mount']],
+    [['--test', 'mount', 'a', 'b', 'c']],
+    [['--test', 'mount', 'a', '--show']],
+    [['--test', 'mount', 'a', '--size', '800x600']],
+    [['--test', 'mount', 'a', '--app', '/a/Roger.app']],
+    [['--test', 'mount', 'a', '--workbench']],
+    [['--test', 'mount', 'a', '--width', '100']],
+    [['--test', 'mount', 'a', '--width', '3000']],
+    [['--test', 'mount', 'a', '--width', 'wide']],
+    [['--test', 'mount', 'a', '--accent', 'Purple']],
+    [['--test', '--workbench', '--app', '/a/Roger.app']],
+    [['--test', '--accent', 'Blue']],
+    [['--test', '--width', '640']],
+    [['--test', '--chrome']],
     [['--test', 'shot', '--show']],
+    [['--test', 'shot', '--chrome']],
     [['--test', '--dark', '--light']],
     [['--test', '--size']],
     [['--test', '--app', '--show']],
@@ -59,16 +108,53 @@ describe('dev arguments', () => {
     expect(() => parseDevArgs(argv, {})).toThrow('Usage:');
   });
 
-  test('validates sizes', () => {
+  test('validates sizes, accents, and widths', () => {
     expect(parseSize('1440x900')).toBe('1440x900');
     for (const bad of ['1440', '1440X900', '100x900', '1440x100', '99999x900', '0900x900', '']) {
       expect(() => parseSize(bad)).toThrow('--size');
+    }
+    expect(parseAccent('blue')).toBe('Blue');
+    expect(parseAccent('GRAPHITE')).toBe('Graphite');
+    for (const bad of ['Purple', '', 'indig']) {
+      expect(() => parseAccent(bad)).toThrow('--accent');
+    }
+    expect(parseWidth('240')).toBe(240);
+    expect(parseWidth('2400')).toBe(2400);
+    for (const bad of ['239', '2401', '640.5', 'abc', '']) {
+      expect(() => parseWidth(bad)).toThrow('--width');
     }
   });
 
   test('spots changed start options', () => {
     expect(sameOptions(defaults, { ...defaults })).toBe(true);
     expect(sameOptions(defaults, { ...defaults, theme: 'dark' })).toBe(false);
+    expect(sameOptions(defaults, { ...defaults, workbench: true })).toBe(false);
+  });
+
+  test('builds isolated and chrome workbench URLs', () => {
+    expect(
+      workbenchMountUrl('http://127.0.0.1:5173', {
+        story: 'ui/Button',
+        variant: 'primary',
+        theme: 'dark',
+        accent: 'Indigo',
+        width: 640
+      })
+    ).toBe('http://127.0.0.1:5173/workbench.html?isolated=1&story=ui%2FButton&variant=primary&theme=dark&accent=Indigo&width=640');
+    expect(workbenchMountUrl('http://127.0.0.1:5173/', { story: 'ui/Button' })).toBe(
+      'http://127.0.0.1:5173/workbench.html?isolated=1&story=ui%2FButton'
+    );
+    expect(
+      workbenchMountUrl('http://127.0.0.1:5173', {
+        story: 'ui/Button',
+        variant: 'primary',
+        theme: 'light',
+        accent: 'Amber',
+        width: 900,
+        chrome: true
+      })
+    ).toBe('http://127.0.0.1:5173/workbench.html#story=ui%2FButton&variant=primary&theme=light&accent=Amber&width=900');
+    expect(workbenchMountUrl('http://127.0.0.1:5173', { chrome: true })).toBe('http://127.0.0.1:5173/workbench.html');
   });
 });
 
@@ -133,7 +219,7 @@ describe('child environments', () => {
     const packaged: Record<string, string> = appEnv({
       ...inputs,
       viteOrigin: null,
-      options: { show: true, theme: 'light', size: '800x600', app: '/a/Roger.app' }
+      options: { show: true, workbench: false, theme: 'light', size: '800x600', app: '/a/Roger.app' }
     });
     expect(packaged.ROGER_DEV).toBeUndefined();
     expect(packaged.ROGER_DEV_SERVER_URL).toBeUndefined();

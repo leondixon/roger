@@ -2,9 +2,41 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { defineConfig } from 'vite';
+import { defineConfig, type Plugin } from 'vite';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import { fileURLToPath } from 'node:url';
+
+function workbenchDevPlugin(): Plugin {
+  return {
+    name: 'roger-workbench-dev',
+    configureServer(server) {
+      server.middlewares.use((req, res, next) => {
+        const rawUrl = req.url ?? '';
+        const qIndex = rawUrl.indexOf('?');
+        const pathname = qIndex >= 0 ? rawUrl.slice(0, qIndex) : rawUrl;
+        const search = qIndex >= 0 ? rawUrl.slice(qIndex) : '';
+
+        if (pathname === '/@roger-workbench-env.json' && req.method === 'GET') {
+          const payload = {
+            baseUrl: process.env.ROGER_WORKBENCH_BACKEND_URL || 'http://127.0.0.1:47821',
+            token: process.env.ROGER_WORKBENCH_AUTH_TOKEN || ''
+          };
+          res.statusCode = 200;
+          res.setHeader('Content-Type', 'application/json; charset=utf-8');
+          res.setHeader('Cache-Control', 'no-store');
+          res.end(JSON.stringify(payload));
+          return;
+        }
+
+        if (pathname === '/workbench' || pathname === '/workbench/') {
+          req.url = `/workbench.html${search}`;
+        }
+
+        next();
+      });
+    }
+  };
+}
 
 const CONFIG_DIR = path.dirname(fileURLToPath(import.meta.url));
 
@@ -29,6 +61,7 @@ export default defineConfig(({ command }) => {
     base: './',
     ...(cacheDir ? { cacheDir } : {}),
     plugins: [
+      ...(isServe ? [workbenchDevPlugin()] : []),
       svelte({
         // In dev mode, inject scoped component CSS directly from compiled `.svelte`
         // JS modules instead of emitting virtual `?svelte&type=style&lang.css` modules.
