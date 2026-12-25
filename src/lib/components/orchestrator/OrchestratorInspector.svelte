@@ -114,7 +114,7 @@
   let { onClose }: Props = $props();
 
   const tasks = $derived(orchestratorStore.tasks);
-  const target = $derived(orchestratorStore.selectedInspectorTarget);
+  const target = $derived(orchestratorStore.modalTarget);
 
   const currentTask = $derived.by((): OrchTask | null => {
     // A file read from Roger's chat belongs to no thread, so none is borrowed for the header.
@@ -221,7 +221,7 @@
     if (taskId) {
       orchestratorStore.openTaskInspector(taskId, 'activity');
     } else {
-      orchestratorStore.selectedInspectorTarget = null;
+      orchestratorStore.closeModal();
     }
   }
 

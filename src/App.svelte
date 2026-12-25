@@ -134,7 +134,6 @@
     }
     orchestratorStore.threadsDrawerOpen = false;
     orchestratorStore.artifactsListOpen = entry.artifactsListOpen;
-    orchestratorStore.selectedInspectorTarget = entry.modalTarget;
     orchestratorStore.modalTarget = entry.modalTarget;
     const taskId =
       entry.modalTarget.kind === 'artifact'

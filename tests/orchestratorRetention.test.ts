@@ -147,7 +147,6 @@ describe('loading repo indexes', () => {
     expect(calls).toBe(2);
     expect(orchestratorStore.repoIndexesError).toBe('nope');
     orchestratorStore.closeModal();
-    orchestratorStore.selectedInspectorTarget = null;
   });
 
   test('tries a failed load again, once, when the view is reopened', async () => {
@@ -179,7 +178,6 @@ describe('retained thread details', () => {
   beforeEach(async () => {
     const { api, orchestratorStore } = app;
     orchestratorStore.closeModal();
-    orchestratorStore.selectedInspectorTarget = null;
     pending = {};
     held = new Set();
     fetched.length = 0;

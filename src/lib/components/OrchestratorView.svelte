@@ -887,7 +887,6 @@
   function openExpandModal(target: OrchestratorInspectorTarget) {
     if (!target) return;
     orchestratorStore.artifactsListOpen = false;
-    orchestratorStore.selectedInspectorTarget = target;
     orchestratorStore.modalTarget = target;
     if (target.kind === 'activity') {
       void orchestratorStore.loadTaskActivitySummary(target.taskId);
@@ -907,7 +906,6 @@
 
   function openLogsModal(taskId: string) {
     orchestratorStore.openModalTask(taskId, 'activity');
-    orchestratorStore.selectedInspectorTarget = { kind: 'activity', taskId };
   }
 
   function attachThreadToLauncher(task: OrchTask) {

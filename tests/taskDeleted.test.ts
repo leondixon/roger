@@ -22,7 +22,6 @@ describe('task_deleted', () => {
     orchestratorStore.artifacts = [{ id: 'a1', task_id: 'otask_gone' } as OrchArtifact];
     const target = { kind: 'artifact', artifactId: 'a1' } as const;
     orchestratorStore.selectedTaskId = 'otask_gone';
-    orchestratorStore.selectedInspectorTarget = target;
     orchestratorStore.modalTarget = target;
 
     orchestratorStore.handleEvent(deleted('otask_gone'));
@@ -32,8 +31,16 @@ describe('task_deleted', () => {
     expect(orchestratorStore.decisions).toEqual([]);
     expect(orchestratorStore.artifacts).toEqual([]);
     expect(orchestratorStore.selectedTaskId).toBeNull();
-    expect(orchestratorStore.selectedInspectorTarget).toBeNull();
     expect(orchestratorStore.modalTarget).toBeNull();
+    orchestratorStore.tasks = [];
+  });
+
+  test('openModalTask updates modalTarget', () => {
+    orchestratorStore.tasks = [task('otask_modal')];
+    orchestratorStore.openModalTask('otask_modal', 'diff');
+
+    expect(orchestratorStore.modalTarget).toEqual({ kind: 'diff', taskId: 'otask_modal' });
+    orchestratorStore.closeModal();
     orchestratorStore.tasks = [];
   });
 

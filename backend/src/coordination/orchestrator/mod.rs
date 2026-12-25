@@ -73,7 +73,7 @@ mod tests {
     use super::*;
     use crate::db::Database;
     use crate::http::ws::ServerEvent;
-    use crate::http::{build_router, AppState};
+    use crate::http::AppState;
     use crate::models::{PatchSettingsReq, PermissionOption, PermissionRequestEvent};
     use crate::runtime::agent_registry::AgentRegistry;
     use axum::http::StatusCode;
@@ -88,7 +88,7 @@ mod tests {
         let db = Database::open(&tmp).unwrap();
         let agents = AgentRegistry::open(&tmp).unwrap();
         let state = AppState::new_with_data_dir(db, agents, tmp.clone(), 0);
-        let app = build_router(state.clone());
+        let app = crate::build_app(state.clone(), std::sync::Arc::new(String::new()));
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move {

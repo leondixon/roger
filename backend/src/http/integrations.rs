@@ -715,10 +715,24 @@ async fn capture_browser_screenshot(
     auth_ext: Option<Extension<AuthContext>>,
     Json(mut req): Json<BrowserCaptureReq>,
 ) -> Response {
-    if req.chat_id.as_deref().map(str::trim).unwrap_or("").is_empty() {
-        if let Some(Extension(AuthContext::AgentSession(info))) = auth_ext {
-            req.chat_id = Some(info.chat_id);
+    if let Some(Extension(AuthContext::AgentSession(info))) = auth_ext {
+        let requested = req
+            .chat_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if let Some(cid) = requested {
+            if cid != info.chat_id {
+                return err_resp(
+                    StatusCode::FORBIDDEN,
+                    format!(
+                        "Agent session '{}' cannot capture screenshots into different chat '{cid}'",
+                        info.chat_id
+                    ),
+                );
+            }
         }
+        req.chat_id = Some(info.chat_id);
     }
     match state
         .external
