@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Roger's crew in the capsule style</title>
+<style>
+  :root { --bg:#101012; --panel:#16171b; --line:#26282e; --text:#eef0f2; --soft:#9aa0a9; --amber:#d99b52; }
+  body.light { --bg:#ffffff; --panel:#f5f6f8; --line:#dfe2e7; --text:#17181b; --soft:#5a606c; --amber:#8a5a14; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:13px/1.45 Inter,-apple-system,BlinkMacSystemFont,system-ui,sans-serif; }
+  main { max-width:1080px; margin:0 auto; padding:24px; }
+  header { display:flex; flex-wrap:wrap; gap:12px 24px; align-items:center; justify-content:space-between; margin-bottom:18px; }
+  h1 { font-size:18px; margin:0; font-weight:600; }
+  h2 { font-size:13px; margin:28px 0 10px; font-weight:600; }
+  .controls { display:flex; flex-wrap:wrap; gap:6px; }
+  button { font:inherit; color:var(--soft); background:none; border:1px solid var(--line); border-radius:6px; padding:5px 10px; cursor:pointer; }
+  button[aria-pressed=true] { color:var(--text); background:var(--panel); border-color:var(--amber); }
+  button:focus-visible { outline:2px solid var(--amber); outline-offset:2px; }
+  svg { display:block; flex:none; shape-rendering:crispEdges; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(196px,1fr)); gap:10px; }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:14px; }
+  .pair { display:flex; align-items:end; justify-content:space-between; margin-bottom:10px; }
+  .pair small { display:block; text-align:center; color:var(--soft); font-size:11px; margin-top:4px; }
+  .card b { font-weight:600; display:block; } .card span { color:var(--soft); font-size:12px; }
+  .cols { display:grid; grid-template-columns:repeat(auto-fit,minmax(320px,1fr)); gap:10px; }
+  .panel { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:14px; }
+  .panel h3 { margin:0 0 10px; font-size:12px; font-weight:500; color:var(--soft); }
+  .row { display:flex; align-items:center; gap:10px; padding:6px 0; }
+  .row em { margin-left:auto; font-style:normal; color:var(--soft); font-size:12px; }
+  .strip { display:flex; flex-wrap:wrap; gap:10px; margin-bottom:12px; }
+</style>
+</head>
+<body>
+<main>
+  <header><h1>Roger's crew in the capsule style</h1><div class="controls" id="controls"></div></header>
+  <section class="grid" id="grid"></section>
+  <h2>In a thread list</h2>
+  <section class="cols" id="lists"></section>
+  <h2>Small sizes: 16, 24 and 32px</h2>
+  <section class="cols" id="sizes"></section>
+</main>
+<script>
+const BOTS = [
+  {"id":"roger","name":"Roger","note":"Antenna light","crew":false,"old":["................","...H........H...","....B......B....",".....B....B.....","......B..B......","..BBBBBBBBBBBB..","..BVVVVVVVVVVB..",".MBVHHVVVVHHVBM.",".MBVHHVVVVHHVBM.","..BVVVVVVVVVVB..","..BBBBBBBBBBBB..","..BBVBBBBBBVBB..","..BBBVVVVVVBBB..","..MMMMMMMMMMMM..","................","................"],"rows":["................",".......HH.......",".......HH.......","................",".....BBBBBB.....","....BBBBBBBB....","...BBBBBBBBBB...","...BVVVVVVVVB...",".B.BVHHVVHHVB.B.",".B.BVHHVVHHVB.B.",".M.BVVVVVVVVB.M.","...BBBBBBBBBB...","...BBBBBBBBBB...","....BBBBBBBB....",".....MMMMMM.....","................"]},
+  {"id":"envoy","name":"Envoy","note":"Mast and one long eye","crew":true,"old":["................",".......HH.......",".......BB.......",".....BBBBBB.....","...BBBBBBBBBB...","..BBBBBBBBBBBB..","..BVVVVVVVVVVB..",".BBVHHHHHHHHVBB.",".BBVHHHHHHHHVBB.","..BVVVVVVVVVVB..","..BBBBBBBBBBBB..","..BBBBVVVVBBBB..","...BBBBBBBBBB...","....MMMMMMMM....","................","................"],"rows":["................",".......HH.......",".......BB.......","................","....BBBBBBBB....","...BBBBBBBBBB...","..BBBBBBBBBBBB..","..BVVVVVVVVVVB..","..BVHHHHHHHHVB..","..BVVVVVVVVVVB..","..BBBBBBBBBBBB..","...BBBBBBBBBB...","................","....MM....MM....","................","................"]},
+  {"id":"vanguard","name":"Vanguard","note":"Floating crest","crew":true,"old":["................",".......BB.......",".....BBMMBB.....","...BBBBMMBBBB...","..BBBBBMMBBBBB..","..BBBBBBBBBBBB..",".BVVVVVVVVVVVVB.",".BVHHHVVVVHHHVB.",".BBVVVVVVVVVVBB.",".BBBBBBBBBBBBBB.",".MBBBBBBBBBBBBM.",".MBBBVVVVVVBBBM.","..MBBBBBBBBBBM..","...MMBBBBBBMM...","................","................"],"rows":["................","......MMMM......",".....MMMMMM.....","................","....BBBBBBBB....","...BBBBBBBBBB...","...BBBBBBBBBB...","...BVVVVVVVVB...",".B.BVHHVVHHVB.B.",".B.BVVVVVVVVB.B.",".B.BBBBBBBBBB.B.",".M.BBBBBBBBBB.M.","...BBBVVVVBBB...","....BBBBBBBB....",".....MMMMMM.....","................"]},
+  {"id":"sentinel","name":"Sentinel","note":"Two guarded eyes","crew":true,"old":["................","................",".......HH.......",".....BBBBBB.....","...BBBBBBBBBB...",".BBBBBBBBBBBBBB.",".BBVVVVBBVVVVBB.","..BVHHVBBVHHVB..","..BBVVBBBBVVBB..","...BBBBBBBBBB...","...BBBBBBBBBB...","....BBVVVVBB....",".....BBBBBB.....","......MMMM......","................","................"],"rows":["................","................","......HHHH......","................","....BBBBBBBB....","..BBBBBBBBBBBB..",".BBBBBBBBBBBBBB.",".BVVVVBBBBVVVVB.",".BVHHVBBBBVHHVB.",".BVVVVBBBBVVVVB.",".BBBBBBBBBBBBBB.","..BBBBBBBBBBBB..","....MMMMMMMM....","................","................","................"]},
+  {"id":"astro","name":"Astro","note":"Big helmet glass","crew":true,"old":["................",".......HH.......",".......BB.......",".....BBBBBB.....","....BBBBBBBB....","...BBVVVVVVBB...","...BVVVVVVVVB...","...BVHHVVHHVB...","...BVHHVVHHVB...","...BBVVVVVVBB...","...BBBBBBBBBB...","...BBBVVVVBBB...","...BBBBBBBBBB...","....BBBBBBBB....",".....MMMMMM.....","................"],"rows":["................",".......HH.......","................",".....BBBBBB.....","...BBBBBBBBBB...","...BVVVVVVVVB...","..BVVVVVVVVVVB..","..BVHHVVVVHHVB..","..BVHHVVVVHHVB..","..BVVVVVVVVVVB..","...BVVVVVVVVB...","...BBBBBBBBBB...","................","....BBBBBBBB....",".....MMMMMM.....","................"]},
+  {"id":"spectre","name":"Spectre","note":"Ghost hem","crew":false,"old":["................","................","..BBBBBBBBBBBB..",".BBBBBBBBBBBBBB.",".BBVVVVVVVVVVBB.",".BVVVVVVVVVVVVB.",".BVVVHHVVHHVVVB.",".BVVVHHVVHHVVVB.",".BVVVVVVVVVVVVB.",".BVVHVVVVVVHVVB.",".BVVVHHHHHHVVVB.",".BBVVVVVVVVVVBB.",".BBBBBBBBBBBBBB.","......BBBB......","....MMMMMMMM....","................"],"rows":["................","................",".....BBBBBB.....","...BBBBBBBBBB...","..BBBBBBBBBBBB..","..BVVVVVVVVVVB..","..BVHHVVVVHHVB..","..BVHHVVVVHHVB..","..BVVVVVVVVVVB..","..BVVVHHHHVVVB..","..BBBBBBBBBBBB..","..BBBBBBBBBBBB..","..BB.BB..BB.BB..","................",".....MM..MM.....","................"]},
+  {"id":"forge","name":"Forge","note":"Twin chimneys","crew":true,"old":["................","....MM....MM....","....BB....BB....","..BBBBBBBBBBBB..","..BMBBBBBBBBMB..","..BVVVVBBVVVVB..","..BVHHVBBVHHVB..","..BVHHVBBVHHVB..","..BVVVVBBVVVVB..","..BBBBBBBBBBBB..",".BBBBBBBBBBBBBB.",".BVVBVVBBVVBVVB.",".BVVBVVBBVVBVVB.","..MMMMMMMMMMMM..","................","................"],"rows":["................","....HH....HH....","....MM....MM....","................","...BBBBBBBBBB...","..BBBBBBBBBBBB..","..BVVVVBBVVVVB..","..BVHHVBBVHHVB..","..BVHHVBBVHHVB..","..BVVVVBBVVVVB..","..BBBBBBBBBBBB..","..BVBVBVVBVBVB..","..BBBBBBBBBBBB..","...MMMMMMMMMM...","................","................"]},
+  {"id":"nova","name":"Nova","note":"Goggles over a jaw","crew":true,"old":["................","................","................","..BBBB....BBBB..",".BVVVVB..BVVVVB.",".BVHHVBBBBVHHVB.",".BVHHVBBBBVHHVB.",".BVVVVB..BVVVVB.","..BBBBBBBBBBBB..","...BBBBBBBBBB...","...BBVVVVVVBB...","...BBBBBBBBBB...","....BBBBBBBB....",".....MMMMMM.....","................","................"],"rows":["................","................","................","..BBBB....BBBB..",".BVVVVB..BVVVVB.",".BVHHVB..BVHHVB.",".BVHHVB..BVHHVB.",".BVVVVB..BVVVVB.","..BBBB....BBBB..","................","...BBBBBBBBBB...","...BVVVVVVVVB...","....BBBBBBBB....",".....MMMMMM.....","................","................"]},
+  {"id":"bolt","name":"Bolt","note":"One round eye","crew":true,"old":["................","......BHHB......","...BBBBBBBBBB...","..BBBBMMMMBBBB..",".BBBBMVVVVMBBBB.",".MBBMVVVVVVMBBM.",".MBBMVVHHVVMBBM.",".MBBMVVHHVVMBBM.",".MBBMVVVVVVMBBM.",".BBBBMVVVVMBBBB.","..BBBBMMMMBBBB..","..BBBBBBBBBBBB..","..BBBVVVVVVBBB..","...BBBBBBBBBB...","................","................"],"rows":["................","......HHHH......","................",".....BBBBBB.....","...BBBBBBBBBB...","...BBMMMMMMBB...","...BMVVVVVVMB...",".B.BMVHHHHVMB.B.",".B.BMVHHHHVMB.B.",".M.BMVVVVVVMB.M.","...BBMMMMMMBB...","...BBBBBBBBBB...","....BBBBBBBB....",".....MMMMMM.....","................","................"]},
+  {"id":"echo","name":"Echo","note":"Sound-wave ears","crew":false,"old":["................","...B...HH...B...","...BB..BB..BB...","....BBBBBBBB....",".......BB.......","...BBBBBBBBBB...","..BBBBBBBBBBBB..",".MBBVVBBBBVVBBM.",".MBBVVBBBBVVBBM.","..BBBBBBBBBBBB..","..BBVBBBBBBVBB..","..BBBVVVVVVBBB..","...BBBBBBBBBB...","....MMMMMMMM....","................","................"],"rows":["................",".......BB.......","................",".....BBBBBB.....","....BBBBBBBB....","..H.BBBBBBBB.H..",".H..BVVVVVVB..H.",".H..BVHVVHVB..H.",".H..BVHVVHVB..H.",".H..BVVVVVVB..H.","..H.BBBBBBBB.H..","....BBBBBBBB....","....BBBBBBBB....",".....MMMMMM.....","................","................"]},
+  {"id":"pixel","name":"Pixel","note":"Keypad chest","crew":false,"old":["................","................","....H......H....","....B......B....","..BBBBBBBBBBBB..","..BBBBBBBBBBBB..",".MBVVVVBBVVVVBM.",".MBVHHVBBVHHVBM.",".MBVVVVBBVVVVBM.","..BBBBBBBBBBBB..","..BBVVBVVBVVBB..","..BBVVBVVBVVBB..","..BBBBBBBBBBBB..","...MMMMMMMMMM...","................","................"],"rows":["................","................","....H......H....","................","...BBBBBBBBBB...","..BBBBBBBBBBBB..","..BVVVVVVVVVVB..","..BVHHVVVVHHVB..","..BVVVVVVVVVVB..","..BBBBBBBBBBBB..","..BBHBBHHBBHBB..","..BBBBBBBBBBBB..","...BBBBBBBBBB...","....MMMMMMMM....","................","................"]},
+  {"id":"titan","name":"Titan","note":"Horns and brow","crew":false,"old":["................","...B...HH...B...","..BB...BB...BB..","..BB..BBBB..BB..","..BBBBBBBBBBBB..",".BBBBBBBBBBBBBB.",".BBMMMMBBMMMMBB.",".BBVHHVBBVHHVBB.",".BBVVVVBBVVVVBB.",".BBBBBBBBBBBBBB.",".MBBBBBBBBBBBBM.","..BBVVBVVBVVBB..","..BBBBBBBBBBBB..","...MMMMMMMMMM...","................","................"],"rows":["................","...BB......BB...","..BB........BB..","................","...BBBBBBBBBB...",".BBBBBBBBBBBBBB.",".BMMMMBBBBMMMMB.",".BVHHVBBBBVHHVB.",".BVVVVBBBBVVVVB.",".BBBBBBBBBBBBBB.",".BBBBBBBBBBBBBB.","..BBBVVVVVVBBB..","..BBBBBBBBBBBB..","...MMMMMMMMMM...","................","................"]},
+  {"id":"spark","name":"Spark","note":"Two sparks","crew":true,"old":["................","...HH......HH...","..BBBB....BBBB..","...BB......BB...","..BBBB....BBBB..","..BBBBBBBBBBBB..","..BVVVVBBVVVVB..","..BVHHVBBVHHVB..","..BVVVVBBVVVVB..","..BBBBBBBBBBBB..","..BBVBBVVBBVBB..","..BBBVVBBVVBBB..","..BBBBBBBBBBBB..","...MMMMMMMMMM...","................","................"],"rows":["................","...H........H...","..HHH......HHH..","...H........H...","................","....BBBBBBBB....","...BBBBBBBBBB...","...BVVVVVVVVB...","...BVHHVVHHVB...","...BVVVVVVVVB...","...BBBBBBBBBB...","...BBBBBBBBBB...","....BBBBBBBB....",".....MMMMMM.....","................","................"]},
+  {"id":"orbit","name":"Orbit","note":"Ring round the waist","crew":true,"old":["................","................","................","......BBBB......","....BBBBBBBB....",".B.BBBBBBBBBB.B.",".BBBVVVVVVVVBBB.",".BBBVHHHHHHVBBB.",".BBBVHHHHHHVBBB.","..BBVVVVVVVVBB..","...BBBBBBBBBB...","....BBVVVVBB....","......BBBB......","................","................","................"],"rows":["................","................","................",".....BBBBBB.....","....BBBBBBBB....","...BBBBBBBBBB...","...BVVVVVVVVB...","...BVHHHHHHVB...","...BVVVVVVVVB...",".M.BBBBBBBBBB.M.",".MM.BBBBBBBB.MM.","..MMMMMMMMMMMM..","....BBBBBBBB....",".....BBBBBB.....","................","................"]},
+  {"id":"gizmo","name":"Gizmo","note":"Carry handle","crew":false,"old":["................","................","....BBBBBBBB....","....B......B....","....B......B....",".BBBBBBBBBBBBBB.",".BBVVBBBBBBVVBB.",".BVHHVBBBBVHHVB.",".BVHHVBBBBVHHVB.",".BBVVBBBBBBVVBB.",".BBBBBBBBBBBBBB.",".BBBBVVVVVVBBBB.",".BBBBBBBBBBBBBB.","..MM........MM..","................","................"],"rows":["................","....BBBBBBBB....","...B........B...","................","...BBBBBBBBBB...","..BBBBBBBBBBBB..","..BVVVBBBBVVVB..","..BVHVBBBBVHVB..","..BVVVBBBBVVVB..","..BBBBBBBBBBBB..","..BBBVVVVVVBBB..","..BBBBBBBBBBBB..","...BBBBBBBBBB...","...MM......MM...","................","................"]},
+  {"id":"cipher","name":"Cipher","note":"Pointed hood","crew":true,"old":["................",".......BB.......","......BMMB......",".....BBMMBB.....","....BBBMMBBB....","...BBBBBBBBBB...","..BVVVBBBBVVVB..",".BBVHHVBBVHHVBB.",".BBBBVVBBVVBBBB.","..BBBBBBBBBBBB..","...BBBVVVVBBB...","....BBBBBBBB....",".....BMMMMB.....","......BBBB......",".......BB.......","................"],"rows":["................",".......HH.......","................","......BBBB......",".....BBBBBB.....","....BBBBBBBB....","...BBBBBBBBBB...","..BVVVBBBBVVVB..","..BVHHVBBVHHVB..","..BBVVBBBBVVBB..","...BBBBBBBBBB...","....BBBBBBBB....",".....BBBBBB.....","......MMMM......","................","................"]},
+  {"id":"atlas","name":"Atlas","note":"Globe on a stand","crew":true,"old":["................",".....BBBBBB.....","...BBBBBBBBBB...","..BBBMMMMMMBBB..","..BBMVVVVVVMBB..",".BBMVVVVVVVVMBB.",".BBMVHHVVHHVMBB.",".BBMVHHVVHHVMBB.",".BBMVVVVVVVVMBB.","..BBMVVVVVVMBB..","..BBBMMMMMMBBB..","..BBBBBBBBBBBB..","..BBVVBVVBVVBB..","...MMMMMMMMMM...","................","................"],"rows":["................","................","................",".....BBBBBB.....","...BBBBBBBBBB...","..BBMMMMMMMMBB..","..BMVVVVVVVVMB..","..BMVHHVVHHVMB..","..BMVHHVVHHVMB..","..BMVVVVVVVVMB..","..BBMMMMMMMMBB..","...BBBBBBBBBB...",".....BBBBBB.....","................","....MMMMMMMM....","................"]},
+  {"id":"prism","name":"Prism","note":"Third eye on top","crew":true,"old":["................","......BBBB......",".....BBBBBB.....","....BBVVVVBB....","....BBVHHVBB....","...BBBVVVVBBB...","...BBBBBBBBBB...","..BVVVVBBVVVVB..","..BVHHVBBVHHVB..",".BBVVVVBBVVVVBB.",".BBBBBBBBBBBBBB.",".BBBBBVVVVBBBBB.","..BBBBBBBBBBBB..","..MMMMMMMMMMMM..","................","................"],"rows":["................","......BBBB......",".....BVVVVB.....",".....BVHHVB.....",".....BVVVVB.....","......BBBB......","................","....BBBBBBBB....","..BBBBBBBBBBBB..","..BVVVVBBVVVVB..","..BVHHVBBVHHVB..","..BVVVVBBVVVVB..","..BBBBBBBBBBBB..","...MMMMMMMMMM...","................","................"]},
+  {"id":"flux","name":"Flux","note":"Eyes on floating pods","crew":false,"old":["................","................","..BBBB....BBBB..",".BVHHVB..BVHHVB.",".BVVVVB..BVVVVB.","..BBBB....BBBB..","...BB......BB...","...BB......BB...","..BBBBBBBBBBBB..","..BBBBBBBBBBBB..","..BBVBBBBBBVBB..","..BBBVVVVVVBBB..","..BBBBBBBBBBBB..","...MMMMMMMMMM...","................","................"],"rows":["................","................","..BBBB....BBBB..",".BVHHVB..BVHHVB.",".BVVVVB..BVVVVB.","..BBBB....BBBB..","................","....BBBBBBBB....","..BBBBBBBBBBBB..","..BBBBBBBBBBBB..","..BBVBBBBBBVBB..","..BBBVVVVVVBBB..","...BBBBBBBBBB...","....MMMMMMMM....","................","................"]},
+  {"id":"zenith","name":"Zenith","note":"Halo","crew":false,"old":["................",".....HHHHHH.....","....H......H....",".....HHHHHH.....","................",".....BBBBBB.....","...BBBBBBBBBB...","..BBBBBBBBBBBB..","..BBVVBBBBVVBB..","..BBVVBBBBVVBB..","..BBBBBBBBBBBB..","..BBBBBVVBBBBB..","...BBBBBBBBBB...",".....MMMMMM.....","................","................"],"rows":["................",".....HHHHHH.....","....H......H....",".....HHHHHH.....","................",".....BBBBBB.....","...BBBBBBBBBB...","..BVVVVVVVVVVB..","..BVHHVVVVHHVB..","..BVVVVVVVVVVB..","..BBBBBBBBBBBB..","..BBBBBBBBBBBB..","...BBBBBBBBBB...",".....MMMMMM.....","................","................"]}
+];
+const PALETTES = [{"id":"emerald","B":"#3fb950","M":"#267a34","H":"#a7f3b5","V":"#151619"},{"id":"indigo","B":"#7f8af2","M":"#515bc4","H":"#cfd4ff","V":"#151619"},{"id":"cyan","B":"#22d3ee","M":"#0e8ea3","H":"#b4f5ff","V":"#151619"},{"id":"tangerine","B":"#fb923c","M":"#bc5c15","H":"#fed7aa","V":"#151619"},{"id":"violet","B":"#a78bfa","M":"#6f4ec9","H":"#e4d8ff","V":"#151619"},{"id":"rose","B":"#f472b6","M":"#b53f7d","H":"#fbcfe8","V":"#151619"},{"id":"teal","B":"#2dd4bf","M":"#0f8c7d","H":"#b5f5ec","V":"#151619"},{"id":"sky","B":"#60a5fa","M":"#2c68b8","H":"#cce3ff","V":"#151619"},{"id":"lime","B":"#a3e635","M":"#629416","H":"#e0f9b5","V":"#151619"},{"id":"coral","B":"#f87171","M":"#b83c3c","H":"#fecaca","V":"#151619"}];
+const GOLD = { B:'#d49a24', M:'#a8721c', H:'#ead292', V:'#151619' };
+let colours = false, tick = 0, still = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const crew = BOTS.filter(b => b.crew);
+const ink = bot => colours && bot.crew ? PALETTES[crew.indexOf(bot) % PALETTES.length] : GOLD;
+
+function parts(rows) {
+  const seen = new Set(), found = [];
+  for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) {
+    if (rows[y][x] === '.' || seen.has(y * 16 + x)) continue;
+    const part = [], stack = [[x, y]]; seen.add(y * 16 + x);
+    while (stack.length) {
+      const [cx, cy] = stack.pop(); part.push([cx, cy, rows[cy][cx]]);
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+        const nx = cx + dx, ny = cy + dy;
+        if (nx < 0 || ny < 0 || nx > 15 || ny > 15 || rows[ny][nx] === '.' || seen.has(ny * 16 + nx)) continue;
+        seen.add(ny * 16 + nx); stack.push([nx, ny]);
+      }
+    }
+    found.push(part);
+  }
+  return found.sort((a, b) => b.length - a.length);
+}
+for (const bot of BOTS) {
+  const [body, ...loose] = parts(bot.rows);
+  const solid = new Set(body.map(([x, y]) => y * 16 + x));
+  bot.body = body;
+  bot.loose = loose.map(cells => {
+    const clear = d => cells.every(([x, y]) => [-1,0,1].every(i => [-1,0,1].every(j => !solid.has((y + d + i) * 16 + x + j))));
+    return { cells, lift: clear(-1) ? -1 : 0 };
+  });
+}
+const draw = (cells, p, dy = 0) => cells.map(([x, y, c]) => `<rect x="${x}" y="${y + dy}" width="1" height="1" fill="${p[c]}"/>`).join('');
+const eyeRow = bot => Math.min(...bot.body.filter(c => c[2] === 'H').map(c => c[1]));
+function markup(bot, isNew) {
+  const p = ink(bot);
+  if (!isNew) return draw(parts(bot.old).flat(), p);
+  const up = !still && (tick + BOTS.indexOf(bot)) % 6 > 2;
+  const blink = !still && (tick + BOTS.indexOf(bot) * 3) % 19 === 18;
+  const top = blink ? eyeRow(bot) : -1;
+  const body = bot.body.map(c => c[2] === 'H' && c[1] === top && bot.body.some(o => o[0] === c[0] && o[1] === top + 1 && o[2] === 'H') ? [c[0], c[1], 'V'] : c);
+  return draw(body, p) + bot.loose.map(l => draw(l.cells, p, up ? l.lift : 0)).join('');
+}
+const live = [];
+const el = (tag, parent, text) => { const n = document.createElement(tag); if (text) n.textContent = text; parent.append(n); return n; };
+const $ = id => document.getElementById(id);
+function sprite(parent, bot, px, isNew) {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', '0 0 16 16'); svg.setAttribute('width', px); svg.setAttribute('height', px);
+  svg.setAttribute('role', 'img'); svg.setAttribute('aria-label', `${bot.name}, ${isNew ? 'new' : 'now'}`);
+  parent.append(svg); live.push({ svg, bot, isNew });
+}
+for (const bot of BOTS) {
+  const card = el('div', $('grid')); card.className = 'card';
+  const pair = el('div', card); pair.className = 'pair';
+  const now = el('div', pair); sprite(now, bot, 48, false); el('small', now, 'Now');
+  const next = el('div', pair); sprite(next, bot, 96, true); el('small', next, 'New');
+  el('b', card, bot.name); el('span', card, bot.note);
+}
+const tasks = [['Roger','Ready when you are',''],['Nova','Fix the login redirect','Working'],['Forge','Build the release','Working'],['Echo','Summarise this week','Done'],['Orbit','Tidy the settings page','Needs you'],['Cipher','Rotate the test keys','Done']];
+for (const isNew of [false, true]) {
+  const list = el('div', $('lists')); list.className = 'panel'; el('h3', list, isNew ? 'New' : 'Now');
+  for (const [name, task, state] of tasks) {
+    const row = el('div', list); row.className = 'row';
+    sprite(row, BOTS.find(b => b.name === name), 32, isNew); el('span', row, task); el('em', row, state);
+  }
+  const small = el('div', $('sizes')); small.className = 'panel'; el('h3', small, isNew ? 'New' : 'Now');
+  for (const px of [16, 24, 32]) { const strip = el('div', small); strip.className = 'strip'; for (const bot of BOTS) sprite(strip, bot, px, isNew); }
+}
+const toggle = (label, get, set) => { const b = el('button', $('controls'), label); b.onclick = () => { set(); sync(); }; return () => b.setAttribute('aria-pressed', get()); };
+const syncs = [
+  toggle('Crew colours', () => colours, () => { colours = !colours; }),
+  toggle('Light', () => document.body.classList.contains('light'), () => document.body.classList.toggle('light')),
+  toggle('Still', () => still, () => { still = !still; })
+];
+function paint() { for (const s of live) s.svg.innerHTML = markup(s.bot, s.isNew); }
+function sync() { syncs.forEach(f => f()); paint(); }
+if (location.hash.includes('light')) document.body.classList.add('light');
+if (location.hash.includes('colours')) colours = true;
+sync();
+setInterval(() => { if (!still) { tick++; paint(); } }, 260);
+</script>
+</body>
+</html>
