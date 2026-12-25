@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onDestroy, tick, untrack } from 'svelte';
-  import { ArrowLeft, ArrowUpRight, Redo2, Square, Undo2, X } from 'lucide-svelte';
+  import { ArrowLeft, ArrowUpRight, Redo2, Undo2, X } from 'lucide-svelte';
   import { api } from '../../api';
   import { registerEscapeLayer } from '../../escapeStack';
   import { handleMarkdownClickEvent, renderMarkdown, stripStatusRefs } from '../../markdown';
@@ -638,15 +638,6 @@
             <div class="working-row">
               <Spinner size={11} />
               <span class="working-label">{latestToolLabel}</span>
-              <button
-                type="button"
-                class="stop-inline-btn"
-                onclick={abortStream}
-                aria-label="Stop generating"
-              >
-                <Square size={10} fill="currentColor" aria-hidden="true" />
-                <span>Stop</span>
-              </button>
             </div>
           {/if}
         </div>
@@ -869,8 +860,7 @@
   .view-link:focus-visible,
   .quote-expand-btn:focus-visible,
   .sc-starter-chip:focus-visible,
-  .edit-undo-btn:focus-visible,
-  .stop-inline-btn:focus-visible {
+  .edit-undo-btn:focus-visible {
     outline: 2px solid var(--focus-ring);
     outline-offset: 1px;
   }
@@ -1157,26 +1147,6 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-  }
-
-  .stop-inline-btn {
-    flex: 0 0 auto;
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    padding: 2px 7px;
-    border: 1px solid var(--border-subtle);
-    border-radius: var(--radius-sm);
-    background: var(--bg-surface);
-    color: var(--text-secondary);
-    font: inherit;
-    font-size: 11px;
-    cursor: pointer;
-  }
-
-  .stop-inline-btn:hover {
-    color: var(--text-strong);
-    border-color: var(--border-medium);
   }
 
   .error-row {
