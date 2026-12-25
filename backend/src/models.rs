@@ -710,6 +710,69 @@ pub struct ActiveStreamSnapshot {
 // Projects (Local Repo Folders)
 // ============================================================================
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RunCommandSpec {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub label: String,
+    pub command: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd_rel: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+}
+
+pub fn sanitize_run_commands(raw: Vec<RunCommandSpec>) -> Vec<RunCommandSpec> {
+    let mut seen_ids = std::collections::HashSet::new();
+    let mut seen_keys = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for item in raw.into_iter().take(8) {
+        let command: String = item.command.trim().chars().take(512).collect();
+        if command.is_empty() {
+            continue;
+        }
+        let cwd_rel = item
+            .cwd_rel
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.chars().take(240).collect::<String>());
+        let dedup_key = (
+            command.clone(),
+            cwd_rel.as_deref().unwrap_or("").to_string(),
+        );
+        if !seen_keys.insert(dedup_key) {
+            continue;
+        }
+        let raw_label: String = item.label.trim().chars().take(120).collect();
+        let label = if raw_label.is_empty() {
+            command.chars().take(48).collect()
+        } else {
+            raw_label
+        };
+        let url = item
+            .url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| s.starts_with("http://") || s.starts_with("https://"))
+            .map(|s| s.chars().take(240).collect::<String>());
+        let mut id: String = item.id.trim().chars().take(64).collect();
+        if id.is_empty() || !seen_ids.insert(id.clone()) {
+            id = format!("run_{}", uuid::Uuid::new_v4().simple());
+            seen_ids.insert(id.clone());
+        }
+        out.push(RunCommandSpec {
+            id,
+            label,
+            command,
+            cwd_rel,
+            url,
+        });
+    }
+    out
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Project {
     pub id: String,
@@ -729,11 +792,13 @@ pub struct Project {
     pub linear_team_keys: Vec<String>,
     #[serde(default)]
     pub linear_project_ids: Vec<String>,
+    #[serde(default)]
+    pub run_commands: Vec<RunCommandSpec>,
     pub created_at: String,
     pub updated_at: String,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Default)]
 pub struct CreateProjectReq {
     pub name: String,
     #[serde(default)]
@@ -752,6 +817,8 @@ pub struct CreateProjectReq {
     pub linear_project_ids: Option<Vec<String>>,
     #[serde(default)]
     pub ticket_prefix: Option<String>,
+    #[serde(default)]
+    pub run_commands: Option<Vec<RunCommandSpec>>,
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
@@ -768,6 +835,7 @@ pub struct UpdateProjectReq {
     pub linear_project_ids: Option<Vec<String>>,
     #[serde(default)]
     pub ticket_prefix: Option<String>,
+    pub run_commands: Option<Vec<RunCommandSpec>>,
 }
 
 // ============================================================================

@@ -2187,6 +2187,7 @@ mod tests {
             compute_paused_at: None,
             error: None,
             suggested_actions: vec![],
+            run_targets: vec![],
             merge_queued: false,
             merge_queued_strategy: None,
             merge_in_progress: false,
@@ -2242,6 +2243,8 @@ mod tests {
                 auto_push_on_merge: None,
                 linear_team_keys: None,
                 linear_project_ids: None,
+                ticket_prefix: None,
+                run_commands: None,
             })
             .unwrap();
         state

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { untrack } from 'svelte';
+  import { untrack, type Snippet } from 'svelte';
   import { ArrowUpRight, Check, Film, GitCompare, ListChecks, Loader2, RotateCcw, Share2 } from 'lucide-svelte';
   import { api } from '../../api';
   import { reviewHunkCount } from '../../changeGuide';
@@ -33,6 +33,7 @@
     onOpenAllArtifacts?: () => void;
     onDiffLoaded?: (diff: GitDiffResponse) => void;
     onVisualStageChange?: (wide: boolean) => void;
+    leadingAction?: Snippet;
   }
 
   let {
@@ -50,7 +51,8 @@
     onExpand,
     onOpenAllArtifacts,
     onDiffLoaded,
-    onVisualStageChange
+    onVisualStageChange,
+    leadingAction
   }: Props = $props();
 
   let cachedDiff = $state<{ key: string; diff: GitDiffResponse } | null>(null);
@@ -155,7 +157,7 @@
     )
   );
   const hasAnyPill = $derived(
-    artifacts.length > 0 || showExplainerPill || (includeDiffAndGuide && Boolean(task))
+    Boolean(leadingAction) || artifacts.length > 0 || showExplainerPill || (includeDiffAndGuide && Boolean(task))
   );
 
   function openReviewGuide(taskId: string) {
@@ -178,6 +180,9 @@
 
 {#if hasAnyPill}
   <div class="artifact-pill-bar" role="group" aria-label="Open card artifacts full-screen">
+    {#if leadingAction}
+      {@render leadingAction()}
+    {/if}
     {#each artifacts as art (art.id)}
       {@const Icon = artifactDisplayIcon(art)}
       {@const scriptOk = orchestratorStore.artifactScriptExitCodes[art.id] === 0}

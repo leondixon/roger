@@ -598,6 +598,7 @@ mod tests {
             auto_push_on_merge: true,
             linear_team_keys: team_keys.into_iter().map(str::to_string).collect(),
             linear_project_ids: proj_ids.into_iter().map(str::to_string).collect(),
+            run_commands: Vec::new(),
             created_at: String::new(),
             updated_at: String::new(),
         }

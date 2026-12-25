@@ -57,6 +57,17 @@ pub struct CreateTerminalReq {
     pub rows: Option<u16>,
 }
 
+pub struct CommandSessionParams {
+    pub chat_id: Option<String>,
+    pub cwd: Option<String>,
+    pub command: String,
+    pub env: Vec<(String, String)>,
+    pub cols: Option<u16>,
+    pub rows: Option<u16>,
+    pub on_output: Option<Arc<dyn Fn(&[u8]) + Send + Sync>>,
+    pub on_exit: Option<Arc<dyn Fn(Option<i32>) + Send + Sync>>,
+}
+
 struct SessionInner {
     info: TerminalSessionInfo,
     scrollback: Vec<u8>,
@@ -383,6 +394,29 @@ fn spawn_pty_shell(
     }
     cmd.current_dir(cwd).env_remove(BACKEND_AUTH_TOKEN_ENV);
     spawn_pty_process(cmd, cols, rows, &format!("shell {shell}"))
+}
+
+fn spawn_pty_command(
+    cwd: &str,
+    command: &str,
+    env: &[(String, String)],
+    cols: u16,
+    rows: u16,
+) -> Result<(RawFd, RawFd, Child), String> {
+    let (shell, supports_login_flag) = posix_login_shell();
+    let mut cmd = Command::new(&shell);
+    if supports_login_flag {
+        cmd.arg("-l");
+    }
+    cmd.arg("-c")
+        .arg(command)
+        .current_dir(cwd)
+        .env_remove(BACKEND_AUTH_TOKEN_ENV)
+        .env_remove("ROGER_SESSION_TOKEN");
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    spawn_pty_process(cmd, cols, rows, &format!("command via {shell}"))
 }
 
 async fn read_marked_path(
@@ -777,6 +811,117 @@ impl TerminalManager {
         Ok(info)
     }
 
+    pub async fn create_command_session(
+        &self,
+        params: CommandSessionParams,
+    ) -> Result<TerminalSessionInfo, String> {
+        let resolved_cwd = resolve_cwd(params.cwd.as_deref());
+        let cols = params.cols.unwrap_or(DEFAULT_COLS).clamp(10, 500);
+        let rows = params.rows.unwrap_or(DEFAULT_ROWS).clamp(2, 200);
+        let command = params.command;
+
+        let (master_fd, read_fd, mut child) =
+            spawn_pty_command(&resolved_cwd, &command, &params.env, cols, rows)?;
+        let child_pid = child.id();
+        let write_file = unsafe { File::from_raw_fd(master_fd) };
+        let mut read_file = unsafe { File::from_raw_fd(read_fd) };
+
+        let id = Uuid::new_v4().to_string();
+        let info = TerminalSessionInfo {
+            id: id.clone(),
+            chat_id: params.chat_id,
+            cwd: resolved_cwd,
+            command: Some(command),
+            status: "running".to_string(),
+            exit_code: None,
+            created_at: Utc::now().to_rfc3339(),
+        };
+
+        let inner = Arc::new(StdMutex::new(SessionInner {
+            info: info.clone(),
+            scrollback: Vec::with_capacity(8192),
+            write_file: Some(write_file),
+            child_pid,
+            temp_script_path: None,
+        }));
+
+        {
+            let mut map = self.sessions.lock().await;
+            map.insert(id.clone(), inner.clone());
+        }
+
+        let reader_inner = inner.clone();
+        let reader_events = self.events.clone();
+        let reader_id = id.clone();
+        let on_output = params.on_output;
+        let on_exit = params.on_exit;
+        std::thread::Builder::new()
+            .name(format!("pty-cmd-{}", &reader_id[..8]))
+            .spawn(move || {
+                let mut buf = [0u8; 4096];
+                loop {
+                    match read_file.read(&mut buf) {
+                        Ok(0) => break,
+                        Ok(n) => {
+                            let chunk = &buf[..n];
+                            if let Ok(mut guard) = reader_inner.lock() {
+                                guard.scrollback.extend_from_slice(chunk);
+                                if guard.scrollback.len() > MAX_SCROLLBACK_BYTES {
+                                    let excess = guard.scrollback.len() - MAX_SCROLLBACK_BYTES;
+                                    guard.scrollback.drain(0..excess);
+                                }
+                            }
+                            let data_b64 = STANDARD.encode(chunk);
+                            reader_events.publish(ServerEvent::TerminalOutput {
+                                id: reader_id.clone(),
+                                data_b64,
+                            });
+                            if let Some(ref cb) = on_output {
+                                cb(chunk);
+                            }
+                        }
+                        Err(e) => {
+                            if e.kind() == std::io::ErrorKind::Interrupted {
+                                continue;
+                            }
+                            break;
+                        }
+                    }
+                }
+
+                let exit_code = child.wait().ok().map(|s| {
+                    s.code()
+                        .unwrap_or_else(|| s.signal().map(|sig| 128 + sig).unwrap_or(1))
+                });
+                if let Ok(mut guard) = reader_inner.lock() {
+                    if let Some(p) = guard.temp_script_path.take() {
+                        let _ = std::fs::remove_file(p);
+                    }
+                    guard.info.status = "exited".to_string();
+                    guard.info.exit_code = exit_code;
+                    guard.write_file = None;
+                }
+                reader_events.publish(ServerEvent::TerminalExit {
+                    id: reader_id,
+                    exit_code,
+                });
+                if let Some(cb) = on_exit {
+                    cb(exit_code);
+                }
+            })
+            .map_err(|e| format!("failed to spawn PTY command reader thread: {}", e))?;
+
+        Ok(info)
+    }
+
+    pub async fn session_pid(&self, id: &str) -> Option<u32> {
+        let session = {
+            let map = self.sessions.lock().await;
+            map.get(id).cloned()
+        }?;
+        session.lock().ok().map(|g| g.child_pid)
+    }
+
     pub async fn list_sessions(&self, chat_id: Option<&str>) -> Vec<TerminalSessionInfo> {
         let map = self.sessions.lock().await;
         let mut out: Vec<TerminalSessionInfo> = map
@@ -847,6 +992,77 @@ impl TerminalManager {
             set_pty_size(file.as_raw_fd(), cols.clamp(10, 500), rows.clamp(2, 200))?;
         }
         Ok(())
+    }
+
+    pub async fn terminate_session_tree(&self, id: &str) -> bool {
+        let session = {
+            let mut map = self.sessions.lock().await;
+            map.remove(id)
+        };
+        let Some(session) = session else {
+            return false;
+        };
+        let (pid, was_running, temp_to_remove) = if let Ok(mut guard) = session.lock() {
+            let pid = guard.child_pid as libc::pid_t;
+            let was_running = guard.info.status == "running";
+            guard.write_file = None;
+            (pid, was_running, guard.temp_script_path.take())
+        } else {
+            (0, false, None)
+        };
+
+        if pid > 0 && was_running {
+            let snapshot =
+                crate::runtime::process_tree::snapshot_descendants(&[pid as u32]).await;
+            unsafe {
+                libc::kill(-pid, libc::SIGINT);
+            }
+            let int_deadline = tokio::time::Instant::now() + Duration::from_millis(250);
+            while tokio::time::Instant::now() < int_deadline {
+                let exited = session
+                    .lock()
+                    .ok()
+                    .is_some_and(|g| g.info.status != "running");
+                let group_gone = unsafe { libc::kill(-pid, 0) != 0 };
+                if exited && group_gone {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+
+            let group_alive = unsafe { libc::kill(-pid, 0) == 0 };
+            if group_alive {
+                unsafe {
+                    libc::kill(-pid, libc::SIGTERM);
+                    libc::kill(pid, libc::SIGTERM);
+                }
+                let term_deadline = tokio::time::Instant::now() + Duration::from_millis(1750);
+                while tokio::time::Instant::now() < term_deadline {
+                    let exited = session
+                        .lock()
+                        .ok()
+                        .is_some_and(|g| g.info.status != "running");
+                    let group_gone = unsafe { libc::kill(-pid, 0) != 0 };
+                    if exited && group_gone {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            }
+
+            if unsafe { libc::kill(-pid, 0) == 0 } {
+                unsafe {
+                    libc::kill(-pid, libc::SIGKILL);
+                    libc::kill(pid, libc::SIGKILL);
+                }
+            }
+            snapshot.terminate().await;
+        }
+
+        if let Some(p) = temp_to_remove {
+            let _ = std::fs::remove_file(p);
+        }
+        true
     }
 
     pub async fn delete_session(&self, id: &str) -> bool {

@@ -1,4 +1,5 @@
 import { api } from '../api';
+import { terminalStore } from './terminal.svelte';
 import { isEditableElement } from '../clipboardPaste';
 import { statusRefStore } from './statusRefs.svelte';
 import { stripStatusRefs } from '../markdownInline';
@@ -87,7 +88,12 @@ import type {
   PermissionRequestEvent,
   PlanExplainerStatusState,
   ProjectRepoIndex,
+  ResolvedRunTarget,
   SetTaskAutonomyResponse,
+  StartTaskTestRunRequest,
+  StartTaskTestRunResponse,
+  TaskRunTargetsResponse,
+  TaskTestRun,
   ToolCallRecord,
   UpdateOrchArtifactInput,
   UpdateOrchArtifactResponse
@@ -121,6 +127,7 @@ export type OrchestratorInspectorTarget =
   | { kind: 'guide'; taskId: string }
   | { kind: 'impact'; taskId: string }
   | { kind: 'activity'; taskId: string }
+  | { kind: 'run'; taskId: string }
   | OrchestratorFileTarget
   | null;
 
@@ -340,6 +347,10 @@ class OrchestratorStore {
   refiningProjectIds = $state<Record<string, boolean>>({});
   taskModifiedFiles = $state<Record<string, string[]>>({});
   taskAddedFiles = $state<Record<string, string[]>>({});
+  taskTestRuns = $state<Record<string, TaskTestRun>>({});
+  taskRunTargets = $state<
+    Record<string, { key: string; cwd: string | null; targets: ResolvedRunTarget[] }>
+  >({});
   /** Ephemeral last exit code per `.sh` artifact ID so chips reflect clean runs back on cards. */
   artifactScriptExitCodes = $state<Record<string, number>>({});
   routingFeedback = $state<OrchRoutingFeedback[]>([]);
@@ -409,6 +420,7 @@ class OrchestratorStore {
   private repoIndexProjectSet: string | null = null;
   private recentDetailIds: string[] = [];
   private planTextRequests = new Set<string>();
+  private runTargetsRequests = new Map<string, Promise<TaskRunTargetsResponse | null>>();
   private activitySummaryRequests = new Map<
     string,
     { token: symbol; promise: Promise<OrchActivitySummary | null> }
@@ -932,6 +944,9 @@ class OrchestratorStore {
       this.activitySummaryLoading = {};
       this.activitySummaryErrors = {};
       this.activitySummaryRequests.clear();
+      this.taskTestRuns = {};
+      this.taskRunTargets = {};
+      this.runTargetsRequests.clear();
       this.decisionArtifactIds = {};
       this.explainerStatusByDecision = {};
       this.loadedPlanText = {};
@@ -1689,13 +1704,15 @@ class OrchestratorStore {
     this.modalTarget = target;
   }
 
-  openModalTask(taskId: string, mode: 'diff' | 'guide' | 'impact' | 'activity') {
+  openModalTask(taskId: string, mode: 'diff' | 'guide' | 'impact' | 'activity' | 'run') {
     this.selectedTaskId = taskId;
     this.artifactsListOpen = false;
     this.modalTarget = { kind: mode, taskId };
     if (mode === 'activity') {
       void this.loadTaskActivitySummary(taskId);
       void this.loadTaskDetail(taskId);
+    } else if (mode === 'run') {
+      void this.loadTaskTestRun(taskId);
     } else if (mode === 'impact' && !this.repoIndexesLoaded && !this.repoIndexesLoading) {
       void this.loadRepoIndexes();
     }
@@ -1793,6 +1810,10 @@ class OrchestratorStore {
     const { [id]: _sumErr, ...restSumErr } = this.activitySummaryErrors;
     this.activitySummaryErrors = restSumErr;
     this.activitySummaryRequests.delete(id);
+    const { [id]: _run, ...restRuns } = this.taskTestRuns;
+    this.taskTestRuns = restRuns;
+    const { [id]: _targets, ...restTargets } = this.taskRunTargets;
+    this.taskRunTargets = restTargets;
 
     if (removedDecisionIds.size > 0) {
       const nextMap: Record<string, string[]> = {};
@@ -1852,12 +1873,107 @@ class OrchestratorStore {
     return updated;
   }
 
-  openTaskInspector(taskId: string, mode: 'diff' | 'guide' | 'impact' | 'activity') {
+  async loadTaskRunTargets(
+    taskId: string,
+    cacheKey: string,
+    force = false
+  ): Promise<TaskRunTargetsResponse | null> {
+    if (!force && this.taskRunTargets[taskId]?.key === cacheKey) {
+      return {
+        task_id: taskId,
+        cwd: this.taskRunTargets[taskId].cwd,
+        targets: this.taskRunTargets[taskId].targets,
+        active_run: this.taskTestRuns[taskId] ?? null
+      };
+    }
+    const reqKey = `${taskId}:${cacheKey}`;
+    if (!force) {
+      const existing = this.runTargetsRequests.get(reqKey);
+      if (existing) return existing;
+    }
+    const req = (async (): Promise<TaskRunTargetsResponse | null> => {
+      try {
+        const res = await api.getOrchestratorTaskRunTargets(taskId);
+        this.taskRunTargets = {
+          ...this.taskRunTargets,
+          [taskId]: {
+            key: cacheKey,
+            cwd: res.cwd,
+            targets: res.targets ?? []
+          }
+        };
+        if (res.active_run) {
+          this.taskTestRuns = { ...this.taskTestRuns, [taskId]: res.active_run };
+        } else if (taskId in this.taskTestRuns) {
+          const { [taskId]: _removed, ...rest } = this.taskTestRuns;
+          this.taskTestRuns = rest;
+        }
+        return res;
+      } catch {
+        return null;
+      }
+    })();
+    this.runTargetsRequests.set(reqKey, req);
+    void req.finally(() => {
+      if (this.runTargetsRequests.get(reqKey) === req) {
+        this.runTargetsRequests.delete(reqKey);
+      }
+    });
+    return req;
+  }
+
+  async loadTaskTestRun(taskId: string): Promise<TaskTestRun | null> {
+    try {
+      const res = await api.getOrchestratorTaskTestRun(taskId);
+      if (res.run) {
+        this.taskTestRuns = { ...this.taskTestRuns, [taskId]: res.run };
+      } else if (taskId in this.taskTestRuns) {
+        const { [taskId]: _removed, ...rest } = this.taskTestRuns;
+        this.taskTestRuns = rest;
+      }
+      return res.run;
+    } catch {
+      return null;
+    }
+  }
+
+  async startTaskTestRun(
+    taskId: string,
+    body: StartTaskTestRunRequest
+  ): Promise<StartTaskTestRunResponse> {
+    const res = await api.startOrchestratorTaskTestRun(taskId, body);
+    terminalStore.registerSession(res.session);
+    this.taskTestRuns = { ...this.taskTestRuns, [taskId]: res.run };
+    if (res.saved_project) {
+      const { [taskId]: _old, ...restTargets } = this.taskRunTargets;
+      this.taskRunTargets = restTargets;
+      void this.loadTaskRunTargets(taskId, `saved:${res.saved_project.updated_at}`, true);
+    }
+    return res;
+  }
+
+  async stopTaskTestRun(taskId: string, runId?: string): Promise<void> {
+    await api.stopOrchestratorTaskTestRun(taskId, runId);
+    const { [taskId]: _removed, ...rest } = this.taskTestRuns;
+    this.taskTestRuns = rest;
+  }
+
+  dismissTaskTestRun(taskId: string) {
+    const existing = this.taskTestRuns[taskId];
+    if (!existing) return;
+    const { [taskId]: _removed, ...rest } = this.taskTestRuns;
+    this.taskTestRuns = rest;
+    void api.stopOrchestratorTaskTestRun(taskId, existing.id).catch(() => {});
+  }
+
+  openTaskInspector(taskId: string, mode: 'diff' | 'guide' | 'impact' | 'activity' | 'run') {
     this.selectedTaskId = taskId;
     this.modalTarget = { kind: mode, taskId };
     if (mode === 'activity') {
       void this.loadTaskActivitySummary(taskId);
       void this.loadTaskDetail(taskId);
+    } else if (mode === 'run') {
+      void this.loadTaskTestRun(taskId);
     } else if (mode === 'impact' && !this.repoIndexesLoaded && !this.repoIndexesLoading) {
       void this.loadRepoIndexes();
     }
@@ -2816,6 +2932,10 @@ class OrchestratorStore {
         }
         const { [ev.task_id]: _done, ...rest } = this.liveActivity;
         this.liveActivity = rest;
+        if (ev.task_id in this.taskTestRuns) {
+          const { [ev.task_id]: _run, ...restRuns } = this.taskTestRuns;
+          this.taskTestRuns = restRuns;
+        }
         break;
       }
       case 'decision_requested': {
@@ -2948,6 +3068,15 @@ class OrchestratorStore {
           ...this.activitySummaryErrors,
           [taskId]: null
         };
+        break;
+      }
+      case 'task_test_run_updated': {
+        if (ev.run) {
+          this.taskTestRuns = { ...this.taskTestRuns, [ev.task_id]: ev.run };
+        } else if (ev.task_id in this.taskTestRuns) {
+          const { [ev.task_id]: _removed, ...rest } = this.taskTestRuns;
+          this.taskTestRuns = rest;
+        }
         break;
       }
       case 'task_merge_completed': {

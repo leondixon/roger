@@ -965,6 +965,7 @@ async fn test_mcp_orchestrator_and_task_worker_scopes_and_lifecycle() {
             linear_team_keys: None,
             linear_project_ids: None,
             ticket_prefix: None,
+            run_commands: None,
         })
         .unwrap();
 

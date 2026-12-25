@@ -233,6 +233,7 @@ async fn fixture(setup: Setup) -> Fixture {
                 linear_team_keys: None,
                 linear_project_ids: None,
                 ticket_prefix: None,
+                run_commands: None,
             })
             .unwrap();
     }

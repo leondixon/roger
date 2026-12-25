@@ -9,6 +9,7 @@ pub mod workspace;
 pub mod ws;
 
 use crate::coordination::auto_fix::{self, AutoFix};
+use crate::coordination::orchestrator::test_runner::TaskTestRunner;
 use crate::coordination::orchestrator::OrchestratorCoordinator;
 use crate::coordination::sandbox::{self, SandboxManager};
 use crate::db::Database;
@@ -74,6 +75,7 @@ pub struct AppState {
     pub approval_gate: ApprovalGate,
     pub terminals: TerminalManager,
     pub orchestrator: OrchestratorCoordinator,
+    pub test_runner: TaskTestRunner,
     pub auto_fix: AutoFix,
     pub sandboxes: SandboxManager,
     pub compute: Arc<crate::runtime::compute_monitor::ComputeMonitor>,
@@ -113,6 +115,7 @@ impl AppState {
         let terminals = TerminalManager::new(events.clone());
         let agent_updates = AgentUpdateService::new();
         let orchestrator = OrchestratorCoordinator::new();
+        let test_runner = TaskTestRunner::default();
         Self {
             db,
             active_streams: Arc::new(Mutex::new(HashMap::new())),
@@ -129,6 +132,7 @@ impl AppState {
             approval_gate,
             terminals,
             orchestrator,
+            test_runner,
             auto_fix: AutoFix::default(),
             sandboxes: SandboxManager::new(),
             compute: Arc::new(crate::runtime::compute_monitor::ComputeMonitor::new()),

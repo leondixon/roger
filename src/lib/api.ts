@@ -86,9 +86,14 @@ import type {
   OrchestratorResetResponse,
   OrchestratorSnapshotResponse,
   RunArtifactTerminalResponse,
+  RunCommandSpec,
   Sandbox,
   SandboxListResponse,
   SetTaskAutonomyResponse,
+  StartTaskTestRunRequest,
+  StartTaskTestRunResponse,
+  TaskRunTargetsResponse,
+  TaskTestRun,
   WorkspaceTrust,
   SlackThread,
   SlackThreadMessage
@@ -658,6 +663,7 @@ export const api = {
     default_use_worktree?: boolean;
     auto_push_on_merge?: boolean;
     linear_team_keys?: string[];
+    run_commands?: RunCommandSpec[];
   }) => req<Project>('/api/projects', { method: 'POST', body: JSON.stringify(body) }),
   updateProject: (
     id: string,
@@ -671,6 +677,7 @@ export const api = {
       default_use_worktree?: boolean;
       auto_push_on_merge?: boolean;
       linear_team_keys?: string[];
+      run_commands?: RunCommandSpec[];
     }
   ) => req<Project>(`/api/projects/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
   deleteProject: (id: string) =>
@@ -1515,5 +1522,25 @@ export const api = {
   startQueuedTaskNow: (taskId: string) =>
     req<OrchTask>(`/api/orchestrator/tasks/${encodeURIComponent(taskId)}/start-now`, {
       method: 'POST'
-    })
+    }),
+  getOrchestratorTaskRunTargets: (taskId: string) =>
+    req<TaskRunTargetsResponse>(
+      `/api/orchestrator/tasks/${encodeURIComponent(taskId)}/run-targets`
+    ),
+  getOrchestratorTaskTestRun: (taskId: string) =>
+    req<{ run: TaskTestRun | null }>(
+      `/api/orchestrator/tasks/${encodeURIComponent(taskId)}/run-test`
+    ),
+  startOrchestratorTaskTestRun: (taskId: string, body: StartTaskTestRunRequest = {}) =>
+    req<StartTaskTestRunResponse>(
+      `/api/orchestrator/tasks/${encodeURIComponent(taskId)}/run-test`,
+      { method: 'POST', body: JSON.stringify(body) }
+    ),
+  stopOrchestratorTaskTestRun: (taskId: string, runId?: string) =>
+    req<{ stopped: boolean }>(
+      runId
+        ? `/api/orchestrator/tasks/${encodeURIComponent(taskId)}/run-test/${encodeURIComponent(runId)}`
+        : `/api/orchestrator/tasks/${encodeURIComponent(taskId)}/run-test`,
+      { method: 'DELETE' }
+    )
 };

@@ -130,6 +130,8 @@ pub struct OrchTask {
     #[serde(default)]
     pub suggested_actions: Vec<OrchSuggestedAction>,
     #[serde(default)]
+    pub run_targets: Vec<crate::models::RunCommandSpec>,
+    #[serde(default)]
     pub merge_queued: bool,
     #[serde(default)]
     pub merge_queued_strategy: Option<String>,
@@ -682,6 +684,86 @@ pub struct OrchActivitySummary {
     pub updated_at: String,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum RunTargetSource {
+    Worker,
+    Project,
+    Detected,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ResolvedRunTarget {
+    pub id: String,
+    pub label: String,
+    pub command: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd_rel: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    pub source: RunTargetSource,
+    pub trusted: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TaskTestRun {
+    pub id: String,
+    pub task_id: String,
+    pub terminal_id: String,
+    pub target_id: String,
+    pub label: String,
+    pub command: String,
+    pub cwd: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd_rel: Option<String>,
+    pub source: RunTargetSource,
+    pub status: String,
+    pub exit_code: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detected_url: Option<String>,
+    pub started_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exited_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TaskRunTargetsResponse {
+    pub task_id: String,
+    pub cwd: Option<String>,
+    pub targets: Vec<ResolvedRunTarget>,
+    pub active_run: Option<TaskTestRun>,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+pub struct StartTaskTestRunReq {
+    #[serde(default)]
+    pub target_id: Option<String>,
+    #[serde(default)]
+    pub command: Option<String>,
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub cwd_rel: Option<String>,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub source: Option<RunTargetSource>,
+    #[serde(default)]
+    pub remember_for_project: bool,
+    #[serde(default)]
+    pub cols: Option<u16>,
+    #[serde(default)]
+    pub rows: Option<u16>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StartTaskTestRunResponse {
+    pub run: TaskTestRun,
+    pub session: crate::workspace::terminal::TerminalSessionInfo,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saved_project: Option<crate::models::Project>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum OrchEvent {
@@ -815,6 +897,10 @@ pub enum OrchEvent {
     WakeupStatus {
         text: String,
     },
+    TaskTestRunUpdated {
+        task_id: String,
+        run: Option<TaskTestRun>,
+    },
 }
 
 impl OrchEvent {
@@ -847,6 +933,7 @@ impl OrchEvent {
             Self::PlanExplainerStatus { .. } => "plan_explainer_status",
             Self::McpSetupUpdated { .. } => "mcp_setup_updated",
             Self::WakeupStatus { .. } => "wakeup_status",
+            Self::TaskTestRunUpdated { .. } => "task_test_run_updated",
         }
     }
 
@@ -866,7 +953,8 @@ impl OrchEvent {
             | Self::TaskMergeCompleted { task_id, .. }
             | Self::TaskMergeBlocked { task_id, .. }
             | Self::PlanReplyProgress { task_id, .. }
-            | Self::PlanExplainerStatus { task_id, .. } => Some(task_id.as_str()),
+            | Self::PlanExplainerStatus { task_id, .. }
+            | Self::TaskTestRunUpdated { task_id, .. } => Some(task_id.as_str()),
             Self::PlanReplyUpdated { reply } => Some(reply.task_id.as_str()),
             Self::PlanSideChatUpdated { side_chat } => Some(side_chat.task_id.as_str()),
             Self::ArtifactSideChatUpdated { side_chat } => Some(side_chat.task_id.as_str()),
@@ -892,6 +980,7 @@ impl OrchEvent {
                 | Self::PlanExplainerStatus { .. }
                 | Self::McpSetupUpdated { .. }
                 | Self::WakeupStatus { .. }
+                | Self::TaskTestRunUpdated { .. }
         )
     }
 

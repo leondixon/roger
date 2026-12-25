@@ -73,8 +73,16 @@
     MergeStrategy,
     OrchArtifact,
     OrchTask,
-    RepoDomainNode
+    Project,
+    RepoDomainNode,
+    ResolvedRunTarget
   } from '../../types';
+  import {
+    buildTaskRunCacheKey,
+    isTaskRunEligible,
+    needsRunConfirmation,
+    shouldShowRunStripBelowBar
+  } from '../../taskRunHelpers';
   import { Badge, Banner, Button, ConfirmBar, Spinner } from '../ui';
   import { writeClipboard } from '../message/clipboard';
   import MessageMarkdown from '../message/MessageMarkdown.svelte';
@@ -83,6 +91,7 @@
   import InlineArtifactStage from './InlineArtifactStage.svelte';
   import LinearRelationsStrip from './LinearRelationsStrip.svelte';
   import OrchestratorFollowupInput from './OrchestratorFollowupInput.svelte';
+  import TaskRunStrip from './TaskRunStrip.svelte';
   import UnblockedStrip from './UnblockedStrip.svelte';
   import { provideFileThread } from './fileThread';
 
@@ -153,6 +162,9 @@
   let approveAfterCheck = $state(false);
   let confirmingClose = $state(false);
   let fixingManually = $state(false);
+  let runConfirmTarget = $state<ResolvedRunTarget | null>(null);
+  let runStarting = $state(false);
+  let runStartError = $state<string | null>(null);
   let recoveryActionsEl = $state<HTMLElement | null>(null);
   let followupInputRef = $state<ReturnType<typeof OrchestratorFollowupInput> | undefined>();
   const hold = new HoldRequest(
@@ -189,6 +201,9 @@
       approveAfterCheck = false;
       confirmingClose = false;
       fixingManually = false;
+      runConfirmTarget = null;
+      runStarting = false;
+      runStartError = null;
     });
   });
 
@@ -375,6 +390,134 @@
   const canAskFollowup = $derived(!busy && !followupUploading && hasInputContent);
 
   const hasStage = $derived(curated.visible.length > 0 || showRepoDiffPills);
+  const cachedRunTargets = $derived(orchestratorStore.taskRunTargets[task.id] ?? null);
+  const runTargets = $derived(cachedRunTargets?.targets ?? []);
+  const activeRun = $derived(orchestratorStore.taskTestRuns[task.id] ?? null);
+  const runEligible = $derived(
+    isTaskRunEligible({
+      hasRepo,
+      isPushFailedCard,
+      isUntrackedCard,
+      isReadOnlyCard,
+      runTargetCount: Math.max(runTargets.length, task.run_targets?.length ?? 0)
+    })
+  );
+  const runTargetsCacheKey = $derived(
+    runEligible ? buildTaskRunCacheKey(task, project?.updated_at) : null
+  );
+  const showInlineRunPill = $derived(
+    hasStage &&
+      runEligible &&
+      runTargets.length > 0 &&
+      !runConfirmTarget &&
+      !runStarting &&
+      !activeRun &&
+      !runStartError
+  );
+  const showRunStripBelow = $derived(
+    runEligible &&
+      shouldShowRunStripBelowBar({
+        confirming: Boolean(runConfirmTarget),
+        starting: runStarting,
+        hasActiveRun: Boolean(activeRun),
+        hasStartError: Boolean(runStartError),
+        hasOtherPills: hasStage,
+        hasTargets: runTargets.length > 0
+      })
+  );
+
+  $effect(() => {
+    const cacheKey = runTargetsCacheKey;
+    const taskId = runEligible ? task.id : null;
+    if (!taskId || !cacheKey) return;
+    untrack(() => {
+      void orchestratorStore.loadTaskRunTargets(taskId, cacheKey);
+    });
+  });
+
+  function applySavedProject(saved: Project) {
+    const exists = store.projects.some((p) => p.id === saved.id);
+    store.projects = exists
+      ? store.projects.map((p) => (p.id === saved.id ? saved : p))
+      : [...store.projects, saved].sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  async function executeStartRun(opts: {
+    target: ResolvedRunTarget;
+    command: string;
+    remember: boolean;
+  }) {
+    if (runStarting) return;
+    const targetTask = task;
+    runStarting = true;
+    runStartError = null;
+    try {
+      const res = await orchestratorStore.startTaskTestRun(targetTask.id, {
+        target_id: opts.target.id,
+        command: opts.command,
+        label: opts.target.label,
+        cwd_rel: opts.target.cwd_rel,
+        url: opts.target.url,
+        source: opts.target.source,
+        remember_for_project: opts.remember
+      });
+      if (lastTaskId === targetTask.id) runConfirmTarget = null;
+      if (res.saved_project) applySavedProject(res.saved_project);
+    } catch (e: unknown) {
+      if (lastTaskId === targetTask.id) {
+        runStartError = e instanceof Error ? e.message : 'Failed to start run command';
+      }
+    } finally {
+      if (lastTaskId === targetTask.id) runStarting = false;
+    }
+  }
+
+  function handleTriggerRunTarget(target: ResolvedRunTarget) {
+    runStartError = null;
+    if (needsRunConfirmation(target)) {
+      runConfirmTarget = target;
+      return;
+    }
+    void executeStartRun({ target, command: target.command, remember: false });
+  }
+
+  async function handleRestartRun() {
+    if (!activeRun || runStarting) return;
+    const targetTask = task;
+    runStarting = true;
+    runStartError = null;
+    try {
+      const res = await orchestratorStore.startTaskTestRun(targetTask.id, {
+        target_id: activeRun.target_id,
+        command: activeRun.command,
+        label: activeRun.label,
+        cwd_rel: activeRun.cwd_rel,
+        url: activeRun.detected_url,
+        source: activeRun.source
+      });
+      if (res.saved_project) applySavedProject(res.saved_project);
+    } catch (e: unknown) {
+      if (lastTaskId === targetTask.id) {
+        runStartError = e instanceof Error ? e.message : 'Failed to restart run command';
+      }
+    } finally {
+      if (lastTaskId === targetTask.id) runStarting = false;
+    }
+  }
+
+  async function handleStopRun() {
+    if (!activeRun) return;
+    try {
+      await orchestratorStore.stopTaskTestRun(task.id, activeRun.id);
+    } catch (e: unknown) {
+      store.showErrorToast(e instanceof Error ? e.message : 'Failed to stop test run');
+    }
+  }
+
+  function handleOpenRunLogs() {
+    onExpandArtifact?.({ kind: 'run', taskId: task.id });
+  }
+
   const soleArtifact = $derived(curated.visible.length === 1 ? curated.visible[0] : null);
   const outcome = $derived(formatReviewOutcome(task.latest_summary, task.goal));
   const recommendReviewGuide = $derived(shouldRecommendReviewGuide(diffStats));
@@ -1052,6 +1195,48 @@
         onExpand={onExpandArtifact}
         onOpenAllArtifacts={onOpenAllArtifacts ? () => onOpenAllArtifacts?.(task.id) : undefined}
         onVisualStageChange={(wide) => (isWide = wide)}
+      >
+        {#snippet leadingAction()}
+          {#if showInlineRunPill}
+            <TaskRunStrip
+              variant="pill"
+              {task}
+              targets={runTargets}
+              {activeRun}
+              starting={runStarting}
+              startError={runStartError}
+              confirmTarget={runConfirmTarget}
+              onTriggerTarget={handleTriggerRunTarget}
+              onConfirmRun={(opts) => void executeStartRun(opts)}
+              onCancelConfirm={() => (runConfirmTarget = null)}
+              onOpenLogs={handleOpenRunLogs}
+              onRestart={() => void handleRestartRun()}
+              onStop={() => void handleStopRun()}
+              onDismiss={() => orchestratorStore.dismissTaskTestRun(task.id)}
+              onDismissError={() => (runStartError = null)}
+            />
+          {/if}
+        {/snippet}
+      </InlineArtifactStage>
+    {/if}
+
+    {#if showRunStripBelow}
+      <TaskRunStrip
+        variant="strip"
+        {task}
+        targets={runTargets}
+        {activeRun}
+        starting={runStarting}
+        startError={runStartError}
+        confirmTarget={runConfirmTarget}
+        onTriggerTarget={handleTriggerRunTarget}
+        onConfirmRun={(opts) => void executeStartRun(opts)}
+        onCancelConfirm={() => (runConfirmTarget = null)}
+        onOpenLogs={handleOpenRunLogs}
+        onRestart={() => void handleRestartRun()}
+        onStop={() => void handleStopRun()}
+        onDismiss={() => orchestratorStore.dismissTaskTestRun(task.id)}
+        onDismissError={() => (runStartError = null)}
       />
     {/if}
 
