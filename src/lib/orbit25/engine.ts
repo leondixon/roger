@@ -469,7 +469,7 @@ export class OrbitEngine {
     planet.dim = approach(planet.dim, this.dimOf(planet, isHot), settle);
     planet.activity = approach(planet.activity, min(1, working * 0.5), min(1, dt * 3));
     planet.hot = approach(planet.hot, isHot ? 1 : 0, min(1, dt * 7));
-    if (!this.isStill) planet.spin += dt * this.flow * 1.5;
+    if (!this.isStill) planet.spin += dt * this.flow * 0.2;
 
     const angle = this.orbitAngle(planet.angle);
     const across = cos(angle) * planet.ring;
@@ -525,7 +525,7 @@ export class OrbitEngine {
   }
 
   private orbitAngle(angle: number): number {
-    return angle + this.time * 0.02 + this.turn;
+    return angle + this.time * 0.0025 + this.turn;
   }
 
   private hostOf(bot: BotBody): { at: Point; radius: number; angle: number; topGear: number; gap: number; dim: number } {
@@ -568,7 +568,7 @@ export class OrbitEngine {
 
   private lapAngle(bot: BotBody): number {
     const offset = bot.lapOffset ?? 0;
-    return this.isStill ? offset : this.time * 0.55 + this.hostOf(bot).angle * 2 + offset;
+    return this.isStill ? offset : this.time * 0.07 + this.hostOf(bot).angle * 2 + offset;
   }
 
   private targetOf(bot: BotBody, slot: number): Point {
@@ -580,7 +580,7 @@ export class OrbitEngine {
       case 'orbit':
         return this.lapPoint(bot, slot, this.lapAngle(bot));
       case 'park': {
-        const bob = this.isStill ? 0 : sin(time * 1.4 + bot.phase) * 1.2 * u;
+        const bob = this.isStill ? 0 : sin(time * 0.22 + bot.phase) * 1.2 * u;
         // why: 0, +1, -1, +2 … keeps a queue of waiting bots centred over the planet.
         const side = (slot % 2 ? 1 : -1) * ceil(slot / 2);
         return {
@@ -946,7 +946,7 @@ export class OrbitEngine {
     if (!scenery) return;
     const alpha = view.focusedPlanetId ? 0.4 : 0.85;
     for (const rock of this.rocks) {
-      const angle = rock.angle + this.time * 0.012 + this.turn;
+      const angle = rock.angle + this.time * 0.0015 + this.turn;
       const near = sin(angle) * rock.ring;
       add(near, () =>
         this.stamp(
@@ -991,7 +991,7 @@ export class OrbitEngine {
     const isBlinking = !this.isStill && sin(this.time * 1.7 + bot.phase * 3) > 0.985;
     const isWaiting = plan.pose === 'park';
     const isHopping = !this.isStill && plan.pose !== 'orbit' && !isWaiting && plan.mood === 'awake';
-    const hop = isHopping ? round(sin(this.time * 3 + bot.phase) * 0.6) * pixel * 0.5 : 0;
+    const hop = isHopping ? round(sin(this.time * 0.45 + bot.phase) * 0.6) * pixel * 0.5 : 0;
     const image = this.botSprite(identity, look.colorMood, plan.mood === 'asleep' || isBlinking, look.calm);
     add(at.depth, () => {
       if (isSettled && plan.pose === 'stand') {
@@ -1042,7 +1042,7 @@ export class OrbitEngine {
     const { at } = bot;
     const image = this.sprite(`sign:${sign}`, () => paintSign(sign));
     if (!this.view.focusedPlanetId && !this.view.isQuiet && !this.isStill) {
-      const wave = (this.time * 0.25 + bot.phase) % 1;
+      const wave = (this.time * 0.05 + bot.phase) % 1;
       this.pixelCircle(
         at.x,
         at.y,
@@ -1052,7 +1052,7 @@ export class OrbitEngine {
       );
     }
     if (sign === 'review') {
-      const flutter = this.isStill ? 0 : round(sin(this.time * 2) * 0.7) * pixel * 0.35;
+      const flutter = this.isStill ? 0 : round(sin(this.time * 0.35) * 0.7) * pixel * 0.35;
       this.stamp(image, at.x + 11 * pixel, at.y - 6 * pixel + flutter, pixel * 0.82, signAlpha);
       return;
     }
@@ -1061,7 +1061,7 @@ export class OrbitEngine {
 
   private paintRogerSprite(): void {
     const { centerX, centerY, unit } = this.stage;
-    const bob = this.isStill ? 0 : round(sin(this.time * 1.1) * 1.2);
+    const bob = this.isStill ? 0 : round(sin(this.time * 0.2) * 1.2);
     const eyesClosed = !this.isStill && sin(this.time * 0.9) > 0.992;
     const roger = this.sprite(`roger:${eyesClosed}`, () => paintRoger(eyesClosed));
     this.stamp(roger, centerX, centerY + bob, ROGER_PIXEL * unit * (1 + this.flare * 0.06));
