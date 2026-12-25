@@ -2,7 +2,7 @@
   import { GitBranch, Layers } from 'lucide-svelte';
   import { formatCompactTaskModelLabel, formatTaskModelLabel } from '../../models';
   import { shouldShowCardHeaderTitle } from '../../orchestratorCardDeck';
-  import { assignedIssueKey } from '../../orchestratorAssignments';
+  import { assignedIssueKey, internalTicketId } from '../../orchestratorAssignments';
   import { withStandingInNote } from '../../providerLimits';
   import { requestOriginLabel } from '../../requestOrigin';
   import { store } from '../../stores/app.svelte';
@@ -41,6 +41,7 @@
   }: Props = $props();
 
   const issueKey = $derived(assignedIssueKey(task));
+  const internalId = $derived(internalTicketId(task, store.projectPrefixById));
   const projectName = $derived(
     task?.project_id ? (store.projects.find((p) => p.id === task.project_id)?.name ?? null) : null
   );
@@ -75,6 +76,9 @@
       {#if issueKey}
         <span class="meta-sep" aria-hidden="true">·</span>
         <span class="meta-item issue-key" title={`This thread is assigned ${issueKey}`}><IssueLinkedText text={issueKey} /></span>
+      {:else if internalId}
+        <span class="meta-sep" aria-hidden="true">·</span>
+        <span class="meta-item internal-ticket-key" title="Internal ticket">{internalId}</span>
       {/if}
       {#if projectName}
         <span class="meta-sep" aria-hidden="true">·</span>
@@ -208,6 +212,14 @@
   .meta-item.issue-key {
     color: var(--text-primary);
     font-weight: 600;
+  }
+
+  .meta-item.internal-ticket-key {
+    color: var(--text-muted);
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
   }
 
   .meta-item.mono {

@@ -649,6 +649,7 @@ export const api = {
   listProjects: () => req<Project[]>('/api/projects'),
   createProject: (body: {
     name: string;
+    ticket_prefix?: string;
     description?: string;
     path?: string | null;
     color?: string;
@@ -660,6 +661,7 @@ export const api = {
     id: string,
     body: {
       name?: string;
+      ticket_prefix?: string;
       description?: string;
       path?: string;
       color?: string;

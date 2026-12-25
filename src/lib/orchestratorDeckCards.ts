@@ -68,17 +68,23 @@ export function deckCardThread(card: OrchDeckCard): OrchTask | null {
   return ('ask' in card && card.ask?.parent) || card.task;
 }
 
-export function deckCardTabText(card: OrchDeckCard): string {
-  return threadTicketId(deckCardThread(card)) ?? deckCardLabel(card);
+export function deckCardTabText(
+  card: OrchDeckCard,
+  prefixByProjectId?: ReadonlyMap<string, string>
+): string {
+  return threadTicketId(deckCardThread(card), prefixByProjectId) ?? deckCardLabel(card);
 }
 
-export function deckCardTooltip(card: OrchDeckCard): string {
+export function deckCardTooltip(
+  card: OrchDeckCard,
+  prefixByProjectId?: ReadonlyMap<string, string>
+): string {
   const thread = deckCardThread(card);
   if (!thread) return deckCardTitle(card);
   const subthread = 'ask' in card && card.ask ? card.task?.title : null;
   return [
-    `${threadLabel(thread)} — ${deckCardLabel(card)}`,
-    secondaryTicketId(thread),
+    `${threadLabel(thread, prefixByProjectId)} — ${deckCardLabel(card)}`,
+    secondaryTicketId(thread, prefixByProjectId),
     subthread ? `from ${subthread}` : null
   ]
     .filter(Boolean)
@@ -90,7 +96,10 @@ export interface DeckCardPopup {
   meta: string;
 }
 
-export function deckCardPopup(card: OrchDeckCard): DeckCardPopup {
+export function deckCardPopup(
+  card: OrchDeckCard,
+  prefixByProjectId?: ReadonlyMap<string, string>
+): DeckCardPopup {
   const step = deckCardLabel(card);
   const thread = deckCardThread(card);
   if (!thread) {
@@ -100,11 +109,11 @@ export function deckCardPopup(card: OrchDeckCard): DeckCardPopup {
     };
   }
   const subthread = 'ask' in card && card.ask ? card.task?.title : null;
-  const meta = [step, secondaryTicketId(thread), subthread ? `from ${subthread}` : null]
+  const meta = [step, secondaryTicketId(thread, prefixByProjectId), subthread ? `from ${subthread}` : null]
     .filter(Boolean)
     .join(' · ');
   return {
-    title: threadDisplayTitle(thread),
+    title: threadDisplayTitle(thread, prefixByProjectId),
     meta
   };
 }

@@ -117,4 +117,40 @@ describe('deck cards', () => {
       meta: 'MCP setup'
     });
   });
+
+  test('threads project prefixes through tab text, tooltip, and popup', () => {
+    const prefixes = new Map([['p-aoe', 'AOES']]);
+    const internal = card({
+      kind: 'review',
+      task: task('t3', {
+        title: 'AOES-12: Update charts',
+        work_key: null,
+        ticket_number: 12,
+        project_id: 'p-aoe'
+      })
+    });
+    expect(deckCardTabText(internal, prefixes)).toBe('AOES-12');
+    expect(deckCardTooltip(internal, prefixes)).toBe('AOES-12: Update charts — Review');
+    expect(deckCardPopup(internal, prefixes)).toEqual({
+      title: 'Update charts',
+      meta: 'Review'
+    });
+
+    const linear = card({
+      kind: 'decision',
+      decision: { kind: 'plan' },
+      task: task('t4', {
+        title: 'Plan CA-964: Tighten TLS',
+        work_key: 'CA-964',
+        ticket_number: 158,
+        project_id: 'p-aoe'
+      })
+    });
+    expect(deckCardTabText(linear, prefixes)).toBe('CA-964');
+    expect(deckCardTooltip(linear, prefixes)).toBe('CA-964: Tighten TLS — Plan · AOES-158');
+    expect(deckCardPopup(linear, prefixes)).toEqual({
+      title: 'Tighten TLS',
+      meta: 'Plan · AOES-158'
+    });
+  });
 });

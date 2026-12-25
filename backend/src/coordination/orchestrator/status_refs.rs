@@ -78,6 +78,7 @@ impl StatusItem {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum Ref {
     Thread(String),
+    InternalTicket(String),
     Linear(String),
 }
 
@@ -92,6 +93,12 @@ fn parse_ref(raw: &str) -> Result<Ref, String> {
         }
     }
     if let Some((team, number)) = raw.split_once('-') {
+        let is_positive_num = !number.is_empty()
+            && number.bytes().all(|b| b.is_ascii_digit())
+            && number.parse::<i64>().is_ok_and(|n| n > 0);
+        if team == crate::ticket_prefix::RESERVED_FALLBACK_PREFIX && is_positive_num {
+            return Ok(Ref::InternalTicket(raw.to_string()));
+        }
         let is_team = (2..=10).contains(&team.len())
             && team.starts_with(|c: char| c.is_ascii_uppercase())
             && team
@@ -102,7 +109,7 @@ fn parse_ref(raw: &str) -> Result<Ref, String> {
         }
     }
     Err(format!(
-        "Invalid ref '{raw}': expected a thread id (otask_…) or a Linear issue key such as ABC-123"
+        "Invalid ref '{raw}': expected a thread id (otask_…), a ticket id such as R-1, or a Linear issue key such as ABC-123"
     ))
 }
 
@@ -329,18 +336,45 @@ pub async fn lookup(
         )));
     }
 
-    let keys: Vec<String> = refs
-        .iter()
-        .filter_map(|r| match r {
-            Ref::Linear(key) => Some(key.clone()),
-            Ref::Thread(_) => None,
-        })
-        .collect();
+    let mut internal_matches: HashMap<String, OrchTask> = HashMap::new();
+    let mut keys: Vec<String> = Vec::new();
+    for r in &refs {
+        if let Ref::Linear(key) = r {
+            if let Some(task) =
+                store::find_task_by_internal_ticket_id(&state.db, key).map_err(internal)?
+            {
+                internal_matches.insert(key.clone(), task);
+            } else {
+                keys.push(key.clone());
+            }
+        }
+    }
     let mut linear = linear_items(state, &keys).await.map_err(internal)?;
     refs.into_iter()
         .filter_map(|r| match r {
             Ref::Thread(id) => Some(thread_item(&state.db, &id).map_err(internal)),
-            Ref::Linear(key) => linear.remove(&key).map(Ok),
+            Ref::InternalTicket(key) => {
+                Some(match store::find_task_by_internal_ticket_id(&state.db, &key) {
+                    Ok(Some(task)) => Ok(live_thread_item(task)),
+                    Ok(None) => Ok(StatusItem::new(
+                        &key,
+                        RefKind::Thread,
+                        Found::Unknown,
+                        "Unknown thread",
+                        StatusTone::Muted,
+                    )),
+                    Err(e) => Err(internal(format!(
+                        "Cannot read the status of thread {key}: {e}"
+                    ))),
+                })
+            }
+            Ref::Linear(key) => {
+                if let Some(task) = internal_matches.remove(&key) {
+                    Some(Ok(live_thread_item(task)))
+                } else {
+                    linear.remove(&key).map(Ok)
+                }
+            }
         })
         .collect()
 }
@@ -348,10 +382,18 @@ pub async fn lookup(
 /// Threads whose title contains `query`, most recently updated first.
 pub fn search_threads(db: &Database, query: &str) -> Result<Vec<StatusItem>, String> {
     let needle = query.to_lowercase();
+    let prefixes = store::project_prefix_map(db);
     Ok(store::list_tasks(db, None, None, None)
         .map_err(|e| format!("Cannot search threads: {e}"))?
         .into_iter()
-        .filter(|t| t.title.to_lowercase().contains(&needle))
+        .filter(|t| {
+            t.title.to_lowercase().contains(&needle)
+                || t.work_key
+                    .as_deref()
+                    .is_some_and(|k| k.to_lowercase().contains(&needle))
+                || store::format_internal_ticket_id(t, &prefixes)
+                    .is_some_and(|id| id.to_lowercase().contains(&needle))
+        })
         .take(MAX_QUERY_MATCHES)
         .map(live_thread_item)
         .collect())
@@ -369,6 +411,13 @@ pub fn link_warnings(db: &Database, texts: &[&str]) -> Result<Vec<String>, Strin
         match parse_ref(&reference) {
             Err(e) => warnings.push(format!("{e}. Its link will not show a status.")),
             Ok(Ref::Linear(_)) => {}
+            Ok(Ref::InternalTicket(key)) => {
+                if store::find_task_by_internal_ticket_id(db, &key)?.is_none() {
+                    warnings.push(format!(
+                        "No thread has the id {key}. Its link will not show a status; find the right id with `status_get`."
+                    ));
+                }
+            }
             Ok(Ref::Thread(id)) => {
                 if thread_item(db, &id)?.found == Found::Unknown {
                     warnings.push(format!(

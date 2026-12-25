@@ -57,4 +57,16 @@ describe('searchThreads', () => {
     expect(ids(searchThreads(list, 'r-16'))).toEqual(['internal', 'titled', 'linear']);
     expect(ids(searchThreads(list, 'r-1'))).toEqual(['titled', 'linear', 'internal']);
   });
+
+  test('finds a thread by its project-prefixed internal ticket ID with R- fallback', () => {
+    const prefixes = new Map([['p-aoe', 'AOES']]);
+    const list = [
+      thread('aoe', { ticket_number: 42, project_id: 'p-aoe' }),
+      thread('fallback', { ticket_number: 42, project_id: 'p-unknown' }),
+      thread('linear', { work_key: 'CA-964', ticket_number: 7, project_id: 'p-aoe' })
+    ];
+    expect(ids(searchThreads(list, 'AOES-42', undefined, prefixes))).toEqual(['aoe']);
+    expect(ids(searchThreads(list, 'aoes-7', undefined, prefixes))).toEqual(['linear']);
+    expect(ids(searchThreads(list, 'r-42', undefined, prefixes))).toEqual(['fallback']);
+  });
 });

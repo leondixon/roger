@@ -7,12 +7,17 @@ export const THREAD_RESULT_LIMIT = 50;
 type SearchableThread = Pick<
   OrchTask,
   'title' | 'goal' | 'branch' | 'work_key' | 'ticket_number' | 'updated_at' | 'created_at'
->;
+> & { project_id?: string | null };
 
-function matchRank(thread: SearchableThread, phrase: string, terms: string[]): number | null {
+function matchRank(
+  thread: SearchableThread,
+  phrase: string,
+  terms: string[],
+  prefixByProjectId?: ReadonlyMap<string, string>
+): number | null {
   const title = thread.title.toLowerCase();
   const key = (thread.work_key ?? '').toLowerCase();
-  const ticket = (internalTicketId(thread) ?? '').toLowerCase();
+  const ticket = (internalTicketId(thread, prefixByProjectId) ?? '').toLowerCase();
   const branch = (thread.branch ?? '').toLowerCase();
   const goal = thread.goal.toLowerCase();
   if ((key && key === phrase) || (ticket && ticket === phrase)) return 0;
@@ -33,14 +38,15 @@ function updatedMs(thread: SearchableThread): number {
 export function searchThreads<T extends SearchableThread>(
   threads: readonly T[],
   query: string,
-  limit = THREAD_RESULT_LIMIT
+  limit = THREAD_RESULT_LIMIT,
+  prefixByProjectId?: ReadonlyMap<string, string>
 ): T[] {
   const phrase = query.trim().toLowerCase();
   const newestFirst = [...threads].sort((a, b) => updatedMs(b) - updatedMs(a));
   if (!phrase) return newestFirst.slice(0, limit);
   const terms = phrase.split(/\s+/);
   return newestFirst
-    .map((thread) => ({ thread, rank: matchRank(thread, phrase, terms) }))
+    .map((thread) => ({ thread, rank: matchRank(thread, phrase, terms, prefixByProjectId) }))
     .filter((m): m is { thread: T; rank: number } => m.rank !== null)
     .sort((a, b) => a.rank - b.rank)
     .slice(0, limit)

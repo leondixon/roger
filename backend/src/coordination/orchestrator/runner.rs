@@ -1127,6 +1127,7 @@ pub(crate) fn build_assignments_block(db: &Database, own_task_id: Option<&str>) 
 
 /// The other threads a worker can wait for, so it can tell which ones the user means.
 fn build_open_threads_block(db: &Database, own_task_id: &str) -> Result<Option<String>, String> {
+    let prefixes = store::project_prefix_map(db);
     let lines: Vec<String> = store::list_tasks(db, None, None, None)?
         .iter()
         .filter(|t| {
@@ -1135,7 +1136,11 @@ fn build_open_threads_block(db: &Database, own_task_id: &str) -> Result<Option<S
         .take(30)
         .map(|t| {
             let status = if t.is_blocked() { "blocked" } else { t.status.as_str() };
-            format!("- “{}” (`{}`): {status}", compact_single_line(&t.title, 120), t.id)
+            let title = compact_single_line(&t.title, 120);
+            match store::resolved_ticket_id(t, &prefixes) {
+                Some(ticket_id) => format!("- [{ticket_id}] “{title}” (`{}`): {status}", t.id),
+                None => format!("- “{title}” (`{}`): {status}", t.id),
+            }
         })
         .collect();
     Ok((!lines.is_empty()).then(|| {

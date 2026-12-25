@@ -46,6 +46,7 @@ async fn fill(state: &AppState) -> Result<(), String> {
         auto_push_on_merge: Some(true),
         linear_team_keys: Some(vec!["FRUIT".to_string()]),
         linear_project_ids: None,
+        ticket_prefix: None,
     })?;
     threads::create(state, &project.id, &repo_dir).await
 }

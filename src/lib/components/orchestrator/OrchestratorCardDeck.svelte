@@ -13,6 +13,7 @@
   } from '../../orchestratorDeckCards';
   import { shortSubthreadNames } from '../../orchestratorSubthreads';
   import { linearPaneStore } from '../../stores/linearPane.svelte';
+  import { store } from '../../stores/app.svelte';
   import {
     orchestratorStore,
     type OrchDeckCard,
@@ -291,12 +292,12 @@
             aria-selected={idx === safeIndex}
             class="deck-pill"
             class:active={idx === safeIndex}
-            title={deckCardTooltip(card)}
-            aria-label={deckCardThread(card) ? deckCardTooltip(card) : undefined}
+            title={deckCardTooltip(card, store.projectPrefixById)}
+            aria-label={deckCardThread(card) ? deckCardTooltip(card, store.projectPrefixById) : undefined}
             onclick={() => selectCardAt(idx)}
           >
             <span class={`deck-pill-dot ${deckCardTone(card)}`} aria-hidden="true"></span>
-            <span>{deckCardTabText(card)}</span>
+            <span>{deckCardTabText(card, store.projectPrefixById)}</span>
           </button>
         {/each}
       </div>

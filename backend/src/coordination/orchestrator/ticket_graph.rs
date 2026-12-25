@@ -592,6 +592,7 @@ mod tests {
             description: String::new(),
             path: "/tmp".to_string(),
             color: "#000".to_string(),
+            ticket_prefix: String::new(),
             default_branch: None,
             default_use_worktree: true,
             auto_push_on_merge: true,

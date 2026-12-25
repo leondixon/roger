@@ -11,6 +11,7 @@ mod models;
 mod runtime;
 mod sandbox_mode;
 mod setup;
+mod ticket_prefix;
 mod workspace;
 
 use crate::db::Database;

@@ -51,7 +51,7 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -935,6 +935,21 @@ fn parse_ids_input(args: &Value, key: &str) -> Result<Option<Vec<String>>, Strin
             .map(Some)
             .map_err(|e| format!("Invalid '{key}': expected a list of thread ids ({e})")),
     }
+}
+
+fn task_with_ticket_ids(task: &OrchTask, prefixes: &HashMap<String, String>) -> Value {
+    let mut val = serde_json::to_value(task).unwrap_or(Value::Null);
+    if let Some(obj) = val.as_object_mut() {
+        obj.insert(
+            "ticket_id".to_string(),
+            json!(store::resolved_ticket_id(task, prefixes)),
+        );
+        obj.insert(
+            "internal_ticket_id".to_string(),
+            json!(store::format_internal_ticket_id(task, prefixes)),
+        );
+    }
+    val
 }
 
 fn parse_work_key_input(args: &Value) -> Result<Option<String>, String> {
@@ -2439,7 +2454,14 @@ async fn execute_tool(
             let project_id = arg_str(&args, "project_id");
             let limit = arg_usize(&args, "limit");
             match store::list_tasks(&state.db, status_filter, project_id.as_deref(), limit) {
-                Ok(tasks) => ToolOutput::ok_json(&json!({ "tasks": tasks })),
+                Ok(tasks) => {
+                    let prefixes = store::project_prefix_map(&state.db);
+                    let enriched: Vec<Value> = tasks
+                        .iter()
+                        .map(|t| task_with_ticket_ids(t, &prefixes))
+                        .collect();
+                    ToolOutput::ok_json(&json!({ "tasks": enriched }))
+                }
                 Err(e) => ToolOutput::err(e),
             }
         }
@@ -2452,21 +2474,26 @@ async fn execute_tool(
             let message_limit = arg_usize(&args, "message_limit").unwrap_or(50).clamp(1, 200);
             let task = match store::get_task(&state.db, &task_id) {
                 Ok(Some(t)) => t,
-                Ok(None) => return ToolOutput::err(format!("Task '{task_id}' not found")),
+                Ok(None) => match store::find_task_by_internal_ticket_id(&state.db, &task_id) {
+                    Ok(Some(t)) => t,
+                    Ok(None) => return ToolOutput::err(format!("Task '{task_id}' not found")),
+                    Err(e) => return ToolOutput::err(e),
+                },
                 Err(e) => return ToolOutput::err(e),
             };
             let mut messages = if include_messages {
-                store::list_task_messages(&state.db, &task_id).unwrap_or_default()
+                store::list_task_messages(&state.db, &task.id).unwrap_or_default()
             } else {
                 Vec::new()
             };
             if messages.len() > message_limit {
                 messages = messages.split_off(messages.len() - message_limit);
             }
-            let decisions = store::list_decisions(&state.db, Some(&task_id)).unwrap_or_default();
-            let artifacts = store::list_artifacts(&state.db, Some(&task_id)).unwrap_or_default();
+            let decisions = store::list_decisions(&state.db, Some(&task.id)).unwrap_or_default();
+            let artifacts = store::list_artifacts(&state.db, Some(&task.id)).unwrap_or_default();
+            let prefixes = store::project_prefix_map(&state.db);
             ToolOutput::ok_json(&json!({
-                "task": task,
+                "task": task_with_ticket_ids(&task, &prefixes),
                 "messages": messages,
                 "decisions": decisions,
                 "artifacts": artifacts

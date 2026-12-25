@@ -31,6 +31,11 @@ export function linearWorkspaceSignature(): string {
   return signature;
 }
 
+export function linearWorkspaceTeamKeys(): readonly string[] {
+  subscribe();
+  return workspace?.team_keys ?? [];
+}
+
 // Rejects keys that are part of a path, branch name, file name, anchor or query string.
 const ISSUE_KEY_RE =
   /(?<![\p{L}\p{N}_#\\.=-]|(?<!\d)\/)([A-Z][A-Z0-9]{1,9})-\d+(?![\p{L}\p{N}_=]|-[\p{L}\p{N}]|\.[\p{L}\p{N}]|\/\p{Ll})/gu;

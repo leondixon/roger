@@ -1,10 +1,43 @@
 use crate::models::*;
+use crate::ticket_prefix::{generate_ticket_prefix, normalize_ticket_prefix, validate_ticket_prefix};
 use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension};
+use std::collections::HashSet;
+use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use uuid::Uuid;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProjectWriteError {
+    Invalid(String),
+    Conflict(String),
+    Db(String),
+}
+
+impl fmt::Display for ProjectWriteError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Invalid(msg) | Self::Conflict(msg) | Self::Db(msg) => f.write_str(msg),
+        }
+    }
+}
+
+impl std::error::Error for ProjectWriteError {}
+
+impl From<ProjectWriteError> for String {
+    fn from(err: ProjectWriteError) -> Self {
+        err.to_string()
+    }
+}
+
+fn is_unique_constraint_error(err: &rusqlite::Error) -> bool {
+    matches!(
+        err,
+        rusqlite::Error::SqliteFailure(e, _) if e.code == rusqlite::ErrorCode::ConstraintViolation
+    )
+}
 
 fn preview_from_content(content: &str, attachments: &[Attachment]) -> String {
     let trimmed: String = content.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -130,6 +163,7 @@ impl Database {
                 description TEXT NOT NULL DEFAULT '',
                 path TEXT NOT NULL,
                 color TEXT NOT NULL DEFAULT '#1884fc',
+                ticket_prefix TEXT NOT NULL DEFAULT '',
                 default_branch TEXT,
                 default_use_worktree INTEGER NOT NULL DEFAULT 1,
                 auto_push_on_merge INTEGER NOT NULL DEFAULT 1,
@@ -272,6 +306,13 @@ impl Database {
             "linear_project_ids_json",
             "TEXT NOT NULL DEFAULT '[]'",
         )?;
+        Self::ensure_column(
+            &conn,
+            "projects",
+            "ticket_prefix",
+            "TEXT NOT NULL DEFAULT ''",
+        )?;
+        Self::migrate_projects_ticket_prefix(&conn)?;
         Self::ensure_column(&conn, "chats", "title_locked", "INTEGER NOT NULL DEFAULT 0")?;
         Self::ensure_column(&conn, "chats", "topic_divergence_json", "TEXT")?;
         Self::ensure_column(&conn, "chats", "dismissed_divergence_message_id", "TEXT")?;
@@ -1280,33 +1321,116 @@ impl Database {
     // Projects (Local Repo Folders)
     // ========================================================================
 
+    fn migrate_projects_ticket_prefix(conn: &Connection) -> Result<(), String> {
+        conn.execute_batch("BEGIN IMMEDIATE;")
+            .map_err(|e| format!("begin migrate_projects_ticket_prefix: {e}"))?;
+        let res = (|| -> Result<(), String> {
+            let mut used = HashSet::new();
+            let mut avoid_linear = HashSet::new();
+            {
+                let mut stmt = conn
+                    .prepare("SELECT ticket_prefix, linear_team_keys_json FROM projects")
+                    .map_err(|e| format!("read projects for ticket_prefix migration: {e}"))?;
+                let rows = stmt
+                    .query_map([], |r| {
+                        Ok((
+                            r.get::<_, Option<String>>(0)?.unwrap_or_default(),
+                            r.get::<_, Option<String>>(1)?.unwrap_or_default(),
+                        ))
+                    })
+                    .map_err(|e| e.to_string())?;
+                for row in rows {
+                    let (prefix, keys_raw) = row.map_err(|e| e.to_string())?;
+                    let normalized = normalize_ticket_prefix(&prefix);
+                    if !normalized.is_empty() {
+                        used.insert(normalized);
+                    }
+                    let keys: Vec<String> = serde_json::from_str(&keys_raw).unwrap_or_default();
+                    for key in keys {
+                        let k = normalize_ticket_prefix(&key);
+                        if !k.is_empty() {
+                            avoid_linear.insert(k);
+                        }
+                    }
+                }
+            }
+
+            let pending: Vec<(String, String)> = {
+                let mut stmt = conn
+                    .prepare(
+                        "SELECT id, name FROM projects WHERE ticket_prefix = '' ORDER BY created_at ASC, id ASC",
+                    )
+                    .map_err(|e| format!("select projects missing ticket_prefix: {e}"))?;
+                let rows = stmt
+                    .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+                    .map_err(|e| e.to_string())?;
+                let mut out = Vec::new();
+                for row in rows {
+                    out.push(row.map_err(|e| e.to_string())?);
+                }
+                out
+            };
+
+            for (id, name) in pending {
+                let prefix = generate_ticket_prefix(&name, &used, &avoid_linear);
+                conn.execute(
+                    "UPDATE projects SET ticket_prefix = ?1 WHERE id = ?2",
+                    params![prefix, id],
+                )
+                .map_err(|e| format!("backfill ticket_prefix for project {id}: {e}"))?;
+                used.insert(prefix);
+            }
+
+            conn.execute_batch(
+                "CREATE UNIQUE INDEX IF NOT EXISTS idx_projects_ticket_prefix ON projects(ticket_prefix);",
+            )
+            .map_err(|e| format!("create idx_projects_ticket_prefix: {e}"))?;
+            Ok(())
+        })();
+
+        match res {
+            Ok(()) => {
+                conn.execute_batch("COMMIT;")
+                    .map_err(|e| format!("commit migrate_projects_ticket_prefix: {e}"))?;
+                Ok(())
+            }
+            Err(err) => {
+                let _ = conn.execute_batch("ROLLBACK;");
+                Err(err)
+            }
+        }
+    }
+
+    fn map_project_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Project> {
+        let team_keys_raw: String = r.get::<_, Option<String>>(10)?.unwrap_or_default();
+        let proj_ids_raw: String = r.get::<_, Option<String>>(11)?.unwrap_or_default();
+        Ok(Project {
+            id: r.get(0)?,
+            name: r.get(1)?,
+            description: r.get(2)?,
+            path: r.get(3)?,
+            color: r.get(4)?,
+            default_branch: r.get(5)?,
+            default_use_worktree: r.get::<_, i64>(6).unwrap_or(1) != 0,
+            auto_push_on_merge: r.get::<_, i64>(7).unwrap_or(1) != 0,
+            linear_team_keys: serde_json::from_str(&team_keys_raw).unwrap_or_default(),
+            linear_project_ids: serde_json::from_str(&proj_ids_raw).unwrap_or_default(),
+            created_at: r.get(8)?,
+            updated_at: r.get(9)?,
+            ticket_prefix: r.get::<_, Option<String>>(12)?.unwrap_or_default(),
+        })
+    }
+
     pub fn list_projects(&self) -> Result<Vec<Project>, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         let mut stmt = conn
             .prepare(
-                "SELECT id, name, description, path, color, default_branch, default_use_worktree, auto_push_on_merge, created_at, updated_at, linear_team_keys_json, linear_project_ids_json
+                "SELECT id, name, description, path, color, default_branch, default_use_worktree, auto_push_on_merge, created_at, updated_at, linear_team_keys_json, linear_project_ids_json, ticket_prefix
                  FROM projects ORDER BY name COLLATE NOCASE ASC",
             )
             .map_err(|e| e.to_string())?;
         let rows = stmt
-            .query_map([], |r| {
-                let team_keys_raw: String = r.get::<_, Option<String>>(10)?.unwrap_or_default();
-                let proj_ids_raw: String = r.get::<_, Option<String>>(11)?.unwrap_or_default();
-                Ok(Project {
-                    id: r.get(0)?,
-                    name: r.get(1)?,
-                    description: r.get(2)?,
-                    path: r.get(3)?,
-                    color: r.get(4)?,
-                    default_branch: r.get(5)?,
-                    default_use_worktree: r.get::<_, i64>(6).unwrap_or(1) != 0,
-                    auto_push_on_merge: r.get::<_, i64>(7).unwrap_or(1) != 0,
-                    linear_team_keys: serde_json::from_str(&team_keys_raw).unwrap_or_default(),
-                    linear_project_ids: serde_json::from_str(&proj_ids_raw).unwrap_or_default(),
-                    created_at: r.get(8)?,
-                    updated_at: r.get(9)?,
-                })
-            })
+            .query_map([], Self::map_project_row)
             .map_err(|e| e.to_string())?;
         let mut out = Vec::new();
         for row in rows {
@@ -1318,36 +1442,21 @@ impl Database {
     pub fn get_project(&self, id: &str) -> Result<Option<Project>, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         conn.query_row(
-            "SELECT id, name, description, path, color, default_branch, default_use_worktree, auto_push_on_merge, created_at, updated_at, linear_team_keys_json, linear_project_ids_json
+            "SELECT id, name, description, path, color, default_branch, default_use_worktree, auto_push_on_merge, created_at, updated_at, linear_team_keys_json, linear_project_ids_json, ticket_prefix
              FROM projects WHERE id = ?1",
             params![id],
-            |r| {
-                let team_keys_raw: String = r.get::<_, Option<String>>(10)?.unwrap_or_default();
-                let proj_ids_raw: String = r.get::<_, Option<String>>(11)?.unwrap_or_default();
-                Ok(Project {
-                    id: r.get(0)?,
-                    name: r.get(1)?,
-                    description: r.get(2)?,
-                    path: r.get(3)?,
-                    color: r.get(4)?,
-                    default_branch: r.get(5)?,
-                    default_use_worktree: r.get::<_, i64>(6).unwrap_or(1) != 0,
-                    auto_push_on_merge: r.get::<_, i64>(7).unwrap_or(1) != 0,
-                    linear_team_keys: serde_json::from_str(&team_keys_raw).unwrap_or_default(),
-                    linear_project_ids: serde_json::from_str(&proj_ids_raw).unwrap_or_default(),
-                    created_at: r.get(8)?,
-                    updated_at: r.get(9)?,
-                })
-            },
+            Self::map_project_row,
         )
         .optional()
         .map_err(|e| e.to_string())
     }
 
-    pub fn create_project(&self, req: CreateProjectReq) -> Result<Project, String> {
+    pub fn create_project(&self, req: CreateProjectReq) -> Result<Project, ProjectWriteError> {
         let name = req.name.trim();
         if name.is_empty() {
-            return Err("Project name is required".to_string());
+            return Err(ProjectWriteError::Invalid(
+                "Project name is required".to_string(),
+            ));
         }
         let id = format!("proj-{}", Uuid::new_v4());
         let now = Utc::now().to_rfc3339();
@@ -1361,20 +1470,84 @@ impl Database {
         let default_use_worktree = req.default_use_worktree.unwrap_or(true);
         let auto_push_on_merge = req.auto_push_on_merge.unwrap_or(true);
         let linear_team_keys = normalize_string_list(req.linear_team_keys.unwrap_or_default(), true);
-        let linear_project_ids = normalize_string_list(req.linear_project_ids.unwrap_or_default(), false);
-        let team_keys_json = serde_json::to_string(&linear_team_keys).unwrap_or_else(|_| "[]".into());
-        let proj_ids_json = serde_json::to_string(&linear_project_ids).unwrap_or_else(|_| "[]".into());
+        let linear_project_ids =
+            normalize_string_list(req.linear_project_ids.unwrap_or_default(), false);
+        let team_keys_json =
+            serde_json::to_string(&linear_team_keys).unwrap_or_else(|_| "[]".into());
+        let proj_ids_json =
+            serde_json::to_string(&linear_project_ids).unwrap_or_else(|_| "[]".into());
 
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| ProjectWriteError::Db(e.to_string()))?;
+
+        let mut used = HashSet::new();
+        let mut avoid_linear = HashSet::new();
+        let mut prefix_owners: Vec<(String, String)> = Vec::new();
+        {
+            let mut stmt = conn
+                .prepare("SELECT name, ticket_prefix, linear_team_keys_json FROM projects")
+                .map_err(|e| ProjectWriteError::Db(e.to_string()))?;
+            let rows = stmt
+                .query_map([], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, Option<String>>(1)?.unwrap_or_default(),
+                        r.get::<_, Option<String>>(2)?.unwrap_or_default(),
+                    ))
+                })
+                .map_err(|e| ProjectWriteError::Db(e.to_string()))?;
+            for row in rows {
+                let (existing_name, existing_prefix, keys_raw) =
+                    row.map_err(|e| ProjectWriteError::Db(e.to_string()))?;
+                let normalized = normalize_ticket_prefix(&existing_prefix);
+                if !normalized.is_empty() {
+                    used.insert(normalized.clone());
+                    prefix_owners.push((normalized, existing_name));
+                }
+                let keys: Vec<String> = serde_json::from_str(&keys_raw).unwrap_or_default();
+                for key in keys {
+                    let k = normalize_ticket_prefix(&key);
+                    if !k.is_empty() {
+                        avoid_linear.insert(k);
+                    }
+                }
+            }
+        }
+        for key in &linear_team_keys {
+            let k = normalize_ticket_prefix(key);
+            if !k.is_empty() {
+                avoid_linear.insert(k);
+            }
+        }
+
+        let ticket_prefix = match req.ticket_prefix.as_deref().map(str::trim) {
+            Some(raw) if !raw.is_empty() => {
+                let validated =
+                    validate_ticket_prefix(raw).map_err(ProjectWriteError::Invalid)?;
+                if let Some((_, owner_name)) =
+                    prefix_owners.iter().find(|(p, _)| p == &validated)
+                {
+                    return Err(ProjectWriteError::Conflict(format!(
+                        "Ticket prefix '{validated}' is already used by project '{owner_name}'"
+                    )));
+                }
+                validated
+            }
+            _ => generate_ticket_prefix(name, &used, &avoid_linear),
+        };
+
         conn.execute(
-            "INSERT INTO projects (id, name, description, path, color, default_branch, default_use_worktree, auto_push_on_merge, linear_team_keys_json, linear_project_ids_json, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, NULL, ?6, ?7, ?8, ?9, ?10, ?10)",
+            "INSERT INTO projects (id, name, description, path, color, ticket_prefix, default_branch, default_use_worktree, auto_push_on_merge, linear_team_keys_json, linear_project_ids_json, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, ?7, ?8, ?9, ?10, ?11, ?11)",
             params![
                 id,
                 name,
                 description,
                 path,
                 color,
+                ticket_prefix,
                 if default_use_worktree { 1 } else { 0 },
                 if auto_push_on_merge { 1 } else { 0 },
                 team_keys_json,
@@ -1382,7 +1555,15 @@ impl Database {
                 now
             ],
         )
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| {
+            if is_unique_constraint_error(&e) {
+                ProjectWriteError::Conflict(format!(
+                    "Ticket prefix '{ticket_prefix}' is already in use"
+                ))
+            } else {
+                ProjectWriteError::Db(e.to_string())
+            }
+        })?;
 
         Ok(Project {
             id,
@@ -1390,6 +1571,7 @@ impl Database {
             description,
             path,
             color,
+            ticket_prefix,
             default_branch: None,
             default_use_worktree,
             auto_push_on_merge,
@@ -1400,10 +1582,46 @@ impl Database {
         })
     }
 
-    pub fn update_project(&self, id: &str, req: UpdateProjectReq) -> Result<Option<Project>, String> {
-        let Some(mut proj) = self.get_project(id)? else {
+    pub fn update_project(
+        &self,
+        id: &str,
+        req: UpdateProjectReq,
+    ) -> Result<Option<Project>, ProjectWriteError> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| ProjectWriteError::Db(e.to_string()))?;
+        let Some(mut proj) = conn
+            .query_row(
+                "SELECT id, name, description, path, color, default_branch, default_use_worktree, auto_push_on_merge, created_at, updated_at, linear_team_keys_json, linear_project_ids_json, ticket_prefix
+                 FROM projects WHERE id = ?1",
+                params![id],
+                Self::map_project_row,
+            )
+            .optional()
+            .map_err(|e| ProjectWriteError::Db(e.to_string()))?
+        else {
             return Ok(None);
         };
+
+        if let Some(raw_prefix) = req.ticket_prefix {
+            let validated =
+                validate_ticket_prefix(&raw_prefix).map_err(ProjectWriteError::Invalid)?;
+            let conflict: Option<String> = conn
+                .query_row(
+                    "SELECT name FROM projects WHERE ticket_prefix = ?1 AND id != ?2 LIMIT 1",
+                    params![validated, proj.id],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(|e| ProjectWriteError::Db(e.to_string()))?;
+            if let Some(owner_name) = conflict {
+                return Err(ProjectWriteError::Conflict(format!(
+                    "Ticket prefix '{validated}' is already used by project '{owner_name}'"
+                )));
+            }
+            proj.ticket_prefix = validated;
+        }
         if let Some(name) = req.name {
             let n = name.trim();
             if !n.is_empty() {
@@ -1443,17 +1661,19 @@ impl Database {
             proj.linear_project_ids = normalize_string_list(ids, false);
         }
         proj.updated_at = Utc::now().to_rfc3339();
-        let team_keys_json = serde_json::to_string(&proj.linear_team_keys).unwrap_or_else(|_| "[]".into());
-        let proj_ids_json = serde_json::to_string(&proj.linear_project_ids).unwrap_or_else(|_| "[]".into());
+        let team_keys_json =
+            serde_json::to_string(&proj.linear_team_keys).unwrap_or_else(|_| "[]".into());
+        let proj_ids_json =
+            serde_json::to_string(&proj.linear_project_ids).unwrap_or_else(|_| "[]".into());
 
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
         conn.execute(
-            "UPDATE projects SET name = ?1, description = ?2, path = ?3, color = ?4, default_branch = ?5, default_use_worktree = ?6, auto_push_on_merge = ?7, linear_team_keys_json = ?8, linear_project_ids_json = ?9, updated_at = ?10 WHERE id = ?11",
+            "UPDATE projects SET name = ?1, description = ?2, path = ?3, color = ?4, ticket_prefix = ?5, default_branch = ?6, default_use_worktree = ?7, auto_push_on_merge = ?8, linear_team_keys_json = ?9, linear_project_ids_json = ?10, updated_at = ?11 WHERE id = ?12",
             params![
                 proj.name,
                 proj.description,
                 proj.path,
                 proj.color,
+                proj.ticket_prefix,
                 proj.default_branch,
                 if proj.default_use_worktree { 1 } else { 0 },
                 if proj.auto_push_on_merge { 1 } else { 0 },
@@ -1463,7 +1683,16 @@ impl Database {
                 proj.id
             ],
         )
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| {
+            if is_unique_constraint_error(&e) {
+                ProjectWriteError::Conflict(format!(
+                    "Ticket prefix '{}' is already in use",
+                    proj.ticket_prefix
+                ))
+            } else {
+                ProjectWriteError::Db(e.to_string())
+            }
+        })?;
         Ok(Some(proj))
     }
 
@@ -2026,6 +2255,7 @@ mod tests {
                 auto_push_on_merge: None,
                 linear_team_keys: None,
                 linear_project_ids: None,
+                ticket_prefix: None,
             })
             .unwrap();
         let chat = db
@@ -2438,6 +2668,7 @@ mod tests {
                 auto_push_on_merge: None,
                 linear_team_keys: None,
                 linear_project_ids: None,
+                ticket_prefix: None,
             })
             .unwrap();
             for id in [&launcher.id, &old_launcher.id, &open.id, &archived.id] {
@@ -2546,6 +2777,7 @@ mod tests {
                 auto_push_on_merge: None,
                 linear_team_keys: None,
                 linear_project_ids: None,
+                ticket_prefix: None,
             })
             .unwrap();
         assert!(new_default.default_use_worktree);
@@ -2561,6 +2793,7 @@ mod tests {
                 auto_push_on_merge: Some(false),
                 linear_team_keys: None,
                 linear_project_ids: None,
+                ticket_prefix: None,
             })
             .unwrap();
         assert!(!new_in_place.default_use_worktree);
@@ -2875,5 +3108,147 @@ mod tests {
             .unwrap();
         assert_eq!(remaining, 0);
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn ticket_prefix_migration_backfills_unique_prefixes_and_enforces_index() {
+        let tmp = std::env::temp_dir().join(format!("roger-ticket-prefix-mig-{}", Uuid::new_v4()));
+        fs::create_dir_all(&tmp).unwrap();
+        let db_path = tmp.join("clankers.db");
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE projects (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    description TEXT NOT NULL DEFAULT '',
+                    path TEXT NOT NULL,
+                    color TEXT NOT NULL DEFAULT '#1884fc',
+                    default_branch TEXT,
+                    default_use_worktree INTEGER NOT NULL DEFAULT 1,
+                    auto_push_on_merge INTEGER NOT NULL DEFAULT 1,
+                    linear_team_keys_json TEXT NOT NULL DEFAULT '[]',
+                    linear_project_ids_json TEXT NOT NULL DEFAULT '[]',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                INSERT INTO projects (id, name, path, linear_team_keys_json, created_at, updated_at)
+                VALUES
+                    ('p1', 'aoe', '/tmp/aoe', '[\"AOE\"]', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z'),
+                    ('p2', 'aoe-stats', '/tmp/aoe-stats-1', '[]', '2026-01-02T00:00:00Z', '2026-01-02T00:00:00Z'),
+                    ('p3', 'aoe-stats', '/tmp/aoe-stats-2', '[]', '2026-01-03T00:00:00Z', '2026-01-03T00:00:00Z');",
+            )
+            .unwrap();
+        }
+
+        let db = Database::open(&tmp).unwrap();
+        assert_eq!(db.get_project("p1").unwrap().unwrap().ticket_prefix, "RAOE");
+        assert_eq!(db.get_project("p2").unwrap().unwrap().ticket_prefix, "AOES");
+        assert_eq!(db.get_project("p3").unwrap().unwrap().ticket_prefix, "AOS");
+
+        let dup_err = db.with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO projects (id, name, path, ticket_prefix, created_at, updated_at)
+                 VALUES ('p4', 'other', '/tmp/other', 'AOES', '2026-01-04T00:00:00Z', '2026-01-04T00:00:00Z')",
+                [],
+            )
+            .map_err(|e| e.to_string())
+        });
+        assert!(dup_err.is_err());
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn create_and_update_project_ticket_prefix_validation_and_conflicts() {
+        let db = Database::open_in_memory().unwrap();
+        let roger = db
+            .create_project(CreateProjectReq {
+                name: "roger".into(),
+                description: String::new(),
+                path: None,
+                color: String::new(),
+                default_use_worktree: None,
+                auto_push_on_merge: None,
+                linear_team_keys: None,
+                linear_project_ids: None,
+                ticket_prefix: None,
+            })
+            .unwrap();
+        assert_eq!(roger.ticket_prefix, "ROGER");
+
+        let custom = db
+            .create_project(CreateProjectReq {
+                name: "custom".into(),
+                description: String::new(),
+                path: None,
+                color: String::new(),
+                default_use_worktree: None,
+                auto_push_on_merge: None,
+                linear_team_keys: Some(vec!["ENG".into()]),
+                linear_project_ids: None,
+                ticket_prefix: Some(" eng ".into()),
+            })
+            .unwrap();
+        assert_eq!(custom.ticket_prefix, "ENG");
+
+        let invalid = db.create_project(CreateProjectReq {
+            name: "bad".into(),
+            description: String::new(),
+            path: None,
+            color: String::new(),
+            default_use_worktree: None,
+            auto_push_on_merge: None,
+            linear_team_keys: None,
+            linear_project_ids: None,
+            ticket_prefix: Some("R".into()),
+        });
+        assert!(matches!(invalid, Err(ProjectWriteError::Invalid(_))));
+
+        let conflict = db.create_project(CreateProjectReq {
+            name: "dup".into(),
+            description: String::new(),
+            path: None,
+            color: String::new(),
+            default_use_worktree: None,
+            auto_push_on_merge: None,
+            linear_team_keys: None,
+            linear_project_ids: None,
+            ticket_prefix: Some("roger".into()),
+        });
+        assert!(matches!(conflict, Err(ProjectWriteError::Conflict(_))));
+
+        let empty_update = db.update_project(
+            &custom.id,
+            UpdateProjectReq {
+                ticket_prefix: Some("   ".into()),
+                ..Default::default()
+            },
+        );
+        assert!(matches!(empty_update, Err(ProjectWriteError::Invalid(_))));
+
+        let conflict_update = db.update_project(
+            &custom.id,
+            UpdateProjectReq {
+                ticket_prefix: Some("ROGER".into()),
+                ..Default::default()
+            },
+        );
+        assert!(matches!(
+            conflict_update,
+            Err(ProjectWriteError::Conflict(_))
+        ));
+
+        let renamed = db
+            .update_project(
+                &custom.id,
+                UpdateProjectReq {
+                    ticket_prefix: Some("cstm".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(renamed.ticket_prefix, "CSTM");
     }
 }

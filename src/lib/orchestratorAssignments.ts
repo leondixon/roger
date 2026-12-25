@@ -32,32 +32,47 @@ export function assignedIssueKey(task: Pick<OrchTask, 'work_key'> | null | undef
   return key && !key.includes('/') ? key : null;
 }
 
-type TicketFields = Pick<OrchTask, 'work_key' | 'ticket_number'>;
+type TicketFields = Pick<OrchTask, 'work_key' | 'ticket_number'> & { project_id?: string | null };
 type TitledTicketFields = TicketFields & Pick<OrchTask, 'title'>;
 
 export function internalTicketId(
-  task: Pick<OrchTask, 'ticket_number'> | null | undefined
+  task: (Pick<OrchTask, 'ticket_number'> & { project_id?: string | null }) | null | undefined,
+  prefixByProjectId?: ReadonlyMap<string, string>
 ): string | null {
-  return task?.ticket_number ? `R-${task.ticket_number}` : null;
+  if (!task?.ticket_number) return null;
+  const prefix = (task.project_id && prefixByProjectId?.get(task.project_id)) || 'R';
+  return `${prefix}-${task.ticket_number}`;
 }
 
-export function threadTicketId(task: TicketFields | null | undefined): string | null {
-  return assignedIssueKey(task) ?? internalTicketId(task);
+export function threadTicketId(
+  task: TicketFields | null | undefined,
+  prefixByProjectId?: ReadonlyMap<string, string>
+): string | null {
+  return assignedIssueKey(task) ?? internalTicketId(task, prefixByProjectId);
 }
 
-export function secondaryTicketId(task: TicketFields): string | null {
-  return assignedIssueKey(task) ? internalTicketId(task) : null;
+export function secondaryTicketId(
+  task: TicketFields,
+  prefixByProjectId?: ReadonlyMap<string, string>
+): string | null {
+  return assignedIssueKey(task) ? internalTicketId(task, prefixByProjectId) : null;
 }
 
-export function threadDisplayTitle(task: TitledTicketFields): string {
-  const id = threadTicketId(task);
+export function threadDisplayTitle(
+  task: TitledTicketFields,
+  prefixByProjectId?: ReadonlyMap<string, string>
+): string {
+  const id = threadTicketId(task, prefixByProjectId);
   if (!id) return task.title;
   const escaped = id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const prefix = new RegExp(`^(?:Plan\\s+)?${escaped}(?:\\s*[:\\-–—]\\s*|\\s+)`);
   return task.title.replace(prefix, '').trim() || task.title;
 }
 
-export function threadLabel(task: TitledTicketFields): string {
-  const id = threadTicketId(task);
-  return id ? `${id}: ${threadDisplayTitle(task)}` : task.title;
+export function threadLabel(
+  task: TitledTicketFields,
+  prefixByProjectId?: ReadonlyMap<string, string>
+): string {
+  const id = threadTicketId(task, prefixByProjectId);
+  return id ? `${id}: ${threadDisplayTitle(task, prefixByProjectId)}` : task.title;
 }

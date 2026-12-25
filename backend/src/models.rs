@@ -718,6 +718,8 @@ pub struct Project {
     pub path: String,
     pub color: String,
     #[serde(default)]
+    pub ticket_prefix: String,
+    #[serde(default)]
     pub default_branch: Option<String>,
     #[serde(default = "default_true")]
     pub default_use_worktree: bool,
@@ -748,6 +750,8 @@ pub struct CreateProjectReq {
     pub linear_team_keys: Option<Vec<String>>,
     #[serde(default)]
     pub linear_project_ids: Option<Vec<String>>,
+    #[serde(default)]
+    pub ticket_prefix: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
@@ -762,6 +766,8 @@ pub struct UpdateProjectReq {
     pub auto_push_on_merge: Option<bool>,
     pub linear_team_keys: Option<Vec<String>>,
     pub linear_project_ids: Option<Vec<String>>,
+    #[serde(default)]
+    pub ticket_prefix: Option<String>,
 }
 
 // ============================================================================

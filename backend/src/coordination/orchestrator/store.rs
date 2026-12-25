@@ -18,7 +18,7 @@ use chrono::{SecondsFormat, Utc};
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
 const MAX_TITLE_CHARS: usize = 200;
@@ -1212,6 +1212,108 @@ pub fn count_compute_paused_tasks(db: &Database) -> usize {
 }
 
 /// Every thread ever given a key under `prefix`, newest first, closed ones included.
+pub fn project_prefix_map(db: &Database) -> HashMap<String, String> {
+    db.with_conn(|conn| {
+        let mut stmt = conn
+            .prepare("SELECT id, ticket_prefix FROM projects")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, Option<String>>(1)?.unwrap_or_default(),
+                ))
+            })
+            .map_err(|e| e.to_string())?;
+        let mut map = HashMap::new();
+        for row in rows {
+            if let Ok((id, prefix)) = row {
+                let normalized = crate::ticket_prefix::normalize_ticket_prefix(&prefix);
+                if !normalized.is_empty() {
+                    map.insert(id, normalized);
+                }
+            }
+        }
+        Ok(map)
+    })
+    .unwrap_or_default()
+}
+
+pub fn format_internal_ticket_id(
+    task: &OrchTask,
+    prefixes: &HashMap<String, String>,
+) -> Option<String> {
+    if task.ticket_number <= 0 {
+        return None;
+    }
+    let prefix = task
+        .project_id
+        .as_deref()
+        .and_then(|pid| prefixes.get(pid))
+        .filter(|p| !p.is_empty())
+        .map(String::as_str)
+        .unwrap_or(crate::ticket_prefix::RESERVED_FALLBACK_PREFIX);
+    Some(format!("{prefix}-{}", task.ticket_number))
+}
+
+pub fn assigned_issue_key(task: &OrchTask) -> Option<&str> {
+    task.work_key
+        .as_deref()
+        .filter(|k| !k.is_empty() && !k.contains('/'))
+}
+
+pub fn resolved_ticket_id(
+    task: &OrchTask,
+    prefixes: &HashMap<String, String>,
+) -> Option<String> {
+    assigned_issue_key(task)
+        .map(str::to_string)
+        .or_else(|| format_internal_ticket_id(task, prefixes))
+}
+
+pub fn parse_internal_ticket_id(raw: &str) -> Option<(String, i64)> {
+    let normalized = raw.trim().to_ascii_uppercase();
+    let (prefix, num_str) = normalized.split_once('-')?;
+    let valid_prefix = prefix == crate::ticket_prefix::RESERVED_FALLBACK_PREFIX
+        || crate::ticket_prefix::is_valid_ticket_prefix(prefix);
+    if !valid_prefix {
+        return None;
+    }
+    if num_str.is_empty() || !num_str.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let num = num_str.parse::<i64>().ok()?;
+    (num > 0).then(|| (prefix.to_string(), num))
+}
+
+pub fn find_task_by_internal_ticket_id(
+    db: &Database,
+    raw: &str,
+) -> Result<Option<OrchTask>, String> {
+    let Some((prefix, num)) = parse_internal_ticket_id(raw) else {
+        return Ok(None);
+    };
+    let expected = format!("{prefix}-{num}");
+    let maybe_task = db.with_conn(|conn| {
+        conn.query_row(
+            &format!("SELECT {TASK_COLS} FROM orch_tasks WHERE ticket_number = ?1 LIMIT 1"),
+            params![num],
+            row_to_task,
+        )
+        .optional()
+        .map_err(|e| e.to_string())
+    })?;
+    let Some(task) = maybe_task else {
+        return Ok(None);
+    };
+    let prefixes = project_prefix_map(db);
+    if format_internal_ticket_id(&task, &prefixes).as_deref() == Some(expected.as_str()) {
+        Ok(Some(task))
+    } else {
+        Ok(None)
+    }
+}
+
 pub fn list_tasks_by_work_key_prefix(db: &Database, prefix: &str) -> Result<Vec<OrchTask>, String> {
     db.with_conn(|conn| {
         let mut stmt = conn

@@ -113,4 +113,37 @@ describe('ticket IDs', () => {
     expect(task.title).toBe('Plan CA-964: Tighten TLS');
     expect(threadLabel(titled('Tidy', { work_key: null, ticket_number: undefined }))).toBe('Tidy');
   });
+
+  test('uses project ticket prefixes with R- fallback and updates dynamically', () => {
+    const prefixes = new Map([
+      ['proj-aoe', 'AOES'],
+      ['proj-roger', 'ROGER']
+    ]);
+    const internal = titled('AOES-42: Fix leaderboard', {
+      work_key: null,
+      ticket_number: 42,
+      project_id: 'proj-aoe'
+    });
+    expect(internalTicketId(internal, prefixes)).toBe('AOES-42');
+    expect(threadTicketId(internal, prefixes)).toBe('AOES-42');
+    expect(secondaryTicketId(internal, prefixes)).toBeNull();
+    expect(threadDisplayTitle(internal, prefixes)).toBe('Fix leaderboard');
+    expect(threadLabel(internal, prefixes)).toBe('AOES-42: Fix leaderboard');
+
+    const withLinear = titled('Plan CA-964: Tighten TLS', {
+      work_key: 'CA-964',
+      ticket_number: 7,
+      project_id: 'proj-roger'
+    });
+    expect(threadTicketId(withLinear, prefixes)).toBe('CA-964');
+    expect(secondaryTicketId(withLinear, prefixes)).toBe('ROGER-7');
+
+    const renamed = new Map([['proj-aoe', 'STATS']]);
+    expect(internalTicketId(internal, renamed)).toBe('STATS-42');
+
+    expect(
+      internalTicketId({ ticket_number: 9, project_id: 'unknown' }, prefixes)
+    ).toBe('R-9');
+    expect(internalTicketId({ ticket_number: 9, project_id: null }, prefixes)).toBe('R-9');
+  });
 });

@@ -72,7 +72,7 @@
   import GitDiffView from '../GitDiffView.svelte';
   import MessageMarkdown from '../message/MessageMarkdown.svelte';
   import { isElectron, isMac, isWin } from '../shell/platform';
-  import { assignedIssueKey, isAutoFixTask } from '../../orchestratorAssignments';
+  import { assignedIssueKey, internalTicketId, isAutoFixTask } from '../../orchestratorAssignments';
   import IssueLinkedText from '../IssueLinkedText.svelte';
   import {
     Badge,
@@ -153,6 +153,7 @@
     currentTask ? (orchestratorStore.artifactsByTask[currentTask.id] ?? []) : []
   );
   const issueKey = $derived(assignedIssueKey(currentTask));
+  const internalId = $derived(internalTicketId(currentTask, store.projectPrefixById));
 
   const activeArtifact = $derived.by((): OrchArtifact | null => {
     if (target?.kind === 'artifact') {
@@ -1191,6 +1192,8 @@
       {#if isAutoFixTask(currentTask)}<Badge size="xs" tone="accent">Auto-fix</Badge>{/if}
       {#if issueKey}
         <span class="insp-issue-key" title={`This thread is assigned ${issueKey}`}><IssueLinkedText text={issueKey} /></span>
+      {:else if internalId}
+        <span class="insp-internal-ticket-key" title="Internal ticket">{internalId}</span>
       {/if}
     </div>
 
@@ -2354,6 +2357,22 @@
     color: var(--text-primary);
     font-size: var(--text-xs);
     font-weight: 600;
+    white-space: nowrap;
+  }
+
+  .insp-internal-ticket-key {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 6px;
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm);
+    background: var(--bg-surface);
+    color: var(--text-muted);
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
     white-space: nowrap;
   }
 

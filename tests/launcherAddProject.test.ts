@@ -28,7 +28,13 @@ afterAll(async () => {
 });
 
 const project = (id: string, name: string) =>
-  ({ id, name, color: '#1884fc', default_use_worktree: true }) as Project;
+  ({
+    id,
+    name,
+    ticket_prefix: id.toUpperCase(),
+    color: '#1884fc',
+    default_use_worktree: true
+  }) as Project;
 
 function query<T extends HTMLElement = HTMLElement>(selector: string): T {
   const el = document.querySelector<T>(selector);
@@ -113,14 +119,17 @@ describe('Launcher "Add project…"', () => {
   });
 
   test('selects the project created through the add-project modal', async () => {
-    fixture.api.createProject = async (body) => project('p2', body.name);
+    fixture.api.createProject = async (body) => ({
+      ...project('p2', body.name),
+      ticket_prefix: body.ticket_prefix ?? 'P2'
+    });
     await openAddProject();
     await submitProject('zebra');
 
     expect(fixture.store.projectModalOpen).toBe(false);
     expect(chip().textContent?.trim()).toBe('zebra');
     await openMenu();
-    expect(document.activeElement?.textContent?.trim()).toBe('zebra');
+    expect(document.activeElement?.textContent?.replace(/\s+/g, ' ').trim()).toBe('zebra ZEBRA');
   });
 
   test('changes nothing when the modal is cancelled', async () => {
