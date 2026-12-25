@@ -745,3 +745,99 @@ async fn sub_threads_start_once_their_parent_ends_its_turn() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn feedback_on_a_results_card_clears_it_and_moves_the_parent_back_to_working() {
+    within_deadline(async {
+        let f = fixture().await;
+        let (parent, subs) = f.round(&["A", "B"]).await;
+        f.release("A");
+        f.release("B");
+        let first = f.card_shown(&parent.id).await;
+        assert_eq!(f.get(&parent.id).status, OrchTaskStatus::NeedsDecision);
+
+        let mut events = f.state.orchestrator.subscribe();
+        let feedback = format!(
+            "holdturn={}\nThese designs aren't the style I expected",
+            f.release_path("rework-parent").display()
+        );
+        let (status, body) = f
+            .post(
+                &format!("/api/orchestrator/tasks/{}/send", parent.id),
+                Some(json!({ "content": feedback })),
+            )
+            .await;
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(body["status"], "running");
+        assert!(f.card(&parent.id).is_none());
+
+        let old_card = store::get_decision(&f.state.db, &first.id).unwrap().unwrap();
+        assert_eq!(old_card.status, "resolved");
+        assert_eq!(old_card.outcome.as_deref(), Some("revise"));
+        assert!(old_card
+            .answer
+            .as_deref()
+            .unwrap_or_default()
+            .contains("These designs aren't the style I expected"));
+
+        let mut saw_resolved = false;
+        let mut saw_running = false;
+        while let Ok(event) = events.try_recv() {
+            match event {
+                OrchEvent::DecisionResolved { decision, .. } if decision.id == first.id => {
+                    saw_resolved = true;
+                }
+                OrchEvent::TaskUpdated { task }
+                    if task.id == parent.id && task.status == OrchTaskStatus::Running =>
+                {
+                    saw_running = true;
+                }
+                _ => {}
+            }
+        }
+        assert!(saw_resolved, "expected DecisionResolved for stale results card");
+        assert!(saw_running, "expected TaskUpdated(Running) for parent");
+
+        f.tool(
+            "task-worker",
+            "task_send_subthread",
+            json!({
+                "task_id": parent.id,
+                "subthread_id": subs[1].id,
+                "content": format!("holdturn={}", f.release_path("rework-b").display()),
+            }),
+        )
+        .await
+        .unwrap();
+        f.release("rework-parent");
+
+        let waiting = f
+            .wait_for(&parent.id, "parent waiting on reworked sub-thread", |t| {
+                t.status == OrchTaskStatus::Paused && t.unfinished_subthreads == 1
+            })
+            .await;
+        assert!(waiting.is_waiting_on_subthreads());
+        assert!(f.card(&parent.id).is_none());
+
+        f.release("rework-b");
+        let second = f.card_shown(&parent.id).await;
+        assert_ne!(second.id, first.id);
+        assert_eq!(second.status, "pending");
+
+        let (status, body) = f
+            .post(
+                &format!("/api/orchestrator/tasks/{}/send", parent.id),
+                Some(json!({ "content": "Tighten the comparison summary" })),
+            )
+            .await;
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(body["status"], "running");
+
+        let third = f.card_shown(&parent.id).await;
+        assert_ne!(third.id, second.id);
+        let second_after = store::get_decision(&f.state.db, &second.id).unwrap().unwrap();
+        assert_eq!(second_after.status, "resolved");
+        assert_eq!(second_after.outcome.as_deref(), Some("revise"));
+    })
+    .await;
+}

@@ -1547,13 +1547,47 @@ class OrchestratorStore {
     return updated;
   }
 
+  private resolvePendingResultsForTask(taskId: string, answer: string | null) {
+    let changed = false;
+    const nowIso = new Date().toISOString();
+    const next = this.decisions.map((decision) => {
+      if (
+        decision.task_id === taskId &&
+        decision.kind === 'results' &&
+        decision.status === 'pending'
+      ) {
+        changed = true;
+        this.stopPlanSideChatsForDecision(decision.id);
+        return {
+          ...decision,
+          status: 'resolved' as const,
+          outcome: 'revise' as const,
+          answer: answer ?? decision.answer,
+          resolved_at: decision.resolved_at ?? nowIso
+        };
+      }
+      return decision;
+    });
+    if (changed) {
+      this.decisions = next;
+    }
+  }
+
   async sendTaskFollowup(
     id: string,
     content: string,
     attachments?: Attachment[]
   ): Promise<OrchTask> {
+    const prevQueuedCount = this.taskById[id]?.queued_messages?.length ?? 0;
     const updated = await api.sendOrchestratorTaskMessage(id, content, attachments);
     this.tasks = upsertById(this.tasks, updated);
+    const wasQueued = (updated.queued_messages?.length ?? 0) > prevQueuedCount;
+    if (updated.status === 'running' && !wasQueued) {
+      this.resolvePendingResultsForTask(
+        id,
+        content.trim() || (attachments && attachments.length > 0 ? 'See attached files.' : null)
+      );
+    }
     this.unacknowledgeTask(id);
     return updated;
   }
@@ -1583,6 +1617,9 @@ class OrchestratorStore {
   async drainQueuedMessages(taskId: string): Promise<OrchTask> {
     const updated = await api.drainOrchestratorQueuedMessages(taskId);
     this.tasks = upsertById(this.tasks, updated);
+    if (updated.status === 'running') {
+      this.resolvePendingResultsForTask(taskId, null);
+    }
     this.unacknowledgeTask(taskId);
     return updated;
   }

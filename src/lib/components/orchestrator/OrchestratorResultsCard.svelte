@@ -155,10 +155,15 @@
     const payload = inputRef?.getPayload();
     if (!payload || payload.uploading) return;
     if (!payload.text && payload.attachments.length === 0) return;
+    const { title } = task;
     await run('note', 'Failed to send the note', async () => {
       await orchestratorStore.sendTaskFollowup(taskId, payload.text, payload.attachments);
       note = '';
+      drafts.delete(decisionId);
       inputRef?.clearExtras();
+      store.showToast(`Sent feedback to “${title}” — working on changes`, {
+        variant: 'success'
+      });
     });
   }
 

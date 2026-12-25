@@ -424,7 +424,11 @@ pub async fn rest_parent(
     let waiting = is_waiting(&state.db, id)?;
     let mut card = store::pending_results(&state.db, id)?;
     let subs = open_subthreads(&state.db, id)?;
-    if card.is_none() && !waiting {
+    if waiting {
+        if let Some(stale) = card.take() {
+            dismiss(state, &stale).await?;
+        }
+    } else if card.is_none() {
         if subs.is_empty() || build_teams::has_writers(&subs) {
             return Ok(None);
         }
@@ -961,6 +965,48 @@ fn continue_prompt(
     }
     lines.push("\nAll sub-threads are closed now. `task_get_subthread` still returns what the picked ones published. Carry on with this thread's goal yourself, starting from the picked result instead of making it again, then call `task_complete`.".to_string());
     Ok(lines.join("\n"))
+}
+
+/// why: Feedback on a results card supersedes that round's card so the parent returns to
+/// Working (and later waits on sub-threads as Working) until fresh results are presented.
+pub(super) async fn resolve_pending_results_for_change_request(
+    state: &AppState,
+    task_id: &str,
+    task_title: &str,
+    feedback: &str,
+) -> Result<Option<OrchDecision>, String> {
+    let Some(card) = store::pending_results(&state.db, task_id)? else {
+        return Ok(None);
+    };
+    let lock = state.orchestrator.plan_reply_lock_for(&card.id).await;
+    let _guard = lock.lock().await;
+    let Some(current) = store::get_decision(&state.db, &card.id)? else {
+        return Ok(None);
+    };
+    if current.status != "pending" {
+        return Ok(None);
+    }
+    store::set_decision_outcome(&state.db, &card.id, "revise")?;
+    let answer = feedback.trim();
+    let Some(resolved) = store::resolve_decision(
+        &state.db,
+        &card.id,
+        "resolved",
+        (!answer.is_empty()).then_some(answer),
+    )?
+    else {
+        return Ok(None);
+    };
+    super::decision_chat::evict_decision_chat_sessions(state, &card.id).await;
+    super::plan_replies::close_open_replies(state, &card.id).await?;
+    state.orchestrator.publish_event(
+        state,
+        OrchEvent::DecisionResolved {
+            decision: resolved.clone(),
+            task_title: task_title.to_string(),
+        },
+    );
+    Ok(Some(resolved))
 }
 
 async fn dismiss(state: &AppState, decision: &OrchDecision) -> Result<(), String> {
