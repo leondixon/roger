@@ -3,6 +3,7 @@ import {
   USAGE_FOCUS_THROTTLE_MS,
   buildVisibleProviderUsage,
   classifyUsageTone,
+  computeUsagePacing,
   formatFetchedAge,
   formatResetCountdown,
   isResetExpired,
@@ -164,7 +165,17 @@ describe('summarizeProviderUsage', () => {
         remainingPct: 94,
         tone: 'ok',
         resetLabel: 'Resets in 3h',
-        groupName: 'Gemini Models'
+        groupName: 'Gemini Models',
+        pacing: {
+          expectedRemainingPct: 60,
+          expectedUsedPct: 40,
+          actualRemainingPct: 94,
+          actualUsedPct: 6,
+          deltaPct: -34,
+          status: 'under',
+          summary: '94% left vs 60% expected (34% under pace)',
+          shortLabel: 'Expected 60% left'
+        }
       },
       {
         key: 'weekly',
@@ -173,7 +184,17 @@ describe('summarizeProviderUsage', () => {
         remainingPct: 22,
         tone: 'warning',
         resetLabel: 'Resets in 2d',
-        groupName: 'Claude and GPT models'
+        groupName: 'Claude and GPT models',
+        pacing: {
+          expectedRemainingPct: (2 / 7) * 100,
+          expectedUsedPct: 100 - (2 / 7) * 100,
+          actualRemainingPct: 22,
+          actualUsedPct: 78,
+          deltaPct: 7,
+          status: 'over',
+          summary: '22% left vs 29% expected (7% over pace)',
+          shortLabel: 'Expected 29% left'
+        }
       }
     ]);
     expect(summary.groups).toHaveLength(2);
@@ -227,7 +248,17 @@ describe('summarizeProviderUsage', () => {
         remainingPct: 8,
         tone: 'danger',
         resetLabel: 'Resets in 45m',
-        groupName: null
+        groupName: null,
+        pacing: {
+          expectedRemainingPct: 15,
+          expectedUsedPct: 85,
+          actualRemainingPct: 8,
+          actualUsedPct: 92,
+          deltaPct: 7,
+          status: 'over',
+          summary: '8% left vs 15% expected (7% over pace)',
+          shortLabel: 'Expected 15% left'
+        }
       },
       {
         key: 'weekly',
@@ -236,7 +267,17 @@ describe('summarizeProviderUsage', () => {
         remainingPct: 84,
         tone: 'ok',
         resetLabel: 'Resets in 5d',
-        groupName: null
+        groupName: null,
+        pacing: {
+          expectedRemainingPct: (5 / 7) * 100,
+          expectedUsedPct: 100 - (5 / 7) * 100,
+          actualRemainingPct: 84,
+          actualUsedPct: 16,
+          deltaPct: -13,
+          status: 'under',
+          summary: '84% left vs 71% expected (13% under pace)',
+          shortLabel: 'Expected 71% left'
+        }
       }
     ]);
   });
@@ -300,7 +341,8 @@ describe('summarizeProviderUsage', () => {
         remainingPct: 100,
         tone: 'ok',
         resetLabel: null,
-        groupName: null
+        groupName: null,
+        pacing: null
       },
       {
         key: 'weekly',
@@ -309,7 +351,17 @@ describe('summarizeProviderUsage', () => {
         remainingPct: 65,
         tone: 'ok',
         resetLabel: 'Resets in 3d',
-        groupName: null
+        groupName: null,
+        pacing: {
+          expectedRemainingPct: (3 / 7) * 100,
+          expectedUsedPct: 100 - (3 / 7) * 100,
+          actualRemainingPct: 65,
+          actualUsedPct: 35,
+          deltaPct: -22,
+          status: 'under',
+          summary: '65% left vs 43% expected (22% under pace)',
+          shortLabel: 'Expected 43% left'
+        }
       }
     ]);
 
@@ -558,6 +610,143 @@ describe('summarizeProviderUsage', () => {
       nowMs: NOW
     });
     expect(visible).toEqual([]);
+  });
+});
+
+describe('computeUsagePacing', () => {
+  test('computes linear under, on_pace, and over states for 5h and weekly windows', () => {
+    expect(
+      computeUsagePacing({
+        window: '5h',
+        resetTime: isoOffset(3 * 3_600_000),
+        remainingPct: 84,
+        usedPct: 16,
+        nowMs: NOW
+      })
+    ).toEqual({
+      expectedRemainingPct: 60,
+      expectedUsedPct: 40,
+      actualRemainingPct: 84,
+      actualUsedPct: 16,
+      deltaPct: -24,
+      status: 'under',
+      summary: '84% left vs 60% expected (24% under pace)',
+      shortLabel: 'Expected 60% left'
+    });
+
+    expect(
+      computeUsagePacing({
+        window: 'PT5H',
+        resetTime: isoOffset(2.5 * 3_600_000),
+        remainingPct: 49,
+        usedPct: 51,
+        nowMs: NOW
+      })?.status
+    ).toBe('on_pace');
+
+    expect(
+      computeUsagePacing({
+        window: 'weekly',
+        resetTime: isoOffset(3.5 * 86_400_000),
+        remainingPct: 20,
+        usedPct: 80,
+        nowMs: NOW
+      })
+    ).toEqual({
+      expectedRemainingPct: 50,
+      expectedUsedPct: 50,
+      actualRemainingPct: 20,
+      actualUsedPct: 80,
+      deltaPct: 30,
+      status: 'over',
+      summary: '20% left vs 50% expected (30% over pace)',
+      shortLabel: 'Expected 50% left'
+    });
+
+    expect(
+      computeUsagePacing({
+        window: 'model_weekly',
+        resetTime: isoOffset(3.5 * 86_400_000),
+        remainingPct: 50,
+        usedPct: 50,
+        nowMs: NOW
+      })?.status
+    ).toBe('on_pace');
+  });
+
+  test('returns null when window is missing, unknown, expired, beyond duration, or unstarted 5h', () => {
+    expect(
+      computeUsagePacing({
+        window: 'monthly',
+        resetTime: isoOffset(10 * 86_400_000),
+        remainingPct: 40,
+        usedPct: 60,
+        nowMs: NOW
+      })
+    ).toBeNull();
+
+    expect(
+      computeUsagePacing({
+        window: '5h',
+        resetTime: null,
+        remainingPct: 80,
+        usedPct: 20,
+        nowMs: NOW
+      })
+    ).toBeNull();
+
+    expect(
+      computeUsagePacing({
+        window: '5h',
+        resetTime: 'invalid',
+        remainingPct: 80,
+        usedPct: 20,
+        nowMs: NOW
+      })
+    ).toBeNull();
+
+    expect(
+      computeUsagePacing({
+        window: '5h',
+        resetTime: isoOffset(-1_000),
+        remainingPct: 80,
+        usedPct: 20,
+        nowMs: NOW
+      })
+    ).toBeNull();
+
+    expect(
+      computeUsagePacing({
+        window: '5h',
+        resetTime: isoOffset(6 * 3_600_000),
+        remainingPct: 80,
+        usedPct: 20,
+        nowMs: NOW
+      })
+    ).toBeNull();
+
+    expect(
+      computeUsagePacing({
+        window: '5h',
+        resetTime: isoOffset(3 * 3_600_000),
+        remainingPct: 100,
+        usedPct: 0,
+        nowMs: NOW
+      })
+    ).toBeNull();
+  });
+
+  test('still computes pacing on an active weekly window with 0% used', () => {
+    const pacing = computeUsagePacing({
+      window: 'weekly',
+      resetTime: isoOffset(3.5 * 86_400_000),
+      remainingPct: 100,
+      usedPct: 0,
+      nowMs: NOW
+    });
+    expect(pacing).not.toBeNull();
+    expect(pacing?.expectedRemainingPct).toBe(50);
+    expect(pacing?.status).toBe('under');
   });
 });
 

@@ -229,13 +229,23 @@ describe('ProviderUsageStrip inside OrchestratorView', () => {
     expect(claudeSplits[1].textContent).toContain('74%');
     expect(claudeSplits[1].querySelector('.usage-chip-val')?.classList.contains('ok')).toBe(true);
     expect(claudeSplits[1].querySelector<HTMLElement>('.usage-fill')?.style.width).toBe('74%');
+    expect(claudeSplits[0].querySelector<HTMLElement>('.usage-pace-marker')).not.toBeNull();
+    expect(claudeSplits[0].querySelector<HTMLElement>('.usage-pace-marker')?.classList.contains('over')).toBe(true);
+    expect(claudeSplits[0].querySelector<HTMLElement>('.usage-pace-gap')).not.toBeNull();
+    expect(claudeSplits[0].getAttribute('title')).toContain('over pace');
+    expect(claudeSplits[1].querySelector<HTMLElement>('.usage-pace-marker')).not.toBeNull();
+    expect(claudeSplits[1].querySelector<HTMLElement>('.usage-pace-marker')?.classList.contains('over')).toBe(false);
+    expect(claudeSplits[1].querySelector<HTMLElement>('.usage-pace-gap')).toBeNull();
+    expect(claudeSplits[1].getAttribute('title')).toContain('under pace');
 
     const agySplits = [...chips[1].querySelectorAll('.usage-split')];
     expect(agySplits.map((s) => s.getAttribute('data-window'))).toEqual(['5h', 'weekly']);
     expect(agySplits[0].textContent).toContain('94%');
     expect(agySplits[0].querySelector<HTMLElement>('.usage-fill')?.style.width).toBe('94%');
+    expect(agySplits[0].querySelector<HTMLElement>('.usage-pace-marker')).not.toBeNull();
     expect(agySplits[1].textContent).toContain('65%');
     expect(agySplits[1].querySelector<HTMLElement>('.usage-fill')?.style.width).toBe('65%');
+    expect(agySplits[1].querySelector<HTMLElement>('.usage-pace-marker')).not.toBeNull();
   });
 
   test('applies warning and danger tones independently per split on the same chip', async () => {
@@ -362,6 +372,9 @@ describe('ProviderUsageStrip inside OrchestratorView', () => {
     expect(claudeSplits[0].textContent).toContain('100%');
     expect(claudeSplits[0].querySelector('.usage-chip-val')?.classList.contains('ok')).toBe(true);
     expect(claudeSplits[0].querySelector<HTMLElement>('.usage-fill')?.style.width).toBe('100%');
+    expect(claudeSplits[0].querySelector<HTMLElement>('.usage-pace-marker')).toBeNull();
+    expect(claudeSplits[0].querySelector<HTMLElement>('.usage-pace-gap')).toBeNull();
+    expect(claudeSplits[1].querySelector<HTMLElement>('.usage-pace-marker')).not.toBeNull();
     expect(chips[0].getAttribute('aria-label')).toBe('Claude usage: 5h 100% left, weekly 52% left');
 
     const agySplits = [...chips[1].querySelectorAll('.usage-split')];
@@ -369,6 +382,8 @@ describe('ProviderUsageStrip inside OrchestratorView', () => {
     expect(agySplits[0].textContent).toContain('100%');
     expect(agySplits[0].querySelector('.usage-chip-val')?.classList.contains('ok')).toBe(true);
     expect(agySplits[0].querySelector<HTMLElement>('.usage-fill')?.style.width).toBe('100%');
+    expect(agySplits[0].querySelector<HTMLElement>('.usage-pace-marker')).toBeNull();
+    expect(agySplits[1].querySelector<HTMLElement>('.usage-pace-marker')).not.toBeNull();
     expect(chips[1].getAttribute('aria-label')).toBe('Antigravity usage: 5h 100% left, weekly 65% left');
   });
 
@@ -464,6 +479,8 @@ describe('ProviderUsageStrip inside OrchestratorView', () => {
     expect(popover?.textContent).toContain('18% left');
     expect(popover?.textContent).toContain('74% left');
     expect(popover?.textContent).toContain('Resets in');
+    expect(popover?.textContent).toContain('Expected');
+    expect(popover?.querySelectorAll('.usage-pace-marker')).toHaveLength(2);
 
     const refreshBtn = popover?.querySelector<HTMLButtonElement>('button.usage-pop-refresh');
     expect(refreshBtn).not.toBeNull();
