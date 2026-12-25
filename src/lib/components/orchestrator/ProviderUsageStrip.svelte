@@ -1,6 +1,12 @@
 <script lang="ts">
   import { RefreshCw } from 'lucide-svelte';
-  import type { ProviderUsageSummary, UsageProviderId } from '../../providerUsage';
+  import type {
+    ProviderUsageSummary,
+    UsagePacing,
+    UsageProviderId,
+    UsageTone,
+    UsageWindowSplit
+  } from '../../providerUsage';
   import BrandLogo from '../BrandLogo.svelte';
   import Button from '../ui/Button.svelte';
   import Popover from '../ui/Popover.svelte';
@@ -73,7 +79,51 @@
     if (item.state === 'error') return `${item.label} usage: unavailable`;
     return `${item.label} usage: not synced yet`;
   }
+
+  function splitTitle(split: UsageWindowSplit): string {
+    if (split.pacing) return `${split.label}: ${split.pacing.summary}`;
+    return `${split.label}: ${split.pct}% left`;
+  }
+
+  function chipTitle(item: ProviderUsageSummary): string {
+    if (item.state === 'ready' && item.windows.length > 0) {
+      const parts = item.windows.map((w) =>
+        w.pacing ? `${w.label} ${w.pacing.summary}` : `${w.label} ${w.pct}% left`
+      );
+      return `${item.label} usage: ${parts.join(' · ')}`;
+    }
+    return chipAriaLabel(item);
+  }
 </script>
+
+{#snippet usageTrack(
+  brand: 'claude' | 'gemini',
+  tone: UsageTone,
+  remainingPct: number,
+  pacing: UsagePacing | null
+)}
+  {@const overGapWidth =
+    pacing && pacing.status === 'over' && pacing.expectedRemainingPct > remainingPct
+      ? pacing.expectedRemainingPct - remainingPct
+      : 0}
+  <span class="usage-track" aria-hidden="true">
+    <span class="usage-fill {brand} {tone}" style:width="{remainingPct}%"></span>
+    {#if overGapWidth > 0}
+      <span
+        class="usage-pace-gap {tone}"
+        style:left="{remainingPct}%"
+        style:width="{overGapWidth}%"
+      ></span>
+    {/if}
+    {#if pacing}
+      <span
+        class="usage-pace-marker"
+        class:over={pacing.status === 'over'}
+        style:left="{pacing.expectedRemainingPct}%"
+      ></span>
+    {/if}
+  </span>
+{/snippet}
 
 {#if items.length > 0}
   <section class="dock-usage-section" aria-label="Usage">
@@ -85,6 +135,7 @@
       {#each items as item (item.id)}
         {@const open = activeId === item.id}
         {@const label = chipAriaLabel(item)}
+        {@const titleText = chipTitle(item)}
         <button
           bind:this={chipEls[item.id]}
           type="button"
@@ -93,7 +144,7 @@
           aria-label={label}
           aria-expanded={open}
           aria-controls={open ? popoverId : undefined}
-          title={label}
+          title={titleText}
           onclick={() => toggleProvider(item.id)}
         >
           <span class="usage-chip-top">
@@ -108,27 +159,17 @@
           {#if item.state === 'ready' && item.windows.length > 0}
             <span class="usage-chip-splits">
               {#each item.windows as split (split.key)}
-                <span class="usage-split" data-window={split.key}>
+                <span class="usage-split" data-window={split.key} title={splitTitle(split)}>
                   <span class="usage-split-head">
                     <span class="usage-split-label">{split.label}</span>
                     <span class="usage-chip-val {split.tone}">{split.pct}%</span>
                   </span>
-                  <span class="usage-track" aria-hidden="true">
-                    <span
-                      class="usage-fill {item.brand} {split.tone}"
-                      style:width="{split.remainingPct}%"
-                    ></span>
-                  </span>
+                  {@render usageTrack(item.brand, split.tone, split.remainingPct, split.pacing)}
                 </span>
               {/each}
             </span>
           {:else}
-            <span class="usage-track" aria-hidden="true">
-              <span
-                class="usage-fill {item.brand} {item.tone}"
-                style:width="{item.headlinePct ?? 0}%"
-              ></span>
-            </span>
+            {@render usageTrack(item.brand, item.tone, item.headlinePct ?? 0, null)}
           {/if}
         </button>
       {/each}
@@ -176,21 +217,29 @@
                   <div class="usage-pop-group-name">{group.name}</div>
                 {/if}
                 {#each group.buckets as bucket (bucket.id || bucket.name)}
-                  <div class="usage-pop-bucket">
+                  <div
+                    class="usage-pop-bucket"
+                    title={bucket.pacing ? `${bucket.name}: ${bucket.pacing.summary}` : undefined}
+                  >
                     <div class="usage-pop-bucket-row">
                       <span class="usage-pop-bucket-name">{bucket.name}</span>
                       <span class="usage-pop-bucket-val {bucket.tone}">
                         {Math.round(bucket.remainingPct)}% left
                       </span>
                     </div>
-                    <span class="usage-track" aria-hidden="true">
-                      <span
-                        class="usage-fill {activeItem.brand} {bucket.tone}"
-                        style:width="{bucket.remainingPct}%"
-                      ></span>
-                    </span>
-                    {#if bucket.resetLabel}
-                      <span class="usage-pop-reset">{bucket.resetLabel}</span>
+                    {@render usageTrack(activeItem.brand, bucket.tone, bucket.remainingPct, bucket.pacing)}
+                    {#if bucket.resetLabel || bucket.pacing}
+                      <div class="usage-pop-meta">
+                        <span class="usage-pop-reset">{bucket.resetLabel ?? ''}</span>
+                        {#if bucket.pacing}
+                          <span
+                            class="usage-pop-pace"
+                            class:over={bucket.pacing.status === 'over'}
+                          >
+                            {bucket.pacing.shortLabel}
+                          </span>
+                        {/if}
+                      </div>
                     {/if}
                   </div>
                 {/each}
@@ -269,6 +318,7 @@
   }
 
   .usage-chip {
+    --usage-track-halo: var(--bg-surface);
     display: flex;
     flex-direction: column;
     justify-content: flex-start;
@@ -326,7 +376,7 @@
   .usage-chip-splits {
     display: flex;
     flex-direction: column;
-    gap: 5px;
+    gap: 6px;
     width: 100%;
     min-width: 0;
   }
@@ -334,7 +384,7 @@
   .usage-split {
     display: flex;
     flex-direction: column;
-    gap: 2.5px;
+    gap: 3.5px;
     min-width: 0;
   }
 
@@ -385,12 +435,12 @@
   }
 
   .usage-track {
+    position: relative;
     display: block;
     width: 100%;
     height: 3px;
     border-radius: 999px;
     background: color-mix(in srgb, var(--text-primary) 10%, transparent);
-    overflow: hidden;
   }
 
   .usage-fill {
@@ -398,6 +448,36 @@
     height: 100%;
     border-radius: 999px;
     transition: width var(--dur-base) var(--ease-out);
+  }
+
+  .usage-pace-gap {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    border-radius: 0 999px 999px 0;
+    background: color-mix(in srgb, var(--warning) 28%, transparent);
+    pointer-events: none;
+  }
+
+  .usage-pace-gap.danger {
+    background: color-mix(in srgb, var(--danger) 30%, transparent);
+  }
+
+  .usage-pace-marker {
+    position: absolute;
+    top: -2px;
+    bottom: -2px;
+    width: 1.5px;
+    border-radius: 1px;
+    background: color-mix(in srgb, var(--text-strong) 90%, transparent);
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--usage-track-halo, var(--bg-surface)) 85%, transparent);
+    transform: translateX(-50%);
+    pointer-events: none;
+    transition: left var(--dur-base) var(--ease-out);
+  }
+
+  .usage-pace-marker.over {
+    background: var(--text-strong);
   }
 
   .usage-fill.claude {
@@ -421,6 +501,7 @@
   }
 
   .usage-pop {
+    --usage-track-halo: var(--bg-elevated);
     display: flex;
     flex-direction: column;
     gap: 10px;
@@ -503,7 +584,7 @@
   .usage-pop-bucket {
     display: flex;
     flex-direction: column;
-    gap: 3px;
+    gap: 4px;
   }
 
   .usage-pop-bucket-row {
@@ -522,9 +603,27 @@
     white-space: nowrap;
   }
 
+  .usage-pop-meta {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
   .usage-pop-reset {
     color: var(--text-muted);
     font-size: var(--text-2xs);
+  }
+
+  .usage-pop-pace {
+    color: var(--text-muted);
+    font-size: var(--text-2xs);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  .usage-pop-pace.over {
+    color: var(--warning);
   }
 
   .usage-pop-empty {

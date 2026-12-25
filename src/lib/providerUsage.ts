@@ -9,10 +9,24 @@ export const USAGE_WARNING_PCT = 25;
 export const USAGE_DANGER_PCT = 10;
 export const USAGE_FOCUS_THROTTLE_MS = 2 * 60 * 1000;
 export const USAGE_POLL_INTERVAL_MS = 5 * 60 * 1000;
+export const FIVE_HOUR_WINDOW_MS = 5 * 60 * 60 * 1000;
+export const WEEKLY_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 
 export type UsageProviderId = 'claude' | 'antigravity';
 export type UsageTone = 'ok' | 'warning' | 'danger' | 'muted';
 export type UsageWindowKey = '5h' | 'weekly' | 'other';
+export type UsagePacingStatus = 'under' | 'on_pace' | 'over';
+
+export interface UsagePacing {
+  expectedRemainingPct: number;
+  expectedUsedPct: number;
+  actualRemainingPct: number;
+  actualUsedPct: number;
+  deltaPct: number;
+  status: UsagePacingStatus;
+  summary: string;
+  shortLabel: string;
+}
 
 export interface UsageWindowSplit {
   key: UsageWindowKey;
@@ -22,6 +36,7 @@ export interface UsageWindowSplit {
   tone: UsageTone;
   resetLabel: string | null;
   groupName: string | null;
+  pacing: UsagePacing | null;
 }
 
 export interface UsageBucketView {
@@ -32,6 +47,7 @@ export interface UsageBucketView {
   usedPct: number;
   tone: UsageTone;
   resetLabel: string | null;
+  pacing: UsagePacing | null;
 }
 
 export interface UsageGroupView {
@@ -130,14 +146,81 @@ function clampPct(value: number): number {
   return Math.min(100, Math.max(0, value));
 }
 
-function classifyBucketWindow(
-  bucket: AntigravityQuotaBucket
-): '5h' | 'weekly' | 'model_weekly' | 'other' {
-  const win = bucket.window.trim().toLowerCase();
+function classifyWindowString(window: string): '5h' | 'weekly' | 'model_weekly' | 'other' {
+  const win = window.trim().toLowerCase();
   if (win === '5h' || win === 'pt5h' || win === 'five_hour' || win === '5-hour') return '5h';
   if (win === 'weekly' || win === 'p7d' || win === 'seven_day' || win === '7d') return 'weekly';
   if (win === 'model_weekly') return 'model_weekly';
   return 'other';
+}
+
+function classifyBucketWindow(
+  bucket: AntigravityQuotaBucket
+): '5h' | 'weekly' | 'model_weekly' | 'other' {
+  return classifyWindowString(bucket.window);
+}
+
+function windowDurationMs(winKind: '5h' | 'weekly' | 'model_weekly' | 'other'): number | null {
+  if (winKind === '5h') return FIVE_HOUR_WINDOW_MS;
+  if (winKind === 'weekly' || winKind === 'model_weekly') return WEEKLY_WINDOW_MS;
+  return null;
+}
+
+const PACING_SKEW_TOLERANCE_MS = 5 * 60 * 1000;
+
+export function computeUsagePacing(params: {
+  window: string;
+  resetTime: string | null | undefined;
+  remainingPct: number;
+  usedPct?: number;
+  nowMs: number;
+}): UsagePacing | null {
+  const { window, resetTime, remainingPct, nowMs } = params;
+  const winKind = classifyWindowString(window);
+  const durationMs = windowDurationMs(winKind);
+  if (durationMs === null) return null;
+
+  const rawReset = resetTime?.trim();
+  if (!rawReset) return null;
+  const resetMs = Date.parse(rawReset);
+  if (!Number.isFinite(resetMs) || resetMs <= nowMs) return null;
+
+  const remainingMs = resetMs - nowMs;
+  if (remainingMs > durationMs + PACING_SKEW_TOLERANCE_MS) return null;
+
+  const actualRemainingPct = clampPct(remainingPct);
+  const actualUsedPct =
+    params.usedPct !== undefined && Number.isFinite(params.usedPct)
+      ? clampPct(params.usedPct)
+      : clampPct(100 - actualRemainingPct);
+
+  if (winKind === '5h' && (actualUsedPct <= 0 || actualRemainingPct >= 100)) {
+    return null;
+  }
+
+  const remainingFraction = Math.min(1, Math.max(0, remainingMs / durationMs));
+  const expectedRemainingPct = clampPct(remainingFraction * 100);
+  const expectedUsedPct = clampPct(100 - expectedRemainingPct);
+  const deltaPct = Math.round(actualUsedPct - expectedUsedPct);
+  const status: UsagePacingStatus =
+    Math.abs(deltaPct) <= 1 ? 'on_pace' : deltaPct > 0 ? 'over' : 'under';
+  const expectedRounded = Math.round(expectedRemainingPct);
+  const actualRounded = Math.round(actualRemainingPct);
+  const summary =
+    status === 'on_pace'
+      ? `${actualRounded}% left vs ${expectedRounded}% expected (on pace)`
+      : `${actualRounded}% left vs ${expectedRounded}% expected (${Math.abs(deltaPct)}% ${status} pace)`;
+
+  return {
+    expectedRemainingPct,
+    expectedUsedPct,
+    actualRemainingPct,
+    actualUsedPct,
+    deltaPct,
+    status,
+    summary,
+    shortLabel: `Expected ${expectedRounded}% left`
+  };
 }
 
 function formatFallbackSplitLabel(bucket: AntigravityQuotaBucket): string {
@@ -179,6 +262,13 @@ export function summarizeProviderUsage(params: {
         if (isResetExpired(bucket.reset_time, nowMs)) continue;
         const remainingPct = clampPct(bucket.remaining_pct);
         const usedPct = clampPct(bucket.used_pct);
+        const pacing = computeUsagePacing({
+          window: bucket.window,
+          resetTime: bucket.reset_time,
+          remainingPct,
+          usedPct,
+          nowMs
+        });
         const view: UsageBucketView = {
           id: bucket.id,
           name: bucket.name,
@@ -186,7 +276,8 @@ export function summarizeProviderUsage(params: {
           remainingPct,
           usedPct,
           tone: classifyUsageTone(remainingPct),
-          resetLabel: formatResetCountdown(bucket.reset_time, nowMs)
+          resetLabel: formatResetCountdown(bucket.reset_time, nowMs),
+          pacing
         };
         buckets.push(view);
         if (!minBucket || remainingPct < clampPct(minBucket.bucket.remaining_pct)) {
@@ -235,7 +326,8 @@ export function summarizeProviderUsage(params: {
         remainingPct: minFiveHour.view.remainingPct,
         tone: minFiveHour.view.tone,
         resetLabel: minFiveHour.view.resetLabel,
-        groupName: activeGroups.length > 1 ? minFiveHour.groupName : null
+        groupName: activeGroups.length > 1 ? minFiveHour.groupName : null,
+        pacing: minFiveHour.view.pacing
       });
     } else if (effectiveWeekly) {
       windows.push({
@@ -245,7 +337,8 @@ export function summarizeProviderUsage(params: {
         remainingPct: 100,
         tone: 'ok',
         resetLabel: null,
-        groupName: null
+        groupName: null,
+        pacing: null
       });
     }
     if (effectiveWeekly) {
@@ -256,7 +349,8 @@ export function summarizeProviderUsage(params: {
         remainingPct: effectiveWeekly.view.remainingPct,
         tone: effectiveWeekly.view.tone,
         resetLabel: effectiveWeekly.view.resetLabel,
-        groupName: activeGroups.length > 1 ? effectiveWeekly.groupName : null
+        groupName: activeGroups.length > 1 ? effectiveWeekly.groupName : null,
+        pacing: effectiveWeekly.view.pacing
       });
     }
     if (windows.length === 0) {
@@ -267,7 +361,14 @@ export function summarizeProviderUsage(params: {
         remainingPct,
         tone: classifyUsageTone(remainingPct),
         resetLabel: formatResetCountdown(minBucket.bucket.reset_time, nowMs),
-        groupName: activeGroups.length > 1 ? minBucket.groupName : null
+        groupName: activeGroups.length > 1 ? minBucket.groupName : null,
+        pacing: computeUsagePacing({
+          window: minBucket.bucket.window,
+          resetTime: minBucket.bucket.reset_time,
+          remainingPct,
+          usedPct: clampPct(minBucket.bucket.used_pct),
+          nowMs
+        })
       });
     }
     return {
