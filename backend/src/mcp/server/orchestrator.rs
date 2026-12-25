@@ -145,6 +145,35 @@ fn block_ids_schema() -> Value {
     })
 }
 
+fn run_to_test_item_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "id": { "type": "string" },
+            "label": { "type": "string", "description": "Short label shown on the Review Card (e.g. 'AoE Studio', 'Web app')." },
+            "command": { "type": "string", "description": "Shell command to run inside the thread's worktree to launch and test the app (e.g. 'cargo run -p aoe-studio' or 'bun run dev')." },
+            "cwd_rel": { "type": "string", "description": "Optional relative subdirectory inside the worktree." },
+            "url": { "type": "string", "description": "Optional http(s) URL to open once running (e.g. 'http://localhost:5173')." }
+        },
+        "required": ["command"],
+        "additionalProperties": false
+    })
+}
+
+fn run_to_test_schema() -> Value {
+    json!({
+        "description": "Optional command(s) the reviewer can launch directly from the Review Card to test this branch interactively (single object or array of up to 5 targets).",
+        "anyOf": [
+            run_to_test_item_schema(),
+            {
+                "type": "array",
+                "maxItems": 5,
+                "items": run_to_test_item_schema()
+            }
+        ]
+    })
+}
+
 fn suggested_actions_schema() -> Value {
     json!({
         "type": "array",
@@ -718,7 +747,8 @@ pub fn task_worker_tools() -> Vec<ToolDef> {
                         "description": domain_context::MCP_TASK_COMPLETE_SUMMARY_HELP
                     },
                     "artifacts": artifact_schema(),
-                    "suggested_actions": suggested_actions_schema()
+                    "suggested_actions": suggested_actions_schema(),
+                    "run_to_test": run_to_test_schema()
                 },
                 "additionalProperties": false
             }),
@@ -1264,6 +1294,28 @@ fn parse_suggested_actions_input(args: &Value) -> Result<Option<Vec<OrchSuggeste
     serde_json::from_value::<Vec<OrchSuggestedAction>>(val.clone())
         .map(Some)
         .map_err(|e| format!("Invalid 'suggested_actions' array: {e}"))
+}
+
+fn parse_run_to_test_input(
+    args: &Value,
+) -> Result<Option<Vec<crate::models::RunCommandSpec>>, String> {
+    let Some(val) = args.get("run_to_test") else {
+        return Ok(None);
+    };
+    if val.is_null() {
+        return Ok(None);
+    }
+    if val.is_object() {
+        let single: crate::models::RunCommandSpec = serde_json::from_value(val.clone())
+            .map_err(|e| format!("Invalid 'run_to_test' object: {e}"))?;
+        return Ok(Some(vec![single]));
+    }
+    if val.is_array() {
+        let list: Vec<crate::models::RunCommandSpec> = serde_json::from_value(val.clone())
+            .map_err(|e| format!("Invalid 'run_to_test' array: {e}"))?;
+        return Ok(Some(list));
+    }
+    Err("Invalid 'run_to_test': expected an object or array of objects".to_string())
 }
 
 fn is_document(kind: &str) -> bool {
@@ -2829,6 +2881,10 @@ async fn execute_tool(
                 Ok(a) => a,
                 Err(e) => return ToolOutput::err(e),
             };
+            let run_targets = match parse_run_to_test_input(&args) {
+                Ok(r) => r,
+                Err(e) => return ToolOutput::err(e),
+            };
             let summary = arg_str_raw(&args, "summary")
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
@@ -2853,6 +2909,7 @@ async fn execute_tool(
                     current_activity: Some(None),
                     error: Some(None),
                     suggested_actions,
+                    run_targets,
                     conflict_resolution: task.conflict_resolution.clone().map(|r| {
                         Some(ConflictResolution {
                             handed_over: true,

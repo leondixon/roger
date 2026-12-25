@@ -313,6 +313,12 @@ impl Database {
             "TEXT NOT NULL DEFAULT ''",
         )?;
         Self::migrate_projects_ticket_prefix(&conn)?;
+        Self::ensure_column(
+            &conn,
+            "projects",
+            "run_commands_json",
+            "TEXT NOT NULL DEFAULT '[]'",
+        )?;
         Self::ensure_column(&conn, "chats", "title_locked", "INTEGER NOT NULL DEFAULT 0")?;
         Self::ensure_column(&conn, "chats", "topic_divergence_json", "TEXT")?;
         Self::ensure_column(&conn, "chats", "dismissed_divergence_message_id", "TEXT")?;
@@ -1404,6 +1410,7 @@ impl Database {
     fn map_project_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Project> {
         let team_keys_raw: String = r.get::<_, Option<String>>(10)?.unwrap_or_default();
         let proj_ids_raw: String = r.get::<_, Option<String>>(11)?.unwrap_or_default();
+        let run_cmds_raw: String = r.get::<_, Option<String>>(13)?.unwrap_or_default();
         Ok(Project {
             id: r.get(0)?,
             name: r.get(1)?,
@@ -1415,6 +1422,7 @@ impl Database {
             auto_push_on_merge: r.get::<_, i64>(7).unwrap_or(1) != 0,
             linear_team_keys: serde_json::from_str(&team_keys_raw).unwrap_or_default(),
             linear_project_ids: serde_json::from_str(&proj_ids_raw).unwrap_or_default(),
+            run_commands: serde_json::from_str(&run_cmds_raw).unwrap_or_default(),
             created_at: r.get(8)?,
             updated_at: r.get(9)?,
             ticket_prefix: r.get::<_, Option<String>>(12)?.unwrap_or_default(),
@@ -1425,7 +1433,7 @@ impl Database {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         let mut stmt = conn
             .prepare(
-                "SELECT id, name, description, path, color, default_branch, default_use_worktree, auto_push_on_merge, created_at, updated_at, linear_team_keys_json, linear_project_ids_json, ticket_prefix
+                "SELECT id, name, description, path, color, default_branch, default_use_worktree, auto_push_on_merge, created_at, updated_at, linear_team_keys_json, linear_project_ids_json, ticket_prefix, run_commands_json
                  FROM projects ORDER BY name COLLATE NOCASE ASC",
             )
             .map_err(|e| e.to_string())?;
@@ -1442,7 +1450,7 @@ impl Database {
     pub fn get_project(&self, id: &str) -> Result<Option<Project>, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         conn.query_row(
-            "SELECT id, name, description, path, color, default_branch, default_use_worktree, auto_push_on_merge, created_at, updated_at, linear_team_keys_json, linear_project_ids_json, ticket_prefix
+            "SELECT id, name, description, path, color, default_branch, default_use_worktree, auto_push_on_merge, created_at, updated_at, linear_team_keys_json, linear_project_ids_json, ticket_prefix, run_commands_json
              FROM projects WHERE id = ?1",
             params![id],
             Self::map_project_row,
@@ -1472,10 +1480,13 @@ impl Database {
         let linear_team_keys = normalize_string_list(req.linear_team_keys.unwrap_or_default(), true);
         let linear_project_ids =
             normalize_string_list(req.linear_project_ids.unwrap_or_default(), false);
+        let run_commands = crate::models::sanitize_run_commands(req.run_commands.unwrap_or_default());
         let team_keys_json =
             serde_json::to_string(&linear_team_keys).unwrap_or_else(|_| "[]".into());
         let proj_ids_json =
             serde_json::to_string(&linear_project_ids).unwrap_or_else(|_| "[]".into());
+        let run_cmds_json =
+            serde_json::to_string(&run_commands).unwrap_or_else(|_| "[]".into());
 
         let conn = self
             .conn
@@ -1539,8 +1550,8 @@ impl Database {
         };
 
         conn.execute(
-            "INSERT INTO projects (id, name, description, path, color, ticket_prefix, default_branch, default_use_worktree, auto_push_on_merge, linear_team_keys_json, linear_project_ids_json, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, ?7, ?8, ?9, ?10, ?11, ?11)",
+            "INSERT INTO projects (id, name, description, path, color, ticket_prefix, default_branch, default_use_worktree, auto_push_on_merge, linear_team_keys_json, linear_project_ids_json, run_commands_json, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, ?7, ?8, ?9, ?10, ?11, ?12, ?12)",
             params![
                 id,
                 name,
@@ -1552,6 +1563,7 @@ impl Database {
                 if auto_push_on_merge { 1 } else { 0 },
                 team_keys_json,
                 proj_ids_json,
+                run_cmds_json,
                 now
             ],
         )
@@ -1577,6 +1589,7 @@ impl Database {
             auto_push_on_merge,
             linear_team_keys,
             linear_project_ids,
+            run_commands,
             created_at: now.clone(),
             updated_at: now,
         })
@@ -1593,7 +1606,7 @@ impl Database {
             .map_err(|e| ProjectWriteError::Db(e.to_string()))?;
         let Some(mut proj) = conn
             .query_row(
-                "SELECT id, name, description, path, color, default_branch, default_use_worktree, auto_push_on_merge, created_at, updated_at, linear_team_keys_json, linear_project_ids_json, ticket_prefix
+                "SELECT id, name, description, path, color, default_branch, default_use_worktree, auto_push_on_merge, created_at, updated_at, linear_team_keys_json, linear_project_ids_json, ticket_prefix, run_commands_json
                  FROM projects WHERE id = ?1",
                 params![id],
                 Self::map_project_row,
@@ -1660,14 +1673,19 @@ impl Database {
         if let Some(ids) = req.linear_project_ids {
             proj.linear_project_ids = normalize_string_list(ids, false);
         }
+        if let Some(cmds) = req.run_commands {
+            proj.run_commands = crate::models::sanitize_run_commands(cmds);
+        }
         proj.updated_at = Utc::now().to_rfc3339();
         let team_keys_json =
             serde_json::to_string(&proj.linear_team_keys).unwrap_or_else(|_| "[]".into());
         let proj_ids_json =
             serde_json::to_string(&proj.linear_project_ids).unwrap_or_else(|_| "[]".into());
+        let run_cmds_json =
+            serde_json::to_string(&proj.run_commands).unwrap_or_else(|_| "[]".into());
 
         conn.execute(
-            "UPDATE projects SET name = ?1, description = ?2, path = ?3, color = ?4, ticket_prefix = ?5, default_branch = ?6, default_use_worktree = ?7, auto_push_on_merge = ?8, linear_team_keys_json = ?9, linear_project_ids_json = ?10, updated_at = ?11 WHERE id = ?12",
+            "UPDATE projects SET name = ?1, description = ?2, path = ?3, color = ?4, ticket_prefix = ?5, default_branch = ?6, default_use_worktree = ?7, auto_push_on_merge = ?8, linear_team_keys_json = ?9, linear_project_ids_json = ?10, run_commands_json = ?11, updated_at = ?12 WHERE id = ?13",
             params![
                 proj.name,
                 proj.description,
@@ -1679,6 +1697,7 @@ impl Database {
                 if proj.auto_push_on_merge { 1 } else { 0 },
                 team_keys_json,
                 proj_ids_json,
+                run_cmds_json,
                 proj.updated_at,
                 proj.id
             ],
@@ -2256,6 +2275,7 @@ mod tests {
                 linear_team_keys: None,
                 linear_project_ids: None,
                 ticket_prefix: None,
+                run_commands: None,
             })
             .unwrap();
         let chat = db
@@ -2669,6 +2689,7 @@ mod tests {
                 linear_team_keys: None,
                 linear_project_ids: None,
                 ticket_prefix: None,
+                run_commands: None,
             })
             .unwrap();
             for id in [&launcher.id, &old_launcher.id, &open.id, &archived.id] {
@@ -2778,6 +2799,7 @@ mod tests {
                 linear_team_keys: None,
                 linear_project_ids: None,
                 ticket_prefix: None,
+                run_commands: None,
             })
             .unwrap();
         assert!(new_default.default_use_worktree);
@@ -2794,6 +2816,7 @@ mod tests {
                 linear_team_keys: None,
                 linear_project_ids: None,
                 ticket_prefix: None,
+                run_commands: None,
             })
             .unwrap();
         assert!(!new_in_place.default_use_worktree);
@@ -3173,6 +3196,7 @@ mod tests {
                 linear_team_keys: None,
                 linear_project_ids: None,
                 ticket_prefix: None,
+                run_commands: None,
             })
             .unwrap();
         assert_eq!(roger.ticket_prefix, "ROGER");
@@ -3188,6 +3212,7 @@ mod tests {
                 linear_team_keys: Some(vec!["ENG".into()]),
                 linear_project_ids: None,
                 ticket_prefix: Some(" eng ".into()),
+                run_commands: None,
             })
             .unwrap();
         assert_eq!(custom.ticket_prefix, "ENG");
@@ -3202,6 +3227,7 @@ mod tests {
             linear_team_keys: None,
             linear_project_ids: None,
             ticket_prefix: Some("R".into()),
+            run_commands: None,
         });
         assert!(matches!(invalid, Err(ProjectWriteError::Invalid(_))));
 
@@ -3215,6 +3241,7 @@ mod tests {
             linear_team_keys: None,
             linear_project_ids: None,
             ticket_prefix: Some("roger".into()),
+            run_commands: None,
         });
         assert!(matches!(conflict, Err(ProjectWriteError::Conflict(_))));
 

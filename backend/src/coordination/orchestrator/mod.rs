@@ -25,6 +25,7 @@ pub mod status_refs;
 pub mod stills;
 pub mod store;
 pub mod subthreads;
+pub mod test_runner;
 pub mod ticket_graph;
 pub mod ticket_manager;
 pub mod types;
@@ -492,6 +493,7 @@ mod tests {
                 linear_team_keys: None,
                 linear_project_ids: None,
                 ticket_prefix: None,
+                run_commands: None,
             })
             .unwrap();
 
@@ -1040,6 +1042,7 @@ mod tests {
             compute_paused_at: None,
             error: None,
             suggested_actions: vec![],
+            run_targets: vec![],
             merge_queued: false,
             merge_queued_strategy: None,
             merge_in_progress: false,
@@ -1288,6 +1291,7 @@ mod tests {
                 linear_team_keys: None,
                 linear_project_ids: None,
                 ticket_prefix: None,
+                run_commands: None,
             })
             .unwrap();
 
@@ -1499,6 +1503,7 @@ mod tests {
                 linear_team_keys: None,
                 linear_project_ids: None,
                 ticket_prefix: None,
+                run_commands: None,
             })
             .unwrap();
 
@@ -1916,6 +1921,7 @@ mod tests {
                 linear_team_keys: None,
                 linear_project_ids: None,
                 ticket_prefix: None,
+                run_commands: None,
             })
             .unwrap();
 
@@ -2079,6 +2085,7 @@ mod tests {
                 linear_team_keys: None,
                 linear_project_ids: None,
                 ticket_prefix: None,
+                run_commands: None,
             })
             .unwrap();
         let non_git_task = store::create_task(
@@ -2195,6 +2202,7 @@ mod tests {
             compute_paused_at: None,
             error: None,
             suggested_actions: vec![],
+            run_targets: vec![],
             merge_queued: false,
             merge_queued_strategy: None,
             merge_in_progress: false,
@@ -2293,6 +2301,7 @@ mod tests {
             compute_paused_at: None,
             error: None,
             suggested_actions: vec![],
+            run_targets: vec![],
             merge_queued: false,
             merge_queued_strategy: None,
             merge_in_progress: false,
@@ -2714,6 +2723,7 @@ mod tests {
                 linear_team_keys: None,
                 linear_project_ids: None,
                 ticket_prefix: None,
+                run_commands: None,
             })
             .unwrap();
 
@@ -2871,6 +2881,7 @@ mod tests {
                 linear_team_keys: None,
                 linear_project_ids: None,
                 ticket_prefix: None,
+                run_commands: None,
             })
             .unwrap();
 
@@ -3926,6 +3937,7 @@ mod tests {
                 linear_team_keys: None,
                 linear_project_ids: None,
                 ticket_prefix: None,
+                run_commands: None,
             })
             .unwrap();
 
@@ -4407,6 +4419,7 @@ mod tests {
                 linear_team_keys: None,
                 linear_project_ids: None,
                 ticket_prefix: None,
+                run_commands: None,
             })
             .unwrap();
         assert!(proj.default_use_worktree);
@@ -4604,6 +4617,7 @@ mod tests {
                 linear_team_keys: None,
                 linear_project_ids: None,
                 ticket_prefix: None,
+                run_commands: None,
             })
             .unwrap()
     }
@@ -4978,6 +4992,7 @@ mod tests {
                 linear_team_keys: None,
                 linear_project_ids: None,
                 ticket_prefix: None,
+                run_commands: None,
             })
             .unwrap();
         let new_search = |title: &str| {
@@ -5754,6 +5769,7 @@ mod tests {
                 linear_team_keys: None,
                 linear_project_ids: None,
                 ticket_prefix: None,
+                run_commands: None,
             })
             .unwrap();
 
@@ -5964,6 +5980,7 @@ mod tests {
                 linear_team_keys: None,
                 linear_project_ids: None,
                 ticket_prefix: None,
+                run_commands: None,
             })
             .unwrap();
 
@@ -6175,6 +6192,7 @@ mod tests {
                 linear_team_keys: None,
                 linear_project_ids: None,
                 ticket_prefix: None,
+                run_commands: None,
             })
             .unwrap();
 
@@ -7058,6 +7076,7 @@ mod tests {
                 linear_team_keys: None,
                 linear_project_ids: None,
                 ticket_prefix: None,
+                run_commands: None,
             })
             .unwrap();
         assert!(proj1.auto_push_on_merge);
@@ -7123,6 +7142,7 @@ mod tests {
                 linear_team_keys: None,
                 linear_project_ids: None,
                 ticket_prefix: None,
+                run_commands: None,
             })
             .unwrap();
         let t3 = create_completed_wt_task(
@@ -7180,6 +7200,7 @@ mod tests {
                 linear_team_keys: None,
                 linear_project_ids: None,
                 ticket_prefix: None,
+                run_commands: None,
             })
             .unwrap();
         let t4 = create_completed_wt_task(
@@ -7296,6 +7317,7 @@ mod tests {
                 linear_team_keys: None,
                 linear_project_ids: None,
                 ticket_prefix: None,
+                run_commands: None,
             })
             .unwrap();
         let t5 = create_completed_wt_task(
@@ -7331,6 +7353,7 @@ mod tests {
                 linear_team_keys: None,
                 linear_project_ids: None,
                 ticket_prefix: None,
+                run_commands: None,
             })
             .unwrap();
         let t6 = create_completed_wt_task(
@@ -7479,6 +7502,7 @@ mod tests {
                 linear_team_keys: None,
                 linear_project_ids: None,
                 ticket_prefix: None,
+                run_commands: None,
             })
             .unwrap();
         store::create_task(
@@ -7844,6 +7868,7 @@ mod tests {
                 linear_team_keys: None,
                 linear_project_ids: None,
                 ticket_prefix: None,
+                run_commands: None,
             })
             .unwrap();
 
@@ -8132,6 +8157,7 @@ mod tests {
                             linear_team_keys: None,
                             linear_project_ids: None,
                             ticket_prefix: None,
+                            run_commands: None,
             })
             .unwrap();
 
@@ -8405,6 +8431,7 @@ mod tests {
             compute_paused_at: None,
             error: None,
             suggested_actions: vec![],
+            run_targets: vec![],
             merge_queued: false,
             merge_queued_strategy: None,
             merge_in_progress: false,
@@ -9472,6 +9499,7 @@ mod tests {
                 linear_team_keys: None,
                 linear_project_ids: None,
                 ticket_prefix: None,
+                run_commands: None,
             })
             .unwrap();
         let task = store::create_task(

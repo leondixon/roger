@@ -35,7 +35,8 @@ use super::sleep::stop_thread_processes;
 use super::waits::{self, WaitRule};
 use super::types::{
     cap_text, compact_single_line, AfterResolve, ConflictResolution, OrchArtifact,
-    OrchArtifactAnnotation, OrchDecision, OrchEvent, OrchTask, OrchTaskStatus, AutonomyMode,
+    AutonomyMode, OrchArtifactAnnotation, OrchDecision, OrchEvent, OrchTask, OrchTaskStatus,
+    StartTaskTestRunReq, TaskRunTargetsResponse,
 };
 use crate::coordination::sandbox;
 use crate::http::ws::ServerEvent;
@@ -183,6 +184,20 @@ pub fn orchestrator_router() -> Router<AppState> {
         .route(
             "/api/orchestrator/tasks/{id}/accept",
             post(api_accept_task),
+        )
+        .route(
+            "/api/orchestrator/tasks/{id}/run-targets",
+            get(api_task_run_targets),
+        )
+        .route(
+            "/api/orchestrator/tasks/{id}/run-test",
+            get(api_task_get_test_run)
+                .post(api_task_start_test_run)
+                .delete(api_task_stop_test_run),
+        )
+        .route(
+            "/api/orchestrator/tasks/{id}/run-test/{run_id}",
+            delete(api_task_stop_test_run_by_id),
         )
         .route("/api/orchestrator/tasks/{id}/diff", get(api_task_diff))
         .route("/api/orchestrator/tasks/{id}/file", get(api_task_file))
@@ -894,6 +909,7 @@ pub async fn cancel_task_impl(state: &AppState, id: &str) -> Result<Option<super
         return Ok(None);
     };
     let leftovers = state.acp_manager.snapshot_chat_processes(id).await;
+    state.test_runner.stop_task_run(state, id, None).await;
     state.orchestrator.stop_active_task(id).await;
     state.orchestrator.clear_queued_merge_state(id).await;
     let _ = store::clear_queued_messages(&state.db, id);
@@ -3675,6 +3691,10 @@ async fn merge_now(
     let bg_id = id;
     let auto_push_to_origin = resolve_task_auto_push_on_merge(&state, &task_merging);
     tokio::spawn(async move {
+        bg_state
+            .test_runner
+            .stop_task_run(&bg_state, &bg_id, None)
+            .await;
         media_snapshot::refresh(&bg_state.db, &task_merging.id);
         let merge_res = git_diff::merge_worktree_to_base_with_options(
             &repo_dir,
@@ -4090,6 +4110,7 @@ async fn accept_claimed_task(state: &AppState, id: &str, close_unmerged: bool) -
         AcceptWorktree::None => (None, false),
     };
 
+    state.test_runner.stop_task_run(state, id, None).await;
     stop_thread_processes(state, id).await;
     let cleaned_worktree = if let Some((repo_dir, wt_path, wt_branch)) = remove_target {
         media_snapshot::refresh(&state.db, id);
@@ -4171,6 +4192,95 @@ fn publish_task_deleted(state: &AppState, task: super::types::OrchTask) {
     );
 }
 
+async fn api_task_run_targets(State(state): State<AppState>, Path(id): Path<String>) -> Response {
+    let task = match store::get_task(&state.db, &id) {
+        Ok(Some(t)) => t,
+        Ok(None) => return err_resp(StatusCode::NOT_FOUND, "Task not found"),
+        Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+    let cwd = super::test_runner::resolve_task_base_dir(&state, &task);
+    let project_commands = task
+        .project_id
+        .as_deref()
+        .and_then(|pid| state.db.get_project(pid).ok().flatten())
+        .map(|p| p.run_commands)
+        .unwrap_or_default();
+    let targets = crate::workspace::run_targets::resolve_task_run_targets(
+        &task.run_targets,
+        &project_commands,
+        cwd.as_deref(),
+    );
+    let active_run = state.test_runner.get_run(&id);
+    Json(TaskRunTargetsResponse {
+        task_id: id,
+        cwd: cwd.map(|p| p.to_string_lossy().to_string()),
+        targets,
+        active_run,
+    })
+    .into_response()
+}
+
+async fn api_task_get_test_run(State(state): State<AppState>, Path(id): Path<String>) -> Response {
+    match store::get_task(&state.db, &id) {
+        Ok(Some(_)) => Json(json!({ "run": state.test_runner.get_run(&id) })).into_response(),
+        Ok(None) => err_resp(StatusCode::NOT_FOUND, "Task not found"),
+        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+async fn api_task_start_test_run(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Response {
+    let task = match store::get_task(&state.db, &id) {
+        Ok(Some(t)) => t,
+        Ok(None) => return err_resp(StatusCode::NOT_FOUND, "Task not found"),
+        Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+    let req: StartTaskTestRunReq =
+        if body.is_empty() || body.iter().all(|b| b.is_ascii_whitespace()) {
+            StartTaskTestRunReq::default()
+        } else {
+            match serde_json::from_slice(&body) {
+                Ok(parsed) => parsed,
+                Err(e) => return err_resp(StatusCode::BAD_REQUEST, format!("Invalid JSON body: {e}")),
+            }
+        };
+    match state.test_runner.start_run(&state, &task, req).await {
+        Ok(resp) => Json(resp).into_response(),
+        Err((status, msg)) => err_resp(status, msg),
+    }
+}
+
+async fn api_task_stop_test_run(State(state): State<AppState>, Path(id): Path<String>) -> Response {
+    match store::get_task(&state.db, &id) {
+        Ok(Some(_)) => {
+            let stopped = state.test_runner.stop_task_run(&state, &id, None).await;
+            Json(json!({ "stopped": stopped })).into_response()
+        }
+        Ok(None) => err_resp(StatusCode::NOT_FOUND, "Task not found"),
+        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+async fn api_task_stop_test_run_by_id(
+    State(state): State<AppState>,
+    Path((id, run_id)): Path<(String, String)>,
+) -> Response {
+    match store::get_task(&state.db, &id) {
+        Ok(Some(_)) => {
+            let stopped = state
+                .test_runner
+                .stop_task_run(&state, &id, Some(&run_id))
+                .await;
+            Json(json!({ "stopped": stopped })).into_response()
+        }
+        Ok(None) => err_resp(StatusCode::NOT_FOUND, "Task not found"),
+        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
 async fn api_delete_task(State(state): State<AppState>, Path(id): Path<String>) -> Response {
     let task = match store::get_task(&state.db, &id) {
         Ok(Some(t)) => t,
@@ -4213,6 +4323,7 @@ async fn api_delete_task(State(state): State<AppState>, Path(id): Path<String>) 
 async fn delete_thread(state: &AppState, task: &OrchTask) -> Result<bool, String> {
     let id = task.id.as_str();
     let leftovers = state.acp_manager.snapshot_chat_processes(id).await;
+    state.test_runner.stop_task_run(state, id, None).await;
     state.orchestrator.stop_active_task(id).await;
     state.orchestrator.clear_queued_merge_state(id).await;
     state.orchestrator.cleanup_task_summary_state(id).await;

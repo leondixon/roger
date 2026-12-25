@@ -9,6 +9,7 @@ export type OrchestratorModalTarget =
   | { kind: 'guide'; taskId: string }
   | { kind: 'impact'; taskId: string }
   | { kind: 'activity'; taskId: string }
+  | { kind: 'run'; taskId: string }
   | OrchestratorFileTarget;
 
 export type AppNavEntry =

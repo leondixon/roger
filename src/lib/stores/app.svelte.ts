@@ -99,6 +99,7 @@ import type {
   PermissionRequestEvent,
   Project,
   ProviderLimitsStatus,
+  RunCommandSpec,
   SavedApprovalRule,
   ServerWsEvent,
   SettingsTab,
@@ -1784,6 +1785,7 @@ class AppStore {
     auto_push_on_merge?: boolean;
     linear_team_keys?: string[];
     linear_project_ids?: string[];
+    run_commands?: RunCommandSpec[];
   }) {
     const created = await api.createProject(body);
     this.projects = [...this.projects, created].sort((a, b) => a.name.localeCompare(b.name));
@@ -1808,6 +1810,7 @@ class AppStore {
       auto_push_on_merge?: boolean;
       linear_team_keys?: string[];
       linear_project_ids?: string[];
+      run_commands?: RunCommandSpec[];
     }
   ) {
     const updated = await api.updateProject(id, body);

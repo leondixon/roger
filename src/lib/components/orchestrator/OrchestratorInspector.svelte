@@ -20,6 +20,7 @@
     RefreshCw,
     Share2,
     Sparkles,
+    Terminal,
     Upload,
     Wrench,
     X,
@@ -104,6 +105,7 @@
   import QueuedMessagesTray from './QueuedMessagesTray.svelte';
   import RepoDomainNetwork from './RepoDomainNetwork.svelte';
   import ShellScriptArtifactView, { type ShellRunState } from './ShellScriptArtifactView.svelte';
+  import TaskRunTerminalView from './TaskRunTerminalView.svelte';
   import ImageArtifactView from './ImageArtifactView.svelte';
   import VideoArtifactView from './VideoArtifactView.svelte';
   import OrchestratorFileView from './OrchestratorFileView.svelte';
@@ -166,7 +168,7 @@
 
   provideFileThread(() => currentTask?.id);
 
-  type InspectorMode = 'artifact' | 'diff' | 'guide' | 'impact' | 'activity' | 'file' | 'empty';
+  type InspectorMode = 'artifact' | 'diff' | 'guide' | 'impact' | 'activity' | 'run' | 'file' | 'empty';
 
   const activeMode = $derived.by((): InspectorMode => {
     if (target?.kind === 'file') return 'file';
@@ -175,6 +177,7 @@
     if (target?.kind === 'guide') return 'guide';
     if (target?.kind === 'impact') return 'impact';
     if (target?.kind === 'activity') return 'activity';
+    if (target?.kind === 'run') return 'run';
     if (target?.kind === 'artifact' && activeArtifact) {
       if (activeArtifact.kind === 'diff') return 'diff';
       if (activeArtifact.kind === 'review_guide') return 'guide';
@@ -242,7 +245,7 @@
     orchestratorStore.openArtifact(art);
   }
 
-  function openModeChip(mode: 'diff' | 'guide' | 'impact' | 'activity') {
+  function openModeChip(mode: 'diff' | 'guide' | 'impact' | 'activity' | 'run') {
     if (!currentTask) return;
     orchestratorStore.markInteraction();
     if (mode === 'guide') orchestratorStore.reviewGuideRequest = currentTask.id;
@@ -297,6 +300,8 @@
     running: false,
     exitCode: null
   });
+  let restartingRun = $state(false);
+  let stoppingRun = $state(false);
   let loadSeq = 0;
 
   $effect(() => {
@@ -796,6 +801,12 @@
       return;
     }
 
+    if (activeMode === 'run') {
+      loaded = { kind: 'idle' };
+      void orchestratorStore.loadTaskTestRun(task.id);
+      return;
+    }
+
     if (activeMode === 'activity') {
       loaded = { kind: 'idle' };
       void orchestratorStore.loadTaskActivitySummary(task.id);
@@ -1106,11 +1117,55 @@
     void orchestratorStore.loadTaskDetail(currentTask.id);
   }
 
+  const activeRun = $derived(
+    currentTask ? (orchestratorStore.taskTestRuns[currentTask.id] ?? null) : null
+  );
+
+  async function restartActiveRun() {
+    if (!currentTask || !activeRun || restartingRun) return;
+    restartingRun = true;
+    try {
+      const res = await orchestratorStore.startTaskTestRun(currentTask.id, {
+        target_id: activeRun.target_id,
+        command: activeRun.command,
+        label: activeRun.label,
+        cwd_rel: activeRun.cwd_rel,
+        url: activeRun.detected_url,
+        source: activeRun.source
+      });
+      if (res.saved_project) {
+        const saved = res.saved_project;
+        const exists = store.projects.some((p) => p.id === saved.id);
+        store.projects = exists
+          ? store.projects.map((p) => (p.id === saved.id ? saved : p))
+          : [...store.projects, saved].sort((a, b) => a.name.localeCompare(b.name));
+      }
+    } catch (err: unknown) {
+      store.showErrorToast(err instanceof Error ? err.message : 'Failed to restart test run');
+    } finally {
+      restartingRun = false;
+    }
+  }
+
+  async function stopActiveRun() {
+    if (!currentTask || !activeRun || stoppingRun) return;
+    stoppingRun = true;
+    try {
+      await orchestratorStore.stopTaskTestRun(currentTask.id, activeRun.id);
+    } catch (err: unknown) {
+      store.showErrorToast(err instanceof Error ? err.message : 'Failed to stop test run');
+    } finally {
+      stoppingRun = false;
+    }
+  }
+
   const parentTask = $derived(parentOf(currentTask, orchestratorStore.taskById));
   const topbarTitle = $derived(
-    currentTask?.title ??
-      effectiveArtifact?.title ??
-      (target?.kind === 'file' ? (target.path.split(/[\\/]/).pop() ?? target.path) : 'Inspect')
+    activeMode === 'run'
+      ? `Run to test · ${activeRun?.label ?? currentTask?.title ?? 'Thread'}`
+      : (currentTask?.title ??
+          effectiveArtifact?.title ??
+          (target?.kind === 'file' ? (target.path.split(/[\\/]/).pop() ?? target.path) : 'Inspect'))
   );
   const activeImageSrc = $derived(
     activeMode === 'artifact' && effectiveArtifact?.kind === 'image'
@@ -1133,6 +1188,7 @@
   );
   const isImageCanvas = $derived(Boolean(activeImageSrc));
   const isImpactCanvas = $derived(activeMode === 'impact');
+  const isRunCanvas = $derived(activeMode === 'run');
   const isShellScript = $derived(
     activeMode === 'artifact' &&
       loaded.kind === 'file' &&
@@ -1140,7 +1196,7 @@
       isShellScriptArtifact(effectiveArtifact, loaded.content)
   );
   const isBleedBody = $derived(
-    Boolean(activeVideoSrc) || isDesignCanvas || isEditableDoc || isImageCanvas || isImpactCanvas || isShellScript
+    Boolean(activeVideoSrc) || isDesignCanvas || isEditableDoc || isImageCanvas || isImpactCanvas || isRunCanvas || isShellScript
   );
   const actionArtifact = $derived(
     activeMode === 'artifact' || activeMode === 'diff' || activeMode === 'guide'
@@ -1177,6 +1233,7 @@
       activeMode === 'impact' ||
       activeMode === 'guide' ||
       activeMode === 'activity' ||
+      activeMode === 'run' ||
       isShellScript
   );
 
@@ -1301,6 +1358,19 @@
           <ListChecks size={11} aria-hidden="true" />
           <span>Review guide</span>
         </button>
+        {#if activeRun || activeMode === 'run'}
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeMode === 'run'}
+            class="insp-chip"
+            class:active={activeMode === 'run'}
+            onclick={() => openModeChip('run')}
+          >
+            <Terminal size={11} aria-hidden="true" />
+            <span>Run</span>
+          </button>
+        {/if}
       </div>
     {:else}
       <div class="insp-tabs-spacer"></div>
@@ -1604,6 +1674,16 @@
       {#key target}
         <OrchestratorFileView {target} />
       {/key}
+    {:else if activeMode === 'run' && currentTask}
+      <TaskRunTerminalView
+        task={currentTask}
+        run={activeRun}
+        starting={restartingRun}
+        stopping={stoppingRun}
+        onBackToCard={onClose}
+        onRestart={() => void restartActiveRun()}
+        onStop={() => void stopActiveRun()}
+      />
     {:else if tasks.length === 0 && !effectiveArtifact}
       <div class="insp-center">
         <EmptyState
@@ -2261,7 +2341,7 @@
     {/if}
     </div>
 
-    {#if currentTask}
+    {#if currentTask && activeMode !== 'run'}
       <div class="insp-steer-wrap">
         <div class="insp-steer-inner">
           {#if (currentTask.queued_messages?.length ?? 0) > 0}

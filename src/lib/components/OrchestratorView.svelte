@@ -900,6 +900,8 @@
     if (target.kind === 'activity') {
       void orchestratorStore.loadTaskActivitySummary(target.taskId);
       void orchestratorStore.loadTaskDetail(target.taskId);
+    } else if (target.kind === 'run') {
+      void orchestratorStore.loadTaskTestRun(target.taskId);
     } else if (
       target.kind === 'impact' &&
       !orchestratorStore.repoIndexesLoaded &&
@@ -1253,6 +1255,10 @@
     if (t.kind === 'diff') return `Diff — ${taskTitle}`;
     if (t.kind === 'impact') return `Impact — ${taskTitle}`;
     if (t.kind === 'guide') return `Review guide — ${taskTitle}`;
+    if (t.kind === 'run') {
+      const label = orchestratorStore.taskTestRuns[t.taskId]?.label;
+      return label ? `Run to test · ${label}` : `Run to test · ${taskTitle}`;
+    }
     return `Activity — ${taskTitle}`;
   }
 

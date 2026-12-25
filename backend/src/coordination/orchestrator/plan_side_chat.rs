@@ -2239,6 +2239,7 @@ mod tests {
             compute_paused_at: None,
             error: None,
             suggested_actions: vec![],
+            run_targets: vec![],
             merge_queued: false,
             merge_queued_strategy: None,
             merge_in_progress: false,

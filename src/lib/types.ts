@@ -143,6 +143,7 @@ export interface OrchTask {
   current_activity: string | null;
   error: string | null;
   suggested_actions?: OrchSuggestedAction[];
+  run_targets?: RunCommandSpec[];
   merge_queued?: boolean;
   merge_queued_strategy?: MergeStrategy | null;
   merge_in_progress?: boolean;
@@ -627,6 +628,7 @@ export type OrchEvent =
   | { kind: 'artifact_side_chat_updated'; side_chat: OrchArtifactSideChat }
   | { kind: 'mcp_setup_updated'; setup_id: string; setup: McpSetup | null }
   | { kind: 'wakeup_status'; text: string }
+  | { kind: 'task_test_run_updated'; task_id: string; run: TaskTestRun | null }
   | {
       kind: 'plan_reply_progress';
       task_id: string;
@@ -907,6 +909,68 @@ export interface ChatMessage {
   hidden?: boolean;
 }
 
+export interface RunCommandSpec {
+  id: string;
+  label: string;
+  command: string;
+  cwd_rel?: string | null;
+  url?: string | null;
+}
+
+export type RunTargetSource = 'worker' | 'project' | 'detected';
+
+export interface ResolvedRunTarget {
+  id: string;
+  label: string;
+  command: string;
+  cwd_rel?: string | null;
+  url?: string | null;
+  source: RunTargetSource;
+  trusted: boolean;
+}
+
+export interface TaskTestRun {
+  id: string;
+  task_id: string;
+  terminal_id: string;
+  target_id: string;
+  label: string;
+  command: string;
+  cwd: string;
+  cwd_rel?: string | null;
+  source: RunTargetSource;
+  status: 'running' | 'exited' | string;
+  exit_code: number | null;
+  detected_url?: string | null;
+  started_at: string;
+  exited_at?: string | null;
+}
+
+export interface TaskRunTargetsResponse {
+  task_id: string;
+  cwd: string | null;
+  targets: ResolvedRunTarget[];
+  active_run: TaskTestRun | null;
+}
+
+export interface StartTaskTestRunRequest {
+  target_id?: string | null;
+  command?: string | null;
+  label?: string | null;
+  cwd_rel?: string | null;
+  url?: string | null;
+  source?: RunTargetSource | null;
+  remember_for_project?: boolean;
+  cols?: number;
+  rows?: number;
+}
+
+export interface StartTaskTestRunResponse {
+  run: TaskTestRun;
+  session: TerminalSessionInfo;
+  saved_project?: Project | null;
+}
+
 export interface Project {
   id: string;
   name: string;
@@ -919,6 +983,7 @@ export interface Project {
   auto_push_on_merge?: boolean;
   linear_team_keys?: string[];
   linear_project_ids?: string[];
+  run_commands?: RunCommandSpec[];
   created_at: string;
   updated_at: string;
 }

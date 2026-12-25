@@ -13,5 +13,6 @@ pub mod markdown_files;
 pub mod repo_index;
 pub mod review_hunks;
 pub mod review_ranking;
+pub mod run_targets;
 pub mod skills;
 pub mod terminal;

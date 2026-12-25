@@ -908,6 +908,7 @@ async fn internal_ticket_ids_resolve_in_status_refs_search_and_mcp() {
                 linear_team_keys: None,
                 linear_project_ids: None,
                 ticket_prefix: None,
+                run_commands: None,
             })
             .unwrap();
         assert_eq!(proj.ticket_prefix, "ROGER");

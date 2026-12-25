@@ -59,6 +59,7 @@ pub fn init_orchestrator_tables(conn: &Connection) -> Result<(), String> {
             current_activity TEXT,
             error TEXT,
             suggested_actions_json TEXT NOT NULL DEFAULT '[]',
+            run_targets_json TEXT NOT NULL DEFAULT '[]',
             merge_queued INTEGER NOT NULL DEFAULT 0,
             merge_queued_strategy TEXT,
             merge_in_progress INTEGER NOT NULL DEFAULT 0,
@@ -417,6 +418,13 @@ pub fn init_orchestrator_tables(conn: &Connection) -> Result<(), String> {
         )
         .map_err(|e| format!("migrate orch_tasks.suggested_actions_json: {e}"))?;
     }
+    if !task_cols.iter().any(|c| c == "run_targets_json") {
+        conn.execute(
+            "ALTER TABLE orch_tasks ADD COLUMN run_targets_json TEXT NOT NULL DEFAULT '[]'",
+            [],
+        )
+        .map_err(|e| format!("migrate orch_tasks.run_targets_json: {e}"))?;
+    }
     if !task_cols.iter().any(|c| c == "merge_queued") {
         conn.execute(
             "ALTER TABLE orch_tasks ADD COLUMN merge_queued INTEGER NOT NULL DEFAULT 0",
@@ -662,6 +670,7 @@ fn row_to_task(r: &Row<'_>) -> rusqlite::Result<OrchTask> {
     let conflict_resolution_json: Option<String> = r.get(28)?;
     let blocked_by_json: String = r.get(30)?;
     let queued_messages_json: String = r.get(38)?;
+    let run_targets_json: String = r.get::<_, Option<String>>(43)?.unwrap_or_default();
     Ok(OrchTask {
         id: r.get(0)?,
         title: r.get(1)?,
@@ -679,6 +688,7 @@ fn row_to_task(r: &Row<'_>) -> rusqlite::Result<OrchTask> {
         current_activity: r.get(13)?,
         error: r.get(14)?,
         suggested_actions: serde_json::from_str(&suggested_actions_json).unwrap_or_default(),
+        run_targets: serde_json::from_str(&run_targets_json).unwrap_or_default(),
         merge_queued: merge_queued_int != 0,
         merge_queued_strategy: r.get(17)?,
         merge_in_progress: merge_in_progress_int != 0,
@@ -913,6 +923,7 @@ pub struct UpdateOrchTaskParams {
     /// Outer Option = whether to update; inner Option = Some(path) or None to clear.
     pub worktree_path: Option<Option<String>>,
     pub suggested_actions: Option<Vec<OrchSuggestedAction>>,
+    pub run_targets: Option<Vec<crate::models::RunCommandSpec>>,
     pub merge_queued: Option<bool>,
     /// Outer Option = whether to update; inner Option = Some(strategy) or None to clear.
     pub merge_queued_strategy: Option<Option<String>>,
@@ -1040,7 +1051,8 @@ const TASK_COLS: &str = concat!("id, title, goal, status, project_id, branch, ba
     queue_reason,
     ticket_number,
     compute_paused_at,
-    autonomy_mode");
+    autonomy_mode,
+    run_targets_json");
 
 /// An item stays held until its thread is merged, accepted, cancelled, or deleted.
 const ACTIVE_ASSIGNMENT: &str = "work_key IS NOT NULL AND status != 'cancelled' AND merged_at IS NULL AND acknowledged_at IS NULL";
@@ -1627,6 +1639,9 @@ pub fn update_task(
     if let Some(actions) = patch.suggested_actions {
         task.suggested_actions = sanitize_suggested_actions(actions);
     }
+    if let Some(targets) = patch.run_targets {
+        task.run_targets = crate::models::sanitize_run_commands(targets);
+    }
     if let Some(mq) = patch.merge_queued {
         task.merge_queued = mq;
         if !mq && patch.merge_queued_strategy.is_none() {
@@ -1678,13 +1693,15 @@ pub fn update_task(
     task.updated_at = now_rfc3339();
     let suggested_actions_json =
         serde_json::to_string(&task.suggested_actions).map_err(|e| e.to_string())?;
+    let run_targets_json =
+        serde_json::to_string(&task.run_targets).map_err(|e| e.to_string())?;
     let merge_blocker_json = to_optional_json(task.merge_blocker.as_ref())?;
     let conflict_resolution_json = to_optional_json(task.conflict_resolution.as_ref())?;
 
     db.with_conn(|conn| {
         conn.execute(
             "UPDATE orch_tasks
-             SET status = ?1, agent_id = ?2, model = ?3, task_class = ?4, model_tier = ?5, latest_summary = ?6, current_activity = ?7, error = ?8, branch = ?9, base_branch = ?10, worktree_path = ?11, suggested_actions_json = ?12, merge_queued = ?13, merge_queued_strategy = ?14, merge_in_progress = ?15, merged_at = ?16, acknowledged_at = ?17, merge_push_error = ?18, updated_at = ?19, pre_merge_status = COALESCE(?21, pre_merge_status), auto_resumed_at = ?22, auto_resume_count = ?23, merge_blocker_json = ?24, conflict_resolution_json = ?25, preferred_agent_id = ?26, preferred_model = ?27, queued_start = CASE WHEN ?1 = 'cancelled' THEN NULL ELSE queued_start END, compute_paused_at = ?28, autonomy_mode = ?29
+             SET status = ?1, agent_id = ?2, model = ?3, task_class = ?4, model_tier = ?5, latest_summary = ?6, current_activity = ?7, error = ?8, branch = ?9, base_branch = ?10, worktree_path = ?11, suggested_actions_json = ?12, merge_queued = ?13, merge_queued_strategy = ?14, merge_in_progress = ?15, merged_at = ?16, acknowledged_at = ?17, merge_push_error = ?18, updated_at = ?19, pre_merge_status = COALESCE(?21, pre_merge_status), auto_resumed_at = ?22, auto_resume_count = ?23, merge_blocker_json = ?24, conflict_resolution_json = ?25, preferred_agent_id = ?26, preferred_model = ?27, queued_start = CASE WHEN ?1 = 'cancelled' THEN NULL ELSE queued_start END, compute_paused_at = ?28, autonomy_mode = ?29, run_targets_json = ?30
              WHERE id = ?20",
             params![
                 task.status.as_str(),
@@ -1715,7 +1732,8 @@ pub fn update_task(
                 task.preferred_agent_id,
                 task.preferred_model,
                 task.compute_paused_at,
-                task.autonomy_mode.as_str()
+                task.autonomy_mode.as_str(),
+                run_targets_json
             ],
         )
         .map_err(|e| e.to_string())?;

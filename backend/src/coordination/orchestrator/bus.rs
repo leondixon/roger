@@ -295,7 +295,8 @@ impl OrchestratorCoordinator {
             | OrchEvent::ArtifactSideChatUpdated { .. }
             | OrchEvent::PlanExplainerStatus { .. }
             | OrchEvent::McpSetupUpdated { .. }
-            | OrchEvent::WakeupStatus { .. } => None,
+            | OrchEvent::WakeupStatus { .. }
+            | OrchEvent::TaskTestRunUpdated { .. } => None,
         };
         let _ = self.bus_tx.send(event.clone());
         state
@@ -1725,6 +1726,8 @@ mod tests {
                     auto_push_on_merge: None,
                     linear_team_keys: None,
                     linear_project_ids: None,
+                    ticket_prefix: None,
+                    run_commands: None,
                 })
                 .unwrap();
             state

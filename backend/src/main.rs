@@ -578,6 +578,10 @@ async fn serve(auth_token: Arc<String>) {
             } else {
                 shutdown_signal().await;
             }
+            shutdown_state
+                .test_runner
+                .stop_all(&shutdown_state.terminals)
+                .await;
             shutdown_state.sandboxes.stop_all().await;
             http::hand_off_threads_for_shutdown(&shutdown_state).await;
         })
@@ -684,6 +688,11 @@ mod auth_tests {
             (Method::POST, "/api/orchestrator/slack-threads/sthr_1/refresh"),
             (Method::POST, "/api/orchestrator/slack-threads/sthr_1/read"),
             (Method::POST, "/api/orchestrator/slack-threads/sthr_1/added"),
+            (Method::GET, "/api/orchestrator/tasks/otask_1/run-targets"),
+            (Method::GET, "/api/orchestrator/tasks/otask_1/run-test"),
+            (Method::POST, "/api/orchestrator/tasks/otask_1/run-test"),
+            (Method::DELETE, "/api/orchestrator/tasks/otask_1/run-test"),
+            (Method::DELETE, "/api/orchestrator/tasks/otask_1/run-test/trun_1"),
         ] {
             assert!(
                 !is_agent_session_allowed_route(&agent, &method, path),

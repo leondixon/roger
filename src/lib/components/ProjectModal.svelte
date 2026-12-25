@@ -1,7 +1,17 @@
 <script lang="ts">
   import { tick, untrack } from 'svelte';
   import { registerEscapeLayer } from '../escapeStack';
-  import { AlertTriangle, FolderOpen, GitFork, Trash2, Upload } from 'lucide-svelte';
+  import {
+    AlertTriangle,
+    ArrowUp,
+    ChevronDown,
+    ChevronRight,
+    FolderOpen,
+    GitFork,
+    Plus,
+    Trash2,
+    Upload
+  } from 'lucide-svelte';
   import { BOT_SWATCHES } from '../colors';
   import { linearWorkspaceTeamKeys } from '../linearIssueLinks';
   import { store } from '../stores/app.svelte';
@@ -12,8 +22,44 @@
     TICKET_PREFIX_RE,
     validateTicketPrefix
   } from '../ticketPrefix';
+  import type { RunCommandSpec } from '../types';
   import Modal from './Modal.svelte';
   import Switch from './ui/Switch.svelte';
+
+  interface RunCommandDraft {
+    key: number;
+    id: string;
+    label: string;
+    command: string;
+    cwd_rel: string;
+    url: string;
+  }
+
+  const MAX_RUN_COMMANDS = 8;
+  let nextRunCmdKey = 1;
+
+  function toRunCommandDrafts(specs?: RunCommandSpec[]): RunCommandDraft[] {
+    return (specs ?? []).map((spec) => ({
+      key: nextRunCmdKey++,
+      id: spec.id,
+      label: spec.label ?? '',
+      command: spec.command ?? '',
+      cwd_rel: spec.cwd_rel ?? '',
+      url: spec.url ?? ''
+    }));
+  }
+
+  function serializeRunCommands(list: RunCommandDraft[]): string {
+    return JSON.stringify(
+      list.map(({ id, label, command, cwd_rel, url }) => ({
+        id,
+        label,
+        command,
+        cwd_rel,
+        url
+      }))
+    );
+  }
 
   let modalRef = $state<ReturnType<typeof Modal> | null>(null);
   let swatchesEl = $state<HTMLDivElement | null>(null);
@@ -21,6 +67,9 @@
   let cancelRemoveEl = $state<HTMLButtonElement | null>(null);
 
   const editing = $derived(store.editingProject);
+
+  const initialRunCommands = toRunCommandDrafts(store.editingProject?.run_commands);
+  const initialRunCommandsSignature = serializeRunCommands(initialRunCommands);
 
   const initial = {
     name: store.editingProject?.name ?? '',
@@ -42,6 +91,12 @@
   let color = $state(initial.color);
   let defaultUseWorktree = $state(initial.default_use_worktree);
   let autoPushOnMerge = $state(initial.auto_push_on_merge);
+  let runCommands = $state<RunCommandDraft[]>(initialRunCommands);
+  let expandedRunCmdKeys = $state<number[]>(
+    initialRunCommands
+      .filter((cmd) => Boolean(cmd.cwd_rel.trim() || cmd.url.trim()))
+      .map((cmd) => cmd.key)
+  );
   let saving = $state(false);
   let deleting = $state(false);
   let confirmingRemove = $state(false);
@@ -89,7 +144,8 @@
       linearTeamKeysInput !== initial.linear_team_keys ||
       color !== initial.color ||
       defaultUseWorktree !== initial.default_use_worktree ||
-      autoPushOnMerge !== initial.auto_push_on_merge
+      autoPushOnMerge !== initial.auto_push_on_merge ||
+      serializeRunCommands(runCommands) !== initialRunCommandsSignature
   );
 
   function syncSuggestedPrefix() {
@@ -113,6 +169,38 @@
       ticketPrefix = name.trim() ? suggestTicketPrefix(name, usedPrefixes, avoidLinearKeys) : '';
     }
   });
+
+  async function addRunCommand() {
+    if (runCommands.length >= MAX_RUN_COMMANDS) return;
+    const key = nextRunCmdKey++;
+    runCommands = [
+      ...runCommands,
+      { key, id: '', label: '', command: '', cwd_rel: '', url: '' }
+    ];
+    await tick();
+    document.getElementById(`proj-run-cmd-${key}`)?.focus();
+  }
+
+  function removeRunCommand(key: number) {
+    runCommands = runCommands.filter((cmd) => cmd.key !== key);
+    expandedRunCmdKeys = expandedRunCmdKeys.filter((k) => k !== key);
+  }
+
+  function moveRunCommandUp(idx: number) {
+    if (idx <= 0 || idx >= runCommands.length) return;
+    const next = [...runCommands];
+    const [item] = next.splice(idx, 1);
+    next.splice(idx - 1, 0, item);
+    runCommands = next;
+  }
+
+  function toggleRunCommandOptions(key: number) {
+    if (expandedRunCmdKeys.includes(key)) {
+      expandedRunCmdKeys = expandedRunCmdKeys.filter((k) => k !== key);
+    } else {
+      expandedRunCmdKeys = [...expandedRunCmdKeys, key];
+    }
+  }
 
   function parseTeamKeys(raw: string): string[] {
     const seen = new Set<string>();
@@ -158,6 +246,15 @@
     try {
       const linearTeamKeys = parseTeamKeys(linearTeamKeysInput);
       const nextPrefix = normalizeTicketPrefix(ticketPrefix);
+      const runCommandsPayload: RunCommandSpec[] = runCommands
+        .map((cmd) => ({
+          id: cmd.id,
+          label: cmd.label.trim(),
+          command: cmd.command.trim(),
+          cwd_rel: cmd.cwd_rel.trim() || null,
+          url: cmd.url.trim() || null
+        }))
+        .filter((cmd) => cmd.command.length > 0);
       if (editing) {
         const payload = {
           name: trimmedName,
@@ -167,7 +264,8 @@
           color,
           default_use_worktree: defaultUseWorktree,
           auto_push_on_merge: autoPushOnMerge,
-          linear_team_keys: linearTeamKeys
+          linear_team_keys: linearTeamKeys,
+          run_commands: runCommandsPayload
         };
         await store.updateProject(editing.id, payload);
       } else {
@@ -179,7 +277,8 @@
           color,
           default_use_worktree: defaultUseWorktree,
           auto_push_on_merge: autoPushOnMerge,
-          linear_team_keys: linearTeamKeys
+          linear_team_keys: linearTeamKeys,
+          run_commands: runCommandsPayload
         };
         await store.createProject(payload);
       }
@@ -253,7 +352,7 @@
   open={store.projectModalOpen}
   onClose={closeModal}
   title={editing ? 'Edit Repo Folder' : 'Add Repo Folder'}
-  maxWidth="460px"
+  maxWidth="520px"
   {dirty}
   submitting={saving || deleting}
 >
@@ -347,6 +446,133 @@
         autocomplete="off"
         spellcheck="false"
       />
+    </div>
+
+    <div class="field">
+      <div class="section-header">
+        <span id="proj-run-commands-label">Run to test commands (optional)</span>
+        <button
+          type="button"
+          class="btn btn-secondary add-cmd-btn"
+          disabled={runCommands.length >= MAX_RUN_COMMANDS}
+          onclick={() => void addRunCommand()}
+        >
+          <Plus size={13} aria-hidden="true" />
+          <span>Add command</span>
+        </button>
+      </div>
+
+      {#if runCommands.length === 0}
+        <p class="run-cmd-empty">
+          Add runnable targets shown on Review Cards. The first command is the default target.
+        </p>
+      {:else}
+        <div class="run-cmd-list" role="group" aria-labelledby="proj-run-commands-label">
+          {#each runCommands as cmd, idx (cmd.key)}
+            {@const optionsOpen = expandedRunCmdKeys.includes(cmd.key)}
+            <div class="run-cmd-card">
+              <div class="run-cmd-card-header">
+                <div class="run-cmd-title">
+                  <label class="run-cmd-sublabel" for={`proj-run-cmd-${cmd.key}`}>Command</label>
+                  {#if idx === 0 && runCommands.length > 1}
+                    <span class="primary-badge">Primary</span>
+                  {/if}
+                </div>
+                <div class="run-cmd-actions">
+                  {#if idx > 0}
+                    <button
+                      type="button"
+                      class="icon-action-btn"
+                      aria-label={idx === 1 ? 'Make command primary' : 'Move command up'}
+                      title={idx === 1 ? 'Make primary' : 'Move up'}
+                      onclick={() => moveRunCommandUp(idx)}
+                    >
+                      <ArrowUp size={13} aria-hidden="true" />
+                    </button>
+                  {/if}
+                  <button
+                    type="button"
+                    class="icon-action-btn danger-action"
+                    aria-label="Remove command"
+                    title="Remove command"
+                    onclick={() => removeRunCommand(cmd.key)}
+                  >
+                    <Trash2 size={13} aria-hidden="true" />
+                  </button>
+                </div>
+              </div>
+
+              <input
+                id={`proj-run-cmd-${cmd.key}`}
+                type="text"
+                class="mono-input"
+                bind:value={cmd.command}
+                placeholder={idx === 0 ? 'cargo run -p aoe-studio' : 'bun run dev'}
+                autocomplete="off"
+                spellcheck="false"
+              />
+
+              <div class="run-cmd-meta-row">
+                <div class="run-cmd-subfield">
+                  <label class="run-cmd-sublabel" for={`proj-run-label-${cmd.key}`}>Label</label>
+                  <input
+                    id={`proj-run-label-${cmd.key}`}
+                    type="text"
+                    bind:value={cmd.label}
+                    placeholder={idx === 0 ? 'AoE Studio' : 'Web dev server'}
+                  />
+                </div>
+                <button
+                  type="button"
+                  class="options-toggle-btn"
+                  aria-expanded={optionsOpen}
+                  aria-controls={`proj-run-opts-${cmd.key}`}
+                  onclick={() => toggleRunCommandOptions(cmd.key)}
+                >
+                  {#if optionsOpen}
+                    <ChevronDown size={13} aria-hidden="true" />
+                  {:else}
+                    <ChevronRight size={13} aria-hidden="true" />
+                  {/if}
+                  <span>Subfolder &amp; URL</span>
+                </button>
+              </div>
+
+              {#if optionsOpen}
+                <div id={`proj-run-opts-${cmd.key}`} class="run-cmd-options-grid">
+                  <div class="run-cmd-subfield">
+                    <label class="run-cmd-sublabel" for={`proj-run-cwd-${cmd.key}`}>Subfolder</label>
+                    <input
+                      id={`proj-run-cwd-${cmd.key}`}
+                      type="text"
+                      class="mono-input"
+                      bind:value={cmd.cwd_rel}
+                      placeholder="apps/web"
+                      autocomplete="off"
+                      spellcheck="false"
+                    />
+                  </div>
+                  <div class="run-cmd-subfield">
+                    <label class="run-cmd-sublabel" for={`proj-run-url-${cmd.key}`}>URL</label>
+                    <input
+                      id={`proj-run-url-${cmd.key}`}
+                      type="text"
+                      class="mono-input"
+                      bind:value={cmd.url}
+                      placeholder="http://localhost:5173"
+                      autocomplete="off"
+                      spellcheck="false"
+                    />
+                  </div>
+                </div>
+              {/if}
+            </div>
+          {/each}
+        </div>
+        {#if runCommands.length >= MAX_RUN_COMMANDS}
+          <p class="run-cmd-hint">Maximum of {MAX_RUN_COMMANDS} run commands per repo.</p>
+        {/if}
+      {/if}
     </div>
 
     <div class="field">
@@ -552,6 +778,156 @@
 
   .path-row {
     display: flex;
+    gap: 8px;
+  }
+
+  .section-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .add-cmd-btn {
+    padding: 4px 10px;
+    font-size: 12px;
+  }
+
+  .run-cmd-empty,
+  .run-cmd-hint {
+    margin: 0;
+    font-size: 11.5px;
+    line-height: 1.4;
+    color: var(--text-muted);
+  }
+
+  .run-cmd-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .run-cmd-card {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 10px;
+    border-radius: var(--radius-md);
+    background: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+  }
+
+  .run-cmd-card input {
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-subtle);
+    padding: 6px 9px;
+    font-size: 12.5px;
+  }
+
+  .run-cmd-card input.mono-input {
+    font-family: var(--font-mono);
+    font-size: 12px;
+  }
+
+  .run-cmd-card-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .run-cmd-title {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .run-cmd-sublabel {
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--text-muted);
+  }
+
+  .primary-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 6px;
+    border-radius: var(--radius-sm);
+    background: var(--accent-soft);
+    border: 1px solid var(--accent-border);
+    color: var(--accent-text);
+    font-size: 10.5px;
+    font-weight: 500;
+    line-height: 1.4;
+  }
+
+  .run-cmd-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .icon-action-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    border: none;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--text-secondary);
+    cursor: pointer;
+  }
+
+  .icon-action-btn:hover {
+    background: var(--bg-surface-hover);
+    color: var(--text-primary);
+  }
+
+  .icon-action-btn.danger-action:hover {
+    background: var(--danger-soft);
+    color: var(--danger);
+  }
+
+  .run-cmd-meta-row {
+    display: flex;
+    align-items: flex-end;
+    gap: 8px;
+  }
+
+  .run-cmd-subfield {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .options-toggle-btn {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 31px;
+    padding: 0 8px;
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-md);
+    background: transparent;
+    color: var(--text-secondary);
+    font-size: 11.5px;
+    cursor: pointer;
+  }
+
+  .options-toggle-btn:hover {
+    background: var(--bg-surface-hover);
+    color: var(--text-primary);
+  }
+
+  .run-cmd-options-grid {
+    display: grid;
+    grid-template-columns: 1fr 1.4fr;
     gap: 8px;
   }
 

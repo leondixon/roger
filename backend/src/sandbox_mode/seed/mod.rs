@@ -47,6 +47,7 @@ async fn fill(state: &AppState) -> Result<(), String> {
         linear_team_keys: Some(vec!["FRUIT".to_string()]),
         linear_project_ids: None,
         ticket_prefix: None,
+        run_commands: None,
     })?;
     threads::create(state, &project.id, &repo_dir).await
 }
