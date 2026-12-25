@@ -844,7 +844,7 @@
   }
 
   .idle-arc {
-    animation: rca-spin-cw 16s linear infinite;
+    animation: rca-spin-cw 128s linear infinite;
   }
 
   /* Dispatch ripple emitted by Roger when a forged crew robot launches */
@@ -1637,7 +1637,7 @@
     top: 0;
     width: 0;
     height: 0;
-    animation: rca-spin-cw var(--orbit-dur, 12.5s) linear infinite;
+    animation: rca-spin-cw var(--orbit-dur, 100s) linear infinite;
     will-change: transform;
   }
 
@@ -1687,7 +1687,7 @@
   }
 
   .bot-counter-spin {
-    animation: rca-spin-ccw var(--orbit-dur, 12.5s) linear infinite;
+    animation: rca-spin-ccw var(--orbit-dur, 100s) linear infinite;
     will-change: transform;
   }
 
