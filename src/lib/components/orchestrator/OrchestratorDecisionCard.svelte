@@ -1683,7 +1683,11 @@
                 title={sideChatOpen ? 'Hide side chat panel' : 'Open side chat panel'}
                 onclick={toggleSideChats}
               >
-                <MessageSquare size={11} aria-hidden="true" />
+                {#if orchestratorStore.hasStreamingPlanSideChat(decision.id)}
+                  <Spinner size={10} />
+                {:else}
+                  <MessageSquare size={11} aria-hidden="true" />
+                {/if}
                 <span>
                   {sideChats.length === 1 ? 'Side chat' : `Side chats (${sideChats.length})`}
                 </span>
