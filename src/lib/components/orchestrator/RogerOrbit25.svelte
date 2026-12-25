@@ -308,12 +308,14 @@
 
   .tip {
     position: absolute;
-    top: calc(100% + 2px);
+    top: calc(100% + 8px);
     left: 50%;
+    z-index: 1;
     display: grid;
     width: max-content;
     max-width: 230px;
     padding: 6px 10px;
+    border: 1px solid var(--border-subtle);
     border-radius: var(--radius-md);
     background: var(--glass-pill-bg);
     box-shadow: var(--shadow-pop);
