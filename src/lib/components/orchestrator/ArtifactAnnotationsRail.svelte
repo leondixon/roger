@@ -1,5 +1,15 @@
 <script lang="ts">
-  import { Check, MapPin, MessageSquareText, Pencil, RotateCcw, Send, Trash2, X } from 'lucide-svelte';
+  import {
+    Check,
+    MapPin,
+    MessageSquare,
+    MessageSquareText,
+    Pencil,
+    RotateCcw,
+    Send,
+    Trash2,
+    X
+  } from 'lucide-svelte';
   import { toComposerAttachment } from '../../composerAttachments';
   import { formatArtifactTimestamp } from '../../orchestratorArtifacts';
   import { store } from '../../stores/app.svelte';
@@ -25,6 +35,7 @@
     onUpdate?: (id: string, patch: UpdateOrchAnnotationInput) => Promise<boolean>;
     onDelete?: (id: string) => Promise<void> | void;
     onSendToThread?: (openAnnotations: OrchArtifactAnnotation[]) => Promise<void> | void;
+    onDiscussInSideChat?: (annotation: OrchArtifactAnnotation) => void;
     onClose?: () => void;
   }
 
@@ -39,6 +50,7 @@
     onUpdate,
     onDelete,
     onSendToThread,
+    onDiscussInSideChat,
     onClose
   }: Props = $props();
 
@@ -307,6 +319,20 @@
               {ann.status === 'open' ? 'Open' : ann.status === 'sent' ? 'Sent' : 'Resolved'}
             </span>
             <div class="ann-card-acts">
+              {#if onDiscussInSideChat}
+                <button
+                  type="button"
+                  class="ann-ico-btn"
+                  aria-label="Quote in side chat"
+                  title="Quote in side chat"
+                  onclick={(e) => {
+                    e.stopPropagation();
+                    onDiscussInSideChat?.(ann);
+                  }}
+                >
+                  <MessageSquare size={11} aria-hidden="true" />
+                </button>
+              {/if}
               {#if onUpdate && editingId !== ann.id}
                 <button
                   type="button"

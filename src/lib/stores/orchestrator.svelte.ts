@@ -30,6 +30,11 @@ import {
   sideChatsForDecision as filterSideChatsForDecision,
   upsertPlanSideChat as mergePlanSideChatIntoList
 } from '../orchestratorPlanSideChats';
+import {
+  nextArtifactSideChatAfterDiscard,
+  sideChatsForArtifact as filterSideChatsForArtifact,
+  upsertArtifactSideChat as mergeArtifactSideChatIntoList
+} from '../orchestratorArtifactSideChats';
 import { isLiveTaskStatus } from '../orchestratorActivity';
 import { keptTaskDetailIds, withoutToolOutput } from '../orchestratorRetention';
 import { FAILED_THREADS_WINDOW_MS, type ThreadDismissals } from '../orchestratorThreadsHud';
@@ -62,6 +67,9 @@ import type {
   AcceptOrchestratorTaskRequest,
   OrchActivitySummary,
   OrchArtifact,
+  OrchArtifactSideChat,
+  OrchArtifactSideChatAnchorKind,
+  OrchArtifactSideChatEdit,
   OrchDecision,
   OrchEvent,
   OrchPlanQuote,
@@ -69,6 +77,7 @@ import type {
   OrchPlanSideChat,
   OrchPlanSideChatEdit,
   OrchRoutingFeedback,
+  OrchSideChatQuote,
   OrchTask,
   OrchTaskAcceptResponse,
   OrchTaskDetailResponse,
@@ -92,6 +101,15 @@ export interface PlanSideChatStreamState {
   thought: string;
   toolCalls: ToolCallRecord[];
   edits: OrchPlanSideChatEdit[];
+  error: string | null;
+}
+
+export interface ArtifactSideChatStreamState {
+  streaming: boolean;
+  content: string;
+  thought: string;
+  toolCalls: ToolCallRecord[];
+  edits: OrchArtifactSideChatEdit[];
   error: string | null;
 }
 
@@ -332,6 +350,11 @@ class OrchestratorStore {
   sideChatOpenByDecision = $state<Record<string, boolean>>({});
   planSideChatStreams = $state<Record<string, PlanSideChatStreamState>>({});
   planSideChatDrafts = $state<Record<string, string>>({});
+  artifactSideChats = $state<OrchArtifactSideChat[]>([]);
+  activeSideChatByArtifact = $state<Record<string, string | null>>({});
+  sideChatOpenByArtifact = $state<Record<string, boolean>>({});
+  artifactSideChatStreams = $state<Record<string, ArtifactSideChatStreamState>>({});
+  artifactSideChatDrafts = $state<Record<string, string>>({});
   planReplyProgress = $state<Record<string, { activity: string | null; preview: string }>>({});
   /** Unsent Plan and Decision Card input by decision id, so switching cards loses nothing. */
   planDrafts = $state<Record<string, PlanDraft>>({});
@@ -388,6 +411,7 @@ class OrchestratorStore {
     { token: symbol; promise: Promise<OrchActivitySummary | null> }
   >();
   private planSideChatAborts = new Map<string, AbortController>();
+  private artifactSideChatAborts = new Map<string, AbortController>();
 
   get tasks(): OrchTask[] {
     return this.taskList;
@@ -910,11 +934,17 @@ class OrchestratorStore {
       this.loadedPlanText = {};
       this.planReplies = [];
       this.stopAllPlanSideChatStreams();
+      this.stopAllArtifactSideChatStreams();
       this.planSideChats = [];
       this.activeSideChatByDecision = {};
       this.sideChatOpenByDecision = {};
       this.planSideChatStreams = {};
       this.planSideChatDrafts = {};
+      this.artifactSideChats = [];
+      this.activeSideChatByArtifact = {};
+      this.sideChatOpenByArtifact = {};
+      this.artifactSideChatStreams = {};
+      this.artifactSideChatDrafts = {};
       this.planReplyProgress = {};
       this.planDrafts = {};
       this.planReplyDrafts = {};
@@ -1676,6 +1706,14 @@ class OrchestratorStore {
       }
     }
     this.planSideChats = this.planSideChats.filter((c) => c.task_id !== id);
+    for (const chat of this.artifactSideChats) {
+      if (chat.task_id === id) {
+        this.stopArtifactSideChatStream(chat.id);
+        delete this.artifactSideChatStreams[chat.id];
+        delete this.artifactSideChatDrafts[chat.id];
+      }
+    }
+    this.artifactSideChats = this.artifactSideChats.filter((c) => c.task_id !== id);
     const removedArtifactIds = new Set(
       this.artifacts.filter((a) => a.task_id === id).map((a) => a.id)
     );
@@ -2242,6 +2280,313 @@ class OrchestratorStore {
     return res.side_chat;
   }
 
+  sideChatsForArtifact(artifactId: string): OrchArtifactSideChat[] {
+    return filterSideChatsForArtifact(this.artifactSideChats, artifactId);
+  }
+
+  isArtifactSideChatStreaming(chatId: string): boolean {
+    return Boolean(this.artifactSideChatStreams[chatId]?.streaming);
+  }
+
+  stopArtifactSideChatStream(chatId: string) {
+    const controller = this.artifactSideChatAborts.get(chatId);
+    if (controller) {
+      this.artifactSideChatAborts.delete(chatId);
+      controller.abort();
+    }
+    const existing = this.artifactSideChatStreams[chatId];
+    if (existing?.streaming) {
+      this.artifactSideChatStreams[chatId] = {
+        ...existing,
+        streaming: false,
+        content: '',
+        thought: '',
+        toolCalls: [],
+        edits: []
+      };
+    }
+  }
+
+  private stopAllArtifactSideChatStreams() {
+    for (const controller of this.artifactSideChatAborts.values()) {
+      controller.abort();
+    }
+    this.artifactSideChatAborts.clear();
+  }
+
+  async sendArtifactSideChatMessage(
+    artifactId: string,
+    chatId: string,
+    body: {
+      content: string;
+      attachments: Attachment[];
+      quotes: OrchSideChatQuote[];
+      model_override?: string | null;
+    },
+    callbacks?: {
+      onLiveEdit?: (edit: OrchArtifactSideChatEdit, sideChat: OrchArtifactSideChat) => void;
+      onError?: (message: string) => void;
+    }
+  ): Promise<{ ok: boolean; sawUserEvent: boolean }> {
+    if (this.artifactSideChatStreams[chatId]?.streaming) {
+      return { ok: false, sawUserEvent: false };
+    }
+    const currentSnapshot = this.artifactSideChats.find((c) => c.id === chatId) ?? null;
+    const controller = new AbortController();
+    this.artifactSideChatAborts.set(chatId, controller);
+    this.artifactSideChatStreams[chatId] = {
+      streaming: true,
+      content: '',
+      thought: '',
+      toolCalls: [],
+      edits: [],
+      error: null
+    };
+
+    let sawUserEvent = false;
+    let sawDoneOrError = false;
+    let hadError = false;
+
+    const patchStream = (
+      updater: (prev: ArtifactSideChatStreamState) => ArtifactSideChatStreamState
+    ) => {
+      if (this.artifactSideChatAborts.get(chatId) !== controller) return;
+      const prev = this.artifactSideChatStreams[chatId];
+      if (!prev) return;
+      this.artifactSideChatStreams[chatId] = updater(prev);
+    };
+
+    try {
+      await api.streamOrchestratorArtifactSideChat(
+        artifactId,
+        chatId,
+        body,
+        {
+          onUserMessage: (userMsg) => {
+            sawUserEvent = true;
+            const existing =
+              this.artifactSideChats.find((c) => c.id === chatId) ?? currentSnapshot;
+            if (existing && !existing.messages.some((m) => m.id === userMsg.id)) {
+              this.upsertArtifactSideChat({
+                ...existing,
+                messages: [...existing.messages, userMsg]
+              });
+            }
+          },
+          onDelta: (chunk) => {
+            patchStream((prev) => ({ ...prev, content: prev.content + chunk }));
+          },
+          onThought: (thought) => {
+            patchStream((prev) => ({ ...prev, thought }));
+          },
+          onToolCall: (tc) => {
+            patchStream((prev) => {
+              const idx = prev.toolCalls.findIndex((item) => item.id === tc.id);
+              const nextToolCalls =
+                idx >= 0
+                  ? prev.toolCalls.map((item, i) => (i === idx ? { ...item, ...tc } : item))
+                  : [...prev.toolCalls, tc];
+              return { ...prev, toolCalls: nextToolCalls };
+            });
+          },
+          onLiveEdit: (edit, updatedSideChat) => {
+            this.upsertArtifactSideChat(updatedSideChat);
+            patchStream((prev) =>
+              prev.edits.some((e) => e.id === edit.id)
+                ? prev
+                : { ...prev, edits: [...prev.edits, edit] }
+            );
+            callbacks?.onLiveEdit?.(edit, updatedSideChat);
+          },
+          onDone: (assistantMsg, updatedSideChat) => {
+            sawDoneOrError = true;
+            if (updatedSideChat) {
+              this.upsertArtifactSideChat(updatedSideChat);
+            } else if (assistantMsg) {
+              const existing =
+                this.artifactSideChats.find((c) => c.id === chatId) ?? currentSnapshot;
+              if (existing && !existing.messages.some((m) => m.id === assistantMsg.id)) {
+                this.upsertArtifactSideChat({
+                  ...existing,
+                  messages: [...existing.messages, assistantMsg]
+                });
+              }
+            }
+          },
+          onError: (err) => {
+            sawDoneOrError = true;
+            hadError = true;
+            patchStream((prev) => ({ ...prev, error: err }));
+          }
+        },
+        controller.signal
+      );
+
+      if (!sawDoneOrError && !controller.signal.aborted) {
+        const streamed = this.artifactSideChatStreams[chatId]?.content.trim() ?? '';
+        if (streamed) {
+          await this.loadArtifactSideChats(artifactId).catch(() => null);
+        } else {
+          hadError = true;
+          const msg = 'Side chat stream ended unexpectedly. Try again.';
+          patchStream((prev) => ({ ...prev, error: msg }));
+          callbacks?.onError?.(msg);
+        }
+      }
+      return { ok: !hadError && !controller.signal.aborted, sawUserEvent };
+    } catch (e: unknown) {
+      if (e instanceof Error && e.name === 'AbortError') {
+        return { ok: false, sawUserEvent };
+      }
+      const msg = e instanceof Error ? e.message : 'Side chat request failed';
+      patchStream((prev) => ({ ...prev, error: msg }));
+      callbacks?.onError?.(msg);
+      return { ok: false, sawUserEvent };
+    } finally {
+      if (this.artifactSideChatAborts.get(chatId) === controller) {
+        this.artifactSideChatAborts.delete(chatId);
+        const existing = this.artifactSideChatStreams[chatId];
+        if (existing) {
+          this.artifactSideChatStreams[chatId] = {
+            ...existing,
+            streaming: false,
+            content: '',
+            thought: '',
+            toolCalls: [],
+            edits: []
+          };
+        }
+      }
+    }
+  }
+
+  upsertArtifactSideChat(sideChat: OrchArtifactSideChat): void {
+    this.artifactSideChats = mergeArtifactSideChatIntoList(this.artifactSideChats, sideChat);
+    if (
+      sideChat.status === 'discarded' &&
+      this.activeSideChatByArtifact[sideChat.artifact_id] === sideChat.id
+    ) {
+      const nextId = nextArtifactSideChatAfterDiscard(
+        this.artifactSideChats,
+        sideChat.artifact_id,
+        sideChat.id
+      );
+      this.activeSideChatByArtifact[sideChat.artifact_id] = nextId;
+      if (!nextId) {
+        this.sideChatOpenByArtifact[sideChat.artifact_id] = false;
+      }
+    }
+  }
+
+  async loadArtifactSideChats(artifactId: string): Promise<OrchArtifactSideChat[]> {
+    const res = await api.listOrchestratorArtifactSideChats(artifactId);
+    const others = this.artifactSideChats.filter((chat) => chat.artifact_id !== artifactId);
+    let merged = others;
+    for (const chat of res.side_chats ?? []) {
+      merged = mergeArtifactSideChatIntoList(merged, chat);
+    }
+    this.artifactSideChats = merged;
+    return this.sideChatsForArtifact(artifactId);
+  }
+
+  async createArtifactSideChat(
+    artifactId: string,
+    body?: {
+      title?: string | null;
+      anchor_kind?: OrchArtifactSideChatAnchorKind | null;
+      anchor?: OrchSideChatQuote | null;
+    }
+  ): Promise<OrchArtifactSideChat> {
+    const res = await api.createOrchestratorArtifactSideChat(artifactId, body);
+    this.upsertArtifactSideChat(res.side_chat);
+    this.activeSideChatByArtifact[artifactId] = res.side_chat.id;
+    this.sideChatOpenByArtifact[artifactId] = true;
+    return res.side_chat;
+  }
+
+  selectArtifactSideChat(artifactId: string, chatId: string): void {
+    this.activeSideChatByArtifact[artifactId] = chatId;
+    this.sideChatOpenByArtifact[artifactId] = true;
+  }
+
+  openArtifactSideChatPane(artifactId: string): void {
+    this.sideChatOpenByArtifact[artifactId] = true;
+  }
+
+  closeArtifactSideChat(artifactId: string): void {
+    this.sideChatOpenByArtifact[artifactId] = false;
+  }
+
+  async updateArtifactSideChatModel(
+    artifactId: string,
+    chatId: string,
+    modelOverride: string | null
+  ): Promise<OrchArtifactSideChat> {
+    this.stopArtifactSideChatStream(chatId);
+    const res = await api.updateOrchestratorArtifactSideChat(artifactId, chatId, {
+      model_override: modelOverride
+    });
+    this.upsertArtifactSideChat(res.side_chat);
+    return res.side_chat;
+  }
+
+  async undoArtifactSideChatEdit(
+    artifactId: string,
+    chatId: string,
+    editId: string,
+    undone?: boolean
+  ): Promise<OrchArtifactSideChat> {
+    const res = await api.undoOrchestratorArtifactSideChatEdit(
+      artifactId,
+      chatId,
+      editId,
+      undone === undefined ? undefined : { undone }
+    );
+    this.upsertArtifactSideChat(res.side_chat);
+    return res.side_chat;
+  }
+
+  async applyArtifactSideChat(artifactId: string, chatId: string) {
+    this.stopArtifactSideChatStream(chatId);
+    const res = await api.applyOrchestratorArtifactSideChat(artifactId, chatId);
+    this.artifacts = upsertById(this.artifacts, res.artifact);
+    if (this.loadedPlanText[res.artifact.id] !== undefined) {
+      delete this.loadedPlanText[res.artifact.id];
+    }
+    this.upsertArtifactSideChat(res.side_chat);
+    for (const rebased of res.rebased_side_chats ?? []) {
+      this.upsertArtifactSideChat(rebased);
+    }
+    return res;
+  }
+
+  async sendArtifactSideChatToThread(
+    artifactId: string,
+    chatId: string,
+    note?: string | null
+  ): Promise<OrchArtifactSideChat> {
+    const res = await api.sendOrchestratorArtifactSideChatToThread(
+      artifactId,
+      chatId,
+      note === undefined ? undefined : { note }
+    );
+    this.upsertArtifactSideChat(res.side_chat);
+    await this.sendTaskFollowup(res.task_id, res.prompt);
+    return res.side_chat;
+  }
+
+  async discardArtifactSideChat(
+    artifactId: string,
+    chatId: string
+  ): Promise<OrchArtifactSideChat> {
+    this.stopArtifactSideChatStream(chatId);
+    const res = await api.discardOrchestratorArtifactSideChat(artifactId, chatId);
+    delete this.artifactSideChatStreams[chatId];
+    delete this.artifactSideChatDrafts[chatId];
+    this.upsertArtifactSideChat(res.side_chat);
+    return res.side_chat;
+  }
+
   async retryPlanExplainer(decisionId: string): Promise<void> {
     this.explainerStatusByDecision = {
       ...this.explainerStatusByDecision,
@@ -2493,6 +2838,10 @@ class OrchestratorStore {
       }
       case 'plan_side_chat_updated': {
         this.upsertPlanSideChat(ev.side_chat);
+        break;
+      }
+      case 'artifact_side_chat_updated': {
+        this.upsertArtifactSideChat(ev.side_chat);
         break;
       }
       case 'plan_reply_progress': {

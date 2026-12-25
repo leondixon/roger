@@ -1,4 +1,5 @@
 pub mod activity_summary;
+pub mod artifact_side_chat;
 pub mod blockers;
 pub mod build_teams;
 pub mod bus;

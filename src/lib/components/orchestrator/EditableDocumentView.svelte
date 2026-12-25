@@ -5,6 +5,7 @@
     Columns2,
     Copy,
     Eye,
+    MessageSquare,
     MessageSquarePlus,
     MessageSquareText,
     Save,
@@ -26,6 +27,7 @@
     OrchArtifact,
     OrchArtifactAnnotation,
     OrchArtifactRevision,
+    OrchSideChatQuote,
     UpdateOrchAnnotationInput
   } from '../../types';
   import MermaidCanvas from '../MermaidCanvas.svelte';
@@ -39,23 +41,31 @@
   interface Props {
     artifact: OrchArtifact;
     rawContent: string;
+    draftContent?: string | null;
     revisions?: OrchArtifactRevision[];
     annotations?: OrchArtifactAnnotation[];
     compareVersion?: number | null;
+    sideChatOpen?: boolean;
     onClearCompare?: () => void;
     onSaved?: (artifact: OrchArtifact) => void;
     onAnnotationsChange?: (annotations: OrchArtifactAnnotation[]) => void;
+    onAnnotationsOpenChange?: (open: boolean) => void;
+    onQuoteInSideChat?: (quote: Omit<OrchSideChatQuote, 'id'>) => void;
   }
 
   let {
     artifact,
     rawContent,
+    draftContent = null,
     revisions = [],
     annotations = [],
     compareVersion = null,
+    sideChatOpen = false,
     onClearCompare,
     onSaved,
-    onAnnotationsChange
+    onAnnotationsChange,
+    onAnnotationsOpenChange,
+    onQuoteInSideChat
   }: Props = $props();
 
   const artifactKey = $derived(`${artifact.id}\0${artifact.version ?? 1}`);
@@ -72,6 +82,7 @@
   let annotationsOpen = $state(false);
   let selectedAnnotationId = $state<string | null>(null);
   let selectedQuote = $state<string | null>(null);
+  let selectedHeading = $state<string | null>(null);
   let quoteNoteDraft = $state('');
   let quoteComposerOpen = $state(false);
   let quoteInput = $state<ReturnType<typeof OrchestratorFollowupInput> | null>(null);
@@ -80,14 +91,20 @@
   let docScrollEl = $state<HTMLDivElement | null>(null);
 
   let lastArtifactId = '';
+  let prevSideChatOpen = false;
 
-  const isMermaid = $derived(artifact.kind === 'mermaid' && !isMarkdownDocument(draft));
+  const isDirty = $derived(draft !== rawContent);
+  const displayContent = $derived(
+    draftContent !== null && draftContent !== undefined && mode === 'read' && !isDirty
+      ? draftContent
+      : draft
+  );
+  const isMermaid = $derived(artifact.kind === 'mermaid' && !isMarkdownDocument(displayContent));
   const isMarkdown = $derived(
     artifact.kind === 'spec' || artifact.kind === 'doc' || (artifact.kind === 'mermaid' && !isMermaid)
   );
   const isScript = $derived(artifact.kind === 'script');
   const scriptLang = $derived(isScript ? detectScriptLanguage(artifact) : null);
-  const isDirty = $derived(draft !== rawContent);
   const openCount = $derived(annotations.filter((a) => a.status === 'open').length);
   const quoteKey = $derived(`ann-quote:${artifact.id}`);
 
@@ -99,9 +116,25 @@
 
   const highlightedLines = $derived.by(() => {
     if (!isScript) return [];
-    const lines = draft.replace(/\r\n/g, '\n').split('\n');
+    const lines = displayContent.replace(/\r\n/g, '\n').split('\n');
     const lang = lines.length <= 4000 ? scriptLang : null;
     return lines.map((line) => highlightDiffLine(line, lang));
+  });
+
+  function setAnnotationsOpen(next: boolean) {
+    annotationsOpen = next;
+    onAnnotationsOpenChange?.(next);
+  }
+
+  $effect(() => {
+    const open = sideChatOpen;
+    if (open && !prevSideChatOpen) {
+      untrack(() => {
+        annotationsOpen = false;
+        quoteComposerOpen = false;
+      });
+    }
+    prevSideChatOpen = open;
   });
 
   $effect(() => {
@@ -111,11 +144,12 @@
     untrack(() => {
       mode = 'read';
       selectedQuote = null;
+      selectedHeading = null;
       quoteComposerOpen = false;
       quoteNoteDraft = '';
       store.clearPendingAttachments(`ann-quote:${id}`);
       selectedAnnotationId = null;
-      annotationsOpen = annotations.some((a) => a.status === 'open');
+      annotationsOpen = !sideChatOpen && annotations.some((a) => a.status === 'open');
     });
   });
 
@@ -151,21 +185,85 @@
     }
   }
 
+  function findNearestHeading(node: Node | null, root: HTMLElement | null): string | null {
+    if (!node || !root) return null;
+    const headings = Array.from(root.querySelectorAll<HTMLElement>('h1, h2, h3, h4, h5, h6'));
+    let best: string | null = null;
+    for (const h of headings) {
+      const pos = h.compareDocumentPosition(node);
+      if (pos & Node.DOCUMENT_POSITION_FOLLOWING || h.contains(node)) {
+        const txt = h.textContent?.trim();
+        if (txt) best = txt;
+      }
+    }
+    return best;
+  }
+
+  export function scrollToQuote(text: string, heading?: string | null) {
+    if (mode !== 'read') mode = 'read';
+    requestAnimationFrame(() => {
+      const root = docScrollEl;
+      if (!root) return;
+      const needle = text.trim().toLowerCase();
+      const headNeedle = heading?.trim().toLowerCase() ?? '';
+      let target: HTMLElement | null = null;
+      if (needle) {
+        const candidates = root.querySelectorAll<HTMLElement>(
+          'p, li, blockquote, pre, td, th, h1, h2, h3, h4, h5, h6'
+        );
+        for (const el of candidates) {
+          if ((el.textContent ?? '').toLowerCase().includes(needle)) {
+            target = el;
+            break;
+          }
+        }
+      }
+      if (!target && headNeedle) {
+        const headings = root.querySelectorAll<HTMLElement>('h1, h2, h3, h4, h5, h6');
+        for (const h of headings) {
+          if ((h.textContent ?? '').trim().toLowerCase().includes(headNeedle)) {
+            target = h;
+            break;
+          }
+        }
+      }
+      target?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    });
+  }
+
   function handleSelectionChange() {
     if (!isMarkdown || mode !== 'read') {
       selectedQuote = null;
+      selectedHeading = null;
       return;
     }
     const sel = window.getSelection();
     if (!sel || sel.isCollapsed) {
-      if (!quoteComposerOpen) selectedQuote = null;
+      if (!quoteComposerOpen) {
+        selectedQuote = null;
+        selectedHeading = null;
+      }
       return;
     }
     const text = sel.toString().trim();
     if (text.length < 3) return;
     if (docScrollEl && sel.anchorNode && docScrollEl.contains(sel.anchorNode)) {
       selectedQuote = text.slice(0, 600);
+      selectedHeading = findNearestHeading(sel.anchorNode, docScrollEl);
     }
+  }
+
+  function quoteSelectionInSideChat() {
+    if (!selectedQuote || !onQuoteInSideChat) return;
+    onQuoteInSideChat({
+      kind: 'text',
+      label: selectedHeading || artifact.title,
+      text: selectedQuote,
+      section_heading: selectedHeading
+    });
+    selectedQuote = null;
+    selectedHeading = null;
+    window.getSelection()?.removeAllRanges();
   }
 
   async function submitQuoteAnnotation() {
@@ -179,15 +277,17 @@
         kind: 'text',
         body: text,
         attachments,
-        quote: selectedQuote
+        quote: selectedQuote,
+        heading: selectedHeading
       });
       store.clearPendingAttachments(key);
       onAnnotationsChange?.([...annotations, created]);
       selectedAnnotationId = created.id;
-      annotationsOpen = true;
+      setAnnotationsOpen(true);
       quoteComposerOpen = false;
       quoteNoteDraft = '';
       selectedQuote = null;
+      selectedHeading = null;
       store.showToast('Added inline comment');
     } catch (err: unknown) {
       store.showErrorToast(err instanceof Error ? err.message : 'Failed to add comment');
@@ -333,6 +433,16 @@
 
     <div class="ed-group">
       {#if selectedQuote && isMarkdown && mode === 'read' && !quoteComposerOpen}
+        {#if onQuoteInSideChat}
+          <button
+            type="button"
+            class="ed-btn"
+            onclick={quoteSelectionInSideChat}
+          >
+            <MessageSquare size={12} aria-hidden="true" />
+            <span>Quote in side chat</span>
+          </button>
+        {/if}
         <button
           type="button"
           class="ed-btn amber"
@@ -380,7 +490,7 @@
         class="ed-btn"
         class:active={annotationsOpen}
         aria-pressed={annotationsOpen}
-        onclick={() => (annotationsOpen = !annotationsOpen)}
+        onclick={() => setAnnotationsOpen(!annotationsOpen)}
       >
         <MessageSquareText size={12} aria-hidden="true" />
         <span>{openCount > 0 ? `Comments (${openCount})` : 'Comments'}</span>
@@ -465,7 +575,7 @@
         ></textarea>
       {:else if isMermaid}
         <div class="ed-mermaid-wrap">
-          <MermaidCanvas source={draft} title={artifact.title} fillHeight />
+          <MermaidCanvas source={displayContent} title={artifact.title} fillHeight />
         </div>
       {:else if isScript}
         <div class="ed-script-wrap selectable">
@@ -488,7 +598,7 @@
           <div class="ed-md-wrap selectable">
             <MessageMarkdown
               messageId={`orch-art-${artifact.id}`}
-              content={draft}
+              content={displayContent}
               suppressArtifactIds={suppressedArtifactIds}
             />
           </div>
@@ -545,7 +655,17 @@
         onUpdate={updateAnnotation}
         onDelete={deleteAnnotation}
         onSendToThread={sendAnnotationsToThread}
-        onClose={() => (annotationsOpen = false)}
+        onDiscussInSideChat={onQuoteInSideChat
+          ? (ann) => {
+              onQuoteInSideChat({
+                kind: 'text',
+                label: ann.heading || artifact.title,
+                text: ann.quote || ann.body,
+                section_heading: ann.heading
+              });
+            }
+          : undefined}
+        onClose={() => setAnnotationsOpen(false)}
       />
     {/if}
   </div>

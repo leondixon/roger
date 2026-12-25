@@ -4,6 +4,7 @@
     Code,
     Copy,
     MapPin,
+    MessageSquare,
     MessageSquareText,
     Monitor,
     MousePointer2,
@@ -30,6 +31,7 @@
     type SandboxSession,
     type SandboxState
   } from '../../sandboxSession';
+  import { computeSelectionPopoverPosition } from '../../inlineQuote';
   import { store } from '../../stores/app.svelte';
   import { orchestratorStore } from '../../stores/orchestrator.svelte';
   import type {
@@ -37,35 +39,48 @@
     OrchArtifact,
     OrchArtifactAnnotation,
     OrchArtifactRevision,
+    OrchSideChatQuote,
     UpdateOrchAnnotationInput
   } from '../../types';
   import ArtifactAnnotationsRail from './ArtifactAnnotationsRail.svelte';
   import OrchestratorFollowupInput from './OrchestratorFollowupInput.svelte';
+  import OrchestratorSelectionToolbar from './OrchestratorSelectionToolbar.svelte';
   import SandboxStrip from './SandboxStrip.svelte';
 
   interface Props {
     artifact: OrchArtifact;
     rawContent: string;
+    draftContent?: string | null;
     revisions?: OrchArtifactRevision[];
     annotations?: OrchArtifactAnnotation[];
     compareVersion?: number | null;
+    sideChatOpen?: boolean;
     onClearCompare?: () => void;
     onSaved?: (artifact: OrchArtifact) => void;
     onAnnotationsChange?: (annotations: OrchArtifactAnnotation[]) => void;
+    onAnnotationsOpenChange?: (open: boolean) => void;
+    onQuoteInSideChat?: (quote: Omit<OrchSideChatQuote, 'id'>) => void;
+    onQuoteToFollowup?: (text: string, label: string) => void;
   }
 
   let {
     artifact,
     rawContent,
+    draftContent = null,
     revisions = [],
     annotations = [],
     compareVersion = null,
+    sideChatOpen = false,
     onClearCompare,
     onSaved,
-    onAnnotationsChange
+    onAnnotationsChange,
+    onAnnotationsOpenChange,
+    onQuoteInSideChat,
+    onQuoteToFollowup
   }: Props = $props();
 
   let iframeEl = $state<HTMLIFrameElement | null>(null);
+  let stageEl = $state<HTMLDivElement | null>(null);
   let bridgeNonce = $state(generateBridgeNonce());
   let previewUrl = $state<string | null>(null);
   let previewError = $state<string | null>(null);
@@ -89,12 +104,27 @@
     elementLabel: string;
     xPct: number;
     yPct: number;
+    textSnippet?: string;
+    htmlSnippet?: string;
+    rect?: { x: number; y: number; width: number; height: number } | null;
+  }
+  interface IframeTextSelection {
+    text: string;
+    selector: string | null;
+    elementLabel: string;
+    variantId: string;
+    top: number;
+    left: number;
   }
   let pendingPin = $state<PendingPin | null>(null);
   let pendingPinText = $state('');
   let droppingPin = $state(false);
+  let iframeSelection = $state<IframeTextSelection | null>(null);
   let pinInput = $state<ReturnType<typeof OrchestratorFollowupInput> | null>(null);
   let pinExtras = $state({ hasExtras: false, uploading: false });
+  let prevSideChatOpen = false;
+  let lastPushedDraft: string | null | undefined = undefined;
+  let prevLiveEditOpen = false;
 
   let sandbox = $state.raw<SandboxState>(HIDDEN_SANDBOX);
   let sandboxSession: SandboxSession | null = null;
@@ -148,6 +178,46 @@
     });
   });
 
+  function setAnnotationsOpen(next: boolean) {
+    annotationsOpen = next;
+    onAnnotationsOpenChange?.(next);
+  }
+
+  $effect(() => {
+    const open = sideChatOpen;
+    if (open && !prevSideChatOpen) {
+      untrack(() => {
+        annotationsOpen = false;
+        pendingPin = null;
+      });
+    }
+    prevSideChatOpen = open;
+  });
+
+  $effect(() => {
+    if (!frameReady) return;
+    if (liveEditOpen) {
+      prevLiveEditOpen = true;
+      lastPushedDraft = undefined;
+      return;
+    }
+    const nextDraft = draftContent ?? null;
+    const closedEditor = prevLiveEditOpen;
+    prevLiveEditOpen = false;
+    if (!closedEditor && nextDraft === lastPushedDraft) return;
+    const isInitial = lastPushedDraft === undefined && !closedEditor;
+    lastPushedDraft = nextDraft;
+    if (isInitial && nextDraft === null) return;
+    const targetHtml = nextDraft ?? rawContent;
+    untrack(() => {
+      postToFrame({
+        type: 'roger:apply-live-html',
+        html: compileDesignBundleToHtml(targetHtml) ?? targetHtml,
+        variantId: activeVariantId
+      });
+    });
+  });
+
   // Sync draft & parsed variants when switching artifact or saving a new version.
   $effect(() => {
     const id = artifact.id;
@@ -167,9 +237,11 @@
         activeVariantId = parsed.variants[0]?.id ?? 'default';
         pendingPin = null;
         pendingPinText = '';
+        iframeSelection = null;
         selectedAnnotationId = null;
+        lastPushedDraft = undefined;
         bridgeNonce = generateBridgeNonce();
-        if (annotations.some((a) => a.status === 'open')) {
+        if (!sideChatOpen && annotations.some((a) => a.status === 'open')) {
           annotationsOpen = true;
         }
       } else if (
@@ -273,33 +345,115 @@
           if (reapplyDraft) {
             reapplyDraft = false;
             handleEditorInput(editorDraft);
+          } else if (!liveEditOpen && draftContent !== null && draftContent !== undefined) {
+            lastPushedDraft = draftContent;
+            postToFrame({
+              type: 'roger:apply-live-html',
+              html: compileDesignBundleToHtml(draftContent) ?? draftContent,
+              variantId: activeVariantId
+            });
           }
           break;
         }
         case 'roger:variant-changed': {
           if (typeof msg.activeVariantId === 'string' && msg.activeVariantId) {
             activeVariantId = msg.activeVariantId;
+            iframeSelection = null;
             syncPinsToFrame();
           }
           break;
         }
         case 'roger:pin-click': {
+          const rawRect = msg.rect as
+            | { x?: number; y?: number; width?: number; height?: number }
+            | null
+            | undefined;
           pendingPin = {
             variantId: typeof msg.variantId === 'string' ? msg.variantId : activeVariantId,
             selector: typeof msg.selector === 'string' ? msg.selector : '',
             elementLabel: typeof msg.elementLabel === 'string' ? msg.elementLabel : 'Element',
             xPct: typeof msg.xPct === 'number' ? msg.xPct : 50,
-            yPct: typeof msg.yPct === 'number' ? msg.yPct : 50
+            yPct: typeof msg.yPct === 'number' ? msg.yPct : 50,
+            textSnippet: typeof msg.textSnippet === 'string' ? msg.textSnippet : undefined,
+            htmlSnippet: typeof msg.htmlSnippet === 'string' ? msg.htmlSnippet : undefined,
+            rect:
+              rawRect &&
+              typeof rawRect.x === 'number' &&
+              typeof rawRect.y === 'number' &&
+              typeof rawRect.width === 'number' &&
+              typeof rawRect.height === 'number'
+                ? {
+                    x: rawRect.x,
+                    y: rawRect.y,
+                    width: rawRect.width,
+                    height: rawRect.height
+                  }
+                : null
           };
+          iframeSelection = null;
           pendingPinText = '';
           store.clearPendingAttachments(pinKey);
           requestAnimationFrame(() => pinInput?.focus());
           break;
         }
+        case 'roger:text-selection': {
+          const text = typeof msg.text === 'string' ? msg.text.trim() : '';
+          if (!text || mode !== 'interact' || !iframeEl || !stageEl) {
+            iframeSelection = null;
+            break;
+          }
+          const r = msg.rect as
+            | {
+                left?: number;
+                top?: number;
+                right?: number;
+                bottom?: number;
+                width?: number;
+                height?: number;
+              }
+            | null
+            | undefined;
+          if (!r || typeof r.left !== 'number' || typeof r.top !== 'number') {
+            iframeSelection = null;
+            break;
+          }
+          const iframeRect = iframeEl.getBoundingClientRect();
+          const stageRect = stageEl.getBoundingClientRect();
+          const width = typeof r.width === 'number' ? r.width : 0;
+          const height = typeof r.height === 'number' ? r.height : 0;
+          const selRect = {
+            left: iframeRect.left + r.left,
+            top: iframeRect.top + r.top,
+            right: iframeRect.left + (typeof r.right === 'number' ? r.right : r.left + width),
+            bottom: iframeRect.top + (typeof r.bottom === 'number' ? r.bottom : r.top + height),
+            width,
+            height
+          };
+          const popoverWidth = onQuoteInSideChat ? 260 : 92;
+          const pos = computeSelectionPopoverPosition(selRect, stageRect, {
+            width: popoverWidth,
+            height: 36
+          });
+          iframeSelection = {
+            text,
+            selector: typeof msg.selector === 'string' && msg.selector ? msg.selector : null,
+            elementLabel:
+              typeof msg.elementLabel === 'string' && msg.elementLabel
+                ? msg.elementLabel
+                : 'Selection',
+            variantId:
+              typeof msg.variantId === 'string' && msg.variantId
+                ? msg.variantId
+                : activeVariantId,
+            top: pos.top + stageEl.scrollTop,
+            left: pos.left + stageEl.scrollLeft
+          };
+          break;
+        }
         case 'roger:pin-select': {
           if (typeof msg.pinId === 'string') {
             selectedAnnotationId = msg.pinId;
-            annotationsOpen = true;
+            setAnnotationsOpen(true);
           }
           break;
         }
@@ -329,15 +483,87 @@
   function selectVariant(variantId: string) {
     activeVariantId = variantId;
     pendingPin = null;
+    iframeSelection = null;
     postToFrame({ type: 'roger:set-variant', variantId });
   }
 
   function setCanvasMode(next: 'interact' | 'annotate') {
     mode = next;
     pendingPin = null;
+    iframeSelection = null;
     if (next === 'annotate') {
-      annotationsOpen = true;
+      setAnnotationsOpen(true);
     }
+  }
+
+  export function focusSelector(selector: string, variantId?: string | null) {
+    if (!selector) return;
+    if (
+      variantId &&
+      variantId !== activeVariantId &&
+      variants.some((v) => v.id === variantId)
+    ) {
+      activeVariantId = variantId;
+      postToFrame({ type: 'roger:set-variant', variantId });
+      setTimeout(() => postToFrame({ type: 'roger:focus-selector', selector }), 80);
+    } else {
+      postToFrame({ type: 'roger:focus-selector', selector });
+    }
+  }
+
+  function quotePendingPinInSideChat() {
+    if (!pendingPin || !onQuoteInSideChat) return;
+    onQuoteInSideChat({
+      kind: 'element',
+      label: pendingPin.elementLabel,
+      text: pendingPin.textSnippet || pendingPinText.trim() || null,
+      selector: pendingPin.selector || null,
+      element_label: pendingPin.elementLabel,
+      variant_id: pendingPin.variantId,
+      viewport,
+      html_snippet: pendingPin.htmlSnippet || null,
+      x_pct: pendingPin.xPct,
+      y_pct: pendingPin.yPct
+    });
+    store.clearPendingAttachments(pinKey);
+    pendingPin = null;
+    pendingPinText = '';
+  }
+
+  function handleIframeSelectionPrimary() {
+    const sel = iframeSelection;
+    if (!sel) return;
+    iframeSelection = null;
+    if (onQuoteToFollowup) {
+      onQuoteToFollowup(sel.text, `${artifact.title} · ${sel.elementLabel}`);
+      return;
+    }
+    if (onQuoteInSideChat) {
+      onQuoteInSideChat({
+        kind: 'text',
+        label: sel.elementLabel || 'Selection',
+        text: sel.text,
+        selector: sel.selector,
+        element_label: sel.elementLabel,
+        variant_id: sel.variantId,
+        viewport
+      });
+    }
+  }
+
+  function handleIframeSelectionSideChat() {
+    const sel = iframeSelection;
+    if (!sel || !onQuoteInSideChat) return;
+    iframeSelection = null;
+    onQuoteInSideChat({
+      kind: 'text',
+      label: sel.elementLabel || 'Selection',
+      text: sel.text,
+      selector: sel.selector,
+      element_label: sel.elementLabel,
+      variant_id: sel.variantId,
+      viewport
+    });
   }
 
   async function saveDesign() {
@@ -408,7 +634,7 @@
       store.clearPendingAttachments(key);
       onAnnotationsChange?.([...annotations, created]);
       selectedAnnotationId = created.id;
-      annotationsOpen = true;
+      setAnnotationsOpen(true);
       pendingPin = null;
       pendingPinText = '';
       store.showToast('Pinned annotation added');
@@ -657,7 +883,7 @@
         class="dc-btn"
         class:active={annotationsOpen}
         aria-pressed={annotationsOpen}
-        onclick={() => (annotationsOpen = !annotationsOpen)}
+        onclick={() => setAnnotationsOpen(!annotationsOpen)}
       >
         <MessageSquareText size={12} aria-hidden="true" />
         <span>{openCount > 0 ? `Pins (${openCount})` : 'Pins'}</span>
@@ -701,7 +927,7 @@
       </div>
     {/if}
 
-    <div class="dc-stage">
+    <div class="dc-stage" bind:this={stageEl}>
       {#if compareRevision}
         <div class="dc-diff-split">
           <div class="dc-diff-col">
@@ -710,7 +936,7 @@
           </div>
           <div class="dc-diff-col">
             <div class="dc-pane-head">v{artifact.version ?? 1} · Current</div>
-            <pre class="dc-diff-pre selectable">{liveEditOpen ? editorDraft : rawContent}</pre>
+            <pre class="dc-diff-pre selectable">{liveEditOpen ? editorDraft : (draftContent ?? rawContent)}</pre>
           </div>
         </div>
       {:else if previewError}
@@ -725,6 +951,18 @@
             class="dc-iframe"
           ></iframe>
         </div>
+      {/if}
+
+      {#if iframeSelection && (onQuoteToFollowup || onQuoteInSideChat)}
+        <OrchestratorSelectionToolbar
+          top={iframeSelection.top}
+          left={iframeSelection.left}
+          primaryLabel={onQuoteToFollowup ? 'Quote' : 'Quote in side chat'}
+          sideChatLabel={onQuoteToFollowup && onQuoteInSideChat ? 'Quote in side chat' : null}
+          onPrimary={handleIframeSelectionPrimary}
+          onSideChat={onQuoteToFollowup && onQuoteInSideChat ? handleIframeSelectionSideChat : undefined}
+          onDismiss={() => (iframeSelection = null)}
+        />
       {/if}
 
       {#if pendingPin}
@@ -753,6 +991,16 @@
             <button type="button" class="dc-btn" onclick={cancelPendingPin}>
               Cancel
             </button>
+            {#if onQuoteInSideChat}
+              <button
+                type="button"
+                class="dc-btn"
+                onclick={quotePendingPinInSideChat}
+              >
+                <MessageSquare size={12} aria-hidden="true" />
+                <span>Quote in side chat</span>
+              </button>
+            {/if}
             <button
               type="button"
               class="dc-btn amber"
@@ -782,7 +1030,23 @@
         onUpdate={updateAnnotation}
         onDelete={deleteAnnotation}
         onSendToThread={sendAnnotationsToThread}
-        onClose={() => (annotationsOpen = false)}
+        onDiscussInSideChat={onQuoteInSideChat
+          ? (ann) => {
+              onQuoteInSideChat({
+                kind: ann.kind === 'pin' ? 'element' : 'text',
+                label: ann.element_label || ann.heading || artifact.title,
+                text: ann.quote || ann.body,
+                section_heading: ann.heading,
+                selector: ann.selector,
+                element_label: ann.element_label,
+                variant_id: ann.variant_id,
+                viewport: ann.viewport,
+                x_pct: ann.x_pct,
+                y_pct: ann.y_pct
+              });
+            }
+          : undefined}
+        onClose={() => setAnnotationsOpen(false)}
       />
     {/if}
   </div>
@@ -1054,7 +1318,7 @@
     bottom: 20px;
     left: 50%;
     transform: translateX(-50%);
-    width: min(380px, calc(100% - 32px));
+    width: min(440px, calc(100% - 32px));
     padding: 12px;
     background: var(--bg-elevated);
     border: 1px solid var(--roger-amber);
@@ -1083,6 +1347,7 @@
 
   .dc-pin-actions {
     display: flex;
+    flex-wrap: wrap;
     justify-content: flex-end;
     gap: 6px;
   }

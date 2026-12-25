@@ -292,6 +292,7 @@ impl OrchestratorCoordinator {
             | OrchEvent::PlanReplyProgress { .. }
             | OrchEvent::DecisionUpdated { .. }
             | OrchEvent::PlanSideChatUpdated { .. }
+            | OrchEvent::ArtifactSideChatUpdated { .. }
             | OrchEvent::PlanExplainerStatus { .. }
             | OrchEvent::McpSetupUpdated { .. }
             | OrchEvent::WakeupStatus { .. } => None,

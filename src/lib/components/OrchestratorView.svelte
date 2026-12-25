@@ -1284,7 +1284,7 @@
       !anchorEl ||
       isEditableElement(anchorEl) ||
       anchorEl.closest(
-        '.selection-toolbar, .stage-bar, .card-foot, .deck-nav, .launcher-dock, .orch-bottom-left, .orch-settings-btn, .orch-update-pill, .dev-backend-pill, .threads-dock, .threads-pill, .linear-pane, .linear-pill, .linear-popover, .linear-filter-menu, .slack-panel, .slack-pill, .insp-topbar, .insp-all-rail, .insp-steer-wrap, .steer-box, .mermaid-canvas, .sh-terminal-pane, .sh-subbar, .plan-side-chat'
+        '.selection-toolbar, .stage-bar, .card-foot, .deck-nav, .launcher-dock, .orch-bottom-left, .orch-settings-btn, .orch-update-pill, .dev-backend-pill, .threads-dock, .threads-pill, .linear-pane, .linear-pill, .linear-popover, .linear-filter-menu, .slack-panel, .slack-pill, .insp-topbar, .insp-all-rail, .insp-steer-wrap, .steer-box, .mermaid-canvas, .sh-terminal-pane, .sh-subbar, .plan-side-chat, .insp-side-chat'
       )
     ) {
       activeSelection = null;
@@ -1311,7 +1311,9 @@
     }
 
     const hasCardFollowup = inModal ? Boolean(inspectorRef) : Boolean(deckRef?.hasActiveCardFollowup());
-    const canSideChat = !inModal && inCard && Boolean(deckRef?.isActiveCardPendingPlan());
+    const canSideChat = inModal
+      ? Boolean(inspectorRef?.canSideChat())
+      : inCard && Boolean(deckRef?.isActiveCardPendingPlan());
     const popoverWidth = canSideChat ? 296 : hasCardFollowup ? 196 : 92;
     const pos = computeSelectionPopoverPosition(rect, containerRect, {
       width: popoverWidth,
@@ -1322,8 +1324,18 @@
       range.startContainer instanceof Element
         ? range.startContainer
         : range.startContainer.parentElement;
-    const planHeading =
+    let planHeading =
       startEl?.closest('[data-plan-section]')?.getAttribute('data-plan-heading') ?? null;
+    if (!planHeading && inModal && startEl && modalBodyEl) {
+      const headings = Array.from(modalBodyEl.querySelectorAll<HTMLElement>('h1, h2, h3, h4, h5, h6'));
+      for (const h of headings) {
+        const docPos = h.compareDocumentPosition(startEl);
+        if (docPos & Node.DOCUMENT_POSITION_FOLLOWING || h.contains(startEl)) {
+          const txt = h.textContent?.trim();
+          if (txt) planHeading = txt;
+        }
+      }
+    }
     activeSelection = {
       text,
       source: inModal ? 'modal' : 'card',
@@ -1356,8 +1368,17 @@
 
   function handleSideChat() {
     if (!activeSelection) return;
-    const { text, planHeading } = activeSelection;
+    const { text, source, sourceLabel, planHeading } = activeSelection;
     clearSelectionToolbar(true);
+    if (source === 'modal' && inspectorRef) {
+      void inspectorRef.quoteInSideChat({
+        kind: 'text',
+        label: planHeading || sourceLabel || 'Passage',
+        text,
+        section_heading: planHeading
+      });
+      return;
+    }
     deckRef?.openPlanSideChat(text, planHeading);
   }
 
@@ -2495,8 +2516,10 @@
           top={activeSelection.top}
           left={activeSelection.left}
           primaryLabel="Quote"
+          sideChatLabel={activeSelection.canSideChat ? 'Side chat' : null}
           secondaryLabel={activeSelection.hasCardFollowup ? 'To launcher' : null}
           onPrimary={handleQuotePrimary}
+          onSideChat={activeSelection.canSideChat ? handleSideChat : undefined}
           onSecondary={activeSelection.hasCardFollowup ? handleQuoteToLauncher : undefined}
           onDismiss={() => clearSelectionToolbar(true)}
         />

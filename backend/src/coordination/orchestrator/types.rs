@@ -453,6 +453,85 @@ pub struct OrchPlanSideChat {
     pub messages: Vec<OrchDecisionChatMessage>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct OrchSideChatQuote {
+    pub id: String,
+    pub kind: String,
+    pub label: String,
+    #[serde(default)]
+    pub text: Option<String>,
+    #[serde(default)]
+    pub section_heading: Option<String>,
+    #[serde(default)]
+    pub selector: Option<String>,
+    #[serde(default)]
+    pub element_label: Option<String>,
+    #[serde(default)]
+    pub variant_id: Option<String>,
+    #[serde(default)]
+    pub viewport: Option<String>,
+    #[serde(default)]
+    pub html_snippet: Option<String>,
+    #[serde(default)]
+    pub x_pct: Option<f64>,
+    #[serde(default)]
+    pub y_pct: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct OrchArtifactSideChatEdit {
+    pub id: String,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
+    pub content_edits: Vec<OrchPlanEdit>,
+    #[serde(default)]
+    pub undone: bool,
+    #[serde(default)]
+    pub message_id: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OrchArtifactSideChatMessage {
+    pub id: String,
+    pub chat_id: String,
+    pub role: String,
+    pub content: String,
+    #[serde(default)]
+    pub attachments: Vec<Attachment>,
+    #[serde(default)]
+    pub quotes: Vec<OrchSideChatQuote>,
+    #[serde(default)]
+    pub thoughts: Vec<String>,
+    #[serde(default)]
+    pub tool_calls: Vec<ToolCallRecord>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OrchArtifactSideChat {
+    pub id: String,
+    pub artifact_id: String,
+    pub task_id: String,
+    pub title: String,
+    pub anchor_kind: String,
+    #[serde(default)]
+    pub anchor: Option<OrchSideChatQuote>,
+    pub status: String,
+    pub model_override: Option<String>,
+    pub draft_content: Option<String>,
+    #[serde(default)]
+    pub edits: Vec<OrchArtifactSideChatEdit>,
+    pub conflict_note: Option<String>,
+    pub sent_to_thread_at: Option<String>,
+    pub position: i64,
+    pub created_at: String,
+    pub updated_at: String,
+    #[serde(default)]
+    pub messages: Vec<OrchArtifactSideChatMessage>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OrchArtifact {
     pub id: String,
@@ -677,6 +756,9 @@ pub enum OrchEvent {
     PlanSideChatUpdated {
         side_chat: OrchPlanSideChat,
     },
+    ArtifactSideChatUpdated {
+        side_chat: OrchArtifactSideChat,
+    },
     PlanExplainerStatus {
         task_id: String,
         decision_id: String,
@@ -721,6 +803,7 @@ impl OrchEvent {
             Self::PlanReplyUpdated { .. } => "plan_reply_updated",
             Self::PlanReplyProgress { .. } => "plan_reply_progress",
             Self::PlanSideChatUpdated { .. } => "plan_side_chat_updated",
+            Self::ArtifactSideChatUpdated { .. } => "artifact_side_chat_updated",
             Self::PlanExplainerStatus { .. } => "plan_explainer_status",
             Self::McpSetupUpdated { .. } => "mcp_setup_updated",
             Self::WakeupStatus { .. } => "wakeup_status",
@@ -746,6 +829,7 @@ impl OrchEvent {
             | Self::PlanExplainerStatus { task_id, .. } => Some(task_id.as_str()),
             Self::PlanReplyUpdated { reply } => Some(reply.task_id.as_str()),
             Self::PlanSideChatUpdated { side_chat } => Some(side_chat.task_id.as_str()),
+            Self::ArtifactSideChatUpdated { side_chat } => Some(side_chat.task_id.as_str()),
             Self::DecisionRequested { decision, .. }
             | Self::DecisionUpdated { decision, .. }
             | Self::DecisionResolved { decision, .. } => Some(decision.task_id.as_str()),
@@ -764,6 +848,7 @@ impl OrchEvent {
                 | Self::PlanReplyUpdated { .. }
                 | Self::PlanReplyProgress { .. }
                 | Self::PlanSideChatUpdated { .. }
+                | Self::ArtifactSideChatUpdated { .. }
                 | Self::PlanExplainerStatus { .. }
                 | Self::McpSetupUpdated { .. }
                 | Self::WakeupStatus { .. }
