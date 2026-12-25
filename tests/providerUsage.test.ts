@@ -292,8 +292,25 @@ describe('summarizeProviderUsage', () => {
       loading: false,
       nowMs: NOW
     });
-    expect(onlyWeekly.windows.map((w) => [w.key, w.label, w.pct])).toEqual([
-      ['weekly', 'weekly', 65]
+    expect(onlyWeekly.windows).toEqual([
+      {
+        key: '5h',
+        label: '5h',
+        pct: 100,
+        remainingPct: 100,
+        tone: 'ok',
+        resetLabel: null,
+        groupName: null
+      },
+      {
+        key: 'weekly',
+        label: 'weekly',
+        pct: 65,
+        remainingPct: 65,
+        tone: 'ok',
+        resetLabel: 'Resets in 3d',
+        groupName: null
+      }
     ]);
 
     const expired5hLeavesWeekly = summarizeProviderUsage({
@@ -330,8 +347,9 @@ describe('summarizeProviderUsage', () => {
       loading: false,
       nowMs: NOW
     });
-    expect(expired5hLeavesWeekly.windows.map((w) => [w.key, w.label, w.pct])).toEqual([
-      ['weekly', 'weekly', 52]
+    expect(expired5hLeavesWeekly.windows.map((w) => [w.key, w.label, w.pct, w.tone])).toEqual([
+      ['5h', '5h', 100, 'ok'],
+      ['weekly', 'weekly', 52, 'ok']
     ]);
 
     const primaryWeeklyPreferred = summarizeProviderUsage({
@@ -369,6 +387,7 @@ describe('summarizeProviderUsage', () => {
       nowMs: NOW
     });
     expect(primaryWeeklyPreferred.windows.map((w) => [w.key, w.label, w.pct, w.tone])).toEqual([
+      ['5h', '5h', 100, 'ok'],
       ['weekly', 'weekly', 72, 'ok']
     ]);
 
@@ -397,6 +416,7 @@ describe('summarizeProviderUsage', () => {
       nowMs: NOW
     });
     expect(modelWeeklyFallback.windows.map((w) => [w.key, w.label, w.pct, w.tone])).toEqual([
+      ['5h', '5h', 100, 'ok'],
       ['weekly', 'weekly', 24, 'warning']
     ]);
 

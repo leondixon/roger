@@ -225,6 +225,7 @@ export function summarizeProviderUsage(params: {
       activeGroups.length > 1 && minBucket.groupName
         ? `${minBucket.groupName} · ${windowText}`
         : windowText;
+    const effectiveWeekly = minWeekly ?? minModelWeekly;
     const windows: UsageWindowSplit[] = [];
     if (minFiveHour) {
       windows.push({
@@ -236,8 +237,17 @@ export function summarizeProviderUsage(params: {
         resetLabel: minFiveHour.view.resetLabel,
         groupName: activeGroups.length > 1 ? minFiveHour.groupName : null
       });
+    } else if (effectiveWeekly) {
+      windows.push({
+        key: '5h',
+        label: '5h',
+        pct: 100,
+        remainingPct: 100,
+        tone: 'ok',
+        resetLabel: null,
+        groupName: null
+      });
     }
-    const effectiveWeekly = minWeekly ?? minModelWeekly;
     if (effectiveWeekly) {
       windows.push({
         key: 'weekly',
