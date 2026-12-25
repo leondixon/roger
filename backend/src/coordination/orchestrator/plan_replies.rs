@@ -1,5 +1,6 @@
 //! Side conversations started from quoted text on a pending Plan Card.
 
+use super::domain_context::{self, DomainContextDetail};
 use super::fallback;
 use super::decision_chat::{
     decision_chat_messages_to_history, decision_chat_session_id, read_only_settings,
@@ -666,6 +667,7 @@ fn pending_plan(db: &Database, decision_id: &str) -> Result<OrchDecision, ApiErr
     Ok(decision)
 }
 
+#[cfg(test)]
 pub(super) fn build_reply_context_block(
     task: &OrchTask,
     decision: &OrchDecision,
@@ -674,6 +676,26 @@ pub(super) fn build_reply_context_block(
     plan_markdown: Option<&str>,
     resend_change: bool,
 ) -> String {
+    build_reply_context_block_with_domain(
+        task,
+        decision,
+        quotes,
+        mockup_titles,
+        plan_markdown,
+        resend_change,
+        None,
+    )
+}
+
+pub(super) fn build_reply_context_block_with_domain(
+    task: &OrchTask,
+    decision: &OrchDecision,
+    quotes: &[OrchPlanReplyQuote],
+    mockup_titles: &[String],
+    plan_markdown: Option<&str>,
+    resend_change: bool,
+    domain_map: Option<&str>,
+) -> String {
     let mut sections = vec![
         "## Plan Reply (Strictly Read-Only)".to_string(),
         "You are replying to one point the user raised about a pending Plan Card in Roger. Their other points are handled in separate replies.".to_string(),
@@ -681,6 +703,7 @@ pub(super) fn build_reply_context_block(
         "- Stay STRICTLY read-only: NEVER edit files, create files, run mutating commands, or try to resolve/dismiss the plan card.".to_string(),
         "- You may read and search files in the working repository when needed to verify factual details before answering.".to_string(),
         "- Answer briefly, in plain English.".to_string(),
+        domain_context::SIDE_CHAT_DOMAIN_GUIDANCE.to_string(),
         String::new(),
         format!("### Thread: {}", task.title),
     ];
@@ -705,6 +728,11 @@ pub(super) fn build_reply_context_block(
         sections.push(String::new());
         sections.push("### Mockups on the card".to_string());
         sections.extend(mockup_titles.iter().map(|title| format!("- {title}")));
+    }
+
+    if let Some(map) = domain_map.map(str::trim).filter(|s| !s.is_empty()) {
+        sections.push(String::new());
+        sections.push(map.to_string());
     }
 
     if !quotes.is_empty() {
@@ -778,13 +806,19 @@ async fn stream_reply_turn(
         .map(|a| a.title)
         .collect();
     let plan_markdown = resolve_primary_plan_markdown(state, &task, &decision.id);
-    let context_block = build_reply_context_block(
+    let domain_map = domain_context::format_project_domain_context(
+        &state.db,
+        task.project_id.as_deref(),
+        DomainContextDetail::Compact,
+    );
+    let context_block = build_reply_context_block_with_domain(
         &task,
         &decision,
         &reply.quotes,
         &mockup_titles,
         plan_markdown.as_deref(),
         resend_change,
+        domain_map.as_deref(),
     );
 
     let turn_req = AcpTurnRequest {

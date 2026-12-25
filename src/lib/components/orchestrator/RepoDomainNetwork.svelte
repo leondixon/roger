@@ -3687,6 +3687,20 @@
           </section>
         {/if}
 
+        {#if d.node.contracts && d.node.contracts.length > 0}
+          <section class="insp-section">
+            <h4>Data Contracts</h4>
+            <div class="insp-file-list">
+              {#each d.node.contracts as contract (contract)}
+                <div class="insp-file-row">
+                  <span class="insp-contract-dot" aria-hidden="true"></span>
+                  <span title={contract}>{contract}</span>
+                </div>
+              {/each}
+            </div>
+          </section>
+        {/if}
+
         {#if d.node.submodules.length > 0}
           <section class="insp-section">
             <h4>Sub-modules</h4>
@@ -5430,6 +5444,14 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  .insp-contract-dot {
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: var(--accent-text);
+    flex: 0 0 auto;
   }
 
   .insp-emerging-list {

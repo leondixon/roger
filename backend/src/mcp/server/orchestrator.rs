@@ -5,6 +5,7 @@ use crate::coordination::orchestrator::bus::{
     infer_model_tier_for_task, normalize_routing_tier, resolve_agent_for_model_switch,
     resolve_model_for_tier, resolve_tier_for_task_class, STAGE2_BUILD_ORCHESTRATOR_MODEL,
 };
+use crate::coordination::orchestrator::domain_context;
 use crate::coordination::orchestrator::fallback;
 use crate::coordination::orchestrator::presets;
 use crate::coordination::orchestrator::routes::{
@@ -65,7 +66,7 @@ pub struct OrchestratorMcpQuery {
 }
 
 const ARTIFACT_LINK_HELP: &str = "Link the words that mention an attached artifact as `[the events board](artifact:<ref>)`.";
-const SPEC_FORMAT_HELP: &str = "For `spec`/plan content, visualize proposed additions (schemas, payloads, signatures, file trees, UI layouts, formats, and examples) with fenced code blocks instead of dense prose packed with inline code pills.";
+const TASK_COMPLETE_TOOL_DESC: &str = "Mark this task complete with a plain-English, domain-first outcome summary for the Review Card (Capabilities Added, Domains & Subdomains, Data Contracts when changed, compact `> [!TIP]` Why / Mental model note, and verification results — omit empty sections and skip file-by-file edit lists). task_id defaults to the caller's task.";
 
 fn ref_schema() -> Value {
     json!({
@@ -87,7 +88,7 @@ fn artifact_schema() -> Value {
                 },
                 "title": { "type": "string" },
                 "path": { "type": "string" },
-                "content": { "type": "string", "description": SPEC_FORMAT_HELP },
+                "content": { "type": "string", "description": domain_context::MCP_SPEC_FORMAT_HELP },
                 "metadata": { "type": "object" },
                 "ref": ref_schema()
             },
@@ -492,7 +493,7 @@ pub fn orchestrator_tools() -> Vec<ToolDef> {
                     },
                     "title": { "type": "string" },
                     "path": { "type": "string" },
-                    "content": { "type": "string", "description": SPEC_FORMAT_HELP },
+                    "content": { "type": "string", "description": domain_context::MCP_SPEC_FORMAT_HELP },
                     "summary": { "type": "string", "description": "Optional short summary when updating an existing artifact revision." },
                     "metadata": { "type": "object" },
                     "ref": ref_schema()
@@ -690,7 +691,7 @@ pub fn task_worker_tools() -> Vec<ToolDef> {
                     },
                     "title": { "type": "string" },
                     "path": { "type": "string" },
-                    "content": { "type": "string", "description": SPEC_FORMAT_HELP },
+                    "content": { "type": "string", "description": domain_context::MCP_SPEC_FORMAT_HELP },
                     "summary": { "type": "string", "description": "Optional short summary when updating an existing artifact revision." },
                     "metadata": { "type": "object" },
                     "ref": ref_schema()
@@ -701,14 +702,14 @@ pub fn task_worker_tools() -> Vec<ToolDef> {
         ),
         ToolDef::new(
             "task_complete",
-            "Mark this task complete with a crisp, plain-English high-level outcome summary for the Review Card (2–3 short bullets or 1–2 sentences; avoid file-by-file technical jargon) and optional artifacts. task_id defaults to the caller's task.",
+            TASK_COMPLETE_TOOL_DESC,
             json!({
                 "type": "object",
                 "properties": {
                     "task_id": { "type": "string" },
                     "summary": {
                         "type": "string",
-                        "description": "Plain-English outcome note shown on the Review Card: 2–3 short bullet points or 1–2 crisp sentences covering what changed for the user and key verification results. Skip file paths, symbol names, and low-level code minutiae already shown in the Diff and Logs. Link the words that mention an attached artifact as `[the events board](artifact:<ref>)`."
+                        "description": domain_context::MCP_TASK_COMPLETE_SUMMARY_HELP
                     },
                     "artifacts": artifact_schema(),
                     "suggested_actions": suggested_actions_schema()

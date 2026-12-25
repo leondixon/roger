@@ -36,6 +36,8 @@
   } from '../../orchestratorAssignments';
   import { isReadOnlyAuditTask } from '../../orchestratorPlanCard';
   import { withStandingInNote } from '../../providerLimits';
+  import { computeRepoChangeImpact, type DomainChangeImpact } from '../../repoChangeImpact';
+  import { resolveTaskRepoId } from '../../repoDomainNetwork';
   import { store } from '../../stores/app.svelte';
   import { HoldRequest } from '../../stores/holdRequest.svelte';
   import { isThreadUnblocked } from '../../threadBlocking';
@@ -69,7 +71,8 @@
     MergeBlockerInfo,
     MergeStrategy,
     OrchArtifact,
-    OrchTask
+    OrchTask,
+    RepoDomainNode
   } from '../../types';
   import { Badge, Banner, Button, ConfirmBar, Spinner } from '../ui';
   import { writeClipboard } from '../message/clipboard';
@@ -258,6 +261,48 @@
   const isNoDiffCard = $derived(!isReadOnlyCard && isNoDiffReviewCard(diffState));
   const isCheckingDiff = $derived(!isReadOnlyCard && diffState === 'checking');
   const diffStats = $derived<DiffSizeStats | null>(computeDiffSizeStats(currentDiffResponse));
+  const touchedDomains = $derived.by(() => {
+    const diff = currentDiffResponse;
+    if (!diff?.available || !diff.files?.length) return [];
+    const indexes = orchestratorStore.repoIndexes;
+    if (indexes.length === 0) return [];
+    const repoId = resolveTaskRepoId(task, indexes);
+    if (!repoId) return [];
+    const index = indexes.find((idx) => idx.project_id === repoId);
+    if (!index) return [];
+    const impact = computeRepoChangeImpact({
+      index,
+      diff,
+      taskId: task.id,
+      title: task.title,
+      branch: task.branch
+    });
+    const nodeById = new Map(index.domains.map((d) => [d.id, d]));
+    return impact.touchedDomainIds
+      .map((id) => {
+        const node = nodeById.get(id);
+        const domImpact = impact.byDomain[id];
+        return node && domImpact ? { node, impact: domImpact } : null;
+      })
+      .filter((entry): entry is { node: RepoDomainNode; impact: DomainChangeImpact } => entry !== null)
+      .sort(
+        (a, b) =>
+          b.impact.fileCount - a.impact.fileCount || a.node.label.localeCompare(b.node.label)
+      );
+  });
+  const visibleTouchedDomains = $derived(touchedDomains.slice(0, 5));
+  const hiddenTouchedDomainCount = $derived(
+    Math.max(0, touchedDomains.length - visibleTouchedDomains.length)
+  );
+  function domainPillTitle(node: RepoDomainNode, domImpact: DomainChangeImpact): string {
+    const parts = [
+      `${node.label} (${domImpact.fileCount} ${domImpact.fileCount === 1 ? 'file' : 'files'})`
+    ];
+    if (node.summary) parts.push(node.summary);
+    if (node.contracts?.length) parts.push(`Contracts: ${node.contracts.join(', ')}`);
+    parts.push('Click to filter diff to this domain');
+    return parts.join('\n');
+  }
   const showRepoDiffPills = $derived(
     shouldShowReviewDiffPills({
       hasRepo: hasRepo && !isUntrackedCard,
@@ -894,6 +939,38 @@
 
     <div class="card-copy">
       <h2 id={titleId} class="card-title selectable"><IssueLinkedText text={task.title} /></h2>
+      {#if visibleTouchedDomains.length > 0}
+        <div class="review-domain-strip" role="group" aria-label="Touched domains">
+          {#each visibleTouchedDomains as { node, impact: domImpact } (node.id)}
+            <button
+              type="button"
+              class="review-domain-pill"
+              title={domainPillTitle(node, domImpact)}
+              onclick={() =>
+                onExpandArtifact?.({
+                  kind: 'diff',
+                  taskId: task.id,
+                  pathFilter: domImpact.files.map((f) => f.path),
+                  filterLabel: node.label
+                })}
+            >
+              <span class="review-domain-dot" data-layer={node.layer} aria-hidden="true"></span>
+              <span class="review-domain-label">{node.label}</span>
+              <span class="review-domain-count" aria-hidden="true">{domImpact.fileCount}</span>
+            </button>
+          {/each}
+          {#if hiddenTouchedDomainCount > 0}
+            <button
+              type="button"
+              class="review-domain-pill review-domain-pill-more"
+              title={`View all ${touchedDomains.length} touched domains in Change Impact`}
+              onclick={() => onExpandArtifact?.({ kind: 'impact', taskId: task.id })}
+            >
+              +{hiddenTouchedDomainCount}
+            </button>
+          {/if}
+        </div>
+      {/if}
       {#if showFullSummary && outcome.raw}
         <p class="card-summary card-summary-raw selectable">{stripStatusRefs(outcome.raw)}</p>
       {:else}
@@ -910,6 +987,14 @@
             </ul>
           {:else if block.kind === 'table'}
             <MessageMarkdown content={block.markdown} messageId={`review-table:${task.id}:${bIdx}`} />
+          {:else if block.kind === 'callout'}
+            <div class="outcome-md-block">
+              <MessageMarkdown content={block.markdown} messageId={`review-callout:${task.id}:${bIdx}`} />
+            </div>
+          {:else if block.kind === 'code'}
+            <div class="outcome-md-block">
+              <MessageMarkdown content={block.markdown} messageId={`review-code:${task.id}:${bIdx}`} />
+            </div>
           {/if}
         {/each}
       {/if}
@@ -1812,6 +1897,104 @@
     background: var(--bg-selected);
     border: 1px solid var(--border-subtle);
     color: var(--text-strong);
+  }
+
+  .outcome-md-block {
+    margin: 4px 0;
+  }
+
+  .review-domain-strip {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 5px;
+    margin: 2px 0;
+  }
+
+  .review-domain-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 8px;
+    border: 1px solid var(--border-subtle);
+    border-radius: 999px;
+    background: var(--bg-surface);
+    color: var(--text-primary);
+    font: inherit;
+    font-size: var(--text-xs);
+    line-height: 1.4;
+    cursor: pointer;
+    transition:
+      background-color var(--dur-fast) var(--ease-out),
+      border-color var(--dur-fast) var(--ease-out),
+      color var(--dur-fast) var(--ease-out);
+  }
+
+  .review-domain-pill:hover,
+  .review-domain-pill:focus-visible {
+    background: var(--bg-surface-hover);
+    border-color: var(--border-medium);
+    color: var(--text-strong);
+    outline: none;
+  }
+
+  .review-domain-pill:focus-visible {
+    box-shadow: 0 0 0 2px var(--focus-ring);
+  }
+
+  .review-domain-pill-more {
+    color: var(--text-muted);
+    font-family: var(--font-mono);
+  }
+
+  .review-domain-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--text-muted);
+    flex: 0 0 auto;
+  }
+
+  .review-domain-dot[data-layer='ui'] {
+    background: var(--accent-text);
+  }
+
+  .review-domain-dot[data-layer='api'] {
+    background: var(--skill-blue);
+  }
+
+  .review-domain-dot[data-layer='core'] {
+    background: var(--roger-amber);
+  }
+
+  .review-domain-dot[data-layer='data'] {
+    background: var(--merged);
+  }
+
+  .review-domain-dot[data-layer='infra'] {
+    background: var(--success);
+  }
+
+  .review-domain-dot[data-layer='tools'] {
+    background: var(--brand-claude-text);
+  }
+
+  .review-domain-dot[data-layer='docs'] {
+    background: var(--text-secondary);
+  }
+
+  .review-domain-label {
+    max-width: 180px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .review-domain-count {
+    color: var(--text-muted);
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    font-variant-numeric: tabular-nums;
   }
 
   .summary-toggle {

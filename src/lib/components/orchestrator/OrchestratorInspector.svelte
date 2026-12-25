@@ -283,13 +283,25 @@
   });
   let loadSeq = 0;
 
-  // Keep raw tool calls collapsed and clear diff filters whenever switching to a different thread.
   $effect(() => {
     void currentTask?.id;
     showRawLog = false;
     diffFocusPath = null;
     diffPathFilter = null;
     diffFilterLabel = null;
+  });
+
+  $effect(() => {
+    const t = target;
+    if (t?.kind === 'diff') {
+      if (untrack(() => orchestratorStore.diffFilter?.taskId === t.taskId)) return;
+      diffPathFilter = t.pathFilter?.length ? [...t.pathFilter] : null;
+      diffFilterLabel = t.filterLabel ?? null;
+      diffFocusPath = null;
+    } else if (t && t.kind !== 'impact') {
+      diffPathFilter = null;
+      diffFilterLabel = null;
+    }
   });
 
   // Consume pending one-shot diff filters requested from the main Orchestrator Graph canvas.
@@ -1730,10 +1742,7 @@
               identities={{}}
               onOpenThread={() => openModeChip('activity')}
               onInspectDiff={(opts) => {
-                diffPathFilter = opts.paths && opts.paths.length > 0 ? [...opts.paths] : null;
-                diffFilterLabel = opts.label ?? null;
-                diffFocusPath = opts.focusPath ?? null;
-                openModeChip('diff');
+                orchestratorStore.openTaskDiff(currentTask.id, opts);
               }}
             />
           </div>

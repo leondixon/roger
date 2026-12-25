@@ -590,12 +590,17 @@ async fn try_register_active_stream(
 }
 
 async fn chat_context_block(state: &AppState, chat: &Chat, attached_context: &str) -> String {
-    let orchestrator = if chat.is_orchestrator {
+    let primary = if chat.is_orchestrator {
         crate::coordination::orchestrator::build_orchestrator_context_block(state).await
     } else {
-        String::new()
+        crate::coordination::orchestrator::domain_context::format_project_domain_context(
+            &state.db,
+            chat.project_id.as_deref(),
+            crate::coordination::orchestrator::domain_context::DomainContextDetail::Compact,
+        )
+        .unwrap_or_default()
     };
-    [orchestrator.as_str(), attached_context]
+    [primary.as_str(), attached_context]
         .into_iter()
         .filter(|part| !part.trim().is_empty())
         .collect::<Vec<_>>()

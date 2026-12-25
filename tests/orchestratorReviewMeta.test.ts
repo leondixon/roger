@@ -318,6 +318,100 @@ describe('formatReviewOutcome', () => {
       { kind: 'paragraph', runs: [{ text: 'Accepts a | b as input and nothing else.' }] }
     ]);
   });
+
+  test('preserves short contract fenced code blocks as code blocks', () => {
+    const contractBlock = [
+      '```ts',
+      'export interface DomainNode {',
+      '  id: string;',
+      '  contracts?: string[];',
+      '}',
+      '```'
+    ].join('\n');
+
+    const out = formatReviewOutcome(`Added the domain contract field.\n\n${contractBlock}`);
+    expect(out.truncated).toBe(false);
+    expect(out.blocks).toEqual([
+      { kind: 'paragraph', runs: [{ text: 'Added the domain contract field.' }] },
+      { kind: 'code', markdown: contractBlock }
+    ]);
+  });
+
+  test('strips long fenced code blocks and marks truncated true', () => {
+    const lines = Array.from({ length: 11 }, (_, idx) => `const line${idx + 1} = ${idx + 1};`);
+    const longBlock = ['```ts', ...lines, '```'].join('\n');
+
+    const out = formatReviewOutcome(`Updated the handler.\n\n${longBlock}`);
+    expect(out.truncated).toBe(true);
+    expect(out.blocks.map((b) => b.kind)).toEqual(['paragraph']);
+  });
+
+  test('strips pure file-path fenced blocks and marks truncated true', () => {
+    const pathBlock = [
+      '```text',
+      'src/lib/orchestratorReviewMeta.ts',
+      'src/lib/components/orchestrator/OrchestratorReviewCard.svelte',
+      '```'
+    ].join('\n');
+
+    const out = formatReviewOutcome(`Refactored review metadata.\n\n${pathBlock}`);
+    expect(out.truncated).toBe(true);
+    expect(out.blocks.map((b) => b.kind)).toEqual(['paragraph']);
+  });
+
+  test('preserves GFM callouts in both bullet-mode and prose-mode summaries in order', () => {
+    const tipCallout = [
+      '> [!TIP] Why this boundary',
+      '> Keeps review formatting pure and easy to test.'
+    ].join('\n');
+    const noteCallout = ['> [!NOTE]', '> Remember to reindex existing projects.'].join('\n');
+
+    const bulletSummary = [
+      '- Added callout parsing to review metadata.',
+      tipCallout,
+      '- Kept file list stripping intact.',
+      noteCallout
+    ].join('\n');
+
+    const bulletOut = formatReviewOutcome(bulletSummary);
+    expect(bulletOut.truncated).toBe(false);
+    expect(bulletOut.blocks.map((b) => b.kind)).toEqual(['list', 'callout', 'list', 'callout']);
+    const firstCallout = bulletOut.blocks[1];
+    const secondCallout = bulletOut.blocks[3];
+    expect(firstCallout.kind).toBe('callout');
+    expect(secondCallout.kind).toBe('callout');
+    if (firstCallout.kind === 'callout') {
+      expect(renderMarkdown(firstCallout.markdown)).toContain('md-alert-tip');
+      expect(renderMarkdown(firstCallout.markdown)).toContain('Why this boundary');
+    }
+    if (secondCallout.kind === 'callout') {
+      expect(renderMarkdown(secondCallout.markdown)).toContain('md-alert-note');
+      expect(renderMarkdown(secondCallout.markdown)).toContain('Remember to reindex existing projects.');
+    }
+
+    const proseSummary = ['Updated the review card layout.', tipCallout, 'Verified end to end.'].join(
+      '\n\n'
+    );
+    const proseOut = formatReviewOutcome(proseSummary);
+    expect(proseOut.truncated).toBe(false);
+    expect(proseOut.blocks.map((b) => b.kind)).toEqual(['paragraph', 'callout', 'paragraph']);
+  });
+
+  test('still strips Files changed sections and marks truncated true', () => {
+    const summary = [
+      'Added domain impact pills to the review card.',
+      '',
+      'Files changed:',
+      '- src/lib/components/orchestrator/OrchestratorReviewCard.svelte',
+      '- src/lib/orchestratorReviewMeta.ts'
+    ].join('\n');
+
+    const out = formatReviewOutcome(summary);
+    expect(out.truncated).toBe(true);
+    expect(out.blocks).toEqual([
+      { kind: 'paragraph', runs: [{ text: 'Added domain impact pills to the review card.' }] }
+    ]);
+  });
 });
 
 describe('shouldRecommendReviewGuide & computeDiffSizeStats', () => {

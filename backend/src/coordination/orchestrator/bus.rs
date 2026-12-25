@@ -12,6 +12,7 @@ use crate::http::ws::ServerEvent;
 use crate::http::AppState;
 use crate::models::{AttachedContextItem, Chat, ToolCallRecord};
 use crate::runtime::build_team::{agent_for_model, direct_build, lead_model};
+use super::domain_context::{self, DomainContextDetail};
 use super::fallback;
 use super::plan_explainer;
 use super::wakeups;
@@ -1218,6 +1219,7 @@ pub async fn build_orchestrator_context_block(state: &AppState) -> String {
         "- **Do NOT edit repository files directly.** Delegate research, specs, mockups, and implementation using the `roger-orchestrator` MCP tools.".to_string(),
         "- **Reply in 1 short sentence max** for routine task dispatches (displayed as a lightweight 1-line status echo above the launcher pill, e.g., \"Started thread: Pull next Linear issue.\"). Avoid multi-paragraph narration for routine launches.".to_string(),
         "- **Direct answers & attached-thread questions (`<attached_thread_context>`):** When the user asks a direct question, asks for status/options, or attaches one or more threads for a read-only check, answer **directly and clearly** (2–5 crisp bullets or 1–3 concise sentences). Substantive or multi-line answers automatically surface as an interactive **Reply Card** in the user's Card Deck so the user can respond or turn your answer into action directly. Do **NOT** spawn a new thread or message a worker for a read-only question unless the user asks to act, steer, or follow up — and if they do ask to modify an attached thread, call `task_send` and confirm in 1 short sentence.".to_string(),
+        domain_context::DISPATCHER_DOMAIN_GUIDANCE.to_string(),
         "- **3-Stage Plan → Decisions → Work Review workflow (default for non-trivial changes):** For any non-trivial feature, refactor, or ambiguous task, spawn the thread (it always runs in its own isolated git worktree) and instruct the worker to explore without editing yet, draft a concise Plan (`spec` artifact), and pause with `task_request_decision(kind: \"plan\", questions: [...], artifacts: [...])` — putting each open question as its own discrete entry in `questions[]` (NEVER cramming multiple open questions into one combined radio list). Clicking **Approve & Build** on a Plan Card resumes the same thread in its worktree to build.".to_string(),
         format!(
             "- **Request classification & model routing (`task_class` + `model_tier` on `task_spawn`):** ALWAYS classify every spawned task before calling `task_spawn`, give it a short descriptive title (never a raw reply like \"yes\" or \"do this\"), and assign the right tier instead of defaulting everything to `main`:\n  - `task_class: \"query\" | \"audit\" | \"ops\"` → `model_tier: \"sub\"` (`{sub_model}`): Linear lookups/triage (e.g., \"Pull next Linear issue\"), status/CI/deploy checks, read-only codebase scouting & audits, Slack checks, or simple mechanical tweaks.\n  - `task_class: \"spec\" | \"complex_fix\" | \"run\"` → `model_tier: \"main\"` (`{main_model}`): Stage-1 specs & plans, architecture/UX design, tricky or stateful bug fixes, direct user-approved operations (`run`, for permission-mode parity), and multi-subsystem refactors.\n  - `task_class: \"build\"` → `model_tier: \"orchestrator_neon\"` (`{build_model}`): direct well-specced implementation turns when the spec is already explicit (for planned work, the user can also toggle the Build model on the Plan Card's **Approve & Build** step).\n  - `task_class: \"3d\"` → `model_tier: \"modeling_3d\"` (`{modeling_3d_model}`): 3D modeling, meshes, geometry, Blender, CAD, procedural 3D assets, and 3D scenes.\n  - **Slack questions & writing for people** → `model_tier: \"chat\"` (`{chat_model}`) with `task_class: \"ops\"`: spawn a thread for drafting the answer to a Slack question, and for any other prose a person will read (Slack or Linear messages, emails, announcements, release notes). This overrides the `sub` default for `ops`. Code, planning and research keep the tiers above, and questions the user asks you directly are still answered by you."
@@ -1227,11 +1229,10 @@ pub async fn build_orchestrator_context_block(state: &AppState) -> String {
         "- **Work pickers & assignments:** When the user asks to find work to pick up, tell the worker to finish with `task_complete` and one `suggested_actions` item per candidate, NOT a Decision Card; the user can then start several at once. When you spawn a thread for a specific Linear issue, pass its key as `work_key` on `task_spawn` so the issue is assigned to that thread. If it is refused as already assigned, point the user to the thread that holds it.".to_string(),
         "- **Threads that wait for other threads:** When the user wants work to happen once other threads are done (\"once the mocks are merged, write the README\"), call `task_spawn` right away with their ids in `blocked_by`; the app starts it with their results. To hold an existing thread use `task_block`, and `task_unblock` to bring it back early. A thread is settled once the user merges, closes, cancels or discards it; an agent saying it finished is not enough. Do not message, resume or decide for a blocked thread.".to_string(),
         "- **Ask before splitting scope creep:** If a user's follow-up introduces scope creep or a separate workstream that might warrant spinning off a new thread, **do NOT silently spawn a second thread** — publish a Decision Card on the active thread via `task_publish_decision` asking whether to keep it in the same thread or split into a new thread first.".to_string(),
-        "- Guide workers to close finished work with `task_complete` using a crisp, plain-English outcome `summary` (2–3 short bullets or 1–2 sentences focused on user-visible results, not file-by-file technical jargon) so Review Cards stay scannable.".to_string(),
+        domain_context::DISPATCHER_DELEGATION_DOMAIN_GUIDANCE.to_string(),
         "- Reserve standalone `kind: \"decision\"` cards strictly for genuine mid-flight trade-offs, blockers, or scope splits; use `kind: \"plan\"` with `questions[]` and a `spec` artifact for plans needing review & sign-off.".to_string(),
         "- **Several versions of one thing → one parent thread with sub-threads:** When the user wants variations or options to choose from (e.g. six mockups), or one job split into independent parts they will judge together, call `task_spawn_subthreads` ONCE instead of `task_spawn` several times. Each sub-thread runs on its own, and the user gets one card with all results. If separate threads for one job already exist, put them under one parent with `task_group`. The user picks on the results card; you cannot answer it for them.".to_string(),
         "- When visual plan review is requested or helpful, produce `mockup` (self-contained HTML/CSS/SVG), `mermaid`, or `image` artifacts via `task_publish_artifact` or attach them to decisions. Keep `mermaid` diagrams card-readable: prefer `flowchart TD`, <=2 subgraph levels, short labels (<=5 words), and <=16 nodes per diagram.".to_string(),
-        "- When delegating plans or `spec` artifacts, tell workers to visualize proposed additions (schemas, payloads, signatures, file trees, UI layouts, formats, and examples) with crisp fenced code blocks instead of dense bullets packed with inline code pills.".to_string(),
     ];
 
     let routing_feedback = store::list_routing_feedback(&state.db, Some(15)).unwrap_or_default();
@@ -1372,41 +1373,9 @@ pub async fn build_orchestrator_context_block(state: &AppState) -> String {
     }
 
     let repo_indexes = state.db.list_repo_indexes().unwrap_or_default();
-    if !repo_indexes.is_empty() {
+    if let Some(overview) = domain_context::format_indexed_repos_overview(&repo_indexes) {
         lines.push(String::new());
-        lines.push("### Indexed Repositories".to_string());
-        for idx in repo_indexes.iter().take(8) {
-            if idx.is_monorepo && !idx.apps.is_empty() {
-                let app_labels: Vec<&str> = idx
-                    .apps
-                    .iter()
-                    .take(6)
-                    .map(|a| a.label.as_str())
-                    .collect();
-                lines.push(format!(
-                    "- **{}** (monorepo, project_id: `{}`): {} Apps: {} ({} total domains)",
-                    idx.repo_name,
-                    idx.project_id,
-                    compact_single_line(&idx.architecture_summary, 140),
-                    app_labels.join(", "),
-                    idx.domains.len()
-                ));
-            } else {
-                let domain_labels: Vec<&str> = idx
-                    .domains
-                    .iter()
-                    .take(6)
-                    .map(|d| d.label.as_str())
-                    .collect();
-                lines.push(format!(
-                    "- **{}** (project_id: `{}`): {} Domains: {}",
-                    idx.repo_name,
-                    idx.project_id,
-                    compact_single_line(&idx.architecture_summary, 140),
-                    domain_labels.join(", ")
-                ));
-            }
-        }
+        lines.push(overview);
     }
 
     lines.join("\n")
@@ -1643,9 +1612,24 @@ pub async fn build_attached_threads_context_block(
     }
 
     let mut sections: Vec<String> = Vec::with_capacity(thread_items.len());
+    let mut seen_projects: HashSet<String> = HashSet::new();
+    let mut project_ids: Vec<String> = Vec::new();
     for item in thread_items {
         let task_id = item.ref_id.trim();
         let live_transcript = if !task_id.is_empty() {
+            if project_ids.len() < 3 {
+                if let Some(pid) = store::get_task(&state.db, task_id)
+                    .ok()
+                    .flatten()
+                    .and_then(|t| t.project_id)
+                    .map(|p| p.trim().to_string())
+                    .filter(|p| !p.is_empty())
+                {
+                    if seen_projects.insert(pid.clone()) {
+                        project_ids.push(pid);
+                    }
+                }
+            }
             state.orchestrator.get_live_transcript(task_id).await
         } else {
             None
@@ -1657,8 +1641,135 @@ pub async fn build_attached_threads_context_block(
         ));
     }
 
+    for pid in &project_ids {
+        if let Some(domain_map) = domain_context::format_project_domain_context(
+            &state.db,
+            Some(pid.as_str()),
+            DomainContextDetail::Compact,
+        ) {
+            sections.push(domain_map);
+        }
+    }
+
     format!(
         "<attached_thread_context>\n{}\n</attached_thread_context>",
         sections.join("\n\n")
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::coordination::orchestrator::store::CreateOrchTaskParams;
+    use crate::models::CreateProjectReq;
+    use crate::runtime::agent_registry::AgentRegistry;
+    use crate::workspace::repo_index::{ProjectRepoIndex, RepoDomainNode};
+    use std::path::PathBuf;
+
+    fn make_index(project_id: &str, repo_name: &str, contract: &str) -> ProjectRepoIndex {
+        ProjectRepoIndex {
+            project_id: project_id.to_string(),
+            repo_name: repo_name.to_string(),
+            repo_path: format!("/tmp/{repo_name}"),
+            structural_hash: "hash".to_string(),
+            architecture_summary: format!("{repo_name} architecture summary"),
+            domains: vec![RepoDomainNode {
+                id: format!("{repo_name}-core"),
+                label: format!("{repo_name} Core"),
+                layer: "core".to_string(),
+                summary: "Owns core domain logic".to_string(),
+                globs: vec!["src/**".to_string()],
+                entry_points: vec![],
+                submodules: vec![],
+                contracts: vec![contract.to_string()],
+                file_count: 5,
+                personal_commits_30d: 3,
+                total_commits_30d: 5,
+                last_touched_at: None,
+                app_id: None,
+            }],
+            edges: vec![],
+            source: "inferred".to_string(),
+            total_files: 5,
+            indexed_at: "2026-01-01T00:00:00Z".to_string(),
+            indexer_version: 3,
+            is_monorepo: false,
+            apps: vec![],
+            app_edges: vec![],
+        }
+    }
+
+    #[tokio::test]
+    async fn orchestrator_and_attached_threads_include_domain_context() {
+        let tmp = std::env::temp_dir().join(format!("roger-bus-domain-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let db = Database::open(&tmp).unwrap();
+        let agents = AgentRegistry::open(&tmp).unwrap();
+        let state = AppState::new_with_data_dir(db, agents, tmp.clone(), 0);
+
+        let mut projects = Vec::new();
+        let mut tasks = Vec::new();
+        for i in 1..=4 {
+            let repo_dir = tmp.join(format!("repo-{i}"));
+            std::fs::create_dir_all(&repo_dir).unwrap();
+            let proj = state
+                .db
+                .create_project(CreateProjectReq {
+                    name: format!("Repo{i}"),
+                    description: String::new(),
+                    path: Some(PathBuf::from(&repo_dir).to_string_lossy().to_string()),
+                    color: "#3b82f6".into(),
+                    default_use_worktree: Some(true),
+                    auto_push_on_merge: None,
+                    linear_team_keys: None,
+                    linear_project_ids: None,
+                })
+                .unwrap();
+            state
+                .db
+                .upsert_repo_index(&make_index(&proj.id, &proj.name, &format!("type: Contract{i}")))
+                .unwrap();
+            let task = store::create_task(
+                &state.db,
+                CreateOrchTaskParams {
+                    title: format!("Task {i}"),
+                    goal: "Inspect domain".into(),
+                    project_id: Some(proj.id.clone()),
+                    agent_id: "agy".into(),
+                    model: "gemini-4-neon-high".into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            projects.push(proj);
+            tasks.push(task);
+        }
+
+        let orch_ctx = build_orchestrator_context_block(&state).await;
+        assert!(orch_ctx.contains(domain_context::DISPATCHER_DOMAIN_GUIDANCE));
+        assert!(orch_ctx.contains(domain_context::DISPATCHER_DELEGATION_DOMAIN_GUIDANCE));
+        assert!(orch_ctx.contains("### Indexed Repositories"));
+        assert!(orch_ctx.contains("Key contracts: type: Contract1"));
+
+        let items: Vec<AttachedContextItem> = [0, 0, 1, 2, 3]
+            .into_iter()
+            .map(|idx| AttachedContextItem {
+                id: format!("thread:{}-{idx}", tasks[idx].id),
+                kind: "thread".into(),
+                ref_id: tasks[idx].id.clone(),
+                title: tasks[idx].title.clone(),
+                subtitle: String::new(),
+                url: None,
+                snippet: String::new(),
+                metadata: None,
+            })
+            .collect();
+        let attached = build_attached_threads_context_block(&state, &items).await;
+        assert_eq!(attached.matches("### Repository Domain Map: Repo1").count(), 1);
+        assert!(attached.contains("### Repository Domain Map: Repo2"));
+        assert!(attached.contains("### Repository Domain Map: Repo3"));
+        assert!(!attached.contains("### Repository Domain Map: Repo4"));
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 }
