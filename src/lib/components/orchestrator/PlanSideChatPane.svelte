@@ -3,14 +3,13 @@
   import { ArrowLeft, ArrowUpRight, Redo2, Undo2, X } from 'lucide-svelte';
   import { api } from '../../api';
   import { registerEscapeLayer } from '../../escapeStack';
-  import { handleMarkdownClickEvent, renderMarkdown, stripStatusRefs } from '../../markdown';
+  import { stripStatusRefs } from '../../markdown';
   import { formatTaskModelLabel } from '../../models';
   import {
     activeEditCount,
     groupEditsByMessage,
     hasUnmergedEdits
   } from '../../orchestratorPlanSideChats';
-  import { statusChips } from '../../statusRefMount';
   import {
     createStickToBottomController,
     type StickToBottomController,
@@ -25,9 +24,10 @@
   } from '../../types';
   import IssueLinkedText from '../IssueLinkedText.svelte';
   import MessageAttachments from '../message/MessageAttachments.svelte';
-  import { Button, Spinner } from '../ui';
+  import MessageMarkdown from '../message/MessageMarkdown.svelte';
+  import UserMessageBubble from '../message/UserMessageBubble.svelte';
+  import { Button, IconButton, Spinner } from '../ui';
   import OrchestratorFollowupInput from './OrchestratorFollowupInput.svelte';
-  import { useFileThread } from './fileThread';
 
   interface Props {
     tabs: readonly OrchPlanSideChat[];
@@ -51,8 +51,6 @@
     onMerged
   }: Props = $props();
 
-  const fileThread = useFileThread();
-  const liveRefs = statusChips(fileThread);
   const STARTER_PROMPTS = [
     'Explain the trade-offs of this part',
     'Refine this section in the plan'
@@ -99,12 +97,8 @@
   const renderedMessages = $derived(
     sideChat.messages.map((msg) => ({
       msg,
-      html: msg.role === 'assistant' && msg.content ? renderMarkdown(msg.content) : '',
       edits: groupedEdits.byMessageId[msg.id] ?? []
     }))
-  );
-  const streamingHtml = $derived(
-    streaming && streamingContent ? renderMarkdown(streamingContent, { cache: false }) : ''
   );
   const unlinkedEdits = $derived.by(() => {
     const base = groupedEdits.unlinked;
@@ -151,10 +145,12 @@
   });
 
   $effect(() => {
+    const hasContent = sideChat.messages.length > 0 || streaming;
     void sideChat.messages.length;
     void streamingContent;
     void streamingEdits.length;
     void streaming;
+    if (!hasContent) return;
     void tick().then(() => stick?.pin());
   });
 
@@ -218,29 +214,6 @@
       return next;
     }
     return [...list, incoming];
-  }
-
-  function handleMarkdownClick(e: MouseEvent) {
-    handleMarkdownClickEvent(e, {
-      onOpenUrl: (url) => store.openExternalUrl(url),
-      onOpenFile: (filePath, lineStart, lineEnd) => {
-        void store.openDocFile(filePath, lineStart, lineEnd, fileThread());
-      },
-      onCopyCode: async (code) => {
-        try {
-          if (window.rogerDesktop?.copyText) {
-            await window.rogerDesktop.copyText(code);
-          } else {
-            await navigator.clipboard.writeText(code);
-          }
-          store.showToast('Code copied', { variant: 'success' });
-          return true;
-        } catch {
-          store.showErrorToast('Failed to copy code');
-          return false;
-        }
-      }
-    });
   }
 
   function applyStarter(prompt: string) {
@@ -448,9 +421,9 @@
     <span class="edit-dot" class:undone={edit.undone} aria-hidden="true"></span>
     <span class="edit-summary selectable">{edit.summary}</span>
     {#if isOpen}
-      <button
-        type="button"
-        class="edit-undo-btn"
+      <Button
+        size="xs"
+        variant="ghost"
         disabled={busyEditId === edit.id || busyAction !== null}
         onclick={() => void toggleEditUndo(edit)}
         aria-label={`${edit.undone ? 'Redo' : 'Undo'} edit: ${edit.summary}`}
@@ -462,22 +435,23 @@
           <Undo2 size={11} aria-hidden="true" />
           <span>Undo</span>
         {/if}
-      </button>
+      </Button>
     {/if}
   </div>
 {/snippet}
 
 <section class="side-chat-pane" aria-label={`Side chat: ${sideChat.title}`}>
   <header class="sc-topbar">
-    <button
-      type="button"
-      class="sc-icon-btn sc-back-btn"
-      aria-label="Back to plan"
+    <IconButton
+      class="sc-back-btn"
+      size="sm"
+      variant="ghost"
+      ariaLabel="Back to plan"
       title="Back to plan"
       onclick={onClose}
     >
       <ArrowLeft size={14} aria-hidden="true" />
-    </button>
+    </IconButton>
 
     <div bind:this={tabsEl} class="sc-tabs" role="tablist" aria-label="Plan side chats">
       {#each tabs as tab (tab.id)}
@@ -507,23 +481,28 @@
       <select
         class="sc-model-select"
         aria-label="Side chat model"
+        title={`Model: ${
+          sideChat.model_override === 'fast'
+            ? `Fast (${fastModelLabel})`
+            : `Task default (${taskModelLabel})`
+        }`}
         value={sideChat.model_override ?? ''}
         disabled={!isOpen || streaming || busyAction === 'model'}
         onchange={handleModelChange}
       >
-        <option value="">Task default ({taskModelLabel})</option>
-        <option value="fast">Fast ({fastModelLabel})</option>
+        <option value="">Default</option>
+        <option value="fast">Fast</option>
       </select>
 
-      <button
-        type="button"
-        class="sc-icon-btn"
-        aria-label="Close side chat"
+      <IconButton
+        size="sm"
+        variant="ghost"
+        ariaLabel="Close side chat"
         title="Close side chat (Esc)"
         onclick={onClose}
       >
         <X size={14} aria-hidden="true" />
-      </button>
+      </IconButton>
     </div>
   </header>
 
@@ -592,17 +571,13 @@
                 <MessageAttachments attachments={entry.msg.attachments} />
               {/if}
               {#if entry.msg.content}
-                <div class="user-bubble selectable">{entry.msg.content}</div>
+                <UserMessageBubble content={entry.msg.content} />
               {/if}
             </article>
           {:else}
             <article class="msg-assistant" aria-label="Side chat reply">
-              {#if entry.html}
-                <!-- svelte-ignore a11y_click_events_have_key_events -->
-                <!-- svelte-ignore a11y_no_static_element_interactions -->
-                <div class="md-content sc-md selectable" onclick={handleMarkdownClick} {@attach liveRefs}>
-                  {@html entry.html}
-                </div>
+              {#if entry.msg.content}
+                <MessageMarkdown content={entry.msg.content} messageId={entry.msg.id} />
               {/if}
               {#if entry.edits.length > 0}
                 <div class="edit-list">
@@ -615,13 +590,9 @@
           {/if}
         {/each}
 
-        {#if streamingHtml}
+        {#if streaming && streamingContent}
           <article class="msg-assistant" aria-label="Streaming reply">
-            <!-- svelte-ignore a11y_click_events_have_key_events -->
-            <!-- svelte-ignore a11y_no_static_element_interactions -->
-            <div class="md-content sc-md selectable" onclick={handleMarkdownClick} {@attach liveRefs}>
-              {@html streamingHtml}
-            </div>
+            <MessageMarkdown content={streamingContent} streaming messageId={`${sideChat.id}:live`} />
           </article>
         {/if}
 
@@ -636,7 +607,7 @@
         <div aria-live="polite">
           {#if streaming}
             <div class="working-row">
-              <Spinner size={11} />
+              <Spinner size={12} />
               <span class="working-label">{latestToolLabel}</span>
             </div>
           {/if}
@@ -658,7 +629,6 @@
         id={inputId}
         {draftKey}
         bind:value={draft}
-        variant="note"
         ariaLabel={`Side chat message for ${stripStatusRefs(sideChat.title)}`}
         placeholder="Ask a question or edit this section…"
         disabled={busyAction !== null}
@@ -682,14 +652,14 @@
           <span class="tab-dot green" aria-hidden="true"></span>
           Merged into plan
         </span>
-        <Button size="xs" variant="secondary" onclick={onClose}>Close tab</Button>
+        <Button size="sm" variant="secondary" onclick={onClose}>Close tab</Button>
       {:else}
         <span class="sc-branch-label">
           {openActiveEdits} live {openActiveEdits === 1 ? 'edit' : 'edits'} on this tab
         </span>
         <div class="sc-footer-actions">
           <Button
-            size="xs"
+            size="sm"
             variant="ghost"
             loading={busyAction === 'discard'}
             disabled={streaming || busyAction !== null}
@@ -698,7 +668,7 @@
             Discard
           </Button>
           <Button
-            size="xs"
+            size="sm"
             variant="primary"
             loading={busyAction === 'merge'}
             disabled={streaming || busyAction !== null}
@@ -719,7 +689,7 @@
     flex: 1 1 auto;
     min-width: 0;
     min-height: 0;
-    background: var(--bg-chat);
+    background: var(--bg-surface);
   }
 
   .sc-topbar {
@@ -727,22 +697,25 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 6px;
-    padding: 7px 10px 7px 12px;
-    background: var(--bg-surface);
+    gap: 10px;
+    min-height: 40px;
+    padding: 0 12px 0 18px;
     border-bottom: 1px solid var(--border-subtle);
   }
 
-  .sc-icon-btn.sc-back-btn {
+  .sc-topbar :global(.sc-back-btn) {
     display: none;
+    margin-left: -6px;
   }
 
   .sc-tabs {
     flex: 1 1 auto;
     min-width: 0;
+    align-self: stretch;
     display: flex;
-    align-items: center;
-    gap: 3px;
+    align-items: stretch;
+    gap: 10px;
+    margin-bottom: -1px;
     overflow-x: auto;
     scrollbar-width: none;
   }
@@ -753,35 +726,34 @@
 
   .sc-tab {
     flex: 0 0 auto;
-    max-width: 150px;
+    max-width: 156px;
     display: inline-flex;
     align-items: center;
-    gap: 5px;
-    height: 24px;
-    padding: 0 8px;
-    border: 1px solid transparent;
-    border-radius: var(--radius-sm);
+    gap: 6px;
+    padding: 9px 2px;
+    border: none;
+    border-bottom: 1.5px solid transparent;
+    border-radius: 0;
     background: transparent;
     color: var(--text-muted);
     font: inherit;
     font-size: var(--text-xs);
     font-weight: 500;
+    white-space: nowrap;
     cursor: pointer;
     transition:
-      background-color var(--dur-fast) var(--ease-out),
       border-color var(--dur-fast) var(--ease-out),
       color var(--dur-fast) var(--ease-out);
   }
 
   .sc-tab:hover {
-    background: var(--bg-surface-hover);
     color: var(--text-primary);
   }
 
   .sc-tab.active {
-    background: var(--bg-chat);
-    border-color: var(--border-subtle);
     color: var(--text-strong);
+    font-weight: 600;
+    border-bottom-color: var(--accent-color);
   }
 
   .tab-title {
@@ -809,23 +781,27 @@
     flex: 0 0 auto;
     display: flex;
     align-items: center;
-    gap: 4px;
+    gap: 6px;
   }
 
   .sc-model-select {
-    height: 24px;
-    max-width: 132px;
-    padding: 0 6px;
+    height: 26px;
+    padding: 0 8px;
     border: 1px solid var(--border-subtle);
     border-radius: var(--radius-sm);
-    background: var(--bg-chat);
+    background: transparent;
     color: var(--text-secondary);
     font: inherit;
-    font-size: 11px;
+    font-size: var(--text-xs);
     cursor: pointer;
+    transition:
+      background-color var(--dur-fast) var(--ease-out),
+      border-color var(--dur-fast) var(--ease-out),
+      color var(--dur-fast) var(--ease-out);
   }
 
   .sc-model-select:hover:not(:disabled) {
+    background: var(--bg-surface-hover);
     border-color: var(--border-medium);
     color: var(--text-strong);
   }
@@ -835,44 +811,23 @@
     cursor: default;
   }
 
-  .sc-icon-btn {
-    width: 24px;
-    height: 24px;
-    flex: 0 0 auto;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    border: 1px solid transparent;
-    border-radius: var(--radius-sm);
-    background: transparent;
-    color: var(--text-secondary);
-    cursor: pointer;
-  }
-
-  .sc-icon-btn:hover {
-    background: var(--bg-surface-hover);
-    color: var(--text-strong);
-  }
-
   .sc-tab:focus-visible,
   .sc-model-select:focus-visible,
-  .sc-icon-btn:focus-visible,
   .view-link:focus-visible,
   .quote-expand-btn:focus-visible,
-  .sc-starter-chip:focus-visible,
-  .edit-undo-btn:focus-visible {
+  .sc-starter-chip:focus-visible {
     outline: 2px solid var(--focus-ring);
-    outline-offset: 1px;
+    outline-offset: -2px;
   }
 
   .quote-block {
     flex: 0 0 auto;
     display: flex;
     flex-direction: column;
-    gap: 5px;
-    padding: 9px 16px;
+    gap: 6px;
+    padding: 10px 18px;
+    background: color-mix(in srgb, var(--text-primary) 2%, transparent);
     border-bottom: 1px solid var(--border-subtle);
-    font-size: var(--text-xs);
     color: var(--text-primary);
   }
 
@@ -881,6 +836,7 @@
     justify-content: space-between;
     align-items: center;
     gap: 8px;
+    font-size: var(--text-xs);
     color: var(--text-muted);
   }
 
@@ -889,21 +845,28 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+    color: var(--text-secondary);
+    font-weight: 500;
   }
 
   .view-link {
     flex: none;
     display: inline-flex;
     align-items: center;
-    gap: 3px;
-    padding: 2px 4px;
+    gap: 4px;
+    padding: 3px 6px;
+    margin: -3px -6px -3px 0;
     border: none;
     border-radius: var(--radius-sm);
     background: transparent;
-    color: var(--text-secondary);
+    color: var(--text-muted);
     font: inherit;
+    font-size: var(--text-xs);
     font-weight: 500;
     cursor: pointer;
+    transition:
+      background-color var(--dur-fast) var(--ease-out),
+      color var(--dur-fast) var(--ease-out);
   }
 
   .view-link:hover {
@@ -912,7 +875,8 @@
   }
 
   .quote-text-wrap {
-    line-height: 1.48;
+    font-size: var(--text-sm);
+    line-height: 1.5;
   }
 
   .quote-text-wrap.clamped {
@@ -936,19 +900,21 @@
     padding: 0;
     border: none;
     background: transparent;
-    color: var(--text-muted);
+    color: var(--text-secondary);
     font: inherit;
-    font-size: 11px;
+    font-size: var(--text-xs);
+    font-weight: 500;
     cursor: pointer;
+    transition: color var(--dur-fast) var(--ease-out);
   }
 
   .quote-expand-btn:hover {
-    color: var(--text-primary);
+    color: var(--text-strong);
   }
 
   .conflict-strip {
     flex: 0 0 auto;
-    padding: 8px 16px;
+    padding: 9px 18px;
     background: var(--warning-soft);
     border-bottom: 1px solid var(--warning-border);
     color: var(--text-primary);
@@ -960,7 +926,7 @@
     flex: 1 1 auto;
     min-height: 0;
     overflow-y: auto;
-    padding: 14px 16px;
+    padding: 14px 18px;
   }
 
   .sc-messages-inner {
@@ -970,46 +936,55 @@
     min-height: 100%;
   }
 
+  .sc-messages-inner:has(.sc-empty) {
+    justify-content: safe center;
+  }
+
   .sc-empty {
-    margin: auto 0;
     display: flex;
     flex-direction: column;
-    gap: 8px;
-    padding: 16px 2px;
+    gap: 6px;
+    padding: 0;
   }
 
   .sc-empty-title {
     margin: 0;
     color: var(--text-strong);
-    font-size: var(--text-sm);
+    font-size: var(--text-base);
     font-weight: 600;
+    letter-spacing: -0.012em;
   }
 
   .sc-empty-desc {
     margin: 0;
-    color: var(--text-muted);
+    color: var(--text-secondary);
     font-size: var(--text-xs);
-    line-height: 1.5;
+    line-height: 1.45;
   }
 
   .sc-starters {
     display: flex;
     flex-direction: column;
     align-items: flex-start;
-    gap: 6px;
-    margin-top: 4px;
+    gap: 5px;
+    margin-top: 2px;
   }
 
   .sc-starter-chip {
-    padding: 6px 10px;
+    padding: 5px 10px;
     border: 1px solid var(--border-subtle);
     border-radius: var(--radius-md);
-    background: var(--bg-surface);
+    background: color-mix(in srgb, var(--text-primary) 3%, transparent);
     color: var(--text-primary);
     font: inherit;
     font-size: var(--text-xs);
+    font-weight: 500;
     cursor: pointer;
     text-align: left;
+    transition:
+      background-color var(--dur-fast) var(--ease-out),
+      border-color var(--dur-fast) var(--ease-out),
+      color var(--dur-fast) var(--ease-out);
   }
 
   .sc-starter-chip:hover {
@@ -1020,23 +995,17 @@
 
   .msg-user {
     align-self: flex-end;
-    max-width: 86%;
+    max-width: 85%;
     display: flex;
     flex-direction: column;
     align-items: flex-end;
     gap: 6px;
   }
 
-  .user-bubble {
-    padding: 8px 12px;
+  .msg-user :global(.user-bubble) {
     border: 1px solid var(--border-subtle);
-    border-radius: 10px;
-    background: var(--user-bubble-bg);
-    color: var(--text-strong);
-    font-size: var(--text-sm);
+    font-size: var(--text-ui);
     line-height: 1.48;
-    white-space: pre-wrap;
-    word-break: break-word;
   }
 
   .msg-assistant {
@@ -1045,22 +1014,9 @@
     gap: 8px;
   }
 
-  .sc-md {
-    font-size: var(--text-sm);
-    line-height: 1.56;
-    color: var(--text-primary);
-  }
-
-  .sc-md :global(p:first-child),
-  .sc-md :global(ul:first-child),
-  .sc-md :global(ol:first-child) {
-    margin-top: 0;
-  }
-
-  .sc-md :global(p:last-child),
-  .sc-md :global(ul:last-child),
-  .sc-md :global(ol:last-child) {
-    margin-bottom: 0;
+  .msg-assistant :global(.assistant-content) {
+    font-size: var(--text-ui);
+    line-height: 1.58;
   }
 
   .edit-list {
@@ -1073,10 +1029,10 @@
     display: flex;
     align-items: center;
     gap: 8px;
-    padding: 6px 10px;
+    padding: 7px 10px;
     border: 1px solid var(--border-subtle);
-    border-radius: var(--radius-sm);
-    background: var(--bg-surface);
+    border-radius: var(--radius-md);
+    background: color-mix(in srgb, var(--text-primary) 2.5%, transparent);
     font-size: var(--text-xs);
     color: var(--text-primary);
   }
@@ -1107,36 +1063,11 @@
     line-height: 1.4;
   }
 
-  .edit-undo-btn {
-    flex: 0 0 auto;
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    padding: 2px 7px;
-    border: 1px solid var(--border-subtle);
-    border-radius: var(--radius-sm);
-    background: transparent;
-    color: var(--text-secondary);
-    font: inherit;
-    font-size: 11px;
-    font-weight: 500;
-    cursor: pointer;
-  }
-
-  .edit-undo-btn:hover:not(:disabled) {
-    background: var(--bg-surface-hover);
-    color: var(--text-strong);
-  }
-
-  .edit-undo-btn:disabled {
-    opacity: 0.45;
-    cursor: default;
-  }
-
   .working-row {
     display: flex;
     align-items: center;
     gap: 8px;
+    padding: 4px 0;
     font-size: var(--text-xs);
     color: var(--text-secondary);
   }
@@ -1156,13 +1087,13 @@
     background: var(--danger-soft);
     color: var(--text-primary);
     font-size: var(--text-xs);
+    line-height: 1.45;
   }
 
   .sc-composer {
     flex: 0 0 auto;
-    padding: 8px 14px 12px;
+    padding: 10px 18px 12px;
     border-top: 1px solid var(--border-subtle);
-    background: var(--bg-chat);
   }
 
   .sc-footer {
@@ -1171,9 +1102,8 @@
     align-items: center;
     justify-content: space-between;
     gap: 8px;
-    padding: 9px 14px;
+    padding: 11px 18px;
     border-top: 1px solid var(--border-subtle);
-    background: var(--bg-surface);
   }
 
   .sc-branch-label,
@@ -1192,7 +1122,7 @@
   }
 
   @container (max-width: 780px) {
-    .sc-icon-btn.sc-back-btn {
+    .sc-topbar :global(.sc-back-btn) {
       display: inline-flex;
     }
   }
