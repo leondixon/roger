@@ -490,6 +490,95 @@ fn main() {
                     continue;
                 }
 
+                if lower.contains("emptytool") {
+                    server_req_counter += 1;
+                    let tc_id = format!("tc-empty-{server_req_counter}");
+                    send_update(
+                        &mut out,
+                        &sid,
+                        json!({
+                            "sessionUpdate": "tool_call_update",
+                            "toolCallId": tc_id,
+                            "title": "Blocked action",
+                            "kind": "execute",
+                            "status": "failed"
+                        }),
+                    );
+                    if let Some(req_id) = id {
+                        send_json(
+                            &mut out,
+                            &json!({
+                                "jsonrpc": "2.0",
+                                "id": req_id,
+                                "result": { "stopReason": "end_turn" }
+                            }),
+                        );
+                    }
+                    continue;
+                }
+
+                if lower.contains("denyabort") {
+                    server_req_counter += 1;
+                    let perm_rpc_id = server_req_counter;
+                    let perm_tc_id = format!("tc-denyabort-{perm_rpc_id}");
+                    send_json(
+                        &mut out,
+                        &json!({
+                            "jsonrpc": "2.0",
+                            "id": perm_rpc_id,
+                            "method": "session/request_permission",
+                            "params": {
+                                "sessionId": sid,
+                                "toolCall": {
+                                    "toolCallId": perm_tc_id,
+                                    "title": "rg -l pty",
+                                    "kind": "execute"
+                                },
+                                "options": [
+                                    { "optionId": "allow", "name": "Allow", "kind": "allow_once" },
+                                    { "optionId": "deny", "name": "Deny", "kind": "reject_once" }
+                                ]
+                            }
+                        }),
+                    );
+                    let mut perm_resp_line = String::new();
+                    loop {
+                        perm_resp_line.clear();
+                        let n = reader.read_line(&mut perm_resp_line).unwrap_or_default();
+                        if n == 0 {
+                            break;
+                        }
+                        let Ok(rv) = serde_json::from_str::<Value>(perm_resp_line.trim()) else {
+                            continue;
+                        };
+                        if rv.get("id").and_then(Value::as_u64) == Some(perm_rpc_id) {
+                            break;
+                        }
+                    }
+                    send_update(
+                        &mut out,
+                        &sid,
+                        json!({
+                            "sessionUpdate": "tool_call_update",
+                            "toolCallId": perm_tc_id,
+                            "title": "rg -l pty",
+                            "kind": "execute",
+                            "status": "failed"
+                        }),
+                    );
+                    if let Some(req_id) = id {
+                        send_json(
+                            &mut out,
+                            &json!({
+                                "jsonrpc": "2.0",
+                                "id": req_id,
+                                "result": { "stopReason": "end_turn" }
+                            }),
+                        );
+                    }
+                    continue;
+                }
+
                 if lower.contains("waitcancel") {
                     send_update(
                         &mut out,

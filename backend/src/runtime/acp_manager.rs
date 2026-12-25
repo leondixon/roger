@@ -1379,7 +1379,7 @@ impl AcpSessionManager {
         );
 
         let sid = session.session_id.clone();
-        let prompt_rpc_id = session.transport.send_prompt(&sid, &prompt_text).await?;
+        let mut prompt_rpc_id = session.transport.send_prompt(&sid, &prompt_text).await?;
 
         let mut turn_result: Result<(), String> = Ok(());
         let mut saw_error_or_eof = false;
@@ -1387,6 +1387,9 @@ impl AcpSessionManager {
         let mut cancel_deadline: Option<tokio::time::Instant> = None;
         let mut emitted_turn_usage = false;
         let mut quota_error: Option<Value> = None;
+        let mut emitted_any_delta = false;
+        let mut denied_decision_chat_permission = false;
+        let mut recovered_permission_denial = false;
 
         loop {
             let next_line = if cancelled {
@@ -1471,13 +1474,43 @@ impl AcpSessionManager {
                         turn_result =
                             Err(engine_errors::translate_session_error(&agent_cfg, emsg));
                     }
-                } else if !emitted_turn_usage {
-                    if let Some(usage) = parse_prompt_result_usage(
-                        msg.get("result").unwrap_or(&Value::Null),
-                        session.last_context_size,
-                        &session.current_model,
-                    ) {
-                        let _ = tx.send(AcpStreamEvent::Usage(usage)).await;
+                } else {
+                    if !cancelled
+                        && is_decision_chat
+                        && denied_decision_chat_permission
+                        && !emitted_any_delta
+                        && !recovered_permission_denial
+                    {
+                        recovered_permission_denial = true;
+                        denied_decision_chat_permission = false;
+                        emitted_turn_usage = false;
+                        match session
+                            .transport
+                            .send_prompt(
+                                &sid,
+                                "That action was blocked because this side chat is strictly read-only (no shell commands or file edits). Answer the user's last message directly using only read-only file reads, web search, or the plan context already provided.",
+                            )
+                            .await
+                        {
+                            Ok(next_rpc_id) => {
+                                prompt_rpc_id = next_rpc_id;
+                                continue;
+                            }
+                            Err(e) => {
+                                saw_error_or_eof = true;
+                                turn_result = Err(e);
+                                break;
+                            }
+                        }
+                    }
+                    if !emitted_turn_usage {
+                        if let Some(usage) = parse_prompt_result_usage(
+                            msg.get("result").unwrap_or(&Value::Null),
+                            session.last_context_size,
+                            &session.current_model,
+                        ) {
+                            let _ = tx.send(AcpStreamEvent::Usage(usage)).await;
+                        }
                     }
                 }
                 break;
@@ -1499,6 +1532,7 @@ impl AcpSessionManager {
                             if !cancelled {
                                 if let Some(text) = extract_content_text(update) {
                                     if !text.is_empty() {
+                                        emitted_any_delta = true;
                                         let _ = tx.send(AcpStreamEvent::Delta(text)).await;
                                     }
                                 }
@@ -1705,6 +1739,7 @@ impl AcpSessionManager {
                                 option_id: chosen,
                             }
                         } else {
+                            denied_decision_chat_permission = true;
                             let denied = options
                                 .iter()
                                 .find(|o| o.kind == "reject_once" || o.kind == "reject_always")

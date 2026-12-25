@@ -1,7 +1,6 @@
 <script lang="ts">
-  import { onDestroy, tick, untrack } from 'svelte';
+  import { tick, untrack } from 'svelte';
   import { ArrowLeft, ArrowUpRight, Redo2, Undo2, X } from 'lucide-svelte';
-  import { api } from '../../api';
   import { registerEscapeLayer } from '../../escapeStack';
   import { stripStatusRefs } from '../../markdown';
   import { formatTaskModelLabel } from '../../models';
@@ -17,11 +16,7 @@
   } from '../../stickToBottom';
   import { store } from '../../stores/app.svelte';
   import { orchestratorStore } from '../../stores/orchestrator.svelte';
-  import type {
-    OrchPlanSideChat,
-    OrchPlanSideChatEdit,
-    ToolCallRecord
-  } from '../../types';
+  import type { OrchPlanSideChat, OrchPlanSideChatEdit } from '../../types';
   import IssueLinkedText from '../IssueLinkedText.svelte';
   import MessageAttachments from '../message/MessageAttachments.svelte';
   import MessageMarkdown from '../message/MessageMarkdown.svelte';
@@ -56,26 +51,26 @@
     'Refine this section in the plan'
   ];
 
-  let draft = $state('');
   let hasFollowupExtras = $state(false);
   let followupUploading = $state(false);
   let quoteExpanded = $state(false);
   let busyAction = $state<'merge' | 'discard' | 'model' | null>(null);
   let busyEditId = $state<string | null>(null);
 
-  let streaming = $state(false);
-  let streamingContent = $state('');
-  let streamingThought = $state('');
-  let streamingToolCalls = $state<ToolCallRecord[]>([]);
-  let streamingEdits = $state<OrchPlanSideChatEdit[]>([]);
-  let streamError = $state<string | null>(null);
-  let activeAbort: AbortController | null = null;
-
   let messagesEl = $state<HTMLDivElement | null>(null);
   let messagesInnerEl = $state<HTMLDivElement | null>(null);
   let stick: StickToBottomController | null = null;
   let followupInputRef = $state<ReturnType<typeof OrchestratorFollowupInput> | undefined>();
   let tabsEl = $state<HTMLDivElement | null>(null);
+
+  const streamState = $derived(orchestratorStore.planSideChatStreams[sideChat.id] ?? null);
+  const streaming = $derived(Boolean(streamState?.streaming));
+  const streamingContent = $derived(streamState?.content ?? '');
+  const streamingThought = $derived(streamState?.thought ?? '');
+  const streamingToolCalls = $derived(streamState?.toolCalls ?? []);
+  const streamingEdits = $derived(streamState?.edits ?? []);
+  const streamError = $derived(streamState?.error ?? null);
+  const draft = $derived(orchestratorStore.planSideChatDrafts[sideChat.id] ?? '');
 
   const draftKey = $derived(`orch-plan-side-chat:${sideChat.id}`);
   const inputId = $derived(`orch-plan-side-chat-input-${sideChat.id}`);
@@ -165,10 +160,6 @@
 
   $effect(() => {
     return registerEscapeLayer(`orch-plan-side-chat-${sideChat.decision_id}`, () => {
-      if (streaming) {
-        abortStream();
-        return false;
-      }
       onClose();
     });
   });
@@ -179,8 +170,6 @@
     if (id === lastChatId) return;
     lastChatId = id;
     untrack(() => {
-      abortStream();
-      streamError = null;
       quoteExpanded = false;
       busyAction = null;
       busyEditId = null;
@@ -190,34 +179,16 @@
     });
   });
 
-  onDestroy(() => {
-    abortStream();
-  });
-
-  function abortStream() {
-    if (activeAbort) {
-      activeAbort.abort();
-      activeAbort = null;
-    }
-    streaming = false;
-    streamingContent = '';
-    streamingThought = '';
-    streamingToolCalls = [];
-    streamingEdits = [];
+  function stopStream() {
+    orchestratorStore.stopPlanSideChatStream(sideChat.id);
   }
 
-  function upsertToolCall(list: ToolCallRecord[], incoming: ToolCallRecord): ToolCallRecord[] {
-    const idx = list.findIndex((tc) => tc.id === incoming.id);
-    if (idx >= 0) {
-      const next = list.slice();
-      next[idx] = { ...next[idx], ...incoming };
-      return next;
-    }
-    return [...list, incoming];
+  function setDraft(next: string) {
+    orchestratorStore.planSideChatDrafts[sideChat.id] = next;
   }
 
   function applyStarter(prompt: string) {
-    draft = prompt;
+    setDraft(prompt);
     requestAnimationFrame(() => followupInputRef?.focus());
   }
 
@@ -310,108 +281,28 @@
     const targetDecisionId = sideChat.decision_id;
     const targetChatId = sideChat.id;
     const modelOverride = sideChat.model_override;
-    const currentSnapshot = sideChat;
-
-    abortStream();
-    const controller = new AbortController();
-    activeAbort = controller;
-    streaming = true;
-    streamingContent = '';
-    streamingThought = '';
-    streamingToolCalls = [];
-    streamingEdits = [];
-    streamError = null;
-
     const prevDraft = draft;
-    draft = '';
+    orchestratorStore.planSideChatDrafts[targetChatId] = '';
     followupInputRef?.clearExtras();
 
-    let sawUserEvent = false;
-    let sawDoneOrError = false;
+    const result = await orchestratorStore.sendPlanSideChatMessage(
+      targetDecisionId,
+      targetChatId,
+      {
+        content: text,
+        attachments: payload.attachments,
+        model_override: modelOverride
+      },
+      {
+        onLiveEdit,
+        onError: (msg) => {
+          store.showErrorToast(msg, { autoFix: false });
+        }
+      }
+    );
 
-    try {
-      await api.streamOrchestratorPlanSideChat(
-        targetDecisionId,
-        targetChatId,
-        {
-          content: text,
-          attachments: payload.attachments,
-          model_override: modelOverride
-        },
-        {
-          onUserMessage: (userMsg) => {
-            sawUserEvent = true;
-            const existing =
-              orchestratorStore.planSideChats.find((c) => c.id === targetChatId) ?? currentSnapshot;
-            if (!existing.messages.some((m) => m.id === userMsg.id)) {
-              orchestratorStore.upsertPlanSideChat({
-                ...existing,
-                messages: [...existing.messages, userMsg]
-              });
-            }
-          },
-          onDelta: (chunk) => {
-            streamingContent += chunk;
-          },
-          onThought: (thought) => {
-            streamingThought = thought;
-          },
-          onToolCall: (tc) => {
-            streamingToolCalls = upsertToolCall(streamingToolCalls, tc);
-          },
-          onLiveEdit: (edit, updatedSideChat) => {
-            orchestratorStore.upsertPlanSideChat(updatedSideChat);
-            if (!streamingEdits.some((e) => e.id === edit.id)) {
-              streamingEdits = [...streamingEdits, edit];
-            }
-            onLiveEdit?.(edit, updatedSideChat);
-          },
-          onDone: (assistantMsg, updatedSideChat) => {
-            sawDoneOrError = true;
-            if (updatedSideChat) {
-              orchestratorStore.upsertPlanSideChat(updatedSideChat);
-            } else if (assistantMsg) {
-              const existing =
-                orchestratorStore.planSideChats.find((c) => c.id === targetChatId) ??
-                currentSnapshot;
-              if (!existing.messages.some((m) => m.id === assistantMsg.id)) {
-                orchestratorStore.upsertPlanSideChat({
-                  ...existing,
-                  messages: [...existing.messages, assistantMsg]
-                });
-              }
-            }
-          },
-          onError: (err) => {
-            sawDoneOrError = true;
-            streamError = err;
-          }
-        },
-        controller.signal
-      );
-
-      if (!sawDoneOrError && !controller.signal.aborted && streamingContent.trim()) {
-        await orchestratorStore.loadPlanSideChats(targetDecisionId).catch(() => null);
-      }
-    } catch (e: unknown) {
-      if (e instanceof Error && e.name === 'AbortError') {
-        return;
-      }
-      const msg = e instanceof Error ? e.message : 'Side chat request failed';
-      streamError = msg;
-      if (!sawUserEvent) {
-        draft = prevDraft;
-      }
-      store.showErrorToast(msg, { autoFix: false });
-    } finally {
-      if (activeAbort === controller) {
-        activeAbort = null;
-        streaming = false;
-        streamingContent = '';
-        streamingThought = '';
-        streamingToolCalls = [];
-        streamingEdits = [];
-      }
+    if (!result.ok && !result.sawUserEvent && !(orchestratorStore.planSideChatDrafts[targetChatId] ?? '').trim()) {
+      orchestratorStore.planSideChatDrafts[targetChatId] = prevDraft;
     }
   }
 </script>
@@ -456,6 +347,7 @@
     <div bind:this={tabsEl} class="sc-tabs" role="tablist" aria-label="Plan side chats">
       {#each tabs as tab (tab.id)}
         {@const active = tab.id === sideChat.id}
+        {@const tabStreaming = orchestratorStore.isPlanSideChatStreaming(tab.id)}
         {@const dirty = hasUnmergedEdits(tab)}
         <button
           type="button"
@@ -467,7 +359,9 @@
           title={stripStatusRefs(tab.highlight_text)}
           onclick={() => onSelectTab(tab.id)}
         >
-          {#if dirty}
+          {#if tabStreaming}
+            <Spinner size={9} />
+          {:else if dirty}
             <span class="tab-dot amber" aria-hidden="true"></span>
           {:else if tab.status === 'merged'}
             <span class="tab-dot green" aria-hidden="true"></span>
@@ -574,7 +468,7 @@
                 <UserMessageBubble content={entry.msg.content} />
               {/if}
             </article>
-          {:else}
+          {:else if entry.msg.content.trim() || entry.edits.length > 0}
             <article class="msg-assistant" aria-label="Side chat reply">
               {#if entry.msg.content}
                 <MessageMarkdown content={entry.msg.content} messageId={entry.msg.id} />
@@ -628,14 +522,14 @@
         bind:this={followupInputRef}
         id={inputId}
         {draftKey}
-        bind:value={draft}
+        bind:value={() => draft, setDraft}
         ariaLabel={`Side chat message for ${stripStatusRefs(sideChat.title)}`}
         placeholder="Ask a question or edit this section…"
         disabled={busyAction !== null}
         busy={false}
         sendDisabled={streaming}
         sendLabel="Send"
-        onStop={streaming ? abortStream : undefined}
+        onStop={streaming ? stopStream : undefined}
         onExtrasChange={({ hasExtras, uploading }) => {
           hasFollowupExtras = hasExtras;
           followupUploading = uploading;

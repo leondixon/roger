@@ -854,8 +854,8 @@ fn build_side_chat_context_block(
         "## Plan Side Chat (Strictly Read-Only)".to_string(),
         "You are in a focused side chat tab anchored to a highlighted passage on a pending Plan Card in Roger.".to_string(),
         "STRICT RULES:".to_string(),
-        "- Stay STRICTLY read-only on repository files: NEVER edit files, create files, run mutating commands, or try to resolve/dismiss the Plan Card.".to_string(),
-        "- You may read and search repository files when needed to verify factual details.".to_string(),
+        "- Stay STRICTLY read-only on repository files: NEVER edit files, create files, run shell commands, or try to resolve/dismiss the Plan Card.".to_string(),
+        "- Shell execution (run_command / Bash) is blocked in side chat; use only direct read-only file-read or search tools (such as read_file, Grep, Glob, or search_web) and the plan context below.".to_string(),
         "- Keep answers crisp, direct, and grounded in this highlighted passage and the codebase.".to_string(),
         String::new(),
         format!("### Thread: {}", task.title),
@@ -1322,8 +1322,7 @@ pub(super) async fn api_stream_side_chat(
         }
 
         let cleaned_content = strip_plan_edits(&raw_accumulated);
-        let should_save =
-            !cleaned_content.is_empty() || !tool_calls.is_empty() || !turn_edit_ids.is_empty();
+        let should_save = !cleaned_content.is_empty() || !turn_edit_ids.is_empty();
         if should_save {
             match store::add_decision_chat_message(
                 &state_clone.db,
@@ -1390,21 +1389,10 @@ pub(super) async fn api_stream_side_chat(
                     emit_sse(&sse_tx, "error", json!({ "error": e }).to_string()).await;
                 }
             }
-        } else if let Some(err) = stream_err {
-            emit_sse(&sse_tx, "error", json!({ "error": err }).to_string()).await;
         } else {
-            let updated_chat =
-                load_side_chat(&state_clone.db, &decision_id_clone, &chat_id_clone).ok();
-            emit_sse(
-                &sse_tx,
-                "done",
-                json!({
-                    "message": null,
-                    "side_chat": updated_chat,
-                })
-                .to_string(),
-            )
-            .await;
+            let err = stream_err
+                .unwrap_or_else(|| "The agent returned no answer. Try again.".to_string());
+            emit_sse(&sse_tx, "error", json!({ "error": err }).to_string()).await;
         }
     });
 
@@ -2061,6 +2049,151 @@ mod tests {
             store::update_decision_questions(&state.db, &decision.id, vec![]).unwrap();
         assert!(guarded.is_none());
 
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    fn register_mock_agent(state: &AppState, tmp: &std::path::Path) {
+        assert!(
+            crate::runtime::agent_registry::resolve_mock_acp_binary().is_some(),
+            "run `cargo build --bin roger-mock-acp` first"
+        );
+        state
+            .agents
+            .upsert(crate::models::UpsertAgentReq {
+                id: "mock".into(),
+                name: "Mock ACP Agent".into(),
+                description: String::new(),
+                transport: "acp".into(),
+                command: "roger-mock-acp".into(),
+                args: vec![],
+                env: Default::default(),
+                default_model: "mock-default".into(),
+                enabled: true,
+            })
+            .unwrap();
+        let mut settings = state.db.get_settings().unwrap();
+        settings.antigravity_working_dir = tmp.to_string_lossy().to_string();
+        state.db.save_settings(&settings).unwrap();
+    }
+
+    #[tokio::test]
+    async fn side_chat_recovers_after_blocked_execute_permission_abort() {
+        let (base, state, tmp) = spawn_test_server().await;
+        register_mock_agent(&state, &tmp);
+        let client = reqwest::Client::new();
+        let (_task, decision, _artifact) =
+            seed_plan(&state, "# Plan\n\n## PTY\nUse a worktree PTY.\n", vec![]);
+
+        let created: Value = client
+            .post(format!("{base}/api/orchestrator/decisions/{}/side-chats", decision.id))
+            .json(&json!({
+                "highlight_text": "worktree PTY",
+                "section_heading": "PTY",
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let chat_id = created["side_chat"]["id"].as_str().unwrap().to_string();
+
+        let sse_body = client
+            .post(format!(
+                "{base}/api/orchestrator/decisions/{}/side-chats/{chat_id}/stream",
+                decision.id
+            ))
+            .json(&json!({
+                "content": "denyabort Could we replace pty with rex?",
+                "attachments": [],
+            }))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+
+        assert!(
+            sse_body.contains("event: done"),
+            "expected side chat recovery to complete with done, got:\n{sse_body}"
+        );
+        assert!(
+            !sse_body.contains("event: error"),
+            "expected no error event after permission denial recovery, got:\n{sse_body}"
+        );
+
+        let loaded = load_side_chat(&state.db, &decision.id, &chat_id).unwrap();
+        assert_eq!(loaded.messages.len(), 2);
+        assert_eq!(loaded.messages[0].role, "user");
+        assert_eq!(loaded.messages[1].role, "assistant");
+        assert!(
+            !loaded.messages[1].content.trim().is_empty(),
+            "expected non-empty recovered assistant reply"
+        );
+
+        let session_id = decision_chat_session_id(&decision.id, &chat_id);
+        let _ = state.acp_manager.evict_chat_sessions(&session_id).await;
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn side_chat_emits_error_and_skips_empty_assistant_message_on_tool_only_turn() {
+        let (base, state, tmp) = spawn_test_server().await;
+        register_mock_agent(&state, &tmp);
+        let client = reqwest::Client::new();
+        let (_task, decision, _artifact) =
+            seed_plan(&state, "# Plan\n\n## PTY\nUse a worktree PTY.\n", vec![]);
+
+        let created: Value = client
+            .post(format!("{base}/api/orchestrator/decisions/{}/side-chats", decision.id))
+            .json(&json!({
+                "highlight_text": "worktree PTY",
+                "section_heading": "PTY",
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let chat_id = created["side_chat"]["id"].as_str().unwrap().to_string();
+
+        let sse_body = client
+            .post(format!(
+                "{base}/api/orchestrator/decisions/{}/side-chats/{chat_id}/stream",
+                decision.id
+            ))
+            .json(&json!({
+                "content": "emptytool check",
+                "attachments": [],
+            }))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+
+        assert!(
+            sse_body.contains("event: error"),
+            "expected error event on empty tool-only turn, got:\n{sse_body}"
+        );
+        assert!(
+            sse_body.contains("The agent returned no answer"),
+            "expected clear empty-reply error message, got:\n{sse_body}"
+        );
+
+        let loaded = load_side_chat(&state.db, &decision.id, &chat_id).unwrap();
+        assert_eq!(
+            loaded.messages.len(),
+            1,
+            "must not persist an empty invisible assistant message"
+        );
+        assert_eq!(loaded.messages[0].role, "user");
+
+        let session_id = decision_chat_session_id(&decision.id, &chat_id);
+        let _ = state.acp_manager.evict_chat_sessions(&session_id).await;
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

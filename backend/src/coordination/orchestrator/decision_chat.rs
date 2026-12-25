@@ -151,8 +151,8 @@ pub fn build_decision_chat_context_block(
         "## Inline Decision Chat (Strictly Read-Only)".to_string(),
         "You are answering a focused side question inside a pending Plan/Decision Card in Roger.".to_string(),
         "STRICT RULES:".to_string(),
-        "- Stay STRICTLY read-only: NEVER edit files, create files, run mutating commands, or try to resolve/dismiss the decision card.".to_string(),
-        "- You may read and search files in the working repository when needed to verify factual details before answering.".to_string(),
+        "- Stay STRICTLY read-only: NEVER edit files, create files, run shell commands, or try to resolve/dismiss the decision card.".to_string(),
+        "- Shell execution (run_command / Bash) is blocked in decision chat; use only direct read-only file-read or search tools (such as read_file, Grep, Glob, or search_web) and the context below.".to_string(),
         "- Keep answers crisp, direct, and grounded in this specific decision and the codebase.".to_string(),
         String::new(),
         format!("### Thread: {}", task.title),
@@ -587,7 +587,7 @@ pub async fn api_stream_decision_chat(
             }
         }
 
-        if !accumulated.trim().is_empty() || !tool_calls.is_empty() {
+        if !accumulated.trim().is_empty() {
             match store::add_decision_chat_message(
                 &state_clone.db,
                 &decision_id_clone,
@@ -607,10 +607,10 @@ pub async fn api_stream_decision_chat(
                     emit_sse(&sse_tx, "error", json!({ "error": e }).to_string()).await;
                 }
             }
-        } else if let Some(err) = stream_err {
-            emit_sse(&sse_tx, "error", json!({ "error": err }).to_string()).await;
         } else {
-            emit_sse(&sse_tx, "done", "null".to_string()).await;
+            let err = stream_err
+                .unwrap_or_else(|| "The agent returned no answer. Try again.".to_string());
+            emit_sse(&sse_tx, "error", json!({ "error": err }).to_string()).await;
         }
     });
 
