@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import {
+  deckCardPopup,
   deckCardTabText,
   deckCardTaskIds,
   deckCardThread,
@@ -74,5 +75,46 @@ describe('deck cards', () => {
     expect(deckCardTabText(ask)).toBe('R-7');
     expect(deckCardTooltip(ask)).toBe('R-7: Compare logins — Decision · from B: OAuth');
     expect(deckCardTaskIds(ask)).toEqual(['s1', 's2']);
+  });
+
+  test('builds popup title and step metadata without repeating internal IDs', () => {
+    expect(deckCardPopup(card({ kind: 'decision', decision: { kind: 'plan' } }))).toEqual({
+      title: 'Tighten TLS',
+      meta: 'Plan · R-158'
+    });
+
+    const internal = card({
+      kind: 'decision',
+      decision: { kind: 'plan' },
+      task: task('t2', { title: 'Plan: Detached sandbox', work_key: null, ticket_number: 166 })
+    });
+    expect(deckCardPopup(internal)).toEqual({
+      title: 'Plan: Detached sandbox',
+      meta: 'Plan'
+    });
+
+    const parent = task('p', { title: 'Compare logins', work_key: null, ticket_number: 7 });
+    const ask = card({
+      kind: 'decision',
+      decision: { kind: 'decision' },
+      task: task('s1', { title: 'B: OAuth', work_key: null, ticket_number: 9 }),
+      ask: { parent, taskIds: ['s1', 's2'] }
+    });
+    expect(deckCardPopup(ask)).toEqual({
+      title: 'Compare logins',
+      meta: 'Decision · from B: OAuth'
+    });
+
+    const reply = card({ kind: 'reply', task: null, reply: { turns: [{ promptText: 'Why?' }] } });
+    expect(deckCardPopup(reply)).toEqual({
+      title: 'Why?',
+      meta: 'Reply'
+    });
+
+    const setup = card({ kind: 'mcp_setup', task: null, setup: { query: 'linear' } });
+    expect(deckCardPopup(setup)).toEqual({
+      title: 'linear',
+      meta: 'MCP setup'
+    });
   });
 });

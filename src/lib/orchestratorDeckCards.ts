@@ -1,5 +1,5 @@
 import { setupName } from './mcpSetup';
-import { secondaryTicketId, threadLabel, threadTicketId } from './orchestratorAssignments';
+import { secondaryTicketId, threadDisplayTitle, threadLabel, threadTicketId } from './orchestratorAssignments';
 import { isPlanDecision } from './orchestratorPlanCard';
 import type { OrchDeckCard } from './stores/orchestrator.svelte';
 import type { OrchTask } from './types';
@@ -83,4 +83,28 @@ export function deckCardTooltip(card: OrchDeckCard): string {
   ]
     .filter(Boolean)
     .join(' · ');
+}
+
+export interface DeckCardPopup {
+  title: string;
+  meta: string;
+}
+
+export function deckCardPopup(card: OrchDeckCard): DeckCardPopup {
+  const step = deckCardLabel(card);
+  const thread = deckCardThread(card);
+  if (!thread) {
+    return {
+      title: card.kind === 'mcp_setup' ? setupName(card.setup) : deckCardTitle(card),
+      meta: step
+    };
+  }
+  const subthread = 'ask' in card && card.ask ? card.task?.title : null;
+  const meta = [step, secondaryTicketId(thread), subthread ? `from ${subthread}` : null]
+    .filter(Boolean)
+    .join(' · ');
+  return {
+    title: threadDisplayTitle(thread),
+    meta
+  };
 }
