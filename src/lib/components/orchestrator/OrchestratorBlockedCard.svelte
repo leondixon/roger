@@ -9,6 +9,7 @@
   import MessageMarkdown from '../message/MessageMarkdown.svelte';
   import StatusChip from '../StatusChip.svelte';
   import { Button } from '../ui';
+  import AutonomyToggle from './AutonomyToggle.svelte';
   import LinearRelationsStrip from './LinearRelationsStrip.svelte';
 
   interface Props {
@@ -42,6 +43,16 @@
       starting = false;
     }
   }
+  async function handleToggleAutonomy(next: boolean) {
+    try {
+      await orchestratorStore.setTaskAutonomy(task.id, next ? 'full' : 'off');
+    } catch (err: unknown) {
+      store.showErrorToast(
+        err instanceof Error ? err.message : 'Failed to update autonomous mode',
+        { autoFix: false }
+      );
+    }
+  }
 </script>
 
 <article class="deck-card blocked-card" aria-labelledby={titleId}>
@@ -57,7 +68,17 @@
         <span class="meta-item internal-ticket-key" title="Internal ticket">{internalId}</span>
       {/if}
     </div>
-    <span class="deck-pos">{deckIndex + 1} / {deckTotal}</span>
+    <div class="card-head-right">
+      {#if task && task.status !== 'cancelled' && !task.merged_at && !task.acknowledged_at}
+        <AutonomyToggle
+          enabled={task.autonomy_mode === 'full'}
+          busy={orchestratorStore.isTaskAutonomyBusy(task.id)}
+          taskTitle={task.title}
+          onToggle={handleToggleAutonomy}
+        />
+      {/if}
+      <span class="deck-pos">{deckIndex + 1} / {deckTotal}</span>
+    </div>
   </header>
 
   <LinearRelationsStrip issueKey={issueKey} />
@@ -199,6 +220,13 @@
     color: var(--text-secondary);
     font-weight: 600;
     letter-spacing: 0.02em;
+  }
+
+  .card-head-right {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
   }
 
   .deck-pos {

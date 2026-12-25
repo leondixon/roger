@@ -70,6 +70,7 @@ import type {
   OrchArtifactSideChat,
   OrchArtifactSideChatAnchorKind,
   OrchArtifactSideChatEdit,
+  OrchAutonomyMode,
   OrchDecision,
   OrchEvent,
   OrchPlanQuote,
@@ -86,6 +87,7 @@ import type {
   PermissionRequestEvent,
   PlanExplainerStatusState,
   ProjectRepoIndex,
+  SetTaskAutonomyResponse,
   ToolCallRecord,
   UpdateOrchArtifactInput,
   UpdateOrchArtifactResponse
@@ -371,6 +373,7 @@ class OrchestratorStore {
   loading = $state(false);
   error = $state<string | null>(null);
   resetting = $state(false);
+  autonomyBusyTaskIds = $state<Record<string, boolean>>({});
 
   threadsDrawerOpen = $state(false);
   threadsDockCollapsed = $state(false);
@@ -1345,6 +1348,51 @@ class OrchestratorStore {
   }
 
   // --- Actions -----------------------------------------------------------------
+
+  isTaskAutonomyBusy(taskId: string): boolean {
+    return Boolean(this.autonomyBusyTaskIds[taskId]);
+  }
+
+  async setTaskAutonomy(
+    taskId: string,
+    mode: OrchAutonomyMode
+  ): Promise<SetTaskAutonomyResponse | null> {
+    if (this.autonomyBusyTaskIds[taskId]) return null;
+    this.autonomyBusyTaskIds = { ...this.autonomyBusyTaskIds, [taskId]: true };
+    try {
+      const res = await api.setOrchestratorTaskAutonomy(taskId, mode);
+      this.tasks = upsertById(this.tasks, res.task);
+      const resolvedIds = res.auto_resolved_decision_ids ?? [];
+      if (resolvedIds.length > 0) {
+        const resolvedSet = new Set(resolvedIds);
+        const nowIso = new Date().toISOString();
+        this.decisions = this.decisions.map((decision) =>
+          resolvedSet.has(decision.id)
+            ? {
+                ...decision,
+                status: 'resolved',
+                resolved_at: decision.resolved_at ?? nowIso
+              }
+            : decision
+        );
+        for (const decisionId of resolvedIds) {
+          this.stopPlanSideChatsForDecision(decisionId);
+          const currentExplainer = this.explainerStatusByDecision[decisionId];
+          if (
+            currentExplainer &&
+            (currentExplainer.status === 'queued' || currentExplainer.status === 'generating')
+          ) {
+            const { [decisionId]: _cleared, ...restExplainer } = this.explainerStatusByDecision;
+            this.explainerStatusByDecision = restExplainer;
+          }
+        }
+      }
+      return res;
+    } finally {
+      const { [taskId]: _done, ...rest } = this.autonomyBusyTaskIds;
+      this.autonomyBusyTaskIds = rest;
+    }
+  }
 
   async resolveDecision(
     id: string,

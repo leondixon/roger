@@ -1065,7 +1065,8 @@ class AppStore {
     text: string,
     projectId: string | null = null,
     attachments: Attachment[] = [],
-    contextItems: AttachedContextItem[] = []
+    contextItems: AttachedContextItem[] = [],
+    autonomous = false
   ): Promise<void> {
     const threads = contextItems.filter((c) => c.kind === 'thread');
     if (threads.length === 0) orchestratorStore.beginDispatch();
@@ -1090,7 +1091,8 @@ class AppStore {
         projectId,
         attachments,
         contextItems,
-        turnId
+        turnId,
+        autonomous
       );
       if (sent) return;
       problem = 'Orchestrator is still initializing — try again';
@@ -1130,7 +1132,8 @@ class AppStore {
     projectId?: string | null,
     attachments: Attachment[] = [],
     contextItems: AttachedContextItem[] = [],
-    turnId: string | null = null
+    turnId: string | null = null,
+    autonomous = false
   ): Promise<boolean> {
     const trimmed = text.trim();
     if (!trimmed && attachments.length === 0 && contextItems.length === 0) return false;
@@ -1138,8 +1141,10 @@ class AppStore {
     const chat = orchestratorStore.chat ?? (await orchestratorStore.ensureLoaded());
     if (!chat) return false;
     const project = this.projects.find((p) => p.id === projectId);
+    const baseContent = withTargetProject(trimmed, project);
+    const content = autonomous ? `[Autonomous mode: full]\n${baseContent}` : baseContent;
     this.sendToChat(chat, {
-      content: withTargetProject(trimmed, project),
+      content,
       draft: text,
       attachments,
       contextItems,

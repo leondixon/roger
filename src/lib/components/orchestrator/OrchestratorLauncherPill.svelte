@@ -5,7 +5,8 @@
     Paperclip,
     Pencil,
     Plus,
-    Square
+    Square,
+    Zap
   } from 'lucide-svelte';
   import { api } from '../../api';
   import { deriveLiveStatusLabel } from '../../chatStreams';
@@ -73,6 +74,7 @@
   const EMPTY_LINEAR_MAP = new Map<string, never>();
 
   let draft = $state('');
+  let autonomous = $state(false);
   let submitting = $state(false);
   let secretBlocked = $state(false);
   let picking = $state(false);
@@ -741,8 +743,10 @@
     if (secretBlocked) return;
     const atts = [...readyAttachments];
     const ctxSnapshot = [...contextItems];
+    const launchAutonomous = autonomous;
     submitting = true;
     draft = '';
+    autonomous = false;
     slashCursorPos = 0;
     composerSelection = null;
     slashDismissedKey = null;
@@ -752,7 +756,13 @@
     store.clearPendingAttachments(LAUNCHER_DRAFT_KEY);
     store.clearContextItems(LAUNCHER_DRAFT_KEY);
     try {
-      await store.sendFromLauncher(text, selectedProjectId, atts, ctxSnapshot);
+      await store.sendFromLauncher(
+        text,
+        selectedProjectId,
+        atts,
+        ctxSnapshot,
+        launchAutonomous
+      );
     } finally {
       submitting = false;
     }
@@ -1134,6 +1144,20 @@
           ></textarea>
         </div>
 
+        <button
+          type="button"
+          class="auto-launch-chip"
+          class:active={autonomous}
+          aria-pressed={autonomous}
+          title={autonomous
+            ? 'Autonomous mode ON — new thread will auto-resolve plans and decisions with recommended defaults.'
+            : 'Enable Autonomous mode for this new thread'}
+          onclick={() => (autonomous = !autonomous)}
+        >
+          <Zap size={12} aria-hidden="true" />
+          <span>Autonomous</span>
+        </button>
+
         {#if store.projects.length > 0}
           <button
             bind:this={repoChipEl}
@@ -1448,8 +1472,41 @@
     color: var(--text-primary);
   }
 
+  .auto-launch-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    flex: 0 0 auto;
+    height: 28px;
+    padding: 0 10px;
+    border: 1px solid var(--border-subtle);
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.03);
+    color: var(--text-secondary);
+    font: inherit;
+    font-size: var(--text-xs);
+    font-weight: 500;
+    cursor: pointer;
+    transition:
+      background-color var(--dur-fast) var(--ease-out),
+      border-color var(--dur-fast) var(--ease-out),
+      color var(--dur-fast) var(--ease-out);
+  }
+
+  .auto-launch-chip:hover {
+    background: var(--bg-surface-hover);
+    color: var(--text-primary);
+  }
+
+  .auto-launch-chip.active {
+    background: var(--accent-soft);
+    border-color: var(--accent-border);
+    color: var(--accent-text);
+  }
+
   .attach-btn:focus-visible,
   .repo-chip:focus-visible,
+  .auto-launch-chip:focus-visible,
   .send-btn:focus-visible,
   .repo-item:focus-visible {
     outline: 2px solid var(--focus-ring);

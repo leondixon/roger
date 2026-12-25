@@ -1095,7 +1095,12 @@ pub(crate) fn build_worker_context_block(task: &OrchTask) -> String {
         };
         lines.push(build_teams::parallel_guidance(&task.agent_id, &guidance_model));
     }
-    lines.join("\n")
+    let mut block = lines.join("\n");
+    if let Some(auto_note) = super::autonomy::worker_context_section(task) {
+        block.push_str("\n\n");
+        block.push_str(auto_note);
+    }
+    block
 }
 
 /// Tell agents which items other threads already hold, so work searches skip them.
@@ -2197,6 +2202,7 @@ mod tests {
             unfinished_subthreads: 0,
             waits_held: false,
             queued_messages: vec![],
+            autonomy_mode: crate::coordination::orchestrator::types::AutonomyMode::Off,
             created_at: "2026-01-01T00:00:00Z".into(),
             updated_at: "2026-01-01T00:00:00Z".into(),
         };

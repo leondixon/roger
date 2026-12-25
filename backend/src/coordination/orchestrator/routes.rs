@@ -35,7 +35,7 @@ use super::sleep::stop_thread_processes;
 use super::waits::{self, WaitRule};
 use super::types::{
     cap_text, compact_single_line, AfterResolve, ConflictResolution, OrchArtifact,
-    OrchArtifactAnnotation, OrchDecision, OrchEvent, OrchTask, OrchTaskStatus,
+    OrchArtifactAnnotation, OrchDecision, OrchEvent, OrchTask, OrchTaskStatus, AutonomyMode,
 };
 use crate::coordination::sandbox;
 use crate::http::ws::ServerEvent;
@@ -62,7 +62,7 @@ use axum::{
     Extension, Json, Router,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::future::Future;
 use std::path::{Component, Path as FsPath, PathBuf};
@@ -151,6 +151,10 @@ pub fn orchestrator_router() -> Router<AppState> {
         .route(
             "/api/orchestrator/tasks/{id}/unblock",
             post(api_unblock_task),
+        )
+        .route(
+            "/api/orchestrator/tasks/{id}/autonomy",
+            post(api_set_task_autonomy),
         )
         .route(
             "/api/orchestrator/tasks/{id}/send",
@@ -6224,6 +6228,107 @@ fn append_new_attachments(
             target.push(attachment);
         }
     }
+}
+
+#[derive(Debug, Deserialize)]
+struct SetTaskAutonomyBody {
+    autonomy_mode: String,
+}
+
+async fn api_set_task_autonomy(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<SetTaskAutonomyBody>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    let mode = AutonomyMode::parse_strict(&body.autonomy_mode)
+        .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+    let task = store::get_task(&state.db, &id)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?
+        .ok_or_else(|| (StatusCode::NOT_FOUND, format!("Task '{id}' not found")))?;
+    if task.status == OrchTaskStatus::Cancelled {
+        return Err((
+            StatusCode::CONFLICT,
+            format!("Task '{id}' is cancelled and cannot change autonomy mode"),
+        ));
+    }
+    let updated = store::update_task(
+        &state.db,
+        &id,
+        UpdateOrchTaskParams {
+            autonomy_mode: Some(mode),
+            ..Default::default()
+        },
+    )
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?
+    .ok_or_else(|| (StatusCode::NOT_FOUND, format!("Task '{id}' not found")))?;
+    state.orchestrator.publish_event(
+        &state,
+        OrchEvent::TaskUpdated {
+            task: updated.clone(),
+        },
+    );
+    let (final_task, resolved_ids) = if mode == AutonomyMode::Full {
+        auto_resolve_pending_decisions_for_task(&state, &updated).await?
+    } else {
+        (updated, Vec::new())
+    };
+    Ok(Json(json!({
+        "task": final_task,
+        "auto_resolved_decision_ids": resolved_ids
+    })))
+}
+
+pub(crate) async fn auto_resolve_pending_decisions_for_task(
+    state: &AppState,
+    task: &OrchTask,
+) -> Result<(OrchTask, Vec<String>), (StatusCode, String)> {
+    if !task.autonomy_mode.is_autonomous()
+        || blockers::refusal(task).is_some()
+        || state.orchestrator.is_task_busy(&task.id).await
+    {
+        return Ok((task.clone(), Vec::new()));
+    }
+    let mut pending: Vec<OrchDecision> = store::list_decisions(&state.db, Some(&task.id))
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?
+        .into_iter()
+        .filter(|d| d.status == "pending")
+        .collect();
+    pending.reverse();
+
+    let to_resolve: Vec<(OrchDecision, String, Option<&'static str>)> = pending
+        .into_iter()
+        .filter_map(|d| match super::autonomy::evaluate_decision(task, &d) {
+            super::autonomy::DecisionPolicy::AutoResolve { answer, action, .. } => {
+                Some((d, answer, action))
+            }
+            super::autonomy::DecisionPolicy::PauseForUser { .. } => None,
+        })
+        .collect();
+    if to_resolve.is_empty() {
+        return Ok((task.clone(), Vec::new()));
+    }
+
+    let total = to_resolve.len();
+    let mut resolved_ids = Vec::with_capacity(total);
+    for (idx, (dec, answer, action)) in to_resolve.into_iter().enumerate() {
+        resolve_decision_with_attachments(
+            state,
+            &dec.id,
+            &answer,
+            None,
+            action,
+            idx == total - 1,
+            Vec::new(),
+            None,
+            None,
+        )
+        .await?;
+        resolved_ids.push(dec.id);
+    }
+
+    let latest = store::get_task(&state.db, &task.id)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    Ok((latest.unwrap_or_else(|| task.clone()), resolved_ids))
 }
 
 #[allow(clippy::too_many_arguments)]

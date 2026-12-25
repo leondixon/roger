@@ -1,3 +1,4 @@
+use crate::coordination::orchestrator::autonomy::{self, DecisionPolicy};
 use crate::coordination::orchestrator::blockers;
 use crate::coordination::orchestrator::linear_blockers;
 use crate::coordination::orchestrator::build_teams;
@@ -13,7 +14,7 @@ use crate::coordination::orchestrator::routes::{
     resolve_decision_with_attachments, SafeFileError,
 };
 use crate::coordination::orchestrator::runner::{
-    promote_task_worktree, require_project_folder, resolve_task_workspace,
+    ensure_task_worktree, promote_task_worktree, require_project_folder, resolve_task_workspace,
     send_or_queue_task_message,
 };
 use crate::coordination::orchestrator::settle::{has_unmerged_changes, settle_finished_task};
@@ -25,9 +26,9 @@ use crate::coordination::orchestrator::store::{
 };
 use crate::coordination::orchestrator::ticket_manager;
 use crate::coordination::orchestrator::types::{
-    coerce_markdown_mermaid_kind, normalize_artifact_kind, normalize_decision_kind, OrchArtifact,
-    OrchDecisionOption, OrchDecisionQuestion, OrchEvent, ConflictResolution, OrchSuggestedAction,
-    OrchTask, OrchTaskStatus,
+    coerce_markdown_mermaid_kind, normalize_artifact_kind, normalize_decision_kind, AutonomyMode,
+    ConflictResolution, OrchArtifact, OrchDecisionOption, OrchDecisionQuestion, OrchEvent,
+    OrchSuggestedAction, OrchTask, OrchTaskStatus,
 };
 use crate::db::Database;
 use crate::http::ws::ServerEvent;
@@ -329,6 +330,11 @@ pub fn orchestrator_tools() -> Vec<ToolDef> {
                     "model": { "type": "string", "description": "Optional model override." },
                     "work_key": { "type": "string", "description": "Linear issue key this thread will work on (e.g. 'ABC-123'). Assigns the issue to the thread; refused if another open thread holds it. Omit for searches and reviews." },
                     "start": { "type": "boolean", "description": "Immediately start the task turn (default: true)." },
+                    "autonomy_mode": {
+                        "type": "string",
+                        "enum": ["off", "full"],
+                        "description": "Optional autonomous execution mode: 'off' (default) or 'full' to auto-approve plans and decisions with recommended defaults."
+                    },
                     "blocked_by": {
                         "type": "array",
                         "items": { "type": "string" },
@@ -2006,6 +2012,70 @@ async fn execute_decision_request(state: &AppState, task_id: &str, args: &Value)
         Err(e) => return ToolOutput::err(e),
     };
 
+    let fresh_task = store::get_task(&state.db, &task.id)
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| task.clone());
+    if let DecisionPolicy::AutoResolve {
+        answer,
+        action,
+        reason,
+    } = autonomy::evaluate_decision(&fresh_task, &decision)
+    {
+        let promoted = if action == Some("approve") {
+            let wt = match ensure_task_worktree(state, &fresh_task).await {
+                Ok(p) => p,
+                Err(e) => return ToolOutput::err(e),
+            };
+            if let Err(e) = store::set_decision_outcome(&state.db, &decision.id, "approve") {
+                return ToolOutput::err(e);
+            }
+            wt
+        } else {
+            None
+        };
+        let resolved =
+            match store::resolve_decision(&state.db, &decision.id, "resolved", Some(&answer)) {
+                Ok(Some(d)) => d,
+                Ok(None) => return ToolOutput::err(format!("Decision '{}' not found", decision.id)),
+                Err(e) => return ToolOutput::err(e),
+            };
+        state.orchestrator.publish_event(
+            state,
+            OrchEvent::DecisionResolved {
+                decision: resolved.clone(),
+                task_title: fresh_task.title.clone(),
+            },
+        );
+        if let Ok(Some(updated_task)) = store::get_task(&state.db, &fresh_task.id) {
+            state
+                .orchestrator
+                .publish_event(state, OrchEvent::TaskUpdated { task: updated_task });
+        }
+        let mut instruction = autonomy::inline_auto_resolve_instruction(&resolved.kind).to_string();
+        if let Some(ref wt_task) = promoted {
+            if let Some(path) = wt_task.worktree_path.as_deref() {
+                let branch_info = wt_task
+                    .branch
+                    .as_deref()
+                    .map(|b| format!(" (branch `{b}`)"))
+                    .unwrap_or_default();
+                instruction.push_str(&format!(
+                    " A new git worktree was created for this task at `{path}`{branch_info}; perform all edits inside it."
+                ));
+            }
+        }
+        let output = ToolOutput::ok_json(&json!({
+            "auto_resolved": true,
+            "autonomy_mode": "full",
+            "policy_reason": reason,
+            "decision": resolved,
+            "artifacts": artifacts,
+            "instruction": instruction
+        }));
+        return with_status_warnings(state, output, &card_texts(args, &artifacts));
+    }
+
     state.orchestrator.clear_queued_merge_state(&task.id).await;
     if let Ok(Some(updated)) = store::update_task(
         &state.db,
@@ -2133,6 +2203,13 @@ async fn execute_tool(
             let mut base_branch: Option<String> = None;
             let worktree_hint = arg_str(&args, "worktree_hint");
             let mut worktree_path: Option<String> = None;
+            let autonomy_mode = match arg_str(&args, "autonomy_mode") {
+                Some(raw) => match AutonomyMode::parse_strict(&raw) {
+                    Ok(m) => m,
+                    Err(e) => return ToolOutput::err(e),
+                },
+                None => AutonomyMode::Off,
+            };
             let work_key = match parse_work_key_input(&args) {
                 Ok(k) => k,
                 Err(e) => return ToolOutput::err(e),
@@ -2286,6 +2363,33 @@ async fn execute_tool(
                     }
                     return ToolOutput::err(e);
                 }
+            };
+            let task = if autonomy_mode == AutonomyMode::Full {
+                match store::update_task(
+                    &state.db,
+                    &task.id,
+                    UpdateOrchTaskParams {
+                        autonomy_mode: Some(AutonomyMode::Full),
+                        ..Default::default()
+                    },
+                ) {
+                    Ok(Some(updated)) => updated,
+                    Ok(None) => task,
+                    Err(e) => {
+                        if let Some((repo_path, wt_path, wt_branch)) = created_worktree {
+                            let _ = git_diff::remove_git_worktree(
+                                &repo_path,
+                                &state.db.worktrees_dir,
+                                &wt_path,
+                                Some(&wt_branch),
+                            )
+                            .await;
+                        }
+                        return ToolOutput::err(e);
+                    }
+                }
+            } else {
+                task
             };
             if has_blockers {
                 let explicit_note = arg_str_raw(&args, "block_note");

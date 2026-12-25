@@ -78,6 +78,7 @@
   import { Badge, Banner, Button, ConfirmBar, Spinner } from '../ui';
   import { writeClipboard } from '../message/clipboard';
   import MessageMarkdown from '../message/MessageMarkdown.svelte';
+  import AutonomyToggle from './AutonomyToggle.svelte';
   import HoldBar from './HoldBar.svelte';
   import InlineArtifactStage from './InlineArtifactStage.svelte';
   import LinearRelationsStrip from './LinearRelationsStrip.svelte';
@@ -815,6 +816,16 @@
       finishAction(target.id);
     }
   }
+  async function handleToggleAutonomy(next: boolean) {
+    try {
+      await orchestratorStore.setTaskAutonomy(task.id, next ? 'full' : 'off');
+    } catch (err: unknown) {
+      store.showErrorToast(
+        err instanceof Error ? err.message : 'Failed to update autonomous mode',
+        { autoFix: false }
+      );
+    }
+  }
 </script>
 
 {#snippet followupComposer()}
@@ -926,7 +937,17 @@
         {/if}
       {/if}
     </div>
-    <span class="deck-pos">{deckIndex + 1} / {deckTotal}</span>
+    <div class="card-head-right">
+      {#if task && task.status !== 'cancelled' && !task.merged_at && !task.acknowledged_at}
+        <AutonomyToggle
+          enabled={task.autonomy_mode === 'full'}
+          busy={orchestratorStore.isTaskAutonomyBusy(task.id)}
+          taskTitle={task.title}
+          onToggle={handleToggleAutonomy}
+        />
+      {/if}
+      <span class="deck-pos">{deckIndex + 1} / {deckTotal}</span>
+    </div>
   </header>
 
   <LinearRelationsStrip issueKey={issueKey} />
@@ -1807,6 +1828,13 @@
 
   .meta-model-flag.flagged {
     color: var(--roger-amber);
+  }
+
+  .card-head-right {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
   }
 
   .deck-pos {

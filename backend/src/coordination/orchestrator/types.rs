@@ -60,6 +60,44 @@ impl OrchTaskStatus {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AutonomyMode {
+    #[default]
+    Off,
+    Full,
+}
+
+impl AutonomyMode {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Full => "full",
+        }
+    }
+
+    pub fn from_str_lossy(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "full" | "on" | "true" | "autonomous" => Self::Full,
+            _ => Self::Off,
+        }
+    }
+
+    pub fn parse_strict(raw: &str) -> Result<Self, String> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "off" => Ok(Self::Off),
+            "full" => Ok(Self::Full),
+            other => Err(format!(
+                "Invalid autonomy_mode '{other}': expected 'off' or 'full'"
+            )),
+        }
+    }
+
+    pub fn is_autonomous(&self) -> bool {
+        matches!(self, Self::Full)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OrchTask {
     pub id: String,
@@ -138,6 +176,8 @@ pub struct OrchTask {
     pub waits_held: bool,
     #[serde(default)]
     pub queued_messages: Vec<OrchQueuedMessage>,
+    #[serde(default)]
+    pub autonomy_mode: AutonomyMode,
     pub created_at: String,
     pub updated_at: String,
 }
