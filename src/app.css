@@ -65,7 +65,7 @@
   /* Status */
   --ticket-triage: #e3b341;
   --ticket-backlog: #8b9099;
-  --ticket-todo: #c3c8d0;
+  --ticket-todo: #9aa0a9;
   --ticket-in_progress: #58a6ff;
   --ticket-in_review: #b392f0;
   --ticket-done: #3fb950;
@@ -198,7 +198,7 @@
 
   --ticket-triage: #8a5a00;
   --ticket-backlog: #5f646c;
-  --ticket-todo: #3f434a;
+  --ticket-todo: #525760;
   --ticket-in_progress: #0b5cad;
   --ticket-in_review: #6b3fc0;
   --ticket-done: #1a7330;

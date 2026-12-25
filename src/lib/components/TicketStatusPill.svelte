@@ -9,7 +9,7 @@
   class="ticket-status-pill"
   style:color={status ? `var(--ticket-${status})` : 'var(--text-secondary)'}
 >
-  <TicketStatusIcon {status} size={11} />
+  <TicketStatusIcon {status} size={12} />
   <span class="tsp-label">{ticketStatusLabel(status, name)}</span>
 </span>
 

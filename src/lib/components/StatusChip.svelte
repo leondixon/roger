@@ -225,7 +225,7 @@
   .status-chip :global(.ticket-status-icon) {
     display: inline-block;
     margin-right: 5px;
-    vertical-align: -1.5px;
+    vertical-align: -2px;
   }
 
   button.status-chip {

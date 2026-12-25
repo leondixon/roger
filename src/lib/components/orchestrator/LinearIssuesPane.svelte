@@ -338,7 +338,7 @@
                   class="lin-group-status"
                   style:color={group.status ? `var(--ticket-${group.status})` : 'var(--text-secondary)'}
                 >
-                  <TicketStatusIcon status={group.status} size={11} />
+                  <TicketStatusIcon status={group.status} size={12} />
                   <span class="lin-group-label">{group.label}</span>
                 </span>
                 <span class="lin-group-count">{group.issues.length}</span>
