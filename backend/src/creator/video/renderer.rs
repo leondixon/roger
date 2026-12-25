@@ -257,6 +257,7 @@ pub async fn render_explainer_video(
         output_path: options.output_path.clone(),
         duration_sec: timing.duration_sec,
         voice_source: timing.voice_source,
+        voice_fallback_reason: timing.voice_fallback_reason,
         width: options.width,
         height: options.height,
         fps: options.fps,
@@ -266,7 +267,9 @@ pub async fn render_explainer_video(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::creator::video::storyboard::{InfographicScene, SceneLayout};
+    use crate::creator::video::storyboard::{
+        ChangeCard, CompareColumn, InfographicScene, NarrationSegment, SceneLayout,
+    };
     use std::sync::Arc;
 
     #[test]
@@ -307,6 +310,7 @@ mod tests {
                 headline: "Title".to_string(),
                 summary: String::new(),
                 narration: "Hello world.".to_string(),
+                segments: vec![],
                 bullets: vec![],
                 nodes: vec![],
                 edges: vec![],
@@ -326,5 +330,198 @@ mod tests {
         opts.cancel = cancel;
         let err = render_explainer_video(&sb, &opts).await.unwrap_err();
         assert!(err.to_lowercase().contains("cancel"));
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn renders_kokoro_beat_synced_explainer_e2e() {
+        let out_path = std::env::var("ROGER_E2E_VIDEO_OUT")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| PathBuf::from("/tmp/roger_explainer_e2e.mp4"));
+        let work_dir = out_path
+            .parent()
+            .unwrap_or_else(|| Path::new("/tmp"))
+            .join("roger_explainer_e2e_work");
+        let _ = std::fs::remove_dir_all(&work_dir);
+
+        let sb = Storyboard {
+            title: "Plan Video Voice Sync".to_string(),
+            subtitle: "Per-beat Kokoro ONNX pipeline".to_string(),
+            accent: "#6366f1".to_string(),
+            scenes: vec![
+                InfographicScene {
+                    id: "overview".to_string(),
+                    layout: SceneLayout::HeroOverview,
+                    kicker: "Overview".to_string(),
+                    headline: "Sync every beat to Kokoro audio".to_string(),
+                    summary: "Short narration beats keep Kokoro fast and visuals locked to speech.".to_string(),
+                    narration: String::new(),
+                    segments: vec![
+                        NarrationSegment {
+                            id: "b1".to_string(),
+                            text: "Plan explainers now synthesize short narration beats through local Kokoro.".to_string(),
+                            reveals: vec!["bullet_0".to_string()],
+                            active: Some("bullet_0".to_string()),
+                        },
+                        NarrationSegment {
+                            id: "b2".to_string(),
+                            text: "Each on-screen card and caption aligns directly to exact speech timing.".to_string(),
+                            reveals: vec!["bullet_1".to_string()],
+                            active: Some("bullet_1".to_string()),
+                        },
+                    ],
+                    bullets: vec![
+                        "Per-beat Kokoro ONNX synthesis".to_string(),
+                        "Zero-drift beat-locked reveals".to_string(),
+                    ],
+                    nodes: vec![],
+                    edges: vec![],
+                    left: None,
+                    right: None,
+                    cards: vec![],
+                    lanes: vec![],
+                    decisions: vec![],
+                    checks: vec![],
+                },
+                InfographicScene {
+                    id: "compare".to_string(),
+                    layout: SceneLayout::BeforeAfter,
+                    kicker: "Before vs After".to_string(),
+                    headline: "No more early After reveals".to_string(),
+                    summary: "The right column waits until its beat starts speaking.".to_string(),
+                    narration: String::new(),
+                    segments: vec![
+                        NarrationSegment {
+                            id: "b1".to_string(),
+                            text: "Before, long scenes crashed Kokoro and fell back to robotic speech.".to_string(),
+                            reveals: vec!["left_col".to_string(), "left_0".to_string()],
+                            active: Some("left_0".to_string()),
+                        },
+                        NarrationSegment {
+                            id: "b2".to_string(),
+                            text: "Linear word guesses also drifted several seconds behind captions.".to_string(),
+                            reveals: vec!["left_1".to_string()],
+                            active: Some("left_1".to_string()),
+                        },
+                        NarrationSegment {
+                            id: "b3".to_string(),
+                            text: "After, every beat stays well under Kokoro's phoneme limit.".to_string(),
+                            reveals: vec!["right_col".to_string(), "right_0".to_string()],
+                            active: Some("right_0".to_string()),
+                        },
+                        NarrationSegment {
+                            id: "b4".to_string(),
+                            text: "Visual cards reveal right when the narrator introduces them.".to_string(),
+                            reveals: vec!["right_1".to_string()],
+                            active: Some("right_1".to_string()),
+                        },
+                    ],
+                    bullets: vec![],
+                    nodes: vec![],
+                    edges: vec![],
+                    left: Some(CompareColumn {
+                        title: "Before".to_string(),
+                        items: vec![
+                            "510-phoneme crash -> macOS say".to_string(),
+                            "2-5s caption & reveal drift".to_string(),
+                        ],
+                        tone: "bad".to_string(),
+                    }),
+                    right: Some(CompareColumn {
+                        title: "After".to_string(),
+                        items: vec![
+                            "Chunked Kokoro neural voice".to_string(),
+                            "Exact per-beat audio sync".to_string(),
+                        ],
+                        tone: "good".to_string(),
+                    }),
+                    cards: vec![],
+                    lanes: vec![],
+                    decisions: vec![],
+                    checks: vec![],
+                },
+                InfographicScene {
+                    id: "changes".to_string(),
+                    layout: SceneLayout::KeyChanges,
+                    kicker: "Key Changes".to_string(),
+                    headline: "Long scene resilience".to_string(),
+                    summary: "Even verbose legacy narrations split cleanly below Kokoro's limit.".to_string(),
+                    narration: "First card shows how verbose scenes exceeding six hundred characters are automatically split into short speech chunks so Kokoro never hits its encoder expand limit. Second card guarantees original punctuation and capitalization stay crisp in every caption bar while spoken tokens like 16x16 and TicketStatusPill.svelte are normalized cleanly for speech without ever drifting off screen. This extra sentence ensures the scene comfortably exceeds five hundred and ten phonemes in a single legacy narration string.".to_string(),
+                    segments: vec![],
+                    bullets: vec![],
+                    nodes: vec![],
+                    edges: vec![],
+                    left: None,
+                    right: None,
+                    cards: vec![
+                        ChangeCard {
+                            title: "Automatic Chunking".to_string(),
+                            badge: "Kokoro".to_string(),
+                            detail: "Splits long beats under 260 chars".to_string(),
+                            cue: Some("card_0".to_string()),
+                        },
+                        ChangeCard {
+                            title: "Punctuated Captions".to_string(),
+                            badge: "Sync".to_string(),
+                            detail: "Clamps handoffs with zero overlap".to_string(),
+                            cue: Some("card_1".to_string()),
+                        },
+                    ],
+                    lanes: vec![],
+                    decisions: vec![],
+                    checks: vec![],
+                },
+                InfographicScene {
+                    id: "verify".to_string(),
+                    layout: SceneLayout::VerificationSummary,
+                    kicker: "Verification".to_string(),
+                    headline: "Verified end to end".to_string(),
+                    summary: String::new(),
+                    narration: String::new(),
+                    segments: vec![
+                        NarrationSegment {
+                            id: "b1".to_string(),
+                            text: "Unit tests cover beat chunking, spoken text cleanup, and cue assembly.".to_string(),
+                            reveals: vec!["check_0".to_string()],
+                            active: Some("check_0".to_string()),
+                        },
+                        NarrationSegment {
+                            id: "b2".to_string(),
+                            text: "Rendered video frames confirm captions and cards match spoken timestamps.".to_string(),
+                            reveals: vec!["check_1".to_string(), "bullet_0".to_string()],
+                            active: Some("check_1".to_string()),
+                        },
+                    ],
+                    bullets: vec!["Kokoro neural voice active".to_string()],
+                    nodes: vec![],
+                    edges: vec![],
+                    left: None,
+                    right: None,
+                    cards: vec![],
+                    lanes: vec![],
+                    decisions: vec![],
+                    checks: vec![
+                        "cargo test creator::video".to_string(),
+                        "Whisper + frame sync check".to_string(),
+                    ],
+                },
+            ],
+        };
+
+        let mut opts = RenderOptions::new(out_path.clone(), work_dir);
+        if let Ok(pw) = std::env::var("ROGER_E2E_PLAYWRIGHT_BIN") {
+            opts.playwright_bin = Some(PathBuf::from(pw));
+        }
+
+        let rendered = render_explainer_video(&sb, &opts).await.unwrap();
+        assert_eq!(rendered.voice_source, "kokoro");
+        assert_eq!(rendered.voice_fallback_reason, None);
+        assert!(rendered.output_path.is_file());
+        println!(
+            "E2E_OK path={} voice_source={} duration={:.2}s",
+            rendered.output_path.display(),
+            rendered.voice_source,
+            rendered.duration_sec
+        );
     }
 }
