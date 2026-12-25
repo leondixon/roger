@@ -104,6 +104,8 @@ function flood(keys, reach) {
   }
   return groups;
 }
+const BEAT = 16;
+const sweep = t => { const half = BEAT / 2, step = t % BEAT; return (step > half ? BEAT - step : step) / half; };
 const SIDES = [-1, 1, -16, 16], AROUND = [...SIDES, -17, -15, 15, 17];
 for (const bot of BOTS) {
   const grid = new Map();
@@ -111,7 +113,7 @@ for (const bot of BOTS) {
   const parts = flood(grid.keys(), AROUND).sort((a, b) => b.length - a.length);
   const body = new Set(parts[0]);
   bot.grid = grid;
-  bot.loose = parts.slice(1).map(cells => ({ cells: new Set(cells), lift: cells.every(k => AROUND.every(d => !body.has(k - 16 + d))) }));
+  bot.loose = parts.slice(1).map(cells => ({ cells: new Set(cells), hasGlass: cells.some(k => grid.get(k) === 'V'), lift: cells.every(k => AROUND.every(d => !body.has(k - 16 + d))) }));
   const glass = flood([...grid].filter(([, c]) => c === 'V' || c === 'H').map(([k]) => k), SIDES)
     .filter(g => g.some(k => grid.get(k) === 'V') && g.some(k => grid.get(k) === 'H'));
   const joy = new Set(bot.joy.map(([x, y]) => at(x, y)));
@@ -131,7 +133,7 @@ function face(bot, cells, state, t) {
       const y = Math.max(...eyes.map(k => k >> 4));
       const xs = [...glass].filter(k => k >> 4 === y).map(k => k % 16).sort((a, b) => a - b);
       const width = xs.length > 6 ? 3 : 2, span = xs.length - width;
-      const step = t % (span * 2), from = step > span ? span * 2 - step : step;
+      const from = Math.round(sweep(t) * span);
       show(xs.slice(from, from + width).map(x => at(x, y)));
     } else if (state === 'Needs you' && t % 6 < 4) {
       const up = eyes.map(k => k - 16).filter(k => glass.has(k) && !eyes.includes(k));
@@ -150,7 +152,7 @@ function face(bot, cells, state, t) {
 }
 function paint(sprite) {
   const { ctx, bot, isNew, wide } = sprite, state = sprite.state || current;
-  const t = still && !hash.has('tick') ? 1 : tick + BOTS.indexOf(bot) * (sprite.state ? 0 : 3);
+  const t = still && !hash.has('tick') ? 1 : tick + (sprite.state || state === 'Working' ? 0 : BOTS.indexOf(bot) * 3);
   const top = wide ? 3 : 0;
   ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);
   const dot = (x, y, fill) => { ctx.fillStyle = fill; ctx.fillRect(x, y + top, 1, 1); };
@@ -167,11 +169,11 @@ function paint(sprite) {
     let dy = hop, ink = c;
     if (part && part.lift) {
       if (state === 'Idle' || state === 'Review') dy -= t % 6 > 2 ? 1 : 0;
-      if (state === 'Working') dy -= t % 2;
+      if (state === 'Working') dy -= t % BEAT < BEAT / 2 ? 1 : 0;
       if (state === 'Needs you') dy -= t % 6 < 4 ? 1 : 0;
       if (state === 'Done') dy -= hop ? 1 : 0;
     }
-    if (part && state === 'Working' && c === 'B' && t % 4 < 2) ink = 'H';
+    if (part && !part.hasGlass && state === 'Working' && c === 'B' && t % BEAT < BEAT / 2) ink = 'H';
     if (y === 15 - built) dot(x, y, p.H);
     else if (y < 15 - built) { if (AROUND.slice(0, 4).some(d => !bot.grid.has(k + d))) dot(x, y, p.M); }
     else dot(x, y + dy, p[ink]);
