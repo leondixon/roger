@@ -3,6 +3,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { GlobalRegistrator } from '@happy-dom/global-registrator';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import { buildOrbitWorld, selectOrbitTasks, signsByTask } from '../src/lib/orbit25/world';
+import { deckCardTaskIds } from '../src/lib/orchestratorDeckCards';
+import { selectThreadsHudState } from '../src/lib/orchestratorThreadsHud';
 import type {
   OrchArtifact,
   OrchArtifactKind,
@@ -235,5 +238,122 @@ describe('the deck for a parent thread', () => {
     expect(store.toasts.map((t) => t.message)).toEqual([
       'Closed “Orbit view mocks”. Everything is kept in History.'
     ]);
+  });
+
+  test('sending feedback on a results card clears it and moves the thread to working', async () => {
+    const { orchestratorStore, store, api, flushSync } = fixture;
+    const parent = task('parent', 'needs_decision', {
+      title: 'Roger robot mascot concepts',
+      project_id: 'proj_1'
+    });
+    const results = decision('results', 'parent', 'results');
+    results.options = [
+      { id: 'v1', label: 'v1: Geometric Capsule', description: 'Clean', recommended: false },
+      { id: 'v2', label: 'v2: Orbital Explorer', description: 'Lively', recommended: true }
+    ];
+    orchestratorStore.tasks = [
+      parent,
+      sub('v1', 'v1: Geometric Capsule', 'completed'),
+      sub('v2', 'v2: Orbital Explorer', 'completed')
+    ];
+    orchestratorStore.decisions = [results];
+
+    const sent: Array<{ id: string; content: string }> = [];
+    api.sendOrchestratorTaskMessage = async (id, content) => {
+      sent.push({ id, content });
+      return {
+        ...parent,
+        status: 'running',
+        current_activity: 'Starting…'
+      };
+    };
+
+    const hudFor = () => {
+      const cardKeys: Record<string, string> = {};
+      for (const card of orchestratorStore.deckCards) {
+        for (const tid of deckCardTaskIds(card)) cardKeys[tid] ??= card.key;
+      }
+      const hud = selectThreadsHudState(orchestratorStore.topLevelTasks, {
+        nowMs: Date.parse('2026-12-23T18:01:00Z'),
+        cardTaskIds: cardKeys
+      });
+      const orbitHud = selectThreadsHudState(
+        selectOrbitTasks(orchestratorStore.tasks, orchestratorStore.taskById, cardKeys),
+        { nowMs: Date.parse('2026-12-23T18:01:00Z'), cardTaskIds: cardKeys }
+      );
+      const world = buildOrbitWorld({
+        repos: [{ id: 'proj_1', name: 'roger' }],
+        groups: orbitHud.visible,
+        signs: signsByTask(orchestratorStore.deckCards)
+      });
+      return { hud, world };
+    };
+
+    show();
+    const before = hudFor();
+    expect(orchestratorStore.deckCards.map((c) => c.kind)).toEqual(['results']);
+    expect(before.hud.visible.attention.map((t) => t.id)).toEqual(['parent']);
+    expect(before.hud.visible.working).toEqual([]);
+    expect(before.world.bots.find((b) => b.taskId === 'parent')).toMatchObject({
+      pose: 'stand',
+      sign: 'review'
+    });
+
+    const textarea = document.querySelector<HTMLTextAreaElement>('textarea');
+    if (!textarea) throw new Error('Expected feedback textarea on results card');
+    textarea.value = 'These designs are not the style I expected';
+    textarea.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+
+    const sendBtn = document.querySelector<HTMLButtonElement>('button[aria-label="Send note"]');
+    if (!sendBtn) throw new Error('Expected Send note button');
+    sendBtn.click();
+    await Bun.sleep(0);
+    flushSync();
+
+    expect(sent).toEqual([
+      { id: 'parent', content: 'These designs are not the style I expected' }
+    ]);
+    expect(orchestratorStore.taskById.parent?.status).toBe('running');
+    expect(orchestratorStore.pendingDecisions).toEqual([]);
+    expect(orchestratorStore.decisions[0]).toMatchObject({
+      id: 'results',
+      status: 'resolved',
+      outcome: 'revise'
+    });
+    expect(orchestratorStore.deckCards).toEqual([]);
+    expect(orchestratorStore.needsAttentionTasks).toEqual([]);
+    expect(orchestratorStore.runningTasks.map((t) => t.id)).toEqual(['parent']);
+    expect(orchestratorStore.liveTasks.map((t) => t.id)).toEqual(['parent']);
+
+    const after = hudFor();
+    expect(after.hud.visible.attention).toEqual([]);
+    expect(after.hud.visible.working.map((t) => t.id)).toEqual(['parent']);
+    expect(after.world.bots.find((b) => b.taskId === 'parent')).toMatchObject({
+      pose: 'orbit',
+      mood: 'awake',
+      sign: null
+    });
+    expect(store.toasts.map((t) => t.message)).toEqual([
+      'Sent feedback to “Roger robot mascot concepts” — working on changes'
+    ]);
+
+    orchestratorStore.tasks = [
+      { ...parent, status: 'paused', unfinished_subthreads: 1, current_activity: 'Waiting for 1 sub-thread' },
+      sub('v1', 'v1: Geometric Capsule', 'completed'),
+      sub('v2', 'v2: Orbital Explorer', 'running')
+    ];
+    flushSync();
+
+    const waiting = hudFor();
+    expect(orchestratorStore.deckCards).toEqual([]);
+    expect(orchestratorStore.liveTasks.map((t) => t.id)).toEqual(['parent']);
+    expect(waiting.hud.visible.attention).toEqual([]);
+    expect(waiting.hud.visible.working.map((t) => t.id)).toEqual(['parent']);
+    expect(waiting.world.bots.find((b) => b.taskId === 'parent')).toMatchObject({
+      pose: 'orbit',
+      mood: 'awake',
+      sign: null
+    });
   });
 });

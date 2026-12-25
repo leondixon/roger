@@ -1256,7 +1256,16 @@ pub async fn spawn_task_turn_with_attachments(
     prompt: String,
     attachments: Vec<Attachment>,
 ) -> Result<OrchTask, String> {
-    start_turn(state, task_id, prompt, attachments, ResolutionChange::Clear, false).await
+    start_turn(
+        state,
+        task_id,
+        prompt,
+        attachments,
+        ResolutionChange::Clear,
+        false,
+        true,
+    )
+    .await
 }
 
 pub async fn send_or_queue_task_message(
@@ -1369,7 +1378,16 @@ pub(super) async fn spawn_restart_resume_turn(
     task_id: String,
     prompt: String,
 ) -> Result<OrchTask, String> {
-    start_turn(state, task_id, prompt, Vec::new(), ResolutionChange::Keep, true).await
+    start_turn(
+        state,
+        task_id,
+        prompt,
+        Vec::new(),
+        ResolutionChange::Keep,
+        true,
+        false,
+    )
+    .await
 }
 
 /// Starts a turn that carries on with the work it was interrupted in.
@@ -1379,7 +1397,16 @@ pub async fn continue_task_turn(
     prompt: String,
     attachments: Vec<Attachment>,
 ) -> Result<OrchTask, String> {
-    start_turn(state, task_id, prompt, attachments, ResolutionChange::Keep, false).await
+    start_turn(
+        state,
+        task_id,
+        prompt,
+        attachments,
+        ResolutionChange::Keep,
+        false,
+        false,
+    )
+    .await
 }
 
 pub(super) async fn spawn_resolution_turn(
@@ -1389,7 +1416,7 @@ pub(super) async fn spawn_resolution_turn(
     resolution: ConflictResolution,
 ) -> Result<OrchTask, String> {
     let change = ResolutionChange::Set(resolution);
-    start_turn(state, task_id, prompt, Vec::new(), change, false).await
+    start_turn(state, task_id, prompt, Vec::new(), change, false, false).await
 }
 
 enum ResolutionChange {
@@ -1490,6 +1517,7 @@ async fn start_turn(
     attachments: Vec<Attachment>,
     resolution: ResolutionChange,
     after_restart: bool,
+    supersede_results: bool,
 ) -> Result<OrchTask, String> {
     let effective_prompt = if prompt.trim().is_empty() {
         if attachments.is_empty() {
@@ -1645,6 +1673,22 @@ async fn start_turn(
             return Err(err);
         }
     };
+
+    if supersede_results {
+        if let Err(err) = subthreads::resolve_pending_results_for_change_request(
+            &state,
+            &task.id,
+            &task.title,
+            &effective_prompt,
+        )
+        .await
+        {
+            eprintln!(
+                "[orchestrator] failed to resolve pending results card for {}: {err}",
+                task.id
+            );
+        }
+    }
 
     state
         .orchestrator
