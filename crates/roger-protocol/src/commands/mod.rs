@@ -40,7 +40,7 @@ impl ApiRequest {
 }
 
 /// A response whose content nothing reads.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 pub struct Ack;
 
 impl<'de> Deserialize<'de> for Ack {
@@ -108,7 +108,8 @@ macro_rules! api_commands {
             $($variant { $($field: $ty),* },)+
         }
 
-        #[derive(Debug, Clone)]
+        #[derive(Debug, Clone, serde::Serialize)]
+        #[serde(untagged)]
         pub enum $response {
             $($variant(Box<$result>),)+
         }
@@ -180,7 +181,8 @@ macro_rules! command_groups {
             $($group($command),)+
         }
 
-        #[derive(Debug, Clone)]
+        #[derive(Debug, Clone, Serialize)]
+        #[serde(untagged)]
         pub enum ApiResponse {
             $($group($response),)+
         }

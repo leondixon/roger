@@ -82,20 +82,29 @@ pub enum LoopMode {
     Unknown,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+/// Limits that are left out take the backend's defaults.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
 pub struct OrchLoopConfig {
-    #[serde(default)]
     pub mode: LoopMode,
-    #[serde(default)]
     pub max_iterations: u32,
-    #[serde(default)]
     pub verify_command: Option<String>,
-    #[serde(default)]
     pub check_criteria: Option<String>,
-    #[serde(default)]
     pub check_timeout_secs: u64,
-    #[serde(default)]
     pub max_identical_failures: u32,
+}
+
+impl Default for OrchLoopConfig {
+    fn default() -> Self {
+        Self {
+            mode: LoopMode::default(),
+            max_iterations: 5,
+            verify_command: None,
+            check_criteria: None,
+            check_timeout_secs: 300,
+            max_identical_failures: 2,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]

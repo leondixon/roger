@@ -79,6 +79,22 @@ pub struct StateSnapshotBundle {
     pub task_diffs: HashMap<String, GitDiffResponse>,
     #[serde(default)]
     pub task_messages: HashMap<String, Vec<OrchTaskMessage>>,
+    #[serde(default)]
+    pub chat_messages: Vec<ChatMessage>,
+    #[serde(default)]
+    pub active_streams: Vec<ActiveStreamSnapshot>,
+    #[serde(default)]
+    pub failures: Vec<LoadFailure>,
+}
+
+/// One part of a bundle that could not be loaded, so its field is empty rather than true.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct LoadFailure {
+    /// The request's `ApiRequest::key`.
+    pub key: String,
+    /// Completes "Couldn't …".
+    pub label: String,
+    pub error: String,
 }
 
 impl StateSnapshotBundle {
