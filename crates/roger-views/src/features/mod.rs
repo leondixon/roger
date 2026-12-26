@@ -5,6 +5,7 @@ pub mod diff;
 pub mod dock;
 pub mod guide;
 pub mod inspector;
+pub mod linear;
 pub mod settings;
 pub mod setup;
 pub mod shell;

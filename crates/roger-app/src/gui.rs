@@ -522,7 +522,6 @@ impl RogerAppHandler {
             || self.state.setup_open
             || self.state.inspector_task_id.is_some()
             || self.state.linear_pane_open
-            || self.state.linear_filter_menu_open
             || self.state.perf_popover_open
             || self.state.slack_panel_open
             || self.state.repo_popover_open

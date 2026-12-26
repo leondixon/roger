@@ -25,7 +25,7 @@ pub use dock::DockAction;
 pub use documents::DocumentsAction;
 pub use guide::GuideAction;
 pub use inspector::InspectorAction;
-pub use linear::{LinearAction, LinearFacet};
+pub use linear::{LinearAction, LinearFacet, WaveSection};
 pub use settings::{FallbackProfile, RecordTarget, SettingsAction, TierPick};
 pub use setup::SetupAction;
 pub use shell::{ProjectFormAction, ShellAction};

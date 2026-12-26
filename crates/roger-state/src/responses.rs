@@ -58,7 +58,6 @@ impl AppState {
             }
         }
         self.clamp_deck_selection();
-        self.refresh_linear_summary();
         self.reconcile_card_inputs();
         self.bump_rev();
     }
@@ -671,9 +670,7 @@ impl AppState {
                 // why: an answer for the scope the user has since left would show the wrong list.
                 let scope = self.linear_scope();
                 if matches!(command, LinearCommand::Assigned { assignee } if *assignee == scope) {
-                    self.features.linear.error = None;
-                    self.features.linear.truncated = reply.truncated;
-                    self.linear_issues = reply.issues;
+                    self.receive_linear_issues(reply.issues, reply.truncated);
                 }
             }
             LinearReply::Search(reply) => {
@@ -694,20 +691,12 @@ impl AppState {
                     statuses.apply_answer(refs, reply.items, now);
                 }
             }
-            LinearReply::TicketWaves(wave) => self.features.linear.wave = Some(*wave),
-            LinearReply::SpawnTickets(batch) => {
-                let started = batch.spawned.len();
-                if started > 0 {
-                    self.set_success_toast(format!("Started {}", counted(started, "thread")));
-                }
-                self.features.linear.last_batch = Some(*batch);
-                if self.features.linear.wave_open {
-                    self.enqueue(LinearCommand::TicketWaves {
-                        assignee: Some(self.linear_scope()),
-                        force: true,
-                    });
+            LinearReply::TicketWaves(wave) => {
+                if let LinearCommand::TicketWaves { assignee, .. } = command {
+                    self.receive_ticket_wave(*assignee, Ok(*wave));
                 }
             }
+            LinearReply::SpawnTickets(batch) => self.receive_ticket_batch(*batch),
         }
     }
 
@@ -801,6 +790,21 @@ impl AppState {
             ApiCommand::Linear(LinearCommand::Assigned { .. }) => {
                 self.linear_failed(error);
                 true
+            }
+            ApiCommand::Linear(LinearCommand::TicketWaves { assignee, .. }) => {
+                self.receive_ticket_wave(*assignee, Err(error.message.clone()));
+                true
+            }
+            ApiCommand::Linear(LinearCommand::SpawnTickets { .. }) => {
+                self.ticket_batch_failed(error);
+                false
+            }
+            // why: the open details say so themselves.
+            ApiCommand::Linear(LinearCommand::Issue { id }) => {
+                let selected = self.features.linear.selected.as_deref();
+                selected
+                    .and_then(|selected| self.linear_issue(selected))
+                    .is_some_and(|issue| issue.identifier.eq_ignore_ascii_case(id))
             }
             ApiCommand::Linear(LinearCommand::StatusRefs { refs }) => {
                 let now = self.now_ms;
