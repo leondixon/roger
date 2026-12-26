@@ -191,7 +191,6 @@ mod tests {
                 "plan-artifacts",
                 "decision-next-step",
                 "threads-sidebar",
-                "orbit-mode-toggle",
                 "threads-list",
                 "task-row-otask_fruit_5",
                 "linear-pill",
@@ -782,8 +781,8 @@ mod tests {
             &engine,
         );
 
-        assert!(frame.ui_tree.find_by_test_id("thread-group-working").is_some());
-        assert!(frame.ui_tree.find_by_test_id("thread-group-plan").is_none());
+        assert!(frame.ui_tree.find_by_test_id("dock-section-working").is_some());
+        assert!(frame.ui_tree.find_by_test_id("dock-section-plan").is_none());
         assert!(state.deck_cards().is_empty());
     }
 
