@@ -1,11 +1,16 @@
 pub mod a11y;
+pub mod clipboard;
 pub mod macos;
+pub mod opener;
+pub mod url_policy;
+pub mod web;
 
 pub use a11y::{build_accesskit_tree_update, map_role, AccessKitBridge};
 pub use macos::{
-    configure_macos_window, hide_macos_application, layout_macos_traffic_lights,
-    macos_double_click_interval, minimize_macos_window, perform_macos_titlebar_double_click,
-    sync_macos_window_appearance, toggle_macos_fullscreen,
+    configure_macos_window, focus_macos_application, hide_macos_application,
+    layout_macos_traffic_lights, macos_double_click_interval, minimize_macos_window,
+    perform_macos_titlebar_double_click,     set_macos_dock_icon, sync_macos_window_appearance, toggle_macos_fullscreen,
+    DockClicks,
 };
 
 use anyhow::Result;
@@ -23,6 +28,10 @@ pub enum ShellError {
     UnsupportedWindowHandle,
     #[error("NSView is not attached to an NSWindow")]
     MissingNsWindow,
+    #[error("this works only on the main thread")]
+    NotOnMainThread,
+    #[error("{0} is not supported here")]
+    Unsupported(&'static str),
     #[error("failed to initialize clipboard: {0}")]
     ClipboardInit(String),
     #[error("failed to read clipboard text: {0}")]
