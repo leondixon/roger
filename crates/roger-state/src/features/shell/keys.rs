@@ -2,7 +2,7 @@ use crate::logic::integrations::shortcuts::{
     matches_accelerator, KeyPress, ShortcutAction, ShortcutCommand, BUILTIN_SHORTCUTS,
 };
 use crate::AppState;
-use roger_core::{FrameOutput, NativeAction, ShellAction, ShellCommand, UiAction};
+use roger_core::{FrameOutput, NativeAction, ShellAction, ShellCommand, UiAction, UiCommand};
 
 use super::LIGHTBOX_ZOOM_STEP;
 
@@ -11,13 +11,27 @@ pub struct KeyContext {
     pub editing: bool,
     pub in_launcher: bool,
     pub attach: Option<UiAction>,
+    pub passage: Vec<(&'static str, UiAction)>,
 }
+
+const PASSAGE_KEYS: [(&str, &str); 3] = [
+    ("KeyQ", "selection-quote"),
+    ("KeyS", "selection-side-chat"),
+    ("KeyL", "selection-to-launcher"),
+];
 
 impl KeyContext {
     pub fn new(frame: &FrameOutput, focused: Option<&str>) -> Self {
         Self {
             editing: focused.is_some_and(|id| frame.interaction.editor(id).is_some()),
             in_launcher: focused == Some("launcher-input"),
+            passage: PASSAGE_KEYS
+                .iter()
+                .filter_map(|(code, button)| {
+                    let action = frame.action_for_test_id(button)?;
+                    Some((*code, action.clone()))
+                })
+                .collect(),
             // why: each composer names its attach button after its field, and the button already
             // knows which draft the files belong to.
             attach: focused.and_then(|id| {
@@ -43,6 +57,23 @@ fn command_for(command: ShortcutCommand) -> ShellCommand {
     }
 }
 
+// why: the selection lives in the toolkit, so the toolbar on screen says what these keys do.
+fn passage_key(press: &KeyPress, context: &KeyContext) -> Option<UiAction> {
+    if context.passage.is_empty() {
+        return None;
+    }
+    if press.alt && !press.meta && !press.ctrl && press.code == "ArrowDown" {
+        let id = "selection-quote".to_string();
+        return Some(UiAction::Ui(UiCommand::Focus { id }));
+    }
+    if !(press.meta || press.ctrl) || !press.shift || press.alt {
+        return None;
+    }
+    let mut actions = context.passage.iter();
+    let (_, action) = actions.find(|(code, _)| *code == press.code)?;
+    Some(action.clone())
+}
+
 impl AppState {
     // why: the user's own shortcuts come before the built-in ones, except over a dialog.
     pub fn key_action(&self, press: &KeyPress, context: KeyContext) -> Option<UiAction> {
@@ -51,6 +82,9 @@ impl AppState {
         }
         let primary = press.meta || press.ctrl;
         let bare = !primary && !press.alt && !press.shift;
+        if let Some(action) = passage_key(press, &context) {
+            return Some(action);
+        }
         if let Some(action) = self.dialog_key_action(press, bare) {
             return Some(action);
         }

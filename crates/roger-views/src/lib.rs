@@ -792,7 +792,6 @@ mod tests {
             roger_protocol::NO_REPO_PROJECT_ID.to_string(),
         )));
 
-        // Audit card for repo-less research shows the target repo selector
         let audit_frame = render_view(
             &state,
             &tokens,

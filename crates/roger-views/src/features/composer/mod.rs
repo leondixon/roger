@@ -4,7 +4,7 @@ mod tray;
 pub mod launcher;
 
 pub use menus::menus;
-pub use tray::tray;
+pub use tray::{hover_preview, tray};
 
 use crate::main_view::RenderCtx;
 use roger_core::{
