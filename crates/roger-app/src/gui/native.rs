@@ -13,6 +13,7 @@ pub(super) use quick_entry::quick_entry_request;
 
 use super::prefs::SharedPrefs;
 use super::{AppUserEvent, GuiLaunchOptions, Offscreen, RogerAppHandler};
+use crate::instance::InstanceLock;
 use crate::backend::{BackendEvent, BackendHandle};
 use crate::hot_loader::HotViewEngine;
 use anyhow::{bail, Context, Result};
@@ -77,6 +78,7 @@ pub(super) struct SessionId(u64);
 pub struct NativeOptions {
     /// why: without it nothing is stored and no global shortcut is set.
     pub data_dir: Option<PathBuf>,
+    pub instance: Option<InstanceLock>,
     pub open_views: Box<dyn Fn() -> (TokenStore, HotViewEngine)>,
     pub headless: Option<HeadlessOptions>,
 }
@@ -101,6 +103,7 @@ pub(super) enum NativeAppEvent {
     ContextMenuClosed,
     ToggleQuickEntry,
     DockClicked,
+    OpenedAgain,
     NotificationClicked(Option<String>),
     AppUpdate(AppUpdateStatus),
     UpdateChecked(AppUpdateStatus),
@@ -242,6 +245,10 @@ impl NativeApp {
                 self.ask_for_step();
             }
             return Ok(());
+        }
+        if let Some(lock) = &self.native.instance {
+            let proxy = self.proxy.clone();
+            lock.on_show_request(move || send(&proxy, NativeAppEvent::OpenedAgain))?;
         }
         let options = AppMenuOptions {
             can_update: self.updater.status().enabled,
@@ -771,7 +778,7 @@ impl NativeApp {
             },
             NativeAppEvent::ContextMenuClosed => self.quick_visibility.set_menu_open(false),
             NativeAppEvent::ToggleQuickEntry => self.toggle_quick_entry(event_loop)?,
-            NativeAppEvent::DockClicked => {
+            NativeAppEvent::DockClicked | NativeAppEvent::OpenedAgain => {
                 self.focus_main_window(event_loop);
             }
             NativeAppEvent::NotificationClicked(chat) => {
