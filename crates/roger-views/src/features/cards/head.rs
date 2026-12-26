@@ -41,12 +41,13 @@ pub(super) fn request_head(
         }
         Some(task) => {
             if should_show_card_header_title(Some(&task.title), Some(heading)) {
-                parts.push(label(
+                let title = label(
                     task.title.as_str(),
                     11.0,
                     FontWeight::Medium,
                     tokens.text_strong,
-                ));
+                );
+                parts.push(title.ellipsis());
             }
             if let Some(key) = assigned_issue_key(task) {
                 parts.push(label(key, 11.0, FontWeight::SemiBold, tokens.accent_text));
@@ -57,16 +58,16 @@ pub(super) fn request_head(
                 parts.push(meta(ctx, project));
             }
             if let Some(branch) = task.branch.as_deref().filter(|branch| !branch.is_empty()) {
-                parts.push(
-                    hstack(4.0)
-                        .child(Element::icon(IconKind::GitBranch, tokens.text_muted, 11.0))
-                        .child(meta(ctx, branch)),
-                );
+                let mut name = hstack(4.0)
+                    .child(Element::icon(IconKind::GitBranch, tokens.text_muted, 11.0))
+                    .child(meta(ctx, branch).ellipsis());
+                name.style = name.style.min_w(0.0).shrink(1.0);
+                parts.push(name);
             }
             let model =
                 format_task_model_label(&task.model, ctx.state.features.settings.models.as_ref());
             if !model.is_empty() {
-                parts.push(meta(ctx, model));
+                parts.push(meta(ctx, model).ellipsis());
             }
         }
     }
