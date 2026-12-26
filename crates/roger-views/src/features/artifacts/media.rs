@@ -9,6 +9,7 @@ use roger_layout::{Align, Element, Justify, LayoutStyle};
 use roger_protocol::{
     artifact_download_path, artifact_media_path, Attachment, OrchArtifact, OrchTask,
 };
+use roger_state::features::artifacts::video_surface;
 use roger_state::logic::threads::video::inline_video_src;
 
 const NATURAL: Size = Size::new(1280.0, 800.0);
@@ -41,13 +42,15 @@ pub fn video(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Element {
             WebAuth::Backend,
         ),
     };
-    let surface = format!("artifact-video-{}", artifact.id);
-    let failed = ctx
-        .state
-        .native
-        .web
-        .get(&surface)
-        .is_some_and(|page| page.error.is_some());
+    let surface = video_surface(&artifact.id);
+    let page = ctx.state.native.web.get(&surface);
+    let failed = page.is_some_and(|page| page.error.is_some())
+        || ctx
+            .state
+            .features
+            .artifacts
+            .failed_videos
+            .contains(&artifact.id);
     let label = format!("Video player for {}", artifact.title);
     if failed {
         return empty_state(

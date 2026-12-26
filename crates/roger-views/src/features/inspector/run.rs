@@ -1,12 +1,13 @@
+use super::terminal::{folder_pill, status_pill};
 use crate::features::widgets::{empty_state, loading, small_button};
 use crate::main_view::RenderCtx;
-use roger_core::{FontWeight, IconKind, NativeAction, Role, UiAction};
-use roger_kit::{badge, label, mono_line, ButtonVariant, Tone};
+use roger_core::{IconKind, NativeAction, Role, UiAction};
+use roger_kit::{badge, mono_line, ButtonVariant, Tone};
 use roger_layout::{Align, Element, LayoutStyle};
 use roger_protocol::{OrchTask, RunCommand, StartTaskTestRunBody, TaskTestRun};
 use roger_state::logic::threads::task_run_helpers::{
     format_run_status, format_run_url_label, format_short_run_cwd, run_target_source_badge,
-    safe_run_http_url, RunStatus, RunTone,
+    safe_run_http_url,
 };
 
 const MAX_COMMAND_CHARS: usize = 56;
@@ -195,46 +196,6 @@ fn back_to_card(ctx: &RenderCtx<'_>) -> Element {
         Some(IconKind::ChevronLeft),
         UiAction::CloseInspector,
     )
-}
-
-pub fn folder_pill(ctx: &RenderCtx<'_>, test_id: &str, short: &str, full: &str) -> Element {
-    let tokens = ctx.tokens;
-    Element::row(Role::Badge)
-        .with_test_id(test_id)
-        .with_label(short)
-        .with_value(full)
-        .with_tooltip(full)
-        .with_style(LayoutStyle::row().shrink(0.0).gap(5.0).align(Align::Center))
-        .child(Element::icon(IconKind::Folder, tokens.text_muted, 11.0))
-        .child(mono_line(short, tokens.size_xs, tokens.text_muted))
-}
-
-pub fn status_pill(ctx: &RenderCtx<'_>, test_id: &str, status: &RunStatus) -> Element {
-    let tone = match status.tone {
-        RunTone::Running => Tone::Accent,
-        RunTone::Success => Tone::Success,
-        RunTone::Error => Tone::Danger,
-        RunTone::Idle => Tone::Muted,
-    };
-    let (background, _, foreground) = tone.colors(ctx.tokens);
-    Element::row(Role::Badge)
-        .with_test_id(test_id)
-        .with_label(status.label.to_string())
-        .with_style(
-            LayoutStyle::row()
-                .shrink(0.0)
-                .px(8.0)
-                .py(2.0)
-                .align(Align::Center),
-        )
-        .with_background(background)
-        .with_radius(999.0)
-        .child(label(
-            status.label.to_string(),
-            ctx.tokens.size_xs,
-            FontWeight::Medium,
-            foreground,
-        ))
 }
 
 fn clip(text: &str) -> String {

@@ -13,7 +13,9 @@ impl AppState {
         self.store_card_inputs();
         let effect = self.apply_action_inner(action);
         self.reconcile_card_inputs();
+        self.close_offscreen_script();
         self.record_location();
+        self.sync_workspace_trust();
         self.bump_rev();
         effect
     }
@@ -237,6 +239,11 @@ impl AppState {
                 None
             }
             UiAction::SubmitComposer => {
+                // why: quick entry has no connection; the main window sends and reports back.
+                if self.view_mode == ViewMode::QuickEntry {
+                    self.begin_quick_send();
+                    return None;
+                }
                 if self.holds_back_secret() {
                     return None;
                 }
@@ -554,6 +561,7 @@ impl AppState {
                 self.inspector_task_id = Some(task_id.clone());
                 self.inspector_tab = effective_tab;
                 self.inspector_dialogue_expanded = false;
+                self.active_input = TextInputTarget::Inspector;
                 self.want_guide();
                 self.reload_task(&task_id);
                 None
@@ -583,7 +591,7 @@ impl AppState {
                 self.inspector_tab = effective_tab;
                 self.inspector_switcher_open = false;
                 self.action_in_repo_menu_open = false;
-                self.active_input = TextInputTarget::Launcher;
+                self.active_input = TextInputTarget::Inspector;
                 if let Some(task_id) = self.inspector_task_id.clone() {
                     self.want_guide();
                     self.load_inspector_tab(task_id);
@@ -773,6 +781,7 @@ impl AppState {
                     self.inspector_task_id = Some(task_id);
                     self.inspector_tab = InspectorTab::Activity;
                     self.inspector_dialogue_expanded = false;
+                    self.active_input = TextInputTarget::Inspector;
                 }
                 None
             }
@@ -816,7 +825,9 @@ impl AppState {
                 }
                 None
             }
-            UiAction::MergeTask(task_id) => self.merge_thread(task_id),
+            UiAction::MergeTask(task_id) => {
+                self.merge_review(&task_id, MergeChoice::Default)
+            }
             UiAction::AcceptTask(task_id) => self.accept_thread(task_id),
             UiAction::ArchiveStandaloneChat(chat_id) => {
                 if self.block_if_read_only("archiving chat") {
