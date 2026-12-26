@@ -79,6 +79,13 @@ pub struct DeckCard {
     pub ask: Option<DeckAsk>,
 }
 
+impl DeckCard {
+    pub fn task_ids(&self) -> impl Iterator<Item = &str> {
+        let asked = self.ask.iter().flat_map(|ask| &ask.waiting);
+        std::iter::once(self.task_id.as_str()).chain(asked.map(|(task_id, _)| task_id.as_str()))
+    }
+}
+
 impl AppState {
     pub fn deck_cards(&self) -> Vec<DeckCard> {
         let task_map: HashMap<&str, &OrchTask> =

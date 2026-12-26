@@ -91,7 +91,10 @@ pub struct DockThreads<'a> {
 
 impl DockThreads<'_> {
     pub fn card_index(&self, task_id: &str) -> Option<usize> {
-        self.cards.iter().position(|card| card.task_id == task_id)
+        self.cards.iter().position(|card| {
+            // why: opening the blocked card must not move the thread out of Blocked.
+            card.kind != DeckCardKind::Blocked && card.task_ids().any(|id| id == task_id)
+        })
     }
 
     pub fn steps(&self) -> HashMap<&str, ThreadStep> {
@@ -338,7 +341,7 @@ impl AppState {
         if let Some(index) = self
             .deck_cards()
             .iter()
-            .position(|card| card.task_id == task_id)
+            .position(|card| card.task_ids().any(|id| id == task_id))
         {
             self.apply_action_inner(UiAction::SetCanvasMode(CanvasMode::Cards));
             return self.apply_action_inner(UiAction::SelectDeckIndex(index));
@@ -669,10 +672,14 @@ impl AppState {
             by_parent,
         } = group_subthreads(self.every_task());
         let cards = self.deck_cards();
-        let card_keys: HashMap<String, String> = cards
-            .iter()
-            .map(|card| (card.task_id.clone(), card.id.clone()))
-            .collect();
+        let mut card_keys: HashMap<String, String> = HashMap::new();
+        for card in cards.iter().filter(|c| c.kind != DeckCardKind::Blocked) {
+            for task_id in card.task_ids() {
+                card_keys
+                    .entry(task_id.to_string())
+                    .or_insert_with(|| card.id.clone());
+            }
+        }
         let selection = select_threads_hud_state(
             top_level,
             &ThreadsHudOptions {
@@ -1130,6 +1137,52 @@ mod tests {
         state.apply_action(DockAction::Attach("t1".into()).into());
         let context = &state.features.composer.extras[LAUNCHER_DRAFT].context;
         assert_eq!(context[0].ref_id, "t1");
+    }
+
+    #[test]
+    fn opening_the_blocked_card_leaves_the_thread_in_blocked() {
+        let mut held = thread("t1", OrchTaskStatus::Queued);
+        held.blocked_by = vec![roger_protocol::OrchTaskBlocker {
+            task_id: "otask_other".into(),
+            ..Default::default()
+        }];
+        let mut state = live(vec![held]);
+        state.apply_action(DockAction::Open("t1".into()).into());
+
+        let threads = state.dock_threads();
+        assert_eq!(threads.cards[0].kind, DeckCardKind::Blocked);
+        assert_eq!(threads.selection.visible.blocked.len(), 1);
+        assert_eq!(threads.card_index("t1"), None);
+    }
+
+    #[test]
+    fn every_sub_thread_on_a_shared_card_opens_it() {
+        let asking = |id: &str| {
+            let mut task = thread(id, OrchTaskStatus::NeedsDecision);
+            task.parent_task_id = Some("parent".into());
+            task
+        };
+        let mut state = live(vec![
+            thread("parent", OrchTaskStatus::Paused),
+            asking("a"),
+            asking("b"),
+        ]);
+        state.decisions = ["a", "b"]
+            .map(|id| roger_protocol::OrchDecision {
+                id: format!("d-{id}"),
+                task_id: id.into(),
+                kind: "decision".into(),
+                status: "pending".into(),
+                ..Default::default()
+            })
+            .into();
+
+        let threads = state.dock_threads();
+        assert_eq!(threads.card_index("a"), Some(0));
+        assert_eq!(threads.card_index("b"), Some(0));
+        state.apply_action(DockAction::Open("b".into()).into());
+        assert_eq!(state.canvas_mode, CanvasMode::Cards);
+        assert_eq!(state.inspector_task_id, None);
     }
 
     #[test]
