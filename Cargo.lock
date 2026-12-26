@@ -3339,6 +3339,7 @@ dependencies = [
  "roger-layout",
  "roger-text",
  "serde",
+ "unicode-segmentation",
 ]
 
 [[package]]
