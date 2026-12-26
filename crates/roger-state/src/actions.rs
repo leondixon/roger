@@ -233,6 +233,9 @@ impl AppState {
                 None
             }
             UiAction::SubmitComposer => {
+                if self.holds_back_secret() {
+                    return None;
+                }
                 if self.connection.is_demo() {
                     self.dispatch_demo_thread();
                     return None;

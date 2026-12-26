@@ -4,16 +4,12 @@ use roger_core::{
     InspectorTab, OrbitBotInput, OrbitPose, OrbitSceneParams, OrbitSign, PerfDisplayStyle,
     PixelSpriteKind, Rect, ResolvedTokens, Role, SettingsSection, SetupStep, Shadow, Size,
     TextAlign, TextInputTarget, TextStyle, ThemeMode, ThreadsDockView, ToastVariant, UiAction,
-    UiCommand,
 };
 use roger_kit::{
-    autonomy_toggle, button_with_kbd, composer_spans, divider, flat_radio_option, hstack,
-    kbd_chip, label, paragraph, rich::MarkdownView, scroll_area, send_button, spacer, text_field, tooltip_layer,
-    ButtonVariant, FieldProps, Interaction,
-};
+    autonomy_toggle, button_with_kbd, divider, flat_radio_option, hstack, kbd_chip, label, paragraph, rich::MarkdownView, scroll_area, send_button, spacer, tooltip_layer, ButtonVariant, Interaction, };
 use roger_layout::{AbsoluteInset, Align, Dim, Element, Justify, LayerSpec, LayoutStyle};
 use roger_protocol::{
-    OrchDecision, OrchTask, OrchTaskStatus, NO_REPO_PROJECT_ID,
+    OrchDecision, OrchTask, OrchTaskStatus,
 };
 use crate::features::cards::{build_approval_card, build_permission_card};
 use roger_state::logic::threads::assignments::{assigned_issue_key, thread_ticket_id};
@@ -407,14 +403,6 @@ fn build_workspace_frame(ctx: &RenderCtx<'_>) -> Element {
 
     if ctx.state.slack_panel_open {
         frame = frame.child(crate::overlays::build_slack_panel(
-            ctx.state,
-            tokens,
-            ctx.hovered_test_id,
-        ));
-    }
-
-    if ctx.state.repo_popover_open {
-        frame = frame.child(crate::overlays::build_repo_popover(
             ctx.state,
             tokens,
             ctx.hovered_test_id,
@@ -5638,167 +5626,6 @@ fn frameless_icon_text_btn(
 }
 
 fn build_launcher_bar(ctx: &RenderCtx<'_>) -> Element {
-    let tokens = ctx.tokens;
-    let composer_focused = ctx.is_focused("launcher-input");
-    let can_send = !ctx.state.composer_text.trim().is_empty();
-
-    let attach_hovered = ctx.is_hovered("launcher-attach");
-    let mut attach_btn = Element::row(Role::Button)
-        .with_test_id("launcher-attach")
-        .with_label("Attach")
-        .with_tooltip("Attach files")
-        .with_style(
-            LayoutStyle::row()
-                .w(28.0)
-                .h(28.0)
-                .align(Align::Center)
-                .justify(Justify::Center)
-                .shrink(0.0),
-        )
-        .with_radius(14.0)
-        .with_action(UiAction::ShowToast(
-            "Attach files from your workspace".into(),
-        ))
-        .with_focusable(true)
-        .with_cursor(CursorKind::Pointer)
-        .child(Element::icon(
-            IconKind::Paperclip,
-            if attach_hovered {
-                tokens.text_primary
-            } else {
-                tokens.text_muted
-            },
-            14.0,
-        ));
-    if attach_hovered {
-        attach_btn = attach_btn.with_background(tokens.bg_surface_hover);
-    }
-
-    let input = Element::column(Role::Region)
-        .with_style(
-            LayoutStyle::column()
-                .grow(1.0)
-                .min_w(0.0)
-                .min_h(30.0)
-                .px(4.0)
-                .py(4.0)
-                .justify(Justify::Center),
-        )
-        .child(
-            text_field(
-                ctx.ui,
-                "launcher-input",
-                FieldProps {
-                    value: Some(&ctx.state.composer_text),
-                    placeholder: "Ask for something to be done...",
-                    lines: 1..=8,
-                    on_submit: Some(UiAction::SubmitComposer),
-                    spans: composer_spans(&ctx.state.composer_text, tokens),
-                    catch_all: ctx.state.active_input == TextInputTarget::Launcher,
-                    ..FieldProps::default()
-                },
-                tokens,
-            )
-            .with_action(UiAction::FocusInput(TextInputTarget::Launcher))
-            .with_style(LayoutStyle::default().w_full()),
-        );
-
-    let auto_active = ctx.state.autonomous_mode;
-    let auto_hovered = ctx.is_hovered("autonomous-toggle");
-    let (auto_bg, auto_border, auto_fg) = if auto_active {
-        (tokens.accent_soft, tokens.accent_border, tokens.accent_text)
-    } else if auto_hovered {
-        (
-            tokens.bg_surface_hover,
-            tokens.border_medium,
-            tokens.text_primary,
-        )
-    } else {
-        (
-            Color::rgba(1.0, 1.0, 1.0, 0.03),
-            tokens.border_subtle,
-            tokens.text_secondary,
-        )
-    };
-
-    let auto_pill = Element::row(Role::Switch)
-        .with_test_id("autonomous-toggle")
-        .with_label("Autonomous")
-        .with_selected(auto_active)
-        .with_checked(Some(auto_active))
-        .with_action(UiAction::ToggleAutonomous)
-        .with_focusable(true)
-        .with_cursor(CursorKind::Pointer)
-        .with_style(
-            LayoutStyle::row()
-                .h(28.0)
-                .px(10.0)
-                .gap(5.0)
-                .align(Align::Center)
-                .justify(Justify::Center)
-                .shrink(0.0),
-        )
-        .with_background(auto_bg)
-        .with_border(Border::new(1.0, auto_border))
-        .with_radius(999.0)
-        .child(Element::icon(IconKind::Bolt, auto_fg, 12.0))
-        .child(label("Autonomous", 11.0, FontWeight::Medium, auto_fg));
-
-    let is_no_repo = ctx.state.selected_project.as_deref() == Some(NO_REPO_PROJECT_ID);
-    let repo_label = if is_no_repo {
-        "No repo"
-    } else {
-        ctx.state.selected_project.as_deref().unwrap_or("Auto")
-    };
-    let repo_active = ctx.state.repo_popover_open || ctx.state.selected_project.is_some();
-    let repo_hovered = ctx.is_hovered("repo-chip");
-    let (repo_bg, repo_border, repo_fg) = if repo_active {
-        (tokens.accent_soft, tokens.accent_border, tokens.accent_text)
-    } else if repo_hovered {
-        (
-            tokens.bg_surface_hover,
-            tokens.border_medium,
-            tokens.text_primary,
-        )
-    } else {
-        (
-            Color::rgba(1.0, 1.0, 1.0, 0.03),
-            tokens.border_subtle,
-            tokens.text_secondary,
-        )
-    };
-
-    let project_pill = Element::row(Role::Button)
-        .with_test_id("repo-chip")
-        .with_label(repo_label)
-        .with_action(UiAction::ToggleRepoPopover)
-        .with_focusable(true)
-        .with_cursor(CursorKind::Pointer)
-        .with_style(
-            LayoutStyle::row()
-                .h(28.0)
-                .px(10.0)
-                .gap(5.0)
-                .align(Align::Center)
-                .justify(Justify::Center)
-                .shrink(0.0),
-        )
-        .with_background(repo_bg)
-        .with_border(Border::new(1.0, repo_border))
-        .with_radius(999.0)
-        .child(Element::icon(IconKind::Folder, repo_fg, 11.0))
-        .child(label(repo_label, 11.0, FontWeight::Medium, repo_fg));
-
-    let send_btn = send_button(
-        "launcher-send",
-        can_send,
-        false,
-        30.0,
-        UiAction::SubmitComposer,
-        ctx.is_hovered("launcher-send"),
-        tokens,
-    );
-
     let stage_w = (ctx.viewport.width - 12.0).max(320.0);
     let left_reserved = 196.0;
     let elevated_dock = ctx.state.threads_dock_view != ThreadsDockView::Recent;
@@ -5817,45 +5644,7 @@ fn build_launcher_bar(ctx: &RenderCtx<'_>) -> Element {
     let max_left = (stage_w - right_reserved - pill_w).max(left_reserved);
     let pill_left = centered_left.clamp(left_reserved, max_left);
 
-    Element::row(Role::Region)
-        .with_test_id("launcher-pill")
-        .with_label("Orchestrator launcher")
-        .with_style(
-            LayoutStyle::row()
-                .pos_absolute(AbsoluteInset::bl(14.0, pill_left))
-                .w(pill_w)
-                .min_h(46.0)
-                .padding(Edges::new(7.0, 8.0, 7.0, 10.0))
-                .align(Align::End)
-                .gap(6.0)
-                .shrink(0.0),
-        )
-        .with_action(UiAction::Ui(UiCommand::Focus {
-            id: "launcher-input".into(),
-        }))
-        .accepts_files()
-        .with_background(tokens.bg_composer)
-        .with_border(Border::new(
-            1.0,
-            if composer_focused || ctx.ui.drag.is_over("launcher-pill") {
-                tokens.accent_border
-            } else {
-                tokens.border_medium
-            },
-        ))
-        .with_radius(23.0)
-        .with_shadow(Shadow {
-            offset_x: 0.0,
-            offset_y: 14.0,
-            blur: 38.0,
-            spread: 0.0,
-            color: tokens.shadow_pill,
-        })
-        .child(attach_btn)
-        .child(input)
-        .child(auto_pill)
-        .child(project_pill)
-        .child(send_btn)
+    crate::features::composer::launcher::launcher(ctx, pill_left, pill_w)
 }
 
 fn build_status_toast(toast: &str, variant: ToastVariant, tokens: &ResolvedTokens) -> Element {
