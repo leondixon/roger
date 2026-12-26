@@ -70,16 +70,19 @@ pub fn toolbar(
 
 fn mode_tabs(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Element {
     let shown = mode(ctx, artifact);
-    let read = if ctx.state.is_diagram_artifact(&artifact.id) {
-        "Diagram"
+    let script = artifact.kind == "script";
+    let (read, edit) = if ctx.state.is_diagram_artifact(&artifact.id) {
+        ("Diagram", "Source")
+    } else if script {
+        ("Formatted", "Edit")
     } else {
-        "Read"
+        ("Read", "Source")
     };
-    let tabs = [
-        ("artifact-mode-read", read, DocMode::Read),
-        ("artifact-mode-split", "Split Edit", DocMode::Split),
-        ("artifact-mode-source", "Source", DocMode::Source),
-    ];
+    let split = (!script).then_some(("artifact-mode-split", "Split Edit", DocMode::Split));
+    let tabs = [("artifact-mode-read", read, DocMode::Read)]
+        .into_iter()
+        .chain(split)
+        .chain([("artifact-mode-source", edit, DocMode::Source)]);
     let mut row = Element::row(Role::TabList)
         .with_label("View mode")
         .with_style(LayoutStyle::row().gap(2.0).align(Align::Center))
@@ -94,6 +97,14 @@ fn mode_tabs(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Element {
             small_button(ctx, id, text, variant(selected), None, action(set))
                 .with_role(Role::Tab)
                 .with_selected(selected),
+        );
+    }
+    if script {
+        let source = ctx.state.artifact_text(&artifact.id).unwrap_or_default();
+        let language = super::document::script_language(artifact, source);
+        row = row.child(
+            text_line(language, ctx.tokens.size_xs, ctx.tokens.text_muted)
+                .with_test_id("artifact-language"),
         );
     }
     row

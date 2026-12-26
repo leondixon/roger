@@ -1,4 +1,6 @@
-use roger_core::{InspectorTab, ResolvedTokens, Size, TextMeasurer, UiAction, ViewMode};
+use roger_core::{
+    InspectorAction, InspectorTab, ResolvedTokens, Size, TextMeasurer, UiAction, ViewMode,
+};
 use roger_kit::Interaction;
 use roger_protocol::*;
 use roger_state::{AppState, ConnectionStatus, DEFAULT_BACKEND_URL};
@@ -141,4 +143,38 @@ fn inline_code_in_the_activity_headline_is_set_as_code() {
         "Charging lateFee() on receipts.js and checking npm test"
     );
     shots(&mut app, "headline");
+}
+
+#[test]
+fn a_script_artifact_is_shown_as_numbered_code() {
+    let mut state = workspace();
+    state.artifacts = vec![OrchArtifact {
+        id: "oart_1".into(),
+        task_id: "otask_0".into(),
+        kind: "script".into(),
+        title: "Recount the till".into(),
+        content: Some(
+            "# Recount the till\nset -euo pipefail\nfor file in till/*.csv; do\n  wc -l \"$file\"\ndone"
+                .into(),
+        ),
+        ..Default::default()
+    }];
+    state.apply_action(UiAction::OpenInspector {
+        task_id: "otask_0".into(),
+        tab: InspectorTab::Artifacts,
+    });
+    state.apply_action(InspectorAction::ShowArtifact("oart_1".into()).into());
+    let mut app = harness(state);
+    app.run_script_json(
+        &json!([
+            { "op": "assert_node", "test_id": "artifact-script-line-1", "label_contains": "# Recount the till" },
+            { "op": "assert_node", "test_id": "artifact-script-line-4", "label_contains": "  wc -l" },
+            { "op": "assert_node", "test_id": "artifact-mode-read", "label_contains": "Formatted" },
+            { "op": "assert_node", "test_id": "artifact-language", "label_contains": "bash" },
+            { "op": "assert_absent", "test_id": "artifact-mode-split" }
+        ])
+        .to_string(),
+    )
+    .unwrap();
+    shots(&mut app, "script");
 }

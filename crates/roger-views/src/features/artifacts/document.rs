@@ -1,4 +1,4 @@
-use super::{chat, comments, diagram, editing, export, markdown, revisions, selection, text};
+use super::{chat, comments, diagram, editing, export, lines, markdown, revisions, selection, text};
 use crate::features::widgets::banner;
 use crate::main_view::RenderCtx;
 use roger_core::{DocMode, Edges, Role};
@@ -6,6 +6,7 @@ use roger_kit::{scroll_area, Tone};
 use roger_layout::{Align, Element, LayoutStyle};
 use roger_protocol::{OrchArtifact, OrchTask};
 use roger_state::logic::threads::video::is_video_artifact;
+use roger_text::highlight::Language;
 
 const READING_WIDTH: f32 = 780.0;
 
@@ -101,6 +102,9 @@ fn reading(ctx: &RenderCtx<'_>, task: &OrchTask, artifact: &OrchArtifact, source
     if ctx.state.is_diagram_artifact(&artifact.id) {
         return diagram::view(ctx, artifact, source);
     }
+    if artifact.kind == "script" {
+        return script_lines(ctx, artifact, source);
+    }
     let key = format!("orch-art-{}", artifact.id);
     let page = Element::column(Role::Region)
         .with_style(
@@ -118,4 +122,37 @@ fn reading(ctx: &RenderCtx<'_>, task: &OrchTask, artifact: &OrchArtifact, source
     area.style.width = roger_layout::Dim::Percent(100.0);
     area.style.align_items = Align::Center;
     area
+}
+
+fn script_lines(ctx: &RenderCtx<'_>, artifact: &OrchArtifact, source: &str) -> Element {
+    let lines: Vec<&str> = source.split('\n').collect();
+    let code = lines::Code {
+        list: &format!("artifact-script:{}", artifact.id),
+        row: "artifact-script-line",
+        label: format!("{} formatted script", artifact.title),
+        numbered: true,
+        language: Language::from_fence(&script_language(artifact, source)),
+        marked: None,
+    };
+    lines::list(ctx, code, &lines).selection_region(selection::region(artifact))
+}
+
+pub(super) fn script_language(artifact: &OrchArtifact, source: &str) -> String {
+    let declared = artifact.metadata["language"].as_str().map(str::trim);
+    if let Some(declared) = declared.filter(|language| !language.is_empty()) {
+        return declared.to_lowercase();
+    }
+    let named = artifact.path.as_deref().and_then(Language::from_path);
+    if let Some(language) = named.or_else(|| Language::from_path(&artifact.title)) {
+        return language.name().to_string();
+    }
+    let first = source.lines().next().unwrap_or_default().to_ascii_lowercase();
+    let runs = |name: &str| first.starts_with("#!") && first.contains(name);
+    if runs("python") {
+        "python".to_string()
+    } else if runs("node") || runs("bun") || runs("deno") {
+        "javascript".to_string()
+    } else {
+        "bash".to_string()
+    }
 }
