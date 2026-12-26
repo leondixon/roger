@@ -1,0 +1,364 @@
+use roger_core::{
+    DesignViewport, InspectorTab, NativeEvent, ResolvedTokens, Size, TextMeasurer, ThemeMode,
+    UiAction, ViewMode, WebAuth, WebContent, WebEvent, WebEventKind, WebSurface,
+};
+use roger_kit::Interaction;
+use roger_protocol::{
+    ChangeGuideResponse, GitDiffResponse, HunkReview, HunkVerdict, LoopMode, LoopPhase,
+    OrchActivityStep, OrchActivitySummary, OrchArtifact, OrchLoopCheckResult, OrchLoopConfig,
+    OrchLoopState, OrchQueuedMessage, OrchTask, OrchTaskStatus, ReviewHunk, ReviewLevel,
+    ReviewStory,
+};
+use roger_state::{AppState, ConnectionStatus};
+use roger_test::{FnViewRenderer, TestHarness};
+use roger_tokens::TokenStore;
+use serde_json::json;
+
+type Render = fn(
+    &AppState,
+    &ResolvedTokens,
+    Size,
+    ViewMode,
+    f32,
+    &Interaction,
+    &dyn TextMeasurer,
+) -> anyhow::Result<FrameOutput>;
+type Harness = TestHarness<FnViewRenderer<Render>>;
+type FrameOutput = roger_core::FrameOutput;
+
+const PATCH: &str = "@@ -1,4 +1,5 @@\n use std::time::Duration;\n-pub fn fetch(city: &str) -> Report {\n-    request(city)\n+pub fn fetch(cache: &mut Cache, city: &str) -> Report {\n+    // why: the service rate limits.\n+    cache.get_or_insert(city, Duration::from_secs(600), || request(city))\n }\n";
+
+fn render(
+    state: &AppState,
+    tokens: &ResolvedTokens,
+    viewport: Size,
+    mode: ViewMode,
+    time: f32,
+    ui: &Interaction,
+    measurer: &dyn TextMeasurer,
+) -> anyhow::Result<FrameOutput> {
+    Ok(roger_views::render_view_with(
+        state, tokens, viewport, mode, time, ui, 1, measurer,
+    ))
+}
+
+fn harness(state: AppState) -> Harness {
+    let renderer = FnViewRenderer(render as Render);
+    let mut harness =
+        TestHarness::new(state, TokenStore::embedded(), renderer).expect("an offscreen renderer");
+    harness.set_viewport(Size::new(1280.0, 820.0));
+    harness
+}
+
+fn run(harness: &mut Harness, steps: &str) {
+    harness
+        .run_script_json(steps)
+        .unwrap_or_else(|error| panic!("{error:#}"));
+}
+
+fn shoot(harness: &mut Harness, name: &str) {
+    let Some(folder) = std::env::var_os("ROGER_SHOTS") else {
+        return;
+    };
+    for (theme, suffix) in [(ThemeMode::Light, "light"), (ThemeMode::Dark, "dark")] {
+        harness.state_mut().apply_action(UiAction::SetTheme(theme));
+        let path = std::path::Path::new(&folder).join(format!("{name}-{suffix}.png"));
+        harness.shot_png(path).expect("a screenshot");
+    }
+}
+
+fn task() -> OrchTask {
+    OrchTask {
+        id: "t1".into(),
+        ticket_number: 7,
+        title: "Cache the weather lookups".into(),
+        goal: "Stop the dashboard from calling the weather service on every render.".into(),
+        status: OrchTaskStatus::Running,
+        project_id: Some("p1".into()),
+        branch: Some("roger/weather-cache".into()),
+        base_branch: Some("main".into()),
+        worktree_path: Some("/tmp/wt".into()),
+        model: "sonnet".into(),
+        created_at: "2026-12-26T10:00:00Z".into(),
+        updated_at: "2026-12-26T10:00:00Z".into(),
+        merge_queued: true,
+        loop_config: Some(OrchLoopConfig {
+            mode: LoopMode::ShellCheck,
+            verify_command: Some("cargo test -p weather".into()),
+            ..Default::default()
+        }),
+        loop_state: Some(OrchLoopState {
+            iteration: 2,
+            phase: LoopPhase::Running,
+            last_check: Some(OrchLoopCheckResult {
+                iteration: 1,
+                passed: false,
+                exit_code: Some(101),
+                duration_ms: 4200,
+                output_tail: "test cache::expires ... FAILED".into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }),
+        queued_messages: vec![OrchQueuedMessage {
+            id: "q1".into(),
+            content: "Also cache the air quality call.".into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    }
+}
+
+fn summary() -> OrchActivitySummary {
+    OrchActivitySummary {
+        task_id: "t1".into(),
+        headline: "Adding a time-based cache in front of the weather client".into(),
+        current_focus: Some("Running the expiry tests".into()),
+        steps: vec![
+            OrchActivityStep {
+                phase: "Research".into(),
+                summary: "Read the client and found three call sites.".into(),
+                status: "done".into(),
+            },
+            OrchActivityStep {
+                phase: "Implement".into(),
+                summary: "Writing the cache and its expiry rule.".into(),
+                status: "in_progress".into(),
+            },
+        ],
+        source: "helium".into(),
+        ..Default::default()
+    }
+}
+
+fn diff() -> GitDiffResponse {
+    let raw = (0..18)
+        .map(|i| {
+            format!("diff --git a/src/weather/client{i}.rs b/src/weather/client{i}.rs\nindex 1..2 100644\n--- a/src/weather/client{i}.rs\n+++ b/src/weather/client{i}.rs\n{PATCH}")
+        })
+        .collect();
+    GitDiffResponse {
+        available: true,
+        branch: Some("roger/weather-cache".into()),
+        summary: "18 files changed".into(),
+        raw_diff: raw,
+        ..Default::default()
+    }
+}
+
+fn hunk(key: &str, path: &str, level: ReviewLevel, verdict: HunkVerdict) -> ReviewHunk {
+    ReviewHunk {
+        key: key.into(),
+        path: path.into(),
+        level,
+        verdict,
+        new_start: 2,
+        additions: 3,
+        deletions: 2,
+        patch: PATCH.into(),
+        ..Default::default()
+    }
+}
+
+fn guide() -> ChangeGuideResponse {
+    ChangeGuideResponse {
+        available: true,
+        title: "Cache weather lookups".into(),
+        source: "ai".into(),
+        summary: "Adds a ten minute cache in front of the weather client.".into(),
+        branch: Some("roger/weather-cache".into()),
+        base_ref: Some("main".into()),
+        scope: "branch".into(),
+        review: HunkReview {
+            hunks: vec![
+                hunk("a", "src/weather/client.rs", ReviewLevel::Critical, HunkVerdict::Review),
+                hunk("b", "src/weather/cache.rs", ReviewLevel::Medium, HunkVerdict::Review),
+                hunk("d", "Cargo.lock", ReviewLevel::Low, HunkVerdict::Mechanical),
+            ],
+            stories: vec![ReviewStory {
+                id: "s1".into(),
+                title: "Caching the client".into(),
+                summary: "Every fetch now goes through the cache first.".into(),
+                level: ReviewLevel::High,
+                hunk_keys: vec!["a".into(), "b".into()],
+            }],
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+}
+
+fn artifact(id: &str, kind: &str, title: &str, content: &str) -> OrchArtifact {
+    serde_json::from_value(json!({
+        "id": id, "task_id": "t1", "kind": kind, "title": title, "content": content,
+        "version": 1, "created_at": "2026-12-26T09:00:00Z"
+    }))
+    .unwrap()
+}
+
+fn seeded() -> AppState {
+    let mut state = AppState::empty_live("http://127.0.0.1:1", false);
+    state.connection = ConnectionStatus::Connected;
+    let other = OrchTask {
+        id: "t2".into(),
+        title: "Second thread".into(),
+        ..task()
+    };
+    state.tasks = vec![task(), other];
+    let inspector = &mut state.features.inspector;
+    inspector.summaries.insert("t1".into(), summary());
+    state.task_diffs.insert("t1".into(), diff());
+    state.features.guide.guides.insert("t1".into(), guide());
+    state.artifacts = vec![
+        artifact("plan", "spec", "Cache design", "# Cache\n\nTen minutes per city."),
+        artifact("mock", "mockup", "Forecast card", "<main>Forecast</main>"),
+        artifact("shot", "image", "Before and after", "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='800' height='500'><rect width='100%25' height='100%25' fill='steelblue'/></svg>"),
+    ];
+    state
+}
+
+fn open(harness: &mut Harness, tab: InspectorTab) {
+    harness.state_mut().apply_action(UiAction::OpenInspector {
+        task_id: "t1".into(),
+        tab,
+    });
+}
+
+fn surface(harness: &mut Harness, id: &str) -> Option<WebSurface> {
+    let frame = harness.render_frame().expect("a frame");
+    frame.web_surfaces.into_iter().find(|s| s.id == id)
+}
+
+fn page_says(harness: &mut Harness, surface_id: &str, message: serde_json::Value) {
+    harness
+        .state_mut()
+        .apply_native_event(NativeEvent::Web(WebEvent {
+            surface_id: surface_id.into(),
+            kind: WebEventKind::Message(message.to_string()),
+        }));
+}
+
+#[test]
+fn the_activity_diff_and_guide_tabs_render_and_take_keys() {
+    let mut harness = harness(seeded());
+    open(&mut harness, InspectorTab::Activity);
+    run(
+        &mut harness,
+        r#"[{"op":"assert_node","test_id":"inspector-tabs","label_contains":"Thread views"}]"#,
+    );
+    shoot(&mut harness, "inspector-activity");
+
+    run(
+        &mut harness,
+        r#"[{"op":"click","test_id":"inspector-tab-diff"},{"op":"type_text","text":"j"}]"#,
+    );
+    assert!(harness.state().features.diff.focused.is_some());
+    assert_eq!(harness.state().composer_text, "");
+    shoot(&mut harness, "inspector-diff");
+
+    run(
+        &mut harness,
+        r#"[{"op":"click","test_id":"inspector-tab-guide"},{"op":"type_text","text":"j"},{"op":"type_text","text":"v"}]"#,
+    );
+    shoot(&mut harness, "inspector-guide");
+}
+
+#[test]
+fn artifacts_are_listed_and_each_kind_gets_its_view() {
+    let mut harness = harness(seeded());
+    open(&mut harness, InspectorTab::Activity);
+    run(
+        &mut harness,
+        r#"[
+            {"op":"click","test_id":"inspector-artifact-tab-plan"},
+            {"op":"click","test_id":"inspector-all-artifacts"},
+            {"op":"assert_node","test_id":"artifact-rail","label_contains":"All thread artifacts"},
+            {"op":"assert_node","test_id":"artifact-rail-mock","label_contains":"Forecast card"}
+        ]"#,
+    );
+    shoot(&mut harness, "artifacts-document");
+    run(
+        &mut harness,
+        r#"[
+            {"op":"click","test_id":"artifact-rail-shot"},
+            {"op":"assert_node","test_id":"artifact-image","label_contains":"Before and after"}
+        ]"#,
+    );
+    shoot(&mut harness, "artifacts-image");
+    run(
+        &mut harness,
+        r#"[
+            {"op":"click","test_id":"artifact-rail-close"},
+            {"op":"assert_absent","test_id":"artifact-rail"}
+        ]"#,
+    );
+}
+
+#[test]
+fn the_design_canvas_loads_the_preview_and_pins_what_was_clicked() {
+    let mut harness = harness(seeded());
+    open(&mut harness, InspectorTab::Activity);
+    run(
+        &mut harness,
+        r#"[
+            {"op":"click","test_id":"inspector-artifact-tab-mock"},
+            {"op":"assert_node","test_id":"design-toolbar","label_contains":"Canvas tools"}
+        ]"#,
+    );
+    let wide = surface(&mut harness, "artifact-design-mock").expect("a preview");
+    assert_eq!(
+        wide.content,
+        WebContent::Url {
+            url: "http://127.0.0.1:1/api/orchestrator/artifacts/mock/preview?v=1".into(),
+            auth: WebAuth::Backend,
+        }
+    );
+    assert!(wide.bounds.width > 800.0 && wide.bounds.height > 300.0, "{wide:?}");
+
+    run(
+        &mut harness,
+        r#"[{"op":"click","test_id":"design-mobile"}]"#,
+    );
+    let narrow = surface(&mut harness, "artifact-design-mock").expect("a preview");
+    assert!((narrow.bounds.width - 390.0).abs() < 1.0, "{narrow:?}");
+    let view = harness.state().design_view("mock").expect("a canvas");
+    assert_eq!(view.viewport, DesignViewport::Mobile);
+
+    page_says(
+        &mut harness,
+        "artifact-design-mock",
+        json!({
+            "type": "roger:ready",
+            "variants": [{ "id": "a", "label": "Compact" }, { "id": "b", "label": "Roomy" }],
+            "activeVariantId": "a"
+        }),
+    );
+    page_says(
+        &mut harness,
+        "artifact-design-mock",
+        json!({
+            "type": "roger:pin-click", "selector": "main > h1", "elementLabel": "Heading",
+            "xPct": 40, "yPct": 10, "variantId": "a"
+        }),
+    );
+    run(
+        &mut harness,
+        r#"[
+            {"op":"assert_node","test_id":"design-variant-b","label_contains":"Roomy"},
+            {"op":"assert_node","test_id":"design-pin","label_contains":"Drop a pin"}
+        ]"#,
+    );
+    shoot(&mut harness, "artifacts-design-pin");
+    run(
+        &mut harness,
+        r#"[
+            {"op":"click","test_id":"design-pin-cancel"},
+            {"op":"assert_absent","test_id":"design-pin"},
+            {"op":"click","test_id":"design-live-edit"},
+            {"op":"assert_node","test_id":"design-editor"}
+        ]"#,
+    );
+    let beside = surface(&mut harness, "artifact-design-mock").expect("a preview");
+    assert!(beside.bounds.width > 300.0, "{beside:?}");
+    shoot(&mut harness, "artifacts-design-edit");
+}
