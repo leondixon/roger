@@ -19,7 +19,7 @@
 //! When an action comes back, pass its event to [`MdViewState::apply`]. Controls whose event has
 //! no action are left out, so a read-only view shows no dead buttons.
 
-use crate::code::{code_lines, code_panel, scroll_x, text_button, CodeBlock};
+use crate::code::{code_lines, code_panel, scroll_x, text_button, CodeBlock, CopyPrefix};
 use crate::primitives::{hstack, label, spacer};
 use crate::table::table;
 use roger_core::{
@@ -148,7 +148,7 @@ impl<'a> MarkdownView<'a> {
         let builder = Builder {
             view: self,
             tokens,
-            prefix: RefCell::default(),
+            copy: RefCell::default(),
         };
         let base = TextStyle {
             font: FontKind::Sans,
@@ -173,18 +173,17 @@ pub fn markdown_view(markdown: &str, tokens: &ResolvedTokens) -> Element {
     .view(markdown, tokens)
 }
 
-/// Markdown markers put in front of blocks when they are copied.
+/// How the next block joins the copied text.
 #[derive(Default, Clone)]
-struct CopyPrefix {
-    /// List or quote marker owed to the next block.
-    first: String,
-    rest: String,
+struct CopyState {
+    prefix: CopyPrefix,
+    brk: BlockBreak,
 }
 
 struct Builder<'v, 'a> {
     view: &'v MarkdownView<'a>,
     tokens: &'v ResolvedTokens,
-    prefix: RefCell<CopyPrefix>,
+    copy: RefCell<CopyState>,
 }
 
 enum Piece {
@@ -235,24 +234,42 @@ impl Builder<'_, '_> {
         self.themed(Color::rgba(1.0, 1.0, 1.0, dark), Color::rgba(0.0, 0.0, 0.0, light))
     }
 
-    fn with_prefix<T>(&self, first: &str, rest: &str, f: impl FnOnce() -> T) -> T {
-        let outer = self.prefix.borrow().clone();
-        *self.prefix.borrow_mut() = CopyPrefix {
-            first: format!("{}{first}", outer.first),
-            rest: format!("{}{rest}", outer.rest),
+    fn with_prefix<T>(&self, first: &str, rest: &str, brk: BlockBreak, f: impl FnOnce() -> T) -> T {
+        let outer = self.copy.borrow().clone();
+        *self.copy.borrow_mut() = CopyState {
+            prefix: CopyPrefix {
+                blank: outer.prefix.blank,
+                first: format!("{}{first}", outer.prefix.first),
+                rest: format!("{}{rest}", outer.prefix.rest),
+            },
+            brk,
         };
         let out = f();
-        *self.prefix.borrow_mut() = CopyPrefix {
-            first: outer.rest.clone(),
-            rest: outer.rest,
+        *self.copy.borrow_mut() = CopyState {
+            prefix: CopyPrefix {
+                blank: outer.prefix.rest.clone(),
+                first: outer.prefix.rest.clone(),
+                rest: outer.prefix.rest,
+            },
+            brk: BlockBreak::Paragraph,
         };
         out
     }
 
-    fn take_prefix(&self) -> String {
-        let mut prefix = self.prefix.borrow_mut();
-        let rest = prefix.rest.clone();
-        std::mem::replace(&mut prefix.first, rest)
+    fn take_copy(&self) -> CopyState {
+        let mut copy = self.copy.borrow_mut();
+        let rest = copy.prefix.rest.clone();
+        std::mem::replace(
+            &mut *copy,
+            CopyState {
+                prefix: CopyPrefix {
+                    blank: rest.clone(),
+                    first: rest.clone(),
+                    rest,
+                },
+                brk: BlockBreak::Paragraph,
+            },
+        )
     }
 
     fn stack<'b>(
@@ -289,7 +306,7 @@ impl Builder<'_, '_> {
     fn block(&self, block: &Block, key: &str, base: &TextStyle) -> Element {
         let tokens = self.tokens;
         match block {
-            Block::Paragraph(content) => self.paragraph(content, key, base, &self.take_prefix()),
+            Block::Paragraph(content) => self.paragraph(content, key, base, self.take_copy()),
             Block::Heading { level, content, .. } => {
                 let scale = [1.28, 1.15, 1.05, 0.98, 0.98, 0.98][usize::from(*level - 1).min(5)];
                 let style = TextStyle {
@@ -300,8 +317,9 @@ impl Builder<'_, '_> {
                     ..base.clone()
                 };
                 let marks = "#".repeat(usize::from(*level));
-                let prefix = format!("{}{marks} ", self.take_prefix());
-                self.paragraph(content, key, &style, &prefix)
+                let mut copy = self.take_copy();
+                copy.prefix.first.push_str(&format!("{marks} "));
+                self.paragraph(content, key, &style, copy)
                     .with_role(Role::Heading)
                     .with_label(plain_text(content))
             }
@@ -320,7 +338,9 @@ impl Builder<'_, '_> {
                 let bar = Element::container(Role::Region)
                     .with_style(LayoutStyle::default().w(3.0).shrink(0.0))
                     .with_background(tokens.border_strong);
-                let body = self.with_prefix("> ", "> ", || self.container(body, key, &style));
+                let body = self.with_prefix("> ", "> ", BlockBreak::Paragraph, || {
+                    self.container(body, key, &style)
+                });
                 Element::row(Role::Region)
                     .with_style(LayoutStyle::row().w_full().clip())
                     .with_background(self.overlay(0.03, 0.03))
@@ -352,7 +372,14 @@ impl Builder<'_, '_> {
                     .with_style(LayoutStyle::column().w_full().gap(4.0));
                 for (i, item) in items.iter().enumerate() {
                     let number = ordered.then(|| *start as usize + i);
-                    list = list.child(self.list_item(item, number, &format!("{key}/{i}"), base));
+                    let nested = !self.copy.borrow().prefix.rest.is_empty();
+                    let brk = if (i > 0 || nested) && is_tight(&item.body) {
+                        BlockBreak::Line
+                    } else {
+                        BlockBreak::Paragraph
+                    };
+                    let el = self.list_item(item, number, brk, &format!("{key}/{i}"), base);
+                    list = list.child(el);
                 }
                 list
             }
@@ -363,6 +390,7 @@ impl Builder<'_, '_> {
         &self,
         item: &ListItem,
         number: Option<usize>,
+        brk: BlockBreak,
         key: &str,
         base: &TextStyle,
     ) -> Element {
@@ -375,7 +403,7 @@ impl Builder<'_, '_> {
             None => "",
         };
         let indent = " ".repeat(marker.len());
-        let body = self.with_prefix(&format!("{marker}{task}"), &indent, || {
+        let body = self.with_prefix(&format!("{marker}{task}"), &indent, brk, || {
             self.container(&item.body, key, base)
         });
         let sign = match (item.task, number) {
@@ -432,31 +460,34 @@ impl Builder<'_, '_> {
             )
     }
 
-    fn paragraph(&self, content: &[Inline], key: &str, base: &TextStyle, prefix: &str) -> Element {
+    fn paragraph(&self, content: &[Inline], key: &str, base: &TextStyle, copy: CopyState) -> Element {
         let mut pieces = Vec::new();
         self.inline(content, &TextSpan::new("", base), None, &mut pieces);
-        let text = |spans: Vec<TextSpan>, key: String, prefix: String| {
+        let text = |spans: Vec<TextSpan>, key: String, copy: CopyState| {
             Element::rich_text(RichText::new(base, spans))
                 .with_cursor(CursorKind::Text)
                 .with_style(LayoutStyle::default().min_w(0.0))
                 .with_selectable(Selectable {
                     key,
-                    prefix,
-                    ..Selectable::default()
+                    brk: copy.brk,
+                    prefix: copy.prefix.first,
+                    line_prefix: copy.prefix.rest,
+                    blank_line: copy.prefix.blank,
+                    suffix: String::new(),
                 })
         };
         if let [Piece::Text(_)] = pieces[..] {
             if let Some(Piece::Text(spans)) = pieces.pop() {
-                return text(spans, key.to_string(), prefix.to_string());
+                return text(spans, key.to_string(), copy);
             }
         }
         let mut column = Element::column(Role::Region)
             .with_style(LayoutStyle::column().w_full().gap(6.0).align(Align::Start));
+        let mut copy = Some(copy);
         for (i, piece) in pieces.into_iter().enumerate() {
             column = column.child(match piece {
                 Piece::Text(spans) => {
-                    let prefix = if i == 0 { prefix.to_string() } else { String::new() };
-                    text(spans, format!("{key}/{i}"), prefix)
+                    text(spans, format!("{key}/{i}"), copy.take().unwrap_or_default())
                 }
                 Piece::Image { src, alt, action } => self.image(&src, &alt, action),
             });
@@ -638,6 +669,7 @@ impl Builder<'_, '_> {
             scroll_x: state.scroll.get(key).copied().unwrap_or(0.0),
             on_copy: self.copy_action(key, code),
             on_toggle: self.action(MdEvent::ToggleBlock(key.to_string())),
+            copy_prefix: self.take_copy().prefix,
             ..CodeBlock::new(key)
         }
         .view(self.tokens)
@@ -666,7 +698,15 @@ impl Builder<'_, '_> {
                 .with_style(LayoutStyle::column().w_full().padding(Edges::xy(12.0, 14.0)))
                 .child(diagram),
             None => {
-                let lines = code_lines(key, source, 0..usize::MAX, None::<Language>, "mermaid", self.tokens);
+                let lines = code_lines(
+                    key,
+                    source,
+                    0..usize::MAX,
+                    None::<Language>,
+                    "mermaid",
+                    &self.take_copy().prefix,
+                    self.tokens,
+                );
                 let offset = state.scroll.get(key).copied().unwrap_or(0.0);
                 scroll_x(key, offset, lines, Edges::xy(12.0, 10.0))
             }
@@ -690,8 +730,9 @@ impl Builder<'_, '_> {
             color: self.tokens.text_secondary,
             ..base.clone()
         };
-        let marker = format!("> [!{}]\n> ", title.to_uppercase());
-        let content = self.with_prefix(&marker, "> ", || self.container(body, key, &style));
+        let outer = self.copy.borrow().prefix.rest.clone();
+        let marker = format!("> [!{}]\n{outer}> ", title.to_uppercase());
+        let content = self.with_prefix(&marker, "> ", BlockBreak::Paragraph, || self.container(body, key, &style));
         Element::column(Role::Alert)
             .with_label(format!("{title}: {}", blocks_text(body)))
             .with_style(
@@ -719,7 +760,8 @@ impl Builder<'_, '_> {
         key: &str,
         base: &TextStyle,
     ) -> Element {
-        let line_prefix = self.take_prefix();
+        let CopyState { prefix, brk } = self.take_copy();
+        let (first, rest) = (&prefix.first, &prefix.rest);
         let columns = head.len();
         let rule: String = align
             .iter()
@@ -753,23 +795,24 @@ impl Builder<'_, '_> {
                         },
                         ..base.clone()
                     };
-                    let mut el = self.paragraph(content, &format!("{key}/{r}/{c}"), &style, "");
+                    let mut el = self.paragraph(content, &format!("{key}/{r}/{c}"), &style, CopyState::default());
                     if let roger_layout::ElementKind::RichText {
                         select: Some(select),
                         ..
                     } = &mut el.kind
                     {
                         select.brk = match (r, c) {
-                            (0, 0) => BlockBreak::Paragraph,
+                            (0, 0) => brk,
                             (_, 0) => BlockBreak::Line,
                             _ => BlockBreak::Cell,
                         };
                         if c == 0 {
-                            select.prefix = format!("{line_prefix}| ");
+                            select.blank_line.clone_from(&prefix.blank);
+                            select.prefix = format!("{}| ", if r == 0 { first } else { rest });
                         }
                         if c + 1 == columns {
                             select.suffix = if r == 0 {
-                                format!(" |\n{line_prefix}|{rule}")
+                                format!(" |\n{rest}|{rule}")
                             } else {
                                 " |".into()
                             };

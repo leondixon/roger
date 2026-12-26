@@ -21,10 +21,11 @@ pub use surfaces::{card, orbit_banner, pill_surface, text_input};
 mod tests {
     use super::*;
     use roger_core::{
-        AccentName, Color, FontWeight, IconKind, PaintCommand, ResolvedTokens, Role, Size,
+        AccentName, Color, FontWeight, IconKind, PaintCommand, Point, ResolvedTokens, Role, Size,
         ThemeMode, UiAction,
     };
     use roger_layout::{compute_frame, Element, LayoutStyle};
+    use roger_text::select::SelectionMap;
     use roger_text::FontEngine;
 
     fn sample_tokens(theme: ThemeMode) -> ResolvedTokens {
@@ -826,5 +827,95 @@ mod tests {
         let bounds = |id: &str| frame.ui_tree.find_by_test_id(id).unwrap().bounds;
         let (view, content) = (bounds("doc/1/view"), bounds("doc/1/content"));
         assert!((content.x + content.width - view.x - view.width).abs() < 0.5);
+    }
+
+    fn selection_map(frame: &roger_core::FrameOutput) -> SelectionMap {
+        SelectionMap::new(&frame.paint_list, &FontEngine::new(), "doc")
+    }
+
+    #[test]
+    fn copying_a_whole_document_returns_its_markdown() {
+        let md = "## Title\n\nSome **bold**, _italic_, ~~gone~~ and `code` with a [link](https://x.com/a).\n\n\
+                  - one\n- two\n  - nested\n- [x] done\n\n3. third\n4. fourth\n\n\
+                  > quoted\n> lines\n>\n> again\n\n\
+                  > [!TIP]\n> Use it\n\n\
+                  ```rust\nlet a = \"x\"; // note\n\nlet b = 1;\n```\n\n\
+                  | A | B |\n| --- | --: |\n| 1 | **2** |\n| 3 | 4 |\n\nend";
+        let frame = md_frame(md, &rich::MdViewState::default());
+        let map = selection_map(&frame);
+        let all = map.all().unwrap();
+        assert_eq!(map.markdown(&all), md);
+        let plain = map.plain_text(&all);
+        assert!(plain.starts_with("Title\n\nSome bold, italic, gone and code with a link.\n\none\ntwo\nnested"));
+        assert!(plain.ends_with("A\tB\n1\t2\n3\t4\n\nend"), "{plain}");
+    }
+
+    #[test]
+    fn dragging_selects_between_blocks_in_either_direction() {
+        let frame = md_frame("alpha beta\n\n- gamma delta", &rich::MdViewState::default());
+        let map = selection_map(&frame);
+        let block = |i: usize| {
+            let mut found = frame.paint_list.commands.iter().filter_map(|c| match c {
+                PaintCommand::RichText { bounds, .. } => Some(*bounds),
+                _ => None,
+            });
+            found.nth(i).unwrap()
+        };
+        let beta = map.word_at(&map.hit(Point::new(block(0).x + 50.0, block(0).y + 8.0)).unwrap());
+        let beta = beta.unwrap();
+        assert_eq!(map.plain_text(&beta), "beta");
+        assert_eq!(map.markdown(&beta), "beta");
+
+        let end = map.hit(Point::new(5000.0, 5000.0)).unwrap();
+        let down = roger_text::select::TextSelection {
+            anchor: beta.anchor.clone(),
+            focus: end.clone(),
+        };
+        let up = roger_text::select::TextSelection {
+            anchor: end,
+            focus: beta.anchor,
+        };
+        assert_eq!(map.markdown(&down), "beta\n\n- gamma delta");
+        assert_eq!(map.markdown(&up), map.markdown(&down));
+        let rects = map.rects(&down);
+        assert_eq!(rects.len(), 2);
+        assert_eq!(rects[1].x, block(1).x);
+        assert!(map.is_over_text(rects[0].center()) && !map.is_over_text(Point::new(590.0, 8.0)));
+
+        let mut paint = frame.paint_list.clone();
+        map.highlight(&down, Color::WHITE).insert_into(&mut paint);
+        assert_eq!(paint.commands.len(), frame.paint_list.commands.len() + 2);
+        let quad = paint.commands.iter().position(|c| matches!(c, PaintCommand::Rect { bounds, .. } if *bounds == rects[0]));
+        assert!(matches!(paint.commands[quad.unwrap() + 1], PaintCommand::RichText { .. }));
+    }
+
+    #[test]
+    fn selection_ignores_text_outside_its_clip_and_scope() {
+        let mut state = rich::MdViewState::default();
+        let md = format!("```\n{}\n```", "wide ".repeat(60));
+        let frame = md_frame(&md, &state);
+        state.scroll_x("doc/0", 300.0, &frame.ui_tree);
+        let frame = md_frame(&md, &state);
+        let map = selection_map(&frame);
+        let view = frame.ui_tree.find_by_test_id("doc/0/view").unwrap().bounds;
+        for rect in map.rects(&map.all().unwrap()) {
+            assert!(rect.x >= view.x && rect.right() <= view.right());
+        }
+        let other = SelectionMap::new(&frame.paint_list, &FontEngine::new(), "elsewhere");
+        assert!(other.all().is_none() && other.hit(view.center()).is_none());
+    }
+
+    #[test]
+    fn positions_inside_right_to_left_and_empty_lines_are_in_order() {
+        let frame = md_frame("שלום עולם\n\n```\na\n\nb\n```", &rich::MdViewState::default());
+        let map = selection_map(&frame);
+        let line = map.rects(&map.block_at(&map.hit(Point::new(0.0, 0.0)).unwrap()).unwrap())[0];
+        let left = map.hit(Point::new(line.x + 1.0, line.y + 5.0)).unwrap();
+        let right = map.hit(Point::new(line.right() - 1.0, line.y + 5.0)).unwrap();
+        assert!(right.offset == 0 && left.offset == "שלום עולם".len(), "{left:?} {right:?}");
+        let code = map.all().unwrap().focus;
+        let rects = map.rects(&map.block_at(&code).unwrap());
+        assert_eq!(rects.len(), 3);
+        assert_eq!(map.hit(Point::new(400.0, rects[1].center().y)).unwrap().offset, 2);
     }
 }

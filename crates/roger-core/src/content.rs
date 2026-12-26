@@ -101,13 +101,18 @@ pub enum BlockBreak {
     Cell,
 }
 
-/// Marks a rich text command as selectable. `key` must be stable across frames, and
-/// `prefix` is the Markdown put in front of the block when it is copied whole.
+/// Marks a rich text command as selectable. `key` must be stable across frames. `prefix` and
+/// `suffix` are the Markdown around the block when it is copied whole, `line_prefix` goes in
+/// front of each of its further lines, and `blank_line` is what the empty line before it holds.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct Selectable {
     pub key: String,
     pub brk: BlockBreak,
     pub prefix: String,
+    #[serde(default)]
+    pub line_prefix: String,
+    #[serde(default)]
+    pub blank_line: String,
     pub suffix: String,
 }
 

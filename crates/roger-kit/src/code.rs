@@ -114,6 +114,15 @@ fn push_code_spans(
     }
 }
 
+/// List or quote markers around a block when it is copied: on the blank line before it, on its
+/// first line and on its further lines.
+#[derive(Debug, Clone, Default)]
+pub struct CopyPrefix {
+    pub blank: String,
+    pub first: String,
+    pub rest: String,
+}
+
 /// The lines of a highlighted block without any frame around them.
 pub fn code_lines(
     key: &str,
@@ -121,6 +130,7 @@ pub fn code_lines(
     lines: Range<usize>,
     language: Option<Language>,
     fence: &str,
+    copy: &CopyPrefix,
     tokens: &ResolvedTokens,
 ) -> Element {
     let style = mono(12.5, 1.55, tokens.text_primary, false);
@@ -152,11 +162,17 @@ pub fn code_lines(
                 BlockBreak::Line
             },
             prefix: if from == lines.start {
-                format!("```{fence}\n")
+                format!("{}```{fence}\n{}", copy.first, copy.rest)
+            } else {
+                copy.rest.clone()
+            },
+            line_prefix: copy.rest.clone(),
+            blank_line: copy.blank.clone(),
+            suffix: if to == end {
+                format!("\n{}```", copy.rest)
             } else {
                 String::new()
             },
-            suffix: if to == end { "\n```".into() } else { String::new() },
         };
         let text = Element::rich_text(RichText::new(&style, spans)).with_selectable(select);
         column = column.child(text);
@@ -230,6 +246,7 @@ pub struct CodeBlock<'a> {
     pub scroll_x: f32,
     pub on_copy: Option<UiAction>,
     pub on_toggle: Option<UiAction>,
+    pub copy_prefix: CopyPrefix,
 }
 
 impl<'a> CodeBlock<'a> {
@@ -243,6 +260,7 @@ impl<'a> CodeBlock<'a> {
             scroll_x: 0.0,
             on_copy: None,
             on_toggle: None,
+            copy_prefix: CopyPrefix::default(),
         }
     }
 
@@ -260,6 +278,7 @@ impl<'a> CodeBlock<'a> {
             0..shown,
             Language::from_fence(self.lang),
             self.lang,
+            &self.copy_prefix,
             tokens,
         );
         let copy = self.on_copy.map(|action| {
