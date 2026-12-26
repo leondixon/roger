@@ -134,7 +134,8 @@ impl BackendLink {
             | BackendEffect::ReloadViews
             | BackendEffect::ReloadDevBackend
             | BackendEffect::ToggleQuickEntry
-            | BackendEffect::Native(_) => unreachable!("the window carries this out itself"),
+            | BackendEffect::Native(_)
+            | BackendEffect::Ui(_) => unreachable!("the window carries this out itself"),
         }
     }
 

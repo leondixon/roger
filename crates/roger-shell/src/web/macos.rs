@@ -11,7 +11,7 @@ use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{
     define_class, msg_send, sel, AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, Message,
 };
-use objc2_app_kit::{NSEvent, NSImage, NSMenu, NSResponder, NSView};
+use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSImage, NSMenu, NSResponder, NSView};
 use objc2_core_graphics::CGMutablePath;
 use objc2_foundation::{
     ns_string, NSData, NSDictionary, NSError, NSHTTPURLResponse, NSMutableCopying,
@@ -30,7 +30,7 @@ use objc2_web_kit::{
     WKUserScript, WKUserScriptInjectionTime, WKWebView, WKWebViewConfiguration, WKWebsiteDataStore,
     WKWindowFeatures,
 };
-use roger_core::{Rect, Size, WebContent, WebEvent, WebEventKind, WebSurface};
+use roger_core::{PageExit, Rect, Size, WebContent, WebEvent, WebEventKind, WebSurface};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
@@ -46,6 +46,7 @@ const MEDIA_URL: &str = "roger-web://page/media";
 const MESSAGE_HANDLER: &str = "roger";
 const FILE_CHUNK_BYTES: u64 = 1024 * 1024;
 const GESTURE_LIFETIME: Duration = Duration::from_secs(1);
+const ESCAPE_KEY: u16 = 53;
 const NS_URL_ERROR_CANCELLED: isize = -999;
 const WEBKIT_ERROR_INTERRUPTED_BY_POLICY: isize = 102;
 
@@ -183,6 +184,32 @@ impl WebHost {
         Ok(())
     }
 
+    /// Gives the page the keyboard. False while the page cannot be seen.
+    pub fn enter(&self, surface_id: &str) -> bool {
+        self.pages.get(surface_id).is_some_and(|page| {
+            !page.container.isHidden()
+                && (page.has_keyboard(&self.parent)
+                    || self
+                        .parent
+                        .window()
+                        .is_some_and(|window| window.makeFirstResponder(Some(&page.view))))
+        })
+    }
+
+    /// The page that has the keyboard.
+    pub fn entered(&self) -> Option<&str> {
+        self.pages
+            .iter()
+            .find_map(|(id, page)| page.has_keyboard(&self.parent).then_some(id.as_str()))
+    }
+
+    /// Gives the keyboard back to the canvas.
+    pub fn leave(&self) {
+        for page in self.pages.values() {
+            page.release_focus(&self.parent);
+        }
+    }
+
     /// Takes a PNG of the page as it looks now, including parts that are clipped or covered.
     /// WebKit does not answer until the window itself can be seen.
     pub fn capture_png(
@@ -232,7 +259,22 @@ impl WebHost {
                 has_failed: Cell::new(false),
             },
         );
-        let view = PageView::new(self.mtm, &configuration(&delegate, self.mtm));
+        let (surface_id, on_event) = (surface.id.clone(), Rc::clone(&self.on_event));
+        let view = PageView::new(
+            self.mtm,
+            &configuration(&delegate, self.mtm),
+            PageViewIvars {
+                last_input: Cell::new(None),
+                canvas: Weak::from_retained(&self.parent),
+                exit: Cell::new(PageExit::Other),
+                on_focus: Box::new(move |kind| {
+                    on_event(WebEvent {
+                        surface_id: surface_id.clone(),
+                        kind,
+                    });
+                }),
+            },
+        );
         *delegate.ivars().view.borrow_mut() = Weak::from_retained(&view);
         // SAFETY: the page owns the delegate for as long as the view, and clears both in `close`.
         unsafe {
@@ -311,16 +353,17 @@ impl Page {
     // why: AppKit leaves the keyboard with no owner when the focused view goes away, and winit
     // would then receive no keys at all.
     fn release_focus(&self, parent: &NSView) {
-        let Some(window) = parent.window() else {
-            return;
-        };
-        let holds_focus = window
-            .firstResponder()
-            .and_then(|responder| responder.downcast::<NSView>().ok())
-            .is_some_and(|view| view.isDescendantOf(&self.container));
-        if holds_focus {
+        if let Some(window) = parent.window().filter(|_| self.has_keyboard(parent)) {
             window.makeFirstResponder(Some(parent));
         }
+    }
+
+    fn has_keyboard(&self, parent: &NSView) -> bool {
+        parent
+            .window()
+            .and_then(|window| window.firstResponder())
+            .and_then(|responder| responder.downcast::<NSView>().ok())
+            .is_some_and(|view| view.isDescendantOf(&self.container))
     }
 
     fn close(&self, parent: &NSView) {
@@ -421,10 +464,36 @@ define_class!(
                 None
             }
         }
+
+        // why: WebKit passes on the keys a page did not use. The canvas would take letters for
+        // text typed into its own field, so only Escape and shortcuts leave the page.
+        #[unsafe(method(keyDown:))]
+        fn key_down(&self, event: &NSEvent) {
+            if event.keyCode() == ESCAPE_KEY {
+                self.escape();
+            } else if event.modifierFlags().contains(NSEventModifierFlags::Command) {
+                // SAFETY: forwards the event AppKit supplied.
+                unsafe { msg_send![super(self), keyDown: event] }
+            }
+        }
+
+        // why: WebKit turns an unused Escape into this command instead of passing on the key.
+        #[unsafe(method(cancelOperation:))]
+        fn cancel_operation(&self, _sender: Option<&AnyObject>) {
+            self.escape();
+        }
     }
 );
 
 impl WebContainer {
+    fn escape(&self) {
+        for view in self.subviews() {
+            if let Ok(page) = view.downcast::<PageView>() {
+                page.leave(PageExit::Escape);
+            }
+        }
+    }
+
     fn new(mtm: MainThreadMarker) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(ContainerIvars {
             regions: RefCell::new(Vec::new()),
@@ -493,6 +562,9 @@ impl WebContainer {
 
 struct PageViewIvars {
     last_input: Cell<Option<Instant>>,
+    canvas: Weak<NSView>,
+    exit: Cell<PageExit>,
+    on_focus: Box<dyn Fn(WebEventKind)>,
 }
 
 define_class!(
@@ -526,6 +598,47 @@ define_class!(
             unsafe { msg_send![super(self), keyDown: event] }
         }
 
+        #[unsafe(method(becomeFirstResponder))]
+        fn become_first_responder(&self) -> bool {
+            // SAFETY: plain forwarding.
+            let accepted: bool = unsafe { msg_send![super(self), becomeFirstResponder] };
+            if accepted {
+                self.ivars().exit.set(PageExit::Other);
+                (self.ivars().on_focus)(WebEventKind::Entered);
+            }
+            accepted
+        }
+
+        #[unsafe(method(resignFirstResponder))]
+        fn resign_first_responder(&self) -> bool {
+            // SAFETY: plain forwarding.
+            let accepted: bool = unsafe { msg_send![super(self), resignFirstResponder] };
+            if accepted {
+                let exit = self.ivars().exit.replace(PageExit::Other);
+                (self.ivars().on_focus)(WebEventKind::Left(exit));
+            }
+            accepted
+        }
+
+        // why: the canvas decides where Tab goes. AppKit must not pick a page by itself.
+        #[unsafe(method(canBecomeKeyView))]
+        fn can_become_key_view(&self) -> bool {
+            false
+        }
+
+        // why: WebKit asks for these views when Tab moves past either end of the page.
+        #[unsafe(method_id(nextValidKeyView))]
+        fn next_valid_key_view(&self) -> Option<Retained<NSView>> {
+            self.ivars().exit.set(PageExit::Next);
+            self.ivars().canvas.load()
+        }
+
+        #[unsafe(method_id(previousValidKeyView))]
+        fn previous_valid_key_view(&self) -> Option<Retained<NSView>> {
+            self.ivars().exit.set(PageExit::Previous);
+            self.ivars().canvas.load()
+        }
+
         #[unsafe(method(willOpenMenu:withEvent:))]
         fn will_open_menu(&self, menu: &NSMenu, event: &NSEvent) {
             // SAFETY: forwards the arguments AppKit supplied.
@@ -553,15 +666,26 @@ define_class!(
 );
 
 impl PageView {
-    fn new(mtm: MainThreadMarker, config: &WKWebViewConfiguration) -> Retained<Self> {
-        let this = Self::alloc(mtm).set_ivars(PageViewIvars {
-            last_input: Cell::new(None),
-        });
+    fn new(
+        mtm: MainThreadMarker,
+        config: &WKWebViewConfiguration,
+        ivars: PageViewIvars,
+    ) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(ivars);
         // SAFETY: this is WKWebView's designated initializer.
         unsafe { msg_send![super(this), initWithFrame: NSRect::ZERO, configuration: config] }
     }
 
+    fn leave(&self, exit: PageExit) {
+        self.ivars().exit.set(exit);
+        if let (Some(window), Some(canvas)) = (self.window(), self.ivars().canvas.load()) {
+            window.makeFirstResponder(Some(&canvas));
+        }
+    }
+
     fn note_input(&self) {
+        // why: AppKit may have asked for a neighbouring view without moving there.
+        self.ivars().exit.set(PageExit::Other);
         self.ivars().last_input.set(Some(Instant::now()));
     }
 

@@ -1,11 +1,14 @@
 use ab_glyph::{Font, FontVec, GlyphId, PxScale, ScaleFont};
 use parking_lot::RwLock;
+use crate::faces;
+use crate::rich::RichCache;
 use roger_core::{
-    FontKind, FontWeight, GlyphRasterizer, PositionedGlyph, RasterizedGlyph, Rect, TextAlign,
-    TextMeasurer, TextMetrics, TextStyle,
+    FaceGlyph, FontKind, FontWeight, GlyphRasterizer, PositionedGlyph, RasterizedGlyph, Rect,
+    RichLayout, RichText, TextAlign, TextMeasurer, TextMetrics, TextSpan, TextStyle,
 };
 use std::collections::HashMap;
 use std::fs;
+use std::sync::Arc;
 
 const SANS_CANDIDATES: &[&str] = &[
     "/System/Library/Fonts/SFNS.ttf",
@@ -17,7 +20,7 @@ const MONO_CANDIDATES: &[&str] = &[
     "/System/Library/Fonts/Supplemental/Courier New.ttf",
 ];
 
-const MAX_TEXT_CACHE_ENTRIES: usize = 4096;
+pub(crate) const MAX_TEXT_CACHE_ENTRIES: usize = 4096;
 
 type GlyphCacheKey = (char, FontKind, FontWeight, u16);
 
@@ -54,6 +57,7 @@ pub struct FontEngine {
     cache: RwLock<HashMap<GlyphCacheKey, Option<RasterizedGlyph>>>,
     measure_cache: RwLock<HashMap<MeasureKey, (String, TextMetrics)>>,
     layout_cache: RwLock<HashMap<LayoutKey, (String, Vec<PositionedGlyph>)>>,
+    pub(crate) rich_cache: RwLock<RichCache>,
 }
 
 impl Default for FontEngine {
@@ -72,6 +76,7 @@ impl FontEngine {
             cache: RwLock::new(HashMap::new()),
             measure_cache: RwLock::new(HashMap::new()),
             layout_cache: RwLock::new(HashMap::new()),
+            rich_cache: RwLock::default(),
         }
     }
 
@@ -82,6 +87,7 @@ impl FontEngine {
             cache: RwLock::new(HashMap::new()),
             measure_cache: RwLock::new(HashMap::new()),
             layout_cache: RwLock::new(HashMap::new()),
+            rich_cache: RwLock::default(),
         }
     }
 
@@ -97,6 +103,7 @@ impl FontEngine {
         self.cache.write().clear();
         self.measure_cache.write().clear();
         self.layout_cache.write().clear();
+        self.rich_cache.write().clear();
     }
 
     fn font_for(&self, kind: FontKind) -> Option<&FontVec> {
@@ -104,6 +111,46 @@ impl FontEngine {
             FontKind::Sans => self.sans.as_ref().or(self.mono.as_ref()),
             FontKind::Mono => self.mono.as_ref().or(self.sans.as_ref()),
         }
+    }
+
+    pub(crate) fn primary_has(&self, kind: FontKind, ch: char) -> bool {
+        self.font_for(kind)
+            .is_some_and(|font| font.glyph_id(ch) != GlyphId(0))
+    }
+
+    fn rich_from_plain(text: &str, style: &TextStyle) -> RichText {
+        RichText::new(style, vec![TextSpan::new(text, style)])
+    }
+
+    /// Caret positions before each char and after the last, for text the per-character
+    /// metrics cannot describe. `None` means the text needs no shaping.
+    pub fn shaped_caret_offsets(&self, text: &str, style: &TextStyle) -> Option<Vec<f32>> {
+        if self.is_simple_text(text, style.font) {
+            return None;
+        }
+        let unwrapped = TextStyle {
+            wrap: false,
+            align: TextAlign::Left,
+            ..style.clone()
+        };
+        let layout = self.rich_layout(&Self::rich_from_plain(text, &unwrapped), None);
+        let clusters = &layout.lines[0].clusters;
+        let edge = |byte: usize| {
+            clusters
+                .iter()
+                .find(|c| c.range.contains(&byte))
+                .map(|c| if c.rtl { c.x + c.width } else { c.x })
+        };
+        let end = clusters
+            .iter()
+            .max_by_key(|c| c.range.end)
+            .map_or(0.0, |c| if c.rtl { c.x } else { c.x + c.width });
+        let mut offsets: Vec<f32> = text
+            .char_indices()
+            .map(|(i, _)| edge(i).unwrap_or(end))
+            .collect();
+        offsets.push(end);
+        Some(offsets)
     }
 
     fn css_px_scale(font: &FontVec, px_size: f32) -> PxScale {
@@ -119,7 +166,7 @@ impl FontEngine {
         }
     }
 
-    fn measure_char_step(
+    pub(crate) fn measure_char_step(
         &self,
         ch: char,
         prev: Option<char>,
@@ -333,7 +380,7 @@ impl FontEngine {
         }
     }
 
-    fn vertical_metrics(&self, font_kind: FontKind, px_size: f32) -> (f32, f32) {
+    pub(crate) fn vertical_metrics(&self, font_kind: FontKind, px_size: f32) -> (f32, f32) {
         if let Some(font) = self.font_for(font_kind) {
             let scaled = font.as_scaled(Self::css_px_scale(font, px_size));
             (scaled.ascent(), scaled.descent())
@@ -391,6 +438,7 @@ impl FontEngine {
                 offset_y: bb.min.y,
                 advance,
                 alpha: final_alpha,
+                is_color: false,
             });
         }
 
@@ -405,6 +453,24 @@ impl FontEngine {
     ) -> Vec<PositionedGlyph> {
         let inv_scale = 1.0 / scale;
         let px_size = (style.size * scale).round().clamp(8.0, 256.0) as u16;
+        if !self.is_simple_text(text, style.font) {
+            let rich = Self::rich_from_plain(text, style);
+            let width = (bounds.width > 0.0).then_some(bounds.width);
+            return self
+                .rich_layout(&rich, width)
+                .glyphs
+                .iter()
+                .map(|g| PositionedGlyph {
+                    ch: g.ch,
+                    font: style.font,
+                    weight: style.weight,
+                    px_size,
+                    x: bounds.x + g.x,
+                    y: bounds.y + g.y,
+                    shaped: g.shaped,
+                })
+                .collect();
+        }
         let px_size_f = f32::from(px_size);
         let max_width = if bounds.width > 0.0 {
             Some(bounds.width)
@@ -470,6 +536,7 @@ impl FontEngine {
                             px_size,
                             x: pen_x,
                             y: baseline_y,
+                            shaped: None,
                         });
                     }
                     let extra = if ch.is_whitespace() {
@@ -491,6 +558,7 @@ impl FontEngine {
                             px_size,
                             x: pen_x,
                             y: baseline_y,
+                            shaped: None,
                         });
                     }
                     let step = self.measure_char_step(
@@ -544,9 +612,15 @@ impl TextMeasurer for FontEngine {
             }
         }
 
-        let lines = self.wrap_lines(text, style, effective_max_width, size, 1.0);
-        let line_count = lines.len().max(1);
-        let widest = lines.iter().map(|(_, w)| *w).fold(0.0f32, f32::max);
+        let (widest, line_count) = if self.is_simple_text(text, style.font) {
+            let lines = self.wrap_lines(text, style, effective_max_width, size, 1.0);
+            let widest = lines.iter().map(|(_, w)| *w).fold(0.0f32, f32::max);
+            (widest, lines.len().max(1))
+        } else {
+            let layout =
+                self.rich_layout(&Self::rich_from_plain(text, style), effective_max_width);
+            (layout.width, layout.lines.len())
+        };
         let metrics = TextMetrics {
             width: widest.ceil(),
             height: line_count as f32 * line_h,
@@ -559,6 +633,27 @@ impl TextMeasurer for FontEngine {
         }
         cache.insert(key, (text.to_string(), metrics));
         metrics
+    }
+
+    fn layout_rich(&self, text: &RichText, max_width: Option<f32>) -> Arc<RichLayout> {
+        self.rich_layout(text, max_width)
+    }
+
+    fn caret_offsets(&self, text: &str, style: &TextStyle) -> Vec<f32> {
+        if let Some(offsets) = self.shaped_caret_offsets(text, style) {
+            return offsets;
+        }
+        let size = style.size.clamp(1.0, 256.0);
+        let mut x = 0.0f32;
+        let mut prev: Option<char> = None;
+        let mut offsets = Vec::with_capacity(text.len() + 1);
+        offsets.push(x);
+        for ch in text.chars() {
+            x += self.measure_char_step(ch, prev, style.font, style.weight, size, 1.0);
+            prev = Some(ch);
+            offsets.push(x);
+        }
+        offsets
     }
 }
 
@@ -629,9 +724,28 @@ impl GlyphRasterizer for FontEngine {
         self.cache.write().insert(key, raster.clone());
         raster
     }
+
+    fn rasterize_shaped(
+        &self,
+        glyph: FaceGlyph,
+        weight: FontWeight,
+        px_size: u16,
+    ) -> Option<RasterizedGlyph> {
+        let mut raster = faces::face(glyph.face)?.rasterize(glyph.glyph, px_size.clamp(8, 256))?;
+        if !raster.is_color {
+            let alpha = std::mem::take(&mut raster.alpha);
+            (raster.width, raster.alpha) =
+                embolden_horizontal(raster.width, raster.height, alpha, weight);
+        }
+        Some(raster)
+    }
+
+    fn layout_rich_glyphs(&self, text: &RichText, max_width: f32) -> Arc<RichLayout> {
+        self.rich_layout(text, Some(max_width))
+    }
 }
 
-fn hash_text(text: &str) -> u64 {
+pub(crate) fn hash_text(text: &str) -> u64 {
     let mut hash = 0xcbf2_9ce4_8422_2325u64;
     for &b in text.as_bytes() {
         hash ^= u64::from(b);
@@ -666,6 +780,7 @@ fn shift_glyphs(glyphs: &[PositionedGlyph], dx: f32, dy: f32) -> Vec<PositionedG
             px_size: g.px_size,
             x: g.x + dx,
             y: g.y + dy,
+            shaped: g.shaped,
         })
         .collect()
 }
@@ -753,6 +868,7 @@ fn rasterize_symbol_glyph(ch: char, px_size: u16, weight: FontWeight) -> Option<
         offset_y: -(h as f32 * 0.90),
         advance: s * 0.86,
         alpha: final_alpha,
+        is_color: false,
     })
 }
 
@@ -857,6 +973,7 @@ fn rasterize_fallback_glyph(
         offset_y: -(height as f32),
         advance,
         alpha: final_alpha,
+        is_color: false,
     }
 }
 

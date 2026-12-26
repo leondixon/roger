@@ -17,16 +17,19 @@ use super::{AppUserEvent, GuiLaunchOptions, RogerAppHandler};
 use crate::backend::BackendHandle;
 use crate::hot_loader::HotViewEngine;
 use anyhow::{Context, Result};
-use menu::{context_target, ui_actions, APP_COMMANDS};
+use menu::{can_edit, context_target, edit_command, ui_actions, APP_COMMANDS};
 use roger_core::{
-    AppUpdateStatus, NativeAction, NativeEvent, Point, Rect, TextInputTarget, UiAction, ViewMode,
+    AppUpdateStatus, InputEvent, NativeAction, NativeEvent, Point, Rect, TextInputTarget, UiAction,
+    UiCommand, ViewMode, WebEvent, WebEventKind,
 };
 use roger_gpu::wgpu;
-use roger_shell::clipboard::{read_paste, write_image, Paste};
+use roger_kit::editor::EditCommand;
+use roger_kit::EditState;
+use roger_shell::clipboard::write_image;
 use roger_shell::dialogs::{
     pick_directory, pick_files, pick_save_path, show_message, MessageBox, SaveSuggestion,
 };
-use roger_shell::files::{describe_picked_file, store_pasted_image, BackendFile};
+use roger_shell::files::{describe_picked_file, BackendFile};
 use roger_shell::menu::{
     application_menu, context_menu, show_context_menu, AppMenu, AppMenuOptions, MenuCommand,
     KEYBOARD_SHORTCUTS,
@@ -53,7 +56,7 @@ use std::time::{Duration, Instant};
 use tokio::runtime::Runtime;
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalPosition, LogicalSize};
-use winit::event::{ElementState, MouseButton, WindowEvent};
+use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::window::{Window, WindowId};
 
@@ -80,6 +83,7 @@ pub(super) enum NativeRequest {
     Notify(ChatNotification),
     ToggleQuickEntry,
     HideQuickEntry,
+    ContextMenu,
     SubmitQuickEntry(String),
     SavePrefs,
     Close,
@@ -485,6 +489,7 @@ impl NativeApp {
                 Ok(())
             }
             NativeRequest::ToggleQuickEntry => self.toggle_quick_entry(event_loop),
+            NativeRequest::ContextMenu => self.open_context_menu(id),
             NativeRequest::HideQuickEntry => self.hide_quick_entry(true),
             NativeRequest::SubmitQuickEntry(text) => self.submit_quick_entry(event_loop, &text),
             NativeRequest::SavePrefs => self.save_prefs(id),
@@ -554,17 +559,22 @@ impl NativeApp {
             for action in actions {
                 session.act(action);
             }
+            if command == MenuCommand::NewRequest {
+                session.focus_field("launcher-input");
+            }
             return Ok(());
         }
         let session = self.session(target)?;
+        if let Some(edit) = edit_command(command) {
+            session.edit(edit);
+            return Ok(());
+        }
         match command {
             MenuCommand::Close if session.has_dismissible_overlay() => {
-                session.focus.focused_test_id = None;
+                session.input.ui.focus.focused_test_id = None;
                 session.act(UiAction::CloseOverlay);
             }
             MenuCommand::Close => return self.close(event_loop, target),
-            MenuCommand::Paste => session.paste(false)?,
-            MenuCommand::PasteAndMatchStyle => session.paste(true)?,
             MenuCommand::ActualSize => session.set_zoom(1.0),
             MenuCommand::ZoomIn => session.set_zoom(session.zoom * ZOOM_STEP),
             MenuCommand::ZoomOut => session.set_zoom(session.zoom / ZOOM_STEP),
@@ -587,13 +597,24 @@ impl NativeApp {
         Ok(())
     }
 
+    fn sync_edit_menu(&self) {
+        let Some(menu) = &self.menu else {
+            return;
+        };
+        let state = self
+            .target_window()
+            .and_then(|id| self.sessions.get(&id))
+            .and_then(RogerAppHandler::edit_state);
+        menu.set_enabled(|command| can_edit(command, state));
+    }
+
     fn open_context_menu(&mut self, id: SessionId) -> Result<()> {
         let is_quick = Some(id) == self.quick;
         let proxy = self.proxy.clone();
         let on_close = self.signal(|| NativeAppEvent::ContextMenuClosed);
         let session = self.session(id)?;
-        let at = session.pointer_pos;
-        let target = context_target(session.last_frame.hit_test(at));
+        let at = session.input.pointer();
+        let target = context_target(session.last_frame.hit_test(at), session.edit_state());
         let items = context_menu(&target);
         let Some(window) = session.window().filter(|_| !items.is_empty()) else {
             return Ok(());
@@ -643,18 +664,30 @@ impl NativeApp {
         match event {
             NativeAppEvent::Session(id, event) => {
                 // why: a page or a dialog may still answer after its window was closed.
-                if let Some(session) = self.sessions.get_mut(&id) {
-                    session.tell(event);
+                let Some(session) = self.sessions.get_mut(&id) else {
+                    return Ok(());
+                };
+                match event {
+                    NativeEvent::Web(
+                        event @ WebEvent {
+                            kind: WebEventKind::Entered | WebEventKind::Left(_),
+                            ..
+                        },
+                    ) => session.page_focus_changed(event),
+                    event => session.tell(event),
                 }
             }
             NativeAppEvent::Menu(command) => self.menu_command(event_loop, command)?,
             NativeAppEvent::ContextMenu(id, command, link) => match (command, link) {
                 (MenuCommand::OpenLink, Some(link)) => open_external(&link)?,
                 (MenuCommand::CopyLink, Some(link)) => {
-                    self.session(id)?.clipboard.set_text(&link)?;
+                    self.session(id)?.input.copy_text(&link)?;
                 }
-                (MenuCommand::Paste, _) => self.session(id)?.paste(false)?,
-                _ => {}
+                _ => {
+                    if let Some(edit) = edit_command(command) {
+                        self.session(id)?.edit(edit);
+                    }
+                }
             },
             NativeAppEvent::ContextMenuClosed => self.quick_visibility.set_menu_open(false),
             NativeAppEvent::ToggleQuickEntry => self.toggle_quick_entry(event_loop)?,
@@ -761,6 +794,14 @@ impl ApplicationHandler<AppUserEvent> for NativeApp {
                 }
             }
             AppUserEvent::Native(event) => self.native_event(event_loop, event),
+            AppUserEvent::Accessibility(event) => {
+                let session = self
+                    .session_of(event.window_id)
+                    .and_then(|id| self.sessions.get_mut(&id));
+                if let Some(session) = session {
+                    session.user_event(event_loop, AppUserEvent::Accessibility(event));
+                }
+            }
         }
         self.settle(event_loop);
     }
@@ -793,16 +834,6 @@ impl ApplicationHandler<AppUserEvent> for NativeApp {
             WindowEvent::Moved(_) | WindowEvent::Resized(_) if self.main == Some(id) => {
                 self.save_window_at = Some(Instant::now() + SAVE_WINDOW_DELAY);
             }
-            WindowEvent::DroppedFile(path) => {
-                if let Some(session) = self.sessions.get_mut(&id) {
-                    session.tell_picked(std::slice::from_ref(path));
-                }
-            }
-            WindowEvent::MouseInput {
-                state: ElementState::Pressed,
-                button: MouseButton::Right,
-                ..
-            } => result = self.open_context_menu(id),
             _ => {}
         }
         self.report(id, result);
@@ -841,6 +872,7 @@ impl ApplicationHandler<AppUserEvent> for NativeApp {
         }
         event_loop.set_control_flow(next);
         self.settle(event_loop);
+        self.sync_edit_menu();
     }
 
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {

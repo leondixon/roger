@@ -4,12 +4,14 @@ use roger_core::{
     InspectorTab, PermissionTier, OrbitBotInput, OrbitPose, OrbitSceneParams, OrbitSign, PerfDisplayStyle,
     PixelSpriteKind, Rect, ResolvedTokens, Role, SettingsSection, SetupStep, Shadow, Size,
     TextAlign, TextInputTarget, TextStyle, ThemeMode, ThreadsDockView, ToastVariant, UiAction,
+    UiCommand,
 };
 use roger_kit::{
-    autonomy_toggle, badge, button_with_kbd, divider, flat_radio_option, hstack, kbd_chip, label,
-    markdown_view, paragraph, send_button, spacer, text_input, ButtonVariant, Tone,
+    autonomy_toggle, badge, button_with_kbd, composer_spans, divider, flat_radio_option, hstack,
+    kbd_chip, label, paragraph, rich::MarkdownView, send_button, spacer, text_field, tooltip_layer,
+    ButtonVariant, FieldProps, Interaction, Tone,
 };
-use roger_layout::{AbsoluteInset, Align, Dim, Element, Justify, LayoutStyle};
+use roger_layout::{AbsoluteInset, Align, Dim, Element, Justify, LayerSpec, LayoutStyle};
 use roger_protocol::{
     OrchDecision, OrchTask, OrchTaskStatus, NO_REPO_PROJECT_ID,
 };
@@ -21,6 +23,7 @@ pub struct RenderCtx<'a> {
     pub tokens: &'a ResolvedTokens,
     pub viewport: Size,
     pub time_sec: f32,
+    pub ui: &'a Interaction,
     pub focused_test_id: Option<&'a str>,
     pub hovered_test_id: Option<&'a str>,
     pub hot_reload_generation: u64,
@@ -65,22 +68,17 @@ pub fn build_main_view(ctx: &RenderCtx<'_>) -> Element {
         ));
     }
 
-    if ctx.state.settings_open {
-        root = root.child(crate::settings_modal::build_settings_modal(
-            ctx.state,
-            tokens,
-            ctx.hovered_test_id,
-            ctx.focused_test_id,
-        ));
-    }
+    root = root.children(crate::settings_modal::build_settings_modal(ctx));
 
     if let Some(toast) = ctx.state.status_toast.as_deref().filter(|s| !s.is_empty()) {
         let toast_layer = Element::row(Role::Region)
             .with_style(
                 LayoutStyle::row()
-                    .pos_absolute(AbsoluteInset::new(Some(52.0), Some(0.0), None, Some(0.0)))
+                    .padding(Edges::new(52.0, 0.0, 0.0, 0.0))
+                    .align(Align::Start)
                     .justify(Justify::Center),
             )
+            .with_layer(LayerSpec::overlay())
             .child(build_status_toast(
                 toast,
                 ctx.state.status_toast_variant,
@@ -89,7 +87,7 @@ pub fn build_main_view(ctx: &RenderCtx<'_>) -> Element {
         root = root.child(toast_layer);
     }
 
-    root
+    root.children(tooltip_layer(ctx.ui, tokens))
 }
 
 fn build_titlebar(ctx: &RenderCtx<'_>) -> Element {
@@ -2352,7 +2350,7 @@ fn build_plan_step_doc(ctx: &RenderCtx<'_>, card: &DeckCard) -> Element {
         body = body.child(
             Element::column(Role::Region)
                 .with_style(LayoutStyle::column().w_full().shrink(1.0).min_h(0.0).clip())
-                .child(markdown_view(md, tokens)),
+                .child(MarkdownView::new("plan-spec").view(md, tokens)),
         );
     }
 
@@ -2761,6 +2759,7 @@ fn build_decision_card(
     if ctx.state.decision_discuss_open {
         return base.child(crate::overlays::build_decision_discuss_pane(
             ctx.state,
+            ctx.ui,
             question_text,
             tokens,
             ctx.hovered_test_id,
@@ -2846,13 +2845,13 @@ fn build_decision_card(
         .map(|d| d.summary.as_str())
         .filter(|s| !s.is_empty())
         .unwrap_or(card.summary.as_str());
-    for line in summary_src.lines().filter(|l| !l.trim().is_empty()) {
-        top_body = top_body.child(paragraph(
-            clean_inline_markdown(line),
-            13.5,
-            tokens.text_primary,
-            1.45,
-        ));
+    if !summary_src.trim().is_empty() {
+        let summary = MarkdownView {
+            size: 13.5,
+            line_height: 1.45,
+            ..MarkdownView::new("decision-summary")
+        };
+        top_body = top_body.child(summary.view(summary_src, tokens));
     }
 
     let radio_list = decision.map_or_else(
@@ -5924,6 +5923,7 @@ fn build_launcher_bar(ctx: &RenderCtx<'_>) -> Element {
     let mut attach_btn = Element::row(Role::Button)
         .with_test_id("launcher-attach")
         .with_label("Attach")
+        .with_tooltip("Attach files")
         .with_style(
             LayoutStyle::row()
                 .w(28.0)
@@ -5951,25 +5951,34 @@ fn build_launcher_bar(ctx: &RenderCtx<'_>) -> Element {
         attach_btn = attach_btn.with_background(tokens.bg_surface_hover);
     }
 
-    let input = text_input(
-        "launcher-input",
-        &ctx.state.composer_text,
-        "Ask for something to be done...",
-        composer_focused,
-        tokens,
-    )
-    .with_action(UiAction::FocusInput(TextInputTarget::Launcher))
-    .with_style(
-        LayoutStyle::row()
-            .grow(1.0)
-            .min_w(0.0)
-            .min_h(28.0)
-            .px(4.0)
-            .py(2.0)
-            .gap(2.0)
-            .align(Align::Center)
-            .clip(),
-    );
+    let input = Element::column(Role::Region)
+        .with_style(
+            LayoutStyle::column()
+                .grow(1.0)
+                .min_w(0.0)
+                .min_h(30.0)
+                .px(4.0)
+                .py(4.0)
+                .justify(Justify::Center),
+        )
+        .child(
+            text_field(
+                ctx.ui,
+                "launcher-input",
+                FieldProps {
+                    value: Some(&ctx.state.composer_text),
+                    placeholder: "Ask for something to be done...",
+                    lines: 1..=8,
+                    on_submit: Some(UiAction::SubmitComposer),
+                    spans: composer_spans(&ctx.state.composer_text, tokens),
+                    catch_all: ctx.state.active_input == TextInputTarget::Launcher,
+                    ..FieldProps::default()
+                },
+                tokens,
+            )
+            .with_action(UiAction::FocusInput(TextInputTarget::Launcher))
+            .with_style(LayoutStyle::default().w_full()),
+        );
 
     let auto_active = ctx.state.autonomous_mode;
     let auto_hovered = ctx.is_hovered("autonomous-toggle");
@@ -6092,16 +6101,20 @@ fn build_launcher_bar(ctx: &RenderCtx<'_>) -> Element {
             LayoutStyle::row()
                 .pos_absolute(AbsoluteInset::bl(14.0, pill_left))
                 .w(pill_w)
-                .h(46.0)
+                .min_h(46.0)
                 .padding(Edges::new(7.0, 8.0, 7.0, 10.0))
-                .align(Align::Center)
+                .align(Align::End)
                 .gap(6.0)
                 .shrink(0.0),
         )
+        .with_action(UiAction::Ui(UiCommand::Focus {
+            id: "launcher-input".into(),
+        }))
+        .accepts_files()
         .with_background(tokens.bg_composer)
         .with_border(Border::new(
             1.0,
-            if composer_focused {
+            if composer_focused || ctx.ui.drag.is_over("launcher-pill") {
                 tokens.accent_border
             } else {
                 tokens.border_medium

@@ -1,6 +1,6 @@
 use crate::logic::threads::thread_context::{build_reply_card_followup_prompt, PendingReplyTurn};
 use crate::{AppState, BackendEffect};
-use roger_core::{ComposerAction, UiAction};
+use roger_core::{ComposerAction, NativeAction, UiAction};
 use roger_protocol::{
     AttachedContextItem, Attachment, ChatCommand, LoopMode, OrchLoopConfig, SendChatMessageBody,
     StreamCommand, StreamTarget,
@@ -71,6 +71,7 @@ pub struct ComposerState {
     pub(crate) turns: Vec<PendingReplyTurn>,
     /// One line on what Roger last did, shown by the launcher.
     pub echo: Option<String>,
+    pub(crate) picking: Option<String>,
     last_id: u64,
 }
 
@@ -78,6 +79,10 @@ impl AppState {
     pub(crate) fn apply_composer(&mut self, action: ComposerAction) -> Option<BackendEffect> {
         match action {
             ComposerAction::AddFiles { draft, paths } => self.attach_files(draft, paths),
+            ComposerAction::PickFiles { draft } => {
+                self.features.composer.picking = Some(draft);
+                return Some(BackendEffect::Native(NativeAction::PickFiles));
+            }
             ComposerAction::RemoveAttachment { draft, key } => {
                 let extras = self.features.composer.extras.get_mut(&draft)?;
                 let index = extras.attachments.iter().position(|a| a.key == key)?;
@@ -127,11 +132,12 @@ impl AppState {
         None
     }
 
-    fn attach_files(&mut self, draft: String, paths: Vec<PathBuf>) {
+    pub(crate) fn attach_files(&mut self, draft: String, paths: Vec<PathBuf>) {
         if self.block_if_read_only("attaching files") {
             return;
         }
-        if !self.connection.is_live() {
+        let is_demo = self.connection.is_demo();
+        if !is_demo && !self.connection.is_live() {
             self.set_info_toast("Connect to Roger to attach files");
             return;
         }
@@ -144,9 +150,20 @@ impl AppState {
             let extras = self.features.composer.extras.entry(draft.clone());
             extras.or_default().attachments.push(PendingAttachment {
                 key: key.clone(),
+                state: if is_demo {
+                    UploadState::Ready(Attachment {
+                        id: key.clone(),
+                        original_name: name.clone(),
+                        ..Default::default()
+                    })
+                } else {
+                    UploadState::Uploading
+                },
                 name,
-                state: UploadState::Uploading,
             });
+            if is_demo {
+                continue;
+            }
             self.pending_effects.push(BackendEffect::Upload {
                 draft: draft.clone(),
                 key,

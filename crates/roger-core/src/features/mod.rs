@@ -5,6 +5,7 @@ mod chats;
 mod composer;
 mod diff;
 mod dock;
+mod documents;
 mod guide;
 mod inspector;
 mod linear;
@@ -20,6 +21,7 @@ pub use chats::ChatsAction;
 pub use composer::ComposerAction;
 pub use diff::DiffAction;
 pub use dock::DockAction;
+pub use documents::DocumentsAction;
 pub use guide::GuideAction;
 pub use inspector::InspectorAction;
 pub use linear::{LinearAction, LinearFacet};
@@ -48,13 +50,14 @@ pub enum FeatureAction {
     Slack(SlackAction),
     Settings(SettingsAction),
     Setup(SetupAction),
+    Documents(DocumentsAction),
 }
 
 macro_rules! feature_actions {
     ($($variant:ident($action:ident)),+ $(,)?) => {
         $(impl From<$action> for crate::UiAction {
             fn from(action: $action) -> Self {
-                Self::Feature(FeatureAction::$variant(action))
+                Self::Feature(Box::new(FeatureAction::$variant(action)))
             }
         })+
     };
@@ -75,4 +78,5 @@ feature_actions! {
     Slack(SlackAction),
     Settings(SettingsAction),
     Setup(SetupAction),
+    Documents(DocumentsAction),
 }

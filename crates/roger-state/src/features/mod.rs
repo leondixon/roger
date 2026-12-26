@@ -8,6 +8,7 @@ pub mod chats;
 pub mod composer;
 pub mod diff;
 pub mod dock;
+pub mod documents;
 pub mod guide;
 pub mod inspector;
 pub mod linear;
@@ -39,6 +40,7 @@ pub struct FeatureState {
     pub slack: slack::SlackState,
     pub settings: settings::SettingsState,
     pub setup: setup::SetupState,
+    pub documents: documents::DocumentsState,
 }
 
 impl FeatureState {
@@ -83,6 +85,7 @@ impl AppState {
             FeatureAction::Slack(action) => self.apply_slack(action),
             FeatureAction::Settings(action) => self.apply_settings(action),
             FeatureAction::Setup(action) => self.apply_setup(action),
+            FeatureAction::Documents(action) => self.apply_documents(action),
         }
     }
 }

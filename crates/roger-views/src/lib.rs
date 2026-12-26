@@ -14,9 +14,11 @@ use roger_core::{
     AccentName, FrameOutput, HotViewRenderRequest, HotViewRenderResponse, ResolvedTokens, Size,
     TextMeasurer, ThemeMode, ViewMode,
 };
+use roger_kit::Interaction;
 use roger_layout::compute_frame;
 use roger_state::AppState;
 use roger_tokens::TokenBundle;
+use std::convert::Infallible;
 
 pub fn resolve_embedded_tokens(theme: ThemeMode, accent: AccentName) -> ResolvedTokens {
     TokenBundle::embedded().resolve(theme, accent, 1)
@@ -34,13 +36,49 @@ pub fn render_view(
     hot_reload_generation: u64,
     measurer: &dyn TextMeasurer,
 ) -> FrameOutput {
+    let mut ui = Interaction::with_focus(focused_test_id, hovered_test_id);
+    let settled = ui.settle(tokens, |ui| {
+        Ok::<_, Infallible>(render_view_with(
+            state,
+            tokens,
+            viewport,
+            mode,
+            time_sec,
+            ui,
+            hot_reload_generation,
+            measurer,
+        ))
+    });
+    match settled {
+        Ok(frame) => frame,
+        Err(never) => match never {},
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn render_view_with(
+    state: &AppState,
+    tokens: &ResolvedTokens,
+    viewport: Size,
+    mode: ViewMode,
+    time_sec: f32,
+    ui: &Interaction,
+    hot_reload_generation: u64,
+    measurer: &dyn TextMeasurer,
+) -> FrameOutput {
     let ctx = RenderCtx {
         state,
         tokens,
         viewport,
         time_sec,
-        focused_test_id,
-        hovered_test_id,
+        ui,
+        // why: these views mark focus with a border of their own, which the ring would double.
+        focused_test_id: ui
+            .focus
+            .focused_test_id
+            .as_deref()
+            .filter(|_| !ui.shows_ring()),
+        hovered_test_id: ui.focus.hovered_test_id.as_deref(),
         hot_reload_generation,
     };
 
@@ -57,17 +95,31 @@ pub fn render_request(
     measurer: &dyn TextMeasurer,
 ) -> Result<HotViewRenderResponse, String> {
     let state: AppState = serde_json::from_str(&req.snapshot_json).map_err(|e| e.to_string())?;
-    let frame = render_view(
-        &state,
-        &req.tokens,
-        req.viewport,
-        req.mode,
-        req.time_sec,
-        req.focused_test_id.as_deref(),
-        req.hovered_test_id.as_deref(),
-        req.hot_reload_generation,
-        measurer,
-    );
+    let frame = if req.interaction_json.is_empty() {
+        render_view(
+            &state,
+            &req.tokens,
+            req.viewport,
+            req.mode,
+            req.time_sec,
+            req.focused_test_id.as_deref(),
+            req.hovered_test_id.as_deref(),
+            req.hot_reload_generation,
+            measurer,
+        )
+    } else {
+        let ui = serde_json::from_str(&req.interaction_json).map_err(|e| e.to_string())?;
+        render_view_with(
+            &state,
+            &req.tokens,
+            req.viewport,
+            req.mode,
+            req.time_sec,
+            &ui,
+            req.hot_reload_generation,
+            measurer,
+        )
+    };
     Ok(HotViewRenderResponse { frame })
 }
 
@@ -474,6 +526,7 @@ mod tests {
             focused_test_id: Some("launcher-input".to_string()),
             hovered_test_id: None,
             hot_reload_generation: 7,
+            interaction_json: String::new(),
         };
         let req_bytes = serde_json::to_vec(&req).unwrap();
 
@@ -637,7 +690,7 @@ mod tests {
     }
 
     #[test]
-    fn renders_side_chat_model_picker_archived_popover_and_jump_pill() {
+    fn renders_side_chat_model_picker_and_archived_popover() {
         let mut state = AppState::demo();
         state.apply_action(UiAction::SetCanvasMode(CanvasMode::Cards));
         state.apply_action(UiAction::SelectDeckIndex(0));
@@ -661,7 +714,6 @@ mod tests {
         state.active_standalone_chat_id = Some("sc_open".to_string());
         state.archived_chats_popover_open = true;
         state.side_chat_model_picker_open = true;
-        state.chat_scroll.show_jump_pill = true;
 
         let tokens = resolve_embedded_tokens(ThemeMode::Dark, AccentName::Indigo);
         let engine = FontEngine::new();
@@ -684,7 +736,6 @@ mod tests {
         assert!(frame.ui_tree.find_by_test_id("side-chat-archived-btn").is_some());
         assert!(frame.ui_tree.find_by_test_id("side-chat-archive-btn").is_some());
         assert!(frame.ui_tree.find_by_test_id("archived-chats-popover").is_some());
-        assert!(frame.ui_tree.find_by_test_id("chat-jump-to-bottom").is_some());
 
         let trigger = frame
             .ui_tree

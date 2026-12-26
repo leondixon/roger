@@ -21,6 +21,8 @@ pub enum ShellAction {
         index: usize,
     },
     CloseLightbox,
+    /// Empties a field that `AppState::field_text` keeps.
+    ClearField(String),
     /// Opens what a system notification for this chat was about.
     OpenChatTarget(String),
     Reload,

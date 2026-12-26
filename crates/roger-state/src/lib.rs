@@ -9,6 +9,7 @@ pub mod demo;
 mod effect;
 mod events;
 pub mod features;
+pub mod fields;
 mod followups;
 pub mod logic;
 pub mod native;

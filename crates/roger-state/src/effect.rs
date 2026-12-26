@@ -1,4 +1,4 @@
-use roger_core::NativeAction;
+use roger_core::{NativeAction, UiCommand};
 use roger_protocol::{ApiCommand, ClientWsMessage, StreamCommand, StreamTarget};
 use std::path::PathBuf;
 
@@ -25,6 +25,8 @@ pub enum BackendEffect {
     ReloadDevBackend,
     ToggleQuickEntry,
     Native(NativeAction),
+    /// A command for the toolkit, such as scrolling to an element.
+    Ui(UiCommand),
 }
 
 impl BackendEffect {
@@ -40,7 +42,8 @@ impl BackendEffect {
             | Self::ReloadViews
             | Self::ReloadDevBackend
             | Self::ToggleQuickEntry
-            | Self::Native(_) => false,
+            | Self::Native(_)
+            | Self::Ui(_) => false,
         }
     }
 }

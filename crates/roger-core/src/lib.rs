@@ -1,9 +1,23 @@
+pub mod content;
+pub mod document;
+pub mod interaction;
 pub mod features;
 pub mod native;
 pub mod orbit;
 pub mod web;
 
 pub use features::*;
+pub use content::{
+    BlockBreak, FaceGlyph, ObjectFit, PathSegment, RichCluster, RichGlyph, RichLayout, RichLine,
+    RichText, Selectable, SpanBox, SpanChip, Stroke, TextSpan, Transform, VectorPath,
+};
+pub use document::{MdEvent, MdViewState};
+pub use interaction::{
+    Anchor, AnchorTo, DragEvent, DragPhase, Ease, EditorLine, EditorRegion, EscapeStop, FocusGroup,
+    FocusStop, FrameInteraction, GestureRegion, Gestures, ImeEvent, LayerKind, LayerRegion,
+    MotionTarget, NodeSpan, PointerButton, RowWindow, ScrollAxis, ScrollRegion, SubmitKey,
+    EditorSpan, UiCommand,
+};
 pub use native::{
     AppUpdateState, AppUpdateStatus, NativeAction, NativeEvent, PerfProcessUsage, PerfSample,
     PickedFile, QuickEntryStatus,
@@ -14,13 +28,14 @@ pub use orbit::{
     OrbitStageGeom, BOT_PIXEL, FIRST_ANGLE, INNER_RING, ORBIT_EDGE, ORBIT_TILT, PLANET_NAMES,
     PLANET_PIXEL, PLANET_RADII, PLANET_RINGED, PLANET_TOP_GEAR, ROGER_PIXEL,
 };
-pub use web::{occluders_after, WebAuth, WebContent, WebEvent, WebEventKind, WebSurface};
+pub use web::{occluders_after, PageExit, WebAuth, WebContent, WebEvent, WebEventKind, WebSurface};
 
 use roger_protocol::{ApiCommand, StreamCommand, StreamTarget};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::sync::Arc;
 
-pub const HOT_VIEW_ABI_VERSION: u32 = 1;
+pub const HOT_VIEW_ABI_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
 pub struct Point {
@@ -365,6 +380,38 @@ pub struct TextMetrics {
 
 pub trait TextMeasurer: Send + Sync {
     fn measure(&self, text: &str, style: &TextStyle, max_width: Option<f32>) -> TextMetrics;
+
+    fn layout_rich(&self, text: &RichText, max_width: Option<f32>) -> Arc<RichLayout> {
+        let style = TextStyle {
+            size: text.size,
+            weight: text.weight,
+            line_height: text.line_height,
+            wrap: text.wrap,
+            ..TextStyle::default()
+        };
+        let metrics = self.measure(&text.plain_text(), &style, max_width);
+        Arc::new(RichLayout {
+            width: metrics.width,
+            height: metrics.height,
+            line_height: text.line_height_px(),
+            ..RichLayout::default()
+        })
+    }
+
+    /// The x position before each char of an unwrapped run, then the end of the run.
+    /// Not sorted for right-to-left text.
+    fn caret_offsets(&self, text: &str, style: &TextStyle) -> Vec<f32> {
+        let mut x = 0.0;
+        let mut offsets = Vec::with_capacity(text.len() + 1);
+        offsets.push(x);
+        for ch in text.chars() {
+            x += self
+                .measure(ch.encode_utf8(&mut [0; 4]), style, None)
+                .width;
+            offsets.push(x);
+        }
+        offsets
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -437,6 +484,7 @@ pub struct PositionedGlyph {
     pub px_size: u16,
     pub x: f32,
     pub y: f32,
+    pub shaped: Option<FaceGlyph>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -447,6 +495,8 @@ pub struct RasterizedGlyph {
     pub offset_y: f32,
     pub advance: f32,
     pub alpha: Vec<u8>,
+    /// `alpha` holds straight RGBA rather than coverage.
+    pub is_color: bool,
 }
 
 pub trait GlyphRasterizer: Send + Sync {
@@ -464,6 +514,19 @@ pub trait GlyphRasterizer: Send + Sync {
         weight: FontWeight,
         px_size: u16,
     ) -> Option<RasterizedGlyph>;
+
+    fn rasterize_shaped(
+        &self,
+        _glyph: FaceGlyph,
+        _weight: FontWeight,
+        _px_size: u16,
+    ) -> Option<RasterizedGlyph> {
+        None
+    }
+
+    fn layout_rich_glyphs(&self, _text: &RichText, _max_width: f32) -> Arc<RichLayout> {
+        Arc::default()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -683,6 +746,25 @@ pub enum PaintCommand {
         bounds: Rect,
     },
     PopClip,
+    RichText {
+        bounds: Rect,
+        text: Arc<RichText>,
+        select: Option<Arc<Selectable>>,
+    },
+    /// `source` is an opaque key; only the renderer's image resolver may turn it into bytes.
+    Image {
+        bounds: Rect,
+        source: String,
+        fit: ObjectFit,
+        radii: CornerRadii,
+    },
+    Path {
+        path: Arc<VectorPath>,
+        fill: Option<Color>,
+        stroke: Option<Stroke>,
+    },
+    PushTransform(Transform),
+    PopTransform,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -719,6 +801,10 @@ pub enum Role {
     Separator,
     CodeBlock,
     Alert,
+    Menu,
+    MenuItem,
+    Tooltip,
+    WebPage,
 }
 
 impl Role {
@@ -742,6 +828,10 @@ impl Role {
             Self::Separator => "separator",
             Self::CodeBlock => "codeblock",
             Self::Alert => "alert",
+            Self::Menu => "menu",
+            Self::MenuItem => "menuitem",
+            Self::Tooltip => "tooltip",
+            Self::WebPage => "webpage",
         }
     }
 }
@@ -1071,13 +1161,27 @@ pub enum UiAction {
         delta_y: i32,
     },
     JumpChatToBottom,
+    InputChanged {
+        id: String,
+        text: String,
+    },
+    Ui(UiCommand),
+    Drag(DragEvent),
+    Drop {
+        target: String,
+        payload: String,
+    },
+    DropFiles {
+        target: String,
+        paths: Vec<String>,
+    },
     Native(NativeAction),
     /// Runs any backend operation. The state keeps its result and reports a failure.
     Run(Box<ApiCommand>),
     /// Sends a message whose reply streams back.
     Stream(Box<StreamCommand>),
     StopStream(StreamTarget),
-    Feature(FeatureAction),
+    Feature(Box<FeatureAction>),
     Custom(String),
 }
 
@@ -1102,6 +1206,8 @@ pub struct FrameOutput {
     pub paint_list: PaintList,
     pub ui_tree: UiTree,
     pub hit_regions: Vec<HitRegion>,
+    #[serde(default)]
+    pub interaction: FrameInteraction,
     #[serde(default)]
     pub web_surfaces: Vec<WebSurface>,
 }
@@ -1144,17 +1250,53 @@ pub enum KeyCode {
     Down,
     Home,
     End,
+    PageUp,
+    PageDown,
     Char(char),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum InputEvent {
     PointerMove(Point),
-    PointerDown(Point),
-    PointerUp(Point),
-    Scroll { delta_x: f32, delta_y: f32 },
+    PointerDown {
+        point: Point,
+        button: PointerButton,
+        modifiers: Modifiers,
+    },
+    PointerUp {
+        point: Point,
+        button: PointerButton,
+    },
+    PointerLeave,
+    Scroll {
+        delta_x: f32,
+        delta_y: f32,
+        /// Trackpads report exact pixels and their own momentum; wheel notches get smoothed.
+        precise: bool,
+    },
     TextInput(String),
-    KeyDown { key: KeyCode, modifiers: Modifiers },
+    KeyDown {
+        key: KeyCode,
+        modifiers: Modifiers,
+    },
+    Ime(ImeEvent),
+    FilesHover {
+        point: Point,
+    },
+    FilesDrop {
+        point: Point,
+        paths: Vec<String>,
+    },
+    FilesLeave,
+    /// The keyboard moved into a web page, by a click or because its element got focus.
+    PageEntered {
+        surface_id: String,
+    },
+    PageLeft {
+        surface_id: String,
+        exit: PageExit,
+    },
+    WindowFocus(bool),
     Resize(Size),
 }
 
@@ -1245,6 +1387,8 @@ pub struct HotViewRenderRequest {
     pub focused_test_id: Option<String>,
     pub hovered_test_id: Option<String>,
     pub hot_reload_generation: u64,
+    #[serde(default)]
+    pub interaction_json: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]

@@ -28,6 +28,10 @@ pub enum NativeAction {
     InstallUpdate,
     /// Turns a [`PerfSample`] every second on or off.
     WatchPerf(bool),
+    /// Gives the keyboard to a page. A focused page element asks for this by itself.
+    EnterPage {
+        surface_id: String,
+    },
     /// Delivers `json` to the page as a `message` event.
     PostWebMessage {
         surface_id: String,

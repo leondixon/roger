@@ -31,7 +31,7 @@ impl AppState {
             }
             UiAction::Stream(command) => self.start_stream(*command),
             UiAction::StopStream(target) => self.stop_stream(target),
-            UiAction::Feature(action) => self.apply_feature(action),
+            UiAction::Feature(action) => self.apply_feature(*action),
             UiAction::FocusComposer => {
                 self.active_input = TextInputTarget::Launcher;
                 None
@@ -954,6 +954,13 @@ impl AppState {
                 self.chat_scroll.pin(true);
                 None
             }
+            UiAction::InputChanged { id, text } => self.apply_input(&id, text),
+            UiAction::DropFiles { target, paths } => {
+                self.drop_files(&target, paths);
+                None
+            }
+            // why: the toolkit runs these itself, and no part of the app moves things by dragging.
+            UiAction::Ui(_) | UiAction::Drag(_) | UiAction::Drop { .. } => None,
             UiAction::Native(action) => Some(BackendEffect::Native(action)),
             UiAction::Custom(message) => {
                 self.set_info_toast(message);

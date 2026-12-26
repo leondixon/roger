@@ -128,7 +128,7 @@ impl AppState {
 
     // --- Starting and stopping ---
 
-    pub(crate) fn start_stream(&mut self, command: StreamCommand) -> Option<BackendEffect> {
+    pub(crate) fn start_stream(&mut self, mut command: StreamCommand) -> Option<BackendEffect> {
         if self.block_if_read_only("sending the message") {
             return None;
         }
@@ -140,6 +140,14 @@ impl AppState {
         if self.features.chats.live_reply(&target).is_some() {
             self.set_warning_toast("Wait for the reply to finish, or stop it first");
             return None;
+        }
+        if !matches!(target, StreamTarget::Orchestrator { .. }) {
+            if let Some(blocker) = self.attachments_blocker(&target.key()) {
+                self.set_warning_toast(blocker);
+                return None;
+            }
+            command.attach(self.ready_attachments(&target.key()));
+            self.features.composer.extras.remove(&target.key());
         }
         self.features.chats.drafts.remove(&target.key());
         let reply = LiveReply {

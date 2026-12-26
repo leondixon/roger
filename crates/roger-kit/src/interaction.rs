@@ -1,0 +1,1535 @@
+//! Turns input events into [`UiAction`]s and keeps everything that outlives a frame.
+//!
+//! [`Interaction`] is the only persistent interaction state. Views read it (`ctx.ui`) and never
+//! change it; they return elements and `UiAction::Ui(UiCommand)`s. The host, which is either the
+//! window or the test harness, runs this loop:
+//!
+//! ```ignore
+//! let response = ui.handle(event, &mut Host { frame: &frame, measurer, clipboard, now });
+//! for action in response.actions { state.apply_action(action); }
+//! // Before painting:
+//! ui.advance(now_secs);
+//! let frame = ui.settle(tokens, |ui| render(&state, ui));
+//! ```
+
+use crate::dnd::{DragState, Dragging, DRAG_THRESHOLD};
+use crate::editor::{command_for_key, EditCommand, EditorState, Editors, Geometry};
+use crate::focus;
+use crate::motion::Motions;
+use crate::popover::{Popovers, TOOLTIP_DELAY};
+use crate::scroll::Scrolls;
+use roger_core::{
+    Anchor, AnchorTo, CursorKind, DragEvent, DragPhase, EditorRegion, FocusState, FocusStop, FrameOutput,
+    HitRegion, ImeEvent, InputEvent, KeyCode, LayerKind, Modifiers, NativeAction, NodeId, PageExit, PaintCommand, Point,
+    PointerButton, ResolvedTokens, Role, TextMeasurer, UiAction, UiCommand,
+};
+use serde::{Deserialize, Serialize};
+use std::ops::Range;
+
+const DOUBLE_CLICK_SECS: f64 = 0.5;
+const DOUBLE_CLICK_DISTANCE: f32 = 5.0;
+const BLINK_SECS: f64 = 0.53;
+/// A pause this long starts a new wheel gesture, which may pick another container.
+const WHEEL_LATCH_SECS: f64 = 0.15;
+/// Layout can reveal something that needs another layout; it settles in two or three.
+const MAX_PASSES: usize = 5;
+
+pub trait Clipboard {
+    fn read_text(&mut self) -> Option<String>;
+    /// Paths of copied files, or of a copied picture stored as a file. Asked for only when the
+    /// focused element accepts files, and then preferred over text.
+    fn read_files(&mut self) -> Vec<String>;
+    fn write_text(&mut self, text: &str);
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct MemoryClipboard {
+    pub text: Option<String>,
+    pub files: Vec<String>,
+}
+
+impl Clipboard for MemoryClipboard {
+    fn read_text(&mut self) -> Option<String> {
+        self.text.clone()
+    }
+
+    fn read_files(&mut self) -> Vec<String> {
+        self.files.clone()
+    }
+
+    fn write_text(&mut self, text: &str) {
+        *self = Self {
+            text: Some(text.to_string()),
+            files: Vec::new(),
+        };
+    }
+}
+
+pub struct Host<'a> {
+    pub frame: &'a FrameOutput,
+    pub measurer: &'a dyn TextMeasurer,
+    pub clipboard: &'a mut dyn Clipboard,
+    pub now: f64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Response {
+    pub actions: Vec<UiAction>,
+    /// The event was used and the frame needs redrawing. When false the application may use it.
+    pub handled: bool,
+    pub hover_changed: bool,
+}
+
+/// What an Edit menu can do with the focused text field.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct EditState {
+    pub can_undo: bool,
+    pub can_redo: bool,
+    pub has_selection: bool,
+    pub has_text: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+enum Capture {
+    Press {
+        id: Option<String>,
+        action: Option<UiAction>,
+        origin: Point,
+        drag: Option<(String, String)>,
+        double: Option<UiAction>,
+    },
+    Drag,
+    Select {
+        editor: String,
+        clicks: u32,
+        origin: Range<usize>,
+    },
+    Thumb {
+        scroll: String,
+        vertical: bool,
+        grab: f32,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+struct Click {
+    at: f64,
+    point: Point,
+    count: u32,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Interaction {
+    pub focus: FocusState,
+    pub editors: Editors,
+    pub scroll: Scrolls,
+    pub popovers: Popovers,
+    pub drag: DragState,
+    pub motion: Motions,
+    now: f64,
+    advanced_at: f64,
+    keyboard: bool,
+    text_focused: bool,
+    window_inactive: bool,
+    pointer: Option<Point>,
+    capture: Option<Capture>,
+    last_click: Option<Click>,
+    wheel: Option<(f64, String)>,
+    hovered_at: f64,
+    /// A press on an element means its tooltip is no longer needed.
+    tooltip_done: bool,
+    fresh_popover: Option<String>,
+    /// Focus-taking layers on screen, with what had focus before each opened.
+    returns: Vec<(String, Option<String>)>,
+    reveal: Option<String>,
+    queued: Vec<UiAction>,
+    wants_frame: bool,
+}
+
+impl Interaction {
+    /// State with only focus and hover set and nothing in motion, for rendering without a host.
+    pub fn with_focus(focused: Option<&str>, hovered: Option<&str>) -> Self {
+        Self {
+            motion: Motions::still(),
+            focus: FocusState {
+                focused_test_id: focused.map(str::to_string),
+                hovered_test_id: hovered.map(str::to_string),
+                ..FocusState::default()
+            },
+            ..Self::default()
+        }
+    }
+
+    pub fn is_focused(&self, id: &str) -> bool {
+        self.focus.focused_test_id.as_deref() == Some(id)
+    }
+
+    pub fn is_hovered(&self, id: &str) -> bool {
+        self.focus.hovered_test_id.as_deref() == Some(id)
+    }
+
+    /// Whether the frame draws a focus ring, so a view must not mark focus itself.
+    pub fn shows_ring(&self) -> bool {
+        self.keyboard && !self.text_focused && self.window_active()
+    }
+
+    pub fn window_active(&self) -> bool {
+        !self.window_inactive
+    }
+
+    pub fn pointer(&self) -> Option<Point> {
+        self.pointer
+    }
+
+    pub(crate) fn is_scroll_active(&self, id: &str) -> bool {
+        matches!(&self.capture, Some(Capture::Thumb { scroll, .. }) if scroll == id)
+    }
+
+    fn focused_editor<'f>(&self, frame: &'f FrameOutput) -> Option<&'f EditorRegion> {
+        frame
+            .interaction
+            .editor(self.focus.focused_test_id.as_deref()?)
+    }
+
+    /// Where the input method should show its window, while a text field has focus.
+    pub fn ime_area(&self, frame: &FrameOutput) -> Option<roger_core::Rect> {
+        self.focused_editor(frame).map(|e| e.caret)
+    }
+
+    pub fn is_composing(&self) -> bool {
+        self.focus
+            .focused_test_id
+            .as_deref()
+            .and_then(|id| self.editors.get(id))
+            .is_some_and(EditorState::is_composing)
+    }
+
+    /// `None` while no text field has focus, or the input method is composing in it.
+    pub fn edit_state(&self, frame: &FrameOutput) -> Option<EditState> {
+        let region = self.focused_editor(frame)?;
+        let state = self.editors.get(&region.id)?;
+        (!state.is_composing()).then(|| EditState {
+            can_undo: state.can_undo(),
+            can_redo: state.can_redo(),
+            has_selection: !state.selection().is_empty(),
+            has_text: !state.text().is_empty(),
+        })
+    }
+
+    /// Moves time forward: animations, gliding scrolls, tooltips.
+    pub fn advance(&mut self, now: f64) -> bool {
+        let dt = (now - self.advanced_at).clamp(0.0, 0.05) as f32;
+        let moving = self.is_animating();
+        self.now = now;
+        self.advanced_at = now;
+        self.motion.tick(now);
+        for state in self.scroll.0.values_mut() {
+            state.tick(dt);
+        }
+        self.wants_frame = false;
+        moving
+    }
+
+    pub fn is_animating(&self) -> bool {
+        self.wants_frame
+            || self.motion.is_animating()
+            || self.scroll.0.values().any(|s| s.is_moving())
+    }
+
+    /// When the caret next changes, which needs [`Self::blink`] and a repaint.
+    pub fn next_blink(&self, frame: &FrameOutput) -> Option<f64> {
+        let origin = self.blink_origin(frame)?;
+        let phase = ((self.now - origin) / BLINK_SECS).floor() + 1.0;
+        Some(origin + phase * BLINK_SECS)
+    }
+
+    /// When a tooltip is due, which needs a layout.
+    pub fn next_tooltip(&self, frame: &FrameOutput) -> Option<f64> {
+        self.pending_tooltip(frame)
+            .map(|_| self.hovered_at + TOOLTIP_DELAY)
+    }
+
+    fn blink_origin(&self, frame: &FrameOutput) -> Option<f64> {
+        let region = self.focused_editor(frame)?;
+        region.caret_command?;
+        self.editors.get(&region.id).map(|s| s.active_at)
+    }
+
+    /// Shows or hides the caret in an already laid out frame. True when it changed.
+    pub fn blink(&self, frame: &mut FrameOutput, tokens: &ResolvedTokens) -> bool {
+        let Some(origin) = self.blink_origin(frame) else {
+            return false;
+        };
+        let on = ((self.now - origin) / BLINK_SECS) as i64 % 2 == 0;
+        let command = self.focused_editor(frame).and_then(|r| r.caret_command);
+        let Some(PaintCommand::Rect { fill, .. }) =
+            command.and_then(|i| frame.paint_list.commands.get_mut(i))
+        else {
+            return false;
+        };
+        let want = tokens.accent_color.with_alpha(if on { 1.0 } else { 0.0 });
+        std::mem::replace(fill, want) != want
+    }
+
+    fn pending_tooltip(&self, frame: &FrameOutput) -> Option<(String, String)> {
+        if self.tooltip_done || self.popovers.tooltip.is_some() || self.capture.is_some() {
+            return None;
+        }
+        let hit = frame.hit_test(self.pointer?)?;
+        let region = frame.interaction.gesture_at(hit, |g| g.tooltip.is_some())?;
+        Some((region.id.clone(), region.gestures.tooltip.clone()?))
+    }
+
+    /// Lays out until the frame and this state agree, then adds the focus ring and caret.
+    pub fn settle<E>(
+        &mut self,
+        tokens: &ResolvedTokens,
+        mut render: impl FnMut(&Self) -> Result<FrameOutput, E>,
+    ) -> Result<FrameOutput, E> {
+        let mut frame = render(self)?;
+        for _ in 1..MAX_PASSES {
+            if !self.sync(&frame) {
+                break;
+            }
+            frame = render(self)?;
+        }
+        if let Some(id) = self.focus.focused_test_id.clone() {
+            if let Some(node) = frame
+                .ui_tree
+                .nodes
+                .iter_mut()
+                .find(|n| n.test_id.as_deref() == Some(&id))
+            {
+                node.focused = true;
+            }
+            // A menu highlights the focused item itself.
+            let in_menu = frame
+                .interaction
+                .stop(&id)
+                .is_some_and(|s| s.role == Role::MenuItem);
+            if self.shows_ring() && !in_menu {
+                focus::paint_ring(&mut frame, &id, tokens);
+            }
+        }
+        self.blink(&mut frame, tokens);
+        Ok(frame)
+    }
+
+    /// Actions caused by layout rather than by an event, such as focus returning to a field.
+    pub fn take_actions(&mut self) -> Vec<UiAction> {
+        std::mem::take(&mut self.queued)
+    }
+
+    fn sync(&mut self, frame: &FrameOutput) -> bool {
+        let f = &frame.interaction;
+        let mut again = self.motion.sync(&f.motions);
+        self.editors.sync(&f.editors);
+        for region in &f.scrolls {
+            again |= self.scroll.entry(&region.id).sync(region);
+        }
+
+        let open_before = self.popovers.open.len();
+        self.popovers
+            .open
+            .retain(|(id, _)| frame.ui_tree.find_by_test_id(id).is_some());
+        again |= self.popovers.open.len() != open_before;
+
+        again |= self.sync_layers(frame);
+        if let Some(id) = self.fresh_popover.take() {
+            let first = frame.ui_tree.find_by_test_id(&id).and_then(|panel| {
+                let last = last_descendant(frame, panel.id);
+                f.stops
+                    .iter()
+                    .find(|s| s.node.0 >= panel.id.0 && s.node.0 <= last)
+            });
+            if let Some(stop) = first.filter(|s| !self.is_focused(&s.id)) {
+                self.set_focus(frame, &stop.id);
+                again = true;
+            }
+        }
+
+        let list = completion_list(frame);
+        let keep = self
+            .popovers
+            .highlighted
+            .as_ref()
+            .is_some_and(|h| list.iter().any(|s| s == h));
+        if !keep {
+            let next = list.first().map(|s| s.to_string());
+            again |= next != self.popovers.highlighted;
+            self.popovers.highlighted = next;
+        }
+
+        if let Some(id) = self.reveal.take() {
+            again |= self.reveal_node(frame, &id);
+        }
+
+        if self.capture.is_none() {
+            if let Some(point) = self.pointer {
+                let hovered = frame.hit_test(point).and_then(|h| h.test_id.clone());
+                if hovered != self.focus.hovered_test_id {
+                    self.set_hovered(hovered);
+                    self.wants_frame = true;
+                }
+            }
+            if self.now >= self.hovered_at + TOOLTIP_DELAY {
+                if let Some(tip) = self.pending_tooltip(frame) {
+                    self.popovers.tooltip = Some(tip);
+                    again = true;
+                }
+            }
+        }
+        again
+    }
+
+    fn set_hovered(&mut self, id: Option<String>) {
+        self.focus.hovered_test_id = id;
+        self.hovered_at = self.now;
+        self.tooltip_done = false;
+        self.popovers.tooltip = None;
+    }
+
+    fn sync_layers(&mut self, frame: &FrameOutput) -> bool {
+        let f = &frame.interaction;
+        let before = self.focus.focused_test_id.clone();
+        while let Some((id, _)) = self.returns.last() {
+            if f.layers.iter().any(|l| l.takes_focus && l.id == *id) {
+                break;
+            }
+            let (_, back) = self.returns.pop().expect("just looked at it");
+            match back.filter(|b| f.stop(b).is_some()) {
+                Some(back) => self.set_focus(frame, &back),
+                None => self.focus.focused_test_id = None,
+            }
+        }
+        for layer in f.layers.iter().filter(|l| l.takes_focus) {
+            if self.returns.iter().any(|(id, _)| *id == layer.id) {
+                continue;
+            }
+            self.returns
+                .push((layer.id.clone(), self.focus.focused_test_id.clone()));
+            let first = layer.autofocus.clone().or_else(|| {
+                f.stops
+                    .iter()
+                    .find(|s| layer.span.contains(s.node))
+                    .map(|s| s.id.clone())
+            });
+            match first {
+                Some(id) => self.set_focus(frame, &id),
+                None => self.focus.focused_test_id = None,
+            }
+        }
+        if let (Some(layer), Some(id)) = (focus::trap(f), self.focus.focused_test_id.clone()) {
+            let lost = f.stop(&id).is_none_or(|s| !focus::within(f, layer, s.node));
+            if lost {
+                match focus::stops(f).first() {
+                    Some(stop) => {
+                        let id = stop.id.clone();
+                        self.set_focus(frame, &id);
+                    }
+                    None => self.focus.focused_test_id = None,
+                }
+            }
+        }
+        self.focus.focused_test_id != before
+    }
+
+    fn set_focus(&mut self, frame: &FrameOutput, id: &str) {
+        if self.is_focused(id) {
+            return;
+        }
+        self.leave_editor();
+        self.focus.focused_test_id = Some(id.to_string());
+        self.touch(id);
+        let stop = frame.interaction.stop(id);
+        self.text_focused = stop.is_some_and(|s| s.role == Role::TextBox);
+        // why: the state has to know which field is typed into, and the shell which page.
+        let runs_on_focus = |s: &&FocusStop| matches!(s.role, Role::TextBox | Role::WebPage);
+        self.queued
+            .extend(stop.filter(runs_on_focus).and_then(|s| s.action.clone()));
+    }
+
+    /// Forgets a press the window system took over, for example to move the window.
+    pub fn cancel_pointer(&mut self) {
+        self.cancel_drag();
+        self.capture = None;
+    }
+
+    fn leave_editor(&mut self) {
+        let Some(id) = self.focus.focused_test_id.clone() else {
+            return;
+        };
+        if let Some(state) = self.editors.0.get_mut(&id) {
+            if state.finish_composition() {
+                let text = state.text().to_string();
+                self.queued.push(UiAction::InputChanged { id, text });
+            }
+        }
+    }
+
+    fn touch(&mut self, id: &str) {
+        let now = self.now;
+        if let Some(state) = self.editors.0.get_mut(id) {
+            state.active_at = now;
+            state.reveal = true;
+        }
+    }
+
+    fn reveal_node(&mut self, frame: &FrameOutput, id: &str) -> bool {
+        let Some(node) = frame.ui_tree.find_by_test_id(id) else {
+            return false;
+        };
+        let mut b = node.bounds;
+        let mut moved = false;
+        // Inner containers are pushed before the ones around them.
+        for region in frame
+            .interaction
+            .scrolls
+            .iter()
+            .filter(|s| s.span.contains(node.id) && s.span.first != node.id.0)
+        {
+            const MARGIN: f32 = 6.0;
+            let state = self.scroll.entry(&region.id);
+            let from = state.offset();
+            let x = b.x - region.bounds.x + region.offset.x;
+            let y = b.y - region.bounds.y + region.offset.y;
+            state.reveal_rect(
+                Point::new(x - MARGIN, y - MARGIN),
+                Point::new(x + b.width + MARGIN, y + b.height + MARGIN),
+            );
+            let to = state.offset();
+            b.x -= to.x - from.x;
+            b.y -= to.y - from.y;
+            moved |= to != from;
+        }
+        moved
+    }
+
+    pub fn handle(&mut self, event: &InputEvent, host: &mut Host<'_>) -> Response {
+        self.now = host.now;
+        let hovered = self.focus.hovered_test_id.clone();
+        let handled = match event {
+            InputEvent::PointerMove(p) => self.pointer_moved(*p, host),
+            InputEvent::PointerDown {
+                point,
+                button,
+                modifiers,
+            } => {
+                self.keyboard = false;
+                self.pointer = Some(*point);
+                self.pointer_down(*point, *button, *modifiers, host)
+            }
+            InputEvent::PointerUp {
+                point,
+                button: PointerButton::Primary,
+            } => {
+                self.pointer = Some(*point);
+                self.pointer_up(*point, host.frame)
+            }
+            InputEvent::PointerUp { .. } | InputEvent::Resize(_) => false,
+            InputEvent::PointerLeave => {
+                self.pointer = None;
+                self.set_hovered(None);
+                true
+            }
+            InputEvent::Scroll {
+                delta_x,
+                delta_y,
+                precise,
+            } => self.scrolled(*delta_x, *delta_y, *precise, host.frame),
+            InputEvent::KeyDown { key, modifiers } => self.key_down(*key, *modifiers, host),
+            InputEvent::TextInput(text) => self.text_input(text, host.frame),
+            InputEvent::Ime(event) => self.ime(event, host.frame),
+            InputEvent::FilesHover { point } => {
+                self.drag.over = file_target(host.frame, *point)
+                    .or_else(|| self.focused_file_target(host.frame));
+                self.drag.over.is_some()
+            }
+            InputEvent::FilesDrop { point, paths } => {
+                self.drag.over = None;
+                let target = file_target(host.frame, *point)
+                    .or_else(|| self.focused_file_target(host.frame));
+                match target {
+                    Some(target) => {
+                        self.queued.push(UiAction::DropFiles {
+                            target,
+                            paths: paths.clone(),
+                        });
+                        true
+                    }
+                    None => false,
+                }
+            }
+            InputEvent::FilesLeave => {
+                self.drag.over = None;
+                true
+            }
+            InputEvent::PageEntered { surface_id } => self.page_entered(surface_id, host.frame),
+            InputEvent::PageLeft { surface_id, exit } => {
+                self.page_left(surface_id, *exit, host.frame)
+            }
+            InputEvent::WindowFocus(active) => {
+                self.window_inactive = !active;
+                if !active {
+                    self.leave_editor();
+                    self.cancel_pointer();
+                }
+                true
+            }
+        };
+        Response {
+            actions: self.take_actions(),
+            handled,
+            hover_changed: hovered != self.focus.hovered_test_id,
+        }
+    }
+
+    /// Runs a command from a menu on the focused text field. Pasting without one goes where
+    /// typing would.
+    pub fn edit(&mut self, command: EditCommand, host: &mut Host<'_>) -> Response {
+        self.now = host.now;
+        let handled = if self.is_composing() {
+            true
+        } else if let Some(region) = self.focused_editor(host.frame) {
+            self.edit_field(command, region, host)
+        } else {
+            matches!(command, EditCommand::Paste | EditCommand::PasteText)
+                && self.paste(command, host)
+        };
+        Response {
+            actions: self.take_actions(),
+            handled,
+            hover_changed: false,
+        }
+    }
+
+    fn run(&mut self, action: UiAction, frame: &FrameOutput) {
+        match action {
+            UiAction::Ui(command) => self.command(command, frame),
+            other => self.queued.push(other),
+        }
+    }
+
+    /// Carries out a command that came from application code instead of a click.
+    pub fn command(&mut self, command: UiCommand, frame: &FrameOutput) {
+        match command {
+            UiCommand::OpenPopover { id, anchor } => self.open_popover(id, anchor, frame),
+            UiCommand::TogglePopover { id, anchor } => {
+                if self.popovers.is_open(&id) {
+                    self.close_popover(&id);
+                } else {
+                    self.open_popover(id, anchor, frame);
+                }
+            }
+            UiCommand::ClosePopover { id } => self.close_popover(&id),
+            UiCommand::Focus { id } => {
+                self.set_focus(frame, &id);
+                self.reveal = Some(id);
+            }
+            UiCommand::ScrollIntoView { id } => self.reveal = Some(id),
+            UiCommand::ScrollToEnd { id } => self.scroll.entry(&id).pin(),
+            UiCommand::ScrollToRow { id, row } => self.scroll.entry(&id).reveal_row(row),
+            UiCommand::InsertText { id, text, range } => {
+                let state = self.editors.entry(&id);
+                let range = range.map_or(state.selection(), |(a, b)| a..b);
+                state.replace(range, &text);
+                self.edited(&id);
+            }
+            UiCommand::DismissTrigger { id } => self.editors.entry(&id).dismiss_trigger(),
+        }
+    }
+
+    fn open_popover(&mut self, id: String, anchor: AnchorTo, frame: &FrameOutput) {
+        let (anchor, from) = match anchor {
+            AnchorTo::Node(node) => {
+                let from = frame.ui_tree.find_by_test_id(&node).map(|n| n.id);
+                (Anchor::Node(node), from)
+            }
+            AnchorTo::Pointer => {
+                let at = self.pointer.unwrap_or_default();
+                (Anchor::Point(at), frame.hit_test(at).map(|h| h.node_id))
+            }
+        };
+        let f = &frame.interaction;
+        // Only the popovers this one was opened from stay open.
+        self.popovers.open.retain(|(open, _)| {
+            from.is_some_and(|node| {
+                f.layers
+                    .iter()
+                    .any(|l| l.id == *open && focus::within(f, l, node))
+            })
+        });
+        self.fresh_popover = Some(id.clone());
+        self.popovers.tooltip = None;
+        self.popovers.open.push((id, anchor));
+    }
+
+    fn close_popover(&mut self, id: &str) {
+        if let Some(i) = self.popovers.open.iter().position(|(o, _)| o == id) {
+            self.popovers.open.truncate(i);
+        }
+    }
+
+    fn edited(&mut self, id: &str) {
+        self.touch(id);
+        let text = self.editors.text(id).to_string();
+        self.queued.push(UiAction::InputChanged {
+            id: id.to_string(),
+            text,
+        });
+    }
+
+    fn pointer_moved(&mut self, p: Point, host: &mut Host<'_>) -> bool {
+        self.pointer = Some(p);
+        match self.capture.clone() {
+            None => {
+                let next = host.frame.hit_test(p).and_then(|h| h.test_id.clone());
+                if next != self.focus.hovered_test_id {
+                    self.set_hovered(next);
+                }
+                false
+            }
+            Some(Capture::Select {
+                editor,
+                clicks,
+                origin,
+            }) => self
+                .point_in_editor(&editor, p, clicks, Some(origin), host)
+                .is_some(),
+            Some(Capture::Thumb {
+                scroll,
+                vertical,
+                grab,
+            }) => {
+                let Some(region) = host.frame.interaction.scroll(&scroll) else {
+                    return false;
+                };
+                let (max, b) = (region.max_offset(), region.bounds);
+                let state = self.scroll.entry(&scroll);
+                let mut to = state.offset();
+                if vertical {
+                    let len = region.thumb_v.map_or(0.0, |t| t.height);
+                    to.y = (p.y - grab - b.y) / (b.height - len).max(1.0) * max.y;
+                } else {
+                    let len = region.thumb_h.map_or(0.0, |t| t.width);
+                    to.x = (p.x - grab - b.x) / (b.width - len).max(1.0) * max.x;
+                }
+                state.scroll_to(to)
+            }
+            Some(Capture::Press {
+                drag: Some((id, payload)),
+                origin,
+                ..
+            }) => {
+                if (p.x - origin.x).hypot(p.y - origin.y) < DRAG_THRESHOLD {
+                    return false;
+                }
+                self.capture = Some(Capture::Drag);
+                self.drag.current = Some(Dragging {
+                    id,
+                    payload,
+                    origin,
+                });
+                self.report_drag(DragPhase::Start, p);
+                self.drag_over(host.frame, p);
+                true
+            }
+            Some(Capture::Press { .. }) => false,
+            Some(Capture::Drag) => {
+                self.report_drag(DragPhase::Move, p);
+                self.drag_over(host.frame, p);
+                true
+            }
+        }
+    }
+
+    fn report_drag(&mut self, phase: DragPhase, p: Point) {
+        if let Some(d) = &self.drag.current {
+            self.queued.push(UiAction::Drag(DragEvent {
+                id: d.id.clone(),
+                phase,
+                x: p.x.round() as i32,
+                y: p.y.round() as i32,
+                dx: (p.x - d.origin.x).round() as i32,
+                dy: (p.y - d.origin.y).round() as i32,
+            }));
+        }
+    }
+
+    fn drag_over(&mut self, frame: &FrameOutput, p: Point) {
+        self.drag.over = self.drag.payload().and_then(|payload| {
+            let hit = frame.hit_test(p)?;
+            frame
+                .interaction
+                .gesture_at(hit, |g| {
+                    g.accepts.as_ref().is_some_and(|a| payload.starts_with(a))
+                })
+                .map(|g| g.id.clone())
+        });
+    }
+
+    fn cancel_drag(&mut self) -> bool {
+        if self.drag.current.is_none() {
+            return false;
+        }
+        self.report_drag(DragPhase::Cancel, self.pointer.unwrap_or_default());
+        self.drag = DragState::default();
+        self.capture = None;
+        true
+    }
+
+    fn point_in_editor(
+        &mut self,
+        id: &str,
+        p: Point,
+        clicks: u32,
+        from: Option<Range<usize>>,
+        host: &Host<'_>,
+    ) -> Option<Range<usize>> {
+        let region = host.frame.interaction.editor(id)?;
+        self.touch(id);
+        let state = self.editors.entry(id);
+        let text = state.text().to_string();
+        Some(state.point(
+            p,
+            clicks,
+            from,
+            &Geometry::new(&text, region, host.measurer),
+        ))
+    }
+
+    /// Closes popovers the press landed outside of. A press on the button that opened one is
+    /// left alone, because that button toggles it.
+    fn dismiss_outside(&mut self, hit: Option<&HitRegion>, frame: &FrameOutput) -> bool {
+        let f = &frame.interaction;
+        let mut closed = false;
+        for layer in f.layers.iter().rev() {
+            if layer.kind != LayerKind::Popover {
+                continue;
+            }
+            let inside = hit.is_some_and(|h| focus::within(f, layer, h.node_id));
+            let on_anchor = match &layer.anchor {
+                Some(Anchor::Node(id)) => hit.is_some_and(|h| {
+                    frame.ui_tree.find_by_test_id(id).is_some_and(|n| {
+                        h.node_id.0 >= n.id.0 && h.node_id.0 <= last_descendant(frame, n.id)
+                    })
+                }),
+                _ => false,
+            };
+            if inside || on_anchor {
+                break;
+            }
+            if let Some(action) = layer.dismiss.clone() {
+                // why: the press decides where focus goes next, so it must not be returned.
+                if layer.takes_focus {
+                    self.returns.retain(|(id, _)| *id != layer.id);
+                }
+                self.run(action, frame);
+                closed = true;
+            }
+        }
+        closed
+    }
+
+    fn pointer_down(
+        &mut self,
+        p: Point,
+        button: PointerButton,
+        modifiers: Modifiers,
+        host: &mut Host<'_>,
+    ) -> bool {
+        let frame = host.frame;
+        let hit = frame.hit_test(p);
+        self.popovers.tooltip = None;
+        self.tooltip_done = true;
+        let dismissed = self.dismiss_outside(hit, frame);
+
+        if button == PointerButton::Secondary {
+            let action = hit
+                .and_then(|h| frame.interaction.gesture_at(h, |g| g.on_context.is_some()))
+                .and_then(|g| g.gestures.on_context.clone());
+            let found = action.is_some();
+            if let Some(action) = action {
+                self.run(action, frame);
+            } else if let Some(id) = hit.and_then(|h| h.test_id.as_deref()) {
+                self.aim_at_text(id, p, host);
+            }
+            return found || dismissed;
+        }
+
+        let count = match self.last_click {
+            Some(c)
+                if self.now - c.at <= DOUBLE_CLICK_SECS
+                    && (p.x - c.point.x).hypot(p.y - c.point.y) <= DOUBLE_CLICK_DISTANCE =>
+            {
+                c.count + 1
+            }
+            _ => 1,
+        };
+        self.last_click = Some(Click {
+            at: self.now,
+            point: p,
+            count,
+        });
+
+        let Some(hit) = hit else {
+            return dismissed;
+        };
+        if let Some(capture) = grab_thumb(frame, hit, p) {
+            self.capture = Some(capture);
+            return true;
+        }
+
+        let gestures =
+            |wants: fn(&roger_core::Gestures) -> bool| frame.interaction.gesture_at(hit, wants);
+        let double = gestures(|g| g.on_double_click.is_some())
+            .and_then(|g| g.gestures.on_double_click.clone())
+            .filter(|_| count == 2);
+
+        if let Some(id) = hit.test_id.as_deref().filter(|_| hit.focusable) {
+            let was_focused = self.is_focused(id);
+            self.set_focus(frame, id);
+            if frame.interaction.editor(id).is_some() {
+                self.leave_editor();
+                let from = (modifiers.shift && was_focused).then(|| {
+                    let s = self.editors.entry(id);
+                    let selection = s.selection();
+                    let fixed = if s.caret() == selection.end {
+                        selection.start
+                    } else {
+                        selection.end
+                    };
+                    fixed..fixed
+                });
+                if let Some(origin) = self.point_in_editor(id, p, count, from, host) {
+                    self.capture = Some(Capture::Select {
+                        editor: id.to_string(),
+                        clicks: count,
+                        origin,
+                    });
+                }
+                return true;
+            }
+        }
+
+        let drag = gestures(|g| g.drag.is_some())
+            .map(|g| (g.id.clone(), g.gestures.drag.clone().unwrap_or_default()));
+        let wanted = hit.action.is_some() || hit.focusable || drag.is_some() || double.is_some();
+        self.capture = Some(Capture::Press {
+            id: hit.test_id.clone(),
+            action: hit.action.clone(),
+            origin: p,
+            drag,
+            double,
+        });
+        wanted || dismissed
+    }
+
+    /// Prepares a text field for its context menu, which acts on the selection under the pointer.
+    fn aim_at_text(&mut self, id: &str, p: Point, host: &Host<'_>) {
+        if host.frame.interaction.editor(id).is_none() {
+            return;
+        }
+        self.set_focus(host.frame, id);
+        let selection = self.editors.entry(id).selection();
+        self.point_in_editor(id, p, 1, None, host);
+        let state = self.editors.entry(id);
+        if selection.contains(&state.caret()) {
+            state.select(selection.start, selection.end);
+        }
+    }
+
+    fn pointer_up(&mut self, p: Point, frame: &FrameOutput) -> bool {
+        match self.capture.take() {
+            None => false,
+            Some(Capture::Select { .. } | Capture::Thumb { .. }) => true,
+            Some(Capture::Drag) => {
+                self.drag_over(frame, p);
+                self.report_drag(DragPhase::End, p);
+                let drag = std::mem::take(&mut self.drag);
+                if let (Some(d), Some(target)) = (drag.current, drag.over) {
+                    self.queued.push(UiAction::Drop {
+                        target,
+                        payload: d.payload,
+                    });
+                }
+                true
+            }
+            Some(Capture::Press {
+                id, action, double, ..
+            }) => {
+                // why: content can move between press and release, so compare identity, not
+                // position in the tree.
+                let same = frame.hit_test(p).is_some_and(|h| match &id {
+                    Some(id) => h.test_id.as_ref() == Some(id),
+                    None => h.test_id.is_none() && h.action == action,
+                });
+                if !same {
+                    return true;
+                }
+                let is_text = id
+                    .as_deref()
+                    .and_then(|id| frame.interaction.stop(id))
+                    .is_some_and(|s| s.role == Role::TextBox);
+                let ran = action.is_some() || double.is_some();
+                if let Some(action) = action.filter(|_| !is_text) {
+                    self.activate(action, id.as_deref(), frame);
+                }
+                if let Some(double) = double {
+                    self.run(double, frame);
+                }
+                ran
+            }
+        }
+    }
+
+    /// Runs an element's action; choosing an item closes its menu.
+    fn activate(&mut self, action: UiAction, id: Option<&str>, frame: &FrameOutput) {
+        let node = id.and_then(|id| frame.ui_tree.find_by_test_id(id));
+        if let Some(item) = node.filter(|n| n.role == Role::MenuItem) {
+            let f = &frame.interaction;
+            let root = self.popovers.open.iter().find(|(open, _)| {
+                f.layers
+                    .iter()
+                    .any(|l| l.id == *open && focus::within(f, l, item.id))
+            });
+            let opens_submenu = matches!(
+                action,
+                UiAction::Ui(UiCommand::OpenPopover { .. } | UiCommand::TogglePopover { .. })
+            );
+            if let Some((root, _)) = root.cloned().filter(|_| !opens_submenu) {
+                self.close_popover(&root);
+            }
+        }
+        self.run(action, frame);
+    }
+
+    fn scrolled(&mut self, dx: f32, dy: f32, precise: bool, frame: &FrameOutput) -> bool {
+        let Some(hit) = self.pointer.and_then(|p| frame.hit_test(p)) else {
+            return false;
+        };
+        let latched = self
+            .wheel
+            .take()
+            .filter(|(at, _)| self.now - at < WHEEL_LATCH_SECS)
+            .map(|(_, id)| id);
+        // why: a gesture and its momentum stay with the container they started in, so reaching
+        // the end of a list doesn't suddenly move the page behind it.
+        let target = match latched {
+            Some(id) => Some(id),
+            None => {
+                if let Some(editor) = hit
+                    .test_id
+                    .as_deref()
+                    .and_then(|id| frame.interaction.editor(id))
+                    .filter(|e| e.content.height > e.viewport.height + 0.5)
+                {
+                    Some(editor.id.clone())
+                } else {
+                    let around = || {
+                        frame
+                            .interaction
+                            .scrolls
+                            .iter()
+                            .filter(|s| s.span.contains(hit.node_id))
+                    };
+                    around()
+                        .find(|s| self.scroll.get(&s.id).is_some_and(|s| s.can_scroll(dx, dy)))
+                        .or_else(|| around().next())
+                        .map(|s| s.id.clone())
+                }
+            }
+        };
+        let Some(id) = target else {
+            return false;
+        };
+        self.wheel = Some((self.now, id.clone()));
+        if let Some(editor) = frame.interaction.editor(&id) {
+            let state = self.editors.entry(&id);
+            state.scroll.y = (state.scroll.y + dy).clamp(
+                0.0,
+                (editor.content.height - editor.viewport.height).max(0.0),
+            );
+            state.reveal = false;
+            return true;
+        }
+        let smooth = !precise && !self.motion.reduced;
+        let state = self.scroll.entry(&id);
+        if smooth {
+            state.glide_by(dx, dy);
+        } else {
+            state.scroll_by(dx, dy);
+        }
+        true
+    }
+
+    fn key_down(&mut self, key: KeyCode, m: Modifiers, host: &mut Host<'_>) -> bool {
+        let frame = host.frame;
+        if self.is_composing() {
+            return true;
+        }
+        if key == KeyCode::Escape && self.cancel_drag() {
+            return true;
+        }
+        if self.completion_key(key, m, frame) {
+            return true;
+        }
+        if key == KeyCode::Escape {
+            return self.escape(frame);
+        }
+        if key == KeyCode::Tab && !m.cmd && !m.ctrl && !m.alt {
+            self.tab(!m.shift, frame);
+            return true;
+        }
+        if let Some(region) = self.focused_editor(frame) {
+            return match command_for_key(key, m, region) {
+                Some(command) => self.edit_field(command, region, host),
+                None => false,
+            };
+        }
+        if m == (Modifiers { cmd: true, ..Modifiers::default() })
+            && matches!(key, KeyCode::Char('v' | 'V'))
+        {
+            return self.paste(EditCommand::Paste, host);
+        }
+        let trapped = focus::trap(&frame.interaction).is_some() && !self.text_focused;
+        self.stop_key(key, m, frame) || (trapped && !m.cmd && !matches!(key, KeyCode::Char(_)))
+    }
+
+    fn tab(&mut self, forward: bool, frame: &FrameOutput) {
+        self.keyboard = true;
+        let stops = focus::stops(&frame.interaction);
+        let next = focus::step(&stops, self.focus.focused_test_id.as_deref(), forward)
+            .map(|s| s.id.clone());
+        if let Some(id) = next {
+            self.set_focus(frame, &id);
+            if self.editors.get(&id).is_some_and(|e| {
+                frame.interaction.editor(&id).is_some_and(|r| !r.multiline) && !e.text().is_empty()
+            }) {
+                self.editors.entry(&id).select_all();
+            }
+            self.reveal = Some(id);
+        }
+    }
+
+    /// The web page whose element has focus, by its surface id.
+    pub fn focused_page<'f>(&self, frame: &'f FrameOutput) -> Option<&'f str> {
+        page_of(frame.interaction.stop(self.focus.focused_test_id.as_deref()?)?)
+    }
+
+    fn page_entered(&mut self, surface: &str, frame: &FrameOutput) -> bool {
+        let f = &frame.interaction;
+        let Some(stop) = f.stops.iter().find(|s| page_of(s) == Some(surface)) else {
+            return false;
+        };
+        // why: the click that entered the page never reached the canvas.
+        let hit = frame.hit_regions.iter().find(|h| h.node_id == stop.node);
+        self.dismiss_outside(hit, frame);
+        if !self.is_focused(&stop.id) {
+            self.keyboard = false;
+            self.set_focus(frame, &stop.id);
+        }
+        true
+    }
+
+    fn page_left(&mut self, surface: &str, exit: PageExit, frame: &FrameOutput) -> bool {
+        // why: focus has already moved on when the application took the keyboard back.
+        if self.focused_page(frame) != Some(surface) {
+            return false;
+        }
+        match exit {
+            PageExit::Next => self.tab(true, frame),
+            PageExit::Previous => self.tab(false, frame),
+            PageExit::Escape => self.keyboard = true,
+            PageExit::Other => return false,
+        }
+        true
+    }
+
+    fn escape(&mut self, frame: &FrameOutput) -> bool {
+        let f = &frame.interaction;
+        let trap = focus::trap(f);
+        match f.escapes.last() {
+            Some(stop) if trap.is_none_or(|t| focus::within(f, t, stop.node)) => {
+                self.keyboard = true;
+                self.run(stop.action.clone(), frame);
+                true
+            }
+            _ => trap.is_some(),
+        }
+    }
+
+    fn completion_key(&mut self, key: KeyCode, m: Modifiers, frame: &FrameOutput) -> bool {
+        if m != Modifiers::default() || self.focused_editor(frame).is_none() {
+            return false;
+        }
+        let list = completion_list(frame);
+        if list.is_empty() {
+            return false;
+        }
+        let at = self
+            .popovers
+            .highlighted
+            .as_deref()
+            .and_then(|h| list.iter().position(|s| *s == h))
+            .unwrap_or(0);
+        match key {
+            KeyCode::Down | KeyCode::Up => {
+                let n = list.len();
+                let next = if key == KeyCode::Down {
+                    at + 1
+                } else {
+                    at + n - 1
+                } % n;
+                self.popovers.highlighted = Some(list[next].to_string());
+                self.reveal = self.popovers.highlighted.clone();
+                true
+            }
+            KeyCode::Enter | KeyCode::Tab => {
+                if let Some(action) = frame
+                    .interaction
+                    .stop(list[at])
+                    .and_then(|s| s.action.clone())
+                {
+                    self.run(action, frame);
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn stop_key(&mut self, key: KeyCode, m: Modifiers, frame: &FrameOutput) -> bool {
+        let f = &frame.interaction;
+        let Some(stop) = self
+            .focus
+            .focused_test_id
+            .as_deref()
+            .and_then(|id| f.stop(id))
+        else {
+            return false;
+        };
+        if stop.role == Role::TextBox || m.cmd || m.ctrl || m.alt {
+            return false;
+        }
+        if matches!(key, KeyCode::Enter | KeyCode::Char(' ')) {
+            self.keyboard = true;
+            if let Some(action) = stop.action.clone() {
+                self.activate(action, Some(&stop.id), frame);
+            }
+            return true;
+        }
+        if let Some(group) = f.groups.iter().find(|g| g.span.contains(stop.node)) {
+            let members: Vec<_> = f
+                .stops
+                .iter()
+                .filter(|s| group.span.contains(s.node))
+                .collect();
+            let next = match (key, group.horizontal) {
+                (KeyCode::Right, true) | (KeyCode::Down, false) => {
+                    focus::step(&members, Some(&stop.id), true)
+                }
+                (KeyCode::Left, true) | (KeyCode::Up, false) => {
+                    focus::step(&members, Some(&stop.id), false)
+                }
+                (KeyCode::Home, _) => members.first().copied(),
+                (KeyCode::End, _) => members.last().copied(),
+                _ => None,
+            };
+            if let Some(next) = next {
+                self.keyboard = true;
+                self.set_focus(frame, &next.id);
+                self.reveal = Some(next.id.clone());
+                return true;
+            }
+        }
+        let Some(region) = f.scrolls.iter().find(|s| s.span.contains(stop.node)) else {
+            return false;
+        };
+        let page = region.bounds.height * 0.9;
+        let dy = match key {
+            KeyCode::PageDown => page,
+            KeyCode::PageUp => -page,
+            KeyCode::Home => -region.content.height,
+            KeyCode::End => region.content.height,
+            _ => return false,
+        };
+        self.scroll.entry(&region.id).scroll_by(0.0, dy);
+        true
+    }
+
+    fn edit_field(
+        &mut self,
+        command: EditCommand,
+        region: &EditorRegion,
+        host: &mut Host<'_>,
+    ) -> bool {
+        let id = region.id.as_str();
+        self.keyboard = true;
+        self.touch(id);
+        let state = self.editors.entry(id);
+        let text = state.text().to_string();
+        let geo = Geometry::new(&text, region, host.measurer);
+        match command {
+            EditCommand::Move { motion, extend } => state.move_caret(motion, extend, &geo),
+            EditCommand::Delete(motion) => state.delete(motion, &geo),
+            EditCommand::DeleteSelection => state.insert(""),
+            EditCommand::Newline => state.insert("\n"),
+            EditCommand::Submit => self.queued.extend(region.on_submit.clone()),
+            EditCommand::SelectAll => state.select_all(),
+            EditCommand::Copy | EditCommand::Cut => {
+                if !state.selection().is_empty() {
+                    host.clipboard.write_text(state.selected_text());
+                    if command == EditCommand::Cut {
+                        state.insert("");
+                    }
+                }
+            }
+            EditCommand::Paste | EditCommand::PasteText => return self.paste(command, host),
+            EditCommand::Undo => {
+                state.undo();
+            }
+            EditCommand::Redo => {
+                state.redo();
+            }
+            EditCommand::Kill => state.kill_to_paragraph_end(),
+            EditCommand::Yank => state.yank(),
+            EditCommand::Transpose => state.transpose(),
+        }
+        if self.editors.text(id) != text {
+            self.edited(id);
+        }
+        true
+    }
+
+    fn paste(&mut self, command: EditCommand, host: &mut Host<'_>) -> bool {
+        let frame = host.frame;
+        let f = &frame.interaction;
+        if let Some(target) = self
+            .focused_file_target(frame)
+            .filter(|_| command == EditCommand::Paste)
+        {
+            let paths = host.clipboard.read_files();
+            if !paths.is_empty() {
+                self.queued.push(UiAction::DropFiles { target, paths });
+                return true;
+            }
+        }
+        let is_plain_box = self
+            .focus
+            .focused_test_id
+            .as_deref()
+            .and_then(|id| f.stop(id))
+            .is_some_and(|s| s.role == Role::TextBox && f.editor(&s.id).is_none());
+        if is_plain_box {
+            return false;
+        }
+        let Some(id) = self.typing_target(frame) else {
+            return focus::trap(f).is_some();
+        };
+        if let Some(text) = host.clipboard.read_text().filter(|text| !text.is_empty()) {
+            let multiline = f.editor(&id).is_some_and(|e| e.multiline);
+            self.editors.entry(&id).insert(&clean(&text, multiline));
+            self.edited(&id);
+        }
+        true
+    }
+
+    /// The element that takes files for the focused one, or for the field typing would go to.
+    fn focused_file_target(&self, frame: &FrameOutput) -> Option<String> {
+        let f = &frame.interaction;
+        let node = match self.focus.focused_test_id.as_deref() {
+            Some(id) if f.stop(id).is_some_and(|s| s.role == Role::TextBox) => f.stop(id)?.node,
+            _ => self.catch_all(frame)?.node,
+        };
+        f.gestures
+            .iter()
+            .rev()
+            .find(|g| g.span.contains(node) && g.gestures.accepts_files)
+            .map(|g| g.id.clone())
+    }
+
+    fn catch_all<'f>(&self, frame: &'f FrameOutput) -> Option<&'f EditorRegion> {
+        let f = &frame.interaction;
+        let trap = focus::trap(f);
+        f.editors
+            .iter()
+            .find(|e| e.catch_all && trap.is_none_or(|t| focus::within(f, t, e.node)))
+    }
+
+    /// The field typing should go to, moving focus to the catch-all field when none has it.
+    fn typing_target(&mut self, frame: &FrameOutput) -> Option<String> {
+        if let Some(region) = self.focused_editor(frame) {
+            return Some(region.id.clone());
+        }
+        let id = self.catch_all(frame)?.id.clone();
+        self.set_focus(frame, &id);
+        Some(id)
+    }
+
+    fn text_input(&mut self, text: &str, frame: &FrameOutput) -> bool {
+        let f = &frame.interaction;
+        let focused = self
+            .focus
+            .focused_test_id
+            .as_deref()
+            .and_then(|id| f.stop(id));
+        if let Some(stop) = focused.filter(|s| s.role == Role::MenuItem) {
+            let members = focus::stops(f);
+            let at = members.iter().position(|s| s.id == stop.id).unwrap_or(0);
+            let wanted = text.to_lowercase();
+            let next = (1..=members.len())
+                .map(|i| members[(at + i) % members.len()])
+                .find(|s| {
+                    frame
+                        .ui_tree
+                        .get(s.node)
+                        .is_some_and(|n| n.label.to_lowercase().starts_with(&wanted))
+                })
+                .map(|s| s.id.clone());
+            if let Some(id) = next {
+                self.set_focus(frame, &id);
+                self.reveal = Some(id);
+            }
+            return true;
+        }
+        if focused.is_some_and(|s| s.role == Role::TextBox && f.editor(&s.id).is_none()) {
+            return false;
+        }
+        let Some(id) = self.typing_target(frame) else {
+            return focus::trap(f).is_some();
+        };
+        let multiline = f.editor(&id).is_some_and(|e| e.multiline);
+        self.editors.entry(&id).type_text(&clean(text, multiline));
+        self.edited(&id);
+        true
+    }
+
+    fn ime(&mut self, event: &ImeEvent, frame: &FrameOutput) -> bool {
+        let Some(region) = self.focused_editor(frame) else {
+            return false;
+        };
+        let id = region.id.clone();
+        self.touch(&id);
+        let state = self.editors.entry(&id);
+        let before = state.text().to_string();
+        match event {
+            ImeEvent::Preedit { text, cursor } => state.set_preedit(text.clone(), *cursor),
+            ImeEvent::Commit(text) => state.commit_ime(text),
+        }
+        if self.editors.text(&id) != before {
+            self.edited(&id);
+        }
+        true
+    }
+
+    /// Assistive technology asked to press an element.
+    pub fn press(&mut self, id: &str, frame: &FrameOutput) {
+        let Some(stop) = frame.interaction.stop(id) else {
+            if let Some(action) = frame.action_for_test_id(id).cloned() {
+                self.activate(action, Some(id), frame);
+            }
+            return;
+        };
+        self.set_focus(frame, id);
+        if stop.role != Role::TextBox {
+            if let Some(action) = stop.action.clone() {
+                self.activate(action, Some(id), frame);
+            }
+        }
+    }
+
+    /// Assistive technology moved the selection of a text field.
+    pub fn select_text(&mut self, id: &str, anchor: usize, head: usize, frame: &FrameOutput) {
+        self.set_focus(frame, id);
+        self.editors.entry(id).select(anchor, head);
+    }
+}
+
+fn clean(text: &str, multiline: bool) -> String {
+    let text = text.replace("\r\n", "\n").replace('\r', "\n");
+    if multiline {
+        text
+    } else {
+        text.replace('\n', " ")
+    }
+}
+
+fn page_of(stop: &FocusStop) -> Option<&str> {
+    match &stop.action {
+        Some(UiAction::Native(NativeAction::EnterPage { surface_id })) => Some(surface_id),
+        _ => None,
+    }
+}
+
+fn file_target(frame: &FrameOutput, p: Point) -> Option<String> {
+    let hit = frame.hit_test(p)?;
+    frame
+        .interaction
+        .gesture_at(hit, |g| g.accepts_files)
+        .map(|g| g.id.clone())
+}
+
+fn grab_thumb(frame: &FrameOutput, hit: &HitRegion, p: Point) -> Option<Capture> {
+    const REACH: f32 = 3.0;
+    frame
+        .interaction
+        .scrolls
+        .iter()
+        .rev() // why: an outer container's bar is painted over the inner one's
+        .filter(|s| s.span.contains(hit.node_id))
+        .find_map(|s| {
+            let on = |t: roger_core::Rect| {
+                p.x >= t.x - REACH && p.x <= t.right() + REACH && p.y >= t.y && p.y <= t.bottom()
+            };
+            if let Some(t) = s.thumb_v.filter(|&t| on(t)) {
+                return Some(Capture::Thumb {
+                    scroll: s.id.clone(),
+                    vertical: true,
+                    grab: p.y - t.y,
+                });
+            }
+            s.thumb_h.filter(|&t| on(t)).map(|t| Capture::Thumb {
+                scroll: s.id.clone(),
+                vertical: false,
+                grab: p.x - t.x,
+            })
+        })
+}
+
+/// Items of the list driven by the focused field, if one is showing.
+fn completion_list(frame: &FrameOutput) -> Vec<&str> {
+    let f = &frame.interaction;
+    let layer = f
+        .layers
+        .iter()
+        .rev()
+        .find(|l| l.kind == LayerKind::Popover)
+        .filter(|l| !l.takes_focus);
+    match layer {
+        Some(layer) => f
+            .stops
+            .iter()
+            .filter(|s| layer.span.contains(s.node))
+            .map(|s| s.id.as_str())
+            .collect(),
+        None => Vec::new(),
+    }
+}
+
+fn last_descendant(frame: &FrameOutput, id: NodeId) -> u64 {
+    let mut last = id;
+    while let Some(child) = frame.ui_tree.get(last).and_then(|n| n.children.last()) {
+        last = *child;
+    }
+    last.0
+}
+
+/// The cursor for the current pointer position.
+pub fn cursor_at(frame: &FrameOutput, p: Point) -> CursorKind {
+    frame.hit_test(p).map(|h| h.cursor).unwrap_or_default()
+}
+
+#[cfg(test)]
+#[path = "interaction_tests.rs"]
+mod tests;

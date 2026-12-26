@@ -48,7 +48,9 @@ impl AppState {
             (now_ms - self.now_ms).max(0)
         };
         self.now_ms = now_ms;
-        let changed = self.expire_toasts(elapsed) | self.announce_restart_resume();
+        let changed = self.expire_toasts(elapsed)
+            | self.expire_copied(elapsed)
+            | self.announce_restart_resume();
         if self.connection.is_connected() {
             self.poll();
         }
@@ -69,7 +71,11 @@ impl AppState {
             .map(|toast| toast.remaining_ms)
             .min();
         let poll = self.connection.is_connected().then_some(POLL_CHECK_MS);
-        toast.into_iter().chain(poll).min()
+        toast
+            .into_iter()
+            .chain(poll)
+            .chain(self.copied_remaining_ms())
+            .min()
     }
 
     fn poll(&mut self) {

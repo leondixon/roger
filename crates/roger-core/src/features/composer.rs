@@ -8,6 +8,10 @@ pub enum ComposerAction {
         draft: String,
         paths: Vec<PathBuf>,
     },
+    /// Asks for files with the system's dialog.
+    PickFiles {
+        draft: String,
+    },
     RemoveAttachment {
         draft: String,
         key: String,

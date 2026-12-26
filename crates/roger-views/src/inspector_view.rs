@@ -5482,6 +5482,7 @@ fn build_followup_bar(
 
     let mut input_box = Element::row(Role::TextBox)
         .with_test_id("inspector-followup-pill")
+        .accepts_files()
         .with_label(placeholder_text)
         .with_value(state.inspector_input_text.clone())
         .with_style(

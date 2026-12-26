@@ -11,7 +11,7 @@ impl NativeApp {
             NativeAction::OpenExternal(url) => open_external(&url),
             NativeAction::OpenPath(path) => open_path(Path::new(&path)),
             NativeAction::RevealInFinder(path) => reveal_in_finder(Path::new(&path)),
-            NativeAction::CopyText(text) => self.session(id)?.clipboard.set_text(&text),
+            NativeAction::CopyText(text) => self.session(id)?.input.copy_text(&text),
             NativeAction::CopyImage { url } => {
                 let (file, token) = self.backend_file(id, &url)?;
                 self.fetch(id, file, token, NativeAppEvent::ImageFetched);
@@ -70,6 +70,10 @@ impl NativeApp {
             }
             NativeAction::WatchPerf(is_on) => {
                 self.perf_watcher = is_on.then(|| (id, Instant::now()));
+                Ok(())
+            }
+            NativeAction::EnterPage { surface_id } => {
+                self.session(id)?.enter_page(surface_id);
                 Ok(())
             }
             NativeAction::PostWebMessage { surface_id, json } => self

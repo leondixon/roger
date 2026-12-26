@@ -70,6 +70,16 @@ impl StreamTarget {
 }
 
 impl StreamCommand {
+    pub fn attach(&mut self, files: Vec<Attachment>) {
+        match self {
+            Self::Orchestrator { body, .. } => body.attachments.extend(files),
+            Self::DecisionChat { body, .. } => body.attachments.extend(files),
+            Self::PlanSideChat { body, .. }
+            | Self::ArtifactSideChat { body, .. }
+            | Self::StandaloneChat { body, .. } => body.attachments.extend(files),
+        }
+    }
+
     pub fn target(&self) -> StreamTarget {
         match self {
             Self::Orchestrator { chat_id, .. } => StreamTarget::Orchestrator {

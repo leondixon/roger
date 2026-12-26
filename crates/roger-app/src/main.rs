@@ -1,15 +1,17 @@
 mod backend;
 mod gui;
 mod hot_loader;
+mod input;
 
 use anyhow::{anyhow, Context, Result};
 use backend::{BackendHandle, BackendOptions};
 use clap::{Parser, Subcommand};
 use hot_loader::HotViewEngine;
 use roger_core::{
-    AccentName, CanvasMode, Color, FocusState, PaintCommand, Size, ThemeMode, UiAction, ViewMode,
+    AccentName, CanvasMode, Color, PaintCommand, Size, ThemeMode, UiAction, ViewMode,
 };
 use roger_gpu::OffscreenRenderer;
+use roger_kit::Interaction;
 use roger_protocol::StateSnapshotBundle;
 use roger_state::{
     discover_runtime_manifest, AppState, BackendClient, ConnectionStatus, DEFAULT_BACKEND_URL,
@@ -445,7 +447,7 @@ fn percentile_ms(samples: &mut [f64], p: f64) -> f64 {
 fn run_benchmark(mut state: AppState, tokens: TokenStore, views: HotViewEngine, viewport: Size, scale: f32) -> Result<()> {
     let fonts = FontEngine::new();
     let mut gpu = OffscreenRenderer::new()?;
-    let mut focus = FocusState::default();
+    let mut ui = Interaction::default();
     let resolved = tokens.resolve(state.theme, state.accent);
 
     state.canvas_mode = CanvasMode::Cards;
@@ -456,7 +458,7 @@ fn run_benchmark(mut state: AppState, tokens: TokenStore, views: HotViewEngine, 
         viewport,
         ViewMode::Main,
         0.0,
-        &focus,
+        &ui,
         &fonts,
     )?;
     let cold_quads = gpu.render_gpu_only(
@@ -480,7 +482,7 @@ fn run_benchmark(mut state: AppState, tokens: TokenStore, views: HotViewEngine, 
         if i % 15 == 0 {
             state.apply_action(UiAction::SelectDeckIndex((i / 15) % 4));
         }
-        focus.hovered_test_id = hover_targets[i % hover_targets.len()].clone();
+        ui.focus.hovered_test_id = hover_targets[i % hover_targets.len()].clone();
         let t0 = Instant::now();
         let frame = views.render_hot(
             &state,
@@ -488,7 +490,7 @@ fn run_benchmark(mut state: AppState, tokens: TokenStore, views: HotViewEngine, 
             viewport,
             ViewMode::Main,
             0.0,
-            &focus,
+            &ui,
             &fonts,
         )?;
         let _ = gpu.render_gpu_synced(&frame.paint_list, &fonts, viewport, scale, resolved.bg_sidebar)?;
@@ -501,7 +503,7 @@ fn run_benchmark(mut state: AppState, tokens: TokenStore, views: HotViewEngine, 
         viewport,
         ViewMode::Main,
         0.0,
-        &focus,
+        &ui,
         &fonts,
     )?;
     let mut cards_cached = Vec::with_capacity(120);
@@ -524,7 +526,7 @@ fn run_benchmark(mut state: AppState, tokens: TokenStore, views: HotViewEngine, 
         viewport,
         ViewMode::Main,
         0.0,
-        &focus,
+        &ui,
         &fonts,
     )?;
     let _ = gpu.render_gpu_only(

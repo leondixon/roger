@@ -5,6 +5,7 @@ use crate::{AppState, BackendEffect};
 use roger_core::{CanvasMode, InspectorTab, ShellAction, ToastVariant, UiAction};
 use roger_protocol::Attachment;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 
 const TOAST_MS: i64 = 4000;
 const TOAST_ACTION_MS: i64 = 6000;
@@ -55,6 +56,8 @@ pub struct ShellState {
     /// `Some(None)` adds a repository.
     pub project_editor: Option<Option<String>>,
     pub lightbox: Option<Lightbox>,
+    /// Text of fields that belong to no other part, by field id.
+    pub(crate) fields: HashMap<String, String>,
     history: Vec<Location>,
     position: usize,
     /// When to say that threads were resumed, once they have all had time to report.
@@ -107,6 +110,9 @@ impl AppState {
                 }
             }
             ShellAction::CloseLightbox => self.features.shell.lightbox = None,
+            ShellAction::ClearField(id) => {
+                self.features.shell.fields.remove(&id);
+            }
             ShellAction::OpenChatTarget(chat_id) => {
                 if self.task_by_id(&chat_id).is_some() {
                     return self.apply_action_inner(UiAction::OpenInspector {

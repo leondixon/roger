@@ -16,6 +16,16 @@ impl WebHost {
 
     pub fn sync(&mut self, _surfaces: &[WebSurface], _viewport: Size, _scale: f32) {}
 
+    pub fn enter(&self, _surface_id: &str) -> bool {
+        false
+    }
+
+    pub fn entered(&self) -> Option<&str> {
+        None
+    }
+
+    pub fn leave(&self) {}
+
     pub fn post_message(&self, _surface_id: &str, _json: &str) -> Result<()> {
         Err(ShellError::Unsupported("embedded web content").into())
     }
