@@ -52,6 +52,7 @@ impl AppState {
     }
 
     pub(crate) fn apply_input(&mut self, id: &str, text: String) -> Option<BackendEffect> {
+        let text = self.composer_typed(id, text);
         match id {
             "launcher-input" => self.composer_text = text,
             "discuss-input" => self.discuss_input_text = text,
