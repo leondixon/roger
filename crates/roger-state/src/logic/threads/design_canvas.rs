@@ -2,6 +2,7 @@ use super::artifact_save::file_extension;
 use super::text::non_empty;
 use crate::logic::integrations::composer_attachments::format_files_line;
 use roger_protocol::{Attachment, OrchArtifact, OrchArtifactAnnotation};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashSet;
 use std::fmt::Write;
@@ -34,7 +35,7 @@ pub fn artifact_kind_label(kind: &str) -> &'static str {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DesignVariant {
     pub id: String,
     pub label: String,
@@ -79,66 +80,6 @@ fn variant_of(entry: &Value, index: usize) -> DesignVariant {
         str::to_string,
     );
     DesignVariant { id, label }
-}
-
-fn attribute<'a>(attributes: &'a str, name: &str) -> Option<&'a str> {
-    let mut rest = attributes;
-    loop {
-        let at = rest.find(name)?;
-        let before = rest[..at].chars().next_back();
-        rest = &rest[at + name.len()..];
-        if before.is_some_and(|c| !c.is_whitespace()) {
-            continue;
-        }
-        let Some(value) = rest.trim_start().strip_prefix('=') else {
-            continue;
-        };
-        let value = value.trim_start();
-        let quoted = value
-            .chars()
-            .next()
-            .filter(|quote| matches!(quote, '"' | '\''));
-        let value = match quoted {
-            Some(quote) => value[1..].split(quote).next()?,
-            None => value.split(|c: char| c.is_whitespace() || c == '>').next()?,
-        };
-        return non_empty(Some(value.trim()));
-    }
-}
-
-pub fn design_variants(raw: &str) -> Vec<DesignVariant> {
-    if let Some(parsed) = bundle(raw) {
-        return parsed["variants"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .enumerate()
-            .filter(|(_, entry)| entry.is_object())
-            .map(|(index, entry)| variant_of(entry, index))
-            .collect();
-    }
-    let mut variants: Vec<DesignVariant> = Vec::new();
-    let mut seen = HashSet::new();
-    for tail in raw.split("<template").skip(1) {
-        let Some(attributes) = tail.split('>').next() else {
-            continue;
-        };
-        if attribute(attributes, "data-variant").is_none() {
-            continue;
-        }
-        let index = variants.len();
-        let label = attribute(attributes, "data-variant")
-            .map_or_else(|| format!("Variant {}", index + 1), str::to_string);
-        let mut id = attribute(attributes, "data-variant-id").map_or_else(
-            || slug(&label, format!("variant-{}", index + 1)),
-            str::to_string,
-        );
-        if !seen.insert(id.clone()) {
-            id = format!("{id}-{}", index + 1);
-        }
-        variants.push(DesignVariant { id, label });
-    }
-    variants
 }
 
 fn escape_attribute(text: &str) -> String {
@@ -353,16 +294,11 @@ mod tests {
     }
 
     #[test]
-    fn variants_come_from_bundles_and_templates() {
+    fn a_bundle_compiles_to_one_template_per_variant() {
         let bundle = r#"{"variants":[{"label":"Dense list","html":"<p>a</p>"},{"id":"cards","label":"Cards","html":"b","css":"p{}"}]}"#;
-        let ids: Vec<_> = design_variants(bundle).into_iter().map(|v| v.id).collect();
-        assert_eq!(ids, ["dense-list", "cards"]);
         let html = compile_design_bundle(bundle).unwrap();
+        assert!(html.contains("data-variant-id=\"dense-list\"><p>a</p></template>"));
         assert!(html.contains("data-variant-id=\"cards\"><style>p{}</style>b</template>"));
-        let page = "<template data-variant=\"A\"></template><template class='x' data-variant='A'></template><template id=\"t\"></template>";
-        let ids: Vec<_> = design_variants(page).into_iter().map(|v| v.id).collect();
-        assert_eq!(ids, ["a", "a-2"]);
-        assert!(design_variants("<p>plain</p>").is_empty());
         assert!(compile_design_bundle("<p>plain</p>").is_none());
     }
 

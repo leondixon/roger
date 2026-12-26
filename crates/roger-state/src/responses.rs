@@ -1,5 +1,6 @@
 //! Puts what the backend answered into the state.
 
+use crate::features::artifacts::{design, sandbox::SandboxAnswer};
 use crate::client::ApiError;
 use crate::events::upsert_by_id;
 use crate::{AppState, BackendEffect};
@@ -257,6 +258,9 @@ impl AppState {
                 contents.insert(artifact_id.clone(), *content);
             }
             (C::Update { artifact_id, body }, ArtifactReply::Update(reply)) => {
+                if body.summary.as_deref() == Some(design::SAVE_SUMMARY) {
+                    self.design_saved(reply.artifact.version, reply.file_synced);
+                }
                 let artifacts = &mut self.features.artifacts;
                 // why: text typed while the save was running is newer than what was saved.
                 if artifacts.drafts.get(artifact_id) == body.content.as_ref() {
@@ -287,6 +291,7 @@ impl AppState {
             ) => {
                 let annotations = &mut self.features.artifacts.annotations;
                 annotations.insert(artifact_id.clone(), reply.annotations);
+                self.sync_design_pins(artifact_id);
             }
             (_, ArtifactReply::CreateAnnotation(annotation))
             | (_, ArtifactReply::UpdateAnnotation(annotation)) => {
@@ -294,12 +299,19 @@ impl AppState {
                 let list = annotations
                     .entry(annotation.artifact_id.clone())
                     .or_default();
+                let artifact_id = annotation.artifact_id.clone();
                 upsert_by_id(list, *annotation, |annotation| &annotation.id);
+                if matches!(command, C::CreateAnnotation { .. }) {
+                    self.pin_dropped(&artifact_id);
+                }
+                self.sync_design_pins(&artifact_id);
             }
             (C::DeleteAnnotation { annotation_id }, ArtifactReply::DeleteAnnotation(_)) => {
                 for list in self.features.artifacts.annotations.values_mut() {
                     list.retain(|annotation| annotation.id != *annotation_id);
                 }
+                let shown = self.features.artifacts.design.artifact_id.clone();
+                self.sync_design_pins(&shown);
             }
             (_, ArtifactReply::ListSideChats(reply)) => {
                 for chat in reply.side_chats {
@@ -452,26 +464,22 @@ impl AppState {
             }
             RunReply::TerminalBuffer(buffer) => self.receive_terminal_buffer(*buffer),
             RunReply::TerminalInput(_)
-            | RunReply::ResizeTerminal(_)
-            | RunReply::HeartbeatSandbox(_) => {}
+            | RunReply::ResizeTerminal(_) => {}
+            RunReply::HeartbeatSandbox(_) => self.sandbox_answered(command, SandboxAnswer::Done),
             RunReply::DeleteTerminal(_) => {
                 if let RunCommand::DeleteTerminal { id } = command {
                     self.forget_terminal(id);
                 }
             }
-            RunReply::ListSandboxes(list) => self.features.artifacts.sandboxes = *list,
+            RunReply::ListSandboxes(list) => {
+                self.sandbox_answered(command, SandboxAnswer::List(*list));
+            }
             RunReply::CreateSandbox(sandbox)
             | RunReply::GetSandbox(sandbox)
             | RunReply::ResetSandbox(sandbox) => {
-                let known = &mut self.features.artifacts.sandboxes.sandboxes;
-                upsert_by_id(known, *sandbox, |sandbox| &sandbox.id);
+                self.sandbox_answered(command, SandboxAnswer::Sandbox(*sandbox));
             }
-            RunReply::DeleteSandbox(_) => {
-                if let RunCommand::DeleteSandbox { id } = command {
-                    let known = &mut self.features.artifacts.sandboxes.sandboxes;
-                    known.retain(|sandbox| sandbox.id != *id);
-                }
-            }
+            RunReply::DeleteSandbox(_) => self.sandbox_answered(command, SandboxAnswer::Done),
             RunReply::ReseedSandbox(_) => {
                 self.set_success_toast("Sandbox data reset");
                 self.pending_effects.push(BackendEffect::RefreshBootstrap);
@@ -736,6 +744,22 @@ impl AppState {
             return true;
         }
         match command {
+            ApiCommand::Artifact(ArtifactCommand::CreateAnnotation { artifact_id, .. }) => {
+                self.pin_failed(artifact_id);
+                false
+            }
+            ApiCommand::Run(
+                run @ (RunCommand::ListSandboxes {}
+                | RunCommand::CreateSandbox { .. }
+                | RunCommand::GetSandbox { .. }
+                | RunCommand::ResetSandbox { .. }
+                | RunCommand::HeartbeatSandbox { .. }
+                | RunCommand::DeleteSandbox { .. }),
+            ) => {
+                // why: the canvas shows the failure itself, and best-effort calls have none to show.
+                self.sandbox_failed(run, error);
+                true
+            }
             ApiCommand::Settings(SettingsCommand::ReportError { .. }) => {
                 self.error_report_failed(error);
                 true
