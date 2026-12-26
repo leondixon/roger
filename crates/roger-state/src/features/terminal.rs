@@ -77,6 +77,7 @@ pub struct TerminalSession {
     focused: bool,
     theme: ThemeMode,
     dirty: bool,
+    mounted: bool,
     #[serde(skip)]
     emulator: Emulator,
 }
@@ -154,7 +155,6 @@ pub struct TerminalState {
     pub sessions: HashMap<String, TerminalSession>,
     pressed: Option<String>,
     last_click: Option<(f64, Point, u32)>,
-    autofocus: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -280,6 +280,10 @@ impl AppState {
                 focused,
             } => self.layout_terminal(id, cell, view, focused),
             TerminalAction::Reload(id) => self.request(RunCommand::TerminalBuffer { id }),
+            TerminalAction::Hidden(id) => {
+                self.features.terminal.sessions.get_mut(&id)?.mounted = false;
+                None
+            }
         }
     }
 
@@ -292,10 +296,6 @@ impl AppState {
             .sessions
             .insert(id.to_string(), TerminalSession::default());
         self.enqueue(RunCommand::TerminalBuffer { id: id.to_string() });
-    }
-
-    pub(crate) fn autofocus_terminal(&mut self) {
-        self.features.terminal.autofocus = true;
     }
 
     pub(crate) fn forget_terminal(&mut self, id: &str) {
@@ -354,6 +354,7 @@ impl AppState {
     ) -> Option<BackendEffect> {
         let theme = self.theme;
         let session = self.features.terminal.sessions.get_mut(&id)?;
+        let appeared = !std::mem::replace(&mut session.mounted, true);
         session.cell = cell;
         session.view = view;
         session.focused = focused;
@@ -375,7 +376,7 @@ impl AppState {
             (resized, replies)
         };
         session.repaint();
-        if std::mem::take(&mut self.features.terminal.autofocus) && !focused {
+        if appeared && !focused {
             let id = terminal_screen_id(&id);
             self.pending_effects
                 .push(BackendEffect::Ui(UiCommand::Focus { id }));
@@ -560,6 +561,7 @@ impl AppState {
         measurer: &dyn TextMeasurer,
     ) -> Vec<UiAction> {
         let mut actions = Vec::new();
+        let mut shown = Vec::new();
         for node in &frame.ui_tree.nodes {
             let screen_id = node.test_id.as_deref();
             let Some(id) = screen_id.and_then(|test_id| test_id.strip_prefix(SCREEN_PREFIX)) else {
@@ -568,14 +570,14 @@ impl AppState {
             let Some(session) = self.features.terminal.sessions.get(id) else {
                 continue;
             };
+            shown.push(id);
             let view = Size::new(node.bounds.width, node.bounds.height);
             if view.width < MIN_VIEW.width || view.height < MIN_VIEW.height {
                 continue;
             }
             let is_focused = focused == screen_id;
-            let takes_focus = self.features.terminal.autofocus && !is_focused;
             let is_stale = session.screen.is_none()
-                || takes_focus
+                || !session.mounted
                 || session.dirty
                 || session.view != view
                 || session.focused != is_focused
@@ -599,6 +601,11 @@ impl AppState {
                 .into(),
             );
         }
+        let gone = |(id, session): &(&String, &TerminalSession)| {
+            session.mounted && !shown.contains(&id.as_str())
+        };
+        let hidden = self.features.terminal.sessions.iter().filter(gone);
+        actions.extend(hidden.map(|(id, _)| TerminalAction::Hidden(id.clone()).into()));
         actions
     }
 }
@@ -725,6 +732,27 @@ mod tests {
             text: "a\nb".into(),
         };
         assert_eq!(act(&mut state, paste), Some(input("a\rb")));
+    }
+
+    #[test]
+    fn a_terminal_takes_focus_when_it_appears_and_not_again() {
+        let mut state = open("$ ");
+        let unfocused = |state: &mut AppState| {
+            let action = TerminalAction::Layout {
+                id: "t".into(),
+                cell: Size::new(8.0, 17.0),
+                view: Size::new(340.0, 186.0),
+                focused: false,
+            };
+            state.apply_action(action.into());
+            let id = terminal_screen_id("t");
+            let focus = BackendEffect::Ui(UiCommand::Focus { id });
+            state.take_effects().contains(&focus)
+        };
+        assert!(!unfocused(&mut state));
+        act(&mut state, TerminalAction::Hidden("t".into()));
+        assert!(unfocused(&mut state));
+        assert!(!unfocused(&mut state));
     }
 
     #[test]

@@ -268,8 +268,8 @@ impl AppState {
                 }
                 self.artifact_saved(reply.artifact, reply.file_sync_error);
             }
-            (_, ArtifactReply::RunInTerminal(reply)) => {
-                self.set_success_toast(format!("Running {}", reply.script_name));
+            (C::RunInTerminal { artifact_id, .. }, ArtifactReply::RunInTerminal(reply)) => {
+                self.script_started(artifact_id, *reply);
             }
             (C::Revisions { artifact_id }, ArtifactReply::Revisions(reply)) => {
                 let revisions = &mut self.features.artifacts.revisions;
@@ -760,6 +760,12 @@ impl AppState {
                 self.sandbox_failed(run, error);
                 true
             }
+            ApiCommand::Artifact(ArtifactCommand::RunInTerminal { artifact_id, .. }) => {
+                self.script_failed(artifact_id, &error.message);
+                true
+            }
+            // why: the session has already ended, which is what was asked for.
+            ApiCommand::Run(RunCommand::DeleteTerminal { .. }) => error.status == Some(404),
             ApiCommand::Settings(SettingsCommand::ReportError { .. }) => {
                 self.error_report_failed(error);
                 true
