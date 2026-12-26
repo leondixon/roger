@@ -91,6 +91,7 @@ pub struct CardsState {
     pub explainers_by_decision: HashMap<String, ExplainerStatus>,
     pub(crate) listed_side_chats: HashSet<String>,
     pub confirm_unmerged: Option<String>,
+    pub no_summary_model: bool,
     pub(crate) read_tickets: HashSet<String>,
     pub(crate) ticket_open: HashMap<String, bool>,
     #[serde(skip)]

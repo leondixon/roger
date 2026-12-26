@@ -286,10 +286,11 @@ impl AppState {
 
 #[cfg(test)]
 mod tests {
+    use crate::client::ApiError;
     use crate::{AppState, BackendEffect, ConnectionStatus, DEFAULT_BACKEND_URL};
     use roger_core::{CanvasMode, CardsAction, UiAction};
     use roger_protocol::{
-        OrchArtifact, OrchDecision, OrchDecisionQuestion, OrchPlanQuote, OrchPlanReply,
+        ApiCommand, OrchArtifact, OrchDecision, OrchDecisionQuestion, OrchPlanQuote, OrchPlanReply,
         OrchTask, OrchTaskStatus,
     };
 
@@ -413,5 +414,20 @@ mod tests {
             Some(totals.id.clone())
         );
         assert!(!state.plan_shows_changes_only("odec_2", &view));
+    }
+
+    #[test]
+    fn a_missing_summary_model_is_told_apart_from_other_failures() {
+        let mut state = revised_plan();
+        state.apply_action(UiAction::SetCanvasMode(CanvasMode::Cards));
+        let command = ApiCommand::from(state.plan_summary_command().expect("changes"));
+        let mut error = ApiError::local("No usable AI model is set up");
+        error.data = serde_json::json!({ "code": "no_model" });
+        state.apply_failure(&command, &error);
+        assert!(state.features.cards.no_summary_model);
+        assert_eq!(state.status_toast, None);
+
+        state.apply_failure(&command, &ApiError::local("The model timed out"));
+        assert!(!state.features.cards.no_summary_model);
     }
 }

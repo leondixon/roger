@@ -317,8 +317,13 @@ fn summary(ctx: &RenderCtx<'_>, view: &PlanDocumentView, previous: usize) -> Ele
 
 fn failed_summary(ctx: &RenderCtx<'_>, view: &PlanDocumentView, error: &str) -> Element {
     let tokens = ctx.tokens;
+    let why = if ctx.state.features.cards.no_summary_model {
+        "No AI model is set up for summaries.".to_string()
+    } else {
+        format!("Couldn't write the summary: {error}.")
+    };
     let mut body = column().child(paragraph(
-        format!("Couldn't write the summary: {error}. These sections changed:"),
+        format!("{why} These sections changed:"),
         12.5,
         tokens.text_muted,
         1.45,
