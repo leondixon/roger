@@ -95,20 +95,24 @@ impl DockThreads<'_> {
     }
 
     pub fn steps(&self) -> HashMap<&str, ThreadStep> {
-        self.cards
-            .iter()
-            .filter_map(|card| {
-                let step = match card.kind {
-                    DeckCardKind::Plan => ThreadStep::Plan,
-                    DeckCardKind::Decision => ThreadStep::Decision,
-                    DeckCardKind::Permission | DeckCardKind::Approval => ThreadStep::Approval,
-                    DeckCardKind::Review | DeckCardKind::Audit => ThreadStep::Review,
-                    DeckCardKind::Blocked => return None,
-                };
-                Some((card.task_id.as_str(), step))
-            })
-            .collect()
+        thread_steps(&self.cards)
     }
+}
+
+/// What each thread waits for. A thread with several cards is listed under its first.
+fn thread_steps(cards: &[DeckCard]) -> HashMap<&str, ThreadStep> {
+    let mut steps = HashMap::new();
+    for card in cards {
+        let step = match card.kind {
+            DeckCardKind::Plan => ThreadStep::Plan,
+            DeckCardKind::Decision => ThreadStep::Decision,
+            DeckCardKind::Permission | DeckCardKind::Approval => ThreadStep::Approval,
+            DeckCardKind::Review | DeckCardKind::Audit => ThreadStep::Review,
+            DeckCardKind::Blocked => continue,
+        };
+        steps.entry(card.task_id.as_str()).or_insert(step);
+    }
+    steps
 }
 
 pub fn section_key(section: ThreadDockSection) -> &'static str {
@@ -891,6 +895,26 @@ mod tests {
             updated_at: "2026-12-26T10:00:00Z".into(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn a_thread_with_several_cards_is_listed_under_its_first() {
+        let card = |kind| DeckCard {
+            id: format!("{kind:?}"),
+            kind,
+            task_id: "a".into(),
+            ticket_number: 1,
+            decision_id: None,
+            title: String::new(),
+            subtitle: String::new(),
+            summary: String::new(),
+        };
+        let cards = [
+            card(DeckCardKind::Blocked),
+            card(DeckCardKind::Approval),
+            card(DeckCardKind::Review),
+        ];
+        assert_eq!(thread_steps(&cards)["a"], ThreadStep::Approval);
     }
 
     fn live(tasks: Vec<OrchTask>) -> AppState {
