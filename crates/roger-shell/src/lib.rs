@@ -239,6 +239,7 @@ pub fn map_cursor(cursor: CursorKind) -> CursorIcon {
         CursorKind::Default => CursorIcon::Default,
         CursorKind::Pointer => CursorIcon::Pointer,
         CursorKind::Text => CursorIcon::Text,
+        CursorKind::Grab => CursorIcon::Grab,
     }
 }
 

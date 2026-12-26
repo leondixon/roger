@@ -5,7 +5,7 @@ use crate::editor::{command_for_key, EditCommand, EditorState, Editors, Geometry
 use crate::focus;
 use crate::motion::Motions;
 use crate::popover::{Popovers, PREVIEW_DELAY, TOOLTIP_DELAY};
-use crate::scroll::Scrolls;
+use crate::scroll::{pan_target, Scrolls};
 use crate::selection::{on_link, press_target, PageSelection, Selected};
 use roger_core::{
     Anchor, AnchorTo, Color, CursorKind, DragEvent, DragPhase, EditorRegion, FocusState, FocusStop, FrameOutput,
@@ -89,6 +89,11 @@ enum Capture {
         double: Option<UiAction>,
     },
     Drag,
+    Pan {
+        scroll: String,
+        from: Point,
+        origin: Point,
+    },
     Text,
     Select {
         editor: String,
@@ -871,6 +876,16 @@ impl Interaction {
                 if (p.x - origin.x).hypot(p.y - origin.y) < DRAG_THRESHOLD {
                     return false;
                 }
+                if let Some(scroll) = pan_target(&payload) {
+                    let scroll = scroll.to_string();
+                    let from = self.scroll.entry(&scroll).offset();
+                    self.capture = Some(Capture::Pan {
+                        scroll,
+                        from,
+                        origin,
+                    });
+                    return self.pan(p);
+                }
                 self.capture = Some(Capture::Drag);
                 self.drag.current = Some(Dragging {
                     id,
@@ -894,6 +909,7 @@ impl Interaction {
                 false
             }
             Some(Capture::Press { .. }) => false,
+            Some(Capture::Pan { .. }) => self.pan(p),
             Some(Capture::Text) => {
                 self.selection
                     .drag(p, host.frame, host.measurer, &self.scroll);
@@ -906,6 +922,19 @@ impl Interaction {
                 true
             }
         }
+    }
+
+    fn pan(&mut self, p: Point) -> bool {
+        let Some(Capture::Pan {
+            scroll,
+            from,
+            origin,
+        }) = &self.capture
+        else {
+            return false;
+        };
+        let to = Point::new(from.x - (p.x - origin.x), from.y - (p.y - origin.y));
+        self.scroll.entry(scroll).scroll_to(to)
     }
 
     fn report_drag(&mut self, phase: DragPhase, p: Point) {
@@ -1096,7 +1125,16 @@ impl Interaction {
             .flatten()
             .and_then(|g| g.gestures.on_shift_click.clone());
         let drag = gestures(|g| g.drag.is_some())
-            .map(|g| (g.id.clone(), g.gestures.drag.clone().unwrap_or_default()));
+            .map(|g| (g.id.clone(), g.gestures.drag.clone().unwrap_or_default()))
+            .filter(|(_, payload)| {
+                pan_target(payload).is_none_or(|scroll| {
+                    let overflows = frame.interaction.scroll(scroll).is_some_and(|region| {
+                        let max = region.max_offset();
+                        max.x > 0.0 || max.y > 0.0
+                    });
+                    hit.action.is_none() && overflows
+                })
+            });
         let wanted = hit.action.is_some() || hit.focusable || drag.is_some() || double.is_some();
         if !wanted
             && self
@@ -1142,7 +1180,7 @@ impl Interaction {
     fn pointer_up(&mut self, p: Point, frame: &FrameOutput) -> bool {
         match self.capture.take() {
             None => false,
-            Some(Capture::Select { .. } | Capture::Thumb { .. }) => true,
+            Some(Capture::Select { .. } | Capture::Thumb { .. } | Capture::Pan { .. }) => true,
             Some(Capture::Text) => {
                 self.selection.release();
                 true
