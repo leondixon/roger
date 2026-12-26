@@ -19,9 +19,7 @@ const OPEN_POLL_MS: i64 = 5_000;
 #[serde(default)]
 pub struct SetupState {
     pub status: Option<SetupStatus>,
-    /// Setup closes once these choices are saved.
     pub(crate) finishing: bool,
-    /// Whether to open setup, once the state of this Mac is known.
     deciding: bool,
     checked_first_run: bool,
     draft: Option<TierSelections>,
@@ -210,7 +208,6 @@ impl AppState {
         self.apply_setup(SetupAction::Finish(Value::Object(patch)))
     }
 
-    /// The completion time to save, unless setup was completed before.
     fn onboarding_completion(&self) -> Option<Value> {
         let settings = self.settings.as_ref()?;
         settings
@@ -227,7 +224,6 @@ impl AppState {
         self.patch_settings(json!({ "onboarding_completed_at": done }))
     }
 
-    /// Shows setup to someone new, right after the first load.
     pub(crate) fn check_first_run(&mut self) {
         let checked = std::mem::replace(&mut self.features.setup.checked_first_run, true);
         if checked || self.read_only || self.onboarding_completion().is_none() {

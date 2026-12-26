@@ -421,7 +421,7 @@ pub struct AppState {
     pub features: FeatureState,
     #[serde(default)]
     pub prefs: UiPrefs,
-    /// Whether changes to `prefs` are saved. Off in demo, snapshot and read-only modes.
+    /// why: off in demo, snapshot and read-only modes, which must not write preferences.
     #[serde(default)]
     pub prefs_writable: bool,
     #[serde(default)]
@@ -429,7 +429,6 @@ pub struct AppState {
     #[serde(skip)]
     #[doc(hidden)]
     pub pending_effects: Vec<BackendEffect>,
-    /// The time of the last `tick`.
     #[serde(default)]
     pub now_ms: i64,
     #[serde(default)]
@@ -437,14 +436,11 @@ pub struct AppState {
     #[serde(default)]
     #[doc(hidden)]
     pub polled_at: HashMap<String, i64>,
-    /// The look macOS is set to, used while `theme_system` is on.
     #[serde(default)]
     pub system_theme: ThemeMode,
-    /// The card and question whose text is in the card's input fields.
     #[serde(default)]
     #[doc(hidden)]
     pub card_inputs_for: Option<(String, String)>,
-    /// The thread whose text is in `inspector_input_text`.
     #[serde(default)]
     #[doc(hidden)]
     pub inspector_input_for: Option<String>,
@@ -871,7 +867,7 @@ impl AppState {
             .unwrap_or_else(|| project_id.to_string())
     }
 
-    /// Takes over the saved preferences. `writable` says whether later changes are saved.
+    /// why: `writable` says whether later changes may be saved.
     pub fn load_prefs(&mut self, prefs: UiPrefs, writable: bool) {
         self.prefs = prefs;
         self.prefs_writable = writable;
@@ -880,7 +876,7 @@ impl AppState {
         self.bump_rev();
     }
 
-    /// Takes over what another window changed, without changing the view this one shows.
+    /// why: another window's changes must not change the view this one shows.
     pub fn share_prefs(&mut self, prefs: UiPrefs) {
         self.prefs = prefs;
         self.bump_rev();

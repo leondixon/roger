@@ -4,7 +4,7 @@ use crate::dnd::{DragState, Dragging, DRAG_THRESHOLD};
 use crate::editor::{command_for_key, EditCommand, EditorState, Editors, Geometry};
 use crate::focus;
 use crate::motion::Motions;
-use crate::popover::{Popovers, TOOLTIP_DELAY};
+use crate::popover::{Popovers, PREVIEW_DELAY, TOOLTIP_DELAY};
 use crate::scroll::Scrolls;
 use crate::selection::{on_link, press_target, PageSelection, Selected};
 use roger_core::{
@@ -12,6 +12,7 @@ use roger_core::{
     HitRegion, ImeEvent, InputEvent, KeyCode, LayerKind, Modifiers, NativeAction, NodeId, PageExit, PaintCommand, Point,
     PointerButton, ResolvedTokens, Role, TextMeasurer, UiAction, UiCommand,
 };
+use roger_text::select::SelectionMap;
 use serde::{Deserialize, Serialize};
 use std::ops::Range;
 
@@ -130,6 +131,7 @@ pub struct Interaction {
     // why: a focus request made after closing one has to replace where it would return focus.
     closed: Vec<String>,
     reveal: Option<String>,
+    reveal_text: Option<(String, Vec<String>)>,
     queued: Vec<UiAction>,
     wants_frame: bool,
     selection: PageSelection,
@@ -247,8 +249,17 @@ impl Interaction {
     }
 
     pub fn next_tooltip(&self, frame: &FrameOutput) -> Option<f64> {
-        self.pending_tooltip(frame)
-            .map(|_| self.hovered_at + TOOLTIP_DELAY)
+        let preview = self.hovered_at + PREVIEW_DELAY;
+        let hovering = self.focus.hovered_test_id.is_some() && self.now < preview;
+        let tooltip = self
+            .pending_tooltip(frame)
+            .map(|_| self.hovered_at + TOOLTIP_DELAY);
+        hovering.then_some(preview).or(tooltip)
+    }
+
+    pub fn previews(&self, test_id: &str) -> bool {
+        self.focus.hovered_test_id.as_deref() == Some(test_id)
+            && self.now >= self.hovered_at + PREVIEW_DELAY
     }
 
     fn blink_origin(&self, frame: &FrameOutput) -> Option<f64> {
@@ -324,7 +335,9 @@ impl Interaction {
         for _ in 1..MAX_PASSES {
             let moved = measurer
                 .is_some_and(|m| self.selection.refresh(self.pointer, &frame, m));
-            if !(self.sync(&frame) | moved) {
+            let synced = self.sync(&frame);
+            let found = measurer.is_some_and(|m| self.reveal_passage(&frame, m));
+            if !(synced | moved | found) {
                 break;
             }
             frame = render(self)?;
@@ -545,6 +558,49 @@ impl Interaction {
         moved
     }
 
+    fn reveal_passage(&mut self, frame: &FrameOutput, measurer: &dyn TextMeasurer) -> bool {
+        let Some((id, texts)) = self.reveal_text.take() else {
+            return false;
+        };
+        let regions = &frame.interaction.text_regions;
+        let Some(passage) = regions.iter().find(|r| r.id == id) else {
+            return false;
+        };
+        let (from, to) = passage.commands;
+        let map = SelectionMap::collect(&frame.paint_list, measurer, |i, _| {
+            (from..to).contains(&i)
+        });
+        let tidy = |text: &str| {
+            let words: Vec<&str> = text.split_whitespace().collect();
+            words.join(" ").to_lowercase()
+        };
+        let Some(at) = texts
+            .iter()
+            .map(|text| tidy(text.trim().lines().next().unwrap_or_default()))
+            .filter(|needle| !needle.is_empty())
+            .find_map(|needle| map.blocks().find(|b| tidy(b.text).contains(&needle)))
+            .map(|block| block.origin)
+        else {
+            return false;
+        };
+        let mut y = at.y;
+        let mut moved = false;
+        let node = NodeId(passage.span.first);
+        for region in frame.interaction.scrolls.iter().filter(|s| s.span.contains(node)) {
+            let state = self.scroll.entry(&region.id);
+            let from = state.offset();
+            let middle = y - region.bounds.y + region.offset.y;
+            let half = region.bounds.height / 2.0 - 1.0;
+            state.reveal_rect(
+                Point::new(from.x, middle - half),
+                Point::new(from.x, middle + half),
+            );
+            y -= state.offset().y - from.y;
+            moved |= state.offset() != from;
+        }
+        moved
+    }
+
     pub fn handle(&mut self, event: &InputEvent, host: &mut Host<'_>) -> Response {
         self.now = host.now;
         let hovered = self.focus.hovered_test_id.clone();
@@ -676,6 +732,9 @@ impl Interaction {
                 self.reveal = Some(id);
             }
             UiCommand::ScrollIntoView { id } => self.reveal = Some(id),
+            UiCommand::ScrollToText { region, texts } => {
+                self.reveal_text = Some((region, texts));
+            }
             UiCommand::ScrollToEnd { id } => self.scroll.entry(&id).pin(),
             UiCommand::ScrollToRow { id, row } => self.scroll.entry(&id).reveal_row(row),
             UiCommand::InsertText { id, text, range } => {
@@ -1613,7 +1672,8 @@ fn file_target(frame: &FrameOutput, p: Point) -> Option<String> {
 }
 
 fn grab_thumb(frame: &FrameOutput, hit: &HitRegion, p: Point) -> Option<Capture> {
-    const REACH: f32 = 3.0;
+    // why: the reach eases a grab on blank space. Over a control it would take the control's click.
+    let reach: f32 = if hit.action.is_some() { 0.0 } else { 3.0 };
     frame
         .interaction
         .scrolls
@@ -1622,7 +1682,7 @@ fn grab_thumb(frame: &FrameOutput, hit: &HitRegion, p: Point) -> Option<Capture>
         .filter(|s| s.span.contains(hit.node_id))
         .find_map(|s| {
             let on = |t: roger_core::Rect| {
-                p.x >= t.x - REACH && p.x <= t.right() + REACH && p.y >= t.y && p.y <= t.bottom()
+                p.x >= t.x - reach && p.x <= t.right() + reach && p.y >= t.y && p.y <= t.bottom()
             };
             if let Some(t) = s.thumb_v.filter(|&t| on(t)) {
                 return Some(Capture::Thumb {

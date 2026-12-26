@@ -807,6 +807,10 @@ mod shortcut_tests {
                 DeckCardKind::Permission | DeckCardKind::Approval => {
                     assert_eq!((primary, secondary), (None, None));
                 }
+                DeckCardKind::Audit => {
+                    let done = ReviewAction::Done(card.task_id);
+                    assert_eq!(secondary, Some(done.into()));
+                }
                 DeckCardKind::Review => {
                     let close = ReviewAction::AskClose(card.task_id.clone());
                     assert_eq!(primary, Some(UiAction::MergeTask(card.task_id)));

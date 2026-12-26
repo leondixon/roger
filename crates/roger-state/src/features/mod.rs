@@ -1,6 +1,3 @@
-//! State and behaviour of each part of the app, one module per part. Views read these structs and
-//! dispatch the matching `FeatureAction`.
-
 pub mod artifact_stage;
 pub mod artifacts;
 pub mod canvas;
@@ -59,7 +56,7 @@ pub struct FeatureState {
 }
 
 impl FeatureState {
-    /// Drops the large contents no view can be showing, because this copy is made every frame.
+    /// why: this copy is made every frame, so large contents no view can show are dropped.
     pub(crate) fn trim_for_view(&mut self, task_id: Option<&str>) {
         let open = self.artifacts.open.clone();
         keep_only(&mut self.artifacts.contents, open.as_deref());
@@ -118,7 +115,6 @@ pub(crate) fn toggle(list: &mut Vec<String>, item: String) {
     }
 }
 
-/// Keeps only the entry a view can be showing.
 pub(crate) fn keep_only<V>(map: &mut HashMap<String, V>, key: Option<&str>) {
     map.retain(|known, _| key == Some(known.as_str()));
 }

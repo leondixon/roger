@@ -1,5 +1,3 @@
-//! Puts what the backend answered into the state.
-
 use crate::features::artifacts::sandbox::SandboxAnswer;
 use crate::client::ApiError;
 use crate::events::upsert_by_id;
@@ -730,9 +728,6 @@ impl AppState {
         }
     }
 
-    // --- Failures ---
-
-    /// Handles failures that need more than a notice. Returns whether nothing else is needed.
     pub(crate) fn failure_handled(&mut self, command: &ApiCommand, error: &ApiError) -> bool {
         self.settle_slack_delivery(&command.key(), Some(&error.message));
         if let ApiCommand::Review(ReviewCommand::Diff { task_id }) = command {

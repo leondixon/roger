@@ -105,7 +105,7 @@ struct WindowRenderState {
     accessibility: AccessKitBridge,
 }
 
-/// Stands in for the window of a headless app.
+/// why: stands in for the window of a headless app.
 struct Offscreen {
     viewport: Size,
     scale: f32,
@@ -268,9 +268,13 @@ impl RogerAppHandler {
         if self.is_quick_entry {
             return false;
         }
-        if let Some(ws) = &self.window_state {
+        let window_size = self.window_state.as_ref().map(|ws| {
             let window = &ws.window;
             let size = window.inner_size().to_logical::<f32>(window.scale_factor());
+            Size::new(size.width, size.height)
+        });
+        let offscreen_size = self.offscreen.as_ref().map(|offscreen| offscreen.viewport);
+        if let Some(size) = window_size.or(offscreen_size) {
             self.state.set_slack_room(size.width, size.height);
         }
         let mut dirty = self.state.tick(now_ms());
@@ -307,8 +311,7 @@ impl RogerAppHandler {
         self.last_hot_check -= HOT_CHECK_INTERVAL;
     }
 
-    /// Follows the clock and the look of the system. The window's own look is fixed by the app, so
-    /// the window is not told when the system's changes.
+    /// why: the app fixes the window's look, so the window is not told when the system's changes.
     fn sync_with_system(&mut self, event_loop: &ActiveEventLoop) {
         if self
             .last_system_check
@@ -643,7 +646,6 @@ impl RogerAppHandler {
         false
     }
 
-    /// Lays out the current state; false when the views failed.
     fn layout_now(&mut self, time_sec: f32) -> bool {
         // why: focus moving during layout can change the state, which then needs one more pass.
         for _ in 0..3 {
@@ -723,7 +725,6 @@ impl RogerAppHandler {
         }
     }
 
-    /// Gives an event to the toolkit; false when the application may use it instead.
     fn send_input(&mut self, event: InputEvent) -> bool {
         let moving = matches!(event, InputEvent::PointerMove(_) | InputEvent::Scroll { .. });
         if self.layout_dirty && !moving && self.last_viewport.width > 0.0 {

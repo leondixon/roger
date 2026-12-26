@@ -1,8 +1,4 @@
-//! Runs the windows of the app and connects them to the operating system.
-//!
-//! Every window is a session with its own state and its own connection to the backend. A session
-//! never calls the system itself: it queues a [`NativeRequest`], and the answer comes back to it as
-//! a [`NativeEvent`].
+//! why: sessions never call the system: they queue a [`NativeRequest`], get a [`NativeEvent`].
 
 mod actions;
 mod headless;
@@ -79,7 +75,7 @@ const ZOOM_RANGE: std::ops::RangeInclusive<f32> = 0.5..=3.0;
 pub(super) struct SessionId(u64);
 
 pub struct NativeOptions {
-    /// Where settings files are kept. Without it nothing is stored and no global shortcut is set.
+    /// why: without it nothing is stored and no global shortcut is set.
     pub data_dir: Option<PathBuf>,
     pub open_views: Box<dyn Fn() -> (TokenStore, HotViewEngine)>,
     pub headless: Option<HeadlessOptions>,
@@ -126,7 +122,6 @@ fn send(proxy: &EventLoopProxy<AppUserEvent>, event: NativeAppEvent) {
     let _ = proxy.send_event(AppUserEvent::Native(event));
 }
 
-/// What a new window starts from.
 struct Template {
     state: AppState,
     live_client: Option<BackendClient>,
@@ -157,7 +152,7 @@ struct NativeApp {
     window_state: Option<WindowState>,
     perf_watcher: Option<(SessionId, Instant)>,
     runtime: Runtime,
-    /// The backend is then kept for the next run of the app.
+    /// why: the backend is then kept for the next run of the app.
     is_restarting: bool,
     restart: restart::Restart,
     step: Option<PendingStep>,
@@ -486,7 +481,6 @@ impl NativeApp {
         }
     }
 
-    /// Carries out what the sessions asked for, and what that leads to.
     fn settle(&mut self, event_loop: &ActiveEventLoop) {
         while let Some(event) = self
             .backend
@@ -591,7 +585,6 @@ impl NativeApp {
         }
     }
 
-    /// The window the user is in, or else the last one they used.
     fn target_window(&self) -> Option<SessionId> {
         self.sessions
             .iter()
@@ -859,7 +852,6 @@ fn displays(event_loop: &ActiveEventLoop) -> Vec<Rect> {
         .collect()
 }
 
-/// The earlier of two wishes about when to wake up again.
 fn sooner(a: ControlFlow, b: ControlFlow) -> ControlFlow {
     match (a, b) {
         (ControlFlow::Poll, _) | (_, ControlFlow::Poll) => ControlFlow::Poll,

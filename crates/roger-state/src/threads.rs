@@ -1,5 +1,3 @@
-//! What the user does to one thread.
-
 use crate::{AppState, BackendEffect};
 use roger_core::{CanvasMode, CanvasStyle, ThemeMode};
 use roger_protocol::*;
@@ -18,7 +16,6 @@ impl AppState {
         true
     }
 
-    /// Sends a message to a thread. `kind` names it in the notice.
     pub(crate) fn send_to_thread(
         &mut self,
         task_id: &str,
@@ -66,7 +63,6 @@ impl AppState {
         effect
     }
 
-    /// Gives the user back a message that could not be sent.
     pub(crate) fn return_thread_message(&mut self, task_id: &str, content: &str) {
         if let Some(notes) = self.task_notes.get_mut(task_id) {
             if let Some(index) = notes.iter().rposition(|note| note == content) {
@@ -226,9 +222,6 @@ impl AppState {
         effect
     }
 
-    // --- Look ---
-
-    /// Follows the look macOS is set to.
     pub fn set_system_theme(&mut self, mode: ThemeMode) {
         self.system_theme = mode;
         if self.theme_system && self.theme != mode {
@@ -254,7 +247,7 @@ impl AppState {
         }
     }
 
-    /// Saves a look that is already shown. In read-only mode it lasts until Roger closes.
+    /// why: in read-only mode the look lasts only until Roger closes.
     pub(crate) fn save_look(&mut self, patch: Value) -> Option<BackendEffect> {
         if self.read_only {
             return None;
@@ -263,12 +256,10 @@ impl AppState {
     }
 
     pub(crate) fn remember_canvas(&mut self) {
-        let shows_graph = self.prefs.canvas_view.as_deref() == Some("graph");
         let view = match (self.canvas_mode, self.canvas_style) {
             (CanvasMode::Orbit25, CanvasStyle::Orbit25Light) => "orbit25light",
             (CanvasMode::Orbit25, _) => "orbit25",
             (CanvasMode::Cards, CanvasStyle::Classic) => "orbit",
-            (CanvasMode::Cards, _) if shows_graph => "graph",
             (CanvasMode::Cards, _) => "board",
         };
         let orbit = view.starts_with("orbit");
@@ -282,8 +273,8 @@ impl AppState {
 
     pub(crate) fn restore_canvas(&mut self) {
         let (mode, style) = match self.prefs.canvas_view.as_deref() {
-            Some("board" | "graph") => (CanvasMode::Cards, CanvasStyle::Network),
-            Some("orbit") => (CanvasMode::Cards, CanvasStyle::Classic),
+            // why: `graph` is what an imported preference may still say.
+            Some("board" | "graph" | "orbit") => (CanvasMode::Cards, CanvasStyle::Classic),
             Some("orbit25") => (CanvasMode::Orbit25, CanvasStyle::Orbit25),
             Some("orbit25light") => (CanvasMode::Orbit25, CanvasStyle::Orbit25Light),
             _ => return,

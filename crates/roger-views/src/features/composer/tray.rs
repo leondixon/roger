@@ -4,13 +4,15 @@ use roger_core::{
     Border, ComposerAction, CursorKind, Edges, FontWeight, IconKind, InspectorTab, LayerKind,
     NativeAction, Role, ShellAction, UiAction,
 };
-use roger_kit::{label, paragraph};
+use roger_kit::{badge, label, paragraph, Tone};
 use roger_layout::{Align, Element, LayerSpec, LayoutStyle, Placement, Side};
-use roger_protocol::{AttachedContextItem, Attachment};
+use roger_protocol::{AttachedContextItem, Attachment, OrchTaskStatus, StatusRefTone};
 use roger_state::features::composer::{PendingAttachment, UploadState};
 use roger_state::logic::integrations::linear_mentions::{
     preview_from_context_item, truncate_preview_text,
 };
+use roger_state::logic::threads::artifacts::group_artifact_versions;
+use roger_state::logic::threads::thread_context::{extract_thread_preview, ThreadContextOptions};
 
 fn group(name: &str, chips: impl Iterator<Item = Element>) -> Element {
     Element::container(Role::List)
@@ -89,28 +91,76 @@ fn preview(ctx: &RenderCtx<'_>, anchor: &str, name: String, lines: Vec<Element>)
 
 fn thread_preview(ctx: &RenderCtx<'_>, anchor: &str, item: &AttachedContextItem) -> Element {
     let tokens = ctx.tokens;
-    let task = ctx.state.task_by_id(&item.ref_id);
-    let title = task.map_or(item.title.as_str(), |task| task.title.as_str());
-    let status = task.map_or_else(|| item.subtitle.clone(), |task| task.status.label().into());
+    let state = ctx.state;
+    let task = state.task_by_id(&item.ref_id);
     let project = task
         .and_then(|task| task.project_id.as_deref())
-        .and_then(|id| ctx.state.projects.iter().find(|p| p.id == id));
-    let activity = task
-        .and_then(|task| {
-            let live = ctx.state.live_activity.get(&task.id);
-            live.cloned().or_else(|| task.current_activity.clone())
-        })
-        .unwrap_or_else(|| "No activity summary yet.".to_string());
-    let meta = match project {
-        Some(project) => format!("{status} · {}", project.name),
-        None => status,
+        .and_then(|id| state.projects.iter().find(|p| p.id == id));
+    let artifacts = state.artifacts.iter().filter(|a| a.task_id == item.ref_id);
+    let pending = state
+        .decisions
+        .iter()
+        .filter(|d| d.task_id == item.ref_id && d.status == "pending");
+    let options = ThreadContextOptions {
+        project_name: project.map(|project| project.name.as_str()),
+        pending_decisions: task.map(|_| pending.count() as u64),
+        artifact_count: task.map(|_| group_artifact_versions(artifacts).len() as u64),
+        live_activity: task.and_then(|task| {
+            let live = state.live_activity.get(&task.id);
+            live.or(task.current_activity.as_ref()).map(String::as_str)
+        }),
+        ..Default::default()
     };
-    let lines = vec![
-        label(meta, 11.0, FontWeight::Medium, tokens.text_muted),
-        paragraph(title, 12.5, tokens.text_primary, 1.35),
-        paragraph(activity, 11.5, tokens.text_secondary, 1.4),
-    ];
-    preview(ctx, anchor, format!("Thread {title} preview"), lines)
+    let thread = extract_thread_preview(item, task, &options);
+
+    let tone = match thread.status_tone {
+        StatusRefTone::Live if thread.merge_queued => Tone::Accent,
+        StatusRefTone::Live | StatusRefTone::Done => Tone::Success,
+        StatusRefTone::Warn => Tone::Warning,
+        StatusRefTone::Fail => Tone::Danger,
+        StatusRefTone::Muted | StatusRefTone::Unknown => Tone::Neutral,
+    };
+    let mut badges = Element::row(Role::Region)
+        .with_style(LayoutStyle::row().gap(6.0).align(Align::Center))
+        .child(badge(thread.status_label, tone, tokens));
+    if thread.pending_decisions > 0 {
+        let noun = if thread.pending_decisions == 1 {
+            "decision"
+        } else {
+            "decisions"
+        };
+        let count = format!("{} {noun}", thread.pending_decisions);
+        badges = badges.child(badge(count, Tone::Warning, tokens));
+    }
+    let small = |text: String| label(text, 11.0, FontWeight::Medium, tokens.text_muted);
+    let mut lines = vec![badges, paragraph(&*thread.title, 12.5, tokens.text_primary, 1.35)];
+    let place: Vec<String> = [thread.project_name, thread.branch]
+        .into_iter()
+        .flatten()
+        .collect();
+    if !place.is_empty() {
+        lines.push(small(place.join(" · ")).ellipsis());
+    }
+    let failed = task.is_some_and(|task| task.status == OrchTaskStatus::Failed);
+    let (body, color) = match (thread.error.filter(|_| failed), thread.live_activity) {
+        (Some(error), _) => (error, tokens.danger),
+        (None, live) => {
+            let body = live
+                .or(thread.latest_summary)
+                .or(thread.goal)
+                .unwrap_or_else(|| "No activity summary yet.".to_string());
+            (body, tokens.text_secondary)
+        }
+    };
+    lines.push(paragraph(body, 11.5, color, 1.4));
+    lines.push(small(match thread.artifact_count {
+        0 if thread.exists_live => "Click chip to inspect".to_string(),
+        0 => "Thread removed".to_string(),
+        1 => "1 artifact".to_string(),
+        count => format!("{count} artifacts"),
+    }));
+    let name = format!("Thread {} preview", thread.title);
+    preview(ctx, anchor, name, lines)
 }
 
 fn issue_preview_card(ctx: &RenderCtx<'_>, anchor: &str, item: &AttachedContextItem) -> Element {
@@ -176,7 +226,7 @@ fn context_chip(ctx: &RenderCtx<'_>, draft: &str, item: &AttachedContextItem) ->
     } else if let Some(url) = item.url.clone() {
         body = opens(body, UiAction::Native(NativeAction::OpenExternal(url)));
     }
-    let hovered = ctx.is_hovered(&id);
+    let hovered = ctx.ui.previews(&id);
     match item.kind.as_str() {
         "thread" if hovered => body.child(thread_preview(ctx, &id, item)),
         "linear" if hovered => body.child(issue_preview_card(ctx, &id, item)),

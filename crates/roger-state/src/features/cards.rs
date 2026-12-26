@@ -1,5 +1,6 @@
 pub mod approval;
 mod blocked;
+pub mod hold;
 pub mod reply;
 pub mod results;
 mod plan;
@@ -21,8 +22,9 @@ use crate::logic::plan::plan_card::{
 use crate::logic::plan::plan_replies::merge_plan_reply;
 use crate::logic::threads::thread_context::ReplyCard;
 use crate::permissions::is_thread_chat;
+use crate::logic::integrations::hold_request::HoldRequest;
 use crate::{AppState, BackendEffect, DeckCardKind};
-use roger_core::{CanvasMode, CardsAction, PermissionTier, ResultsAction, UiAction};
+use roger_core::{CanvasMode, CardsAction, HoldAction, PermissionTier, ResultsAction, UiAction};
 use roger_protocol::{
     StreamTarget,
     OrchDecision, OrchPlanReply, PermissionRequestEvent, PlanCommand, PlanReplyMessageBody,
@@ -31,12 +33,12 @@ use roger_protocol::{
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
-/// What the user has written on one decision card. Never shared between cards.
+/// why: what is written on one decision card is never shared with another.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DecisionDraft {
     pub note: String,
-    /// By question id. A decision without questions keeps its answer under its own id.
+    /// why: a decision without questions keeps its answer under its own id.
     pub answers: PlanAnswers,
     pub build_model: Option<TierChoice>,
 }
@@ -63,21 +65,21 @@ impl ExplainerStatus {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CardsState {
+    #[serde(skip)]
+    pub(crate) holds: HashMap<String, HoldRequest>,
     pub drafts: HashMap<String, DecisionDraft>,
     pub approvals: HashMap<String, ApprovalDraft>,
     pub expanded_previews: HashSet<String>,
     // why: cards arriving around the viewed one must not put another under the finger.
     pub(crate) viewed_card: Option<(String, usize)>,
-    /// Which thread each permission or approval request came from.
     pub(crate) request_threads: HashMap<String, String>,
-    /// Requests a rule is answering, kept so a failed answer can still reach the user.
+    /// why: kept so a failed rule answer can still reach the user.
     pub(crate) rule_answers: HashMap<String, PermissionRequestEvent>,
     pub(crate) session_rules: Vec<ApprovalRule>,
     pub plan_replies: Vec<OrchPlanReply>,
     pub plan_reply_progress: HashMap<String, ReplyProgress>,
     pub plan_reply_drafts: HashMap<String, String>,
     pub(crate) plan_reply_queue: HashMap<String, String>,
-    /// The reply open on each plan card.
     pub open_plan_reply: HashMap<String, String>,
     pub explainers_by_decision: HashMap<String, ExplainerStatus>,
     pub(crate) listed_side_chats: HashSet<String>,
@@ -176,6 +178,7 @@ impl AppState {
             CardsAction::ContinueReplyInChat(card_id) => {
                 return self.continue_reply_in_chat(&card_id)
             }
+            CardsAction::Hold(action) => return self.apply_hold(action),
             CardsAction::UpdatePlan(decision_id) => return self.update_plan(&decision_id),
             CardsAction::SetBuildModel {
                 decision_id,
@@ -249,6 +252,9 @@ impl AppState {
 
     pub fn card_primary_action(&self) -> Option<UiAction> {
         let card = self.selected_deck_card()?;
+        if self.hold_offer(&card).is_some() {
+            return Some(CardsAction::Hold(HoldAction::Hold(card.id)).into());
+        }
         let decision = || self.decision_by_id(card.decision_id.as_deref()?);
         match card.kind {
             DeckCardKind::Plan => decision().map(|decision| match self.plan_stage(decision) {
@@ -268,7 +274,9 @@ impl AppState {
                     }
                 }
             }),
-            DeckCardKind::Review => self.review_primary_action(&card.task_id),
+            DeckCardKind::Review | DeckCardKind::Audit => {
+                self.review_primary_action(&card.task_id)
+            }
             DeckCardKind::Results => decision().and_then(|decision| {
                 if self.results_locked(decision) {
                     return None;
@@ -285,7 +293,6 @@ impl AppState {
             // why: a request for access is only ever answered on its own card.
             DeckCardKind::Permission
             | DeckCardKind::Approval
-            | DeckCardKind::Audit
             | DeckCardKind::Blocked
             | DeckCardKind::Chat
             | DeckCardKind::Reply => None,
@@ -296,7 +303,9 @@ impl AppState {
         let card = self.selected_deck_card()?;
         match card.kind {
             DeckCardKind::Permission | DeckCardKind::Approval => None,
-            DeckCardKind::Review => self.review_secondary_action(&card.task_id),
+            DeckCardKind::Review | DeckCardKind::Audit => {
+                self.review_secondary_action(&card.task_id)
+            }
             _ => Some(UiAction::DismissDeckCard(card.id)),
         }
     }
@@ -305,8 +314,6 @@ impl AppState {
     pub fn can_remember_permission(&self, request: &PermissionRequestEvent) -> bool {
         !is_thread_chat(&request.chat_id)
     }
-
-    // --- Decisions ---
 
     pub fn decision_draft(&self, decision_id: &str) -> Option<&DecisionDraft> {
         self.features.cards.drafts.get(decision_id)
@@ -317,7 +324,6 @@ impl AppState {
             .map_or("", |draft| draft.note.as_str())
     }
 
-    /// The answer to one question, starting from the option that is shown as chosen.
     pub(crate) fn answer_mut(&mut self, decision_id: &str, question_id: String) -> &mut PlanAnswer {
         let shown = self.answers(decision_id).remove(&question_id);
         self.draft_mut(decision_id)
@@ -326,7 +332,6 @@ impl AppState {
             .or_insert_with(|| shown.unwrap_or_default())
     }
 
-    /// Every answer as the card shows it: what the user chose, or else the recommended option.
     pub fn answers(&self, decision_id: &str) -> PlanAnswers {
         let Some(decision) = self.decision_by_id(decision_id) else {
             return PlanAnswers::new();
@@ -350,7 +355,6 @@ impl AppState {
         answers
     }
 
-    /// The first question that still needs an answer.
     pub fn unanswered_question(&self, decision_id: &str) -> Option<usize> {
         let decision = self.decision_by_id(decision_id)?;
         let answers = self.answers(decision_id);
@@ -360,7 +364,6 @@ impl AppState {
             .position(|question| !is_question_step_valid(question, answers.get(&question.id), &[]))
     }
 
-    /// The answer to send for a decision, or what the user still has to do.
     pub(crate) fn decision_answer(
         &self,
         decision: &OrchDecision,
@@ -454,8 +457,6 @@ impl AppState {
             .remove(&decision_draft_key(decision_id));
     }
 
-    // --- Plan replies ---
-
     pub fn plan_replies_for<'a>(
         &'a self,
         decision_id: &'a str,
@@ -533,8 +534,6 @@ impl AppState {
             }
         }
     }
-
-    // --- Demo ---
 
     pub(crate) fn answer_demo_permission(
         &mut self,

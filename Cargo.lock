@@ -3802,6 +3802,7 @@ name = "roger-layout"
 version = "0.1.0-alpha.1"
 dependencies = [
  "roger-core",
+ "roger-text",
  "serde",
  "taffy",
  "unicode-segmentation",

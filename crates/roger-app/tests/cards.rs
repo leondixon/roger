@@ -322,6 +322,16 @@ fn three_question_plan(state: &mut AppState) {
 }
 
 #[test]
+fn dismissing_a_plan_says_that_the_thread_is_closed() {
+    let mut state = live();
+    three_question_plan(&mut state);
+    let mut app = harness(state);
+    run(&mut app, json!([{ "op": "click", "test_id": "deck-dismiss" }]));
+    let toasts = &app.state().features.shell.toasts;
+    assert_eq!(toasts[0].message, "Plan dismissed — thread closed");
+}
+
+#[test]
 fn a_plan_sends_every_answer_with_its_note() {
     let mut state = live();
     three_question_plan(&mut state);

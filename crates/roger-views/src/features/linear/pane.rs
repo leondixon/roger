@@ -643,12 +643,15 @@ impl Pane<'_, '_> {
                     .min_w(0.0)
                     .gap(2.0),
             )
-            .child(label(
-                ellipsize(&issue.title, 34),
-                11.0,
-                FontWeight::Medium,
-                tokens.text_primary,
-            ))
+            .child(
+                label(
+                    issue.title.clone(),
+                    11.0,
+                    FontWeight::Medium,
+                    tokens.text_primary,
+                )
+                .ellipsis(),
+            )
             .child(self.meta(issue));
         if let Some(extra) = self.holders(issue, &links) {
             text = text.child(extra);
@@ -812,12 +815,8 @@ impl Pane<'_, '_> {
         let mut line = Element::row(Role::Region)
             .with_style(LayoutStyle::row().gap(5.0).align(Align::Center).clip());
         if let Some(assignee) = assignee {
-            line = line.child(label(
-                ellipsize(assignee, 22),
-                9.5,
-                FontWeight::Medium,
-                tokens.text_muted,
-            ));
+            let name = label(assignee, 9.5, FontWeight::Medium, tokens.text_muted);
+            line = line.child(name.ellipsis());
         }
         if let Some(link) = links.first() {
             let ink = if link.state == ThreadHudGroup::Attention {

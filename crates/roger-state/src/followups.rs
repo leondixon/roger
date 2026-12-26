@@ -1,6 +1,3 @@
-//! Starting threads: from the demo launcher, from a finished thread's findings, and in another
-//! repository.
-
 use crate::{AppState, BackendEffect};
 use roger_protocol::*;
 

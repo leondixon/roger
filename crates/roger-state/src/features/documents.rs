@@ -18,7 +18,7 @@ pub struct DocumentsState {
 }
 
 impl DocumentsState {
-    /// How the document with this key was left. Pass the same key to `MarkdownView::key`.
+    /// why: the key has to be the one passed to `MarkdownView::key`.
     pub fn view(&self, document: &str) -> MdViewState {
         self.views.get(document).cloned().unwrap_or_default()
     }
@@ -133,7 +133,6 @@ impl AppState {
         true
     }
 
-    /// Returns whether a copy confirmation went away.
     pub(crate) fn expire_copied(&mut self, elapsed_ms: i64) -> bool {
         match &mut self.features.documents.copied {
             Some((_, remaining)) if *remaining > elapsed_ms => {
