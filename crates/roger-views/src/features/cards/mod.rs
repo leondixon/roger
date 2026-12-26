@@ -12,6 +12,7 @@ mod results;
 mod review;
 mod shell;
 mod strip;
+mod ticket;
 mod unblocked;
 
 pub use approval::build_approval_card;
@@ -28,5 +29,6 @@ pub use reply::build_reply_card;
 pub use results::build_results_card;
 pub use review::build_review_card;
 pub(crate) use plan_document::plan_sections;
+pub(crate) use ticket::ticket_context;
 pub(crate) use strip::{build_card_strip, card_names, CardNames};
 pub use unblocked::unblocked_strip;

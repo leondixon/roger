@@ -77,6 +77,7 @@ pub enum CardsAction {
     MergeSideChats(String),
     CancelUnmergedApprove,
     OpenDeckCard(usize),
+    ToggleTicketContext(String),
     TogglePlanChanges(String),
     TogglePlanCompare(String),
     TogglePlanSummary(String),
