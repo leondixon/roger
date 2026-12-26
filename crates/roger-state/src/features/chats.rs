@@ -5,7 +5,7 @@ use crate::{AppState, BackendEffect};
 use roger_core::{ChatsAction, ComposerAction, UiCommand};
 use roger_protocol::{
     ActiveStreamSnapshot, ArtifactCommand, BrowserScreenshot, ChatCommand, ChatMessage,
-    ContextWindowUsage, FileViewerContent, OrchArtifactSideChat, OrchPlanSideChat,
+    ContextWindowUsage, OrchArtifactSideChat, OrchPlanSideChat,
     OrchStandaloneChat, PlanCommand, PlanEntry, SkillInfo, StreamCommand, StreamEvent,
     StreamTarget, ToolCallRecord,
 };
@@ -63,8 +63,6 @@ pub struct ChatsState {
     pub skills: Vec<SkillInfo>,
     /// Newest last.
     pub screenshots: Vec<BrowserScreenshot>,
-    /// A file opened from the conversation with Roger.
-    pub open_file: Option<FileViewerContent>,
 }
 
 impl ChatsState {
@@ -317,6 +315,7 @@ impl AppState {
                         sending.accepted = true;
                         let turn_id = sending.id.clone();
                         self.bind_reply_turn(&turn_id, &message.id);
+                        self.settle_quick_send(&turn_id, Ok(()));
                     }
                 }
                 self.receive_message(message);
@@ -492,7 +491,9 @@ impl AppState {
             let active = &mut chats.active_artifact_side_chat;
             active.retain(|_, active_id| *active_id != chat.id);
         }
+        let artifact_id = chat.artifact_id.clone();
         upsert_by_id(&mut chats.artifact_side_chats, chat, |chat| &chat.id);
+        self.sync_design_content(&artifact_id);
     }
 
     /// A settled plan can no longer change, so replies still being written for it are stopped.

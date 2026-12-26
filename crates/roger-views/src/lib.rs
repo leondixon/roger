@@ -440,8 +440,8 @@ mod tests {
             .iter()
             .any(|c| matches!(c, PaintCommand::Orbit25 { .. })));
         assert_eq!(
-            orbit_frame.action_for_test_id("orbit-card-strip"),
-            Some(&UiAction::SetCanvasMode(CanvasMode::Cards))
+            orbit_frame.action_for_test_id("orbit-card-0"),
+            Some(&roger_core::CardsAction::OpenDeckCard(0).into())
         );
     }
 

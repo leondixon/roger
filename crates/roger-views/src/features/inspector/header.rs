@@ -1,10 +1,10 @@
 use crate::features::widgets::{icon_button, small_button};
 use crate::main_view::RenderCtx;
-use roger_core::{
+use roger_core::{ScrollAxis, 
     Edges, FontWeight, IconKind, InspectorAction, InspectorTab, ResolvedTokens, Role, UiAction,
     UiCommand,
 };
-use roger_kit::{badge, label, menu, ButtonVariant, MenuItem, Tone};
+use roger_kit::{scroll_area, scroll_axis, badge, label, menu, ButtonVariant, MenuItem, Tone};
 use roger_layout::{Align, Dim, Element, LayoutStyle, Placement};
 use roger_protocol::{OrchTask, OrchTaskStatus, StatusRefTone};
 use roger_state::logic::plan::deck_cards::TicketPrefixes;
@@ -38,6 +38,20 @@ pub fn build(ctx: &RenderCtx<'_>, task: Option<&OrchTask>) -> Element {
             .child(identity(ctx, task))
             .child(tabs(ctx, task))
             .child(actions(ctx, task));
+    } else if let Some(file) = &ctx.state.features.inspector.open_file {
+        let name = file.path.rsplit('/').next().unwrap_or(&file.path);
+        row = row
+            .child(
+                label(
+                    clip_title(name),
+                    tokens.size_base,
+                    FontWeight::SemiBold,
+                    tokens.text_strong,
+                )
+                .with_test_id("inspector-title")
+                .with_tooltip(file.path.clone()),
+            )
+            .child(roger_kit::spacer());
     } else {
         row = row.child(roger_kit::spacer());
     }
@@ -177,8 +191,9 @@ pub fn switcher_menu(ctx: &RenderCtx<'_>, current: &OrchTask) -> Option<Element>
 fn tabs(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
     let tokens = ctx.tokens;
     let state = ctx.state;
-    let mut list = Element::row(Role::TabList)
-        .with_test_id("inspector-tabs")
+    let area = scroll_area(ctx.ui, "inspector-tabs", tokens);
+    let mut list = scroll_axis(area, ScrollAxis::Horizontal)
+        .with_role(Role::TabList)
         .with_label("Thread views and artifacts")
         .with_style(
             LayoutStyle::row()
@@ -186,6 +201,7 @@ fn tabs(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
                 .shrink(1.0)
                 .min_w(0.0)
                 .gap(4.0)
+                .padding(Edges::xy(0.0, 5.0))
                 .align(Align::Center)
                 .clip(),
         )
@@ -196,7 +212,7 @@ fn tabs(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
             ctx,
             test_id,
             text,
-            state.inspector_tab == tab,
+            state.inspector_tab == tab && state.features.inspector.open_file.is_none(),
             UiAction::SelectInspectorTab(tab),
             tokens,
         )
@@ -208,6 +224,7 @@ fn tabs(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
     let artifacts = state.artifacts.iter().filter(|a| a.task_id == task.id);
     for group in group_artifact_versions(artifacts) {
         let selected = state.inspector_tab == InspectorTab::Artifacts
+            && state.features.inspector.open_file.is_none()
             && group.versions.iter().any(|a| Some(a.id.as_str()) == open);
         let title = if group.latest.title.is_empty() {
             &group.latest.kind
@@ -297,7 +314,9 @@ fn actions(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
             .padding(Edges::default()),
     );
 
-    if state.inspector_tab == InspectorTab::Activity {
+    let tab = state.features.inspector.open_file.is_none();
+    let tab = tab.then_some(state.inspector_tab);
+    if tab == Some(InspectorTab::Activity) {
         let (text, tone) = status_badge(task);
         row = row
             .child(badge(text, tone, tokens).with_test_id("inspector-status"))
@@ -310,12 +329,12 @@ fn actions(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
             ));
     }
 
-    if state.inspector_tab == InspectorTab::Diff {
+    if tab == Some(InspectorTab::Diff) {
         row = row.children(crate::features::diff::header_actions(ctx, task));
     }
 
     row = row.children(crate::features::artifacts::rail_toggle(ctx, task));
-    if state.inspector_tab == InspectorTab::Artifacts {
+    if tab == Some(InspectorTab::Artifacts) {
         row = row.children(crate::features::artifacts::header_actions(ctx, task));
     }
 

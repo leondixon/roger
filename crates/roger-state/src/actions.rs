@@ -13,7 +13,10 @@ impl AppState {
         self.store_card_inputs();
         let effect = self.apply_action_inner(action);
         self.reconcile_card_inputs();
+        self.sync_file_filter();
+        self.close_offscreen_script();
         self.record_location();
+        self.sync_workspace_trust();
         self.bump_rev();
         effect
     }
@@ -237,6 +240,11 @@ impl AppState {
                 None
             }
             UiAction::SubmitComposer => {
+                // why: quick entry has no connection; the main window sends and reports back.
+                if self.view_mode == ViewMode::QuickEntry {
+                    self.begin_quick_send();
+                    return None;
+                }
                 if self.holds_back_secret() {
                     return None;
                 }
@@ -265,7 +273,6 @@ impl AppState {
                 self.threads_dock_expanded = !self.threads_dock_expanded;
                 if !self.threads_dock_expanded {
                     self.perf_popover_open = false;
-                    self.slack_panel_open = false;
                 }
                 None
             }
@@ -534,6 +541,7 @@ impl AppState {
                 None
             }
             UiAction::OpenInspector { task_id, tab } => {
+                self.features.inspector.open_file = None;
                 self.inspector_switcher_open = false;
                 self.slack_panel_open = false;
                 self.linear_pane_open = false;
@@ -555,18 +563,21 @@ impl AppState {
                 self.inspector_task_id = Some(task_id.clone());
                 self.inspector_tab = effective_tab;
                 self.inspector_dialogue_expanded = false;
+                self.active_input = TextInputTarget::Inspector;
                 self.want_guide();
                 self.reload_task(&task_id);
                 None
             }
             UiAction::CloseInspector => {
                 self.inspector_task_id = None;
+                self.features.inspector.open_file = None;
                 self.inspector_switcher_open = false;
                 self.action_in_repo_menu_open = false;
                 self.active_input = TextInputTarget::Launcher;
                 None
             }
             UiAction::SelectInspectorTab(tab) => {
+                self.features.inspector.open_file = None;
                 let is_repoless = self
                     .inspector_task_id
                     .as_deref()
@@ -584,7 +595,7 @@ impl AppState {
                 self.inspector_tab = effective_tab;
                 self.inspector_switcher_open = false;
                 self.action_in_repo_menu_open = false;
-                self.active_input = TextInputTarget::Launcher;
+                self.active_input = TextInputTarget::Inspector;
                 if let Some(task_id) = self.inspector_task_id.clone() {
                     self.want_guide();
                     self.load_inspector_tab(task_id);
@@ -726,7 +737,6 @@ impl AppState {
                 None
             }
             UiAction::StartBlockedThread(task_id) => self.start_blocked_thread(task_id),
-            UiAction::RunToTest(task_id) => self.run_to_test(task_id),
             UiAction::ToggleMcpAddTab(mode) => {
                 self.mcp_add_mode = mode;
                 None
@@ -774,9 +784,11 @@ impl AppState {
                         self.perf_popover_open = false;
                     self.repos_popover_open = false;
                     self.repo_popover_open = false;
+                    self.features.inspector.open_file = None;
                     self.inspector_task_id = Some(task_id);
                     self.inspector_tab = InspectorTab::Activity;
                     self.inspector_dialogue_expanded = false;
+                    self.active_input = TextInputTarget::Inspector;
                 }
                 None
             }
@@ -789,7 +801,8 @@ impl AppState {
                 } else if self.setup_open {
                     self.setup_open = false;
                     self.active_input = TextInputTarget::Launcher;
-                } else if self.inspector_task_id.is_some() {
+                } else if self.inspector_open() {
+                    self.features.inspector.open_file = None;
                     self.inspector_task_id = None;
                     self.active_input = TextInputTarget::Launcher;
                 } else if self.linear_pane_open {
@@ -822,7 +835,9 @@ impl AppState {
                 }
                 None
             }
-            UiAction::MergeTask(task_id) => self.merge_thread(task_id),
+            UiAction::MergeTask(task_id) => {
+                self.merge_review(&task_id, MergeChoice::Default)
+            }
             UiAction::AcceptTask(task_id) => self.accept_thread(task_id),
             UiAction::ArchiveStandaloneChat(chat_id) => {
                 if self.block_if_read_only("archiving chat") {

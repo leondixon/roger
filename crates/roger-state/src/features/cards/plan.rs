@@ -1,5 +1,6 @@
 use crate::{AppState, DeckCardKind};
-use roger_protocol::{ArtifactCommand, OrchArtifact};
+use roger_core::CanvasMode;
+use roger_protocol::{ArtifactCommand, OrchArtifact, PlanCommand};
 
 impl AppState {
     pub fn queued_plan_reply(&self, reply_id: &str) -> Option<&str> {
@@ -20,7 +21,7 @@ impl AppState {
     }
 
     pub(crate) fn load_plan_document(&mut self) {
-        if self.connection.is_demo() {
+        if self.connection.is_demo() || self.canvas_mode != CanvasMode::Cards {
             return;
         }
         let Some(card) = self.selected_deck_card() else {
@@ -30,6 +31,14 @@ impl AppState {
             return;
         }
         let decision_id = card.decision_id.as_deref().unwrap_or_default();
+        if self.connection.is_live() && !self.features.cards.listed_side_chats.contains(decision_id)
+        {
+            let listed = &mut self.features.cards.listed_side_chats;
+            listed.insert(decision_id.to_string());
+            self.enqueue(PlanCommand::ListSideChats {
+                decision_id: decision_id.to_string(),
+            });
+        }
         let Some(artifact) = self.plan_artifact(decision_id, &card.task_id) else {
             return;
         };
@@ -49,7 +58,7 @@ impl AppState {
 #[cfg(test)]
 mod tests {
     use crate::{AppState, BackendEffect, ConnectionStatus, DEFAULT_BACKEND_URL};
-    use roger_core::UiAction;
+    use roger_core::{CanvasMode, UiAction};
     use roger_protocol::{
         ApiCommand, ArtifactCommand, OrchArtifact, OrchDecision, OrchTask, OrchTaskStatus,
     };
@@ -78,6 +87,7 @@ mod tests {
             ..Default::default()
         }];
 
+        state.apply_action(UiAction::SetCanvasMode(CanvasMode::Cards));
         state.apply_action(UiAction::SelectDeckIndex(0));
         state.apply_action(UiAction::SelectDeckIndex(0));
 

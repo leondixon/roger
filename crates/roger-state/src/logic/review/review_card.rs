@@ -103,20 +103,23 @@ pub fn has_pending_merge_push_error(task: &OrchTask) -> bool {
     !is_blank(task.merge_push_error.as_deref()) && is_blank(task.acknowledged_at.as_deref())
 }
 
-pub(super) fn is_read_only_audit_task(task: &OrchTask, artifacts: &[OrchArtifact]) -> bool {
+pub(super) fn is_read_only_audit_task<'a>(
+    task: &OrchTask,
+    artifacts: impl IntoIterator<Item = &'a OrchArtifact>,
+) -> bool {
     !task.changed_code
         && is_blank(task.worktree_path.as_deref())
         && (!task.suggested_actions.is_empty()
             || artifacts
-                .iter()
+                .into_iter()
                 .any(|a| matches!(a.kind.as_str(), "doc" | "spec" | "mermaid")))
 }
 
 /// True for a finished audit, research or analysis thread: no code changes and no worktree, so the
 /// card offers follow-up threads instead of merge controls.
-pub fn is_read_only_review_card(
+pub fn is_read_only_review_card<'a>(
     task: &OrchTask,
-    artifacts: &[OrchArtifact],
+    artifacts: impl IntoIterator<Item = &'a OrchArtifact>,
     project_uses_worktrees: bool,
 ) -> bool {
     if task.changed_code

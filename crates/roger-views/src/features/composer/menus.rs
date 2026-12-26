@@ -14,7 +14,6 @@ const PLACEMENT: Placement = Placement {
     offset: 8.0,
 };
 
-/// A line of the menu that says something and cannot be chosen.
 fn note(field: &str, key: &str, text: impl Into<String>) -> MenuItem {
     let dismiss = UiAction::Ui(UiCommand::DismissTrigger { id: field.into() });
     MenuItem::new(format!("{field}-menu-{key}"), text, dismiss).disabled(true)
@@ -33,7 +32,6 @@ fn counted(count: usize, noun: &str) -> String {
     format!("{count} {noun}{}", if count == 1 { "" } else { "s" })
 }
 
-/// The `/` or `@` list for the word being typed in the composer.
 pub fn menus(ctx: &RenderCtx<'_>, props: &Composer<'_>) -> Option<Element> {
     let editor = ctx.ui.editors.get(props.field)?;
     let (name, items) = if let Some(trigger) = editor.trigger('/') {
