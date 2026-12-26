@@ -118,7 +118,7 @@ fn settings_scroll_trap_focus_and_give_it_back() {
 fn dropped_and_pasted_files_wait_as_attachments_and_text_goes_to_the_field() {
     let mut app = app(|_| {});
     let names = |app: &TestHarness<HotViewEngine>| {
-        let files = &app.state().native.pending_attachments;
+        let files = &app.state().features.composer.extras["launcher"].attachments;
         files.iter().map(|f| f.name.clone()).collect::<Vec<_>>()
     };
     app.run_script_json(

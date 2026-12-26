@@ -1,0 +1,608 @@
+use crate::common::double_option;
+use crate::{
+    Attachment, ConflictResolution, MergeBlockerInfo, OrchArtifact, OrchDecision,
+    OrchTaskMergeResult, RunCommandSpec, ToolCallRecord,
+};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+
+pub const NO_REPO_PROJECT_ID: &str = "__no_repo__";
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum OrchTaskStatus {
+    #[default]
+    Queued,
+    Running,
+    Paused,
+    NeedsDecision,
+    NeedsApproval,
+    Testing,
+    ReadyToShip,
+    Shipping,
+    Completed,
+    Failed,
+    Cancelled,
+}
+
+impl OrchTaskStatus {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Queued => "Queued",
+            Self::Running => "Running",
+            Self::Paused => "Paused",
+            Self::NeedsDecision => "Needs decision",
+            Self::NeedsApproval => "Needs approval",
+            Self::Testing => "Testing",
+            Self::ReadyToShip => "Ready to ship",
+            Self::Shipping => "Shipping",
+            Self::Completed => "Completed",
+            Self::Failed => "Failed",
+            Self::Cancelled => "Cancelled",
+        }
+    }
+
+    pub fn is_active(self) -> bool {
+        matches!(
+            self,
+            Self::Queued | Self::Running | Self::Testing | Self::Shipping
+        )
+    }
+
+    /// Matches Roger's `isLiveTaskStatus`: actively executing statuses where stale
+    /// pending plan/decision cards must not pull the thread out of Working.
+    pub fn is_live(self) -> bool {
+        matches!(self, Self::Running | Self::Testing | Self::Shipping)
+    }
+
+    pub fn needs_attention(self) -> bool {
+        matches!(
+            self,
+            Self::NeedsDecision | Self::NeedsApproval | Self::ReadyToShip | Self::Failed
+        )
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum AutonomyMode {
+    #[default]
+    Off,
+    Full,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum LoopMode {
+    #[default]
+    Off,
+    ShellCheck,
+    SelfCheck,
+    #[serde(other)]
+    Unknown,
+}
+
+/// Limits that are left out take the backend's defaults.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct OrchLoopConfig {
+    pub mode: LoopMode,
+    pub max_iterations: u32,
+    pub verify_command: Option<String>,
+    pub check_criteria: Option<String>,
+    pub check_timeout_secs: u64,
+    pub max_identical_failures: u32,
+}
+
+impl Default for OrchLoopConfig {
+    fn default() -> Self {
+        Self {
+            mode: LoopMode::default(),
+            max_iterations: 5,
+            verify_command: None,
+            check_criteria: None,
+            check_timeout_secs: 300,
+            max_identical_failures: 2,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum LoopPhase {
+    #[default]
+    Idle,
+    Running,
+    Checking,
+    WaitingRetry,
+    Stopped,
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum LoopStopReason {
+    #[default]
+    Passed,
+    MaxIterations,
+    RepeatedFailure,
+    CheckTimeout,
+    UserStopped,
+    Cancelled,
+    TurnError,
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct OrchLoopCheckResult {
+    #[serde(default)]
+    pub iteration: u32,
+    #[serde(default)]
+    pub passed: bool,
+    #[serde(default)]
+    pub exit_code: Option<i32>,
+    #[serde(default)]
+    pub timed_out: bool,
+    #[serde(default)]
+    pub duration_ms: u64,
+    #[serde(default)]
+    pub output_tail: String,
+    #[serde(default)]
+    pub fingerprint: Option<String>,
+    #[serde(default)]
+    pub checked_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct OrchLoopState {
+    #[serde(default)]
+    pub iteration: u32,
+    #[serde(default)]
+    pub phase: LoopPhase,
+    #[serde(default)]
+    pub stop_after_current: bool,
+    #[serde(default)]
+    pub stop_reason: Option<LoopStopReason>,
+    #[serde(default)]
+    pub identical_failure_streak: u32,
+    #[serde(default)]
+    pub last_failure_fingerprint: Option<String>,
+    #[serde(default)]
+    pub last_check: Option<OrchLoopCheckResult>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct OrchTask {
+    pub id: String,
+    #[serde(default)]
+    pub ticket_number: i64,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub goal: String,
+    #[serde(default)]
+    pub status: OrchTaskStatus,
+    #[serde(default)]
+    pub project_id: Option<String>,
+    #[serde(default)]
+    pub branch: Option<String>,
+    #[serde(default)]
+    pub base_branch: Option<String>,
+    #[serde(default)]
+    pub worktree_path: Option<String>,
+    #[serde(default)]
+    pub agent_id: String,
+    #[serde(default)]
+    pub model: String,
+    #[serde(default)]
+    pub preferred_agent_id: Option<String>,
+    #[serde(default)]
+    pub preferred_model: Option<String>,
+    #[serde(default)]
+    pub task_class: Option<String>,
+    #[serde(default)]
+    pub model_tier: Option<String>,
+    #[serde(default)]
+    pub work_key: Option<String>,
+    #[serde(default)]
+    pub latest_summary: String,
+    #[serde(default)]
+    pub current_activity: Option<String>,
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub suggested_actions: Vec<OrchSuggestedAction>,
+    #[serde(default)]
+    pub run_targets: Vec<RunCommandSpec>,
+    #[serde(default)]
+    pub merge_queued: bool,
+    #[serde(default)]
+    pub merge_queued_strategy: Option<String>,
+    #[serde(default)]
+    pub merge_in_progress: bool,
+    #[serde(default)]
+    pub merged_at: Option<String>,
+    #[serde(default)]
+    pub acknowledged_at: Option<String>,
+    #[serde(default)]
+    pub merge_push_error: Option<String>,
+    #[serde(default)]
+    pub auto_resumed_at: Option<String>,
+    #[serde(default)]
+    pub auto_resume_count: i64,
+    #[serde(default)]
+    pub merge_blocker: Option<MergeBlockerInfo>,
+    #[serde(default)]
+    pub conflict_resolution: Option<ConflictResolution>,
+    #[serde(default)]
+    pub work_stage: String,
+    #[serde(default)]
+    pub blocked_by: Vec<OrchTaskBlocker>,
+    #[serde(default)]
+    pub block_note: Option<String>,
+    #[serde(default)]
+    pub queue_reason: Option<String>,
+    #[serde(default)]
+    pub compute_paused_at: Option<String>,
+    #[serde(default)]
+    pub changed_code: bool,
+    #[serde(default)]
+    pub parent_task_id: Option<String>,
+    #[serde(default)]
+    pub source_task_ids: Vec<String>,
+    #[serde(default)]
+    pub unfinished_subthreads: i64,
+    #[serde(default)]
+    pub waits_held: bool,
+    #[serde(default)]
+    pub queued_messages: Vec<OrchQueuedMessage>,
+    #[serde(default)]
+    pub autonomy_mode: AutonomyMode,
+    #[serde(default)]
+    pub loop_config: Option<OrchLoopConfig>,
+    #[serde(default)]
+    pub loop_state: Option<OrchLoopState>,
+    #[serde(default)]
+    pub node_id: Option<String>,
+    #[serde(default)]
+    pub requested_node_id: Option<String>,
+    #[serde(default)]
+    pub remote_branch_sha: Option<String>,
+    #[serde(default)]
+    pub node_name: Option<String>,
+    #[serde(default)]
+    pub created_at: String,
+    #[serde(default)]
+    pub updated_at: String,
+}
+
+impl OrchTask {
+    /// True when the task has at least one unresolved blocker.
+    pub fn is_blocked(&self) -> bool {
+        self.blocked_by.iter().any(|b| b.resolved_at.is_none())
+    }
+
+    /// True when the task is attached to a project repository or worktree.
+    pub fn has_git_context(&self) -> bool {
+        self.project_id
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+            || self
+                .worktree_path
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty())
+    }
+
+    /// True when the task is strictly repo-less (no project_id and no worktree_path).
+    pub fn is_repoless(&self) -> bool {
+        !self.has_git_context()
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct OrchQueuedMessage {
+    pub id: String,
+    #[serde(default)]
+    pub task_id: String,
+    #[serde(default)]
+    pub content: String,
+    #[serde(default)]
+    pub attachments: Vec<Attachment>,
+    #[serde(default)]
+    pub created_at: String,
+    #[serde(default)]
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct OrchTaskBlocker {
+    pub task_id: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub outcome: Option<String>,
+    #[serde(default)]
+    pub created_at: String,
+    #[serde(default)]
+    pub resolved_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct OrchSuggestedAction {
+    pub id: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub prompt: String,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub work_key: Option<String>,
+    #[serde(default)]
+    pub project_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct OrchTaskMessage {
+    pub id: String,
+    #[serde(default)]
+    pub task_id: String,
+    #[serde(default)]
+    pub role: String,
+    #[serde(default)]
+    pub content: String,
+    #[serde(default)]
+    pub attachments: Vec<Attachment>,
+    #[serde(default)]
+    pub thoughts: Vec<String>,
+    #[serde(default)]
+    pub tool_calls: Vec<ToolCallRecord>,
+    #[serde(default)]
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct OrchActivityStep {
+    #[serde(default)]
+    pub phase: String,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
+    pub status: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct OrchActivitySummary {
+    pub task_id: String,
+    #[serde(default)]
+    pub headline: String,
+    #[serde(default)]
+    pub current_focus: Option<String>,
+    #[serde(default)]
+    pub steps: Vec<OrchActivityStep>,
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub cached: bool,
+    #[serde(default)]
+    pub fingerprint: String,
+    #[serde(default)]
+    pub message_count: usize,
+    #[serde(default)]
+    pub tool_call_count: usize,
+    #[serde(default)]
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct OrchRoutingFeedback {
+    pub id: String,
+    #[serde(default)]
+    pub task_id: Option<String>,
+    #[serde(default)]
+    pub task_title: String,
+    #[serde(default)]
+    pub prompt_snippet: String,
+    #[serde(default)]
+    pub project_id: Option<String>,
+    #[serde(default)]
+    pub project_name: Option<String>,
+    #[serde(default)]
+    pub actual_agent_id: String,
+    #[serde(default)]
+    pub actual_model: String,
+    #[serde(default)]
+    pub actual_tier: Option<String>,
+    #[serde(default)]
+    pub actual_task_class: Option<String>,
+    #[serde(default)]
+    pub expected_agent_id: Option<String>,
+    #[serde(default)]
+    pub expected_model: Option<String>,
+    #[serde(default)]
+    pub expected_tier: Option<String>,
+    #[serde(default)]
+    pub reason: String,
+    #[serde(default)]
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct OrchLiveTaskTelemetry {
+    #[serde(default)]
+    pub activity: Option<String>,
+    #[serde(default)]
+    pub tool_calls: Vec<ToolCallRecord>,
+    #[serde(default)]
+    pub modified_files: Vec<String>,
+    #[serde(default)]
+    pub added_files: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct TaskDetailResponse {
+    pub task: OrchTask,
+    #[serde(default)]
+    pub messages: Vec<OrchTaskMessage>,
+    #[serde(default)]
+    pub decisions: Vec<OrchDecision>,
+    #[serde(default)]
+    pub artifacts: Vec<OrchArtifact>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct TaskResponse {
+    pub task: OrchTask,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct TasksResponse {
+    #[serde(default)]
+    pub tasks: Vec<OrchTask>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct SetTaskAutonomyResponse {
+    pub task: OrchTask,
+    #[serde(default)]
+    pub auto_resolved_decision_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct OrchTaskMergeResponse {
+    pub task: OrchTask,
+    #[serde(default)]
+    pub merge: Option<OrchTaskMergeResult>,
+    #[serde(default)]
+    pub queued: bool,
+    #[serde(default)]
+    pub merging: bool,
+    #[serde(default)]
+    pub cancelled: bool,
+    #[serde(default)]
+    pub rebased_in_thread: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct OrchTaskAcceptResponse {
+    pub task: OrchTask,
+    #[serde(default)]
+    pub cleaned_worktree: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct DeleteTaskResponse {
+    #[serde(default)]
+    pub deleted: bool,
+    pub id: String,
+    #[serde(default)]
+    pub deleted_ids: Vec<String>,
+    #[serde(default)]
+    pub cleaned_worktree: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct CreateOrchRoutingFeedbackResponse {
+    pub feedback: OrchRoutingFeedback,
+    pub task: OrchTask,
+    #[serde(default)]
+    pub switched: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct RoutingFeedbackListResponse {
+    #[serde(default)]
+    pub items: Vec<OrchRoutingFeedback>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SetTaskAutonomyBody {
+    pub autonomy_mode: AutonomyMode,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct UnblockTaskBody {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocker_task_ids: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct BlockTaskBody {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocker_task_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct SendTaskMessageBody {
+    pub content: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<Attachment>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requested_node_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct UpdateQueuedMessageBody {
+    pub content: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attachments: Option<Vec<Attachment>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct CreateOrchRoutingFeedbackRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_tier: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_agent_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub switch_active_thread: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct SpawnFollowupTaskBody {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    pub prompt: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action_id: Option<String>,
+    /// Tri-state target repository: `None` omits (inherit), `Some(None)` sends explicit `null`
+    /// (repo-less research), and `Some(Some(id))` targets that repository.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "double_option"
+    )]
+    pub project_id: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub source_task_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sibling_titles: Vec<String>,
+    #[serde(default)]
+    pub start_in_plan_mode: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_tier: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<Attachment>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct RepoActivityResponse {
+    #[serde(default)]
+    pub task_activity: HashMap<String, OrchLiveTaskTelemetry>,
+}

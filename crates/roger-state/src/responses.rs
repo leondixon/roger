@@ -1,0 +1,818 @@
+//! Puts what the backend answered into the state.
+
+use crate::client::ApiError;
+use crate::events::upsert_by_id;
+use crate::{AppState, BackendEffect};
+use roger_protocol::*;
+
+fn counted(count: usize, noun: &str) -> String {
+    format!("{count} {noun}{}", if count == 1 { "" } else { "s" })
+}
+
+impl AppState {
+    pub fn apply_response(&mut self, command: &ApiCommand, response: ApiResponse) {
+        let key = command.key();
+        self.requests.finished(&key, None);
+        self.settle_slack_delivery(&key, None);
+        match (command, response) {
+            (ApiCommand::Task(command), ApiResponse::Task(reply)) => {
+                self.apply_task_reply(command, reply);
+            }
+            (ApiCommand::Decision(command), ApiResponse::Decision(reply)) => {
+                self.apply_decision_reply(command, reply);
+            }
+            (ApiCommand::Plan(command), ApiResponse::Plan(reply)) => {
+                self.apply_plan_reply(command, reply);
+            }
+            (ApiCommand::Artifact(command), ApiResponse::Artifact(reply)) => {
+                self.apply_artifact_reply(command, reply);
+            }
+            (ApiCommand::Chat(command), ApiResponse::Chat(reply)) => {
+                self.apply_chat_reply(command, reply);
+            }
+            (ApiCommand::Review(command), ApiResponse::Review(reply)) => {
+                self.apply_review_reply(command, reply);
+            }
+            (ApiCommand::Run(command), ApiResponse::Run(reply)) => {
+                self.apply_run_reply(command, reply);
+            }
+            (ApiCommand::Project(command), ApiResponse::Project(reply)) => {
+                self.apply_project_reply(command, reply);
+            }
+            (_, ApiResponse::Settings(reply)) => self.apply_settings_reply(reply),
+            (ApiCommand::Mcp(command), ApiResponse::Mcp(reply)) => {
+                self.apply_mcp_reply(command, reply);
+            }
+            (ApiCommand::Slack(command), ApiResponse::Slack(reply)) => {
+                self.apply_slack_reply(command, reply);
+            }
+            (ApiCommand::Linear(command), ApiResponse::Linear(reply)) => {
+                self.apply_linear_reply(command, reply);
+            }
+            (ApiCommand::Worker(command), ApiResponse::Worker(reply)) => {
+                self.apply_worker_reply(command, reply);
+            }
+            (command, _) => {
+                debug_assert!(false, "{} was answered by another group", command.key());
+            }
+        }
+        self.clamp_deck_selection();
+        self.refresh_linear_summary();
+        self.reconcile_card_inputs();
+        self.bump_rev();
+    }
+
+    fn apply_task_reply(&mut self, command: &TaskCommand, reply: TaskReply) {
+        match reply {
+            TaskReply::Snapshot(snapshot) => self.apply_snapshot(*snapshot),
+            TaskReply::RepoActivity(activity) => {
+                self.features.canvas.repo_activity = Some(*activity);
+            }
+            TaskReply::List(list) => {
+                for task in list.tasks {
+                    self.receive_task(task);
+                }
+            }
+            TaskReply::Detail(detail) => self.apply_task_detail(*detail),
+            TaskReply::ActivitySummary(summary) => {
+                let summaries = &mut self.features.inspector.summaries;
+                summaries.insert(summary.task_id.clone(), *summary);
+            }
+            TaskReply::SetAutonomy(reply) => {
+                self.card_autonomy_overrides.remove(&reply.task.id);
+                self.receive_task(reply.task);
+            }
+            TaskReply::SetLoop(reply)
+            | TaskReply::StopLoop(reply)
+            | TaskReply::CheckMerge(reply) => {
+                self.receive_task(reply.task);
+            }
+            TaskReply::Cancel(task)
+            | TaskReply::Stop(task)
+            | TaskReply::Resume(task)
+            | TaskReply::Block(task)
+            | TaskReply::Unblock(task)
+            | TaskReply::StartNow(task)
+            | TaskReply::UpdateQueued(task)
+            | TaskReply::DeleteQueued(task)
+            | TaskReply::DrainQueued(task)
+            | TaskReply::SpawnFollowup(task)
+            | TaskReply::ShowResults(task) => self.receive_task(*task),
+            TaskReply::Send(task) => {
+                if let TaskCommand::Send { body, .. } = command {
+                    self.resolve_pending_decisions_for_new_turn(&task.id, Some(&body.content));
+                }
+                self.unacknowledge_task(&task.id);
+                self.receive_task(*task);
+            }
+            TaskReply::Merge(reply) => {
+                let push_error = reply
+                    .merge
+                    .as_ref()
+                    .and_then(|merge| merge.push_error.clone())
+                    .filter(|error| !error.trim().is_empty());
+                if let Some(error) = push_error {
+                    self.set_warning_toast(format!("Merged, but not pushed: {error}"));
+                } else if reply.queued {
+                    self.set_info_toast(format!("Queued to merge: {}", reply.task.title));
+                }
+                self.receive_task(reply.task);
+            }
+            TaskReply::CancelMerge(reply) => self.receive_task(reply.task),
+            TaskReply::Accept(reply) => {
+                self.acknowledge_task(&reply.task.id);
+                self.receive_task(reply.task);
+            }
+            TaskReply::Delete(reply) => {
+                self.remove_task(&reply.id);
+                for id in reply.deleted_ids {
+                    self.remove_task(&id);
+                }
+            }
+            TaskReply::GenerateExplainer(reply) => {
+                if let TaskCommand::GenerateExplainer { task_id } = command {
+                    let explainers = &mut self.features.cards.explainers_by_task;
+                    explainers.entry(task_id.clone()).or_default().status = reply.status;
+                }
+            }
+            TaskReply::SubmitRoutingFeedback(reply) => {
+                let known = &mut self.features.settings.routing_feedback;
+                upsert_by_id(known, reply.feedback, |feedback| &feedback.id);
+                self.receive_task(reply.task);
+            }
+            TaskReply::ListRoutingFeedback(reply) => {
+                self.features.settings.routing_feedback = reply.items;
+            }
+            TaskReply::DeleteRoutingFeedback(_) => {
+                if let TaskCommand::DeleteRoutingFeedback { id } = command {
+                    let known = &mut self.features.settings.routing_feedback;
+                    known.retain(|feedback| feedback.id != *id);
+                }
+            }
+            TaskReply::ClearRoutingFeedback(_) => self.features.settings.routing_feedback.clear(),
+        }
+    }
+
+    fn apply_decision_reply(&mut self, command: &DecisionCommand, reply: DecisionReply) {
+        match reply {
+            DecisionReply::Resolve(decision) => {
+                self.clear_decision_draft(&decision.id);
+                self.receive_decision(*decision);
+            }
+            DecisionReply::Continue(decision) | DecisionReply::Dismiss(decision) => {
+                self.receive_decision(*decision);
+            }
+            DecisionReply::RetryExplainer(reply) => {
+                if let DecisionCommand::RetryExplainer { decision_id } = command {
+                    let explainers = &mut self.features.cards.explainers_by_decision;
+                    explainers.entry(decision_id.clone()).or_default().status = reply.status;
+                }
+            }
+            DecisionReply::Chat(reply) => {
+                if let DecisionCommand::Chat {
+                    decision_id,
+                    question_id,
+                } = command
+                {
+                    self.receive_decision_chat(decision_id, question_id.as_deref(), reply.messages);
+                }
+            }
+            DecisionReply::ClearChat(_) => {
+                if let DecisionCommand::ClearChat {
+                    decision_id,
+                    question_id,
+                } = command
+                {
+                    self.receive_decision_chat(decision_id, question_id.as_deref(), Vec::new());
+                }
+            }
+        }
+    }
+
+    fn apply_plan_reply(&mut self, command: &PlanCommand, reply: PlanReply) {
+        match reply {
+            PlanReply::CreateReplies(reply) => {
+                if let PlanCommand::CreateReplies { decision_id, .. } = command {
+                    let first = reply.replies.first().map(|reply| reply.id.clone());
+                    let open = &mut self.features.cards.open_plan_reply;
+                    if let Some(first) = first {
+                        open.insert(decision_id.clone(), first);
+                    }
+                    self.draft_mut(decision_id).note.clear();
+                }
+                for reply in reply.replies {
+                    self.upsert_plan_reply(reply);
+                }
+            }
+            PlanReply::SendReplyMessage(reply) => {
+                self.features
+                    .cards
+                    .plan_reply_drafts
+                    .remove(&reply.reply.id);
+                self.upsert_plan_reply(reply.reply);
+            }
+            PlanReply::AddNote(reply)
+            | PlanReply::RetryReply(reply)
+            | PlanReply::ApplyReply(reply)
+            | PlanReply::DismissReply(reply) => self.upsert_plan_reply(reply.reply),
+            PlanReply::ListSideChats(reply) => {
+                for chat in reply.side_chats {
+                    self.upsert_plan_side_chat(chat);
+                }
+            }
+            PlanReply::CreateSideChat(reply) => {
+                let active = &mut self.features.chats.active_plan_side_chat;
+                active.insert(
+                    reply.side_chat.decision_id.clone(),
+                    reply.side_chat.id.clone(),
+                );
+                self.upsert_plan_side_chat(reply.side_chat);
+            }
+            PlanReply::SetSideChatModel(reply)
+            | PlanReply::UndoSideChatEdit(reply)
+            | PlanReply::DiscardSideChat(reply) => self.upsert_plan_side_chat(reply.side_chat),
+            PlanReply::MergeSideChat(reply) => {
+                if let Some(artifact) = reply.artifact {
+                    self.features.artifacts.contents.remove(&artifact.id);
+                    self.receive_artifact(artifact);
+                }
+                self.receive_decision(reply.decision);
+                self.upsert_plan_side_chat(reply.side_chat);
+                for chat in reply.rebased_side_chats {
+                    self.upsert_plan_side_chat(chat);
+                }
+            }
+        }
+    }
+
+    fn apply_artifact_reply(&mut self, command: &ArtifactCommand, reply: ArtifactReply) {
+        use ArtifactCommand as C;
+        match (command, reply) {
+            (_, ArtifactReply::Get(artifact)) => self.receive_artifact(*artifact),
+            (C::Content { artifact_id }, ArtifactReply::Content(content)) => {
+                let contents = &mut self.features.artifacts.contents;
+                contents.insert(artifact_id.clone(), *content);
+            }
+            (C::Update { artifact_id, body }, ArtifactReply::Update(reply)) => {
+                let artifacts = &mut self.features.artifacts;
+                // why: text typed while the save was running is newer than what was saved.
+                if artifacts.drafts.get(artifact_id) == body.content.as_ref() {
+                    artifacts.drafts.remove(artifact_id);
+                }
+                self.artifact_saved(reply.artifact, reply.file_sync_error);
+            }
+            (_, ArtifactReply::RunInTerminal(reply)) => {
+                self.set_success_toast(format!("Running {}", reply.script_name));
+            }
+            (C::Revisions { artifact_id }, ArtifactReply::Revisions(reply)) => {
+                let revisions = &mut self.features.artifacts.revisions;
+                revisions.insert(artifact_id.clone(), reply.revisions);
+            }
+            (C::RestoreRevision { version, .. }, ArtifactReply::RestoreRevision(artifact)) => {
+                self.features.artifacts.drafts.remove(&artifact.id);
+                self.artifact_saved(*artifact, None);
+                self.set_success_toast(format!("Restored version {version}"));
+            }
+            (C::SummarizeChanges { artifact_id, .. }, ArtifactReply::SummarizeChanges(summary)) => {
+                let summaries = &mut self.features.artifacts.change_summaries;
+                summaries.insert(artifact_id.clone(), *summary);
+            }
+            (C::Annotations { artifact_id }, ArtifactReply::Annotations(reply))
+            | (
+                C::MarkAnnotationsSent { artifact_id, .. },
+                ArtifactReply::MarkAnnotationsSent(reply),
+            ) => {
+                let annotations = &mut self.features.artifacts.annotations;
+                annotations.insert(artifact_id.clone(), reply.annotations);
+            }
+            (_, ArtifactReply::CreateAnnotation(annotation))
+            | (_, ArtifactReply::UpdateAnnotation(annotation)) => {
+                let annotations = &mut self.features.artifacts.annotations;
+                let list = annotations
+                    .entry(annotation.artifact_id.clone())
+                    .or_default();
+                upsert_by_id(list, *annotation, |annotation| &annotation.id);
+            }
+            (C::DeleteAnnotation { annotation_id }, ArtifactReply::DeleteAnnotation(_)) => {
+                for list in self.features.artifacts.annotations.values_mut() {
+                    list.retain(|annotation| annotation.id != *annotation_id);
+                }
+            }
+            (_, ArtifactReply::ListSideChats(reply)) => {
+                for chat in reply.side_chats {
+                    self.upsert_artifact_side_chat(chat);
+                }
+            }
+            (_, ArtifactReply::CreateSideChat(reply)) => {
+                let active = &mut self.features.chats.active_artifact_side_chat;
+                active.insert(
+                    reply.side_chat.artifact_id.clone(),
+                    reply.side_chat.id.clone(),
+                );
+                self.upsert_artifact_side_chat(reply.side_chat);
+            }
+            (_, ArtifactReply::SetSideChatModel(reply))
+            | (_, ArtifactReply::UndoSideChatEdit(reply))
+            | (_, ArtifactReply::DiscardSideChat(reply)) => {
+                self.upsert_artifact_side_chat(reply.side_chat);
+            }
+            (_, ArtifactReply::ApplySideChat(reply)) => {
+                self.artifact_saved(reply.artifact, reply.file_sync_error);
+                self.upsert_artifact_side_chat(reply.side_chat);
+                for chat in reply.rebased_side_chats {
+                    self.upsert_artifact_side_chat(chat);
+                }
+            }
+            (_, ArtifactReply::SendSideChatToThread(reply)) => {
+                self.upsert_artifact_side_chat(reply.side_chat);
+                self.set_success_toast("Sent to the thread");
+            }
+            (command, _) => {
+                debug_assert!(false, "mismatched reply to {}", command.request().key());
+            }
+        }
+    }
+
+    fn artifact_saved(&mut self, artifact: OrchArtifact, sync_error: Option<String>) {
+        self.features.artifacts.contents.remove(&artifact.id);
+        self.features.artifacts.revisions.remove(&artifact.id);
+        self.receive_artifact(artifact);
+        if let Some(error) = sync_error.filter(|error| !error.trim().is_empty()) {
+            self.set_warning_toast(format!("Saved here, but not to the file: {error}"));
+        }
+    }
+
+    fn apply_chat_reply(&mut self, command: &ChatCommand, reply: ChatReply) {
+        match reply {
+            ChatReply::ActiveStreams(streams) => self.sync_active_streams(*streams),
+            ChatReply::Messages(messages) => {
+                if let ChatCommand::Messages { chat_id } = command {
+                    self.receive_history(chat_id, *messages);
+                }
+            }
+            // why: the stream reports that it ended, so there is nothing to do here.
+            ChatReply::Stop(_) | ChatReply::DeleteAttachment(_) => {}
+            ChatReply::ResetOrchestrator(reply) => {
+                self.chat = Some(reply.chat);
+                self.features.chats.messages.clear();
+                self.features.composer.turns.clear();
+                self.features.composer.queue.clear();
+                self.features.composer.echo = None;
+                self.features.cards.reply_cards.clear();
+                self.dispatched_messages.clear();
+                self.edit_prefs(|prefs| prefs.reply_cards = None);
+                self.set_success_toast("Started a new conversation");
+            }
+            ChatReply::ReadFile(file) => self.features.chats.open_file = Some(*file),
+            ChatReply::Permissions(requests) => self.sync_all_permissions(*requests),
+            ChatReply::RespondPermission(_) => {
+                if let ChatCommand::RespondPermission { id, .. } = command {
+                    self.remove_permission(id);
+                }
+            }
+            ChatReply::Approvals(approvals) => self.sync_all_approvals(*approvals),
+            ChatReply::RespondApproval(_) => {
+                if let ChatCommand::RespondApproval { id, .. } = command {
+                    self.remove_approval(id);
+                }
+            }
+            ChatReply::ListStandalone(reply) => {
+                for chat in reply.side_chats {
+                    self.upsert_standalone_chat(chat);
+                }
+            }
+            ChatReply::CreateStandalone(reply) => {
+                if let Some(card_id) = self.features.chats.opening_reply.take() {
+                    self.dismiss_reply_card(&card_id);
+                }
+                self.active_standalone_chat_id = Some(reply.side_chat.id.clone());
+                self.features.chats.standalone_open = true;
+                self.upsert_standalone_chat(reply.side_chat);
+            }
+            ChatReply::PatchStandalone(reply) | ChatReply::DiscardStandalone(reply) => {
+                self.upsert_standalone_chat(reply.side_chat);
+            }
+            ChatReply::Skills(reply) => self.features.chats.skills = reply.skills,
+        }
+    }
+
+    fn apply_review_reply(&mut self, command: &ReviewCommand, reply: ReviewReply) {
+        match (command, reply) {
+            (ReviewCommand::Diff { task_id }, ReviewReply::Diff(diff)) => {
+                self.apply_task_diff(task_id.clone(), *diff);
+            }
+            (ReviewCommand::ReadFile { task_id, path }, ReviewReply::ReadFile(file)) => {
+                let open = self.features.inspector.open_file.as_mut();
+                if let Some(open) = open.filter(|o| o.task_id == *task_id && o.path == *path) {
+                    open.file = Some(*file);
+                }
+            }
+            (ReviewCommand::Guide { task_id }, ReviewReply::Guide(guide))
+            | (ReviewCommand::GenerateGuide { task_id }, ReviewReply::GenerateGuide(guide)) => {
+                self.features.guide.guides.insert(task_id.clone(), *guide);
+            }
+            (command, _) => {
+                debug_assert!(false, "mismatched reply to {}", command.request().key());
+            }
+        }
+    }
+
+    fn apply_run_reply(&mut self, command: &RunCommand, reply: RunReply) {
+        match reply {
+            RunReply::Targets(targets) => {
+                let task_id = targets.task_id.clone();
+                self.receive_run(task_id.clone(), targets.active_run.clone());
+                let known = &mut self.features.inspector.run_targets;
+                known.insert(task_id, *targets);
+            }
+            RunReply::Current(reply) => {
+                if let RunCommand::Current { task_id } = command {
+                    self.receive_run(task_id.clone(), reply.run);
+                }
+            }
+            RunReply::Start(reply) => {
+                if let Some(project) = reply.saved_project {
+                    upsert_by_id(&mut self.projects, project, |project| &project.id);
+                }
+                self.set_success_toast(format!("Running {}", reply.run.label));
+                self.receive_run(reply.run.task_id.clone(), Some(reply.run));
+            }
+            RunReply::Stop(_) => {
+                if let RunCommand::Stop { task_id, .. } = command {
+                    self.enqueue(RunCommand::Current {
+                        task_id: task_id.clone(),
+                    });
+                }
+            }
+            RunReply::TerminalBuffer(buffer) => {
+                let buffer = *buffer;
+                let terminals = &mut self.features.inspector.terminals;
+                terminals.remove(&buffer.id);
+                self.receive_terminal_output(buffer.id.clone(), &buffer.data_b64);
+                let terminals = &mut self.features.inspector.terminals;
+                let terminal = terminals.entry(buffer.id).or_default();
+                terminal.exited = buffer.status != "running";
+                terminal.exit_code = buffer.exit_code;
+            }
+            RunReply::TerminalInput(_)
+            | RunReply::ResizeTerminal(_)
+            | RunReply::HeartbeatSandbox(_) => {}
+            RunReply::DeleteTerminal(_) => {
+                if let RunCommand::DeleteTerminal { id } = command {
+                    self.features.inspector.terminals.remove(id);
+                }
+            }
+            RunReply::ListSandboxes(list) => self.features.artifacts.sandboxes = *list,
+            RunReply::CreateSandbox(sandbox)
+            | RunReply::GetSandbox(sandbox)
+            | RunReply::ResetSandbox(sandbox) => {
+                let known = &mut self.features.artifacts.sandboxes.sandboxes;
+                upsert_by_id(known, *sandbox, |sandbox| &sandbox.id);
+            }
+            RunReply::DeleteSandbox(_) => {
+                if let RunCommand::DeleteSandbox { id } = command {
+                    let known = &mut self.features.artifacts.sandboxes.sandboxes;
+                    known.retain(|sandbox| sandbox.id != *id);
+                }
+            }
+            RunReply::ReseedSandbox(_) => {
+                self.set_success_toast("Sandbox data reset");
+                self.pending_effects.push(BackendEffect::RefreshBootstrap);
+            }
+        }
+    }
+
+    fn apply_project_reply(&mut self, command: &ProjectCommand, reply: ProjectReply) {
+        match reply {
+            ProjectReply::List(projects) => self.projects = *projects,
+            ProjectReply::Create(project) => {
+                self.set_success_toast(format!("Added {}", project.name));
+                self.selected_project = Some(project.id.clone());
+                self.features.shell.project_editor = None;
+                upsert_by_id(&mut self.projects, *project, |project| &project.id);
+            }
+            ProjectReply::Update(project) => {
+                self.features.shell.project_editor = None;
+                upsert_by_id(&mut self.projects, *project, |project| &project.id);
+            }
+            ProjectReply::Delete(_) => {
+                if let ProjectCommand::Delete { project_id } = command {
+                    self.projects.retain(|project| project.id != *project_id);
+                    self.repo_indexes
+                        .retain(|index| index.project_id != *project_id);
+                    if self.selected_project.as_deref() == Some(project_id) {
+                        self.selected_project = None;
+                    }
+                    self.features.shell.project_editor = None;
+                }
+            }
+            ProjectReply::RepoIndexes(reply) | ProjectReply::ReindexAll(reply) => {
+                self.repo_indexes = reply.indexes;
+            }
+            ProjectReply::RepoIndex(index)
+            | ProjectReply::Reindex(index)
+            | ProjectReply::Refine(index) => self.receive_repo_index(*index),
+        }
+    }
+
+    fn apply_settings_reply(&mut self, reply: SettingsReply) {
+        let settings = &mut self.features.settings;
+        match reply {
+            SettingsReply::Get(settings) => self.apply_app_settings(*settings),
+            SettingsReply::Patch(settings) => {
+                self.apply_app_settings(*settings);
+                if std::mem::take(&mut self.features.setup.finishing) {
+                    self.setup_open = false;
+                }
+            }
+            SettingsReply::ProviderLimits(limits) | SettingsReply::CheckProviderLimits(limits) => {
+                settings.provider_limits = Some(*limits);
+            }
+            SettingsReply::IntegrationsStatus(status) => settings.integrations = Some(*status),
+            SettingsReply::Models(models) => settings.models = Some(*models),
+            SettingsReply::TestIntegration(check) => {
+                settings.integration_tests.insert(check.id.clone(), *check);
+            }
+            SettingsReply::AntigravityUsage(usage) => settings.antigravity_usage = Some(*usage),
+            SettingsReply::ClaudeUsage(usage) => settings.claude_usage = Some(*usage),
+            SettingsReply::ExternalStatus(status) | SettingsReply::InstallBrowser(status) => {
+                settings.external = Some(*status);
+            }
+            SettingsReply::SetupStatus(status) => self.receive_setup_status(*status),
+            SettingsReply::InstallTool(status) => {
+                let status = *status;
+                // why: Apple's own installer has to be finished by hand.
+                let by_hand = status.tools.iter().any(|t| t.id == "git" && t.installing);
+                self.receive_setup_status(status);
+                if by_hand {
+                    self.set_info_toast("Follow the macOS installer window, then come back here.");
+                }
+            }
+            SettingsReply::SignInTool(_) => {
+                self.set_info_toast("Finish signing in in the Terminal window that opened.");
+            }
+            SettingsReply::ListAgents(agents) => self.receive_agents(*agents),
+            SettingsReply::CreateAgent(agent) | SettingsReply::UpdateAgent(agent) => {
+                upsert_by_id(&mut self.agents, *agent, |agent| &agent.id);
+                self.receive_agents(self.agents.clone());
+            }
+            SettingsReply::DeleteAgent(_) => self.enqueue(SettingsCommand::ListAgents {}),
+            SettingsReply::AgentUpdates(status) => settings.agent_updates = Some(*status),
+            SettingsReply::UpdateAgents(reply) => {
+                settings.update_outcomes = reply.outcomes;
+                settings.agent_updates = Some(reply.status);
+            }
+            SettingsReply::ReportError(report) => {
+                tracing::info!(outcome = %report.outcome, "reported an error to the backend");
+            }
+        }
+    }
+
+    pub(crate) fn receive_agents(&mut self, agents: Vec<AgentStatusView>) {
+        if let Some(claude) = agents.iter().find(|agent| agent.id == "claude") {
+            self.claude_agent_enabled = claude.enabled;
+        }
+        self.agents = agents;
+    }
+
+    fn apply_mcp_reply(&mut self, command: &McpCommand, reply: McpReply) {
+        match reply {
+            McpReply::ListServers(servers) => self.mcp_servers = *servers,
+            McpReply::CreateServer(server) | McpReply::UpdateServer(server) => {
+                upsert_by_id(&mut self.mcp_servers, *server, |server| &server.id);
+            }
+            McpReply::DeleteServer(_) => {
+                if let McpCommand::DeleteServer { id } = command {
+                    self.mcp_servers.retain(|server| server.id != *id);
+                }
+            }
+            McpReply::Import(reply) => {
+                self.set_success_toast(format!("Imported {}", counted(reply.count, "server")));
+                self.mcp_servers = reply.servers;
+            }
+            McpReply::Discover(found) => {
+                self.features.settings.discovered_mcp_servers = *found;
+            }
+            McpReply::ListTrust(folders) | McpReply::SetWorkspaceTrust(folders) => {
+                self.features.settings.trusted_folders = *folders;
+            }
+            McpReply::CheckTrust(folder) => {
+                let known = &mut self.features.settings.trusted_folders;
+                upsert_by_id(known, *folder, |folder| &folder.root);
+            }
+            McpReply::SignIns(snapshot)
+            | McpReply::CheckSignIns(snapshot)
+            | McpReply::SkipSignIn(snapshot) => {
+                self.features.settings.mcp_sign_ins = *snapshot;
+            }
+            McpReply::StartSignIn(reply) => {
+                self.features.settings.sign_in_url = Some(reply.url);
+                self.enqueue(McpCommand::SignIns {});
+            }
+            McpReply::ListSetups(setups) => self.features.settings.mcp_setups = *setups,
+            McpReply::CreateSetup(setup)
+            | McpReply::SelectCandidate(setup)
+            | McpReply::SetCustom(setup)
+            | McpReply::Approve(setup)
+            | McpReply::ConnectValues(setup)
+            | McpReply::Test(setup)
+            | McpReply::Back(setup)
+            | McpReply::SetAccess(setup)
+            | McpReply::SignOut(setup) => self.receive_mcp_setup(*setup),
+            McpReply::ConnectOAuth(reply) => {
+                self.features.settings.sign_in_url = Some(reply.auth_url);
+                self.receive_mcp_setup(reply.setup);
+            }
+            McpReply::Finish(server) => {
+                self.set_success_toast(format!("Saved {}", server.name));
+                self.enqueue(McpCommand::ListServers {});
+                self.enqueue(McpCommand::ListSetups {});
+            }
+            McpReply::Remove(_) | McpReply::DismissSetup(_) => {
+                if let McpCommand::Remove { id } | McpCommand::DismissSetup { id } = command {
+                    self.forget_mcp_setup(id);
+                }
+                self.enqueue(McpCommand::ListServers {});
+            }
+        }
+    }
+
+    fn apply_slack_reply(&mut self, command: &SlackCommand, reply: SlackReply) {
+        match (command, reply) {
+            (_, SlackReply::Channels(reply)) => self.features.slack.channels = reply.channels,
+            (_, SlackReply::Threads(reply)) => self.receive_slack_threads(reply.threads),
+            (_, SlackReply::Watch(reply)) => {
+                let id = reply.thread.id.clone();
+                self.receive_slack_thread(reply.thread);
+                self.features.slack.open = Some(id.clone());
+                self.enqueue(SlackCommand::Messages { id });
+            }
+            (SlackCommand::Messages { id }, SlackReply::Messages(reply)) => {
+                self.receive_slack_messages(id, reply.thread, reply.messages);
+            }
+            (SlackCommand::Refresh { id }, SlackReply::Refresh(reply)) => {
+                self.slack_refreshed(id, reply.thread);
+            }
+            (SlackCommand::Reply { id, .. }, SlackReply::Reply(reply)) => {
+                self.slack_reply_sent(id, *reply);
+            }
+            (_, SlackReply::MarkRead(reply)) | (_, SlackReply::MarkAdded(reply)) => {
+                self.receive_slack_thread(reply.thread);
+            }
+            (SlackCommand::Unwatch { id }, SlackReply::Unwatch(_)) => self.forget_slack_thread(id),
+            (command, _) => {
+                debug_assert!(false, "mismatched reply to {}", command.request().key());
+            }
+        }
+    }
+
+    fn apply_linear_reply(&mut self, command: &LinearCommand, reply: LinearReply) {
+        match reply {
+            LinearReply::Workspace(workspace) => self.features.linear.workspace = Some(*workspace),
+            LinearReply::Assigned(reply) => {
+                // why: an answer for the scope the user has since left would show the wrong list.
+                let scope = self.linear_scope();
+                if matches!(command, LinearCommand::Assigned { assignee } if *assignee == scope) {
+                    self.features.linear.error = None;
+                    self.features.linear.truncated = reply.truncated;
+                    self.linear_issues = reply.issues;
+                }
+            }
+            LinearReply::Search(reply) => {
+                let typed = self.features.linear.search_text.trim();
+                if matches!(command, LinearCommand::Search { q: Some(q), .. } if q == typed) {
+                    self.features.linear.search_results = reply.issues;
+                }
+            }
+            LinearReply::Issue(reply) => {
+                let issues = &mut self.features.linear.issues;
+                issues.insert(reply.issue.id.clone(), reply.issue);
+            }
+            LinearReply::StatusRefs(reply) => {
+                if let LinearCommand::StatusRefs { refs } = command {
+                    let now = self.now_ms;
+                    let statuses = &mut self.features.linear.statuses;
+                    statuses.apply_answer(refs, reply.items, now);
+                }
+            }
+            LinearReply::TicketWaves(wave) => self.features.linear.wave = Some(*wave),
+            LinearReply::SpawnTickets(batch) => {
+                let started = batch.spawned.len();
+                if started > 0 {
+                    self.set_success_toast(format!("Started {}", counted(started, "thread")));
+                }
+                self.features.linear.last_batch = Some(*batch);
+                if self.features.linear.wave_open {
+                    self.enqueue(LinearCommand::TicketWaves {
+                        assignee: Some(self.linear_scope()),
+                        force: true,
+                    });
+                }
+            }
+        }
+    }
+
+    fn apply_worker_reply(&mut self, command: &WorkerCommand, reply: WorkerReply) {
+        match reply {
+            WorkerReply::Compute(compute) => self.apply_compute_snapshot(*compute),
+            WorkerReply::List(reply) => self.workers = reply.workers,
+            WorkerReply::Pair(worker) => {
+                self.set_success_toast(format!("Paired {}", worker.name));
+                upsert_by_id(&mut self.workers, *worker, |worker| &worker.id);
+            }
+            WorkerReply::Update(worker)
+            | WorkerReply::Drain(worker)
+            | WorkerReply::Test(worker) => {
+                upsert_by_id(&mut self.workers, *worker, |worker| &worker.id);
+            }
+            WorkerReply::Delete(_) => {
+                if let WorkerCommand::Delete { id } = command {
+                    self.workers.retain(|worker| worker.id != *id);
+                }
+            }
+            WorkerReply::SyncConfig(reply) => {
+                if let Some(node) = reply.node {
+                    upsert_by_id(&mut self.workers, node, |worker| &worker.id);
+                }
+            }
+            WorkerReply::SyncAll(reply) => {
+                self.features.settings.worker_sync_results = reply.results;
+                self.workers = reply.workers;
+            }
+        }
+    }
+
+    // --- Failures ---
+
+    /// Handles failures that need more than a notice. Returns whether nothing else is needed.
+    pub(crate) fn failure_handled(&mut self, command: &ApiCommand, error: &ApiError) -> bool {
+        self.settle_slack_delivery(&command.key(), Some(&error.message));
+        match command {
+            ApiCommand::Chat(ChatCommand::RespondPermission { id, .. }) => {
+                let Some(request) = self.features.cards.rule_answers.remove(id) else {
+                    return false;
+                };
+                // why: every window hears about the same request, and another one answered it.
+                if error.status == Some(404) {
+                    return true;
+                }
+                upsert_by_id(&mut self.pending_permissions, request, |request| {
+                    &request.id
+                });
+                self.set_error_toast_no_autofix(format!(
+                    "Couldn't use your saved approval: {}",
+                    error.message
+                ));
+                true
+            }
+            ApiCommand::Chat(ChatCommand::CreateStandalone { .. }) => {
+                self.features.chats.opening_reply.take().is_some()
+            }
+            ApiCommand::Task(TaskCommand::Merge { task_id, .. }) => {
+                let blocker = error.merge_blocker();
+                if blocker.is_none() {
+                    return false;
+                }
+                self.block_merge(task_id, blocker);
+                self.unacknowledge_task(task_id);
+                self.set_warning_toast(error.message.clone());
+                true
+            }
+            ApiCommand::Task(TaskCommand::Send { task_id, body }) => {
+                self.return_thread_message(task_id, &body.content);
+                false
+            }
+            ApiCommand::Settings(SettingsCommand::Patch { .. }) => {
+                self.features.setup.finishing = false;
+                false
+            }
+            ApiCommand::Linear(LinearCommand::Assigned { .. }) => {
+                self.linear_failed(error);
+                true
+            }
+            ApiCommand::Linear(LinearCommand::StatusRefs { refs }) => {
+                let now = self.now_ms;
+                self.features.linear.statuses.apply_failure(refs, now);
+                true
+            }
+            ApiCommand::Slack(SlackCommand::Threads {}) => {
+                self.features.slack.list_error = Some(error.message.clone());
+                true
+            }
+            ApiCommand::Slack(SlackCommand::Messages { id } | SlackCommand::Refresh { id }) => {
+                if error.status == Some(404) {
+                    self.forget_slack_thread(id);
+                } else {
+                    self.slack_failed(id, error);
+                }
+                true
+            }
+            ApiCommand::Slack(SlackCommand::Reply { id, .. }) => {
+                let errors = &mut self.features.slack.errors;
+                errors.insert(id.clone(), error.message.clone());
+                true
+            }
+            _ => false,
+        }
+    }
+}

@@ -1,0 +1,147 @@
+use crate::logic::threads::status_ref_text::is_thread_ref;
+use crate::{AppState, BackendEffect};
+use roger_core::{
+    ArtifactsAction, DocumentsAction, InspectorAction, InspectorTab, MdEvent, MdViewState,
+    NativeAction, ShellAction, UiAction, UiCommand,
+};
+use roger_protocol::Attachment;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+
+const COPIED_MS: i64 = 1_600;
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DocumentsState {
+    views: HashMap<String, MdViewState>,
+    copied: Option<(String, i64)>,
+}
+
+impl DocumentsState {
+    /// How the document with this key was left. Pass the same key to `MarkdownView::key`.
+    pub fn view(&self, document: &str) -> MdViewState {
+        self.views.get(document).cloned().unwrap_or_default()
+    }
+}
+
+impl AppState {
+    pub(crate) fn apply_documents(&mut self, action: DocumentsAction) -> Option<BackendEffect> {
+        let (document, task_id, event) = match action {
+            DocumentsAction::Event {
+                document,
+                task_id,
+                event,
+            } => (document, task_id, event),
+            DocumentsAction::Reset(document) => {
+                self.features.documents.views.remove(&document);
+                return None;
+            }
+        };
+        let view = self
+            .features
+            .documents
+            .views
+            .entry(document.clone())
+            .or_default();
+        view.apply(&event);
+        match event {
+            MdEvent::ToggleBlock(_) | MdEvent::ShowSlide { .. } => None,
+            MdEvent::CopyCode { code, .. } => {
+                self.forget_copied();
+                self.features.documents.copied = Some((document, COPIED_MS));
+                Some(BackendEffect::Native(NativeAction::CopyText(code)))
+            }
+            MdEvent::OpenUrl(url) => Some(BackendEffect::Native(NativeAction::OpenExternal(url))),
+            MdEvent::OpenFile {
+                path, line_start, ..
+            } => {
+                let Some(task_id) = task_id else {
+                    self.set_warning_toast(format!("{path} doesn't belong to a thread"));
+                    return None;
+                };
+                self.apply_inspector(InspectorAction::OpenFile {
+                    task_id,
+                    path,
+                    line: line_start,
+                })
+            }
+            MdEvent::ShowAnchor(id) => Some(BackendEffect::Ui(UiCommand::ScrollIntoView {
+                id: format!("{document}#{id}"),
+            })),
+            MdEvent::OpenStatus(reference) => self.open_status(&reference),
+            MdEvent::OpenArtifact(id) => self.apply_artifacts(ArtifactsAction::Open(id)),
+            MdEvent::OpenImage { src, alt } => {
+                let image = Attachment {
+                    id: src.clone(),
+                    original_name: alt,
+                    url: src,
+                    is_image: true,
+                    ..Default::default()
+                };
+                self.apply_shell(ShellAction::OpenLightbox {
+                    images: vec![image],
+                    index: 0,
+                })
+            }
+            MdEvent::RunAction { name, .. } => {
+                self.set_warning_toast(format!("Roger has no action called {name}"));
+                None
+            }
+        }
+    }
+
+    fn open_status(&mut self, reference: &str) -> Option<BackendEffect> {
+        if is_thread_ref(reference) {
+            if self.task_by_id(reference).is_none() {
+                self.set_warning_toast("That thread is no longer here");
+                return None;
+            }
+            return self.apply_action_inner(UiAction::OpenInspector {
+                task_id: reference.to_string(),
+                tab: InspectorTab::Activity,
+            });
+        }
+        let issue = self
+            .linear_issues
+            .iter()
+            .find(|issue| issue.identifier.eq_ignore_ascii_case(reference));
+        match issue {
+            Some(issue) => Some(BackendEffect::Native(NativeAction::OpenExternal(
+                issue.url.clone(),
+            ))),
+            None => {
+                self.set_warning_toast(format!("{reference} isn't among your Linear issues"));
+                None
+            }
+        }
+    }
+
+    fn forget_copied(&mut self) -> bool {
+        let Some((document, _)) = self.features.documents.copied.take() else {
+            return false;
+        };
+        if let Some(view) = self.features.documents.views.get_mut(&document) {
+            view.copied = None;
+        }
+        true
+    }
+
+    /// Returns whether a copy confirmation went away.
+    pub(crate) fn expire_copied(&mut self, elapsed_ms: i64) -> bool {
+        match &mut self.features.documents.copied {
+            Some((_, remaining)) if *remaining > elapsed_ms => {
+                *remaining -= elapsed_ms;
+                false
+            }
+            _ => self.forget_copied(),
+        }
+    }
+
+    pub(crate) fn copied_remaining_ms(&self) -> Option<i64> {
+        self.features
+            .documents
+            .copied
+            .as_ref()
+            .map(|(_, remaining)| *remaining)
+    }
+}

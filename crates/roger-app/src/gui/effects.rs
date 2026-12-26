@@ -1,0 +1,243 @@
+//! Carries out what the state asks of the backend, and brings the answers back to it.
+
+use roger_protocol::{
+    ApiCommand, ApiResponse, Attachment, ClientWsMessage, StateSnapshotBundle, StreamCommand,
+    StreamEvent, StreamTarget,
+};
+use roger_state::{
+    ApiError, AppState, BackendClient, BackendEffect, ConnectionStatus, LinkEvent, WakeCallback,
+};
+use std::collections::HashMap;
+use std::future::Future;
+use std::path::{Path, PathBuf};
+use tokio::runtime::Runtime;
+use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
+use tokio::task::AbortHandle;
+
+pub(super) enum Answer {
+    Loaded(Result<Box<StateSnapshotBundle>, ApiError>),
+    Finished(Box<ApiCommand>, Result<ApiResponse, ApiError>),
+    Streamed(u64, StreamTarget, StreamEvent),
+    StreamEnded(u64, StreamTarget, Result<(), ApiError>),
+    Uploaded {
+        draft: String,
+        key: String,
+        result: Result<Attachment, String>,
+    },
+}
+
+pub(super) enum Arrival {
+    Link(Box<LinkEvent>),
+    Answer(Answer),
+}
+
+/// One window's connection to the backend.
+pub(super) struct BackendLink {
+    runtime: Runtime,
+    client: BackendClient,
+    wake: WakeCallback,
+    link: UnboundedReceiver<LinkEvent>,
+    outbound: UnboundedSender<ClientWsMessage>,
+    answers_tx: UnboundedSender<Answer>,
+    answers: UnboundedReceiver<Answer>,
+    /// The reply being read for each conversation. The number tells it from an earlier one that
+    /// was stopped, whose last parts may still arrive.
+    streams: HashMap<StreamTarget, (u64, AbortHandle)>,
+    last_stream: u64,
+}
+
+impl BackendLink {
+    pub(super) fn open(client: BackendClient, wake: WakeCallback) -> std::io::Result<Self> {
+        let runtime = Runtime::new()?;
+        let (link_tx, link) = unbounded_channel();
+        let (outbound, outbound_rx) = unbounded_channel();
+        let (answers_tx, answers) = unbounded_channel();
+        {
+            let _guard = runtime.enter();
+            client.spawn_link(link_tx, outbound_rx, Some(wake.clone()));
+        }
+        let opened = Self {
+            runtime,
+            client,
+            wake,
+            link,
+            outbound,
+            answers_tx,
+            answers,
+            streams: HashMap::new(),
+            last_stream: 0,
+        };
+        opened.load();
+        Ok(opened)
+    }
+
+    fn answer_with(&self, work: impl Future<Output = Answer> + Send + 'static) {
+        let (answers, wake) = (self.answers_tx.clone(), self.wake.clone());
+        self.runtime.spawn(async move {
+            // why: sending fails only once the window is closed, when nobody waits for the answer.
+            let _ = answers.send(work.await);
+            wake();
+        });
+    }
+
+    fn load(&self) {
+        let client = self.client.clone();
+        self.answer_with(
+            async move { Answer::Loaded(client.fetch_bootstrap().await.map(Box::new)) },
+        );
+    }
+
+    pub(super) fn run(&mut self, effect: BackendEffect, state: &mut AppState) {
+        match effect {
+            BackendEffect::Api(command) => {
+                let client = self.client.clone();
+                self.answer_with(async move {
+                    let result = client.execute(&command).await;
+                    Answer::Finished(command, result)
+                });
+            }
+            BackendEffect::Batch(commands) => {
+                let (client, answers, wake) = (
+                    self.client.clone(),
+                    self.answers_tx.clone(),
+                    self.wake.clone(),
+                );
+                self.runtime.spawn(async move {
+                    for command in commands {
+                        let result = client.execute(&command).await;
+                        let _ = answers.send(Answer::Finished(Box::new(command), result));
+                        wake();
+                    }
+                });
+            }
+            BackendEffect::Stream(command) => self.start_stream(*command),
+            BackendEffect::StopStream(target) => {
+                if let Some((_, reading)) = self.streams.remove(&target) {
+                    reading.abort();
+                }
+                state.apply_stream_stopped(&target);
+            }
+            BackendEffect::Upload { draft, key, path } => {
+                let client = self.client.clone();
+                self.answer_with(async move {
+                    let result = upload(&client, path).await;
+                    Answer::Uploaded { draft, key, result }
+                });
+            }
+            BackendEffect::Socket(message) => {
+                // why: the connection task only ends together with this window.
+                let _ = self.outbound.send(message);
+            }
+            BackendEffect::RefreshBootstrap => self.load(),
+            BackendEffect::SavePrefs
+            | BackendEffect::ReloadTokens
+            | BackendEffect::ReloadViews
+            | BackendEffect::ReloadDevBackend
+            | BackendEffect::ToggleQuickEntry
+            | BackendEffect::Native(_)
+            | BackendEffect::Ui(_) => unreachable!("the window carries this out itself"),
+        }
+    }
+
+    fn start_stream(&mut self, command: StreamCommand) {
+        self.last_stream += 1;
+        let (id, target) = (self.last_stream, command.target());
+        let (client, answers, wake) = (
+            self.client.clone(),
+            self.answers_tx.clone(),
+            self.wake.clone(),
+        );
+        let to = target.clone();
+        let reading = self.runtime.spawn(async move {
+            let result = client
+                .stream(&command, |event| {
+                    let _ = answers.send(Answer::Streamed(id, to.clone(), event));
+                    wake();
+                })
+                .await;
+            let _ = answers.send(Answer::StreamEnded(id, to.clone(), result));
+            wake();
+        });
+        let earlier = self.streams.insert(target, (id, reading.abort_handle()));
+        if let Some((_, reading)) = earlier {
+            reading.abort();
+        }
+    }
+
+    fn is_current(&self, id: u64, target: &StreamTarget) -> bool {
+        self.streams
+            .get(target)
+            .is_some_and(|(current, _)| *current == id)
+    }
+
+    pub(super) fn try_next(&mut self) -> Option<Arrival> {
+        if let Ok(event) = self.link.try_recv() {
+            return Some(Arrival::Link(Box::new(event)));
+        }
+        self.answers.try_recv().ok().map(Arrival::Answer)
+    }
+
+    pub(super) fn apply(&mut self, arrival: Arrival, state: &mut AppState) {
+        let answer = match arrival {
+            Arrival::Link(event) => return apply_link_event(*event, state),
+            Arrival::Answer(answer) => answer,
+        };
+        match answer {
+            Answer::Loaded(Ok(bundle)) => {
+                state.apply_bootstrap(*bundle);
+            }
+            Answer::Loaded(Err(error)) => {
+                if !state.connection.is_connected() {
+                    state.connection = ConnectionStatus::Offline(error.message.clone());
+                }
+                state.set_error_toast_no_autofix(format!("Couldn't load Roger: {error}"));
+            }
+            Answer::Finished(command, Ok(response)) => state.apply_response(&command, response),
+            Answer::Finished(command, Err(error)) => state.apply_failure(&command, &error),
+            Answer::Streamed(id, target, event) => {
+                if self.is_current(id, &target) {
+                    state.apply_stream_event(&target, event);
+                }
+            }
+            Answer::StreamEnded(id, target, result) => {
+                if self.is_current(id, &target) {
+                    self.streams.remove(&target);
+                    state.apply_stream_end(&target, result);
+                }
+            }
+            Answer::Uploaded { draft, key, result } => state.apply_upload(&draft, &key, result),
+        }
+    }
+}
+
+fn apply_link_event(event: LinkEvent, state: &mut AppState) {
+    match event {
+        LinkEvent::Status(status) => {
+            state.connection = status;
+            state.bump_rev();
+        }
+        LinkEvent::Server(event) => state.apply_server_event(event),
+        LinkEvent::Resynced(bundle) => state.apply_bootstrap(*bundle),
+        LinkEvent::ResyncFailed(error) => {
+            state.set_error_toast_no_autofix(format!("Couldn't reload Roger: {error}"));
+        }
+    }
+}
+
+async fn upload(client: &BackendClient, path: PathBuf) -> Result<Attachment, String> {
+    let read = tokio::task::spawn_blocking(move || read_attachment(&path));
+    let (name, mime, bytes) = read
+        .await
+        .map_err(|error| error.to_string())?
+        .map_err(|error| format!("{error:#}"))?;
+    client
+        .upload_attachment(&name, &mime, bytes)
+        .await
+        .map_err(|error| error.message)
+}
+
+fn read_attachment(path: &Path) -> anyhow::Result<(String, String, Vec<u8>)> {
+    let file = roger_shell::files::describe_picked_file(path)?;
+    let bytes = std::fs::read(path)?;
+    Ok((file.name, file.mime, bytes))
+}

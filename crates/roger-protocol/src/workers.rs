@@ -1,0 +1,230 @@
+use crate::common::double_option;
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkerNodeStatus {
+    Online,
+    Degraded,
+    Draining,
+    #[default]
+    Offline,
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct WorkerAgentCapability {
+    pub id: String,
+    #[serde(default)]
+    pub available: bool,
+    #[serde(default)]
+    pub version: Option<String>,
+    #[serde(default)]
+    pub logged_in: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct WorkerCapabilities {
+    #[serde(default)]
+    pub agents: Vec<WorkerAgentCapability>,
+    #[serde(default)]
+    pub max_concurrent_tasks: u32,
+    #[serde(default)]
+    pub max_heavy_commands: u32,
+    #[serde(default)]
+    pub cached_project_ids: Vec<String>,
+    #[serde(default)]
+    pub supports_browser_capture: bool,
+    #[serde(default)]
+    pub worker_version: Option<String>,
+    #[serde(default)]
+    pub hostname: Option<String>,
+    #[serde(default)]
+    pub os: Option<String>,
+    #[serde(default)]
+    pub arch: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct WorkerTelemetry {
+    #[serde(default)]
+    pub cpu_pct: f32,
+    #[serde(default)]
+    pub gpu_pct: Option<f32>,
+    #[serde(default)]
+    pub ram_pct: f32,
+    #[serde(default)]
+    pub ram_total_gb: f32,
+    #[serde(default)]
+    pub cpu_cores: usize,
+    #[serde(default)]
+    pub throttled_metrics: Vec<String>,
+    #[serde(default)]
+    pub active_slots: usize,
+    #[serde(default)]
+    pub max_slots: u32,
+    #[serde(default)]
+    pub active_task_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct WorkerNodeView {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub tailscale_url: String,
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub auto_sync_configs: bool,
+    #[serde(default)]
+    pub routing_priority: i32,
+    #[serde(default)]
+    pub max_slots_override: Option<u32>,
+    #[serde(default)]
+    pub status: WorkerNodeStatus,
+    #[serde(default)]
+    pub capabilities: WorkerCapabilities,
+    #[serde(default)]
+    pub telemetry: WorkerTelemetry,
+    #[serde(default)]
+    pub synced_config_hash: Option<String>,
+    #[serde(default)]
+    pub synced_config_at: Option<String>,
+    #[serde(default)]
+    pub hub_config_hash: Option<String>,
+    #[serde(default)]
+    pub config_in_sync: bool,
+    #[serde(default)]
+    pub last_seen_at: Option<String>,
+    #[serde(default)]
+    pub last_error: Option<String>,
+    #[serde(default)]
+    pub created_at: String,
+    #[serde(default)]
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct WorkerConfigSyncResult {
+    #[serde(default)]
+    pub config_hash: String,
+    #[serde(default)]
+    pub synced_at: String,
+    #[serde(default)]
+    pub mcp_server_count: usize,
+    #[serde(default)]
+    pub secret_count: usize,
+    #[serde(default)]
+    pub agent_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct WorkerPairReq {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub tailscale_url: String,
+    #[serde(default)]
+    pub pairing_token: String,
+    #[serde(default)]
+    pub auto_sync_configs: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routing_priority: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_slots_override: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct PatchWorkerReq {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_sync_configs: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routing_priority: Option<i32>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "double_option"
+    )]
+    pub max_slots_override: Option<Option<u32>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pairing_token: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct ComputeSnapshot {
+    #[serde(default)]
+    pub cpu_pct: f32,
+    #[serde(default)]
+    pub gpu_pct: Option<f32>,
+    #[serde(default)]
+    pub gpu_memory_used_mb: Option<u64>,
+    #[serde(default)]
+    pub ram_pct: f32,
+    #[serde(default)]
+    pub ram_used_gb: f32,
+    #[serde(default)]
+    pub ram_total_gb: f32,
+    #[serde(default)]
+    pub active_tasks: usize,
+    #[serde(default)]
+    pub queued_tasks: usize,
+    #[serde(default)]
+    pub auto_paused_tasks: usize,
+    #[serde(default)]
+    pub max_cpu_pct: u8,
+    #[serde(default)]
+    pub max_gpu_pct: u8,
+    #[serde(default)]
+    pub max_ram_pct: u8,
+    #[serde(default)]
+    pub max_concurrent_tasks: u32,
+    #[serde(default)]
+    pub caps_enabled: bool,
+    #[serde(default)]
+    pub queue_paused: bool,
+    #[serde(default)]
+    pub throttled: bool,
+    #[serde(default)]
+    pub throttle_reason: Option<String>,
+    #[serde(default)]
+    pub sampled_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct WorkersResponse {
+    #[serde(default)]
+    pub workers: Vec<WorkerNodeView>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct SyncWorkerResponse {
+    #[serde(default)]
+    pub node: Option<WorkerNodeView>,
+    pub result: WorkerConfigSyncResult,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct WorkerSyncOutcome {
+    pub node_id: String,
+    #[serde(default)]
+    pub ok: bool,
+    #[serde(default)]
+    pub result: Option<WorkerConfigSyncResult>,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct SyncAllWorkersResponse {
+    #[serde(default)]
+    pub results: Vec<WorkerSyncOutcome>,
+    #[serde(default)]
+    pub workers: Vec<WorkerNodeView>,
+}

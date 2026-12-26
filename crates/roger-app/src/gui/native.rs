@@ -14,6 +14,7 @@ mod updates;
 pub use headless::HeadlessOptions;
 pub(super) use quick_entry::quick_entry_request;
 
+use super::prefs::SharedPrefs;
 use super::{AppUserEvent, GuiLaunchOptions, Offscreen, RogerAppHandler};
 use crate::backend::{BackendEvent, BackendHandle};
 use crate::hot_loader::HotViewEngine;
@@ -90,6 +91,7 @@ pub(super) enum NativeRequest {
     HideQuickEntry,
     ContextMenu,
     SubmitQuickEntry(String),
+    SavePrefs,
     Close,
 }
 
@@ -131,6 +133,7 @@ struct NativeApp {
     proxy: EventLoopProxy<AppUserEvent>,
     native: NativeOptions,
     template: Template,
+    prefs: SharedPrefs,
     first: Option<GuiLaunchOptions>,
     backend: Option<Rc<BackendHandle>>,
     sessions: BTreeMap<SessionId, RogerAppHandler>,
@@ -190,6 +193,12 @@ impl NativeApp {
             send(&status_proxy, NativeAppEvent::AppUpdate(status));
         })?;
         Ok(Self {
+            // why: an unattended run must not import or change the user's saved approvals.
+            prefs: SharedPrefs::open(
+                native.data_dir.as_deref(),
+                opts.read_only
+                    || (native.headless.is_some() && std::env::var_os("ROGER_DATA_DIR").is_none()),
+            ),
             template: Template {
                 state: opts.state.clone(),
                 live_client: opts.live_client.clone(),
@@ -290,6 +299,14 @@ impl NativeApp {
             }
         });
         let mut session = RogerAppHandler::new(id, opts, self.proxy.clone());
+        if self.native.data_dir.is_some() {
+            session
+                .state
+                .load_prefs(self.prefs.prefs.clone(), self.prefs.is_writable());
+        }
+        if let Some(notice) = self.prefs.notice.take() {
+            session.tell(notice);
+        }
         if let Some(main) = self.main.and_then(|id| self.sessions.get(&id)) {
             session.state.theme = main.state.theme;
             session.state.accent = main.state.accent;
@@ -538,8 +555,21 @@ impl NativeApp {
             NativeRequest::ContextMenu => self.open_context_menu(id),
             NativeRequest::HideQuickEntry => self.hide_quick_entry(true),
             NativeRequest::SubmitQuickEntry(text) => self.submit_quick_entry(event_loop, &text),
+            NativeRequest::SavePrefs => self.save_prefs(id),
             NativeRequest::Close => self.close(event_loop, id),
         }
+    }
+
+    fn save_prefs(&mut self, id: SessionId) -> Result<()> {
+        let prefs = self.session(id)?.state.prefs.clone();
+        // why: another window would otherwise bring back what this one removed when it saves next.
+        for (other, session) in &mut self.sessions {
+            if *other != id {
+                session.state.share_prefs(prefs.clone());
+                session.mark_dirty();
+            }
+        }
+        self.prefs.save(prefs)
     }
 
     fn tell_all(&mut self, event: &NativeEvent) {

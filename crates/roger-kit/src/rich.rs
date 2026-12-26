@@ -25,74 +25,15 @@ use crate::table::table;
 use roger_core::{
     BlockBreak, Border, Color, CursorKind, Edges, FontKind, FontWeight, IconKind, ObjectFit,
     ResolvedTokens, RichText, Role, Selectable, Size, SpanChip, TextAlign, TextSpan, TextStyle,
-    ThemeMode, UiAction, UiTree,
+    ThemeMode, UiAction,
 };
 use roger_layout::{Align, Element, Justify, LayoutStyle};
 use roger_text::highlight::Language;
 use roger_text::md::{self, is_tight, Block, CellAlign, Inline, LinkTarget, ListItem, MdOptions, Slide};
 use roger_text::AlertKind;
-use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet};
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum MdEvent {
-    OpenUrl(String),
-    OpenFile {
-        path: String,
-        line_start: Option<u32>,
-        line_end: Option<u32>,
-    },
-    ShowAnchor(String),
-    /// A `roger-action:` link.
-    RunAction { name: String, arg: String },
-    OpenStatus(String),
-    OpenArtifact(String),
-    OpenImage { src: String, alt: String },
-    CopyCode { block: String, code: String },
-    ToggleBlock(String),
-    ShowSlide { block: String, index: usize },
-}
-
-/// What the reader changed in a rendered document, keyed by block.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct MdViewState {
-    expanded: BTreeSet<String>,
-    slides: BTreeMap<String, usize>,
-    scroll: BTreeMap<String, f32>,
-    /// Block whose copy button shows a confirmation; clear it after a moment.
-    pub copied: Option<String>,
-}
-
-impl MdViewState {
-    /// Handles events that only change the view. Returns whether anything changed.
-    pub fn apply(&mut self, event: &MdEvent) -> bool {
-        match event {
-            MdEvent::ToggleBlock(block) => {
-                if !self.expanded.remove(block) {
-                    self.expanded.insert(block.clone());
-                }
-            }
-            MdEvent::ShowSlide { block, index } => {
-                self.slides.insert(block.clone(), *index);
-            }
-            MdEvent::CopyCode { block, .. } => self.copied = Some(block.clone()),
-            _ => return false,
-        }
-        true
-    }
-
-    /// Scrolls the code block or table `key` sideways, within the bounds of the last frame.
-    pub fn scroll_x(&mut self, key: &str, dx: f32, frame: &UiTree) {
-        let width = |part: &str| {
-            frame.find_by_test_id(&format!("{key}/{part}")).map(|n| n.bounds.width)
-        };
-        if let (Some(view), Some(content)) = (width("view"), width("content")) {
-            let offset = self.scroll.entry(key.to_string()).or_default();
-            *offset = (*offset + dx).clamp(0.0, (content - view).max(0.0));
-        }
-    }
-}
+pub use roger_core::{MdEvent, MdViewState};
 
 pub type EventAction<'a> = &'a dyn Fn(MdEvent) -> Option<UiAction>;
 pub type ImageSize<'a> = &'a dyn Fn(&str) -> Option<Size>;
@@ -307,7 +248,7 @@ impl Builder<'_, '_> {
         let tokens = self.tokens;
         match block {
             Block::Paragraph(content) => self.paragraph(content, key, base, self.take_copy()),
-            Block::Heading { level, content, .. } => {
+            Block::Heading { level, content, id } => {
                 let scale = [1.28, 1.15, 1.05, 0.98, 0.98, 0.98][usize::from(*level - 1).min(5)];
                 let style = TextStyle {
                     size: base.size * scale,
@@ -319,9 +260,14 @@ impl Builder<'_, '_> {
                 let marks = "#".repeat(usize::from(*level));
                 let mut copy = self.take_copy();
                 copy.prefix.first.push_str(&format!("{marks} "));
-                self.paragraph(content, key, &style, copy)
+                let heading = self
+                    .paragraph(content, key, &style, copy)
                     .with_role(Role::Heading)
-                    .with_label(plain_text(content))
+                    .with_label(plain_text(content));
+                match id {
+                    Some(id) => heading.with_test_id(format!("{}#{id}", self.view.key)),
+                    None => heading,
+                }
             }
             Block::Rule => Element::container(Role::Separator)
                 .with_style(LayoutStyle::default().w_full().h(1.0).shrink(0.0))

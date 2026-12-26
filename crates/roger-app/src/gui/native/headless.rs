@@ -32,6 +32,7 @@ pub(super) fn is_allowed(request: &NativeRequest) -> bool {
         NativeRequest::Action(NativeAction::WatchPerf(_) | NativeAction::CopyText(_))
             | NativeRequest::Notify(_)
             | NativeRequest::HideQuickEntry
+            | NativeRequest::SavePrefs
             | NativeRequest::Close
     )
 }

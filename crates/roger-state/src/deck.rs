@@ -1,0 +1,370 @@
+//! The cards waiting for the user, and which one is shown.
+
+use crate::logic::review::review_card::{
+    has_pending_merge_push_error, is_reviewable_status, is_task_closed_or_merging,
+};
+use crate::logic::threads::thread_blocking::is_thread_blocked;
+use crate::{AppState, BackendEffect};
+use roger_protocol::{DecisionCommand, OrchTask, OrchTaskStatus};
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum DeckCardKind {
+    Plan,
+    Decision,
+    Permission,
+    Review,
+    Audit,
+    Blocked,
+}
+
+impl DeckCardKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Plan => "Plan",
+            Self::Decision => "Decision",
+            Self::Permission => "Permission",
+            Self::Review => "Review",
+            Self::Audit => "Audit",
+            Self::Blocked => "Blocked",
+        }
+    }
+
+    fn sort_rank(self) -> u8 {
+        match self {
+            Self::Decision => 0,
+            Self::Plan => 1,
+            Self::Permission => 2,
+            Self::Review => 3,
+            Self::Audit => 4,
+            Self::Blocked => 5,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeckCard {
+    pub id: String,
+    pub kind: DeckCardKind,
+    pub task_id: String,
+    pub ticket_number: i64,
+    pub decision_id: Option<String>,
+    pub title: String,
+    pub subtitle: String,
+    pub summary: String,
+}
+
+impl AppState {
+    pub fn deck_cards(&self) -> Vec<DeckCard> {
+        let task_map: HashMap<&str, &OrchTask> =
+            self.tasks.iter().map(|t| (t.id.as_str(), t)).collect();
+        let acknowledged: HashSet<&str> = self
+            .prefs
+            .acknowledged_task_ids
+            .iter()
+            .map(String::as_str)
+            .collect();
+        let mut waiting_for_answer: HashSet<&str> = HashSet::new();
+        let mut entries: Vec<(u8, i64, String, String, DeckCard)> = Vec::new();
+
+        for decision in &self.decisions {
+            if decision.status != "pending" {
+                continue;
+            }
+            let task = task_map.get(decision.task_id.as_str()).copied();
+            // why: stale pending plan/decision cards must not pull live or blocked threads into the deck.
+            if task.is_some_and(|t| is_thread_blocked(t) || t.status.is_live()) {
+                continue;
+            }
+            let kind = match decision.kind.as_str() {
+                "plan" => DeckCardKind::Plan,
+                "decision" => DeckCardKind::Decision,
+                _ => continue,
+            };
+            waiting_for_answer.insert(&decision.task_id);
+            let ticket_number = task.map_or(0, |t| t.ticket_number);
+            let title = if !decision.title.is_empty() {
+                decision.title.clone()
+            } else {
+                task.map(|t| t.title.clone()).unwrap_or_default()
+            };
+            let subtitle = if !decision.question.is_empty() {
+                decision.question.clone()
+            } else {
+                task.map(|t| t.title.clone()).unwrap_or_default()
+            };
+            let summary = if !decision.summary.is_empty() {
+                decision.summary.clone()
+            } else {
+                task.map(|t| t.latest_summary.clone()).unwrap_or_default()
+            };
+
+            let card = DeckCard {
+                id: decision.id.clone(),
+                kind,
+                task_id: decision.task_id.clone(),
+                ticket_number,
+                decision_id: Some(decision.id.clone()),
+                title,
+                subtitle,
+                summary,
+            };
+            entries.push((
+                kind.sort_rank(),
+                ticket_number,
+                decision.created_at.clone(),
+                decision.id.clone(),
+                card,
+            ));
+        }
+
+        for task in &self.tasks {
+            let hidden = acknowledged.contains(task.id.as_str());
+            if task.status == OrchTaskStatus::NeedsApproval
+                || self.permission_for_task(&task.id).is_some()
+            {
+                // why: only the demo may put a request aside. A live thread stays stuck on it.
+                if hidden && self.connection.is_demo() {
+                    continue;
+                }
+                let card_id = format!("permission:{}", task.id);
+                let card = DeckCard {
+                    id: card_id.clone(),
+                    kind: DeckCardKind::Permission,
+                    task_id: task.id.clone(),
+                    ticket_number: task.ticket_number,
+                    decision_id: None,
+                    title: task.title.clone(),
+                    subtitle: task
+                        .current_activity
+                        .clone()
+                        .unwrap_or_else(|| "Permission request".to_string()),
+                    summary: task.latest_summary.clone(),
+                };
+                entries.push((
+                    DeckCardKind::Permission.sort_rank(),
+                    task.ticket_number,
+                    task.created_at.clone(),
+                    card_id,
+                    card,
+                ));
+                continue;
+            }
+            let is_subthread = task
+                .parent_task_id
+                .as_deref()
+                .is_some_and(|parent| task_map.contains_key(parent));
+            // why: a sub-thread's result is judged on its parent's card.
+            if hidden
+                || is_subthread
+                || is_thread_blocked(task)
+                || !is_reviewable_status(task.status)
+                || is_task_closed_or_merging(task)
+                || waiting_for_answer.contains(task.id.as_str())
+            {
+                continue;
+            }
+            let is_audit_candidate = task.status == OrchTaskStatus::Completed
+                && !task.changed_code
+                && !has_pending_merge_push_error(task);
+            if is_audit_candidate {
+                let card_id = format!("audit:{}", task.id);
+                let card = DeckCard {
+                    id: card_id.clone(),
+                    kind: DeckCardKind::Audit,
+                    task_id: task.id.clone(),
+                    ticket_number: task.ticket_number,
+                    decision_id: None,
+                    title: task.title.clone(),
+                    subtitle: "Read-only".to_string(),
+                    summary: task.latest_summary.clone(),
+                };
+                entries.push((
+                    DeckCardKind::Audit.sort_rank(),
+                    task.ticket_number,
+                    task.created_at.clone(),
+                    card_id,
+                    card,
+                ));
+                continue;
+            }
+            let card_id = format!("review:{}", task.id);
+            let card = DeckCard {
+                id: card_id.clone(),
+                kind: DeckCardKind::Review,
+                task_id: task.id.clone(),
+                ticket_number: task.ticket_number,
+                decision_id: None,
+                title: task.title.clone(),
+                subtitle: task.branch.clone().unwrap_or_else(|| match task.status {
+                    OrchTaskStatus::Completed => "Completed".to_string(),
+                    OrchTaskStatus::Testing => "Running checks".to_string(),
+                    _ => "Ready to ship".to_string(),
+                }),
+                summary: task.latest_summary.clone(),
+            };
+            entries.push((
+                DeckCardKind::Review.sort_rank(),
+                task.ticket_number,
+                task.created_at.clone(),
+                card_id,
+                card,
+            ));
+        }
+
+        if let Some(blocked_id) = &self.blocked_card_task_id {
+            if let Some(task) = task_map.get(blocked_id.as_str()).copied() {
+                let card_id = format!("blocked:{}", task.id);
+                let card = DeckCard {
+                    id: card_id.clone(),
+                    kind: DeckCardKind::Blocked,
+                    task_id: task.id.clone(),
+                    ticket_number: task.ticket_number,
+                    decision_id: None,
+                    title: task.title.clone(),
+                    subtitle: task
+                        .block_note
+                        .clone()
+                        .unwrap_or_else(|| "Waiting for blocker".to_string()),
+                    summary: task.goal.clone(),
+                };
+                entries.push((
+                    DeckCardKind::Blocked.sort_rank(),
+                    task.ticket_number,
+                    task.created_at.clone(),
+                    card_id,
+                    card,
+                ));
+            }
+        }
+
+        entries.sort_by(|a, b| {
+            a.0.cmp(&b.0)
+                .then_with(|| a.1.cmp(&b.1))
+                .then_with(|| a.2.cmp(&b.2))
+                .then_with(|| a.3.cmp(&b.3))
+        });
+
+        entries.into_iter().map(|(_, _, _, _, card)| card).collect()
+    }
+
+    pub fn selected_deck_card(&self) -> Option<DeckCard> {
+        let cards = self.deck_cards();
+        if cards.is_empty() {
+            return None;
+        }
+        let idx = self.selected_deck_index.min(cards.len() - 1);
+        cards.into_iter().nth(idx)
+    }
+
+    pub fn clamp_deck_selection(&mut self) {
+        let cards = self.deck_cards();
+        if cards.is_empty() {
+            self.selected_deck_index = 0;
+        } else if self.selected_deck_index >= cards.len() {
+            self.selected_deck_index = cards.len() - 1;
+        }
+    }
+
+    pub(crate) fn sync_task_to_selected_deck(&mut self) {
+        let cards = self.deck_cards();
+        if cards.is_empty() {
+            self.selected_deck_index = 0;
+            return;
+        }
+        let idx = self.selected_deck_index.min(cards.len() - 1);
+        self.selected_deck_index = idx;
+        self.selected_task_id = Some(cards[idx].task_id.clone());
+    }
+
+    /// Returns IDs of tasks that need user attention, excluding live tasks with stale
+    /// pending plan/decision cards.
+    pub fn needs_attention_task_ids(&self) -> Vec<String> {
+        let mut ids = Vec::new();
+        let mut push_unique = |tid: String| {
+            if !ids.contains(&tid) {
+                ids.push(tid);
+            }
+        };
+        for task in &self.tasks {
+            if is_thread_blocked(task) {
+                continue;
+            }
+            if matches!(
+                task.status,
+                OrchTaskStatus::NeedsDecision
+                    | OrchTaskStatus::NeedsApproval
+                    | OrchTaskStatus::ReadyToShip
+            ) || (task.status == OrchTaskStatus::Completed
+                && task.merged_at.is_none()
+                && task.acknowledged_at.is_none())
+            {
+                push_unique(task.id.clone());
+            }
+        }
+        for decision in &self.decisions {
+            if decision.status != "pending" {
+                continue;
+            }
+            let task = self.task_by_id(&decision.task_id);
+            if task.is_some_and(|t| is_thread_blocked(t) || t.status.is_live()) {
+                continue;
+            }
+            push_unique(decision.task_id.clone());
+        }
+        ids
+    }
+
+    /// Shows a card again that the user had closed.
+    pub(crate) fn restore_dismissed_task(&mut self, task_id: &str) {
+        self.unacknowledge_task(task_id);
+        let Some(index) = self.dismissed_deck_keys.iter().position(|k| k == task_id) else {
+            return;
+        };
+        self.dismissed_deck_keys.remove(index);
+        for decision in &mut self.decisions {
+            if decision.task_id == task_id && decision.status == "dismissed" {
+                decision.status = "pending".to_string();
+            }
+        }
+    }
+
+    pub(crate) fn dismiss_deck_card(&mut self, card_id: String) -> Option<BackendEffect> {
+        let card = self.deck_cards().into_iter().find(|c| c.id == card_id)?;
+        let mut effect = None;
+        match (card.kind, card.decision_id) {
+            (DeckCardKind::Blocked, _) => self.blocked_card_task_id = None,
+            (_, Some(decision_id)) => {
+                if self.connection.is_demo() {
+                    self.dismissed_deck_keys.push(card.task_id);
+                } else {
+                    effect = self.request(DecisionCommand::Dismiss {
+                        decision_id: decision_id.clone(),
+                    });
+                    effect.as_ref()?;
+                }
+                let decision = self.decisions.iter_mut().find(|d| d.id == decision_id);
+                if let Some(decision) = decision {
+                    decision.status = "dismissed".to_string();
+                }
+            }
+            (DeckCardKind::Permission, None) if !self.connection.is_demo() => {
+                self.set_info_toast("Answer the request to close this card");
+                return None;
+            }
+            _ => self.acknowledge_task(&card.task_id),
+        }
+        self.plan_step = 0;
+        self.close_card_menus();
+        self.set_info_toast("Card dismissed");
+        self.sync_task_to_selected_deck();
+        effect
+    }
+
+    pub(crate) fn close_card_menus(&mut self) {
+        self.action_in_repo_menu_open = false;
+        self.audit_target_repo_menu_open = false;
+        self.audit_target_project_override = None;
+    }
+}
