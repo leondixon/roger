@@ -20,6 +20,7 @@ pub enum ShellAction {
     Project(ProjectFormAction),
     QuickPicker,
     QuickRepository(Option<String>),
+    DecideTrust { root: String, trusted: bool },
     OpenLightbox {
         images: Vec<Attachment>,
         index: usize,

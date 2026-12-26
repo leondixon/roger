@@ -14,6 +14,7 @@ impl AppState {
         let effect = self.apply_action_inner(action);
         self.reconcile_card_inputs();
         self.record_location();
+        self.sync_workspace_trust();
         self.bump_rev();
         effect
     }

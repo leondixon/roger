@@ -1,10 +1,12 @@
 mod lightbox;
 mod project_modal;
 mod toasts;
+mod trust_banner;
 
 pub use lightbox::lightbox;
 pub use project_modal::project_modal;
 pub use toasts::toast_stack;
+pub use trust_banner::trust_banner;
 
 use crate::main_view::RenderCtx;
 use roger_core::{Border, CursorKind, IconKind, Role, UiAction};

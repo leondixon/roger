@@ -593,13 +593,12 @@ impl AppState {
             McpReply::Discover(found) => {
                 self.features.settings.discovered_mcp_servers = *found;
             }
-            McpReply::ListTrust(folders) | McpReply::SetWorkspaceTrust(folders) => {
+            McpReply::ListTrust(folders) => self.features.settings.trusted_folders = *folders,
+            McpReply::SetWorkspaceTrust(folders) => {
                 self.features.settings.trusted_folders = *folders;
+                self.trust_saved(command);
             }
-            McpReply::CheckTrust(folder) => {
-                let known = &mut self.features.settings.trusted_folders;
-                upsert_by_id(known, *folder, |folder| &folder.root);
-            }
+            McpReply::CheckTrust(folder) => self.receive_trust_check(command, &folder),
             McpReply::SignIns(snapshot)
             | McpReply::CheckSignIns(snapshot)
             | McpReply::SkipSignIn(snapshot) => {
@@ -773,6 +772,7 @@ impl AppState {
             ApiCommand::Chat(ChatCommand::CreateStandalone { .. }) => {
                 self.features.chats.opening_reply.take().is_some()
             }
+            ApiCommand::Mcp(command) => self.trust_failed(command, error),
             ApiCommand::Project(ProjectCommand::Delete { .. }) => {
                 self.features.shell.project_form.confirming_remove = false;
                 false

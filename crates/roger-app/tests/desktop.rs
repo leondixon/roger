@@ -1,4 +1,4 @@
-use roger_core::{ResolvedTokens, Size, TextMeasurer, ViewMode};
+use roger_core::{ResolvedTokens, Size, TextMeasurer, UiAction, ViewMode};
 use roger_kit::Interaction;
 use roger_protocol::*;
 use roger_state::features::shell::QuickMessage;
@@ -110,4 +110,65 @@ fn quick_entry_keeps_its_text_until_the_message_is_taken() {
         ]),
     );
     shots(&mut app, "quick-error");
+}
+
+fn asked_about_orchard() -> AppState {
+    let mut state = live();
+    state.apply_action(UiAction::SelectProject(Some("p1".into())));
+    let check = ApiCommand::from(McpCommand::CheckTrust {
+        chat_id: None,
+        project_id: Some("p1".into()),
+    });
+    let folder = WorkspaceTrust {
+        root: "/repos/orchard".into(),
+        trusted: None,
+        servers: vec!["postgres".into(), "browser".into()],
+    };
+    state.apply_response(
+        &check,
+        ApiResponse::Mcp(McpReply::CheckTrust(Box::new(folder))),
+    );
+    state
+}
+
+#[test]
+fn a_workspace_is_trusted_only_by_pressing_trust() {
+    let mut app = harness(asked_about_orchard());
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "workspace-trust", "label_contains": "Trust orchard?" },
+            {
+                "op": "assert_node",
+                "test_id": "workspace-trust-body",
+                "label_contains": "declares 2 MCP servers that agents will run on your machine: postgres, browser."
+            },
+            { "op": "press_key", "key": "enter" },
+            { "op": "press_key", "key": "escape" },
+            { "op": "click", "test_id": "workspace-trust-body" },
+        ]),
+    );
+    assert_eq!(app.state().features.shell.trust.saving, None);
+    shots(&mut app, "trust-asking");
+    run(
+        &mut app,
+        json!([{ "op": "click", "test_id": "workspace-trust-allow" }]),
+    );
+    assert_eq!(app.state().features.shell.trust.saving, Some(true));
+    let save = ApiCommand::from(McpCommand::SetWorkspaceTrust {
+        root: "/repos/orchard".into(),
+        trusted: Some(true),
+    });
+    app.state_mut()
+        .apply_failure(&save, &roger_state::client::ApiError::local("disk is full"));
+    run(
+        &mut app,
+        json!([{ "op": "assert_node", "test_id": "workspace-trust-error", "label_contains": "disk is full" }]),
+    );
+    shots(&mut app, "trust-failed");
+    run(
+        &mut app,
+        json!([{ "op": "click", "test_id": "workspace-trust-deny" }]),
+    );
+    assert_eq!(app.state().features.shell.trust.saving, Some(false));
 }
