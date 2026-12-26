@@ -10,13 +10,14 @@ use roger_state::{
 use std::collections::HashMap;
 use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 use tokio::task::AbortHandle;
 
 pub(super) enum Answer {
     Loaded(Result<Box<StateSnapshotBundle>, ApiError>),
-    Finished(Box<ApiCommand>, Result<ApiResponse, ApiError>),
+    Finished(Box<ApiCommand>, Result<ApiResponse, ApiError>, u64),
     Streamed(u64, StreamTarget, StreamEvent),
     StreamEnded(u64, StreamTarget, Result<(), ApiError>),
     Uploaded {
@@ -92,8 +93,9 @@ impl BackendLink {
             BackendEffect::Api(command) => {
                 let client = self.client.clone();
                 self.answer_with(async move {
+                    let started = Instant::now();
                     let result = client.execute(&command).await;
-                    Answer::Finished(command, result)
+                    Answer::Finished(command, result, elapsed_ms(started))
                 });
             }
             BackendEffect::Batch(commands) => {
@@ -104,8 +106,10 @@ impl BackendLink {
                 );
                 self.runtime.spawn(async move {
                     for command in commands {
+                        let started = Instant::now();
                         let result = client.execute(&command).await;
-                        let _ = answers.send(Answer::Finished(Box::new(command), result));
+                        let took = elapsed_ms(started);
+                        let _ = answers.send(Answer::Finished(Box::new(command), result, took));
                         wake();
                     }
                 });
@@ -192,8 +196,13 @@ impl BackendLink {
                 }
                 state.set_error_toast_no_autofix(format!("Couldn't load Roger: {error}"));
             }
-            Answer::Finished(command, Ok(response)) => state.apply_response(&command, response),
-            Answer::Finished(command, Err(error)) => state.apply_failure(&command, &error),
+            Answer::Finished(command, result, took) => {
+                state.record_api_call(&command, result.as_ref().err(), took);
+                match result {
+                    Ok(response) => state.apply_response(&command, response),
+                    Err(error) => state.apply_failure(&command, &error),
+                }
+            }
             Answer::Streamed(id, target, event) => {
                 if self.is_current(id, &target) {
                     state.apply_stream_event(&target, event);
@@ -225,6 +234,10 @@ fn apply_link_event(event: LinkEvent, state: &mut AppState) {
             state.set_error_toast_no_autofix(format!("Couldn't reload Roger: {error}"));
         }
     }
+}
+
+fn elapsed_ms(started: Instant) -> u64 {
+    u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
 }
 
 async fn upload(client: &BackendClient, path: PathBuf) -> Result<Attachment, String> {

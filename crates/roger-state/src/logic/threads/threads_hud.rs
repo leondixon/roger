@@ -335,7 +335,7 @@ pub fn parse_collapsed_thread_sections(raw: Option<&str>) -> Vec<ThreadDockSecti
 /// Active threads always stay visible. Completed and ended ones only appear while fresh and
 /// while the row budget has room, newest first.
 pub fn select_threads_hud_state<'a>(
-    tasks: &'a [OrchTask],
+    tasks: impl IntoIterator<Item = &'a OrchTask>,
     options: &ThreadsHudOptions,
 ) -> ThreadsHudSelection<'a> {
     let ttl_ms = options.completed_ttl_ms.max(0);

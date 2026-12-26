@@ -75,6 +75,7 @@ impl AppState {
             .into_iter()
             .chain(poll)
             .chain(self.copied_remaining_ms())
+            .chain(self.error_report_due_in())
             .min()
     }
 

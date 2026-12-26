@@ -84,7 +84,16 @@ fn body(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
         InspectorTab::ReviewGuide => crate::features::guide::build(ctx, task),
         InspectorTab::Run => run::build(ctx, task),
         InspectorTab::Artifacts => {
-            legacy::build_artifacts_tab(state, Some(task), tokens, hovered, focused)
+            let shown = Element::row(Role::Region)
+                .with_style(
+                    LayoutStyle::row()
+                        .w_full()
+                        .grow(1.0)
+                        .min_h(0.0)
+                        .align(roger_layout::Align::Stretch),
+                )
+                .children(crate::features::artifacts::rail(ctx, task));
+            shown.child(crate::features::artifacts::build(ctx, task))
         }
         _ => legacy::build_center_body(state, Some(task), tokens, hovered, focused),
     }

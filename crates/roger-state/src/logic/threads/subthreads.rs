@@ -52,7 +52,10 @@ pub struct SubthreadGroups<'a> {
     pub by_parent: HashMap<&'a str, Vec<&'a OrchTask>>,
 }
 
-pub fn group_subthreads(tasks: &[OrchTask]) -> SubthreadGroups<'_> {
+pub fn group_subthreads<'a>(
+    tasks: impl IntoIterator<Item = &'a OrchTask>,
+) -> SubthreadGroups<'a> {
+    let tasks: Vec<&OrchTask> = tasks.into_iter().collect();
     let ids: HashSet<&str> = tasks.iter().map(|task| task.id.as_str()).collect();
     let mut groups = SubthreadGroups::default();
     for task in tasks {

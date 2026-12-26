@@ -9,7 +9,7 @@
 //! input.sync_ime(&window, &frame); // after every layout
 //! ```
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use roger_core::{
     FrameOutput, ImeEvent, InputEvent, Point, PointerButton, Rect, TextMeasurer, UiAction,
     UiCommand,
@@ -22,8 +22,9 @@ use roger_shell::{
     map_modifiers, map_winit_key, prefers_reduced_motion, A11yCommand, ClipboardBridge,
 };
 use roger_state::features::terminal::TerminalRoute;
+use roger_state::logic::integrations::clipboard_paste::large_paste;
 use roger_state::AppState;
-use std::time::Instant;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use winit::dpi::{LogicalPosition, LogicalSize};
 use winit::event::{ElementState, Ime, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::keyboard::ModifiersState;
@@ -39,6 +40,20 @@ struct SystemClipboard {
     problem: Option<anyhow::Error>,
 }
 
+/// A paste too long to edit in a field becomes a text file to attach. Shorter text gives nothing.
+fn store_large_paste(text: &str) -> Result<Vec<String>> {
+    let Some(paste) = large_paste(text) else {
+        return Ok(Vec::new());
+    };
+    let stamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+    let dir = std::env::temp_dir().join(format!("roger-paste-{}-{stamp}", std::process::id()));
+    std::fs::create_dir(&dir).with_context(|| format!("failed to create {}", dir.display()))?;
+    let path = dir.join(paste.file.name);
+    std::fs::write(&path, paste.file.bytes)
+        .with_context(|| format!("failed to write {}", path.display()))?;
+    Ok(vec![path.to_string_lossy().into_owned()])
+}
+
 impl Clipboard for SystemClipboard {
     fn read_text(&mut self) -> Option<String> {
         if let Some(memory) = &mut self.memory {
@@ -48,19 +63,25 @@ impl Clipboard for SystemClipboard {
     }
 
     fn read_files(&mut self) -> Vec<String> {
-        if let Some(memory) = &mut self.memory {
-            return memory.read_files();
-        }
-        let paths = read_paste().and_then(|paste| {
-            Ok(match paste {
-                Paste::Files(paths) => paths
-                    .iter()
-                    .map(|path| path.to_string_lossy().into_owned())
-                    .collect(),
-                Paste::Image(png) => vec![store_pasted_image(&png)?.path],
-                Paste::Text(_) | Paste::Empty => Vec::new(),
+        let paths = if let Some(memory) = &mut self.memory {
+            let files = memory.read_files();
+            match memory.read_text() {
+                Some(text) if files.is_empty() => store_large_paste(&text),
+                _ => Ok(files),
+            }
+        } else {
+            read_paste().and_then(|paste| {
+                Ok(match paste {
+                    Paste::Files(paths) => paths
+                        .iter()
+                        .map(|path| path.to_string_lossy().into_owned())
+                        .collect(),
+                    Paste::Image(png) => vec![store_pasted_image(&png)?.path],
+                    Paste::Text(text) => store_large_paste(&text)?,
+                    Paste::Empty => Vec::new(),
+                })
             })
-        });
+        };
         paths.unwrap_or_else(|error| {
             self.problem = Some(error);
             Vec::new()

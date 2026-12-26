@@ -43,6 +43,7 @@ pub struct FeatureState {
     pub setup: setup::SetupState,
     pub documents: documents::DocumentsState,
     pub terminal: terminal::TerminalState,
+    pub dock: dock::DockState,
 }
 
 impl FeatureState {
