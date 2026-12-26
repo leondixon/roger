@@ -35,6 +35,7 @@ impl AppState {
             InspectorTab::Diff => ModalTarget::Diff { task_id },
             InspectorTab::Impact => ModalTarget::Impact { task_id },
             InspectorTab::ReviewGuide => ModalTarget::Guide { task_id },
+            InspectorTab::Run => ModalTarget::Run { task_id },
             InspectorTab::Artifacts => {
                 let open = self.features.artifacts.open.as_ref().filter(|id| {
                     self.artifacts
@@ -162,9 +163,8 @@ impl AppState {
                 self.features.artifacts.open = None;
                 (task_id, InspectorTab::Artifacts)
             }
-            ModalTarget::Activity { task_id } | ModalTarget::Run { task_id } => {
-                (task_id, InspectorTab::Activity)
-            }
+            ModalTarget::Activity { task_id } => (task_id, InspectorTab::Activity),
+            ModalTarget::Run { task_id } => (task_id, InspectorTab::Run),
             ModalTarget::Diff { task_id } => (task_id, InspectorTab::Diff),
             ModalTarget::Impact { task_id } => (task_id, InspectorTab::Impact),
             ModalTarget::Guide { task_id } => (task_id, InspectorTab::ReviewGuide),

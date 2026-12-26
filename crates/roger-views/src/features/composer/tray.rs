@@ -62,7 +62,6 @@ fn opens(chip: Element, action: UiAction) -> Element {
         .with_cursor(CursorKind::Pointer)
 }
 
-/// A card that floats above a chip while the pointer rests on it.
 fn preview(ctx: &RenderCtx<'_>, anchor: &str, name: String, lines: Vec<Element>) -> Element {
     let tokens = ctx.tokens;
     Element::column(Role::Tooltip)
@@ -235,7 +234,6 @@ fn file_chip(
     ))
 }
 
-/// The chips for what a draft has attached. `None` when it has nothing.
 pub fn tray(ctx: &RenderCtx<'_>, draft: &str) -> Option<Element> {
     let extras = ctx.state.features.composer.extras.get(draft)?;
     if extras.attachments.is_empty() && extras.context.is_empty() {

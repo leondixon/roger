@@ -184,29 +184,7 @@ impl AppState {
         effect
     }
 
-    pub(crate) fn merge_thread(&mut self, task_id: String) -> Option<BackendEffect> {
-        let title = self.task_by_id(&task_id)?.title.clone();
-        if self.connection.is_demo() {
-            self.merge_demo_thread(&task_id);
-            self.set_info_toast(format!("Merged: {title}"));
-            self.sync_task_to_selected_deck();
-            return None;
-        }
-        let effect = self.request(TaskCommand::Merge {
-            task_id: task_id.clone(),
-            body: None,
-        })?;
-        self.edit_task(&task_id, |task| {
-            task.status = OrchTaskStatus::Shipping;
-            task.merge_in_progress = true;
-            task.merge_blocker = None;
-        });
-        self.set_info_toast(format!("Merging: {title}"));
-        self.sync_task_to_selected_deck();
-        Some(effect)
-    }
-
-    fn merge_demo_thread(&mut self, task_id: &str) {
+    pub(crate) fn merge_demo_thread(&mut self, task_id: &str) {
         let now = self.now_iso();
         if let Some(pos) = self.tasks.iter().position(|t| t.id == task_id) {
             let mut task = self.tasks.remove(pos);
@@ -235,8 +213,6 @@ impl AppState {
                 }
             }
         }
-        self.refresh_linear_summary();
-        self.refresh_linear_summary();
     }
 
     pub(crate) fn accept_thread(&mut self, task_id: String) -> Option<BackendEffect> {
@@ -259,7 +235,6 @@ impl AppState {
             task.status = OrchTaskStatus::Completed;
             task.acknowledged_at = Some(now);
         });
-        self.refresh_linear_summary();
         self.set_info_toast(format!("Accepted: {title}"));
         self.sync_task_to_selected_deck();
         effect

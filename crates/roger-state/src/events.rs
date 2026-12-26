@@ -93,13 +93,9 @@ impl AppState {
                 self.features.settings.provider_limits = Some(limits);
             }
             ServerEvent::TerminalOutput { id, data_b64 } => {
-                self.receive_terminal_output(id, &data_b64);
+                self.receive_terminal_output(&id, &data_b64);
             }
-            ServerEvent::TerminalExit { id, exit_code } => {
-                let terminal = self.features.inspector.terminals.entry(id).or_default();
-                terminal.exited = true;
-                terminal.exit_code = exit_code;
-            }
+            ServerEvent::TerminalExit { id, exit_code } => self.terminal_exited(&id, exit_code),
             // why: only per-chat worktrees have these, and Roger's threads load their own diff.
             ServerEvent::ChatDiff { .. } => {}
             ServerEvent::Unknown { event_type, .. } => {
@@ -107,6 +103,7 @@ impl AppState {
             }
         }
         self.reconcile_card_inputs();
+        self.close_offscreen_script();
         self.bump_rev();
     }
 
@@ -291,7 +288,9 @@ impl AppState {
                 if by_roger {
                     self.attach_artifact_to_reply(&artifact.id);
                 }
+                let id = artifact.id.clone();
                 self.receive_artifact(artifact);
+                self.document_changed(&id);
             }
             OrchEvent::ArtifactUpdated {
                 artifact, by_roger, ..
@@ -322,6 +321,7 @@ impl AppState {
             } => {
                 let push_error = merge
                     .push_error
+                    .as_deref()
                     .map(|error| error.trim().to_string())
                     .filter(|error| !error.is_empty());
                 if push_error.is_some() {
@@ -350,11 +350,7 @@ impl AppState {
                     task.current_activity = None;
                     task.error = None;
                 });
-                if failed_push {
-                    self.set_warning_toast(format!("Merged, but not pushed: {title}"));
-                } else if !title.is_empty() {
-                    self.set_success_toast(format!("Merged: {title}"));
-                }
+                self.review_merge_reported(&title, merge);
             }
             OrchEvent::TaskMergeBlocked {
                 task_id,
@@ -364,17 +360,8 @@ impl AppState {
             } => {
                 self.unacknowledge_task(&task_id);
                 self.block_merge(&task_id, blocker.clone());
-                let label = if title.is_empty() { task_id } else { title };
-                let detail = if error.trim().is_empty() {
-                    blocker.map(|blocker| blocker.summary).unwrap_or_default()
-                } else {
-                    error
-                };
-                if detail.is_empty() {
-                    self.set_warning_toast(format!("Merge blocked ({label})"));
-                } else {
-                    self.set_warning_toast(format!("Merge blocked ({label}): {detail}"));
-                }
+                let label = if title.is_empty() { &task_id } else { &title };
+                self.say_merge_blocked(&task_id, label, &error, blocker.as_ref());
             }
             OrchEvent::TaskActivitySummaryUpdated { summary } => {
                 let text = summary
@@ -454,7 +441,6 @@ impl AppState {
             }
         }
         self.clamp_deck_selection();
-        self.refresh_linear_summary();
         self.reconcile_card_inputs();
         self.bump_rev();
     }

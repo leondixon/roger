@@ -6,6 +6,7 @@ use crate::logic::threads::restart_resume::{
 };
 use crate::{AppState, BackendEffect};
 
+mod connection;
 mod history;
 mod lightbox;
 mod project_form;
@@ -14,6 +15,7 @@ mod reporter;
 mod restart;
 mod trust;
 mod updates;
+pub use connection::FirstLoad;
 pub use lightbox::{Lightbox, Loaded, LIGHTBOX_IMAGE, LIGHTBOX_ZOOM_STEP};
 pub use project_form::{
     run_field, ProjectForm, ProjectValues, RunCommandDraft, RunPart, MAX_RUN_COMMANDS,
@@ -74,6 +76,8 @@ pub struct ShellState {
     #[serde(skip)]
     reporter: ErrorReporter,
     seen_alerts: BTreeSet<String>,
+    #[serde(skip)]
+    load: connection::Load,
     /// When to say that threads were resumed, once they have all had time to report.
     resume_notice_at: Option<i64>,
 }
@@ -141,10 +145,11 @@ impl AppState {
                 }
             }
             ShellAction::Reload => {
+                self.retry_load();
                 return self
                     .connection
                     .is_live()
-                    .then_some(BackendEffect::RefreshBootstrap)
+                    .then_some(BackendEffect::Reconnect);
             }
         }
         None

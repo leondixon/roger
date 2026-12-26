@@ -28,7 +28,6 @@ fn demo_state_matches_pixel_fruit_shop_dataset_and_six_deck_cards() {
     assert_eq!(state.perf_ram_pct, 61);
     assert_eq!(state.perf_slots_used, 3);
     assert_eq!(state.perf_slots_total, 4);
-    assert_eq!(state.linear_summary, "2 in review · 3 Linear");
     assert_eq!(state.failed_count, 2);
     assert_eq!(state.history_count, 3);
 
@@ -459,7 +458,6 @@ fn apply_snapshot_and_remaining_actions_behave_cleanly() {
     assert_eq!(roundtrip.tasks.len(), 9);
     assert_eq!(roundtrip.theme, ThemeMode::Light);
     assert_eq!(roundtrip.perf_cpu_pct, 19);
-    assert_eq!(roundtrip.linear_summary, "2 in review · 3 Linear");
 
     let legacy_json = r#"{
         "connection": "Demo",
@@ -490,7 +488,6 @@ fn apply_snapshot_and_remaining_actions_behave_cleanly() {
     assert_eq!(legacy.perf_ram_pct, 61);
     assert_eq!(legacy.perf_slots_used, 3);
     assert_eq!(legacy.perf_slots_total, 4);
-    assert_eq!(legacy.linear_summary, "2 in review · 3 Linear");
     assert_eq!(legacy.failed_count, 2);
     assert_eq!(legacy.history_count, 3);
 }
@@ -556,7 +553,6 @@ fn multi_input_routing_and_lifecycle_and_overlay_exclusion_work() {
     assert_eq!(state.history_tasks.len(), 4);
     assert_eq!(state.history_count, 4);
     assert_eq!(state.in_review_count(), 1);
-    assert_eq!(state.linear_summary, "1 in review · 3 Linear");
 
     state.apply_action(UiAction::DenyPermission {
         task_id: "otask_pfs_9".to_string(),
@@ -645,7 +641,6 @@ fn empty_live_and_bootstrap_hydrate_cleanly_without_demo_bleed() {
     assert_eq!(state.perf_ram_pct, 0);
     assert_eq!(state.history_count, 0);
     assert_eq!(state.failed_count, 0);
-    assert_eq!(state.linear_summary, "0 in review");
 
     let bundle = StateSnapshotBundle {
         captured_at: "unix:1700000000".to_string(),
@@ -1220,7 +1215,7 @@ fn live_ws_orch_events_mutate_state_using_roger_wire_shapes() {
     assert!(!state.task_by_id("otask_ws_1").unwrap().merge_in_progress);
     assert_eq!(
         state.status_toast.as_deref(),
-        Some("Merge blocked (Wire parity): Dirty main branch")
+        Some("Couldn’t merge “Wire parity”: Uncommitted changes on primary checkout")
     );
-    assert_eq!(state.status_toast_variant, ToastVariant::Warning);
+    assert_eq!(state.status_toast_variant, ToastVariant::Error);
 }

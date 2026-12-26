@@ -690,7 +690,10 @@ impl NativeApp {
         let on_close = self.signal(|| NativeAppEvent::ContextMenuClosed);
         let session = self.session(id)?;
         let at = session.input.pointer();
-        let target = context_target(session.last_frame.hit_test(at), session.edit_state());
+        let mut target = context_target(session.last_frame.hit_test(at), session.edit_state());
+        if !target.is_editable {
+            target.has_selection |= session.input.ui.selection().is_some();
+        }
         let items = context_menu(&target);
         let Some(window) = session.window().filter(|_| !items.is_empty()) else {
             return Ok(());

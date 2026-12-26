@@ -1,0 +1,781 @@
+use crate::features::composer::icon_button;
+use crate::main_view::RenderCtx;
+use roger_core::{
+    Border, CursorKind, FontWeight, IconKind, NativeAction, Role, SettingsSection, SlackAction,
+    SubmitKey, UiAction,
+};
+use roger_kit::{
+    button, divider, label, paragraph, scroll_area, spacer, stick_to_end, text_field,
+    ButtonVariant, FieldProps,
+};
+use roger_layout::{Align, Element, Justify, LayoutStyle};
+use roger_protocol::{OrchTask, SlackCommand, SlackThread, SlackThreadMessage};
+use roger_state::features::slack::SLACK_WATCH_FIELD;
+use roger_state::fields::slack_reply_field;
+use roger_state::logic::integrations::slack_threads::{
+    find_new_slack_messages, format_slack_day, format_slack_time, is_thread_for_task,
+    slack_author_name, sort_slack_threads, thread_kind_label, thread_name, total_slack_unread,
+};
+use roger_state::logic::threads::threads_hud::{format_thread_age, SLACK_PANEL_WIDTH};
+
+fn clipped(text: &str, fits: usize) -> String {
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if line.chars().count() <= fits {
+        return line;
+    }
+    let kept: String = line.chars().take(fits.saturating_sub(1)).collect();
+    format!("{}…", kept.trim_end())
+}
+
+fn pill(ctx: &RenderCtx<'_>) -> Element {
+    let tokens = ctx.tokens;
+    let unread = total_slack_unread(&ctx.state.slack_threads);
+    let name = if unread > 0 {
+        format!("Show Slack, {unread} new")
+    } else {
+        "Show Slack".to_string()
+    };
+    let mut button = Element::row(Role::Button)
+        .with_test_id("slack-pill")
+        .with_label(name)
+        .with_action(UiAction::ToggleSlackPanel)
+        .with_focusable(true)
+        .with_cursor(CursorKind::Pointer)
+        .with_tooltip("Show Slack")
+        .with_style(
+            LayoutStyle::row()
+                .h(24.0)
+                .px(8.0)
+                .gap(5.0)
+                .align(Align::Center)
+                .shrink(0.0),
+        )
+        .with_radius(999.0)
+        .with_background(if ctx.is_hovered("slack-pill") {
+            tokens.bg_surface_hover
+        } else {
+            tokens.bg_surface
+        })
+        .with_border(Border::new(1.0, tokens.border_subtle))
+        .child(Element::icon(
+            IconKind::MessageSquare,
+            tokens.text_muted,
+            11.0,
+        ))
+        .child(label(
+            "Slack",
+            11.0,
+            FontWeight::Regular,
+            tokens.text_secondary,
+        ));
+    if unread > 0 {
+        button = button.child(label(
+            format!("{unread} new"),
+            10.5,
+            FontWeight::SemiBold,
+            tokens.accent_text,
+        ));
+    }
+    button.child(Element::icon(IconKind::ChevronUp, tokens.text_muted, 11.0))
+}
+
+fn line(text: &str, color: roger_core::Color) -> Element {
+    Element::row(Role::Region)
+        .with_label(text)
+        .with_style(LayoutStyle::row().w_full().px(8.0).py(4.0).shrink(0.0))
+        .child(paragraph(text, 11.0, color, 1.4))
+}
+
+fn alert(text: &str, color: roger_core::Color) -> Element {
+    Element::row(Role::Alert)
+        .with_label(text)
+        .with_style(LayoutStyle::row().w_full().px(10.0).py(2.0).shrink(0.0))
+        .child(paragraph(text, 11.0, color, 1.4))
+}
+
+fn notice(ctx: &RenderCtx<'_>, id: &str, error: &str, retry: UiAction) -> Element {
+    let tokens = ctx.tokens;
+    let (text, action) = if ctx.state.slack_needs_settings() {
+        (
+            "Settings",
+            UiAction::OpenSettings(SettingsSection::Integrations),
+        )
+    } else {
+        ("Retry", retry)
+    };
+    Element::column(Role::Alert)
+        .with_label(error)
+        .with_style(
+            LayoutStyle::column()
+                .w_full()
+                .p(10.0)
+                .gap(6.0)
+                .align(Align::Start)
+                .shrink(0.0),
+        )
+        .child(paragraph(error, 11.0, tokens.danger, 1.4))
+        .child(button(
+            id,
+            text,
+            ButtonVariant::Secondary,
+            None,
+            action,
+            ctx.is_hovered(id),
+            ctx.is_focused(id),
+            tokens,
+        ))
+}
+
+fn collapse_button(ctx: &RenderCtx<'_>) -> Element {
+    icon_button(
+        ctx,
+        "slack-panel-close",
+        "Collapse Slack",
+        IconKind::ChevronDown,
+        24.0,
+        UiAction::ToggleSlackPanel,
+    )
+    .with_tooltip("Collapse Slack")
+}
+
+fn header() -> Element {
+    Element::row(Role::Region).with_style(
+        LayoutStyle::row()
+            .w_full()
+            .px(8.0)
+            .py(8.0)
+            .gap(4.0)
+            .align(Align::Center)
+            .shrink(0.0),
+    )
+}
+
+fn field_box(ctx: &RenderCtx<'_>, id: &str, field: Element) -> Element {
+    let tokens = ctx.tokens;
+    let border = if ctx.is_focused(id) {
+        tokens.accent_border
+    } else {
+        tokens.border_medium
+    };
+    Element::column(Role::Region)
+        .with_style(
+            LayoutStyle::column()
+                .grow(1.0)
+                .shrink(1.0)
+                .min_w(0.0)
+                .px(8.0)
+                .py(5.0),
+        )
+        .with_background(tokens.bg_composer)
+        .with_border(Border::new(1.0, border))
+        .with_radius(tokens.radius_md)
+        .child(field)
+}
+
+fn row(ctx: &RenderCtx<'_>, thread: &SlackThread, card_open: bool) -> Element {
+    let tokens = ctx.tokens;
+    let id = format!("slack-row-{}", thread.id);
+    let unread = thread.unread_count > 0;
+    let name = thread_name(&thread.channel_label, thread.channel_kind);
+    let status = if unread {
+        format!("{} new", thread.unread_count)
+    } else if thread.last_reply_at.is_none() {
+        "No reply".to_string()
+    } else {
+        String::new()
+    };
+    let age = format_thread_age(
+        &OrchTask {
+            updated_at: thread
+                .last_reply_at
+                .clone()
+                .unwrap_or_else(|| thread.updated_at.clone()),
+            created_at: thread.created_at.clone(),
+            ..Default::default()
+        },
+        ctx.state.now_ms,
+    );
+    let meta = match (thread.work_key.as_deref(), card_open) {
+        (Some(key), true) => Some(format!("{key} · Card open")),
+        (Some(key), false) => Some(key.to_string()),
+        (None, true) => Some("Card open".to_string()),
+        (None, false) => None,
+    };
+    let weight = if unread {
+        FontWeight::SemiBold
+    } else {
+        FontWeight::Medium
+    };
+    let mut text = Element::column(Role::Region)
+        .with_style(
+            LayoutStyle::column()
+                .grow(1.0)
+                .shrink(1.0)
+                .min_w(0.0)
+                .gap(1.0)
+                .clip(),
+        )
+        .child(label(clipped(&name, 34), 12.0, weight, tokens.text_primary))
+        .child(label(
+            clipped(&thread.subject, 40),
+            10.5,
+            FontWeight::Regular,
+            tokens.text_secondary,
+        ));
+    if let Some(meta) = meta {
+        text = text.child(label(meta, 10.0, FontWeight::Regular, tokens.accent_text));
+    }
+    let mut end = Element::column(Role::Region)
+        .with_style(LayoutStyle::column().align(Align::End).shrink(0.0));
+    if !status.is_empty() {
+        end = end.child(label(
+            status.clone(),
+            10.0,
+            FontWeight::Regular,
+            if unread {
+                tokens.accent_text
+            } else {
+                tokens.text_muted
+            },
+        ));
+    }
+    end = end.child(label(
+        age.clone(),
+        10.0,
+        FontWeight::Regular,
+        tokens.text_muted,
+    ));
+    let dot = Element::container(Role::Region)
+        .with_style(LayoutStyle::default().w(6.0).h(6.0).shrink(0.0))
+        .with_background(if unread {
+            tokens.accent_color
+        } else {
+            roger_core::Color::TRANSPARENT
+        })
+        .with_radius(3.0);
+    let mut item = Element::row(Role::Button)
+        .with_label(format!("{name}, {}, {status} {age}", thread.subject))
+        .with_action(SlackAction::Open(thread.id.clone()).into())
+        .with_focusable(true)
+        .with_cursor(CursorKind::Pointer)
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .p(8.0)
+                .gap(9.0)
+                .align(Align::Start)
+                .shrink(0.0),
+        )
+        .with_radius(tokens.radius_md);
+    if card_open || ctx.is_hovered(&id) || ctx.is_focused(&id) {
+        item = item.with_background(tokens.bg_surface_hover);
+    }
+    item.with_test_id(id).child(dot).child(text).child(end)
+}
+
+fn list(ctx: &RenderCtx<'_>, mut panel: Element) -> Element {
+    let tokens = ctx.tokens;
+    let slack = &ctx.state.features.slack;
+    let count = ctx.state.slack_threads.len();
+    let mut head = header().child(label(
+        "Slack",
+        12.0,
+        FontWeight::SemiBold,
+        tokens.text_primary,
+    ));
+    if count > 0 {
+        head = head.child(label(
+            count.to_string(),
+            10.5,
+            FontWeight::Regular,
+            tokens.text_muted,
+        ));
+    }
+    head = head
+        .child(spacer())
+        .child(
+            icon_button(
+                ctx,
+                "slack-panel-add",
+                "Watch a Slack thread",
+                IconKind::Plus,
+                24.0,
+                SlackAction::ToggleWatch.into(),
+            )
+            .with_tooltip("Watch a Slack thread")
+            .with_selected(slack.watch_open),
+        )
+        .child(collapse_button(ctx));
+    panel = panel.child(head).child(divider(tokens));
+    if slack.watch_open {
+        let link = ctx.state.field_text(SLACK_WATCH_FIELD);
+        let watch: UiAction = SlackAction::Watch(link.to_string()).into();
+        let busy = ctx.state.is_loading(SlackCommand::Watch {
+            url: link.trim().to_string(),
+        });
+        let field = text_field(
+            ctx.ui,
+            SLACK_WATCH_FIELD,
+            FieldProps {
+                value: Some(link),
+                placeholder: "Paste a Slack link",
+                size: tokens.size_sm,
+                on_submit: Some(watch.clone()),
+                ..Default::default()
+            },
+            tokens,
+        )
+        .with_label("Slack link");
+        let submit = "slack-watch-submit";
+        panel = panel.child(
+            Element::row(Role::Region)
+                .with_style(
+                    LayoutStyle::row()
+                        .w_full()
+                        .px(10.0)
+                        .py(8.0)
+                        .gap(6.0)
+                        .align(Align::Center)
+                        .shrink(0.0),
+                )
+                .child(field_box(ctx, SLACK_WATCH_FIELD, field))
+                .child(
+                    button(
+                        submit,
+                        "Watch",
+                        ButtonVariant::Secondary,
+                        None,
+                        watch,
+                        ctx.is_hovered(submit),
+                        ctx.is_focused(submit),
+                        tokens,
+                    )
+                    .with_disabled(busy || link.trim().is_empty()),
+                ),
+        );
+        if let Some(error) = &slack.watch_error {
+            panel = panel.child(alert(error, tokens.danger));
+        }
+    }
+    let mut body = scroll_area(ctx.ui, "slack-list", tokens)
+        .with_role(Role::List)
+        .with_label("Slack threads")
+        .with_style(
+            LayoutStyle::column()
+                .w_full()
+                .p(5.0)
+                .grow(1.0)
+                .shrink(1.0)
+                .min_h(0.0)
+                .clip(),
+        );
+    if let Some(error) = &slack.list_error {
+        body = body.child(notice(
+            ctx,
+            "slack-list-retry",
+            error,
+            UiAction::Run(Box::new(SlackCommand::Threads {}.into())),
+        ));
+    }
+    if count == 0 && slack.list_error.is_none() {
+        body = body.child(line(
+            if slack.loaded {
+                "No Slack threads yet"
+            } else {
+                "Loading Slack threads"
+            },
+            tokens.text_muted,
+        ));
+    }
+    let active = ctx
+        .state
+        .selected_deck_card()
+        .and_then(|card| ctx.state.task_by_id(&card.task_id));
+    body = body.children(
+        sort_slack_threads(&ctx.state.slack_threads, active)
+            .into_iter()
+            .map(|thread| {
+                let card_open = active.is_some_and(|task| is_thread_for_task(thread, task));
+                row(ctx, thread, card_open)
+            }),
+    );
+    panel.child(body)
+}
+
+fn message(
+    ctx: &RenderCtx<'_>,
+    thread: &SlackThread,
+    message: &SlackThreadMessage,
+    ticked: bool,
+) -> Element {
+    let tokens = ctx.tokens;
+    let ts = &message.message.ts;
+    let author = slack_author_name(message, thread);
+    let time = format_slack_time(ts, ctx.state.utc_offset_minutes);
+    let tick_id = format!("slack-tick-{ts}");
+    let mut tick = Element::row(Role::ListItem)
+        .with_label(format!("Select message from {author} at {time}"))
+        .with_checked(Some(ticked))
+        .with_action(
+            SlackAction::ToggleTick {
+                id: thread.id.clone(),
+                ts: ts.clone(),
+            }
+            .into(),
+        )
+        .with_focusable(true)
+        .with_cursor(CursorKind::Pointer)
+        .with_style(
+            LayoutStyle::row()
+                .w(14.0)
+                .h(14.0)
+                .align(Align::Center)
+                .justify(Justify::Center)
+                .shrink(0.0),
+        )
+        .with_border(Border::new(
+            1.0,
+            if ctx.is_focused(&tick_id) {
+                tokens.accent_border
+            } else {
+                tokens.border_medium
+            },
+        ))
+        .with_radius(3.0)
+        .with_test_id(tick_id);
+    if ticked {
+        tick = tick.child(Element::icon(IconKind::Check, tokens.accent_text, 10.0));
+    }
+    let mut block = Element::column(Role::Region)
+        .with_label(format!("{author} at {time}"))
+        .with_style(LayoutStyle::column().w_full().gap(3.0).shrink(0.0))
+        .child(
+            Element::row(Role::Region)
+                .with_style(LayoutStyle::row().w_full().gap(6.0).align(Align::Center))
+                .child(label(
+                    author,
+                    11.5,
+                    FontWeight::SemiBold,
+                    tokens.text_primary,
+                ))
+                .child(label(
+                    time.clone(),
+                    10.0,
+                    FontWeight::Regular,
+                    tokens.text_muted,
+                ))
+                .child(spacer())
+                .child(tick),
+        );
+    if !message.message.text.is_empty() {
+        block = block.child(paragraph(
+            message.message.text.clone(),
+            11.5,
+            tokens.text_primary,
+            1.45,
+        ));
+    }
+    if message.has_files {
+        block = block.child(label(
+            "Has a file. Open in Slack",
+            10.5,
+            FontWeight::Regular,
+            tokens.text_muted,
+        ));
+    }
+    block
+}
+
+fn divider_line(text: String, color: roger_core::Color) -> Element {
+    Element::row(Role::Separator)
+        .with_label(text.clone())
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .justify(Justify::Center)
+                .shrink(0.0),
+        )
+        .child(label(text, 10.0, FontWeight::Medium, color))
+}
+
+fn conversation(ctx: &RenderCtx<'_>, thread: &SlackThread) -> Element {
+    let tokens = ctx.tokens;
+    let slack = &ctx.state.features.slack;
+    let offset = ctx.state.utc_offset_minutes;
+    let messages = slack.conversations.get(&thread.id);
+    let error = slack.errors.get(&thread.id);
+    let mut body = scroll_area(ctx.ui, "slack-messages", tokens)
+        .with_role(Role::List)
+        .with_label("Messages")
+        .with_style(
+            LayoutStyle::column()
+                .w_full()
+                .px(12.0)
+                .py(10.0)
+                .gap(11.0)
+                .grow(1.0)
+                .shrink(1.0)
+                .min_h(0.0)
+                .clip(),
+        );
+    body = stick_to_end(body, ctx.ui, thread.id.clone());
+    if let Some(error) = error {
+        body = body.child(notice(
+            ctx,
+            "slack-messages-retry",
+            error,
+            SlackAction::Retry(thread.id.clone()).into(),
+        ));
+    }
+    let Some(messages) = messages else {
+        if error.is_none() {
+            body = body.child(line("Loading messages", tokens.text_muted));
+        }
+        return body;
+    };
+    if messages.is_empty() {
+        return body.child(line("No messages", tokens.text_muted));
+    }
+    let fresh = find_new_slack_messages(messages, slack.divider_ts.as_deref());
+    let ticked = slack.ticked.get(&thread.id);
+    // why: today's messages need no date above them.
+    let mut day = format_slack_day(&(ctx.state.now_ms / 1_000).to_string(), offset);
+    for item in messages {
+        let ts = &item.message.ts;
+        let its_day = format_slack_day(ts, offset);
+        if its_day != day {
+            body = body.child(divider_line(its_day.clone(), tokens.text_muted));
+            day = its_day;
+        }
+        if let Some(fresh) = fresh.filter(|fresh| fresh.first_ts == ts) {
+            body = body.child(divider_line(
+                format!("{} new", fresh.count),
+                tokens.accent_text,
+            ));
+        }
+        let is_ticked = ticked.is_some_and(|ticked| ticked.contains(ts));
+        body = body.child(message(ctx, thread, item, is_ticked));
+    }
+    body
+}
+
+fn footer(ctx: &RenderCtx<'_>, thread: &SlackThread, name: &str) -> Element {
+    let tokens = ctx.tokens;
+    let slack = &ctx.state.features.slack;
+    let id = &thread.id;
+    let mut foot = Element::column(Role::Region)
+        .with_style(
+            LayoutStyle::column()
+                .w_full()
+                .px(10.0)
+                .py(8.0)
+                .gap(6.0)
+                .shrink(0.0),
+        )
+        .child(divider(tokens));
+    if let Some(error) = slack.add_errors.get(id) {
+        foot = foot.child(alert(error, tokens.danger));
+    }
+    if let Some(offer) = ctx.state.slack_add_offer(id) {
+        let button_id = "slack-add";
+        let busy = ctx.state.is_adding_from_slack(id);
+        let enabled = offer.add.is_some() && !busy;
+        let action = offer
+            .add
+            .map_or(UiAction::ToggleSlackPanel, |(target, done)| {
+                SlackAction::Add {
+                    id: id.clone(),
+                    target,
+                    done,
+                }
+                .into()
+            });
+        let mut add = button(
+            button_id,
+            &offer.label,
+            ButtonVariant::Secondary,
+            None,
+            action,
+            ctx.is_hovered(button_id),
+            ctx.is_focused(button_id),
+            tokens,
+        )
+        .with_disabled(!enabled);
+        if let Some(reason) = offer.reason {
+            add = add.with_tooltip(reason);
+        }
+        foot = foot.child(add);
+        if let Some(reason) = offer.reason {
+            foot = foot.child(label(reason, 10.5, FontWeight::Regular, tokens.text_muted));
+        }
+    } else if let Some(added) = slack.added.get(id) {
+        foot = foot.child(
+            Element::row(Role::Region)
+                .with_label(added.clone())
+                .with_style(LayoutStyle::row().gap(6.0).align(Align::Center))
+                .child(Element::icon(IconKind::Check, tokens.success, 11.0))
+                .child(label(
+                    added.clone(),
+                    10.5,
+                    FontWeight::Regular,
+                    tokens.text_secondary,
+                )),
+        );
+    }
+    if let Some(error) = slack.send_errors.get(id) {
+        foot = foot.child(alert(error, tokens.danger));
+    }
+    let field_id = slack_reply_field(id);
+    let draft = slack.drafts.get(id).map_or("", String::as_str);
+    let sending = ctx.state.is_loading(SlackCommand::Reply {
+        id: id.clone(),
+        text: draft.trim().to_string(),
+    });
+    let placeholder = format!("Reply to {name}…");
+    let send: UiAction = SlackAction::Send(id.clone()).into();
+    let field = text_field(
+        ctx.ui,
+        &field_id,
+        FieldProps {
+            value: Some(draft),
+            placeholder: &placeholder,
+            size: tokens.size_sm,
+            lines: 1..=5,
+            submit_key: SubmitKey::Enter,
+            on_submit: Some(send.clone()),
+            ..Default::default()
+        },
+        tokens,
+    )
+    .with_label(format!("Reply to {name}"));
+    foot.child(
+        Element::row(Role::Region)
+            .with_style(LayoutStyle::row().w_full().gap(6.0).align(Align::End))
+            .child(field_box(ctx, &field_id, field))
+            .child(
+                icon_button(
+                    ctx,
+                    "slack-send",
+                    "Send reply",
+                    IconKind::ArrowUp,
+                    28.0,
+                    send,
+                )
+                .with_background(tokens.bg_surface_hover)
+                .with_disabled(sending || draft.trim().is_empty()),
+            ),
+    )
+}
+
+fn thread_view(ctx: &RenderCtx<'_>, thread: &SlackThread, mut panel: Element) -> Element {
+    let tokens = ctx.tokens;
+    let name = thread_name(&thread.channel_label, thread.channel_kind);
+    let kind = thread_kind_label(thread.channel_kind);
+    let meta = thread
+        .work_key
+        .as_deref()
+        .map_or_else(|| kind.to_string(), |key| format!("{kind} · {key}"));
+    let mut head = header()
+        .child(icon_button(
+            ctx,
+            "slack-back",
+            "All Slack threads",
+            IconKind::ChevronLeft,
+            24.0,
+            SlackAction::Back.into(),
+        ))
+        .child(
+            Element::column(Role::Heading)
+                .with_label(name.clone())
+                .with_tooltip(name.clone())
+                .with_style(
+                    LayoutStyle::column()
+                        .grow(1.0)
+                        .shrink(1.0)
+                        .min_w(0.0)
+                        .px(4.0)
+                        .clip(),
+                )
+                .child(label(
+                    clipped(&name, 28),
+                    12.0,
+                    FontWeight::SemiBold,
+                    tokens.text_primary,
+                ))
+                .child(label(meta, 10.0, FontWeight::Regular, tokens.text_muted)),
+        );
+    if let Some(permalink) = &thread.permalink {
+        head = head.child(
+            icon_button(
+                ctx,
+                "slack-open",
+                "Open in Slack",
+                IconKind::ExternalLink,
+                24.0,
+                UiAction::Native(NativeAction::OpenExternal(permalink.clone())),
+            )
+            .with_tooltip("Open in Slack"),
+        );
+    }
+    head = head
+        .child(
+            icon_button(
+                ctx,
+                "slack-unwatch",
+                "Stop watching",
+                IconKind::X,
+                24.0,
+                SlackAction::StopWatching(thread.id.clone()).into(),
+            )
+            .with_tooltip("Stop watching")
+            .with_disabled(ctx.state.is_loading(SlackCommand::Unwatch {
+                id: thread.id.clone(),
+            })),
+        )
+        .child(collapse_button(ctx));
+    panel = panel.child(head).child(divider(tokens));
+    if let Some(error) = &ctx.state.features.slack.stop_error {
+        panel = panel.child(alert(error, tokens.danger));
+    }
+    panel
+        .child(conversation(ctx, thread))
+        .child(footer(ctx, thread, &name))
+}
+
+fn panel(ctx: &RenderCtx<'_>) -> Element {
+    let tokens = ctx.tokens;
+    let panel = Element::column(Role::Region)
+        .with_test_id("slack-panel")
+        .with_label("Slack")
+        .with_style(
+            LayoutStyle::column()
+                .w(SLACK_PANEL_WIDTH)
+                .grow(1.0)
+                .shrink(1.0)
+                .min_h(0.0)
+                .clip(),
+        )
+        .with_background(tokens.bg_surface)
+        .with_border(Border::new(1.0, tokens.border_subtle))
+        .with_radius(tokens.radius_lg)
+        .on_escape(UiAction::ToggleSlackPanel);
+    let open = ctx.state.features.slack.open.as_deref();
+    match open.and_then(|id| ctx.state.slack_thread(id)) {
+        Some(thread) => thread_view(ctx, thread, panel),
+        None => list(ctx, panel),
+    }
+}
+
+pub fn is_open(ctx: &RenderCtx<'_>) -> bool {
+    ctx.state.slack_panel_open && ctx.state.slack_configured()
+}
+
+pub fn section(ctx: &RenderCtx<'_>) -> Option<Element> {
+    if !ctx.state.slack_configured() {
+        return None;
+    }
+    if ctx.state.slack_panel_open {
+        return Some(panel(ctx));
+    }
+    Some(pill(ctx))
+}

@@ -28,12 +28,10 @@ pub const LOOP_TIMEOUT_FIELD: &str = "loop-timeout";
 const COMPOSER_FIELD: &str = "composer:";
 const MENTION_SEARCH_DELAY_MS: i64 = 220;
 
-/// The id of a composer's text field whose text is kept in `AppState::field_text`.
 pub fn composer_field(draft: &str) -> String {
     format!("{COMPOSER_FIELD}{draft}")
 }
 
-/// The loop settings being edited.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct LoopDraft {
     pub mode: LoopMode,
@@ -112,7 +110,6 @@ pub struct ComposerState {
     /// One line on what Roger last did, shown by the launcher.
     pub echo: Option<String>,
     pub loop_draft: LoopDraft,
-    /// The launcher held a message back because it looks like it carries an API key.
     pub secret_blocked: bool,
     mention_search: Option<(String, i64)>,
     pub(crate) picking: Option<String>,
@@ -325,7 +322,6 @@ impl AppState {
         })
     }
 
-    /// Keeps a message that carries an API key in the launcher, and says why.
     pub(crate) fn holds_back_secret(&mut self) -> bool {
         let secret = is_mcp_secret_message(&self.composer_text);
         self.features.composer.secret_blocked = secret;
@@ -495,7 +491,6 @@ impl AppState {
     }
 }
 
-// --- What is typed into a composer ---
 
 impl AppState {
     fn composer_text_of(&self, id: &str) -> Option<&str> {
@@ -508,8 +503,6 @@ impl AppState {
         })
     }
 
-    /// Looks at a composer's new text before it is stored: it asks for what an `@` or `/` menu
-    /// will list, and turns pasted Linear links into mentions. Returns the text to store.
     pub(crate) fn composer_typed(&mut self, id: &str, after: String) -> String {
         let Some(before) = self.composer_text_of(id) else {
             return after;
@@ -540,7 +533,6 @@ impl AppState {
         after
     }
 
-    /// Searches Linear once the typing in an `@` word pauses.
     pub(crate) fn poll_mention_search(&mut self) {
         let due = self.features.composer.mention_search.as_ref();
         if due.is_none_or(|(_, typed_at)| self.now_ms - typed_at < MENTION_SEARCH_DELAY_MS) {
@@ -565,7 +557,6 @@ impl AppState {
         self.enqueue(command);
     }
 
-    /// The chosen repository, unless the user chose none or left it to Roger.
     pub fn launcher_project_id(&self) -> Option<String> {
         let chosen = self.selected_project.as_deref()?;
         (chosen != NO_REPO_PROJECT_ID).then(|| chosen.to_string())
@@ -599,7 +590,6 @@ impl AppState {
         replaced.text
     }
 
-    /// An issue the app knows, by its id or its code, with as much of it as has been read.
     pub fn linear_issue(&self, reference: &str) -> Option<LinearIssue> {
         let linear = &self.features.linear;
         let matches = |id: &str, identifier: &str| {
@@ -615,7 +605,6 @@ impl AppState {
         assigned.next().map(to_attachable_linear_issue)
     }
 
-    /// Fills in the chips that were attached before their issue was read.
     pub(crate) fn resolve_linear_context(&mut self, issue: &LinearIssue) {
         let item = linear_context_item(issue);
         for extras in self.features.composer.extras.values_mut() {
@@ -627,7 +616,6 @@ impl AppState {
         }
     }
 
-    // --- Launcher ---
 
     fn toggle_chat(&mut self) -> Option<BackendEffect> {
         if self.features.chats.standalone_open {
@@ -677,7 +665,6 @@ impl AppState {
         })
     }
 
-    /// What the loop settings would save, or `None` while they are incomplete.
     pub fn loop_draft_config(&self) -> Option<OrchLoopConfig> {
         let draft = self.features.composer.loop_draft;
         let text = |field| {
@@ -710,7 +697,6 @@ impl AppState {
         Some(close_loop_settings())
     }
 
-    /// What Roger is doing right now, while it answers the launcher.
     pub fn roger_status(&self) -> Option<&str> {
         let chat_id = self.chat.as_ref()?.id.clone();
         let reply = self
@@ -775,7 +761,6 @@ fn launch_echo(draft: &str, extras: &DraftExtras, checking: bool) -> String {
     format!("{verb}: {line}")
 }
 
-/// Deleting any one character of an inline quote removes the whole quote.
 fn without_broken_quote(before: &str, after: &str, at: usize) -> Option<String> {
     let removed = before.len().checked_sub(after.len())?;
     let gone = before.get(at..at + removed)?;
@@ -786,7 +771,6 @@ fn without_broken_quote(before: &str, after: &str, at: usize) -> Option<String> 
     delete_inline_quote_on_backspace(before, caret..caret).map(|edit| edit.text)
 }
 
-/// The bytes of `after` that the last edit put there.
 fn inserted_range(before: &str, after: &str) -> std::ops::Range<usize> {
     let pairs = before.chars().zip(after.chars());
     let start: usize = pairs

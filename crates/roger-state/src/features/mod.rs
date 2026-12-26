@@ -12,10 +12,13 @@ pub mod documents;
 pub mod guide;
 pub mod inspector;
 pub mod linear;
+pub mod scripts;
+pub mod review;
 pub mod settings;
 pub mod setup;
 pub mod shell;
 pub mod slack;
+pub mod terminal;
 
 use crate::{AppState, BackendEffect};
 use roger_core::FeatureAction;
@@ -41,6 +44,10 @@ pub struct FeatureState {
     pub settings: settings::SettingsState,
     pub setup: setup::SetupState,
     pub documents: documents::DocumentsState,
+    pub review: review::ReviewState,
+    pub terminal: terminal::TerminalState,
+    pub dock: dock::DockState,
+    pub scripts: scripts::ScriptsState,
 }
 
 impl FeatureState {
@@ -51,14 +58,11 @@ impl FeatureState {
         keep_only(&mut self.artifacts.drafts, open.as_deref());
         keep_only(&mut self.artifacts.revisions, open.as_deref());
         keep_only(&mut self.artifacts.annotations, open.as_deref());
+        self.artifacts.trim_documents_for_view();
         let inspector = &mut self.inspector;
         keep_only(&mut inspector.tool_calls, task_id);
         keep_only(&mut inspector.summaries, task_id);
         keep_only(&mut inspector.modified_files, task_id);
-        let terminal = task_id
-            .and_then(|id| inspector.runs.get(id))
-            .map(|run| run.terminal_id.clone());
-        keep_only(&mut inspector.terminals, terminal.as_deref());
         keep_only(&mut self.guide.guides, task_id);
         let open = self.slack.open.clone();
         keep_only(&mut self.slack.conversations, open.as_deref());
@@ -86,6 +90,9 @@ impl AppState {
             FeatureAction::Settings(action) => self.apply_settings(action),
             FeatureAction::Setup(action) => self.apply_setup(action),
             FeatureAction::Documents(action) => self.apply_documents(action),
+            FeatureAction::Review(action) => self.apply_review(action),
+            FeatureAction::Terminal(action) => self.apply_terminal(action),
+            FeatureAction::Scripts(action) => self.apply_scripts(action),
         }
     }
 }

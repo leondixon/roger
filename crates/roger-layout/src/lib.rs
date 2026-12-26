@@ -10,7 +10,7 @@ use roger_core::{
     FocusStop, FrameInteraction, FrameOutput, GestureRegion, HitRegion, IconKind, LayerKind,
     LayerRegion, NativeAction, NodeId, NodeSpan, ObjectFit, OrbitSceneParams, PaintCommand,
     PaintList, PixelSpriteKind, Point, Rect, RichText, Role, RowWindow, ScrollRegion, Selectable,
-    SemanticNode, Shadow, Size, TextMeasurer, TextStyle, Transform, UiAction, UiTree, WebContent,
+    SemanticNode, Shadow, Size, TextMeasurer, TextNode, TextRegion, TextStyle, Transform, UiAction, UiTree, WebContent,
     WebSurface,
 };
 use serde::{Deserialize, Serialize};
@@ -1008,8 +1008,12 @@ fn walk_and_emit<'a>(
     let selectable = matches!(&element.kind, ElementKind::RichText { select: Some(_), .. });
     let gestures = interact.and_then(|i| i.gestures.as_ref());
     let scroll = interact.and_then(|i| i.scroll.as_ref());
+    let text_region = interact.and_then(|i| i.text_region.as_ref());
     if element.focusable && !element.disabled {
         if let Some(id) = &element.test_id {
+            if interact.is_some_and(|i| i.key_capture) {
+                ctx.interaction.key_captures.push(id.clone());
+            }
             ctx.interaction.stops.push(FocusStop {
                 id: id.clone(),
                 node: node_id,
@@ -1037,6 +1041,7 @@ fn walk_and_emit<'a>(
         || gestures.is_some()
         || scroll.is_some()
         || selectable
+        || text_region.is_some()
     {
         let hit_bounds = match active_clip {
             Some(clip) => screen_bounds.intersect(clip),
@@ -1268,6 +1273,23 @@ fn walk_and_emit<'a>(
     }
     if let Some(horizontal) = interact.and_then(|i| i.group_horizontal) {
         ctx.interaction.groups.push(FocusGroup { span, horizontal });
+    }
+    if let ElementKind::RichText {
+        select: Some(select),
+        ..
+    } = &element.kind
+    {
+        ctx.interaction.texts.push(TextNode {
+            span,
+            key: select.key.clone(),
+        });
+    }
+    if let Some(id) = text_region {
+        ctx.interaction.text_regions.push(TextRegion {
+            id: id.clone(),
+            span,
+            commands: (first_command, ctx.paint_list.commands.len()),
+        });
     }
     if let ElementKind::Web { id, content } = &element.kind {
         ctx.web_surfaces.push((

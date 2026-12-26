@@ -53,7 +53,9 @@ impl AppState {
             NativeEvent::Saved { path } => self.announce_saved(path),
             NativeEvent::QuickEntry(status) => self.native.quick_entry = Some(status),
             NativeEvent::AppUpdate(status) => self.apply_app_update(status),
-            NativeEvent::PerfSample(sample) => self.native.perf_sample = Some(sample),
+            NativeEvent::PerfSample(sample) => {
+                self.features.dock.previous_sample = self.native.perf_sample.replace(sample);
+            }
             NativeEvent::WindowFocused(focused) => self.native.window_focused = focused,
             NativeEvent::Web(event) => self.apply_web_event(event),
         }
@@ -72,11 +74,17 @@ impl AppState {
             }
         }
         self.native.app_update = Some(status);
+        self.settle_update_check();
     }
 
     fn apply_web_event(&mut self, event: WebEvent) {
         if matches!(event.kind, WebEventKind::Entered | WebEventKind::Left(_)) {
             return;
+        }
+        if let WebEventKind::Message(json) = &event.kind {
+            if self.artifact_page_message(&event.surface_id, json) {
+                return;
+            }
         }
         let surface = self.native.web.entry(event.surface_id).or_default();
         match event.kind {

@@ -14,7 +14,7 @@
 use crate::features::composer::LAUNCHER_DRAFT;
 use crate::features::shell::PROJECT_FIELD;
 use crate::{AppState, BackendEffect};
-use roger_core::{ArtifactsAction, CardsAction, TextInputTarget, UiAction};
+use roger_core::{ArtifactsAction, CardsAction, SlackAction, TextInputTarget, UiAction};
 use roger_protocol::StreamTarget;
 use std::path::PathBuf;
 
@@ -23,6 +23,7 @@ const PLAN_REPLY: &str = "plan-reply:";
 const ARTIFACT: &str = "artifact:";
 const CHAT: &str = "chat:";
 const FILES: &str = "files:";
+const SLACK_REPLY: &str = "slack-reply:";
 
 pub fn note_field(decision_id: &str) -> String {
     format!("{NOTE}{decision_id}")
@@ -38,6 +39,10 @@ pub fn artifact_field(artifact_id: &str) -> String {
 
 pub fn chat_field(target: &StreamTarget) -> String {
     format!("{CHAT}{}", target.key())
+}
+
+pub fn slack_reply_field(slack_id: &str) -> String {
+    format!("{SLACK_REPLY}{slack_id}")
 }
 
 /// The test id for an element that takes files for this draft: a thread id, `decision:<id>` or a
@@ -60,6 +65,9 @@ impl AppState {
             "inspector-input" => self.inspector_input_text = text,
             "search-input" => self.features.shell.search = Some(text),
             "settings-search" => {
+                if self.settings_search_text.is_empty() && !text.is_empty() {
+                    self.load_every_settings_section();
+                }
                 self.settings_search_text.clone_from(&text);
                 self.settings_search = text;
             }
@@ -86,6 +94,12 @@ impl AppState {
         if let Some(reply_id) = id.strip_prefix(PLAN_REPLY) {
             return self.apply_cards(CardsAction::DraftPlanReply {
                 reply_id: reply_id.to_string(),
+                text,
+            });
+        }
+        if let Some(slack_id) = id.strip_prefix(SLACK_REPLY) {
+            return self.apply_slack(SlackAction::Draft {
+                id: slack_id.to_string(),
                 text,
             });
         }

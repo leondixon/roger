@@ -6,7 +6,7 @@ use crate::floating::Placement;
 use crate::{Element, ElementKind};
 use roger_core::{
     Anchor, Color, CursorKind, Ease, Gestures, LayerKind, MotionTarget, Point, Role, RowWindow,
-    ScrollAxis, SubmitKey, EditorSpan, TextStyle, UiAction,
+    ScrollAxis, Secrecy, SubmitKey, EditorSpan, TextStyle, UiAction,
 };
 use serde::{Deserialize, Serialize};
 
@@ -66,6 +66,8 @@ pub struct Interact {
     pub escape: Option<UiAction>,
     pub motions: Vec<MotionTarget>,
     pub effects: Option<Effects>,
+    pub key_capture: bool,
+    pub text_region: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -94,6 +96,7 @@ pub struct EditorSpec {
     pub submit_key: SubmitKey,
     pub on_submit: Option<UiAction>,
     pub catch_all: bool,
+    pub secrecy: Secrecy,
 }
 
 impl Element {
@@ -101,7 +104,11 @@ impl Element {
         let mut el = Self::container(Role::TextBox)
             .with_test_id(test_id)
             .with_label(spec.placeholder.clone())
-            .with_value(spec.text.clone())
+            .with_value(match spec.secrecy {
+                Secrecy::Open => spec.text.clone(),
+                Secrecy::Private => String::new(),
+                Secrecy::Masked => crate::editor::dots(&spec.text),
+            })
             .with_focusable(true)
             .with_focused(spec.focused)
             .with_cursor(CursorKind::Text);
@@ -140,6 +147,11 @@ impl Element {
         self
     }
 
+    pub fn on_shift_click(mut self, action: UiAction) -> Self {
+        self.gestures_mut().on_shift_click = Some(action);
+        self
+    }
+
     pub fn draggable(mut self, payload: impl Into<String>) -> Self {
         self.gestures_mut().drag = Some(payload.into());
         self
@@ -150,6 +162,11 @@ impl Element {
         self
     }
 
+    pub fn selection_region(mut self, id: impl Into<String>) -> Self {
+        self.interact_mut().text_region = Some(id.into());
+        self
+    }
+
     pub fn accepts_files(mut self) -> Self {
         self.gestures_mut().accepts_files = true;
         self
@@ -157,6 +174,11 @@ impl Element {
 
     pub fn with_tooltip(mut self, text: impl Into<String>) -> Self {
         self.gestures_mut().tooltip = Some(text.into());
+        self
+    }
+
+    pub fn capture_keys(mut self) -> Self {
+        self.interact_mut().key_capture = true;
         self
     }
 

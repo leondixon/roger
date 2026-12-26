@@ -1,3 +1,14 @@
+pub mod artifacts;
 pub mod cards;
+pub mod chats;
 pub mod composer;
+pub mod diff;
+pub mod dock;
+pub mod guide;
+pub mod inspector;
+pub mod linear;
+pub mod settings;
+pub mod setup;
 pub mod shell;
+pub mod slack;
+pub mod widgets;

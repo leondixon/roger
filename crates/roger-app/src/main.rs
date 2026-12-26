@@ -433,7 +433,7 @@ fn build_initial_state(
                     live_state.connection = ConnectionStatus::Connected;
                 }
                 Err(err) => {
-                    live_state.connection = ConnectionStatus::Offline(err.to_string());
+                    live_state.load_failed(&err.to_string());
                 }
             }
         }

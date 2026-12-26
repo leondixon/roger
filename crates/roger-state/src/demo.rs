@@ -1,12 +1,15 @@
 use crate::approvals::{ApprovalRule, ApprovalScope};
 use crate::client::DEFAULT_BACKEND_URL;
+use crate::features::FeatureState;
 use crate::prefs::UiPrefs;
 use crate::{AppState, ConnectionStatus};
 use roger_core::{AccentName, CanvasMode, CanvasStyle, TaskFilter, ThemeMode, ViewMode};
 use roger_protocol::{
+    LinearAssignedIssue, LinearIssueProject, LinearIssueRef, LinearIssueState,
     AutonomyMode, Chat, OrchArtifact, OrchDecision, OrchDecisionOption, OrchDecisionQuestion,
     OrchSuggestedAction, OrchTask, OrchTaskBlocker, OrchTaskStatus, PermissionOption,
-    PermissionRequestEvent,
+    ExternalIntegrationsStatus, PermissionRequestEvent, Project, ProjectRepoIndex, RepoDomainNode,
+    SlackConversationKind, SlackMessage, SlackStatus, SlackThread, SlackThreadMessage,
 };
 use serde_json::json;
 use std::collections::HashMap;
@@ -735,6 +738,10 @@ pub fn build_demo_state() -> AppState {
         accent: AccentName::Indigo,
         view_mode: ViewMode::Main,
         chat: Some(chat),
+        projects: vec![demo_project()],
+        repo_indexes: vec![demo_repo_index()],
+        slack_threads: demo_slack_threads(),
+        features: demo_features(),
         tasks,
         decisions: vec![decision_fruit_4, decision_plan_fruit_5],
         artifacts,
@@ -757,7 +764,7 @@ pub fn build_demo_state() -> AppState {
         perf_ram_pct: 61,
         perf_slots_used: 3,
         perf_slots_total: 4,
-        linear_summary: "2 in review · 3 Linear".to_string(),
+        linear_issues: demo_linear_issues(),
         failed_count: failed_tasks.len(),
         history_count: history_tasks.len(),
         claude_agent_enabled: true,
@@ -774,6 +781,101 @@ pub fn build_demo_state() -> AppState {
         pending_permissions: vec![demo_permission()],
         ..AppState::default()
     }
+}
+
+fn demo_project() -> Project {
+    Project {
+        id: PROJECT_NAME.to_string(),
+        name: PROJECT_NAME.to_string(),
+        ticket_prefix: "PFS".to_string(),
+        color: "#e5484d".to_string(),
+        ..Default::default()
+    }
+}
+
+fn demo_repo_index() -> ProjectRepoIndex {
+    let domains = ["Basket", "Catalogue", "Checkout", "Sprites", "Tests"]
+        .map(|label| RepoDomainNode {
+            id: label.to_lowercase(),
+            label: label.to_string(),
+            ..Default::default()
+        })
+        .to_vec();
+    ProjectRepoIndex {
+        project_id: PROJECT_NAME.to_string(),
+        repo_name: PROJECT_NAME.to_string(),
+        total_files: 42,
+        domains,
+        ..Default::default()
+    }
+}
+
+fn demo_slack_threads() -> Vec<SlackThread> {
+    let thread = |id: &str, channel: &str, work_key: &str, subject: &str, unread| SlackThread {
+        id: id.to_string(),
+        channel_label: channel.to_string(),
+        channel_kind: SlackConversationKind::Channel,
+        work_key: Some(work_key.to_string()),
+        subject: subject.to_string(),
+        last_read_ts: Some("1798240000.000100".to_string()),
+        last_reply_at: Some("2026-12-25T23:30:00Z".to_string()),
+        updated_at: "2026-12-25T23:30:00Z".to_string(),
+        unread_count: unread,
+        ..Default::default()
+    };
+    vec![
+        thread(
+            "slack_basket",
+            "shop-floor",
+            "FRUIT-4",
+            "The basket empties itself on reload",
+            1,
+        ),
+        thread(
+            "slack_banner",
+            "marketing",
+            "FRUIT-2",
+            "Winter harvest banner copy",
+            0,
+        ),
+    ]
+}
+
+fn demo_features() -> FeatureState {
+    let mut features = FeatureState::default();
+    let message = |ts: &str, author: &str, text: &str| SlackThreadMessage {
+        message: SlackMessage {
+            ts: ts.to_string(),
+            author: author.to_string(),
+            text: text.to_string(),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    features.slack.conversations.insert(
+        "slack_basket".to_string(),
+        vec![
+            message(
+                "1798239600.000100",
+                "Robin",
+                "A customer says the basket is empty after a reload.",
+            ),
+            message(
+                "1798241400.000200",
+                "Sam",
+                "Happens to me too, on the second reload.",
+            ),
+        ],
+    );
+    features.slack.loaded = true;
+    features.settings.external = Some(ExternalIntegrationsStatus {
+        slack: SlackStatus {
+            configured: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    features
 }
 
 fn demo_rule(id: &str, command: &str, project: &str) -> ApprovalRule {
@@ -808,4 +910,42 @@ fn demo_permission() -> PermissionRequestEvent {
         ],
         ..Default::default()
     }
+}
+
+fn demo_linear_issues() -> Vec<LinearAssignedIssue> {
+    let project = LinearIssueProject {
+        id: "winter-shop".to_string(),
+        name: "Winter shop".to_string(),
+        initiatives: vec![LinearIssueRef {
+            id: "sell-more-fruit".to_string(),
+            name: "Sell more fruit".to_string(),
+        }],
+    };
+    let issue = |key: &str, title: &str, state: (&str, &str), priority: (u8, &str)| {
+        LinearAssignedIssue {
+            id: key.to_ascii_lowercase(),
+            identifier: key.to_string(),
+            title: title.to_string(),
+            state: LinearIssueState {
+                name: state.0.to_string(),
+                state_type: state.1.to_string(),
+                ..Default::default()
+            },
+            priority: priority.0,
+            priority_label: priority.1.to_string(),
+            project: Some(project.clone()),
+            ..Default::default()
+        }
+    };
+    let review = ("In Review", "started");
+    vec![
+        issue("FRUIT-1", "Discount codes at checkout", review, (2, "High")),
+        issue("FRUIT-2", "Seasonal banner on the home page", review, (3, "Medium")),
+        issue(
+            "FRUIT-4",
+            "Cart forgets items after a reload",
+            ("Todo", "unstarted"),
+            (1, "Urgent"),
+        ),
+    ]
 }

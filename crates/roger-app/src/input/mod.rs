@@ -21,11 +21,14 @@ use roger_shell::files::store_pasted_image;
 use roger_shell::{
     map_modifiers, map_winit_key, prefers_reduced_motion, A11yCommand, ClipboardBridge,
 };
+use roger_state::features::terminal::TerminalRoute;
 use roger_state::logic::integrations::clipboard_paste::large_paste;
+use roger_state::AppState;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use winit::dpi::{LogicalPosition, LogicalSize};
-use winit::event::{ElementState, Ime, MouseButton, MouseScrollDelta, WindowEvent};
-use winit::keyboard::ModifiersState;
+use winit::event::{ElementState, Ime, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent};
+use winit::keyboard::{Key, ModifiersState};
+use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
 use winit::window::Window;
 
 /// Distance of one notch of a mouse wheel.
@@ -38,7 +41,6 @@ struct SystemClipboard {
     problem: Option<anyhow::Error>,
 }
 
-/// A paste too long to edit in a field becomes a text file to attach. Shorter text gives nothing.
 fn store_large_paste(text: &str) -> Result<Vec<String>> {
     let Some(paste) = large_paste(text) else {
         return Ok(Vec::new());
@@ -226,7 +228,7 @@ impl Input {
                 })
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
-                let (key, modifiers) = map_winit_key(&event.logical_key, self.modifiers);
+                let (key, modifiers) = map_winit_key(&self.unaccented(event), self.modifiers);
                 key.map(|key| InputEvent::KeyDown { key, modifiers })
             }
             WindowEvent::Ime(ime) => {
@@ -260,6 +262,15 @@ impl Input {
                 None
             }
             _ => None,
+        }
+    }
+
+    fn unaccented(&self, event: &KeyEvent) -> Key {
+        // why: macOS turns Option chords into accented characters, which no shortcut can name.
+        if self.modifiers.alt_key() {
+            event.key_without_modifiers()
+        } else {
+            event.logical_key.clone()
         }
     }
 
@@ -298,6 +309,31 @@ impl Input {
 
     pub fn files_over(&self) -> bool {
         self.files_over
+    }
+
+    pub fn terminal_route(
+        &mut self,
+        state: &AppState,
+        event: &InputEvent,
+        frame: &FrameOutput,
+    ) -> Option<TerminalRoute> {
+        let now = self.now();
+        let focused = self.ui.focus.focused_test_id.as_deref();
+        let pointer = self.ui.pointer();
+        let clipboard = &mut self.clipboard;
+        state.terminal_route(event, focused, pointer, now, frame, || {
+            clipboard.read_text()
+        })
+    }
+
+    pub fn terminal_edit(
+        &mut self,
+        state: &AppState,
+        command: EditCommand,
+    ) -> Option<Vec<UiAction>> {
+        let focused = self.ui.focus.focused_test_id.as_deref();
+        let clipboard = &mut self.clipboard;
+        state.terminal_edit(command, focused, || clipboard.read_text())
     }
 
     pub fn handle(

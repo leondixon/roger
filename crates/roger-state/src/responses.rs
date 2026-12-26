@@ -1,5 +1,6 @@
 //! Puts what the backend answered into the state.
 
+use crate::features::artifacts::{design, sandbox::SandboxAnswer};
 use crate::client::ApiError;
 use crate::events::upsert_by_id;
 use crate::{AppState, BackendEffect};
@@ -14,6 +15,7 @@ impl AppState {
         let key = command.key();
         self.requests.finished(&key, None);
         self.settle_slack_delivery(&key, None);
+        self.settle_settings(command, &response);
         match (command, response) {
             (ApiCommand::Task(command), ApiResponse::Task(reply)) => {
                 self.apply_task_reply(command, reply);
@@ -57,12 +59,13 @@ impl AppState {
             }
         }
         self.clamp_deck_selection();
-        self.refresh_linear_summary();
         self.reconcile_card_inputs();
         self.bump_rev();
     }
 
     fn apply_task_reply(&mut self, command: &TaskCommand, reply: TaskReply) {
+        self.review_replied(command, &reply);
+        self.dock_task_replied(command, &reply);
         match reply {
             TaskReply::Snapshot(snapshot) => self.apply_snapshot(*snapshot),
             TaskReply::RepoActivity(activity) => {
@@ -101,23 +104,12 @@ impl AppState {
             TaskReply::Send(task) => {
                 if let TaskCommand::Send { body, .. } = command {
                     self.resolve_pending_decisions_for_new_turn(&task.id, Some(&body.content));
+                    self.document_message_sent(&body.content);
                 }
                 self.unacknowledge_task(&task.id);
                 self.receive_task(*task);
             }
-            TaskReply::Merge(reply) => {
-                let push_error = reply
-                    .merge
-                    .as_ref()
-                    .and_then(|merge| merge.push_error.clone())
-                    .filter(|error| !error.trim().is_empty());
-                if let Some(error) = push_error {
-                    self.set_warning_toast(format!("Merged, but not pushed: {error}"));
-                } else if reply.queued {
-                    self.set_info_toast(format!("Queued to merge: {}", reply.task.title));
-                }
-                self.receive_task(reply.task);
-            }
+            TaskReply::Merge(reply) => self.receive_task(reply.task),
             TaskReply::CancelMerge(reply) => self.receive_task(reply.task),
             TaskReply::Accept(reply) => {
                 self.acknowledge_task(&reply.task.id);
@@ -247,6 +239,7 @@ impl AppState {
 
     fn apply_artifact_reply(&mut self, command: &ArtifactCommand, reply: ArtifactReply) {
         use ArtifactCommand as C;
+        self.document_reply(command, &reply);
         match (command, reply) {
             (_, ArtifactReply::Get(artifact)) => self.receive_artifact(*artifact),
             (C::Content { artifact_id }, ArtifactReply::Content(content)) => {
@@ -254,6 +247,9 @@ impl AppState {
                 contents.insert(artifact_id.clone(), *content);
             }
             (C::Update { artifact_id, body }, ArtifactReply::Update(reply)) => {
+                if body.summary.as_deref() == Some(design::SAVE_SUMMARY) {
+                    self.design_saved(reply.artifact.version, reply.file_synced);
+                }
                 let artifacts = &mut self.features.artifacts;
                 // why: text typed while the save was running is newer than what was saved.
                 if artifacts.drafts.get(artifact_id) == body.content.as_ref() {
@@ -261,8 +257,8 @@ impl AppState {
                 }
                 self.artifact_saved(reply.artifact, reply.file_sync_error);
             }
-            (_, ArtifactReply::RunInTerminal(reply)) => {
-                self.set_success_toast(format!("Running {}", reply.script_name));
+            (C::RunInTerminal { artifact_id, .. }, ArtifactReply::RunInTerminal(reply)) => {
+                self.script_started(artifact_id, *reply);
             }
             (C::Revisions { artifact_id }, ArtifactReply::Revisions(reply)) => {
                 let revisions = &mut self.features.artifacts.revisions;
@@ -284,6 +280,7 @@ impl AppState {
             ) => {
                 let annotations = &mut self.features.artifacts.annotations;
                 annotations.insert(artifact_id.clone(), reply.annotations);
+                self.sync_design_pins(artifact_id);
             }
             (_, ArtifactReply::CreateAnnotation(annotation))
             | (_, ArtifactReply::UpdateAnnotation(annotation)) => {
@@ -291,12 +288,19 @@ impl AppState {
                 let list = annotations
                     .entry(annotation.artifact_id.clone())
                     .or_default();
+                let artifact_id = annotation.artifact_id.clone();
                 upsert_by_id(list, *annotation, |annotation| &annotation.id);
+                if matches!(command, C::CreateAnnotation { .. }) {
+                    self.pin_dropped(&artifact_id);
+                }
+                self.sync_design_pins(&artifact_id);
             }
             (C::DeleteAnnotation { annotation_id }, ArtifactReply::DeleteAnnotation(_)) => {
                 for list in self.features.artifacts.annotations.values_mut() {
                     list.retain(|annotation| annotation.id != *annotation_id);
                 }
+                let shown = self.features.artifacts.design.artifact_id.clone();
+                self.sync_design_pins(&shown);
             }
             (_, ArtifactReply::ListSideChats(reply)) => {
                 for chat in reply.side_chats {
@@ -325,7 +329,7 @@ impl AppState {
             }
             (_, ArtifactReply::SendSideChatToThread(reply)) => {
                 self.upsert_artifact_side_chat(reply.side_chat);
-                self.set_success_toast("Sent to the thread");
+                self.set_success_toast("Sent side chat summary to thread");
             }
             (command, _) => {
                 debug_assert!(false, "mismatched reply to {}", command.request().key());
@@ -336,7 +340,9 @@ impl AppState {
     fn artifact_saved(&mut self, artifact: OrchArtifact, sync_error: Option<String>) {
         self.features.artifacts.contents.remove(&artifact.id);
         self.features.artifacts.revisions.remove(&artifact.id);
+        let id = artifact.id.clone();
         self.receive_artifact(artifact);
+        self.document_changed(&id);
         if let Some(error) = sync_error.filter(|error| !error.trim().is_empty()) {
             self.set_warning_toast(format!("Saved here, but not to the file: {error}"));
         }
@@ -402,6 +408,7 @@ impl AppState {
                 self.apply_task_diff(task_id.clone(), *diff);
             }
             (ReviewCommand::ReadFile { task_id, path }, ReviewReply::ReadFile(file)) => {
+                self.document_file_read(task_id, path, &file);
                 let open = self.features.inspector.open_file.as_mut();
                 if let Some(open) = open.filter(|o| o.task_id == *task_id && o.path == *path) {
                     open.file = Some(*file);
@@ -409,7 +416,7 @@ impl AppState {
             }
             (ReviewCommand::Guide { task_id }, ReviewReply::Guide(guide))
             | (ReviewCommand::GenerateGuide { task_id }, ReviewReply::GenerateGuide(guide)) => {
-                self.features.guide.guides.insert(task_id.clone(), *guide);
+                self.guide_loaded(task_id, *guide);
             }
             (command, _) => {
                 debug_assert!(false, "mismatched reply to {}", command.request().key());
@@ -444,37 +451,24 @@ impl AppState {
                     });
                 }
             }
-            RunReply::TerminalBuffer(buffer) => {
-                let buffer = *buffer;
-                let terminals = &mut self.features.inspector.terminals;
-                terminals.remove(&buffer.id);
-                self.receive_terminal_output(buffer.id.clone(), &buffer.data_b64);
-                let terminals = &mut self.features.inspector.terminals;
-                let terminal = terminals.entry(buffer.id).or_default();
-                terminal.exited = buffer.status != "running";
-                terminal.exit_code = buffer.exit_code;
-            }
+            RunReply::TerminalBuffer(buffer) => self.receive_terminal_buffer(*buffer),
             RunReply::TerminalInput(_)
-            | RunReply::ResizeTerminal(_)
-            | RunReply::HeartbeatSandbox(_) => {}
+            | RunReply::ResizeTerminal(_) => {}
+            RunReply::HeartbeatSandbox(_) => self.sandbox_answered(command, SandboxAnswer::Done),
             RunReply::DeleteTerminal(_) => {
                 if let RunCommand::DeleteTerminal { id } = command {
-                    self.features.inspector.terminals.remove(id);
+                    self.forget_terminal(id);
                 }
             }
-            RunReply::ListSandboxes(list) => self.features.artifacts.sandboxes = *list,
+            RunReply::ListSandboxes(list) => {
+                self.sandbox_answered(command, SandboxAnswer::List(*list));
+            }
             RunReply::CreateSandbox(sandbox)
             | RunReply::GetSandbox(sandbox)
             | RunReply::ResetSandbox(sandbox) => {
-                let known = &mut self.features.artifacts.sandboxes.sandboxes;
-                upsert_by_id(known, *sandbox, |sandbox| &sandbox.id);
+                self.sandbox_answered(command, SandboxAnswer::Sandbox(*sandbox));
             }
-            RunReply::DeleteSandbox(_) => {
-                if let RunCommand::DeleteSandbox { id } = command {
-                    let known = &mut self.features.artifacts.sandboxes.sandboxes;
-                    known.retain(|sandbox| sandbox.id != *id);
-                }
-            }
+            RunReply::DeleteSandbox(_) => self.sandbox_answered(command, SandboxAnswer::Done),
             RunReply::ReseedSandbox(_) => {
                 self.set_success_toast("Sandbox data reset");
                 self.pending_effects.push(BackendEffect::RefreshBootstrap);
@@ -641,12 +635,7 @@ impl AppState {
         match (command, reply) {
             (_, SlackReply::Channels(reply)) => self.features.slack.channels = reply.channels,
             (_, SlackReply::Threads(reply)) => self.receive_slack_threads(reply.threads),
-            (_, SlackReply::Watch(reply)) => {
-                let id = reply.thread.id.clone();
-                self.receive_slack_thread(reply.thread);
-                self.features.slack.open = Some(id.clone());
-                self.enqueue(SlackCommand::Messages { id });
-            }
+            (_, SlackReply::Watch(reply)) => self.slack_watched(reply.thread),
             (SlackCommand::Messages { id }, SlackReply::Messages(reply)) => {
                 self.receive_slack_messages(id, reply.thread, reply.messages);
             }
@@ -673,9 +662,7 @@ impl AppState {
                 // why: an answer for the scope the user has since left would show the wrong list.
                 let scope = self.linear_scope();
                 if matches!(command, LinearCommand::Assigned { assignee } if *assignee == scope) {
-                    self.features.linear.error = None;
-                    self.features.linear.truncated = reply.truncated;
-                    self.linear_issues = reply.issues;
+                    self.receive_linear_issues(reply.issues, reply.truncated);
                 }
             }
             LinearReply::Search(reply) => {
@@ -696,20 +683,12 @@ impl AppState {
                     statuses.apply_answer(refs, reply.items, now);
                 }
             }
-            LinearReply::TicketWaves(wave) => self.features.linear.wave = Some(*wave),
-            LinearReply::SpawnTickets(batch) => {
-                let started = batch.spawned.len();
-                if started > 0 {
-                    self.set_success_toast(format!("Started {}", counted(started, "thread")));
-                }
-                self.features.linear.last_batch = Some(*batch);
-                if self.features.linear.wave_open {
-                    self.enqueue(LinearCommand::TicketWaves {
-                        assignee: Some(self.linear_scope()),
-                        force: true,
-                    });
+            LinearReply::TicketWaves(wave) => {
+                if let LinearCommand::TicketWaves { assignee, .. } = command {
+                    self.receive_ticket_wave(*assignee, Ok(*wave));
                 }
             }
+            LinearReply::SpawnTickets(batch) => self.receive_ticket_batch(*batch),
         }
     }
 
@@ -748,7 +727,42 @@ impl AppState {
     /// Handles failures that need more than a notice. Returns whether nothing else is needed.
     pub(crate) fn failure_handled(&mut self, command: &ApiCommand, error: &ApiError) -> bool {
         self.settle_slack_delivery(&command.key(), Some(&error.message));
+        if let ApiCommand::Review(ReviewCommand::Diff { task_id }) = command {
+            self.finish_early_approval(task_id);
+        }
+        if let ApiCommand::Task(command) = command {
+            if self.review_failed(command, error) {
+                return true;
+            }
+        }
+        if self.settings_failure(command, &error.message)
+            || self.document_command_failed(command, error)
+        {
+            return true;
+        }
         match command {
+            ApiCommand::Artifact(ArtifactCommand::CreateAnnotation { artifact_id, .. }) => {
+                self.pin_failed(artifact_id);
+                false
+            }
+            ApiCommand::Run(
+                run @ (RunCommand::ListSandboxes {}
+                | RunCommand::CreateSandbox { .. }
+                | RunCommand::GetSandbox { .. }
+                | RunCommand::ResetSandbox { .. }
+                | RunCommand::HeartbeatSandbox { .. }
+                | RunCommand::DeleteSandbox { .. }),
+            ) => {
+                // why: the canvas shows the failure itself, and best-effort calls have none to show.
+                self.sandbox_failed(run, error);
+                true
+            }
+            ApiCommand::Artifact(ArtifactCommand::RunInTerminal { artifact_id, .. }) => {
+                self.script_failed(artifact_id, &error.message);
+                true
+            }
+            // why: the session has already ended, which is what was asked for.
+            ApiCommand::Run(RunCommand::DeleteTerminal { .. }) => error.status == Some(404),
             ApiCommand::Settings(SettingsCommand::ReportError { .. }) => {
                 self.error_report_failed(error);
                 true
@@ -778,27 +792,32 @@ impl AppState {
                 self.features.shell.project_form.confirming_remove = false;
                 false
             }
-            ApiCommand::Task(TaskCommand::Merge { task_id, .. }) => {
-                let blocker = error.merge_blocker();
-                if blocker.is_none() {
-                    return false;
-                }
-                self.block_merge(task_id, blocker);
-                self.unacknowledge_task(task_id);
-                self.set_warning_toast(error.message.clone());
-                true
-            }
             ApiCommand::Task(TaskCommand::Send { task_id, body }) => {
                 self.return_thread_message(task_id, &body.content);
                 false
             }
             ApiCommand::Settings(SettingsCommand::Patch { .. }) => {
-                self.features.setup.finishing = false;
+                self.setup_save_failed();
                 false
             }
             ApiCommand::Linear(LinearCommand::Assigned { .. }) => {
                 self.linear_failed(error);
                 true
+            }
+            ApiCommand::Linear(LinearCommand::TicketWaves { assignee, .. }) => {
+                self.receive_ticket_wave(*assignee, Err(error.message.clone()));
+                true
+            }
+            ApiCommand::Linear(LinearCommand::SpawnTickets { .. }) => {
+                self.ticket_batch_failed(error);
+                false
+            }
+            // why: the open details say so themselves.
+            ApiCommand::Linear(LinearCommand::Issue { id }) => {
+                let selected = self.features.linear.selected.as_deref();
+                selected
+                    .and_then(|selected| self.linear_issue(selected))
+                    .is_some_and(|issue| issue.identifier.eq_ignore_ascii_case(id))
             }
             ApiCommand::Linear(LinearCommand::StatusRefs { refs }) => {
                 let now = self.now_ms;
@@ -818,8 +837,16 @@ impl AppState {
                 true
             }
             ApiCommand::Slack(SlackCommand::Reply { id, .. }) => {
-                let errors = &mut self.features.slack.errors;
+                let errors = &mut self.features.slack.send_errors;
                 errors.insert(id.clone(), error.message.clone());
+                true
+            }
+            ApiCommand::Slack(SlackCommand::Watch { .. }) => {
+                self.features.slack.watch_error = Some(error.message.clone());
+                true
+            }
+            ApiCommand::Slack(SlackCommand::Unwatch { .. }) => {
+                self.features.slack.stop_error = Some(error.message.clone());
                 true
             }
             _ => false,

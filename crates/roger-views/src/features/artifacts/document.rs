@@ -1,0 +1,103 @@
+use super::{comments, editing, markdown, revisions, text};
+use crate::features::widgets::banner;
+use crate::main_view::RenderCtx;
+use roger_core::{DocMode, Edges, Role};
+use roger_kit::{scroll_area, Tone};
+use roger_layout::{Align, Element, LayoutStyle};
+use roger_protocol::{OrchArtifact, OrchTask};
+use roger_state::logic::threads::video::is_video_artifact;
+
+const READING_WIDTH: f32 = 780.0;
+
+pub fn header_actions(
+    _ctx: &RenderCtx<'_>,
+    _task: &OrchTask,
+    _artifact: &OrchArtifact,
+) -> Vec<Element> {
+    Vec::new()
+}
+
+pub fn side_panel(
+    ctx: &RenderCtx<'_>,
+    _task: &OrchTask,
+    artifact: &OrchArtifact,
+) -> Option<Element> {
+    let commentable =
+        !matches!(artifact.kind.as_str(), "image" | "url") && !is_video_artifact(artifact);
+    (commentable && ctx.state.comments_shown(&artifact.id)).then(|| comments::rail(ctx, artifact))
+}
+
+pub fn build(ctx: &RenderCtx<'_>, task: &OrchTask, artifact: &OrchArtifact) -> Element {
+    let source = match text(ctx, artifact) {
+        Ok(source) => source,
+        Err(state) => return *state,
+    };
+    let mut column = Element::column(Role::Region)
+        .with_test_id("artifact-editor")
+        .with_label(artifact.title.clone())
+        .with_style(LayoutStyle::column().grow(1.0).w_full().min_h(0.0).clip())
+        .with_background(ctx.tokens.bg_chat);
+    if ctx.state.is_artifact_truncated(&artifact.id) {
+        let notice = banner(
+            ctx,
+            "artifact-truncated",
+            Tone::Warning,
+            "Only the start of this file is shown",
+            "It is too large to edit here.",
+            Vec::new(),
+        );
+        column = column.child(inset(notice));
+    }
+    column = column
+        .child(editing::toolbar(
+            ctx,
+            artifact,
+            vec![revisions::trigger(ctx, artifact)],
+            vec![comments::toggle(ctx, artifact)],
+        ))
+        .children(editing::conflict(ctx, artifact))
+        .children(revisions::history(ctx, artifact));
+    if let Some(compared) = revisions::comparison(ctx, task, artifact) {
+        return column.child(compared);
+    }
+    let shown = ctx.state.document_text(&artifact.id).unwrap_or(source);
+    let body = match editing::mode(ctx, artifact) {
+        DocMode::Read => reading(ctx, task, artifact, shown),
+        DocMode::Source => editing::source(ctx, artifact, shown),
+        DocMode::Split => {
+            let preview = reading(ctx, task, artifact, shown);
+            editing::split(ctx, artifact, shown, preview)
+        }
+    };
+    column.child(body)
+}
+
+fn inset(child: Element) -> Element {
+    Element::column(Role::Region)
+        .with_style(
+            LayoutStyle::column()
+                .w_full()
+                .shrink(0.0)
+                .padding(Edges::xy(12.0, 6.0)),
+        )
+        .child(child)
+}
+
+fn reading(ctx: &RenderCtx<'_>, task: &OrchTask, artifact: &OrchArtifact, source: &str) -> Element {
+    let key = format!("orch-art-{}", artifact.id);
+    let page = Element::column(Role::Region)
+        .with_style(
+            LayoutStyle::column()
+                .w_full()
+                .max_w(READING_WIDTH)
+                .shrink(0.0)
+                .padding(Edges::xy(22.0, 16.0)),
+        )
+        .child(markdown(ctx, task, key, source));
+    let id = format!("artifact-read-{}", artifact.id);
+    let mut area = scroll_area(ctx.ui, &id, ctx.tokens).child(page);
+    area.style.flex_grow = 1.0;
+    area.style.width = roger_layout::Dim::Percent(100.0);
+    area.style.align_items = Align::Center;
+    area
+}

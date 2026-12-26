@@ -10,6 +10,7 @@ pub mod popover;
 pub mod primitives;
 pub mod rich;
 pub mod scroll;
+mod selection;
 pub mod surfaces;
 pub mod table;
 pub mod terminal;
@@ -29,6 +30,7 @@ pub use primitives::{
     spacer, status_dot, tone_colors, vstack, Tone,
 };
 pub use rich::markdown_view;
+pub use selection::Selected;
 pub use scroll::{scroll_area, scroll_axis, stick_to_end, virtual_list};
 pub use surfaces::{card, orbit_banner, pill_surface, text_input};
 

@@ -42,6 +42,8 @@ pub struct ChatsState {
     /// The conversation with Roger.
     pub messages: Vec<ChatMessage>,
     pub(crate) live: HashMap<String, LiveReply>,
+    // why: the reply that failed is gone, but its conversation still has to say why.
+    errors: HashMap<String, String>,
     /// Unsent text, by `StreamTarget::key`.
     pub drafts: HashMap<String, String>,
     pub plan_side_chats: Vec<OrchPlanSideChat>,
@@ -61,6 +63,12 @@ pub struct ChatsState {
 impl ChatsState {
     pub fn live_reply(&self, target: &StreamTarget) -> Option<&LiveReply> {
         self.live.get(&target.key())
+    }
+
+    pub fn reply_error(&self, target: &StreamTarget) -> Option<&str> {
+        let key = target.key();
+        let live = self.live.get(&key).and_then(|reply| reply.error.as_deref());
+        live.or_else(|| self.errors.get(&key).map(String::as_str))
     }
 
     pub(crate) fn is_local(&self, target: &StreamTarget) -> bool {
@@ -150,6 +158,7 @@ impl AppState {
             self.features.composer.extras.remove(&target.key());
         }
         self.features.chats.drafts.remove(&target.key());
+        self.features.chats.errors.remove(&target.key());
         let reply = LiveReply {
             prompt: Some(command.content().to_string()),
             started_at_ms: self.now_ms,
@@ -181,6 +190,7 @@ impl AppState {
                 if let Some(reply) = &mut reply {
                     reply.prompt = None;
                 }
+                self.side_chat_quotes_delivered(target);
                 self.store_message(target, message, true);
             }
             StreamEvent::Done { message, side_chat } => {
@@ -237,6 +247,7 @@ impl AppState {
         let Some(error) = error else {
             return;
         };
+        self.features.chats.errors.insert(target.key(), error.clone());
         match reply.prompt {
             Some(prompt) => {
                 self.drop_unsaved_message(target);
@@ -466,5 +477,63 @@ impl AppState {
         if screenshots.len() > MAX_SCREENSHOTS {
             screenshots.remove(0);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ConnectionStatus;
+    use roger_protocol::StreamSideChatBody;
+
+    fn connected() -> AppState {
+        AppState {
+            connection: ConnectionStatus::Connected,
+            ..AppState::default()
+        }
+    }
+
+    fn send(state: &mut AppState, content: &str) -> Option<BackendEffect> {
+        state.start_stream(StreamCommand::StandaloneChat {
+            chat_id: "c1".into(),
+            body: StreamSideChatBody {
+                content: content.into(),
+                ..Default::default()
+            },
+        })
+    }
+
+    #[test]
+    fn a_failed_reply_leaves_its_error_on_that_chat_until_the_next_send() {
+        let mut state = connected();
+        let target = StreamTarget::StandaloneChat {
+            chat_id: "c1".into(),
+        };
+        assert!(send(&mut state, "why?").is_some());
+        state.apply_stream_event(&target, StreamEvent::Error("agent exited".into()));
+        assert_eq!(
+            state.features.chats.reply_error(&target),
+            Some("agent exited")
+        );
+        state.apply_stream_end(&target, Ok(()));
+        assert_eq!(
+            state.features.chats.reply_error(&target),
+            Some("agent exited")
+        );
+        assert_eq!(state.features.chats.drafts[&target.key()], "why?");
+
+        assert!(send(&mut state, "again").is_some());
+        assert_eq!(state.features.chats.reply_error(&target), None);
+    }
+
+    #[test]
+    fn a_stopped_reply_is_not_an_error() {
+        let mut state = connected();
+        let target = StreamTarget::StandaloneChat {
+            chat_id: "c1".into(),
+        };
+        assert!(send(&mut state, "why?").is_some());
+        state.apply_stream_stopped(&target);
+        assert_eq!(state.features.chats.reply_error(&target), None);
     }
 }
