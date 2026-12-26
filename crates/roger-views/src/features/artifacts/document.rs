@@ -1,4 +1,4 @@
-use super::{comments, editing, markdown, revisions, text};
+use super::{comments, editing, markdown, revisions, selection, text};
 use crate::features::widgets::banner;
 use crate::main_view::RenderCtx;
 use roger_core::{DocMode, Edges, Role};
@@ -69,7 +69,10 @@ pub fn build(ctx: &RenderCtx<'_>, task: &OrchTask, artifact: &OrchArtifact) -> E
             editing::split(ctx, artifact, shown, preview)
         }
     };
-    column.child(body)
+    column
+        .child(body)
+        .children(selection::quote_card(ctx, artifact))
+        .children(selection::toolbar(ctx, artifact))
 }
 
 fn inset(child: Element) -> Element {
@@ -93,7 +96,8 @@ fn reading(ctx: &RenderCtx<'_>, task: &OrchTask, artifact: &OrchArtifact, source
                 .shrink(0.0)
                 .padding(Edges::xy(22.0, 16.0)),
         )
-        .child(markdown(ctx, task, key, source));
+        .child(markdown(ctx, task, key, source))
+        .selection_region(selection::region(artifact));
     let id = format!("artifact-read-{}", artifact.id);
     let mut area = scroll_area(ctx.ui, &id, ctx.tokens).child(page);
     area.style.flex_grow = 1.0;

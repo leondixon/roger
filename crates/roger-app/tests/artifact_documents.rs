@@ -1,6 +1,6 @@
 use roger_core::{
-    ArtifactsAction, CommentFilter, DocumentAction, InspectorTab, ResolvedTokens, Size,
-    TextMeasurer, UiAction, ViewMode,
+    ArtifactsAction, CommentFilter, DocumentAction, InputEvent, InspectorTab, Modifiers, Point,
+    PointerButton, ResolvedTokens, Size, TextMeasurer, UiAction, ViewMode,
 };
 use roger_kit::Interaction;
 use roger_protocol::*;
@@ -379,4 +379,54 @@ fn text_that_is_not_markdown_is_compared_side_by_side() {
         ]),
     );
     shots(&mut app, "compare-panes");
+}
+
+fn drag_across(app: &mut TestHarness<impl ViewRenderer>, needle: &str) {
+    run(app, json!([{ "op": "wait", "seconds": 0.5 }]));
+    let frame = app.render_frame().unwrap();
+    let nodes = &frame.ui_tree.nodes;
+    let node = nodes
+        .iter()
+        .find(|node| node.label.contains(needle))
+        .unwrap_or_else(|| panic!("{needle} is on screen"));
+    let rect = node.bounds;
+    let y = rect.y + rect.height / 2.0;
+    let (from, to) = (
+        Point::new(rect.x + 1.0, y),
+        Point::new(rect.right() - 1.0, y),
+    );
+    app.send(InputEvent::PointerMove(from)).unwrap();
+    app.send(InputEvent::PointerDown {
+        point: from,
+        button: PointerButton::Primary,
+        modifiers: Modifiers::default(),
+    })
+    .unwrap();
+    app.send(InputEvent::PointerMove(to)).unwrap();
+    app.send(InputEvent::PointerUp {
+        point: to,
+        button: PointerButton::Primary,
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_selected_passage_is_annotated() {
+    let mut app = harness(live(artifact("doc", BRIEF)));
+    drag_across(&mut app, "Larger refunds go back");
+    shots(&mut app, "selection");
+    click(&mut app, "artifact-annotate");
+    shots(&mut app, "quote");
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "ann-quote-brief" },
+            { "op": "type_text", "text": "Say how long it takes" },
+        ]),
+    );
+    assert_eq!(
+        click(&mut app, "quote-add"),
+        document(DocumentAction::AddQuoteComment("brief".into()))
+    );
+    assert!(app.state().is_adding_comment("brief"));
 }

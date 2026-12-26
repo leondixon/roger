@@ -5,6 +5,7 @@ pub mod editing;
 pub mod files;
 pub mod media;
 pub mod revisions;
+pub mod selection;
 pub mod script;
 
 use crate::features::widgets::{empty_state, icon_button, loading, small_button, text_line};

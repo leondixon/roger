@@ -123,6 +123,36 @@ pub fn note_input_id(artifact_id: &str) -> String {
 
 pub const COMMENT_EDIT_FIELD: &str = "ann-edit";
 
+pub fn quote_draft_key(artifact_id: &str) -> String {
+    format!("ann-quote:{artifact_id}")
+}
+
+pub fn quote_input_id(artifact_id: &str) -> String {
+    format!("ann-quote-{artifact_id}")
+}
+
+/// The heading a passage of rendered markdown sits under.
+fn nearest_heading(source: &str, passage: &str) -> Option<String> {
+    let plain = |text: &str| text.replace(['*', '`', '_', '~'], "");
+    let wanted = plain(passage.trim().lines().next()?.trim());
+    let mut heading = None;
+    let mut in_code = false;
+    for line in source.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("```") {
+            in_code = !in_code;
+        }
+        let title = trimmed.trim_start_matches('#');
+        if !in_code && title.len() < trimmed.len() && title.starts_with(' ') {
+            heading = Some(plain(title.trim()));
+        }
+        if plain(line).contains(&wanted) {
+            return heading;
+        }
+    }
+    None
+}
+
 fn same_text(a: &str, b: &str) -> bool {
     let tidy = |text: &str| text.replace("\r\n", "\n").trim_end().to_string();
     tidy(a) == tidy(b)
@@ -579,7 +609,17 @@ impl AppState {
             }
             A::Artifact(ArtifactCommand::CreateAnnotation { artifact_id, body }) => {
                 self.features.artifacts.documents.adding_comment = None;
-                let field = note_input_id(artifact_id);
+                let field = match &body.quote {
+                    Some(quote) => {
+                        self.features.artifacts.documents.quote = Some(PassageQuote {
+                            artifact_id: artifact_id.clone(),
+                            quote: quote.clone(),
+                            heading: body.heading.clone(),
+                        });
+                        quote_input_id(artifact_id)
+                    }
+                    None => note_input_id(artifact_id),
+                };
                 let fields = &mut self.features.shell.fields;
                 if fields.get(&field).is_none_or(|text| text.trim().is_empty()) {
                     fields.insert(field, body.body.clone());
@@ -825,24 +865,33 @@ impl AppState {
                 self.features.artifacts.documents.comment_filter = filter;
                 None
             }
-            D::AddComment(artifact_id) => self.add_comment(artifact_id),
+            D::AddComment(artifact_id) => self.add_comment(artifact_id, None),
+            D::AddQuoteComment(artifact_id) => {
+                let documents = &self.features.artifacts.documents;
+                let quote = documents.quote.clone();
+                let quote = quote.filter(|quote| quote.artifact_id == artifact_id)?;
+                self.add_comment(artifact_id, Some(quote))
+            }
             D::QuoteSelection {
                 artifact_id,
                 quote,
                 heading,
             } => {
-                let documents = &mut self.features.artifacts.documents;
-                documents.side_chat.remove(&artifact_id);
-                documents.comments_toggled.insert(artifact_id.clone(), true);
-                documents.quote = Some(PassageQuote {
+                let heading = heading.or_else(|| self.heading_above(&artifact_id, &quote));
+                let id = quote_input_id(&artifact_id);
+                self.features.artifacts.documents.quote = Some(PassageQuote {
                     artifact_id,
                     quote,
                     heading,
                 });
-                None
+                Some(BackendEffect::Ui(roger_core::UiCommand::Focus { id }))
             }
             D::CancelQuote => {
-                self.features.artifacts.documents.quote = None;
+                if let Some(quote) = self.features.artifacts.documents.quote.take() {
+                    let id = quote.artifact_id;
+                    self.features.shell.fields.remove(&quote_input_id(&id));
+                    self.features.composer.extras.remove(&quote_draft_key(&id));
+                }
                 None
             }
             D::EditComment(annotation_id) => {
@@ -948,7 +997,12 @@ impl AppState {
                 artifact_id,
                 text,
                 heading,
-            } => self.discuss_passage(artifact_id, text, heading),
+            } => {
+                let heading = heading.or_else(|| self.heading_above(&artifact_id, &text));
+                self.pending_effects
+                    .push(BackendEffect::Ui(roger_core::UiCommand::ClearSelection));
+                self.discuss_passage(artifact_id, text, heading)
+            }
             D::RemoveQuote { chat_id, quote_id } => {
                 if let Some(quotes) = self.features.artifacts.documents.quotes.get_mut(&chat_id) {
                     quotes.retain(|quote| quote.id != quote_id);
@@ -1051,9 +1105,19 @@ impl AppState {
         self.features.shell.fields.remove(COMMENT_EDIT_FIELD);
     }
 
-    fn add_comment(&mut self, artifact_id: String) -> Option<BackendEffect> {
-        let field = note_input_id(&artifact_id);
-        let draft = note_draft_key(&artifact_id);
+    fn heading_above(&self, artifact_id: &str, passage: &str) -> Option<String> {
+        nearest_heading(self.document_text(artifact_id)?, passage)
+    }
+
+    fn add_comment(
+        &mut self,
+        artifact_id: String,
+        quoted: Option<PassageQuote>,
+    ) -> Option<BackendEffect> {
+        let (field, draft) = match quoted {
+            Some(_) => (quote_input_id(&artifact_id), quote_draft_key(&artifact_id)),
+            None => (note_input_id(&artifact_id), note_draft_key(&artifact_id)),
+        };
         let body = self.field_text(&field).trim().to_string();
         if let Some(blocker) = self.attachments_blocker(&draft) {
             self.set_warning_toast(blocker);
@@ -1063,17 +1127,11 @@ impl AppState {
         if body.is_empty() && attachments.is_empty() {
             return None;
         }
-        let quoted = self
-            .features
-            .artifacts
-            .documents
-            .quote
-            .clone()
-            .filter(|quote| quote.artifact_id == artifact_id);
         if self.is_adding_comment(&artifact_id) {
             return None;
         }
         let owner = artifact_id.clone();
+        let from_quote = quoted.is_some();
         let effect = self.request(ArtifactCommand::CreateAnnotation {
             artifact_id,
             body: CreateAnnotationBody {
@@ -1090,7 +1148,9 @@ impl AppState {
             self.features.composer.extras.remove(&draft);
             let documents = &mut self.features.artifacts.documents;
             documents.adding_comment = Some(owner);
-            documents.quote = None;
+            if from_quote {
+                documents.quote = None;
+            }
             if documents.comment_filter != CommentFilter::All {
                 documents.comment_filter = CommentFilter::Open;
             }
