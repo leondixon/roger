@@ -6,4 +6,12 @@ pub enum SetupAction {
     Refresh,
     /// Saves the chosen models and closes setup once they are saved.
     Finish(Value),
+    ChooseModels,
+    ShowEngines,
+    UseRecommended,
+    ApplyPreset(String),
+    Pick(crate::TierPick),
+    Save,
+    ShowFallbackSettings,
+    ShowOtherTools(bool),
 }

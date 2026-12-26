@@ -1,5 +1,4 @@
-use crate::{UiAction, AppState, BackendEffect};
-use base64::Engine;
+use crate::{AppState, BackendEffect, UiAction};
 use roger_core::{ArtifactsAction, InspectorAction, InspectorTab};
 use roger_protocol::{
     ClientWsMessage, MergeStrategy, MergeTaskBody, OrchActivitySummary,
@@ -9,29 +8,7 @@ use roger_protocol::{
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-const MAX_TERMINAL_BYTES: usize = 256 * 1024;
 pub const QUEUED_EDIT_FIELD: &str = "queued-edit";
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Terminal {
-    pub output: Vec<u8>,
-    pub exited: bool,
-    pub exit_code: Option<i32>,
-}
-
-impl Terminal {
-    fn append(&mut self, bytes: &[u8]) {
-        self.output.extend_from_slice(bytes);
-        if self.output.len() > MAX_TERMINAL_BYTES {
-            // why: cutting at a line keeps escape codes whole. Halving keeps the copy rare.
-            let earliest = self.output.len() - MAX_TERMINAL_BYTES / 2;
-            let line = self.output[earliest..].iter().position(|b| *b == b'\n');
-            self.output
-                .drain(..earliest + line.map_or(0, |line| line + 1));
-        }
-    }
-}
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct OpenFile {
@@ -52,7 +29,6 @@ pub struct InspectorState {
     pub modified_files: HashMap<String, Vec<String>>,
     pub run_targets: HashMap<String, TaskRunTargetsResponse>,
     pub runs: HashMap<String, TaskTestRun>,
-    pub terminals: HashMap<String, Terminal>,
     pub open_file: Option<OpenFile>,
     /// Unsent text for each thread.
     pub drafts: HashMap<String, String>,
@@ -85,6 +61,7 @@ impl AppState {
                 None
             }
             InspectorAction::LoadRun(task_id) => {
+                self.autofocus_terminal();
                 self.enqueue(RunCommand::Targets {
                     task_id: task_id.clone(),
                 });
@@ -292,27 +269,12 @@ impl AppState {
         inspector.previews.remove(task_id);
     }
 
-    pub(crate) fn receive_terminal_output(&mut self, id: String, data_b64: &str) {
-        match base64::engine::general_purpose::STANDARD.decode(data_b64) {
-            Ok(bytes) => {
-                let terminals = &mut self.features.inspector.terminals;
-                terminals.entry(id).or_default().append(&bytes);
-            }
-            Err(error) => tracing::warn!(%error, %id, "ignoring malformed terminal output"),
-        }
-    }
-
     pub(crate) fn receive_run(&mut self, task_id: String, run: Option<TaskTestRun>) {
         let Some(run) = run else {
             self.features.inspector.runs.remove(&task_id);
             return;
         };
-        let terminals = &self.features.inspector.terminals;
-        if !terminals.contains_key(&run.terminal_id) {
-            self.enqueue(RunCommand::TerminalBuffer {
-                id: run.terminal_id.clone(),
-            });
-        }
+        self.open_terminal(&run.terminal_id);
         self.features.inspector.runs.insert(task_id, run);
     }
 }
@@ -482,16 +444,5 @@ mod tests {
         assert_eq!(body.content, "second");
         assert_eq!(body.attachments.map(|a| a.len()), Some(1));
         assert_eq!(state.features.inspector.queued_edit, None);
-    }
-
-    #[test]
-    fn long_terminal_output_keeps_whole_recent_lines() {
-        let mut terminal = Terminal::default();
-        for index in 0..60_000 {
-            terminal.append(format!("line {index}\n").as_bytes());
-        }
-        assert!(terminal.output.len() <= MAX_TERMINAL_BYTES);
-        assert!(terminal.output.starts_with(b"line "));
-        assert!(terminal.output.ends_with(b"line 59999\n"));
     }
 }

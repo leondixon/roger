@@ -235,8 +235,6 @@ impl AppState {
                 }
             }
         }
-        self.refresh_linear_summary();
-        self.refresh_linear_summary();
     }
 
     pub(crate) fn accept_thread(&mut self, task_id: String) -> Option<BackendEffect> {
@@ -259,7 +257,6 @@ impl AppState {
             task.status = OrchTaskStatus::Completed;
             task.acknowledged_at = Some(now);
         });
-        self.refresh_linear_summary();
         self.set_info_toast(format!("Accepted: {title}"));
         self.sync_task_to_selected_deck();
         effect

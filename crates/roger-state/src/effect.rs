@@ -20,6 +20,8 @@ pub enum BackendEffect {
     Socket(ClientWsMessage),
     SavePrefs,
     RefreshBootstrap,
+    /// Opens a new connection to the backend and loads everything again.
+    Reconnect,
     ReloadTokens,
     ReloadViews,
     ReloadDevBackend,
@@ -38,6 +40,7 @@ impl BackendEffect {
             Self::StopStream(_)
             | Self::SavePrefs
             | Self::RefreshBootstrap
+            | Self::Reconnect
             | Self::ReloadTokens
             | Self::ReloadViews
             | Self::ReloadDevBackend
