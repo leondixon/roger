@@ -1,0 +1,392 @@
+mod agents;
+mod approvals;
+mod general;
+mod integrations;
+mod mcp;
+pub(crate) mod presets;
+mod providers;
+mod search;
+mod shortcuts;
+pub(crate) mod widgets;
+mod workers;
+
+pub(crate) use search::Search;
+
+use crate::main_view::RenderCtx;
+use roger_core::{
+    Border, FontWeight, IconKind, Role, SettingsSection, Shadow, UiAction, UiCommand,
+};
+use roger_kit::{
+    discard_bar, divider, guard_close, label, modal, scroll_area, text_field, ButtonVariant,
+    FieldProps, Tone,
+};
+use roger_layout::{Align, Element, LayoutStyle};
+use widgets::{column, fill, row, View};
+
+const MODAL: &str = "settings-backdrop";
+const SEARCH: &str = "settings-search";
+
+pub fn build_settings_modal(ctx: &RenderCtx<'_>) -> Option<Element> {
+    let state = ctx.state;
+    let close = if state.settings_submitting() {
+        None
+    } else {
+        Some(guard_close(
+            ctx.ui,
+            MODAL,
+            state.settings_dirty(),
+            UiAction::CloseSettings,
+        ))
+    };
+    modal(ctx.ui, MODAL, state.settings_open, close.clone(), || {
+        card(ctx, close)
+    })
+}
+
+fn card(ctx: &RenderCtx<'_>, close: Option<UiAction>) -> Element {
+    let tokens = ctx.tokens;
+    let view = View {
+        ctx,
+        state: ctx.state,
+        tokens,
+        search: Search::new(ctx.state),
+    };
+    let width = (ctx.viewport.width * 0.94).min(840.0);
+    let height = (ctx.viewport.height * 0.78)
+        .min(660.0)
+        .min(ctx.viewport.height - 140.0)
+        + 53.0;
+
+    let mut close_button = view.icon_button(
+        "settings-close",
+        "Close settings",
+        IconKind::X,
+        UiAction::CloseSettings,
+    );
+    close_button.action = close;
+
+    let header = row(12.0)
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .h(52.0)
+                .px(18.0)
+                .align(Align::Center)
+                .shrink(0.0),
+        )
+        .child(
+            fill(0.0).child(
+                label("Settings", 15.0, FontWeight::SemiBold, tokens.text_strong)
+                    .with_role(Role::Heading),
+            ),
+        )
+        .child(close_button);
+
+    let body = Element::row(Role::Region)
+        .with_style(LayoutStyle::row().w_full().grow(1.0).min_h(0.0))
+        .child(nav(&view))
+        .child(
+            Element::container(Role::Separator)
+                .with_style(LayoutStyle::default().w(1.0).h_full().shrink(0.0))
+                .with_background(tokens.border_subtle),
+        )
+        .child(
+            Element::column(Role::Region)
+                .with_test_id("settings-content")
+                .with_style(
+                    LayoutStyle::column()
+                        .grow(1.0)
+                        .h_full()
+                        .min_w(0.0)
+                        .min_h(0.0),
+                )
+                .child(content(&view)),
+        );
+
+    let mut card = Element::column(Role::Dialog)
+        .with_test_id("settings-modal")
+        .with_label("Settings")
+        .with_style(LayoutStyle::column().w(width).h(height).clip())
+        .with_background(tokens.bg_elevated)
+        .with_border(Border::new(1.0, tokens.border_medium))
+        .with_radius(12.0)
+        .with_shadow(Shadow {
+            offset_x: 0.0,
+            offset_y: 24.0,
+            blur: 64.0,
+            spread: 0.0,
+            color: tokens.shadow_modal,
+        })
+        .child(header)
+        .child(divider(tokens))
+        .child(body)
+        .children(discard_bar(
+            ctx.ui,
+            MODAL,
+            UiAction::CloseSettings,
+            tokens,
+        ));
+    if view.search.searching() {
+        card = card.on_escape(clear_search());
+    }
+    card
+}
+
+fn clear_search() -> UiAction {
+    UiAction::InputChanged {
+        id: SEARCH.to_string(),
+        text: String::new(),
+    }
+}
+
+fn nav(view: &View<'_>) -> Element {
+    let tokens = view.tokens;
+    let focused = view.ctx.ui.is_focused(SEARCH);
+    let search = Element::row(Role::Region)
+        .with_style(LayoutStyle::row().w_full().px(10.0).py(6.0).shrink(0.0))
+        .with_background(tokens.bg_elevated)
+        .with_border(if focused {
+            Border::new(1.5, tokens.focus_ring)
+        } else {
+            Border::new(1.0, tokens.border_subtle)
+        })
+        .with_radius(8.0)
+        .child(
+            text_field(
+                view.ctx.ui,
+                SEARCH,
+                FieldProps {
+                    value: Some(&view.state.settings_search_text),
+                    placeholder: "Search settings",
+                    size: 12.5,
+                    lines: 1..=1,
+                    ..FieldProps::default()
+                },
+                tokens,
+            )
+            .with_label("Search settings"),
+        );
+
+    let mut tabs = column(1.0)
+        .with_role(Role::TabList)
+        .with_test_id("settings-nav")
+        .with_label("Settings sections")
+        .arrow_navigation(false);
+    for section in SettingsSection::ALL {
+        tabs = tabs.child(tab(view, section));
+    }
+
+    column(10.0)
+        .with_style(
+            LayoutStyle::column()
+                .w(210.0)
+                .h_full()
+                .px(10.0)
+                .py(14.0)
+                .gap(10.0)
+                .shrink(0.0),
+        )
+        .with_background(tokens.bg_surface)
+        .with_radius(12.0)
+        .child(search)
+        .child(tabs)
+}
+
+fn tab(view: &View<'_>, section: SettingsSection) -> Element {
+    let (tokens, state) = (view.tokens, view.state);
+    let id = format!("settings-nav-{}", section.id());
+    let searching = view.search.searching();
+    let selected = !searching && state.settings_section == section;
+    let count = view.search.count(section);
+    let icon = match section {
+        SettingsSection::General => IconKind::Settings,
+        SettingsSection::Shortcuts => IconKind::Terminal,
+        SettingsSection::Approvals => IconKind::Lock,
+        SettingsSection::Agents => IconKind::Sparkle,
+        SettingsSection::McpServers => IconKind::Database,
+        SettingsSection::Providers => IconKind::Cpu,
+        SettingsSection::Workers => IconKind::Share,
+        SettingsSection::Integrations => IconKind::Layers,
+    };
+    let badge = if searching {
+        (count > 0).then_some((count, "matches"))
+    } else {
+        match section {
+            SettingsSection::Approvals => Some(state.saved_approval_rules().len())
+                .filter(|&n| n > 0)
+                .map(|n| (n, "saved")),
+            SettingsSection::McpServers if !state.mcp_servers.is_empty() => Some((
+                state.mcp_servers.iter().filter(|s| s.enabled).count(),
+                "enabled",
+            )),
+            _ => None,
+        }
+    };
+    let ink = if selected {
+        tokens.text_strong
+    } else if searching && count == 0 {
+        tokens.text_muted
+    } else {
+        tokens.text_secondary
+    };
+    let name = match badge {
+        Some((n, what)) => format!("{} {n} {what}", section.label()),
+        None => section.label().to_string(),
+    };
+    let mut tab = row(8.0)
+        .with_role(Role::Tab)
+        .with_test_id(id.clone())
+        .with_label(name)
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .h(32.0)
+                .px(8.0)
+                .gap(8.0)
+                .align(Align::Center)
+                .shrink(0.0),
+        )
+        .with_radius(tokens.radius_md)
+        .with_action(UiAction::SelectSettingsSection(section))
+        .with_focusable(true)
+        .with_selected(selected)
+        .with_cursor(roger_core::CursorKind::Pointer)
+        .child(Element::icon(icon, ink, 14.0))
+        .child(fill(0.0).child(label(section.label(), 13.0, FontWeight::Medium, ink)));
+    if let Some((n, _)) = badge {
+        tab = tab.child(view.badge(n.to_string(), Tone::Neutral));
+    }
+    if selected {
+        tab = tab.with_background(tokens.bg_surface_active);
+    } else if view.ctx.ui.is_hovered(&id) {
+        tab = tab.with_background(tokens.bg_surface_hover);
+    }
+    if view.ctx.ui.is_focused(&id) {
+        tab = tab.with_border(Border::new(1.5, tokens.focus_ring));
+    }
+    tab
+}
+
+struct Section {
+    actions: Vec<Element>,
+    blocks: Vec<Element>,
+}
+
+fn build(view: &View<'_>, section: SettingsSection) -> Section {
+    match section {
+        SettingsSection::General => general::build(view),
+        SettingsSection::Shortcuts => shortcuts::build(view),
+        SettingsSection::Approvals => approvals::build(view),
+        SettingsSection::Agents => agents::build(view),
+        SettingsSection::McpServers => mcp::build(view),
+        SettingsSection::Providers => providers::build(view),
+        SettingsSection::Workers => workers::build(view),
+        SettingsSection::Integrations => integrations::build(view),
+    }
+}
+
+fn section(view: &View<'_>, section: SettingsSection) -> Element {
+    let tokens = view.tokens;
+    let searching = view.search.searching();
+    let Section { actions, blocks } = build(view, section);
+    let id = section.id();
+
+    let mut titles = fill(3.0).child(
+        view.text(
+            section.label(),
+            14.0,
+            FontWeight::SemiBold,
+            tokens.text_strong,
+        )
+        .with_role(Role::Heading),
+    );
+    if !searching {
+        titles = titles.child(view.detail(search::description(section)));
+    }
+    let mut header = row(12.0)
+        .with_style(LayoutStyle::row().gap(12.0).align(Align::Start).shrink(0.0))
+        .child(titles);
+    if searching {
+        header = header.child(view.button(
+            &format!("settings-open-{id}"),
+            &format!("Open {}", section.label()),
+            ButtonVariant::Ghost,
+            None,
+            UiAction::SelectSettingsSection(section),
+        ));
+    } else {
+        header = header.children(actions);
+    }
+    column(12.0)
+        .with_test_id(format!("settings-section-{id}"))
+        .with_label(section.label())
+        .with_style(LayoutStyle::column().w_full().gap(12.0).shrink(0.0))
+        .child(header)
+        .children(blocks)
+}
+
+fn content(view: &View<'_>) -> Element {
+    let tokens = view.tokens;
+    let searching = view.search.searching();
+    let current = view.state.settings_section;
+    let (id, name, role) = if searching {
+        (
+            "settings-scroll-search".to_string(),
+            "Settings search results",
+            Role::Region,
+        )
+    } else {
+        (
+            format!("settings-scroll-{}", current.id()),
+            current.label(),
+            Role::TabPanel,
+        )
+    };
+    let mut content = scroll_area(view.ctx.ui, &id, tokens)
+        .with_role(role)
+        .with_label(name)
+        .with_style(
+            LayoutStyle::column()
+                .grow(1.0)
+                .w_full()
+                .min_w(0.0)
+                .min_h(0.0)
+                .px(22.0)
+                .py(18.0)
+                .gap(26.0)
+                .clip(),
+        );
+    if !searching {
+        return content.child(section(view, current));
+    }
+    let count = view.search.matched.len();
+    if count == 0 {
+        let query = view.state.settings_search_text.trim();
+        return content.child(view.empty(
+            "settings-no-match",
+            &format!("No settings match “{query}”."),
+            None,
+        ));
+    }
+    let noun = if count == 1 {
+        "setting matches"
+    } else {
+        "settings match"
+    };
+    let summary = format!("{count} {noun}");
+    content = content.child(view.muted(&summary).with_label(summary.clone()));
+    for found in SettingsSection::ALL {
+        if view.search.count(found) > 0 {
+            content = content.child(section(view, found));
+        }
+    }
+    content
+}
+
+pub(crate) fn run(command: impl Into<roger_protocol::ApiCommand>) -> UiAction {
+    UiAction::Run(Box::new(command.into()))
+}
+
+pub(crate) fn focus(id: &str) -> UiAction {
+    UiAction::Ui(UiCommand::Focus { id: id.to_string() })
+}

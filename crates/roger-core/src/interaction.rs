@@ -179,6 +179,14 @@ pub enum SubmitKey {
     CmdEnter,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Secrecy {
+    #[default]
+    Open,
+    Private,
+    Masked,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EditorRegion {
     pub id: String,
@@ -199,6 +207,7 @@ pub struct EditorRegion {
     pub submit_key: SubmitKey,
     pub on_submit: Option<UiAction>,
     pub catch_all: bool,
+    pub masked: bool,
     pub caret: Rect,
     /// Index of the caret in the paint list, so blinking doesn't need a layout.
     pub caret_command: Option<usize>,
@@ -311,6 +320,7 @@ pub struct FrameInteraction {
     pub escapes: Vec<EscapeStop>,
     pub gestures: Vec<GestureRegion>,
     pub motions: Vec<MotionTarget>,
+    pub key_captures: Vec<String>,
 }
 
 impl FrameInteraction {

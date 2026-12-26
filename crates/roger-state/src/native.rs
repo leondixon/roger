@@ -71,6 +71,7 @@ impl AppState {
             }
         }
         self.native.app_update = Some(status);
+        self.settle_update_check();
     }
 
     fn apply_web_event(&mut self, event: WebEvent) {

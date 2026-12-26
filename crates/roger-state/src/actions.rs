@@ -328,17 +328,26 @@ impl AppState {
                 self.linear_filter_menu_open = false;
                 self.inspector_switcher_open = false;
                 self.active_input = TextInputTarget::Launcher;
+                if !self.settings_open {
+                    self.reset_settings_draft();
+                }
                 self.settings_open = true;
                 self.settings_section = section;
+                self.load_settings_section(section);
                 None
             }
             UiAction::CloseSettings => {
+                self.save_cli_paths_before_closing();
+                self.reset_settings_draft();
                 self.settings_open = false;
                 self.active_input = TextInputTarget::Launcher;
                 None
             }
             UiAction::SelectSettingsSection(section) => {
                 self.settings_section = section;
+                self.settings_search_text.clear();
+                self.features.settings.draft.recording = None;
+                self.load_settings_section(section);
                 None
             }
             UiAction::ToggleSettingBool(key) => {
@@ -481,6 +490,7 @@ impl AppState {
             }
             UiAction::StopActiveThread(task_id) => self.stop_thread(task_id),
             UiAction::OpenSetup(step) => {
+                self.save_cli_paths_before_closing();
                 self.settings_open = false;
                 self.perf_popover_open = false;
                 self.repos_popover_open = false;
@@ -491,6 +501,7 @@ impl AppState {
                 self.inspector_switcher_open = false;
                 self.setup_open = true;
                 self.setup_step = step;
+                self.open_setup_draft();
                 None
             }
             UiAction::CloseSetup => {
@@ -982,6 +993,12 @@ impl AppState {
             // why: the toolkit runs these itself, and nothing else here moves things by dragging.
             UiAction::Ui(_) | UiAction::Drag(_) | UiAction::Drop { .. } => None,
             UiAction::Native(action) => Some(BackendEffect::Native(action)),
+            UiAction::KeyCaptured { key, modifiers, .. } => {
+                self.apply_feature(FeatureAction::Settings(SettingsAction::KeyPressed {
+                    key,
+                    modifiers,
+                }))
+            }
             UiAction::Custom(message) => {
                 self.set_info_toast(message);
                 None

@@ -25,7 +25,7 @@ pub use documents::DocumentsAction;
 pub use guide::GuideAction;
 pub use inspector::InspectorAction;
 pub use linear::{LinearAction, LinearFacet};
-pub use settings::SettingsAction;
+pub use settings::{FallbackProfile, RecordTarget, SettingsAction, TierPick};
 pub use setup::SetupAction;
 pub use shell::ShellAction;
 pub use slack::{SlackAction, SlackAddTarget};

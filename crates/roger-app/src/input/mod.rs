@@ -24,8 +24,9 @@ use roger_shell::{
 use roger_state::logic::integrations::clipboard_paste::large_paste;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use winit::dpi::{LogicalPosition, LogicalSize};
-use winit::event::{ElementState, Ime, MouseButton, MouseScrollDelta, WindowEvent};
-use winit::keyboard::ModifiersState;
+use winit::event::{ElementState, Ime, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent};
+use winit::keyboard::{Key, ModifiersState};
+use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
 use winit::window::Window;
 
 /// Distance of one notch of a mouse wheel.
@@ -226,7 +227,7 @@ impl Input {
                 })
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
-                let (key, modifiers) = map_winit_key(&event.logical_key, self.modifiers);
+                let (key, modifiers) = map_winit_key(&self.unaccented(event), self.modifiers);
                 key.map(|key| InputEvent::KeyDown { key, modifiers })
             }
             WindowEvent::Ime(ime) => {
@@ -260,6 +261,15 @@ impl Input {
                 None
             }
             _ => None,
+        }
+    }
+
+    fn unaccented(&self, event: &KeyEvent) -> Key {
+        // why: macOS turns Option chords into accented characters, which no shortcut can name.
+        if self.modifiers.alt_key() {
+            event.key_without_modifiers()
+        } else {
+            event.logical_key.clone()
         }
     }
 

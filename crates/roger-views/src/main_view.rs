@@ -52,16 +52,8 @@ pub fn build_main_view(ctx: &RenderCtx<'_>) -> Element {
         root = root.child(crate::features::inspector::build(ctx));
     }
 
-    if ctx.state.setup_open {
-        root = root.child(crate::setup_modal::build_setup_modal(
-            ctx.state,
-            tokens,
-            ctx.hovered_test_id,
-            ctx.focused_test_id,
-        ));
-    }
-
-    root = root.children(crate::settings_modal::build_settings_modal(ctx));
+    root = root.children(crate::features::setup::build_setup_modal(ctx));
+    root = root.children(crate::features::settings::build_settings_modal(ctx));
     root = root.children(crate::features::shell::lightbox(ctx));
 
     root = root.children(crate::features::shell::toast_stack(ctx));

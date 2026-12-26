@@ -16,7 +16,7 @@ pub use interaction::{
     Anchor, AnchorTo, DragEvent, DragPhase, Ease, EditorLine, EditorRegion, EscapeStop, FocusGroup,
     FocusStop, FrameInteraction, GestureRegion, Gestures, ImeEvent, LayerKind, LayerRegion,
     MotionTarget, NodeSpan, PointerButton, RowWindow, ScrollAxis, ScrollRegion, SubmitKey,
-    EditorSpan, UiCommand,
+    EditorSpan, Secrecy, UiCommand,
 };
 pub use native::{
     AppUpdateState, AppUpdateStatus, NativeAction, NativeEvent, PerfProcessUsage, PerfSample,
@@ -612,17 +612,19 @@ pub enum SettingsSection {
     Agents,
     McpServers,
     Providers,
+    Workers,
     Integrations,
 }
 
 impl SettingsSection {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::General,
         Self::Shortcuts,
         Self::Approvals,
         Self::Agents,
         Self::McpServers,
         Self::Providers,
+        Self::Workers,
         Self::Integrations,
     ];
 
@@ -634,6 +636,7 @@ impl SettingsSection {
             Self::Agents => "agents",
             Self::McpServers => "mcp",
             Self::Providers => "providers",
+            Self::Workers => "workers",
             Self::Integrations => "integrations",
         }
     }
@@ -646,6 +649,7 @@ impl SettingsSection {
             Self::Agents => "Agents",
             Self::McpServers => "MCP Servers",
             Self::Providers => "Models & Providers",
+            Self::Workers => "Workers",
             Self::Integrations => "Integrations",
         }
     }
@@ -1163,6 +1167,11 @@ pub enum UiAction {
         delta_y: i32,
     },
     JumpChatToBottom,
+    KeyCaptured {
+        id: String,
+        key: KeyCode,
+        modifiers: Modifiers,
+    },
     InputChanged {
         id: String,
         text: String,

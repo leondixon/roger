@@ -59,6 +59,9 @@ impl AppState {
             "inspector-input" => self.inspector_input_text = text,
             "search-input" => self.features.shell.search = Some(text),
             "settings-search" => {
+                if self.settings_search_text.is_empty() && !text.is_empty() {
+                    self.load_every_settings_section();
+                }
                 self.settings_search_text.clone_from(&text);
                 self.settings_search = text;
             }
