@@ -26,6 +26,13 @@ cp "$target/release/roger-app" "$target/release/roger-backend" "$app/Contents/Ma
 cp packaging/icon.icns packaging/app-update.yml "$app/Contents/Resources/"
 cp tokens/default.toml "$app/Contents/Resources/tokens/"
 
+for binary in "$app/Contents/MacOS/"*; do
+    if strings -a "$binary" | grep -F "$HOME/" >&2; then
+        echo "$binary contains your home folder path (above); it must not be shipped." >&2
+        exit 1
+    fi
+done
+
 codesign --force --sign - "$app/Contents/MacOS/roger-backend"
 codesign --force --sign - "$app"
 codesign --verify --deep --strict "$app"
