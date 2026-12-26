@@ -823,15 +823,30 @@ fn build_orbit_interactive_layer(
             } else {
                 Color::from_rgba8(0x9a, 0xa0, 0xa9, 0xff)
             };
+            // why: stands in for Svelte's text-shadow halo, so robots never show through the name.
+            let halo = if light_canvas {
+                Color::from_rgba8(0xff, 0xff, 0xff, 0xdc)
+            } else {
+                Color::from_rgba8(0x0f, 0x10, 0x13, 0xdc)
+            };
             let pill = Element::row(Role::Region)
                 .with_style(
                     LayoutStyle::row()
-                        .px(2.0)
+                        .px(6.0)
                         .py(2.0)
                         .align(Align::Center)
                         .gap(5.0)
                         .shrink(0.0),
                 )
+                .with_background(halo)
+                .with_radius(999.0)
+                .with_shadow(Shadow {
+                    offset_x: 0.0,
+                    offset_y: 0.0,
+                    blur: 6.0,
+                    spread: 0.0,
+                    color: halo,
+                })
                 .child(label(name, 11.0, FontWeight::SemiBold, name_color))
                 .child(Element::text(
                     format!("{count}"),

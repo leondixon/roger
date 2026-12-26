@@ -1,5 +1,6 @@
 use roger_core::{
-    InspectorAction, InspectorTab, ResolvedTokens, Size, TextMeasurer, UiAction, ViewMode,
+    CanvasMode, InspectorAction, InspectorTab, PaintCommand, ResolvedTokens, Size, TextMeasurer,
+    UiAction, ViewMode,
 };
 use roger_kit::Interaction;
 use roger_protocol::*;
@@ -177,4 +178,63 @@ fn a_script_artifact_is_shown_as_numbered_code() {
     )
     .unwrap();
     shots(&mut app, "script");
+}
+
+#[test]
+fn planet_names_are_backed_so_robots_do_not_show_through() {
+    let mut state = workspace();
+    let waiting = state.tasks.clone();
+    for (round, status) in [OrchTaskStatus::NeedsDecision, OrchTaskStatus::ReadyToShip]
+        .into_iter()
+        .enumerate()
+    {
+        state.tasks.extend(waiting.iter().map(|task| OrchTask {
+            id: format!("{}-{round}", task.id),
+            status,
+            ..task.clone()
+        }));
+    }
+    state.decisions = state
+        .tasks
+        .iter()
+        .filter(|task| task.status == OrchTaskStatus::NeedsDecision)
+        .map(|task| OrchDecision {
+            id: format!("odec-{}", task.id),
+            task_id: task.id.clone(),
+            kind: "decision".into(),
+            title: "Which rounding".into(),
+            status: "pending".into(),
+            ..Default::default()
+        })
+        .collect();
+    state.apply_action(UiAction::SetCanvasMode(CanvasMode::Orbit25));
+    let mut app = harness(state);
+    let painted = app.render_frame().unwrap().paint_list.commands;
+    for name in ["returns-desk", "allotment-map", "parish-notices"] {
+        let (at, text) = painted
+            .iter()
+            .enumerate()
+            .find_map(|(at, command)| match command {
+                PaintCommand::Text { bounds, text, .. } if text == name => Some((at, *bounds)),
+                _ => None,
+            })
+            .unwrap();
+        let sky = painted
+            .iter()
+            .position(|command| matches!(command, PaintCommand::Orbit25 { .. }))
+            .unwrap();
+        assert!(
+            painted[sky..at].iter().any(|command| matches!(
+                command,
+                PaintCommand::Rect { bounds, fill, .. }
+                    if fill.a > 0.8
+                        && bounds.x <= text.x
+                        && bounds.x + bounds.width >= text.x + text.width
+                        && bounds.height < 30.0
+                        && bounds.y <= text.y
+            )),
+            "{name} has nothing behind it"
+        );
+    }
+    shots(&mut app, "orbit");
 }
