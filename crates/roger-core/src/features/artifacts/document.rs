@@ -47,6 +47,7 @@ pub enum DocumentAction {
     },
     FilterComments(CommentFilter),
     AddComment(String),
+    AddQuoteComment(String),
     QuoteSelection {
         artifact_id: String,
         quote: String,

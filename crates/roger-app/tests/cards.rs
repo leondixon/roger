@@ -337,7 +337,7 @@ fn a_plan_sends_every_answer_with_its_note() {
             { "op": "click", "test_id": "decision-custom-input" },
             { "op": "type_text", "text": "Only five pence" },
             { "op": "click", "test_id": "decision-next-step" },
-            { "op": "click", "test_id": "plan-note-input" },
+            { "op": "click", "test_id": "note:odec_3" },
             { "op": "type_text", "text": "Mind the receipts" },
             { "op": "click", "test_id": "decision-next-step" }
         ]),
@@ -509,4 +509,58 @@ fn a_plan_side_chat_is_read_answered_and_merged() {
         json!([{ "op": "click", "test_id": "plan-unmerged-approve" }]),
     );
     assert_eq!(app.state().decisions[0].status, "resolved");
+}
+
+#[test]
+fn a_put_away_card_is_opened_from_the_strip() {
+    let mut state = live();
+    three_question_plan(&mut state);
+    let mut second = state.tasks[0].clone();
+    second.id = "otask_4".into();
+    second.ticket_number = 4;
+    second.title = "Print the daily summary".into();
+    let mut decision = state.decisions[0].clone();
+    decision.id = "odec_4".into();
+    decision.task_id = "otask_4".into();
+    state.tasks.push(second);
+    state.decisions.push(decision);
+    state.apply_action(UiAction::SetCanvasMode(CanvasMode::Orbit25));
+    let mut app = harness(state);
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "orbit-card-strip", "label_contains": "Cards waiting for you" },
+            { "op": "assert_node", "test_id": "orbit-card-0", "label_contains": "Open ORC-3: Round till totals — Plan" }
+        ]),
+    );
+    shots(&mut app, "card-strip");
+    run(
+        &mut app,
+        json!([
+            { "op": "set_theme", "theme": "Dark" },
+            { "op": "click", "test_id": "orbit-card-1" }
+        ]),
+    );
+    assert_eq!(app.state().canvas_mode, CanvasMode::Cards);
+    assert_eq!(app.state().selected_deck_index, 1);
+}
+
+#[test]
+fn a_decision_note_is_typed_into_an_editor_and_sent_with_enter() {
+    let mut state = live();
+    three_question_plan(&mut state);
+    state.decisions[0].kind = "decision".into();
+    state.decisions[0].questions.truncate(1);
+    let mut app = harness(state);
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "note:odec_3" },
+            { "op": "type_text", "text": "Keep pennies" },
+            { "op": "press_key", "key": "Enter" }
+        ]),
+    );
+    let decision = &app.state().decisions[0];
+    assert_eq!(decision.status, "resolved");
+    assert!(decision.answer.as_deref().is_some_and(|answer| answer.contains("Keep pennies")));
 }

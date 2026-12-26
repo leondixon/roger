@@ -7,7 +7,8 @@ use roger_core::{
 use roger_kit::{scroll_area, ButtonVariant};
 use roger_layout::{Align, Element, Justify, LayoutStyle};
 use roger_protocol::{
-    artifact_download_path, artifact_media_path, Attachment, OrchArtifact, OrchTask,
+    artifact_download_path, artifact_media_path, ArtifactCommand, Attachment, OrchArtifact,
+    OrchTask,
 };
 use roger_state::features::artifacts::video_surface;
 use roger_state::logic::threads::video::inline_video_src;
@@ -91,6 +92,18 @@ pub fn image(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Element {
         .as_deref()
         .map(str::trim)
         .filter(|content| content.starts_with("data:"));
+    let load = ArtifactCommand::Content {
+        artifact_id: artifact.id.clone(),
+    };
+    if inline.is_none() && ctx.state.load_error(load).is_some() {
+        return empty_state(
+            ctx,
+            "artifact-image-failed",
+            "This image can’t be shown",
+            "The file may have been removed, for example with a cleaned-up worktree. Ask the thread to capture it again.",
+            Vec::new(),
+        );
+    }
     let source = match (inline, &artifact.path) {
         (Some(data), _) => data.to_string(),
         (None, Some(_)) => artifact_media_path(&artifact.id),

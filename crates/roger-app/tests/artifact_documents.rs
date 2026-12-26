@@ -1,6 +1,7 @@
 use roger_core::{
-    ArtifactsAction, CommentFilter, DocumentAction, InspectorTab, ResolvedTokens, Size,
-    TextMeasurer, UiAction, ViewMode,
+    ArtifactsAction, CommentFilter, DocumentAction, InputEvent, InspectorTab, Modifiers,
+    NativeAction, Point, PointerButton, ResolvedTokens, Size, TextMeasurer, UiAction, ViewMode,
+    WebContent,
 };
 use roger_kit::Interaction;
 use roger_protocol::*;
@@ -379,4 +380,273 @@ fn text_that_is_not_markdown_is_compared_side_by_side() {
         ]),
     );
     shots(&mut app, "compare-panes");
+}
+
+fn drag_across(app: &mut TestHarness<impl ViewRenderer>, needle: &str) {
+    run(app, json!([{ "op": "wait", "seconds": 0.5 }]));
+    let frame = app.render_frame().unwrap();
+    let nodes = &frame.ui_tree.nodes;
+    let node = nodes
+        .iter()
+        .find(|node| node.label.contains(needle))
+        .unwrap_or_else(|| panic!("{needle} is on screen"));
+    let rect = node.bounds;
+    let y = rect.y + rect.height / 2.0;
+    let (from, to) = (
+        Point::new(rect.x + 1.0, y),
+        Point::new(rect.right() - 1.0, y),
+    );
+    app.send(InputEvent::PointerMove(from)).unwrap();
+    app.send(InputEvent::PointerDown {
+        point: from,
+        button: PointerButton::Primary,
+        modifiers: Modifiers::default(),
+    })
+    .unwrap();
+    app.send(InputEvent::PointerMove(to)).unwrap();
+    app.send(InputEvent::PointerUp {
+        point: to,
+        button: PointerButton::Primary,
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_selected_passage_is_annotated() {
+    let mut app = harness(live(artifact("doc", BRIEF)));
+    drag_across(&mut app, "Larger refunds go back");
+    shots(&mut app, "selection");
+    click(&mut app, "artifact-annotate");
+    shots(&mut app, "quote");
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "ann-quote-brief" },
+            { "op": "type_text", "text": "Say how long it takes" },
+        ]),
+    );
+    assert_eq!(
+        click(&mut app, "quote-add"),
+        document(DocumentAction::AddQuoteComment("brief".into()))
+    );
+    assert!(app.state().is_adding_comment("brief"));
+}
+
+fn side_chat(status: &str) -> OrchArtifactSideChat {
+    OrchArtifactSideChat {
+        id: "c1".into(),
+        artifact_id: "brief".into(),
+        task_id: "t1".into(),
+        title: "Opening hours".into(),
+        anchor_kind: "text".into(),
+        anchor: Some(OrchSideChatQuote {
+            id: "q1".into(),
+            kind: "text".into(),
+            label: "Opening hours".into(),
+            text: Some("closes at 17:30".into()),
+            section_heading: Some("Opening hours".into()),
+            ..Default::default()
+        }),
+        status: status.into(),
+        created_at: "2026-12-23T08:00:00Z".into(),
+        ..Default::default()
+    }
+}
+
+fn discussing(chat: OrchArtifactSideChat) -> AppState {
+    let mut state = live(artifact("doc", BRIEF));
+    state.features.chats.artifact_side_chats = vec![chat];
+    state
+}
+
+#[test]
+fn a_side_chat_edits_a_branch_that_is_applied_or_discarded() {
+    let mut chat = side_chat("open");
+    chat.draft_content = Some(BRIEF.replace("17:30", "18:00"));
+    let message = |id: &str, role: &str, content: &str| OrchArtifactSideChatMessage {
+        id: id.into(),
+        chat_id: "c1".into(),
+        role: role.into(),
+        content: content.into(),
+        ..Default::default()
+    };
+    chat.messages = vec![
+        message("m1", "user", "Stay open later"),
+        message("m2", "assistant", "The desk now closes at **18:00**."),
+    ];
+    chat.edits = vec![OrchArtifactSideChatEdit {
+        id: "e1".into(),
+        summary: "Closing time moved to 18:00".into(),
+        message_id: Some("m2".into()),
+        ..Default::default()
+    }];
+    let mut app = harness(discussing(chat));
+    click(&mut app, "artifact-side-chat");
+    shots(&mut app, "side-chat");
+    let frame = app.render_frame().unwrap();
+    let branch = "The desk opens at 09:00 and closes at 18:00.";
+    assert!(frame.ui_tree.nodes.iter().any(|node| node.label == branch));
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "artifact-chat-state", "label_contains": "1 live edit" },
+            { "op": "assert_node", "test_id": "artifact-branch" },
+        ]),
+    );
+    let ids = || ("brief".to_string(), "c1".to_string());
+    let (artifact_id, chat_id) = ids();
+    assert_eq!(
+        click(&mut app, "artifact-edit-e1-toggle"),
+        document(DocumentAction::UndoEdit {
+            artifact_id,
+            chat_id,
+            edit_id: "e1".into(),
+            undone: true,
+        })
+    );
+    assert_eq!(
+        click(&mut app, "artifact-branch-view"),
+        document(DocumentAction::ViewBase(true))
+    );
+    let (artifact_id, chat_id) = ids();
+    assert_eq!(
+        click(&mut app, "artifact-chat-apply"),
+        document(DocumentAction::ApplySideChat {
+            artifact_id,
+            chat_id
+        })
+    );
+    let (artifact_id, chat_id) = ids();
+    assert_eq!(
+        click(&mut app, "artifact-chat-send"),
+        document(DocumentAction::SideChatToThread {
+            artifact_id,
+            chat_id
+        })
+    );
+    let (artifact_id, chat_id) = ids();
+    assert_eq!(
+        click(&mut app, "artifact-chat-discard"),
+        document(DocumentAction::DiscardSideChat {
+            artifact_id,
+            chat_id
+        })
+    );
+    click(&mut app, "artifact-chat-back");
+    run(
+        &mut app,
+        json!([{ "op": "assert_absent", "test_id": "artifact-chat" }]),
+    );
+}
+
+#[test]
+fn a_new_side_chat_takes_a_starter_and_sends_it() {
+    let mut app = harness(discussing(side_chat("open")));
+    click(&mut app, "artifact-side-chat");
+    shots(&mut app, "side-chat-empty");
+    click(&mut app, "artifact-chat-starter-0");
+    let drafts = &app.state().features.chats.drafts;
+    assert_eq!(drafts.len(), 1);
+    click(&mut app, "artifact-chat-model-button");
+    shots(&mut app, "side-chat-models");
+    run(&mut app, json!([{ "op": "press_key", "key": "escape" }]));
+    click(&mut app, "artifact-chat-new");
+}
+
+#[test]
+fn a_picked_passage_is_quoted_in_a_side_chat() {
+    let mut app = harness(discussing(side_chat("open")));
+    drag_across(&mut app, "Larger refunds go back");
+    let action = click(&mut app, "artifact-quote");
+    assert_eq!(
+        action,
+        document(DocumentAction::DiscussPassage {
+            artifact_id: "brief".into(),
+            text: "Larger refunds go back to the card.".into(),
+            heading: None,
+        })
+    );
+    shots(&mut app, "side-chat-quoted");
+}
+
+#[test]
+fn a_documents_file_can_be_opened_revealed_copied_and_saved() {
+    let mut stored = artifact("doc", BRIEF);
+    stored.path = Some("/srv/orchard/returns-brief.md".into());
+    let mut state = live(stored);
+    let contents = &mut state.features.artifacts.contents;
+    contents.insert(
+        "brief".into(),
+        ArtifactContentResponse {
+            content: Some(BRIEF.into()),
+            disk_path: Some("/srv/orchard/returns-brief.md".into()),
+            ..Default::default()
+        },
+    );
+    let mut app = harness(state);
+    shots(&mut app, "file-actions");
+    let brief = || "brief".to_string();
+    assert_eq!(
+        click(&mut app, "artifact-open-file"),
+        document(DocumentAction::OpenExternally(brief()))
+    );
+    assert_eq!(
+        click(&mut app, "artifact-reveal"),
+        document(DocumentAction::Reveal(brief()))
+    );
+    assert_eq!(
+        click(&mut app, "artifact-copy"),
+        document(DocumentAction::Copy(brief()))
+    );
+    assert_eq!(app.state().status_toast.as_deref(), Some("Copied"));
+    assert_eq!(
+        click(&mut app, "artifact-save-file"),
+        document(DocumentAction::SaveToDisk(brief()))
+    );
+}
+
+#[test]
+fn a_linked_picture_can_be_opened_in_the_browser() {
+    let stored = artifact("image", "https://orchard.example/plan.png");
+    let mut app = harness(live(stored));
+    let action = click(&mut app, "artifact-open-url");
+    assert_eq!(
+        action,
+        Some(UiAction::Native(NativeAction::OpenExternal(
+            "https://orchard.example/plan.png".into()
+        )))
+    );
+}
+
+const FLOW: &str = "flowchart LR\n  Desk --> Till\n  Till --> Receipt\n";
+
+#[test]
+fn a_diagram_fills_the_reading_view_with_its_source_in_an_isolated_page() {
+    let mut app = harness(live(artifact("mermaid", FLOW)));
+    shots(&mut app, "diagram");
+    run(
+        &mut app,
+        json!([{ "op": "assert_node", "test_id": "artifact-mode-read", "label_contains": "Diagram" }]),
+    );
+    let frame = app.render_frame().unwrap();
+    let surface = frame
+        .web_surfaces
+        .iter()
+        .find(|surface| surface.id == "artifact-diagram-brief")
+        .expect("the diagram has a page");
+    assert!(surface.bounds.width > 600.0 && surface.bounds.height > 400.0);
+    let WebContent::Diagram { source, colors, .. } = &surface.content else {
+        panic!("not a diagram page");
+    };
+    assert_eq!(source, FLOW);
+    assert!(colors.background.starts_with('#') && colors.background.len() == 9);
+    click(&mut app, "artifact-mode-split");
+    shots(&mut app, "diagram-split");
+    let frame = app.render_frame().unwrap();
+    let preview = frame
+        .web_surfaces
+        .iter()
+        .find(|surface| surface.id == "artifact-diagram-brief")
+        .expect("the preview has a page");
+    assert!(preview.bounds.width > 200.0 && preview.bounds.height > 200.0);
 }

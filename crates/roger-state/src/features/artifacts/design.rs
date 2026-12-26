@@ -1,8 +1,8 @@
 use crate::features::composer::composer_field;
 use crate::logic::threads::design_canvas::{compile_design_bundle, is_design_kind, DesignVariant};
 use crate::{AppState, BackendEffect};
-use roger_core::{ArtifactsAction, DesignViewport, InspectorTab, NativeAction};
-use roger_protocol::{ArtifactCommand, CreateAnnotationBody, UpdateArtifactBody};
+use roger_core::{ArtifactsAction, DesignViewport, DocumentAction, InspectorTab, NativeAction};
+use roger_protocol::{ArtifactCommand, CreateAnnotationBody};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -42,7 +42,8 @@ pub struct DesignView {
     pub variant: Option<String>,
     pub variants: Vec<DesignVariant>,
     pub pin: Option<PendingPin>,
-    pub selected_pin: Option<String>,
+    // why: None means the page shows the saved markup, which needs no message.
+    posted: Option<String>,
 }
 
 fn viewport_name(viewport: DesignViewport) -> &'static str {
@@ -80,7 +81,7 @@ impl AppState {
         view
     }
 
-    fn shown_design(&self) -> Option<String> {
+    pub(crate) fn shown_design(&self) -> Option<String> {
         let task = self.inspector_task_id.as_deref()?;
         let artifact = self.effective_artifact(task)?;
         is_design_kind(&artifact.kind).then(|| artifact.id.clone())
@@ -100,7 +101,7 @@ impl AppState {
         self.pending_effects.push(BackendEffect::Native(action));
     }
 
-    pub(crate) fn show_design_html(&mut self, artifact_id: &str, html: &str) {
+    fn show_design_html(&mut self, artifact_id: &str, html: &str) {
         let variant = self
             .design_view(artifact_id)
             .and_then(|view| view.variant.clone());
@@ -113,10 +114,31 @@ impl AppState {
         self.tell_design(artifact_id, &message);
     }
 
-    pub(crate) fn sync_design_pins(&mut self, artifact_id: &str) {
-        let Some(view) = self.design_view(artifact_id) else {
+    // why: unsaved edits win over a side chat's branch, which wins over the saved markup.
+    pub(crate) fn sync_design_content(&mut self, artifact_id: &str) {
+        let Some(view) = self.design_view(artifact_id).filter(|view| view.ready) else {
             return;
         };
+        let draft = self.features.artifacts.drafts.get(artifact_id);
+        let wanted = draft
+            .map(String::as_str)
+            .or_else(|| self.side_chat_draft(artifact_id))
+            .map(str::to_string);
+        if wanted == view.posted {
+            return;
+        }
+        let saved = || self.artifact_text(artifact_id).map(str::to_string);
+        let Some(html) = wanted.clone().or_else(saved) else {
+            return;
+        };
+        self.show_design_html(artifact_id, &html);
+        self.design_mut(artifact_id).posted = wanted;
+    }
+
+    pub(crate) fn sync_design_pins(&mut self, artifact_id: &str) {
+        if self.design_view(artifact_id).is_none() {
+            return;
+        }
         let pins: Vec<Value> = self
             .features
             .artifacts
@@ -137,7 +159,7 @@ impl AppState {
         let message = json!({
             "type": "roger:sync-pins",
             "pins": pins,
-            "selectedPinId": view.selected_pin,
+            "selectedPinId": self.features.artifacts.documents.selected_comment,
         });
         self.tell_design(artifact_id, &message);
     }
@@ -182,8 +204,13 @@ impl AppState {
                 self.design_mut(artifact_id).pin = Some(pin);
             }
             Some("roger:pin-select") => {
-                if let Some(pin) = page_text(&message, "pinId") {
-                    self.design_mut(artifact_id).selected_pin = Some(pin);
+                if let Some(annotation_id) = page_text(&message, "pinId") {
+                    let select = DocumentAction::SelectComment {
+                        artifact_id: artifact_id.to_string(),
+                        annotation_id,
+                    };
+                    let effect = self.apply_document(select);
+                    self.pending_effects.extend(effect);
                     self.sync_design_pins(artifact_id);
                 }
             }
@@ -223,18 +250,8 @@ impl AppState {
             self.tell_design(artifact_id, &json!({ "type": "roger:set-variant", "variantId": id }));
         }
         self.sync_design_pins(artifact_id);
-        if let Some(draft) = self.features.artifacts.drafts.get(artifact_id).cloned() {
-            self.show_design_html(artifact_id, &draft);
-        }
-    }
-
-    pub(crate) fn design_typed(&mut self, artifact_id: &str) {
-        if self.design_view(artifact_id).is_none() {
-            return;
-        }
-        if let Some(draft) = self.features.artifacts.drafts.get(artifact_id).cloned() {
-            self.show_design_html(artifact_id, &draft);
-        }
+        self.design_mut(artifact_id).posted = None;
+        self.sync_design_content(artifact_id);
     }
 
     pub(crate) fn apply_design(&mut self, action: ArtifactsAction) -> Option<BackendEffect> {
@@ -248,6 +265,11 @@ impl AppState {
                 view.annotate = annotate;
                 view.pin = None;
                 self.set_design_mode(&artifact_id);
+                if annotate && !self.comments_shown(&artifact_id) {
+                    let open = DocumentAction::ToggleComments(artifact_id.clone());
+                    let effect = self.apply_document(open);
+                    self.pending_effects.extend(effect);
+                }
             }
             ArtifactsAction::SetVariant(variant) => {
                 let view = self.design_mut(&artifact_id);
@@ -259,29 +281,8 @@ impl AppState {
             ArtifactsAction::SetLiveEdit(open) => {
                 self.design_mut(&artifact_id).live_edit = open;
             }
-            ArtifactsAction::SaveDesign => {
-                let content = self.features.artifacts.drafts.get(&artifact_id)?.clone();
-                return self.request(ArtifactCommand::Update {
-                    artifact_id,
-                    body: UpdateArtifactBody {
-                        content: Some(content),
-                        summary: Some(SAVE_SUMMARY.into()),
-                        ..Default::default()
-                    },
-                });
-            }
-            ArtifactsAction::DiscardDesign => {
-                self.features.artifacts.drafts.remove(&artifact_id);
-                if let Some(saved) = self.artifact_text(&artifact_id).map(str::to_string) {
-                    self.show_design_html(&artifact_id, &saved);
-                }
-            }
             ArtifactsAction::CopyHtml => {
-                let draft = self.features.artifacts.drafts.get(&artifact_id);
-                let html = draft
-                    .map(String::as_str)
-                    .or_else(|| self.artifact_text(&artifact_id))?
-                    .to_string();
+                let html = self.document_text(&artifact_id)?.to_string();
                 self.set_success_toast("Copied HTML");
                 return Some(BackendEffect::Native(NativeAction::CopyText(html)));
             }
@@ -353,13 +354,6 @@ impl AppState {
         }
     }
 
-    pub(crate) fn design_saved(&mut self, version: i64, file_synced: bool) {
-        self.set_success_toast(if file_synced {
-            format!("Saved v{version} & synced to file")
-        } else {
-            format!("Saved design revision v{version}")
-        });
-    }
 }
 
 #[cfg(test)]
@@ -543,7 +537,7 @@ pub(super) mod tests {
             "<p>new</p>".into()
         ))));
 
-        let effects = act(&mut state, ArtifactsAction::SaveDesign);
+        let effects = act(&mut state, ArtifactsAction::Save("d".into()));
         let [BackendEffect::Api(command)] = effects.as_slice() else {
             panic!("{effects:?}");
         };
@@ -554,6 +548,7 @@ pub(super) mod tests {
         assert_eq!(artifact_id, "d");
         assert_eq!(body.content.as_deref(), Some("<p>new</p>"));
         assert_eq!(body.summary.as_deref(), Some(SAVE_SUMMARY));
+        assert_eq!(body.sync_to_file, Some(true));
 
         let mut saved = state.artifacts[0].clone();
         saved.version = 3;
@@ -586,9 +581,49 @@ pub(super) mod tests {
                 text: "<p>new</p>".into(),
             },
         );
-        let effects = act(&mut state, ArtifactsAction::DiscardDesign);
+        let effects = act(&mut state, ArtifactsAction::Discard("d".into()));
         assert_eq!(posted(&effects)[0]["html"], "<p>saved</p>");
         assert!(state.features.artifacts.drafts.is_empty());
+    }
+
+    #[test]
+    fn a_side_chat_branch_shows_in_the_canvas_until_it_is_left() {
+        let mut state = canvas();
+        says(&mut state, json!({ "type": "roger:ready" }));
+        let chat = serde_json::from_value(json!({
+            "id": "c", "artifact_id": "d", "status": "open", "draft_content": "<p>branch</p>"
+        }))
+        .unwrap();
+        act_document(
+            &mut state,
+            DocumentAction::SelectSideChat {
+                artifact_id: "d".into(),
+                chat_id: "c".into(),
+            },
+        );
+        state.upsert_artifact_side_chat(chat);
+        let effects = sent(&mut state, None);
+        assert_eq!(posted(&effects)[0]["html"], "<p>branch</p>");
+
+        let effects = act_document(&mut state, DocumentAction::ViewBase(true));
+        assert!(posted(&effects).iter().any(|m| m["html"] == "<p>saved</p>"));
+    }
+
+    fn act_document(state: &mut AppState, action: DocumentAction) -> Vec<BackendEffect> {
+        act(state, ArtifactsAction::Document(action))
+    }
+
+    #[test]
+    fn annotating_opens_the_comments_and_a_clicked_pin_selects_its_comment() {
+        let mut state = canvas();
+        says(&mut state, json!({ "type": "roger:ready" }));
+        act(&mut state, ArtifactsAction::SetAnnotate(true));
+        assert!(state.comments_shown("d"));
+
+        let messages = says(&mut state, json!({ "type": "roger:pin-select", "pinId": "a1" }));
+        let selected = &state.features.artifacts.documents.selected_comment;
+        assert_eq!(selected.as_deref(), Some("a1"));
+        assert_eq!(messages.last().unwrap()["selectedPinId"], "a1");
     }
 
     #[test]

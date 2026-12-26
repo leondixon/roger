@@ -152,6 +152,9 @@ impl AppState {
                 );
             }
             ResultsAction::DeleteEverything { decision_id } => {
+                if !self.features.cards.results.confirming.contains(&decision_id) {
+                    return None;
+                }
                 let decision = self.decision_by_id(&decision_id)?;
                 let task_id = decision.task_id.clone();
                 let subs = self.result_subthreads(&task_id).len();
@@ -537,12 +540,18 @@ mod tests {
             })
         );
         let mut state = live();
-        let delete = act(
+        let delete_everything = || ResultsAction::DeleteEverything {
+            decision_id: "d1".into(),
+        };
+        assert!(act(&mut state, delete_everything()).is_none(), "not confirmed");
+        act(
             &mut state,
-            ResultsAction::DeleteEverything {
+            ResultsAction::ConfirmClose {
                 decision_id: "d1".into(),
+                confirming: true,
             },
         );
+        let delete = act(&mut state, delete_everything());
         assert_eq!(
             sent(delete),
             ApiCommand::Task(TaskCommand::Delete {
