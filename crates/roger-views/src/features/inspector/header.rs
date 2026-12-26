@@ -7,6 +7,7 @@ use roger_core::{
 use roger_kit::{scroll_area, scroll_axis, badge, label, menu, ButtonVariant, MenuItem, Tone};
 use roger_layout::{Align, Dim, Element, LayoutStyle, Placement};
 use roger_protocol::{OrchTask, OrchTaskStatus, StatusRefTone};
+use roger_state::AppState;
 use roger_state::logic::plan::deck_cards::TicketPrefixes;
 use roger_state::logic::threads::assignments::{
     assigned_issue_key, internal_ticket_id, is_auto_fix_task,
@@ -192,23 +193,28 @@ pub fn switcher_menu(ctx: &RenderCtx<'_>, current: &OrchTask) -> Option<Element>
     )
 }
 
+fn shows_diff_stats(state: &AppState) -> bool {
+    state.features.inspector.open_file.is_none() && state.inspector_tab == InspectorTab::Diff
+}
+
 fn tabs(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
     let tokens = ctx.tokens;
     let state = ctx.state;
     let area = scroll_area(ctx.ui, "inspector-tabs", tokens);
+    let mut style = LayoutStyle::row()
+        .grow(1.0)
+        .min_w(96.0)
+        .gap(4.0)
+        .padding(Edges::xy(0.0, 5.0))
+        .align(Align::Center)
+        .clip();
+    if !shows_diff_stats(state) {
+        style = style.w(0.0);
+    }
     let mut list = scroll_axis(area, ScrollAxis::Horizontal)
         .with_role(Role::TabList)
         .with_label("Thread views and artifacts")
-        .with_style(
-            LayoutStyle::row()
-                .w(0.0)
-                .grow(1.0)
-                .min_w(96.0)
-                .gap(4.0)
-                .padding(Edges::xy(0.0, 5.0))
-                .align(Align::Center)
-                .clip(),
-        )
+        .with_style(style)
         .arrow_navigation(true);
 
     let view = |tab: InspectorTab, test_id: &str, text: &str| {
@@ -317,6 +323,11 @@ fn actions(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
             .align(Align::Center)
             .padding(Edges::default()),
     );
+    // why: long branch and change counts give up their room before the view tabs do.
+    if shows_diff_stats(state) {
+        row.style.flex_shrink = 1000.0;
+        row.style.min_width = Dim::Px(0.0);
+    }
 
     let tab = state.features.inspector.open_file.is_none();
     let tab = tab.then_some(state.inspector_tab);
