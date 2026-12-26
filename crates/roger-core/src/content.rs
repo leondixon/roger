@@ -306,6 +306,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn plain_text_joins_spans_whatever_their_style() {
+        let style = TextStyle {
+            color: Color::WHITE,
+            ..TextStyle::default()
+        };
+        let text = RichText::new(
+            &style,
+            vec![
+                TextSpan::new("plain ", &style),
+                TextSpan {
+                    italic: true,
+                    ..TextSpan::new("slanted", &style)
+                },
+            ],
+        );
+        assert_eq!(text.plain_text(), "plain slanted");
+    }
+
+    #[test]
     fn zoom_keeps_the_anchor_still_and_respects_limits() {
         let start = Transform::new(12.0, -7.0, 1.5);
         let anchor = Point::new(200.0, 90.0);
