@@ -1,9 +1,21 @@
 pub mod client;
 pub mod demo;
+pub mod side_chat;
+pub mod stick_to_bottom;
 
 pub use client::{
     default_runtime_manifest_path, discover_runtime_manifest, reconnect_backoff_ms, BackendClient,
     WakeCallback, DEFAULT_BACKEND_URL,
+};
+pub use side_chat::{
+    archived_standalone_chats, build_side_chat_model_options, format_model_label,
+    infer_model_brand, next_standalone_chat_after_discard, open_standalone_chats,
+    resolve_side_chat_model_display, ModelBrand, SideChatModelDisplay, SideChatModelGroup,
+    SideChatModelOption,
+};
+pub use stick_to_bottom::{
+    ProgrammaticScrollMode, SavedScrollPosition, StickToBottomState, DEFAULT_PILL_THRESHOLD,
+    DEFAULT_PIN_THRESHOLD,
 };
 
 use parking_lot::RwLock;
@@ -16,9 +28,10 @@ use roger_protocol::{
     AgentStatusView, AppSettings, ApprovalDecisionReq, ApprovalRequestRecord, AutonomyMode, Chat,
     ComputeSnapshot, GitDiffResponse, LinearAssignedIssue, McpServerConfig, OrchArtifact,
     OrchDecision, OrchDecisionChatMessage, OrchDecisionOption, OrchEvent, OrchStandaloneChat,
-    OrchTask, OrchTaskMessage, OrchTaskStatus, OrchestratorSnapshot, PermissionDecisionReq,
-    PermissionRequestEvent, Project, ProjectRepoIndex, ResolveDecisionBody, ServerEvent,
-    SlackThread, StateSnapshotBundle, TaskDetailResponse, WorkerNodeView,
+    OrchStandaloneChatStatus, OrchTask, OrchTaskMessage, OrchTaskStatus, OrchestratorSnapshot,
+    PatchStandaloneChatBody, PermissionDecisionReq, PermissionRequestEvent, Project,
+    ProjectRepoIndex, ResolveDecisionBody, ServerEvent, SlackThread, StateSnapshotBundle,
+    TaskDetailResponse, WorkerNodeView,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -222,6 +235,13 @@ pub enum BackendEffect {
     },
     PatchSettings {
         patch: Value,
+    },
+    PatchStandaloneChat {
+        chat_id: String,
+        body: PatchStandaloneChatBody,
+    },
+    DiscardStandaloneChat {
+        chat_id: String,
     },
     FetchTaskDetail {
         task_id: String,
@@ -498,6 +518,14 @@ pub struct AppState {
     #[serde(default)]
     pub standalone_chats: Vec<OrchStandaloneChat>,
     #[serde(default)]
+    pub active_standalone_chat_id: Option<String>,
+    #[serde(default)]
+    pub archived_chats_popover_open: bool,
+    #[serde(default)]
+    pub side_chat_model_picker_open: bool,
+    #[serde(default)]
+    pub chat_scroll: StickToBottomState,
+    #[serde(default)]
     pub pending_permissions: Vec<PermissionRequestEvent>,
     #[serde(default)]
     pub pending_approvals: Vec<ApprovalRequestRecord>,
@@ -624,6 +652,10 @@ impl Default for AppState {
             agents: Vec::new(),
             mcp_servers: Vec::new(),
             standalone_chats: Vec::new(),
+            active_standalone_chat_id: None,
+            archived_chats_popover_open: false,
+            side_chat_model_picker_open: false,
+            chat_scroll: StickToBottomState::default(),
             pending_permissions: Vec::new(),
             pending_approvals: Vec::new(),
             settings: None,
@@ -797,6 +829,12 @@ impl AppState {
                 _ => continue,
             };
             let task = task_map.get(decision.task_id.as_str()).copied();
+            // why: stale pending plan/decision cards must not pull live or blocked threads into the deck.
+            if let Some(t) = task {
+                if t.is_blocked() || t.status.is_live() {
+                    continue;
+                }
+            }
             let ticket_number = task.map_or(0, |t| t.ticket_number);
             let title = if !decision.title.is_empty() {
                 decision.title.clone()
@@ -1040,6 +1078,132 @@ impl AppState {
             Some("Brand Kit") => "KIT",
             _ => "PFS",
         }
+    }
+
+    pub fn open_standalone_chats(&self) -> Vec<&OrchStandaloneChat> {
+        open_standalone_chats(&self.standalone_chats)
+    }
+
+    pub fn archived_standalone_chats(&self) -> Vec<&OrchStandaloneChat> {
+        archived_standalone_chats(&self.standalone_chats)
+    }
+
+    pub fn active_standalone_chat(&self) -> Option<&OrchStandaloneChat> {
+        let open = self.open_standalone_chats();
+        if open.is_empty() {
+            return None;
+        }
+        if let Some(ref active_id) = self.active_standalone_chat_id {
+            if let Some(found) = open.iter().copied().find(|c| c.id == *active_id) {
+                return Some(found);
+            }
+        }
+        open.last().copied()
+    }
+
+    pub fn upsert_standalone_chat(&mut self, chat: OrchStandaloneChat) {
+        let chat_id = chat.id.clone();
+        let next_status = chat.status;
+        if next_status == OrchStandaloneChatStatus::Discarded {
+            let next_after = if self.active_standalone_chat_id.as_deref() == Some(chat_id.as_str())
+            {
+                next_standalone_chat_after_discard(&self.standalone_chats, &chat_id)
+            } else {
+                self.active_standalone_chat_id.clone()
+            };
+            self.standalone_chats.retain(|c| c.id != chat_id);
+            self.active_standalone_chat_id = next_after;
+            return;
+        }
+
+        let next_after = if next_status != OrchStandaloneChatStatus::Open
+            && self.active_standalone_chat_id.as_deref() == Some(chat_id.as_str())
+        {
+            next_standalone_chat_after_discard(&self.standalone_chats, &chat_id)
+        } else {
+            self.active_standalone_chat_id.clone()
+        };
+
+        if let Some(existing) = self.standalone_chats.iter_mut().find(|c| c.id == chat_id) {
+            *existing = chat;
+        } else {
+            self.standalone_chats.push(chat);
+        }
+
+        if next_status != OrchStandaloneChatStatus::Open {
+            self.active_standalone_chat_id = next_after;
+        }
+    }
+
+    /// Resolves any pending decisions/plans for a task when a new follow-up turn starts,
+    /// matching Roger's `resolvePendingDecisionsForNewTurn`. Plan/results cards receive
+    /// `outcome = "revise"` so an unapproved plan is never promoted to building.
+    pub fn resolve_pending_decisions_for_new_turn(
+        &mut self,
+        task_id: &str,
+        answer: Option<&str>,
+    ) -> bool {
+        let mut changed = false;
+        for decision in &mut self.decisions {
+            if decision.task_id == task_id && decision.status == "pending" {
+                changed = true;
+                decision.status = "resolved".to_string();
+                if decision.kind == "plan" || decision.kind == "results" {
+                    decision.outcome = Some("revise".to_string());
+                }
+                if let Some(ans) = answer {
+                    let trimmed = ans.trim();
+                    if !trimmed.is_empty() {
+                        decision.answer = Some(trimmed.to_string());
+                    }
+                }
+                if decision.resolved_at.is_none() {
+                    decision.resolved_at = Some("just now".to_string());
+                }
+            }
+        }
+        if changed {
+            self.clamp_deck_selection();
+        }
+        changed
+    }
+
+    /// Returns IDs of tasks that need user attention, excluding live tasks with stale
+    /// pending plan/decision cards.
+    pub fn needs_attention_task_ids(&self) -> Vec<String> {
+        let mut ids = Vec::new();
+        let mut push_unique = |tid: String| {
+            if !ids.contains(&tid) {
+                ids.push(tid);
+            }
+        };
+        for task in &self.tasks {
+            if task.is_blocked() {
+                continue;
+            }
+            if matches!(
+                task.status,
+                OrchTaskStatus::NeedsDecision
+                    | OrchTaskStatus::NeedsApproval
+                    | OrchTaskStatus::ReadyToShip
+            ) || (task.status == OrchTaskStatus::Completed
+                && task.merged_at.is_none()
+                && task.acknowledged_at.is_none())
+            {
+                push_unique(task.id.clone());
+            }
+        }
+        for decision in &self.decisions {
+            if decision.status != "pending" {
+                continue;
+            }
+            let task = self.task_by_id(&decision.task_id);
+            if task.is_some_and(|t| t.is_blocked() || t.status.is_live()) {
+                continue;
+            }
+            push_unique(decision.task_id.clone());
+        }
+        ids
     }
 
     pub fn decision_by_id(&self, decision_id: &str) -> Option<&OrchDecision> {
@@ -2076,16 +2240,42 @@ impl AppState {
             }
             UiAction::ToggleDecisionDiscuss => {
                 self.decision_discuss_open = !self.decision_discuss_open;
+                self.archived_chats_popover_open = false;
+                self.side_chat_model_picker_open = false;
                 if !self.decision_discuss_open && self.active_input == TextInputTarget::Discuss {
                     self.active_input = TextInputTarget::Launcher;
-                } else if self.decision_discuss_open && self.connection.is_live() {
-                    if let Some(did) = self.selected_deck_card().and_then(|c| c.decision_id) {
-                        return Some(BackendEffect::FetchDecisionChat { decision_id: did });
+                } else if self.decision_discuss_open {
+                    let scope = self
+                        .active_standalone_chat()
+                        .map(|c| format!("sc:{}", c.id))
+                        .or_else(|| {
+                            self.selected_deck_card()
+                                .and_then(|c| c.decision_id.map(|d| format!("dchat:{d}")))
+                        })
+                        .unwrap_or_else(|| "discuss:default".to_string());
+                    self.chat_scroll.restore_or_pin(
+                        &scope,
+                        self.chat_scroll.scroll_height.max(600.0),
+                        self.chat_scroll.client_height.max(360.0),
+                    );
+                    if self.connection.is_live() {
+                        if let Some(did) = self.selected_deck_card().and_then(|c| c.decision_id) {
+                            return Some(BackendEffect::FetchDecisionChat { decision_id: did });
+                        }
                     }
                 }
                 None
             }
             UiAction::AskDiscussPrompt(prompt) => {
+                let user_msg_id = format!("u_{}", self.state_rev);
+                let scope = self
+                    .active_standalone_chat()
+                    .map(|c| format!("sc:{}", c.id))
+                    .or_else(|| {
+                        self.selected_deck_card()
+                            .and_then(|c| c.decision_id.map(|d| format!("dchat:{d}")))
+                    })
+                    .unwrap_or_else(|| "discuss:default".to_string());
                 if self.connection.is_live() {
                     if self.block_if_read_only("sending decision discuss message") {
                         return None;
@@ -2094,13 +2284,20 @@ impl AppState {
                         self.discuss_messages.push(("user".to_string(), prompt.clone()));
                         self.decision_chats.entry(did.clone()).or_default().push(
                             OrchDecisionChatMessage {
-                                id: format!("local_{}", self.state_rev),
+                                id: user_msg_id.clone(),
                                 decision_id: did.clone(),
                                 question_id: String::new(),
                                 role: "user".to_string(),
                                 content: prompt.clone(),
                                 created_at: "just now".to_string(),
                             },
+                        );
+                        let next_h = (self.discuss_messages.len() as f32 * 84.0).max(360.0);
+                        self.chat_scroll.on_transcript_updated(
+                            &scope,
+                            Some(&user_msg_id),
+                            next_h,
+                            self.chat_scroll.client_height.max(320.0),
                         );
                         return Some(BackendEffect::SendDecisionChat {
                             decision_id: did,
@@ -2118,6 +2315,13 @@ impl AppState {
                 self.discuss_messages.push(("user".to_string(), prompt));
                 self.discuss_messages
                     .push(("assistant".to_string(), answer.to_string()));
+                let next_h = (self.discuss_messages.len() as f32 * 84.0).max(360.0);
+                self.chat_scroll.on_transcript_updated(
+                    &scope,
+                    Some(&user_msg_id),
+                    next_h,
+                    self.chat_scroll.client_height.max(320.0),
+                );
                 None
             }
             UiAction::TogglePerfPopover => {
@@ -2389,6 +2593,10 @@ impl AppState {
                     self.repos_popover_open = false;
                 } else if self.repo_popover_open {
                     self.repo_popover_open = false;
+                } else if self.side_chat_model_picker_open {
+                    self.side_chat_model_picker_open = false;
+                } else if self.archived_chats_popover_open {
+                    self.archived_chats_popover_open = false;
                 } else if self.decision_discuss_open {
                     self.decision_discuss_open = false;
                     self.active_input = TextInputTarget::Launcher;
@@ -2494,6 +2702,142 @@ impl AppState {
                     }
                 }
                 Some(BackendEffect::AcceptTask { task_id })
+            }
+            UiAction::ArchiveStandaloneChat(chat_id) => {
+                if self.block_if_read_only("archiving chat") {
+                    return None;
+                }
+                self.side_chat_model_picker_open = false;
+                let next_after =
+                    if self.active_standalone_chat_id.as_deref() == Some(chat_id.as_str()) {
+                        next_standalone_chat_after_discard(&self.standalone_chats, &chat_id)
+                    } else {
+                        self.active_standalone_chat_id.clone()
+                    };
+                if let Some(chat) = self.standalone_chats.iter_mut().find(|c| c.id == chat_id) {
+                    chat.status = OrchStandaloneChatStatus::Archived;
+                    chat.updated_at = "just now".to_string();
+                }
+                self.active_standalone_chat_id = next_after;
+                self.status_toast = Some("Chat archived".to_string());
+                if self.connection.is_live() {
+                    return Some(BackendEffect::PatchStandaloneChat {
+                        chat_id,
+                        body: PatchStandaloneChatBody {
+                            status: Some(OrchStandaloneChatStatus::Archived),
+                            ..PatchStandaloneChatBody::default()
+                        },
+                    });
+                }
+                None
+            }
+            UiAction::RestoreStandaloneChat(chat_id) => {
+                if self.block_if_read_only("restoring chat") {
+                    return None;
+                }
+                if let Some(chat) = self.standalone_chats.iter_mut().find(|c| c.id == chat_id) {
+                    chat.status = OrchStandaloneChatStatus::Open;
+                    chat.updated_at = "just now".to_string();
+                }
+                self.active_standalone_chat_id = Some(chat_id.clone());
+                self.archived_chats_popover_open = false;
+                self.status_toast = Some("Chat restored".to_string());
+                if self.connection.is_live() {
+                    return Some(BackendEffect::PatchStandaloneChat {
+                        chat_id,
+                        body: PatchStandaloneChatBody {
+                            status: Some(OrchStandaloneChatStatus::Open),
+                            ..PatchStandaloneChatBody::default()
+                        },
+                    });
+                }
+                None
+            }
+            UiAction::DiscardStandaloneChat(chat_id) => {
+                if self.block_if_read_only("discarding chat") {
+                    return None;
+                }
+                self.side_chat_model_picker_open = false;
+                let next_after =
+                    if self.active_standalone_chat_id.as_deref() == Some(chat_id.as_str()) {
+                        next_standalone_chat_after_discard(&self.standalone_chats, &chat_id)
+                    } else {
+                        self.active_standalone_chat_id.clone()
+                    };
+                self.standalone_chats.retain(|c| c.id != chat_id);
+                self.active_standalone_chat_id = next_after;
+                if self.archived_standalone_chats().is_empty() {
+                    self.archived_chats_popover_open = false;
+                }
+                self.status_toast = Some("Chat closed".to_string());
+                if self.connection.is_live() {
+                    return Some(BackendEffect::DiscardStandaloneChat { chat_id });
+                }
+                None
+            }
+            UiAction::SelectStandaloneChat(chat_id) => {
+                if self
+                    .standalone_chats
+                    .iter()
+                    .any(|c| c.id == chat_id && c.status == OrchStandaloneChatStatus::Open)
+                {
+                    self.active_standalone_chat_id = Some(chat_id.clone());
+                    self.side_chat_model_picker_open = false;
+                    self.archived_chats_popover_open = false;
+                    self.chat_scroll.restore_or_pin(
+                        &format!("sc:{chat_id}"),
+                        self.chat_scroll.scroll_height.max(600.0),
+                        self.chat_scroll.client_height.max(360.0),
+                    );
+                }
+                None
+            }
+            UiAction::ToggleArchivedChatsPopover => {
+                self.archived_chats_popover_open = !self.archived_chats_popover_open;
+                if self.archived_chats_popover_open {
+                    self.side_chat_model_picker_open = false;
+                }
+                None
+            }
+            UiAction::ToggleSideChatModelPicker => {
+                self.side_chat_model_picker_open = !self.side_chat_model_picker_open;
+                if self.side_chat_model_picker_open {
+                    self.archived_chats_popover_open = false;
+                }
+                None
+            }
+            UiAction::SetStandaloneChatModel {
+                chat_id,
+                model_override,
+            } => {
+                if self.block_if_read_only("changing chat model") {
+                    return None;
+                }
+                let normalized = model_override
+                    .map(|m| m.trim().to_string())
+                    .filter(|m| !m.is_empty());
+                if let Some(chat) = self.standalone_chats.iter_mut().find(|c| c.id == chat_id) {
+                    chat.model_override = normalized.clone();
+                }
+                self.side_chat_model_picker_open = false;
+                if self.connection.is_live() {
+                    return Some(BackendEffect::PatchStandaloneChat {
+                        chat_id,
+                        body: PatchStandaloneChatBody {
+                            model_override: Some(normalized),
+                            ..PatchStandaloneChatBody::default()
+                        },
+                    });
+                }
+                None
+            }
+            UiAction::ScrollChat { delta_y } => {
+                self.chat_scroll.on_wheel(delta_y as f32);
+                None
+            }
+            UiAction::JumpChatToBottom => {
+                self.chat_scroll.pin(true);
+                None
             }
             UiAction::Custom(message) => {
                 self.status_toast = Some(message);
@@ -2652,7 +2996,29 @@ impl AppState {
         self.artifacts = snapshot.artifacts;
         self.pending_permissions = snapshot.pending_permissions;
         self.pending_approvals = snapshot.pending_approvals;
-        self.standalone_chats = snapshot.standalone_chats;
+        let mut merged_chats = Vec::new();
+        for chat in snapshot.standalone_chats {
+            if chat.status != OrchStandaloneChatStatus::Discarded {
+                if let Some(existing) = merged_chats.iter_mut().find(|c: &&mut OrchStandaloneChat| c.id == chat.id) {
+                    *existing = chat;
+                } else {
+                    merged_chats.push(chat);
+                }
+            }
+        }
+        self.standalone_chats = merged_chats;
+        let open_ids: Vec<String> = self
+            .open_standalone_chats()
+            .into_iter()
+            .map(|c| c.id.clone())
+            .collect();
+        if let Some(ref active_id) = self.active_standalone_chat_id {
+            if !open_ids.contains(active_id) {
+                self.active_standalone_chat_id = open_ids.last().cloned();
+            }
+        } else {
+            self.active_standalone_chat_id = open_ids.last().cloned();
+        }
 
         self.live_activity.clear();
         if let Value::Object(map) = snapshot.live_task_activity {
@@ -2968,15 +3334,7 @@ impl AppState {
                 }
             }
             OrchEvent::StandaloneChatUpdated { chat } => {
-                if let Some(existing) = self
-                    .standalone_chats
-                    .iter_mut()
-                    .find(|c| c.id == chat.id)
-                {
-                    *existing = chat;
-                } else {
-                    self.standalone_chats.push(chat);
-                }
+                self.upsert_standalone_chat(chat);
             }
             OrchEvent::WakeupStatus { text } => {
                 if !text.is_empty() {
@@ -3769,5 +4127,130 @@ mod tests {
 
         let ro_client = BackendClient::new(DEFAULT_BACKEND_URL, None).with_read_only(true);
         assert!(ro_client.is_read_only());
+    }
+
+    #[test]
+    fn split_brain_running_task_stays_out_of_deck_cards_and_attention() {
+        let mut state = AppState::empty_live(DEFAULT_BACKEND_URL, false);
+        state.tasks = vec![
+            OrchTask {
+                id: "otask_split_plan".to_string(),
+                ticket_number: 21,
+                title: "Split-brain plan".to_string(),
+                status: OrchTaskStatus::Running,
+                ..OrchTask::default()
+            },
+            OrchTask {
+                id: "otask_split_dec".to_string(),
+                ticket_number: 22,
+                title: "Split-brain decision".to_string(),
+                status: OrchTaskStatus::Testing,
+                ..OrchTask::default()
+            },
+            OrchTask {
+                id: "otask_real_plan".to_string(),
+                ticket_number: 23,
+                title: "Real waiting plan".to_string(),
+                status: OrchTaskStatus::NeedsDecision,
+                ..OrchTask::default()
+            },
+        ];
+        state.decisions = vec![
+            OrchDecision {
+                id: "d_stale_plan".to_string(),
+                task_id: "otask_split_plan".to_string(),
+                kind: "plan".to_string(),
+                status: "pending".to_string(),
+                ..OrchDecision::default()
+            },
+            OrchDecision {
+                id: "d_stale_dec".to_string(),
+                task_id: "otask_split_dec".to_string(),
+                kind: "decision".to_string(),
+                status: "pending".to_string(),
+                ..OrchDecision::default()
+            },
+            OrchDecision {
+                id: "d_real_plan".to_string(),
+                task_id: "otask_real_plan".to_string(),
+                kind: "plan".to_string(),
+                status: "pending".to_string(),
+                ..OrchDecision::default()
+            },
+        ];
+
+        let card_task_ids: Vec<String> = state.deck_cards().into_iter().map(|c| c.task_id).collect();
+        assert_eq!(card_task_ids, vec!["otask_real_plan"]);
+        assert_eq!(state.needs_attention_task_ids(), vec!["otask_real_plan"]);
+
+        // New follow-up turn supersedes pending plan with outcome="revise".
+        assert!(state.resolve_pending_decisions_for_new_turn(
+            "otask_real_plan",
+            Some("Adjust step 2")
+        ));
+        let resolved = state.decision_by_id("d_real_plan").unwrap();
+        assert_eq!(resolved.status, "resolved");
+        assert_eq!(resolved.outcome.as_deref(), Some("revise"));
+        assert_eq!(resolved.answer.as_deref(), Some("Adjust step 2"));
+        assert!(state.deck_cards().is_empty());
+    }
+
+    #[test]
+    fn standalone_chat_archive_restore_discard_and_read_only_guard() {
+        let mut state = AppState::empty_live(DEFAULT_BACKEND_URL, false);
+        state.connection = ConnectionStatus::Connected;
+        state.standalone_chats = vec![
+            OrchStandaloneChat {
+                id: "sc_1".to_string(),
+                title: "First".to_string(),
+                status: OrchStandaloneChatStatus::Open,
+                position: 0,
+                ..OrchStandaloneChat::default()
+            },
+            OrchStandaloneChat {
+                id: "sc_2".to_string(),
+                title: "Second".to_string(),
+                status: OrchStandaloneChatStatus::Open,
+                position: 1,
+                ..OrchStandaloneChat::default()
+            },
+        ];
+        state.active_standalone_chat_id = Some("sc_2".to_string());
+
+        let eff = state.apply_action(UiAction::ArchiveStandaloneChat("sc_2".to_string()));
+        assert!(matches!(eff, Some(BackendEffect::PatchStandaloneChat { .. })));
+        assert_eq!(state.active_standalone_chat_id.as_deref(), Some("sc_1"));
+        assert_eq!(state.open_standalone_chats().len(), 1);
+        assert_eq!(state.archived_standalone_chats().len(), 1);
+
+        let eff_restore = state.apply_action(UiAction::RestoreStandaloneChat("sc_2".to_string()));
+        assert!(matches!(eff_restore, Some(BackendEffect::PatchStandaloneChat { .. })));
+        assert_eq!(state.active_standalone_chat_id.as_deref(), Some("sc_2"));
+        assert_eq!(state.open_standalone_chats().len(), 2);
+        assert!(state.archived_standalone_chats().is_empty());
+
+        let eff_model = state.apply_action(UiAction::SetStandaloneChatModel {
+            chat_id: "sc_2".to_string(),
+            model_override: Some("claude::sonnet-high".to_string()),
+        });
+        assert!(matches!(eff_model, Some(BackendEffect::PatchStandaloneChat { .. })));
+        assert_eq!(
+            state
+                .active_standalone_chat()
+                .and_then(|c| c.model_override.as_deref()),
+            Some("claude::sonnet-high")
+        );
+
+        let eff_discard = state.apply_action(UiAction::DiscardStandaloneChat("sc_2".to_string()));
+        assert!(matches!(eff_discard, Some(BackendEffect::DiscardStandaloneChat { .. })));
+        assert_eq!(state.standalone_chats.len(), 1);
+        assert_eq!(state.active_standalone_chat_id.as_deref(), Some("sc_1"));
+
+        // Read-only mode blocks mutations on standalone chats.
+        state.read_only = true;
+        assert!(state
+            .apply_action(UiAction::ArchiveStandaloneChat("sc_1".to_string()))
+            .is_none());
+        assert_eq!(state.open_standalone_chats().len(), 1);
     }
 }

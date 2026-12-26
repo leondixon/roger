@@ -7,7 +7,9 @@ use roger_kit::{
     autonomy_toggle, divider, hstack, label, paragraph, send_button, spacer, switch_sm,
 };
 use roger_layout::{AbsoluteInset, Align, Dim, Element, Justify, LayoutStyle};
-use roger_state::AppState;
+use roger_state::{
+    build_side_chat_model_options, resolve_side_chat_model_display, AppState, SideChatModelGroup,
+};
 
 fn is_hovered(hovered_test_id: Option<&str>, test_id: &str) -> bool {
     hovered_test_id == Some(test_id)
@@ -1820,7 +1822,36 @@ pub fn build_decision_discuss_pane(
             tokens.text_muted,
         ));
 
-    let sub_bar = Element::row(Role::Region)
+    let active_chat = state.active_standalone_chat();
+    let archived_chats = state.archived_standalone_chats();
+    let active_chat_id = active_chat.map(|c| c.id.clone()).unwrap_or_default();
+    let model_override = active_chat
+        .and_then(|c| c.model_override.as_deref())
+        .unwrap_or("")
+        .to_string();
+    let fast_model_label = state
+        .settings
+        .as_ref()
+        .map(|s| s.orchestration_sub_model.trim())
+        .filter(|s| !s.is_empty())
+        .map(roger_state::format_model_label)
+        .unwrap_or_default();
+    let has_fast_model = !fast_model_label.is_empty();
+    let model_options = build_side_chat_model_options(
+        &state.agents,
+        model,
+        &fast_model_label,
+        has_fast_model,
+        &model_override,
+    );
+    let model_display = resolve_side_chat_model_display(
+        &model_override,
+        &model_options,
+        model,
+        &fast_model_label,
+    );
+
+    let mut sub_bar = Element::row(Role::Region)
         .with_style(
             LayoutStyle::row()
                 .w_full()
@@ -1837,7 +1868,65 @@ pub fn build_decision_discuss_pane(
             FontWeight::SemiBold,
             tokens.text_strong,
         ))
-        .child(scope_pill);
+        .child(scope_pill)
+        .child(spacer());
+
+    if !archived_chats.is_empty() {
+        let arch_hovered = is_hovered(hovered_test_id, "side-chat-archived-btn");
+        let arch_btn = Element::row(Role::Button)
+            .with_test_id("side-chat-archived-btn")
+            .with_label(format!("Archived chats ({})", archived_chats.len()))
+            .with_style(
+                LayoutStyle::row()
+                    .h(24.0)
+                    .px(7.0)
+                    .gap(4.0)
+                    .align(Align::Center)
+                    .justify(Justify::Center)
+                    .shrink(0.0),
+            )
+            .with_background(if state.archived_chats_popover_open || arch_hovered {
+                tokens.bg_surface_hover
+            } else {
+                Color::TRANSPARENT
+            })
+            .with_border(Border::new(
+                1.0,
+                if state.archived_chats_popover_open || arch_hovered {
+                    tokens.border_medium
+                } else {
+                    tokens.border_subtle
+                },
+            ))
+            .with_radius(6.0)
+            .with_action(UiAction::ToggleArchivedChatsPopover)
+            .with_focusable(true)
+            .with_cursor(CursorKind::Pointer)
+            .child(Element::icon(IconKind::Layers, tokens.text_muted, 11.0))
+            .child(label(
+                format!("Archived ({})", archived_chats.len()),
+                10.5,
+                FontWeight::Medium,
+                if state.archived_chats_popover_open || arch_hovered {
+                    tokens.text_strong
+                } else {
+                    tokens.text_muted
+                },
+            ));
+        sub_bar = sub_bar.child(arch_btn);
+    }
+
+    if !active_chat_id.is_empty() {
+        sub_bar = sub_bar.child(icon_btn(
+            "side-chat-archive-btn",
+            "Archive chat",
+            IconKind::Layers,
+            12.0,
+            UiAction::ArchiveStandaloneChat(active_chat_id.clone()),
+            hovered_test_id,
+            tokens,
+        ));
+    }
 
     let show_opts_hovered = is_hovered(hovered_test_id, "discuss-show-options");
     let mut show_options_btn = Element::row(Role::Button)
@@ -2200,17 +2289,122 @@ pub fn build_decision_discuss_pane(
             .with_disabled(!can_send),
         );
 
-    let composer_wrap = Element::row(Role::Region)
+    let picker_hovered = is_hovered(hovered_test_id, "side-chat-model-trigger");
+    let mut model_trigger = Element::row(Role::Button)
+        .with_test_id("side-chat-model-trigger")
+        .with_label(model_display.title.clone())
+        .with_style(
+            LayoutStyle::row()
+                .h(24.0)
+                .px(7.0)
+                .gap(6.0)
+                .align(Align::Center)
+                .shrink(0.0),
+        )
+        .with_background(if state.side_chat_model_picker_open || picker_hovered {
+            tokens.bg_surface_hover
+        } else {
+            Color::TRANSPARENT
+        })
+        .with_radius(6.0)
+        .with_action(UiAction::ToggleSideChatModelPicker)
+        .with_focusable(true)
+        .with_cursor(CursorKind::Pointer)
+        .child(label(
+            model_display.label.clone(),
+            11.0,
+            FontWeight::Medium,
+            if state.side_chat_model_picker_open || picker_hovered {
+                tokens.text_strong
+            } else {
+                tokens.text_secondary
+            },
+        ));
+    if let Some(ref tag) = model_display.tag {
+        model_trigger = model_trigger.child(label(
+            tag.clone(),
+            10.0,
+            FontWeight::Regular,
+            tokens.text_muted,
+        ));
+    }
+    model_trigger = model_trigger.child(Element::icon(
+        IconKind::ChevronDown,
+        tokens.text_muted,
+        11.0,
+    ));
+
+    let composer_meta = Element::row(Role::Region)
+        .with_test_id("side-chat-composer-meta")
         .with_style(
             LayoutStyle::row()
                 .w_full()
-                .padding(Edges::new(12.0, 22.0, 14.0, 22.0))
+                .align(Align::Center)
+                .justify(Justify::SpaceBetween)
+                .gap(8.0)
+                .shrink(0.0),
+        )
+        .child(model_trigger);
+
+    let mut composer_wrap = Element::column(Role::Region)
+        .with_style(
+            LayoutStyle::column()
+                .w_full()
+                .padding(Edges::new(10.0, 22.0, 10.0, 22.0))
+                .gap(6.0)
                 .shrink(0.0),
         )
         .with_background(tokens.bg_chat)
-        .child(composer_box);
+        .child(composer_box)
+        .child(composer_meta);
 
-    Element::column(Role::Region)
+    if state.chat_scroll.show_jump_pill {
+        let jump_hovered = is_hovered(hovered_test_id, "chat-jump-to-bottom");
+        let jump_pill = Element::row(Role::Button)
+            .with_test_id("chat-jump-to-bottom")
+            .with_label("Jump to latest")
+            .with_style(
+                LayoutStyle::row()
+                    .h(24.0)
+                    .px(10.0)
+                    .gap(5.0)
+                    .align(Align::Center)
+                    .justify(Justify::Center)
+                    .shrink(0.0),
+            )
+            .with_background(if jump_hovered {
+                tokens.bg_surface_hover
+            } else {
+                tokens.bg_elevated
+            })
+            .with_border(Border::new(1.0, tokens.border_medium))
+            .with_radius(999.0)
+            .with_action(UiAction::JumpChatToBottom)
+            .with_focusable(true)
+            .with_cursor(CursorKind::Pointer)
+            .child(Element::icon(IconKind::ChevronDown, tokens.text_primary, 11.0))
+            .child(label(
+                "Jump to latest",
+                10.5,
+                FontWeight::Medium,
+                tokens.text_primary,
+            ));
+        composer_wrap = Element::column(Role::Region)
+            .with_style(LayoutStyle::column().w_full().shrink(0.0))
+            .child(
+                Element::row(Role::Region)
+                    .with_style(
+                        LayoutStyle::row()
+                            .w_full()
+                            .justify(Justify::Center)
+                            .padding(Edges::new(4.0, 0.0, 4.0, 0.0)),
+                    )
+                    .child(jump_pill),
+            )
+            .child(composer_wrap);
+    }
+
+    let mut pane = Element::column(Role::Region)
         .with_test_id("decision-discuss-pane")
         .with_label("Discuss Decision")
         .with_style(LayoutStyle::column().w_full().shrink(1.0).min_h(0.0))
@@ -2222,7 +2416,202 @@ pub fn build_decision_discuss_pane(
         .child(divider(tokens))
         .child(body)
         .child(divider(tokens))
-        .child(composer_wrap)
+        .child(composer_wrap);
+
+    if state.archived_chats_popover_open && !archived_chats.is_empty() {
+        let mut pop = Element::column(Role::Dialog)
+            .with_test_id("archived-chats-popover")
+            .with_label("Archived chats")
+            .with_style(
+                LayoutStyle::column()
+                    .pos_absolute(AbsoluteInset::tr(96.0, 22.0))
+                    .w(280.0)
+                    .padding(Edges::all(6.0))
+                    .gap(4.0)
+                    .clip(),
+            )
+            .with_background(tokens.bg_elevated)
+            .with_border(Border::new(1.0, tokens.border_medium))
+            .with_radius(10.0)
+            .with_shadow(pop_shadow(tokens))
+            .child(
+                Element::row(Role::Region)
+                    .with_style(LayoutStyle::row().w_full().padding(Edges::xy(8.0, 4.0)))
+                    .child(label(
+                        "ARCHIVED CHATS",
+                        10.0,
+                        FontWeight::SemiBold,
+                        tokens.text_muted,
+                    )),
+            );
+        for chat in &archived_chats {
+            let title_text = if chat.title.is_empty() {
+                "Untitled chat"
+            } else {
+                chat.title.as_str()
+            };
+            let msg_count = chat.messages.len();
+            let sub = if msg_count == 1 {
+                "1 message".to_string()
+            } else {
+                format!("{msg_count} messages")
+            };
+            let row = Element::row(Role::Region)
+                .with_test_id(format!("archived-chat-row-{}", chat.id))
+                .with_style(
+                    LayoutStyle::row()
+                        .w_full()
+                        .padding(Edges::xy(8.0, 6.0))
+                        .gap(8.0)
+                        .align(Align::Center)
+                        .justify(Justify::SpaceBetween),
+                )
+                .with_radius(6.0)
+                .child(
+                    Element::column(Role::Region)
+                        .with_style(LayoutStyle::column().grow(1.0).min_w(0.0).gap(2.0))
+                        .child(label(
+                            title_text,
+                            11.5,
+                            FontWeight::Medium,
+                            tokens.text_primary,
+                        ))
+                        .child(label(sub, 10.0, FontWeight::Regular, tokens.text_muted)),
+                )
+                .child(
+                    hstack(2.0)
+                        .child(icon_btn(
+                            &format!("archived-restore-{}", chat.id),
+                            &format!("Restore {title_text}"),
+                            IconKind::RotateCcw,
+                            11.0,
+                            UiAction::RestoreStandaloneChat(chat.id.clone()),
+                            hovered_test_id,
+                            tokens,
+                        ))
+                        .child(icon_btn(
+                            &format!("archived-delete-{}", chat.id),
+                            &format!("Delete {title_text}"),
+                            IconKind::X,
+                            11.0,
+                            UiAction::DiscardStandaloneChat(chat.id.clone()),
+                            hovered_test_id,
+                            tokens,
+                        )),
+                );
+            pop = pop.child(row);
+        }
+        pane = pane.child(pop);
+    }
+
+    if state.side_chat_model_picker_open {
+        let mut menu = Element::column(Role::Dialog)
+            .with_test_id("side-chat-model-popover")
+            .with_label("Choose model")
+            .with_style(
+                LayoutStyle::column()
+                    .pos_absolute(AbsoluteInset::bl(44.0, 22.0))
+                    .w(280.0)
+                    .padding(Edges::all(6.0))
+                    .gap(2.0)
+                    .clip(),
+            )
+            .with_background(tokens.bg_elevated)
+            .with_border(Border::new(1.0, tokens.border_medium))
+            .with_radius(10.0)
+            .with_shadow(pop_shadow(tokens));
+
+        let mut first_group = true;
+        for group_key in SideChatModelGroup::ORDER {
+            let group_items: Vec<_> = model_options
+                .iter()
+                .filter(|o| o.group == group_key)
+                .collect();
+            if group_items.is_empty() {
+                continue;
+            }
+            if !first_group {
+                menu = menu.child(divider(tokens));
+            }
+            first_group = false;
+            if group_key != SideChatModelGroup::Presets {
+                menu = menu.child(
+                    Element::row(Role::Region)
+                        .with_style(LayoutStyle::row().w_full().padding(Edges::xy(8.0, 3.0)))
+                        .child(label(
+                            group_key.label().to_ascii_uppercase(),
+                            9.5,
+                            FontWeight::SemiBold,
+                            tokens.text_muted,
+                        )),
+                );
+            }
+            for opt in group_items {
+                let selected = opt.value.eq_ignore_ascii_case(model_override.trim());
+                let opt_id = if opt.value.is_empty() {
+                    "side-chat-model-opt-default".to_string()
+                } else {
+                    format!("side-chat-model-opt-{}", opt.value)
+                };
+                let hovered = is_hovered(hovered_test_id, &opt_id);
+                let next_val = (!opt.value.is_empty()).then(|| opt.value.clone());
+                let mut text_col = Element::column(Role::Region)
+                    .with_style(LayoutStyle::column().grow(1.0).min_w(0.0).gap(1.0))
+                    .child(label(
+                        opt.label.clone(),
+                        11.5,
+                        if selected {
+                            FontWeight::SemiBold
+                        } else {
+                            FontWeight::Regular
+                        },
+                        if hovered || selected {
+                            tokens.text_strong
+                        } else {
+                            tokens.text_primary
+                        },
+                    ));
+                if let Some(ref sub) = opt.subtitle {
+                    text_col = text_col.child(label(
+                        sub.clone(),
+                        10.0,
+                        FontWeight::Regular,
+                        tokens.text_muted,
+                    ));
+                }
+                let mut item = Element::row(Role::Button)
+                    .with_test_id(opt_id)
+                    .with_label(opt.label.clone())
+                    .with_selected(selected)
+                    .with_style(
+                        LayoutStyle::row()
+                            .w_full()
+                            .padding(Edges::xy(8.0, 6.0))
+                            .gap(8.0)
+                            .align(Align::Center)
+                            .justify(Justify::SpaceBetween),
+                    )
+                    .with_radius(6.0)
+                    .with_action(UiAction::SetStandaloneChatModel {
+                        chat_id: active_chat_id.clone(),
+                        model_override: next_val,
+                    })
+                    .with_focusable(true)
+                    .with_cursor(CursorKind::Pointer)
+                    .child(text_col);
+                if hovered {
+                    item = item.with_background(tokens.bg_surface_hover);
+                }
+                if selected {
+                    item = item.child(Element::icon(IconKind::Check, tokens.accent_color, 12.0));
+                }
+                menu = menu.child(item);
+            }
+        }
+        pane = pane.child(menu);
+    }
+
+    pane
 }
 
 #[allow(clippy::too_many_arguments)]

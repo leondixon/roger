@@ -5,11 +5,12 @@ use reqwest::header::{HeaderMap, HeaderValue, AUTHORIZATION};
 use roger_protocol::{
     AgentStatusView, AppSettings, ApprovalDecisionReq, AutonomyMode, ComputeSnapshot,
     GitDiffResponse, HealthResponse, LinearAssignedIssue, LinearAssignedIssuesResponse,
-    McpServerConfig, OrchDecision, OrchDecisionChatMessage, OrchTask, OrchestratorSnapshot,
-    PermissionDecisionReq, Project, ProjectRepoIndex, ResolveDecisionBody,
-    RuntimeDiscoveryManifest, SendDecisionChatBody, SendMessageBody, ServerEvent,
-    SetTaskAutonomyBody, SlackThread, StateSnapshotBundle, TaskDetailResponse, UnblockTaskBody,
-    WorkerNodeView, WorkersResponse, SNAPSHOT_BUNDLE_SCHEMA_VERSION,
+    McpServerConfig, OrchDecision, OrchDecisionChatMessage, OrchStandaloneChat, OrchTask,
+    OrchestratorSnapshot, PatchStandaloneChatBody, PermissionDecisionReq, Project,
+    ProjectRepoIndex, ResolveDecisionBody, RuntimeDiscoveryManifest, SendDecisionChatBody,
+    SendMessageBody, ServerEvent, SetTaskAutonomyBody, SlackThread, StandaloneChatResponse,
+    StateSnapshotBundle, TaskDetailResponse, UnblockTaskBody, WorkerNodeView, WorkersResponse,
+    SNAPSHOT_BUNDLE_SCHEMA_VERSION,
 };
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -601,6 +602,53 @@ impl BackendClient {
         resp.json::<AppSettings>()
             .await
             .context("decoding patched settings")
+    }
+
+    pub async fn patch_standalone_chat(
+        &self,
+        chat_id: &str,
+        body: &PatchStandaloneChatBody,
+    ) -> Result<OrchStandaloneChat> {
+        self.ensure_writable("patch_standalone_chat")?;
+        let url = self.endpoint(&format!("/api/orchestrator/side-chats/{chat_id}"));
+        let resp = self
+            .http
+            .patch(&url)
+            .json(body)
+            .send()
+            .await
+            .with_context(|| format!("PATCH {url}"))?;
+        let status = resp.status();
+        if !status.is_success() {
+            let text = resp.text().await.unwrap_or_default();
+            return Err(anyhow!("patch standalone chat failed ({status}): {text}"));
+        }
+        let parsed = resp
+            .json::<StandaloneChatResponse>()
+            .await
+            .context("decoding patched standalone chat")?;
+        Ok(parsed.side_chat)
+    }
+
+    pub async fn discard_standalone_chat(&self, chat_id: &str) -> Result<OrchStandaloneChat> {
+        self.ensure_writable("discard_standalone_chat")?;
+        let url = self.endpoint(&format!("/api/orchestrator/side-chats/{chat_id}/discard"));
+        let resp = self
+            .http
+            .post(&url)
+            .send()
+            .await
+            .with_context(|| format!("POST {url}"))?;
+        let status = resp.status();
+        if !status.is_success() {
+            let text = resp.text().await.unwrap_or_default();
+            return Err(anyhow!("discard standalone chat failed ({status}): {text}"));
+        }
+        let parsed = resp
+            .json::<StandaloneChatResponse>()
+            .await
+            .context("decoding discarded standalone chat")?;
+        Ok(parsed.side_chat)
     }
 
     pub fn spawn_ws_stream(

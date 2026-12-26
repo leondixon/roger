@@ -43,6 +43,12 @@ impl OrchTaskStatus {
         )
     }
 
+    /// Matches Roger's `isLiveTaskStatus`: actively executing statuses where stale
+    /// pending plan/decision cards must not pull the thread out of Working.
+    pub fn is_live(self) -> bool {
+        matches!(self, Self::Running | Self::Testing | Self::Shipping)
+    }
+
     pub fn needs_attention(self) -> bool {
         matches!(
             self,
@@ -180,6 +186,13 @@ pub struct OrchTask {
     pub updated_at: String,
 }
 
+impl OrchTask {
+    /// True when the task has at least one unresolved blocker.
+    pub fn is_blocked(&self) -> bool {
+        self.blocked_by.iter().any(|b| b.resolved_at.is_none())
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct OrchTaskMessage {
     pub id: String,
@@ -274,6 +287,57 @@ pub struct OrchDecisionChatMessage {
     pub created_at: String,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum OrchStandaloneChatStatus {
+    #[default]
+    Open,
+    Archived,
+    Discarded,
+}
+
+impl OrchStandaloneChatStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Open => "open",
+            Self::Archived => "archived",
+            Self::Discarded => "discarded",
+        }
+    }
+}
+
+fn deserialize_double_option<'de, D>(deserializer: D) -> Result<Option<Option<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Some(Option::<String>::deserialize(deserializer)?))
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct PatchStandaloneChatBody {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_double_option"
+    )]
+    pub project_id: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_double_option"
+    )]
+    pub model_override: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<OrchStandaloneChatStatus>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct StandaloneChatResponse {
+    pub side_chat: OrchStandaloneChat,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct OrchStandaloneChatMessage {
     pub id: String,
@@ -303,7 +367,7 @@ pub struct OrchStandaloneChat {
     #[serde(default)]
     pub title: String,
     #[serde(default)]
-    pub status: String,
+    pub status: OrchStandaloneChatStatus,
     #[serde(default)]
     pub model_override: Option<String>,
     #[serde(default)]
@@ -1435,5 +1499,59 @@ mod tests {
         assert_eq!(dec.questions.len(), 1);
         assert!(dec.questions[0].allow_custom);
         assert!(dec.questions[0].options[0].recommended);
+    }
+
+    #[test]
+    fn standalone_chat_status_and_patch_body_round_trip() {
+        let raw = r#"{
+            "id": "sc_1",
+            "scope": "standalone",
+            "title": "Quick question",
+            "status": "archived",
+            "model_override": "claude::sonnet-high",
+            "position": 0
+        }"#;
+        let chat: OrchStandaloneChat = serde_json::from_str(raw).unwrap();
+        assert_eq!(chat.status, OrchStandaloneChatStatus::Archived);
+        assert_eq!(chat.model_override.as_deref(), Some("claude::sonnet-high"));
+
+        let clear_model = PatchStandaloneChatBody {
+            model_override: Some(None),
+            status: Some(OrchStandaloneChatStatus::Open),
+            ..PatchStandaloneChatBody::default()
+        };
+        let encoded = serde_json::to_value(&clear_model).unwrap();
+        assert_eq!(encoded.get("model_override"), Some(&Value::Null));
+        assert_eq!(encoded.get("status").and_then(Value::as_str), Some("open"));
+        assert!(encoded.get("title").is_none());
+        assert!(encoded.get("project_id").is_none());
+
+        let decoded: PatchStandaloneChatBody = serde_json::from_value(encoded).unwrap();
+        assert_eq!(decoded, clear_model);
+    }
+
+    #[test]
+    fn task_status_is_live_and_is_blocked_match_roger() {
+        assert!(OrchTaskStatus::Running.is_live());
+        assert!(OrchTaskStatus::Testing.is_live());
+        assert!(OrchTaskStatus::Shipping.is_live());
+        assert!(!OrchTaskStatus::Queued.is_live());
+        assert!(!OrchTaskStatus::NeedsDecision.is_live());
+        assert!(!OrchTaskStatus::ReadyToShip.is_live());
+
+        let mut task = OrchTask::default();
+        assert!(!task.is_blocked());
+        task.blocked_by.push(OrchTaskBlocker {
+            task_id: "b1".to_string(),
+            resolved_at: Some("2026-12-26T10:00:00Z".to_string()),
+            ..OrchTaskBlocker::default()
+        });
+        assert!(!task.is_blocked());
+        task.blocked_by.push(OrchTaskBlocker {
+            task_id: "b2".to_string(),
+            resolved_at: None,
+            ..OrchTaskBlocker::default()
+        });
+        assert!(task.is_blocked());
     }
 }

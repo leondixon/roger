@@ -126,9 +126,23 @@ fn build_titlebar(ctx: &RenderCtx<'_>) -> Element {
         ),
     };
 
+    let brand_icon = Element::row(Role::Region)
+        .with_style(
+            LayoutStyle::row()
+                .w(20.0)
+                .h(20.0)
+                .align(Align::Center)
+                .justify(Justify::Center)
+                .shrink(0.0)
+                .clip(),
+        )
+        .with_border(Border::new(1.0, tokens.border_medium))
+        .with_radius(5.0)
+        .child(Element::pixel_art(PixelSpriteKind::RogerAppIcon, 18.0));
+
     let brand = Element::row(Role::Region)
         .with_style(LayoutStyle::row().align(Align::Center).gap(7.0).shrink(0.0))
-        .child(Element::pixel_art(PixelSpriteKind::RogerAppIcon, 20.0))
+        .child(brand_icon)
         .child(label("Roger", 13.5, FontWeight::Bold, tokens.text_strong));
 
     let mode_badge = Element::row(Role::Badge)
@@ -5275,6 +5289,17 @@ enum ThreadGroup {
 }
 
 fn classify_thread_group(state: &AppState, task: &OrchTask) -> ThreadGroup {
+    // Live permission/approval gates remain in Approval; otherwise a running/testing/shipping
+    // thread stays in Working even if a stale pending plan or decision card still exists.
+    if task.status == OrchTaskStatus::NeedsApproval {
+        return ThreadGroup::Approval;
+    }
+    if task.status.is_live() {
+        return ThreadGroup::Working;
+    }
+    if task.is_blocked() {
+        return ThreadGroup::Blocked;
+    }
     let has_pending_plan = state
         .decisions
         .iter()
@@ -5284,9 +5309,6 @@ fn classify_thread_group(state: &AppState, task: &OrchTask) -> ThreadGroup {
     }
     if task.status == OrchTaskStatus::NeedsDecision {
         return ThreadGroup::Decision;
-    }
-    if task.status == OrchTaskStatus::NeedsApproval {
-        return ThreadGroup::Approval;
     }
     if task.status == OrchTaskStatus::ReadyToShip
         || (task.status == OrchTaskStatus::Completed && task.merged_at.is_none())
