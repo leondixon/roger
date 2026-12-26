@@ -58,10 +58,8 @@ pub struct SlackState {
     pub added: HashMap<String, String>,
     pub loaded: bool,
     pub watch_open: bool,
-    /// The window has room for the panel beside the launcher.
     #[serde(skip)]
     pub beside: bool,
-    /// The last reply that arrived in the open conversation, for screen readers.
     #[serde(skip)]
     pub announcement: String,
     pub watch_error: Option<String>,
