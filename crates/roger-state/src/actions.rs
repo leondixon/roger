@@ -13,7 +13,9 @@ impl AppState {
         self.store_card_inputs();
         let effect = self.apply_action_inner(action);
         self.reconcile_card_inputs();
+        self.close_offscreen_script();
         self.record_location();
+        self.sync_workspace_trust();
         self.bump_rev();
         effect
     }
@@ -237,6 +239,11 @@ impl AppState {
                 None
             }
             UiAction::SubmitComposer => {
+                // why: quick entry has no connection; the main window sends and reports back.
+                if self.view_mode == ViewMode::QuickEntry {
+                    self.begin_quick_send();
+                    return None;
+                }
                 if self.holds_back_secret() {
                     return None;
                 }
@@ -819,7 +826,9 @@ impl AppState {
                 }
                 None
             }
-            UiAction::MergeTask(task_id) => self.merge_thread(task_id),
+            UiAction::MergeTask(task_id) => {
+                self.merge_review(&task_id, MergeChoice::Default)
+            }
             UiAction::AcceptTask(task_id) => self.accept_thread(task_id),
             UiAction::ArchiveStandaloneChat(chat_id) => {
                 if self.block_if_read_only("archiving chat") {

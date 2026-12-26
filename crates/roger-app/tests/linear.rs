@@ -111,9 +111,10 @@ fn run(app: &mut TestHarness<impl ViewRenderer>, steps: Value) {
 }
 
 fn drain(app: &mut TestHarness<impl ViewRenderer>) {
+    // why: the window applies them all to the frame on screen, with none drawn in between.
+    let frame = app.render_frame().unwrap();
     for effect in app.state_mut().take_effects() {
         if let BackendEffect::Ui(command) = effect {
-            let frame = app.render_frame().unwrap();
             app.ui_mut().command(command, &frame);
         }
     }

@@ -1,5 +1,6 @@
 use crate::approvals::{ApprovalRule, ApprovalScope};
 use crate::client::DEFAULT_BACKEND_URL;
+use crate::features::FeatureState;
 use crate::prefs::UiPrefs;
 use crate::{AppState, ConnectionStatus};
 use roger_core::{AccentName, CanvasMode, CanvasStyle, TaskFilter, ThemeMode, ViewMode};
@@ -7,7 +8,8 @@ use roger_protocol::{
     LinearAssignedIssue, LinearIssueProject, LinearIssueRef, LinearIssueState,
     AutonomyMode, Chat, OrchArtifact, OrchDecision, OrchDecisionOption, OrchDecisionQuestion,
     OrchSuggestedAction, OrchTask, OrchTaskBlocker, OrchTaskStatus, PermissionOption,
-    PermissionRequestEvent, Project, ProjectRepoIndex, RepoDomainNode,
+    ExternalIntegrationsStatus, PermissionRequestEvent, Project, ProjectRepoIndex, RepoDomainNode,
+    SlackConversationKind, SlackMessage, SlackStatus, SlackThread, SlackThreadMessage,
 };
 use serde_json::json;
 use std::collections::HashMap;
@@ -738,6 +740,8 @@ pub fn build_demo_state() -> AppState {
         chat: Some(chat),
         projects: vec![demo_project()],
         repo_indexes: vec![demo_repo_index()],
+        slack_threads: demo_slack_threads(),
+        features: demo_features(),
         tasks,
         decisions: vec![decision_fruit_4, decision_plan_fruit_5],
         artifacts,
@@ -804,6 +808,74 @@ fn demo_repo_index() -> ProjectRepoIndex {
         domains,
         ..Default::default()
     }
+}
+
+fn demo_slack_threads() -> Vec<SlackThread> {
+    let thread = |id: &str, channel: &str, work_key: &str, subject: &str, unread| SlackThread {
+        id: id.to_string(),
+        channel_label: channel.to_string(),
+        channel_kind: SlackConversationKind::Channel,
+        work_key: Some(work_key.to_string()),
+        subject: subject.to_string(),
+        last_read_ts: Some("1798240000.000100".to_string()),
+        last_reply_at: Some("2026-12-25T23:30:00Z".to_string()),
+        updated_at: "2026-12-25T23:30:00Z".to_string(),
+        unread_count: unread,
+        ..Default::default()
+    };
+    vec![
+        thread(
+            "slack_basket",
+            "shop-floor",
+            "FRUIT-4",
+            "The basket empties itself on reload",
+            1,
+        ),
+        thread(
+            "slack_banner",
+            "marketing",
+            "FRUIT-2",
+            "Winter harvest banner copy",
+            0,
+        ),
+    ]
+}
+
+fn demo_features() -> FeatureState {
+    let mut features = FeatureState::default();
+    let message = |ts: &str, author: &str, text: &str| SlackThreadMessage {
+        message: SlackMessage {
+            ts: ts.to_string(),
+            author: author.to_string(),
+            text: text.to_string(),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    features.slack.conversations.insert(
+        "slack_basket".to_string(),
+        vec![
+            message(
+                "1798239600.000100",
+                "Robin",
+                "A customer says the basket is empty after a reload.",
+            ),
+            message(
+                "1798241400.000200",
+                "Sam",
+                "Happens to me too, on the second reload.",
+            ),
+        ],
+    );
+    features.slack.loaded = true;
+    features.settings.external = Some(ExternalIntegrationsStatus {
+        slack: SlackStatus {
+            configured: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    features
 }
 
 fn demo_rule(id: &str, command: &str, project: &str) -> ApprovalRule {

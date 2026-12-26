@@ -9,6 +9,8 @@ mod documents;
 mod guide;
 mod inspector;
 mod linear;
+mod scripts;
+mod review;
 mod settings;
 mod setup;
 mod shell;
@@ -28,6 +30,8 @@ pub use documents::DocumentsAction;
 pub use guide::GuideAction;
 pub use inspector::InspectorAction;
 pub use linear::{LinearAction, LinearFacet, WaveSection};
+pub use scripts::ScriptsAction;
+pub use review::{MergeChoice, ReviewAction};
 pub use settings::{FallbackProfile, RecordTarget, SettingsAction, TierPick};
 pub use setup::SetupAction;
 pub use shell::{ProjectFormAction, ShellAction};
@@ -55,7 +59,9 @@ pub enum FeatureAction {
     Settings(SettingsAction),
     Setup(SetupAction),
     Documents(DocumentsAction),
+    Review(ReviewAction),
     Terminal(TerminalAction),
+    Scripts(ScriptsAction),
 }
 
 macro_rules! feature_actions {
@@ -84,5 +90,7 @@ feature_actions! {
     Settings(SettingsAction),
     Setup(SetupAction),
     Documents(DocumentsAction),
+    Review(ReviewAction),
     Terminal(TerminalAction),
+    Scripts(ScriptsAction),
 }

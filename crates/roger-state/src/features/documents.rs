@@ -116,6 +116,16 @@ impl AppState {
         }
     }
 
+    pub(crate) fn mark_copied(&mut self, key: String) {
+        self.forget_copied();
+        self.features.documents.copied = Some((key, COPIED_MS));
+    }
+
+    pub fn is_copied(&self, key: &str) -> bool {
+        let copied = self.features.documents.copied.as_ref();
+        copied.is_some_and(|(copied, _)| copied == key)
+    }
+
     fn forget_copied(&mut self) -> bool {
         let Some((document, _)) = self.features.documents.copied.take() else {
             return false;

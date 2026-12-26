@@ -64,6 +64,7 @@ impl AppState {
     }
 
     fn apply_task_reply(&mut self, command: &TaskCommand, reply: TaskReply) {
+        self.review_replied(command, &reply);
         self.dock_task_replied(command, &reply);
         match reply {
             TaskReply::Snapshot(snapshot) => self.apply_snapshot(*snapshot),
@@ -108,19 +109,7 @@ impl AppState {
                 self.unacknowledge_task(&task.id);
                 self.receive_task(*task);
             }
-            TaskReply::Merge(reply) => {
-                let push_error = reply
-                    .merge
-                    .as_ref()
-                    .and_then(|merge| merge.push_error.clone())
-                    .filter(|error| !error.trim().is_empty());
-                if let Some(error) = push_error {
-                    self.set_warning_toast(format!("Merged, but not pushed: {error}"));
-                } else if reply.queued {
-                    self.set_info_toast(format!("Queued to merge: {}", reply.task.title));
-                }
-                self.receive_task(reply.task);
-            }
+            TaskReply::Merge(reply) => self.receive_task(reply.task),
             TaskReply::CancelMerge(reply) => self.receive_task(reply.task),
             TaskReply::Accept(reply) => {
                 self.acknowledge_task(&reply.task.id);
@@ -265,8 +254,8 @@ impl AppState {
                 }
                 self.artifact_saved(reply.artifact, reply.file_sync_error);
             }
-            (_, ArtifactReply::RunInTerminal(reply)) => {
-                self.set_success_toast(format!("Running {}", reply.script_name));
+            (C::RunInTerminal { artifact_id, .. }, ArtifactReply::RunInTerminal(reply)) => {
+                self.script_started(artifact_id, *reply);
             }
             (C::Revisions { artifact_id }, ArtifactReply::Revisions(reply)) => {
                 let revisions = &mut self.features.artifacts.revisions;
@@ -563,8 +552,9 @@ impl AppState {
             SettingsReply::DeleteAgent(_) => self.enqueue(SettingsCommand::ListAgents {}),
             SettingsReply::AgentUpdates(status) => settings.agent_updates = Some(*status),
             SettingsReply::UpdateAgents(reply) => {
-                settings.update_outcomes = reply.outcomes;
                 settings.agent_updates = Some(reply.status);
+                settings.update_outcomes.clone_from(&reply.outcomes);
+                self.agents_updated(&reply.outcomes);
             }
             SettingsReply::ReportError(report) => self.error_report_answered(&report),
         }
@@ -595,13 +585,12 @@ impl AppState {
             McpReply::Discover(found) => {
                 self.features.settings.discovered_mcp_servers = *found;
             }
-            McpReply::ListTrust(folders) | McpReply::SetWorkspaceTrust(folders) => {
+            McpReply::ListTrust(folders) => self.features.settings.trusted_folders = *folders,
+            McpReply::SetWorkspaceTrust(folders) => {
                 self.features.settings.trusted_folders = *folders;
+                self.trust_saved(command);
             }
-            McpReply::CheckTrust(folder) => {
-                let known = &mut self.features.settings.trusted_folders;
-                upsert_by_id(known, *folder, |folder| &folder.root);
-            }
+            McpReply::CheckTrust(folder) => self.receive_trust_check(command, &folder),
             McpReply::SignIns(snapshot)
             | McpReply::CheckSignIns(snapshot)
             | McpReply::SkipSignIn(snapshot) => {
@@ -643,12 +632,7 @@ impl AppState {
         match (command, reply) {
             (_, SlackReply::Channels(reply)) => self.features.slack.channels = reply.channels,
             (_, SlackReply::Threads(reply)) => self.receive_slack_threads(reply.threads),
-            (_, SlackReply::Watch(reply)) => {
-                let id = reply.thread.id.clone();
-                self.receive_slack_thread(reply.thread);
-                self.features.slack.open = Some(id.clone());
-                self.enqueue(SlackCommand::Messages { id });
-            }
+            (_, SlackReply::Watch(reply)) => self.slack_watched(reply.thread),
             (SlackCommand::Messages { id }, SlackReply::Messages(reply)) => {
                 self.receive_slack_messages(id, reply.thread, reply.messages);
             }
@@ -740,6 +724,14 @@ impl AppState {
     /// Handles failures that need more than a notice. Returns whether nothing else is needed.
     pub(crate) fn failure_handled(&mut self, command: &ApiCommand, error: &ApiError) -> bool {
         self.settle_slack_delivery(&command.key(), Some(&error.message));
+        if let ApiCommand::Review(ReviewCommand::Diff { task_id }) = command {
+            self.finish_early_approval(task_id);
+        }
+        if let ApiCommand::Task(command) = command {
+            if self.review_failed(command, error) {
+                return true;
+            }
+        }
         if self.settings_failure(command, &error.message)
             || self.document_command_failed(command, error)
         {
@@ -762,6 +754,12 @@ impl AppState {
                 self.sandbox_failed(run, error);
                 true
             }
+            ApiCommand::Artifact(ArtifactCommand::RunInTerminal { artifact_id, .. }) => {
+                self.script_failed(artifact_id, &error.message);
+                true
+            }
+            // why: the session has already ended, which is what was asked for.
+            ApiCommand::Run(RunCommand::DeleteTerminal { .. }) => error.status == Some(404),
             ApiCommand::Settings(SettingsCommand::ReportError { .. }) => {
                 self.error_report_failed(error);
                 true
@@ -786,19 +784,10 @@ impl AppState {
             ApiCommand::Chat(ChatCommand::CreateStandalone { .. }) => {
                 self.features.chats.opening_reply.take().is_some()
             }
+            ApiCommand::Mcp(command) => self.trust_failed(command, error),
             ApiCommand::Project(ProjectCommand::Delete { .. }) => {
                 self.features.shell.project_form.confirming_remove = false;
                 false
-            }
-            ApiCommand::Task(TaskCommand::Merge { task_id, .. }) => {
-                let blocker = error.merge_blocker();
-                if blocker.is_none() {
-                    return false;
-                }
-                self.block_merge(task_id, blocker);
-                self.unacknowledge_task(task_id);
-                self.set_warning_toast(error.message.clone());
-                true
             }
             ApiCommand::Task(TaskCommand::Send { task_id, body }) => {
                 self.return_thread_message(task_id, &body.content);
@@ -845,8 +834,16 @@ impl AppState {
                 true
             }
             ApiCommand::Slack(SlackCommand::Reply { id, .. }) => {
-                let errors = &mut self.features.slack.errors;
+                let errors = &mut self.features.slack.send_errors;
                 errors.insert(id.clone(), error.message.clone());
+                true
+            }
+            ApiCommand::Slack(SlackCommand::Watch { .. }) => {
+                self.features.slack.watch_error = Some(error.message.clone());
+                true
+            }
+            ApiCommand::Slack(SlackCommand::Unwatch { .. }) => {
+                self.features.slack.stop_error = Some(error.message.clone());
                 true
             }
             _ => false,
