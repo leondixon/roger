@@ -1317,9 +1317,6 @@ pub(super) async fn api_stream_side_chat(
         }
 
         let join_res = turn_handle.await;
-        if client_cancelled {
-            return;
-        }
 
         for scan_ev in scanner.finish() {
             if let ScannerEvent::Text(text) = scan_ev {
@@ -1335,7 +1332,10 @@ pub(super) async fn api_stream_side_chat(
             }
         }
 
-        let cleaned_content = strip_plan_edits(&raw_accumulated);
+        let mut cleaned_content = strip_plan_edits(&raw_accumulated);
+        if client_cancelled {
+            cleaned_content = super::standalone_chat::cut_off(&cleaned_content);
+        }
         let should_save = !cleaned_content.is_empty() || !turn_edit_ids.is_empty();
         if should_save {
             match store::add_decision_chat_message(
