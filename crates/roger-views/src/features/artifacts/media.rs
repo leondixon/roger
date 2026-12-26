@@ -1,0 +1,164 @@
+use crate::features::widgets::{empty_state, small_button, text_line};
+use crate::main_view::RenderCtx;
+use roger_core::{
+    CursorKind, Edges, IconKind, NativeAction, ObjectFit, Role, ShellAction, Size, UiAction,
+    WebAuth, WebContent,
+};
+use roger_kit::{scroll_area, ButtonVariant};
+use roger_layout::{Align, Element, Justify, LayoutStyle};
+use roger_protocol::{
+    artifact_download_path, artifact_media_path, Attachment, OrchArtifact, OrchTask,
+};
+use roger_state::logic::threads::video::inline_video_src;
+
+const NATURAL: Size = Size::new(1280.0, 800.0);
+
+fn stage(label: &str) -> Element {
+    Element::column(Role::Region)
+        .with_label(label.to_string())
+        .with_style(
+            LayoutStyle::column()
+                .grow(1.0)
+                .w_full()
+                .min_h(0.0)
+                .padding(Edges::all(16.0))
+                .gap(8.0)
+                .align(Align::Center)
+                .justify(Justify::Center)
+                .clip(),
+        )
+}
+
+pub fn video(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Element {
+    let (url, auth) = match inline_video_src(artifact) {
+        Some(data) => (data.to_string(), WebAuth::None),
+        None => (
+            format!(
+                "{}{}",
+                ctx.state.backend_url.trim_end_matches('/'),
+                artifact_media_path(&artifact.id)
+            ),
+            WebAuth::Backend,
+        ),
+    };
+    let surface = format!("artifact-video-{}", artifact.id);
+    let failed = ctx
+        .state
+        .native
+        .web
+        .get(&surface)
+        .is_some_and(|page| page.error.is_some());
+    let label = format!("Video player for {}", artifact.title);
+    if failed {
+        return empty_state(
+            ctx,
+            "artifact-video-failed",
+            "This video can’t be played here",
+            "The file may be missing or use an unsupported format. Use the actions above to save it or open it in another app.",
+            vec![small_button(
+                ctx,
+                "artifact-video-save",
+                "Save",
+                ButtonVariant::Secondary,
+                None,
+                UiAction::Native(NativeAction::SaveAttachment {
+                    url: artifact_download_path(&artifact.id),
+                    filename: None,
+                }),
+            )],
+        );
+    }
+    let mut player = Element::web(
+        surface,
+        WebContent::Media {
+            url,
+            title: artifact.title.clone(),
+            auth,
+        },
+    )
+    .with_label(label.clone());
+    player.style.flex_grow = 1.0;
+    player.style.width = roger_layout::Dim::Percent(100.0);
+    stage(&label).child(player)
+}
+
+pub fn image(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Element {
+    let inline = artifact
+        .content
+        .as_deref()
+        .map(str::trim)
+        .filter(|content| content.starts_with("data:"));
+    let source = match (inline, &artifact.path) {
+        (Some(data), _) => data.to_string(),
+        (None, Some(_)) => artifact_media_path(&artifact.id),
+        (None, None) => {
+            return empty_state(
+                ctx,
+                "artifact-image-missing",
+                "This screenshot artifact has no image source.",
+                "",
+                Vec::new(),
+            )
+        }
+    };
+    let attachment = Attachment {
+        id: artifact.id.clone(),
+        filename: artifact.title.clone(),
+        original_name: artifact.title.clone(),
+        mime: "image/png".into(),
+        url: source.clone(),
+        ..Default::default()
+    };
+    let mut picture = Element::image(source, NATURAL, ObjectFit::Contain)
+        .with_test_id("artifact-image")
+        .with_label(artifact.title.clone())
+        .with_focusable(true)
+        .with_cursor(CursorKind::Pointer)
+        .with_action(
+            ShellAction::OpenLightbox {
+                images: vec![attachment],
+                index: 0,
+            }
+            .into(),
+        );
+    picture.style.flex_grow = 1.0;
+    picture.style.width = roger_layout::Dim::Percent(100.0);
+    picture.style.min_height = roger_layout::Dim::Px(0.0);
+    stage(&artifact.title).child(picture)
+}
+
+pub fn link(ctx: &RenderCtx<'_>, task: &OrchTask, artifact: &OrchArtifact) -> Element {
+    let tokens = ctx.tokens;
+    let path = artifact.path.as_deref().unwrap_or("");
+    let safe = path.starts_with("https://") || path.starts_with("http://");
+    let mut rows = Vec::new();
+    if safe {
+        rows.push(small_button(
+            ctx,
+            "artifact-url",
+            path,
+            ButtonVariant::Secondary,
+            Some(IconKind::ExternalLink),
+            UiAction::Native(NativeAction::OpenExternal(path.to_string())),
+        ));
+    } else if !path.is_empty() {
+        rows.push(text_line(path, tokens.size_sm, tokens.text_muted));
+    }
+    if let Some(content) = artifact.content.as_deref().filter(|c| !c.is_empty()) {
+        let key = format!("orch-art-{}", artifact.id);
+        rows.push(super::markdown(ctx, task, key, content));
+    }
+    let mut area = scroll_area(ctx.ui, "artifact-link", tokens).children(rows);
+    area.style.flex_grow = 1.0;
+    Element::column(Role::Region)
+        .with_label(artifact.title.clone())
+        .with_style(
+            LayoutStyle::column()
+                .grow(1.0)
+                .w_full()
+                .min_h(0.0)
+                .padding(Edges::xy(20.0, 12.0))
+                .clip(),
+        )
+        .child(area)
+}
