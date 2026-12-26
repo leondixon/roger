@@ -253,7 +253,7 @@ pub struct EscapeStop {
     pub action: UiAction,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Gestures {
     pub on_context: Option<UiAction>,
     pub on_double_click: Option<UiAction>,

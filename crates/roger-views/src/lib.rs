@@ -127,7 +127,7 @@ pub fn render_request(
 mod tests {
     use super::*;
     use roger_core::{
-        AccentName, CanvasMode, PaintCommand, PixelSpriteKind, Rect, ThemeMode, UiAction,
+        AccentName, CanvasMode, CardsAction, PaintCommand, PermissionTier, PixelSpriteKind, Rect, ThemeMode, UiAction,
         HOT_VIEW_ABI_VERSION,
     };
     use roger_text::FontEngine;
@@ -321,7 +321,7 @@ mod tests {
             "decision-discuss",
             "option-odec_fruit_4-opt_local_storage",
             "option-odec_fruit_4-opt_session_storage",
-            "option-odec_fruit_4-opt_custom_storage",
+            "option-odec_fruit_4-other",
             "decision-approve",
             "deck-dismiss",
         ] {
@@ -366,7 +366,11 @@ mod tests {
         }
         assert_eq!(
             perm_frame.action_for_test_id("perm-allow-once"),
-            Some(&UiAction::AcceptTask("otask_pfs_9".to_string()))
+            Some(&UiAction::from(CardsAction::AnswerPermission {
+                permission_id: "perm_pfs_9".to_string(),
+                tier: PermissionTier::Once,
+                option_id: None,
+            }))
         );
 
         state.apply_action(UiAction::SelectDeckIndex(3));

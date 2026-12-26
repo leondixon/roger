@@ -1,0 +1,36 @@
+use super::{json_body, with_query, Ack};
+use crate::*;
+use serde_json::json;
+
+api_commands! { TaskCommand, TaskReply;
+    read Snapshot {} Get "/api/orchestrator" => OrchestratorSnapshot, "load Roger";
+    read RepoActivity {} Get "/api/orchestrator/repo-activity" => RepoActivityResponse, "load repo activity";
+    read List {} Get "/api/orchestrator/tasks" => TasksResponse, "load threads";
+    read Detail { task_id: String } Get route!("/api/orchestrator/tasks/{}", task_id) => TaskDetailResponse, "load this thread";
+    read ActivitySummary { task_id: String, refresh: bool } Get with_query(&route!("/api/orchestrator/tasks/{}/activity-summary", task_id), &[("refresh", super::flag(*refresh))]) => OrchActivitySummary, "summarise this thread";
+    write SetAutonomy { task_id: String, autonomy_mode: AutonomyMode } Post route!("/api/orchestrator/tasks/{}/autonomy", task_id), json_body(&SetTaskAutonomyBody { autonomy_mode: *autonomy_mode }) => SetTaskAutonomyResponse, "change autonomous mode";
+    write SetLoop { task_id: String, config: Option<OrchLoopConfig> } Post route!("/api/orchestrator/tasks/{}/loop", task_id), json_body(&json!({ "config": config })) => TaskResponse, "change the loop";
+    write StopLoop { task_id: String, graceful: bool } Post route!("/api/orchestrator/tasks/{}/loop/stop", task_id), json_body(&json!({ "graceful": graceful })) => TaskResponse, "stop the loop";
+    write Cancel { task_id: String } Post route!("/api/orchestrator/tasks/{}/cancel", task_id) => OrchTask, "cancel this thread";
+    write Stop { task_id: String } Post route!("/api/orchestrator/tasks/{}/stop", task_id) => OrchTask, "stop this thread";
+    write Resume { task_id: String, prompt: Option<String> } Post route!("/api/orchestrator/tasks/{}/resume", task_id), prompt.as_deref().map(str::trim).filter(|p| !p.is_empty()).map(|p| json!({ "prompt": p })) => OrchTask, "resume this thread";
+    write Block { task_id: String, body: BlockTaskBody } Post route!("/api/orchestrator/tasks/{}/blockers", task_id), json_body(body) => OrchTask, "put this thread on hold";
+    write Unblock { task_id: String, body: UnblockTaskBody } Post route!("/api/orchestrator/tasks/{}/unblock", task_id), json_body(body) => OrchTask, "start this thread";
+    write StartNow { task_id: String } Post route!("/api/orchestrator/tasks/{}/start-now", task_id) => OrchTask, "start this thread";
+    write Send { task_id: String, body: SendTaskMessageBody } Post route!("/api/orchestrator/tasks/{}/send", task_id), json_body(body) => OrchTask, "send the message";
+    write UpdateQueued { task_id: String, message_id: String, body: UpdateQueuedMessageBody } Patch route!("/api/orchestrator/tasks/{}/queued-messages/{}", task_id, message_id), json_body(body) => OrchTask, "edit the queued message";
+    write DeleteQueued { task_id: String, message_id: String } Delete route!("/api/orchestrator/tasks/{}/queued-messages/{}", task_id, message_id) => OrchTask, "delete the queued message";
+    write DrainQueued { task_id: String } Post route!("/api/orchestrator/tasks/{}/queued-messages/drain", task_id) => OrchTask, "send the queued messages";
+    write SpawnFollowup { task_id: String, body: SpawnFollowupTaskBody } Post route!("/api/orchestrator/tasks/{}/spawn-followup", task_id), json_body(body) => OrchTask, "start the follow-up thread";
+    write Merge { task_id: String, body: Option<MergeTaskBody> } Post route!("/api/orchestrator/tasks/{}/merge", task_id), body.as_ref().and_then(json_body) => OrchTaskMergeResponse, "merge this thread";
+    write CancelMerge { task_id: String } Delete route!("/api/orchestrator/tasks/{}/merge", task_id) => OrchTaskMergeResponse, "cancel the merge";
+    write CheckMerge { task_id: String, recheck: bool } Post route!("/api/orchestrator/tasks/{}/merge-check", task_id), json_body(&json!({ "recheck": recheck })) => TaskResponse, "check whether this can merge";
+    write Accept { task_id: String, body: Option<AcceptTaskBody> } Post route!("/api/orchestrator/tasks/{}/accept", task_id), body.as_ref().and_then(json_body) => OrchTaskAcceptResponse, "close this thread";
+    write Delete { task_id: String } Delete route!("/api/orchestrator/tasks/{}", task_id) => DeleteTaskResponse, "delete this thread";
+    write ShowResults { task_id: String } Post route!("/api/orchestrator/tasks/{}/show-results", task_id) => OrchTask, "show the results";
+    write GenerateExplainer { task_id: String } Post route!("/api/orchestrator/tasks/{}/explainer/generate", task_id) => ExplainerRequestResponse, "make the explainer video";
+    write SubmitRoutingFeedback { task_id: String, body: CreateOrchRoutingFeedbackRequest } Post route!("/api/orchestrator/tasks/{}/routing-feedback", task_id), json_body(body) => CreateOrchRoutingFeedbackResponse, "save the model feedback";
+    read ListRoutingFeedback {} Get "/api/orchestrator/routing-feedback" => RoutingFeedbackListResponse, "load the model feedback";
+    write DeleteRoutingFeedback { id: String } Delete route!("/api/orchestrator/routing-feedback/{}", id) => Ack, "delete the model feedback";
+    write ClearRoutingFeedback {} Delete "/api/orchestrator/routing-feedback" => Ack, "clear the model feedback";
+}

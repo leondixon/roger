@@ -9,6 +9,7 @@ use roger_kit::{
 };
 use roger_layout::{AbsoluteInset, Align, Element, Justify, LayoutStyle};
 use roger_protocol::{OrchArtifact, OrchTask, OrchTaskStatus};
+use roger_state::logic::threads::age::format_relative_time;
 use roger_state::AppState;
 use roger_text::{parse_markdown, parse_unified_diff, AlertKind, DiffLine, DiffLineKind, MdBlock};
 
@@ -679,8 +680,10 @@ fn build_header_bar(
     right_controls = right_controls
         .child(autonomy_toggle(
             "inspector-autonomy",
-            state.autonomous_mode,
-            UiAction::ToggleAutonomous,
+            task.is_some_and(|task| state.is_autonomous(&task.id)),
+            task.map_or(UiAction::NoOp, |task| {
+                UiAction::ToggleCardAutonomy(task.id.clone())
+            }),
             hovered_test_id == Some("inspector-autonomy"),
             tokens,
         ))
@@ -1116,8 +1119,7 @@ fn build_artifacts_tab(
         content: String,
     }
 
-    let entries: Vec<ArtifactDisplay> = if !task_artifacts.is_empty() {
-        task_artifacts
+    let entries: Vec<ArtifactDisplay> = task_artifacts
             .iter()
             .map(|a| {
                 let title = if a.id == "oart_spec_fruit_5" {
@@ -1137,9 +1139,9 @@ fn build_artifacts_tab(
                 let content = if a.id == "oart_spec_fruit_5" {
                     GIFT_WRAPPING_DOC.to_string()
                 } else {
-                    a.content
-                        .clone()
-                        .filter(|s| !s.trim().is_empty())
+                    state
+                        .artifact_text(&a.id)
+                        .map(str::to_string)
                         .unwrap_or_else(|| format!("# {title}\n\nNo content recorded yet."))
                 };
                 let is_diff = a.kind == "diff" || content.trim_start().starts_with("diff --git");
@@ -1148,43 +1150,15 @@ fn build_artifacts_tab(
                     kind_badge,
                     is_decision: a.decision_id.is_some() || a.kind == "spec",
                     is_diff,
-                    age: "11h ago".to_string(),
+                    age: format_relative_time(
+                        &a.created_at,
+                        state.now_ms,
+                        state.utc_offset_minutes,
+                    ),
                     content,
                 }
             })
-            .collect()
-    } else {
-        let fallback_title = task
-            .map(|t| t.title.clone())
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "Gift wrapping plan".to_string());
-        let fallback_body = task
-            .map(|t| {
-                format!(
-                    "# {}\n\n## Summary\n\n{}\n\n## Goal\n\n{}\n",
-                    t.title,
-                    if t.latest_summary.trim().is_empty() {
-                        "In progress."
-                    } else {
-                        t.latest_summary.trim()
-                    },
-                    if t.goal.trim().is_empty() {
-                        "Complete the assigned task."
-                    } else {
-                        t.goal.trim()
-                    }
-                )
-            })
-            .unwrap_or_else(|| GIFT_WRAPPING_DOC.to_string());
-        vec![ArtifactDisplay {
-            title: fallback_title,
-            kind_badge: "Spec".to_string(),
-            is_decision: true,
-            is_diff: false,
-            age: "11h ago".to_string(),
-            content: fallback_body,
-        }]
-    };
+            .collect();
 
     let count_pill = Element::row(Role::Badge)
         .with_label(entries.len().to_string())

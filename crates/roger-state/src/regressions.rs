@@ -1,0 +1,513 @@
+//! What the user relies on when an answer, a permission or a rule leaves the app.
+
+use super::*;
+use crate::approvals::{ApprovalRule, ApprovalScope};
+use crate::client::ApiError;
+use crate::prefs::UiPrefs;
+use roger_core::{CardsAction, PermissionTier, ShellAction};
+use roger_protocol::*;
+
+fn live() -> AppState {
+    let mut state = AppState::empty_live(DEFAULT_BACKEND_URL, false);
+    state.connection = ConnectionStatus::Connected;
+    state.projects = vec![
+        Project {
+            id: "p1".into(),
+            name: "Shop".into(),
+            ..Default::default()
+        },
+        Project {
+            id: "p2".into(),
+            name: "Depot".into(),
+            ..Default::default()
+        },
+    ];
+    state.chat = Some(Chat {
+        id: "chat_roger".into(),
+        project_id: Some("p1".into()),
+        ..Default::default()
+    });
+    state.load_prefs(UiPrefs::default(), true);
+    state.tick(1_798_246_200_000);
+    state.take_effects();
+    state
+}
+
+fn request(id: &str, chat_id: &str, title: &str) -> PermissionRequestEvent {
+    let option = |id: &str, kind: &str| PermissionOption {
+        option_id: id.into(),
+        name: id.replace('_', " "),
+        kind: kind.into(),
+    };
+    PermissionRequestEvent {
+        id: id.into(),
+        chat_id: chat_id.into(),
+        kind: "execute".into(),
+        title: title.into(),
+        options: vec![
+            option("run_once", "allow_once"),
+            option("run_session", "allow_always"),
+            option("run_always", "allow_always"),
+            option("refuse", "reject_once"),
+        ],
+        ..Default::default()
+    }
+}
+
+fn arrive(state: &mut AppState, request: PermissionRequestEvent) {
+    state.apply_server_event(ServerEvent::PermissionRequested(request));
+}
+
+fn answer(state: &mut AppState, id: &str, tier: PermissionTier) -> Option<BackendEffect> {
+    state.apply_action(
+        CardsAction::AnswerPermission {
+            permission_id: id.into(),
+            tier,
+            option_id: None,
+        }
+        .into(),
+    )
+}
+
+/// The request and option each queued permission answer names.
+fn answers(effects: impl IntoIterator<Item = BackendEffect>) -> Vec<(String, Option<String>)> {
+    effects
+        .into_iter()
+        .filter_map(|effect| match effect {
+            BackendEffect::Api(command) => match *command {
+                ApiCommand::Chat(ChatCommand::RespondPermission { id, body }) => {
+                    Some((id, body.option_id))
+                }
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+fn npm_rule(project_id: &str) -> ApprovalRule {
+    ApprovalRule {
+        id: format!("rule-{project_id}"),
+        project_id: project_id.into(),
+        project_name: "Shop".into(),
+        tool_key: "execute:run npm test".into(),
+        label: "Run npm test".into(),
+        scope: ApprovalScope::Always,
+        created_at: "2026-12-01T00:00:00.000Z".into(),
+    }
+}
+
+fn with_rule(rule: ApprovalRule) -> AppState {
+    let mut state = live();
+    let prefs = UiPrefs {
+        approvals: vec![rule],
+        ..Default::default()
+    };
+    state.load_prefs(prefs, true);
+    state
+}
+
+// --- Permissions ---
+
+#[test]
+fn each_choice_about_a_thread_answers_the_request_and_never_accepts_the_thread() {
+    for (tier, option) in [
+        (PermissionTier::Once, "run_once"),
+        (PermissionTier::Session, "run_once"),
+        (PermissionTier::Always, "run_once"),
+        (PermissionTier::Deny, "refuse"),
+    ] {
+        let mut state = live();
+        arrive(&mut state, request("perm", "otask_1", "Run npm test"));
+        let effect = answer(&mut state, "perm", tier);
+        assert_eq!(
+            answers(effect),
+            [("perm".to_string(), Some(option.to_string()))],
+            "{tier:?}"
+        );
+        assert!(state.saved_approval_rules().is_empty());
+        assert!(state.session_approval_rules().is_empty());
+    }
+}
+
+#[test]
+fn session_and_always_keep_a_rule_of_their_own_kind_outside_threads() {
+    let mut state = live();
+    arrive(&mut state, request("a", "chat_roger", "Run npm test"));
+    answer(&mut state, "a", PermissionTier::Session);
+    assert_eq!(state.session_approval_rules().len(), 1);
+    assert!(state.saved_approval_rules().is_empty());
+
+    let mut state = live();
+    arrive(&mut state, request("a", "chat_roger", "Run npm test"));
+    answer(&mut state, "a", PermissionTier::Always);
+    assert!(state.session_approval_rules().is_empty());
+    let [rule] = state.saved_approval_rules() else {
+        panic!("expected one saved rule");
+    };
+    assert_eq!(rule.project_id, "p1");
+    assert_eq!(rule.tool_key, "execute:run npm test");
+    assert!(state.take_effects().contains(&BackendEffect::SavePrefs));
+}
+
+#[test]
+fn an_answer_to_a_request_that_is_gone_is_an_error() {
+    let mut state = live();
+    state.tasks = vec![OrchTask {
+        id: "otask_1".into(),
+        status: OrchTaskStatus::NeedsApproval,
+        ..Default::default()
+    }];
+    assert_eq!(answer(&mut state, "gone", PermissionTier::Once), None);
+    assert_eq!(state.status_toast_variant, ToastVariant::Error);
+
+    state.clear_toast();
+    let accept = state.apply_action(UiAction::AcceptTask("otask_1".into()));
+    assert_eq!(accept, None);
+    assert_eq!(state.status_toast_variant, ToastVariant::Error);
+    assert_eq!(
+        state.task_by_id("otask_1").unwrap().status,
+        OrchTaskStatus::NeedsApproval
+    );
+}
+
+#[test]
+fn a_saved_rule_answers_only_the_same_action_in_the_same_project() {
+    let mut state = with_rule(npm_rule("p1"));
+    arrive(&mut state, request("same", "chat_roger", "Run  NPM test"));
+    assert!(state.pending_permissions.is_empty());
+    assert_eq!(
+        answers(state.take_effects()),
+        [("same".to_string(), Some("run_once".to_string()))]
+    );
+
+    arrive(&mut state, request("tool", "chat_roger", "Run npm publish"));
+    arrive(&mut state, request("thread", "otask_1", "Run npm test"));
+    assert_eq!(state.pending_permissions.len(), 2);
+
+    let mut elsewhere = with_rule(npm_rule("p2"));
+    arrive(
+        &mut elsewhere,
+        request("other", "chat_roger", "Run npm test"),
+    );
+    assert_eq!(elsewhere.pending_permissions.len(), 1);
+    assert!(answers(elsewhere.take_effects()).is_empty());
+}
+
+#[test]
+fn rules_never_answer_in_read_only_mode_or_the_demo() {
+    for connection in [ConnectionStatus::Connected, ConnectionStatus::Demo] {
+        let mut state = with_rule(npm_rule("p1"));
+        state.read_only = connection.is_live();
+        state.connection = connection;
+        arrive(&mut state, request("perm", "chat_roger", "Run npm test"));
+        assert_eq!(state.pending_permissions.len(), 1);
+        assert!(answers(state.take_effects()).is_empty());
+    }
+}
+
+#[test]
+fn a_revoked_rule_stops_answering() {
+    let mut state = with_rule(npm_rule("p1"));
+    state.apply_action(UiAction::RevokeApproval("rule-p1".into()));
+    assert!(state.saved_approval_rules().is_empty());
+    assert!(state.take_effects().contains(&BackendEffect::SavePrefs));
+
+    arrive(&mut state, request("perm", "chat_roger", "Run npm test"));
+    assert_eq!(state.pending_permissions.len(), 1);
+    assert!(answers(state.take_effects()).is_empty());
+}
+
+#[test]
+fn a_rule_that_could_not_answer_gives_the_request_back() {
+    let mut state = with_rule(npm_rule("p1"));
+    arrive(&mut state, request("perm", "chat_roger", "Run npm test"));
+    let sent = state
+        .take_effects()
+        .into_iter()
+        .find_map(|effect| match effect {
+            BackendEffect::Api(command) => Some(*command),
+            _ => None,
+        })
+        .unwrap();
+    state.apply_failure(&sent, &ApiError::local("offline"));
+    assert_eq!(state.pending_permissions.len(), 1);
+    assert_eq!(state.status_toast_variant, ToastVariant::Error);
+}
+
+#[test]
+fn an_approval_request_is_answered_and_is_never_listed_as_a_rule() {
+    let mut state = live();
+    let approval = ApprovalRequestRecord {
+        id: "appr".into(),
+        status: "pending".into(),
+        summary: "Reply in Slack".into(),
+        ..Default::default()
+    };
+    state.apply_server_event(ServerEvent::ApprovalRequested(approval));
+    assert_eq!(state.waiting_approvals().count(), 1);
+    assert!(state.saved_approval_rules().is_empty());
+
+    state.apply_action(UiAction::RevokeApproval("appr".into()));
+    assert_eq!(state.waiting_approvals().count(), 1);
+
+    let effect = state.apply_action(
+        CardsAction::AnswerApproval {
+            approval_id: "appr".into(),
+            approve: true,
+            edited_payload: None,
+            reason: None,
+        }
+        .into(),
+    );
+    assert!(matches!(
+        effect,
+        Some(BackendEffect::Api(command))
+            if matches!(*command, ApiCommand::Chat(ChatCommand::RespondApproval { ref id, .. }) if id == "appr")
+    ));
+}
+
+// --- Decisions ---
+
+fn question(id: &str) -> OrchDecisionQuestion {
+    OrchDecisionQuestion {
+        id: id.into(),
+        prompt: format!("{id}?"),
+        options: vec![OrchDecisionOption {
+            id: format!("{id}_a"),
+            label: format!("Answer {id}"),
+            ..Default::default()
+        }],
+        allow_custom: true,
+        ..Default::default()
+    }
+}
+
+fn with_decisions(decisions: Vec<OrchDecision>) -> AppState {
+    let mut state = live();
+    for (index, decision) in decisions.iter().enumerate() {
+        state.tasks.push(OrchTask {
+            id: decision.task_id.clone(),
+            ticket_number: index as i64 + 1,
+            status: OrchTaskStatus::NeedsDecision,
+            project_id: Some("p1".into()),
+            ..Default::default()
+        });
+    }
+    state.decisions = decisions;
+    state
+}
+
+fn decision(id: &str, kind: &str, questions: Vec<OrchDecisionQuestion>) -> OrchDecision {
+    OrchDecision {
+        id: id.into(),
+        task_id: format!("otask_{id}"),
+        kind: kind.into(),
+        status: "pending".into(),
+        question: "How?".into(),
+        questions,
+        ..Default::default()
+    }
+}
+
+fn resolved_with(effect: Option<BackendEffect>) -> ResolveDecisionBody {
+    match effect {
+        Some(BackendEffect::Api(command)) => match *command {
+            ApiCommand::Decision(DecisionCommand::Resolve { body, .. }) => body,
+            other => panic!("unexpected command {other:?}"),
+        },
+        other => panic!("unexpected effect {other:?}"),
+    }
+}
+
+#[test]
+fn a_plan_is_approved_only_with_an_answer_to_every_question() {
+    let open_question = OrchDecisionQuestion {
+        options: vec![],
+        ..question("scope")
+    };
+    let mut state = with_decisions(vec![decision(
+        "d1",
+        "plan",
+        vec![question("price"), open_question],
+    )]);
+    let approve = UiAction::ApproveDecision {
+        decision_id: "d1".into(),
+    };
+    state.apply_action(UiAction::SetPlanStep(1));
+    state.apply_action(UiAction::SelectDecisionOption {
+        decision_id: "d1".into(),
+        option_id: "price_a".into(),
+    });
+    assert_eq!(state.apply_action(approve.clone()), None);
+    assert_eq!(state.plan_step, 2, "shows the question still open");
+    assert_eq!(state.decision_by_id("d1").unwrap().status, "pending");
+
+    state.apply_action(
+        CardsAction::PickOption {
+            decision_id: "d1".into(),
+            question_id: "scope".into(),
+            option_id: None,
+        }
+        .into(),
+    );
+    state.apply_action(UiAction::FocusInput(TextInputTarget::CustomDecision));
+    state.apply_action(UiAction::TypeText("Only the basket".into()));
+    state.apply_action(UiAction::FocusInput(TextInputTarget::CardNote));
+    state.apply_action(UiAction::TypeText("Keep it small".into()));
+    let answer = resolved_with(state.apply_action(approve)).answer.unwrap();
+    for part in ["Answer price", "Only the basket", "Keep it small"] {
+        assert!(answer.contains(part), "{part} missing from {answer}");
+    }
+}
+
+#[test]
+fn a_note_belongs_to_the_decision_it_was_written_on() {
+    let mut state = with_decisions(vec![
+        decision("d1", "decision", vec![]),
+        decision("d2", "decision", vec![]),
+    ]);
+    state.apply_action(UiAction::SelectDeckIndex(0));
+    state.apply_action(UiAction::FocusInput(TextInputTarget::CardNote));
+    state.apply_action(UiAction::TypeText("for the first".into()));
+    state.apply_action(UiAction::SelectDeckIndex(1));
+    assert_eq!(state.card_note_text, "");
+    state.apply_action(UiAction::SelectDeckIndex(0));
+    assert_eq!(state.card_note_text, "for the first");
+
+    let body = resolved_with(state.apply_action(UiAction::ApproveDecision {
+        decision_id: "d1".into(),
+    }));
+    assert!(body.answer.unwrap().contains("for the first"));
+}
+
+// --- Side chats ---
+
+#[test]
+fn a_live_discussion_shows_only_what_the_backend_said() {
+    let mut state = with_decisions(vec![decision("d1", "decision", vec![])]);
+    state.apply_action(UiAction::SelectDeckIndex(0));
+    state.apply_action(UiAction::ToggleDecisionDiscuss);
+    state.apply_action(UiAction::FocusInput(TextInputTarget::Discuss));
+    state.apply_action(UiAction::TypeText("Why?".into()));
+    let effect = state.apply_action(UiAction::SubmitActiveInput);
+    assert!(matches!(effect, Some(BackendEffect::Stream(_))));
+    assert!(state
+        .discuss_messages
+        .iter()
+        .all(|(role, _)| role == "user"));
+}
+
+// --- Autonomy ---
+
+#[test]
+fn the_autonomy_switch_changes_the_thread_it_belongs_to() {
+    let mut state = live();
+    for id in ["otask_1", "otask_2"] {
+        state.tasks.push(OrchTask {
+            id: id.into(),
+            status: OrchTaskStatus::Running,
+            ..Default::default()
+        });
+    }
+    let effect = state.apply_action(UiAction::ToggleCardAutonomy("otask_2".into()));
+    assert_eq!(
+        effect,
+        Some(BackendEffect::Api(Box::new(
+            TaskCommand::SetAutonomy {
+                task_id: "otask_2".into(),
+                autonomy_mode: AutonomyMode::Full,
+            }
+            .into()
+        )))
+    );
+    assert!(state.is_autonomous("otask_2"));
+    assert!(!state.is_autonomous("otask_1"));
+    assert!(!state.autonomous_mode);
+}
+
+#[test]
+fn an_autonomous_message_says_so() {
+    let mut state = live();
+    state.apply_action(UiAction::ToggleAutonomous);
+    state.apply_action(UiAction::ComposerInput("Ship it".into()));
+    let Some(BackendEffect::Stream(stream)) = state.apply_action(UiAction::SubmitComposer) else {
+        panic!("expected a message to Roger");
+    };
+    let StreamCommand::Orchestrator { body, .. } = *stream else {
+        panic!("expected a message to Roger");
+    };
+    assert_eq!(body.content, "[Autonomous mode: full]\nShip it");
+}
+
+// --- Notices and look ---
+
+#[test]
+fn a_notice_goes_away_by_itself_or_when_dismissed() {
+    let mut state = live();
+    let start = state.now_ms;
+    state.set_info_toast("Saved");
+    state.tick(start + 1_000);
+    assert_eq!(state.status_toast.as_deref(), Some("Saved"));
+    let wait = state.next_tick_in().unwrap();
+    assert!(wait > 0);
+    state.tick(start + 60_000);
+    assert_eq!(state.status_toast, None);
+
+    state.set_error_toast("Broken");
+    let id = state.features.shell.toasts.last().unwrap().id;
+    state.apply_action(ShellAction::DismissToast(id).into());
+    assert_eq!(state.status_toast, None);
+}
+
+#[test]
+fn following_the_system_is_not_the_same_as_dark() {
+    let mut state = live();
+    state.theme_system = true;
+    state.set_system_theme(ThemeMode::Light);
+    assert_eq!(state.theme, ThemeMode::Light);
+
+    state.apply_action(UiAction::SetTheme(ThemeMode::Dark));
+    assert!(!state.theme_system);
+    state.set_system_theme(ThemeMode::Light);
+    assert_eq!(state.theme, ThemeMode::Dark);
+}
+
+// --- Failures ---
+
+#[test]
+fn parts_that_could_not_load_keep_what_was_known_and_are_reported_once() {
+    let mut state = live();
+    let bundle = StateSnapshotBundle {
+        failures: vec![LoadFailure {
+            key: ApiCommand::from(ProjectCommand::List {}).key(),
+            label: "load projects".into(),
+            error: "timeout".into(),
+        }],
+        ..Default::default()
+    };
+    state.apply_bootstrap(bundle);
+    assert_eq!(state.projects.len(), 2);
+    assert_eq!(state.status_toast_variant, ToastVariant::Error);
+    assert!(state.status_toast.as_deref().unwrap().contains("timeout"));
+}
+
+#[test]
+fn a_change_that_failed_is_shown_and_the_state_is_read_again() {
+    let mut state = live();
+    state.tasks.push(OrchTask {
+        id: "otask_1".into(),
+        status: OrchTaskStatus::Running,
+        ..Default::default()
+    });
+    let command: ApiCommand = TaskCommand::Stop {
+        task_id: "otask_1".into(),
+    }
+    .into();
+    state.apply_failure(&command, &ApiError::local("offline"));
+    assert_eq!(
+        state.status_toast.as_deref(),
+        Some("Couldn't stop this thread: offline")
+    );
+    assert_eq!(state.take_effects(), [BackendEffect::RefreshBootstrap]);
+}

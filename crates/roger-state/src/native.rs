@@ -1,7 +1,8 @@
+use crate::features::composer::LAUNCHER_DRAFT;
 use crate::AppState;
 use roger_core::{
-    AppUpdateState, AppUpdateStatus, InspectorTab, NativeEvent, PerfSample, PickedFile,
-    QuickEntryStatus, UiAction, WebEvent, WebEventKind,
+    AppUpdateState, AppUpdateStatus, InspectorTab, NativeEvent, PerfSample, QuickEntryStatus,
+    UiAction, WebEvent, WebEventKind,
 };
 use roger_protocol::{OrchEvent, OrchTask, ServerEvent};
 use serde::{Deserialize, Serialize};
@@ -12,7 +13,6 @@ const MAX_WAITING_WEB_MESSAGES: usize = 64;
 /// What the operating system last told this window.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct NativeState {
-    pub pending_attachments: Vec<PickedFile>,
     pub picked_directory: Option<String>,
     pub quick_entry: Option<QuickEntryStatus>,
     pub app_update: Option<AppUpdateStatus>,
@@ -39,7 +39,11 @@ pub struct ChatNotification {
 impl AppState {
     pub fn apply_native_event(&mut self, event: NativeEvent) {
         match event {
-            NativeEvent::FilesPicked(files) => self.native.pending_attachments.extend(files),
+            NativeEvent::FilesPicked(files) => {
+                let picking = self.features.composer.picking.take();
+                let draft = picking.unwrap_or_else(|| LAUNCHER_DRAFT.to_string());
+                self.attach_files(draft, files.into_iter().map(|f| f.path.into()).collect());
+            }
             NativeEvent::DirectoryPicked(path) => self.native.picked_directory = Some(path),
             NativeEvent::Info(message) => self.set_success_toast(message),
             NativeEvent::Failed(message) => self.set_error_toast_no_autofix(message),
@@ -132,7 +136,8 @@ impl AppState {
             }
             ServerEvent::PermissionRequested(request) => {
                 let is_known = self.pending_permissions.iter().any(|p| p.id == request.id);
-                (!is_known).then(|| self.chat_needs_input(&request.chat_id, &request.title))
+                (!is_known && !self.is_answered_by_rule(request))
+                    .then(|| self.chat_needs_input(&request.chat_id, &request.title))
             }
             ServerEvent::ApprovalRequested(request) if request.status == "pending" => {
                 let is_known = self.pending_approvals.iter().any(|a| a.id == request.id);

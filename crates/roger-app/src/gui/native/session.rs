@@ -1,4 +1,5 @@
 use super::*;
+use roger_state::fields::files_target;
 
 impl RogerAppHandler {
     pub(in crate::gui) fn sync_web_surfaces(&mut self) {
@@ -130,11 +131,14 @@ impl RogerAppHandler {
 
     /// Pastes into a field that is not a toolkit editor yet, whose text only grows at the end.
     pub(in crate::gui) fn paste_into_plain_field(&mut self, is_plain: bool) {
-        if !is_plain && self.plain_field_takes_files() {
-            let files = self.input.clipboard_files();
+        if let Some(draft) = self.plain_field_draft().filter(|_| !is_plain) {
+            let paths = self.input.clipboard_files();
             self.report_clipboard_problem();
-            if !files.is_empty() {
-                self.attach_files(&files);
+            if !paths.is_empty() {
+                self.act(UiAction::DropFiles {
+                    target: files_target(&draft),
+                    paths,
+                });
                 return;
             }
         }
@@ -146,25 +150,19 @@ impl RogerAppHandler {
     pub(in crate::gui) fn send_files(&mut self, event: InputEvent) {
         let handled = self.send_input(event.clone());
         if let InputEvent::FilesDrop { paths, .. } = event {
-            if !handled && self.plain_field_takes_files() {
-                self.attach_files(&paths);
+            if let Some(draft) = self.plain_field_draft().filter(|_| !handled) {
+                self.act(UiAction::DropFiles {
+                    target: files_target(&draft),
+                    paths,
+                });
             }
         }
     }
 
-    fn plain_field_takes_files(&self) -> bool {
-        matches!(
-            self.state.active_input,
-            TextInputTarget::Inspector | TextInputTarget::Discuss
-        ) && !self.state.settings_open
-            && !self.state.setup_open
-    }
-
-    pub(in crate::gui) fn attach_files(&mut self, paths: &[String]) {
-        let paths: Vec<PathBuf> = paths.iter().map(PathBuf::from).collect();
-        for event in picked_events(&paths) {
-            self.tell(event);
-        }
+    fn plain_field_draft(&self) -> Option<String> {
+        self.state
+            .typed_draft()
+            .filter(|_| !self.state.settings_open && !self.state.setup_open)
     }
 
     pub(in crate::gui) fn report_clipboard_problem(&mut self) {

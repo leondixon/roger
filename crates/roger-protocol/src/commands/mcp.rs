@@ -1,0 +1,34 @@
+use super::{json_body, with_query, Ack};
+use crate::*;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+
+api_commands! { McpCommand, McpReply;
+    read ListServers {} Get "/api/mcp" => Vec<McpServerConfig>, "load MCP servers";
+    write CreateServer { body: UpsertMcpServerReq } Post "/api/mcp", json_body(body) => McpServerConfig, "add the MCP server";
+    write UpdateServer { id: String, body: PatchMcpServerReq } Patch route!("/api/mcp/{}", id), json_body(body) => McpServerConfig, "save the MCP server";
+    write DeleteServer { id: String } Delete route!("/api/mcp/{}", id) => Ack, "remove the MCP server";
+    write Import { payload: Value } Post "/api/mcp/import", Some(payload.clone()) => ImportMcpServersResponse, "import MCP servers";
+    read Discover {} Get "/api/mcp/discover" => Vec<DiscoveredMcpServer>, "find MCP servers";
+    read ListTrust {} Get "/api/workspace-trust" => Vec<WorkspaceTrust>, "load trusted folders";
+    read CheckTrust { chat_id: Option<String>, project_id: Option<String> } Get with_query("/api/workspace-trust/check", &[("chat_id", chat_id.as_deref()), ("project_id", project_id.as_deref())]) => WorkspaceTrust, "check folder trust";
+    write SetWorkspaceTrust { root: String, trusted: Option<bool> } Put "/api/workspace-trust", json_body(&json!({ "root": root, "trusted": trusted })) => Vec<WorkspaceTrust>, "save folder trust";
+    read SignIns {} Get "/api/mcp/sign-in" => McpSignInSnapshot, "load MCP sign-ins";
+    write CheckSignIns { chat_id: Option<String>, project_id: Option<String> } Post "/api/mcp/sign-in/check", json_body(&json!({ "chat_id": chat_id, "project_id": project_id })) => McpSignInSnapshot, "check MCP sign-ins";
+    write StartSignIn { server: String } Post "/api/mcp/sign-in/start", json_body(&json!({ "server": server })) => McpSignInUrl, "sign in to the MCP server";
+    write SkipSignIn { server: String } Post "/api/mcp/sign-in/skip", json_body(&json!({ "server": server })) => McpSignInSnapshot, "skip the sign-in";
+    read ListSetups {} Get "/api/mcp/setups" => Vec<McpSetup>, "load MCP setups";
+    write CreateSetup { body: CreateMcpSetupBody } Post "/api/mcp/setups", json_body(body) => McpSetup, "start the MCP setup";
+    write SelectCandidate { id: String, candidate_id: String, option_id: Option<String> } Post route!("/api/mcp/setups/{}/select", id), json_body(&json!({ "candidate_id": candidate_id, "option_id": option_id })) => McpSetup, "choose the server";
+    write SetCustom { id: String, body: McpSetupCustomBody } Post route!("/api/mcp/setups/{}/custom", id), json_body(body) => McpSetup, "use the custom server";
+    write Approve { id: String, target: String } Post route!("/api/mcp/setups/{}/approve", id), json_body(&json!({ "target": target })) => McpSetup, "approve the server";
+    write ConnectOAuth { id: String } Post route!("/api/mcp/setups/{}/connect/oauth", id) => ConnectMcpOAuthResponse, "sign in to the server";
+    write ConnectValues { id: String, values: HashMap<String, String> } Post route!("/api/mcp/setups/{}/connect/values", id), json_body(&json!({ "values": values })) => McpSetup, "connect the server";
+    write Test { id: String } Post route!("/api/mcp/setups/{}/test", id) => McpSetup, "test the server";
+    write Finish { id: String, body: McpAccessBody } Post route!("/api/mcp/setups/{}/finish", id), json_body(body) => McpSavedServer, "save the server";
+    write Back { id: String, step: McpSetupStep } Post route!("/api/mcp/setups/{}/back", id), json_body(&json!({ "step": step })) => McpSetup, "go back";
+    write SetAccess { id: String, body: McpAccessBody } Post route!("/api/mcp/setups/{}/access", id), json_body(body) => McpSetup, "change the server's access";
+    write SignOut { id: String } Post route!("/api/mcp/setups/{}/sign-out", id) => McpSetup, "sign out of the server";
+    write Remove { id: String } Post route!("/api/mcp/setups/{}/remove", id) => Ack, "remove the server";
+    write DismissSetup { id: String } Post route!("/api/mcp/setups/{}/dismiss", id) => Ack, "close the setup card";
+}

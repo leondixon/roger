@@ -31,14 +31,12 @@ impl NativeApp {
             .clone();
         let session = self.session(id)?;
         let draft = std::mem::take(&mut session.state.composer_text);
-        session.state = AppState {
-            view_mode: ViewMode::QuickEntry,
-            composer_text: draft,
-            active_input: TextInputTarget::Launcher,
-            status_toast: None,
-            native: Default::default(),
-            ..source
-        };
+        session.state = source;
+        session.state.view_mode = ViewMode::QuickEntry;
+        session.state.composer_text = draft;
+        session.state.active_input = TextInputTarget::Launcher;
+        session.state.native = Default::default();
+        session.state.clear_toast();
         session.sync_window_theme();
         session.mark_dirty();
         session.render_now();
@@ -56,10 +54,8 @@ impl NativeApp {
     pub(super) fn open_quick_entry_window(&mut self, event_loop: &ActiveEventLoop) -> SessionId {
         let id = self.next_session_id();
         let (tokens, views) = (self.native.open_views)();
-        let state = AppState {
-            view_mode: ViewMode::QuickEntry,
-            ..self.template.state.clone()
-        };
+        let mut state = self.template.state.clone();
+        state.view_mode = ViewMode::QuickEntry;
         let opts = GuiLaunchOptions {
             state,
             tokens,
