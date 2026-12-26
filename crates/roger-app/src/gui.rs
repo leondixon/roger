@@ -46,6 +46,7 @@ enum BackendAsyncResult {
     LinearIssues(Vec<LinearAssignedIssue>),
     SlackThreads(Vec<SlackThread>),
     TaskUpdated(OrchTask),
+    TaskCreated(OrchTask),
     TaskMessageSent {
         task_id: String,
         task: OrchTask,
@@ -310,6 +311,13 @@ impl RogerAppHandler {
                 BackendAsyncResult::TaskUpdated(task) => {
                     self.state
                         .apply_orch_event(OrchEvent::TaskUpdated { task });
+                }
+                BackendAsyncResult::TaskCreated(task) => {
+                    let title = task.title.clone();
+                    self.state
+                        .apply_orch_event(OrchEvent::TaskCreated { task });
+                    self.state.status_toast = Some(format!("Started “{title}”"));
+                    self.state.bump_rev();
                 }
                 BackendAsyncResult::TaskMessageSent {
                     task_id,
@@ -711,6 +719,31 @@ impl RogerAppHandler {
                         });
                     }
                 }
+                BackendEffect::SpawnFollowupTasks {
+                    source_task_id,
+                    bodies,
+                } => {
+                    if let (Some(rt), Some(client)) = (&self.runtime, &self.live_client) {
+                        let c = client.clone();
+                        let tx = self.backend_result_tx.clone();
+                        let wake = Arc::clone(&self.wake);
+                        rt.spawn(async move {
+                            for body in bodies {
+                                match c.spawn_followup_task(&source_task_id, &body).await {
+                                    Ok(task) => {
+                                        let _ = tx.send(BackendAsyncResult::TaskCreated(task));
+                                    }
+                                    Err(e) => {
+                                        let _ = tx.send(BackendAsyncResult::Toast(format!(
+                                            "Failed to start thread: {e}"
+                                        )));
+                                    }
+                                }
+                                wake();
+                            }
+                        });
+                    }
+                }
                 BackendEffect::FetchTaskDetail { task_id } => {
                     if let (Some(rt), Some(client)) = (&self.runtime, &self.live_client) {
                         let c = client.clone();
@@ -853,6 +886,8 @@ impl RogerAppHandler {
             || self.state.perf_popover_open
             || self.state.slack_panel_open
             || self.state.repo_popover_open
+            || self.state.action_in_repo_menu_open
+            || self.state.audit_target_repo_menu_open
             || self.state.archived_chats_popover_open
             || self.state.side_chat_model_picker_open
     }

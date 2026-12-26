@@ -108,6 +108,8 @@ pub struct OrchTaskBlocker {
     pub resolved_at: Option<String>,
 }
 
+pub const NO_REPO_PROJECT_ID: &str = "__no_repo__";
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct OrchSuggestedAction {
     pub id: String,
@@ -119,6 +121,8 @@ pub struct OrchSuggestedAction {
     pub kind: String,
     #[serde(default)]
     pub work_key: Option<String>,
+    #[serde(default)]
+    pub project_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -173,6 +177,8 @@ pub struct OrchTask {
     #[serde(default)]
     pub parent_task_id: Option<String>,
     #[serde(default)]
+    pub source_task_ids: Vec<String>,
+    #[serde(default)]
     pub unfinished_subthreads: i64,
     #[serde(default)]
     pub autonomy_mode: AutonomyMode,
@@ -190,6 +196,22 @@ impl OrchTask {
     /// True when the task has at least one unresolved blocker.
     pub fn is_blocked(&self) -> bool {
         self.blocked_by.iter().any(|b| b.resolved_at.is_none())
+    }
+
+    /// True when the task is attached to a project repository or worktree.
+    pub fn has_git_context(&self) -> bool {
+        self.project_id
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+            || self
+                .worktree_path
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty())
+    }
+
+    /// True when the task is strictly repo-less (no project_id and no worktree_path).
+    pub fn is_repoless(&self) -> bool {
+        !self.has_git_context()
     }
 }
 
@@ -1045,6 +1067,29 @@ pub struct SendDecisionChatBody {
     pub question_id: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct SpawnFollowupTaskBody {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    pub prompt: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action_id: Option<String>,
+    /// Tri-state target repository: `None` omits (inherit), `Some(None)` sends explicit `null`
+    /// (repo-less research), and `Some(Some(id))` targets that repository.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_double_option"
+    )]
+    pub project_id: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub source_task_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sibling_titles: Vec<String>,
+    #[serde(default)]
+    pub start_in_plan_mode: bool,
+}
+
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -1553,5 +1598,80 @@ mod tests {
             ..OrchTaskBlocker::default()
         });
         assert!(task.is_blocked());
+    }
+
+    #[test]
+    fn repoless_helpers_and_spawn_followup_tri_state_round_trip() {
+        let mut task = OrchTask::default();
+        assert!(task.is_repoless());
+        assert!(!task.has_git_context());
+
+        task.project_id = Some("  ".to_string());
+        assert!(task.is_repoless());
+
+        task.project_id = Some("proj_1".to_string());
+        assert!(!task.is_repoless());
+        assert!(task.has_git_context());
+
+        task.project_id = None;
+        task.worktree_path = Some("/tmp/wt".to_string());
+        assert!(task.has_git_context());
+
+        let repoless_body = SpawnFollowupTaskBody {
+            title: Some("Cross-repo research".to_string()),
+            prompt: "Compare approaches".to_string(),
+            project_id: Some(None),
+            source_task_ids: vec!["otask_src_1".to_string()],
+            start_in_plan_mode: false,
+            ..SpawnFollowupTaskBody::default()
+        };
+        let repoless_json = serde_json::to_value(&repoless_body).unwrap();
+        assert_eq!(repoless_json.get("project_id"), Some(&Value::Null));
+        assert_eq!(
+            repoless_json["source_task_ids"],
+            serde_json::json!(["otask_src_1"])
+        );
+        let decoded: SpawnFollowupTaskBody = serde_json::from_value(repoless_json).unwrap();
+        assert_eq!(decoded.project_id, Some(None));
+        assert_eq!(decoded.source_task_ids, vec!["otask_src_1"]);
+
+        let inherit_body = SpawnFollowupTaskBody {
+            prompt: "Inherit repo".to_string(),
+            ..SpawnFollowupTaskBody::default()
+        };
+        let inherit_json = serde_json::to_value(&inherit_body).unwrap();
+        assert!(inherit_json.get("project_id").is_none());
+        let decoded_inherit: SpawnFollowupTaskBody = serde_json::from_value(inherit_json).unwrap();
+        assert_eq!(decoded_inherit.project_id, None);
+
+        let target_body = SpawnFollowupTaskBody {
+            prompt: "Act in repo".to_string(),
+            project_id: Some(Some("proj_abc".to_string())),
+            start_in_plan_mode: true,
+            ..SpawnFollowupTaskBody::default()
+        };
+        let target_json = serde_json::to_value(&target_body).unwrap();
+        assert_eq!(
+            target_json.get("project_id").and_then(Value::as_str),
+            Some("proj_abc")
+        );
+        let decoded_target: SpawnFollowupTaskBody = serde_json::from_value(target_json).unwrap();
+        assert_eq!(decoded_target.project_id, Some(Some("proj_abc".to_string())));
+
+        let action: OrchSuggestedAction = serde_json::from_str(
+            r#"{"id":"a1","label":"Fix it","prompt":"Fix","kind":"plan","project_id":"proj_web"}"#,
+        )
+        .unwrap();
+        assert_eq!(action.project_id.as_deref(), Some("proj_web"));
+
+        let parsed_task: OrchTask = serde_json::from_str(
+            r#"{"id":"otask_new","source_task_ids":["otask_src_1","otask_src_2"]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            parsed_task.source_task_ids,
+            vec!["otask_src_1", "otask_src_2"]
+        );
+        assert!(parsed_task.is_repoless());
     }
 }

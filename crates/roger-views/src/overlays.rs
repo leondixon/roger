@@ -7,6 +7,7 @@ use roger_kit::{
     autonomy_toggle, divider, hstack, label, paragraph, send_button, spacer, switch_sm,
 };
 use roger_layout::{AbsoluteInset, Align, Dim, Element, Justify, LayoutStyle};
+use roger_protocol::NO_REPO_PROJECT_ID;
 use roger_state::{
     build_side_chat_model_options, resolve_side_chat_model_display, AppState, SideChatModelGroup,
 };
@@ -1324,6 +1325,7 @@ pub fn build_repo_popover(
     hovered_test_id: Option<&str>,
 ) -> Element {
     let auto_selected = state.selected_project.is_none();
+    let no_repo_selected = state.selected_project.as_deref() == Some(NO_REPO_PROJECT_ID);
     let pfs_selected = state.selected_project.as_deref() == Some("Pixel Fruit Shop");
 
     let auto_hovered = is_hovered(hovered_test_id, "repo-opt-auto");
@@ -1353,6 +1355,45 @@ pub fn build_repo_popover(
         ));
     if auto_selected || auto_hovered {
         item_auto = item_auto.with_background(tokens.bg_selected);
+    }
+
+    let no_repo_hovered = is_hovered(hovered_test_id, "repo-opt-no-repo");
+    let mut item_no_repo = Element::row(Role::Button)
+        .with_test_id("repo-opt-no-repo")
+        .with_label("No repo (Research)")
+        .with_selected(no_repo_selected)
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .h(28.0)
+                .px(9.0)
+                .align(Align::Center)
+                .gap(8.0)
+                .shrink(0.0),
+        )
+        .with_radius(6.0)
+        .with_action(UiAction::SelectProject(Some(
+            NO_REPO_PROJECT_ID.to_string(),
+        )))
+        .with_focusable(true)
+        .with_cursor(CursorKind::Pointer)
+        .child(dot(tokens.accent_text, 6.0))
+        .child(label(
+            "No repo (Research)",
+            11.5,
+            if no_repo_selected {
+                FontWeight::Medium
+            } else {
+                FontWeight::Regular
+            },
+            if no_repo_selected {
+                tokens.text_strong
+            } else {
+                tokens.text_primary
+            },
+        ));
+    if no_repo_selected || no_repo_hovered {
+        item_no_repo = item_no_repo.with_background(tokens.bg_selected);
     }
 
     let pfs_hovered = is_hovered(hovered_test_id, "repo-opt-pfs");
@@ -1478,7 +1519,8 @@ pub fn build_repo_popover(
         .with_border(Border::new(1.0, tokens.border_medium))
         .with_radius(8.0)
         .with_shadow(pop_shadow(tokens))
-        .child(item_auto);
+        .child(item_auto)
+        .child(item_no_repo);
 
     if !state.projects.is_empty() {
         let palette: [Color; 5] = [
@@ -1594,6 +1636,224 @@ pub fn build_repo_popover(
                 .align(Align::Center),
         )
         .child(aligner)
+}
+
+/// Shared cross-repo handoff menu: choose a repository to start a linked Plan thread.
+pub fn build_action_in_repo_popover(
+    state: &AppState,
+    source_task_id: &str,
+    tokens: &ResolvedTokens,
+    hovered_test_id: Option<&str>,
+    inset: AbsoluteInset,
+    justify: Justify,
+) -> Element {
+    let projects = state.available_target_projects();
+    let palette: [Color; 5] = [
+        Color::from_rgba8(0xe5, 0x48, 0x4d, 0xff),
+        Color::from_rgba8(0x63, 0x66, 0xf1, 0xff),
+        Color::from_rgba8(0x38, 0xbd, 0xf8, 0xff),
+        Color::from_rgba8(0x34, 0xd3, 0x99, 0xff),
+        Color::from_rgba8(0xf5, 0x9e, 0x0b, 0xff),
+    ];
+
+    let mut popover = Element::column(Role::Dialog)
+        .with_test_id("action-in-repo-popover")
+        .with_label("Choose target repository")
+        .with_style(
+            LayoutStyle::column()
+                .w(212.0)
+                .padding(Edges::all(5.0))
+                .gap(2.0)
+                .shrink(0.0),
+        )
+        .with_background(tokens.bg_elevated)
+        .with_border(Border::new(1.0, tokens.border_medium))
+        .with_radius(8.0)
+        .with_shadow(pop_shadow(tokens))
+        .child(
+            Element::row(Role::Region)
+                .with_style(LayoutStyle::row().w_full().px(9.0).py(4.0))
+                .child(label(
+                    "ACTION IN REPO",
+                    9.5,
+                    FontWeight::SemiBold,
+                    tokens.text_muted,
+                )),
+        );
+
+    for (idx, (pid, name, color_opt)) in projects.into_iter().enumerate() {
+        let tid = format!("action-in-repo-opt-{pid}");
+        let hovered = is_hovered(hovered_test_id, &tid);
+        let dot_color = color_opt
+            .as_deref()
+            .and_then(parse_hex_color)
+            .unwrap_or(palette[idx % palette.len()]);
+        let mut row = Element::row(Role::Button)
+            .with_test_id(tid)
+            .with_label(name.clone())
+            .with_style(
+                LayoutStyle::row()
+                    .w_full()
+                    .h(28.0)
+                    .px(9.0)
+                    .align(Align::Center)
+                    .gap(8.0)
+                    .shrink(0.0),
+            )
+            .with_radius(6.0)
+            .with_action(UiAction::ActionTaskInRepo {
+                source_task_id: source_task_id.to_string(),
+                project_id: pid,
+            })
+            .with_focusable(true)
+            .with_cursor(CursorKind::Pointer)
+            .child(dot(dot_color, 7.0))
+            .child(label(name, 11.5, FontWeight::Regular, tokens.text_primary));
+        if hovered {
+            row = row.with_background(tokens.bg_selected);
+        }
+        popover = popover.child(row);
+    }
+
+    Element::row(Role::Region)
+        .with_style(
+            LayoutStyle::row()
+                .pos_absolute(inset)
+                .justify(justify)
+                .align(Align::Start),
+        )
+        .child(popover)
+}
+
+/// Target repository override popover for Read-only / Audit Review Cards.
+pub fn build_audit_target_repo_popover(
+    state: &AppState,
+    selected_project_id: Option<&str>,
+    tokens: &ResolvedTokens,
+    hovered_test_id: Option<&str>,
+) -> Element {
+    let projects = state.available_target_projects();
+    let palette: [Color; 5] = [
+        Color::from_rgba8(0xe5, 0x48, 0x4d, 0xff),
+        Color::from_rgba8(0x63, 0x66, 0xf1, 0xff),
+        Color::from_rgba8(0x38, 0xbd, 0xf8, 0xff),
+        Color::from_rgba8(0x34, 0xd3, 0x99, 0xff),
+        Color::from_rgba8(0xf5, 0x9e, 0x0b, 0xff),
+    ];
+
+    let no_repo_selected = selected_project_id.is_none();
+    let no_repo_hovered = is_hovered(hovered_test_id, "audit-target-repo-opt-none");
+    let mut no_repo_row = Element::row(Role::Button)
+        .with_test_id("audit-target-repo-opt-none")
+        .with_label("No repo (Research)")
+        .with_selected(no_repo_selected)
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .h(28.0)
+                .px(9.0)
+                .align(Align::Center)
+                .gap(8.0)
+                .shrink(0.0),
+        )
+        .with_radius(6.0)
+        .with_action(UiAction::SelectAuditTargetProject(None))
+        .with_focusable(true)
+        .with_cursor(CursorKind::Pointer)
+        .child(dot(tokens.accent_text, 6.0))
+        .child(label(
+            "No repo (Research)",
+            11.5,
+            if no_repo_selected {
+                FontWeight::Medium
+            } else {
+                FontWeight::Regular
+            },
+            if no_repo_selected {
+                tokens.text_strong
+            } else {
+                tokens.text_primary
+            },
+        ));
+    if no_repo_selected || no_repo_hovered {
+        no_repo_row = no_repo_row.with_background(tokens.bg_selected);
+    }
+
+    let mut popover = Element::column(Role::Dialog)
+        .with_test_id("audit-target-repo-popover")
+        .with_label("Select target repository")
+        .with_style(
+            LayoutStyle::column()
+                .w(216.0)
+                .padding(Edges::all(5.0))
+                .gap(2.0)
+                .shrink(0.0),
+        )
+        .with_background(tokens.bg_elevated)
+        .with_border(Border::new(1.0, tokens.border_medium))
+        .with_radius(8.0)
+        .with_shadow(pop_shadow(tokens))
+        .child(no_repo_row);
+
+    for (idx, (pid, name, color_opt)) in projects.into_iter().enumerate() {
+        let tid = format!("audit-target-repo-opt-{pid}");
+        let selected = selected_project_id == Some(pid.as_str())
+            || selected_project_id == Some(name.as_str());
+        let hovered = is_hovered(hovered_test_id, &tid);
+        let dot_color = color_opt
+            .as_deref()
+            .and_then(parse_hex_color)
+            .unwrap_or(palette[idx % palette.len()]);
+        let mut row = Element::row(Role::Button)
+            .with_test_id(tid)
+            .with_label(name.clone())
+            .with_selected(selected)
+            .with_style(
+                LayoutStyle::row()
+                    .w_full()
+                    .h(28.0)
+                    .px(9.0)
+                    .align(Align::Center)
+                    .gap(8.0)
+                    .shrink(0.0),
+            )
+            .with_radius(6.0)
+            .with_action(UiAction::SelectAuditTargetProject(Some(pid)))
+            .with_focusable(true)
+            .with_cursor(CursorKind::Pointer)
+            .child(dot(dot_color, 6.0))
+            .child(label(
+                name,
+                11.5,
+                if selected {
+                    FontWeight::Medium
+                } else {
+                    FontWeight::Regular
+                },
+                if selected {
+                    tokens.text_strong
+                } else {
+                    tokens.text_primary
+                },
+            ));
+        if selected || hovered {
+            row = row.with_background(tokens.bg_selected);
+        }
+        popover = popover.child(row);
+    }
+
+    Element::row(Role::Region)
+        .with_style(
+            LayoutStyle::row()
+                .pos_absolute(AbsoluteInset {
+                    left: Some(22.0),
+                    right: None,
+                    top: None,
+                    bottom: Some(58.0),
+                })
+                .align(Align::End),
+        )
+        .child(popover)
 }
 
 fn discuss_starter_chip(

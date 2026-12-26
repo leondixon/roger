@@ -8,9 +8,9 @@ use roger_protocol::{
     McpServerConfig, OrchDecision, OrchDecisionChatMessage, OrchStandaloneChat, OrchTask,
     OrchestratorSnapshot, PatchStandaloneChatBody, PermissionDecisionReq, Project,
     ProjectRepoIndex, ResolveDecisionBody, RuntimeDiscoveryManifest, SendDecisionChatBody,
-    SendMessageBody, ServerEvent, SetTaskAutonomyBody, SlackThread, StandaloneChatResponse,
-    StateSnapshotBundle, TaskDetailResponse, UnblockTaskBody, WorkerNodeView, WorkersResponse,
-    SNAPSHOT_BUNDLE_SCHEMA_VERSION,
+    SendMessageBody, ServerEvent, SetTaskAutonomyBody, SlackThread, SpawnFollowupTaskBody,
+    StandaloneChatResponse, StateSnapshotBundle, TaskDetailResponse, UnblockTaskBody,
+    WorkerNodeView, WorkersResponse, SNAPSHOT_BUNDLE_SCHEMA_VERSION,
 };
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -494,6 +494,32 @@ impl BackendClient {
         resp.json::<OrchTask>()
             .await
             .context("decoding task after message send")
+    }
+
+    pub async fn spawn_followup_task(
+        &self,
+        source_task_id: &str,
+        body: &SpawnFollowupTaskBody,
+    ) -> Result<OrchTask> {
+        self.ensure_writable("spawn_followup_task")?;
+        let url = self.endpoint(&format!(
+            "/api/orchestrator/tasks/{source_task_id}/spawn-followup"
+        ));
+        let resp = self
+            .http
+            .post(&url)
+            .json(body)
+            .send()
+            .await
+            .with_context(|| format!("POST {url}"))?;
+        let status = resp.status();
+        if !status.is_success() {
+            let text = resp.text().await.unwrap_or_default();
+            return Err(anyhow!("spawn followup task failed ({status}): {text}"));
+        }
+        resp.json::<OrchTask>()
+            .await
+            .context("decoding spawned followup task")
     }
 
     pub async fn set_task_autonomy(

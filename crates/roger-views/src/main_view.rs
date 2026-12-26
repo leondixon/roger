@@ -9,7 +9,9 @@ use roger_kit::{
     markdown_view, paragraph, send_button, spacer, text_input, ButtonVariant, Tone,
 };
 use roger_layout::{AbsoluteInset, Align, Dim, Element, Justify, LayoutStyle};
-use roger_protocol::{OrchDecision, OrchDecisionOption, OrchTask, OrchTaskStatus};
+use roger_protocol::{
+    OrchDecision, OrchDecisionOption, OrchTask, OrchTaskStatus, NO_REPO_PROJECT_ID,
+};
 use roger_state::{AppState, ConnectionStatus, DeckCard, DeckCardKind};
 
 pub struct RenderCtx<'a> {
@@ -945,6 +947,8 @@ fn build_orbit_interactive_layer(
         || ctx.state.inspector_task_id.is_some()
         || ctx.state.repos_popover_open
         || ctx.state.repo_popover_open
+        || ctx.state.action_in_repo_menu_open
+        || ctx.state.audit_target_repo_menu_open
         || ctx.state.perf_popover_open
         || ctx.state.slack_panel_open
         || ctx.state.linear_pane_open;
@@ -1433,6 +1437,67 @@ fn build_deck_card(
     }
 }
 
+fn source_thread_chips(ctx: &RenderCtx<'_>, task: Option<&OrchTask>, prefix: &str) -> Vec<Element> {
+    let Some(t) = task else {
+        return Vec::new();
+    };
+    let tokens = ctx.tokens;
+    t.source_task_ids
+        .iter()
+        .map(|source_id| {
+            let source_ref = ctx.state.format_source_thread_ref(source_id);
+            let tid = format!("{prefix}-source-chip-{source_id}");
+            let hovered = ctx.is_hovered(&tid);
+            Element::row(Role::Button)
+                .with_test_id(tid)
+                .with_label(format!("From {source_ref}"))
+                .with_action(UiAction::OpenInspector {
+                    task_id: source_id.clone(),
+                    tab: InspectorTab::Activity,
+                })
+                .with_focusable(true)
+                .with_cursor(CursorKind::Pointer)
+                .with_style(
+                    LayoutStyle::row()
+                        .px(6.0)
+                        .py(1.5)
+                        .align(Align::Center)
+                        .shrink(0.0),
+                )
+                .with_background(if hovered {
+                    tokens.bg_surface_hover
+                } else {
+                    tokens.bg_surface
+                })
+                .with_border(Border::new(
+                    1.0,
+                    if hovered {
+                        tokens.border_medium
+                    } else {
+                        tokens.border_subtle
+                    },
+                ))
+                .with_radius(4.0)
+                .child(Element::text(
+                    format!("From {source_ref}"),
+                    TextStyle {
+                        font: FontKind::Mono,
+                        size: 10.5,
+                        weight: FontWeight::Medium,
+                        line_height: 1.2,
+                        color: if hovered {
+                            tokens.text_primary
+                        } else {
+                            tokens.text_muted
+                        },
+                        align: TextAlign::Left,
+                        wrap: false,
+                    },
+                ))
+        })
+        .collect()
+}
+
 fn build_card_head(
     ctx: &RenderCtx<'_>,
     card: &DeckCard,
@@ -1529,23 +1594,33 @@ fn build_card_head(
         ));
 
     if card.kind == DeckCardKind::Review {
-        if let Some(branch) = task.and_then(|t| t.branch.as_deref()).filter(|s| !s.is_empty()) {
-            line1 = line1.child(
-                hstack(4.0)
-                    .child(Element::icon(IconKind::GitBranch, tokens.text_muted, 11.0))
-                    .child(Element::text(
-                        branch,
-                        TextStyle {
-                            font: FontKind::Mono,
-                            size: 11.0,
-                            weight: FontWeight::Regular,
-                            line_height: 1.3,
-                            color: tokens.text_muted,
-                            align: TextAlign::Left,
-                            wrap: false,
-                        },
-                    )),
-            );
+        let is_repoless = task.is_some_and(OrchTask::is_repoless);
+        if !is_repoless {
+            if let Some(branch) = task.and_then(|t| t.branch.as_deref()).filter(|s| !s.is_empty()) {
+                line1 = line1.child(
+                    hstack(4.0)
+                        .child(Element::icon(IconKind::GitBranch, tokens.text_muted, 11.0))
+                        .child(Element::text(
+                            branch,
+                            TextStyle {
+                                font: FontKind::Mono,
+                                size: 11.0,
+                                weight: FontWeight::Regular,
+                                line_height: 1.3,
+                                color: tokens.text_muted,
+                                align: TextAlign::Left,
+                                wrap: false,
+                            },
+                        )),
+                );
+            } else {
+                line1 = line1.child(label(
+                    task.map(|t| t.title.as_str()).unwrap_or(card.title.as_str()),
+                    11.0,
+                    FontWeight::Medium,
+                    tokens.text_strong,
+                ));
+            }
         } else {
             line1 = line1.child(label(
                 task.map(|t| t.title.as_str()).unwrap_or(card.title.as_str()),
@@ -1564,6 +1639,9 @@ fn build_card_head(
         if let Some(proj) = project.as_deref() {
             line1 = line1.child(label(proj, 11.0, FontWeight::Regular, tokens.text_muted));
         }
+    }
+    for chip in source_thread_chips(ctx, task, "card") {
+        line1 = line1.child(chip);
     }
 
     let line2 = Element::row(Role::Region)
@@ -3621,13 +3699,24 @@ fn build_audit_card(
         .state
         .project_name_for(task.and_then(|t| t.project_id.as_deref()))
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| {
-            if is_demo {
-                "Pixel Fruit Shop".to_string()
-            } else {
-                "Workspace".to_string()
-            }
-        });
+        .unwrap_or_else(|| "No repo".to_string());
+
+    let mut head_left = Element::row(Role::Region)
+        .with_style(LayoutStyle::row().align(Align::Center).gap(8.0).grow(1.0).min_w(0.0))
+        .child(
+            hstack(5.0)
+                .child(dot_el(tokens.warning, 6.0))
+                .child(label("Audit", 11.0, FontWeight::SemiBold, tokens.warning)),
+        )
+        .child(label("Read-only", 11.0, FontWeight::Regular, tokens.text_muted))
+        .child(label(ticket, 11.0, FontWeight::Medium, tokens.text_muted))
+        .child(label(project_name.clone(), 11.0, FontWeight::Regular, tokens.text_muted));
+    for chip in source_thread_chips(ctx, task, "audit") {
+        head_left = head_left.child(chip);
+    }
+    head_left = head_left
+        .child(label(model, 11.0, FontWeight::Regular, tokens.text_muted))
+        .child(Element::icon(IconKind::Flag, tokens.text_muted, 10.0));
 
     let head = Element::row(Role::Region)
         .with_style(
@@ -3639,20 +3728,7 @@ fn build_audit_card(
                 .gap(12.0)
                 .shrink(0.0),
         )
-        .child(
-            Element::row(Role::Region)
-                .with_style(LayoutStyle::row().align(Align::Center).gap(8.0).grow(1.0).min_w(0.0))
-                .child(
-                    hstack(5.0)
-                        .child(dot_el(tokens.warning, 6.0))
-                        .child(label("Audit", 11.0, FontWeight::SemiBold, tokens.warning)),
-                )
-                .child(label("Read-only", 11.0, FontWeight::Regular, tokens.text_muted))
-                .child(label(ticket, 11.0, FontWeight::Medium, tokens.text_muted))
-                .child(label(project_name.clone(), 11.0, FontWeight::Regular, tokens.text_muted))
-                .child(label(model, 11.0, FontWeight::Regular, tokens.text_muted))
-                .child(Element::icon(IconKind::Flag, tokens.text_muted, 10.0)),
-        )
+        .child(head_left)
         .child(
             Element::row(Role::Region)
                 .with_style(LayoutStyle::row().align(Align::Center).gap(10.0).shrink(0.0))
@@ -3924,7 +4000,94 @@ fn build_audit_card(
         );
 
     let has_selection = !ctx.state.selected_audit_suggestions.is_empty();
-    let footer = Element::row(Role::Region)
+    let target_projects = ctx.state.available_target_projects();
+    let selected_actions: Vec<&roger_protocol::OrchSuggestedAction> = task
+        .map(|t| {
+            t.suggested_actions
+                .iter()
+                .filter(|a| ctx.state.selected_audit_suggestions.contains(&a.id))
+                .collect()
+        })
+        .unwrap_or_default();
+    let effective_target_pid = task
+        .and_then(|t| ctx.state.effective_audit_target_project_id(t, &selected_actions));
+    let target_repo_label = effective_target_pid
+        .as_deref()
+        .and_then(|pid| ctx.state.project_name_for(Some(pid)))
+        .unwrap_or_else(|| "No repo (Research)".to_string());
+    let target_repo_chip_hovered = ctx.is_hovered("audit-target-repo-chip");
+    let show_target_repo_row = !target_projects.is_empty();
+    let target_repo_row = show_target_repo_row.then(|| {
+        let mut row = Element::row(Role::Region)
+            .with_test_id("audit-target-repo-row")
+            .with_style(
+                LayoutStyle::row()
+                    .w_full()
+                    .padding(Edges::xy(22.0, 8.0))
+                    .align(Align::Center)
+                    .gap(8.0)
+                    .shrink(0.0),
+            )
+            .child(label(
+                "Target repo",
+                11.0,
+                FontWeight::Medium,
+                tokens.text_muted,
+            ))
+            .child(
+                Element::row(Role::Button)
+                    .with_test_id("audit-target-repo-chip")
+                    .with_label(format!("Target repository: {target_repo_label}"))
+                    .with_action(UiAction::ToggleAuditTargetRepoMenu)
+                    .with_focusable(true)
+                    .with_cursor(CursorKind::Pointer)
+                    .with_style(
+                        LayoutStyle::row()
+                            .h(24.0)
+                            .px(8.0)
+                            .gap(6.0)
+                            .align(Align::Center)
+                            .shrink(0.0),
+                    )
+                    .with_background(if target_repo_chip_hovered {
+                        tokens.bg_surface_hover
+                    } else {
+                        tokens.bg_elevated
+                    })
+                    .with_border(Border::new(
+                        1.0,
+                        if ctx.state.audit_target_repo_menu_open {
+                            tokens.accent_border
+                        } else {
+                            tokens.border_medium
+                        },
+                    ))
+                    .with_radius(6.0)
+                    .child(label(
+                        target_repo_label.clone(),
+                        11.0,
+                        FontWeight::Medium,
+                        tokens.text_primary,
+                    ))
+                    .child(Element::icon(
+                        IconKind::ChevronDown,
+                        tokens.text_muted,
+                        9.5,
+                    )),
+            );
+        if task.is_some_and(OrchTask::is_repoless) && effective_target_pid.is_none() {
+            row = row.child(label(
+                "Pick a repo to land code, or stay repo-less",
+                11.0,
+                FontWeight::Regular,
+                tokens.text_muted,
+            ));
+        }
+        row
+    });
+
+    let can_action_repo = task.is_some_and(|t| ctx.state.can_action_in_repo(t));
+    let mut footer = Element::row(Role::Region)
         .with_style(
             LayoutStyle::row()
                 .w_full()
@@ -3975,7 +4138,24 @@ fn build_audit_card(
             ctx.is_focused("audit-all-artifacts"),
             tokens,
         ))
-        .child(spacer())
+        .child(spacer());
+
+    if can_action_repo {
+        footer = footer.child(button_with_kbd(
+            "audit-action-in-repo-btn",
+            "Action in repo…",
+            ButtonVariant::Secondary,
+            Some(IconKind::Folder),
+            None,
+            None,
+            UiAction::ToggleActionInRepoMenu,
+            ctx.is_hovered("audit-action-in-repo-btn"),
+            ctx.is_focused("audit-action-in-repo-btn"),
+            tokens,
+        ));
+    }
+
+    footer = footer
         .child(button_with_kbd(
             "audit-followup",
             "Ask follow-up",
@@ -4038,15 +4218,45 @@ fn build_audit_card(
                 .child(kbd_chip("⌘1", true, tokens))
         });
 
-    base.child(head)
+    let mut card_el = base
+        .child(head)
         .child(divider(tokens))
         .child(body)
         .child(divider(tokens))
-        .child(actions_section)
+        .child(actions_section);
+    if let Some(row) = target_repo_row {
+        card_el = card_el.child(divider(tokens)).child(row);
+    }
+    card_el = card_el
         .child(divider(tokens))
         .child(audit_followup_dock)
         .child(divider(tokens))
-        .child(footer)
+        .child(footer);
+
+    if ctx.state.audit_target_repo_menu_open && show_target_repo_row {
+        card_el = card_el.child(crate::overlays::build_audit_target_repo_popover(
+            ctx.state,
+            effective_target_pid.as_deref(),
+            tokens,
+            ctx.hovered_test_id,
+        ));
+    }
+    if ctx.state.action_in_repo_menu_open && can_action_repo {
+        card_el = card_el.child(crate::overlays::build_action_in_repo_popover(
+            ctx.state,
+            &card.task_id,
+            tokens,
+            ctx.hovered_test_id,
+            AbsoluteInset {
+                left: None,
+                right: Some(22.0),
+                top: None,
+                bottom: Some(58.0),
+            },
+            Justify::End,
+        ));
+    }
+    card_el
 }
 
 fn build_blocked_card(
@@ -5773,7 +5983,12 @@ fn build_launcher_bar(ctx: &RenderCtx<'_>) -> Element {
         .child(Element::icon(IconKind::Bolt, auto_fg, 12.0))
         .child(label("Autonomous", 11.0, FontWeight::Medium, auto_fg));
 
-    let repo_label = ctx.state.selected_project.as_deref().unwrap_or("Auto");
+    let is_no_repo = ctx.state.selected_project.as_deref() == Some(NO_REPO_PROJECT_ID);
+    let repo_label = if is_no_repo {
+        "No repo"
+    } else {
+        ctx.state.selected_project.as_deref().unwrap_or("Auto")
+    };
     let repo_active = ctx.state.repo_popover_open || ctx.state.selected_project.is_some();
     let repo_hovered = ctx.is_hovered("repo-chip");
     let (repo_bg, repo_border, repo_fg) = if repo_active {

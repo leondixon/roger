@@ -1021,6 +1021,13 @@ pub enum UiAction {
     ToggleAuditSuggestion(String),
     SelectAllAuditSuggestions,
     StartAuditThreads,
+    ToggleActionInRepoMenu,
+    ActionTaskInRepo {
+        source_task_id: String,
+        project_id: String,
+    },
+    ToggleAuditTargetRepoMenu,
+    SelectAuditTargetProject(Option<String>),
     OpenBlockedCard(String),
     StartBlockedThread(String),
     RunToTest(String),

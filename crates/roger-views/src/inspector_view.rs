@@ -154,6 +154,24 @@ pub fn build_inspector_view(
         root = root.child(build_switcher_menu(state, task, tokens, hovered_test_id));
     }
 
+    if state.action_in_repo_menu_open {
+        if let Some(t) = task.filter(|t| state.can_action_in_repo(t)) {
+            root = root.child(crate::overlays::build_action_in_repo_popover(
+                state,
+                &t.id,
+                tokens,
+                hovered_test_id,
+                AbsoluteInset {
+                    left: None,
+                    right: Some(14.0),
+                    top: Some(50.0),
+                    bottom: None,
+                },
+                Justify::End,
+            ));
+        }
+    }
+
     root
 }
 
@@ -260,7 +278,8 @@ fn build_header_bar(
 
     let artifacts_label = format!("All artifacts ({artifact_count})");
 
-    let tab_list = Element::row(Role::TabList)
+    let is_repoless = task.is_some_and(OrchTask::is_repoless);
+    let mut tab_list = Element::row(Role::TabList)
         .with_label("Inspector tabs")
         .with_style(LayoutStyle::row().align(Align::Center).gap(4.0).shrink(0.0))
         .child(inspector_tab_pill(
@@ -282,41 +301,45 @@ fn build_header_bar(
             hovered_test_id == Some("inspector-tab-activity"),
             focused_test_id == Some("inspector-tab-activity"),
             tokens,
-        ))
-        .child(inspector_tab_pill(
-            "inspector-tab-diff",
-            InspectorTab::Diff,
-            InspectorTab::Diff.label(),
-            IconKind::GitCompare,
-            state.inspector_tab == InspectorTab::Diff,
-            hovered_test_id == Some("inspector-tab-diff"),
-            focused_test_id == Some("inspector-tab-diff"),
-            tokens,
-        ))
-        .child(inspector_tab_pill(
-            "inspector-tab-impact",
-            InspectorTab::Impact,
-            InspectorTab::Impact.label(),
-            IconKind::Share,
-            state.inspector_tab == InspectorTab::Impact,
-            hovered_test_id == Some("inspector-tab-impact"),
-            focused_test_id == Some("inspector-tab-impact"),
-            tokens,
-        ))
-        .child(inspector_tab_pill(
-            "inspector-tab-guide",
-            InspectorTab::ReviewGuide,
-            if state.inspector_tab == InspectorTab::Artifacts {
-                "Review"
-            } else {
-                InspectorTab::ReviewGuide.label()
-            },
-            IconKind::ListChecks,
-            state.inspector_tab == InspectorTab::ReviewGuide,
-            hovered_test_id == Some("inspector-tab-guide"),
-            focused_test_id == Some("inspector-tab-guide"),
-            tokens,
         ));
+
+    if !is_repoless {
+        tab_list = tab_list
+            .child(inspector_tab_pill(
+                "inspector-tab-diff",
+                InspectorTab::Diff,
+                InspectorTab::Diff.label(),
+                IconKind::GitCompare,
+                state.inspector_tab == InspectorTab::Diff,
+                hovered_test_id == Some("inspector-tab-diff"),
+                focused_test_id == Some("inspector-tab-diff"),
+                tokens,
+            ))
+            .child(inspector_tab_pill(
+                "inspector-tab-impact",
+                InspectorTab::Impact,
+                InspectorTab::Impact.label(),
+                IconKind::Share,
+                state.inspector_tab == InspectorTab::Impact,
+                hovered_test_id == Some("inspector-tab-impact"),
+                focused_test_id == Some("inspector-tab-impact"),
+                tokens,
+            ))
+            .child(inspector_tab_pill(
+                "inspector-tab-guide",
+                InspectorTab::ReviewGuide,
+                if state.inspector_tab == InspectorTab::Artifacts {
+                    "Review"
+                } else {
+                    InspectorTab::ReviewGuide.label()
+                },
+                IconKind::ListChecks,
+                state.inspector_tab == InspectorTab::ReviewGuide,
+                hovered_test_id == Some("inspector-tab-guide"),
+                focused_test_id == Some("inspector-tab-guide"),
+                tokens,
+            ));
+    }
 
     let close_hovered = hovered_test_id == Some("inspector-close");
     let close_focused = focused_test_id == Some("inspector-close");
@@ -528,7 +551,7 @@ fn build_header_bar(
                 .child(side_chat_btn)
                 .child(save_btn);
         }
-        InspectorTab::Diff | InspectorTab::Impact => {
+        InspectorTab::Diff | InspectorTab::Impact if !is_repoless => {
             let live_diff = task
                 .and_then(|t| state.task_diffs.get(&t.id))
                 .filter(|d| d.available);
@@ -600,7 +623,7 @@ fn build_header_bar(
                 .child(files_pill);
             right_controls = right_controls.child(branch_info).child(refresh_btn);
         }
-        InspectorTab::Activity | InspectorTab::ReviewGuide => {
+        InspectorTab::Activity | InspectorTab::ReviewGuide | InspectorTab::Diff | InspectorTab::Impact => {
             let (status_label, status_tone) = task
                 .map(task_badge_for)
                 .unwrap_or(("Building", Tone::Accent));
@@ -608,6 +631,49 @@ fn build_header_bar(
                 .child(status_pill_badge(status_label, status_tone, tokens))
                 .child(refresh_btn);
         }
+    }
+
+    if task.is_some_and(|t| state.can_action_in_repo(t)) {
+        let action_hovered = hovered_test_id == Some("inspector-action-in-repo-btn");
+        let action_focused = focused_test_id == Some("inspector-action-in-repo-btn");
+        let action_btn = Element::row(Role::Button)
+            .with_test_id("inspector-action-in-repo-btn")
+            .with_label("Action in repo…")
+            .with_style(
+                LayoutStyle::row()
+                    .h(26.0)
+                    .px(8.0)
+                    .gap(5.0)
+                    .align(Align::Center)
+                    .shrink(0.0),
+            )
+            .with_background(if state.action_in_repo_menu_open {
+                tokens.accent_soft
+            } else if action_hovered {
+                tokens.bg_surface_hover
+            } else {
+                tokens.bg_surface
+            })
+            .with_border(if action_focused {
+                Border::new(1.5, tokens.focus_ring)
+            } else if state.action_in_repo_menu_open {
+                Border::new(1.0, tokens.accent_border)
+            } else {
+                Border::new(1.0, tokens.border_subtle)
+            })
+            .with_radius(6.0)
+            .with_action(UiAction::ToggleActionInRepoMenu)
+            .with_focusable(true)
+            .with_focused(action_focused)
+            .with_cursor(CursorKind::Pointer)
+            .child(Element::icon(IconKind::Folder, tokens.text_secondary, 11.0))
+            .child(label(
+                "Action in repo…",
+                11.0,
+                FontWeight::Medium,
+                tokens.text_primary,
+            ));
+        right_controls = right_controls.child(action_btn);
     }
 
     right_controls = right_controls
@@ -620,7 +686,7 @@ fn build_header_bar(
         ))
         .child(close_btn);
 
-    Element::row(Role::Region)
+    let mut header = Element::row(Role::Region)
         .with_test_id("inspector-header")
         .with_label("Inspector header")
         .with_style(
@@ -635,7 +701,54 @@ fn build_header_bar(
         )
         .with_background(tokens.bg_sidebar)
         .child(title_btn)
-        .child(ticket_badge)
+        .child(ticket_badge);
+
+    if let Some(t) = task {
+        for source_id in &t.source_task_ids {
+            let source_ref = state.format_source_thread_ref(source_id);
+            let tid = format!("inspector-source-chip-{source_id}");
+            let hovered = hovered_test_id == Some(tid.as_str());
+            header = header.child(
+                Element::row(Role::Button)
+                    .with_test_id(tid)
+                    .with_label(format!("From {source_ref}"))
+                    .with_action(UiAction::OpenInspector {
+                        task_id: source_id.clone(),
+                        tab: InspectorTab::Activity,
+                    })
+                    .with_focusable(true)
+                    .with_cursor(CursorKind::Pointer)
+                    .with_style(
+                        LayoutStyle::row()
+                            .px(6.0)
+                            .py(1.5)
+                            .align(Align::Center)
+                            .shrink(0.0),
+                    )
+                    .with_background(if hovered {
+                        tokens.bg_surface_hover
+                    } else {
+                        tokens.bg_surface
+                    })
+                    .with_border(Border::new(1.0, tokens.border_subtle))
+                    .with_radius(4.0)
+                    .child(Element::text(
+                        format!("From {source_ref}"),
+                        TextStyle {
+                            font: FontKind::Mono,
+                            size: 10.0,
+                            weight: FontWeight::Medium,
+                            line_height: 1.2,
+                            color: tokens.text_muted,
+                            align: TextAlign::Left,
+                            wrap: false,
+                        },
+                    )),
+            );
+        }
+    }
+
+    header
         .child(hairline)
         .child(tab_list)
         .child(spacer())
