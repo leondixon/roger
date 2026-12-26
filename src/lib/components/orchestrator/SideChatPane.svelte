@@ -151,8 +151,18 @@
     }`
   );
 
+  let lastScrollTabId: string | null = null;
+  let lastUserMessageId: string | null = null;
+
+  function latestUserMessageId(list: readonly SideChatMessageItem[]): string | null {
+    for (let i = list.length - 1; i >= 0; i--) {
+      if (list[i].role === 'user') return list[i].id;
+    }
+    return null;
+  }
+
   function stickParams(): StickToBottomParams {
-    return { contentEl: messagesInnerEl };
+    return { key: activeTabId, contentEl: messagesInnerEl };
   }
 
   $effect(() => {
@@ -168,17 +178,49 @@
 
   $effect(() => {
     void messagesInnerEl;
+    void activeTabId;
     untrack(() => stick?.update(stickParams()));
   });
 
   $effect(() => {
-    const hasContent = messages.length > 0 || streaming;
-    void messages.length;
+    const tabId = activeTabId;
+    const msgs = messages;
+    const nextUserId = latestUserMessageId(msgs);
+    const hasContent = msgs.length > 0 || streaming;
     void streamingContent;
     void unlinkedEdits.length;
     void streaming;
+
+    if (tabId !== lastScrollTabId) {
+      lastScrollTabId = tabId;
+      lastUserMessageId = nextUserId;
+      untrack(() => {
+        stick?.update(stickParams());
+        void tick().then(() => {
+          if (tabId === activeTabId) stick?.restoreOrPin(tabId);
+        });
+      });
+      return;
+    }
+
+    if (!nextUserId) {
+      lastUserMessageId = null;
+    } else if (nextUserId !== lastUserMessageId) {
+      lastUserMessageId = nextUserId;
+      untrack(() => {
+        void tick().then(() => {
+          if (tabId === activeTabId) stick?.pin({ smooth: false });
+        });
+      });
+      return;
+    }
+
     if (!hasContent) return;
-    void tick().then(() => stick?.pin());
+    untrack(() => {
+      void tick().then(() => {
+        if (tabId === activeTabId) stick?.notifyContentChanged();
+      });
+    });
   });
 
   $effect(() => {
