@@ -27,6 +27,10 @@ pub struct PlanDocumentView {
 }
 
 impl PlanDocumentView {
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
     pub fn changed(&self) -> usize {
         self.changes.len()
     }

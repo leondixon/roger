@@ -1,14 +1,21 @@
 use super::note::docked;
-use super::plan_replies::edit_blocks;
+use super::plan_replies::{edit_blocks, markdown};
+use crate::features::artifacts::chat::model_picker;
 use crate::features::chats::{transcript, Entry, Kind, Transcript};
 use crate::features::composer::{Composer, Stop};
 use crate::main_view::RenderCtx;
-use roger_core::{Border, CardsAction, FontWeight, IconKind, Role, UiAction};
-use roger_kit::{button, divider, label, paragraph, spacer, ButtonVariant};
+use roger_core::{Border, CardsAction, FontWeight, IconKind, Role, SidePlanView, UiAction};
+use roger_kit::{
+    button, chip_toggle, divider, label, paragraph, scroll_area, spacer, ButtonVariant,
+};
 use roger_layout::{Align, Element, LayoutStyle};
-use roger_protocol::{OrchDecision, OrchPlanSideChat, PlanCommand, StreamTarget};
+use roger_protocol::{
+    OrchDecision, OrchPlanSideChat, PatchSideChatModelBody, PlanCommand, StreamTarget,
+};
 use roger_state::fields::chat_field;
-use roger_state::logic::plan::plan_side_chats::{active_edit_count, side_chats_for_decision};
+use roger_state::logic::plan::plan_side_chats::{
+    active_edit_count, resolve_effective_plan, side_chats_for_decision,
+};
 
 pub(super) fn shown_side_chat<'a>(
     ctx: &'a RenderCtx<'a>,
@@ -275,13 +282,159 @@ fn footer(ctx: &RenderCtx<'_>, chat: &OrchPlanSideChat) -> Element {
     ))
 }
 
+fn has_draft(chat: &OrchPlanSideChat) -> bool {
+    chat.status == "open"
+        && (active_edit_count(chat) > 0
+            || chat.draft_spec_markdown.is_some()
+            || chat.draft_questions.is_some())
+}
+
+fn toolbar(ctx: &RenderCtx<'_>, chat: &OrchPlanSideChat, shown: SidePlanView) -> Element {
+    let show = |test_id: &str, text: &str, active: bool, view: SidePlanView| {
+        let action = CardsAction::ShowSidePlan {
+            chat_id: chat.id.clone(),
+            view,
+        };
+        chip_toggle(
+            test_id,
+            text,
+            active,
+            None,
+            action.into(),
+            ctx.is_hovered(test_id),
+            ctx.tokens,
+        )
+        .with_selected(active)
+    };
+    let mut bar = row(8.0);
+    if has_draft(chat) {
+        let chatting = shown == SidePlanView::Chat;
+        bar = bar
+            .child(show(
+                "plan-side-view-chat",
+                "Chat",
+                chatting,
+                SidePlanView::Chat,
+            ))
+            .child(show(
+                "plan-side-view-draft",
+                "Draft plan",
+                !chatting,
+                SidePlanView::Draft,
+            ));
+        if !chatting {
+            let base = shown == SidePlanView::Base;
+            let (text, next) = if base {
+                ("Back to branch", SidePlanView::Draft)
+            } else {
+                ("View base", SidePlanView::Base)
+            };
+            bar = bar.child(show("plan-side-view-base", text, false, next));
+        }
+    }
+    let task = ctx.state.task_by_id(&chat.task_id);
+    let replying = ctx
+        .state
+        .features
+        .chats
+        .live_reply(&StreamTarget::PlanSideChat {
+            chat_id: chat.id.clone(),
+        })
+        .is_some();
+    let picker = model_picker(
+        ctx,
+        "plan-side-model",
+        task.map_or("", |task| task.model.as_str()),
+        chat.model_override.as_deref().unwrap_or_default(),
+        chat.status != "open" || replying,
+        |model_override| {
+            UiAction::run(PlanCommand::SetSideChatModel {
+                decision_id: chat.decision_id.clone(),
+                chat_id: chat.id.clone(),
+                body: PatchSideChatModelBody { model_override },
+            })
+        },
+    );
+    bar.child(spacer()).child(
+        Element::row(Role::Region)
+            .with_style(LayoutStyle::row().shrink(0.0))
+            .child(picker),
+    )
+}
+
+fn draft_plan(ctx: &RenderCtx<'_>, chat: &OrchPlanSideChat, shown: SidePlanView) -> Element {
+    let tokens = ctx.tokens;
+    let decision = ctx.state.decision_by_id(&chat.decision_id);
+    let questions = decision.map_or(&[][..], |decision| &decision.questions);
+    let base = ctx.state.features.cards.plan_view.as_ref();
+    let plan = resolve_effective_plan(
+        base.map_or("", |view| view.text()),
+        questions,
+        Some(chat),
+        true,
+        shown == SidePlanView::Base,
+    );
+    let note = if plan.is_branch_preview {
+        "Branch preview, not merged yet"
+    } else {
+        "Base plan, without this chat's edits"
+    };
+    let mut body = scroll_area(ctx.ui, "plan-side-draft", tokens)
+        .with_label(note)
+        .with_style(
+            LayoutStyle::column()
+                .w_full()
+                .h(340.0)
+                .px(22.0)
+                .py(10.0)
+                .gap(12.0)
+                .shrink(1.0)
+                .min_h(0.0)
+                .clip(),
+        )
+        .child(label(note, 11.0, FontWeight::SemiBold, tokens.text_muted))
+        .child(markdown(
+            ctx,
+            format!("plan-side-draft:{}:{}", chat.id, plan.is_branch_preview),
+            &chat.task_id,
+            plan.markdown,
+        ));
+    if plan.questions != questions {
+        body = body.child(label(
+            "Decisions in this draft",
+            11.0,
+            FontWeight::SemiBold,
+            tokens.text_muted,
+        ));
+        for question in plan.questions {
+            body = body.child(paragraph(
+                question.prompt.as_str(),
+                12.5,
+                tokens.text_primary,
+                1.45,
+            ));
+        }
+    }
+    body
+}
+
 pub(super) fn side_chat_pane(
     ctx: &RenderCtx<'_>,
     base: Element,
     chat: &OrchPlanSideChat,
 ) -> Element {
+    let shown = ctx.state.features.cards.side_plan.get(&chat.id);
+    let shown = shown
+        .copied()
+        .filter(|_| has_draft(chat))
+        .unwrap_or_default();
+    let body = match shown {
+        SidePlanView::Chat => conversation(ctx, chat),
+        SidePlanView::Draft | SidePlanView::Base => draft_plan(ctx, chat, shown),
+    };
     base.child(divider(ctx.tokens))
-        .child(conversation(ctx, chat))
+        .child(toolbar(ctx, chat, shown))
+        .child(body)
         .child(divider(ctx.tokens))
         .child(composer(ctx, chat))
         .child(divider(ctx.tokens))

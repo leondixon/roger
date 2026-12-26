@@ -28,7 +28,9 @@ use crate::logic::threads::thread_context::ReplyCard;
 use crate::permissions::is_thread_chat;
 use crate::logic::integrations::hold_request::HoldRequest;
 use crate::{AppState, BackendEffect, DeckCardKind};
-use roger_core::{CanvasMode, CardsAction, HoldAction, PermissionTier, ResultsAction, UiAction};
+use roger_core::{
+    CanvasMode, CardsAction, HoldAction, PermissionTier, ResultsAction, SidePlanView, UiAction,
+};
 use roger_protocol::{
     Attachment,
     StreamTarget,
@@ -91,6 +93,7 @@ pub struct CardsState {
     pub explainers_by_decision: HashMap<String, ExplainerStatus>,
     pub(crate) listed_side_chats: HashSet<String>,
     pub confirm_unmerged: Option<String>,
+    pub side_plan: HashMap<String, SidePlanView>,
     pub no_summary_model: bool,
     pub(crate) read_tickets: HashSet<String>,
     pub(crate) ticket_open: HashMap<String, bool>,
@@ -236,6 +239,9 @@ impl AppState {
                 section_id,
             } => self.select_plan_section(&decision_id, section_id),
             CardsAction::TogglePlanSections(decision_id) => self.toggle_plan_sections(&decision_id),
+            CardsAction::ShowSidePlan { chat_id, view } => {
+                self.features.cards.side_plan.insert(chat_id, view);
+            }
             CardsAction::ViewInPlan {
                 decision_id,
                 heading,

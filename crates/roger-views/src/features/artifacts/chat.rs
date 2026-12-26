@@ -1,6 +1,6 @@
+use super::attachments::attachments;
 use super::comments::quoted;
 use super::editing::action;
-use super::attachments::attachments;
 use super::markdown;
 use crate::features::composer::{composer, Composer, Stop};
 use crate::features::widgets::{banner, icon_button, small_button, text_line, wrapped};
@@ -228,9 +228,28 @@ fn model_row(
     artifact: &OrchArtifact,
     chat: &OrchArtifactSideChat,
 ) -> Element {
+    let pick = |model| {
+        action(DocumentAction::SetSideChatModel {
+            artifact_id: artifact.id.clone(),
+            chat_id: chat.id.clone(),
+            model,
+        })
+    };
+    let current = chat.model_override.as_deref().unwrap_or_default();
+    let fixed = chat.status != "open" || streaming(ctx, chat);
+    model_picker(ctx, MODEL_MENU, &task.model, current, fixed, pick)
+}
+
+pub(crate) fn model_picker(
+    ctx: &RenderCtx<'_>,
+    prefix: &str,
+    task_model: &str,
+    current: &str,
+    disabled: bool,
+    pick: impl Fn(Option<String>) -> UiAction,
+) -> Element {
     let state = ctx.state;
     let models = state.features.settings.models.as_ref();
-    let current = chat.model_override.as_deref().unwrap_or_default();
     let named = |id: &str, fallback: &str| {
         let label = format_task_model_label(id, models);
         if label.is_empty() {
@@ -239,32 +258,32 @@ fn model_row(
             label
         }
     };
-    let task_label = named(&task.model, "Default");
+    let task_label = named(task_model, "Default");
     let sub_model = state
         .settings
         .as_ref()
         .map_or("", |settings| settings.orchestration_sub_model.trim());
     let fast_label = named(sub_model, "Sub model");
     let display = resolve_side_chat_model_display(current, &[], &task_label, &fast_label, models);
-    let streaming = streaming(ctx, chat);
+    let id = format!("{prefix}-button");
     let button = small_button(
         ctx,
-        "artifact-chat-model-button",
+        &id,
         display.label,
         ButtonVariant::Ghost,
         Some(IconKind::Cpu),
         UiAction::Ui(UiCommand::TogglePopover {
-            id: MODEL_MENU.into(),
-            anchor: AnchorTo::Node("artifact-chat-model-button".into()),
+            id: prefix.into(),
+            anchor: AnchorTo::Node(id.clone()),
         }),
     )
     .with_label("Side chat model")
     .with_tooltip(display.title)
-    .with_disabled(chat.status != "open" || streaming);
+    .with_disabled(disabled);
     let mut row = Element::row(Role::Region)
         .with_style(LayoutStyle::row().w_full().shrink(0.0).px(8.0).gap(6.0))
         .child(button);
-    if ctx.ui.popovers.anchor(MODEL_MENU).is_some() {
+    if ctx.ui.popovers.anchor(prefix).is_some() {
         let families = build_unified_model_families(
             models,
             &state.agents,
@@ -280,12 +299,8 @@ fn model_row(
         )
         .into_iter()
         .map(|option| MenuItem {
-            id: format!("artifact-chat-model-{}", option.value),
-            action: action(DocumentAction::SetSideChatModel {
-                artifact_id: artifact.id.clone(),
-                chat_id: chat.id.clone(),
-                model: Some(option.value.clone()).filter(|value| !value.is_empty()),
-            }),
+            id: format!("{prefix}-{}", option.value),
+            action: pick(Some(option.value.clone()).filter(|value| !value.is_empty())),
             checked: Some(option.value == current),
             label: option.label,
             hint: option.subtitle,
@@ -299,7 +314,7 @@ fn model_row(
             align: Align::Start,
             offset: 4.0,
         };
-        row = row.children(menu(ctx.ui, MODEL_MENU, placement, items, ctx.tokens));
+        row = row.children(menu(ctx.ui, prefix, placement, items, ctx.tokens));
     }
     row
 }
@@ -366,7 +381,11 @@ fn anchor(ctx: &RenderCtx<'_>, artifact: &OrchArtifact, chat: &OrchArtifactSideC
         area.style.width = roger_layout::Dim::Percent(100.0);
         block = block.child(area);
     }
-    if let Some(text) = anchor.text.clone().filter(|text| !element && !text.is_empty()) {
+    if let Some(text) = anchor
+        .text
+        .clone()
+        .filter(|text| !element && !text.is_empty())
+    {
         let name = anchor.section_heading.as_deref().unwrap_or("anchor");
         let show = DocumentAction::ShowPassage {
             artifact_id: artifact.id.clone(),

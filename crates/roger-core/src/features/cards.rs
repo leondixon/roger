@@ -8,8 +8,20 @@ pub use hold::HoldAction;
 pub use mcp::{McpCardAction, McpEditing};
 pub use results::ResultsAction;
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SidePlanView {
+    #[default]
+    Chat,
+    Draft,
+    Base,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum CardsAction {
+    ShowSidePlan {
+        chat_id: String,
+        view: SidePlanView,
+    },
     SetNote {
         decision_id: String,
         text: String,
