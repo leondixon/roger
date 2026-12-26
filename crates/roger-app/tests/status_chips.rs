@@ -116,16 +116,19 @@ fn shot(app: &mut TestHarness<impl ViewRenderer>, name: &str) {
 }
 
 #[test]
-fn a_card_shows_what_blocks_its_ticket() {
+fn a_card_shows_what_blocks_its_ticket_and_previews_it_on_hover() {
     let mut app = harness(planning());
     run(
         &mut app,
         json!([
             { "op": "assert_node", "test_id": "linear-relations" },
-            { "op": "assert_node", "test_id": "relation-ENG-9", "label_contains": "status: In progress" }
+            { "op": "assert_node", "test_id": "relation-ENG-9", "label_contains": "status: In progress" },
+            { "op": "hover", "test_id": "relation-ENG-9" },
+            { "op": "wait", "seconds": 0.5 },
+            { "op": "assert_node", "test_id": "relation-ENG-9-preview", "label_contains": "Weigh the coins" }
         ]),
     );
-    shot(&mut app, "relations");
+    shot(&mut app, "relations-preview");
 }
 
 #[test]

@@ -1,3 +1,4 @@
+use crate::features::composer::hover_preview;
 use crate::features::linear::{status_color, status_icon};
 use crate::main_view::RenderCtx;
 use roger_core::{
@@ -55,6 +56,12 @@ pub(crate) fn status_chip(
         || chip.name.clone(),
         |status| format!("{}, status: {status}", chip.name),
     );
+    let preview = ctx
+        .ui
+        .previews(&id)
+        .then(|| ctx.state.reference_preview(reference))
+        .flatten()
+        .and_then(|item| hover_preview(ctx, &id, &item));
     let hovered = action.is_some() && ctx.is_hovered(&id);
 
     let mut element = Element::row(if action.is_some() {
@@ -104,6 +111,7 @@ pub(crate) fn status_chip(
     if let Some(status) = &chip.status {
         element = element.child(label(status.as_str(), 11.0, FontWeight::Regular, ink));
     }
+    element = element.children(preview);
     match action {
         Some(action) => focus_ringed(
             element

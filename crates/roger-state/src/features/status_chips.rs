@@ -1,15 +1,17 @@
 use crate::logic::integrations::linear_issue_links::issue_url;
+use crate::logic::integrations::linear_mentions::linear_context_item;
 use crate::logic::integrations::linear_relations::{
     extract_linear_blocking_relations, BlockingRelations,
 };
 use crate::logic::threads::assignments::assigned_issue_key;
 use crate::logic::threads::status_ref_text::{is_status_ref, is_thread_ref};
+use crate::logic::threads::thread_context::{build_thread_context_item, ThreadContextOptions};
 use crate::logic::threads::thread_status::describe_thread_status;
 use crate::logic::threads::ticket_status::{
     linear_ticket_status, ticket_status_label, TicketStatus,
 };
 use crate::AppState;
-use roger_protocol::{StatusRefFound, StatusRefItem, StatusRefTone};
+use roger_protocol::{AttachedContextItem, StatusRefFound, StatusRefItem, StatusRefTone};
 use std::collections::BTreeSet;
 
 const LINK: &str = "](status:";
@@ -90,6 +92,20 @@ impl AppState {
             .filter(|_| is_thread)
             .unwrap_or(written);
         chip(name, Some(answer.label.clone()), answer.tone, None, gone)
+    }
+
+    pub fn reference_preview(&self, reference: &str) -> Option<AttachedContextItem> {
+        if is_thread_ref(reference) {
+            let task = self.task_by_id(reference)?;
+            let options = ThreadContextOptions::default();
+            return Some(build_thread_context_item(task, &options));
+        }
+        let answered = self
+            .status_of(reference)
+            .and_then(|answer| answer.issue.clone());
+        answered
+            .or_else(|| self.linear_issue(reference))
+            .map(|issue| linear_context_item(&issue))
     }
 
     pub fn reference_url(&self, reference: &str) -> Option<String> {
