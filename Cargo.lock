@@ -3683,6 +3683,7 @@ dependencies = [
  "anyhow",
  "roger-core",
  "roger-gpu",
+ "roger-kit",
  "roger-layout",
  "roger-state",
  "roger-text",

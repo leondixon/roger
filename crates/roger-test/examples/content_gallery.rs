@@ -2,7 +2,9 @@
 
 use roger_core::*;
 use roger_gpu::OffscreenRenderer;
+use roger_kit::rich::{MarkdownView, MdEvent, MdViewState};
 use roger_layout::{compute_frame, Element, LayoutStyle};
+use roger_text::md::{IssueLinks, MdOptions};
 use roger_text::FontEngine;
 use roger_views::resolve_embedded_tokens;
 use std::path::PathBuf;
@@ -209,6 +211,113 @@ fn graph(tokens: &ResolvedTokens) -> Element {
         .child(node("review 日本", 210.0, 80.0))
 }
 
+const DOCUMENT: &str = r#"# Release plan for **v0.12**
+
+Intro with **bold**, *italic*, ~~struck~~, `inline_code()`, a [described link](https://example.com) and [routes.rs](backend/src/routes.rs#L10-L24). ROG-42 is ready, ask @Release Bot or @all. Source [1](https://www.rust-lang.org/x). 日本語 🎉
+
+## Steps
+
+1. First step with a long line that needs to wrap onto a second line so that the hanging indent is visible here
+   - nested **bullet**
+     - deeper level
+   - another
+2. Second step
+
+   A loose paragraph in the item.
+3. Third
+
+- [x] Ported tests
+- [ ] Remaining work with `code`
+
+> A quote with *emphasis*
+> on two lines
+> > and a nested one
+
+> [!WARNING]
+> Breaking change: run `roger migrate` first.
+
+| Feature | Status | Time |
+| :-- | :-: | --: |
+| Tables with **bold** cells that wrap when they are long enough to need it | done | 1.5 ms |
+| `code` | open | 12 ms |
+
+[Reconnect](<roger-action:mcp-reconnect:linear>)
+
+---
+
+Last paragraph.
+"#;
+
+const BLOCKS: &str = r#"### Code
+
+```rust
+/// Doc comment
+#[derive(Debug)]
+pub fn layout<'a>(text: &'a str, width: f32) -> Option<Vec<Line>> {
+    let lines = text.split('\n').map(|l| l.trim_end()); // tidy
+	println!("{} wide", width * 2.0);
+    None
+}
+```
+
+```svelte
+{#if count > 0}<p class="a" onclick={() => go(count)}>{count}</p>{/if}
+```
+
+```mermaid
+flowchart LR
+  A --> B
+```
+
+````carousel
+```ts
+const first = `slide ${1}`;
+```
+<!-- slide -->
+Second
+````
+
+![Chart](IMAGE)
+"#;
+
+fn markdown(tokens: &ResolvedTokens, text: &str) -> Element {
+    let bots = ["Release Bot".to_string()];
+    let teams = ["ROG".to_string()];
+    let events = |_: MdEvent| Some(UiAction::NoOp);
+    let state = MdViewState::default();
+    let size = |_: &str| Some(Size::new(320.0, 180.0));
+    let resolve = |_: &str| Some(SAMPLE_SVG.replace('\'', "%27").replace('<', "%3C").replace('>', "%3E"));
+    MarkdownView {
+        options: MdOptions {
+            mentions: true,
+            bot_names: &bots,
+            domain_chips: true,
+            resolve_image: Some(&resolve),
+            issues: Some(IssueLinks { url_key: "acme", team_keys: &teams }),
+            ..MdOptions::default()
+        },
+        events: Some(&events),
+        state: Some(&state),
+        image_size: Some(&size),
+        ..MarkdownView::new("doc")
+    }
+    .view(text, tokens)
+}
+
+const DIFF: &str = "diff --git a/src/ui.rs b/src/ui.rs
+--- a/src/ui.rs
++++ b/src/ui.rs
+@@ -10,5 +10,6 @@ fn render() {
+     let mode = ThemeMode::Dark;
+-    let border = Border::new(2.0, tokens.border_medium);
+-    draw(\"old\", border);
++    let border = Border::new(1.0, tokens.border_subtle);
++    draw(\"new label\", border, true);
++    // extra line
+     finish(mode)
+\\ No newline at end of file
+";
+
 fn main() {
     let out = std::env::args().nth(1).expect("usage: content_gallery <out-dir>");
     let mut shot = Shot {
@@ -224,4 +333,7 @@ fn main() {
             .child(chart(t))
             .child(graph(t))
     });
+    shot.save("markdown", Size::new(720.0, 800.0), |t| markdown(t, DOCUMENT));
+    shot.save("blocks", Size::new(720.0, 850.0), |t| markdown(t, BLOCKS));
+    shot.save("diff", Size::new(620.0, 280.0), |t| roger_kit::diff_view(DIFF, t));
 }

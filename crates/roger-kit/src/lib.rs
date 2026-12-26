@@ -1,8 +1,11 @@
+pub mod code;
 pub mod controls;
 pub mod primitives;
 pub mod rich;
 pub mod surfaces;
+pub mod table;
 
+pub use code::diff_view;
 pub use controls::{
     autonomy_toggle, button, button_with_kbd, chip_toggle, deck_tab_pill, flat_radio_option,
     option_row, send_button, switch_sm, tab_pill, ButtonVariant,
@@ -11,7 +14,7 @@ pub use primitives::{
     badge, divider, heading, hstack, kbd_chip, label, mono_line, paragraph, perf_metric_chip,
     spacer, status_dot, tone_colors, vstack, Tone,
 };
-pub use rich::{diff_view, markdown_view};
+pub use rich::markdown_view;
 pub use surfaces::{card, orbit_banner, pill_surface, text_input};
 
 #[cfg(test)]
@@ -738,5 +741,90 @@ mod tests {
         let kbd_s = frame.ui_tree.find_by_test_id("kbd-secondary").unwrap();
         assert!(kbd_p.bounds.width > 0.0 && kbd_p.bounds.height > 0.0);
         assert!(kbd_s.bounds.width > 0.0 && kbd_s.bounds.height > 0.0);
+    }
+
+    fn md_frame(text: &str, state: &rich::MdViewState) -> roger_core::FrameOutput {
+        let tokens = sample_tokens(ThemeMode::Dark);
+        let events = |event: rich::MdEvent| Some(UiAction::Custom(format!("{event:?}")));
+        let view = rich::MarkdownView {
+            events: Some(&events),
+            state: Some(state),
+            ..rich::MarkdownView::new("doc")
+        };
+        let root = Element::column(Role::Window)
+            .with_style(LayoutStyle::column().w(600.0))
+            .child(view.view(text, &tokens));
+        compute_frame(&root, Size::new(600.0, 4000.0), &FontEngine::new())
+    }
+
+    fn actions(frame: &roger_core::FrameOutput) -> Vec<String> {
+        frame
+            .hit_regions
+            .iter()
+            .filter_map(|h| match &h.action {
+                Some(UiAction::Custom(s)) => Some(s.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn markdown_links_and_images_carry_events() {
+        let md = "[a](https://x.com) [b](src/a.rs#L2-L4) [c](#top) [d](roger-action:go:now) ![i](https://x.com/i.png)";
+        let got = actions(&md_frame(md, &rich::MdViewState::default()));
+        for expected in [
+            "OpenUrl(\"https://x.com\")",
+            "OpenFile { path: \"src/a.rs\", line_start: Some(2), line_end: Some(4) }",
+            "ShowAnchor(\"top\")",
+            "RunAction { name: \"go\", arg: \"now\" }",
+            "OpenImage { src: \"https://x.com/i.png\", alt: \"i\" }",
+        ] {
+            assert!(got.iter().any(|a| a == expected), "{expected} not in {got:?}");
+        }
+    }
+
+    #[test]
+    fn long_code_collapses_until_its_block_is_toggled() {
+        let code: String = (1..=40).map(|i| format!("line {i}\n")).collect();
+        let md = format!("```txt\n{code}```");
+        let mut state = rich::MdViewState::default();
+        let has = |frame: &roger_core::FrameOutput, label: &str| {
+            frame.ui_tree.nodes.iter().any(|n| n.label == label)
+        };
+        let collapsed = md_frame(&md, &state);
+        assert!(has(&collapsed, "Show all 40 lines"));
+        assert!(state.apply(&rich::MdEvent::ToggleBlock("doc/0".into())));
+        let open = md_frame(&md, &state);
+        assert!(has(&open, "Show less"));
+        let height = |f: &roger_core::FrameOutput| {
+            f.ui_tree.find_by_test_id("doc/0/content").unwrap().bounds.height
+        };
+        assert_eq!(height(&open) - height(&collapsed), 16.0 * 20.0);
+    }
+
+    #[test]
+    fn carousels_switch_slides_and_wide_code_scrolls_within_bounds() {
+        let mut state = rich::MdViewState::default();
+        let md = format!(
+            "````carousel\nfirst\n<!-- slide -->\nsecond\n````\n\n```\n{}\n```",
+            "wide ".repeat(60)
+        );
+        let painted = |f: &roger_core::FrameOutput, text: &str| {
+            f.paint_list.commands.iter().any(|c| {
+                matches!(c, PaintCommand::RichText { text: t, .. } if t.plain_text() == text)
+            })
+        };
+        let frame = md_frame(&md, &state);
+        assert!(painted(&frame, "first") && !painted(&frame, "second"));
+        state.apply(&rich::MdEvent::ShowSlide {
+            block: "doc/0".into(),
+            index: 1,
+        });
+        state.scroll_x("doc/1", 1e6, &frame.ui_tree);
+        let frame = md_frame(&md, &state);
+        assert!(painted(&frame, "second") && !painted(&frame, "first"));
+        let bounds = |id: &str| frame.ui_tree.find_by_test_id(id).unwrap().bounds;
+        let (view, content) = (bounds("doc/1/view"), bounds("doc/1/content"));
+        assert!((content.x + content.width - view.x - view.width).abs() < 0.5);
     }
 }
