@@ -777,6 +777,21 @@ impl AppState {
         self.set_success_toast(format!("Sent {count} {noun} to thread"));
     }
 
+    fn show_passage(
+        &mut self,
+        artifact_id: String,
+        text: String,
+        heading: Option<String>,
+    ) -> Option<BackendEffect> {
+        let documents = &mut self.features.artifacts.documents;
+        documents.compare = None;
+        documents.modes.insert(artifact_id.clone(), DocMode::Read);
+        Some(BackendEffect::Ui(roger_core::UiCommand::ScrollToText {
+            region: format!("artifact-passage-{artifact_id}"),
+            texts: std::iter::once(text).chain(heading).collect(),
+        }))
+    }
+
     pub(crate) fn apply_document(&mut self, action: DocumentAction) -> Option<BackendEffect> {
         use DocumentAction as D;
         match action {
@@ -888,10 +903,18 @@ impl AppState {
             } => {
                 let documents = &mut self.features.artifacts.documents;
                 documents.side_chat.remove(&artifact_id);
-                documents.comments_toggled.insert(artifact_id, true);
-                documents.selected_comment = Some(annotation_id);
-                None
+                documents.comments_toggled.insert(artifact_id.clone(), true);
+                documents.selected_comment = Some(annotation_id.clone());
+                let comments = self.comments_of(&artifact_id);
+                let comment = comments.iter().find(|c| c.id == annotation_id)?;
+                let (quote, heading) = (comment.quote.clone()?, comment.heading.clone());
+                return self.show_passage(artifact_id, quote, heading);
             }
+            D::ShowPassage {
+                artifact_id,
+                text,
+                heading,
+            } => return self.show_passage(artifact_id, text, heading),
             D::FilterComments(filter) => {
                 self.features.artifacts.documents.comment_filter = filter;
                 None

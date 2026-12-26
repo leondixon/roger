@@ -62,6 +62,10 @@ pub enum UiCommand {
         id: String,
         row: usize,
     },
+    ScrollToText {
+        region: String,
+        texts: Vec<String>,
+    },
     /// Replaces `range` (byte offsets) in an editor, or its selection when `range` is `None`.
     InsertText {
         id: String,

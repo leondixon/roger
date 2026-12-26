@@ -46,6 +46,11 @@ pub enum DocumentAction {
         annotation_id: String,
     },
     FilterComments(CommentFilter),
+    ShowPassage {
+        artifact_id: String,
+        text: String,
+        heading: Option<String>,
+    },
     AddComment(String),
     AddQuoteComment(String),
     QuoteSelection {
