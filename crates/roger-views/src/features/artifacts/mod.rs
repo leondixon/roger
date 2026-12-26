@@ -1,3 +1,4 @@
+pub mod chat;
 pub mod comments;
 pub mod design;
 pub mod document;
@@ -347,6 +348,9 @@ fn version_tabs(
 }
 
 pub fn text<'a>(ctx: &RenderCtx<'a>, artifact: &'a OrchArtifact) -> Result<&'a str, Box<Element>> {
+    if let Some(draft) = ctx.state.side_chat_draft(&artifact.id) {
+        return Ok(draft);
+    }
     if let Some(text) = ctx.state.artifact_text(&artifact.id) {
         return Ok(text);
     }

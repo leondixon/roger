@@ -430,3 +430,140 @@ fn a_selected_passage_is_annotated() {
     );
     assert!(app.state().is_adding_comment("brief"));
 }
+
+fn side_chat(status: &str) -> OrchArtifactSideChat {
+    OrchArtifactSideChat {
+        id: "c1".into(),
+        artifact_id: "brief".into(),
+        task_id: "t1".into(),
+        title: "Opening hours".into(),
+        anchor_kind: "text".into(),
+        anchor: Some(OrchSideChatQuote {
+            id: "q1".into(),
+            kind: "text".into(),
+            label: "Opening hours".into(),
+            text: Some("closes at 17:30".into()),
+            section_heading: Some("Opening hours".into()),
+            ..Default::default()
+        }),
+        status: status.into(),
+        created_at: "2026-12-23T08:00:00Z".into(),
+        ..Default::default()
+    }
+}
+
+fn discussing(chat: OrchArtifactSideChat) -> AppState {
+    let mut state = live(artifact("doc", BRIEF));
+    state.features.chats.artifact_side_chats = vec![chat];
+    state
+}
+
+#[test]
+fn a_side_chat_edits_a_branch_that_is_applied_or_discarded() {
+    let mut chat = side_chat("open");
+    chat.draft_content = Some(BRIEF.replace("17:30", "18:00"));
+    let message = |id: &str, role: &str, content: &str| OrchArtifactSideChatMessage {
+        id: id.into(),
+        chat_id: "c1".into(),
+        role: role.into(),
+        content: content.into(),
+        ..Default::default()
+    };
+    chat.messages = vec![
+        message("m1", "user", "Stay open later"),
+        message("m2", "assistant", "The desk now closes at **18:00**."),
+    ];
+    chat.edits = vec![OrchArtifactSideChatEdit {
+        id: "e1".into(),
+        summary: "Closing time moved to 18:00".into(),
+        message_id: Some("m2".into()),
+        ..Default::default()
+    }];
+    let mut app = harness(discussing(chat));
+    click(&mut app, "artifact-side-chat");
+    shots(&mut app, "side-chat");
+    let frame = app.render_frame().unwrap();
+    let branch = "The desk opens at 09:00 and closes at 18:00.";
+    assert!(frame.ui_tree.nodes.iter().any(|node| node.label == branch));
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "artifact-chat-state", "label_contains": "1 live edit" },
+            { "op": "assert_node", "test_id": "artifact-branch" },
+        ]),
+    );
+    let ids = || ("brief".to_string(), "c1".to_string());
+    let (artifact_id, chat_id) = ids();
+    assert_eq!(
+        click(&mut app, "artifact-edit-e1-toggle"),
+        document(DocumentAction::UndoEdit {
+            artifact_id,
+            chat_id,
+            edit_id: "e1".into(),
+            undone: true,
+        })
+    );
+    assert_eq!(
+        click(&mut app, "artifact-branch-view"),
+        document(DocumentAction::ViewBase(true))
+    );
+    let (artifact_id, chat_id) = ids();
+    assert_eq!(
+        click(&mut app, "artifact-chat-apply"),
+        document(DocumentAction::ApplySideChat {
+            artifact_id,
+            chat_id
+        })
+    );
+    let (artifact_id, chat_id) = ids();
+    assert_eq!(
+        click(&mut app, "artifact-chat-send"),
+        document(DocumentAction::SideChatToThread {
+            artifact_id,
+            chat_id
+        })
+    );
+    let (artifact_id, chat_id) = ids();
+    assert_eq!(
+        click(&mut app, "artifact-chat-discard"),
+        document(DocumentAction::DiscardSideChat {
+            artifact_id,
+            chat_id
+        })
+    );
+    click(&mut app, "artifact-chat-back");
+    run(
+        &mut app,
+        json!([{ "op": "assert_absent", "test_id": "artifact-chat" }]),
+    );
+}
+
+#[test]
+fn a_new_side_chat_takes_a_starter_and_sends_it() {
+    let mut app = harness(discussing(side_chat("open")));
+    click(&mut app, "artifact-side-chat");
+    shots(&mut app, "side-chat-empty");
+    click(&mut app, "artifact-chat-starter-0");
+    let drafts = &app.state().features.chats.drafts;
+    assert_eq!(drafts.len(), 1);
+    click(&mut app, "artifact-chat-model-button");
+    shots(&mut app, "side-chat-models");
+    run(&mut app, json!([{ "op": "press_key", "key": "escape" }]));
+    click(&mut app, "artifact-chat-new");
+}
+
+#[test]
+fn a_picked_passage_is_quoted_in_a_side_chat() {
+    let mut app = harness(discussing(side_chat("open")));
+    drag_across(&mut app, "Larger refunds go back");
+    let action = click(&mut app, "artifact-quote");
+    assert_eq!(
+        action,
+        document(DocumentAction::DiscussPassage {
+            artifact_id: "brief".into(),
+            text: "Larger refunds go back to the card.".into(),
+            heading: None,
+        })
+    );
+    shots(&mut app, "side-chat-quoted");
+}
