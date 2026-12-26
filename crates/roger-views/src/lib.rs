@@ -1,4 +1,5 @@
 pub mod abi;
+pub mod features;
 pub mod inspector_view;
 pub mod main_view;
 pub mod overlays;
