@@ -104,6 +104,7 @@ impl AppState {
         }
         self.reconcile_card_inputs();
         self.close_offscreen_script();
+        self.sync_impact();
         self.bump_rev();
     }
 

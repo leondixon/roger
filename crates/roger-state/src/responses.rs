@@ -61,6 +61,7 @@ impl AppState {
         self.request_succeeded(&key);
         self.clamp_deck_selection();
         self.reconcile_card_inputs();
+        self.sync_impact();
         self.bump_rev();
     }
 

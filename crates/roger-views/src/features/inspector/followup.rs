@@ -1,10 +1,11 @@
+use crate::features::artifacts::attachments::attachments;
 use crate::features::composer::{composer, Composer, Stop};
 use crate::features::widgets::{icon_button, small_button, text_line, wrapped};
 use crate::main_view::RenderCtx;
 use roger_core::{Edges, FontWeight, IconKind, InspectorAction, InspectorTab, Role, UiAction};
-use roger_kit::{badge, label, text_field, ButtonVariant, FieldProps, Tone};
+use roger_kit::{badge, label, scroll_area, text_field, ButtonVariant, FieldProps, Tone};
 use roger_layout::{Align, Element, LayoutStyle};
-use roger_protocol::{OrchQueuedMessage, OrchTask, OrchTaskStatus};
+use roger_protocol::{Attachment, OrchQueuedMessage, OrchTask, OrchTaskStatus};
 use roger_state::features::inspector::QUEUED_EDIT_FIELD;
 
 pub fn build(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
@@ -111,13 +112,24 @@ fn queued_tray(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
         .with_value(header)
         .with_style(LayoutStyle::column().w_full().gap(6.0))
         .child(head)
-        .children(messages.iter().map(|message| {
-            if editing == Some(message.id.as_str()) {
-                queued_editor(ctx, task)
-            } else {
-                queued_row(ctx, task, message)
-            }
-        }))
+        .child(queued_list(ctx, task, editing))
+}
+
+fn queued_list(ctx: &RenderCtx<'_>, task: &OrchTask, editing: Option<&str>) -> Element {
+    let mut list = scroll_area(ctx.ui, "inspector-queued-list", ctx.tokens);
+    list.style = LayoutStyle::column()
+        .w_full()
+        .max_h(184.0)
+        .min_h(0.0)
+        .gap(6.0)
+        .clip();
+    list.children(task.queued_messages.iter().map(|message| {
+        if editing == Some(message.id.as_str()) {
+            queued_editor(ctx, task)
+        } else {
+            queued_row(ctx, task, message)
+        }
+    }))
 }
 
 fn queued_row(ctx: &RenderCtx<'_>, task: &OrchTask, message: &OrchQueuedMessage) -> Element {
@@ -129,6 +141,12 @@ fn queued_row(ctx: &RenderCtx<'_>, task: &OrchTask, message: &OrchQueuedMessage)
             .min_w(0.0)
             .gap(2.0),
     );
+    words = words.child(label(
+        "Queued",
+        tokens.size_2xs,
+        FontWeight::SemiBold,
+        tokens.text_muted,
+    ));
     if !message.content.trim().is_empty() {
         words = words.child(wrapped(
             message.content.clone(),
@@ -136,9 +154,18 @@ fn queued_row(ctx: &RenderCtx<'_>, task: &OrchTask, message: &OrchQueuedMessage)
             tokens.text_primary,
         ));
     }
-    for attachment in &message.attachments {
+    let (images, files): (Vec<Attachment>, Vec<Attachment>) = message
+        .attachments
+        .iter()
+        .cloned()
+        .partition(|file| file.mime.starts_with("image/"));
+    let previews = attachments(ctx, "inspector-queued-image", &images);
+    words = words.children(previews.into_iter().zip(&images).map(|(chip, image)| {
+        chip.with_label(format!("Preview {}", image.original_name))
+    }));
+    for file in files {
         words = words.child(text_line(
-            attachment.original_name.clone(),
+            file.original_name,
             tokens.size_xs,
             tokens.text_muted,
         ));

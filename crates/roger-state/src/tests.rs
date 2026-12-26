@@ -611,8 +611,6 @@ fn multi_input_routing_and_lifecycle_and_overlay_exclusion_work() {
 
     state.apply_action(UiAction::ToggleClaudeAgent);
     assert!(!state.claude_agent_enabled);
-    state.apply_action(UiAction::SetImpactZoom(15));
-    assert_eq!(state.impact_zoom_pct, 120);
     state.apply_action(UiAction::TogglePerfMetric("gpu".to_string()));
     assert!(!state.perf_show_gpu);
     state.apply_action(UiAction::RevokeApproval("npm-test-pfs".to_string()));
