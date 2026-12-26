@@ -470,6 +470,7 @@ mod tests {
             focused_test_id: Some("launcher-input".to_string()),
             hovered_test_id: None,
             hot_reload_generation: 7,
+            interaction_json: String::new(),
         };
         let req_bytes = serde_json::to_vec(&req).unwrap();
 

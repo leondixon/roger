@@ -167,6 +167,7 @@ impl HotViewEngine {
                 focused_test_id: focus.focused_test_id.clone(),
                 hovered_test_id: focus.hovered_test_id.clone(),
                 hot_reload_generation: self.generation,
+                interaction_json: String::new(),
             };
             let req_bytes = serde_json::to_vec(&req)?;
             let mut out_len: usize = 0;

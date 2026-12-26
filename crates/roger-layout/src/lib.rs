@@ -1,6 +1,16 @@
+pub mod editor;
+pub mod floating;
+pub mod interact;
+
+pub use floating::{Placement, Side};
+pub use interact::{EditorSpec, Effects, Interact, LayerSpec, ScrollSpec};
+
 use roger_core::{
-    Border, Color, CornerRadii, CursorKind, Edges, FrameOutput, HitRegion, IconKind, NodeId,
-    OrbitSceneParams, PaintCommand, PaintList, PixelSpriteKind, Point, Rect, Role, SemanticNode,
+    Anchor, Border, Color, CornerRadii, CursorKind, Edges, EscapeStop, FocusGroup,
+    FocusStop, FrameInteraction, FrameOutput, GestureRegion, HitRegion, IconKind, LayerKind,
+    LayerRegion, NodeId, NodeSpan,
+    OrbitSceneParams, PaintCommand, PaintList, PixelSpriteKind, Point, Rect, Role, RowWindow, ScrollRegion,
+    SemanticNode,
     Shadow, Size, TextMeasurer, TextStyle, UiAction, UiTree,
 };
 use serde::{Deserialize, Serialize};
@@ -334,6 +344,7 @@ pub enum ElementKind {
         #[serde(default)]
         scene: OrbitSceneParams,
     },
+    Editor(Box<EditorSpec>),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -356,6 +367,8 @@ pub struct Element {
     pub cursor: CursorKind,
     pub kind: ElementKind,
     pub children: Vec<Element>,
+    #[serde(default)]
+    pub interact: Option<Box<Interact>>,
 }
 
 impl Element {
@@ -379,6 +392,7 @@ impl Element {
             cursor: CursorKind::Default,
             kind: ElementKind::Box,
             children: Vec::new(),
+            interact: None,
         }
     }
 
@@ -561,6 +575,7 @@ enum LeafMeasure<'a> {
     Text { text: &'a str, style: &'a TextStyle },
     Icon { size: f32 },
     PixelArt { size: f32 },
+    Editor(&'a EditorSpec),
 }
 
 struct LayoutNode {
@@ -714,8 +729,17 @@ fn to_taffy_style(style: &LayoutStyle, border: Option<Border>) -> taffy::Style {
 fn build_taffy_tree<'a>(
     tree: &mut taffy::TaffyTree<LeafMeasure<'a>>,
     element: &'a Element,
+    in_scroll: bool,
 ) -> LayoutNode {
-    let taffy_style = to_taffy_style(&element.style, element.border);
+    let mut taffy_style = to_taffy_style(&element.style, element.border);
+    if in_scroll {
+        // why: content must overflow a scroll container, not shrink to fit it.
+        taffy_style.flex_shrink = 0.0;
+    }
+    let scrolls = element
+        .interact
+        .as_ref()
+        .is_some_and(|i| i.scroll.is_some());
 
     if element.children.is_empty() {
         let taffy_id = match &element.kind {
@@ -734,6 +758,9 @@ fn build_taffy_tree<'a>(
             ElementKind::PixelArt { size, .. } => tree
                 .new_leaf_with_context(taffy_style, LeafMeasure::PixelArt { size: *size })
                 .expect("taffy leaf allocation"),
+            ElementKind::Editor(spec) => tree
+                .new_leaf_with_context(taffy_style, LeafMeasure::Editor(spec))
+                .expect("taffy leaf allocation"),
             ElementKind::Box | ElementKind::Orbit25 { .. } | ElementKind::RadialGlow { .. } => {
                 tree.new_leaf(taffy_style).expect("taffy leaf allocation")
             }
@@ -746,7 +773,19 @@ fn build_taffy_tree<'a>(
         let mut child_nodes = Vec::with_capacity(element.children.len());
         let mut child_ids = Vec::with_capacity(element.children.len());
         for child in &element.children {
-            let built = build_taffy_tree(tree, child);
+            let built = if is_layer(child) {
+                LayoutNode {
+                    taffy_id: tree
+                        .new_leaf(taffy::Style {
+                            display: taffy::Display::None,
+                            ..taffy::Style::DEFAULT
+                        })
+                        .expect("taffy leaf allocation"),
+                    children: Vec::new(),
+                }
+            } else {
+                build_taffy_tree(tree, child, scrolls)
+            };
             child_ids.push(built.taffy_id);
             child_nodes.push(built);
         }
@@ -760,28 +799,47 @@ fn build_taffy_tree<'a>(
     }
 }
 
-struct EmitContext {
+fn is_layer(element: &Element) -> bool {
+    element
+        .interact
+        .as_ref()
+        .is_some_and(|i| i.layer.is_some())
+}
+
+struct DeferredLayer<'a> {
+    element: &'a Element,
+    parent_node: usize,
+    parent_layer: Option<usize>,
+}
+
+struct EmitContext<'a> {
+    measurer: &'a dyn TextMeasurer,
+    interaction: FrameInteraction,
+    deferred: std::collections::VecDeque<DeferredLayer<'a>>,
+    layer: Option<usize>,
     next_id: u64,
     paint_list: PaintList,
     ui_nodes: Vec<SemanticNode>,
     hit_regions: Vec<HitRegion>,
 }
 
-fn walk_and_emit(
-    tree: &taffy::TaffyTree<LeafMeasure<'_>>,
-    element: &Element,
+fn walk_and_emit<'a>(
+    tree: &taffy::TaffyTree<LeafMeasure<'a>>,
+    element: &'a Element,
     layout_node: &LayoutNode,
     origin_x: f32,
     origin_y: f32,
     active_clip: Option<Rect>,
-    ctx: &mut EmitContext,
+    ctx: &mut EmitContext<'a>,
 ) -> NodeId {
     let layout = tree
         .layout(layout_node.taffy_id)
         .expect("layout exists for built node");
+    let interact = element.interact.as_deref();
+    let effects = interact.and_then(|i| i.effects);
     let bounds = Rect::new(
-        origin_x + layout.location.x,
-        origin_y + layout.location.y,
+        origin_x + layout.location.x + effects.map_or(0.0, |e| e.dx),
+        origin_y + layout.location.y + effects.map_or(0.0, |e| e.dy),
         layout.size.width,
         layout.size.height,
     );
@@ -795,6 +853,7 @@ fn walk_and_emit(
 
     let node_id = NodeId(ctx.next_id);
     ctx.next_id += 1;
+    let first_command = ctx.paint_list.commands.len();
 
     let node_idx = ctx.ui_nodes.len();
     ctx.ui_nodes.push(SemanticNode {
@@ -811,7 +870,37 @@ fn walk_and_emit(
         children: Vec::new(),
     });
 
-    if element.action.is_some() || element.focusable || element.test_id.is_some() {
+    let gestures = interact.and_then(|i| i.gestures.as_ref());
+    let scroll = interact.and_then(|i| i.scroll.as_ref());
+    if element.focusable && !element.disabled {
+        if let Some(id) = &element.test_id {
+            ctx.interaction.stops.push(FocusStop {
+                id: id.clone(),
+                node: node_id,
+                role: element.role,
+                bounds,
+                clip: active_clip,
+                radii: element.radii,
+                action: element.action.clone(),
+            });
+        }
+    }
+    if let Some(action) = interact.and_then(|i| i.escape.clone()) {
+        ctx.interaction.escapes.push(EscapeStop {
+            node: node_id,
+            action,
+        });
+    }
+    if let Some(i) = interact {
+        ctx.interaction.motions.extend(i.motions.iter().cloned());
+    }
+
+    if element.action.is_some()
+        || element.focusable
+        || element.test_id.is_some()
+        || gestures.is_some()
+        || scroll.is_some()
+    {
         let hit_bounds = match active_clip {
             Some(clip) => bounds.intersect(clip),
             None => bounds,
@@ -855,12 +944,32 @@ fn walk_and_emit(
 
     match &element.kind {
         ElementKind::Box => {}
+        ElementKind::Editor(spec) => {
+            let clip = active_clip.map_or(content_bounds, |c| c.intersect(content_bounds));
+            ctx.paint_list.push(PaintCommand::PushClip { bounds: clip });
+            let id = element.test_id.as_deref().unwrap_or_default();
+            let region = editor::emit(
+                spec,
+                id,
+                node_id,
+                content_bounds,
+                ctx.measurer,
+                &mut ctx.paint_list,
+            );
+            ctx.paint_list.push(PaintCommand::PopClip);
+            ctx.interaction.editors.push(region);
+        }
         ElementKind::Text { text, style } => {
-            ctx.paint_list.push(PaintCommand::Text {
-                bounds: content_bounds,
-                text: text.clone(),
-                style: style.clone(),
+            let visible = active_clip.is_none_or(|clip| {
+                clip.bottom() > content_bounds.y && content_bounds.bottom() > clip.y
             });
+            if visible {
+                ctx.paint_list.push(PaintCommand::Text {
+                    bounds: content_bounds,
+                    text: text.clone(),
+                    style: style.clone(),
+                });
+            }
         }
         ElementKind::Icon { icon, color, .. } => {
             ctx.paint_list.push(PaintCommand::Icon {
@@ -911,37 +1020,200 @@ fn walk_and_emit(
         }
     }
 
+    let scrolled = scroll.map(|spec| scroll_metrics(tree, spec, layout_node, element, bounds));
+    let offset = scrolled.as_ref().map_or(Point::default(), |s| s.0);
+
     let mut child_ids = Vec::with_capacity(element.children.len());
     for (child_el, child_layout) in element.children.iter().zip(layout_node.children.iter()) {
+        if is_layer(child_el) {
+            ctx.deferred.push_back(DeferredLayer {
+                element: child_el,
+                parent_node: node_idx,
+                parent_layer: ctx.layer,
+            });
+            continue;
+        }
         let child_id = walk_and_emit(
             tree,
             child_el,
             child_layout,
-            bounds.x,
-            bounds.y,
+            bounds.x - offset.x,
+            bounds.y - offset.y,
             child_clip,
             ctx,
         );
         child_ids.push(child_id);
     }
 
+    let span = NodeSpan {
+        first: node_id.0,
+        last: ctx.next_id - 1,
+    };
+    if let (Some(spec), Some((offset, content))) = (scroll, scrolled) {
+        let mut region = ScrollRegion {
+            id: element.test_id.clone().unwrap_or_default(),
+            span,
+            axis: spec.axis,
+            bounds,
+            content,
+            offset,
+            thumb_v: None,
+            thumb_h: None,
+            pin_key: spec.pin_key.clone(),
+            rows: spec.rows.as_ref().map(|window| RowWindow {
+                heights: layout_node.children[1..layout_node.children.len() - 1]
+                    .iter()
+                    .map(|row| tree.layout(row.taffy_id).expect("layout exists").size.height)
+                    .collect(),
+                ..window.clone()
+            }),
+        };
+        place_thumbs(&mut region);
+        for thumb in [region.thumb_v, region.thumb_h].into_iter().flatten() {
+            ctx.paint_list.push(PaintCommand::Rect {
+                bounds: thumb,
+                radii: CornerRadii::all(3.0),
+                fill: spec.thumb,
+                border: None,
+                shadow: None,
+            });
+        }
+        ctx.interaction.scrolls.push(region);
+    }
+    if let Some(gestures) = gestures {
+        ctx.interaction.gestures.push(GestureRegion {
+            id: element.test_id.clone().unwrap_or_default(),
+            span,
+            gestures: gestures.clone(),
+        });
+    }
+    if let Some(horizontal) = interact.and_then(|i| i.group_horizontal) {
+        ctx.interaction.groups.push(FocusGroup { span, horizontal });
+    }
+
     if element.style.overflow_clip {
         ctx.paint_list.push(PaintCommand::PopClip);
+    }
+    if let Some(effects) = effects.filter(|e| e.opacity < 1.0) {
+        for command in &mut ctx.paint_list.commands[first_command..] {
+            fade(command, effects.opacity.max(0.0));
+        }
     }
 
     ctx.ui_nodes[node_idx].children = child_ids;
     node_id
 }
 
-pub fn compute_frame(root: &Element, viewport: Size, measurer: &dyn TextMeasurer) -> FrameOutput {
-    let mut tree: taffy::TaffyTree<LeafMeasure<'_>> = taffy::TaffyTree::new();
-    let root_node = build_taffy_tree(&mut tree, root);
+fn scroll_metrics(
+    tree: &taffy::TaffyTree<LeafMeasure<'_>>,
+    spec: &ScrollSpec,
+    node: &LayoutNode,
+    element: &Element,
+    bounds: Rect,
+) -> (Point, Size) {
+    let border = element.border.map_or(0.0, |b| b.width.max(0.0));
+    let mut content = Size::default();
+    for child in &node.children {
+        let l = tree.layout(child.taffy_id).expect("layout exists");
+        content.width = content.width.max(l.location.x + l.size.width + l.margin.right);
+        content.height = content.height.max(l.location.y + l.size.height + l.margin.bottom);
+    }
+    content.width = if spec.axis.horizontal() {
+        (content.width + element.style.padding.right + border).max(bounds.width)
+    } else {
+        bounds.width
+    };
+    content.height = if spec.axis.vertical() {
+        (content.height + element.style.padding.bottom + border).max(bounds.height)
+    } else {
+        bounds.height
+    };
+    let max = Point::new(content.width - bounds.width, content.height - bounds.height);
+    let offset = if spec.pinned {
+        Point::new(spec.offset.x.clamp(0.0, max.x), max.y)
+    } else {
+        Point::new(
+            spec.offset.x.clamp(0.0, max.x),
+            spec.offset.y.clamp(0.0, max.y),
+        )
+    };
+    (offset, content)
+}
+
+const THUMB_WIDTH: f32 = 6.0;
+const THUMB_MIN: f32 = 24.0;
+
+fn place_thumbs(region: &mut ScrollRegion) {
+    let (b, c, o, max) = (region.bounds, region.content, region.offset, region.max_offset());
+    let along = |view: f32, content: f32, offset: f32, max: f32| {
+        let len = (view * view / content).max(THUMB_MIN).min(view);
+        (len, (view - len) * offset / max)
+    };
+    if max.y > 0.5 {
+        let (len, at) = along(b.height, c.height, o.y, max.y);
+        region.thumb_v = Some(Rect::new(b.right() - THUMB_WIDTH - 2.0, b.y + at, THUMB_WIDTH, len));
+    }
+    if max.x > 0.5 {
+        let (len, at) = along(b.width, c.width, o.x, max.x);
+        region.thumb_h = Some(Rect::new(b.x + at, b.bottom() - THUMB_WIDTH - 2.0, len, THUMB_WIDTH));
+    }
+}
+
+fn fade(command: &mut PaintCommand, opacity: f32) {
+    match command {
+        PaintCommand::Rect {
+            fill,
+            border,
+            shadow,
+            ..
+        } => {
+            fill.a *= opacity;
+            if let Some(border) = border {
+                border.color.a *= opacity;
+            }
+            if let Some(shadow) = shadow {
+                shadow.color.a *= opacity;
+            }
+        }
+        PaintCommand::Text { style, .. } => style.color.a *= opacity,
+        PaintCommand::Icon { color, .. } | PaintCommand::RadialGlow { color, .. } => {
+            color.a *= opacity;
+        }
+        _ => {}
+    }
+}
+
+fn layout_tree<'a>(
+    root: &'a Element,
+    available: Size,
+    size: Option<Size>,
+    max_height: Option<f32>,
+    measurer: &dyn TextMeasurer,
+) -> (taffy::TaffyTree<LeafMeasure<'a>>, LayoutNode) {
+    let mut tree: taffy::TaffyTree<LeafMeasure<'a>> = taffy::TaffyTree::new();
+    let root_node = build_taffy_tree(&mut tree, root, false);
+    if size.is_some() || max_height.is_some() {
+        let mut style = tree
+            .style(root_node.taffy_id)
+            .expect("style exists for built node")
+            .clone();
+        if let Some(size) = size {
+            style.size = taffy::Size {
+                width: taffy::Dimension::length(size.width),
+                height: taffy::Dimension::length(size.height),
+            };
+        }
+        if let Some(max) = max_height {
+            style.max_size.height = taffy::LengthPercentageAuto::length(max);
+        }
+        tree.set_style(root_node.taffy_id, style)
+            .expect("style exists for built node");
+    }
 
     let available_space = taffy::Size {
-        width: taffy::AvailableSpace::Definite(viewport.width),
-        height: taffy::AvailableSpace::Definite(viewport.height),
+        width: taffy::AvailableSpace::Definite(available.width),
+        height: taffy::AvailableSpace::Definite(available.height),
     };
-
     tree.compute_layout_with_measure(
         root_node.taffy_id,
         available_space,
@@ -963,6 +1235,18 @@ pub fn compute_frame(root: &Element, viewport: Size, measurer: &dyn TextMeasurer
                             height: metrics.height,
                         }
                     }
+                    Some(LeafMeasure::Editor(spec)) => {
+                        let width = known_dimensions.width.unwrap_or(match available.width {
+                            taffy::AvailableSpace::Definite(w) => w.max(0.0),
+                            taffy::AvailableSpace::MinContent => 0.0,
+                            taffy::AvailableSpace::MaxContent => 160.0,
+                        });
+                        let size = editor::measure(spec, width, measurer);
+                        taffy::Size {
+                            width: size.width,
+                            height: size.height,
+                        }
+                    }
                     Some(LeafMeasure::Icon { size } | LeafMeasure::PixelArt { size }) => {
                         taffy::Size {
                             width: *size,
@@ -975,8 +1259,101 @@ pub fn compute_frame(root: &Element, viewport: Size, measurer: &dyn TextMeasurer
         },
     )
     .expect("taffy layout computation");
+    (tree, root_node)
+}
 
+fn emit_layer<'a>(deferred: DeferredLayer<'a>, viewport: Size, ctx: &mut EmitContext<'a>) {
+    let element = deferred.element;
+    let spec = element
+        .interact
+        .as_ref()
+        .and_then(|i| i.layer.as_ref())
+        .expect("only layers are deferred");
+    let covers = matches!(spec.kind, LayerKind::Modal | LayerKind::Overlay);
+
+    let (tree, node, origin) = if covers {
+        let (tree, node) = layout_tree(element, viewport, Some(viewport), None, ctx.measurer);
+        (tree, node, Point::default())
+    } else {
+        let anchor = match &spec.anchor {
+            Some(Anchor::Node(id)) => ctx
+                .ui_nodes
+                .iter()
+                .find(|n| n.test_id.as_deref() == Some(id))
+                .map(|n| n.bounds),
+            Some(Anchor::Point(p)) => Some(Rect::new(p.x, p.y, 0.0, 0.0)),
+            None => None,
+        };
+        let Some(anchor) = anchor else {
+            return;
+        };
+        let (mut tree, mut node) = layout_tree(element, viewport, None, None, ctx.measurer);
+        let natural = tree.layout(node.taffy_id).expect("layout exists").size;
+        let placed = floating::place(
+            anchor,
+            Size::new(natural.width, natural.height),
+            viewport,
+            spec.placement,
+        );
+        if natural.height > placed.max_height {
+            (tree, node) = layout_tree(
+                element,
+                viewport,
+                None,
+                Some(placed.max_height),
+                ctx.measurer,
+            );
+        }
+        (tree, node, Point::new(placed.x, placed.y))
+    };
+
+    let index = ctx.interaction.layers.len();
+    ctx.interaction.layers.push(LayerRegion {
+        id: element.test_id.clone().unwrap_or_default(),
+        parent: deferred.parent_layer,
+        span: NodeSpan::default(),
+        bounds: Rect::default(),
+        kind: spec.kind,
+        anchor: spec.anchor.clone(),
+        dismiss: spec.dismiss.clone(),
+        takes_focus: spec.takes_focus,
+        autofocus: spec.autofocus.clone(),
+    });
+    ctx.layer = Some(index);
+    let first = ctx.next_id;
+    let (hits, stops, escapes) = (
+        ctx.hit_regions.len(),
+        ctx.interaction.stops.len(),
+        ctx.interaction.escapes.len(),
+    );
+    if let Some(action) = &spec.dismiss {
+        ctx.interaction.escapes.push(EscapeStop {
+            node: NodeId(first),
+            action: action.clone(),
+        });
+    }
+    let id = walk_and_emit(&tree, element, &node, origin.x, origin.y, None, ctx);
+    if spec.inert {
+        ctx.hit_regions.truncate(hits);
+        ctx.interaction.stops.truncate(stops);
+        ctx.interaction.escapes.truncate(escapes);
+    }
+    ctx.ui_nodes[deferred.parent_node].children.push(id);
+    let layer = &mut ctx.interaction.layers[index];
+    layer.span = NodeSpan {
+        first,
+        last: ctx.next_id - 1,
+    };
+    layer.bounds = ctx.ui_nodes[(first - 1) as usize].bounds;
+}
+
+pub fn compute_frame(root: &Element, viewport: Size, measurer: &dyn TextMeasurer) -> FrameOutput {
+    let (tree, root_node) = layout_tree(root, viewport, None, None, measurer);
     let mut ctx = EmitContext {
+        measurer,
+        interaction: FrameInteraction::default(),
+        deferred: std::collections::VecDeque::new(),
+        layer: None,
         next_id: 1,
         paint_list: PaintList::default(),
         ui_nodes: Vec::new(),
@@ -984,6 +1361,11 @@ pub fn compute_frame(root: &Element, viewport: Size, measurer: &dyn TextMeasurer
     };
 
     let root_id = walk_and_emit(&tree, root, &root_node, 0.0, 0.0, None, &mut ctx);
+    // why: layers are laid out after everything else so they escape clipping, paint on top, and
+    // can read the final position of their anchor.
+    while let Some(deferred) = ctx.deferred.pop_front() {
+        emit_layer(deferred, viewport, &mut ctx);
+    }
 
     FrameOutput {
         paint_list: ctx.paint_list,
@@ -992,6 +1374,7 @@ pub fn compute_frame(root: &Element, viewport: Size, measurer: &dyn TextMeasurer
             nodes: ctx.ui_nodes,
         },
         hit_regions: ctx.hit_regions,
+        interaction: ctx.interaction,
     }
 }
 

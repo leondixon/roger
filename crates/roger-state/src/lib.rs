@@ -1560,6 +1560,16 @@ impl AppState {
                 }
                 None
             }
+            UiAction::InputChanged { id, text } => {
+                if id == "launcher-input" {
+                    self.composer_text = text;
+                }
+                None
+            }
+            UiAction::Ui(_)
+            | UiAction::Drag(_)
+            | UiAction::Drop { .. }
+            | UiAction::DropFiles { .. } => None,
             UiAction::BackspaceInput => {
                 match self.active_input {
                     TextInputTarget::Launcher => {

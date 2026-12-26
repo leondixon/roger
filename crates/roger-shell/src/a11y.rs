@@ -21,6 +21,9 @@ pub fn map_role(role: Role) -> AkRole {
         Role::Separator => AkRole::Splitter,
         Role::CodeBlock => AkRole::Code,
         Role::Alert => AkRole::Alert,
+        Role::Menu => AkRole::Menu,
+        Role::MenuItem => AkRole::MenuItem,
+        Role::Tooltip => AkRole::Tooltip,
     }
 }
 

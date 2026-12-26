@@ -1,4 +1,11 @@
+pub mod interaction;
 pub mod orbit;
+pub use interaction::{
+    Anchor, AnchorTo, DragEvent, DragPhase, Ease, EditorLine, EditorRegion, EscapeStop, FocusGroup,
+    FocusStop, FrameInteraction, GestureRegion, Gestures, ImeEvent, LayerKind, LayerRegion,
+    MotionTarget, NodeSpan, PointerButton, RowWindow, ScrollAxis, ScrollRegion, SubmitKey,
+    TextSpan, UiCommand,
+};
 pub use orbit::{
     compute_orbit_scene, compute_orbit_stage, default_demo_bots, lap_point_for, OrbitBotGeom,
     OrbitBotInput, OrbitPlanetGeom, OrbitPose, OrbitSceneGeom, OrbitSceneParams, OrbitSign,
@@ -9,7 +16,7 @@ pub use orbit::{
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-pub const HOT_VIEW_ABI_VERSION: u32 = 1;
+pub const HOT_VIEW_ABI_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
 pub struct Point {
@@ -354,6 +361,21 @@ pub struct TextMetrics {
 
 pub trait TextMeasurer: Send + Sync {
     fn measure(&self, text: &str, style: &TextStyle, max_width: Option<f32>) -> TextMetrics;
+
+    /// The x position before each char of an unwrapped run, then the end of the run.
+    /// Not sorted for right-to-left text.
+    fn caret_offsets(&self, text: &str, style: &TextStyle) -> Vec<f32> {
+        let mut x = 0.0;
+        let mut offsets = Vec::with_capacity(text.len() + 1);
+        offsets.push(x);
+        for ch in text.chars() {
+            x += self
+                .measure(ch.encode_utf8(&mut [0; 4]), style, None)
+                .width;
+            offsets.push(x);
+        }
+        offsets
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -702,6 +724,9 @@ pub enum Role {
     Separator,
     CodeBlock,
     Alert,
+    Menu,
+    MenuItem,
+    Tooltip,
 }
 
 impl Role {
@@ -725,6 +750,9 @@ impl Role {
             Self::Separator => "separator",
             Self::CodeBlock => "codeblock",
             Self::Alert => "alert",
+            Self::Menu => "menu",
+            Self::MenuItem => "menuitem",
+            Self::Tooltip => "tooltip",
         }
     }
 }
@@ -1054,6 +1082,20 @@ pub enum UiAction {
         delta_y: i32,
     },
     JumpChatToBottom,
+    InputChanged {
+        id: String,
+        text: String,
+    },
+    Ui(UiCommand),
+    Drag(DragEvent),
+    Drop {
+        target: String,
+        payload: String,
+    },
+    DropFiles {
+        target: String,
+        paths: Vec<String>,
+    },
     Custom(String),
 }
 
@@ -1072,6 +1114,8 @@ pub struct FrameOutput {
     pub paint_list: PaintList,
     pub ui_tree: UiTree,
     pub hit_regions: Vec<HitRegion>,
+    #[serde(default)]
+    pub interaction: FrameInteraction,
 }
 
 impl FrameOutput {
@@ -1112,17 +1156,45 @@ pub enum KeyCode {
     Down,
     Home,
     End,
+    PageUp,
+    PageDown,
     Char(char),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum InputEvent {
     PointerMove(Point),
-    PointerDown(Point),
-    PointerUp(Point),
-    Scroll { delta_x: f32, delta_y: f32 },
+    PointerDown {
+        point: Point,
+        button: PointerButton,
+        modifiers: Modifiers,
+    },
+    PointerUp {
+        point: Point,
+        button: PointerButton,
+    },
+    PointerLeave,
+    Scroll {
+        delta_x: f32,
+        delta_y: f32,
+        /// Trackpads report exact pixels and their own momentum; wheel notches get smoothed.
+        precise: bool,
+    },
     TextInput(String),
-    KeyDown { key: KeyCode, modifiers: Modifiers },
+    KeyDown {
+        key: KeyCode,
+        modifiers: Modifiers,
+    },
+    Ime(ImeEvent),
+    FilesHover {
+        point: Point,
+    },
+    FilesDrop {
+        point: Point,
+        paths: Vec<String>,
+    },
+    FilesLeave,
+    WindowFocus(bool),
     Resize(Size),
 }
 
@@ -1213,6 +1285,8 @@ pub struct HotViewRenderRequest {
     pub focused_test_id: Option<String>,
     pub hovered_test_id: Option<String>,
     pub hot_reload_generation: u64,
+    #[serde(default)]
+    pub interaction_json: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]

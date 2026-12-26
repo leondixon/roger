@@ -560,6 +560,20 @@ impl TextMeasurer for FontEngine {
         cache.insert(key, (text.to_string(), metrics));
         metrics
     }
+
+    fn caret_offsets(&self, text: &str, style: &TextStyle) -> Vec<f32> {
+        let size = style.size.clamp(1.0, 256.0);
+        let mut x = 0.0f32;
+        let mut prev: Option<char> = None;
+        let mut offsets = Vec::with_capacity(text.len() + 1);
+        offsets.push(x);
+        for ch in text.chars() {
+            x += self.measure_char_step(ch, prev, style.font, style.weight, size, 1.0);
+            prev = Some(ch);
+            offsets.push(x);
+        }
+        offsets
+    }
 }
 
 impl GlyphRasterizer for FontEngine {
