@@ -570,6 +570,7 @@ impl AppState {
                 self.inspector_task_id = Some(task_id.clone());
                 self.inspector_tab = effective_tab;
                 self.inspector_dialogue_expanded = false;
+                self.active_input = TextInputTarget::Inspector;
                 self.want_guide();
                 self.reload_task(&task_id);
                 None
@@ -599,7 +600,7 @@ impl AppState {
                 self.inspector_tab = effective_tab;
                 self.inspector_switcher_open = false;
                 self.action_in_repo_menu_open = false;
-                self.active_input = TextInputTarget::Launcher;
+                self.active_input = TextInputTarget::Inspector;
                 if let Some(task_id) = self.inspector_task_id.clone() {
                     self.want_guide();
                     self.load_inspector_tab(task_id);
@@ -799,6 +800,7 @@ impl AppState {
                     self.inspector_task_id = Some(task_id);
                     self.inspector_tab = InspectorTab::Activity;
                     self.inspector_dialogue_expanded = false;
+                    self.active_input = TextInputTarget::Inspector;
                 }
                 None
             }
