@@ -257,6 +257,7 @@ pub struct EscapeStop {
 pub struct Gestures {
     pub on_context: Option<UiAction>,
     pub on_double_click: Option<UiAction>,
+    pub on_shift_click: Option<UiAction>,
     /// Drag source. The string is handed to the drop target; empty for plain captured drags.
     pub drag: Option<String>,
     /// Drop target for payloads starting with this prefix.
