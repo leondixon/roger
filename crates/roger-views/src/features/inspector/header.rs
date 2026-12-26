@@ -59,6 +59,12 @@ fn identity(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
     } else {
         &task.title
     };
+    let title = &match state.features.inspector.runs.get(&task.id) {
+        Some(run) if state.inspector_tab == InspectorTab::Run => {
+            format!("Run to test · {}", run.label)
+        }
+        _ => title.to_string(),
+    };
     let mut row = Element::row(Role::Region).with_style(
         LayoutStyle::row()
             .gap(6.0)

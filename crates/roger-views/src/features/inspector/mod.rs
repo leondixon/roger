@@ -1,6 +1,7 @@
 mod activity;
 mod followup;
 mod header;
+mod run;
 pub mod terminal;
 
 use crate::inspector_view as legacy;
@@ -47,8 +48,10 @@ pub fn build(ctx: &RenderCtx<'_>) -> Element {
 
     root = root
         .children(activity::failure_banner(ctx, task))
-        .child(body(ctx, task))
-        .child(followup::build(ctx, task));
+        .child(body(ctx, task));
+    if state.inspector_tab != InspectorTab::Run {
+        root = root.child(followup::build(ctx, task));
+    }
 
     root = root.children(header::switcher_menu(ctx, task));
 
@@ -79,6 +82,7 @@ fn body(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
         InspectorTab::Activity => activity::build(ctx, task),
         InspectorTab::Diff => crate::features::diff::build(ctx, task),
         InspectorTab::ReviewGuide => crate::features::guide::build(ctx, task),
+        InspectorTab::Run => run::build(ctx, task),
         InspectorTab::Artifacts => {
             legacy::build_artifacts_tab(state, Some(task), tokens, hovered, focused)
         }
