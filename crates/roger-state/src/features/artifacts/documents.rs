@@ -1,3 +1,5 @@
+use crate::features::artifacts::design;
+use crate::logic::threads::design_canvas::is_design_kind;
 use crate::client::ApiError;
 use crate::features::artifacts::ArtifactsState;
 use crate::logic::plan::artifact_side_chats::{
@@ -471,7 +473,11 @@ impl AppState {
             artifact_id: artifact_id.to_string(),
             body: UpdateArtifactBody {
                 content: Some(content),
-                summary: Some(format!("Edited {kind}")),
+                summary: Some(if is_design_kind(&kind) {
+                    design::SAVE_SUMMARY.into()
+                } else {
+                    format!("Edited {kind}")
+                }),
                 sync_to_file: Some(true),
                 ..Default::default()
             },
@@ -585,7 +591,7 @@ impl AppState {
 
     pub(crate) fn document_reply(&mut self, command: &ArtifactCommand, reply: &ArtifactReply) {
         match (command, reply) {
-            (ArtifactCommand::Update { artifact_id, .. }, ArtifactReply::Update(reply)) => {
+            (ArtifactCommand::Update { artifact_id, body }, ArtifactReply::Update(reply)) => {
                 let documents = &mut self.features.artifacts.documents;
                 documents.saving = None;
                 let saved = &self.features.artifacts.drafts.get(artifact_id);
@@ -602,7 +608,12 @@ impl AppState {
                 } else {
                     ""
                 };
-                self.set_success_toast(format!("Saved v{version}{synced}"));
+                let design = body.summary.as_deref() == Some(design::SAVE_SUMMARY);
+                self.set_success_toast(if design && !reply.file_synced {
+                    format!("Saved design revision v{version}")
+                } else {
+                    format!("Saved v{version}{synced}")
+                });
             }
             (_, ArtifactReply::RestoreRevision(_)) => {
                 let documents = &mut self.features.artifacts.documents;
