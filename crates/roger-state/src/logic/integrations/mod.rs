@@ -1,11 +1,18 @@
 pub mod build_team;
+pub mod colors;
 pub mod dates;
 pub mod engine_setup;
+pub mod escape_stack;
+pub mod legacy_names;
 pub mod model_presets;
 pub mod models;
 pub mod permission_modes;
+pub mod plain_view;
 pub mod provider_limits;
 pub mod provider_usage;
+pub mod request_origin;
+pub mod shortcuts;
+pub mod tool_steps;
 
 mod text;
 
