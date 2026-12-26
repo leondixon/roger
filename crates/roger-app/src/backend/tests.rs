@@ -1,5 +1,5 @@
 use super::*;
-use roger_core::DevBackendState;
+use roger_core::{DevBackendState, DevBuildTarget};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::os::unix::fs::PermissionsExt;
@@ -234,7 +234,7 @@ fn a_failed_dev_build_keeps_the_backend_and_reports_the_error() {
     backend.try_event().unwrap().apply(&mut state);
     assert!(state.dev_backend_status.enabled);
 
-    backend.reload_dev();
+    backend.reload_dev(DevBuildTarget::Backend);
     wait_until("the build to fail", || {
         while let Some(event) = backend.try_event() {
             event.apply(&mut state);
@@ -314,7 +314,7 @@ fn a_dev_reload_swaps_the_backend_and_counts_resumed_threads() {
     })
     .unwrap();
     let mut state = AppState::demo();
-    backend.reload_dev();
+    backend.reload_dev(DevBuildTarget::Backend);
     wait_until("the reload", || {
         while let Some(event) = backend.try_event() {
             event.apply(&mut state);
@@ -327,6 +327,47 @@ fn a_dev_reload_swaps_the_backend_and_counts_resumed_threads() {
     );
     assert_eq!(scratch.pids().len(), 2);
     assert!(listening(port));
+}
+
+/// Starts a backend, restarts itself once and then ends. A plain pass unless the test below started it.
+#[test]
+fn restarting_app_process() {
+    let Some(root) = std::env::var_os("RESTARTING_APP_ROOT").map(PathBuf::from) else {
+        return;
+    };
+    let port = std::env::var("RESTARTING_APP_PORT").unwrap().parse().unwrap();
+    let backend = BackendHandle::start(BackendOptions {
+        dev_root: Some(root.clone()),
+        ..options(port, &root.join("roger-backend"))
+    })
+    .unwrap();
+    let runs = root.join("runs");
+    let before = std::fs::read_to_string(&runs).unwrap_or_default();
+    let run = format!("{} {}\n", std::process::id(), backend.token());
+    std::fs::write(&runs, format!("{before}{run}")).unwrap();
+    if before.is_empty() {
+        panic!("{:?}", backend.restart_app());
+    }
+}
+
+#[test]
+fn restarting_the_app_keeps_its_backend_and_still_stops_it_at_the_end() {
+    let scratch = Scratch::new("app_restart");
+    scratch.fake_backend();
+    let port = free_port();
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "backend::tests::restarting_app_process", "--nocapture"])
+        .env("RESTARTING_APP_ROOT", &scratch.0)
+        .env("RESTARTING_APP_PORT", port.to_string())
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let runs = std::fs::read_to_string(scratch.0.join("runs")).unwrap();
+    let runs: Vec<&str> = runs.lines().collect();
+    assert_eq!(runs.len(), 2);
+    assert_eq!(runs[0], runs[1]);
+    assert_eq!(scratch.pids().len(), 1);
+    assert!(!listening(port));
 }
 
 /// By hand: the real backend on throwaway data.
@@ -351,7 +392,7 @@ fn manual_real_backend_survives_a_kill_and_a_dev_reload() {
     kill(&scratch.pids()[0]);
     wait_until("the restarted backend", || scratch.pids().len() == 2 && bootstrap().is_ok());
 
-    backend.reload_dev();
+    backend.reload_dev(DevBuildTarget::Backend);
     let mut state = AppState::demo();
     wait_until("the reload", || {
         while let Some(event) = backend.try_event() {

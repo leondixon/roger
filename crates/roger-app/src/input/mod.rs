@@ -15,7 +15,7 @@ use roger_core::{
     UiCommand,
 };
 use roger_kit::editor::EditCommand;
-use roger_kit::{Clipboard, Host, Interaction, Response};
+use roger_kit::{Clipboard, Host, Interaction, MemoryClipboard, Response};
 use roger_shell::clipboard::{read_paste, Paste};
 use roger_shell::files::store_pasted_image;
 use roger_shell::{
@@ -32,15 +32,23 @@ const WHEEL_NOTCH: f32 = 40.0;
 
 struct SystemClipboard {
     text: ClipboardBridge,
+    /// Used instead of the clipboard of this computer.
+    memory: Option<MemoryClipboard>,
     problem: Option<anyhow::Error>,
 }
 
 impl Clipboard for SystemClipboard {
     fn read_text(&mut self) -> Option<String> {
+        if let Some(memory) = &mut self.memory {
+            return memory.read_text();
+        }
         self.text.get_text().ok()
     }
 
     fn read_files(&mut self) -> Vec<String> {
+        if let Some(memory) = &mut self.memory {
+            return memory.read_files();
+        }
         let paths = read_paste().and_then(|paste| {
             Ok(match paste {
                 Paste::Files(paths) => paths
@@ -58,6 +66,9 @@ impl Clipboard for SystemClipboard {
     }
 
     fn write_text(&mut self, text: &str) {
+        if let Some(memory) = &mut self.memory {
+            return memory.write_text(text);
+        }
         if let Err(error) = self.text.set_text(text) {
             self.problem = Some(error);
         }
@@ -84,6 +95,7 @@ impl Input {
             ui: Interaction::default(),
             clipboard: SystemClipboard {
                 text: ClipboardBridge::lazy(),
+                memory: None,
                 problem: None,
             },
             started_at: Instant::now(),
@@ -95,6 +107,11 @@ impl Input {
             files_over: false,
             files_dropped: Vec::new(),
         }
+    }
+
+    /// Leaves the clipboard of this computer alone.
+    pub fn use_own_clipboard(&mut self) {
+        self.clipboard.memory = Some(MemoryClipboard::default());
     }
 
     pub fn now(&self) -> f64 {
@@ -128,7 +145,8 @@ impl Input {
     }
 
     pub fn copy_text(&mut self, text: &str) -> Result<()> {
-        self.clipboard.text.set_text(text)
+        self.clipboard.write_text(text);
+        self.clipboard.problem.take().map_or(Ok(()), Err)
     }
 
     pub fn refresh_preferences(&mut self) {
