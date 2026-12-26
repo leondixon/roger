@@ -1649,7 +1649,8 @@ fn file_target(frame: &FrameOutput, p: Point) -> Option<String> {
 }
 
 fn grab_thumb(frame: &FrameOutput, hit: &HitRegion, p: Point) -> Option<Capture> {
-    const REACH: f32 = 3.0;
+    // why: the reach eases a grab on blank space. Over a control it would take the control's click.
+    let reach: f32 = if hit.action.is_some() { 0.0 } else { 3.0 };
     frame
         .interaction
         .scrolls
@@ -1658,7 +1659,7 @@ fn grab_thumb(frame: &FrameOutput, hit: &HitRegion, p: Point) -> Option<Capture>
         .filter(|s| s.span.contains(hit.node_id))
         .find_map(|s| {
             let on = |t: roger_core::Rect| {
-                p.x >= t.x - REACH && p.x <= t.right() + REACH && p.y >= t.y && p.y <= t.bottom()
+                p.x >= t.x - reach && p.x <= t.right() + reach && p.y >= t.y && p.y <= t.bottom()
             };
             if let Some(t) = s.thumb_v.filter(|&t| on(t)) {
                 return Some(Capture::Thumb {
