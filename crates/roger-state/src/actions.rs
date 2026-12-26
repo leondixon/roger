@@ -780,7 +780,8 @@ impl AppState {
                 None
             }
             UiAction::CloseOverlay => {
-                if self.inspector_switcher_open {
+                if self.close_shell_layer() {
+                } else if self.inspector_switcher_open {
                     self.inspector_switcher_open = false;
                 } else if self.settings_open {
                     self.settings_open = false;
