@@ -378,6 +378,9 @@ impl AppState {
                 task_id: task_id.clone(),
             });
         }
+        if self.run_eligible(task, &facts) {
+            self.load_run_targets(&task_id, &key);
+        }
         let mergeable = facts.worktree
             && !facts.read_only
             && !facts.no_diff

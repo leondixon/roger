@@ -1,0 +1,47 @@
+use crate::{AppState, BackendEffect};
+use roger_protocol::ApiCommand;
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub(crate) struct OnSuccess {
+    notice: String,
+    clear_decision_draft: Option<String>,
+}
+
+impl OnSuccess {
+    pub(crate) fn notice(notice: String) -> Self {
+        Self {
+            notice,
+            clear_decision_draft: None,
+        }
+    }
+
+    pub(crate) fn clearing(mut self, decision_id: String) -> Self {
+        self.clear_decision_draft = Some(decision_id);
+        self
+    }
+}
+
+impl AppState {
+    pub(crate) fn request_then(
+        &mut self,
+        command: impl Into<ApiCommand>,
+        then: OnSuccess,
+    ) -> Option<BackendEffect> {
+        let command = command.into();
+        let key = command.key();
+        let effect = self.request(command)?;
+        self.features.cards.on_success.insert(key, then);
+        Some(effect)
+    }
+
+    pub(crate) fn request_succeeded(&mut self, key: &str) {
+        let Some(then) = self.features.cards.on_success.remove(key) else {
+            return;
+        };
+        if let Some(decision_id) = then.clear_decision_draft {
+            self.clear_decision_draft(&decision_id);
+        }
+        self.set_success_toast(then.notice);
+    }
+}

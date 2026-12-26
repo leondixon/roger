@@ -1,5 +1,5 @@
 use super::editing::{action, mode};
-use super::files::attachments;
+use super::attachments::attachments;
 use crate::features::composer::{attach_button, surface_id, tray, Composer};
 use crate::features::widgets::{icon_button, small_button, text_line, wrapped};
 use crate::main_view::RenderCtx;
@@ -390,7 +390,7 @@ fn edit_box(ctx: &RenderCtx<'_>) -> Element {
         .child(buttons)
 }
 
-fn framed(ctx: &RenderCtx<'_>, field: Element, id: &str) -> Element {
+pub fn framed(ctx: &RenderCtx<'_>, field: Element, id: &str) -> Element {
     let tokens = ctx.tokens;
     let border = if ctx.is_focused(id) {
         tokens.accent_border
@@ -407,17 +407,11 @@ fn framed(ctx: &RenderCtx<'_>, field: Element, id: &str) -> Element {
 
 fn footer(ctx: &RenderCtx<'_>, artifact: &OrchArtifact, open: usize) -> Element {
     let tokens = ctx.tokens;
-    let documents = &ctx.state.features.artifacts.documents;
     let id = &artifact.id;
-    let quote = documents.quote.as_ref().filter(|q| q.artifact_id == *id);
     let field = note_input_id(id);
     let draft = note_draft_key(id);
     let value = ctx.state.field_text(&field);
-    let placeholder = if quote.is_some() {
-        "Write your comment on this passage…"
-    } else {
-        "Add a note for this artifact…"
-    };
+    let placeholder = "Add a note for this artifact…";
     let add = action(DocumentAction::AddComment(id.clone()));
     let props = Composer {
         field: &field,
@@ -444,11 +438,7 @@ fn footer(ctx: &RenderCtx<'_>, artifact: &OrchArtifact, open: usize) -> Element 
         },
         tokens,
     )
-    .with_label(if quote.is_some() {
-        "Write your comment on this passage…"
-    } else {
-        "New annotation note"
-    });
+    .with_label("New annotation note");
     let has_files = ctx.state.features.composer.extras.contains_key(&draft);
     let empty = value.trim().is_empty() && !has_files;
     let adding = ctx.state.is_adding_comment(id);
@@ -456,42 +446,24 @@ fn footer(ctx: &RenderCtx<'_>, artifact: &OrchArtifact, open: usize) -> Element 
         .with_test_id(surface_id(&props))
         .with_style(LayoutStyle::column().w_full().shrink(0.0).gap(6.0))
         .accepts_files();
-    if let Some(quote) = quote {
-        note = note.child(quoted(ctx, &quote.quote));
-    }
     note = note
         .children(tray(ctx, &draft))
         .child(framed(ctx, editor, &field));
-    let mut buttons = Element::row(Role::Region)
+    let buttons = Element::row(Role::Region)
         .with_style(LayoutStyle::row().w_full().gap(6.0).align(Align::Center))
         .child(attach_button(ctx, &props))
-        .child(roger_kit::spacer());
-    if quote.is_some() {
-        buttons = buttons.child(small_button(
-            ctx,
-            "comment-quote-cancel",
-            "Cancel",
-            ButtonVariant::Ghost,
-            None,
-            action(DocumentAction::CancelQuote),
-        ));
-    }
-    let text = match (adding, quote.is_some()) {
-        (true, _) => "Adding…",
-        (false, true) => "Add comment",
-        (false, false) => "Add note",
-    };
-    buttons = buttons.child(
-        small_button(
-            ctx,
-            "comment-add",
-            text,
-            ButtonVariant::Secondary,
-            None,
-            add,
-        )
-        .with_disabled(empty || adding),
-    );
+        .child(roger_kit::spacer())
+        .child(
+            small_button(
+                ctx,
+                "comment-add",
+                if adding { "Adding…" } else { "Add note" },
+                ButtonVariant::Secondary,
+                None,
+                add,
+            )
+            .with_disabled(empty || adding),
+        );
     let sending = ctx.state.is_sending_comments(id);
     let text = match (sending, open) {
         (true, _) => "Sending…".to_string(),

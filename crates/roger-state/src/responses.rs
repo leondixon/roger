@@ -58,6 +58,7 @@ impl AppState {
                 debug_assert!(false, "{} was answered by another group", command.key());
             }
         }
+        self.request_succeeded(&key);
         self.clamp_deck_selection();
         self.reconcile_card_inputs();
         self.bump_rev();
@@ -366,7 +367,11 @@ impl AppState {
                 self.edit_prefs(|prefs| prefs.reply_cards = None);
                 self.set_success_toast("Started a new conversation");
             }
-            ChatReply::ReadFile(file) => self.features.chats.open_file = Some(*file),
+            ChatReply::ReadFile(file) => {
+                if let ChatCommand::ReadFile { path, .. } = command {
+                    self.chat_file_read(path, *file);
+                }
+            }
             ChatReply::Permissions(requests) => self.sync_all_permissions(*requests),
             ChatReply::RespondPermission(_) => {
                 if let ChatCommand::RespondPermission { id, .. } = command {
@@ -407,8 +412,10 @@ impl AppState {
             (ReviewCommand::ReadFile { task_id, path }, ReviewReply::ReadFile(file)) => {
                 self.document_file_read(task_id, path, &file);
                 let open = self.features.inspector.open_file.as_mut();
-                if let Some(open) = open.filter(|o| o.task_id == *task_id && o.path == *path) {
+                let open = open.filter(|o| o.task_id.as_ref() == Some(task_id) && o.path == *path);
+                if let Some(open) = open {
                     open.file = Some(*file);
+                    self.reveal_line();
                 }
             }
             (ReviewCommand::Guide { task_id }, ReviewReply::Guide(guide))
@@ -435,6 +442,7 @@ impl AppState {
                 }
             }
             RunReply::Start(reply) => {
+                self.run_started(&reply.run.task_id);
                 if let Some(project) = reply.saved_project {
                     upsert_by_id(&mut self.projects, project, |project| &project.id);
                 }
@@ -726,14 +734,22 @@ impl AppState {
         self.settle_slack_delivery(&command.key(), Some(&error.message));
         if let ApiCommand::Review(ReviewCommand::Diff { task_id }) = command {
             self.finish_early_approval(task_id);
+            // why: a card checks the changes unasked; only the inspector was opened to see them.
+            if self.inspector_task_id.as_deref() != Some(task_id.as_str()) {
+                return true;
+            }
         }
         if let ApiCommand::Task(command) = command {
             if self.review_failed(command, error) {
                 return true;
             }
         }
+        if self.run_failed(command, error) {
+            return true;
+        }
         if self.settings_failure(command, &error.message)
             || self.document_command_failed(command, error)
+            || self.file_read_failed(command)
         {
             return true;
         }
@@ -788,7 +804,11 @@ impl AppState {
                 true
             }
             ApiCommand::Chat(ChatCommand::CreateStandalone { .. }) => {
-                self.features.chats.opening_reply.take().is_some()
+                let opening = self.features.chats.opening_reply.take().is_some();
+                if opening {
+                    self.set_error_toast_no_autofix("Could not open standalone chat");
+                }
+                opening
             }
             ApiCommand::Mcp(command) => self.trust_failed(command, error),
             ApiCommand::Project(ProjectCommand::Delete { .. }) => {

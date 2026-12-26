@@ -5,12 +5,15 @@ use crate::logic::review::review_card::{
 };
 use crate::logic::threads::thread_blocking::is_thread_blocked;
 use crate::{AppState, BackendEffect};
+use roger_core::ResultsAction;
 use roger_protocol::{DecisionCommand, OrchTask, OrchTaskStatus};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum DeckCardKind {
+    Reply,
+    Results,
     Plan,
     Decision,
     Permission,
@@ -23,6 +26,8 @@ pub enum DeckCardKind {
 impl DeckCardKind {
     pub fn label(self) -> &'static str {
         match self {
+            Self::Reply => "Reply",
+            Self::Results => "Results",
             Self::Plan => "Plan",
             Self::Decision => "Decision",
             Self::Permission => "Permission",
@@ -35,13 +40,12 @@ impl DeckCardKind {
 
     fn sort_rank(self) -> u8 {
         match self {
-            Self::Decision => 2,
-            Self::Plan => 2,
-            Self::Permission => 4,
-            Self::Approval => 5,
-            Self::Review => 6,
-            Self::Audit => 7,
-            Self::Blocked => 8,
+            Self::Reply => 0,
+            Self::Results | Self::Plan | Self::Decision => 2,
+            Self::Permission => 3,
+            Self::Approval => 4,
+            Self::Review | Self::Audit => 5,
+            Self::Blocked => 6,
         }
     }
 }
@@ -83,6 +87,10 @@ impl AppState {
             let kind = match decision.kind.as_str() {
                 "plan" => DeckCardKind::Plan,
                 "decision" => DeckCardKind::Decision,
+                // why: a question or plan from the same thread is answered before its results.
+                "results" if task.is_some() && !self.has_other_decision(&decision.task_id) => {
+                    DeckCardKind::Results
+                }
                 _ => continue,
             };
             waiting_for_answer.insert(&decision.task_id);
@@ -274,6 +282,28 @@ impl AppState {
             }
         }
 
+        for (at, reply) in (0_i64..).zip(&self.features.cards.reply_cards) {
+            let card_id = format!("reply:{}", reply.id);
+            let prompt = reply.turns.first().map_or("", |turn| &turn.prompt_text);
+            let card = DeckCard {
+                id: card_id.clone(),
+                kind: DeckCardKind::Reply,
+                task_id: String::new(),
+                ticket_number: 0,
+                decision_id: None,
+                title: prompt.to_string(),
+                subtitle: DeckCardKind::Reply.label().to_string(),
+                summary: String::new(),
+            };
+            entries.push((
+                DeckCardKind::Reply.sort_rank(),
+                at,
+                String::new(),
+                card_id,
+                card,
+            ));
+        }
+
         entries.sort_by(|a, b| {
             a.0.cmp(&b.0)
                 .then_with(|| a.1.cmp(&b.1))
@@ -282,6 +312,12 @@ impl AppState {
         });
 
         entries.into_iter().map(|(_, _, _, _, card)| card).collect()
+    }
+
+    fn has_other_decision(&self, task_id: &str) -> bool {
+        self.decisions.iter().any(|other| {
+            other.task_id == task_id && other.status == "pending" && other.kind != "results"
+        })
     }
 
     pub fn selected_deck_card(&self) -> Option<DeckCard> {
@@ -370,6 +406,17 @@ impl AppState {
         let mut effect = None;
         match (card.kind, card.decision_id) {
             (DeckCardKind::Blocked, _) => self.blocked_card_task_id = None,
+            (DeckCardKind::Reply, _) => {
+                self.dismiss_reply_card(card.id.strip_prefix("reply:")?);
+                return None;
+            }
+            // why: closing results drops work, so the card asks first.
+            (DeckCardKind::Results, Some(decision_id)) => {
+                return self.apply_results(ResultsAction::ConfirmClose {
+                    decision_id,
+                    confirming: true,
+                });
+            }
             (_, Some(decision_id)) => {
                 if self.connection.is_demo() {
                     self.dismissed_deck_keys.push(card.task_id);

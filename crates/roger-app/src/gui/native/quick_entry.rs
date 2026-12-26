@@ -57,6 +57,10 @@ impl NativeApp {
         let (tokens, views) = (self.native.open_views)();
         let mut state = self.template.state.clone();
         state.view_mode = ViewMode::QuickEntry;
+        if let Some(draft) = self.restart.quick.take() {
+            state.composer_text = draft.text;
+            state.selected_project = draft.project;
+        }
         let opts = GuiLaunchOptions {
             state,
             tokens,

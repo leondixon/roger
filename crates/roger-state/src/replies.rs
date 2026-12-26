@@ -7,7 +7,7 @@ use crate::logic::threads::thread_context::{
     find_turn_reply, first_echo_line, merge_attached_threads, reconcile_pending_reply_turn,
     PendingReplyTurn, ReplyCard, ReplyOutcome,
 };
-use crate::AppState;
+use crate::{AppState, BackendEffect, NO_REPO_PROJECT_ID};
 use roger_protocol::{ChatCommand, CreateStandaloneChatBody, StandaloneChatSeedMessage};
 use serde::{Deserialize, Serialize};
 
@@ -90,38 +90,32 @@ impl AppState {
 
     /// Continues an answer as a chat of its own. The card stays until that chat exists.
     fn open_reply_as_chat(&mut self, card: ReplyCard, turn: &PendingReplyTurn) {
-        let seed_messages = card
-            .turns
-            .iter()
-            .flat_map(|turn| {
-                [
-                    StandaloneChatSeedMessage {
-                        role: "user".to_string(),
-                        content: turn.prompt_text.clone(),
-                        ..Default::default()
-                    },
-                    StandaloneChatSeedMessage {
-                        role: "assistant".to_string(),
-                        content: turn.reply_content.clone(),
-                        artifact_ids: turn.artifact_ids.clone(),
-                        ..Default::default()
-                    },
-                ]
-            })
-            .collect();
-        let body = CreateStandaloneChatBody {
-            title: Some(derive_standalone_chat_title(
-                &turn.prompt_text,
-                STANDALONE_CHAT_TITLE_MAX,
-            )),
-            project_id: self.chat.as_ref().and_then(|chat| chat.project_id.clone()),
-            context_items: card.attached_threads.clone(),
-            seed_messages,
-            ..Default::default()
-        };
+        let project_id = self.chat.as_ref().and_then(|chat| chat.project_id.clone());
+        let command = chat_seeded_from(&card, &turn.prompt_text, project_id);
         self.features.chats.opening_reply = Some(card.id.clone());
         self.add_reply_card(card);
-        self.enqueue(ChatCommand::CreateStandalone { body });
+        self.enqueue(command);
+    }
+
+    pub(crate) fn continue_reply_in_chat(&mut self, card_id: &str) -> Option<BackendEffect> {
+        if self.pending_reply(card_id).is_some() || self.features.chats.opening_reply.is_some() {
+            return None;
+        }
+        let card = self
+            .features
+            .cards
+            .reply_cards
+            .iter()
+            .find(|card| card.id == card_id)?;
+        let prompt = card.turns.first().map_or("", |turn| &turn.prompt_text);
+        let project_id = self
+            .selected_project
+            .clone()
+            .filter(|id| id != NO_REPO_PROJECT_ID);
+        let command = chat_seeded_from(card, prompt, project_id);
+        let effect = self.request(command)?;
+        self.features.chats.opening_reply = Some(card_id.to_string());
+        Some(effect)
     }
 
     fn add_reply_card(&mut self, card: ReplyCard) {
@@ -170,4 +164,37 @@ impl AppState {
             Err(error) => tracing::warn!(%error, "ignoring damaged reply cards"),
         }
     }
+}
+
+fn chat_seeded_from(card: &ReplyCard, prompt: &str, project_id: Option<String>) -> ChatCommand {
+    let seed_messages = card
+        .turns
+        .iter()
+        .flat_map(|turn| {
+            [
+                StandaloneChatSeedMessage {
+                    role: "user".to_string(),
+                    content: turn.prompt_text.clone(),
+                    ..Default::default()
+                },
+                StandaloneChatSeedMessage {
+                    role: "assistant".to_string(),
+                    content: turn.reply_content.clone(),
+                    artifact_ids: turn.artifact_ids.clone(),
+                    ..Default::default()
+                },
+            ]
+        })
+        .collect();
+    let body = CreateStandaloneChatBody {
+        title: Some(derive_standalone_chat_title(
+            prompt,
+            STANDALONE_CHAT_TITLE_MAX,
+        )),
+        project_id,
+        context_items: card.attached_threads.clone(),
+        seed_messages,
+        ..Default::default()
+    };
+    ChatCommand::CreateStandalone { body }
 }

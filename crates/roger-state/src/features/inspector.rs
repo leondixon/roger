@@ -12,9 +12,10 @@ pub const QUEUED_EDIT_FIELD: &str = "queued-edit";
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct OpenFile {
-    pub task_id: String,
+    pub task_id: Option<String>,
     pub path: String,
     pub line: Option<u32>,
+    pub line_end: Option<u32>,
     pub file: Option<TaskFileResponse>,
 }
 
@@ -47,15 +48,8 @@ impl AppState {
                 task_id,
                 path,
                 line,
-            } => {
-                self.features.inspector.open_file = Some(OpenFile {
-                    task_id: task_id.clone(),
-                    path: path.clone(),
-                    line,
-                    file: None,
-                });
-                self.request(ReviewCommand::ReadFile { task_id, path })
-            }
+                line_end,
+            } => self.open_linked_file(task_id, path, line, line_end),
             InspectorAction::CloseFile => {
                 self.features.inspector.open_file = None;
                 None
