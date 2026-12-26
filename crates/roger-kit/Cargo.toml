@@ -10,3 +10,4 @@ roger-core.workspace = true
 roger-layout.workspace = true
 roger-text.workspace = true
 serde.workspace = true
+unicode-segmentation.workspace = true

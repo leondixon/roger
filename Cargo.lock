@@ -3670,6 +3670,7 @@ dependencies = [
  "reqwest 0.12.28",
  "roger-core",
  "roger-gpu",
+ "roger-kit",
  "roger-protocol",
  "roger-shell",
  "roger-state",
@@ -3741,6 +3742,7 @@ dependencies = [
  "roger-layout",
  "roger-text",
  "serde",
+ "unicode-segmentation",
 ]
 
 [[package]]
@@ -3750,6 +3752,7 @@ dependencies = [
  "roger-core",
  "serde",
  "taffy",
+ "unicode-segmentation",
 ]
 
 [[package]]
@@ -3787,6 +3790,7 @@ dependencies = [
  "thiserror 2.0.24",
  "tokio",
  "tracing",
+ "unicode-segmentation",
  "url",
  "winit",
 ]

@@ -112,6 +112,8 @@ impl From<KeyCode> for TermKey {
             KeyCode::Down => Self::Down,
             KeyCode::Home => Self::Home,
             KeyCode::End => Self::End,
+            KeyCode::PageUp => Self::PageUp,
+            KeyCode::PageDown => Self::PageDown,
             KeyCode::Char(c) => Self::Char(c),
         }
     }

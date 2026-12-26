@@ -18,6 +18,49 @@ impl RogerAppHandler {
         if let Some(web) = &mut self.web {
             web.sync(surfaces, self.last_viewport, self.zoom);
         }
+        self.sync_page_focus();
+    }
+
+    pub(super) fn enter_page(&mut self, surface_id: String) {
+        self.page_to_enter = Some(surface_id);
+        self.sync_page_focus();
+    }
+
+    /// Makes the keyboard follow the toolkit's focus, into a page or back to the canvas.
+    pub(in crate::gui) fn sync_page_focus(&mut self) {
+        let Some(web) = &self.web else {
+            return;
+        };
+        let focused = self.input.ui.focused_page(&self.last_frame);
+        if self.page_to_enter.as_deref() != focused {
+            self.page_to_enter = None;
+        }
+        // why: a page that is still loading or scrolled away gets the keyboard once it shows.
+        if self.page_to_enter.as_deref().is_some_and(|id| web.enter(id)) {
+            self.page_to_enter = None;
+        }
+        if self.page_with_keyboard.is_some() && self.page_with_keyboard.as_deref() != focused {
+            web.leave();
+        }
+    }
+
+    pub(super) fn page_focus_changed(&mut self, event: WebEvent) {
+        let WebEvent { surface_id, kind } = event;
+        let input = match kind {
+            WebEventKind::Left(exit) => {
+                self.page_with_keyboard = None;
+                InputEvent::PageLeft { surface_id, exit }
+            }
+            _ => {
+                // why: the keyboard may have moved on since the page reported this.
+                if self.web.as_ref().and_then(WebHost::entered) != Some(surface_id.as_str()) {
+                    return;
+                }
+                self.page_with_keyboard = Some(surface_id.clone());
+                InputEvent::PageEntered { surface_id }
+            }
+        };
+        self.send_input(input);
     }
 
     pub(super) fn window(&self) -> Option<&Window> {
@@ -38,36 +81,102 @@ impl RogerAppHandler {
         self.mark_dirty();
     }
 
+    pub(super) fn focus_field(&mut self, id: &str) {
+        self.layout_now(self.view_time());
+        if self.last_frame.interaction.stop(id).is_none() {
+            return;
+        }
+        let id = id.to_string();
+        self.input
+            .ui
+            .command(UiCommand::Focus { id }, &self.last_frame);
+        for action in self.input.ui.take_actions() {
+            self.dispatch_action(action);
+        }
+        self.mark_dirty();
+        self.sync_page_focus();
+    }
+
     pub(super) fn set_zoom(&mut self, zoom: f32) {
         let zoom = zoom.clamp(*ZOOM_RANGE.start(), *ZOOM_RANGE.end());
         // why: the pointer has not moved on screen, but it is over another part of the layout now.
         let shift = self.zoom / zoom;
-        self.pointer_pos = Point::new(self.pointer_pos.x * shift, self.pointer_pos.y * shift);
+        self.input.rescale_pointer(shift);
+        if self.input.ui.pointer().is_some() {
+            self.send_input(InputEvent::PointerMove(self.input.pointer()));
+        }
         self.zoom = zoom;
         self.mark_dirty();
     }
 
-    pub(super) fn paste(&mut self, is_plain: bool) -> Result<()> {
-        match read_paste()? {
-            Paste::Files(paths) if !is_plain => self.tell_picked(&paths),
-            Paste::Image(png) if !is_plain => {
-                let file = store_pasted_image(&png)?;
-                self.tell(NativeEvent::FilesPicked(vec![file]));
-            }
-            Paste::Text(text) => self.act(UiAction::TypeText(text)),
-            Paste::Files(_) | Paste::Image(_) => {
-                let text = self.clipboard.get_text()?;
-                self.act(UiAction::TypeText(text));
-            }
-            Paste::Empty => {}
+    pub(super) fn edit(&mut self, command: EditCommand) {
+        if self.layout_dirty {
+            self.layout_now(self.view_time());
         }
-        Ok(())
+        let response = self.input.edit(command, &self.last_frame, &self.fonts);
+        self.report_clipboard_problem();
+        for action in response.actions {
+            self.dispatch_action(action);
+        }
+        if !response.handled {
+            match command {
+                EditCommand::Paste => self.paste_into_plain_field(false),
+                EditCommand::PasteText => self.paste_into_plain_field(true),
+                _ => {}
+            }
+        }
+        self.mark_dirty();
     }
 
-    pub(super) fn tell_picked(&mut self, paths: &[PathBuf]) {
-        for event in picked_events(paths) {
+    /// Pastes into a field that is not a toolkit editor yet, whose text only grows at the end.
+    pub(in crate::gui) fn paste_into_plain_field(&mut self, is_plain: bool) {
+        if !is_plain && self.plain_field_takes_files() {
+            let files = self.input.clipboard_files();
+            self.report_clipboard_problem();
+            if !files.is_empty() {
+                self.attach_files(&files);
+                return;
+            }
+        }
+        if let Some(text) = self.input.clipboard_text().filter(|text| !text.is_empty()) {
+            self.act(UiAction::TypeText(text));
+        }
+    }
+
+    pub(in crate::gui) fn send_files(&mut self, event: InputEvent) {
+        let handled = self.send_input(event.clone());
+        if let InputEvent::FilesDrop { paths, .. } = event {
+            if !handled && self.plain_field_takes_files() {
+                self.attach_files(&paths);
+            }
+        }
+    }
+
+    fn plain_field_takes_files(&self) -> bool {
+        matches!(
+            self.state.active_input,
+            TextInputTarget::Inspector | TextInputTarget::Discuss
+        ) && !self.state.settings_open
+            && !self.state.setup_open
+    }
+
+    pub(in crate::gui) fn attach_files(&mut self, paths: &[String]) {
+        let paths: Vec<PathBuf> = paths.iter().map(PathBuf::from).collect();
+        for event in picked_events(&paths) {
             self.tell(event);
         }
+    }
+
+    pub(in crate::gui) fn report_clipboard_problem(&mut self) {
+        if let Some(problem) = self.input.take_clipboard_problem() {
+            tracing::warn!("{problem:#}");
+            self.tell(NativeEvent::Failed(format!("{problem:#}")));
+        }
+    }
+
+    /// The Edit menu's view of this window.
+    pub(super) fn edit_state(&self) -> Option<EditState> {
+        self.input.ui.edit_state(&self.last_frame)
     }
 
     /// Whether a message can be sent to Roger yet, rather than lost while the app still loads.

@@ -1,4 +1,5 @@
 pub mod content;
+pub mod interaction;
 pub mod native;
 pub mod orbit;
 pub mod web;
@@ -6,6 +7,12 @@ pub mod web;
 pub use content::{
     BlockBreak, FaceGlyph, ObjectFit, PathSegment, RichCluster, RichGlyph, RichLayout, RichLine,
     RichText, Selectable, SpanBox, SpanChip, Stroke, TextSpan, Transform, VectorPath,
+};
+pub use interaction::{
+    Anchor, AnchorTo, DragEvent, DragPhase, Ease, EditorLine, EditorRegion, EscapeStop, FocusGroup,
+    FocusStop, FrameInteraction, GestureRegion, Gestures, ImeEvent, LayerKind, LayerRegion,
+    MotionTarget, NodeSpan, PointerButton, RowWindow, ScrollAxis, ScrollRegion, SubmitKey,
+    EditorSpan, UiCommand,
 };
 pub use native::{
     AppUpdateState, AppUpdateStatus, NativeAction, NativeEvent, PerfProcessUsage, PerfSample,
@@ -17,7 +24,7 @@ pub use orbit::{
     OrbitStageGeom, FIRST_ANGLE, INNER_RING, ORBIT_EDGE, ORBIT_TILT, PLANET_NAMES, PLANET_PIXEL,
     PLANET_RADII, PLANET_RINGED, PLANET_TOP_GEAR, ROGER_PIXEL, BOT_PIXEL,
 };
-pub use web::{occluders_after, WebAuth, WebContent, WebEvent, WebEventKind, WebSurface};
+pub use web::{occluders_after, PageExit, WebAuth, WebContent, WebEvent, WebEventKind, WebSurface};
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -384,6 +391,21 @@ pub trait TextMeasurer: Send + Sync {
             line_height: text.line_height_px(),
             ..RichLayout::default()
         })
+    }
+
+    /// The x position before each char of an unwrapped run, then the end of the run.
+    /// Not sorted for right-to-left text.
+    fn caret_offsets(&self, text: &str, style: &TextStyle) -> Vec<f32> {
+        let mut x = 0.0;
+        let mut offsets = Vec::with_capacity(text.len() + 1);
+        offsets.push(x);
+        for ch in text.chars() {
+            x += self
+                .measure(ch.encode_utf8(&mut [0; 4]), style, None)
+                .width;
+            offsets.push(x);
+        }
+        offsets
     }
 }
 
@@ -768,6 +790,10 @@ pub enum Role {
     Separator,
     CodeBlock,
     Alert,
+    Menu,
+    MenuItem,
+    Tooltip,
+    WebPage,
 }
 
 impl Role {
@@ -791,6 +817,10 @@ impl Role {
             Self::Separator => "separator",
             Self::CodeBlock => "codeblock",
             Self::Alert => "alert",
+            Self::Menu => "menu",
+            Self::MenuItem => "menuitem",
+            Self::Tooltip => "tooltip",
+            Self::WebPage => "webpage",
         }
     }
 }
@@ -1120,6 +1150,20 @@ pub enum UiAction {
         delta_y: i32,
     },
     JumpChatToBottom,
+    InputChanged {
+        id: String,
+        text: String,
+    },
+    Ui(UiCommand),
+    Drag(DragEvent),
+    Drop {
+        target: String,
+        payload: String,
+    },
+    DropFiles {
+        target: String,
+        paths: Vec<String>,
+    },
     Native(NativeAction),
     Custom(String),
 }
@@ -1139,6 +1183,8 @@ pub struct FrameOutput {
     pub paint_list: PaintList,
     pub ui_tree: UiTree,
     pub hit_regions: Vec<HitRegion>,
+    #[serde(default)]
+    pub interaction: FrameInteraction,
     #[serde(default)]
     pub web_surfaces: Vec<WebSurface>,
 }
@@ -1181,17 +1227,53 @@ pub enum KeyCode {
     Down,
     Home,
     End,
+    PageUp,
+    PageDown,
     Char(char),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum InputEvent {
     PointerMove(Point),
-    PointerDown(Point),
-    PointerUp(Point),
-    Scroll { delta_x: f32, delta_y: f32 },
+    PointerDown {
+        point: Point,
+        button: PointerButton,
+        modifiers: Modifiers,
+    },
+    PointerUp {
+        point: Point,
+        button: PointerButton,
+    },
+    PointerLeave,
+    Scroll {
+        delta_x: f32,
+        delta_y: f32,
+        /// Trackpads report exact pixels and their own momentum; wheel notches get smoothed.
+        precise: bool,
+    },
     TextInput(String),
-    KeyDown { key: KeyCode, modifiers: Modifiers },
+    KeyDown {
+        key: KeyCode,
+        modifiers: Modifiers,
+    },
+    Ime(ImeEvent),
+    FilesHover {
+        point: Point,
+    },
+    FilesDrop {
+        point: Point,
+        paths: Vec<String>,
+    },
+    FilesLeave,
+    /// The keyboard moved into a web page, by a click or because its element got focus.
+    PageEntered {
+        surface_id: String,
+    },
+    PageLeft {
+        surface_id: String,
+        exit: PageExit,
+    },
+    WindowFocus(bool),
     Resize(Size),
 }
 
@@ -1282,6 +1364,8 @@ pub struct HotViewRenderRequest {
     pub focused_test_id: Option<String>,
     pub hovered_test_id: Option<String>,
     pub hot_reload_generation: u64,
+    #[serde(default)]
+    pub interaction_json: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]

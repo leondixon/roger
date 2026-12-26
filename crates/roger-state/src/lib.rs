@@ -192,6 +192,8 @@ pub struct DeckCard {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum BackendEffect {
+    /// Describe these files and answer with [`NativeEvent::FilesPicked`](roger_core::NativeEvent).
+    AttachFiles(Vec<String>),
     ResolveDecision {
         decision_id: String,
         body: ResolveDecisionBody,
@@ -1567,6 +1569,16 @@ impl AppState {
                 }
                 None
             }
+            UiAction::InputChanged { id, text } => {
+                if id == "launcher-input" {
+                    self.composer_text = text;
+                }
+                None
+            }
+            UiAction::Ui(_)
+            | UiAction::Drag(_)
+            | UiAction::Drop { .. } => None,
+            UiAction::DropFiles { paths, .. } => Some(BackendEffect::AttachFiles(paths)),
             UiAction::BackspaceInput => {
                 match self.active_input {
                     TextInputTarget::Launcher => {

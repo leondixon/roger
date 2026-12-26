@@ -3,37 +3,38 @@ use roger_core::{
     Border, Color, Edges, FontWeight, PixelSpriteKind, Role, Shadow, TextInputTarget, ThemeMode,
     UiAction,
 };
-use roger_kit::{label, send_button, text_input};
-use roger_layout::{Align, Element, ElementKind, LayoutStyle};
+use roger_kit::{composer_spans, label, send_button, text_field, FieldProps};
+use roger_layout::{Align, Element, LayoutStyle};
 
 pub fn build_quick_entry_view(ctx: &RenderCtx<'_>) -> Element {
     let tokens = ctx.tokens;
     let dark = tokens.theme == ThemeMode::Dark;
     let can_send = !ctx.state.composer_text.trim().is_empty();
 
-    let mut input = text_input(
+    let input = text_field(
+        ctx.ui,
         "launcher-input",
-        &ctx.state.composer_text,
-        "Ask Roger anything...",
-        true,
+        FieldProps {
+            value: Some(&ctx.state.composer_text),
+            placeholder: "Ask Roger anything...",
+            size: 15.0,
+            lines: 1..=3,
+            on_submit: Some(UiAction::SubmitComposer),
+            spans: composer_spans(&ctx.state.composer_text, tokens),
+            catch_all: true,
+            ..FieldProps::default()
+        },
         tokens,
     )
     .with_action(UiAction::FocusInput(TextInputTarget::Launcher))
     .with_style(
-        LayoutStyle::row()
+        LayoutStyle::default()
             .w_full()
             .grow(1.0)
             .min_h(0.0)
             .px(2.0)
-            .py(2.0)
-            .gap(2.0)
-            .align(Align::Start),
+            .py(2.0),
     );
-    for child in &mut input.children {
-        if let ElementKind::Text { style, .. } = &mut child.kind {
-            style.size = 15.0;
-        }
-    }
 
     let footer = Element::row(Role::Region)
         .with_style(

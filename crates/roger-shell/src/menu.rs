@@ -296,11 +296,12 @@ mod macos {
     use objc2_app_kit::{NSApplication, NSEventModifierFlags, NSMenu, NSMenuItem};
     use objc2_foundation::{NSObject, NSPoint, NSRunLoop, NSString};
     use roger_core::Point;
+    use std::cell::Cell;
 
     type OnCommand = Box<dyn Fn(MenuCommand)>;
 
     struct TargetIvars {
-        commands: Vec<(MenuCommand, bool)>,
+        commands: Vec<(MenuCommand, Cell<bool>)>,
         on_command: OnCommand,
     }
 
@@ -337,7 +338,8 @@ mod macos {
     impl MenuTarget {
         fn command(&self, item: &NSMenuItem) -> Option<(MenuCommand, bool)> {
             let tag = usize::try_from(item.tag()).ok()?;
-            self.ivars().commands.get(tag).copied()
+            let (command, enabled) = self.ivars().commands.get(tag)?;
+            Some((*command, enabled.get()))
         }
 
         fn is_enabled(&self, item: &NSMenuItem) -> bool {
@@ -370,7 +372,7 @@ mod macos {
 
     /// Keep this for as long as the menu is installed: AppKit does not retain menu targets.
     pub struct AppMenu {
-        _target: Retained<MenuTarget>,
+        target: Retained<MenuTarget>,
     }
 
     impl AppMenu {
@@ -400,7 +402,15 @@ mod macos {
                 }
             }
             app.setMainMenu(Some(&bar));
-            Ok(Self { _target: target })
+            Ok(Self { target })
+        }
+
+        /// Updates the commands `is_enabled` knows about. macOS asks for the result when it opens
+        /// a menu or looks up a shortcut; a disabled shortcut goes to the window as a key press.
+        pub fn set_enabled(&self, is_enabled: impl Fn(MenuCommand) -> Option<bool>) {
+            for (command, enabled) in &self.target.ivars().commands {
+                enabled.set(is_enabled(*command).unwrap_or(enabled.get()));
+            }
         }
     }
 
@@ -451,7 +461,7 @@ mod macos {
             .filter_map(|item| match item {
                 MenuItem::Command {
                     command, enabled, ..
-                } => Some((*command, *enabled)),
+                } => Some((*command, Cell::new(*enabled))),
                 _ => None,
             })
             .collect();
@@ -537,6 +547,8 @@ impl AppMenu {
     pub fn install(_menus: &[Menu], _on_command: impl Fn(MenuCommand) + 'static) -> Result<Self> {
         Err(crate::ShellError::Unsupported("the application menu").into())
     }
+
+    pub fn set_enabled(&self, _is_enabled: impl Fn(MenuCommand) -> Option<bool>) {}
 }
 
 #[cfg(not(target_os = "macos"))]

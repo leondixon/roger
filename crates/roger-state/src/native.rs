@@ -67,6 +67,9 @@ impl AppState {
     }
 
     fn apply_web_event(&mut self, event: WebEvent) {
+        if matches!(event.kind, WebEventKind::Entered | WebEventKind::Left(_)) {
+            return;
+        }
         let surface = self.native.web.entry(event.surface_id).or_default();
         match event.kind {
             WebEventKind::Loaded => {
@@ -80,6 +83,7 @@ impl AppState {
                 }
                 surface.messages.push(json);
             }
+            WebEventKind::Entered | WebEventKind::Left(_) => {}
         }
     }
 

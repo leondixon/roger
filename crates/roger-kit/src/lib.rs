@@ -1,7 +1,15 @@
 pub mod code;
 pub mod controls;
+pub mod dnd;
+pub mod editor;
+pub mod focus;
+pub mod interaction;
+pub mod modal;
+pub mod motion;
+pub mod popover;
 pub mod primitives;
 pub mod rich;
+pub mod scroll;
 pub mod surfaces;
 pub mod table;
 pub mod terminal;
@@ -11,11 +19,17 @@ pub use controls::{
     autonomy_toggle, button, button_with_kbd, chip_toggle, deck_tab_pill, flat_radio_option,
     option_row, send_button, switch_sm, tab_pill, ButtonVariant,
 };
+pub use dnd::drag_preview;
+pub use editor::{composer_spans, text_field, FieldProps};
+pub use interaction::{Clipboard, EditState, Host, Interaction, MemoryClipboard, Response};
+pub use modal::{discard_bar, guard_close, modal};
+pub use popover::{completions, menu, popover, tooltip_layer, MenuItem};
 pub use primitives::{
     badge, divider, heading, hstack, kbd_chip, label, mono_line, paragraph, perf_metric_chip,
     spacer, status_dot, tone_colors, vstack, Tone,
 };
 pub use rich::markdown_view;
+pub use scroll::{scroll_area, scroll_axis, stick_to_end, virtual_list};
 pub use surfaces::{card, orbit_banner, pill_surface, text_input};
 
 #[cfg(test)]
@@ -29,7 +43,7 @@ mod tests {
     use roger_text::select::SelectionMap;
     use roger_text::FontEngine;
 
-    fn sample_tokens(theme: ThemeMode) -> ResolvedTokens {
+    pub(crate) fn sample_tokens(theme: ThemeMode) -> ResolvedTokens {
         let dark = theme == ThemeMode::Dark;
         ResolvedTokens {
             theme,

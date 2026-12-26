@@ -52,13 +52,13 @@ raw-window-handle = "0.6"
 pollster = "0.4"
 bytemuck = { version = "1.25", features = ["derive"] }
 ab_glyph = "0.2"
+unicode-segmentation = "1.12"
 png = "0.17"
 harfrust = "0.16"
 swash = "0.2"
 memmap2 = "0.9"
 unicode-bidi = "0.3"
 unicode-linebreak = "0.1"
-unicode-segmentation = "1.14"
 alacritty_terminal = { version = "0.26", default-features = false }
 fancy-regex = "0.16"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
@@ -77,7 +77,7 @@ sha2 = "0.10"
 libc = "0.2"
 objc2 = "0.6"
 block2 = "0.6"
-objc2-app-kit = { version = "0.3", features = ["NSWindow", "NSPanel", "NSView", "NSColor", "NSApplication", "NSResponder", "NSGraphics", "NSAppearance", "NSButton", "NSControl", "NSToolbar", "NSEvent", "NSMenu", "NSMenuItem", "NSOpenPanel", "NSSavePanel", "NSPasteboard", "NSWorkspace", "NSAlert", "NSImage", "NSImageRep", "NSBitmapImageRep", "NSRunningApplication", "NSScreen"] }
+objc2-app-kit = { version = "0.3", features = ["NSWindow", "NSPanel", "NSView", "NSColor", "NSApplication", "NSResponder", "NSGraphics", "NSAppearance", "NSButton", "NSControl", "NSToolbar", "NSEvent", "NSMenu", "NSMenuItem", "NSOpenPanel", "NSSavePanel", "NSPasteboard", "NSWorkspace", "NSAlert", "NSImage", "NSImageRep", "NSBitmapImageRep", "NSRunningApplication", "NSScreen", "NSAccessibility"] }
 objc2-foundation = { version = "0.3", features = ["NSAppleEventDescriptor", "NSAppleEventManager", "NSGeometry", "NSString", "NSArray", "NSUserDefaults", "NSURL", "NSURLRequest", "NSURLResponse", "NSURLSession", "NSOperation", "NSData", "NSDictionary", "NSError", "NSRunLoop", "NSBundle", "NSSet"] }
 objc2-quartz-core = { version = "0.3", features = ["CALayer", "CAMetalLayer", "CAShapeLayer", "CATransaction"] }
 objc2-core-graphics = { version = "0.3", features = ["CGPath"] }
