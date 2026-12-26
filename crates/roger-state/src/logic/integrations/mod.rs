@@ -4,6 +4,10 @@ pub mod dates;
 pub mod engine_setup;
 pub mod escape_stack;
 pub mod legacy_names;
+pub mod linear_issue_links;
+pub mod linear_mentions;
+pub mod linear_pane;
+pub mod linear_relations;
 pub mod mcp_setup;
 pub mod model_presets;
 pub mod models;
@@ -16,6 +20,7 @@ pub mod shortcuts;
 pub mod slack;
 pub mod slack_mrkdwn;
 pub mod slack_threads;
+pub mod slash_skills;
 pub mod tool_steps;
 
 mod text;
