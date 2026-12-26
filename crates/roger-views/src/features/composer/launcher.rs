@@ -1,5 +1,3 @@
-//! The bar at the bottom of the workspace that starts a new thread.
-
 use super::{composer, icon_button, Composer, Stop};
 use crate::main_view::RenderCtx;
 use roger_core::{
@@ -635,8 +633,6 @@ fn loop_settings(ctx: &RenderCtx<'_>) -> Element {
         .child(footer)
 }
 
-/// The echo line, the composer and the options of a new thread, `width` wide and `left` from
-/// the workspace's edge.
 pub fn launcher(ctx: &RenderCtx<'_>, left: f32, width: f32) -> Element {
     let replying = ctx.state.is_roger_replying();
     let props = Composer {

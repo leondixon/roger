@@ -41,7 +41,6 @@ struct SystemClipboard {
     problem: Option<anyhow::Error>,
 }
 
-/// A paste too long to edit in a field becomes a text file to attach. Shorter text gives nothing.
 fn store_large_paste(text: &str) -> Result<Vec<String>> {
     let Some(paste) = large_paste(text) else {
         return Ok(Vec::new());
