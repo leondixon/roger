@@ -726,6 +726,10 @@ impl AppState {
         self.settle_slack_delivery(&command.key(), Some(&error.message));
         if let ApiCommand::Review(ReviewCommand::Diff { task_id }) = command {
             self.finish_early_approval(task_id);
+            // why: a card checks the changes unasked; only the inspector was opened to see them.
+            if self.inspector_task_id.as_deref() != Some(task_id.as_str()) {
+                return true;
+            }
         }
         if let ApiCommand::Task(command) = command {
             if self.review_failed(command, error) {

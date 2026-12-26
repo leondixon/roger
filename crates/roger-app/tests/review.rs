@@ -679,6 +679,7 @@ fn the_card_says_when_the_changes_are_loading_or_could_not_be_read() {
 
     let mut failed = state;
     failed.apply_failure(&diff, &ApiError::local("git is locked"));
+    assert_eq!(failed.status_toast, None);
     let mut app = harness(failed);
     shots(&mut app, "review-diff-failed");
     run(
