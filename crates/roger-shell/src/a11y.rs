@@ -10,7 +10,7 @@
 //! ```
 
 use accesskit::{
-    Action, ActionData, ActionRequest, Affine, Node, NodeId, Rect, Role as AkRole, TextDirection,
+    Action, ActionData, ActionRequest, Affine, Live, Node, NodeId, Rect, Role as AkRole, TextDirection,
     TextPosition, TextSelection, Toggled, Tree, TreeId, TreeUpdate,
 };
 use roger_core::{EditorRegion, FrameOutput, LayerKind, Role, SemanticNode, TextMeasurer};
@@ -42,6 +42,7 @@ pub fn map_role(role: Role) -> AkRole {
         Role::MenuItem => AkRole::MenuItem,
         Role::Tooltip => AkRole::Tooltip,
         Role::WebPage => AkRole::WebView,
+        Role::Status => AkRole::Status,
     }
 }
 
@@ -350,6 +351,9 @@ fn describe(semantic: &SemanticNode) -> Node {
         node.set_value(value.clone());
     }
     node.set_bounds(rect(semantic.bounds));
+    if semantic.role == Role::Status {
+        node.set_live(Live::Polite);
+    }
     if semantic.selected {
         node.set_selected(true);
     }

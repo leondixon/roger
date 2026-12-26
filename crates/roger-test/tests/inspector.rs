@@ -450,3 +450,71 @@ fn queued_follow_ups_are_edited_removed_and_sent_from_the_tray() {
     );
     shoot(&mut harness, "inspector-queued");
 }
+
+#[test]
+fn a_document_keeps_its_side_chat_button_on_screen_in_a_narrow_window() {
+    let mut state = seeded();
+    state.artifacts[0].path = Some("docs/plans/2026-12-26-weather-lookup-cache-design.md".into());
+    let mut harness = harness(state);
+    open(&mut harness, InspectorTab::Artifacts);
+    for width in [1280.0, 960.0] {
+        harness.set_viewport(Size::new(width, 700.0));
+        harness.state_mut().features.artifacts.open = Some("plan".into());
+        let frame = harness.render_frame().expect("a frame");
+        for id in ["artifact-side-chat", "inspector-close"] {
+            let node = frame.ui_tree.find_by_test_id(id).expect(id);
+            let right = node.bounds.x + node.bounds.width;
+            assert!(right <= width, "{id} ends at {right} of {width}");
+        }
+        shoot(&mut harness, &format!("artifact-header-{width}"));
+    }
+}
+
+#[test]
+fn slack_sits_open_on_a_wide_window_and_stays_collapsed_once_closed() {
+    let mut state = seeded();
+    state.settings = Some(roger_protocol::AppSettings {
+        slack_bot_token: "set".into(),
+        ..Default::default()
+    });
+    let mut harness = harness(state);
+    harness.set_viewport(Size::new(1440.0, 900.0));
+    run(
+        &mut harness,
+        r#"[
+            {"op":"assert_node","test_id":"slack-panel"},
+            {"op":"click","test_id":"slack-panel-close"},
+            {"op":"assert_absent","test_id":"slack-panel"},
+            {"op":"assert_node","test_id":"slack-pill"}
+        ]"#,
+    );
+    assert!(harness.state().prefs.slack_pane_collapsed);
+    harness.set_viewport(Size::new(1280.0, 820.0));
+    run(
+        &mut harness,
+        r#"[{"op":"click","test_id":"slack-pill"},{"op":"assert_node","test_id":"slack-panel"}]"#,
+    );
+    assert!(harness.state().prefs.slack_pane_collapsed);
+}
+
+#[test]
+fn an_at_mention_shows_the_highlighted_issue_beside_the_list() {
+    let mut state = seeded();
+    state.linear_issues = vec![serde_json::from_value(json!({
+        "id": "lin-4", "identifier": "ACME-4", "title": "Show the air quality index",
+        "url": "https://linear.app/acme/issue/ACME-4",
+        "state": {"name": "Todo", "type": "unstarted"}
+    }))
+    .unwrap()];
+    let mut harness = harness(state);
+    open(&mut harness, InspectorTab::Activity);
+    run(
+        &mut harness,
+        r#"[
+            {"op":"click","test_id":"inspector-input"},
+            {"op":"type_text","text":"@"},
+            {"op":"assert_node","test_id":"inspector-input-mention-preview","label_contains":"Preview of ACME-4"}
+        ]"#,
+    );
+    shoot(&mut harness, "mention-preview");
+}

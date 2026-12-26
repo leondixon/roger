@@ -814,6 +814,7 @@ pub enum Role {
     MenuItem,
     Tooltip,
     WebPage,
+    Status,
 }
 
 impl Role {
@@ -841,6 +842,7 @@ impl Role {
             Self::MenuItem => "menuitem",
             Self::Tooltip => "tooltip",
             Self::WebPage => "webpage",
+            Self::Status => "status",
         }
     }
 }

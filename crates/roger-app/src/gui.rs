@@ -268,6 +268,11 @@ impl RogerAppHandler {
         if self.is_quick_entry {
             return false;
         }
+        if let Some(ws) = &self.window_state {
+            let window = &ws.window;
+            let size = window.inner_size().to_logical::<f32>(window.scale_factor());
+            self.state.set_slack_room(size.width, size.height);
+        }
         let mut dirty = self.state.tick(now_ms());
         let backend = self.backend.as_deref();
         self.state
