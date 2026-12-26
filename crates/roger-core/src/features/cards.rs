@@ -74,6 +74,7 @@ pub enum CardsAction {
     MergeSideChats(String),
     CancelUnmergedApprove,
     OpenDeckCard(usize),
+    SubmitNote,
     DismissReply(String),
     /// Builds an approved plan with another model. `None` keeps the thread's own.
     SetBuildModel {

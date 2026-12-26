@@ -187,6 +187,7 @@ impl AppState {
                 return self.stop_stream(StreamTarget::PlanSideChat { chat_id })
             }
             CardsAction::MergeSideChats(decision_id) => self.merge_plan_side_chats(&decision_id),
+            CardsAction::SubmitNote => return self.submit_card_note(),
             CardsAction::OpenDeckCard(index) => {
                 self.apply_action_inner(UiAction::SelectDeckIndex(index));
                 return self.apply_action_inner(UiAction::SetCanvasMode(CanvasMode::Cards));

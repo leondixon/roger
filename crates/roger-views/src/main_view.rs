@@ -16,7 +16,7 @@ use roger_protocol::{
 };
 use crate::features::cards::{
     build_approval_card, build_card_strip, build_permission_card, build_review_card, card_names,
-    plan_reply_pane, plan_reply_strip, unmerged_bar, CardNames,
+    plan_reply_pane, plan_reply_strip, unmerged_bar, CardNames, note_dock,
 };
 use roger_state::logic::threads::assignments::{assigned_issue_key, thread_ticket_id};
 use roger_state::logic::plan::plan_card::{plan_questions, PLAN_OTHER_OPTION_ID};
@@ -1613,52 +1613,13 @@ fn build_plan_card(
         PlanStage::Approve => build_plan_step_approve(ctx, card, decision),
     };
 
-    let note_src = if !ctx.state.card_note_text.is_empty() {
-        ctx.state.card_note_text.as_str()
-    } else {
-        ctx.state.plan_note.as_str()
-    };
-    let note_has_text = !note_src.trim().is_empty();
-    let note_focused = ctx.state.active_input == TextInputTarget::CardNote
-        || ctx.is_focused("plan-note-input")
-        || ctx.is_focused("plan-note-dock");
     let note_placeholder = match stage {
         PlanStage::Question { .. } => "Add a note or nuance for this decision... (optional)",
         PlanStage::Approve => "Add build guidance, or send changes to revise the plan...",
         PlanStage::Document => "Add a note or nuance for this plan... (optional)",
     };
-    let note_input = build_inline_textbox(
-        "plan-note-input",
-        note_src,
-        note_placeholder,
-        note_focused,
-        12.0,
-        UiAction::FocusInput(TextInputTarget::CardNote),
-        tokens,
-    );
-    let note_dock = Element::row(Role::Region)
-        .with_test_id("plan-note-dock")
-        .with_label("Plan note")
-        .with_action(UiAction::FocusInput(TextInputTarget::CardNote))
-        .with_style(
-            LayoutStyle::row()
-                .w_full()
-                .padding(Edges::xy(22.0, 10.0))
-                .align(Align::Center)
-                .gap(8.0)
-                .shrink(0.0),
-        )
-        .child(note_input)
-        .child(Element::icon(IconKind::Paperclip, tokens.text_muted, 13.0))
-        .child(send_button(
-            "plan-note-send",
-            note_has_text,
-            false,
-            26.0,
-            UiAction::SubmitActiveInput,
-            ctx.is_hovered("plan-note-send"),
-            tokens,
-        ));
+    let note_id = card.decision_id.as_deref().unwrap_or(&card.id);
+    let note_dock = note_dock(ctx, "plan-note", note_id, note_placeholder);
 
     let artifact_count = ctx.state.artifacts_for_task(&card.task_id).len();
     let next_label = if plan_step + 1 == approve_step {
@@ -2636,41 +2597,13 @@ fn build_decision_card(
 
     let later_questions =
         decision.is_some_and(|d| ctx.state.plan_step + 1 < d.questions.len());
-    let dec_note_has_text = !ctx.state.card_note_text.trim().is_empty();
-    let dec_note_focused = ctx.state.active_input == TextInputTarget::CardNote
-        || ctx.is_focused("decision-note-input");
-    let dec_note_input = build_inline_textbox(
-        "decision-note-input",
-        &ctx.state.card_note_text,
+    let note_id = card.decision_id.as_deref().unwrap_or(&card.id);
+    let dec_note_dock = note_dock(
+        ctx,
+        "decision-note",
+        note_id,
         "Anything to add? (optional nuance, pasted image, or quote)",
-        dec_note_focused,
-        12.0,
-        UiAction::FocusInput(TextInputTarget::CardNote),
-        tokens,
     );
-    let dec_note_dock = Element::row(Role::Region)
-        .with_test_id("decision-note-dock")
-        .with_label("Decision note")
-        .with_action(UiAction::FocusInput(TextInputTarget::CardNote))
-        .with_style(
-            LayoutStyle::row()
-                .w_full()
-                .padding(Edges::xy(22.0, 10.0))
-                .align(Align::Center)
-                .gap(8.0)
-                .shrink(0.0),
-        )
-        .child(Element::icon(IconKind::Paperclip, tokens.text_muted, 13.0))
-        .child(dec_note_input)
-        .child(send_button(
-            "decision-note-send",
-            dec_note_has_text,
-            false,
-            26.0,
-            UiAction::SubmitActiveInput,
-            ctx.is_hovered("decision-note-send"),
-            tokens,
-        ));
 
     let footer = Element::row(Role::Region)
         .with_style(
