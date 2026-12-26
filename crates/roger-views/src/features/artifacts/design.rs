@@ -1,9 +1,9 @@
 use crate::features::composer::{composer, Composer};
-use crate::features::widgets::{banner, empty_state, loading, small_button, text_line};
+use crate::features::widgets::{banner, empty_state, small_button, text_line};
 use crate::main_view::RenderCtx;
 use roger_core::{
-    ArtifactsAction, Border, DesignViewport, DocumentAction, Edges, FontWeight, Role, SandboxStep, SubmitKey, UiAction,
-    WebAuth, WebContent,
+    ArtifactsAction, Border, DesignViewport, DocumentAction, Edges, FontWeight, Role, SandboxStep,
+    SubmitKey, UiAction, WebAuth, WebContent,
 };
 use roger_kit::{label, mono_line, text_field, ButtonVariant, FieldProps, Tone};
 use roger_layout::{Align, Dim, Element, Justify, LayoutStyle};
@@ -18,13 +18,7 @@ pub fn build(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Element {
     let column = Element::column(Role::Region)
         .with_test_id("design-canvas")
         .with_label("Design canvas")
-        .with_style(
-            LayoutStyle::column()
-                .grow(1.0)
-                .w_full()
-                .min_h(0.0)
-                .clip(),
-        )
+        .with_style(LayoutStyle::column().grow(1.0).w_full().min_h(0.0).clip())
         .child(toolbar(ctx, artifact, view))
         .children(conflict(ctx, artifact))
         .children(sandbox_strip(ctx, artifact));
@@ -164,7 +158,12 @@ fn toolbar(ctx: &RenderCtx<'_>, artifact: &OrchArtifact, view: Option<&DesignVie
         live_edit,
         ArtifactsAction::SetLiveEdit(!live_edit),
     ));
-    let saving = ctx.state.features.artifacts.documents.is_saving(&artifact.id);
+    let saving = ctx
+        .state
+        .features
+        .artifacts
+        .documents
+        .is_saving(&artifact.id);
     if live_edit && ctx.state.is_artifact_dirty(&artifact.id) {
         bar = bar
             .child(small_button(
@@ -279,7 +278,8 @@ fn sandbox_strip(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Option<Element
             } else {
                 "Starting a sandbox with the pixel fruit shop…"
             };
-            Some(strip.child(loading(ctx, "sandbox-starting", text)))
+            let line = text_line(text, tokens.size_xs, tokens.text_secondary);
+            Some(strip.child(line.with_test_id("sandbox-starting")))
         }
         SandboxPhase::Ready => {
             let mut strip = strip.child(text_line(
@@ -312,7 +312,10 @@ fn sandbox_strip(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Option<Element
             "sandbox-failed",
             Tone::Danger,
             "",
-            state.error.as_deref().unwrap_or("The sandbox could not start."),
+            state
+                .error
+                .as_deref()
+                .unwrap_or("The sandbox could not start."),
             vec![
                 step_button(ctx, "sandbox-retry", "Try again", SandboxStep::Start),
                 step_button(ctx, "sandbox-dismiss", "Dismiss", SandboxStep::Dismiss),
