@@ -217,7 +217,14 @@ impl AppState {
                 ) {
                     return None;
                 }
-                self.dev_backend_status.state = DevBackendState::Building;
+                self.dev_backend_status.state = match self.dev_backend_status {
+                    DevBackendStatus {
+                        target: DevBuildTarget::App,
+                        state: DevBackendState::Stale,
+                        ..
+                    } => DevBackendState::Reloading,
+                    _ => DevBackendState::Building,
+                };
                 self.dev_backend_status.error = None;
                 Some(BackendEffect::ReloadDevBackend)
             }

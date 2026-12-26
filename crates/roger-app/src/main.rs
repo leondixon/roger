@@ -3,7 +3,7 @@ mod gui;
 mod hot_loader;
 mod input;
 
-use anyhow::{anyhow, Context, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use backend::{BackendHandle, BackendOptions};
 use clap::{Parser, Subcommand};
 use hot_loader::HotViewEngine;
@@ -88,6 +88,20 @@ struct Cli {
     #[arg(long)]
     bench: bool,
 
+    /// Runs the whole app without a window, a Dock icon or anything else on the desktop. This is
+    /// the default inside an agent session.
+    #[arg(long, conflicts_with = "show")]
+    headless: bool,
+
+    /// Opens a window even inside an agent session.
+    #[arg(long)]
+    show: bool,
+
+    /// Reads test steps from stdin while the headless app runs, one JSON object a line. It quits
+    /// at the end of the input. Send the next step only once a restarted app is up again.
+    #[arg(long)]
+    stdin_steps: bool,
+
     #[arg(long)]
     size: Option<String>,
 
@@ -155,6 +169,22 @@ fn default_tokens_path(resources: Option<&Path>) -> PathBuf {
     resources
         .map_or_else(backend::repo_root, Path::to_path_buf)
         .join("tokens/default.toml")
+}
+
+const AGENT_SESSION_VARS: [&str; 5] = [
+    "ROGER_SESSION_TOKEN",
+    "CLAUDECODE",
+    "CODEX_SANDBOX",
+    "CURSOR_AGENT",
+    "GEMINI_CLI",
+];
+
+/// why: windows opened by an agent would keep interrupting the person at this computer.
+fn is_headless(cli: &Cli, env: impl Fn(&str) -> Option<String>) -> bool {
+    cli.headless
+        || (!cli.show
+            && (env("ROGER_HEADLESS").as_deref() == Some("1")
+                || AGENT_SESSION_VARS.iter().any(|name| env(name).is_some())))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -623,11 +653,15 @@ fn main() -> Result<()> {
         .context("failed to locate the running app")?;
     let resources = backend::bundle_resources_dir(&exe);
     let mode = launch_mode(&cli);
+    let headless = is_headless(&cli, env_non_empty);
+    if cli.stdin_steps && !headless {
+        bail!("--stdin-steps needs --headless");
+    }
     let backend = match mode {
         LaunchMode::Supervised => Some(start_backend(&cli, &exe)),
         _ => None,
     };
-    if let (Some(Err(error)), Some(_)) = (&backend, &resources) {
+    if let (Some(Err(error)), Some(_), false) = (&backend, &resources, headless) {
         show_startup_error(error)?;
     }
     let backend = backend.transpose()?;
@@ -640,9 +674,16 @@ fn main() -> Result<()> {
     let (static_views, is_bundled) = (cli.static_views, resources.is_some());
     let finds_dylib = cli.hot_dylib || cli.dylib_path.is_some();
     let dylib_path = cli.dylib_path.clone();
+    let dev_dylib = backend
+        .as_ref()
+        .and_then(BackendHandle::views_dylib)
+        .filter(|_| dylib_path.is_none())
+        .map(Path::to_path_buf);
     let open_views = move || {
         let views = if static_views {
             HotViewEngine::static_only()
+        } else if dev_dylib.is_some() {
+            HotViewEngine::auto_discover(dev_dylib.clone())
         } else if finds_dylib {
             HotViewEngine::auto_discover(dylib_path.clone())
         } else if is_bundled {
@@ -712,6 +753,11 @@ fn main() -> Result<()> {
         gui::NativeOptions {
             data_dir,
             open_views: Box::new(open_views),
+            headless: headless.then_some(gui::HeadlessOptions {
+                viewport,
+                scale: cli.scale,
+                reads_steps: cli.stdin_steps,
+            }),
         },
     )
 }
@@ -823,6 +869,19 @@ mod tests {
         assert_eq!(launch_mode_with_env(&plain, set(), None, None), LaunchMode::Attach);
         assert_eq!(launch_mode_with_env(&plain, None, set(), None), LaunchMode::Demo);
         assert_eq!(launch_mode_with_env(&plain, None, set(), set()), LaunchMode::Supervised);
+    }
+
+    #[test]
+    fn only_people_and_show_open_a_window() {
+        let cli = |args: &[&str]| Cli::parse_from([&["roger-app"], args].concat());
+        let env = |set: &'static str| move |name: &str| (name == set).then(|| "1".to_string());
+        assert!(!is_headless(&cli(&[]), env("")));
+        assert!(is_headless(&cli(&["--headless"]), env("")));
+        for name in ["ROGER_HEADLESS", "ROGER_SESSION_TOKEN", "CLAUDECODE"] {
+            assert!(is_headless(&cli(&[]), env(name)));
+            assert!(!is_headless(&cli(&["--show"]), env(name)));
+        }
+        assert!(Cli::try_parse_from(["roger-app", "--show", "--headless"]).is_err());
     }
 
     #[test]
