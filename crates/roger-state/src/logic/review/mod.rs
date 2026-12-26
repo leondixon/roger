@@ -1,7 +1,9 @@
 pub mod change_guide;
 pub mod diff;
+pub mod followup;
 pub mod language;
 pub mod outcome;
+pub mod review_card;
 pub mod turn_diff_filter;
 
 mod status_refs;
