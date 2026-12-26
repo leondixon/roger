@@ -53,18 +53,15 @@ impl AppState {
             }
             MdEvent::OpenUrl(url) => Some(BackendEffect::Native(NativeAction::OpenExternal(url))),
             MdEvent::OpenFile {
-                path, line_start, ..
-            } => {
-                let Some(task_id) = task_id else {
-                    self.set_warning_toast(format!("{path} doesn't belong to a thread"));
-                    return None;
-                };
-                self.apply_inspector(InspectorAction::OpenFile {
-                    task_id,
-                    path,
-                    line: line_start,
-                })
-            }
+                path,
+                line_start,
+                line_end,
+            } => self.apply_inspector(InspectorAction::OpenFile {
+                task_id,
+                path,
+                line: line_start,
+                line_end,
+            }),
             MdEvent::ShowAnchor(id) => Some(BackendEffect::Ui(UiCommand::ScrollIntoView {
                 id: format!("{document}#{id}"),
             })),

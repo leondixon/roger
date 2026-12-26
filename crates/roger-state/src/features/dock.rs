@@ -105,10 +105,10 @@ fn thread_steps(cards: &[DeckCard]) -> HashMap<&str, ThreadStep> {
     for card in cards {
         let step = match card.kind {
             DeckCardKind::Plan => ThreadStep::Plan,
-            DeckCardKind::Decision => ThreadStep::Decision,
+            DeckCardKind::Decision | DeckCardKind::Results => ThreadStep::Decision,
             DeckCardKind::Permission | DeckCardKind::Approval => ThreadStep::Approval,
             DeckCardKind::Review | DeckCardKind::Audit => ThreadStep::Review,
-            DeckCardKind::Blocked => continue,
+            DeckCardKind::Blocked | DeckCardKind::Reply => continue,
         };
         steps.entry(card.task_id.as_str()).or_insert(step);
     }

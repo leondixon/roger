@@ -54,7 +54,7 @@ impl AppState {
             }
             ArtifactsAction::Edit { artifact_id, text } => {
                 self.edit_document(artifact_id.clone(), text);
-                self.design_typed(&artifact_id);
+                self.sync_design_content(&artifact_id);
                 None
             }
             ArtifactsAction::SetRail(open) => {
@@ -62,8 +62,19 @@ impl AppState {
                 None
             }
             ArtifactsAction::Save(artifact_id) => self.save_document(&artifact_id),
-            ArtifactsAction::Discard(artifact_id) => self.discard_draft(&artifact_id),
-            ArtifactsAction::Document(action) => self.apply_document(action),
+            ArtifactsAction::Discard(artifact_id) => {
+                let effect = self.discard_draft(&artifact_id);
+                self.sync_design_content(&artifact_id);
+                effect
+            }
+            ArtifactsAction::Document(action) => {
+                let effect = self.apply_document(action);
+                if let Some(shown) = self.shown_design() {
+                    self.sync_design_content(&shown);
+                    self.sync_design_pins(&shown);
+                }
+                effect
+            }
             ArtifactsAction::Sandbox(step) => {
                 self.step_sandbox(step);
                 None
@@ -92,7 +103,6 @@ impl AppState {
             .or_else(|| sort_artifacts_newest_first(of_task()).first().copied())
     }
 
-    /// An artifact's saved text, from the record itself or the file it points at.
     pub fn artifact_text(&self, artifact_id: &str) -> Option<&str> {
         let recorded = self
             .artifacts
@@ -110,6 +120,8 @@ impl AppState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::client::ApiError;
+    use roger_protocol::ApiCommand;
     use roger_core::{InspectorAction, InspectorTab, UiAction};
     use serde_json::json;
 
@@ -175,5 +187,21 @@ mod tests {
         assert!(state.features.artifacts.rail);
         state.apply_action(UiAction::from(ArtifactsAction::SetRail(false)));
         assert!(!state.features.artifacts.rail);
+    }
+
+    #[test]
+    fn a_missing_image_is_said_in_place_and_other_files_still_report() {
+        let mut state = state();
+        state.artifacts = vec![
+            artifact("shot", "a", "image", "2026-01-01"),
+            artifact("notes", "a", "plan", "2026-01-01"),
+        ];
+        let gone = |id: &str| {
+            ApiCommand::from(ArtifactCommand::Content {
+                artifact_id: id.into(),
+            })
+        };
+        assert!(state.failure_handled(&gone("shot"), &ApiError::local("gone")));
+        assert!(!state.failure_handled(&gone("notes"), &ApiError::local("gone")));
     }
 }

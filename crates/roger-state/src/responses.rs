@@ -1,6 +1,6 @@
 //! Puts what the backend answered into the state.
 
-use crate::features::artifacts::{design, sandbox::SandboxAnswer};
+use crate::features::artifacts::sandbox::SandboxAnswer;
 use crate::client::ApiError;
 use crate::events::upsert_by_id;
 use crate::{AppState, BackendEffect};
@@ -58,6 +58,7 @@ impl AppState {
                 debug_assert!(false, "{} was answered by another group", command.key());
             }
         }
+        self.request_succeeded(&key);
         self.clamp_deck_selection();
         self.reconcile_card_inputs();
         self.bump_rev();
@@ -247,9 +248,6 @@ impl AppState {
                 contents.insert(artifact_id.clone(), *content);
             }
             (C::Update { artifact_id, body }, ArtifactReply::Update(reply)) => {
-                if body.summary.as_deref() == Some(design::SAVE_SUMMARY) {
-                    self.design_saved(reply.artifact.version, reply.file_synced);
-                }
                 let artifacts = &mut self.features.artifacts;
                 // why: text typed while the save was running is newer than what was saved.
                 if artifacts.drafts.get(artifact_id) == body.content.as_ref() {
@@ -369,7 +367,11 @@ impl AppState {
                 self.edit_prefs(|prefs| prefs.reply_cards = None);
                 self.set_success_toast("Started a new conversation");
             }
-            ChatReply::ReadFile(file) => self.features.chats.open_file = Some(*file),
+            ChatReply::ReadFile(file) => {
+                if let ChatCommand::ReadFile { path, .. } = command {
+                    self.chat_file_read(path, *file);
+                }
+            }
             ChatReply::Permissions(requests) => self.sync_all_permissions(*requests),
             ChatReply::RespondPermission(_) => {
                 if let ChatCommand::RespondPermission { id, .. } = command {
@@ -410,8 +412,10 @@ impl AppState {
             (ReviewCommand::ReadFile { task_id, path }, ReviewReply::ReadFile(file)) => {
                 self.document_file_read(task_id, path, &file);
                 let open = self.features.inspector.open_file.as_mut();
-                if let Some(open) = open.filter(|o| o.task_id == *task_id && o.path == *path) {
+                let open = open.filter(|o| o.task_id.as_ref() == Some(task_id) && o.path == *path);
+                if let Some(open) = open {
                     open.file = Some(*file);
+                    self.reveal_line();
                 }
             }
             (ReviewCommand::Guide { task_id }, ReviewReply::Guide(guide))
@@ -754,6 +758,7 @@ impl AppState {
         }
         if self.settings_failure(command, &error.message)
             || self.document_command_failed(command, error)
+            || self.file_read_failed(command)
         {
             return true;
         }
@@ -773,6 +778,12 @@ impl AppState {
                 // why: the canvas shows the failure itself, and best-effort calls have none to show.
                 self.sandbox_failed(run, error);
                 true
+            }
+            // why: the image's own view says it cannot be shown.
+            ApiCommand::Artifact(ArtifactCommand::Content { artifact_id }) => {
+                self.artifacts
+                    .iter()
+                    .any(|artifact| artifact.id == *artifact_id && artifact.kind == "image")
             }
             ApiCommand::Artifact(ArtifactCommand::RunInTerminal { artifact_id, .. }) => {
                 self.script_failed(artifact_id, &error.message);
@@ -802,7 +813,11 @@ impl AppState {
                 true
             }
             ApiCommand::Chat(ChatCommand::CreateStandalone { .. }) => {
-                self.features.chats.opening_reply.take().is_some()
+                let opening = self.features.chats.opening_reply.take().is_some();
+                if opening {
+                    self.set_error_toast_no_autofix("Could not open standalone chat");
+                }
+                opening
             }
             ApiCommand::Mcp(command) => self.trust_failed(command, error),
             ApiCommand::Project(ProjectCommand::Delete { .. }) => {

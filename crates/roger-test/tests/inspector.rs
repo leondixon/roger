@@ -1,6 +1,7 @@
 use roger_core::{
-    DesignViewport, InspectorTab, NativeEvent, ResolvedTokens, Size, TextMeasurer, ThemeMode,
-    UiAction, ViewMode, WebAuth, WebContent, WebEvent, WebEventKind, WebSurface,
+    DesignViewport, InputEvent, InspectorTab, Modifiers, NativeEvent, Point, PointerButton,
+    ResolvedTokens, Size, TextMeasurer, ThemeMode, UiAction, ViewMode, WebAuth, WebContent,
+    WebEvent, WebEventKind, WebSurface,
 };
 use roger_kit::Interaction;
 use roger_protocol::{
@@ -9,6 +10,8 @@ use roger_protocol::{
     OrchLoopState, OrchQueuedMessage, OrchTask, OrchTaskStatus, ReviewHunk, ReviewLevel,
     ReviewStory,
 };
+use roger_state::features::diff::DIFF_LIST;
+use roger_state::features::guide::GUIDE_LIST;
 use roger_state::{AppState, ConnectionStatus};
 use roger_test::{FnViewRenderer, TestHarness};
 use roger_tokens::TokenStore;
@@ -171,8 +174,18 @@ fn guide() -> ChangeGuideResponse {
         scope: "branch".into(),
         review: HunkReview {
             hunks: vec![
-                hunk("a", "src/weather/client.rs", ReviewLevel::Critical, HunkVerdict::Review),
-                hunk("b", "src/weather/cache.rs", ReviewLevel::Medium, HunkVerdict::Review),
+                hunk(
+                    "a",
+                    "src/weather/client.rs",
+                    ReviewLevel::Critical,
+                    HunkVerdict::Review,
+                ),
+                hunk(
+                    "b",
+                    "src/weather/cache.rs",
+                    ReviewLevel::Medium,
+                    HunkVerdict::Review,
+                ),
                 hunk("d", "Cargo.lock", ReviewLevel::Low, HunkVerdict::Mechanical),
             ],
             stories: vec![ReviewStory {
@@ -215,6 +228,23 @@ fn seeded() -> AppState {
         artifact("shot", "image", "Before and after", "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='800' height='500'><rect width='100%25' height='100%25' fill='steelblue'/></svg>"),
     ];
     state
+}
+
+fn press(harness: &mut Harness, point: Point) {
+    let button = PointerButton::Primary;
+    let modifiers = Modifiers::default();
+    let events = [
+        InputEvent::PointerMove(point),
+        InputEvent::PointerDown {
+            point,
+            button,
+            modifiers,
+        },
+        InputEvent::PointerUp { point, button },
+    ];
+    for event in events {
+        harness.send(event).expect("a pointer event");
+    }
 }
 
 fn open(harness: &mut Harness, tab: InspectorTab) {
@@ -261,6 +291,34 @@ fn the_activity_diff_and_guide_tabs_render_and_take_keys() {
         r#"[{"op":"click","test_id":"inspector-tab-guide"},{"op":"type_text","text":"j"},{"op":"type_text","text":"v"}]"#,
     );
     shoot(&mut harness, "inspector-guide");
+}
+
+#[test]
+fn text_in_the_diff_and_guide_can_be_selected_without_line_numbers() {
+    let mut harness = harness(seeded());
+    for (tab, region) in [
+        (InspectorTab::Diff, DIFF_LIST),
+        (InspectorTab::ReviewGuide, GUIDE_LIST),
+    ] {
+        open(&mut harness, tab);
+        let frame = harness.render_frame().expect("a frame");
+        let list = frame.ui_tree.find_by_test_id(region).expect("the list");
+        press(
+            &mut harness,
+            Point::new(list.bounds.x + 140.0, list.bounds.center().y),
+        );
+        harness.press_key("cmd+a").expect("select all");
+        harness.render_frame().expect("a frame");
+        let selected = harness
+            .ui()
+            .selection()
+            .unwrap_or_else(|| panic!("no selection in {region}"));
+        assert_eq!(selected.region, region);
+        assert!(selected.text.contains("request(city)"), "{}", selected.text);
+        for line in selected.text.lines() {
+            assert!(!line.starts_with(|c: char| c.is_ascii_digit()), "{line}");
+        }
+    }
 }
 
 #[test]
@@ -313,7 +371,10 @@ fn the_design_canvas_loads_the_preview_and_pins_what_was_clicked() {
             auth: WebAuth::Backend,
         }
     );
-    assert!(wide.bounds.width > 800.0 && wide.bounds.height > 300.0, "{wide:?}");
+    assert!(
+        wide.bounds.width > 800.0 && wide.bounds.height > 300.0,
+        "{wide:?}"
+    );
 
     run(
         &mut harness,
