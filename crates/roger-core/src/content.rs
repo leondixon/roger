@@ -26,6 +26,7 @@ pub struct TextSpan {
     pub chip: Option<SpanChip>,
     pub action: Option<UiAction>,
     pub href: Option<String>,
+    pub hover: Option<String>,
 }
 
 impl TextSpan {
@@ -42,6 +43,7 @@ impl TextSpan {
             chip: None,
             action: None,
             href: None,
+            hover: None,
         }
     }
 }

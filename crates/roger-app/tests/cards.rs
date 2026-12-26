@@ -1,4 +1,4 @@
-use roger_core::{CanvasMode, CardsAction, ResolvedTokens, Size, TextMeasurer, UiAction, ViewMode};
+use roger_core::{PaintCommand, CanvasMode, CardsAction, ResolvedTokens, Size, TextMeasurer, UiAction, ViewMode};
 use roger_kit::Interaction;
 use roger_protocol::*;
 use roger_state::features::cards::approval_field;
@@ -875,4 +875,37 @@ fn a_cut_off_plan_side_chat_reply_stays_on_screen() {
             { "op": "assert_node", "test_id": "chat-interrupted" }
         ]),
     );
+}
+
+#[test]
+fn a_passage_quoted_in_an_open_reply_is_highlighted_in_the_plan() {
+    let mut state = live();
+    plan_reply(&mut state);
+    state.features.cards.plan_replies[0].quotes[0].text = "once, at the\nend of the sale".into();
+    state.artifacts = vec![OrchArtifact {
+        id: "a2".into(),
+        task_id: "otask_3".into(),
+        decision_id: Some("odec_3".into()),
+        kind: "spec".into(),
+        content: Some("## Totals\n\nRound **once**, at the end of the sale. Pennies count.".into()),
+        ..Default::default()
+    }];
+    state.apply_action(UiAction::SetCanvasMode(CanvasMode::Cards));
+    let mut app = harness(state);
+    let marked: String = app
+        .render_frame()
+        .unwrap()
+        .paint_list
+        .commands
+        .iter()
+        .filter_map(|command| match command {
+            PaintCommand::RichText { text, .. } => Some(text),
+            _ => None,
+        })
+        .flat_map(|text| &text.spans)
+        .filter(|span| span.underline && span.chip.is_some())
+        .map(|span| span.text.as_str())
+        .collect();
+    assert_eq!(marked, "once, at the end of the sale");
+    shots(&mut app, "plan-quote");
 }

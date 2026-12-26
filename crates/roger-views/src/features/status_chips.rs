@@ -5,7 +5,7 @@ use roger_core::{
     Border, Color, CursorKind, Edges, FontWeight, InspectorTab, NativeAction, ResolvedTokens, Role,
     UiAction,
 };
-use roger_kit::rich::StatusMark;
+use roger_kit::rich::{hovered_reference, StatusMark};
 use roger_kit::{divider, focus_ringed, hstack, label};
 use roger_layout::{Align, Element, LayoutStyle};
 use roger_protocol::{OrchTask, StatusRefTone};
@@ -190,6 +190,15 @@ pub(crate) fn relations_strip(
             .child(divider(tokens))
             .child(row),
     )
+}
+
+pub(crate) fn inline_preview(ctx: &RenderCtx<'_>) -> Option<Element> {
+    let anchor = ctx.hovered_test_id?;
+    let reference = hovered_reference(anchor)?;
+    if !ctx.ui.previews(anchor) {
+        return None;
+    }
+    hover_preview(ctx, anchor, &ctx.state.reference_preview(reference)?)
 }
 
 pub(crate) fn status_marks<'a>(

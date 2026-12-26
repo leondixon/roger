@@ -4,12 +4,15 @@ use roger_core::{
     NativeAction, ObjectFit, Role, Selectable, ShellAction, Size, TextAlign, TextSpan, TextStyle,
     UiAction,
 };
+use roger_kit::rich::reference_hover;
 use roger_kit::{label, rich::MarkdownView, scroll_area, stick_to_end, virtual_list};
 use roger_layout::{Align, Dim, Element, Justify, LayoutStyle};
 use roger_protocol::{Attachment, ToolCallRecord};
 use roger_state::features::chats::LiveReply;
 use roger_state::logic::plan::decision_chat::streaming_body;
-use roger_state::logic::integrations::linear_mentions::{tokenize_composer_text, RichSegmentKind};
+use roger_state::logic::integrations::linear_mentions::{
+    issue_preview, tokenize_composer_text, RichSegmentKind,
+};
 
 const SIDE: f32 = 18.0;
 const GAP: f32 = 14.0;
@@ -269,7 +272,12 @@ fn bubble(ctx: &RenderCtx<'_>, key: &str, text: &str) -> Element {
         wrap: true,
     };
     let plain = TextSpan::new("", &style);
-    let spans = tokenize_composer_text(text, &ctx.state.features.chats.skills, &[])
+    let issues: Vec<_> = (ctx.state.linear_issues.iter())
+        .filter(|issue| !issue.identifier.is_empty() && text.contains(&issue.identifier))
+        .filter_map(|issue| ctx.state.linear_issue(&issue.identifier))
+        .map(|issue| issue_preview(&issue))
+        .collect();
+    let spans = tokenize_composer_text(text, &ctx.state.features.chats.skills, &issues)
         .into_iter()
         .map(|segment| {
             let span = TextSpan {
@@ -277,7 +285,24 @@ fn bubble(ctx: &RenderCtx<'_>, key: &str, text: &str) -> Element {
                 ..plain.clone()
             };
             match segment.kind {
-                RichSegmentKind::Plain | RichSegmentKind::Linear(_) => span,
+                RichSegmentKind::Plain => span,
+                RichSegmentKind::Linear(issue) => TextSpan {
+                    font: FontKind::Mono,
+                    weight: FontWeight::SemiBold,
+                    color: tokens.accent_text,
+                    chip: Some(roger_core::SpanChip {
+                        fill: tokens.accent_soft,
+                        border: None,
+                        radius: 6.0,
+                        pad_x: 6.0,
+                    }),
+                    action: issue
+                        .url
+                        .clone()
+                        .map(|url| UiAction::Native(NativeAction::OpenExternal(url))),
+                    hover: Some(reference_hover(&issue.code)),
+                    ..span
+                },
                 RichSegmentKind::Skill(_) => TextSpan {
                     color: tokens.accent_text,
                     weight: FontWeight::Medium,

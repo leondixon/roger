@@ -371,6 +371,7 @@ fn build_workspace_frame(ctx: &RenderCtx<'_>) -> Element {
     frame = frame.children(crate::features::linear::elements(ctx));
 
     frame = frame.children(crate::features::dock::readout(ctx));
+    frame = frame.children(crate::features::status_chips::inline_preview(ctx));
 
 
     if ctx.state.repos_popover_open {
