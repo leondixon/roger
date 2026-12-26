@@ -411,7 +411,8 @@ fn actions(
                 action.into(),
             )
             .with_disabled(busy)
-            .with_tooltip(tooltip),
+            .with_tooltip(tooltip)
+            .guard_presses(task.id.clone()),
         );
     }
     // why: last in both states, so the pointer that opened the row is still on it and not on ✕.

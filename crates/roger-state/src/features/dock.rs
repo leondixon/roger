@@ -72,6 +72,7 @@ pub enum Awaited {
 #[serde(default)]
 pub struct DockState {
     pub menu_task: Option<String>,
+    pub confirm_remove: Option<String>,
     pub block_picker: Option<BlockPicker>,
     pub flag: Option<FlagDraft>,
     pub folded: Vec<String>,
@@ -236,7 +237,19 @@ impl AppState {
                     |task| task.merge_queued = false,
                 );
             }
-            DockAction::Remove(task_id) => return self.remove_thread(task_id),
+            DockAction::Remove(task_id) => {
+                if self.may_hold_work(&task_id) {
+                    self.features.dock.confirm_remove = Some(task_id);
+                } else {
+                    return self.remove_thread(task_id);
+                }
+            }
+            DockAction::ConfirmRemove(task_id) => {
+                if self.features.dock.confirm_remove.take() == Some(task_id.clone()) {
+                    return self.remove_thread(task_id);
+                }
+            }
+            DockAction::CancelRemove => self.features.dock.confirm_remove = None,
             DockAction::ShowResults(task_id) => {
                 return self.request(TaskCommand::ShowResults { task_id });
             }
@@ -400,6 +413,17 @@ impl AppState {
         let effect = self.request(command)?;
         self.features.dock.awaiting.insert(task_id, awaited);
         Some(effect)
+    }
+
+    /// why: removing deletes the worktree and branch, so anything not known to be merged counts.
+    fn may_hold_work(&self, task_id: &str) -> bool {
+        let filled = |value: &Option<String>| value.as_deref().is_some_and(|v| !v.is_empty());
+        self.every_task()
+            .filter(|task| task.id == task_id || task.parent_task_id.as_deref() == Some(task_id))
+            .any(|task| {
+                filled(&task.worktree_path)
+                    || (!filled(&task.merged_at) && (filled(&task.branch) || task.changed_code))
+            })
     }
 
     fn remove_thread(&mut self, task_id: String) -> Option<BackendEffect> {
@@ -957,6 +981,38 @@ mod tests {
 
     fn toast(state: &AppState) -> &str {
         state.status_toast.as_deref().unwrap_or_default()
+    }
+
+    #[test]
+    fn removing_a_thread_that_may_hold_work_asks_first() {
+        type Change = fn(&mut OrchTask);
+        let kept: [(Change, bool); 5] = [
+            (|_| {}, false),
+            (|task| task.merged_at = Some("2026-01-01".into()), false),
+            (|task| task.branch = Some("roger/t1".into()), true),
+            (|task| task.changed_code = true, true),
+            (|task| task.worktree_path = Some("/w".into()), true),
+        ];
+        for (change, asks) in kept {
+            let mut state = live(vec![thread("t1", OrchTaskStatus::Running)]);
+            change(&mut state.tasks[0]);
+            let remove = || DockAction::Remove("t1".into()).into();
+            let confirm = |id: &str| DockAction::ConfirmRemove(id.into()).into();
+            if !asks {
+                assert!(state.apply_action(remove()).is_some());
+                assert_eq!(state.features.dock.confirm_remove, None);
+                continue;
+            }
+            assert_eq!(state.apply_action(remove()), None);
+            assert_eq!(state.apply_action(confirm("other")), None);
+            assert_eq!(state.apply_action(remove()), None);
+            assert_eq!(
+                sent(state.apply_action(confirm("t1"))),
+                ApiCommand::from(TaskCommand::Delete {
+                    task_id: "t1".into()
+                })
+            );
+        }
     }
 
     #[test]

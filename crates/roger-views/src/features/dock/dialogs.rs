@@ -22,6 +22,7 @@ use roger_state::logic::threads::threads_hud::describe_task_loop_badge;
 
 const FLAG_MODAL: &str = "dock-flag";
 const MODEL_MENU: &str = "dock-flag-models";
+const REMOVE_MODAL: &str = "dock-remove";
 
 fn context_menu(ctx: &RenderCtx<'_>) -> Option<Element> {
     let id = ctx.state.features.dock.menu_task.as_ref()?;
@@ -636,12 +637,80 @@ fn flag_card(ctx: &RenderCtx<'_>) -> Element {
     )
 }
 
+fn remove_dialog(ctx: &RenderCtx<'_>) -> Option<Element> {
+    let id = ctx.state.features.dock.confirm_remove.as_ref();
+    modal(
+        ctx.ui,
+        REMOVE_MODAL,
+        id.is_some(),
+        Some(DockAction::CancelRemove.into()),
+        || {
+            let tokens = ctx.tokens;
+            let task = id.and_then(|id| ctx.state.task_by_id(id));
+            let card = Element::column(Role::Dialog)
+                .with_label("Remove thread")
+                .with_style(LayoutStyle::column().w(420.0).p(18.0).gap(12.0))
+                .with_background(tokens.bg_surface)
+                .with_border(Border::new(1.0, tokens.border_medium))
+                .with_radius(12.0);
+            let Some(task) = task else {
+                return card;
+            };
+            let footer_button = |id: &str, text: &str, variant, action: DockAction| {
+                button(
+                    id,
+                    text,
+                    variant,
+                    None,
+                    action.into(),
+                    ctx.is_hovered(id),
+                    ctx.is_focused(id),
+                    tokens,
+                )
+            };
+            card.child(label(
+                format!("Remove “{}”?", task.title),
+                15.0,
+                FontWeight::SemiBold,
+                tokens.text_strong,
+            ))
+            .child(paragraph(
+                "It may hold work that is not merged. Removing the thread deletes that work.",
+                11.5,
+                tokens.text_secondary,
+                1.4,
+            ))
+            .child(
+                Element::row(Role::Region)
+                    .with_style(LayoutStyle::row().w_full().gap(8.0).justify(Justify::End))
+                    .child(footer_button(
+                        "dock-remove-keep",
+                        "Keep thread",
+                        ButtonVariant::Ghost,
+                        DockAction::CancelRemove,
+                    ))
+                    .child(footer_button(
+                        "dock-remove-confirm",
+                        "Remove thread",
+                        ButtonVariant::Danger,
+                        DockAction::ConfirmRemove(task.id.clone()),
+                    )),
+            )
+        },
+    )
+}
+
 pub(super) fn overlays(dock: &Dock<'_, '_>) -> Vec<Element> {
     let ctx = dock.ctx;
-    [context_menu(ctx), block_picker(ctx), flag_dialog(ctx)]
-        .into_iter()
-        .flatten()
-        .collect()
+    [
+        context_menu(ctx),
+        block_picker(ctx),
+        flag_dialog(ctx),
+        remove_dialog(ctx),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
 pub(super) fn flag_dialog(ctx: &RenderCtx<'_>) -> Option<Element> {
