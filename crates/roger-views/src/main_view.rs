@@ -49,12 +49,7 @@ pub fn build_main_view(ctx: &RenderCtx<'_>) -> Element {
         .child(build_workspace_frame(ctx));
 
     if ctx.state.inspector_task_id.is_some() {
-        root = root.child(crate::inspector_view::build_inspector_view(
-            ctx.state,
-            tokens,
-            ctx.hovered_test_id,
-            ctx.focused_test_id,
-        ));
+        root = root.child(crate::features::inspector::build(ctx));
     }
 
     if ctx.state.setup_open {

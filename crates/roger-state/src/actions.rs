@@ -42,6 +42,9 @@ impl AppState {
                 None
             }
             UiAction::TypeText(text) => {
+                if let Some(effect) = self.review_key(&text) {
+                    return effect;
+                }
                 match self.active_input {
                     TextInputTarget::Launcher => self.composer_text.push_str(&text),
                     TextInputTarget::CardNote => {
@@ -567,6 +570,7 @@ impl AppState {
                 self.inspector_task_id = Some(task_id.clone());
                 self.inspector_tab = effective_tab;
                 self.inspector_dialogue_expanded = false;
+                self.want_guide();
                 self.reload_task(&task_id);
                 None
             }
@@ -597,6 +601,7 @@ impl AppState {
                 self.action_in_repo_menu_open = false;
                 self.active_input = TextInputTarget::Launcher;
                 if let Some(task_id) = self.inspector_task_id.clone() {
+                    self.want_guide();
                     self.load_inspector_tab(task_id);
                 }
                 None

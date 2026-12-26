@@ -409,7 +409,7 @@ impl AppState {
             }
             (ReviewCommand::Guide { task_id }, ReviewReply::Guide(guide))
             | (ReviewCommand::GenerateGuide { task_id }, ReviewReply::GenerateGuide(guide)) => {
-                self.features.guide.guides.insert(task_id.clone(), *guide);
+                self.guide_loaded(task_id, *guide);
             }
             (command, _) => {
                 debug_assert!(false, "mismatched reply to {}", command.request().key());
