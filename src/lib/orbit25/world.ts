@@ -53,6 +53,7 @@ export function deckCardSign(card: OrchDeckCard): OrbitSign | null {
     case 'review':
     case 'results':
       return 'review';
+    case 'chat':
     case 'reply':
     case 'mcp_setup':
     case 'blocked':

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { untrack } from 'svelte';
   import { ArrowUpRight, FileText, Folder, MessageSquare } from 'lucide-svelte';
+  import { isEditableElement } from '../../clipboardPaste';
   import { registerEscapeLayer } from '../../escapeStack';
   import { stripStatusRefs } from '../../markdown';
   import { formatTaskModelLabel } from '../../models';
@@ -138,6 +139,11 @@
 
   $effect(() => {
     return registerEscapeLayer('orch-standalone-chat', () => {
+      const focused = document.activeElement;
+      if (isEditableElement(focused) && focused instanceof HTMLElement) {
+        focused.blur();
+        return false;
+      }
       onClose();
       return true;
     });
@@ -171,6 +177,10 @@
 
   export function focus() {
     paneRef?.focus();
+  }
+
+  export function insertQuote(text: string, sourceLabel?: string | null) {
+    paneRef?.insertQuote(text, sourceLabel);
   }
 
   async function handleModelChange(nextOverride: string | null) {
@@ -319,6 +329,7 @@
   {onSelectTab}
   {onNewTab}
   newTabLabel="New chat tab"
+  closeLabel="Close chat"
   {onClose}
   modelValue={sideChat.model_override ?? ''}
   modelDisabled={!isOpen || streaming || busy || discarding}

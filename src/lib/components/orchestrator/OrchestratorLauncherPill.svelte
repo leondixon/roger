@@ -47,7 +47,10 @@
   } from '../../slashSkills';
   import { buildThreadContextItem, firstEchoLine } from '../../threadContext';
   import { store } from '../../stores/app.svelte';
-  import { orchestratorStore } from '../../stores/orchestrator.svelte';
+  import {
+    STANDALONE_CHAT_CARD_KEY,
+    orchestratorStore
+  } from '../../stores/orchestrator.svelte';
   import type { Attachment, LinearIssue, OrchLoopConfig, OrchTask, SkillInfo } from '../../types';
   import ContextAttachmentStrip from '../composer/ContextAttachmentStrip.svelte';
   import LinearMentionMenu from '../composer/LinearMentionMenu.svelte';
@@ -99,6 +102,10 @@
 
   const loopActive = $derived(Boolean(loopConfig && loopConfig.mode !== 'off'));
   const openStandaloneCount = $derived(orchestratorStore.openStandaloneChats.length);
+  const isStandaloneChatActive = $derived(
+    orchestratorStore.standaloneChatOpen &&
+      orchestratorStore.activeCardKey === STANDALONE_CHAT_CARD_KEY
+  );
 
   let slashCursorPos = $state(0);
   let slashSelectedIndex = $state(0);
@@ -1238,10 +1245,9 @@
       <button
         type="button"
         class="chat-launch-chip"
-        class:active={orchestratorStore.standaloneChatOpen}
-        aria-pressed={orchestratorStore.standaloneChatOpen}
-        aria-haspopup="dialog"
-        title={orchestratorStore.standaloneChatOpen
+        class:active={isStandaloneChatActive}
+        aria-pressed={isStandaloneChatActive}
+        title={isStandaloneChatActive
           ? 'Close standalone chat'
           : 'Open standalone chat to ask questions'}
         onclick={() => {

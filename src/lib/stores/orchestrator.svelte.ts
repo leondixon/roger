@@ -161,6 +161,13 @@ export interface SubthreadAsk {
 }
 
 export type OrchDeckCard =
+  | {
+      key: string;
+      kind: 'chat';
+      task: null;
+      chats: OrchStandaloneChat[];
+      activeChat: OrchStandaloneChat | null;
+    }
   | { key: string; kind: 'reply'; task: null; reply: OrchReplyCard }
   | { key: string; kind: 'results'; task: OrchTask; decision: OrchDecision }
   | {
@@ -187,6 +194,8 @@ export type OrchDeckCard =
   | { key: string; kind: 'review'; task: OrchTask }
   | { key: string; kind: 'blocked'; task: OrchTask }
   | { key: string; kind: 'mcp_setup'; task: null; setup: McpSetup };
+
+export const STANDALONE_CHAT_CARD_KEY = 'standalone_chat';
 
 export function blockedCardKey(taskId: string): string {
   return `blocked:${taskId}`;
@@ -588,6 +597,15 @@ class OrchestratorStore {
       asks.set(parent.id, ask);
       cards.push({ ...card, ask });
     };
+    if (this.standaloneChatOpen) {
+      cards.push({
+        key: STANDALONE_CHAT_CARD_KEY,
+        kind: 'chat',
+        task: null,
+        chats: this.openStandaloneChats,
+        activeChat: this.activeStandaloneChat
+      });
+    }
     for (const reply of this.replyCards) {
       cards.push({
         key: `reply:${reply.id}`,
@@ -2961,7 +2979,7 @@ class OrchestratorStore {
       const nextId = nextStandaloneChatAfterDiscard(this.standaloneChats, chat.id);
       this.activeStandaloneChatId = nextId;
       if (!nextId) {
-        this.standaloneChatOpen = false;
+        this.closeStandaloneChat();
       }
     }
   }
@@ -2985,6 +3003,7 @@ class OrchestratorStore {
 
   openStandaloneChat(opts?: { createIfEmpty?: boolean; projectId?: string | null }): void {
     this.standaloneChatOpen = true;
+    this.activeCardKey = STANDALONE_CHAT_CARD_KEY;
     const open = this.openStandaloneChats;
     if (open.length > 0) {
       if (!this.activeStandaloneChatId || !open.some((c) => c.id === this.activeStandaloneChatId)) {
@@ -3002,7 +3021,7 @@ class OrchestratorStore {
   }
 
   toggleStandaloneChat(opts?: { projectId?: string | null }): void {
-    if (this.standaloneChatOpen) {
+    if (this.standaloneChatOpen && this.activeCardKey === STANDALONE_CHAT_CARD_KEY) {
       this.closeStandaloneChat();
     } else {
       this.openStandaloneChat({ createIfEmpty: true, projectId: opts?.projectId ?? null });
@@ -3014,16 +3033,21 @@ class OrchestratorStore {
     this.upsertStandaloneChat(res.side_chat);
     this.activeStandaloneChatId = res.side_chat.id;
     this.standaloneChatOpen = true;
+    this.activeCardKey = STANDALONE_CHAT_CARD_KEY;
     return res.side_chat;
   }
 
   selectStandaloneChat(chatId: string): void {
     this.activeStandaloneChatId = chatId;
     this.standaloneChatOpen = true;
+    this.activeCardKey = STANDALONE_CHAT_CARD_KEY;
   }
 
   closeStandaloneChat(): void {
     this.standaloneChatOpen = false;
+    if (this.activeCardKey === STANDALONE_CHAT_CARD_KEY) {
+      this.activeCardKey = null;
+    }
   }
 
   async updateStandaloneChatModel(
@@ -3198,6 +3222,7 @@ class OrchestratorStore {
       this.activeStandaloneChatId = res.side_chat.id;
       if (this.mcpSetupTurnMs !== turn.submittedAtMs) {
         this.standaloneChatOpen = true;
+        this.activeCardKey = STANDALONE_CHAT_CARD_KEY;
       }
       return res.side_chat;
     } catch {

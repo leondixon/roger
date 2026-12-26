@@ -51,6 +51,26 @@ describe('deck cards', () => {
     expect(deckCardTooltip(setup)).toBe('MCP setup: linear');
     expect(deckCardTone(setup)).toBe('accent');
 
+    const chatSingle = card({
+      kind: 'chat',
+      task: null,
+      chats: [{ id: 'c1', title: 'Quick question' }],
+      activeChat: { id: 'c1', title: 'Quick question' }
+    });
+    expect(deckCardTabText(chatSingle)).toBe('Chat');
+    expect(deckCardTooltip(chatSingle)).toBe('Quick question');
+    expect(deckCardTone(chatSingle)).toBe('accent');
+
+    const chatEmpty = card({
+      kind: 'chat',
+      task: null,
+      chats: [],
+      activeChat: null
+    });
+    expect(deckCardTabText(chatEmpty)).toBe('Chat');
+    expect(deckCardTooltip(chatEmpty)).toBe('Chat');
+    expect(deckCardTone(chatEmpty)).toBe('accent');
+
     const old = card({
       kind: 'review',
       task: task('t1', { title: 'Tidy', work_key: null, ticket_number: undefined })
@@ -115,6 +135,42 @@ describe('deck cards', () => {
     expect(deckCardPopup(setup)).toEqual({
       title: 'linear',
       meta: 'MCP setup'
+    });
+
+    const chatSingle = card({
+      kind: 'chat',
+      task: null,
+      chats: [{ id: 'c1', title: 'Quick question' }],
+      activeChat: { id: 'c1', title: 'Quick question' }
+    });
+    expect(deckCardPopup(chatSingle)).toEqual({
+      title: 'Quick question',
+      meta: 'Chat'
+    });
+
+    const chatMulti = card({
+      kind: 'chat',
+      task: null,
+      chats: [
+        { id: 'c1', title: 'Quick question' },
+        { id: 'c2', title: 'Follow-up' }
+      ],
+      activeChat: { id: 'c2', title: 'Follow-up' }
+    });
+    expect(deckCardPopup(chatMulti)).toEqual({
+      title: 'Follow-up',
+      meta: 'Chat · 2 tabs'
+    });
+
+    const chatEmpty = card({
+      kind: 'chat',
+      task: null,
+      chats: [],
+      activeChat: null
+    });
+    expect(deckCardPopup(chatEmpty)).toEqual({
+      title: 'Standalone chat',
+      meta: 'Chat'
     });
   });
 

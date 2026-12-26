@@ -17,6 +17,8 @@ export const DECK_TONE_COLORS: Record<DeckCardTone, string> = {
 
 export function deckCardLabel(card: OrchDeckCard): string {
   switch (card.kind) {
+    case 'chat':
+      return 'Chat';
     case 'reply':
       return 'Reply';
     case 'results':
@@ -37,6 +39,7 @@ export function deckCardLabel(card: OrchDeckCard): string {
 }
 
 export function deckCardTitle(card: OrchDeckCard): string {
+  if (card.kind === 'chat') return card.activeChat?.title || 'Chat';
   if (card.kind === 'reply') return card.reply.turns[0]?.promptText || 'Roger Reply';
   if (card.kind === 'mcp_setup') return `MCP setup: ${setupName(card.setup)}`;
   return card.task?.title ?? deckCardLabel(card);
@@ -54,6 +57,7 @@ export function deckCardTone(card: OrchDeckCard): DeckCardTone {
     case 'review':
     case 'results':
     case 'mcp_setup':
+    case 'chat':
       return 'accent';
     case 'blocked':
       return 'muted';
@@ -103,6 +107,12 @@ export function deckCardPopup(
   const step = deckCardLabel(card);
   const thread = deckCardThread(card);
   if (!thread) {
+    if (card.kind === 'chat') {
+      return {
+        title: card.activeChat?.title || 'Standalone chat',
+        meta: card.chats.length > 1 ? `Chat · ${card.chats.length} tabs` : 'Chat'
+      };
+    }
     return {
       title: card.kind === 'mcp_setup' ? setupName(card.setup) : deckCardTitle(card),
       meta: step
