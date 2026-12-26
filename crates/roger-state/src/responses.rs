@@ -444,22 +444,13 @@ impl AppState {
                     });
                 }
             }
-            RunReply::TerminalBuffer(buffer) => {
-                let buffer = *buffer;
-                let terminals = &mut self.features.inspector.terminals;
-                terminals.remove(&buffer.id);
-                self.receive_terminal_output(buffer.id.clone(), &buffer.data_b64);
-                let terminals = &mut self.features.inspector.terminals;
-                let terminal = terminals.entry(buffer.id).or_default();
-                terminal.exited = buffer.status != "running";
-                terminal.exit_code = buffer.exit_code;
-            }
+            RunReply::TerminalBuffer(buffer) => self.receive_terminal_buffer(*buffer),
             RunReply::TerminalInput(_)
             | RunReply::ResizeTerminal(_)
             | RunReply::HeartbeatSandbox(_) => {}
             RunReply::DeleteTerminal(_) => {
                 if let RunCommand::DeleteTerminal { id } = command {
-                    self.features.inspector.terminals.remove(id);
+                    self.forget_terminal(id);
                 }
             }
             RunReply::ListSandboxes(list) => self.features.artifacts.sandboxes = *list,

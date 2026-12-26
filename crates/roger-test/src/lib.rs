@@ -6,7 +6,7 @@ use roger_core::{
 };
 use roger_gpu::{encode_png, OffscreenRenderer};
 use roger_state::features::shell::Loaded;
-use roger_kit::{Host, Interaction, MemoryClipboard};
+use roger_kit::{Clipboard, Host, Interaction, MemoryClipboard};
 use roger_state::{AppState, BackendEffect};
 use roger_text::FontEngine;
 use roger_tokens::TokenStore;
@@ -268,6 +268,7 @@ pub struct TestHarness<R: ViewRenderer> {
     scale_factor: f32,
     time_sec: f32,
     renderer: R,
+    effects: Vec<BackendEffect>,
 }
 
 impl<R: ViewRenderer> TestHarness<R> {
@@ -289,11 +290,16 @@ impl<R: ViewRenderer> TestHarness<R> {
             scale_factor: 2.0,
             time_sec: 1.2,
             renderer,
+            effects: Vec::new(),
         })
     }
 
     pub fn state(&self) -> &AppState {
         &self.state
+    }
+
+    pub fn take_effects(&mut self) -> Vec<BackendEffect> {
+        std::mem::take(&mut self.effects)
     }
 
     pub fn state_mut(&mut self) -> &mut AppState {
@@ -391,9 +397,13 @@ impl<R: ViewRenderer> TestHarness<R> {
             actions.extend(self.measure_lightbox(&frame)?);
         }
         if actions.is_empty() {
+            let focused = self.ui.focus.focused_test_id.as_deref();
+            actions = self.state.terminal_sync(&frame, focused, &self.fonts);
+        }
+        if actions.is_empty() {
             return Ok(frame);
         }
-        self.apply(actions)?;
+        self.apply(actions, &frame)?;
         self.render_frame()
     }
 
@@ -414,18 +424,22 @@ impl<R: ViewRenderer> TestHarness<R> {
             }))
     }
 
-    fn apply(&mut self, actions: Vec<UiAction>) -> Result<()> {
+    fn apply(&mut self, actions: Vec<UiAction>, frame: &FrameOutput) -> Result<()> {
         for action in actions {
-            match self.state.apply_action(action) {
-                Some(BackendEffect::ReloadTokens) => self
-                    .tokens
-                    .force_reload()
-                    .context("failed to reload tokens after UI action")
-                    .map(|_| ())?,
-                Some(BackendEffect::Ui(command)) => {
-                    self.ui.command(command, &FrameOutput::default());
+            let effect = self.state.apply_action(action);
+            for effect in effect.into_iter().chain(self.state.take_effects()) {
+                match &effect {
+                    BackendEffect::ReloadTokens => self
+                        .tokens
+                        .force_reload()
+                        .context("failed to reload tokens after UI action")
+                        .map(|_| ())?,
+                    BackendEffect::Ui(command) => {
+                        self.ui.command(command.clone(), frame);
+                    }
+                    _ => {}
                 }
-                _ => {}
+                self.effects.push(effect);
             }
         }
         Ok(())
@@ -435,7 +449,20 @@ impl<R: ViewRenderer> TestHarness<R> {
     /// or `None` when nothing wanted it.
     pub fn send(&mut self, event: InputEvent) -> Result<Option<Vec<UiAction>>> {
         let frame = self.render_frame()?;
-        let response = self.ui.handle(
+        let clipboard = &mut self.clipboard;
+        let route = self.state.terminal_route(
+            &event,
+            self.ui.focus.focused_test_id.as_deref(),
+            self.ui.pointer(),
+            self.ui_time,
+            &frame,
+            || clipboard.read_text(),
+        );
+        if let Some(route) = route.as_ref().filter(|route| !route.toolkit) {
+            self.apply(route.actions.clone(), &frame)?;
+            return Ok(route.handled.then(|| route.actions.clone()));
+        }
+        let mut response = self.ui.handle(
             &event,
             &mut Host {
                 frame: &frame,
@@ -444,7 +471,11 @@ impl<R: ViewRenderer> TestHarness<R> {
                 now: self.ui_time,
             },
         );
-        self.apply(response.actions.clone())?;
+        if let Some(route) = route {
+            response.actions.extend(route.actions);
+            response.handled |= route.handled;
+        }
+        self.apply(response.actions.clone(), &frame)?;
         Ok(response.handled.then_some(response.actions))
     }
 
@@ -633,7 +664,8 @@ impl<R: ViewRenderer> TestHarness<R> {
             }
             _ => return Ok(()),
         };
-        self.apply(vec![action])
+        let frame = self.render_frame()?;
+        self.apply(vec![action], &frame)
     }
 
     fn assert_focus(&mut self, test_id: &str, selected_text: Option<&str>) -> Result<()> {

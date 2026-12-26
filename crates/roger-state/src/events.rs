@@ -93,13 +93,9 @@ impl AppState {
                 self.features.settings.provider_limits = Some(limits);
             }
             ServerEvent::TerminalOutput { id, data_b64 } => {
-                self.receive_terminal_output(id, &data_b64);
+                self.receive_terminal_output(&id, &data_b64);
             }
-            ServerEvent::TerminalExit { id, exit_code } => {
-                let terminal = self.features.inspector.terminals.entry(id).or_default();
-                terminal.exited = true;
-                terminal.exit_code = exit_code;
-            }
+            ServerEvent::TerminalExit { id, exit_code } => self.terminal_exited(&id, exit_code),
             // why: only per-chat worktrees have these, and Roger's threads load their own diff.
             ServerEvent::ChatDiff { .. } => {}
             ServerEvent::Unknown { event_type, .. } => {

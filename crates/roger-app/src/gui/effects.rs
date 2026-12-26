@@ -217,7 +217,10 @@ fn apply_link_event(event: LinkEvent, state: &mut AppState) {
             state.bump_rev();
         }
         LinkEvent::Server(event) => state.apply_server_event(event),
-        LinkEvent::Resynced(bundle) => state.apply_bootstrap(*bundle),
+        LinkEvent::Resynced(bundle) => {
+            state.apply_bootstrap(*bundle);
+            state.reload_terminals();
+        }
         LinkEvent::ResyncFailed(error) => {
             state.set_error_toast_no_autofix(format!("Couldn't reload Roger: {error}"));
         }

@@ -1,6 +1,7 @@
 mod activity;
 mod followup;
 mod header;
+pub mod terminal;
 
 use crate::inspector_view as legacy;
 use crate::main_view::RenderCtx;
