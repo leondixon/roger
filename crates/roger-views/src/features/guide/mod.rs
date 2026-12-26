@@ -521,7 +521,7 @@ fn card(
     ));
 
     let border = if focused {
-        Border::new(1.5, tokens.focus_ring)
+        Border::new(1.0, tokens.focus_ring)
     } else {
         Border::new(1.0, tokens.border_subtle)
     };
