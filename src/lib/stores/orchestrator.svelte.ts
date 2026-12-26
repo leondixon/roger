@@ -74,6 +74,7 @@ import type {
   OrchAutonomyMode,
   OrchDecision,
   OrchEvent,
+  OrchLoopConfig,
   OrchPlanQuote,
   OrchPlanReply,
   OrchPlanSideChat,
@@ -372,6 +373,7 @@ class OrchestratorStore {
   /** Unsent Plan and Decision Card input by decision id, so switching cards loses nothing. */
   planDrafts = $state<Record<string, PlanDraft>>({});
   movePendingFiles: ((moves: PlanFileMove[]) => void) | null = null;
+  onErrorToast: ((message: string) => void) | null = null;
   planReplyDrafts = $state<Record<string, string>>({});
   /** Feedback sent while a reply was working, by reply id; goes out when that turn ends. */
   planReplyQueue = $state<Record<string, QueuedPlanFeedback>>({});
@@ -385,6 +387,7 @@ class OrchestratorStore {
   error = $state<string | null>(null);
   resetting = $state(false);
   autonomyBusyTaskIds = $state<Record<string, boolean>>({});
+  loopBusyTaskIds = $state<Record<string, boolean>>({});
 
   threadsDrawerOpen = $state(false);
   threadsDockCollapsed = $state(false);
@@ -1406,6 +1409,44 @@ class OrchestratorStore {
     } finally {
       const { [taskId]: _done, ...rest } = this.autonomyBusyTaskIds;
       this.autonomyBusyTaskIds = rest;
+    }
+  }
+
+  isLoopBusy(taskId: string): boolean {
+    return Boolean(this.loopBusyTaskIds[taskId]);
+  }
+
+  async setTaskLoop(taskId: string, config: OrchLoopConfig | null): Promise<boolean> {
+    if (this.loopBusyTaskIds[taskId]) return false;
+    this.loopBusyTaskIds = { ...this.loopBusyTaskIds, [taskId]: true };
+    try {
+      const res = await api.setOrchestratorTaskLoop(taskId, config);
+      this.tasks = upsertById(this.tasks, res.task);
+      return true;
+    } catch (err: unknown) {
+      this.onErrorToast?.(
+        err instanceof Error ? err.message : 'Failed to update loop settings'
+      );
+      return false;
+    } finally {
+      const { [taskId]: _done, ...rest } = this.loopBusyTaskIds;
+      this.loopBusyTaskIds = rest;
+    }
+  }
+
+  async stopTaskLoop(taskId: string, graceful = false): Promise<boolean> {
+    if (this.loopBusyTaskIds[taskId]) return false;
+    this.loopBusyTaskIds = { ...this.loopBusyTaskIds, [taskId]: true };
+    try {
+      const res = await api.stopOrchestratorTaskLoop(taskId, graceful);
+      this.tasks = upsertById(this.tasks, res.task);
+      return true;
+    } catch (err: unknown) {
+      this.onErrorToast?.(err instanceof Error ? err.message : 'Failed to stop loop');
+      return false;
+    } finally {
+      const { [taskId]: _done, ...rest } = this.loopBusyTaskIds;
+      this.loopBusyTaskIds = rest;
     }
   }
 

@@ -5,6 +5,7 @@
     Paperclip,
     Pencil,
     Plus,
+    Repeat,
     Square,
     Zap
   } from 'lucide-svelte';
@@ -46,7 +47,7 @@
   import { buildThreadContextItem, firstEchoLine } from '../../threadContext';
   import { store } from '../../stores/app.svelte';
   import { orchestratorStore } from '../../stores/orchestrator.svelte';
-  import type { Attachment, LinearIssue, OrchTask, SkillInfo } from '../../types';
+  import type { Attachment, LinearIssue, OrchLoopConfig, OrchTask, SkillInfo } from '../../types';
   import ContextAttachmentStrip from '../composer/ContextAttachmentStrip.svelte';
   import LinearMentionMenu from '../composer/LinearMentionMenu.svelte';
   import SendButton from '../composer/SendButton.svelte';
@@ -56,6 +57,7 @@
   import { Banner, IconButton } from '../ui';
   import { isMac } from '../shell/platform';
   import { stripStatusRefs } from '../../markdownInline';
+  import LoopConfigPopover from './LoopConfigPopover.svelte';
 
   let {
     showToasts = false,
@@ -75,6 +77,8 @@
 
   let draft = $state('');
   let autonomous = $state(false);
+  let loopConfig = $state<OrchLoopConfig | null>(null);
+  let loopPopoverOpen = $state(false);
   let submitting = $state(false);
   let secretBlocked = $state(false);
   let picking = $state(false);
@@ -88,6 +92,11 @@
   let fileInputEl = $state<HTMLInputElement | null>(null);
   let repoPopoverEl = $state<HTMLDivElement | null>(null);
   let repoChipEl = $state<HTMLButtonElement | null>(null);
+  let loopPopoverWrapEl = $state<HTMLDivElement | null>(null);
+  let loopChipEl = $state<HTMLButtonElement | null>(null);
+  let loopPopoverRef = $state<ReturnType<typeof LoopConfigPopover> | undefined>();
+
+  const loopActive = $derived(Boolean(loopConfig && loopConfig.mode !== 'off'));
 
   let slashCursorPos = $state(0);
   let slashSelectedIndex = $state(0);
@@ -311,6 +320,28 @@
       offOut();
     };
   });
+
+  $effect(() => {
+    if (!loopPopoverOpen) return;
+    const offOut = listenOutsideClick(
+      () => [loopPopoverWrapEl, loopChipEl],
+      () => {
+        loopPopoverOpen = false;
+      }
+    );
+    return () => {
+      offOut();
+    };
+  });
+
+  function handleLoopConfigChange(next: OrchLoopConfig | null) {
+    const wasOff = !loopConfig || loopConfig.mode === 'off';
+    const isNowOn = Boolean(next && next.mode !== 'off');
+    loopConfig = isNowOn ? next : null;
+    if (wasOff && isNowOn) {
+      autonomous = true;
+    }
+  }
 
   const selectedProject = $derived(
     store.projects.find((p) => p.id === store.launcherProjectId) ?? null
@@ -738,15 +769,24 @@
 
   async function handleSubmit() {
     if (!canSend) return;
+    if (loopConfig?.mode === 'shell_check' && !loopConfig.verify_command?.trim()) {
+      repoMenuOpen = false;
+      loopPopoverOpen = true;
+      void tick().then(() => loopPopoverRef?.focusVerifyCommand(true));
+      return;
+    }
     const text = draft.trim();
     secretBlocked = isMcpSecretMessage(text);
     if (secretBlocked) return;
     const atts = [...readyAttachments];
     const ctxSnapshot = [...contextItems];
     const launchAutonomous = autonomous;
+    const launchLoopConfig = loopConfig && loopConfig.mode !== 'off' ? loopConfig : null;
     submitting = true;
     draft = '';
     autonomous = false;
+    loopConfig = null;
+    loopPopoverOpen = false;
     slashCursorPos = 0;
     composerSelection = null;
     slashDismissedKey = null;
@@ -761,7 +801,8 @@
         selectedProjectId,
         atts,
         ctxSnapshot,
-        launchAutonomous
+        launchAutonomous,
+        launchLoopConfig
       );
     } finally {
       submitting = false;
@@ -985,6 +1026,20 @@
       onDismiss={dismissAtMenu}
     />
 
+    {#if loopPopoverOpen}
+      <div bind:this={loopPopoverWrapEl} class="loop-popover-anchor">
+        <LoopConfigPopover
+          bind:this={loopPopoverRef}
+          config={loopConfig}
+          onChange={handleLoopConfigChange}
+          onClose={() => {
+            loopPopoverOpen = false;
+            loopChipEl?.focus();
+          }}
+        />
+      </div>
+    {/if}
+
     {#if repoMenuOpen && store.projects.length > 0}
       <div
         bind:this={repoPopoverEl}
@@ -1158,6 +1213,25 @@
           <span>Autonomous</span>
         </button>
 
+        <button
+          bind:this={loopChipEl}
+          type="button"
+          class="loop-launch-chip"
+          class:active={loopActive}
+          aria-expanded={loopPopoverOpen}
+          aria-haspopup="dialog"
+          title={loopActive && loopConfig
+            ? `Loop runner ON (${loopConfig.mode === 'shell_check' ? 'Shell check' : 'Self-check'}, up to ${loopConfig.max_iterations}×)`
+            : 'Configure Repeat-Until-Check loop runner'}
+          onclick={() => {
+            repoMenuOpen = false;
+            loopPopoverOpen = !loopPopoverOpen;
+          }}
+        >
+          <Repeat size={12} aria-hidden="true" />
+          <span>{loopActive && loopConfig ? `Loop · ${loopConfig.max_iterations}×` : 'Loop'}</span>
+        </button>
+
         {#if store.projects.length > 0}
           <button
             bind:this={repoChipEl}
@@ -1166,7 +1240,10 @@
             aria-expanded={repoMenuOpen}
             aria-haspopup="menu"
             title="Optional project hint for new threads"
-            onclick={() => (repoMenuOpen = !repoMenuOpen)}
+            onclick={() => {
+              loopPopoverOpen = false;
+              repoMenuOpen = !repoMenuOpen;
+            }}
           >
             {#if selectedProject}
               <span
@@ -1472,7 +1549,8 @@
     color: var(--text-primary);
   }
 
-  .auto-launch-chip {
+  .auto-launch-chip,
+  .loop-launch-chip {
     display: inline-flex;
     align-items: center;
     gap: 5px;
@@ -1493,12 +1571,14 @@
       color var(--dur-fast) var(--ease-out);
   }
 
-  .auto-launch-chip:hover {
+  .auto-launch-chip:hover,
+  .loop-launch-chip:hover {
     background: var(--bg-surface-hover);
     color: var(--text-primary);
   }
 
-  .auto-launch-chip.active {
+  .auto-launch-chip.active,
+  .loop-launch-chip.active {
     background: var(--accent-soft);
     border-color: var(--accent-border);
     color: var(--accent-text);
@@ -1507,10 +1587,18 @@
   .attach-btn:focus-visible,
   .repo-chip:focus-visible,
   .auto-launch-chip:focus-visible,
+  .loop-launch-chip:focus-visible,
   .send-btn:focus-visible,
   .repo-item:focus-visible {
     outline: 2px solid var(--focus-ring);
     outline-offset: 1px;
+  }
+
+  .loop-popover-anchor {
+    position: absolute;
+    right: 42px;
+    bottom: calc(100% + 8px);
+    z-index: 30;
   }
 
   .repo-dot {

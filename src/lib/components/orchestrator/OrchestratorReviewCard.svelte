@@ -36,6 +36,7 @@
     isAutoFixTask
   } from '../../orchestratorAssignments';
   import { isReadOnlyAuditTask } from '../../orchestratorPlanCard';
+  import { describeTaskLoopBadge } from '../../orchestratorThreadsHud';
   import { withStandingInNote } from '../../providerLimits';
   import { computeRepoChangeImpact, type DomainChangeImpact } from '../../repoChangeImpact';
   import { resolveTaskRepoId } from '../../repoDomainNetwork';
@@ -338,6 +339,7 @@
   );
   const issueKey = $derived(assignedIssueKey(task));
   const internalId = $derived(internalTicketId(task, store.projectPrefixById));
+  const loopBadge = $derived(describeTaskLoopBadge(task));
   const pickerRows = $derived(
     suggestedActions.map((action) => ({
       action,
@@ -1030,6 +1032,9 @@
       {/if}
       {#if isAutoFixTask(task)}
         <Badge size="xs" tone="accent">Auto-fix</Badge>
+      {/if}
+      {#if loopBadge}
+        <Badge size="xs" tone={loopBadge.tone} title={loopBadge.detail}>{loopBadge.label}</Badge>
       {/if}
       {#if issueKey}
         <span class="meta-sep" aria-hidden="true">·</span>

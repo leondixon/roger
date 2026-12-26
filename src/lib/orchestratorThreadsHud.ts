@@ -679,3 +679,104 @@ export interface OrchestratorToastAnchorState {
 export function shouldAnchorOrchestratorToast(state: OrchestratorToastAnchorState): boolean {
   return !state.inspectorModalOpen && !state.shellModalOpen;
 }
+
+export interface OrchLoopBadge {
+  label: string;
+  detail: string;
+  tone: 'accent' | 'success' | 'warning' | 'danger' | 'neutral';
+  active: boolean;
+}
+
+export function describeTaskLoopBadge(task: OrchTask): OrchLoopBadge | null {
+  if (!task.loop_config || task.loop_config.mode === 'off') return null;
+  const max = task.loop_config.max_iterations || 5;
+  const iter = Math.max(1, task.loop_state?.iteration ?? 1);
+  const phase = task.loop_state?.phase;
+
+  if (phase === 'stopped') {
+    switch (task.loop_state?.stop_reason) {
+      case 'passed':
+        return {
+          label: `Loop ${iter}/${max} · Passed`,
+          detail: `Loop passed on iteration ${iter} of ${max}`,
+          tone: 'success',
+          active: false
+        };
+      case 'max_iterations':
+        return {
+          label: `Loop ${iter}/${max} · Cap`,
+          detail: `Stopped at max iterations (${iter}/${max})`,
+          tone: 'warning',
+          active: false
+        };
+      case 'repeated_failure':
+        return {
+          label: `Loop ${iter}/${max} · Repeat`,
+          detail: 'Stopped after repeated identical failure',
+          tone: 'warning',
+          active: false
+        };
+      case 'check_timeout':
+        return {
+          label: `Loop ${iter}/${max} · Timeout`,
+          detail: 'Verification command timed out',
+          tone: 'warning',
+          active: false
+        };
+      case 'user_stopped':
+        return {
+          label: `Loop ${iter}/${max} · Stopped`,
+          detail: 'Loop stopped by user',
+          tone: 'neutral',
+          active: false
+        };
+      case 'cancelled':
+        return {
+          label: 'Loop · Cancelled',
+          detail: 'Loop cancelled',
+          tone: 'neutral',
+          active: false
+        };
+      case 'turn_error':
+        return {
+          label: 'Loop · Error',
+          detail: 'Loop stopped on turn error',
+          tone: 'danger',
+          active: false
+        };
+      default:
+        return {
+          label: `Loop ${iter}/${max} · Stopped`,
+          detail: 'Loop stopped',
+          tone: 'neutral',
+          active: false
+        };
+    }
+  }
+
+  if (phase === 'checking') {
+    return {
+      label: `Check ${iter}/${max}`,
+      detail: `Verifying iteration ${iter} of ${max}`,
+      tone: 'accent',
+      active: true
+    };
+  }
+  if (phase === 'waiting_retry') {
+    return {
+      label: `Retry ${iter}/${max}`,
+      detail: `Queued for iteration ${iter} of ${max}`,
+      tone: 'warning',
+      active: true
+    };
+  }
+  const stopping = Boolean(task.loop_state?.stop_after_current);
+  return {
+    label: stopping ? `Loop ${iter}/${max} · Stopping` : `Loop ${iter}/${max}`,
+    detail: stopping
+      ? `Stopping after iteration ${iter} of ${max}`
+      : `Loop iteration ${iter} of ${max}`,
+    tone: 'accent',
+    active: true
+  };
+}

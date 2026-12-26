@@ -1,4 +1,4 @@
-import type { Project } from './types';
+import type { OrchLoopConfig, Project } from './types';
 
 const TARGET_PROJECT_LINE = /^\[Target project: [^\n]*\(project_id: [^\n)]*\)\](?:\n\n)?/;
 
@@ -15,4 +15,12 @@ export function withTargetProject(
 /** The text as it was typed, for putting a prompt that could not be sent back in the launcher. */
 export function withoutTargetProject(prompt: string): string {
   return prompt.replace(TARGET_PROJECT_LINE, '');
+}
+
+export function withLoopConfig(
+  content: string,
+  config: OrchLoopConfig | null | undefined
+): string {
+  if (!config || config.mode === 'off') return content;
+  return `[Loop config: ${JSON.stringify(config)}]\n${content}`;
 }

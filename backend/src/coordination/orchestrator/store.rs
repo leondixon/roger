@@ -6,7 +6,8 @@ use super::types::{
     normalize_decision_kind, AutonomyMode, ConflictResolution, OrchActivitySummary, OrchArtifact, OrchArtifactAnnotation,
     OrchArtifactRevision, OrchArtifactSideChat, OrchArtifactSideChatEdit, OrchArtifactSideChatMessage,
     OrchDecision, OrchDecisionChatMessage, OrchDecisionOption,
-    OrchDecisionQuestion, OrchEventRecord, OrchPlanChange, OrchPlanReply, OrchPlanReplyQuote,
+    OrchDecisionQuestion, OrchEventRecord, OrchLoopConfig, OrchLoopState, OrchPlanChange,
+    OrchPlanReply, OrchPlanReplyQuote,
     OrchPlanSideChat, OrchPlanSideChatEdit, OrchQueuedMessage, OrchRoutingFeedback,
     OrchSideChatQuote, OrchSuggestedAction, OrchTask, OrchTaskMessage, OrchTaskStatus,
 };
@@ -74,6 +75,8 @@ pub fn init_orchestrator_tables(conn: &Connection) -> Result<(), String> {
             auto_resume_count INTEGER NOT NULL DEFAULT 0,
             ticket_number INTEGER,
             autonomy_mode TEXT NOT NULL DEFAULT 'off',
+            loop_config_json TEXT,
+            loop_state_json TEXT,
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL
         );
@@ -516,6 +519,8 @@ pub fn init_orchestrator_tables(conn: &Connection) -> Result<(), String> {
         "queue_reason",
         "queued_start",
         "compute_paused_at",
+        "loop_config_json",
+        "loop_state_json",
     ] {
         if !task_cols.iter().any(|c| c == column) {
             conn.execute(&format!("ALTER TABLE orch_tasks ADD COLUMN {column} TEXT"), [])
@@ -671,6 +676,8 @@ fn row_to_task(r: &Row<'_>) -> rusqlite::Result<OrchTask> {
     let blocked_by_json: String = r.get(30)?;
     let queued_messages_json: String = r.get(38)?;
     let run_targets_json: String = r.get::<_, Option<String>>(43)?.unwrap_or_default();
+    let loop_config_json: Option<String> = r.get(44)?;
+    let loop_state_json: Option<String> = r.get(45)?;
     Ok(OrchTask {
         id: r.get(0)?,
         title: r.get(1)?,
@@ -723,6 +730,8 @@ fn row_to_task(r: &Row<'_>) -> rusqlite::Result<OrchTask> {
         autonomy_mode: AutonomyMode::from_str_lossy(
             &r.get::<_, Option<String>>(42)?.unwrap_or_default(),
         ),
+        loop_config: loop_config_json.and_then(|raw| serde_json::from_str(&raw).ok()),
+        loop_state: loop_state_json.and_then(|raw| serde_json::from_str(&raw).ok()),
     })
 }
 
@@ -943,6 +952,8 @@ pub struct UpdateOrchTaskParams {
     pub conflict_resolution: Option<Option<ConflictResolution>>,
     pub compute_paused_at: Option<Option<String>>,
     pub autonomy_mode: Option<AutonomyMode>,
+    pub loop_config: Option<Option<OrchLoopConfig>>,
+    pub loop_state: Option<Option<OrchLoopState>>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -1052,7 +1063,9 @@ const TASK_COLS: &str = concat!("id, title, goal, status, project_id, branch, ba
     ticket_number,
     compute_paused_at,
     autonomy_mode,
-    run_targets_json");
+    run_targets_json,
+    loop_config_json,
+    loop_state_json");
 
 /// An item stays held until its thread is merged, accepted, cancelled, or deleted.
 const ACTIVE_ASSIGNMENT: &str = "work_key IS NOT NULL AND status != 'cancelled' AND merged_at IS NULL AND acknowledged_at IS NULL";
@@ -1684,6 +1697,12 @@ pub fn update_task(
     if let Some(autonomy_mode) = patch.autonomy_mode {
         task.autonomy_mode = autonomy_mode;
     }
+    if let Some(loop_config) = patch.loop_config {
+        task.loop_config = loop_config;
+    }
+    if let Some(loop_state) = patch.loop_state {
+        task.loop_state = loop_state;
+    }
     if matches!(
         task.status,
         OrchTaskStatus::Cancelled | OrchTaskStatus::Completed | OrchTaskStatus::Running | OrchTaskStatus::Failed
@@ -1697,11 +1716,13 @@ pub fn update_task(
         serde_json::to_string(&task.run_targets).map_err(|e| e.to_string())?;
     let merge_blocker_json = to_optional_json(task.merge_blocker.as_ref())?;
     let conflict_resolution_json = to_optional_json(task.conflict_resolution.as_ref())?;
+    let loop_config_json = to_optional_json(task.loop_config.as_ref())?;
+    let loop_state_json = to_optional_json(task.loop_state.as_ref())?;
 
     db.with_conn(|conn| {
         conn.execute(
             "UPDATE orch_tasks
-             SET status = ?1, agent_id = ?2, model = ?3, task_class = ?4, model_tier = ?5, latest_summary = ?6, current_activity = ?7, error = ?8, branch = ?9, base_branch = ?10, worktree_path = ?11, suggested_actions_json = ?12, merge_queued = ?13, merge_queued_strategy = ?14, merge_in_progress = ?15, merged_at = ?16, acknowledged_at = ?17, merge_push_error = ?18, updated_at = ?19, pre_merge_status = COALESCE(?21, pre_merge_status), auto_resumed_at = ?22, auto_resume_count = ?23, merge_blocker_json = ?24, conflict_resolution_json = ?25, preferred_agent_id = ?26, preferred_model = ?27, queued_start = CASE WHEN ?1 = 'cancelled' THEN NULL ELSE queued_start END, compute_paused_at = ?28, autonomy_mode = ?29, run_targets_json = ?30
+             SET status = ?1, agent_id = ?2, model = ?3, task_class = ?4, model_tier = ?5, latest_summary = ?6, current_activity = ?7, error = ?8, branch = ?9, base_branch = ?10, worktree_path = ?11, suggested_actions_json = ?12, merge_queued = ?13, merge_queued_strategy = ?14, merge_in_progress = ?15, merged_at = ?16, acknowledged_at = ?17, merge_push_error = ?18, updated_at = ?19, pre_merge_status = COALESCE(?21, pre_merge_status), auto_resumed_at = ?22, auto_resume_count = ?23, merge_blocker_json = ?24, conflict_resolution_json = ?25, preferred_agent_id = ?26, preferred_model = ?27, queued_start = CASE WHEN ?1 = 'cancelled' THEN NULL ELSE queued_start END, compute_paused_at = ?28, autonomy_mode = ?29, run_targets_json = ?30, loop_config_json = ?31, loop_state_json = ?32
              WHERE id = ?20",
             params![
                 task.status.as_str(),
@@ -1733,7 +1754,9 @@ pub fn update_task(
                 task.preferred_model,
                 task.compute_paused_at,
                 task.autonomy_mode.as_str(),
-                run_targets_json
+                run_targets_json,
+                loop_config_json,
+                loop_state_json
             ],
         )
         .map_err(|e| e.to_string())?;

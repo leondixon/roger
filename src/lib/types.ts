@@ -112,6 +112,57 @@ export interface SetTaskAutonomyResponse {
   auto_resolved_decision_ids: string[];
 }
 
+export type OrchLoopMode = 'off' | 'shell_check' | 'self_check';
+
+export interface OrchLoopConfig {
+  mode: OrchLoopMode;
+  max_iterations: number;
+  verify_command?: string | null;
+  check_criteria?: string | null;
+  check_timeout_secs?: number;
+  max_identical_failures?: number;
+}
+
+export type OrchLoopPhase = 'idle' | 'running' | 'checking' | 'waiting_retry' | 'stopped';
+
+export type OrchLoopStopReason =
+  | 'passed'
+  | 'max_iterations'
+  | 'repeated_failure'
+  | 'check_timeout'
+  | 'user_stopped'
+  | 'cancelled'
+  | 'turn_error';
+
+export interface OrchLoopCheckResult {
+  iteration: number;
+  passed: boolean;
+  exit_code?: number | null;
+  timed_out?: boolean;
+  duration_ms: number;
+  output_tail: string;
+  fingerprint?: string | null;
+  checked_at: string;
+}
+
+export interface OrchLoopState {
+  iteration: number;
+  phase: OrchLoopPhase;
+  stop_after_current: boolean;
+  stop_reason?: OrchLoopStopReason | null;
+  identical_failure_streak: number;
+  last_failure_fingerprint?: string | null;
+  last_check?: OrchLoopCheckResult | null;
+}
+
+export interface SetTaskLoopResponse {
+  task: OrchTask;
+}
+
+export interface StopTaskLoopResponse {
+  task: OrchTask;
+}
+
 export interface OrchQueuedMessage {
   id: string;
   task_id: string;
@@ -166,6 +217,8 @@ export interface OrchTask {
   waits_held?: boolean;
   queued_messages?: OrchQueuedMessage[];
   autonomy_mode?: OrchAutonomyMode;
+  loop_config?: OrchLoopConfig | null;
+  loop_state?: OrchLoopState | null;
   created_at: string;
   updated_at: string;
 }

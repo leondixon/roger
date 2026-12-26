@@ -111,6 +111,9 @@ pub(crate) async fn settle_finished_task(
     let Some(task) = store::get_task(&state.db, task_id)? else {
         return Ok(None);
     };
+    if task.has_active_loop() {
+        return Ok(None);
+    }
     let can_settle = match task.status {
         OrchTaskStatus::Testing | OrchTaskStatus::Running | OrchTaskStatus::NeedsApproval => true,
         OrchTaskStatus::Completed | OrchTaskStatus::ReadyToShip => {
@@ -135,7 +138,7 @@ pub(crate) async fn settle_finished_task(
             let Some(fresh) = store::get_task(&state.db, task_id)? else {
                 return Ok(None);
             };
-            if fresh.status != task.status {
+            if fresh.status != task.status || fresh.has_active_loop() {
                 return Ok(None);
             }
             let can_merge =

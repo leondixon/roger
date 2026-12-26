@@ -74,7 +74,7 @@ import { slackThreadsStore } from './slackThreads.svelte';
 import { isOrchestratorTaskChatId, orchestratorStore } from './orchestrator.svelte';
 import { findArtifactForPath } from '../fileTarget';
 import { resolveNotificationTarget } from '../notificationTarget';
-import { withoutTargetProject, withTargetProject } from '../orchestratorPrompt';
+import { withLoopConfig, withoutTargetProject, withTargetProject } from '../orchestratorPrompt';
 import type {
   AgentStatusView,
   AgentUpdatesStatusResponse,
@@ -86,6 +86,7 @@ import type {
   Chat,
   ChatMessage,
   DiscoveredMcpServer,
+  OrchLoopConfig,
   OrchestratorEventPayload,
   ExternalIntegrationsStatus,
   IntegrationCheck,
@@ -1067,7 +1068,8 @@ class AppStore {
     projectId: string | null = null,
     attachments: Attachment[] = [],
     contextItems: AttachedContextItem[] = [],
-    autonomous = false
+    autonomous = false,
+    loopConfig?: OrchLoopConfig | null
   ): Promise<void> {
     const threads = contextItems.filter((c) => c.kind === 'thread');
     if (threads.length === 0) orchestratorStore.beginDispatch();
@@ -1093,7 +1095,8 @@ class AppStore {
         attachments,
         contextItems,
         turnId,
-        autonomous
+        autonomous,
+        loopConfig
       );
       if (sent) return;
       problem = 'Orchestrator is still initializing — try again';
@@ -1134,7 +1137,8 @@ class AppStore {
     attachments: Attachment[] = [],
     contextItems: AttachedContextItem[] = [],
     turnId: string | null = null,
-    autonomous = false
+    autonomous = false,
+    loopConfig?: OrchLoopConfig | null
   ): Promise<boolean> {
     const trimmed = text.trim();
     if (!trimmed && attachments.length === 0 && contextItems.length === 0) return false;
@@ -1143,7 +1147,11 @@ class AppStore {
     if (!chat) return false;
     const project = this.projects.find((p) => p.id === projectId);
     const baseContent = withTargetProject(trimmed, project);
-    const content = autonomous ? `[Autonomous mode: full]\n${baseContent}` : baseContent;
+    const withAutonomy = autonomous ? `[Autonomous mode: full]\n${baseContent}` : baseContent;
+    const content =
+      loopConfig && loopConfig.mode !== 'off'
+        ? withLoopConfig(withAutonomy, loopConfig)
+        : withAutonomy;
     this.sendToChat(chat, {
       content,
       draft: text,
@@ -2352,4 +2360,7 @@ export const store = new AppStore();
 
 orchestratorStore.movePendingFiles = (moves) => {
   for (const { from, to } of moves) store.movePendingAttachments(from, to);
+};
+orchestratorStore.onErrorToast = (message) => {
+  store.showErrorToast(message, { autoFix: false });
 };

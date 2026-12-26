@@ -72,6 +72,7 @@ import type {
   OrchAutonomyMode,
   OrchDecision,
   OrchDecisionChatMessage,
+  OrchLoopConfig,
   OrchPlanChangeSummary,
   OrchPlanQuote,
   OrchPlanReply,
@@ -90,8 +91,10 @@ import type {
   Sandbox,
   SandboxListResponse,
   SetTaskAutonomyResponse,
+  SetTaskLoopResponse,
   StartTaskTestRunRequest,
   StartTaskTestRunResponse,
+  StopTaskLoopResponse,
   TaskRunTargetsResponse,
   TaskTestRun,
   WorkspaceTrust,
@@ -865,6 +868,16 @@ export const api = {
     req<SetTaskAutonomyResponse>(`/api/orchestrator/tasks/${encodeURIComponent(id)}/autonomy`, {
       method: 'POST',
       body: JSON.stringify({ autonomy_mode })
+    }),
+  setOrchestratorTaskLoop: (id: string, config: OrchLoopConfig | null) =>
+    req<SetTaskLoopResponse>(`/api/orchestrator/tasks/${encodeURIComponent(id)}/loop`, {
+      method: 'POST',
+      body: JSON.stringify({ config })
+    }),
+  stopOrchestratorTaskLoop: (id: string, graceful: boolean) =>
+    req<StopTaskLoopResponse>(`/api/orchestrator/tasks/${encodeURIComponent(id)}/loop/stop`, {
+      method: 'POST',
+      body: JSON.stringify({ graceful })
     }),
   cancelOrchestratorTask: (id: string) =>
     req<OrchTask>(`/api/orchestrator/tasks/${encodeURIComponent(id)}/cancel`, { method: 'POST' }),

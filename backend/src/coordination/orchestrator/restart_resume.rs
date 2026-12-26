@@ -2,7 +2,7 @@
 use super::bus::has_remaining_pending_gates;
 use super::store::{self, QueuedStart, UpdateOrchTaskParams};
 use super::ticket_manager::start_or_hold;
-use super::types::{OrchEvent, OrchTask, OrchTaskStatus};
+use super::types::{LoopPhase, OrchEvent, OrchTask, OrchTaskStatus};
 use crate::http::AppState;
 use std::collections::HashSet;
 use std::time::Duration;
@@ -43,6 +43,14 @@ fn recent_resume_count(task: &OrchTask) -> i64 {
 }
 
 async fn was_cut_off(state: &AppState, task: &OrchTask, handed_off: bool) -> bool {
+    if task.has_active_loop()
+        && task
+            .loop_state
+            .as_ref()
+            .is_some_and(|s| matches!(s.phase, LoopPhase::Checking | LoopPhase::WaitingRetry))
+    {
+        return true;
+    }
     match task.status {
         OrchTaskStatus::Running => true,
         OrchTaskStatus::NeedsApproval => !has_remaining_pending_gates(state, &task.id).await,
@@ -114,11 +122,28 @@ pub async fn claim_interrupted_threads(
             patch.current_activity = Some(Some("Paused after repeated restarts".to_string()));
             patch.auto_resumed_at = Some(None);
             patch.auto_resume_count = Some(0);
+            if let Some(mut loop_state) = task
+                .loop_state
+                .clone()
+                .filter(|s| matches!(s.phase, LoopPhase::Checking | LoopPhase::WaitingRetry))
+            {
+                loop_state.phase = LoopPhase::Idle;
+                patch.loop_state = Some(Some(loop_state));
+            }
         } else {
             patch.status = Some(OrchTaskStatus::Running);
             patch.current_activity = Some(Some("Resuming after restart…".to_string()));
             patch.auto_resumed_at = Some(Some(claimed_at.clone()));
             patch.auto_resume_count = Some(if reloaded { count } else { count + 1 });
+            if let Some(mut loop_state) = task
+                .loop_state
+                .clone()
+                .filter(|s| matches!(s.phase, LoopPhase::Checking | LoopPhase::WaitingRetry))
+            {
+                loop_state.iteration = loop_state.iteration.max(1);
+                loop_state.phase = LoopPhase::Running;
+                patch.loop_state = Some(Some(loop_state));
+            }
         }
         match store::update_task(&state.db, &task.id, patch) {
             Ok(Some(updated)) => {

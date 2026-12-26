@@ -2,6 +2,8 @@
   export type ThreadContextAction =
     | 'flag'
     | 'toggle_autonomy'
+    | 'stop_loop_graceful'
+    | 'stop_loop_now'
     | 'open_activity'
     | 'attach'
     | 'block'
@@ -11,9 +13,10 @@
 
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
-  import { Activity, Flag, Hourglass, Paperclip, Trash2, X, Zap } from 'lucide-svelte';
+  import { Activity, Flag, Hourglass, Paperclip, Repeat, Square, Trash2, X, Zap } from 'lucide-svelte';
   import { registerEscapeLayer } from '../../escapeStack';
   import { clampContextMenuPosition } from '../../orchestratorRoutingFeedback';
+  import { describeTaskLoopBadge } from '../../orchestratorThreadsHud';
   import { listenOutsideClick } from '../../outsideClick';
   import type { OrchTask } from '../../types';
 
@@ -37,6 +40,9 @@
       task.status !== 'completed'
   );
   const autonomyEnabled = $derived(task.autonomy_mode === 'full');
+  const loopBadge = $derived(describeTaskLoopBadge(task));
+  const loopActive = $derived(Boolean(loopBadge?.active));
+  const stopAfterCurrent = $derived(Boolean(task.loop_state?.stop_after_current));
 
   let menuEl = $state<HTMLDivElement | null>(null);
   let left = $state(untrack(() => x));
@@ -130,6 +136,27 @@
       <span>{autonomyEnabled ? 'Disable Autonomous mode' : 'Enable Autonomous mode'}</span>
     </button>
   {/if}
+  {#if loopActive}
+    <button
+      type="button"
+      role="menuitem"
+      class="ctx-item"
+      disabled={stopAfterCurrent}
+      onclick={() => onAction('stop_loop_graceful')}
+    >
+      <Repeat size={12} aria-hidden="true" />
+      <span>Stop loop after pass</span>
+    </button>
+    <button
+      type="button"
+      role="menuitem"
+      class="ctx-item"
+      onclick={() => onAction('stop_loop_now')}
+    >
+      <Square size={12} aria-hidden="true" />
+      <span>Stop loop now</span>
+    </button>
+  {/if}
   <button type="button" role="menuitem" class="ctx-item" onclick={() => onAction('attach')}>
     <Paperclip size={13} aria-hidden="true" />
     <span>Attach to launcher</span>
@@ -217,6 +244,11 @@
 
   .ctx-item.danger {
     color: var(--danger);
+  }
+
+  .ctx-item:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
   }
 
   .ctx-hint {

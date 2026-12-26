@@ -25,6 +25,11 @@ pub fn evaluate_decision(task: &OrchTask, decision: &OrchDecision) -> DecisionPo
             reason: "subthread_results_require_pick",
         };
     }
+    if super::loop_runner::is_loop_stop_decision(decision) {
+        return DecisionPolicy::PauseForUser {
+            reason: "loop_stop_requires_user",
+        };
+    }
     DecisionPolicy::AutoResolve {
         answer: synthesize_recommended_answer(decision),
         action: (decision.kind == "plan").then_some("approve"),
@@ -141,6 +146,8 @@ mod tests {
             waits_held: false,
             queued_messages: vec![],
             autonomy_mode: mode,
+            loop_config: None,
+            loop_state: None,
             created_at: String::new(),
             updated_at: String::new(),
         }

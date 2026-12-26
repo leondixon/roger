@@ -8,6 +8,7 @@ use crate::coordination::orchestrator::bus::{
 };
 use crate::coordination::orchestrator::domain_context;
 use crate::coordination::orchestrator::fallback;
+use crate::coordination::orchestrator::loop_runner;
 use crate::coordination::orchestrator::presets;
 use crate::coordination::orchestrator::routes::{
     capture_task_git_diff, discard_unstarted_task, read_safe_workspace_text,
@@ -27,8 +28,8 @@ use crate::coordination::orchestrator::store::{
 use crate::coordination::orchestrator::ticket_manager;
 use crate::coordination::orchestrator::types::{
     coerce_markdown_mermaid_kind, normalize_artifact_kind, normalize_decision_kind, AutonomyMode,
-    ConflictResolution, OrchArtifact, OrchDecisionOption, OrchDecisionQuestion, OrchEvent,
-    OrchSuggestedAction, OrchTask, OrchTaskStatus,
+    ConflictResolution, LoopMode, OrchArtifact, OrchDecisionOption, OrchDecisionQuestion,
+    OrchEvent, OrchLoopConfig, OrchLoopState, OrchSuggestedAction, OrchTask, OrchTaskStatus,
 };
 use crate::db::Database;
 use crate::http::ws::ServerEvent;
@@ -363,6 +364,19 @@ pub fn orchestrator_tools() -> Vec<ToolDef> {
                         "type": "string",
                         "enum": ["off", "full"],
                         "description": "Optional autonomous execution mode: 'off' (default) or 'full' to auto-approve plans and decisions with recommended defaults."
+                    },
+                    "loop_config": {
+                        "type": "object",
+                        "description": "Optional repeat-until-check loop configuration.",
+                        "properties": {
+                            "mode": { "type": "string", "enum": ["off", "shell_check", "self_check"] },
+                            "max_iterations": { "type": "integer", "minimum": 1, "maximum": 25 },
+                            "verify_command": { "type": "string" },
+                            "check_criteria": { "type": "string" },
+                            "check_timeout_secs": { "type": "integer", "minimum": 10, "maximum": 1800 },
+                            "max_identical_failures": { "type": "integer", "minimum": 1, "maximum": 25 }
+                        },
+                        "additionalProperties": false
                     },
                     "blocked_by": {
                         "type": "array",
@@ -750,6 +764,21 @@ pub fn task_worker_tools() -> Vec<ToolDef> {
                     "suggested_actions": suggested_actions_schema(),
                     "run_to_test": run_to_test_schema()
                 },
+                "additionalProperties": false
+            }),
+        ),
+        ToolDef::new(
+            "task_loop_retry",
+            "Self-check loop mode only: request another loop iteration when your self-check criteria are not yet satisfied. End your turn immediately after calling this.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "task_id": { "type": "string" },
+                    "reason": { "type": "string", "description": "What failed or remains incomplete in this iteration." },
+                    "next_focus": { "type": "string", "description": "Optional concrete plan for the next iteration." },
+                    "failure_key": { "type": "string", "description": "Optional stable error key for repeated-failure detection." }
+                },
+                "required": ["reason"],
                 "additionalProperties": false
             }),
         ),
@@ -2262,6 +2291,19 @@ async fn execute_tool(
                 },
                 None => AutonomyMode::Off,
             };
+            let loop_config = match args.get("loop_config") {
+                None | Some(Value::Null) => None,
+                Some(raw) => {
+                    let parsed: OrchLoopConfig = match serde_json::from_value(raw.clone()) {
+                        Ok(cfg) => cfg,
+                        Err(e) => return ToolOutput::err(format!("Invalid 'loop_config': {e}")),
+                    };
+                    match parsed.normalized() {
+                        Ok(norm) => norm,
+                        Err(e) => return ToolOutput::err(e),
+                    }
+                }
+            };
             let work_key = match parse_work_key_input(&args) {
                 Ok(k) => k,
                 Err(e) => return ToolOutput::err(e),
@@ -2416,12 +2458,17 @@ async fn execute_tool(
                     return ToolOutput::err(e);
                 }
             };
-            let task = if autonomy_mode == AutonomyMode::Full {
+            let task = if autonomy_mode == AutonomyMode::Full || loop_config.is_some() {
                 match store::update_task(
                     &state.db,
                     &task.id,
                     UpdateOrchTaskParams {
-                        autonomy_mode: Some(AutonomyMode::Full),
+                        autonomy_mode: (autonomy_mode == AutonomyMode::Full)
+                            .then_some(AutonomyMode::Full),
+                        loop_config: loop_config.clone().map(Some),
+                        loop_state: loop_config
+                            .as_ref()
+                            .map(|_| Some(OrchLoopState::initial_running())),
                         ..Default::default()
                     },
                 ) {
@@ -2892,7 +2939,10 @@ async fn execute_tool(
             // With its turn still open the worker's final checks are running. Research that
             // changed nothing has nothing to check.
             let turn_open = state.orchestrator.is_task_active(&task.id).await;
+            let shell_loop_active =
+                task.has_active_loop() && task.loop_mode() == LoopMode::ShellCheck;
             let nothing_to_test = turn_open
+                && !shell_loop_active
                 && task.work_stage == "research"
                 && !has_unmerged_changes(state, &task).await;
             let status = if nothing_to_test {
@@ -2950,6 +3000,28 @@ async fn execute_tool(
                 "artifacts": artifacts
             }));
             with_status_warnings(state, output, &card_texts(&args, &artifacts))
+        }
+        "task_loop_retry" => {
+            let task_id = match resolve_worker_task_id(state, auth, &args) {
+                Ok(v) => v,
+                Err(e) => return ToolOutput::err(e),
+            };
+            let reason = match arg_required_str(&args, &["reason"]) {
+                Ok(v) => v,
+                Err(e) => return ToolOutput::err(e),
+            };
+            let next_focus = arg_str_raw(&args, "next_focus");
+            let failure_key = arg_str(&args, "failure_key");
+            into_output(
+                loop_runner::record_self_check_retry(
+                    state,
+                    &task_id,
+                    &reason,
+                    next_focus.as_deref(),
+                    failure_key.as_deref(),
+                )
+                .await,
+            )
         }
         "task_diff" => {
             let task_id = match arg_required_str(&args, &["task_id", "id"]) {

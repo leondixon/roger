@@ -98,6 +98,173 @@ impl AutonomyMode {
     }
 }
 
+pub const DEFAULT_LOOP_MAX_ITERATIONS: u32 = 5;
+pub const MAX_LOOP_ITERATIONS: u32 = 25;
+pub const DEFAULT_LOOP_CHECK_TIMEOUT_SECS: u64 = 300;
+pub const MIN_LOOP_CHECK_TIMEOUT_SECS: u64 = 10;
+pub const MAX_LOOP_CHECK_TIMEOUT_SECS: u64 = 1800;
+pub const DEFAULT_LOOP_MAX_IDENTICAL_FAILURES: u32 = 2;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LoopMode {
+    #[default]
+    Off,
+    ShellCheck,
+    SelfCheck,
+}
+
+impl LoopMode {
+    pub fn is_active(self) -> bool {
+        !matches!(self, Self::Off)
+    }
+}
+
+fn default_loop_max_iterations() -> u32 {
+    DEFAULT_LOOP_MAX_ITERATIONS
+}
+
+fn default_loop_check_timeout_secs() -> u64 {
+    DEFAULT_LOOP_CHECK_TIMEOUT_SECS
+}
+
+fn default_loop_max_identical_failures() -> u32 {
+    DEFAULT_LOOP_MAX_IDENTICAL_FAILURES
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OrchLoopConfig {
+    #[serde(default)]
+    pub mode: LoopMode,
+    #[serde(default = "default_loop_max_iterations")]
+    pub max_iterations: u32,
+    #[serde(default)]
+    pub verify_command: Option<String>,
+    #[serde(default)]
+    pub check_criteria: Option<String>,
+    #[serde(default = "default_loop_check_timeout_secs")]
+    pub check_timeout_secs: u64,
+    #[serde(default = "default_loop_max_identical_failures")]
+    pub max_identical_failures: u32,
+}
+
+impl Default for OrchLoopConfig {
+    fn default() -> Self {
+        Self {
+            mode: LoopMode::Off,
+            max_iterations: DEFAULT_LOOP_MAX_ITERATIONS,
+            verify_command: None,
+            check_criteria: None,
+            check_timeout_secs: DEFAULT_LOOP_CHECK_TIMEOUT_SECS,
+            max_identical_failures: DEFAULT_LOOP_MAX_IDENTICAL_FAILURES,
+        }
+    }
+}
+
+impl OrchLoopConfig {
+    pub fn is_active(&self) -> bool {
+        self.mode.is_active()
+    }
+
+    pub fn normalized(mut self) -> Result<Option<Self>, String> {
+        if !self.mode.is_active() {
+            return Ok(None);
+        }
+        self.max_iterations = self.max_iterations.clamp(1, MAX_LOOP_ITERATIONS);
+        self.check_timeout_secs = self
+            .check_timeout_secs
+            .clamp(MIN_LOOP_CHECK_TIMEOUT_SECS, MAX_LOOP_CHECK_TIMEOUT_SECS);
+        self.max_identical_failures = self.max_identical_failures.clamp(1, MAX_LOOP_ITERATIONS);
+        self.verify_command = self
+            .verify_command
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.chars().take(1024).collect());
+        self.check_criteria = self
+            .check_criteria
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.chars().take(2048).collect());
+        if self.mode == LoopMode::ShellCheck && self.verify_command.is_none() {
+            return Err("verify_command is required when loop mode is 'shell_check'".to_string());
+        }
+        Ok(Some(self))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LoopPhase {
+    #[default]
+    Idle,
+    Running,
+    Checking,
+    WaitingRetry,
+    Stopped,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LoopStopReason {
+    Passed,
+    MaxIterations,
+    RepeatedFailure,
+    CheckTimeout,
+    UserStopped,
+    Cancelled,
+    TurnError,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OrchLoopCheckResult {
+    pub iteration: u32,
+    pub passed: bool,
+    #[serde(default)]
+    pub exit_code: Option<i32>,
+    #[serde(default)]
+    pub timed_out: bool,
+    #[serde(default)]
+    pub duration_ms: u64,
+    #[serde(default)]
+    pub output_tail: String,
+    #[serde(default)]
+    pub fingerprint: Option<String>,
+    pub checked_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct OrchLoopState {
+    pub iteration: u32,
+    #[serde(default)]
+    pub phase: LoopPhase,
+    #[serde(default)]
+    pub stop_after_current: bool,
+    #[serde(default)]
+    pub stop_reason: Option<LoopStopReason>,
+    #[serde(default)]
+    pub identical_failure_streak: u32,
+    #[serde(default)]
+    pub last_failure_fingerprint: Option<String>,
+    #[serde(default)]
+    pub last_check: Option<OrchLoopCheckResult>,
+}
+
+impl OrchLoopState {
+    pub fn initial_running() -> Self {
+        Self {
+            iteration: 1,
+            phase: LoopPhase::Running,
+            stop_after_current: false,
+            stop_reason: None,
+            identical_failure_streak: 0,
+            last_failure_fingerprint: None,
+            last_check: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OrchTask {
     pub id: String,
@@ -180,6 +347,10 @@ pub struct OrchTask {
     pub queued_messages: Vec<OrchQueuedMessage>,
     #[serde(default)]
     pub autonomy_mode: AutonomyMode,
+    #[serde(default)]
+    pub loop_config: Option<OrchLoopConfig>,
+    #[serde(default)]
+    pub loop_state: Option<OrchLoopState>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -231,6 +402,21 @@ impl OrchTask {
             && self.unfinished_subthreads > 0
             && !self.waits_held
             && !self.is_blocked()
+    }
+
+    pub fn loop_mode(&self) -> LoopMode {
+        self.loop_config
+            .as_ref()
+            .map(|c| c.mode)
+            .unwrap_or(LoopMode::Off)
+    }
+
+    pub fn has_active_loop(&self) -> bool {
+        self.loop_mode().is_active()
+            && !self
+                .loop_state
+                .as_ref()
+                .is_some_and(|s| s.phase == LoopPhase::Stopped)
     }
 
     /// How the user dealt with this thread; `None` while it is open. Must match
