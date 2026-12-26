@@ -189,13 +189,22 @@ impl RogerAppHandler {
                     paths: paths.clone(),
                 });
             }
-            TestStep::Scroll { test_id, dx, dy } => {
+            TestStep::Scroll {
+                test_id,
+                dx,
+                dy,
+                cmd,
+            } => {
                 let at = self.center_of(test_id)?;
                 self.move_pointer(event_loop, at);
                 self.send_input(InputEvent::Scroll {
                     delta_x: *dx,
                     delta_y: *dy,
                     precise: true,
+                    modifiers: Modifiers {
+                        cmd: *cmd,
+                        ..Modifiers::default()
+                    },
                 });
             }
             TestStep::TypeText { text } => {

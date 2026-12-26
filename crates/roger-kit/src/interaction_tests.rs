@@ -184,6 +184,7 @@ impl Driver {
             delta_x: 0.0,
             delta_y: dy,
             precise: true,
+            modifiers: Modifiers::default(),
         });
     }
 

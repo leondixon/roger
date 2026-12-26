@@ -211,6 +211,7 @@ impl Input {
                     delta_x: -x,
                     delta_y: -y,
                     precise,
+                    modifiers: map_modifiers(self.modifiers),
                 })
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {

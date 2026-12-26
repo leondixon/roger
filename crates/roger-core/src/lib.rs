@@ -1167,6 +1167,10 @@ pub enum UiAction {
         delta_y: i32,
     },
     JumpChatToBottom,
+    WheelZoom {
+        factor: f32,
+        from_center: Point,
+    },
     KeyCaptured {
         id: String,
         key: KeyCode,
@@ -1282,6 +1286,7 @@ pub enum InputEvent {
         delta_y: f32,
         /// why: trackpads report exact pixels and their own momentum; wheel notches get smoothed.
         precise: bool,
+        modifiers: Modifiers,
     },
     TextInput(String),
     KeyDown {

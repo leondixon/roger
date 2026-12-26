@@ -300,6 +300,7 @@ fn stage(ctx: &RenderCtx<'_>, lightbox: &Lightbox) -> Element {
     };
     Element::column(Role::Region)
         .with_test_id("lightbox-stage")
+        .zoom_on_wheel()
         .with_action(ShellAction::CloseLightbox.into())
         .with_focusable(false)
         .with_style(

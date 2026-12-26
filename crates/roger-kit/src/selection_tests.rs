@@ -553,6 +553,7 @@ fn a_windowed_list_keeps_the_rows_that_scrolled_out() {
         delta_x: 0.0,
         delta_y: 4000.0,
         precise: true,
+        modifiers: Modifiers::default(),
     });
     for _ in 0..5 {
         d.wait(0.02);
@@ -567,6 +568,7 @@ fn a_windowed_list_keeps_the_rows_that_scrolled_out() {
         delta_x: 0.0,
         delta_y: -8000.0,
         precise: true,
+        modifiers: Modifiers::default(),
     });
     for _ in 0..5 {
         d.wait(0.02);

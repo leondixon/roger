@@ -96,6 +96,8 @@ pub enum TestStep {
         dx: f32,
         #[serde(default)]
         dy: f32,
+        #[serde(default)]
+        cmd: bool,
     },
     TypeText {
         text: String,
@@ -622,6 +624,16 @@ impl<R: ViewRenderer> TestHarness<R> {
     }
 
     pub fn scroll(&mut self, test_id: &str, delta_x: f32, delta_y: f32) -> Result<()> {
+        self.scroll_with(test_id, delta_x, delta_y, Modifiers::default())
+    }
+
+    fn scroll_with(
+        &mut self,
+        test_id: &str,
+        delta_x: f32,
+        delta_y: f32,
+        modifiers: Modifiers,
+    ) -> Result<()> {
         let frame = self.render_frame()?;
         let node = frame
             .ui_tree
@@ -633,6 +645,7 @@ impl<R: ViewRenderer> TestHarness<R> {
             delta_x,
             delta_y,
             precise: true,
+            modifiers,
         })?
         .ok_or_else(|| anyhow!("nothing scrolls at '{test_id}'"))?;
         Ok(())
@@ -736,8 +749,17 @@ impl<R: ViewRenderer> TestHarness<R> {
                         paths: paths.clone(),
                     })?;
                 }
-                TestStep::Scroll { test_id, dx, dy } => {
-                    self.scroll(test_id, *dx, *dy)
+                TestStep::Scroll {
+                    test_id,
+                    dx,
+                    dy,
+                    cmd,
+                } => {
+                    let modifiers = Modifiers {
+                        cmd: *cmd,
+                        ..Modifiers::default()
+                    };
+                    self.scroll_with(test_id, *dx, *dy, modifiers)
                         .with_context(|| format!("step {index} (scroll '{test_id}') failed"))?;
                 }
                 TestStep::ImePreedit { text } => {

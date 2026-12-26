@@ -1,5 +1,6 @@
 use roger_core::{
-    CanvasMode, InputEvent, Modifiers, Point, PointerButton, ResolvedTokens, ReviewAction, Size,
+    CanvasMode, InputEvent, Modifiers, Point, PointerButton, ResolvedTokens, ReviewAction, ShellAction,
+    Size,
     TextMeasurer, UiAction, ViewMode,
 };
 use roger_kit::Interaction;
@@ -794,3 +795,33 @@ fn an_error_toast_does_not_cover_the_cards_buttons() {
     assert!(toast.y + toast.height <= bounds("launcher").y);
 }
 
+#[test]
+fn command_scrolling_over_a_picture_zooms_it() {
+    let mut app = harness(two_to_merge());
+    let picture = Attachment {
+        id: "a".into(),
+        original_name: "a.png".into(),
+        url: "/api/attachments/a.png".into(),
+        is_image: true,
+        ..Default::default()
+    };
+    app.state_mut().apply_action(
+        ShellAction::OpenLightbox {
+            images: vec![picture],
+            index: 0,
+        }
+        .into(),
+    );
+    let zoom = |app: &TestHarness<_>| app.state().features.shell.lightbox.as_ref().unwrap().zoom();
+    run(
+        &mut app,
+        json!([{ "op": "scroll", "test_id": "lightbox-stage", "dy": -100.0, "cmd": true }]),
+    );
+    let zoomed = zoom(&app);
+    assert!(zoomed > 1.2, "{zoomed}");
+    run(
+        &mut app,
+        json!([{ "op": "scroll", "test_id": "lightbox-stage", "dy": 100.0, "cmd": true }]),
+    );
+    assert!((zoom(&app) - 1.0).abs() < 0.01);
+}

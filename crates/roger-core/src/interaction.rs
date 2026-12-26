@@ -250,6 +250,7 @@ pub struct Gestures {
     pub drag: Option<String>,
     pub accepts: Option<String>,
     pub accepts_files: bool,
+    pub zooms: bool,
     pub tooltip: Option<String>,
 }
 
