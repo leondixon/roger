@@ -49,7 +49,18 @@ fn failed(ctx: &RenderCtx<'_>, path: &str, message: &str) -> Element {
         None,
         FilesAction::Retry.into(),
     );
-    banner(ctx, "file-error", Tone::Danger, path, message, vec![retry])
+    let mut pad = Element::column(Role::Region)
+        .with_style(LayoutStyle::column().w_full())
+        .child(banner(
+            ctx,
+            "file-error",
+            Tone::Danger,
+            path,
+            message,
+            vec![retry],
+        ));
+    pad.style.padding = Edges::xy(20.0, 16.0);
+    pad
 }
 
 fn pending(ctx: &RenderCtx<'_>, path: &str, error: Option<&str>) -> Element {
