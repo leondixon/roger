@@ -131,6 +131,29 @@ fn each_choice_about_a_thread_answers_the_request_and_never_accepts_the_thread()
 }
 
 #[test]
+fn a_choice_that_contradicts_its_button_is_not_sent() {
+    for (tier, option) in [
+        (PermissionTier::Deny, "run_once"),
+        (PermissionTier::Once, "refuse"),
+        (PermissionTier::Always, "refuse"),
+    ] {
+        let mut state = live();
+        arrive(&mut state, request("perm", "chat_roger", "Run npm test"));
+        let effect = state.apply_action(
+            CardsAction::AnswerPermission {
+                permission_id: "perm".into(),
+                tier,
+                option_id: Some(option.into()),
+            }
+            .into(),
+        );
+        assert!(answers(effect).is_empty(), "{tier:?} {option}");
+        assert!(state.saved_approval_rules().is_empty());
+        assert_eq!(state.pending_permissions.len(), 1);
+    }
+}
+
+#[test]
 fn session_and_always_keep_a_rule_of_their_own_kind_outside_threads() {
     let mut state = live();
     arrive(&mut state, request("a", "chat_roger", "Run npm test"));
@@ -251,15 +274,7 @@ fn an_approval_request_is_answered_and_is_never_listed_as_a_rule() {
     state.apply_action(UiAction::RevokeApproval("appr".into()));
     assert_eq!(state.waiting_approvals().count(), 1);
 
-    let effect = state.apply_action(
-        CardsAction::AnswerApproval {
-            approval_id: "appr".into(),
-            approve: true,
-            edited_payload: None,
-            reason: None,
-        }
-        .into(),
-    );
+    let effect = state.apply_action(CardsAction::ApproveRequest("appr".into()).into());
     assert!(matches!(
         effect,
         Some(BackendEffect::Api(command))

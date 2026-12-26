@@ -372,8 +372,8 @@ impl AppState {
             }
             ChatReply::Approvals(approvals) => self.sync_all_approvals(*approvals),
             ChatReply::RespondApproval(_) => {
-                if let ChatCommand::RespondApproval { id, .. } = command {
-                    self.remove_approval(id);
+                if let ChatCommand::RespondApproval { id, body } = command {
+                    self.approval_answered(id, &body.decision);
                 }
             }
             ChatReply::ListStandalone(reply) => {
