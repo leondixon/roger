@@ -40,8 +40,7 @@ impl Scratch {
             roots: self.dir.join("roger-sandboxes"),
             home: self.home.clone(),
             backend_bin: built_backend(),
-            dev_root: Some(self.dir.clone()),
-            prebuilt_client_js: Some("window.roger = {};".into()),
+            client_js: "window.roger = {};".into(),
             wait_for_demo_data: false,
             ready_timeout: Duration::from_secs(60),
             idle_timeout: Duration::from_secs(30 * 60),
@@ -620,21 +619,6 @@ mod macos {
         manager.stop_all().await;
     }
 
-    #[tokio::test]
-    async fn a_client_that_cannot_be_bundled_fails_the_start() {
-        let scratch = Scratch::new();
-        let manager = SandboxManager::with_config(LaunchConfig {
-            prebuilt_client_js: None,
-            ..scratch.config()
-        });
-        let id = start(&manager, "oart_1").await.id;
-        let sandbox = settled(&manager, &id).await;
-        assert_eq!(sandbox.status, SandboxStatus::Failed);
-        let error = sandbox.error.unwrap();
-        assert!(error.contains("mockClient.ts"), "{error}");
-        assert!(!manager.root_of(&id).exists());
-    }
-
     async fn leftover(
         roots: &Path,
         id: &str,
@@ -765,17 +749,10 @@ mod macos {
     #[tokio::test]
     async fn the_api_starts_a_sandbox_and_connects_the_preview_to_it() {
         let scratch = Scratch::new();
-        let source = scratch.dir.join("src/lib");
-        fs::create_dir_all(&source).unwrap();
-        fs::write(
-            source.join("mockClient.ts"),
-            "(window as any).roger = 'bundled-client';",
-        )
-        .unwrap();
         let (base, state) = serve_app(
             "ui-token",
             LaunchConfig {
-                prebuilt_client_js: None,
+                client_js: "window.roger = 'bundled-client';".into(),
                 ..scratch.config()
             },
         )
@@ -903,7 +880,7 @@ mod macos {
         let (base, state) = serve_app(
             "",
             LaunchConfig {
-                dev_root: None,
+                backend_bin: scratch.dir.join("missing"),
                 ..scratch.config()
             },
         )
@@ -954,7 +931,7 @@ mod macos {
         assert_eq!(list["supported"], false);
         assert_eq!(
             list["unsupported_reason"],
-            "Sandboxes are only available when Roger runs from source."
+            "Sandboxes need the backend's own program file, which is missing."
         );
     }
 

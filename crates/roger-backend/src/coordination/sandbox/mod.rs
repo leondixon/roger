@@ -33,7 +33,7 @@ const MAX_RUNNING: usize = 2;
 pub struct SandboxConnection {
     pub port: u16,
     pub token: String,
-    /// Bundled `src/lib/mockClient.ts`, which defines `window.roger`.
+    /// Bundled `sandbox-client/mockClient.ts`, which defines `window.roger`.
     pub client_js: String,
 }
 
