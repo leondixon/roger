@@ -1,8 +1,18 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-pub fn repo_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
+/// The checkout this app was built in.
+///
+/// why: it is looked up while running, because a path compiled in would show the builder's home
+/// folder to everyone who gets the app.
+pub fn repo_root(exe: &Path) -> Option<PathBuf> {
+    let is_checkout = |dir: &&Path| dir.join("crates/roger-app/Cargo.toml").is_file();
+    if let Some(root) = exe.ancestors().find(is_checkout) {
+        return Some(root.to_path_buf());
+    }
+    // why: with a target folder elsewhere only `cargo run` and `cargo test` know the checkout.
+    let manifest_dir = std::env::var_os("CARGO_MANIFEST_DIR").map(PathBuf::from)?;
+    manifest_dir.ancestors().find(is_checkout).map(Path::to_path_buf)
 }
 
 /// The `Resources` folder when `exe` runs from inside a macOS app bundle.
@@ -16,7 +26,10 @@ pub fn backend_binary_candidates(exe: &Path, dev_root: Option<&Path>) -> Vec<Pat
     if bundle_resources_dir(exe).is_some() {
         return vec![sibling];
     }
-    let target = repo_root().join("target");
+    let Some(root) = repo_root(exe) else {
+        return vec![sibling];
+    };
+    let target = root.join("target");
     let debug = target.join("debug/roger-backend");
     let release = target.join("release/roger-backend");
     if dev_root.is_some() {
