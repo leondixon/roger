@@ -1,5 +1,6 @@
 use crate::logic::review::change_guide::{filter_files_by_tier, parsed_file_key, DiffTierFilter};
 use crate::logic::review::diff::{parse_unified_diff, ParsedDiffFile};
+use crate::logic::review::turn_diff_filter::matches_turn_file;
 use crate::{AppState, BackendEffect};
 use roger_core::{DiffAction, InspectorTab, NativeAction, UiCommand};
 use roger_protocol::{
@@ -26,6 +27,14 @@ pub struct DiffState {
     pub tier: usize,
     pub wrap: bool,
     copied: Option<(String, i64)>,
+    pub filter: Option<DiffFilter>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiffFilter {
+    pub task_id: String,
+    pub paths: Vec<String>,
+    pub label: String,
 }
 
 impl DiffState {
@@ -150,10 +159,30 @@ impl AppState {
         Some(doc)
     }
 
+    pub fn diff_filter(&self, task_id: &str) -> Option<&DiffFilter> {
+        let filter = self.features.diff.filter.as_ref()?;
+        (filter.task_id == task_id).then_some(filter)
+    }
+
+    pub fn diff_scope(&self, task_id: &str, doc: &DiffDoc) -> Vec<usize> {
+        let all = 0..doc.files.len();
+        let Some(filter) = self.diff_filter(task_id) else {
+            return all.collect();
+        };
+        all.filter(|&index| {
+            let file = &doc.files[index];
+            [&file.new_path, &file.old_path, &file.display_path]
+                .iter()
+                .any(|path| matches_turn_file(path, &filter.paths))
+        })
+        .collect()
+    }
+
     pub fn diff_visible(&self, task_id: &str, doc: &DiffDoc) -> Vec<usize> {
+        let scope = self.diff_scope(task_id, doc);
         let tier = self.features.diff.tier();
         if tier == DiffTierFilter::All || doc.guide.is_empty() {
-            return (0..doc.files.len()).collect();
+            return scope;
         }
         let reviewed: HashSet<String> = self
             .features
@@ -165,10 +194,21 @@ impl AppState {
         filter_files_by_tier(&doc.files, &doc.guide, tier, &reviewed)
             .into_iter()
             .filter_map(|file| doc.find(&file.display_path))
+            .filter(|index| scope.contains(index))
             .collect()
     }
 
     pub fn diff_expanded(&self, task_id: &str, doc: &DiffDoc, index: usize) -> bool {
+        self.expanded_in(task_id, doc, &self.diff_scope(task_id, doc), index)
+    }
+
+    pub fn diff_all_expanded(&self, task_id: &str, doc: &DiffDoc, scope: &[usize]) -> bool {
+        scope
+            .iter()
+            .all(|&index| self.expanded_in(task_id, doc, scope, index))
+    }
+
+    fn expanded_in(&self, task_id: &str, doc: &DiffDoc, scope: &[usize], index: usize) -> bool {
         let path = doc.path(index);
         let chosen = self.features.diff.expanded.get(task_id);
         if let Some(expanded) = chosen.and_then(|paths| paths.get(path)) {
@@ -179,14 +219,16 @@ impl AppState {
             Some(ReviewTier::Skim) => self.features.diff.is_reviewed(task_id, path),
             _ => false,
         };
-        !collapsed && !(doc.files.len() > LARGE_DIFF_FILES && index >= LARGE_DIFF_OPEN)
+        let at = scope.iter().position(|&file| file == index).unwrap_or(index);
+        !collapsed && !(scope.len() > LARGE_DIFF_FILES && at >= LARGE_DIFF_OPEN)
     }
 
     pub fn diff_items(&self, task_id: &str, doc: &DiffDoc) -> Vec<DiffItem> {
         let mut items = Vec::new();
+        let scope = self.diff_scope(task_id, doc);
         for index in self.diff_visible(task_id, doc) {
             items.push(DiffItem::File(index));
-            if self.diff_expanded(task_id, doc, index) {
+            if self.expanded_in(task_id, doc, &scope, index) {
                 let file = &doc.files[index];
                 for (hunk, lines) in file.hunks.iter().enumerate() {
                     let row = |line| DiffItem::Line {
@@ -223,6 +265,25 @@ impl AppState {
             id: DIFF_LIST.to_string(),
             row,
         }))
+    }
+
+    fn show_diff_file(&mut self, task_id: String, path: &str) -> Option<BackendEffect> {
+        if self.inspector_tab != InspectorTab::Diff {
+            self.inspector_tab = InspectorTab::Diff;
+            self.load_inspector_tab(task_id.clone());
+        }
+        if let Some(doc) = self.diff_doc(&task_id) {
+            if let Some(index) = doc.find(path) {
+                if !self.diff_scope(&task_id, &doc).contains(&index) {
+                    self.features.diff.filter = None;
+                }
+                if !self.diff_visible(&task_id, &doc).contains(&index) {
+                    self.features.diff.tier = 0;
+                }
+                self.set_diff_expanded(&task_id, doc.path(index), true);
+            }
+        }
+        self.go_to_diff_file(&task_id, path)
     }
 
     pub(crate) fn review_key(&mut self, key: &str) -> Option<Option<BackendEffect>> {
@@ -266,7 +327,7 @@ impl AppState {
             }
             DiffAction::SetAllExpanded { task_id, expanded } => {
                 let doc = self.diff_doc(&task_id)?;
-                for index in 0..doc.files.len() {
+                for index in self.diff_scope(&task_id, &doc) {
                     self.set_diff_expanded(&task_id, doc.path(index), expanded);
                 }
                 None
@@ -279,20 +340,23 @@ impl AppState {
                 self.features.diff.tier = tier;
                 None
             }
-            DiffAction::Show { task_id, path } => {
-                if self.inspector_tab != InspectorTab::Diff {
-                    self.inspector_tab = InspectorTab::Diff;
-                    self.load_inspector_tab(task_id.clone());
-                }
-                if let Some(doc) = self.diff_doc(&task_id) {
-                    if let Some(index) = doc.find(&path) {
-                        if !self.diff_visible(&task_id, &doc).contains(&index) {
-                            self.features.diff.tier = 0;
-                        }
-                        self.set_diff_expanded(&task_id, doc.path(index), true);
-                    }
-                }
-                self.go_to_diff_file(&task_id, &path)
+            DiffAction::Show { task_id, path } => self.show_diff_file(task_id, &path),
+            DiffAction::Filter {
+                task_id,
+                paths,
+                label,
+            } => {
+                let first = paths.first()?.clone();
+                self.features.diff.filter = Some(DiffFilter {
+                    task_id: task_id.clone(),
+                    paths,
+                    label,
+                });
+                self.show_diff_file(task_id, &first)
+            }
+            DiffAction::ClearFilter => {
+                self.features.diff.filter = None;
+                None
             }
             DiffAction::Step { task_id, forward } => {
                 let doc = self.diff_doc(&task_id)?;

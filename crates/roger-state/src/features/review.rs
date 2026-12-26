@@ -450,7 +450,7 @@ impl AppState {
                 if !node.contracts.is_empty() {
                     tooltip.push_str(&format!("\nContracts: {}", node.contracts.join(", ")));
                 }
-                tooltip.push_str("\nClick to open its first changed file in the diff");
+                tooltip.push_str("\nClick to filter diff to this domain");
                 let domain = TouchedDomain {
                     id: node.id.clone(),
                     label: node.label.clone(),
@@ -514,14 +514,23 @@ impl AppState {
             ReviewAction::ShowAllBlockerFiles(task_id) => {
                 self.card_mut(&task_id).show_all_files = true;
             }
-            ReviewAction::ShowDomain { task_id, path } => {
+            ReviewAction::ShowDomain {
+                task_id,
+                paths,
+                label,
+            } => {
                 let open = UiAction::OpenInspector {
                     task_id: task_id.clone(),
                     tab: InspectorTab::Diff,
                 };
                 let opened = self.apply_action(open);
                 self.pending_effects.extend(opened);
-                return self.apply_action(DiffAction::Show { task_id, path }.into());
+                let filter = DiffAction::Filter {
+                    task_id,
+                    paths,
+                    label,
+                };
+                return self.apply_action(filter.into());
             }
             ReviewAction::ToggleRawSummary(task_id) => {
                 let card = self.card_mut(&task_id);

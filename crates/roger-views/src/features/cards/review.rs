@@ -416,14 +416,12 @@ impl Card<'_, '_> {
                 _ => tokens.text_secondary,
             };
             let id = format!("review-domain-{}", domain.id);
-            let action = match domain.paths.first() {
-                Some(path) => ReviewAction::ShowDomain {
-                    task_id: self.id(),
-                    path: path.clone(),
-                }
-                .into(),
-                None => self.open(&self.task.id, InspectorTab::Diff),
-            };
+            let action = ReviewAction::ShowDomain {
+                task_id: self.id(),
+                paths: domain.paths.clone(),
+                label: domain.label.clone(),
+            }
+            .into();
             pills.push(
                 self.pill(&id, &domain.label, action)
                     .with_tooltip(domain.tooltip.clone())

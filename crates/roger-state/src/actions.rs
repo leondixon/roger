@@ -552,6 +552,7 @@ impl AppState {
                 self.inspector_tab = effective_tab;
                 self.inspector_dialogue_expanded = false;
                 self.active_input = TextInputTarget::Inspector;
+                self.features.diff.filter = None;
                 self.want_guide();
                 self.reload_task(&task_id);
                 None
@@ -566,6 +567,7 @@ impl AppState {
             }
             UiAction::SelectInspectorTab(tab) => {
                 self.features.inspector.open_file = None;
+                self.features.diff.filter = None;
                 let is_repoless = self
                     .inspector_task_id
                     .as_deref()
