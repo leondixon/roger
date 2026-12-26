@@ -3,7 +3,7 @@ use crate::{
     completions, discard_bar, drag_preview, guard_close, menu, modal, popover, scroll_area,
     stick_to_end, text_field, tooltip_layer, virtual_list, FieldProps, MenuItem,
 };
-use roger_core::{ApproxTextMeasurer, Color, Rect, Size, WebContent};
+use roger_core::{ApproxTextMeasurer, Color, Rect, Size, UiCommand, WebContent};
 use roger_layout::{compute_frame, Element, LayoutStyle, Placement};
 use std::convert::Infallible;
 
@@ -659,6 +659,27 @@ fn menu_moves_by_arrow_and_letter_skips_disabled_and_closes_on_choice() {
     assert_eq!(d.fired("plum"), 1);
     assert!(!d.shows("picker"));
     assert_eq!(d.focused(), Some("pick"));
+}
+
+#[test]
+fn a_focus_request_outlives_the_popover_closed_before_it() {
+    let mut d = Driver::new(
+        App {
+            modal: true,
+            ..App::default()
+        },
+        modal_view,
+    );
+    d.click("pick");
+    assert!(d.shows("picker"));
+    let close = UiCommand::ClosePopover {
+        id: "picker".into(),
+    };
+    d.ui.command(close, &d.frame);
+    d.ui.command(UiCommand::Focus { id: "note".into() }, &d.frame);
+    d.wait(0.01);
+    d.wait(0.2);
+    assert_eq!(d.focused(), Some("note"));
 }
 
 #[test]
