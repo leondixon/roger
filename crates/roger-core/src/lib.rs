@@ -1,6 +1,11 @@
+pub mod native;
 pub mod orbit;
 pub mod web;
 
+pub use native::{
+    AppUpdateState, AppUpdateStatus, NativeAction, NativeEvent, PerfProcessUsage, PerfSample,
+    PickedFile, QuickEntryStatus,
+};
 pub use orbit::{
     compute_orbit_scene, compute_orbit_stage, default_demo_bots, lap_point_for, OrbitBotGeom,
     OrbitBotInput, OrbitPlanetGeom, OrbitPose, OrbitSceneGeom, OrbitSceneParams, OrbitSign,
