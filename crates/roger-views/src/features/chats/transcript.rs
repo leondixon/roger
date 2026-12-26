@@ -449,7 +449,7 @@ fn working(ctx: &RenderCtx<'_>, reply: &LiveReply) -> Element {
         ))
 }
 
-fn interrupted(ctx: &RenderCtx<'_>) -> Element {
+pub(crate) fn interrupted(ctx: &RenderCtx<'_>) -> Element {
     let text = "Interrupted. This reply was not finished.";
     Element::row(Role::Region)
         .with_test_id("chat-interrupted")

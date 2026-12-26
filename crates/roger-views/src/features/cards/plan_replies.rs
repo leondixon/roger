@@ -1,5 +1,5 @@
 use super::note::docked;
-use super::plan_side_chats::{shown_side_chat, side_chat_pane};
+use super::plan_side_chats::shown_side_chat;
 use crate::features::composer::Composer;
 use crate::main_view::RenderCtx;
 use roger_core::{Border, CardsAction, DocumentsAction, FontWeight, IconKind, Role, UiAction};
@@ -482,8 +482,8 @@ pub fn plan_reply_pane<'a>(
     base: Element,
     decision: &'a OrchDecision,
 ) -> (Element, bool) {
-    if let Some(chat) = shown_side_chat(ctx, &decision.id) {
-        return (side_chat_pane(ctx, base, chat), true);
+    if shown_side_chat(ctx, &decision.id).is_some() {
+        return (base, false);
     }
     let Some(reply) = shown_reply(ctx, &decision.id) else {
         return (base, false);

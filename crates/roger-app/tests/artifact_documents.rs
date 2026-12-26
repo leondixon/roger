@@ -460,6 +460,40 @@ fn discussing(chat: OrchArtifactSideChat) -> AppState {
 }
 
 #[test]
+fn a_cut_off_side_chat_reply_stays_and_says_it_was_not_finished() {
+    let mut state = discussing(side_chat("open"));
+    let target = StreamTarget::ArtifactSideChat {
+        chat_id: "c1".into(),
+    };
+    state
+        .features
+        .chats
+        .drafts
+        .insert(target.key(), "Stay open later".into());
+    state.apply_action(
+        document(DocumentAction::SendSideChat {
+            artifact_id: "brief".into(),
+            chat_id: "c1".into(),
+        })
+        .unwrap(),
+    );
+    state.apply_stream_event(&target, StreamEvent::Delta("The desk would".into()));
+    state.apply_stream_end(&target, Err(roger_state::ApiError::local("lost")));
+    let mut app = harness(state);
+    click(&mut app, "artifact-side-chat");
+    run(
+        &mut app,
+        json!([{ "op": "assert_node", "test_id": "chat-interrupted" }]),
+    );
+    let frame = app.render_frame().unwrap();
+    assert!(frame
+        .ui_tree
+        .nodes
+        .iter()
+        .any(|node| node.label == "The desk would"));
+}
+
+#[test]
 fn a_side_chat_edits_a_branch_that_is_applied_or_discarded() {
     let mut chat = side_chat("open");
     chat.draft_content = Some(BRIEF.replace("17:30", "18:00"));
