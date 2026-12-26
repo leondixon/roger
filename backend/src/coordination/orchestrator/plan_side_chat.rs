@@ -2256,6 +2256,8 @@ mod tests {
             waits_held: false,
             queued_messages: vec![],
             autonomy_mode: crate::coordination::orchestrator::types::AutonomyMode::Off,
+            loop_config: None,
+            loop_state: None,
             created_at: "2026-01-01T00:00:00Z".into(),
             updated_at: "2026-01-01T00:00:00Z".into(),
         };

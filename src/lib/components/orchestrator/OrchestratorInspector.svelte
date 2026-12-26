@@ -18,6 +18,7 @@
     Paperclip,
     Play,
     RefreshCw,
+    Repeat,
     Share2,
     Sparkles,
     Terminal,
@@ -35,7 +36,11 @@
   } from '../../designCanvas';
   import { formatMergeBlockedToast, formatMergeSuccessToast } from '../../mergeRecovery';
   import { parentOf } from '../../orchestratorSubthreads';
-  import { canCancelMerge, isComputePausedTask } from '../../orchestratorThreadsHud';
+  import {
+    canCancelMerge,
+    describeTaskLoopBadge,
+    isComputePausedTask
+  } from '../../orchestratorThreadsHud';
   import {
     formatActivityModelLabel,
     formatRawLogToggleLabel,
@@ -66,6 +71,7 @@
     OrchArtifactAnnotation,
     OrchArtifactRevision,
     OrchDecision,
+    OrchLoopStopReason,
     OrchSideChatQuote,
     OrchTask,
     StatusRefTone
@@ -271,6 +277,7 @@
 
   let loaded = $state<LoadedContent>({ kind: 'idle' });
   let showRawLog = $state(false);
+  let showLoopCheckOutput = $state(false);
   let artifactRevisions = $state<OrchArtifactRevision[]>([]);
   let artifactAnnotations = $state<OrchArtifactAnnotation[]>([]);
   let compareVersion = $state<number | null>(null);
@@ -307,6 +314,7 @@
   $effect(() => {
     void currentTask?.id;
     showRawLog = false;
+    showLoopCheckOutput = false;
     diffFocusPath = null;
     diffPathFilter = null;
     diffFilterLabel = null;
@@ -1226,8 +1234,53 @@
     }
   }
 
+  const currentLoopBadge = $derived(currentTask ? describeTaskLoopBadge(currentTask) : null);
+  const currentLoopBusy = $derived(
+    currentTask ? orchestratorStore.isLoopBusy(currentTask.id) : false
+  );
+
+  function formatLoopStopReason(reason: OrchLoopStopReason | null | undefined): string {
+    switch (reason) {
+      case 'passed':
+        return 'Loop passed';
+      case 'max_iterations':
+        return 'Loop stopped · Max iterations reached';
+      case 'repeated_failure':
+        return 'Loop stopped · Repeated identical failure';
+      case 'check_timeout':
+        return 'Loop stopped · Check timed out';
+      case 'user_stopped':
+        return 'Loop stopped by user';
+      case 'cancelled':
+        return 'Loop cancelled';
+      case 'turn_error':
+        return 'Loop stopped · Turn error';
+      default:
+        return 'Loop stopped';
+    }
+  }
+
+  function formatLoopDuration(durationMs: number): string {
+    if (!Number.isFinite(durationMs) || durationMs < 0) return '0s';
+    if (durationMs < 1000) return `${Math.round(durationMs)}ms`;
+    return `${(durationMs / 1000).toFixed(1)}s`;
+  }
+
+  async function handleStopLoop(graceful: boolean) {
+    const task = currentTask;
+    if (!task) return;
+    try {
+      await orchestratorStore.stopTaskLoop(task.id, graceful);
+    } catch (err: unknown) {
+      store.showErrorToast(err instanceof Error ? err.message : 'Failed to stop loop', {
+        autoFix: false
+      });
+    }
+  }
+
   const hasTopRightActions = $derived(
     Boolean(actionArtifact) ||
+      Boolean(currentLoopBadge) ||
       showAutonomyToggle ||
       activeMode === 'diff' ||
       activeMode === 'impact' ||
@@ -1512,6 +1565,12 @@
         {/key}
       {/if}
 
+      {#if currentLoopBadge}
+        <Badge size="sm" tone={currentLoopBadge.tone} title={currentLoopBadge.detail}>
+          {currentLoopBadge.label}
+        </Badge>
+      {/if}
+
       {#if showAutonomyToggle && currentTask}
         <AutonomyToggle
           enabled={currentTask.autonomy_mode === 'full'}
@@ -1718,6 +1777,99 @@
             >
               Turn off
             </Button>
+          </div>
+        {/if}
+        {#if currentTask.loop_config && currentTask.loop_config.mode !== 'off'}
+          {@const loopCfg = currentTask.loop_config}
+          {@const loopSt = currentTask.loop_state}
+          {@const loopActive = Boolean(currentLoopBadge?.active)}
+          {@const lastCheck = loopSt?.last_check ?? null}
+          <div
+            class="insp-loop-banner"
+            class:is-active={loopActive}
+            class:is-passed={!loopActive && loopSt?.stop_reason === 'passed'}
+            class:is-warn={!loopActive &&
+              loopSt?.stop_reason !== 'passed' &&
+              loopSt?.stop_reason !== 'user_stopped' &&
+              loopSt?.stop_reason !== 'cancelled' &&
+              Boolean(loopSt?.stop_reason)}
+            role="status"
+          >
+            <div class="insp-loop-head">
+              <div class="insp-loop-copy">
+                <Repeat size={12} aria-hidden="true" />
+                <div class="insp-loop-text">
+                  <span class="insp-loop-heading">
+                    {#if loopActive}
+                      Loop active · Iteration {Math.max(1, loopSt?.iteration ?? 1)} of {loopCfg.max_iterations}
+                      {#if loopSt?.phase === 'checking'}
+                        · Checking…
+                      {:else if loopSt?.stop_after_current}
+                        · Stopping after pass
+                      {/if}
+                    {:else}
+                      {formatLoopStopReason(loopSt?.stop_reason)}
+                      {#if (loopSt?.iteration ?? 0) > 0}
+                        ({loopSt?.iteration}/{loopCfg.max_iterations})
+                      {/if}
+                    {/if}
+                  </span>
+                  <span class="insp-loop-meta">
+                    {#if loopCfg.mode === 'shell_check'}
+                      Shell check{#if loopCfg.verify_command}: <code class="insp-loop-cmd">{loopCfg.verify_command}</code>{/if}
+                    {:else}
+                      Self-check{#if loopCfg.check_criteria}: {loopCfg.check_criteria}{/if}
+                    {/if}
+                  </span>
+                </div>
+              </div>
+              {#if loopActive}
+                <div class="insp-loop-actions">
+                  <Button
+                    size="xs"
+                    variant="secondary"
+                    disabled={currentLoopBusy || Boolean(loopSt?.stop_after_current)}
+                    onclick={() => void handleStopLoop(true)}
+                  >
+                    Stop after pass
+                  </Button>
+                  <Button
+                    size="xs"
+                    variant="danger"
+                    disabled={currentLoopBusy}
+                    onclick={() => void handleStopLoop(false)}
+                  >
+                    Stop loop
+                  </Button>
+                </div>
+              {/if}
+            </div>
+            {#if lastCheck}
+              <div class="insp-loop-check">
+                <span class="insp-loop-check-summary">
+                  Last check (iter {lastCheck.iteration}):
+                  {lastCheck.passed
+                    ? 'passed'
+                    : lastCheck.timed_out
+                      ? 'timed out'
+                      : `exit ${lastCheck.exit_code ?? 'error'}`}
+                  · {formatLoopDuration(lastCheck.duration_ms)}
+                </span>
+                {#if lastCheck.output_tail}
+                  <button
+                    type="button"
+                    class="insp-loop-output-toggle"
+                    aria-expanded={showLoopCheckOutput}
+                    onclick={() => (showLoopCheckOutput = !showLoopCheckOutput)}
+                  >
+                    {showLoopCheckOutput ? 'Hide output' : 'Show output'}
+                  </button>
+                {/if}
+              </div>
+              {#if showLoopCheckOutput && lastCheck.output_tail}
+                <pre class="insp-loop-output selectable">{lastCheck.output_tail}</pre>
+              {/if}
+            {/if}
           </div>
         {/if}
         {#if currentTask.merge_in_progress}
@@ -3165,6 +3317,160 @@
 
   .insp-autonomy-copy :global(svg) {
     flex: 0 0 auto;
+  }
+
+  .insp-loop-banner {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 9px 12px;
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-md);
+    background: var(--bg-surface);
+    color: var(--text-primary);
+    font-size: var(--text-xs);
+  }
+
+  .insp-loop-banner.is-active {
+    border-color: var(--accent-border);
+    background: var(--accent-soft);
+  }
+
+  .insp-loop-banner.is-passed {
+    border-color: var(--success-border);
+    background: var(--success-soft);
+  }
+
+  .insp-loop-banner.is-warn {
+    border-color: var(--warning-border);
+    background: var(--warning-soft);
+  }
+
+  .insp-loop-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+
+  .insp-loop-copy {
+    display: flex;
+    align-items: flex-start;
+    gap: 7px;
+    min-width: 0;
+    flex: 1 1 240px;
+  }
+
+  .insp-loop-copy :global(svg) {
+    flex: 0 0 auto;
+    margin-top: 2px;
+    color: var(--text-secondary);
+  }
+
+  .insp-loop-banner.is-active .insp-loop-copy :global(svg) {
+    color: var(--accent-text);
+  }
+
+  .insp-loop-banner.is-passed .insp-loop-copy :global(svg) {
+    color: var(--success);
+  }
+
+  .insp-loop-banner.is-warn .insp-loop-copy :global(svg) {
+    color: var(--warning);
+  }
+
+  .insp-loop-text {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  .insp-loop-heading {
+    color: var(--text-strong);
+    font-weight: 600;
+    line-height: 1.35;
+  }
+
+  .insp-loop-meta {
+    color: var(--text-secondary);
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+  }
+
+  .insp-loop-cmd {
+    padding: 1px 5px;
+    border-radius: var(--radius-sm);
+    background: var(--bg-elevated);
+    color: var(--text-primary);
+    font-family: var(--font-mono);
+    font-size: var(--text-2xs);
+  }
+
+  .insp-loop-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex: 0 0 auto;
+  }
+
+  .insp-loop-check {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    padding-top: 6px;
+    border-top: 1px solid var(--border-subtle);
+  }
+
+  .insp-loop-check-summary {
+    color: var(--text-secondary);
+    font-family: var(--font-mono);
+    font-size: var(--text-2xs);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .insp-loop-output-toggle {
+    padding: 2px 7px;
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm);
+    background: var(--bg-elevated);
+    color: var(--text-primary);
+    font: inherit;
+    font-size: var(--text-2xs);
+    font-weight: 500;
+    cursor: pointer;
+    transition:
+      background-color var(--dur-fast) var(--ease-out),
+      border-color var(--dur-fast) var(--ease-out);
+  }
+
+  .insp-loop-output-toggle:hover {
+    background: var(--bg-surface-hover);
+    border-color: var(--border-medium);
+  }
+
+  .insp-loop-output-toggle:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 1px;
+  }
+
+  .insp-loop-output {
+    margin: 0;
+    padding: 8px 10px;
+    max-height: 220px;
+    overflow: auto;
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm);
+    background: var(--bg-sidebar);
+    color: var(--text-primary);
+    font-family: var(--font-mono);
+    font-size: var(--text-2xs);
+    line-height: 1.45;
+    white-space: pre-wrap;
+    word-break: break-word;
   }
 
   .insp-breakdown {

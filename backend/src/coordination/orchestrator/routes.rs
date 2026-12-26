@@ -35,8 +35,9 @@ use super::sleep::stop_thread_processes;
 use super::waits::{self, WaitRule};
 use super::types::{
     cap_text, compact_single_line, AfterResolve, ConflictResolution, OrchArtifact,
-    AutonomyMode, OrchArtifactAnnotation, OrchDecision, OrchEvent, OrchTask, OrchTaskStatus,
-    StartTaskTestRunReq, TaskRunTargetsResponse,
+    AutonomyMode, LoopPhase, LoopStopReason, OrchArtifactAnnotation, OrchDecision, OrchEvent,
+    OrchLoopConfig, OrchLoopState, OrchTask, OrchTaskStatus, StartTaskTestRunReq,
+    TaskRunTargetsResponse,
 };
 use crate::coordination::sandbox;
 use crate::http::ws::ServerEvent;
@@ -156,6 +157,14 @@ pub fn orchestrator_router() -> Router<AppState> {
         .route(
             "/api/orchestrator/tasks/{id}/autonomy",
             post(api_set_task_autonomy),
+        )
+        .route(
+            "/api/orchestrator/tasks/{id}/loop",
+            post(api_set_task_loop),
+        )
+        .route(
+            "/api/orchestrator/tasks/{id}/loop/stop",
+            post(api_stop_task_loop),
         )
         .route(
             "/api/orchestrator/tasks/{id}/send",
@@ -904,10 +913,34 @@ async fn api_get_task(State(state): State<AppState>, Path(id): Path<String>) -> 
     .into_response()
 }
 
+fn stopped_loop_state_for(
+    task: &OrchTask,
+    reason: LoopStopReason,
+) -> Option<Option<OrchLoopState>> {
+    let has_active_config = task
+        .loop_config
+        .as_ref()
+        .is_some_and(OrchLoopConfig::is_active);
+    let current = task.loop_state.as_ref();
+    let is_active_loop = match current {
+        Some(state) => state.phase != LoopPhase::Stopped,
+        None => has_active_config,
+    };
+    if !is_active_loop {
+        return None;
+    }
+    let mut next = current.cloned().unwrap_or_else(OrchLoopState::initial_running);
+    next.phase = LoopPhase::Stopped;
+    next.stop_after_current = false;
+    next.stop_reason = Some(reason);
+    Some(Some(next))
+}
+
 pub async fn cancel_task_impl(state: &AppState, id: &str) -> Result<Option<super::types::OrchTask>, String> {
-    let Some(_) = store::get_task(&state.db, id)? else {
+    let Some(task) = store::get_task(&state.db, id)? else {
         return Ok(None);
     };
+    let stopped_loop_state = stopped_loop_state_for(&task, LoopStopReason::Cancelled);
     let leftovers = state.acp_manager.snapshot_chat_processes(id).await;
     state.test_runner.stop_task_run(state, id, None).await;
     state.orchestrator.stop_active_task(id).await;
@@ -924,6 +957,7 @@ pub async fn cancel_task_impl(state: &AppState, id: &str) -> Result<Option<super
             merge_queued_strategy: Some(None),
             merge_blocker: Some(None),
             conflict_resolution: Some(None),
+            loop_state: stopped_loop_state,
             ..Default::default()
         },
     )?;
@@ -984,12 +1018,29 @@ pub async fn stop_task_impl(
         OrchTaskStatus::Running | OrchTaskStatus::NeedsApproval | OrchTaskStatus::Queued
     );
     let testing = task.status == OrchTaskStatus::Testing;
+    let stopped_loop_state = stopped_loop_state_for(&task, LoopStopReason::UserStopped);
     if !should_pause && (!task.merge_queued || merging) {
+        let mut current_task = task;
+        if let Some(loop_state) = stopped_loop_state {
+            if let Some(updated) = store::update_task(
+                &state.db,
+                id,
+                UpdateOrchTaskParams {
+                    loop_state: Some(loop_state),
+                    ..Default::default()
+                },
+            )? {
+                state
+                    .orchestrator
+                    .publish_event(state, OrchEvent::TaskUpdated { task: updated.clone() });
+                current_task = updated;
+            }
+        }
         if testing {
             let settled = settle_finished_task(state, id, None).await?;
-            return Ok(Some((settled.unwrap_or(task), stopped)));
+            return Ok(Some((settled.unwrap_or(current_task), stopped)));
         }
-        return Ok(Some((task, stopped)));
+        return Ok(Some((current_task, stopped)));
     }
     if should_pause {
         let _ = store::set_queue_reason(&state.db, id, None);
@@ -1007,6 +1058,7 @@ pub async fn stop_task_impl(
             current_activity: Some(should_pause.then(|| "Stopped".to_string())),
             merge_queued: Some(false),
             merge_queued_strategy: Some(None),
+            loop_state: stopped_loop_state,
             ..Default::default()
         },
     )?;
@@ -6389,6 +6441,39 @@ async fn api_set_task_autonomy(
     })))
 }
 
+#[derive(Debug, Deserialize)]
+struct SetTaskLoopBody {
+    config: Option<OrchLoopConfig>,
+}
+
+async fn api_set_task_loop(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<SetTaskLoopBody>,
+) -> Response {
+    match super::loop_runner::configure_loop(&state, &id, body.config).await {
+        Ok(task) => Json(json!({ "task": task })).into_response(),
+        Err((status, msg)) => err_resp(status, msg),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct StopTaskLoopBody {
+    #[serde(default)]
+    graceful: bool,
+}
+
+async fn api_stop_task_loop(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<StopTaskLoopBody>,
+) -> Response {
+    match super::loop_runner::stop_loop(&state, &id, body.graceful).await {
+        Ok(task) => Json(json!({ "task": task })).into_response(),
+        Err((status, msg)) => err_resp(status, msg),
+    }
+}
+
 pub(crate) async fn auto_resolve_pending_decisions_for_task(
     state: &AppState,
     task: &OrchTask,
@@ -6592,6 +6677,18 @@ pub(super) async fn resolve_decision_locked(
             task_title,
         },
     );
+
+    if super::loop_runner::handle_loop_stop_decision_resolved(
+        state,
+        &decision.task_id,
+        &resolved,
+        Some(final_answer.as_str()),
+    )
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?
+    {
+        return Ok(resolved);
+    }
 
     // When a Plan Card is approved (not revised), apply any opted-in Stage-2 build model
     // override (e.g. `gemini-pro-orchestrator-neon`) and persist it on the task so all

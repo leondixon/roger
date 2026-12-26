@@ -8,6 +8,7 @@ pub mod decision_chat;
 pub mod domain_context;
 pub mod fallback;
 pub mod linear_blockers;
+pub mod loop_runner;
 pub mod media_snapshot;
 pub mod plan_change_summary;
 pub mod plan_explainer;
@@ -1059,6 +1060,8 @@ mod tests {
             waits_held: false,
             queued_messages: vec![],
             autonomy_mode: AutonomyMode::Off,
+            loop_config: None,
+            loop_state: None,
             created_at: "2026-01-01T00:00:00Z".into(),
             updated_at: "2026-01-01T00:00:00Z".into(),
         };
@@ -2219,6 +2222,8 @@ mod tests {
             waits_held: false,
             queued_messages: vec![],
             autonomy_mode: AutonomyMode::Off,
+            loop_config: None,
+            loop_state: None,
             created_at: "2026-12-20T00:00:00Z".into(),
             updated_at: "2026-12-20T00:00:00Z".into(),
         };
@@ -2318,6 +2323,8 @@ mod tests {
             waits_held: false,
             queued_messages: vec![],
             autonomy_mode: AutonomyMode::Off,
+            loop_config: None,
+            loop_state: None,
             created_at: "2026-12-20T00:00:00Z".into(),
             updated_at: "2026-12-20T00:00:00Z".into(),
         };
@@ -8448,6 +8455,8 @@ mod tests {
             waits_held: false,
             queued_messages: vec![],
             autonomy_mode: AutonomyMode::Off,
+            loop_config: None,
+            loop_state: None,
             created_at: String::new(),
             updated_at: String::new(),
         };

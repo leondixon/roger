@@ -56,6 +56,7 @@
     computeThreadsDockLayout,
     computeThreadsDockMaxHeight,
     describeMergePill,
+    describeTaskLoopBadge,
     formatThreadAge,
     hasSidePaneRoom,
     isComputePausedTask,
@@ -1043,6 +1044,21 @@
               { autoFix: false }
             );
           });
+        break;
+      case 'stop_loop_graceful':
+        void orchestratorStore.stopTaskLoop(fresh.id, true).catch((err: unknown) => {
+          store.showErrorToast(
+            err instanceof Error ? err.message : 'Failed to stop loop after current pass',
+            { autoFix: false }
+          );
+        });
+        break;
+      case 'stop_loop_now':
+        void orchestratorStore.stopTaskLoop(fresh.id, false).catch((err: unknown) => {
+          store.showErrorToast(err instanceof Error ? err.message : 'Failed to stop loop', {
+            autoFix: false
+          });
+        });
         break;
       case 'open_activity':
         if (dockLayout.narrow) orchestratorStore.threadsDrawerOpen = false;
@@ -2139,6 +2155,7 @@
                   {#each collapsed ? [] : displayedSections[group] as task (task.id)}
                     {@const busy = busyTaskId === task.id}
                     {@const mergePill = describeMergePill(task)}
+                    {@const loopBadge = describeTaskLoopBadge(task)}
                     {@const needsCard = isThreadStepSection(group)}
                     {@const blocked = group === 'blocked'}
                     {@const isQueued = group === 'queued'}
@@ -2217,6 +2234,7 @@
                           <span class="dock-row-title">
                             {#if isAutoFixTask(task)}<Badge size="xs" tone="accent">Auto-fix</Badge>{/if}
                             {#if task.autonomy_mode === 'full' && !task.merged_at && !task.acknowledged_at && task.status !== 'cancelled' && task.status !== 'completed'}<Badge size="xs" tone="accent">Auto</Badge>{/if}
+                            {#if loopBadge && !task.merged_at && !task.acknowledged_at}<Badge size="xs" tone={loopBadge.tone} title={loopBadge.detail}>{loopBadge.label}</Badge>{/if}
                             {#if computePaused}<Badge size="xs" tone="warning">Paused · Compute</Badge>{/if}
                             {@render ticketTitle(task)}
                           </span>

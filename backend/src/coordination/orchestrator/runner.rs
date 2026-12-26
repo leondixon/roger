@@ -6,7 +6,8 @@ use super::fallback::{self, Retarget};
 use super::store::{self, UpdateOrchTaskParams};
 use super::subthreads;
 use super::types::{
-    compact_single_line, ConflictResolution, OrchEvent, OrchTask, OrchTaskMessage, OrchTaskStatus,
+    compact_single_line, ConflictResolution, LoopPhase, LoopStopReason, OrchEvent, OrchLoopState,
+    OrchTask, OrchTaskMessage, OrchTaskStatus,
 };
 use crate::db::Database;
 use crate::http::AppState;
@@ -1100,6 +1101,10 @@ pub(crate) fn build_worker_context_block(task: &OrchTask) -> String {
         block.push_str("\n\n");
         block.push_str(auto_note);
     }
+    if let Some(loop_note) = super::loop_runner::worker_context_section(task) {
+        block.push_str("\n\n");
+        block.push_str(&loop_note);
+    }
     block
 }
 
@@ -1639,6 +1644,20 @@ async fn start_turn(
         state.acp_manager.evict_chat_sessions(&task_id).await;
     }
     let (preferred_agent_id, preferred_model) = target.preferred.unzip();
+    let next_loop_state = if current.loop_config.as_ref().is_some_and(|c| c.is_active()) {
+        match current.loop_state.clone() {
+            None => Some(Some(OrchLoopState::initial_running())),
+            Some(mut st) if matches!(st.phase, LoopPhase::Idle | LoopPhase::WaitingRetry) => {
+                st.iteration = st.iteration.max(1);
+                st.phase = LoopPhase::Running;
+                st.stop_reason = None;
+                Some(Some(st))
+            }
+            Some(_) => None,
+        }
+    } else {
+        None
+    };
     let task = match store::update_task(
         &state.db,
         &task_id,
@@ -1660,6 +1679,7 @@ async fn start_turn(
             auto_resume_count: (!after_restart).then_some(0),
             merge_blocker: Some(None),
             conflict_resolution: Some(conflict_resolution),
+            loop_state: next_loop_state,
             ..Default::default()
         },
     ) {
@@ -2027,6 +2047,16 @@ async fn start_turn(
                 Err(e) => eprintln!("[orchestrator] failed to rest {}: {e}", task.id),
             }
             state.orchestrator.clear_queued_merge_state(&task.id).await;
+            let stopped_loop_state = current.as_ref().filter(|t| t.has_active_loop()).map(|t| {
+                let mut st = t
+                    .loop_state
+                    .clone()
+                    .unwrap_or_else(OrchLoopState::initial_running);
+                st.phase = LoopPhase::Stopped;
+                st.stop_reason = Some(LoopStopReason::TurnError);
+                st.stop_after_current = false;
+                Some(st)
+            });
             if let Ok(Some(updated)) = store::update_task(
                 &state.db,
                 &task.id,
@@ -2036,6 +2066,7 @@ async fn start_turn(
                     error: Some(Some(err.clone())),
                     merge_queued: Some(false),
                     merge_queued_strategy: Some(None),
+                    loop_state: stopped_loop_state,
                     ..Default::default()
                 },
             ) {
@@ -2084,6 +2115,23 @@ async fn start_turn(
                     ..Default::default()
                 },
             );
+            if fresh_task.has_active_loop()
+                && !fresh_task.is_blocked()
+                && (fresh_task.unfinished_subthreads == 0 || fresh_task.waits_held)
+            {
+                match super::loop_runner::handle_turn_finished(
+                    &state,
+                    &task.id,
+                    &final_content,
+                    false,
+                )
+                .await
+                {
+                    Ok(true) => return,
+                    Ok(false) => {}
+                    Err(e) => eprintln!("[orchestrator] loop hook failed for {}: {e}", task.id),
+                }
+            }
             if !fresh_task.is_blocked()
                 && (fresh_task.unfinished_subthreads == 0 || fresh_task.waits_held)
                 && updated_for_drain.is_ok()
@@ -2166,6 +2214,38 @@ async fn start_turn(
                 &task.id,
                 SummaryRefreshPriority::Immediate,
             );
+            let should_run_loop_hook = latest_task.has_active_loop()
+                && !latest_task.is_blocked()
+                && !latest_task.is_waiting_on_subthreads()
+                && (matches!(
+                    latest_task.status,
+                    OrchTaskStatus::Testing | OrchTaskStatus::Completed
+                ) || latest_task
+                    .loop_state
+                    .as_ref()
+                    .is_some_and(|s| s.phase == LoopPhase::WaitingRetry));
+            if should_run_loop_hook {
+                let called_complete = matches!(
+                    latest_task.status,
+                    OrchTaskStatus::Testing | OrchTaskStatus::Completed
+                );
+                match super::loop_runner::handle_turn_finished(
+                    &state,
+                    &task.id,
+                    &final_content,
+                    called_complete,
+                )
+                .await
+                {
+                    Ok(true) => return,
+                    Ok(false) => {
+                        if let Ok(Some(refreshed)) = store::get_task(&state.db, &task.id) {
+                            latest_task = refreshed;
+                        }
+                    }
+                    Err(e) => eprintln!("[orchestrator] loop hook failed for {}: {e}", task.id),
+                }
+            }
             if matches!(
                 latest_task.status,
                 OrchTaskStatus::Testing | OrchTaskStatus::Completed | OrchTaskStatus::ReadyToShip
@@ -2248,6 +2328,8 @@ mod tests {
             waits_held: false,
             queued_messages: vec![],
             autonomy_mode: crate::coordination::orchestrator::types::AutonomyMode::Off,
+            loop_config: None,
+            loop_state: None,
             created_at: "2026-01-01T00:00:00Z".into(),
             updated_at: "2026-01-01T00:00:00Z".into(),
         };

@@ -34,6 +34,7 @@
   } from '../../models';
   import { collectSuppressedArtifactIds, curateCardArtifacts } from '../../orchestratorArtifacts';
   import { assignedIssueKey, internalTicketId, isAutoFixTask } from '../../orchestratorAssignments';
+  import { describeTaskLoopBadge } from '../../orchestratorThreadsHud';
   import { shouldShowCardHeaderTitle } from '../../orchestratorCardDeck';
   import {
     groupDecisionChatMessagesByScope,
@@ -627,6 +628,7 @@
   );
   const issueKey = $derived(assignedIssueKey(task));
   const internalId = $derived(internalTicketId(task, store.projectPrefixById));
+  const loopBadge = $derived(task ? describeTaskLoopBadge(task) : null);
   const projectName = $derived(project?.name ?? null);
   const antigravityAvailable = $derived(
     isAntigravityProviderDetected(store.providerModels, store.agents, store.integrations)
@@ -1405,6 +1407,9 @@
       </span>
       {#if isAutoFixTask(task)}
         <Badge size="xs" tone="accent">Auto-fix</Badge>
+      {/if}
+      {#if loopBadge}
+        <Badge size="xs" tone={loopBadge.tone} title={loopBadge.detail}>{loopBadge.label}</Badge>
       {/if}
       {#if issueKey}
         <span class="meta-sep" aria-hidden="true">·</span>

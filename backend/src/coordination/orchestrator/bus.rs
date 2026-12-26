@@ -92,6 +92,14 @@ pub enum FinishTaskOutcome {
     ComputePaused,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoopCheckAbortReason {
+    UserStopped,
+    Cancelled,
+    ComputePaused,
+    DevReload,
+}
+
 struct ActiveTaskEntry {
     run_id: String,
     cancel_tx: Option<oneshot::Sender<()>>,
@@ -135,6 +143,7 @@ pub struct OrchestratorCoordinator {
     pub(crate) orch_chat_lock: Arc<Mutex<()>>,
     start_lock: Arc<Mutex<()>>,
     active_tasks: Arc<Mutex<HashMap<String, ActiveTaskEntry>>>,
+    active_loop_checks: Arc<Mutex<HashMap<String, oneshot::Sender<LoopCheckAbortReason>>>>,
     active_task_counter: Arc<AtomicUsize>,
     live_transcripts: Arc<Mutex<HashMap<String, LiveTaskTranscript>>>,
     repo_merge_locks: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>,
@@ -197,6 +206,7 @@ impl OrchestratorCoordinator {
             orch_chat_lock: Arc::new(Mutex::new(())),
             start_lock: Arc::new(Mutex::new(())),
             active_tasks: Arc::new(Mutex::new(HashMap::new())),
+            active_loop_checks: Arc::new(Mutex::new(HashMap::new())),
             active_task_counter: Arc::new(AtomicUsize::new(0)),
             live_transcripts: Arc::new(Mutex::new(HashMap::new())),
             repo_merge_locks: Arc::new(Mutex::new(HashMap::new())),
@@ -360,6 +370,14 @@ impl OrchestratorCoordinator {
                 let _ = cancel_tx.send(());
             }
         }
+        drop(guard);
+        let mut checks = self.active_loop_checks.lock().await;
+        for (task_id, cancel_tx) in checks.drain() {
+            if !ids.contains(&task_id) {
+                ids.push(task_id);
+            }
+            let _ = cancel_tx.send(LoopCheckAbortReason::DevReload);
+        }
         ids
     }
 
@@ -373,6 +391,14 @@ impl OrchestratorCoordinator {
             }
         }
         self.active_task_counter.store(0, Ordering::Relaxed);
+        drop(guard);
+        let mut checks = self.active_loop_checks.lock().await;
+        for (task_id, cancel_tx) in checks.drain() {
+            if !ids.contains(&task_id) {
+                ids.push(task_id);
+            }
+            let _ = cancel_tx.send(LoopCheckAbortReason::Cancelled);
+        }
         ids
     }
 
@@ -397,18 +423,20 @@ impl OrchestratorCoordinator {
 
     pub async fn pause_active_task_for_compute(&self, task_id: &str, reason: String) -> bool {
         let mut guard = self.active_tasks.lock().await;
-        let Some(entry) = guard
+        if let Some(entry) = guard
             .get_mut(task_id)
             .filter(|e| !e.handed_back && !e.compute_pinned && e.cancel_reason.is_none())
-        else {
-            return false;
-        };
-        entry.cancel_reason = Some(TaskCancelReason::ComputePause);
-        entry.compute_pause_reason = Some(reason);
-        if let Some(cancel_tx) = entry.cancel_tx.take() {
-            let _ = cancel_tx.send(());
+        {
+            entry.cancel_reason = Some(TaskCancelReason::ComputePause);
+            entry.compute_pause_reason = Some(reason);
+            if let Some(cancel_tx) = entry.cancel_tx.take() {
+                let _ = cancel_tx.send(());
+            }
+            return true;
         }
-        true
+        drop(guard);
+        self.abort_loop_check(task_id, LoopCheckAbortReason::ComputePaused)
+            .await
     }
 
     pub async fn compute_pause_reason(&self, task_id: &str, run_id: &str) -> Option<String> {
@@ -440,8 +468,33 @@ impl OrchestratorCoordinator {
         };
         self.active_task_counter.store(guard.len(), Ordering::Relaxed);
         drop(guard);
+        let aborted_check = self
+            .abort_loop_check(task_id, LoopCheckAbortReason::UserStopped)
+            .await;
         self.clear_live_transcript(task_id).await;
-        stopped
+        stopped || aborted_check
+    }
+
+    pub async fn register_loop_check(&self, task_id: &str) -> oneshot::Receiver<LoopCheckAbortReason> {
+        let (tx, rx) = oneshot::channel();
+        let mut guard = self.active_loop_checks.lock().await;
+        if let Some(prev) = guard.insert(task_id.to_string(), tx) {
+            let _ = prev.send(LoopCheckAbortReason::UserStopped);
+        }
+        rx
+    }
+
+    pub async fn unregister_loop_check(&self, task_id: &str) {
+        self.active_loop_checks.lock().await.remove(task_id);
+    }
+
+    pub async fn abort_loop_check(&self, task_id: &str, reason: LoopCheckAbortReason) -> bool {
+        if let Some(tx) = self.active_loop_checks.lock().await.remove(task_id) {
+            let _ = tx.send(reason);
+            true
+        } else {
+            false
+        }
     }
 
     pub async fn finish_active_task(&self, task_id: &str, run_id: &str) -> FinishTaskOutcome {
@@ -466,20 +519,23 @@ impl OrchestratorCoordinator {
     }
 
     pub async fn is_task_active(&self, task_id: &str) -> bool {
-        self.active_tasks.lock().await.contains_key(task_id)
+        if self.active_tasks.lock().await.contains_key(task_id) {
+            return true;
+        }
+        self.active_loop_checks.lock().await.contains_key(task_id)
     }
 
     /// Runs `write` while no turn can register for the task; `None` when one is active.
     pub async fn while_task_idle<T>(&self, task_id: &str, write: impl FnOnce() -> T) -> Option<T> {
         let guard = self.active_tasks.lock().await;
-        (!guard.contains_key(task_id)).then(write)
+        let checks = self.active_loop_checks.lock().await;
+        (!guard.contains_key(task_id) && !checks.contains_key(task_id)).then(write)
     }
 
     pub async fn while_task_busy<T>(&self, task_id: &str, write: impl FnOnce() -> T) -> Option<T> {
         let guard = self.active_tasks.lock().await;
-        guard
-            .get(task_id)
-            .is_some_and(|e| !e.handed_back)
+        let checks = self.active_loop_checks.lock().await;
+        (guard.get(task_id).is_some_and(|e| !e.handed_back) || checks.contains_key(task_id))
             .then(write)
     }
 
@@ -507,11 +563,16 @@ impl OrchestratorCoordinator {
 
     /// True while a turn is doing work that a follow-up message must not interrupt.
     pub async fn is_task_busy(&self, task_id: &str) -> bool {
-        self.active_tasks
+        if self
+            .active_tasks
             .lock()
             .await
             .get(task_id)
             .is_some_and(|e| !e.handed_back)
+        {
+            return true;
+        }
+        self.active_loop_checks.lock().await.contains_key(task_id)
     }
 
     /// Interrupt a turn that already handed back and wait for it to release the task, so a
@@ -1241,6 +1302,7 @@ pub async fn build_orchestrator_context_block(state: &AppState) -> String {
         ),
         "- Every `task_spawn` thread on a git repo runs in its own isolated git worktree (unless the repo has `default_use_worktree` off); `use_worktree: false` is ignored. Never edit the primary checkout.".to_string(),
         "- **Autonomous mode:** If the user's message starts with `[Autonomous mode: full]` (or explicitly asks to run autonomously), pass `autonomy_mode: \"full\"` to `task_spawn`.".to_string(),
+        "- **Repeat-until-check loop:** If the user's message includes `[Loop config: {...}]`, parse the JSON and pass it as `loop_config` to `task_spawn` (and pass `autonomy_mode: \"full\"` if `[Autonomous mode: full]` is also present).".to_string(),
         "- **Keep one topic in one Thread:** Never spawn a duplicate thread for follow-ups, refinements, prototype iterations, or moving an existing prototype/spec thread into implementation — always reuse the existing thread via `task_send` (calling `task_promote_worktree` first if it needs to edit code).".to_string(),
         "- **Work pickers & assignments:** When the user asks to find work to pick up, tell the worker to finish with `task_complete` and one `suggested_actions` item per candidate, NOT a Decision Card; the user can then start several at once. When you spawn a thread for a specific Linear issue, pass its key as `work_key` on `task_spawn` so the issue is assigned to that thread. If it is refused as already assigned, point the user to the thread that holds it.".to_string(),
         "- **Threads that wait for other threads:** When the user wants work to happen once other threads are done (\"once the mocks are merged, write the README\"), call `task_spawn` right away with their ids in `blocked_by`; the app starts it with their results. To hold an existing thread use `task_block`, and `task_unblock` to bring it back early. A thread is settled once the user merges, closes, cancels or discards it; an agent saying it finished is not enough. Do not message, resume or decide for a blocked thread.".to_string(),
