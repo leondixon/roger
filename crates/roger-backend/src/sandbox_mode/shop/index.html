@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en-GB">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Pixel Fruit Shop</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="styles.css">
+  </head>
+  <body>
+    <a class="skip" href="#cart">Skip to basket</a>
+
+    <header class="site-header">
+      <span id="logo" class="logo"></span>
+      <h1>Pixel Fruit Shop</h1>
+      <a class="cart-link" href="#cart">Basket <span id="cart-count">0</span></a>
+    </header>
+
+    <main class="layout">
+      <section aria-labelledby="shop-title">
+        <h2 id="shop-title">Today's crop</h2>
+        <ul id="products" class="products"></ul>
+      </section>
+
+      <aside id="cart" class="cart" aria-labelledby="cart-title" tabindex="-1">
+        <h2 id="cart-title">Your basket</h2>
+        <p id="cart-empty">Nothing in here yet. Pick some fruit!</p>
+        <ul id="cart-lines"></ul>
+        <dl class="totals">
+          <div><dt>Subtotal</dt><dd id="subtotal"></dd></div>
+          <div><dt>Delivery</dt><dd id="delivery"></dd></div>
+          <div class="total"><dt>Total</dt><dd id="total"></dd></div>
+        </dl>
+        <p class="hint">Free delivery from <span id="free-from"></span>.</p>
+        <button id="checkout" type="button" data-action="checkout" data-key="checkout">Checkout</button>
+        <p id="message" class="message" role="status"></p>
+      </aside>
+    </main>
+
+    <footer>Grown on a 16 by 16 grid. No real fruit, no real money.</footer>
+
+    <script type="module" src="src/app.js"></script>
+  </body>
+</html>

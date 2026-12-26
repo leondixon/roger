@@ -1,0 +1,1384 @@
+use super::nodes::{NodePlacement, WorkerNodeManager};
+use super::runner::{
+    spawn_restart_resume_turn, spawn_task_turn, spawn_task_turn_with_attachments,
+};
+use super::store::{self, CreateOrchTaskParams, QueuedStart, UpdateOrchTaskParams};
+use super::ticket_graph::{
+    build_ticket_waves, TicketReadiness, TicketWaveCandidate, TicketWaveResponse,
+};
+use super::types::{OrchEvent, OrchTask, OrchTaskStatus};
+use crate::http::AppState;
+use crate::integrations::external::{ExternalIntegrations, LinearIssueScope, LinearUpdateReq};
+use crate::models::AppSettings;
+use crate::runtime::compute_monitor::{evaluate_thread_cap, AutoPauseTrigger};
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct TicketBatchSpawnItem {
+    pub identifier: String,
+    #[serde(default)]
+    pub project_id: Option<String>,
+    #[serde(default)]
+    pub kind: Option<String>,
+    #[serde(default)]
+    pub allow_multiple: bool,
+    #[serde(default)]
+    pub requested_node_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct TicketBatchSpawnRequest {
+    pub items: Vec<TicketBatchSpawnItem>,
+    #[serde(default)]
+    pub serialize_related: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct TicketBatchSpawnedTask {
+    pub identifier: String,
+    pub task: OrchTask,
+    pub blocked_by_keys: Vec<String>,
+    pub queued_for_compute: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct TicketBatchSkippedItem {
+    pub identifier: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct TicketBatchSpawnResponse {
+    pub spawned: Vec<TicketBatchSpawnedTask>,
+    pub skipped: Vec<TicketBatchSkippedItem>,
+}
+
+pub async fn get_ticket_waves(
+    state: &AppState,
+    scope: LinearIssueScope,
+    force_refresh: bool,
+) -> TicketWaveResponse {
+    let settings = state.db.get_settings().unwrap_or_default();
+    let Some(api_key) = ExternalIntegrations::linear_api_key(&settings) else {
+        return TicketWaveResponse {
+            configured: false,
+            autopilot: settings.ticket_manager_autopilot,
+            fetched_at: None,
+            truncated: false,
+            candidates: Vec::new(),
+            error: None,
+        };
+    };
+
+    let (data, fetched_at) = match state
+        .external
+        .list_open_linear_issues_cached(&api_key, scope, force_refresh)
+        .await
+    {
+        Ok(res) => res,
+        Err(err) => {
+            return TicketWaveResponse {
+                configured: true,
+                autopilot: settings.ticket_manager_autopilot,
+                fetched_at: None,
+                truncated: false,
+                candidates: Vec::new(),
+                error: Some(err.message),
+            };
+        }
+    };
+
+    let mut active_threads_by_key: HashMap<String, Vec<String>> = HashMap::new();
+    if let Ok(tasks) = store::list_active_assignments(&state.db) {
+        for task in tasks {
+            if let Some(work_key) = task.work_key {
+                let upper = work_key.trim().to_ascii_uppercase();
+                if !upper.is_empty() {
+                    active_threads_by_key
+                        .entry(upper)
+                        .or_default()
+                        .push(task.id);
+                }
+            }
+        }
+    }
+
+    let projects = state.db.list_projects().unwrap_or_default();
+    let candidates = build_ticket_waves(&data.issues, &projects, &active_threads_by_key);
+
+    TicketWaveResponse {
+        configured: true,
+        autopilot: settings.ticket_manager_autopilot,
+        fetched_at: Some(fetched_at),
+        truncated: data.truncated,
+        candidates,
+        error: None,
+    }
+}
+
+pub async fn spawn_ticket_batch(
+    state: &AppState,
+    req: TicketBatchSpawnRequest,
+) -> Result<TicketBatchSpawnResponse, String> {
+    let waves = get_ticket_waves(state, LinearIssueScope::All, false).await;
+    if !waves.configured {
+        return Err("Linear is not configured".to_string());
+    }
+    if let Some(err) = waves.error {
+        return Err(err);
+    }
+
+    let candidate_map: HashMap<String, &TicketWaveCandidate> = waves
+        .candidates
+        .iter()
+        .map(|c| (c.identifier.trim().to_ascii_uppercase(), c))
+        .collect();
+
+    let mut seen_keys: HashSet<String> = HashSet::new();
+    let mut skipped: Vec<TicketBatchSkippedItem> = Vec::new();
+    let mut ordered_items: Vec<(usize, usize, TicketBatchSpawnItem)> = Vec::new();
+
+    for (idx, item) in req.items.into_iter().enumerate() {
+        let upper = item.identifier.trim().to_ascii_uppercase();
+        if upper.is_empty() {
+            skipped.push(TicketBatchSkippedItem {
+                identifier: item.identifier,
+                reason: "Empty ticket identifier".to_string(),
+            });
+            continue;
+        }
+        if !seen_keys.insert(upper.clone()) {
+            continue;
+        }
+        let wave = candidate_map
+            .get(&upper)
+            .map(|c| c.wave)
+            .unwrap_or(usize::MAX);
+        ordered_items.push((wave, idx, item));
+    }
+
+    ordered_items.sort_by_key(|(wave, idx, _)| (*wave, *idx));
+
+    let settings = state.db.get_settings().unwrap_or_default();
+    let projects = state.db.list_projects().unwrap_or_default();
+    let has_linear_key = ExternalIntegrations::linear_api_key(&settings).is_some();
+    let serialize_related = req.serialize_related.unwrap_or(true);
+
+    let mut created_by_key: HashMap<String, OrchTask> = HashMap::new();
+    let mut related_last_by_cluster_repo: HashMap<(String, String), (String, String)> =
+        HashMap::new();
+    let mut spawned: Vec<TicketBatchSpawnedTask> = Vec::new();
+
+    for (_, _, item) in ordered_items {
+        let upper = item.identifier.trim().to_ascii_uppercase();
+        let Some(candidate) = candidate_map.get(&upper).copied() else {
+            skipped.push(TicketBatchSkippedItem {
+                identifier: item.identifier,
+                reason: "Issue not found in open Linear tickets".to_string(),
+            });
+            continue;
+        };
+
+        if !candidate.active_thread_ids.is_empty() && !item.allow_multiple {
+            skipped.push(TicketBatchSkippedItem {
+                identifier: candidate.identifier.clone(),
+                reason: "Already has an open thread".to_string(),
+            });
+            continue;
+        }
+
+        let project_id = item
+            .project_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| candidate.target_project_id.clone())
+            .or_else(|| {
+                if projects.len() == 1 {
+                    Some(projects[0].id.clone())
+                } else {
+                    None
+                }
+            });
+
+        let (kind, agent_id, model, task_class, model_tier) =
+            resolve_routing(&settings, item.kind.as_deref());
+        let prompt = build_ticket_prompt(candidate, kind);
+
+        let task = match store::create_task(
+            &state.db,
+            CreateOrchTaskParams {
+                title: format!("{}: {}", candidate.identifier, candidate.title),
+                goal: prompt.clone(),
+                project_id: project_id.clone(),
+                branch: None,
+                base_branch: None,
+                worktree_path: None,
+                agent_id,
+                model,
+                task_class: Some(task_class),
+                model_tier: Some(model_tier),
+                work_key: Some(candidate.identifier.clone()),
+                allow_duplicate_work_key: item.allow_multiple,
+                parent_task_id: None,
+                source_task_ids: Vec::new(),
+                requested_node_id: item.requested_node_id.clone(),
+            },
+        ) {
+            Ok(created) => created,
+            Err(err) => {
+                if !item.allow_multiple && err.to_ascii_lowercase().contains("already") {
+                    skipped.push(TicketBatchSkippedItem {
+                        identifier: candidate.identifier.clone(),
+                        reason: err,
+                    });
+                    continue;
+                }
+                return Err(err);
+            }
+        };
+
+        state
+            .orchestrator
+            .publish_event(state, OrchEvent::TaskCreated { task: task.clone() });
+
+        let mut blocker_ids: Vec<String> = Vec::new();
+        let mut blocker_keys: Vec<String> = Vec::new();
+        let mut linear_blockers: Vec<(String, String)> = Vec::new();
+
+        for raw_dep in &candidate.blocked_by_keys {
+            let dep_key = raw_dep.trim().to_ascii_uppercase();
+            if dep_key.is_empty() {
+                continue;
+            }
+            let dep_task_id = created_by_key
+                .get(&dep_key)
+                .map(|t| t.id.clone())
+                .or_else(|| {
+                    candidate_map
+                        .get(&dep_key)
+                        .and_then(|c| c.active_thread_ids.first().cloned())
+                });
+            if let Some(dep_id) = dep_task_id {
+                if dep_id != task.id && !blocker_ids.contains(&dep_id) {
+                    blocker_ids.push(dep_id);
+                    if !blocker_keys.contains(&dep_key) {
+                        blocker_keys.push(dep_key);
+                    }
+                }
+            } else if !linear_blockers.iter().any(|(k, _)| k == &dep_key) {
+                let dep_title = candidate_map
+                    .get(&dep_key)
+                    .map(|c| {
+                        let t = c.title.trim();
+                        if t.is_empty() {
+                            dep_key.clone()
+                        } else {
+                            format!("{dep_key}: {t}")
+                        }
+                    })
+                    .unwrap_or_else(|| dep_key.clone());
+                linear_blockers.push((dep_key.clone(), dep_title));
+                if !blocker_keys.contains(&dep_key) {
+                    blocker_keys.push(dep_key);
+                }
+            }
+        }
+
+        if serialize_related {
+            if let (Some(cluster_id), Some(pid)) = (
+                candidate.related_cluster_id.as_ref(),
+                project_id.as_ref(),
+            ) {
+                if let Some((prev_id, prev_key)) =
+                    related_last_by_cluster_repo.get(&(cluster_id.clone(), pid.clone()))
+                {
+                    if prev_id != &task.id && !blocker_ids.contains(prev_id) {
+                        blocker_ids.push(prev_id.clone());
+                        if !blocker_keys.contains(prev_key) {
+                            blocker_keys.push(prev_key.clone());
+                        }
+                    }
+                }
+            }
+        }
+
+        let (refreshed, queued_for_compute) =
+            if !blocker_ids.is_empty() || !linear_blockers.is_empty() {
+                let note = format!("Linear dependency: waits for {}", blocker_keys.join(", "));
+                let reloaded = super::linear_blockers::apply_initial_holds(
+                    state,
+                    &task.id,
+                    &prompt,
+                    &blocker_ids,
+                    &linear_blockers,
+                    Some(&note),
+                )
+                .await?;
+                (reloaded, false)
+            } else {
+            let queued = admit_or_queue_task(state, &task.id, prompt, false).await?;
+            if !queued && settings.ticket_manager_move_to_started && has_linear_key {
+                let external = state.external.clone();
+                let settings_clone = settings.clone();
+                let issue_id = candidate.id.clone();
+                tokio::spawn(async move {
+                    let _ = external
+                        .update_linear_issue(
+                            &issue_id,
+                            LinearUpdateReq {
+                                title: None,
+                                description: None,
+                                priority: None,
+                                status: Some("started".to_string()),
+                            },
+                            &settings_clone,
+                        )
+                        .await;
+                });
+            }
+            let reloaded = store::get_task(&state.db, &task.id)?.unwrap_or_else(|| task.clone());
+            (reloaded, queued)
+        };
+
+        created_by_key.insert(upper, task.clone());
+        if let (Some(cluster_id), Some(pid)) = (
+            candidate.related_cluster_id.as_ref(),
+            project_id.as_ref(),
+        ) {
+            related_last_by_cluster_repo.insert(
+                (cluster_id.clone(), pid.clone()),
+                (task.id, candidate.identifier.clone()),
+            );
+        }
+
+        spawned.push(TicketBatchSpawnedTask {
+            identifier: candidate.identifier.clone(),
+            task: refreshed,
+            blocked_by_keys: blocker_keys,
+            queued_for_compute,
+        });
+    }
+
+    state.compute.notify_change();
+
+    Ok(TicketBatchSpawnResponse { spawned, skipped })
+}
+
+pub async fn start_new_thread(
+    state: &AppState,
+    task_id: &str,
+    prompt: String,
+    attachments: Vec<crate::models::Attachment>,
+) -> Result<OrchTask, String> {
+    let _starts = state.orchestrator.lock_starts().await;
+    let start = QueuedStart {
+        attachments,
+        restart_resume: false,
+    };
+    start_or_hold(state, task_id, prompt, start).await
+}
+
+/// why: The caller holds `lock_starts`, so two starts cannot both take the last free place.
+pub(super) async fn start_or_hold(
+    state: &AppState,
+    task_id: &str,
+    prompt: String,
+    start: QueuedStart,
+) -> Result<OrchTask, String> {
+    let task = store::get_task(&state.db, task_id)?
+        .ok_or_else(|| format!("Task '{task_id}' not found"))?;
+    if let Some(refusal) = super::blockers::refusal(&task) {
+        return Err(refusal);
+    }
+    if state.orchestrator.is_task_busy(task_id).await {
+        return Err(format!("Task '{task_id}' is already running"));
+    }
+
+    let settings = state.db.get_settings().unwrap_or_default();
+    let project = task
+        .project_id
+        .as_deref()
+        .and_then(|pid| state.db.get_project(pid).ok().flatten());
+    let local_err = match evaluate_thread_cap(&settings, state.orchestrator.active_task_count()) {
+        Err(reason) => Some(reason),
+        Ok(())
+            if settings.compute_caps_enabled
+                && !start.restart_resume
+                && next_cap_queued(state, Some(task_id)).await?.is_some() =>
+        {
+            state.compute.notify_change();
+            Some("Waiting for a free thread (others are ahead in line)".to_string())
+        }
+        Ok(()) => None,
+    };
+
+    let wait = match WorkerNodeManager::select_node_for_task(
+        state,
+        &task,
+        project.as_ref(),
+        local_err.as_deref(),
+    ) {
+        NodePlacement::Remote(node_id) => {
+            if task.node_id.as_deref() != Some(node_id.as_str()) {
+                let _ = store::update_task(
+                    &state.db,
+                    task_id,
+                    UpdateOrchTaskParams {
+                        node_id: Some(Some(node_id)),
+                        ..Default::default()
+                    },
+                );
+            }
+            None
+        }
+        NodePlacement::WaitForNode { reason, .. } => Some(reason),
+        NodePlacement::Local => local_err,
+    };
+
+    let Some(reason) = wait else {
+        let (state, id) = (state.clone(), task_id.to_string());
+        return if start.restart_resume {
+            spawn_restart_resume_turn(state, id, prompt).await
+        } else {
+            spawn_task_turn_with_attachments(state, id, prompt, start.attachments).await
+        };
+    };
+
+    let prompt = if !prompt.trim().is_empty() {
+        prompt
+    } else if !start.attachments.is_empty() {
+        "See attached files.".to_string()
+    } else {
+        return Err("Task prompt cannot be empty".to_string());
+    };
+    store::hold_prompt(&state.db, task_id, &prompt)?;
+    store::set_queued_start(&state.db, task_id, &start)?;
+    wait_in_line(state, task_id, &reason)
+}
+
+fn wait_in_line(state: &AppState, task_id: &str, reason: &str) -> Result<OrchTask, String> {
+    store::set_queue_reason(&state.db, task_id, Some(reason))?;
+    let task = store::update_task(
+        &state.db,
+        task_id,
+        UpdateOrchTaskParams {
+            status: Some(OrchTaskStatus::Queued),
+            current_activity: Some(None),
+            ..Default::default()
+        },
+    )?
+    .ok_or_else(|| format!("Task '{task_id}' not found"))?;
+    state
+        .orchestrator
+        .publish_event(state, OrchEvent::TaskUpdated { task: task.clone() });
+    Ok(task)
+}
+
+/// why: The caller holds `lock_starts`. Waits for the thread cap only, never for load or Pause.
+pub(super) async fn start_held_or_wait(
+    state: &AppState,
+    task: &OrchTask,
+    start: &QueuedStart,
+) -> Result<bool, String> {
+    let settings = state.db.get_settings().unwrap_or_default();
+    let project = task
+        .project_id
+        .as_deref()
+        .and_then(|pid| state.db.get_project(pid).ok().flatten());
+    let local_err = evaluate_thread_cap(&settings, state.orchestrator.active_task_count()).err();
+    match WorkerNodeManager::select_node_for_task(state, task, project.as_ref(), local_err.as_deref())
+    {
+        NodePlacement::Remote(node_id) => {
+            if task.node_id.as_deref() != Some(node_id.as_str()) {
+                let _ = store::update_task(
+                    &state.db,
+                    &task.id,
+                    UpdateOrchTaskParams {
+                        node_id: Some(Some(node_id)),
+                        ..Default::default()
+                    },
+                );
+            }
+        }
+        NodePlacement::WaitForNode { reason, .. } => {
+            if task.status != OrchTaskStatus::Queued || task.queue_reason.as_ref() != Some(&reason)
+            {
+                wait_in_line(state, &task.id, &reason)?;
+            }
+            return Ok(false);
+        }
+        NodePlacement::Local => {
+            if let Some(reason) = local_err {
+                if task.status != OrchTaskStatus::Queued
+                    || task.queue_reason.as_ref() != Some(&reason)
+                {
+                    wait_in_line(state, &task.id, &reason)?;
+                }
+                return Ok(false);
+            }
+        }
+    }
+    start_held(state, task, start.restart_resume).await?;
+    Ok(true)
+}
+
+async fn start_held(state: &AppState, task: &OrchTask, restart_resume: bool) -> Result<(), String> {
+    let prompt = resolve_held_or_goal_prompt(state, task)?;
+    state.compute.record_spawn();
+    if restart_resume {
+        spawn_restart_resume_turn(state.clone(), task.id.clone(), prompt).await?;
+    } else {
+        spawn_task_turn(state.clone(), task.id.clone(), prompt).await?;
+    }
+    Ok(())
+}
+
+async fn next_cap_queued(
+    state: &AppState,
+    except: Option<&str>,
+) -> Result<Option<(OrchTask, QueuedStart)>, String> {
+    for task in store::list_compute_queued_tasks(&state.db)? {
+        if except == Some(task.id.as_str()) || !can_leave_queue(state, &task).await {
+            continue;
+        }
+        if let Some(start) = store::queued_start(&state.db, &task.id)? {
+            return Ok(Some((task, start)));
+        }
+    }
+    Ok(None)
+}
+
+async fn can_leave_queue(state: &AppState, task: &OrchTask) -> bool {
+    !task.is_blocked()
+        && !state.orchestrator.is_task_busy(&task.id).await
+        && !state.orchestrator.is_merge_active(&task.id).await
+}
+
+pub async fn admit_or_queue_task(
+    state: &AppState,
+    task_id: &str,
+    prompt: String,
+    force_override: bool,
+) -> Result<bool, String> {
+    let _starts = state.orchestrator.lock_starts().await;
+    let settings = state.db.get_settings().unwrap_or_default();
+    let task = store::get_task(&state.db, task_id)?;
+    let project = task
+        .as_ref()
+        .and_then(|t| t.project_id.as_deref())
+        .and_then(|pid| state.db.get_project(pid).ok().flatten());
+    let local_err = state
+        .compute
+        .evaluate_admission(
+            &settings,
+            state.orchestrator.active_task_count(),
+            force_override,
+        )
+        .err();
+
+    let wait_reason = if let Some(ref task) = task {
+        match WorkerNodeManager::select_node_for_task(
+            state,
+            task,
+            project.as_ref(),
+            local_err.as_deref(),
+        ) {
+            NodePlacement::Remote(node_id) => {
+                if task.node_id.as_deref() != Some(node_id.as_str()) {
+                    let _ = store::update_task(
+                        &state.db,
+                        task_id,
+                        UpdateOrchTaskParams {
+                            node_id: Some(Some(node_id)),
+                            ..Default::default()
+                        },
+                    );
+                }
+                None
+            }
+            NodePlacement::WaitForNode { reason, .. } => Some(reason),
+            NodePlacement::Local => local_err,
+        }
+    } else {
+        local_err
+    };
+
+    if let Some(reason) = wait_reason {
+        store::hold_prompt(&state.db, task_id, &prompt)?;
+        store::set_queue_reason(&state.db, task_id, Some(&reason))?;
+        if let Some(task) = store::get_task(&state.db, task_id)? {
+            state
+                .orchestrator
+                .publish_event(state, OrchEvent::TaskUpdated { task });
+        }
+        return Ok(true);
+    }
+
+    store::set_queue_reason(&state.db, task_id, None)?;
+    state.compute.record_spawn();
+    spawn_task_turn(state.clone(), task_id.to_string(), prompt).await?;
+    Ok(false)
+}
+
+pub async fn release_next_cap_queued(state: &AppState) -> bool {
+    if state.orchestrator.in_startup_recovery() {
+        return false;
+    }
+    let _starts = state.orchestrator.lock_starts().await;
+    let (task, start) = match next_cap_queued(state, None).await {
+        Ok(Some(next)) => next,
+        Ok(None) => return false,
+        Err(err) => {
+            eprintln!("[ticket_manager] cannot look for waiting threads: {err}");
+            return false;
+        }
+    };
+    match start_held_or_wait(state, &task, &start).await {
+        Ok(true) => {
+            state.compute.notify_change();
+            true
+        }
+        Ok(false) => false,
+        Err(err) => {
+            eprintln!("[ticket_manager] failed to start waiting task {}: {err}", task.id);
+            if !err.contains("already running") {
+                give_up_on_held(state, &task, start.restart_resume, err);
+            }
+            false
+        }
+    }
+}
+
+/// why: A start that keeps failing must not stay first in line and block every thread behind it.
+fn give_up_on_held(state: &AppState, task: &OrchTask, restart_resume: bool, error: String) {
+    let outcome = if restart_resume {
+        super::restart_resume::pause_unresumable(state, &task.id, &error)
+    } else if task.parent_task_id.is_some() {
+        super::subthreads::fail_unstarted(state, &task.id, error).map(|_| ())
+    } else {
+        store::update_task(
+            &state.db,
+            &task.id,
+            UpdateOrchTaskParams {
+                status: Some(OrchTaskStatus::Paused),
+                current_activity: Some(Some(format!("Could not start: {error}"))),
+                ..Default::default()
+            },
+        )
+        .map(|updated| {
+            if let Some(task) = updated {
+                state
+                    .orchestrator
+                    .publish_event(state, OrchEvent::TaskUpdated { task });
+            }
+        })
+    };
+    if let Err(e) = outcome {
+        eprintln!("[ticket_manager] failed to take {} out of the queue: {e}", task.id);
+    }
+}
+
+pub(crate) async fn pause_running_task_for_compute_trigger(
+    state: &AppState,
+    trigger: &AutoPauseTrigger,
+) -> bool {
+    let active_tasks = state.orchestrator.active_task_count();
+    if active_tasks == 0 || (active_tasks == 1 && !trigger.is_ram_safety_cap) {
+        return false;
+    }
+    for (task_id, _) in state.orchestrator.active_compute_pause_candidates().await {
+        let Ok(Some(task)) = store::get_task(&state.db, &task_id) else {
+            continue;
+        };
+        if task.status != OrchTaskStatus::Running
+            || task.merge_in_progress
+            || state.orchestrator.is_merge_active(&task.id).await
+        {
+            continue;
+        }
+        if state
+            .orchestrator
+            .pause_active_task_for_compute(&task.id, trigger.reason.clone())
+            .await
+        {
+            state.compute.record_auto_pause();
+            state.compute.notify_change();
+            return true;
+        }
+    }
+    false
+}
+
+pub async fn maybe_auto_pause_running_task(state: &AppState) -> bool {
+    if state.orchestrator.in_startup_recovery() {
+        return false;
+    }
+    let settings = state.db.get_settings().unwrap_or_default();
+    let active_tasks = state.orchestrator.active_task_count();
+    let Some(trigger) = state.compute.evaluate_auto_pause(&settings, active_tasks) else {
+        return false;
+    };
+    pause_running_task_for_compute_trigger(state, &trigger).await
+}
+
+pub async fn refresh_compute_paused_reasons(state: &AppState, reason: &str) {
+    let Ok(queued) = store::list_compute_queued_tasks(&state.db) else {
+        return;
+    };
+    let formatted = format!("Paused for compute: {reason}");
+    for task in queued {
+        if task.compute_paused_at.is_none() {
+            continue;
+        }
+        if task.queue_reason.as_deref() != Some(formatted.as_str()) {
+            let _ = store::set_queue_reason(&state.db, &task.id, Some(&formatted));
+            if let Ok(Some(updated)) = store::get_task(&state.db, &task.id) {
+                state
+                    .orchestrator
+                    .publish_event(state, OrchEvent::TaskUpdated { task: updated });
+            }
+        }
+    }
+}
+
+pub async fn release_next_compute_queued(state: &AppState) -> bool {
+    let _starts = state.orchestrator.lock_starts().await;
+    let settings = state.db.get_settings().unwrap_or_default();
+    let queued = match store::list_compute_queued_tasks(&state.db) {
+        Ok(list) => list,
+        Err(_) => return false,
+    };
+
+    let mut compute_queued = Vec::new();
+    let mut next_task = None;
+    for task in queued {
+        let waits_for_cap_only = !matches!(store::queued_start(&state.db, &task.id), Ok(None));
+        if !waits_for_cap_only {
+            if next_task.is_none() && can_leave_queue(state, &task).await {
+                next_task = Some(task.clone());
+            }
+            compute_queued.push(task);
+        }
+    }
+    let Some(task) = next_task else {
+        return false;
+    };
+
+    let local_err = state
+        .compute
+        .evaluate_admission(&settings, state.orchestrator.active_task_count(), false)
+        .err();
+    let project = task
+        .project_id
+        .as_deref()
+        .and_then(|pid| state.db.get_project(pid).ok().flatten());
+    let wait_reason = match WorkerNodeManager::select_node_for_task(
+        state,
+        &task,
+        project.as_ref(),
+        local_err.as_deref(),
+    ) {
+        NodePlacement::Remote(node_id) => {
+            if task.node_id.as_deref() != Some(node_id.as_str()) {
+                let _ = store::update_task(
+                    &state.db,
+                    &task.id,
+                    UpdateOrchTaskParams {
+                        node_id: Some(Some(node_id)),
+                        ..Default::default()
+                    },
+                );
+            }
+            None
+        }
+        NodePlacement::WaitForNode { reason, .. } => Some(reason),
+        NodePlacement::Local => local_err,
+    };
+    if let Some(reason) = wait_reason {
+        for queued_task in compute_queued {
+            if queued_task.id != task.id && queued_task.compute_paused_at.is_none() {
+                continue;
+            }
+            let formatted = if queued_task.compute_paused_at.is_some() {
+                format!("Paused for compute: {reason}")
+            } else {
+                reason.clone()
+            };
+            if queued_task.queue_reason.as_deref() != Some(formatted.as_str()) {
+                let _ = store::set_queue_reason(&state.db, &queued_task.id, Some(&formatted));
+                if let Ok(Some(updated)) = store::get_task(&state.db, &queued_task.id) {
+                    state
+                        .orchestrator
+                        .publish_event(state, OrchEvent::TaskUpdated { task: updated });
+                }
+            }
+        }
+        return false;
+    }
+
+    if let Err(err) = start_held(state, &task, false).await {
+        eprintln!(
+            "[ticket_manager] failed to start compute-queued task {}: {err}",
+            task.id
+        );
+        let _ = store::set_queue_reason(&state.db, &task.id, Some(&err));
+        if let Ok(Some(updated)) = store::get_task(&state.db, &task.id) {
+            state
+                .orchestrator
+                .publish_event(state, OrchEvent::TaskUpdated { task: updated });
+        }
+        return false;
+    }
+
+    state.compute.notify_change();
+    true
+}
+
+pub async fn force_start_queued_task(state: &AppState, task_id: &str) -> Result<OrchTask, String> {
+    let _starts = state.orchestrator.lock_starts().await;
+    let task = store::get_task(&state.db, task_id)?
+        .ok_or_else(|| format!("Task '{task_id}' not found"))?;
+    if task.is_blocked() {
+        return Err(
+            super::blockers::refusal(&task).unwrap_or_else(|| format!("Task '{task_id}' is blocked"))
+        );
+    }
+    if state.orchestrator.is_task_busy(&task.id).await {
+        return Err(format!("Task '{task_id}' is already running"));
+    }
+
+    let was_compute_paused = task.compute_paused_at.is_some();
+    let restart_resume =
+        store::queued_start(&state.db, &task.id)?.is_some_and(|s| s.restart_resume);
+    start_held(state, &task, restart_resume).await?;
+    if was_compute_paused {
+        state.orchestrator.mark_task_compute_pinned(&task.id).await;
+    }
+
+    state.compute.notify_change();
+    store::get_task(&state.db, &task.id)?
+        .ok_or_else(|| format!("Task '{task_id}' vanished after start"))
+}
+
+pub async fn maybe_run_autopilot_tick(state: &AppState) {
+    let settings = state.db.get_settings().unwrap_or_default();
+    if !settings.ticket_manager_autopilot
+        || settings.compute_queue_paused
+        || ExternalIntegrations::linear_api_key(&settings).is_none()
+    {
+        return;
+    }
+    if !store::list_compute_queued_tasks(&state.db)
+        .unwrap_or_default()
+        .is_empty()
+    {
+        return;
+    }
+    if state
+        .compute
+        .evaluate_admission(&settings, state.orchestrator.active_task_count(), false)
+        .is_err()
+    {
+        return;
+    }
+
+    let waves = get_ticket_waves(state, LinearIssueScope::Me, false).await;
+    if !waves.configured || waves.error.is_some() {
+        return;
+    }
+
+    let Some(candidate) = waves
+        .candidates
+        .into_iter()
+        .find(|c| c.readiness == TicketReadiness::Ready && c.active_thread_ids.is_empty())
+    else {
+        return;
+    };
+
+    let _ = spawn_ticket_batch(
+        state,
+        TicketBatchSpawnRequest {
+            items: vec![TicketBatchSpawnItem {
+                identifier: candidate.identifier,
+                project_id: candidate.target_project_id,
+                kind: Some("plan".to_string()),
+                allow_multiple: false,
+                requested_node_id: None,
+            }],
+            serialize_related: Some(true),
+        },
+    )
+    .await;
+}
+
+fn resolve_held_or_goal_prompt(state: &AppState, task: &OrchTask) -> Result<String, String> {
+    let has_held = store::held_prompt(&state.db, &task.id)?
+        .is_some_and(|p| !p.trim().is_empty());
+    // why: runner::start_turn replaces DEFAULT_RESUME_PROMPT with held_prompt and clears both held_prompt and block_note once the turn actually starts.
+    if has_held {
+        Ok(super::routes::DEFAULT_RESUME_PROMPT.to_string())
+    } else {
+        Ok(task.goal.clone())
+    }
+}
+
+fn resolve_routing(
+    settings: &AppSettings,
+    raw_kind: Option<&str>,
+) -> (&'static str, String, String, String, String) {
+    match raw_kind.map(|k| k.trim().to_ascii_lowercase()).as_deref() {
+        Some("research") => (
+            "research",
+            settings.orchestration_sub_agent.clone(),
+            settings.orchestration_sub_model.clone(),
+            "research".to_string(),
+            "sub".to_string(),
+        ),
+        Some("run") => (
+            "run",
+            settings.orchestration_main_agent.clone(),
+            settings.orchestration_main_model.clone(),
+            "run".to_string(),
+            "main".to_string(),
+        ),
+        _ => (
+            "plan",
+            settings.orchestration_main_agent.clone(),
+            settings.orchestration_main_model.clone(),
+            "spec".to_string(),
+            "main".to_string(),
+        ),
+    }
+}
+
+fn build_ticket_prompt(candidate: &TicketWaveCandidate, kind: &str) -> String {
+    let mut lines = vec![
+        format!("Work on Linear ticket {}: {}", candidate.identifier, candidate.title),
+        format!("URL: {}", candidate.url),
+        format!(
+            "Priority: {} ({})",
+            candidate.priority_label, candidate.priority
+        ),
+        format!("State: {} ({})", candidate.state_name, candidate.state_type),
+    ];
+
+    if !candidate.blocked_by_keys.is_empty() {
+        lines.push(format!("Blocked by: {}", candidate.blocked_by_keys.join(", ")));
+    }
+    if !candidate.blocks_keys.is_empty() {
+        lines.push(format!("Blocks: {}", candidate.blocks_keys.join(", ")));
+    }
+    if !candidate.related_keys.is_empty() {
+        lines.push(format!("Related: {}", candidate.related_keys.join(", ")));
+    }
+
+    lines.push(String::new());
+    match kind {
+        "research" => {
+            lines.push(
+                "Inspect the ticket details and relevant codebase thoroughly, then publish your findings and recommendations without modifying code."
+                    .to_string(),
+            );
+        }
+        "run" => {
+            lines.push(
+                "Fetch the full ticket context from Linear, implement the requested change in this workspace, verify it, and hand over with a summary."
+                    .to_string(),
+            );
+        }
+        _ => {
+            lines.push(
+                "Fetch the full ticket context from Linear, inspect the codebase, and propose a Stage-1 plan before making edits."
+                    .to_string(),
+            );
+        }
+    }
+
+    lines.join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::{Attachment, PatchSettingsReq};
+    use std::time::Duration;
+
+    struct Fixture {
+        state: AppState,
+        dir: std::path::PathBuf,
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    impl Fixture {
+        fn new(cap: u32) -> Self {
+            let dir = std::env::temp_dir().join(format!("roger-thread-cap-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let db = crate::db::Database::open(&dir).unwrap();
+            let agents = crate::runtime::agent_registry::AgentRegistry::open(&dir).unwrap();
+            agents.register_fast_mock();
+            let state = AppState::new_with_data_dir(db, agents, dir.clone(), 0);
+            state
+                .db
+                .patch_settings(PatchSettingsReq {
+                    compute_max_concurrent_tasks: Some(cap),
+                    ..Default::default()
+                })
+                .unwrap();
+            Self { state, dir }
+        }
+
+        fn thread(&self) -> String {
+            store::create_task(
+                &self.state.db,
+                CreateOrchTaskParams {
+                    title: "Thread".into(),
+                    goal: "Work".into(),
+                    agent_id: "mock".into(),
+                    model: "mock-default".into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .id
+        }
+
+        fn held_open(&self, id: &str) -> String {
+            format!("holdturn={}", self.dir.join(id).display())
+        }
+
+        async fn start(&self, id: &str, attachments: Vec<Attachment>) -> OrchTask {
+            start_new_thread(&self.state, id, self.held_open(id), attachments)
+                .await
+                .unwrap()
+        }
+
+        async fn finish(&self, id: &str) {
+            std::fs::write(self.dir.join(id), "").unwrap();
+            let deadline = std::time::Instant::now() + Duration::from_secs(20);
+            while self.state.orchestrator.is_task_active(id).await {
+                assert!(std::time::Instant::now() < deadline, "turn never finished: {:?}", self.get(id));
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
+
+        async fn stop_all(&self) {
+            for task in store::list_tasks(&self.state.db, None, None, None).unwrap() {
+                self.state.orchestrator.stop_active_task(&task.id).await;
+            }
+        }
+
+        fn get(&self, id: &str) -> OrchTask {
+            store::get_task(&self.state.db, id).unwrap().unwrap()
+        }
+
+        fn sent(&self, id: &str) -> Vec<(String, Vec<String>)> {
+            store::list_task_messages(&self.state.db, id)
+                .unwrap()
+                .into_iter()
+                .filter(|m| m.role == "user")
+                .map(|m| (m.content, m.attachments.into_iter().map(|a| a.id).collect()))
+                .collect()
+        }
+    }
+
+    fn attachment(id: &str) -> Attachment {
+        Attachment {
+            id: id.into(),
+            filename: format!("{id}.txt"),
+            original_name: format!("{id}.txt"),
+            mime: "text/plain".into(),
+            size: 1,
+            url: format!("/api/attachments/{id}.txt"),
+            is_image: false,
+            created_at: store::now_rfc3339(),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_new_thread_waits_for_a_free_place_and_keeps_its_attachments() {
+        let f = Fixture::new(1);
+        let (first, second, third) = (f.thread(), f.thread(), f.thread());
+        assert_eq!(f.start(&first, Vec::new()).await.status, OrchTaskStatus::Running);
+        let queued = f.start(&second, vec![attachment("shot")]).await;
+        assert_eq!(queued.status, OrchTaskStatus::Queued);
+        assert_eq!(queued.queue_reason.as_deref(), Some("Waiting for a free thread (1/1 running)"));
+        f.start(&third, Vec::new()).await;
+        assert!(f.sent(&second).is_empty());
+        assert!(!release_next_cap_queued(&f.state).await);
+
+        f.finish(&first).await;
+        assert!(release_next_cap_queued(&f.state).await);
+        let started = f.get(&second);
+        assert_eq!(started.status, OrchTaskStatus::Running);
+        assert!(started.queue_reason.is_none());
+        assert_eq!(f.sent(&second), [(f.held_open(&second), vec!["shot".to_string()])]);
+        assert!(store::queued_start(&f.state.db, &second).unwrap().is_none());
+        assert_eq!(f.get(&third).status, OrchTaskStatus::Queued);
+        f.stop_all().await;
+    }
+
+    #[tokio::test]
+    async fn pause_and_high_load_do_not_hold_a_new_thread() {
+        let f = Fixture::new(4);
+        let settings = f
+            .state
+            .db
+            .patch_settings(PatchSettingsReq {
+                compute_queue_paused: Some(true),
+                ..Default::default()
+            })
+            .unwrap();
+        f.state
+            .compute
+            .ingest_sample(99.0, None, None, 99.0, 31.7, 32.0, &settings, 1, 0);
+        let (first, second) = (f.thread(), f.thread());
+        assert_eq!(f.start(&first, Vec::new()).await.status, OrchTaskStatus::Running);
+        assert_eq!(f.start(&second, Vec::new()).await.status, OrchTaskStatus::Running);
+        f.stop_all().await;
+    }
+
+    #[tokio::test]
+    async fn nothing_waits_with_caps_off() {
+        let f = Fixture::new(1);
+        f.state
+            .db
+            .patch_settings(PatchSettingsReq {
+                compute_caps_enabled: Some(false),
+                ..Default::default()
+            })
+            .unwrap();
+        let (first, second) = (f.thread(), f.thread());
+        f.start(&first, Vec::new()).await;
+        assert_eq!(f.start(&second, Vec::new()).await.status, OrchTaskStatus::Running);
+        f.stop_all().await;
+    }
+
+    #[tokio::test]
+    async fn two_starts_cannot_both_take_the_last_place() {
+        let f = Fixture::new(1);
+        let (first, second) = (f.thread(), f.thread());
+        let (a, b) = tokio::join!(f.start(&first, Vec::new()), f.start(&second, Vec::new()));
+        let mut statuses = [a.status.as_str(), b.status.as_str()];
+        statuses.sort_unstable();
+        assert_eq!(statuses, ["queued", "running"]);
+        f.stop_all().await;
+    }
+
+    #[tokio::test]
+    async fn a_message_starts_at_once_and_keeps_what_the_queued_thread_held() {
+        let f = Fixture::new(1);
+        let (first, existing, queued) = (f.thread(), f.thread(), f.thread());
+        f.start(&first, Vec::new()).await;
+        f.start(&queued, vec![attachment("held")]).await;
+
+        for (id, content) in [(&existing, "Reply"), (&queued, "Also this")] {
+            let (task, waits) = super::super::runner::send_or_queue_task_message(
+                f.state.clone(),
+                id.clone(),
+                content.into(),
+                vec![attachment("new")],
+            )
+            .await
+            .unwrap();
+            assert!(!waits);
+            assert_eq!(task.status, OrchTaskStatus::Running);
+        }
+        let expected = format!("{}\n\nAlso this", f.held_open(&queued));
+        assert_eq!(
+            f.sent(&queued),
+            [(expected, vec!["held".to_string(), "new".to_string()])]
+        );
+        assert!(store::queued_start(&f.state.db, &queued).unwrap().is_none());
+        f.stop_all().await;
+    }
+
+    #[tokio::test]
+    async fn start_now_passes_what_was_held_and_cancel_forgets_it() {
+        let f = Fixture::new(1);
+        let (first, second, third) = (f.thread(), f.thread(), f.thread());
+        f.start(&first, Vec::new()).await;
+        f.start(&second, vec![attachment("shot")]).await;
+        f.start(&third, vec![attachment("other")]).await;
+
+        force_start_queued_task(&f.state, &second).await.unwrap();
+        assert_eq!(f.sent(&second), [(f.held_open(&second), vec!["shot".to_string()])]);
+
+        super::super::routes::cancel_task_impl(&f.state, &third).await.unwrap();
+        assert!(store::queued_start(&f.state.db, &third).unwrap().is_none());
+        f.stop_all().await;
+    }
+
+    #[tokio::test]
+    async fn a_thread_held_for_load_does_not_hold_up_one_held_for_the_cap() {
+        let f = Fixture::new(1);
+        f.state
+            .db
+            .patch_settings(PatchSettingsReq {
+                compute_queue_paused: Some(true),
+                ..Default::default()
+            })
+            .unwrap();
+        let (ticket, first, second) = (f.thread(), f.thread(), f.thread());
+        assert!(admit_or_queue_task(&f.state, &ticket, f.held_open(&ticket), false)
+            .await
+            .unwrap());
+        f.start(&first, Vec::new()).await;
+        f.start(&second, Vec::new()).await;
+        f.finish(&first).await;
+
+        assert!(release_next_cap_queued(&f.state).await);
+        assert_eq!(f.get(&second).status, OrchTaskStatus::Running);
+        assert_eq!(f.get(&ticket).status, OrchTaskStatus::Queued);
+        f.stop_all().await;
+    }
+
+    async fn wait_for_queued(f: &Fixture, id: &str) -> OrchTask {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let task = f.get(id);
+            if task.status == OrchTaskStatus::Queued && !f.state.orchestrator.is_task_active(id).await {
+                return task;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "task {id} never transitioned to queued: {task:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn auto_pause_picks_newest_running_thread_and_requeues_for_compute() {
+        let f = Fixture::new(4);
+        let (first, second) = (f.thread(), f.thread());
+        assert_eq!(f.start(&first, Vec::new()).await.status, OrchTaskStatus::Running);
+        tokio::time::sleep(Duration::from_millis(15)).await;
+        assert_eq!(f.start(&second, Vec::new()).await.status, OrchTaskStatus::Running);
+
+        let trigger = AutoPauseTrigger {
+            reason: "CPU 95% > 80%".to_string(),
+            is_ram_safety_cap: false,
+        };
+        assert!(pause_running_task_for_compute_trigger(&f.state, &trigger).await);
+
+        let paused = wait_for_queued(&f, &second).await;
+        assert!(paused.compute_paused_at.is_some());
+        assert!(
+            paused
+                .queue_reason
+                .as_deref()
+                .is_some_and(|r| r.starts_with("Paused for compute:")),
+            "unexpected queue_reason: {:?}",
+            paused.queue_reason
+        );
+        assert!(store::held_prompt(&f.state.db, &second).unwrap().is_some());
+        assert_eq!(f.get(&first).status, OrchTaskStatus::Running);
+        f.stop_all().await;
+    }
+
+    #[tokio::test]
+    async fn auto_pause_keeps_last_thread_unless_ram_safety_cap() {
+        let f = Fixture::new(4);
+        let only = f.thread();
+        assert_eq!(f.start(&only, Vec::new()).await.status, OrchTaskStatus::Running);
+
+        let cpu_trigger = AutoPauseTrigger {
+            reason: "CPU 95% > 80%".to_string(),
+            is_ram_safety_cap: false,
+        };
+        assert!(!pause_running_task_for_compute_trigger(&f.state, &cpu_trigger).await);
+        assert_eq!(f.get(&only).status, OrchTaskStatus::Running);
+
+        let ram_trigger = AutoPauseTrigger {
+            reason: "RAM 96% > 92%".to_string(),
+            is_ram_safety_cap: true,
+        };
+        assert!(pause_running_task_for_compute_trigger(&f.state, &ram_trigger).await);
+        let paused = wait_for_queued(&f, &only).await;
+        assert!(paused.compute_paused_at.is_some());
+        f.stop_all().await;
+    }
+
+    #[tokio::test]
+    async fn auto_paused_thread_resumes_ahead_of_never_started_queued_thread_and_pins_on_force_start() {
+        let f = Fixture::new(4);
+        let (never_started, first, second) = (f.thread(), f.thread(), f.thread());
+        f.state
+            .db
+            .patch_settings(PatchSettingsReq {
+                compute_queue_paused: Some(true),
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(admit_or_queue_task(&f.state, &never_started, f.held_open(&never_started), false)
+            .await
+            .unwrap());
+        assert_eq!(f.get(&never_started).status, OrchTaskStatus::Queued);
+
+        assert_eq!(f.start(&first, Vec::new()).await.status, OrchTaskStatus::Running);
+        tokio::time::sleep(Duration::from_millis(15)).await;
+        assert_eq!(f.start(&second, Vec::new()).await.status, OrchTaskStatus::Running);
+
+        let trigger = AutoPauseTrigger {
+            reason: "CPU 95% > 80%".to_string(),
+            is_ram_safety_cap: false,
+        };
+        assert!(pause_running_task_for_compute_trigger(&f.state, &trigger).await);
+        wait_for_queued(&f, &second).await;
+
+        let settings = f
+            .state
+            .db
+            .patch_settings(PatchSettingsReq {
+                compute_queue_paused: Some(false),
+                ..Default::default()
+            })
+            .unwrap();
+        f.state
+            .compute
+            .ingest_sample(10.0, None, None, 20.0, 6.4, 32.0, &settings, 1, 2);
+
+        assert!(!release_next_compute_queued(&f.state).await);
+        assert_eq!(
+            f.get(&second).queue_reason.as_deref(),
+            Some("Paused for compute: Cooling after auto-pause (20s)")
+        );
+
+        f.state
+            .db
+            .patch_settings(PatchSettingsReq {
+                compute_caps_enabled: Some(false),
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(release_next_compute_queued(&f.state).await);
+        assert_eq!(f.get(&second).status, OrchTaskStatus::Running);
+        assert_eq!(f.get(&never_started).status, OrchTaskStatus::Queued);
+
+        f.state
+            .db
+            .patch_settings(PatchSettingsReq {
+                compute_caps_enabled: Some(true),
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(pause_running_task_for_compute_trigger(&f.state, &trigger).await);
+        wait_for_queued(&f, &second).await;
+
+        force_start_queued_task(&f.state, &second).await.unwrap();
+        assert_eq!(f.get(&second).status, OrchTaskStatus::Running);
+
+        assert!(pause_running_task_for_compute_trigger(&f.state, &trigger).await);
+        wait_for_queued(&f, &first).await;
+        assert_eq!(f.get(&second).status, OrchTaskStatus::Running);
+        f.stop_all().await;
+    }
+}

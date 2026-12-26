@@ -13,6 +13,7 @@ members = [
     "crates/roger-test",
     "crates/roger-views",
     "crates/roger-app",
+    "crates/roger-backend",
 ]
 
 [workspace.package]

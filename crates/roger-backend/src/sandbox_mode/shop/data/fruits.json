@@ -1,0 +1,10 @@
+[
+  { "id": "apple", "name": "Apple", "price": 45, "stock": 24, "description": "Crisp, shiny and only 256 pixels." },
+  { "id": "banana", "name": "Banana", "price": 30, "stock": 18, "description": "Comes pre-curved for your convenience." },
+  { "id": "cherry", "name": "Cherries", "price": 220, "stock": 10, "description": "A matching pair, never sold apart." },
+  { "id": "grapes", "name": "Grapes", "price": 195, "stock": 12, "description": "A whole bunch of tiny purple squares." },
+  { "id": "orange", "name": "Orange", "price": 55, "stock": 16, "description": "Round, as far as the grid allows." },
+  { "id": "strawberry", "name": "Strawberries", "price": 250, "stock": 4, "description": "Sweet summer punnet. They go quickly." },
+  { "id": "lemon", "name": "Lemon", "price": 35, "stock": 20, "description": "Sharp corners, sharper taste." },
+  { "id": "pear", "name": "Pear", "price": 50, "stock": 0, "description": "Still ripening. Check back soon." }
+]

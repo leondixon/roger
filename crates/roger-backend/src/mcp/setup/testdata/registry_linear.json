@@ -1,0 +1,265 @@
+{
+ "servers": [
+  {
+   "server": {
+    "name": "ai.collinearity/collinearity",
+    "description": "Analyze and optimize video ads and social content, then edit or generate new creatives.",
+    "title": "Collinearity",
+    "version": "1.2.0",
+    "remotes": [
+     {
+      "type": "streamable-http",
+      "url": "https://mcp.collinearity.ai/mcp"
+     }
+    ]
+   },
+   "_meta": {
+    "io.modelcontextprotocol.registry/official": {
+     "status": "active",
+     "isLatest": true
+    }
+   }
+  },
+  {
+   "server": {
+    "name": "app.linear/linear",
+    "description": "MCP server for Linear project management and issue tracking",
+    "version": "1.0.0",
+    "remotes": [
+     {
+      "type": "sse",
+      "url": "https://mcp.linear.app/sse"
+     },
+     {
+      "type": "streamable-http",
+      "url": "https://mcp.linear.app/mcp"
+     }
+    ]
+   },
+   "_meta": {
+    "io.modelcontextprotocol.registry/official": {
+     "status": "active",
+     "isLatest": false
+    }
+   }
+  },
+  {
+   "server": {
+    "name": "app.linear/linear",
+    "description": "MCP server for Linear project management and issue tracking",
+    "title": "Linear",
+    "version": "1.0.1",
+    "remotes": [
+     {
+      "type": "streamable-http",
+      "url": "https://mcp.linear.app/mcp"
+     }
+    ]
+   },
+   "_meta": {
+    "io.modelcontextprotocol.registry/official": {
+     "status": "active",
+     "isLatest": false
+    }
+   }
+  },
+  {
+   "server": {
+    "name": "app.linear/linear",
+    "description": "Find and manage issues, projects, and documents in your Linear workspace.",
+    "title": "Linear",
+    "version": "1.0.2",
+    "remotes": [
+     {
+      "type": "streamable-http",
+      "url": "https://mcp.linear.app/mcp"
+     },
+     {
+      "type": "streamable-http",
+      "url": "https://mcp.linear.app/mcp/readonly"
+     }
+    ]
+   },
+   "_meta": {
+    "io.modelcontextprotocol.registry/official": {
+     "status": "active",
+     "isLatest": true
+    }
+   }
+  },
+  {
+   "server": {
+    "name": "co.civai.nova/mcp-linear",
+    "description": "Issues, projects, cycles, and roadmaps via the official Linear hosted MCP server.",
+    "title": "Linear by Nova (CIVAI)",
+    "version": "1.0.0",
+    "remotes": [
+     {
+      "type": "streamable-http",
+      "url": "https://nova.civai.co/mcp/agents/mcp-linear"
+     }
+    ]
+   },
+   "_meta": {
+    "io.modelcontextprotocol.registry/official": {
+     "status": "active",
+     "isLatest": true
+    }
+   }
+  },
+  {
+   "server": {
+    "name": "com.linearbits/linearbits",
+    "description": "Access LinearBits learning progress, coding problems, study plans, canvases, ERP, and Jobs via MCP.",
+    "title": "LinearBits",
+    "version": "1.1.0",
+    "packages": [
+     {
+      "registryType": "npm",
+      "registryBaseUrl": "https://registry.npmjs.org",
+      "identifier": "@linearbits/mcp",
+      "version": "1.1.0",
+      "transport": {
+       "type": "stdio"
+      },
+      "environmentVariables": [
+       {
+        "description": "Optional scoped Personal Access Token (lb_pat_...). Leave empty to use automatic OAuth 2.1 browser sign-in.",
+        "isSecret": true,
+        "name": "LINEARBITS_MCP_TOKEN"
+       },
+       {
+        "description": "Optional override for self-hosted LinearBits instances (default: https://linearbits.com/api/mcp).",
+        "name": "LINEARBITS_MCP_URL"
+       }
+      ]
+     }
+    ],
+    "remotes": [
+     {
+      "type": "streamable-http",
+      "url": "https://linearbits.com/api/mcp",
+      "headers": [
+       {
+        "description": "Optional Personal Access Token (Bearer lb_pat_...). Omit to authenticate automatically via OAuth 2.1 + PKCE.",
+        "isSecret": true,
+        "name": "Authorization"
+       }
+      ]
+     }
+    ]
+   },
+   "_meta": {
+    "io.modelcontextprotocol.registry/official": {
+     "status": "active",
+     "isLatest": true
+    }
+   }
+  },
+  {
+   "server": {
+    "name": "io.github.AlterAIDev/linear-mcp",
+    "description": "Multi-user Linear MCP server with zero tokens on server, issue approvals, and audit via Alter.",
+    "title": "Alter Linear MCP Server",
+    "version": "0.1.0",
+    "packages": [
+     {
+      "registryType": "npm",
+      "identifier": "@alter-ai/linear-mcp",
+      "version": "0.1.0",
+      "transport": {
+       "type": "stdio"
+      },
+      "environmentVariables": [
+       {
+        "description": "Alter agent API key (the only secret the server holds; never a Linear token).",
+        "isRequired": true,
+        "format": "string",
+        "isSecret": true,
+        "name": "ALTER_AGENT_API_KEY"
+       },
+       {
+        "description": "Optional Linear account to use when more than one is delegated to the agent.",
+        "format": "string",
+        "name": "ALTER_ACCOUNT"
+       }
+      ]
+     }
+    ]
+   },
+   "_meta": {
+    "io.modelcontextprotocol.registry/official": {
+     "status": "active",
+     "isLatest": true
+    }
+   }
+  },
+  {
+   "server": {
+    "name": "io.github.BiteFoundry/linear",
+    "description": "Linear MCP server, CLI, local HTTP API, and TUI in Rust with offline SQLite FTS5 & Kanban board.",
+    "title": "Linear (TUI, CLI & MCP)",
+    "version": "0.6.7",
+    "packages": [
+     {
+      "registryType": "oci",
+      "identifier": "ghcr.io/bitefoundry/linear:0.6.7",
+      "transport": {
+       "type": "stdio"
+      },
+      "environmentVariables": [
+       {
+        "description": "Linear Personal API key (lin_api_...).",
+        "isSecret": true,
+        "name": "LINEAR_API_KEY"
+       }
+      ]
+     }
+    ]
+   },
+   "_meta": {
+    "io.modelcontextprotocol.registry/official": {
+     "status": "active",
+     "isLatest": true
+    }
+   }
+  },
+  {
+   "server": {
+    "name": "io.github.pipeworx-io/linear",
+    "description": "Unofficial Linear MCP \u2014 wraps the Linear GraphQL API (OAuth)",
+    "title": "Linear (Unofficial)",
+    "version": "0.2.2",
+    "packages": [
+     {
+      "registryType": "npm",
+      "identifier": "@pipeworx/mcp-linear",
+      "version": "0.2.2",
+      "transport": {
+       "type": "stdio"
+      },
+      "environmentVariables": [
+       {
+        "description": "Optional Pipeworx API key. Without it calls are anonymous and capped daily; a free key raises the cap.",
+        "isSecret": true,
+        "name": "PIPEWORX_API_KEY"
+       }
+      ]
+     }
+    ],
+    "remotes": [
+     {
+      "type": "streamable-http",
+      "url": "https://gateway.pipeworx.io/linear/mcp"
+     }
+    ]
+   },
+   "_meta": {
+    "io.modelcontextprotocol.registry/official": {
+     "status": "active",
+     "isLatest": true
+    }
+   }
+  }
+ ]
+}
