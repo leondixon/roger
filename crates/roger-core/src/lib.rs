@@ -23,7 +23,7 @@ pub use native::{
     PickedFile, QuickEntryStatus,
 };
 pub use orbit::{
-    compute_orbit_scene, compute_orbit_stage, default_demo_bots, lap_point_for, OrbitBotGeom,
+    compute_orbit_scene, compute_orbit_stage, lap_point_for, OrbitBotGeom,
     OrbitBotInput, OrbitPlanetGeom, OrbitPose, OrbitSceneGeom, OrbitSceneParams, OrbitSign,
     OrbitStageGeom, BOT_PIXEL, FIRST_ANGLE, INNER_RING, ORBIT_EDGE, ORBIT_TILT, PLANET_NAMES,
     PLANET_PIXEL, PLANET_RADII, PLANET_RINGED, PLANET_TOP_GEAR, ROGER_PIXEL,

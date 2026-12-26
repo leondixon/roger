@@ -434,11 +434,10 @@ fn build_orbit_toolbar(ctx: &RenderCtx<'_>) -> Element {
     let tokens = ctx.tokens;
     let active_workers = ctx.state.active_worker_count();
     let is_quiet_light = is_quiet_light_orbit(ctx);
-    let repo_count = orbit_planet_count(ctx.state);
-    let repos_label = if repo_count == 1 {
-        "Indexed · 1 repo".to_string()
-    } else {
-        format!("Indexed · {repo_count} repos")
+    let repos_label = match ctx.state.projects.len() {
+        0 => "No repos".to_string(),
+        1 => "Indexed · 1 repo".to_string(),
+        count => format!("Indexed · {count} repos"),
     };
 
     let pill_bg = if is_quiet_light {
@@ -942,7 +941,6 @@ fn build_orbit_interactive_layer(
         stage_bounds,
         ctx.time_sec,
         params,
-        ctx.state.active_worker_count(),
     );
 
     let light_canvas = ctx.state.canvas_style == CanvasStyle::Orbit25Light
