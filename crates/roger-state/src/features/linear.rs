@@ -45,6 +45,7 @@ pub struct LinearState {
     pub issues: HashMap<String, LinearIssue>,
     pub statuses: StatusRefCache,
     watched: Vec<String>,
+    pub(crate) shown: std::collections::BTreeSet<String>,
     pub wave: WaveCard,
     pub last_batch: Option<TicketBatchSpawnResponse>,
 }
@@ -525,6 +526,7 @@ impl AppState {
 
     pub(crate) fn poll_linear(&mut self) {
         self.poll_mention_search();
+        self.watch_shown_references();
         let now = self.now_ms;
         let statuses = &mut self.features.linear.statuses;
         statuses.poll(now);
