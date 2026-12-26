@@ -108,6 +108,8 @@ pub struct PatchStandaloneChatBody {
     pub project_id: Option<Option<String>>,
     #[serde(default, deserialize_with = "deserialize_optional_nullable")]
     pub model_override: Option<Option<String>>,
+    #[serde(default)]
+    pub status: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -479,8 +481,19 @@ pub(super) async fn api_patch_side_chat(
         Ok(c) => c,
         Err((status, msg)) => return err_resp(status, msg),
     };
+    if let Some(ref next_status) = body.status {
+        if !matches!(next_status.as_str(), "open" | "archived" | "discarded") {
+            return err_resp(
+                StatusCode::BAD_REQUEST,
+                format!(
+                    "Invalid status '{next_status}': expected 'open', 'archived', or 'discarded'"
+                ),
+            );
+        }
+    }
     let prev_project = existing.project_id.clone();
     let prev_model = existing.model_override.clone();
+    let prev_status = existing.status.clone();
 
     let project_patch = body.project_id.as_ref().map(|p| p.as_deref());
     let model_patch = body.model_override.as_ref().map(|m| m.as_deref());
@@ -497,14 +510,29 @@ pub(super) async fn api_patch_side_chat(
         Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
     };
 
+    if let Some(ref next_status) = body.status {
+        if next_status != &prev_status {
+            if let Err(e) = store::set_standalone_chat_status(&state.db, &existing.id, next_status) {
+                return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e);
+            }
+            if next_status != "open" {
+                if let Some((_, cancel_tx)) = ACTIVE_STREAMS.lock().await.remove(&chat_id) {
+                    let _ = cancel_tx.send(());
+                }
+                let session_id = standalone_chat_session_id(&chat_id);
+                let _ = state.acp_manager.evict_chat_sessions(&session_id).await;
+            }
+        }
+    }
+
     if updated.project_id != prev_project || updated.model_override != prev_model {
         let session_id = standalone_chat_session_id(&chat_id);
         let _ = state.acp_manager.evict_chat_sessions(&session_id).await;
     }
 
-    let updated = match hydrate_messages(&state.db, updated) {
+    let updated = match load_chat(&state.db, &existing.id) {
         Ok(c) => c,
-        Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+        Err((status, msg)) => return err_resp(status, msg),
     };
     state.orchestrator.publish_event(
         &state,
@@ -967,6 +995,72 @@ mod tests {
             .unwrap();
         assert_eq!(cleared["side_chat"]["title"], "Status check");
         assert!(cleared["side_chat"]["model_override"].is_null());
+
+        let exact_model: Value = client
+            .patch(format!("{base}/api/orchestrator/side-chats/{chat_id}"))
+            .json(&json!({
+                "model_override": "claude::sonnet-high"
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(exact_model["side_chat"]["model_override"], "claude::sonnet-high");
+
+        let archived: Value = client
+            .patch(format!("{base}/api/orchestrator/side-chats/{chat_id}"))
+            .json(&json!({
+                "status": "archived"
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(archived["side_chat"]["status"], "archived");
+
+        let archived_list: Value = client
+            .get(format!("{base}/api/orchestrator/side-chats"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(archived_list["side_chats"].as_array().unwrap().len(), 1);
+        assert_eq!(archived_list["side_chats"][0]["status"], "archived");
+
+        let stream_archived = client
+            .post(format!("{base}/api/orchestrator/side-chats/{chat_id}/stream"))
+            .json(&json!({ "content": "Should fail while archived" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(stream_archived.status(), StatusCode::CONFLICT);
+
+        let bad_status = client
+            .patch(format!("{base}/api/orchestrator/side-chats/{chat_id}"))
+            .json(&json!({ "status": "bogus" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad_status.status(), StatusCode::BAD_REQUEST);
+
+        let restored: Value = client
+            .patch(format!("{base}/api/orchestrator/side-chats/{chat_id}"))
+            .json(&json!({
+                "status": "open"
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(restored["side_chat"]["status"], "open");
 
         let discarded: Value = client
             .post(format!("{base}/api/orchestrator/side-chats/{chat_id}/discard"))
