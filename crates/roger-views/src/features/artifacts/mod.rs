@@ -107,14 +107,16 @@ pub fn rail(ctx: &RenderCtx<'_>, task: &OrchTask) -> Option<Element> {
             IconKind::ChevronLeft,
             ArtifactsAction::SetRail(false).into(),
         ));
-    let mut list = virtual_list(
-        ctx.ui,
-        RAIL_LIST,
-        groups.len(),
-        56.0,
-        tokens,
-        |index| rail_item(ctx, &groups[index], index, selected),
-    );
+    let mut list = virtual_list(ctx.ui, RAIL_LIST, groups.len(), 68.0, tokens, |index| {
+        Element::column(Role::Region)
+            .with_style(
+                LayoutStyle::column()
+                    .w_full()
+                    .shrink(0.0)
+                    .padding(Edges::new(0.0, 0.0, 4.0, 0.0)),
+            )
+            .child(rail_item(ctx, &groups[index], index, selected))
+    });
     list.style.flex_grow = 1.0;
     list.style.padding = Edges::all(6.0);
     Some(
@@ -281,7 +283,7 @@ fn by_kind(ctx: &RenderCtx<'_>, task: &OrchTask, artifact: &OrchArtifact) -> Ele
     } else if artifact.kind == "url" {
         media::link(ctx, task, artifact)
     } else if is_design_kind(&artifact.kind) {
-        design::build(ctx, task, artifact)
+        design::build(ctx, artifact)
     } else if is_shell_script_artifact(artifact, ctx.state.artifact_text(&artifact.id)) {
         script::build(ctx, task, artifact)
     } else {

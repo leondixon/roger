@@ -14,7 +14,7 @@ mod setup;
 mod shell;
 mod slack;
 
-pub use artifacts::ArtifactsAction;
+pub use artifacts::{ArtifactsAction, DesignViewport, SandboxStep};
 pub use canvas::CanvasAction;
 pub use cards::{ApprovalField, CardsAction, PermissionTier};
 pub use chats::ChatsAction;
