@@ -3,13 +3,49 @@
 use roger_core::*;
 use roger_gpu::OffscreenRenderer;
 use roger_kit::rich::{MarkdownView, MdEvent, MdViewState};
+use roger_kit::terminal::{CellSize, Terminal};
 use roger_layout::{compute_frame, Element, LayoutStyle};
 use roger_text::md::{IssueLinks, MdOptions};
+use roger_text::select::{SelectionMap, TextSelection};
 use roger_text::FontEngine;
 use roger_views::resolve_embedded_tokens;
 use std::path::PathBuf;
 
 const SCALE: f32 = 2.0;
+
+fn select(paint: &mut PaintList, engine: &FontEngine, color: Color) {
+    let map = SelectionMap::new(paint, engine, "doc");
+    let (from, to) = (Point::new(120.0, 66.0), Point::new(150.0, 690.0));
+    let selection = TextSelection {
+        anchor: map.hit(from).expect("text"),
+        focus: map.hit(to).expect("text"),
+    };
+    println!("{}", map.markdown(&selection));
+    map.highlight(&selection, color).insert_into(paint);
+}
+
+fn terminal(tokens: &ResolvedTokens, engine: &FontEngine, vim: bool) -> Element {
+    let mut term = Terminal::new(CellSize::measure(engine, 12.5), tokens.theme);
+    if vim {
+        const SESSION: &[u8] = include_bytes!("../../roger-kit/tests/fixtures/vim-session.bin");
+        let quit = SESSION.windows(5).position(|w| w == b":qa!\r").expect("quit command");
+        term.feed(&SESSION[..quit]);
+        return term.view(true);
+    }
+    term.feed("\x1b[1mbold\x1b[m \x1b[2mdim\x1b[m \x1b[3mitalic\x1b[m \x1b[4munderline\x1b[m \x1b[9mstruck\x1b[m \x1b[7minverse\x1b[m café 日本語 🎉 e\u{301}\r\n".as_bytes());
+    for i in 0..16 {
+        term.feed(format!("\x1b[48;5;{i}m  \x1b[m\x1b[38;5;{i}m{i:3}\x1b[m").as_bytes());
+    }
+    term.feed(b"\r\n");
+    for i in 0..72 {
+        term.feed(format!("\x1b[48;2;{};{};180m \x1b[m", i * 3, 255 - i * 3).as_bytes());
+    }
+    term.feed("\r\n┌──────┬───┐ ╔══════╦═══╗ ╭──────╮ ┏━━━┳━━┓ ╒═╤═╕ ╓─╥─╖\r\n│ box  │ a │ ║ dbl  ║ b ║ │ arc  │ ┃ h ┃  ┃ ╞═╪═╡ ╟─╫─╢\r\n├──────┼───┤ ╠══════╬═══╣ ├──────┤ ┣━━━╋━━┫ │ │ │ ║ ║ ║\r\n└──────┴───┘ ╚══════╩═══╝ ╰──────╯ ┗━━━┻━━┛ ╘═╧═╛ ╙─╨─╜\r\n▁▂▃▄▅▆▇█ ▏▎▍▌▋▊▉█ ░░▒▒▓▓██ ▖▗▘▙▚▛▜▝▞▟\r\n$ select this word".as_bytes());
+    let row = 8.0 + 8.5 * CellSize::measure(engine, 12.5).height;
+    term.pointer_down(Point::new(30.0, row), 1, Modifiers::default());
+    term.pointer_drag(Point::new(110.0, row), Modifiers::default());
+    term.view(tokens.theme == ThemeMode::Dark)
+}
 
 struct Shot {
     out: PathBuf,
@@ -30,7 +66,10 @@ impl Shot {
                         .gap(16.0),
                 )
                 .child(view(&tokens));
-            let frame = compute_frame(&root, size, &self.engine);
+            let mut frame = compute_frame(&root, size, &self.engine);
+            if name == "selection" {
+                select(&mut frame.paint_list, &self.engine, tokens.accent_color.with_alpha(0.35));
+            }
             let file = self.out.join(format!("{name}-{}.png", theme.label().to_lowercase()));
             self.gpu
                 .load_images(&frame.paint_list, &self.engine, size)
@@ -336,4 +375,8 @@ fn main() {
     shot.save("markdown", Size::new(720.0, 800.0), |t| markdown(t, DOCUMENT));
     shot.save("blocks", Size::new(720.0, 850.0), |t| markdown(t, BLOCKS));
     shot.save("diff", Size::new(620.0, 280.0), |t| roger_kit::diff_view(DIFF, t));
+    shot.save("selection", Size::new(720.0, 800.0), |t| markdown(t, DOCUMENT));
+    let engine = FontEngine::new();
+    shot.save("vim", Size::new(690.0, 470.0), |t| terminal(t, &engine, true));
+    shot.save("terminal", Size::new(690.0, 240.0), |t| terminal(t, &engine, false));
 }

@@ -4,6 +4,7 @@ pub mod primitives;
 pub mod rich;
 pub mod surfaces;
 pub mod table;
+pub mod terminal;
 
 pub use code::diff_view;
 pub use controls::{
