@@ -164,19 +164,27 @@ fn build_header_bar(
     hovered_test_id: Option<&str>,
     focused_test_id: Option<&str>,
 ) -> Element {
+    let is_demo = state.connection.is_demo();
     let raw_title = task
         .map(|t| t.title.as_str())
         .filter(|s| !s.is_empty())
-        .unwrap_or("Describe each fruit sprite for screen readers");
+        .unwrap_or(if is_demo {
+            "Describe each fruit sprite for screen readers"
+        } else {
+            "Thread"
+        });
     let display_title = truncate_chars(raw_title, 34);
 
     let ticket_key = task
         .map(task_ticket_key)
-        .unwrap_or_else(|| "PFS-5".to_string());
+        .unwrap_or_else(|| if is_demo { "PFS-5" } else { "ROGER" }.to_string());
 
     let artifact_count = task
-        .map(|t| state.artifacts_for_task(&t.id).len().max(1))
-        .unwrap_or(1);
+        .map(|t| {
+            let count = state.artifacts_for_task(&t.id).len();
+            if is_demo { count.max(1) } else { count }
+        })
+        .unwrap_or(if is_demo { 1 } else { 0 });
 
     let switcher_hovered = hovered_test_id == Some("inspector-thread-switcher");
     let switcher_focused = focused_test_id == Some("inspector-thread-switcher");
@@ -521,23 +529,33 @@ fn build_header_bar(
                 .child(save_btn);
         }
         InspectorTab::Diff | InspectorTab::Impact => {
-            let branch = task
-                .and_then(|t| t.branch.as_deref())
+            let live_diff = task
+                .and_then(|t| state.task_diffs.get(&t.id))
+                .filter(|d| d.available);
+            let branch = live_diff
+                .and_then(|d| d.branch.as_deref())
                 .filter(|b| !b.is_empty())
-                .unwrap_or("roger/discount-codes");
+                .or_else(|| task.and_then(|t| t.branch.as_deref()).filter(|b| !b.is_empty()))
+                .unwrap_or(if is_demo {
+                    "roger/discount-codes"
+                } else {
+                    "main"
+                });
             let short_branch = truncate_chars(branch, 18);
-            let file_count = if task.is_some_and(|t| t.id == "otask_fruit_1") {
+            let file_count = if let Some(diff) = live_diff {
+                diff.files.len()
+            } else if is_demo && task.is_some_and(|t| t.id == "otask_fruit_1") {
                 2usize
             } else {
                 task.map(|t| {
-                    state
+                    let count = state
                         .artifacts_for_task(&t.id)
                         .into_iter()
                         .filter(|a| a.kind == "diff")
-                        .count()
-                        .max(1)
+                        .count();
+                    if is_demo { count.max(1) } else { count }
                 })
-                .unwrap_or(1)
+                .unwrap_or(if is_demo { 1 } else { 0 })
             };
             let files_label = if file_count == 1 {
                 "1 file changed".to_string()
@@ -777,8 +795,9 @@ fn build_relations_bar(
     hovered_test_id: Option<&str>,
 ) -> Option<Element> {
     let task = task?;
+    let is_demo = state.connection.is_demo();
     let (relation_prefix, target_task_id, target_key, target_status, status_color) =
-        if task.id == "otask_fruit_1" {
+        if is_demo && task.id == "otask_fruit_1" {
             (
                 "Blocks",
                 "otask_fruit_2".to_string(),
@@ -786,7 +805,7 @@ fn build_relations_bar(
                 "In review".to_string(),
                 tokens.merged,
             )
-        } else if task.id == "otask_fruit_2" {
+        } else if is_demo && task.id == "otask_fruit_2" {
             (
                 "Blocked by",
                 "otask_fruit_1".to_string(),
@@ -794,18 +813,39 @@ fn build_relations_bar(
                 "In review".to_string(),
                 tokens.merged,
             )
-        } else {
-            let blocker = task.blocked_by.first()?;
+        } else if let Some(blocker) = task.blocked_by.first() {
             let target = state.task_by_id(&blocker.task_id);
             let key = target
                 .map(task_ticket_key)
-                .unwrap_or_else(|| blocker.task_id.clone());
+                .unwrap_or_else(|| {
+                    if !blocker.title.is_empty() {
+                        blocker.title.clone()
+                    } else {
+                        blocker.task_id.clone()
+                    }
+                });
             let (st_label, st_tone) = target
                 .map(task_badge_for)
                 .unwrap_or(("Blocked", Tone::Warning));
             (
                 "Blocked by",
                 blocker.task_id.clone(),
+                key,
+                st_label.to_string(),
+                st_tone.dot_color(tokens),
+            )
+        } else {
+            let parent_id = task.parent_task_id.as_deref().filter(|s| !s.is_empty())?;
+            let target = state.task_by_id(parent_id);
+            let key = target
+                .map(task_ticket_key)
+                .unwrap_or_else(|| parent_id.to_string());
+            let (st_label, st_tone) = target
+                .map(task_badge_for)
+                .unwrap_or(("Parent", Tone::Accent));
+            (
+                "Subthread of",
+                parent_id.to_string(),
                 key,
                 st_label.to_string(),
                 st_tone.dot_color(tokens),
@@ -2015,10 +2055,15 @@ fn build_activity_tab(
     hovered_test_id: Option<&str>,
     focused_test_id: Option<&str>,
 ) -> Element {
+    let is_demo = state.connection.is_demo();
     let raw_summary = task
         .map(|t| t.latest_summary.trim())
         .filter(|s| !s.is_empty())
-        .unwrap_or("Reading through how the sprites are drawn.");
+        .unwrap_or(if is_demo {
+            "Reading through how the sprites are drawn."
+        } else {
+            "No activity summary yet."
+        });
     let summary_text = normalize_summary_text(raw_summary);
 
     let headline_text = task
@@ -2036,12 +2081,20 @@ fn build_activity_tab(
                 .or(t.current_activity.as_deref())
         })
         .filter(|s| !s.is_empty())
-        .unwrap_or("Checking the sprite markup");
+        .unwrap_or(if is_demo {
+            "Checking the sprite markup"
+        } else {
+            "Working…"
+        });
 
     let goal_text = task
         .map(|t| t.goal.trim())
         .filter(|s| !s.is_empty())
-        .unwrap_or("Make sure every sprite has a sensible text alternative.");
+        .unwrap_or(if is_demo {
+            "Make sure every sprite has a sensible text alternative."
+        } else {
+            "No goal specified."
+        });
 
     let detail_text = if summary_text == headline_text {
         task.and_then(|t| t.block_note.as_deref())
@@ -2281,7 +2334,11 @@ fn build_activity_tab(
                 .with_style(LayoutStyle::default().grow(1.0).min_w(0.0)),
         );
 
-    let dialogue_count = 2 + task_notes.len();
+    let live_messages = task
+        .and_then(|t| state.task_messages.get(&t.id))
+        .filter(|msgs| !msgs.is_empty());
+
+    let dialogue_count = live_messages.map_or(2, Vec::len) + task_notes.len();
     let dialogue_label = format!("Show full dialogue ({dialogue_count})");
 
     let toggle_hovered = hovered_test_id == Some("inspector-dialogue-toggle");
@@ -2391,31 +2448,6 @@ fn build_activity_tab(
     inner = inner.child(dialogue_row);
 
     if state.inspector_dialogue_expanded {
-        let user_turn = Element::column(Role::Region)
-            .with_style(LayoutStyle::column().w_full().gap(4.0))
-            .child(label(
-                "USER",
-                10.0,
-                FontWeight::SemiBold,
-                tokens.text_muted,
-            ))
-            .child(paragraph(goal_text, 12.0, tokens.text_primary, 1.45));
-
-        let assistant_turn = Element::column(Role::Region)
-            .with_style(LayoutStyle::column().w_full().gap(4.0))
-            .child(label(
-                "ROGER",
-                10.0,
-                FontWeight::SemiBold,
-                tokens.accent_text,
-            ))
-            .child(paragraph(
-                format!("{detail_text} {live_text}."),
-                12.0,
-                tokens.text_primary,
-                1.45,
-            ));
-
         let mut dialogue_card = Element::column(Role::Region)
             .with_test_id("inspector-dialogue-card")
             .with_label("Full dialogue")
@@ -2427,10 +2459,71 @@ fn build_activity_tab(
             )
             .with_background(tokens.bg_surface)
             .with_border(Border::new(1.0, tokens.border_subtle))
-            .with_radius(10.0)
-            .child(user_turn)
-            .child(divider(tokens))
-            .child(assistant_turn);
+            .with_radius(10.0);
+
+        if let Some(msgs) = live_messages {
+            for (idx, msg) in msgs.iter().enumerate() {
+                if idx > 0 {
+                    dialogue_card = dialogue_card.child(divider(tokens));
+                }
+                let role_upper = if msg.role.trim().is_empty() {
+                    "AGENT".to_string()
+                } else {
+                    msg.role.trim().to_ascii_uppercase()
+                };
+                let is_assistant = matches!(
+                    msg.role.to_ascii_lowercase().as_str(),
+                    "assistant" | "roger" | "agent"
+                );
+                let role_color = if is_assistant {
+                    tokens.accent_text
+                } else {
+                    tokens.text_muted
+                };
+                let content_text = if msg.content.trim().is_empty() {
+                    "(empty message)"
+                } else {
+                    msg.content.as_str()
+                };
+                dialogue_card = dialogue_card.child(
+                    Element::column(Role::Region)
+                        .with_test_id(format!("inspector-dialogue-msg-{idx}"))
+                        .with_style(LayoutStyle::column().w_full().gap(4.0))
+                        .child(label(role_upper, 10.0, FontWeight::SemiBold, role_color))
+                        .child(paragraph(content_text, 12.0, tokens.text_primary, 1.45)),
+                );
+            }
+        } else {
+            let user_turn = Element::column(Role::Region)
+                .with_style(LayoutStyle::column().w_full().gap(4.0))
+                .child(label(
+                    "USER",
+                    10.0,
+                    FontWeight::SemiBold,
+                    tokens.text_muted,
+                ))
+                .child(paragraph(goal_text, 12.0, tokens.text_primary, 1.45));
+
+            let assistant_turn = Element::column(Role::Region)
+                .with_style(LayoutStyle::column().w_full().gap(4.0))
+                .child(label(
+                    "ROGER",
+                    10.0,
+                    FontWeight::SemiBold,
+                    tokens.accent_text,
+                ))
+                .child(paragraph(
+                    format!("{detail_text} {live_text}."),
+                    12.0,
+                    tokens.text_primary,
+                    1.45,
+                ));
+
+            dialogue_card = dialogue_card
+                .child(user_turn)
+                .child(divider(tokens))
+                .child(assistant_turn);
+        }
 
         for note in &task_notes {
             dialogue_card = dialogue_card.child(divider(tokens)).child(
@@ -2452,6 +2545,21 @@ fn build_activity_tab(
     inner
 }
 
+fn extract_file_diff_chunk<'a>(raw_diff: &'a str, file_path: &str) -> &'a str {
+    let mut sections = raw_diff.split("diff --git ");
+    let _preamble = sections.next();
+    for section in sections {
+        let header_line = section.lines().next().unwrap_or("");
+        if header_line.contains(file_path) {
+            return section
+                .find("\n@@")
+                .map(|idx| &section[idx + 1..])
+                .unwrap_or(section);
+        }
+    }
+    raw_diff
+}
+
 fn build_diff_tab(
     state: &AppState,
     task: Option<&OrchTask>,
@@ -2459,7 +2567,114 @@ fn build_diff_tab(
     hovered_test_id: Option<&str>,
     focused_test_id: Option<&str>,
 ) -> Element {
-    let is_fruit_1 = task.is_some_and(|t| t.id == "otask_fruit_1");
+    let is_demo = state.connection.is_demo();
+
+    if let Some(diff) = task.and_then(|t| state.task_diffs.get(&t.id)) {
+        if diff.available {
+            if !diff.files.is_empty() {
+                let mut col = Element::column(Role::Region)
+                    .with_style(LayoutStyle::column().w_full().max_w(1220.0).gap(10.0));
+                for (idx, file) in diff.files.iter().take(24).enumerate() {
+                    let (dir_name, file_name) = split_file_path(&file.path);
+                    let chunk = extract_file_diff_chunk(&diff.raw_diff, &file.path);
+                    col = col.child(build_diff_file_card(
+                        idx,
+                        file_name,
+                        dir_name,
+                        file.additions as u64,
+                        file.deletions as u64,
+                        chunk,
+                        state,
+                        tokens,
+                        hovered_test_id,
+                        focused_test_id,
+                    ));
+                }
+                return col;
+            }
+            if !diff.raw_diff.trim().is_empty() {
+                let card = build_diff_file_card(
+                    0,
+                    "changes.diff",
+                    ".",
+                    0,
+                    0,
+                    &diff.raw_diff,
+                    state,
+                    tokens,
+                    hovered_test_id,
+                    focused_test_id,
+                );
+                return Element::column(Role::Region)
+                    .with_style(LayoutStyle::column().w_full().max_w(1220.0).gap(12.0))
+                    .child(card);
+            }
+            return Element::column(Role::Region)
+                .with_test_id("inspector-diff-empty")
+                .with_label("No diff changes")
+                .with_style(
+                    LayoutStyle::column()
+                        .w_full()
+                        .max_w(760.0)
+                        .padding(Edges::all(24.0))
+                        .gap(8.0)
+                        .align(Align::Center),
+                )
+                .with_background(tokens.bg_surface)
+                .with_border(Border::new(1.0, tokens.border_subtle))
+                .with_radius(10.0)
+                .child(Element::icon(IconKind::GitCompare, tokens.text_muted, 18.0))
+                .child(label(
+                    "No diff changes for this thread",
+                    13.0,
+                    FontWeight::SemiBold,
+                    tokens.text_strong,
+                ))
+                .child(paragraph(
+                    if diff.summary.is_empty() {
+                        "Working tree matches the base branch."
+                    } else {
+                        diff.summary.as_str()
+                    },
+                    12.0,
+                    tokens.text_muted,
+                    1.4,
+                ));
+        } else if !is_demo {
+            return Element::column(Role::Region)
+                .with_test_id("inspector-diff-empty")
+                .with_label("No diff available")
+                .with_style(
+                    LayoutStyle::column()
+                        .w_full()
+                        .max_w(760.0)
+                        .padding(Edges::all(24.0))
+                        .gap(8.0)
+                        .align(Align::Center),
+                )
+                .with_background(tokens.bg_surface)
+                .with_border(Border::new(1.0, tokens.border_subtle))
+                .with_radius(10.0)
+                .child(Element::icon(IconKind::GitCompare, tokens.text_muted, 18.0))
+                .child(label(
+                    "No diff available for this thread",
+                    13.0,
+                    FontWeight::SemiBold,
+                    tokens.text_strong,
+                ))
+                .child(paragraph(
+                    diff.error
+                        .as_deref()
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("This thread has no git worktree diff yet."),
+                    12.0,
+                    tokens.text_muted,
+                    1.4,
+                ));
+        }
+    }
+
+    let is_fruit_1 = is_demo && task.is_some_and(|t| t.id == "otask_fruit_1");
 
     if is_fruit_1 {
         let cart_card = build_diff_file_card(
@@ -2498,6 +2713,32 @@ fn build_diff_tab(
             .into_iter()
             .find(|a| a.kind == "diff" && a.content.as_deref().is_some_and(|c| !c.trim().is_empty()))
     });
+
+    if !is_demo && diff_artifact.is_none() {
+        let expecting_diff =
+            task.is_some_and(|t| t.branch.is_some() || t.worktree_path.is_some() || t.changed_code);
+        let msg = if expecting_diff {
+            "Loading git diff from roger-backend…"
+        } else {
+            "No diff available for this thread"
+        };
+        return Element::column(Role::Region)
+            .with_test_id("inspector-diff-empty")
+            .with_label(msg)
+            .with_style(
+                LayoutStyle::column()
+                    .w_full()
+                    .max_w(760.0)
+                    .padding(Edges::all(24.0))
+                    .gap(8.0)
+                    .align(Align::Center),
+            )
+            .with_background(tokens.bg_surface)
+            .with_border(Border::new(1.0, tokens.border_subtle))
+            .with_radius(10.0)
+            .child(Element::icon(IconKind::GitCompare, tokens.text_muted, 18.0))
+            .child(label(msg, 13.0, FontWeight::SemiBold, tokens.text_strong));
+    }
 
     let (file_name, dir_name, insertions, deletions, diff_text) = if let Some(art) = diff_artifact {
         let path = art.path.as_deref().unwrap_or("src/cart.js");
@@ -3725,10 +3966,19 @@ fn build_impact_tab(
     hovered_test_id: Option<&str>,
     focused_test_id: Option<&str>,
 ) -> Element {
-    let branch_name = task
-        .and_then(|t| t.branch.as_deref())
+    let is_demo = state.connection.is_demo();
+    let live_diff = task
+        .and_then(|t| state.task_diffs.get(&t.id))
+        .filter(|d| d.available);
+    let branch_name = live_diff
+        .and_then(|d| d.branch.as_deref())
         .filter(|b| !b.is_empty())
-        .unwrap_or("roger/discount-codes-126e37");
+        .or_else(|| task.and_then(|t| t.branch.as_deref()).filter(|b| !b.is_empty()))
+        .unwrap_or(if is_demo {
+            "roger/discount-codes-126e37"
+        } else {
+            "main"
+        });
     let zoom = state.impact_zoom_pct;
     let zoom_scale = (f32::from(zoom) / 105.0).clamp(0.65, 1.45);
     let is_light = state.theme == ThemeMode::Light || tokens.theme == ThemeMode::Light;
@@ -3824,6 +4074,259 @@ fn build_impact_tab(
             FontWeight::Medium,
             tokens.text_primary,
         ));
+
+    if !is_demo {
+        let repo_index =
+            state.repo_index_for_project(task.and_then(|t| t.project_id.as_deref()));
+        let total_add: usize = live_diff
+            .map(|d| d.files.iter().map(|f| f.additions).sum())
+            .unwrap_or(0);
+        let total_del: usize = live_diff
+            .map(|d| d.files.iter().map(|f| f.deletions).sum())
+            .unwrap_or(0);
+        let diff_file_count = live_diff.map_or(0, |d| d.files.len());
+
+        let Some(repo_idx) = repo_index.filter(|r| !r.domains.is_empty()) else {
+            let empty_banner = Element::row(Role::Region)
+                .with_test_id("inspector-impact-card")
+                .with_label("Change Impact")
+                .with_style(
+                    LayoutStyle::row()
+                        .w_full()
+                        .h(44.0)
+                        .px(12.0)
+                        .gap(9.0)
+                        .align(Align::Center)
+                        .shrink(0.0),
+                )
+                .with_background(tokens.bg_surface.with_alpha(0.75))
+                .with_border(Border::new(1.0, tokens.border_subtle))
+                .with_radius(8.0)
+                .child(impact_pill)
+                .child(Element::icon(IconKind::GitBranch, tokens.text_muted, 12.0))
+                .child(Element::text(
+                    branch_name,
+                    TextStyle {
+                        font: FontKind::Mono,
+                        size: 11.5,
+                        weight: FontWeight::Medium,
+                        line_height: 1.3,
+                        color: tokens.text_strong,
+                        align: TextAlign::Left,
+                        wrap: false,
+                    },
+                ))
+                .child(label(
+                    "Repository not indexed yet",
+                    11.5,
+                    FontWeight::Regular,
+                    tokens.text_muted,
+                ))
+                .child(spacer())
+                .child(open_diff_btn);
+
+            let empty_body = Element::column(Role::Region)
+                .with_test_id("inspector-impact-empty")
+                .with_label("Repository not indexed yet")
+                .with_style(
+                    LayoutStyle::column()
+                        .w_full()
+                        .max_w(520.0)
+                        .padding(Edges::all(24.0))
+                        .gap(8.0)
+                        .align(Align::Center),
+                )
+                .with_background(tokens.bg_surface)
+                .with_border(Border::new(1.0, tokens.border_subtle))
+                .with_radius(10.0)
+                .child(Element::icon(IconKind::Share, tokens.text_muted, 18.0))
+                .child(label(
+                    "Repository not indexed yet",
+                    13.5,
+                    FontWeight::SemiBold,
+                    tokens.text_strong,
+                ))
+                .child(paragraph(
+                    "Index this repository in Roger to visualize codebase domains and change impact.",
+                    12.0,
+                    tokens.text_muted,
+                    1.4,
+                ));
+
+            let empty_canvas = Element::column(Role::Region)
+                .with_style(
+                    LayoutStyle::column()
+                        .grow(1.0)
+                        .min_h(0.0)
+                        .w_full()
+                        .align(Align::Center)
+                        .justify(Justify::Center),
+                )
+                .child(empty_body);
+
+            return Element::column(Role::Region)
+                .with_style(
+                    LayoutStyle::column()
+                        .grow(1.0)
+                        .min_h(0.0)
+                        .w_full()
+                        .gap(10.0),
+                )
+                .child(empty_banner)
+                .child(empty_canvas);
+        };
+
+        let domains = &repo_idx.domains;
+        let visible_domains = domains.len().min(8);
+        let mut live_banner = Element::row(Role::Region)
+            .with_test_id("inspector-impact-card")
+            .with_label("Change Impact")
+            .with_style(
+                LayoutStyle::row()
+                    .w_full()
+                    .h(44.0)
+                    .px(12.0)
+                    .gap(9.0)
+                    .align(Align::Center)
+                    .shrink(0.0),
+            )
+            .with_background(tokens.bg_surface.with_alpha(0.75))
+            .with_border(Border::new(1.0, tokens.spark.with_alpha(0.42)))
+            .with_radius(8.0)
+            .child(impact_pill)
+            .child(Element::icon(IconKind::GitBranch, tokens.text_muted, 12.0))
+            .child(Element::text(
+                branch_name,
+                TextStyle {
+                    font: FontKind::Mono,
+                    size: 11.5,
+                    weight: FontWeight::Medium,
+                    line_height: 1.3,
+                    color: tokens.text_strong,
+                    align: TextAlign::Left,
+                    wrap: false,
+                },
+            ))
+            .child(label(
+                format!(
+                    "{} domains · {} files",
+                    domains.len(),
+                    if diff_file_count > 0 {
+                        diff_file_count
+                    } else {
+                        repo_idx.total_files
+                    }
+                ),
+                11.5,
+                FontWeight::Regular,
+                tokens.text_muted,
+            ));
+
+        if live_diff.is_some() {
+            live_banner = live_banner
+                .child(Element::text(
+                    format!("+{total_add}"),
+                    TextStyle {
+                        font: FontKind::Mono,
+                        size: 11.5,
+                        weight: FontWeight::SemiBold,
+                        line_height: 1.3,
+                        color: tokens.success,
+                        align: TextAlign::Left,
+                        wrap: false,
+                    },
+                ))
+                .child(Element::text(
+                    format!("-{total_del}"),
+                    TextStyle {
+                        font: FontKind::Mono,
+                        size: 11.5,
+                        weight: FontWeight::SemiBold,
+                        line_height: 1.3,
+                        color: tokens.danger,
+                        align: TextAlign::Left,
+                        wrap: false,
+                    },
+                ));
+        }
+        live_banner = live_banner.child(spacer()).child(fit_btn).child(open_diff_btn);
+
+        let mut graph_stage = Element::container(Role::Canvas)
+            .with_label("Domain impact graph")
+            .with_style(LayoutStyle::default().w(580.0).h(340.0).shrink(0.0));
+
+        let palette = [
+            tokens.spark,
+            tokens.accent_text,
+            tokens.merged,
+            tokens.success,
+            tokens.warning,
+        ];
+        for (i, d) in domains.iter().take(visible_domains).enumerate() {
+            let angle = (i as f32 / visible_domains.max(1) as f32) * std::f32::consts::TAU
+                - std::f32::consts::FRAC_PI_2;
+            let rx = 185.0 * zoom_scale.min(1.15);
+            let ry = 108.0 * zoom_scale.min(1.15);
+            let left = (290.0 + angle.cos() * rx - 56.0).clamp(6.0, 462.0);
+            let top = (145.0 + angle.sin() * ry - 32.0).clamp(6.0, 236.0);
+            let layer_tag = if d.layer.trim().is_empty() {
+                "DOMAIN".to_string()
+            } else {
+                d.layer.trim().to_ascii_uppercase()
+            };
+            let files_tag = format!("{}f", d.file_count);
+            let touched = live_diff.is_some_and(|diff| {
+                diff.files.iter().any(|f| {
+                    let p_lower = f.path.to_ascii_lowercase();
+                    d.globs.iter().any(|g| {
+                        let prefix = g.trim_end_matches('*').trim_end_matches('/');
+                        !prefix.is_empty() && p_lower.contains(&prefix.to_ascii_lowercase())
+                    }) || (!d.label.is_empty() && p_lower.contains(&d.label.to_ascii_lowercase()))
+                })
+            });
+            let ring_color = if touched {
+                tokens.spark
+            } else {
+                palette[i % palette.len()]
+            };
+            graph_stage = graph_stage.child(impact_domain_node(
+                top,
+                left,
+                &layer_tag,
+                &files_tag,
+                &d.label,
+                None,
+                touched,
+                is_light,
+                zoom_scale,
+                ring_color,
+                tokens,
+            ));
+        }
+
+        let live_canvas = Element::column(Role::Region)
+            .with_style(
+                LayoutStyle::column()
+                    .grow(1.0)
+                    .min_h(0.0)
+                    .w_full()
+                    .align(Align::Center)
+                    .justify(Justify::Center)
+                    .clip(),
+            )
+            .child(graph_stage);
+
+        return Element::column(Role::Region)
+            .with_style(
+                LayoutStyle::column()
+                    .grow(1.0)
+                    .min_h(0.0)
+                    .w_full()
+                    .gap(10.0),
+            )
+            .child(live_banner)
+            .child(live_canvas);
+    }
 
     let banner = Element::row(Role::Region)
         .with_test_id("inspector-impact-card")
@@ -4393,6 +4896,121 @@ fn build_review_guide_tab(
     hovered_test_id: Option<&str>,
     focused_test_id: Option<&str>,
 ) -> Element {
+    let is_demo = state.connection.is_demo();
+
+    if !is_demo {
+        let guide_artifact = task.and_then(|t| {
+            state
+                .artifacts_for_task(&t.id)
+                .into_iter()
+                .find(|a| {
+                    a.kind == "review_guide"
+                        || a.kind.to_ascii_lowercase().contains("review_guide")
+                        || a.title.to_ascii_lowercase().contains("review guide")
+                })
+        });
+        let branch = task
+            .and_then(|t| t.branch.as_deref())
+            .filter(|b| !b.is_empty())
+            .unwrap_or("main");
+        let base_branch = task
+            .and_then(|t| t.base_branch.as_deref())
+            .filter(|b| !b.is_empty())
+            .unwrap_or("main");
+
+        let mut container = Element::column(Role::Region)
+            .with_test_id("inspector-review-guide-card")
+            .with_label("Review guide")
+            .with_style(LayoutStyle::column().w_full().max_w(780.0).gap(12.0));
+
+        if let Some(art) = guide_artifact {
+            let title = if art.title.trim().is_empty() {
+                "Review Guide"
+            } else {
+                art.title.as_str()
+            };
+            container = container
+                .child(label(title, 16.5, FontWeight::Bold, tokens.text_strong))
+                .child(Element::text(
+                    format!("{branch} ← {base_branch}"),
+                    TextStyle {
+                        font: FontKind::Mono,
+                        size: 11.5,
+                        weight: FontWeight::Regular,
+                        line_height: 1.35,
+                        color: tokens.text_muted,
+                        align: TextAlign::Left,
+                        wrap: false,
+                    },
+                ));
+            if let Some(content) = art.content.as_deref().filter(|c| !c.trim().is_empty()) {
+                container = container.child(
+                    Element::column(Role::Region)
+                        .with_style(LayoutStyle::column().w_full().padding(Edges::all(16.0)))
+                        .with_background(tokens.bg_surface)
+                        .with_border(Border::new(1.0, tokens.border_subtle))
+                        .with_radius(10.0)
+                        .child(render_artifact_markdown(content, tokens)),
+                );
+            } else {
+                container = container.child(paragraph(
+                    "Review guide artifact has no body content yet.",
+                    12.5,
+                    tokens.text_muted,
+                    1.45,
+                ));
+            }
+            return container;
+        }
+
+        let heading = task
+            .map(|t| t.title.as_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Review Guide");
+        return container
+            .child(label(heading, 16.5, FontWeight::Bold, tokens.text_strong))
+            .child(Element::text(
+                format!("{branch} ← {base_branch}"),
+                TextStyle {
+                    font: FontKind::Mono,
+                    size: 11.5,
+                    weight: FontWeight::Regular,
+                    line_height: 1.35,
+                    color: tokens.text_muted,
+                    align: TextAlign::Left,
+                    wrap: false,
+                },
+            ))
+            .child(
+                Element::column(Role::Region)
+                    .with_test_id("inspector-review-guide-empty")
+                    .with_label("No review guide generated yet")
+                    .with_style(
+                        LayoutStyle::column()
+                            .w_full()
+                            .padding(Edges::all(24.0))
+                            .gap(8.0)
+                            .align(Align::Center),
+                    )
+                    .with_background(tokens.bg_surface)
+                    .with_border(Border::new(1.0, tokens.border_subtle))
+                    .with_radius(10.0)
+                    .child(Element::icon(IconKind::ListChecks, tokens.text_muted, 18.0))
+                    .child(label(
+                        "No review guide generated yet",
+                        13.0,
+                        FontWeight::SemiBold,
+                        tokens.text_strong,
+                    ))
+                    .child(paragraph(
+                        "Once Roger generates a review guide artifact for this thread, it will appear here.",
+                        12.0,
+                        tokens.text_muted,
+                        1.4,
+                    )),
+            );
+    }
+
     let commit_title = task
         .map(|t| {
             if t.id == "otask_fruit_1" {

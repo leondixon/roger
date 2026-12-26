@@ -190,12 +190,465 @@ fn build_linear_issue_row(
     row
 }
 
+fn parse_hex_color(hex: &str) -> Option<Color> {
+    let s = hex.trim().strip_prefix('#')?;
+    if s.len() != 6 {
+        return None;
+    }
+    let r = u8::from_str_radix(&s[0..2], 16).ok()?;
+    let g = u8::from_str_radix(&s[2..4], 16).ok()?;
+    let b = u8::from_str_radix(&s[4..6], 16).ok()?;
+    Some(Color::from_rgba8(r, g, b, 0xff))
+}
+
+fn build_live_linear_issue_row(
+    state: &AppState,
+    issue: &roger_protocol::LinearAssignedIssue,
+    hovered_test_id: Option<&str>,
+    tokens: &ResolvedTokens,
+) -> Element {
+    let test_id = format!("linear-issue-{}", issue.identifier.to_ascii_lowercase());
+    let hovered = is_hovered(hovered_test_id, &test_id);
+    let state_type_lower = issue.state.state_type.to_ascii_lowercase();
+    let state_name_lower = issue.state.name.to_ascii_lowercase();
+    let (icon, icon_color) = if state_name_lower.contains("review") || state_type_lower == "started"
+    {
+        (IconKind::TicketInReview, tokens.accent_text)
+    } else if state_type_lower == "backlog" {
+        (IconKind::TicketBacklog, tokens.text_muted)
+    } else {
+        (IconKind::TicketTodo, tokens.text_muted)
+    };
+    let priority_text = if issue.priority_label.is_empty() {
+        "No priority"
+    } else {
+        issue.priority_label.as_str()
+    };
+    let priority_color = match issue.priority {
+        1 => tokens.danger,
+        2 => tokens.spark,
+        3 => tokens.text_secondary,
+        _ => tokens.text_muted,
+    };
+
+    let linked_task_id = state
+        .tasks
+        .iter()
+        .find(|t| {
+            t.work_key
+                .as_deref()
+                .is_some_and(|wk| wk.eq_ignore_ascii_case(&issue.identifier))
+        })
+        .map(|t| t.id.clone());
+    let action = match linked_task_id {
+        Some(task_id) => UiAction::OpenInspector {
+            task_id,
+            tab: InspectorTab::Activity,
+        },
+        None => UiAction::ShowToast(format!("{} — {}", issue.identifier, issue.title)),
+    };
+
+    let mut meta_line = Element::row(Role::Region)
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .align(Align::Center)
+                .gap(4.0)
+                .clip(),
+        )
+        .child(label(
+            &issue.identifier,
+            9.0,
+            FontWeight::Regular,
+            tokens.text_muted,
+        ))
+        .child(label(
+            priority_text,
+            9.0,
+            FontWeight::Medium,
+            priority_color,
+        ));
+
+    if let Some(proj) = issue.project.as_ref().filter(|p| !p.name.is_empty()) {
+        meta_line = meta_line.child(micro_badge(
+            &proj.name,
+            tokens.accent_text,
+            tokens.accent_soft,
+        ));
+    } else if let Some(lbl) = issue.labels.first() {
+        meta_line = meta_line.child(micro_badge(lbl, tokens.text_secondary, tokens.bg_elevated));
+    }
+
+    let text_col = Element::column(Role::Region)
+        .with_style(LayoutStyle::column().grow(1.0).min_w(0.0).gap(3.0))
+        .child(label(
+            &issue.title,
+            11.5,
+            FontWeight::Medium,
+            if hovered {
+                tokens.text_strong
+            } else {
+                tokens.text_primary
+            },
+        ))
+        .child(meta_line);
+
+    let icon_wrap = Element::row(Role::Region)
+        .with_style(
+            LayoutStyle::row()
+                .w(15.0)
+                .h(16.0)
+                .align(Align::Center)
+                .justify(Justify::Center)
+                .shrink(0.0),
+        )
+        .child(Element::icon(icon, icon_color, 13.0));
+
+    let mut row = Element::row(Role::ListItem)
+        .with_test_id(test_id)
+        .with_label(format!("{} {}", issue.identifier, issue.title))
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .padding(Edges::xy(6.0, 5.0))
+                .gap(6.0)
+                .align(Align::Start)
+                .shrink(0.0),
+        )
+        .with_radius(6.0)
+        .with_action(action)
+        .with_focusable(true)
+        .with_cursor(CursorKind::Pointer)
+        .child(icon_wrap)
+        .child(text_col);
+
+    if hovered {
+        row = row.with_background(tokens.bg_surface_hover);
+    }
+    row
+}
+
 pub fn build_linear_pane(
     state: &AppState,
     tokens: &ResolvedTokens,
     hovered_test_id: Option<&str>,
 ) -> Element {
+    let is_demo = state.connection.is_demo();
     let ready_only = state.linear_ready_only;
+
+    if !is_demo {
+        let filtered: Vec<&roger_protocol::LinearAssignedIssue> = state
+            .linear_issues
+            .iter()
+            .filter(|issue| {
+                let init_ok = state.linear_initiative_filter.as_deref().is_none_or(|f| {
+                    issue
+                        .project
+                        .as_ref()
+                        .is_some_and(|p| p.initiatives.iter().any(|i| i.name == f))
+                });
+                let proj_ok = state.linear_project_filter.as_deref().is_none_or(|f| {
+                    issue.project.as_ref().is_some_and(|p| p.name == f)
+                });
+                let ready_ok = !ready_only
+                    || !issue
+                        .labels
+                        .iter()
+                        .any(|l| l.to_ascii_lowercase().contains("blocked"));
+                init_ok && proj_ok && ready_ok
+            })
+            .collect();
+
+        let mut started_issues = Vec::new();
+        let mut todo_issues = Vec::new();
+        for issue in &filtered {
+            let st_type = issue.state.state_type.to_ascii_lowercase();
+            let st_name = issue.state.name.to_ascii_lowercase();
+            if st_type == "started" || st_name.contains("review") || st_name.contains("progress") {
+                started_issues.push(*issue);
+            } else {
+                todo_issues.push(*issue);
+            }
+        }
+        let total_count = filtered.len();
+
+        let header_row_1 = Element::row(Role::Region)
+            .with_style(
+                LayoutStyle::row()
+                    .w_full()
+                    .px(4.0)
+                    .align(Align::Center)
+                    .gap(6.0)
+                    .shrink(0.0),
+            )
+            .child(label(
+                "Linear",
+                11.5,
+                FontWeight::SemiBold,
+                tokens.text_primary,
+            ))
+            .child(label(
+                format!("{total_count}"),
+                10.5,
+                FontWeight::Regular,
+                tokens.text_muted,
+            ))
+            .child(spacer())
+            .child(icon_btn(
+                "linear-pane-refresh",
+                "Refresh Linear issues",
+                IconKind::Refresh,
+                11.0,
+                UiAction::ShowToast("Linear issues synced".into()),
+                hovered_test_id,
+                tokens,
+            ))
+            .child(icon_btn(
+                "linear-pane-close",
+                "Collapse Linear pane",
+                IconKind::ChevronDown,
+                12.0,
+                UiAction::ToggleLinearPane,
+                hovered_test_id,
+                tokens,
+            ));
+
+        let ready_hovered = is_hovered(hovered_test_id, "linear-ready-filter");
+        let (ready_bg, ready_border, ready_fg) = if ready_only {
+            (tokens.accent_soft, tokens.accent_border, tokens.accent_text)
+        } else if ready_hovered {
+            (
+                tokens.bg_surface_hover,
+                tokens.border_medium,
+                tokens.text_primary,
+            )
+        } else {
+            (
+                Color::TRANSPARENT,
+                tokens.border_subtle,
+                tokens.text_secondary,
+            )
+        };
+        let mut ready_pill = Element::row(Role::Switch)
+            .with_test_id("linear-ready-filter")
+            .with_label("Ready")
+            .with_selected(ready_only)
+            .with_checked(Some(ready_only))
+            .with_style(
+                LayoutStyle::row()
+                    .h(20.0)
+                    .px(7.0)
+                    .align(Align::Center)
+                    .justify(Justify::Center)
+                    .shrink(0.0),
+            )
+            .with_border(Border::new(1.0, ready_border))
+            .with_radius(999.0)
+            .with_action(UiAction::ToggleLinearReadyFilter)
+            .with_focusable(true)
+            .with_cursor(CursorKind::Pointer)
+            .child(label("Ready", 10.0, FontWeight::Medium, ready_fg));
+        if ready_bg.a > 0.0 {
+            ready_pill = ready_pill.with_background(ready_bg);
+        }
+
+        let active_filter_count = usize::from(state.linear_assignee_filter != "assigned")
+            + usize::from(state.linear_initiative_filter.is_some())
+            + usize::from(state.linear_project_filter.is_some());
+        let has_custom_filter = active_filter_count > 0;
+        let filter_active = state.linear_filter_menu_open || has_custom_filter;
+        let filter_hovered = is_hovered(hovered_test_id, "linear-filter-btn");
+        let (filter_bg, filter_border, filter_fg) = if filter_active {
+            (tokens.accent_soft, tokens.accent_border, tokens.accent_text)
+        } else if filter_hovered {
+            (
+                tokens.bg_surface_hover,
+                tokens.border_medium,
+                tokens.text_primary,
+            )
+        } else {
+            (
+                Color::TRANSPARENT,
+                tokens.border_subtle,
+                tokens.text_secondary,
+            )
+        };
+        let filter_btn_text = if has_custom_filter {
+            format!("Filter ({active_filter_count})")
+        } else {
+            "Filter".to_string()
+        };
+        let mut filter_pill = Element::row(Role::Button)
+            .with_test_id("linear-filter-btn")
+            .with_label("Filter")
+            .with_selected(filter_active)
+            .with_style(
+                LayoutStyle::row()
+                    .h(20.0)
+                    .px(7.0)
+                    .gap(4.0)
+                    .align(Align::Center)
+                    .justify(Justify::Center)
+                    .shrink(0.0),
+            )
+            .with_border(Border::new(1.0, filter_border))
+            .with_radius(999.0)
+            .with_action(UiAction::ToggleLinearFilterMenu)
+            .with_focusable(true)
+            .with_cursor(CursorKind::Pointer)
+            .child(Element::icon(IconKind::Filter, filter_fg, 10.0))
+            .child(label(filter_btn_text, 10.0, FontWeight::Medium, filter_fg));
+        if filter_bg.a > 0.0 {
+            filter_pill = filter_pill.with_background(filter_bg);
+        }
+
+        let header_row_2 = Element::row(Role::Region)
+            .with_style(
+                LayoutStyle::row()
+                    .w_full()
+                    .px(4.0)
+                    .align(Align::Center)
+                    .gap(5.0)
+                    .shrink(0.0),
+            )
+            .child(ready_pill)
+            .child(filter_pill)
+            .child(spacer())
+            .child(label(
+                "synced",
+                10.0,
+                FontWeight::Regular,
+                tokens.text_muted,
+            ));
+
+        let mut pane = Element::column(Role::Region)
+            .with_test_id("linear-pane")
+            .with_label("Linear issues")
+            .with_style(
+                LayoutStyle::column()
+                    .pos_absolute(AbsoluteInset::bl(54.0, 16.0))
+                    .w(288.0)
+                    .padding(Edges::all(10.0))
+                    .gap(8.0)
+                    .clip(),
+            )
+            .with_background(tokens.bg_surface)
+            .with_border(Border::new(1.0, tokens.border_medium))
+            .with_radius(12.0)
+            .with_shadow(pop_shadow(tokens))
+            .child(header_row_1)
+            .child(header_row_2);
+
+        if filtered.is_empty() {
+            pane = pane.child(
+                Element::column(Role::Region)
+                    .with_test_id("linear-pane-empty")
+                    .with_style(
+                        LayoutStyle::column()
+                            .w_full()
+                            .padding(Edges::xy(8.0, 16.0))
+                            .align(Align::Center)
+                            .gap(4.0),
+                    )
+                    .child(label(
+                        "No assigned Linear issues loaded",
+                        11.5,
+                        FontWeight::Medium,
+                        tokens.text_muted,
+                    )),
+            );
+        } else {
+            if !started_issues.is_empty() {
+                let mut group = Element::column(Role::List)
+                    .with_label("Active Linear issues")
+                    .with_style(LayoutStyle::column().w_full().gap(2.0).shrink(0.0))
+                    .child(
+                        Element::row(Role::Region)
+                            .with_style(
+                                LayoutStyle::row()
+                                    .w_full()
+                                    .px(4.0)
+                                    .align(Align::Center)
+                                    .gap(5.0)
+                                    .shrink(0.0),
+                            )
+                            .child(Element::icon(IconKind::ChevronDown, tokens.text_muted, 9.5))
+                            .child(Element::icon(
+                                IconKind::TicketInReview,
+                                tokens.accent_text,
+                                13.0,
+                            ))
+                            .child(label(
+                                "In progress",
+                                11.0,
+                                FontWeight::Medium,
+                                tokens.accent_text,
+                            ))
+                            .child(spacer())
+                            .child(label(
+                                format!("{}", started_issues.len()),
+                                10.5,
+                                FontWeight::Regular,
+                                tokens.text_muted,
+                            )),
+                    );
+                for issue in started_issues.iter().take(6) {
+                    group = group.child(build_live_linear_issue_row(
+                        state,
+                        issue,
+                        hovered_test_id,
+                        tokens,
+                    ));
+                }
+                pane = pane.child(group);
+            }
+            if !todo_issues.is_empty() {
+                let mut group = Element::column(Role::List)
+                    .with_label("Todo Linear issues")
+                    .with_style(LayoutStyle::column().w_full().gap(2.0).shrink(0.0))
+                    .child(
+                        Element::row(Role::Region)
+                            .with_style(
+                                LayoutStyle::row()
+                                    .w_full()
+                                    .px(4.0)
+                                    .align(Align::Center)
+                                    .gap(5.0)
+                                    .shrink(0.0),
+                            )
+                            .child(Element::icon(IconKind::ChevronDown, tokens.text_muted, 9.5))
+                            .child(Element::icon(
+                                IconKind::TicketTodo,
+                                tokens.text_muted,
+                                13.0,
+                            ))
+                            .child(label(
+                                "Todo",
+                                11.0,
+                                FontWeight::Medium,
+                                tokens.text_secondary,
+                            ))
+                            .child(spacer())
+                            .child(label(
+                                format!("{}", todo_issues.len()),
+                                10.5,
+                                FontWeight::Regular,
+                                tokens.text_muted,
+                            )),
+                    );
+                for issue in todo_issues.iter().take(6) {
+                    group = group.child(build_live_linear_issue_row(
+                        state,
+                        issue,
+                        hovered_test_id,
+                        tokens,
+                    ));
+                }
+                pane = pane.child(group);
+            }
+        }
+        return pane;
+    }
 
     let fruit_1 = LinearIssueSpec {
         test_id: "linear-issue-fruit-1",
@@ -704,10 +1157,17 @@ fn build_slack_channel_row(
 }
 
 pub fn build_slack_panel(
-    _state: &AppState,
+    state: &AppState,
     tokens: &ResolvedTokens,
     hovered_test_id: Option<&str>,
 ) -> Element {
+    let is_demo = state.connection.is_demo();
+    let count_str = if is_demo {
+        "2".to_string()
+    } else {
+        format!("{}", state.slack_threads.len())
+    };
+
     let header = Element::row(Role::Region)
         .with_style(
             LayoutStyle::row()
@@ -719,7 +1179,7 @@ pub fn build_slack_panel(
                 .shrink(0.0),
         )
         .child(label("Slack", 12.0, FontWeight::SemiBold, tokens.text_strong))
-        .child(label("2", 11.0, FontWeight::Regular, tokens.text_muted))
+        .child(label(count_str, 11.0, FontWeight::Regular, tokens.text_muted))
         .child(spacer())
         .child(icon_btn(
             "slack-panel-add",
@@ -742,7 +1202,7 @@ pub fn build_slack_panel(
             tokens,
         ));
 
-    let body = Element::column(Role::List)
+    let mut body = Element::column(Role::List)
         .with_label("Slack channels")
         .with_style(
             LayoutStyle::column()
@@ -750,33 +1210,93 @@ pub fn build_slack_panel(
                 .padding(Edges::all(8.0))
                 .gap(4.0)
                 .shrink(0.0),
-        )
-        .child(build_slack_channel_row(
-            "slack-channel-pfs",
-            "#pixel-fruit-shop",
-            "Discount code feedback from design",
-            "2 new · 4m",
-            true,
-            UiAction::OpenInspector {
-                task_id: "otask_fruit_1".to_string(),
-                tab: InspectorTab::Activity,
-            },
-            hovered_test_id,
-            tokens,
-        ))
-        .child(build_slack_channel_row(
-            "slack-channel-releases",
-            "#releases",
-            "v0.1.0-alpha.1 verification thread",
-            "No reply · 1h",
-            false,
-            UiAction::OpenInspector {
-                task_id: "otask_fruit_1".to_string(),
-                tab: InspectorTab::Activity,
-            },
-            hovered_test_id,
-            tokens,
-        ));
+        );
+
+    if is_demo {
+        body = body
+            .child(build_slack_channel_row(
+                "slack-channel-pfs",
+                "#pixel-fruit-shop",
+                "Discount code feedback from design",
+                "2 new · 4m",
+                true,
+                UiAction::OpenInspector {
+                    task_id: "otask_fruit_1".to_string(),
+                    tab: InspectorTab::Activity,
+                },
+                hovered_test_id,
+                tokens,
+            ))
+            .child(build_slack_channel_row(
+                "slack-channel-releases",
+                "#releases",
+                "v0.1.0-alpha.1 verification thread",
+                "No reply · 1h",
+                false,
+                UiAction::OpenInspector {
+                    task_id: "otask_fruit_1".to_string(),
+                    tab: InspectorTab::Activity,
+                },
+                hovered_test_id,
+                tokens,
+            ));
+    } else if state.slack_threads.is_empty() {
+        body = body.child(
+            Element::column(Role::Region)
+                .with_test_id("slack-panel-empty")
+                .with_style(
+                    LayoutStyle::column()
+                        .w_full()
+                        .padding(Edges::xy(8.0, 16.0))
+                        .align(Align::Center),
+                )
+                .child(label(
+                    "No active Slack threads",
+                    11.5,
+                    FontWeight::Medium,
+                    tokens.text_muted,
+                )),
+        );
+    } else {
+        for thread in state.slack_threads.iter().take(10) {
+            let tid = format!("slack-thread-{}", thread.id);
+            let channel = if thread.channel_label.trim().is_empty() {
+                "#slack"
+            } else {
+                thread.channel_label.as_str()
+            };
+            let subject = if thread.subject.trim().is_empty() {
+                "Active thread"
+            } else {
+                thread.subject.as_str()
+            };
+            let meta = if thread.unread_count > 0 {
+                format!("{} new", thread.unread_count)
+            } else if let Some(wk) = thread.work_key.as_deref().filter(|s| !s.is_empty()) {
+                wk.to_string()
+            } else {
+                "Synced".to_string()
+            };
+            let action = if let Some(task_id) = thread.task_id.clone().filter(|s| !s.is_empty()) {
+                UiAction::OpenInspector {
+                    task_id,
+                    tab: InspectorTab::Activity,
+                }
+            } else {
+                UiAction::ShowToast(format!("{channel}: {subject}"))
+            };
+            body = body.child(build_slack_channel_row(
+                &tid,
+                channel,
+                subject,
+                &meta,
+                thread.unread_count > 0,
+                action,
+                hovered_test_id,
+                tokens,
+            ));
+        }
+    }
 
     Element::column(Role::Region)
         .with_test_id("slack-panel")
@@ -942,7 +1462,7 @@ pub fn build_repo_popover(
         )
         .child(divider(tokens));
 
-    let popover = Element::column(Role::Dialog)
+    let mut popover = Element::column(Role::Dialog)
         .with_test_id("repo-popover")
         .with_label("Select project")
         .with_style(
@@ -956,10 +1476,103 @@ pub fn build_repo_popover(
         .with_border(Border::new(1.0, tokens.border_medium))
         .with_radius(8.0)
         .with_shadow(pop_shadow(tokens))
-        .child(item_auto)
-        .child(item_pfs)
-        .child(sep)
-        .child(item_add);
+        .child(item_auto);
+
+    if !state.projects.is_empty() {
+        let palette: [Color; 5] = [
+            Color::from_rgba8(0xe5, 0x48, 0x4d, 0xff),
+            Color::from_rgba8(0x63, 0x66, 0xf1, 0xff),
+            Color::from_rgba8(0x38, 0xbd, 0xf8, 0xff),
+            Color::from_rgba8(0x34, 0xd3, 0x99, 0xff),
+            Color::from_rgba8(0xf5, 0x9e, 0x0b, 0xff),
+        ];
+        for (idx, proj) in state.projects.iter().enumerate() {
+            let tid = format!("repo-opt-{}", proj.id);
+            let selected = state.selected_project.as_deref() == Some(proj.name.as_str())
+                || state.selected_project.as_deref() == Some(proj.id.as_str());
+            let hovered = is_hovered(hovered_test_id, &tid);
+            let dot_color = parse_hex_color(&proj.color).unwrap_or(palette[idx % palette.len()]);
+            let mut row = Element::row(Role::Button)
+                .with_test_id(tid)
+                .with_label(proj.name.clone())
+                .with_selected(selected)
+                .with_style(
+                    LayoutStyle::row()
+                        .w_full()
+                        .h(28.0)
+                        .px(9.0)
+                        .align(Align::Center)
+                        .gap(8.0)
+                        .shrink(0.0),
+                )
+                .with_radius(6.0)
+                .with_action(UiAction::SelectProject(Some(proj.name.clone())))
+                .with_focusable(true)
+                .with_cursor(CursorKind::Pointer)
+                .child(dot(dot_color, 6.0))
+                .child(label(
+                    &proj.name,
+                    11.5,
+                    if selected {
+                        FontWeight::Medium
+                    } else {
+                        FontWeight::Regular
+                    },
+                    if selected {
+                        tokens.text_strong
+                    } else {
+                        tokens.text_primary
+                    },
+                ))
+                .child(spacer());
+            if !proj.ticket_prefix.is_empty() {
+                row = row.child(
+                    Element::row(Role::Badge)
+                        .with_label(proj.ticket_prefix.clone())
+                        .with_style(
+                            LayoutStyle::row()
+                                .padding(Edges::xy(5.0, 1.0))
+                                .align(Align::Center)
+                                .justify(Justify::Center)
+                                .shrink(0.0),
+                        )
+                        .with_background(tokens.bg_surface)
+                        .with_radius(5.0)
+                        .child(Element::text(
+                            &proj.ticket_prefix,
+                            TextStyle {
+                                font: FontKind::Mono,
+                                size: 10.0,
+                                weight: FontWeight::Regular,
+                                line_height: 1.25,
+                                color: tokens.text_muted,
+                                align: TextAlign::Center,
+                                wrap: false,
+                            },
+                        )),
+                );
+            }
+            if selected || hovered {
+                row = row.with_background(tokens.bg_selected);
+            }
+            popover = popover.child(row);
+        }
+    } else if state.connection.is_demo() {
+        popover = popover.child(item_pfs);
+    } else {
+        popover = popover.child(
+            Element::row(Role::Region)
+                .with_style(LayoutStyle::row().w_full().px(9.0).py(6.0))
+                .child(label(
+                    "No projects configured",
+                    11.0,
+                    FontWeight::Regular,
+                    tokens.text_muted,
+                )),
+        );
+    }
+
+    popover = popover.child(sep).child(item_add);
 
     let aligner = Element::row(Role::Region)
         .with_style(
@@ -1052,8 +1665,8 @@ pub fn build_decision_discuss_pane(
         .map(|t| t.title.as_str())
         .or_else(|| active_card.map(|c| c.title.as_str()))
         .unwrap_or("Decision");
-    let project = task
-        .and_then(|t| t.project_id.as_deref())
+    let project = state
+        .project_name_for(task.and_then(|t| t.project_id.as_deref()))
         .filter(|s| !s.is_empty());
     let model = task
         .map(|t| t.model.as_str())
@@ -1093,7 +1706,7 @@ pub fn build_decision_discuss_pane(
             FontWeight::Medium,
             tokens.text_strong,
         ));
-    if let Some(proj) = project {
+    if let Some(proj) = project.as_deref() {
         head_line1 = head_line1.child(label(proj, 11.5, FontWeight::Regular, tokens.text_muted));
     }
 
@@ -1296,7 +1909,27 @@ pub fn build_decision_discuss_pane(
         .child(top_bar_left)
         .child(show_options_btn);
 
-    let body = if state.discuss_messages.is_empty() {
+    let active_decision_id = active_card.and_then(|c| c.decision_id.as_deref());
+    let combined_messages: Vec<(String, String)> = if state.connection.is_demo() {
+        state.discuss_messages.clone()
+    } else {
+        let mut msgs: Vec<(String, String)> = active_decision_id
+            .and_then(|did| state.decision_chats.get(did))
+            .map(|list| {
+                list.iter()
+                    .map(|m| (m.role.clone(), m.content.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        for (role, text) in &state.discuss_messages {
+            if !msgs.iter().any(|(r, t)| r == role && t == text) {
+                msgs.push((role.clone(), text.clone()));
+            }
+        }
+        msgs
+    };
+
+    let body = if combined_messages.is_empty() {
         let heading = Element::text(
             "Discuss Decision without leaving this card",
             TextStyle {
@@ -1388,7 +2021,7 @@ pub fn build_decision_discuss_pane(
                     .min_h(0.0),
             );
 
-        for (idx, (role, msg)) in state.discuss_messages.iter().enumerate() {
+        for (idx, (role, msg)) in combined_messages.iter().enumerate() {
             let msg_id = format!("discuss-msg-{idx}");
             if role == "user" {
                 let bubble = Element::column(Role::ListItem)
@@ -1792,11 +2425,67 @@ pub fn build_perf_popover(
     tokens: &ResolvedTokens,
     hovered_test_id: Option<&str>,
 ) -> Element {
-    let used = state.perf_slots_used;
-    let total = state.perf_slots_total;
-    let cpu = state.perf_cpu_pct;
-    let ram = state.perf_ram_pct;
-    let (gpu_detail, gpu_val, gpu_ratio) = match state.perf_gpu_pct {
+    let (
+        used,
+        total,
+        cpu,
+        ram,
+        gpu_opt,
+        ram_detail,
+        max_cpu,
+        max_gpu,
+        max_ram,
+        caps_enabled,
+        throttled_reason,
+    ) = if let Some(c) = &state.compute {
+        let ram_text = if c.ram_total_gb > 0.0 {
+            Some(format!("{:.1}/{:.0} GB", c.ram_used_gb, c.ram_total_gb))
+        } else {
+            None
+        };
+        let throttle = if c.throttled {
+            Some(
+                c.throttle_reason
+                    .clone()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| "Throttled by compute caps".to_string()),
+            )
+        } else {
+            None
+        };
+        (
+            c.active_tasks as u32,
+            c.max_concurrent_tasks,
+            c.cpu_pct.round().clamp(0.0, 100.0) as u8,
+            c.ram_pct.round().clamp(0.0, 100.0) as u8,
+            c.gpu_pct.map(|g| g.round().clamp(0.0, 100.0) as u8),
+            ram_text,
+            if c.max_cpu_pct > 0 { c.max_cpu_pct } else { 90 },
+            if c.max_gpu_pct > 0 { c.max_gpu_pct } else { 85 },
+            if c.max_ram_pct > 0 { c.max_ram_pct } else { 85 },
+            c.caps_enabled,
+            throttle,
+        )
+    } else {
+        (
+            u32::from(state.perf_slots_used),
+            u32::from(state.perf_slots_total),
+            state.perf_cpu_pct,
+            state.perf_ram_pct,
+            state.perf_gpu_pct,
+            if state.connection.is_demo() {
+                Some("33/48 GB".to_string())
+            } else {
+                None
+            },
+            90,
+            85,
+            85,
+            state.compute_caps_enabled,
+            None,
+        )
+    };
+    let (gpu_detail, gpu_val, gpu_ratio) = match gpu_opt {
         Some(gpu) => (None, format!("{gpu}%"), Some(f32::from(gpu) / 100.0)),
         None => (Some("Unavailable"), "—".to_string(), None),
     };
@@ -1834,16 +2523,43 @@ pub fn build_perf_popover(
         )
         .child(header);
 
+    if let Some(reason) = throttled_reason {
+        metrics_section = metrics_section.child(
+            Element::row(Role::Region)
+                .with_test_id("perf-throttle-banner")
+                .with_style(
+                    LayoutStyle::row()
+                        .w_full()
+                        .padding(Edges::xy(8.0, 5.0))
+                        .gap(6.0)
+                        .align(Align::Center)
+                        .shrink(0.0),
+                )
+                .with_background(tokens.warning.with_alpha(0.14))
+                .with_border(Border::new(1.0, tokens.warning.with_alpha(0.45)))
+                .with_radius(6.0)
+                .child(dot(tokens.warning, 5.5))
+                .child(label(reason, 10.5, FontWeight::Medium, tokens.warning)),
+        );
+    }
+
+    let cpu_cap_str = format!("{max_cpu}%");
+    let cpu_cap_sub = format!("Cap {max_cpu}% · Resume < {}%", max_cpu.saturating_sub(10));
+    let gpu_cap_str = format!("{max_gpu}%");
+    let gpu_cap_sub = format!("Cap {max_gpu}% · Resume < {}%", max_gpu.saturating_sub(10));
+    let ram_cap_str = format!("{max_ram}%");
+    let ram_cap_sub = format!("Cap {max_ram}% · Resume < {}%", max_ram.saturating_sub(10));
+
     if state.perf_show_cpu {
         metrics_section = metrics_section.child(perf_metric_row(
             "CPU",
             None,
             &format!("{cpu}%"),
-            "90%",
+            &cpu_cap_str,
             Some(f32::from(cpu) / 100.0),
-            0.90,
-            state.compute_caps_enabled,
-            "Cap 90% · Resume < 80%",
+            f32::from(max_cpu) / 100.0,
+            caps_enabled,
+            &cpu_cap_sub,
             tokens,
         ));
     }
@@ -1852,24 +2568,24 @@ pub fn build_perf_popover(
             "GPU",
             gpu_detail,
             &gpu_val,
-            "85%",
+            &gpu_cap_str,
             gpu_ratio,
-            0.85,
-            state.compute_caps_enabled,
-            "Cap 85% · Resume < 75%",
+            f32::from(max_gpu) / 100.0,
+            caps_enabled,
+            &gpu_cap_sub,
             tokens,
         ));
     }
     if state.perf_show_ram {
         metrics_section = metrics_section.child(perf_metric_row(
             "RAM",
-            Some("33/48 GB"),
+            ram_detail.as_deref(),
             &format!("{ram}%"),
-            "85%",
+            &ram_cap_str,
             Some(f32::from(ram) / 100.0),
-            0.85,
-            state.compute_caps_enabled,
-            "Cap 85% · Resume < 75%",
+            f32::from(max_ram) / 100.0,
+            caps_enabled,
+            &ram_cap_sub,
             tokens,
         ));
     }
@@ -1989,6 +2705,24 @@ pub fn build_perf_popover(
         settings_btn = settings_btn.with_background(tokens.bg_surface_hover);
     }
 
+    let caps_footer_text = if let Some(c) = &state.compute {
+        if c.queued_tasks > 0 {
+            format!(
+                "{} · {} queued",
+                if caps_enabled { "Caps active" } else { "Caps paused" },
+                c.queued_tasks
+            )
+        } else if caps_enabled {
+            "Caps active".to_string()
+        } else {
+            "Caps paused".to_string()
+        }
+    } else if caps_enabled {
+        "Caps active".to_string()
+    } else {
+        "Caps paused".to_string()
+    };
+
     let footer = Element::row(Role::Region)
         .with_style(
             LayoutStyle::row()
@@ -1999,11 +2733,7 @@ pub fn build_perf_popover(
                 .shrink(0.0),
         )
         .child(label(
-            if state.compute_caps_enabled {
-                "Caps active"
-            } else {
-                "Caps paused"
-            },
+            caps_footer_text,
             10.0,
             FontWeight::Regular,
             tokens.text_muted,
@@ -2234,11 +2964,8 @@ pub fn build_linear_filter_menu(
 
     let is_assigned = state.linear_assignee_filter == "assigned";
     let is_all = state.linear_assignee_filter == "all";
-    let initiative_selected =
-        state.linear_initiative_filter.as_deref() == Some("Sell more fruit");
-    let project_selected = state.linear_project_filter.as_deref() == Some("Winter shop");
 
-    Element::column(Role::Dialog)
+    let mut menu = Element::column(Role::Dialog)
         .with_test_id("linear-filter-menu")
         .with_label("Filter Linear issues")
         .with_style(
@@ -2271,27 +2998,92 @@ pub fn build_linear_filter_menu(
             is_all,
             hovered_test_id,
             tokens,
-        ))
-        .child(linear_filter_section_heading("INITIATIVE", tokens))
-        .child(linear_filter_facet_row(
-            "linear-filter-initiative-0",
-            "Sell more fruit",
-            "3",
-            initiative_selected,
-            UiAction::ToggleLinearInitiative("Sell more fruit".to_string()),
-            hovered_test_id,
-            tokens,
-        ))
-        .child(linear_filter_section_heading("PROJECT", tokens))
-        .child(linear_filter_facet_row(
-            "linear-filter-project-0",
-            "Winter shop",
-            "3",
-            project_selected,
-            UiAction::ToggleLinearProject("Winter shop".to_string()),
-            hovered_test_id,
-            tokens,
-        ))
+        ));
+
+    if state.connection.is_demo() {
+        let initiative_selected =
+            state.linear_initiative_filter.as_deref() == Some("Sell more fruit");
+        let project_selected = state.linear_project_filter.as_deref() == Some("Winter shop");
+        menu = menu
+            .child(linear_filter_section_heading("INITIATIVE", tokens))
+            .child(linear_filter_facet_row(
+                "linear-filter-initiative-0",
+                "Sell more fruit",
+                "3",
+                initiative_selected,
+                UiAction::ToggleLinearInitiative("Sell more fruit".to_string()),
+                hovered_test_id,
+                tokens,
+            ))
+            .child(linear_filter_section_heading("PROJECT", tokens))
+            .child(linear_filter_facet_row(
+                "linear-filter-project-0",
+                "Winter shop",
+                "3",
+                project_selected,
+                UiAction::ToggleLinearProject("Winter shop".to_string()),
+                hovered_test_id,
+                tokens,
+            ));
+    } else {
+        let mut init_counts: Vec<(String, usize)> = Vec::new();
+        let mut proj_counts: Vec<(String, usize)> = Vec::new();
+        for issue in &state.linear_issues {
+            if let Some(proj) = issue.project.as_ref().filter(|p| !p.name.is_empty()) {
+                if let Some(entry) = proj_counts.iter_mut().find(|(n, _)| n == &proj.name) {
+                    entry.1 += 1;
+                } else {
+                    proj_counts.push((proj.name.clone(), 1));
+                }
+                for init in &proj.initiatives {
+                    if init.name.is_empty() {
+                        continue;
+                    }
+                    if let Some(entry) = init_counts.iter_mut().find(|(n, _)| n == &init.name) {
+                        entry.1 += 1;
+                    } else {
+                        init_counts.push((init.name.clone(), 1));
+                    }
+                }
+            }
+        }
+        if !init_counts.is_empty() {
+            menu = menu.child(linear_filter_section_heading("INITIATIVE", tokens));
+            for (idx, (name, count)) in init_counts.into_iter().take(5).enumerate() {
+                let selected = state.linear_initiative_filter.as_deref() == Some(name.as_str());
+                let tid = format!("linear-filter-initiative-{idx}");
+                let count_str = count.to_string();
+                menu = menu.child(linear_filter_facet_row(
+                    &tid,
+                    &name,
+                    &count_str,
+                    selected,
+                    UiAction::ToggleLinearInitiative(name.clone()),
+                    hovered_test_id,
+                    tokens,
+                ));
+            }
+        }
+        if !proj_counts.is_empty() {
+            menu = menu.child(linear_filter_section_heading("PROJECT", tokens));
+            for (idx, (name, count)) in proj_counts.into_iter().take(5).enumerate() {
+                let selected = state.linear_project_filter.as_deref() == Some(name.as_str());
+                let tid = format!("linear-filter-project-{idx}");
+                let count_str = count.to_string();
+                menu = menu.child(linear_filter_facet_row(
+                    &tid,
+                    &name,
+                    &count_str,
+                    selected,
+                    UiAction::ToggleLinearProject(name.clone()),
+                    hovered_test_id,
+                    tokens,
+                ));
+            }
+        }
+    }
+
+    menu
 }
 
 pub fn build_indexed_repos_popover(
@@ -2299,8 +3091,6 @@ pub fn build_indexed_repos_popover(
     tokens: &ResolvedTokens,
     hovered_test_id: Option<&str>,
 ) -> Element {
-    let planet_names = roger_core::orbit::PLANET_NAMES;
-    let planet_domains: [&str; 5] = ["5 domains", "4 domains", "3 domains", "3 domains", "2 domains"];
     let planet_colors: [Color; 5] = [
         Color::from_rgba8(0xe5, 0x48, 0x4d, 0xff),
         Color::from_rgba8(0x63, 0x66, 0xf1, 0xff),
@@ -2308,6 +3098,53 @@ pub fn build_indexed_repos_popover(
         Color::from_rgba8(0x34, 0xd3, 0x99, 0xff),
         Color::from_rgba8(0xf5, 0x9e, 0x0b, 0xff),
     ];
+
+    let entries: Vec<(String, String, Color)> = if !state.projects.is_empty() {
+        state
+            .projects
+            .iter()
+            .take(5)
+            .enumerate()
+            .map(|(idx, proj)| {
+                let meta = state
+                    .repo_index_for_project(Some(&proj.id))
+                    .or_else(|| state.repo_index_for_project(Some(&proj.name)))
+                    .map(|r| format!("{} domains · {}f", r.domains.len(), r.total_files))
+                    .unwrap_or_else(|| "Not indexed".to_string());
+                let color =
+                    parse_hex_color(&proj.color).unwrap_or(planet_colors[idx % planet_colors.len()]);
+                (proj.name.clone(), meta, color)
+            })
+            .collect()
+    } else if state.connection.is_demo() {
+        let planet_names = roger_core::orbit::PLANET_NAMES;
+        let planet_domains: [&str; 5] = [
+            "5 domains",
+            "4 domains",
+            "3 domains",
+            "3 domains",
+            "2 domains",
+        ];
+        planet_names
+            .iter()
+            .enumerate()
+            .map(|(idx, name)| {
+                (
+                    (*name).to_string(),
+                    planet_domains[idx % planet_domains.len()].to_string(),
+                    planet_colors[idx % planet_colors.len()],
+                )
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    let repo_count_label = if entries.len() == 1 {
+        "1 repo".to_string()
+    } else {
+        format!("{} repos", entries.len())
+    };
 
     let header = Element::row(Role::Region)
         .with_style(
@@ -2326,7 +3163,7 @@ pub fn build_indexed_repos_popover(
         ))
         .child(spacer())
         .child(label(
-            format!("{} repos", planet_names.len()),
+            repo_count_label,
             10.0,
             FontWeight::Medium,
             tokens.text_muted,
@@ -2378,14 +3215,26 @@ pub fn build_indexed_repos_popover(
     }
     list = list.child(whole_row);
 
-    for (idx, name) in planet_names.iter().enumerate() {
+    if entries.is_empty() {
+        list = list.child(
+            Element::row(Role::Region)
+                .with_style(LayoutStyle::row().w_full().px(8.0).py(8.0))
+                .child(label(
+                    "No indexed repositories yet",
+                    11.0,
+                    FontWeight::Regular,
+                    tokens.text_muted,
+                )),
+        );
+    }
+
+    for (idx, (name, domain_meta, dot_color)) in entries.iter().enumerate() {
         let test_id = format!("indexed-repo-{idx}");
         let active = state.orbit_focused_planet == Some(idx);
         let hovered = is_hovered(hovered_test_id, &test_id);
-        let dot_color = planet_colors[idx % planet_colors.len()];
         let mut row = Element::row(Role::Button)
             .with_test_id(test_id)
-            .with_label(*name)
+            .with_label(name.clone())
             .with_selected(active)
             .with_style(
                 LayoutStyle::row()
@@ -2399,9 +3248,9 @@ pub fn build_indexed_repos_popover(
             .with_action(UiAction::FocusOrbitPlanet(Some(idx)))
             .with_focusable(true)
             .with_cursor(CursorKind::Pointer)
-            .child(dot(dot_color, 6.0))
+            .child(dot(*dot_color, 6.0))
             .child(label(
-                *name,
+                name.as_str(),
                 11.5,
                 if active {
                     FontWeight::SemiBold
@@ -2416,7 +3265,7 @@ pub fn build_indexed_repos_popover(
             ))
             .child(spacer())
             .child(label(
-                planet_domains[idx % planet_domains.len()],
+                domain_meta.as_str(),
                 10.0,
                 FontWeight::Regular,
                 tokens.text_muted,

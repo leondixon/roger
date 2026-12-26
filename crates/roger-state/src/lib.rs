@@ -1,20 +1,27 @@
 pub mod client;
 pub mod demo;
 
-pub use client::{reconnect_backoff_ms, BackendClient, DEFAULT_BACKEND_URL};
+pub use client::{
+    default_runtime_manifest_path, discover_runtime_manifest, reconnect_backoff_ms, BackendClient,
+    WakeCallback, DEFAULT_BACKEND_URL,
+};
 
 use parking_lot::RwLock;
 use roger_core::{
     AccentName, ArtifactViewMode, CanvasMode, CanvasStyle, InspectorTab, PerfDisplayStyle,
     SettingsSection, SetupStep, TaskFilter, TextInputTarget, ThemeMode, ThreadsDockView, UiAction,
-    ViewMode,
+    ViewMode, PLANET_NAMES,
 };
 use roger_protocol::{
-    AutonomyMode, Chat, OrchArtifact, OrchDecision, OrchDecisionOption, OrchEvent, OrchTask,
-    OrchTaskStatus, OrchestratorSnapshot, ResolveDecisionBody, ServerEvent,
+    AgentStatusView, AppSettings, ApprovalDecisionReq, ApprovalRequestRecord, AutonomyMode, Chat,
+    ComputeSnapshot, GitDiffResponse, LinearAssignedIssue, McpServerConfig, OrchArtifact,
+    OrchDecision, OrchDecisionChatMessage, OrchDecisionOption, OrchEvent, OrchStandaloneChat,
+    OrchTask, OrchTaskMessage, OrchTaskStatus, OrchestratorSnapshot, PermissionDecisionReq,
+    PermissionRequestEvent, Project, ProjectRepoIndex, ResolveDecisionBody, ServerEvent,
+    SlackThread, StateSnapshotBundle, TaskDetailResponse, WorkerNodeView,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -57,12 +64,17 @@ impl SharedAppState {
     pub fn apply_snapshot(&self, snapshot: OrchestratorSnapshot) {
         self.inner.write().apply_snapshot(snapshot);
     }
+
+    pub fn apply_bootstrap(&self, bundle: StateSnapshotBundle) {
+        self.inner.write().apply_bootstrap(bundle);
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum ConnectionStatus {
     #[default]
     Demo,
+    Snapshot(String),
     Connecting,
     Connected,
     Reconnecting {
@@ -75,6 +87,7 @@ impl ConnectionStatus {
     pub fn label(&self) -> String {
         match self {
             Self::Demo => "Demo".to_string(),
+            Self::Snapshot(_) => "Snapshot".to_string(),
             Self::Connecting => "Connecting".to_string(),
             Self::Connected => "Connected".to_string(),
             Self::Reconnecting { attempt } => format!("Reconnecting ({attempt})"),
@@ -82,8 +95,33 @@ impl ConnectionStatus {
         }
     }
 
+    pub fn mode_badge(&self, read_only: bool) -> String {
+        match self {
+            Self::Demo => "DEMO".to_string(),
+            Self::Snapshot(_) => "SNAPSHOT".to_string(),
+            Self::Connecting => "CONNECTING".to_string(),
+            Self::Connected => {
+                if read_only {
+                    "LIVE · RO".to_string()
+                } else {
+                    "LIVE".to_string()
+                }
+            }
+            Self::Reconnecting { attempt } => format!("RECONNECT ({attempt})"),
+            Self::Offline(_) => "OFFLINE".to_string(),
+        }
+    }
+
     pub fn is_demo(&self) -> bool {
         matches!(self, Self::Demo)
+    }
+
+    pub fn is_snapshot(&self) -> bool {
+        matches!(self, Self::Snapshot(_))
+    }
+
+    pub fn is_live(&self) -> bool {
+        !matches!(self, Self::Demo | Self::Snapshot(_))
     }
 
     pub fn is_connected(&self) -> bool {
@@ -153,9 +191,70 @@ pub enum BackendEffect {
     AcceptTask {
         task_id: String,
     },
+    CancelTask {
+        task_id: String,
+    },
+    StopTask {
+        task_id: String,
+    },
+    UnblockTask {
+        task_id: String,
+    },
+    SendTaskMessage {
+        task_id: String,
+        content: String,
+    },
+    SetTaskAutonomy {
+        task_id: String,
+        autonomy_mode: AutonomyMode,
+    },
+    RespondPermission {
+        permission_id: String,
+        body: PermissionDecisionReq,
+    },
+    RespondApproval {
+        approval_id: String,
+        body: ApprovalDecisionReq,
+    },
+    SendDecisionChat {
+        decision_id: String,
+        content: String,
+    },
+    PatchSettings {
+        patch: Value,
+    },
+    FetchTaskDetail {
+        task_id: String,
+    },
+    FetchTaskDiff {
+        task_id: String,
+    },
+    FetchDecisionChat {
+        decision_id: String,
+    },
+    RefreshBootstrap,
+    RefreshLinearIssues,
+    RefreshSlackThreads,
     ReloadTokens,
     ReloadViews,
     ToggleQuickEntry,
+}
+
+impl BackendEffect {
+    pub fn is_mutating(&self) -> bool {
+        !matches!(
+            self,
+            Self::FetchTaskDetail { .. }
+                | Self::FetchTaskDiff { .. }
+                | Self::FetchDecisionChat { .. }
+                | Self::RefreshBootstrap
+                | Self::RefreshLinearIssues
+                | Self::RefreshSlackThreads
+                | Self::ReloadTokens
+                | Self::ReloadViews
+                | Self::ToggleQuickEntry
+        )
+    }
 }
 
 fn default_true() -> bool {
@@ -382,6 +481,40 @@ pub struct AppState {
     pub dismissed_deck_keys: Vec<String>,
     #[serde(default)]
     pub task_notes: HashMap<String, Vec<String>>,
+    #[serde(default)]
+    pub read_only: bool,
+    #[serde(default)]
+    pub state_rev: u64,
+    #[serde(default)]
+    pub projects: Vec<Project>,
+    #[serde(default)]
+    pub repo_indexes: Vec<ProjectRepoIndex>,
+    #[serde(default)]
+    pub workers: Vec<WorkerNodeView>,
+    #[serde(default)]
+    pub agents: Vec<AgentStatusView>,
+    #[serde(default)]
+    pub mcp_servers: Vec<McpServerConfig>,
+    #[serde(default)]
+    pub standalone_chats: Vec<OrchStandaloneChat>,
+    #[serde(default)]
+    pub pending_permissions: Vec<PermissionRequestEvent>,
+    #[serde(default)]
+    pub pending_approvals: Vec<ApprovalRequestRecord>,
+    #[serde(default)]
+    pub settings: Option<AppSettings>,
+    #[serde(default)]
+    pub compute: Option<ComputeSnapshot>,
+    #[serde(default)]
+    pub linear_issues: Vec<LinearAssignedIssue>,
+    #[serde(default)]
+    pub slack_threads: Vec<SlackThread>,
+    #[serde(default)]
+    pub task_diffs: HashMap<String, GitDiffResponse>,
+    #[serde(default)]
+    pub task_messages: HashMap<String, Vec<OrchTaskMessage>>,
+    #[serde(default)]
+    pub decision_chats: HashMap<String, Vec<OrchDecisionChatMessage>>,
 }
 
 impl Default for AppState {
@@ -483,6 +616,23 @@ impl Default for AppState {
             failed_tasks: Vec::new(),
             dismissed_deck_keys: Vec::new(),
             task_notes: HashMap::new(),
+            read_only: false,
+            state_rev: 1,
+            projects: Vec::new(),
+            repo_indexes: Vec::new(),
+            workers: Vec::new(),
+            agents: Vec::new(),
+            mcp_servers: Vec::new(),
+            standalone_chats: Vec::new(),
+            pending_permissions: Vec::new(),
+            pending_approvals: Vec::new(),
+            settings: None,
+            compute: None,
+            linear_issues: Vec::new(),
+            slack_threads: Vec::new(),
+            task_diffs: HashMap::new(),
+            task_messages: HashMap::new(),
+            decision_chats: HashMap::new(),
         }
     }
 }
@@ -490,6 +640,146 @@ impl Default for AppState {
 impl AppState {
     pub fn demo() -> Self {
         demo::build_demo_state()
+    }
+
+    /// Clean live-mode state with zeroed metrics and counts so demo values never bleed in.
+    pub fn empty_live(backend_url: impl Into<String>, read_only: bool) -> Self {
+        Self {
+            connection: ConnectionStatus::Connecting,
+            backend_url: backend_url.into(),
+            read_only,
+            perf_cpu_pct: 0,
+            perf_gpu_pct: None,
+            perf_ram_pct: 0,
+            perf_slots_used: 0,
+            perf_slots_total: 4,
+            linear_summary: "0 in review".to_string(),
+            failed_count: 0,
+            history_count: 0,
+            ..Self::default()
+        }
+    }
+
+    /// Hydrates an offline read-only state directly from an exported `StateSnapshotBundle`.
+    pub fn from_snapshot_bundle(
+        bundle: StateSnapshotBundle,
+        source_label: impl Into<String>,
+    ) -> Self {
+        let url = bundle
+            .source_url
+            .clone()
+            .unwrap_or_else(|| DEFAULT_BACKEND_URL.to_string());
+        let mut state = Self::empty_live(url, true);
+        state.connection = ConnectionStatus::Snapshot(source_label.into());
+        state.apply_bootstrap(bundle);
+        state
+    }
+
+    pub fn bump_rev(&mut self) {
+        self.state_rev = self.state_rev.wrapping_add(1);
+    }
+
+    /// Compact clone for C-ABI hot-reload dylib rendering: keeps only the active task's diff/messages
+    /// and active decision's chat so multi-MB background caches are not serialized every frame.
+    pub fn hot_view_projection(&self) -> Self {
+        let mut projected = self.clone();
+        let active_task = self
+            .inspector_task_id
+            .as_deref()
+            .or(self.selected_task_id.as_deref());
+        projected
+            .task_diffs
+            .retain(|tid, _| active_task == Some(tid.as_str()));
+        projected
+            .task_messages
+            .retain(|tid, _| active_task == Some(tid.as_str()));
+        let active_decision = self
+            .selected_deck_card()
+            .and_then(|c| c.decision_id);
+        projected
+            .decision_chats
+            .retain(|did, _| active_decision.as_deref() == Some(did.as_str()));
+        projected
+    }
+
+    pub fn project_name_for(&self, project_id: Option<&str>) -> Option<String> {
+        let pid = project_id?;
+        if let Some(proj) = self
+            .projects
+            .iter()
+            .find(|p| p.id == pid || p.name.eq_ignore_ascii_case(pid))
+        {
+            return Some(proj.name.clone());
+        }
+        Some(pid.to_string())
+    }
+
+    pub fn planet_names(&self) -> Vec<String> {
+        if !self.projects.is_empty() {
+            return self
+                .projects
+                .iter()
+                .take(5)
+                .map(|p| p.name.clone())
+                .collect();
+        }
+        if self.connection.is_demo() {
+            return PLANET_NAMES.iter().map(|s| (*s).to_string()).collect();
+        }
+        vec!["Workspace".to_string()]
+    }
+
+    pub fn project_index_for_task(&self, task: &OrchTask) -> usize {
+        if !self.projects.is_empty() {
+            let max_planets = self.projects.len().min(5);
+            if let Some(pid) = task.project_id.as_deref() {
+                if let Some(idx) = self
+                    .projects
+                    .iter()
+                    .take(max_planets)
+                    .position(|p| p.id == pid || p.name.eq_ignore_ascii_case(pid))
+                {
+                    return idx;
+                }
+            }
+            return (task.ticket_number.unsigned_abs() as usize) % max_planets.max(1);
+        }
+        match task.id.as_str() {
+            "otask_fruit_4" | "otask_pfs_5" => 0,
+            "otask_pfs_9" | "otask_fruit_3" | "otask_fruit_1" => 1,
+            "otask_pfs_8" => 2,
+            "otask_fruit_2" | "otask_pfs_10" => 3,
+            "otask_fruit_5" => 4,
+            _ => (task.ticket_number.unsigned_abs() as usize) % 5,
+        }
+    }
+
+    pub fn repo_index_for_project(&self, project_id: Option<&str>) -> Option<&ProjectRepoIndex> {
+        let pid = project_id?;
+        self.repo_indexes
+            .iter()
+            .find(|idx| idx.project_id == pid || idx.repo_name.eq_ignore_ascii_case(pid))
+    }
+
+    pub fn permission_for_task(&self, task_id: &str) -> Option<&PermissionRequestEvent> {
+        self.pending_permissions.iter().find(|p| {
+            p.chat_id == task_id
+                || p.chat_id.contains(task_id)
+                || self
+                    .task_by_id(task_id)
+                    .is_some_and(|t| !t.title.is_empty() && p.title == t.title)
+        })
+    }
+
+    fn block_if_read_only(&mut self, action_label: &str) -> bool {
+        if !self.connection.is_demo() && self.read_only {
+            self.status_toast = Some(format!(
+                "Read-only mode blocked {action_label} — launch with --writable to mutate live state"
+            ));
+            self.bump_rev();
+            return true;
+        }
+        false
     }
 
     pub fn deck_cards(&self) -> Vec<DeckCard> {
@@ -710,7 +1000,16 @@ impl AppState {
 
     fn refresh_linear_summary(&mut self) {
         let in_review = self.in_review_count();
-        self.linear_summary = format!("{in_review} in review · 3 Linear");
+        if self.connection.is_demo() {
+            self.linear_summary = format!("{in_review} in review · 3 Linear");
+        } else if !self.linear_issues.is_empty() {
+            self.linear_summary = format!(
+                "{in_review} in review · {} Linear",
+                self.linear_issues.len()
+            );
+        } else {
+            self.linear_summary = format!("{in_review} in review");
+        }
     }
 
     fn restore_dismissed_task(&mut self, task_id: &str) {
@@ -821,6 +1120,12 @@ impl AppState {
     }
 
     pub fn apply_action(&mut self, action: UiAction) -> Option<BackendEffect> {
+        let effect = self.apply_action_inner(action);
+        self.bump_rev();
+        effect
+    }
+
+    fn apply_action_inner(&mut self, action: UiAction) -> Option<BackendEffect> {
         match action {
             UiAction::NoOp => None,
             UiAction::FocusComposer => {
@@ -882,10 +1187,14 @@ impl AppState {
                         self.plan_note.trim().to_string()
                     };
                     if !note.is_empty() {
+                        if self.block_if_read_only("sending thread note") {
+                            return None;
+                        }
                         let tid = self
                             .selected_deck_card()
                             .map(|c| c.task_id)
                             .or_else(|| self.selected_task_id.clone());
+                        let mut live_effect = None;
                         if let Some(task_id) = tid {
                             self.task_notes
                                 .entry(task_id.clone())
@@ -896,10 +1205,17 @@ impl AppState {
                             if let Some(task) = self.tasks.iter_mut().find(|t| t.id == task_id) {
                                 task.current_activity = Some(act);
                             }
+                            if self.connection.is_live() {
+                                live_effect = Some(BackendEffect::SendTaskMessage {
+                                    task_id,
+                                    content: note.clone(),
+                                });
+                            }
                         }
                         self.card_note_text.clear();
                         self.plan_note.clear();
                         self.status_toast = Some("Note sent to thread".to_string());
+                        return live_effect;
                     }
                     None
                 }
@@ -907,7 +1223,7 @@ impl AppState {
                     let prompt = self.discuss_input_text.trim().to_string();
                     self.discuss_input_text.clear();
                     if !prompt.is_empty() {
-                        self.apply_action(UiAction::AskDiscussPrompt(prompt));
+                        return self.apply_action_inner(UiAction::AskDiscussPrompt(prompt));
                     }
                     None
                 }
@@ -915,10 +1231,14 @@ impl AppState {
                     let text = self.inspector_input_text.trim().to_string();
                     self.inspector_input_text.clear();
                     if !text.is_empty() {
+                        if self.block_if_read_only("sending follow-up") {
+                            return None;
+                        }
                         let tid = self
                             .inspector_task_id
                             .clone()
                             .or_else(|| self.selected_task_id.clone());
+                        let mut live_effect = None;
                         if let Some(task_id) = tid {
                             self.task_notes
                                 .entry(task_id.clone())
@@ -929,8 +1249,15 @@ impl AppState {
                             if let Some(task) = self.tasks.iter_mut().find(|t| t.id == task_id) {
                                 task.current_activity = Some(act);
                             }
+                            if self.connection.is_live() {
+                                live_effect = Some(BackendEffect::SendTaskMessage {
+                                    task_id,
+                                    content: text.clone(),
+                                });
+                            }
                         }
                         self.status_toast = Some("Follow-up sent".to_string());
+                        return live_effect;
                     }
                     None
                 }
@@ -1034,6 +1361,9 @@ impl AppState {
                 None
             }
             UiAction::ApproveDecision { decision_id } => {
+                if self.block_if_read_only("approving decision") {
+                    return None;
+                }
                 let chosen_option_id = self.selected_options.get(&decision_id).cloned().or_else(
                     || {
                         self.decision_by_id(&decision_id).and_then(|d| {
@@ -1097,6 +1427,9 @@ impl AppState {
                 })
             }
             UiAction::ReviseDecision { decision_id } => {
+                if self.block_if_read_only("revising decision") {
+                    return None;
+                }
                 let note = {
                     let card_trimmed = self.card_note_text.trim();
                     let plan_trimmed = self.plan_note.trim();
@@ -1230,6 +1563,10 @@ impl AppState {
                 if content.is_empty() {
                     return None;
                 }
+                if self.block_if_read_only("dispatching message") {
+                    self.composer_text = content;
+                    return None;
+                }
                 self.dispatched_messages.push(content.clone());
 
                 if self.connection.is_demo() {
@@ -1280,6 +1617,8 @@ impl AppState {
                         } else {
                             AutonomyMode::Off
                         },
+                        node_id: None,
+                        node_name: None,
                         created_at: "just now".to_string(),
                         updated_at: "just now".to_string(),
                     };
@@ -1386,18 +1725,46 @@ impl AppState {
                 None
             }
             UiAction::ToggleSettingBool(key) => {
-                match key.as_str() {
-                    "auto_resume_threads" => self.auto_resume_threads = !self.auto_resume_threads,
-                    "auto_plan_explainer" => self.auto_plan_explainer = !self.auto_plan_explainer,
-                    "send_with_cmd_enter" => self.send_with_cmd_enter = !self.send_with_cmd_enter,
-                    "auto_switch_limit" => self.auto_switch_limit = !self.auto_switch_limit,
-                    "compute_caps_enabled" => {
-                        self.compute_caps_enabled = !self.compute_caps_enabled
+                if self.block_if_read_only("updating settings") {
+                    return None;
+                }
+                let patch = match key.as_str() {
+                    "auto_resume_threads" => {
+                        self.auto_resume_threads = !self.auto_resume_threads;
+                        Some(json!({ "auto_resume_threads": self.auto_resume_threads }))
                     }
-                    "perf_pause_queue" => self.perf_pause_queue = !self.perf_pause_queue,
-                    "perf_auto_pause" => self.perf_auto_pause = !self.perf_auto_pause,
-                    "perf_auto_pilot" => self.perf_auto_pilot = !self.perf_auto_pilot,
-                    _ => {}
+                    "auto_plan_explainer" => {
+                        self.auto_plan_explainer = !self.auto_plan_explainer;
+                        Some(json!({ "auto_generate_plan_explainer_video": self.auto_plan_explainer }))
+                    }
+                    "send_with_cmd_enter" => {
+                        self.send_with_cmd_enter = !self.send_with_cmd_enter;
+                        Some(json!({ "send_with_cmd_enter": self.send_with_cmd_enter }))
+                    }
+                    "auto_switch_limit" => {
+                        self.auto_switch_limit = !self.auto_switch_limit;
+                        Some(json!({ "auto_switch_on_provider_limit": self.auto_switch_limit }))
+                    }
+                    "compute_caps_enabled" => {
+                        self.compute_caps_enabled = !self.compute_caps_enabled;
+                        Some(json!({ "compute_caps_enabled": self.compute_caps_enabled }))
+                    }
+                    "perf_pause_queue" => {
+                        self.perf_pause_queue = !self.perf_pause_queue;
+                        Some(json!({ "compute_queue_paused": self.perf_pause_queue }))
+                    }
+                    "perf_auto_pause" => {
+                        self.perf_auto_pause = !self.perf_auto_pause;
+                        Some(json!({ "compute_auto_pause_enabled": self.perf_auto_pause }))
+                    }
+                    "perf_auto_pilot" => {
+                        self.perf_auto_pilot = !self.perf_auto_pilot;
+                        Some(json!({ "ticket_manager_autopilot": self.perf_auto_pilot }))
+                    }
+                    _ => None,
+                };
+                if self.connection.is_live() {
+                    return patch.map(|p| BackendEffect::PatchSettings { patch: p });
                 }
                 None
             }
@@ -1462,6 +1829,9 @@ impl AppState {
                 None
             }
             UiAction::ToggleCardAutonomy(task_id) => {
+                if self.block_if_read_only("changing thread autonomy") {
+                    return None;
+                }
                 let current = self
                     .card_autonomy_overrides
                     .get(&task_id)
@@ -1473,13 +1843,20 @@ impl AppState {
                             .is_some_and(|t| t.autonomy_mode == AutonomyMode::Full)
                     });
                 let next = !current;
+                let mode = if next {
+                    AutonomyMode::Full
+                } else {
+                    AutonomyMode::Off
+                };
                 self.card_autonomy_overrides.insert(task_id.clone(), next);
                 if let Some(task) = self.tasks.iter_mut().find(|t| t.id == task_id) {
-                    task.autonomy_mode = if next {
-                        AutonomyMode::Full
-                    } else {
-                        AutonomyMode::Off
-                    };
+                    task.autonomy_mode = mode;
+                }
+                if self.connection.is_live() {
+                    return Some(BackendEffect::SetTaskAutonomy {
+                        task_id,
+                        autonomy_mode: mode,
+                    });
                 }
                 None
             }
@@ -1487,6 +1864,12 @@ impl AppState {
                 task_id,
                 decision_id,
             } => {
+                if self.block_if_read_only("denying permission") {
+                    return None;
+                }
+                let matching_perm_id = self
+                    .permission_for_task(&task_id)
+                    .map(|p| p.id.clone());
                 if !decision_id.is_empty() {
                     if let Some(dec) = self.decisions.iter_mut().find(|d| d.id == decision_id) {
                         dec.status = "resolved".to_string();
@@ -1494,6 +1877,9 @@ impl AppState {
                         dec.answer = Some("Denied".to_string());
                         dec.resolved_at = Some("just now".to_string());
                     }
+                }
+                if let Some(ref pid) = matching_perm_id {
+                    self.pending_permissions.retain(|p| p.id != *pid);
                 }
                 if let Some(pos) = self.tasks.iter().position(|t| t.id == task_id) {
                     let mut task = self.tasks.remove(pos);
@@ -1508,6 +1894,18 @@ impl AppState {
                 }
                 self.sync_task_to_selected_deck();
                 self.status_toast = Some("Permission denied · thread cancelled".to_string());
+                if self.connection.is_live() {
+                    if let Some(permission_id) = matching_perm_id {
+                        return Some(BackendEffect::RespondPermission {
+                            permission_id,
+                            body: PermissionDecisionReq {
+                                outcome: "cancelled".to_string(),
+                                option_id: None,
+                            },
+                        });
+                    }
+                    return Some(BackendEffect::CancelTask { task_id });
+                }
                 None
             }
             UiAction::RevokeApproval(rule_id) => {
@@ -1546,6 +1944,9 @@ impl AppState {
                 None
             }
             UiAction::StopActiveThread(task_id) => {
+                if self.block_if_read_only("stopping thread") {
+                    return None;
+                }
                 if let Some(task) = self.tasks.iter_mut().find(|t| t.id == task_id) {
                     let title = task.title.clone();
                     task.status = OrchTaskStatus::Paused;
@@ -1554,6 +1955,9 @@ impl AppState {
                     task.block_note = Some("Stopped by user.".to_string());
                     self.live_activity.remove(&task_id);
                     self.status_toast = Some(format!("Stopped turn: {title}"));
+                }
+                if self.connection.is_live() {
+                    return Some(BackendEffect::StopTask { task_id });
                 }
                 None
             }
@@ -1584,6 +1988,8 @@ impl AppState {
                 self.repo_popover_open = false;
                 if !self.linear_pane_open {
                     self.linear_filter_menu_open = false;
+                } else if self.connection.is_live() && self.linear_issues.is_empty() {
+                    return Some(BackendEffect::RefreshLinearIssues);
                 }
                 None
             }
@@ -1597,6 +2003,9 @@ impl AppState {
                     self.perf_popover_open = false;
                     self.repos_popover_open = false;
                     self.repo_popover_open = false;
+                    if self.connection.is_live() {
+                        return Some(BackendEffect::RefreshSlackThreads);
+                    }
                 } else {
                     self.repo_popover_open = false;
                 }
@@ -1629,9 +2038,17 @@ impl AppState {
                 self.repos_popover_open = false;
                 self.repo_popover_open = false;
                 self.selected_task_id = Some(task_id.clone());
-                self.inspector_task_id = Some(task_id);
+                self.inspector_task_id = Some(task_id.clone());
                 self.inspector_tab = tab;
                 self.inspector_dialogue_expanded = false;
+                if self.connection.is_live() {
+                    if tab == InspectorTab::Diff && !self.task_diffs.contains_key(&task_id) {
+                        return Some(BackendEffect::FetchTaskDiff { task_id });
+                    }
+                    if !self.task_messages.contains_key(&task_id) {
+                        return Some(BackendEffect::FetchTaskDetail { task_id });
+                    }
+                }
                 None
             }
             UiAction::CloseInspector => {
@@ -1644,6 +2061,13 @@ impl AppState {
                 self.inspector_tab = tab;
                 self.inspector_switcher_open = false;
                 self.active_input = TextInputTarget::Launcher;
+                if self.connection.is_live() && tab == InspectorTab::Diff {
+                    if let Some(tid) = self.inspector_task_id.clone() {
+                        if !self.task_diffs.contains_key(&tid) {
+                            return Some(BackendEffect::FetchTaskDiff { task_id: tid });
+                        }
+                    }
+                }
                 None
             }
             UiAction::ToggleInspectorDialogue => {
@@ -1654,10 +2078,36 @@ impl AppState {
                 self.decision_discuss_open = !self.decision_discuss_open;
                 if !self.decision_discuss_open && self.active_input == TextInputTarget::Discuss {
                     self.active_input = TextInputTarget::Launcher;
+                } else if self.decision_discuss_open && self.connection.is_live() {
+                    if let Some(did) = self.selected_deck_card().and_then(|c| c.decision_id) {
+                        return Some(BackendEffect::FetchDecisionChat { decision_id: did });
+                    }
                 }
                 None
             }
             UiAction::AskDiscussPrompt(prompt) => {
+                if self.connection.is_live() {
+                    if self.block_if_read_only("sending decision discuss message") {
+                        return None;
+                    }
+                    if let Some(did) = self.selected_deck_card().and_then(|c| c.decision_id) {
+                        self.discuss_messages.push(("user".to_string(), prompt.clone()));
+                        self.decision_chats.entry(did.clone()).or_default().push(
+                            OrchDecisionChatMessage {
+                                id: format!("local_{}", self.state_rev),
+                                decision_id: did.clone(),
+                                question_id: String::new(),
+                                role: "user".to_string(),
+                                content: prompt.clone(),
+                                created_at: "just now".to_string(),
+                            },
+                        );
+                        return Some(BackendEffect::SendDecisionChat {
+                            decision_id: did,
+                            content: prompt,
+                        });
+                    }
+                }
                 let answer = if prompt.to_ascii_lowercase().contains("trade-off") {
                     "localStorage persists across browser restarts with zero server cost; sessionStorage clears automatically when the tab closes."
                 } else if prompt.to_ascii_lowercase().contains("edge") {
@@ -1798,6 +2248,8 @@ impl AppState {
                         parent_task_id: None,
                         unfinished_subthreads: 1,
                         autonomy_mode: AutonomyMode::Off,
+                        node_id: None,
+                        node_name: None,
                         created_at: "just now".to_string(),
                         updated_at: "just now".to_string(),
                     };
@@ -1824,6 +2276,9 @@ impl AppState {
                 None
             }
             UiAction::StartBlockedThread(task_id) => {
+                if self.block_if_read_only("unblocking thread") {
+                    return None;
+                }
                 if let Some(task) = self.tasks.iter_mut().find(|t| t.id == task_id) {
                     let activity = "Building · Claude Haiku 5.5 (Medium)".to_string();
                     task.status = OrchTaskStatus::Running;
@@ -1839,9 +2294,12 @@ impl AppState {
                 }
                 if self.deck_cards().is_empty() {
                     self.selected_deck_index = 0;
-                    self.selected_task_id = Some(task_id);
+                    self.selected_task_id = Some(task_id.clone());
                 } else {
                     self.sync_task_to_selected_deck();
+                }
+                if self.connection.is_live() {
+                    return Some(BackendEffect::UnblockTask { task_id });
                 }
                 None
             }
@@ -1876,7 +2334,11 @@ impl AppState {
                 None
             }
             UiAction::ShowToast(msg) => {
+                let is_refresh = msg.to_ascii_lowercase().contains("refresh");
                 self.status_toast = Some(msg);
+                if is_refresh && self.connection.is_live() {
+                    return Some(BackendEffect::RefreshBootstrap);
+                }
                 None
             }
             UiAction::OpenOrbitBot(task_id) => {
@@ -1938,6 +2400,9 @@ impl AppState {
                 None
             }
             UiAction::MergeTask(task_id) => {
+                if self.block_if_read_only("merging thread") {
+                    return None;
+                }
                 let is_demo = self.connection.is_demo();
                 let mut toast_title = task_id.clone();
                 if is_demo {
@@ -1987,6 +2452,10 @@ impl AppState {
                 Some(BackendEffect::MergeTask { task_id })
             }
             UiAction::AcceptTask(task_id) => {
+                if self.block_if_read_only("accepting thread") {
+                    return None;
+                }
+                let matching_perm = self.permission_for_task(&task_id).cloned();
                 let mut toast_title = task_id.clone();
                 if let Some(task) = self.tasks.iter_mut().find(|t| t.id == task_id) {
                     toast_title = task.title.clone();
@@ -2001,9 +2470,29 @@ impl AppState {
                         task.acknowledged_at = Some("just now".to_string());
                     }
                 }
+                if let Some(ref perm) = matching_perm {
+                    self.pending_permissions.retain(|p| p.id != perm.id);
+                }
                 self.refresh_linear_summary();
                 self.status_toast = Some(format!("Accepted: {toast_title}"));
                 self.sync_task_to_selected_deck();
+                if self.connection.is_live() {
+                    if let Some(perm) = matching_perm {
+                        let allow_opt = perm
+                            .options
+                            .iter()
+                            .find(|o| o.kind == "allow_once")
+                            .or_else(|| perm.options.first())
+                            .map(|o| o.option_id.clone());
+                        return Some(BackendEffect::RespondPermission {
+                            permission_id: perm.id,
+                            body: PermissionDecisionReq {
+                                outcome: "selected".to_string(),
+                                option_id: allow_opt,
+                            },
+                        });
+                    }
+                }
                 Some(BackendEffect::AcceptTask { task_id })
             }
             UiAction::Custom(message) => {
@@ -2013,11 +2502,157 @@ impl AppState {
         }
     }
 
+    pub fn apply_bootstrap(&mut self, bundle: StateSnapshotBundle) {
+        self.projects = bundle.projects;
+        self.repo_indexes = bundle.repo_indexes;
+        self.workers = bundle.workers;
+        self.agents = bundle.agents;
+        self.mcp_servers = bundle.mcp_servers;
+        if !bundle.linear_issues.is_empty() {
+            self.linear_issues = bundle.linear_issues;
+        }
+        if !bundle.slack_threads.is_empty() {
+            self.slack_threads = bundle.slack_threads;
+        }
+        for (tid, diff) in bundle.task_diffs {
+            self.task_diffs.insert(tid, diff);
+        }
+        for (tid, msgs) in bundle.task_messages {
+            self.task_messages.insert(tid, msgs);
+        }
+        if let Some(settings) = bundle.settings {
+            self.apply_app_settings(settings);
+        }
+        if let Some(compute) = bundle.compute {
+            self.apply_compute_snapshot(compute);
+        }
+        self.apply_snapshot(bundle.orchestrator);
+    }
+
+    pub fn apply_compute_snapshot(&mut self, snap: ComputeSnapshot) {
+        self.perf_cpu_pct = snap.cpu_pct.round().clamp(0.0, 100.0) as u8;
+        self.perf_gpu_pct = snap.gpu_pct.map(|g| g.round().clamp(0.0, 100.0) as u8);
+        self.perf_ram_pct = snap.ram_pct.round().clamp(0.0, 100.0) as u8;
+        self.perf_slots_used = snap.active_tasks.min(u8::MAX as usize) as u8;
+        self.perf_slots_total = snap.max_concurrent_tasks.clamp(1, u8::MAX as u32) as u8;
+        self.compute_caps_enabled = snap.caps_enabled;
+        self.perf_pause_queue = snap.queue_paused;
+        self.compute = Some(snap);
+        self.bump_rev();
+    }
+
+    pub fn apply_app_settings(&mut self, settings: AppSettings) {
+        match settings.theme.to_ascii_lowercase().as_str() {
+            "light" => {
+                self.theme = ThemeMode::Light;
+                self.theme_system = false;
+            }
+            "dark" => {
+                self.theme = ThemeMode::Dark;
+                self.theme_system = false;
+            }
+            "system" => {
+                self.theme_system = true;
+            }
+            _ => {}
+        }
+        if let Some(accent) = AccentName::parse(&settings.accent) {
+            self.accent = accent;
+        }
+        self.auto_resume_threads = settings.auto_resume_threads;
+        self.auto_plan_explainer = settings.auto_generate_plan_explainer_video;
+        self.send_with_cmd_enter = settings.send_with_cmd_enter;
+        self.auto_switch_limit = settings.auto_switch_on_provider_limit;
+        self.compute_caps_enabled = settings.compute_caps_enabled;
+        self.perf_auto_pause = settings.compute_auto_pause_enabled;
+        self.perf_pause_queue = settings.compute_queue_paused;
+        self.perf_auto_pilot = settings.ticket_manager_autopilot;
+        if settings.performance_strip_style.eq_ignore_ascii_case("compact") {
+            self.perf_display_style = PerfDisplayStyle::Compact;
+        } else if settings.performance_strip_style.eq_ignore_ascii_case("chips") {
+            self.perf_display_style = PerfDisplayStyle::ThreeChip;
+        }
+        self.settings = Some(settings);
+        self.bump_rev();
+    }
+
+    pub fn apply_task_diff(&mut self, task_id: String, diff: GitDiffResponse) {
+        self.task_diffs.insert(task_id, diff);
+        self.bump_rev();
+    }
+
+    pub fn apply_task_detail(&mut self, detail: TaskDetailResponse) {
+        let tid = detail.task.id.clone();
+        upsert_task(&mut self.tasks, detail.task);
+        for d in detail.decisions {
+            self.ensure_default_option(&d);
+            upsert_decision(&mut self.decisions, d);
+        }
+        for a in detail.artifacts {
+            upsert_artifact(&mut self.artifacts, a);
+        }
+        self.task_messages.insert(tid, detail.messages);
+        self.bump_rev();
+    }
+
+    pub fn apply_decision_chat(
+        &mut self,
+        decision_id: String,
+        messages: Vec<OrchDecisionChatMessage>,
+    ) {
+        self.discuss_messages = messages
+            .iter()
+            .map(|m| (m.role.clone(), m.content.clone()))
+            .collect();
+        self.decision_chats.insert(decision_id, messages);
+        self.bump_rev();
+    }
+
+    pub fn apply_linear_issues(&mut self, issues: Vec<LinearAssignedIssue>) {
+        self.linear_issues = issues;
+        self.refresh_linear_summary();
+        self.bump_rev();
+    }
+
+    pub fn apply_slack_threads(&mut self, threads: Vec<SlackThread>) {
+        self.slack_threads = threads;
+        self.bump_rev();
+    }
+
+    fn partition_live_tasks(&mut self, all_tasks: Vec<OrchTask>) {
+        if self.connection.is_demo() {
+            self.tasks = all_tasks;
+            return;
+        }
+        let mut active = Vec::new();
+        let mut history = Vec::new();
+        let mut failed = Vec::new();
+        for task in all_tasks {
+            match task.status {
+                OrchTaskStatus::Failed | OrchTaskStatus::Cancelled => failed.push(task),
+                OrchTaskStatus::Completed
+                    if task.merged_at.is_some() || task.acknowledged_at.is_some() =>
+                {
+                    history.push(task);
+                }
+                _ => active.push(task),
+            }
+        }
+        self.tasks = active;
+        self.history_tasks = history;
+        self.failed_tasks = failed;
+        self.history_count = self.history_tasks.len();
+        self.failed_count = self.failed_tasks.len();
+    }
+
     pub fn apply_snapshot(&mut self, snapshot: OrchestratorSnapshot) {
         self.chat = snapshot.chat;
-        self.tasks = snapshot.tasks;
+        self.partition_live_tasks(snapshot.tasks);
         self.decisions = snapshot.decisions;
         self.artifacts = snapshot.artifacts;
+        self.pending_permissions = snapshot.pending_permissions;
+        self.pending_approvals = snapshot.pending_approvals;
+        self.standalone_chats = snapshot.standalone_chats;
 
         self.live_activity.clear();
         if let Value::Object(map) = snapshot.live_task_activity {
@@ -2042,17 +2677,19 @@ impl AppState {
             self.ensure_default_option(decision);
         }
 
+        self.refresh_linear_summary();
         self.clamp_deck_selection();
         let selected_valid = self
             .selected_task_id
             .as_deref()
-            .is_some_and(|id| self.tasks.iter().any(|t| t.id == id));
+            .is_some_and(|id| self.task_by_id(id).is_some());
         if !selected_valid {
             self.selected_task_id = self
                 .selected_deck_card()
                 .map(|c| c.task_id)
                 .or_else(|| self.tasks.first().map(|t| t.id.clone()));
         }
+        self.bump_rev();
     }
 
     pub fn apply_server_event(&mut self, event: ServerEvent) {
@@ -2060,16 +2697,65 @@ impl AppState {
             ServerEvent::OrchestratorEvent(orch_event) => self.apply_orch_event(orch_event),
             ServerEvent::ChatUpdated(chat) => {
                 self.chat = Some(chat);
+                self.bump_rev();
             }
             ServerEvent::ChatUserMessage(message) => {
                 if !message.content.is_empty() {
                     self.dispatched_messages.push(message.content);
                 }
+                self.bump_rev();
             }
             ServerEvent::ChatError { error, .. } => {
                 if !error.is_empty() {
                     self.status_toast = Some(error);
                 }
+                self.bump_rev();
+            }
+            ServerEvent::PermissionRequested(req) => {
+                upsert_permission(&mut self.pending_permissions, req);
+                self.bump_rev();
+            }
+            ServerEvent::PermissionResolved { id } => {
+                self.pending_permissions.retain(|p| p.id != id);
+                self.bump_rev();
+            }
+            ServerEvent::ApprovalRequested(rec) => {
+                upsert_approval(&mut self.pending_approvals, rec);
+                self.bump_rev();
+            }
+            ServerEvent::ApprovalResolved { id } => {
+                self.pending_approvals.retain(|a| a.id != id);
+                self.bump_rev();
+            }
+            ServerEvent::SettingsUpdated(settings) => {
+                self.apply_app_settings(settings);
+            }
+            ServerEvent::SystemComputeUpdated(compute) => {
+                self.apply_compute_snapshot(compute);
+            }
+            ServerEvent::WorkersUpdated(workers) => {
+                self.workers = workers;
+                self.bump_rev();
+            }
+            ServerEvent::RepoIndexUpdated(idx) => {
+                if let Some(existing) = self
+                    .repo_indexes
+                    .iter_mut()
+                    .find(|i| i.project_id == idx.project_id)
+                {
+                    *existing = idx;
+                } else {
+                    self.repo_indexes.push(idx);
+                }
+                self.bump_rev();
+            }
+            ServerEvent::SlackThreadUpdated(thread) => {
+                if let Some(existing) = self.slack_threads.iter_mut().find(|t| t.id == thread.id) {
+                    *existing = thread;
+                } else {
+                    self.slack_threads.insert(0, thread);
+                }
+                self.bump_rev();
             }
             ServerEvent::ChatDelta { .. }
             | ServerEvent::ChatDone { .. }
@@ -2234,6 +2920,64 @@ impl AppState {
             | OrchEvent::ArtifactUpdated { artifact, .. } => {
                 upsert_artifact(&mut self.artifacts, artifact);
             }
+            OrchEvent::PermissionRequested { permission } => {
+                if let Some(req) = permission {
+                    upsert_permission(&mut self.pending_permissions, req);
+                }
+            }
+            OrchEvent::PermissionResolved { id } => {
+                self.pending_permissions.retain(|p| p.id != id);
+            }
+            OrchEvent::ApprovalRequested { approval } => {
+                if let Some(rec) = approval {
+                    upsert_approval(&mut self.pending_approvals, rec);
+                }
+            }
+            OrchEvent::ApprovalResolved { id } => {
+                self.pending_approvals.retain(|a| a.id != id);
+            }
+            OrchEvent::TaskMergeCompleted { task_id, title } => {
+                self.live_activity.remove(&task_id);
+                if let Some(task) = self.tasks.iter_mut().find(|t| t.id == task_id) {
+                    task.status = OrchTaskStatus::Completed;
+                    task.merge_in_progress = false;
+                    task.merged_at = Some("just now".to_string());
+                }
+                if !title.is_empty() {
+                    self.status_toast = Some(format!("Merged: {title}"));
+                }
+                self.clamp_deck_selection();
+            }
+            OrchEvent::TaskMergeBlocked {
+                task_id,
+                title,
+                reason,
+            } => {
+                if let Some(task) = self.tasks.iter_mut().find(|t| t.id == task_id) {
+                    task.merge_in_progress = false;
+                }
+                let label = if !title.is_empty() { title } else { task_id };
+                self.status_toast = Some(format!("Merge blocked ({label}): {reason}"));
+            }
+            OrchEvent::TaskActivitySummaryUpdated { task_id, summary } => {
+                if !summary.is_empty() {
+                    self.live_activity.insert(task_id.clone(), summary.clone());
+                    if let Some(task) = self.tasks.iter_mut().find(|t| t.id == task_id) {
+                        task.current_activity = Some(summary);
+                    }
+                }
+            }
+            OrchEvent::StandaloneChatUpdated { chat } => {
+                if let Some(existing) = self
+                    .standalone_chats
+                    .iter_mut()
+                    .find(|c| c.id == chat.id)
+                {
+                    *existing = chat;
+                } else {
+                    self.standalone_chats.push(chat);
+                }
+            }
             OrchEvent::WakeupStatus { text } => {
                 if !text.is_empty() {
                     self.status_toast = Some(text);
@@ -2241,6 +2985,24 @@ impl AppState {
             }
             OrchEvent::Unknown => {}
         }
+        self.refresh_linear_summary();
+        self.bump_rev();
+    }
+}
+
+fn upsert_permission(list: &mut Vec<PermissionRequestEvent>, item: PermissionRequestEvent) {
+    if let Some(existing) = list.iter_mut().find(|p| p.id == item.id) {
+        *existing = item;
+    } else {
+        list.push(item);
+    }
+}
+
+fn upsert_approval(list: &mut Vec<ApprovalRequestRecord>, item: ApprovalRequestRecord) {
+    if let Some(existing) = list.iter_mut().find(|a| a.id == item.id) {
+        *existing = item;
+    } else {
+        list.push(item);
     }
 }
 
@@ -2869,5 +3631,143 @@ mod tests {
             state.setup_effort_overrides.get("coding").map(String::as_str),
             Some("High")
         );
+    }
+
+    #[test]
+    fn empty_live_and_bootstrap_hydrate_cleanly_without_demo_bleed() {
+        let mut state = AppState::empty_live("http://127.0.0.1:47821", true);
+        assert_eq!(state.connection, ConnectionStatus::Connecting);
+        assert!(state.read_only);
+        assert_eq!(state.perf_cpu_pct, 0);
+        assert_eq!(state.perf_ram_pct, 0);
+        assert_eq!(state.history_count, 0);
+        assert_eq!(state.failed_count, 0);
+        assert_eq!(state.linear_summary, "0 in review");
+
+        let bundle = StateSnapshotBundle {
+            captured_at: "unix:1700000000".to_string(),
+            source_url: Some("http://127.0.0.1:47821".to_string()),
+            orchestrator: OrchestratorSnapshot {
+                chat: Some(Chat {
+                    id: "chat_live".to_string(),
+                    title: "Orchestrator".to_string(),
+                    ..Chat::default()
+                }),
+                tasks: vec![
+                    OrchTask {
+                        id: "t_run".to_string(),
+                        ticket_number: 1,
+                        title: "Running work".to_string(),
+                        status: OrchTaskStatus::Running,
+                        project_id: Some("proj_1".to_string()),
+                        ..OrchTask::default()
+                    },
+                    OrchTask {
+                        id: "t_merged".to_string(),
+                        ticket_number: 2,
+                        title: "Shipped PR".to_string(),
+                        status: OrchTaskStatus::Completed,
+                        merged_at: Some("2026-12-26T09:00:00Z".to_string()),
+                        ..OrchTask::default()
+                    },
+                    OrchTask {
+                        id: "t_failed".to_string(),
+                        ticket_number: 3,
+                        title: "Broken build".to_string(),
+                        status: OrchTaskStatus::Failed,
+                        ..OrchTask::default()
+                    },
+                ],
+                ..OrchestratorSnapshot::default()
+            },
+            projects: vec![Project {
+                id: "proj_1".to_string(),
+                name: "roger-rust".to_string(),
+                path: "/tmp/roger-rust".to_string(),
+                color: "#6366f1".to_string(),
+                ..Project::default()
+            }],
+            compute: Some(ComputeSnapshot {
+                cpu_pct: 42.4,
+                gpu_pct: Some(15.2),
+                ram_pct: 64.9,
+                ram_used_gb: 31.1,
+                ram_total_gb: 48.0,
+                active_tasks: 1,
+                max_concurrent_tasks: 6,
+                caps_enabled: true,
+                ..ComputeSnapshot::default()
+            }),
+            ..StateSnapshotBundle::default()
+        };
+
+        state.apply_bootstrap(bundle);
+        assert_eq!(state.tasks.len(), 1);
+        assert_eq!(state.history_tasks.len(), 1);
+        assert_eq!(state.failed_tasks.len(), 1);
+        assert_eq!(state.history_count, 1);
+        assert_eq!(state.failed_count, 1);
+        assert_eq!(state.perf_cpu_pct, 42);
+        assert_eq!(state.perf_gpu_pct, Some(15));
+        assert_eq!(state.perf_ram_pct, 65);
+        assert_eq!(state.perf_slots_used, 1);
+        assert_eq!(state.perf_slots_total, 6);
+        assert_eq!(state.planet_names(), vec!["roger-rust"]);
+        assert_eq!(
+            state.project_name_for(Some("proj_1")).as_deref(),
+            Some("roger-rust")
+        );
+
+        // Read-only guard blocks mutating actions in live mode without altering task list
+        let eff = state.apply_action(UiAction::MergeTask("t_run".to_string()));
+        assert!(eff.is_none());
+        assert!(state
+            .status_toast
+            .as_deref()
+            .unwrap_or_default()
+            .contains("Read-only mode"));
+
+        // Non-mutating lazy Inspector fetch is still allowed in read-only mode
+        let fetch_eff = state.apply_action(UiAction::OpenInspector {
+            task_id: "t_run".to_string(),
+            tab: InspectorTab::Diff,
+        });
+        assert!(matches!(
+            fetch_eff,
+            Some(BackendEffect::FetchTaskDiff { ref task_id }) if task_id == "t_run"
+        ));
+    }
+
+    #[test]
+    fn snapshot_bundle_and_hot_view_projection_work() {
+        let mut bundle = StateSnapshotBundle::default();
+        bundle.task_diffs.insert(
+            "t_a".to_string(),
+            GitDiffResponse {
+                available: true,
+                raw_diff: "+big diff a".to_string(),
+                ..GitDiffResponse::default()
+            },
+        );
+        bundle.task_diffs.insert(
+            "t_b".to_string(),
+            GitDiffResponse {
+                available: true,
+                raw_diff: "+big diff b".to_string(),
+                ..GitDiffResponse::default()
+            },
+        );
+        let mut state = AppState::from_snapshot_bundle(bundle, "dev-state.json");
+        assert!(state.connection.is_snapshot());
+        assert!(state.read_only);
+        assert_eq!(state.connection.mode_badge(true), "SNAPSHOT");
+
+        state.inspector_task_id = Some("t_a".to_string());
+        let projected = state.hot_view_projection();
+        assert!(projected.task_diffs.contains_key("t_a"));
+        assert!(!projected.task_diffs.contains_key("t_b"));
+
+        let ro_client = BackendClient::new(DEFAULT_BACKEND_URL, None).with_read_only(true);
+        assert!(ro_client.is_read_only());
     }
 }

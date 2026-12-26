@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::HashMap;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
@@ -170,13 +171,33 @@ pub struct OrchTask {
     #[serde(default)]
     pub autonomy_mode: AutonomyMode,
     #[serde(default)]
+    pub node_id: Option<String>,
+    #[serde(default)]
+    pub node_name: Option<String>,
+    #[serde(default)]
     pub created_at: String,
     #[serde(default)]
     pub updated_at: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct OrchTaskMessage {
+    pub id: String,
+    #[serde(default)]
+    pub task_id: String,
+    #[serde(default)]
+    pub role: String,
+    #[serde(default)]
+    pub content: String,
+    #[serde(default)]
+    pub thoughts: Vec<String>,
+    #[serde(default)]
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct OrchDecisionOption {
+    #[serde(default)]
     pub id: String,
     pub label: String,
     #[serde(default)]
@@ -187,6 +208,7 @@ pub struct OrchDecisionOption {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct OrchDecisionQuestion {
+    #[serde(default)]
     pub id: String,
     pub prompt: String,
     #[serde(default)]
@@ -238,6 +260,63 @@ fn default_pending() -> String {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct OrchDecisionChatMessage {
+    pub id: String,
+    #[serde(default)]
+    pub decision_id: String,
+    #[serde(default)]
+    pub question_id: String,
+    #[serde(default)]
+    pub role: String,
+    #[serde(default)]
+    pub content: String,
+    #[serde(default)]
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct OrchStandaloneChatMessage {
+    pub id: String,
+    #[serde(default)]
+    pub chat_id: String,
+    #[serde(default)]
+    pub role: String,
+    #[serde(default)]
+    pub content: String,
+    #[serde(default)]
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct OrchStandaloneChat {
+    pub id: String,
+    #[serde(default)]
+    pub scope: String,
+    #[serde(default)]
+    pub task_id: Option<String>,
+    #[serde(default)]
+    pub decision_id: Option<String>,
+    #[serde(default)]
+    pub artifact_id: Option<String>,
+    #[serde(default)]
+    pub project_id: Option<String>,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub model_override: Option<String>,
+    #[serde(default)]
+    pub position: i64,
+    #[serde(default)]
+    pub created_at: String,
+    #[serde(default)]
+    pub updated_at: String,
+    #[serde(default)]
+    pub messages: Vec<OrchStandaloneChatMessage>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct OrchArtifact {
     pub id: String,
     pub task_id: String,
@@ -268,6 +347,511 @@ fn default_version() -> i64 {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct PermissionOption {
+    #[serde(default)]
+    pub option_id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub kind: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct PermissionRequestEvent {
+    pub id: String,
+    #[serde(default)]
+    pub chat_id: String,
+    #[serde(default)]
+    pub agent_id: String,
+    #[serde(default)]
+    pub tool_call_id: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub options: Vec<PermissionOption>,
+    #[serde(default)]
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct PermissionDecisionReq {
+    pub outcome: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub option_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct ApprovalRequestRecord {
+    pub id: String,
+    #[serde(default)]
+    pub chat_id: Option<String>,
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub action: String,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
+    pub payload: Value,
+    #[serde(default = "default_pending")]
+    pub status: String,
+    #[serde(default)]
+    pub reason: Option<String>,
+    #[serde(default)]
+    pub created_at: String,
+    #[serde(default)]
+    pub resolved_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct ApprovalDecisionReq {
+    pub decision: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub edited_payload: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct Project {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub color: String,
+    #[serde(default)]
+    pub ticket_prefix: String,
+    #[serde(default)]
+    pub default_branch: Option<String>,
+    #[serde(default = "default_true")]
+    pub default_use_worktree: bool,
+    #[serde(default = "default_true")]
+    pub auto_push_on_merge: bool,
+    #[serde(default)]
+    pub linear_team_keys: Vec<String>,
+    #[serde(default)]
+    pub linear_project_ids: Vec<String>,
+    #[serde(default)]
+    pub default_node_id: Option<String>,
+    #[serde(default)]
+    pub created_at: String,
+    #[serde(default)]
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct RepoDomainNode {
+    pub id: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub layer: String,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
+    pub globs: Vec<String>,
+    #[serde(default)]
+    pub entry_points: Vec<String>,
+    #[serde(default)]
+    pub contracts: Vec<String>,
+    #[serde(default)]
+    pub file_count: usize,
+    #[serde(default)]
+    pub app_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct RepoDomainEdge {
+    pub from: String,
+    pub to: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub kind: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct ProjectRepoIndex {
+    pub project_id: String,
+    #[serde(default)]
+    pub repo_name: String,
+    #[serde(default)]
+    pub repo_path: String,
+    #[serde(default)]
+    pub structural_hash: String,
+    #[serde(default)]
+    pub architecture_summary: String,
+    #[serde(default)]
+    pub domains: Vec<RepoDomainNode>,
+    #[serde(default)]
+    pub edges: Vec<RepoDomainEdge>,
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub total_files: usize,
+    #[serde(default)]
+    pub indexed_at: String,
+    #[serde(default)]
+    pub is_monorepo: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct ComputeSnapshot {
+    #[serde(default)]
+    pub cpu_pct: f32,
+    #[serde(default)]
+    pub gpu_pct: Option<f32>,
+    #[serde(default)]
+    pub gpu_memory_used_mb: Option<u64>,
+    #[serde(default)]
+    pub ram_pct: f32,
+    #[serde(default)]
+    pub ram_used_gb: f32,
+    #[serde(default)]
+    pub ram_total_gb: f32,
+    #[serde(default)]
+    pub active_tasks: usize,
+    #[serde(default)]
+    pub queued_tasks: usize,
+    #[serde(default)]
+    pub auto_paused_tasks: usize,
+    #[serde(default)]
+    pub max_cpu_pct: u8,
+    #[serde(default)]
+    pub max_gpu_pct: u8,
+    #[serde(default)]
+    pub max_ram_pct: u8,
+    #[serde(default)]
+    pub max_concurrent_tasks: u32,
+    #[serde(default)]
+    pub caps_enabled: bool,
+    #[serde(default)]
+    pub queue_paused: bool,
+    #[serde(default)]
+    pub throttled: bool,
+    #[serde(default)]
+    pub throttle_reason: Option<String>,
+    #[serde(default)]
+    pub sampled_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct WorkerNodeView {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub tailscale_url: String,
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub auto_sync_configs: bool,
+    #[serde(default)]
+    pub routing_priority: i32,
+    #[serde(default)]
+    pub max_slots_override: Option<u32>,
+    #[serde(default)]
+    pub status: Value,
+    #[serde(default)]
+    pub capabilities: Value,
+    #[serde(default)]
+    pub telemetry: Value,
+    #[serde(default)]
+    pub config_in_sync: bool,
+    #[serde(default)]
+    pub last_seen_at: Option<String>,
+    #[serde(default)]
+    pub last_error: Option<String>,
+    #[serde(default)]
+    pub created_at: String,
+    #[serde(default)]
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct WorkersResponse {
+    #[serde(default)]
+    pub workers: Vec<WorkerNodeView>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct AgentStatusView {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub transport: String,
+    #[serde(default)]
+    pub command: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub default_model: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub builtin: bool,
+    #[serde(default)]
+    pub available: bool,
+    #[serde(default)]
+    pub resolved_command: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct McpServerConfig {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub transport: String,
+    #[serde(default)]
+    pub command: String,
+    #[serde(default)]
+    pub url: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub oauth: bool,
+    #[serde(default)]
+    pub added_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct AppSettings {
+    #[serde(default)]
+    pub user_name: String,
+    #[serde(default)]
+    pub theme: String,
+    #[serde(default)]
+    pub accent: String,
+    #[serde(default)]
+    pub send_with_cmd_enter: bool,
+    #[serde(default)]
+    pub execution_mode: String,
+    #[serde(default)]
+    pub antigravity_cli_path: String,
+    #[serde(default)]
+    pub antigravity_model: String,
+    #[serde(default)]
+    pub claude_cli_path: String,
+    #[serde(default)]
+    pub claude_model: String,
+    #[serde(default)]
+    pub linear_api_key: String,
+    #[serde(default)]
+    pub slack_bot_token: String,
+    #[serde(default)]
+    pub slack_user_token: String,
+    #[serde(default)]
+    pub orchestration_dispatcher_model: String,
+    #[serde(default)]
+    pub orchestration_main_model: String,
+    #[serde(default)]
+    pub orchestration_build_model: String,
+    #[serde(default)]
+    pub orchestration_sub_model: String,
+    #[serde(default)]
+    pub orchestration_chat_model: String,
+    #[serde(default)]
+    pub orchestrator_canvas_mode: String,
+    #[serde(default = "default_true")]
+    pub auto_resume_threads: bool,
+    #[serde(default = "default_true")]
+    pub auto_generate_plan_explainer_video: bool,
+    #[serde(default = "default_true")]
+    pub auto_switch_on_provider_limit: bool,
+    #[serde(default = "default_true")]
+    pub compute_caps_enabled: bool,
+    #[serde(default = "default_true")]
+    pub compute_auto_pause_enabled: bool,
+    #[serde(default)]
+    pub compute_max_cpu_pct: u8,
+    #[serde(default)]
+    pub compute_max_gpu_pct: u8,
+    #[serde(default)]
+    pub compute_max_ram_pct: u8,
+    #[serde(default)]
+    pub compute_max_concurrent_tasks: u32,
+    #[serde(default)]
+    pub compute_queue_paused: bool,
+    #[serde(default)]
+    pub performance_strip_style: String,
+    #[serde(default)]
+    pub ticket_manager_autopilot: bool,
+}
+
+impl AppSettings {
+    /// Returns a copy with integration credentials stripped for safe snapshot export.
+    pub fn redacted(&self) -> Self {
+        let mut copy = self.clone();
+        if !copy.linear_api_key.is_empty() {
+            copy.linear_api_key = "[REDACTED]".to_string();
+        }
+        if !copy.slack_bot_token.is_empty() {
+            copy.slack_bot_token = "[REDACTED]".to_string();
+        }
+        if !copy.slack_user_token.is_empty() {
+            copy.slack_user_token = "[REDACTED]".to_string();
+        }
+        copy
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct GitDiffFile {
+    pub path: String,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub additions: usize,
+    #[serde(default)]
+    pub deletions: usize,
+    #[serde(default)]
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct GitDiffResponse {
+    #[serde(default)]
+    pub available: bool,
+    #[serde(default)]
+    pub repo_root: Option<String>,
+    #[serde(default)]
+    pub branch: Option<String>,
+    #[serde(default)]
+    pub files: Vec<GitDiffFile>,
+    #[serde(default)]
+    pub raw_diff: String,
+    #[serde(default)]
+    pub truncated: bool,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub commits_ahead: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct TaskDetailResponse {
+    pub task: OrchTask,
+    #[serde(default)]
+    pub messages: Vec<OrchTaskMessage>,
+    #[serde(default)]
+    pub decisions: Vec<OrchDecision>,
+    #[serde(default)]
+    pub artifacts: Vec<OrchArtifact>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct LinearIssueState {
+    #[serde(default)]
+    pub name: String,
+    #[serde(rename = "type", default)]
+    pub state_type: String,
+    #[serde(default)]
+    pub color: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct LinearIssueAssignee {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct LinearIssueInitiative {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct LinearIssueProject {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub initiatives: Vec<LinearIssueInitiative>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct LinearAssignedIssue {
+    pub id: String,
+    #[serde(default)]
+    pub identifier: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub updated_at: String,
+    #[serde(default)]
+    pub priority: u8,
+    #[serde(default)]
+    pub priority_label: String,
+    #[serde(default)]
+    pub state: LinearIssueState,
+    #[serde(default)]
+    pub team_key: String,
+    #[serde(default)]
+    pub assignee: Option<LinearIssueAssignee>,
+    #[serde(default)]
+    pub project: Option<LinearIssueProject>,
+    #[serde(default)]
+    pub labels: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct LinearAssignedIssuesResponse {
+    #[serde(default)]
+    pub issues: Vec<LinearAssignedIssue>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct SlackThread {
+    pub id: String,
+    #[serde(default)]
+    pub channel_id: String,
+    #[serde(default)]
+    pub channel_label: String,
+    #[serde(default)]
+    pub channel_kind: Value,
+    #[serde(default)]
+    pub thread_ts: String,
+    #[serde(default)]
+    pub task_id: Option<String>,
+    #[serde(default)]
+    pub work_key: Option<String>,
+    #[serde(default)]
+    pub subject: String,
+    #[serde(default)]
+    pub permalink: Option<String>,
+    #[serde(default)]
+    pub last_reply_at: Option<String>,
+    #[serde(default)]
+    pub unread_count: usize,
+    #[serde(default)]
+    pub created_at: String,
+    #[serde(default)]
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct OrchestratorSnapshot {
     #[serde(default)]
     pub chat: Option<Chat>,
@@ -278,13 +862,81 @@ pub struct OrchestratorSnapshot {
     #[serde(default)]
     pub artifacts: Vec<OrchArtifact>,
     #[serde(default)]
-    pub pending_permissions: Vec<Value>,
+    pub pending_permissions: Vec<PermissionRequestEvent>,
     #[serde(default)]
-    pub pending_approvals: Vec<Value>,
+    pub pending_approvals: Vec<ApprovalRequestRecord>,
     #[serde(default)]
     pub events: Vec<Value>,
     #[serde(default)]
     pub live_task_activity: Value,
+    #[serde(default)]
+    pub plan_replies: Vec<Value>,
+    #[serde(default)]
+    pub plan_side_chats: Vec<Value>,
+    #[serde(default)]
+    pub standalone_chats: Vec<OrchStandaloneChat>,
+}
+
+pub const SNAPSHOT_BUNDLE_SCHEMA_VERSION: u32 = 1;
+
+fn default_snapshot_schema_version() -> u32 {
+    SNAPSHOT_BUNDLE_SCHEMA_VERSION
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct StateSnapshotBundle {
+    #[serde(default = "default_snapshot_schema_version")]
+    pub schema_version: u32,
+    #[serde(default)]
+    pub captured_at: String,
+    #[serde(default)]
+    pub source_url: Option<String>,
+    #[serde(default)]
+    pub orchestrator: OrchestratorSnapshot,
+    #[serde(default)]
+    pub projects: Vec<Project>,
+    #[serde(default)]
+    pub repo_indexes: Vec<ProjectRepoIndex>,
+    #[serde(default)]
+    pub settings: Option<AppSettings>,
+    #[serde(default)]
+    pub compute: Option<ComputeSnapshot>,
+    #[serde(default)]
+    pub workers: Vec<WorkerNodeView>,
+    #[serde(default)]
+    pub agents: Vec<AgentStatusView>,
+    #[serde(default)]
+    pub mcp_servers: Vec<McpServerConfig>,
+    #[serde(default)]
+    pub linear_issues: Vec<LinearAssignedIssue>,
+    #[serde(default)]
+    pub slack_threads: Vec<SlackThread>,
+    #[serde(default)]
+    pub task_diffs: HashMap<String, GitDiffResponse>,
+    #[serde(default)]
+    pub task_messages: HashMap<String, Vec<OrchTaskMessage>>,
+}
+
+impl StateSnapshotBundle {
+    /// Strips credentials from settings before writing an offline snapshot to disk.
+    pub fn sanitized(&self) -> Self {
+        let mut copy = self.clone();
+        copy.settings = copy.settings.as_ref().map(AppSettings::redacted);
+        copy
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct RuntimeDiscoveryManifest {
+    pub url: String,
+    #[serde(default)]
+    pub port: u16,
+    #[serde(default)]
+    pub token: Option<String>,
+    #[serde(default)]
+    pub pid: Option<u32>,
+    #[serde(default)]
+    pub started_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -309,6 +961,24 @@ pub struct ResolveDecisionBody {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SendMessageBody {
     pub content: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SetTaskAutonomyBody {
+    pub autonomy_mode: AutonomyMode,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct UnblockTaskBody {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub blocker_task_ids: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SendDecisionChatBody {
+    pub content: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub question_id: Option<String>,
 }
 
 #[allow(clippy::large_enum_variant)]
@@ -394,6 +1064,42 @@ pub enum OrchEvent {
         #[serde(default)]
         by_roger: bool,
     },
+    PermissionRequested {
+        #[serde(default)]
+        permission: Option<PermissionRequestEvent>,
+    },
+    PermissionResolved {
+        #[serde(default)]
+        id: String,
+    },
+    ApprovalRequested {
+        #[serde(default)]
+        approval: Option<ApprovalRequestRecord>,
+    },
+    ApprovalResolved {
+        #[serde(default)]
+        id: String,
+    },
+    TaskMergeCompleted {
+        task_id: String,
+        #[serde(default)]
+        title: String,
+    },
+    TaskMergeBlocked {
+        task_id: String,
+        #[serde(default)]
+        title: String,
+        #[serde(default)]
+        reason: String,
+    },
+    TaskActivitySummaryUpdated {
+        task_id: String,
+        #[serde(default)]
+        summary: String,
+    },
+    StandaloneChatUpdated {
+        chat: OrchStandaloneChat,
+    },
     WakeupStatus {
         #[serde(default)]
         text: String,
@@ -421,6 +1127,24 @@ pub enum ServerEvent {
     },
     #[serde(rename = "chat:error")]
     ChatError { chat_id: String, error: String },
+    #[serde(rename = "permission:requested")]
+    PermissionRequested(PermissionRequestEvent),
+    #[serde(rename = "permission:resolved")]
+    PermissionResolved { id: String },
+    #[serde(rename = "approval:requested")]
+    ApprovalRequested(ApprovalRequestRecord),
+    #[serde(rename = "approval:resolved")]
+    ApprovalResolved { id: String },
+    #[serde(rename = "settings:updated")]
+    SettingsUpdated(AppSettings),
+    #[serde(rename = "system:compute_updated")]
+    SystemComputeUpdated(ComputeSnapshot),
+    #[serde(rename = "workers:updated")]
+    WorkersUpdated(Vec<WorkerNodeView>),
+    #[serde(rename = "repo_index:updated")]
+    RepoIndexUpdated(ProjectRepoIndex),
+    #[serde(rename = "slack_thread:updated")]
+    SlackThreadUpdated(SlackThread),
     Unknown {
         event_type: String,
         payload: Value,
@@ -487,6 +1211,52 @@ impl<'de> Deserialize<'de> for ServerEvent {
                     error: p.error,
                 })
             }
+            "permission:requested" => Ok(Self::PermissionRequested(
+                serde_json::from_value(env.payload).map_err(map_err)?,
+            )),
+            "permission:resolved" => {
+                let id = env
+                    .payload
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                Ok(Self::PermissionResolved { id })
+            }
+            "approval:requested" => Ok(Self::ApprovalRequested(
+                serde_json::from_value(env.payload).map_err(map_err)?,
+            )),
+            "approval:resolved" => {
+                let id = env
+                    .payload
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                Ok(Self::ApprovalResolved { id })
+            }
+            "settings:updated" => Ok(Self::SettingsUpdated(
+                serde_json::from_value(env.payload).map_err(map_err)?,
+            )),
+            "system:compute_updated" => Ok(Self::SystemComputeUpdated(
+                serde_json::from_value(env.payload).map_err(map_err)?,
+            )),
+            "workers:updated" => {
+                let workers = if env.payload.is_array() {
+                    serde_json::from_value(env.payload).map_err(map_err)?
+                } else if let Some(arr) = env.payload.get("workers") {
+                    serde_json::from_value(arr.clone()).map_err(map_err)?
+                } else {
+                    Vec::new()
+                };
+                Ok(Self::WorkersUpdated(workers))
+            }
+            "repo_index:updated" => Ok(Self::RepoIndexUpdated(
+                serde_json::from_value(env.payload).map_err(map_err)?,
+            )),
+            "slack_thread:updated" => Ok(Self::SlackThreadUpdated(
+                serde_json::from_value(env.payload).map_err(map_err)?,
+            )),
             _ => Ok(Self::Unknown {
                 event_type: env.event_type,
                 payload: env.payload,
@@ -511,7 +1281,9 @@ mod tests {
                     "title": "Build native renderer",
                     "goal": "Ship wgpu UI",
                     "status": "running",
-                    "autonomy_mode": "full"
+                    "autonomy_mode": "full",
+                    "node_id": "node_m3",
+                    "node_name": "Mac Studio"
                 }
             }
         }"#;
@@ -522,9 +1294,105 @@ mod tests {
                 assert_eq!(task.ticket_number, 42);
                 assert_eq!(task.status, OrchTaskStatus::Running);
                 assert_eq!(task.autonomy_mode, AutonomyMode::Full);
+                assert_eq!(task.node_name.as_deref(), Some("Mac Studio"));
             }
             other => panic!("unexpected event: {:?}", other),
         }
+    }
+
+    #[test]
+    fn parses_compute_permission_settings_and_workers_ws_events() {
+        let compute_raw = r#"{
+            "type": "system:compute_updated",
+            "payload": {
+                "cpu_pct": 24.5,
+                "gpu_pct": 12.0,
+                "ram_pct": 58.2,
+                "ram_used_gb": 27.9,
+                "ram_total_gb": 48.0,
+                "active_tasks": 2,
+                "queued_tasks": 1,
+                "max_cpu_pct": 90,
+                "max_gpu_pct": 85,
+                "max_ram_pct": 85,
+                "max_concurrent_tasks": 4,
+                "caps_enabled": true,
+                "queue_paused": false,
+                "throttled": false,
+                "sampled_at": "2026-12-26T10:00:00Z"
+            }
+        }"#;
+        let ev: ServerEvent = serde_json::from_str(compute_raw).unwrap();
+        match ev {
+            ServerEvent::SystemComputeUpdated(snap) => {
+                assert_eq!(snap.active_tasks, 2);
+                assert_eq!(snap.max_concurrent_tasks, 4);
+                assert_eq!(snap.gpu_pct, Some(12.0));
+            }
+            other => panic!("unexpected: {:?}", other),
+        }
+
+        let perm_raw = r#"{
+            "type": "permission:requested",
+            "payload": {
+                "id": "perm_1",
+                "chat_id": "chat_1",
+                "agent_id": "claude",
+                "tool_call_id": "tc_1",
+                "title": "Run cargo test",
+                "kind": "bash",
+                "options": [
+                    {"option_id": "allow_once", "name": "Allow once", "kind": "allow_once"},
+                    {"option_id": "reject_once", "name": "Deny", "kind": "reject_once"}
+                ],
+                "created_at": "2026-12-26T10:00:00Z"
+            }
+        }"#;
+        let pev: ServerEvent = serde_json::from_str(perm_raw).unwrap();
+        match pev {
+            ServerEvent::PermissionRequested(req) => {
+                assert_eq!(req.id, "perm_1");
+                assert_eq!(req.options.len(), 2);
+            }
+            other => panic!("unexpected: {:?}", other),
+        }
+
+        let workers_raw = r#"{
+            "type": "workers:updated",
+            "payload": {
+                "workers": [{"id": "w1", "name": "Mac Mini", "enabled": true, "config_in_sync": true}]
+            }
+        }"#;
+        let wev: ServerEvent = serde_json::from_str(workers_raw).unwrap();
+        match wev {
+            ServerEvent::WorkersUpdated(workers) => {
+                assert_eq!(workers.len(), 1);
+                assert_eq!(workers[0].name, "Mac Mini");
+            }
+            other => panic!("unexpected: {:?}", other),
+        }
+    }
+
+    #[test]
+    fn sanitizes_snapshot_bundle_secrets() {
+        let bundle = StateSnapshotBundle {
+            schema_version: SNAPSHOT_BUNDLE_SCHEMA_VERSION,
+            captured_at: "2026-12-26T11:00:00Z".to_string(),
+            settings: Some(AppSettings {
+                linear_api_key: "lin_api_secret".to_string(),
+                slack_bot_token: "xoxb-secret".to_string(),
+                slack_user_token: String::new(),
+                theme: "dark".to_string(),
+                ..AppSettings::default()
+            }),
+            ..StateSnapshotBundle::default()
+        };
+        let sanitized = bundle.sanitized();
+        let s = sanitized.settings.unwrap();
+        assert_eq!(s.linear_api_key, "[REDACTED]");
+        assert_eq!(s.slack_bot_token, "[REDACTED]");
+        assert!(s.slack_user_token.is_empty());
+        assert_eq!(s.theme, "dark");
     }
 
     #[test]
@@ -533,7 +1401,8 @@ mod tests {
         let ev: ServerEvent = serde_json::from_str(unknown_server).unwrap();
         assert!(matches!(ev, ServerEvent::Unknown { .. }));
 
-        let unknown_orch = r#"{"type":"orchestrator:event","payload":{"kind":"future_orch_kind","foo":true}}"#;
+        let unknown_orch =
+            r#"{"type":"orchestrator:event","payload":{"kind":"future_orch_kind","foo":true}}"#;
         let ev2: ServerEvent = serde_json::from_str(unknown_orch).unwrap();
         assert!(matches!(
             ev2,

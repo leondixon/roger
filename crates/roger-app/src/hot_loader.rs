@@ -7,11 +7,14 @@ use roger_core::{
 use roger_state::AppState;
 use roger_test::ViewRenderer;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::SystemTime;
 
 type AbiVersionFn = unsafe extern "C" fn() -> u32;
 type RenderJsonFn = unsafe extern "C" fn(*const u8, usize, *mut usize) -> *mut u8;
 type FreeBufFn = unsafe extern "C" fn(*mut u8, usize);
+
+type SnapshotCacheEntry = (u64, Option<String>, String);
 
 struct LoadedDylib {
     _library: Library,
@@ -32,6 +35,7 @@ pub struct HotViewEngine {
     loaded: Option<LoadedDylib>,
     generation: u64,
     prefer_dylib: bool,
+    snapshot_cache: Mutex<Option<SnapshotCacheEntry>>,
 }
 
 impl HotViewEngine {
@@ -42,6 +46,7 @@ impl HotViewEngine {
             loaded: None,
             generation: 1,
             prefer_dylib: false,
+            snapshot_cache: Mutex::new(None),
         }
     }
 
@@ -60,6 +65,7 @@ impl HotViewEngine {
             loaded: None,
             generation: 1,
             prefer_dylib: true,
+            snapshot_cache: Mutex::new(None),
         }
     }
 
@@ -74,6 +80,7 @@ impl HotViewEngine {
             loaded: None,
             generation: 1,
             prefer_dylib: true,
+            snapshot_cache: Mutex::new(None),
         };
         let _ = engine.reload_if_changed();
         engine
@@ -118,6 +125,26 @@ impl HotViewEngine {
         self.reload_if_changed()
     }
 
+    fn cached_snapshot_json(&self, state: &AppState) -> Result<String> {
+        let mut guard = self
+            .snapshot_cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some((rev, inspector_id, json)) = guard.as_ref() {
+            if *rev == state.state_rev && *inspector_id == state.inspector_task_id {
+                return Ok(json.clone());
+            }
+        }
+        let projected = state.hot_view_projection();
+        let json = serde_json::to_string(&projected)?;
+        *guard = Some((
+            state.state_rev,
+            state.inspector_task_id.clone(),
+            json.clone(),
+        ));
+        Ok(json)
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn render_hot(
         &self,
@@ -130,7 +157,7 @@ impl HotViewEngine {
         measurer: &dyn TextMeasurer,
     ) -> Result<FrameOutput> {
         if let Some(dylib) = &self.loaded {
-            let snapshot_json = serde_json::to_string(state)?;
+            let snapshot_json = self.cached_snapshot_json(state)?;
             let req = HotViewRenderRequest {
                 snapshot_json,
                 tokens: tokens.clone(),
@@ -269,4 +296,55 @@ fn default_dylib_candidate() -> Option<PathBuf> {
         return Some(dev_debug);
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use roger_protocol::GitDiffResponse;
+
+    #[test]
+    fn snapshot_cache_projects_active_task_and_invalidates_on_rev_or_inspector_change() {
+        let engine = HotViewEngine::static_only();
+        let mut state = AppState::demo();
+        state.selected_task_id = Some("task_a".to_string());
+        state.inspector_task_id = Some("task_a".to_string());
+        state.task_diffs.insert(
+            "task_a".to_string(),
+            GitDiffResponse {
+                available: true,
+                raw_diff: "+active diff".to_string(),
+                ..Default::default()
+            },
+        );
+        state.task_diffs.insert(
+            "task_b".to_string(),
+            GitDiffResponse {
+                available: true,
+                raw_diff: "+inactive huge diff".to_string(),
+                ..Default::default()
+            },
+        );
+
+        let first = engine.cached_snapshot_json(&state).unwrap();
+        assert!(first.contains("+active diff"));
+        assert!(!first.contains("+inactive huge diff"));
+
+        // Mutate inactive diff without bumping rev or inspector_task_id -> hits cache
+        state.task_diffs.get_mut("task_a").unwrap().raw_diff = "+mutated without rev".to_string();
+        let cached = engine.cached_snapshot_json(&state).unwrap();
+        assert_eq!(cached, first);
+
+        // Changing inspector_task_id invalidates cache and projects task_b instead
+        state.inspector_task_id = Some("task_b".to_string());
+        let switched = engine.cached_snapshot_json(&state).unwrap();
+        assert!(switched.contains("+inactive huge diff"));
+        assert!(!switched.contains("+mutated without rev"));
+
+        // Bumping state_rev invalidates cache even with same inspector_task_id
+        state.task_diffs.get_mut("task_b").unwrap().raw_diff = "+updated task_b diff".to_string();
+        state.bump_rev();
+        let refreshed = engine.cached_snapshot_json(&state).unwrap();
+        assert!(refreshed.contains("+updated task_b diff"));
+    }
 }
