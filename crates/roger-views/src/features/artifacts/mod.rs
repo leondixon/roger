@@ -3,6 +3,7 @@ pub mod comments;
 pub mod design;
 pub mod document;
 pub mod editing;
+pub mod export;
 pub mod files;
 pub mod media;
 pub mod revisions;

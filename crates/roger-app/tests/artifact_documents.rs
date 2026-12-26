@@ -1,6 +1,6 @@
 use roger_core::{
-    ArtifactsAction, CommentFilter, DocumentAction, InputEvent, InspectorTab, Modifiers, Point,
-    PointerButton, ResolvedTokens, Size, TextMeasurer, UiAction, ViewMode,
+    ArtifactsAction, CommentFilter, DocumentAction, InputEvent, InspectorTab, Modifiers,
+    NativeAction, Point, PointerButton, ResolvedTokens, Size, TextMeasurer, UiAction, ViewMode,
 };
 use roger_kit::Interaction;
 use roger_protocol::*;
@@ -566,4 +566,53 @@ fn a_picked_passage_is_quoted_in_a_side_chat() {
         })
     );
     shots(&mut app, "side-chat-quoted");
+}
+
+#[test]
+fn a_documents_file_can_be_opened_revealed_copied_and_saved() {
+    let mut stored = artifact("doc", BRIEF);
+    stored.path = Some("/srv/orchard/returns-brief.md".into());
+    let mut state = live(stored);
+    let contents = &mut state.features.artifacts.contents;
+    contents.insert(
+        "brief".into(),
+        ArtifactContentResponse {
+            content: Some(BRIEF.into()),
+            disk_path: Some("/srv/orchard/returns-brief.md".into()),
+            ..Default::default()
+        },
+    );
+    let mut app = harness(state);
+    shots(&mut app, "file-actions");
+    let brief = || "brief".to_string();
+    assert_eq!(
+        click(&mut app, "artifact-open-file"),
+        document(DocumentAction::OpenExternally(brief()))
+    );
+    assert_eq!(
+        click(&mut app, "artifact-reveal"),
+        document(DocumentAction::Reveal(brief()))
+    );
+    assert_eq!(
+        click(&mut app, "artifact-copy"),
+        document(DocumentAction::Copy(brief()))
+    );
+    assert_eq!(app.state().status_toast.as_deref(), Some("Copied"));
+    assert_eq!(
+        click(&mut app, "artifact-save-file"),
+        document(DocumentAction::SaveToDisk(brief()))
+    );
+}
+
+#[test]
+fn a_linked_picture_can_be_opened_in_the_browser() {
+    let stored = artifact("image", "https://orchard.example/plan.png");
+    let mut app = harness(live(stored));
+    let action = click(&mut app, "artifact-open-url");
+    assert_eq!(
+        action,
+        Some(UiAction::Native(NativeAction::OpenExternal(
+            "https://orchard.example/plan.png".into()
+        )))
+    );
 }

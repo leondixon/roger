@@ -1,4 +1,4 @@
-use super::{chat, comments, editing, markdown, revisions, selection, text};
+use super::{chat, comments, editing, export, markdown, revisions, selection, text};
 use crate::features::widgets::banner;
 use crate::main_view::RenderCtx;
 use roger_core::{DocMode, Edges, Role};
@@ -14,7 +14,9 @@ pub fn header_actions(
     _task: &OrchTask,
     artifact: &OrchArtifact,
 ) -> Vec<Element> {
-    vec![chat::toggle(ctx, artifact)]
+    let mut actions = vec![chat::toggle(ctx, artifact)];
+    actions.extend(export::file_actions(ctx, artifact));
+    actions
 }
 
 pub fn side_panel(
@@ -56,7 +58,10 @@ pub fn build(ctx: &RenderCtx<'_>, task: &OrchTask, artifact: &OrchArtifact) -> E
             ctx,
             artifact,
             vec![revisions::trigger(ctx, artifact)],
-            vec![comments::toggle(ctx, artifact)],
+            vec![
+                export::copy_content(ctx, artifact),
+                comments::toggle(ctx, artifact),
+            ],
         ))
         .children(editing::conflict(ctx, artifact))
         .children(revisions::history(ctx, artifact))

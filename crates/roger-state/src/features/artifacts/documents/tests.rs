@@ -638,3 +638,13 @@ fn mermaid_prose_is_read_as_a_document() {
     assert!(!is_markdown_document("grph TD\n  A-->B"));
     assert!(is_markdown_document("graphs explained\n\n## Why"));
 }
+
+#[test]
+fn a_recording_filed_as_a_link_still_has_its_file_looked_up() {
+    let mut state = live("url", Some("/srv/orchard/walkthrough.mp4"));
+    apply(&mut state, DocumentAction::Load("doc".into()));
+    let content = ApiCommand::Artifact(ArtifactCommand::Content {
+        artifact_id: "doc".into(),
+    });
+    assert!(queued(&mut state).contains(&content));
+}

@@ -8,6 +8,7 @@ use crate::logic::threads::artifact_save::{
     artifact_save_filename, artifact_save_source, can_open_artifact_file, normalize_local_file_path,
 };
 use crate::logic::threads::design_canvas::{annotation_files, annotations_prompt};
+use crate::logic::threads::video::is_video_artifact;
 use crate::{AppState, BackendEffect};
 use roger_core::{
     ArtifactsAction, CommentFilter, DocMode, DocumentAction, InspectorTab, NativeAction, UiAction,
@@ -253,7 +254,7 @@ pub fn is_markdown_document(source: &str) -> bool {
 }
 
 fn file_path(artifact: &OrchArtifact) -> Option<String> {
-    if artifact.kind == "url" {
+    if artifact.kind == "url" && !is_video_artifact(artifact) {
         return None;
     }
     let path = artifact.path.as_deref()?;
