@@ -1,10 +1,11 @@
 use roger_core::{
     occluders_after, Border, Color, CornerRadii, CursorKind, Edges, FrameOutput, HitRegion,
-    IconKind, NodeId, OrbitSceneParams, PaintCommand, PaintList, PixelSpriteKind, Point, Rect,
-    Role, SemanticNode, Shadow, Size, TextMeasurer, TextStyle, UiAction, UiTree, WebContent,
-    WebSurface,
+    IconKind, NodeId, ObjectFit, OrbitSceneParams, PaintCommand, PaintList, PixelSpriteKind, Point,
+    Rect, RichText, Role, Selectable, SemanticNode, Shadow, Size, TextMeasurer, TextStyle,
+    Transform, UiAction, UiTree, WebContent, WebSurface,
 };
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 use taffy::prelude::TaffyAuto;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -138,6 +139,9 @@ pub struct LayoutStyle {
     pub absolute: Option<Rect>,
     pub inset: Option<AbsoluteInset>,
     pub overflow_clip: bool,
+    /// Lays children out in this many content-sized columns, row by row; 0 keeps flex layout.
+    #[serde(default)]
+    pub grid_columns: u16,
 }
 
 impl Default for LayoutStyle {
@@ -160,6 +164,7 @@ impl Default for LayoutStyle {
             absolute: None,
             inset: None,
             overflow_clip: false,
+            grid_columns: 0,
         }
     }
 }
@@ -175,6 +180,14 @@ impl LayoutStyle {
     pub fn column() -> Self {
         Self {
             direction: Direction::Column,
+            ..Self::default()
+        }
+    }
+
+    /// Children fill rows of `columns` cells. Columns fit their content and share spare width.
+    pub fn grid(columns: usize) -> Self {
+        Self {
+            grid_columns: columns.min(usize::from(u16::MAX)) as u16,
             ..Self::default()
         }
     }
@@ -340,6 +353,19 @@ pub enum ElementKind {
         id: String,
         content: WebContent,
     },
+    RichText {
+        text: Arc<RichText>,
+        select: Option<Arc<Selectable>>,
+    },
+    Image {
+        source: String,
+        natural: Size,
+        fit: ObjectFit,
+    },
+    /// Paint commands in the element's own coordinates.
+    Drawing {
+        commands: Arc<Vec<PaintCommand>>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -360,6 +386,9 @@ pub struct Element {
     pub disabled: bool,
     pub checked: Option<bool>,
     pub cursor: CursorKind,
+    /// Pan and zoom applied to the children. Combine with `LayoutStyle::clip`.
+    #[serde(default)]
+    pub transform: Option<Transform>,
     pub kind: ElementKind,
     pub children: Vec<Element>,
 }
@@ -383,6 +412,7 @@ impl Element {
             disabled: false,
             checked: None,
             cursor: CursorKind::Default,
+            transform: None,
             kind: ElementKind::Box,
             children: Vec::new(),
         }
@@ -402,6 +432,67 @@ impl Element {
         el.label = text.clone();
         el.kind = ElementKind::Text { text, style };
         el
+    }
+
+    /// Styled inline text. Spans with an action become hit regions of their own.
+    pub fn rich_text(text: RichText) -> Self {
+        let mut el = Self::container(Role::Text);
+        el.label = text.plain_text();
+        el.kind = ElementKind::RichText {
+            text: Arc::new(text),
+            select: None,
+        };
+        el
+    }
+
+    /// An image `natural` units large that shrinks to the space available, keeping its shape.
+    pub fn image(source: impl Into<String>, natural: Size, fit: ObjectFit) -> Self {
+        let mut el = Self::container(Role::Canvas);
+        el.kind = ElementKind::Image {
+            source: source.into(),
+            natural,
+            fit,
+        };
+        el
+    }
+
+    /// Paint commands with their origin at the element's top left corner. Give it a size:
+    /// commands do not take part in layout.
+    ///
+    /// ```
+    /// use roger_core::{Color, PaintCommand, Point, Stroke, Transform, VectorPath};
+    /// use roger_layout::{Element, LayoutStyle};
+    /// let edge = VectorPath::default().move_to(Point::new(0.0, 0.0)).line_to(Point::new(80.0, 40.0));
+    /// let graph = Element::drawing(vec![PaintCommand::Path {
+    ///     path: edge.into(),
+    ///     fill: None,
+    ///     stroke: Some(Stroke::new(1.5, Color::WHITE)),
+    /// }])
+    /// .with_style(LayoutStyle::default().w(80.0).h(40.0));
+    /// let canvas = Element::container(roger_core::Role::Canvas)
+    ///     .with_style(LayoutStyle::default().w(400.0).h(300.0).clip())
+    ///     .with_transform(Transform::new(20.0, 10.0, 1.5))
+    ///     .child(graph);
+    /// ```
+    pub fn drawing(commands: Vec<PaintCommand>) -> Self {
+        let mut el = Self::container(Role::Canvas);
+        el.kind = ElementKind::Drawing {
+            commands: Arc::new(commands),
+        };
+        el
+    }
+
+    pub fn with_transform(mut self, transform: Transform) -> Self {
+        self.transform = Some(transform);
+        self
+    }
+
+    pub fn with_selectable(mut self, selectable: Selectable) -> Self {
+        if let ElementKind::RichText { select, .. } = &mut self.kind {
+            *select = Some(Arc::new(selectable));
+            self.cursor = CursorKind::Text;
+        }
+        self
     }
 
     pub fn icon(icon: IconKind, color: Color, size: f32) -> Self {
@@ -575,6 +666,8 @@ impl Element {
 
 enum LeafMeasure<'a> {
     Text { text: &'a str, style: &'a TextStyle },
+    Rich(&'a RichText),
+    Image(Size),
     Icon { size: f32 },
     PixelArt { size: f32 },
 }
@@ -683,8 +776,17 @@ fn to_taffy_style(style: &LayoutStyle, border: Option<Border>) -> taffy::Style {
         },
     };
 
+    let (display, grid_template_columns) = match style.grid_columns {
+        0 => (taffy::Display::Flex, Vec::new()),
+        n => (
+            taffy::Display::Grid,
+            vec![taffy::GridTemplateComponent::AUTO; usize::from(n)],
+        ),
+    };
+
     taffy::Style {
-        display: taffy::Display::Flex,
+        display,
+        grid_template_columns,
         position,
         inset,
         overflow,
@@ -717,6 +819,8 @@ fn to_taffy_style(style: &LayoutStyle, border: Option<Border>) -> taffy::Style {
             Align::Stretch => taffy::AlignItems::STRETCH,
         }),
         justify_content: Some(match style.justify_content {
+            // why: auto columns only share the spare width when the content is stretched.
+            Justify::Start if style.grid_columns > 0 => taffy::JustifyContent::STRETCH,
             Justify::Start => taffy::JustifyContent::FLEX_START,
             Justify::Center => taffy::JustifyContent::CENTER,
             Justify::End => taffy::JustifyContent::FLEX_END,
@@ -744,6 +848,12 @@ fn build_taffy_tree<'a>(
                     },
                 )
                 .expect("taffy leaf allocation"),
+            ElementKind::RichText { text, .. } => tree
+                .new_leaf_with_context(taffy_style, LeafMeasure::Rich(text))
+                .expect("taffy leaf allocation"),
+            ElementKind::Image { natural, .. } => tree
+                .new_leaf_with_context(taffy_style, LeafMeasure::Image(*natural))
+                .expect("taffy leaf allocation"),
             ElementKind::Icon { size, .. } => tree
                 .new_leaf_with_context(taffy_style, LeafMeasure::Icon { size: *size })
                 .expect("taffy leaf allocation"),
@@ -751,6 +861,7 @@ fn build_taffy_tree<'a>(
                 .new_leaf_with_context(taffy_style, LeafMeasure::PixelArt { size: *size })
                 .expect("taffy leaf allocation"),
             ElementKind::Box
+            | ElementKind::Drawing { .. }
             | ElementKind::Orbit25 { .. }
             | ElementKind::RadialGlow { .. }
             | ElementKind::Web { .. } => tree.new_leaf(taffy_style).expect("taffy leaf allocation"),
@@ -777,7 +888,8 @@ fn build_taffy_tree<'a>(
     }
 }
 
-struct EmitContext {
+struct EmitContext<'a> {
+    measurer: &'a dyn TextMeasurer,
     next_id: u64,
     paint_list: PaintList,
     ui_nodes: Vec<SemanticNode>,
@@ -785,6 +897,7 @@ struct EmitContext {
     web_surfaces: Vec<(usize, WebSurface)>,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn walk_and_emit(
     tree: &taffy::TaffyTree<LeafMeasure<'_>>,
     element: &Element,
@@ -792,7 +905,8 @@ fn walk_and_emit(
     origin_x: f32,
     origin_y: f32,
     active_clip: Option<Rect>,
-    ctx: &mut EmitContext,
+    to_screen: Transform,
+    ctx: &mut EmitContext<'_>,
 ) -> NodeId {
     let layout = tree
         .layout(layout_node.taffy_id)
@@ -803,6 +917,7 @@ fn walk_and_emit(
         layout.size.width,
         layout.size.height,
     );
+    let screen_bounds = to_screen.apply_rect(bounds);
     let border_w = element.border.map_or(0.0, |b| b.width.max(0.0));
     let content_bounds = bounds.inset(Edges::new(
         element.style.padding.top + border_w,
@@ -821,7 +936,7 @@ fn walk_and_emit(
         role: element.role,
         label: element.label.clone(),
         value: element.value.clone(),
-        bounds,
+        bounds: screen_bounds,
         focused: element.focused,
         selected: element.selected,
         disabled: element.disabled,
@@ -829,10 +944,11 @@ fn walk_and_emit(
         children: Vec::new(),
     });
 
-    if element.action.is_some() || element.focusable || element.test_id.is_some() {
+    let selectable = matches!(&element.kind, ElementKind::RichText { select: Some(_), .. });
+    if element.action.is_some() || element.focusable || element.test_id.is_some() || selectable {
         let hit_bounds = match active_clip {
-            Some(clip) => bounds.intersect(clip),
-            None => bounds,
+            Some(clip) => screen_bounds.intersect(clip),
+            None => screen_bounds,
         };
         if hit_bounds.width > 0.0 && hit_bounds.height > 0.0 {
             ctx.hit_regions.push(HitRegion {
@@ -862,10 +978,16 @@ fn walk_and_emit(
 
     let child_clip = if element.style.overflow_clip {
         let clip_rect = match active_clip {
-            Some(existing) => existing.intersect(bounds),
-            None => bounds,
+            Some(existing) => existing.intersect(screen_bounds),
+            None => screen_bounds,
         };
-        ctx.paint_list.push(PaintCommand::PushClip { bounds: clip_rect });
+        ctx.paint_list.push(PaintCommand::PushClip {
+            bounds: if to_screen == Transform::IDENTITY {
+                clip_rect
+            } else {
+                bounds
+            },
+        });
         Some(clip_rect)
     } else {
         active_clip
@@ -879,6 +1001,27 @@ fn walk_and_emit(
                 text: text.clone(),
                 style: style.clone(),
             });
+        }
+        ElementKind::RichText { text, select } => {
+            ctx.paint_list.push(PaintCommand::RichText {
+                bounds: content_bounds,
+                text: Arc::clone(text),
+                select: select.clone(),
+            });
+        }
+        ElementKind::Image { source, fit, .. } => {
+            ctx.paint_list.push(PaintCommand::Image {
+                bounds: content_bounds,
+                source: source.clone(),
+                fit: *fit,
+                radii: element.radii,
+            });
+        }
+        ElementKind::Drawing { commands } => {
+            let place = Transform::new(content_bounds.x, content_bounds.y, 1.0);
+            ctx.paint_list.push(PaintCommand::PushTransform(place));
+            ctx.paint_list.commands.extend(commands.iter().cloned());
+            ctx.paint_list.push(PaintCommand::PopTransform);
         }
         ElementKind::Icon { icon, color, .. } => {
             ctx.paint_list.push(PaintCommand::Icon {
@@ -930,17 +1073,32 @@ fn walk_and_emit(
     }
 
     let mut child_ids = Vec::with_capacity(element.children.len());
+    if let ElementKind::RichText { text, .. } = &element.kind {
+        emit_span_actions(text, content_bounds, child_clip, to_screen, ctx, &mut child_ids);
+    }
+    let (child_origin, child_to_screen) = match element.transform {
+        Some(t) => {
+            let place = Transform::new(bounds.x, bounds.y, 1.0).then(t);
+            ctx.paint_list.push(PaintCommand::PushTransform(place));
+            (Point::new(0.0, 0.0), to_screen.then(place))
+        }
+        None => (Point::new(bounds.x, bounds.y), to_screen),
+    };
     for (child_el, child_layout) in element.children.iter().zip(layout_node.children.iter()) {
         let child_id = walk_and_emit(
             tree,
             child_el,
             child_layout,
-            bounds.x,
-            bounds.y,
+            child_origin.x,
+            child_origin.y,
             child_clip,
+            child_to_screen,
             ctx,
         );
         child_ids.push(child_id);
+    }
+    if element.transform.is_some() {
+        ctx.paint_list.push(PaintCommand::PopTransform);
     }
 
     if let ElementKind::Web { id, content } = &element.kind {
@@ -949,7 +1107,7 @@ fn walk_and_emit(
             WebSurface {
                 id: id.clone(),
                 content: content.clone(),
-                bounds: content_bounds,
+                bounds: to_screen.apply_rect(content_bounds),
                 clip: child_clip,
                 occluders: Vec::new(),
                 corner_radius: element.radii.tl,
@@ -963,6 +1121,70 @@ fn walk_and_emit(
 
     ctx.ui_nodes[node_idx].children = child_ids;
     node_id
+}
+
+fn emit_span_actions(
+    text: &RichText,
+    bounds: Rect,
+    clip: Option<Rect>,
+    to_screen: Transform,
+    ctx: &mut EmitContext<'_>,
+    child_ids: &mut Vec<NodeId>,
+) {
+    if text.spans.iter().all(|s| s.action.is_none()) {
+        return;
+    }
+    let layout = ctx.measurer.layout_rich(text, Some(bounds.width));
+    for (idx, span) in text.spans.iter().enumerate() {
+        let Some(action) = &span.action else {
+            continue;
+        };
+        let rects: Vec<Rect> = layout
+            .boxes
+            .iter()
+            .filter(|b| b.span as usize == idx)
+            .map(|b| {
+                to_screen.apply_rect(Rect::new(
+                    bounds.x + b.rect.x,
+                    bounds.y + b.rect.y,
+                    b.rect.width,
+                    b.rect.height,
+                ))
+            })
+            .collect();
+        let Some(first) = rects.first() else {
+            continue;
+        };
+        let node_id = NodeId(ctx.next_id);
+        ctx.next_id += 1;
+        ctx.ui_nodes.push(SemanticNode {
+            id: node_id,
+            test_id: None,
+            role: Role::Button,
+            label: span.text.clone(),
+            value: span.href.clone(),
+            bounds: *first,
+            focused: false,
+            selected: false,
+            disabled: false,
+            checked: None,
+            children: Vec::new(),
+        });
+        child_ids.push(node_id);
+        for rect in rects {
+            let visible = clip.map_or(rect, |c| rect.intersect(c));
+            if visible.width > 0.0 && visible.height > 0.0 {
+                ctx.hit_regions.push(HitRegion {
+                    node_id,
+                    test_id: None,
+                    bounds: visible,
+                    action: Some(action.clone()),
+                    focusable: true,
+                    cursor: CursorKind::Pointer,
+                });
+            }
+        }
+    }
 }
 
 pub fn compute_frame(root: &Element, viewport: Size, measurer: &dyn TextMeasurer) -> FrameOutput {
@@ -995,6 +1217,40 @@ pub fn compute_frame(root: &Element, viewport: Size, measurer: &dyn TextMeasurer
                             height: metrics.height,
                         }
                     }
+                    Some(LeafMeasure::Rich(text)) => {
+                        let max_width = known_dimensions.width.or(match available.width {
+                            taffy::AvailableSpace::Definite(w) => Some(w.max(0.0)),
+                            taffy::AvailableSpace::MinContent => Some(0.0),
+                            taffy::AvailableSpace::MaxContent => None,
+                        });
+                        let layout = measurer.layout_rich(text, max_width);
+                        taffy::Size {
+                            width: layout.width,
+                            height: layout.height,
+                        }
+                    }
+                    Some(LeafMeasure::Image(natural)) => {
+                        let aspect = natural.width / natural.height.max(1.0);
+                        let room = match available.width {
+                            taffy::AvailableSpace::Definite(w) => w.max(0.0),
+                            taffy::AvailableSpace::MinContent => 0.0,
+                            taffy::AvailableSpace::MaxContent => f32::INFINITY,
+                        };
+                        match (known_dimensions.width, known_dimensions.height) {
+                            (Some(width), Some(height)) => taffy::Size { width, height },
+                            (None, Some(height)) => taffy::Size {
+                                width: height * aspect,
+                                height,
+                            },
+                            (width, None) => {
+                                let width = width.unwrap_or(natural.width.min(room));
+                                taffy::Size {
+                                    width,
+                                    height: width / aspect.max(f32::EPSILON),
+                                }
+                            }
+                        }
+                    }
                     Some(LeafMeasure::Icon { size } | LeafMeasure::PixelArt { size }) => {
                         taffy::Size {
                             width: *size,
@@ -1009,6 +1265,7 @@ pub fn compute_frame(root: &Element, viewport: Size, measurer: &dyn TextMeasurer
     .expect("taffy layout computation");
 
     let mut ctx = EmitContext {
+        measurer,
         next_id: 1,
         paint_list: PaintList::default(),
         ui_nodes: Vec::new(),
@@ -1016,7 +1273,7 @@ pub fn compute_frame(root: &Element, viewport: Size, measurer: &dyn TextMeasurer
         web_surfaces: Vec::new(),
     };
 
-    let root_id = walk_and_emit(&tree, root, &root_node, 0.0, 0.0, None, &mut ctx);
+    let root_id = walk_and_emit(&tree, root, &root_node, 0.0, 0.0, None, Transform::IDENTITY, &mut ctx);
 
     let web_surfaces = ctx
         .web_surfaces
@@ -1484,5 +1741,54 @@ mod tests {
                 } if *bounds == Rect::new(32.0, 0.0, 20.0, 20.0)
             )
         }));
+    }
+
+    #[test]
+    fn transform_moves_hit_regions_with_the_painted_children() {
+        let node = Element::container(Role::Button)
+            .with_test_id("node")
+            .with_style(LayoutStyle::default().absolute(Rect::new(20.0, 10.0, 40.0, 20.0)));
+        let canvas = Element::container(Role::Canvas)
+            .with_style(LayoutStyle::default().absolute(Rect::new(100.0, 50.0, 200.0, 100.0)).clip())
+            .with_transform(Transform::new(5.0, 6.0, 2.0))
+            .child(node);
+        let root = Element::container(Role::Window)
+            .with_style(LayoutStyle::column().w(400.0).h(300.0))
+            .child(canvas);
+        let frame = compute_frame(&root, Size::new(400.0, 300.0), &ApproxTextMeasurer);
+        let hit = frame.hit_regions.iter().find(|h| h.test_id.as_deref() == Some("node")).unwrap();
+        assert_eq!(hit.bounds, Rect::new(145.0, 76.0, 80.0, 40.0));
+        assert!(frame.paint_list.commands.contains(&PaintCommand::PushTransform(
+            Transform::new(105.0, 56.0, 2.0)
+        )));
+    }
+
+    #[test]
+    fn images_shrink_to_fit_and_keep_their_shape() {
+        let image = Element::image("k", Size::new(400.0, 200.0), ObjectFit::Contain);
+        let root = Element::container(Role::Window)
+            .with_style(LayoutStyle::column().w(100.0).h(300.0).align(Align::Start))
+            .child(image);
+        let frame = compute_frame(&root, Size::new(100.0, 300.0), &ApproxTextMeasurer);
+        let bounds = frame.paint_list.commands.iter().find_map(|c| match c {
+            PaintCommand::Image { bounds, .. } => Some(*bounds),
+            _ => None,
+        });
+        assert_eq!(bounds, Some(Rect::new(0.0, 0.0, 100.0, 50.0)));
+    }
+
+    #[test]
+    fn grid_columns_align_across_rows_and_fill_the_width() {
+        let style = TextStyle::default();
+        let mut grid = Element::container(Role::Region).with_style(LayoutStyle::grid(2).w(400.0));
+        for (i, text) in ["a", "b", "a much longer cell", "c"].into_iter().enumerate() {
+            grid = grid.child(Element::text(text, style.clone()).with_test_id(format!("c{i}")));
+        }
+        let frame = compute_frame(&grid, Size::new(400.0, 200.0), &ApproxTextMeasurer);
+        let cell = |i: usize| frame.ui_tree.find_by_test_id(&format!("c{i}")).unwrap().bounds;
+        assert_eq!(cell(1).x, cell(3).x);
+        assert!(cell(2).y > cell(0).y);
+        assert!(cell(0).width > cell(1).width);
+        assert!((cell(3).x + cell(3).width - 400.0).abs() < 0.5);
     }
 }

@@ -1,251 +1,958 @@
-use crate::primitives::{badge, divider, heading, hstack, label, mono_line, paragraph, vstack, Tone};
+//! Markdown rendered to elements.
+//!
+//! [`markdown_view`] is the plain version. A chat keeps an [`MdViewState`] and turns events into
+//! its own actions:
+//!
+//! ```
+//! use roger_core::UiAction;
+//! use roger_kit::rich::{MarkdownView, MdEvent, MdViewState};
+//! # fn view(text: &str, state: &MdViewState, tokens: &roger_core::ResolvedTokens) -> roger_layout::Element {
+//! let events = |event: MdEvent| match event {
+//!     MdEvent::OpenUrl(url) => Some(UiAction::Custom(url)),
+//!     _ => None,
+//! };
+//! MarkdownView { events: Some(&events), state: Some(state), ..MarkdownView::new("msg-4") }
+//!     .streaming(text, tokens)
+//! # }
+//! ```
+//!
+//! When an action comes back, pass its event to [`MdViewState::apply`]. Controls whose event has
+//! no action are left out, so a read-only view shows no dead buttons.
+
+use crate::code::{code_lines, code_panel, scroll_x, text_button, CodeBlock, CopyPrefix};
+use crate::primitives::{hstack, label, spacer};
+use crate::table::table;
 use roger_core::{
-    Border, Color, Edges, FontKind, FontWeight, IconKind, ResolvedTokens, Role, TextAlign,
-    TextStyle, ThemeMode,
+    BlockBreak, Border, Color, CursorKind, Edges, FontKind, FontWeight, IconKind, ObjectFit,
+    ResolvedTokens, RichText, Role, Selectable, Size, SpanChip, TextAlign, TextSpan, TextStyle,
+    ThemeMode, UiAction, UiTree,
 };
-use roger_layout::{Align, Element, LayoutStyle};
-use roger_text::{parse_markdown, parse_unified_diff, AlertKind, DiffLineKind, MdBlock};
+use roger_layout::{Align, Element, Justify, LayoutStyle};
+use roger_text::highlight::Language;
+use roger_text::md::{self, is_tight, Block, CellAlign, Inline, LinkTarget, ListItem, MdOptions, Slide};
+use roger_text::AlertKind;
+use serde::{Deserialize, Serialize};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MdEvent {
+    OpenUrl(String),
+    OpenFile {
+        path: String,
+        line_start: Option<u32>,
+        line_end: Option<u32>,
+    },
+    ShowAnchor(String),
+    /// A `roger-action:` link.
+    RunAction { name: String, arg: String },
+    OpenStatus(String),
+    OpenArtifact(String),
+    OpenImage { src: String, alt: String },
+    CopyCode { block: String, code: String },
+    ToggleBlock(String),
+    ShowSlide { block: String, index: usize },
+}
+
+/// What the reader changed in a rendered document, keyed by block.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct MdViewState {
+    expanded: BTreeSet<String>,
+    slides: BTreeMap<String, usize>,
+    scroll: BTreeMap<String, f32>,
+    /// Block whose copy button shows a confirmation; clear it after a moment.
+    pub copied: Option<String>,
+}
+
+impl MdViewState {
+    /// Handles events that only change the view. Returns whether anything changed.
+    pub fn apply(&mut self, event: &MdEvent) -> bool {
+        match event {
+            MdEvent::ToggleBlock(block) => {
+                if !self.expanded.remove(block) {
+                    self.expanded.insert(block.clone());
+                }
+            }
+            MdEvent::ShowSlide { block, index } => {
+                self.slides.insert(block.clone(), *index);
+            }
+            MdEvent::CopyCode { block, .. } => self.copied = Some(block.clone()),
+            _ => return false,
+        }
+        true
+    }
+
+    /// Scrolls the code block or table `key` sideways, within the bounds of the last frame.
+    pub fn scroll_x(&mut self, key: &str, dx: f32, frame: &UiTree) {
+        let width = |part: &str| {
+            frame.find_by_test_id(&format!("{key}/{part}")).map(|n| n.bounds.width)
+        };
+        if let (Some(view), Some(content)) = (width("view"), width("content")) {
+            let offset = self.scroll.entry(key.to_string()).or_default();
+            *offset = (*offset + dx).clamp(0.0, (content - view).max(0.0));
+        }
+    }
+}
+
+pub type EventAction<'a> = &'a dyn Fn(MdEvent) -> Option<UiAction>;
+pub type ImageSize<'a> = &'a dyn Fn(&str) -> Option<Size>;
+pub type DiagramHost<'a> = &'a dyn Fn(&str) -> Option<Element>;
+
+pub struct MarkdownView<'a> {
+    /// Unique within the window; block keys derive from it.
+    pub key: &'a str,
+    pub options: MdOptions<'a>,
+    pub size: f32,
+    pub line_height: f32,
+    /// Space between paragraphs.
+    pub gap: f32,
+    pub events: Option<EventAction<'a>>,
+    /// Size of a loaded image; unknown images hold a 16:9 box.
+    pub image_size: Option<ImageSize<'a>>,
+    /// Element for a finished diagram, given its source; without one the source is shown.
+    pub mermaid: Option<DiagramHost<'a>>,
+    pub state: Option<&'a MdViewState>,
+}
+
+impl<'a> MarkdownView<'a> {
+    pub fn new(key: &'a str) -> Self {
+        Self {
+            key,
+            options: MdOptions::default(),
+            size: 14.0,
+            line_height: 1.62,
+            gap: 10.0,
+            events: None,
+            image_size: None,
+            mermaid: None,
+            state: None,
+        }
+    }
+
+    pub fn view(&self, text: &str, tokens: &ResolvedTokens) -> Element {
+        self.build(md::parse_cached(text, &self.options).iter(), tokens)
+    }
+
+    /// For text that is still arriving: only its last block is parsed again.
+    pub fn streaming(&self, text: &str, tokens: &ResolvedTokens) -> Element {
+        let parts = md::parse_streaming(text, &self.options);
+        let blocks: Vec<&Block> = parts.iter().flat_map(|p| p.iter()).collect();
+        self.build(blocks, tokens)
+    }
+
+    fn build<'b>(
+        &self,
+        blocks: impl IntoIterator<Item = &'b Block>,
+        tokens: &ResolvedTokens,
+    ) -> Element {
+        let builder = Builder {
+            view: self,
+            tokens,
+            copy: RefCell::default(),
+        };
+        let base = TextStyle {
+            font: FontKind::Sans,
+            size: self.size,
+            weight: FontWeight::Regular,
+            line_height: self.line_height,
+            color: tokens.text_primary,
+            align: TextAlign::Left,
+            wrap: true,
+        };
+        builder.stack(blocks, self.key, &base, self.gap)
+    }
+}
 
 pub fn markdown_view(markdown: &str, tokens: &ResolvedTokens) -> Element {
-    let blocks = parse_markdown(markdown);
-    let mut root = vstack(tokens.space_2).with_style(LayoutStyle::column().w_full().gap(tokens.space_2));
+    MarkdownView {
+        size: tokens.size_base,
+        line_height: tokens.line_height,
+        gap: tokens.space_2,
+        ..MarkdownView::new("md")
+    }
+    .view(markdown, tokens)
+}
 
-    for block in blocks {
-        let el = match block {
-            MdBlock::Heading { level, text } => heading(level, text, tokens),
-            MdBlock::Paragraph(text) => {
-                paragraph(text, tokens.size_base, tokens.text_primary, tokens.line_height)
+/// How the next block joins the copied text.
+#[derive(Default, Clone)]
+struct CopyState {
+    prefix: CopyPrefix,
+    brk: BlockBreak,
+}
+
+struct Builder<'v, 'a> {
+    view: &'v MarkdownView<'a>,
+    tokens: &'v ResolvedTokens,
+    copy: RefCell<CopyState>,
+}
+
+enum Piece {
+    Text(Vec<TextSpan>),
+    Image {
+        src: String,
+        alt: String,
+        action: Option<UiAction>,
+    },
+}
+
+fn plain_text(nodes: &[Inline]) -> String {
+    nodes
+        .iter()
+        .map(|n| match n {
+            Inline::Text(t) | Inline::Code(t) | Inline::Mention { text: t, .. } => t.clone(),
+            Inline::Break => " ".into(),
+            Inline::Strong(c) | Inline::Emphasis(c) | Inline::Strike(c) => plain_text(c),
+            Inline::Link { content, .. } => plain_text(content),
+            Inline::Image { alt, .. } => alt.clone(),
+        })
+        .collect()
+}
+
+fn blocks_text(blocks: &[Block]) -> String {
+    blocks
+        .iter()
+        .find_map(|b| match b {
+            Block::Paragraph(c) | Block::Heading { content: c, .. } => Some(plain_text(c)),
+            _ => None,
+        })
+        .unwrap_or_default()
+}
+
+impl Builder<'_, '_> {
+    fn action(&self, event: MdEvent) -> Option<UiAction> {
+        self.view.events.and_then(|f| f(event))
+    }
+
+    fn themed(&self, dark: Color, light: Color) -> Color {
+        match self.tokens.theme {
+            ThemeMode::Dark => dark,
+            ThemeMode::Light => light,
+        }
+    }
+
+    fn overlay(&self, dark: f32, light: f32) -> Color {
+        self.themed(Color::rgba(1.0, 1.0, 1.0, dark), Color::rgba(0.0, 0.0, 0.0, light))
+    }
+
+    fn with_prefix<T>(&self, first: &str, rest: &str, brk: BlockBreak, f: impl FnOnce() -> T) -> T {
+        let outer = self.copy.borrow().clone();
+        *self.copy.borrow_mut() = CopyState {
+            prefix: CopyPrefix {
+                blank: outer.prefix.blank,
+                first: format!("{}{first}", outer.prefix.first),
+                rest: format!("{}{rest}", outer.prefix.rest),
+            },
+            brk,
+        };
+        let out = f();
+        *self.copy.borrow_mut() = CopyState {
+            prefix: CopyPrefix {
+                blank: outer.prefix.rest.clone(),
+                first: outer.prefix.rest.clone(),
+                rest: outer.prefix.rest,
+            },
+            brk: BlockBreak::Paragraph,
+        };
+        out
+    }
+
+    fn take_copy(&self) -> CopyState {
+        let mut copy = self.copy.borrow_mut();
+        let rest = copy.prefix.rest.clone();
+        std::mem::replace(
+            &mut *copy,
+            CopyState {
+                prefix: CopyPrefix {
+                    blank: rest.clone(),
+                    first: rest.clone(),
+                    rest,
+                },
+                brk: BlockBreak::Paragraph,
+            },
+        )
+    }
+
+    fn stack<'b>(
+        &self,
+        blocks: impl IntoIterator<Item = &'b Block>,
+        key: &str,
+        base: &TextStyle,
+        gap: f32,
+    ) -> Element {
+        let mut column = Element::column(Role::Region)
+            .with_style(LayoutStyle::column().w_full().min_w(0.0));
+        let mut prev: Option<&Block> = None;
+        for (i, block) in blocks.into_iter().enumerate() {
+            let mut el = self.block(block, &format!("{key}/{i}"), base);
+            let top = match (prev, block) {
+                (None, _) => 0.0,
+                (_, Block::Heading { level: 1..=3, .. }) => gap * 1.8,
+                (Some(Block::Heading { .. }), _) => gap * 0.6,
+                _ => gap,
+            };
+            el.style.margin.top += top;
+            column = column.child(el);
+            prev = Some(block);
+        }
+        column
+    }
+
+    /// Body of a list item, quote or alert: a lone paragraph sits tight against its neighbours.
+    fn container(&self, body: &[Block], key: &str, base: &TextStyle) -> Element {
+        let gap = if is_tight(body) { 4.0 } else { self.view.gap * 0.8 };
+        self.stack(body, key, base, gap)
+    }
+
+    fn block(&self, block: &Block, key: &str, base: &TextStyle) -> Element {
+        let tokens = self.tokens;
+        match block {
+            Block::Paragraph(content) => self.paragraph(content, key, base, self.take_copy()),
+            Block::Heading { level, content, .. } => {
+                let scale = [1.28, 1.15, 1.05, 0.98, 0.98, 0.98][usize::from(*level - 1).min(5)];
+                let style = TextStyle {
+                    size: base.size * scale,
+                    weight: FontWeight::SemiBold,
+                    line_height: 1.3,
+                    color: tokens.text_strong,
+                    ..base.clone()
+                };
+                let marks = "#".repeat(usize::from(*level));
+                let mut copy = self.take_copy();
+                copy.prefix.first.push_str(&format!("{marks} "));
+                self.paragraph(content, key, &style, copy)
+                    .with_role(Role::Heading)
+                    .with_label(plain_text(content))
             }
-            MdBlock::BulletList(items) => {
-                let mut list = Element::column(Role::List)
-                    .with_style(LayoutStyle::column().w_full().gap(6.0));
-                for item in items {
-                    let dot = Element::container(Role::Region)
-                        .with_style(
-                            LayoutStyle::default()
-                                .w(5.0)
-                                .h(5.0)
-                                .margin(Edges::new(7.0, 0.0, 0.0, 2.0))
-                                .shrink(0.0),
-                        )
-                        .with_background(tokens.text_muted)
-                        .with_radius(2.5);
-
-                    let row = Element::row(Role::ListItem)
-                        .with_label(item.clone())
-                        .with_style(LayoutStyle::row().w_full().gap(8.0).align(Align::Start))
-                        .child(dot)
-                        .child(
-                            paragraph(
-                                item,
-                                tokens.size_base,
-                                tokens.text_primary,
-                                tokens.line_height,
+            Block::Rule => Element::container(Role::Separator)
+                .with_style(LayoutStyle::default().w_full().h(1.0).shrink(0.0))
+                .with_background(tokens.border_medium),
+            Block::Code { lang, code } => self.code(lang, code, key),
+            Block::Mermaid { source, closed } => self.mermaid(source, *closed, key),
+            Block::Carousel(slides) => self.carousel(slides, key, base),
+            Block::Table { align, head, rows } => self.table(align, head, rows, key, base),
+            Block::Quote(body) => {
+                let style = TextStyle {
+                    color: tokens.text_secondary,
+                    ..base.clone()
+                };
+                let bar = Element::container(Role::Region)
+                    .with_style(LayoutStyle::default().w(3.0).shrink(0.0))
+                    .with_background(tokens.border_strong);
+                let body = self.with_prefix("> ", "> ", BlockBreak::Paragraph, || {
+                    self.container(body, key, &style)
+                });
+                Element::row(Role::Region)
+                    .with_style(LayoutStyle::row().w_full().clip())
+                    .with_background(self.overlay(0.03, 0.03))
+                    .with_radii(roger_core::CornerRadii {
+                        tl: 0.0,
+                        bl: 0.0,
+                        tr: 6.0,
+                        br: 6.0,
+                    })
+                    .child(bar)
+                    .child(
+                        Element::column(Role::Region)
+                            .with_style(
+                                LayoutStyle::column()
+                                    .grow(1.0)
+                                    .min_w(0.0)
+                                    .padding(Edges::xy(12.0, 6.0)),
                             )
-                            .with_style(LayoutStyle::default().grow(1.0)),
-                        );
-                    list = list.child(row);
+                            .child(body),
+                    )
+            }
+            Block::Alert { kind, body } => self.alert(*kind, body, key, base),
+            Block::List {
+                ordered,
+                start,
+                items,
+            } => {
+                let mut list = Element::column(Role::List)
+                    .with_style(LayoutStyle::column().w_full().gap(4.0));
+                for (i, item) in items.iter().enumerate() {
+                    let number = ordered.then(|| *start as usize + i);
+                    let nested = !self.copy.borrow().prefix.rest.is_empty();
+                    let brk = if (i > 0 || nested) && is_tight(&item.body) {
+                        BlockBreak::Line
+                    } else {
+                        BlockBreak::Paragraph
+                    };
+                    let el = self.list_item(item, number, brk, &format!("{key}/{i}"), base);
+                    list = list.child(el);
                 }
                 list
             }
-            MdBlock::CodeBlock { lang, code } => {
-                let code_bg = match tokens.theme {
-                    ThemeMode::Dark => tokens.bg_sidebar,
-                    ThemeMode::Light => tokens.bg_composer,
-                };
-                let mut box_el = Element::column(Role::CodeBlock)
-                    .with_label(lang.as_deref().unwrap_or("code"))
+        }
+    }
+
+    fn list_item(
+        &self,
+        item: &ListItem,
+        number: Option<usize>,
+        brk: BlockBreak,
+        key: &str,
+        base: &TextStyle,
+    ) -> Element {
+        let tokens = self.tokens;
+        let line = (base.size * base.line_height).ceil();
+        let marker = number.map_or_else(|| "- ".to_string(), |n| format!("{n}. "));
+        let task = match item.task {
+            Some(true) => "[x] ",
+            Some(false) => "[ ] ",
+            None => "",
+        };
+        let indent = " ".repeat(marker.len());
+        let body = self.with_prefix(&format!("{marker}{task}"), &indent, brk, || {
+            self.container(&item.body, key, base)
+        });
+        let sign = match (item.task, number) {
+            (Some(checked), _) => {
+                let mut mark = Element::row(Role::Region)
+                    .with_label(if checked { "Done" } else { "To do" })
                     .with_style(
-                        LayoutStyle::column()
-                            .w_full()
-                            .padding(Edges::xy(12.0, 8.0))
-                            .gap(4.0),
+                        LayoutStyle::row()
+                            .w(14.0)
+                            .h(14.0)
+                            .margin(Edges::new(((line - 14.0) * 0.5).max(0.0), 0.0, 0.0, 2.0))
+                            .align(Align::Center)
+                            .justify(Justify::Center)
+                            .shrink(0.0),
                     )
-                    .with_background(code_bg)
-                    .with_border(Border::new(1.0, tokens.border_subtle))
-                    .with_radius(tokens.radius_md);
-
-                if let Some(language) = lang {
-                    box_el = box_el.child(hstack(6.0).child(badge(language, Tone::Muted, tokens)));
+                    .with_radius(4.0);
+                if checked {
+                    mark = mark
+                        .with_background(tokens.accent_color)
+                        .child(Element::icon(IconKind::Check, tokens.text_on_accent, 10.0));
+                } else {
+                    mark = mark.with_border(Border::new(1.0, tokens.border_strong));
                 }
-                box_el.child(mono_line(code, tokens.size_sm, tokens.text_primary))
+                mark
             }
-            MdBlock::Alert { kind, text } => render_alert(kind, &text, tokens),
-            MdBlock::Divider => divider(tokens),
-        };
-        root = root.child(el);
-    }
-
-    root
-}
-
-fn render_alert(kind: AlertKind, text: &str, tokens: &ResolvedTokens) -> Element {
-    let (title, tone, icon) = match kind {
-        AlertKind::Note => ("Note", Tone::Accent, IconKind::Info),
-        AlertKind::Tip => ("Tip", Tone::Success, IconKind::Sparkle),
-        AlertKind::Important => ("Important", Tone::Merged, IconKind::Bolt),
-        AlertKind::Warning => ("Warning", Tone::Warning, IconKind::AlertTriangle),
-        AlertKind::Caution => ("Caution", Tone::Danger, IconKind::AlertTriangle),
-    };
-    let (bg, border, fg) = tone.colors(tokens);
-    let accent_bar_color = tone.dot_color(tokens);
-
-    let bar = Element::container(Role::Region)
-        .with_style(LayoutStyle::default().w(3.0).shrink(0.0))
-        .with_background(accent_bar_color);
-
-    let header = hstack(6.0)
-        .child(Element::icon(icon, fg, 13.0))
-        .child(label(title, tokens.size_sm, FontWeight::SemiBold, fg));
-
-    let mut content = Element::column(Role::Region)
-        .with_style(LayoutStyle::column().grow(1.0).padding(Edges::xy(10.0, 7.0)).gap(3.0))
-        .child(header);
-
-    if !text.is_empty() {
-        content = content.child(paragraph(
-            text,
-            tokens.size_sm,
-            tokens.text_primary,
-            tokens.line_height,
-        ));
-    }
-
-    let alert_label = if text.is_empty() {
-        title.to_string()
-    } else {
-        format!("{title}: {text}")
-    };
-
-    Element::row(Role::Alert)
-        .with_label(alert_label)
-        .with_style(LayoutStyle::row().w_full().align(Align::Stretch).clip())
-        .with_background(bg)
-        .with_border(Border::new(1.0, border))
-        .with_radius(tokens.radius_md)
-        .child(bar)
-        .child(content)
-}
-
-fn diff_line_number(num: Option<u32>, tokens: &ResolvedTokens) -> Element {
-    let text = num.map(|n| n.to_string()).unwrap_or_default();
-    Element::text(
-        text,
-        TextStyle {
-            font: FontKind::Mono,
-            size: tokens.size_xs,
-            weight: FontWeight::Regular,
-            line_height: 1.45,
-            color: tokens.text_muted,
-            align: TextAlign::Right,
-            wrap: false,
-        },
-    )
-    .with_style(LayoutStyle::default().w(32.0).shrink(0.0))
-}
-
-pub fn diff_view(unified_diff: &str, tokens: &ResolvedTokens) -> Element {
-    let lines = parse_unified_diff(unified_diff);
-    let surface_bg = match tokens.theme {
-        ThemeMode::Dark => tokens.bg_sidebar,
-        ThemeMode::Light => tokens.bg_chat,
-    };
-    let tint_alpha = match tokens.theme {
-        ThemeMode::Dark => 0.14,
-        ThemeMode::Light => 0.11,
-    };
-
-    let mut container = Element::column(Role::CodeBlock)
-        .with_label("diff")
-        .with_style(LayoutStyle::column().w_full().clip())
-        .with_background(surface_bg)
-        .with_border(Border::new(1.0, tokens.border_medium))
-        .with_radius(tokens.radius_md);
-
-    for line in lines {
-        let row = match line.kind {
-            DiffLineKind::FileHeader => Element::row(Role::Region)
+            (None, Some(n)) => Element::text(
+                format!("{n}."),
+                TextStyle {
+                    align: TextAlign::Right,
+                    wrap: false,
+                    ..base.clone()
+                },
+            )
+            .with_style(LayoutStyle::default().min_w(14.0).shrink(0.0)),
+            (None, None) => Element::container(Role::Region)
                 .with_style(
-                    LayoutStyle::row()
-                        .w_full()
-                        .px(10.0)
-                        .py(5.0)
-                        .align(Align::Center),
+                    LayoutStyle::default()
+                        .w(5.0)
+                        .h(5.0)
+                        .margin(Edges::new(((line - 5.0) * 0.5).round(), 3.0, 0.0, 6.0))
+                        .shrink(0.0),
                 )
-                .with_background(tokens.bg_surface)
-                .child(Element::text(
-                    line.text,
-                    TextStyle {
+                .with_background(base.color)
+                .with_radius(2.5),
+        };
+        Element::row(Role::ListItem)
+            .with_label(blocks_text(&item.body))
+            .with_style(LayoutStyle::row().w_full().gap(6.0).align(Align::Start))
+            .child(sign)
+            .child(
+                Element::column(Role::Region)
+                    .with_style(LayoutStyle::column().grow(1.0).min_w(0.0))
+                    .child(body),
+            )
+    }
+
+    fn paragraph(&self, content: &[Inline], key: &str, base: &TextStyle, copy: CopyState) -> Element {
+        let mut pieces = Vec::new();
+        self.inline(content, &TextSpan::new("", base), None, &mut pieces);
+        let text = |spans: Vec<TextSpan>, key: String, copy: CopyState| {
+            Element::rich_text(RichText::new(base, spans))
+                .with_cursor(CursorKind::Text)
+                .with_style(LayoutStyle::default().min_w(0.0))
+                .with_selectable(Selectable {
+                    key,
+                    brk: copy.brk,
+                    prefix: copy.prefix.first,
+                    line_prefix: copy.prefix.rest,
+                    blank_line: copy.prefix.blank,
+                    suffix: String::new(),
+                })
+        };
+        if let [Piece::Text(_)] = pieces[..] {
+            if let Some(Piece::Text(spans)) = pieces.pop() {
+                return text(spans, key.to_string(), copy);
+            }
+        }
+        let mut column = Element::column(Role::Region)
+            .with_style(LayoutStyle::column().w_full().gap(6.0).align(Align::Start));
+        let mut copy = Some(copy);
+        for (i, piece) in pieces.into_iter().enumerate() {
+            column = column.child(match piece {
+                Piece::Text(spans) => {
+                    text(spans, format!("{key}/{i}"), copy.take().unwrap_or_default())
+                }
+                Piece::Image { src, alt, action } => self.image(&src, &alt, action),
+            });
+        }
+        column
+    }
+
+    fn image(&self, src: &str, alt: &str, action: Option<UiAction>) -> Element {
+        const MAX_HEIGHT: f32 = 400.0;
+        let natural = self
+            .view
+            .image_size
+            .and_then(|f| f(src))
+            .unwrap_or(Size::new(640.0, 360.0));
+        let k = (MAX_HEIGHT / natural.height.max(1.0)).min(1.0);
+        let shown = Size::new(natural.width * k, natural.height * k);
+        let action = action.or_else(|| {
+            self.action(MdEvent::OpenImage {
+                src: src.to_string(),
+                alt: alt.to_string(),
+            })
+        });
+        let image = Element::image(src, shown, ObjectFit::Contain)
+            .with_label(alt)
+            .with_background(self.overlay(0.03, 0.03))
+            .with_radius(8.0);
+        match action {
+            Some(action) => image.with_action(action),
+            None => image,
+        }
+    }
+
+    fn inline(
+        &self,
+        nodes: &[Inline],
+        style: &TextSpan,
+        link: Option<&UiAction>,
+        out: &mut Vec<Piece>,
+    ) {
+        let tokens = self.tokens;
+        let push = |out: &mut Vec<Piece>, span: TextSpan| match out.last_mut() {
+            Some(Piece::Text(spans)) => spans.push(span),
+            _ => out.push(Piece::Text(vec![span])),
+        };
+        let chip = |fill, border: Option<Color>, radius, pad_x| {
+            Some(SpanChip {
+                fill,
+                border: border.map(|c| Border::new(1.0, c)),
+                radius,
+                pad_x,
+            })
+        };
+        for node in nodes {
+            match node {
+                Inline::Text(text) => push(out, TextSpan { text: text.clone(), ..style.clone() }),
+                Inline::Break => push(out, TextSpan { text: "\n".into(), ..style.clone() }),
+                Inline::Code(code) => {
+                    let mut span = TextSpan {
+                        text: code.clone(),
                         font: FontKind::Mono,
-                        size: tokens.size_xs,
+                        size: style.size.min(style.size * 0.86 + 0.5),
+                        ..style.clone()
+                    };
+                    if style.chip.is_none() {
+                        if style.href.is_none() {
+                            span.color = tokens.text_primary;
+                        }
+                        span.chip = chip(self.overlay(0.08, 0.06), None, 5.0, 5.0);
+                    }
+                    push(out, span);
+                }
+                Inline::Strong(content) => {
+                    let color = if style.action.is_none() && style.href.is_none() {
+                        tokens.text_strong
+                    } else {
+                        style.color
+                    };
+                    let style = TextSpan {
                         weight: FontWeight::SemiBold,
-                        line_height: 1.4,
-                        color: tokens.text_strong,
-                        align: TextAlign::Left,
-                        wrap: true,
-                    },
-                )),
-            DiffLineKind::Hunk => Element::row(Role::Region)
-                .with_style(
-                    LayoutStyle::row()
-                        .w_full()
-                        .px(10.0)
-                        .py(4.0)
-                        .align(Align::Center),
-                )
-                .with_background(tokens.accent_soft)
-                .child(mono_line(line.text, tokens.size_xs, tokens.accent_text)),
-            DiffLineKind::Added => Element::row(Role::Region)
-                .with_style(
-                    LayoutStyle::row()
-                        .w_full()
-                        .px(8.0)
-                        .py(2.0)
-                        .gap(8.0)
-                        .align(Align::Start),
-                )
-                .with_background(tokens.success.with_alpha(tint_alpha))
-                .child(diff_line_number(line.old_line, tokens))
-                .child(diff_line_number(line.new_line, tokens))
-                .child(
-                    mono_line(line.text, tokens.size_sm, tokens.text_primary)
-                        .with_style(LayoutStyle::default().grow(1.0)),
-                ),
-            DiffLineKind::Removed => Element::row(Role::Region)
-                .with_style(
-                    LayoutStyle::row()
-                        .w_full()
-                        .px(8.0)
-                        .py(2.0)
-                        .gap(8.0)
-                        .align(Align::Start),
-                )
-                .with_background(tokens.danger.with_alpha(tint_alpha))
-                .child(diff_line_number(line.old_line, tokens))
-                .child(diff_line_number(line.new_line, tokens))
-                .child(
-                    mono_line(line.text, tokens.size_sm, tokens.text_primary)
-                        .with_style(LayoutStyle::default().grow(1.0)),
-                ),
-            DiffLineKind::Context => Element::row(Role::Region)
-                .with_style(
-                    LayoutStyle::row()
-                        .w_full()
-                        .px(8.0)
-                        .py(2.0)
-                        .gap(8.0)
-                        .align(Align::Start),
-                )
-                .with_background(Color::TRANSPARENT)
-                .child(diff_line_number(line.old_line, tokens))
-                .child(diff_line_number(line.new_line, tokens))
-                .child(
-                    mono_line(line.text, tokens.size_sm, tokens.text_secondary)
-                        .with_style(LayoutStyle::default().grow(1.0)),
-                ),
-        };
-        container = container.child(row);
+                        color,
+                        ..style.clone()
+                    };
+                    self.inline(content, &style, link, out);
+                }
+                Inline::Emphasis(content) => {
+                    let style = TextSpan { italic: true, ..style.clone() };
+                    self.inline(content, &style, link, out);
+                }
+                Inline::Strike(content) => {
+                    let style = TextSpan {
+                        strike: true,
+                        color: style.color.with_alpha(style.color.a * 0.72),
+                        ..style.clone()
+                    };
+                    self.inline(content, &style, link, out);
+                }
+                Inline::Mention { text, everyone } => {
+                    let (fill, color) = if *everyone {
+                        (tokens.warning.with_alpha(0.18), tokens.warning)
+                    } else {
+                        (tokens.accent_soft, tokens.accent_text)
+                    };
+                    let span = TextSpan {
+                        text: text.clone(),
+                        size: style.size * 0.94,
+                        weight: FontWeight::Medium,
+                        color,
+                        chip: chip(fill, None, 4.0, 5.0),
+                        ..style.clone()
+                    };
+                    push(out, span);
+                }
+                Inline::Image { src, alt } => out.push(Piece::Image {
+                    src: src.clone(),
+                    alt: alt.clone(),
+                    action: link.cloned(),
+                }),
+                Inline::Link { target, content } => {
+                    let (event, href) = link_event(target);
+                    let action = self.action(event);
+                    let mut span = TextSpan {
+                        color: tokens.accent_text,
+                        action: action.clone(),
+                        href: Some(href),
+                        ..style.clone()
+                    };
+                    match target {
+                        LinkTarget::Url(_) => span.underline = true,
+                        LinkTarget::Anchor(_)
+                        | LinkTarget::Issue { .. }
+                        | LinkTarget::Status(_)
+                        | LinkTarget::Artifact(_) => {}
+                        LinkTarget::DomainChip(_) => {
+                            span.size = 11.5;
+                            span.color = tokens.text_secondary;
+                            span.chip = chip(tokens.bg_surface_hover, None, 999.0, 6.0);
+                        }
+                        LinkTarget::File(_) => {
+                            span.font = FontKind::Mono;
+                            span.size = style.size.min(12.0);
+                            span.weight = FontWeight::Medium;
+                            let border = tokens.accent_color.with_alpha(0.28);
+                            span.chip = chip(tokens.accent_soft, Some(border), 5.0, 5.0);
+                        }
+                        LinkTarget::Action { .. } => {
+                            span.size = 12.0;
+                            span.weight = FontWeight::Medium;
+                            span.color = tokens.text_primary;
+                            span.chip = chip(tokens.bg_surface, Some(tokens.border_medium), 6.0, 10.0);
+                        }
+                    }
+                    self.inline(content, &span, action.as_ref().or(link), out);
+                }
+            }
+        }
     }
 
-    container
+    fn state(&self) -> std::borrow::Cow<'_, MdViewState> {
+        self.view
+            .state
+            .map_or_else(Default::default, std::borrow::Cow::Borrowed)
+    }
+
+    fn copy_action(&self, key: &str, code: &str) -> Option<UiAction> {
+        self.view.events?;
+        self.action(MdEvent::CopyCode {
+            block: key.to_string(),
+            code: code.to_string(),
+        })
+    }
+
+    fn code(&self, lang: &str, code: &str, key: &str) -> Element {
+        let state = self.state();
+        CodeBlock {
+            lang,
+            code,
+            expanded: state.expanded.contains(key),
+            copied: state.copied.as_deref() == Some(key),
+            scroll_x: state.scroll.get(key).copied().unwrap_or(0.0),
+            on_copy: self.copy_action(key, code),
+            on_toggle: self.action(MdEvent::ToggleBlock(key.to_string())),
+            copy_prefix: self.take_copy().prefix,
+            ..CodeBlock::new(key)
+        }
+        .view(self.tokens)
+    }
+
+    fn mermaid(&self, source: &str, closed: bool, key: &str) -> Element {
+        let state = self.state();
+        let diagram = self.view.mermaid.filter(|_| closed).and_then(|f| f(source));
+        let show_source = state.expanded.contains(key);
+        let mut actions = Vec::new();
+        if !closed {
+            actions.push(label("Streaming…", 11.0, FontWeight::Regular, self.tokens.text_muted));
+        }
+        if diagram.is_some() {
+            if let Some(action) = self.action(MdEvent::ToggleBlock(key.to_string())) {
+                let text = if show_source { "Diagram" } else { "Code" };
+                actions.push(text_button(text, action, self.tokens));
+            }
+        }
+        if let Some(action) = self.copy_action(key, source) {
+            let copied = state.copied.as_deref() == Some(key);
+            actions.push(text_button(if copied { "Copied ✓" } else { "Copy" }, action, self.tokens));
+        }
+        let body = match diagram.filter(|_| !show_source) {
+            Some(diagram) => Element::column(Role::Region)
+                .with_style(LayoutStyle::column().w_full().padding(Edges::xy(12.0, 14.0)))
+                .child(diagram),
+            None => {
+                let lines = code_lines(
+                    key,
+                    source,
+                    0..usize::MAX,
+                    None::<Language>,
+                    "mermaid",
+                    &self.take_copy().prefix,
+                    self.tokens,
+                );
+                let offset = state.scroll.get(key).copied().unwrap_or(0.0);
+                scroll_x(key, offset, lines, Edges::xy(12.0, 10.0))
+            }
+        };
+        code_panel("mermaid", actions, body, self.tokens)
+    }
+
+    fn alert(&self, kind: AlertKind, body: &[Block], key: &str, base: &TextStyle) -> Element {
+        let (title, icon, dark, light) = match kind {
+            AlertKind::Note => ("Note", IconKind::Info, 0x60a5fa, 0x2563eb),
+            AlertKind::Tip => ("Tip", IconKind::Sparkle, 0x34d399, 0x059669),
+            AlertKind::Important => ("Important", IconKind::MessageSquare, 0xa78bfa, 0x7c3aed),
+            AlertKind::Warning => ("Warning", IconKind::AlertTriangle, 0xfbbf24, 0xb45309),
+            AlertKind::Caution => ("Caution", IconKind::AlertTriangle, 0xf87171, 0xdc2626),
+        };
+        let (dark, light) = (crate::code::hex(dark), crate::code::hex(light));
+        let fg = self.themed(dark, light);
+        let style = TextStyle {
+            size: base.size * 0.93,
+            line_height: 1.55,
+            color: self.tokens.text_secondary,
+            ..base.clone()
+        };
+        let outer = self.copy.borrow().prefix.rest.clone();
+        let marker = format!("> [!{}]\n{outer}> ", title.to_uppercase());
+        let content = self.with_prefix(&marker, "> ", BlockBreak::Paragraph, || self.container(body, key, &style));
+        Element::column(Role::Alert)
+            .with_label(format!("{title}: {}", blocks_text(body)))
+            .with_style(
+                LayoutStyle::column()
+                    .w_full()
+                    .padding(Edges::xy(12.0, 10.0))
+                    .gap(5.0),
+            )
+            .with_background(dark.with_alpha(0.08))
+            .with_border(Border::new(1.0, dark.with_alpha(0.28)))
+            .with_radius(8.0)
+            .child(
+                hstack(6.0)
+                    .child(Element::icon(icon, fg, 14.0))
+                    .child(label(title, 12.0, FontWeight::SemiBold, fg)),
+            )
+            .child(content)
+    }
+
+    fn table(
+        &self,
+        align: &[CellAlign],
+        head: &[Vec<Inline>],
+        rows: &[Vec<Vec<Inline>>],
+        key: &str,
+        base: &TextStyle,
+    ) -> Element {
+        let CopyState { prefix, brk } = self.take_copy();
+        let (first, rest) = (&prefix.first, &prefix.rest);
+        let columns = head.len();
+        let rule: String = align
+            .iter()
+            .map(|a| match a {
+                CellAlign::Left => " --- |",
+                CellAlign::Center => " :-: |",
+                CellAlign::Right => " --: |",
+            })
+            .collect();
+        let cells = |r: usize, row: &[Vec<Inline>]| -> Vec<Element> {
+            row.iter()
+                .enumerate()
+                .map(|(c, content)| {
+                    let style = TextStyle {
+                        size: base.size * 0.9,
+                        line_height: 1.5,
+                        align: match align[c] {
+                            CellAlign::Left => TextAlign::Left,
+                            CellAlign::Center => TextAlign::Center,
+                            CellAlign::Right => TextAlign::Right,
+                        },
+                        weight: if r == 0 {
+                            FontWeight::SemiBold
+                        } else {
+                            FontWeight::Regular
+                        },
+                        color: if r == 0 {
+                            self.tokens.text_strong
+                        } else {
+                            base.color
+                        },
+                        ..base.clone()
+                    };
+                    let mut el = self.paragraph(content, &format!("{key}/{r}/{c}"), &style, CopyState::default());
+                    if let roger_layout::ElementKind::RichText {
+                        select: Some(select),
+                        ..
+                    } = &mut el.kind
+                    {
+                        let select = std::sync::Arc::make_mut(select);
+                        select.brk = match (r, c) {
+                            (0, 0) => brk,
+                            (_, 0) => BlockBreak::Line,
+                            _ => BlockBreak::Cell,
+                        };
+                        if c == 0 {
+                            select.blank_line.clone_from(&prefix.blank);
+                            select.prefix = format!("{}| ", if r == 0 { first } else { rest });
+                        }
+                        if c + 1 == columns {
+                            select.suffix = if r == 0 {
+                                format!(" |\n{rest}|{rule}")
+                            } else {
+                                " |".into()
+                            };
+                        }
+                    }
+                    el
+                })
+                .collect()
+        };
+        let body = rows.iter().enumerate().map(|(r, row)| cells(r + 1, row)).collect();
+        table(cells(0, head), body, self.tokens)
+    }
+
+    fn carousel(&self, slides: &[Slide], key: &str, base: &TextStyle) -> Element {
+        let tokens = self.tokens;
+        if slides.is_empty() {
+            return Element::container(Role::Region);
+        }
+        let count = slides.len();
+        let active = self.state().slides.get(key).copied().unwrap_or(0).min(count - 1);
+        let content = match &slides[active] {
+            Slide::Image { src, alt } => {
+                let mut figure = Element::column(Role::Region)
+                    .with_style(LayoutStyle::column().w_full().gap(6.0).align(Align::Start))
+                    .child(self.image(src, alt, None));
+                if !alt.is_empty() {
+                    let caption = TextStyle {
+                        size: 12.0,
+                        line_height: 1.45,
+                        color: tokens.text_secondary,
+                        ..base.clone()
+                    };
+                    figure = figure.child(Element::text(alt.clone(), caption));
+                }
+                figure
+            }
+            Slide::Blocks(blocks) => self.stack(blocks, &format!("{key}/{active}"), base, self.view.gap),
+        };
+        let mut panel = Element::column(Role::Region)
+            .with_style(LayoutStyle::column().w_full().clip())
+            .with_background(tokens.bg_surface)
+            .with_border(Border::new(1.0, tokens.border_subtle))
+            .with_radius(10.0)
+            .child(
+                Element::column(Role::Region)
+                    .with_style(LayoutStyle::column().w_full().p(10.0))
+                    .child(content),
+            );
+        if count == 1 {
+            return panel;
+        }
+        let goto = |index: usize| {
+            self.action(MdEvent::ShowSlide {
+                block: key.to_string(),
+                index,
+            })
+        };
+        let step = |text: &str, index: usize| goto(index).map(|a| text_button(text, a, tokens));
+        let mut dots = hstack(5.0);
+        for i in 0..count {
+            let mut dot = Element::container(Role::Button)
+                .with_label(format!("Go to slide {}", i + 1))
+                .with_selected(i == active)
+                .with_style(
+                    LayoutStyle::default()
+                        .w(if i == active { 16.0 } else { 7.0 })
+                        .h(7.0)
+                        .shrink(0.0),
+                )
+                .with_background(if i == active {
+                    tokens.accent_color
+                } else {
+                    tokens.border_medium
+                })
+                .with_radius(3.5);
+            if let Some(action) = goto(i) {
+                dot = dot.with_action(action);
+            }
+            dots = dots.child(dot);
+        }
+        panel = panel.child(
+            Element::row(Role::Region)
+                .with_style(
+                    LayoutStyle::row()
+                        .w_full()
+                        .padding(Edges::xy(10.0, 6.0))
+                        .gap(8.0)
+                        .align(Align::Center)
+                        .shrink(0.0),
+                )
+                .with_background(tokens.bg_elevated)
+                .with_radii(roger_core::CornerRadii {
+                    br: 9.0,
+                    bl: 9.0,
+                    ..roger_core::CornerRadii::zero()
+                })
+                .children(step("‹ Prev", (active + count - 1) % count))
+                .child(spacer())
+                .child(dots)
+                .child(label(
+                    format!("{} / {count}", active + 1),
+                    11.0,
+                    FontWeight::Regular,
+                    tokens.text_muted,
+                ))
+                .child(spacer())
+                .children(step("Next ›", (active + 1) % count)),
+        );
+        panel
+    }
+}
+
+fn link_event(target: &LinkTarget) -> (MdEvent, String) {
+    match target {
+        LinkTarget::Url(href) | LinkTarget::DomainChip(href) => {
+            (MdEvent::OpenUrl(href.clone()), href.clone())
+        }
+        LinkTarget::Issue { href, .. } => (MdEvent::OpenUrl(href.clone()), href.clone()),
+        LinkTarget::Anchor(id) => (MdEvent::ShowAnchor(id.clone()), format!("#{id}")),
+        LinkTarget::File(file) => (
+            MdEvent::OpenFile {
+                path: file.path.clone(),
+                line_start: file.line_start,
+                line_end: file.line_end,
+            },
+            file.href.clone(),
+        ),
+        LinkTarget::Action { name, arg } => (
+            MdEvent::RunAction {
+                name: name.clone(),
+                arg: arg.clone(),
+            },
+            format!("roger-action:{name}:{arg}"),
+        ),
+        LinkTarget::Status(target) => {
+            (MdEvent::OpenStatus(target.clone()), format!("status:{target}"))
+        }
+        LinkTarget::Artifact(target) => {
+            (MdEvent::OpenArtifact(target.clone()), format!("artifact:{target}"))
+        }
+    }
 }

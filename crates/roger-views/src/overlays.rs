@@ -4,7 +4,8 @@ use roger_core::{
     TextInputTarget, TextStyle, UiAction,
 };
 use roger_kit::{
-    autonomy_toggle, divider, hstack, label, paragraph, send_button, spacer, switch_sm,
+    autonomy_toggle, divider, hstack, label, rich::MarkdownView, send_button, spacer,
+    switch_sm,
 };
 use roger_layout::{AbsoluteInset, Align, Dim, Element, Justify, LayoutStyle};
 use roger_protocol::NO_REPO_PROJECT_ID;
@@ -2372,9 +2373,15 @@ pub fn build_decision_discuss_pane(
 
         for (idx, (role, msg)) in combined_messages.iter().enumerate() {
             let msg_id = format!("discuss-msg-{idx}");
+            let body = MarkdownView {
+                size: 13.0,
+                line_height: 1.48,
+                gap: 8.0,
+                ..MarkdownView::new(&msg_id)
+            };
             if role == "user" {
                 let bubble = Element::column(Role::ListItem)
-                    .with_test_id(msg_id)
+                    .with_test_id(msg_id.as_str())
                     .with_label(msg.clone())
                     .with_style(
                         LayoutStyle::column()
@@ -2385,7 +2392,7 @@ pub fn build_decision_discuss_pane(
                     .with_background(tokens.bg_composer)
                     .with_border(Border::new(1.0, tokens.border_subtle))
                     .with_radius(10.0)
-                    .child(paragraph(msg, 13.0, tokens.text_primary, 1.48));
+                    .child(body.view(msg, tokens));
 
                 thread = thread.child(
                     Element::row(Role::Region)
@@ -2446,7 +2453,7 @@ pub fn build_decision_discuss_pane(
                     .child(hint_btn);
 
                 let card = Element::column(Role::ListItem)
-                    .with_test_id(msg_id)
+                    .with_test_id(msg_id.as_str())
                     .with_label(msg.clone())
                     .with_style(
                         LayoutStyle::column()
@@ -2460,7 +2467,7 @@ pub fn build_decision_discuss_pane(
                     .with_border(Border::new(1.0, tokens.border_subtle))
                     .with_radius(10.0)
                     .child(meta_row)
-                    .child(paragraph(msg, 13.0, tokens.text_primary, 1.48));
+                    .child(body.streaming(msg, tokens));
 
                 thread = thread.child(card);
             }

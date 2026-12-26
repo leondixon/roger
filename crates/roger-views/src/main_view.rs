@@ -7,7 +7,7 @@ use roger_core::{
 };
 use roger_kit::{
     autonomy_toggle, badge, button_with_kbd, divider, flat_radio_option, hstack, kbd_chip, label,
-    markdown_view, paragraph, send_button, spacer, text_input, ButtonVariant, Tone,
+    paragraph, rich::MarkdownView, send_button, spacer, text_input, ButtonVariant, Tone,
 };
 use roger_layout::{AbsoluteInset, Align, Dim, Element, Justify, LayoutStyle};
 use roger_protocol::{
@@ -2346,7 +2346,7 @@ fn build_plan_step_doc(ctx: &RenderCtx<'_>, card: &DeckCard) -> Element {
         body = body.child(
             Element::column(Role::Region)
                 .with_style(LayoutStyle::column().w_full().shrink(1.0).min_h(0.0).clip())
-                .child(markdown_view(md, tokens)),
+                .child(MarkdownView::new("plan-spec").view(md, tokens)),
         );
     }
 
@@ -2849,13 +2849,13 @@ fn build_decision_card(
         .map(|d| d.summary.as_str())
         .filter(|s| !s.is_empty())
         .unwrap_or(card.summary.as_str());
-    for line in summary_src.lines().filter(|l| !l.trim().is_empty()) {
-        top_body = top_body.child(paragraph(
-            clean_inline_markdown(line),
-            13.5,
-            tokens.text_primary,
-            1.45,
-        ));
+    if !summary_src.trim().is_empty() {
+        let summary = MarkdownView {
+            size: 13.5,
+            line_height: 1.45,
+            ..MarkdownView::new("decision-summary")
+        };
+        top_body = top_body.child(summary.view(summary_src, tokens));
     }
 
     let mut radio_list = Element::column(Role::List)
