@@ -4,8 +4,6 @@ pub mod inspector_view;
 pub mod main_view;
 pub mod overlays;
 pub mod quick_entry;
-pub mod settings_modal;
-pub mod setup_modal;
 
 pub use abi::{roger_views_abi_version, roger_views_free_buf, roger_views_render_json};
 
@@ -191,10 +189,9 @@ mod tests {
                 "plan-artifacts",
                 "decision-next-step",
                 "threads-sidebar",
-                "orbit-mode-toggle",
                 "threads-list",
                 "task-row-otask_fruit_5",
-                "linear-pill",
+                "linear-pane",
                 "bottom-left-controls",
                 "open-settings-btn",
                 "open-models-btn",
@@ -577,7 +574,7 @@ mod tests {
             &engine,
         );
 
-        for id in ["active-deck-card", "status-toast", "launcher-pill"] {
+        for id in ["active-deck-card", "toast-stack", "launcher-pill"] {
             let node = frame
                 .ui_tree
                 .find_by_test_id(id)
@@ -780,8 +777,8 @@ mod tests {
             &engine,
         );
 
-        assert!(frame.ui_tree.find_by_test_id("thread-group-working").is_some());
-        assert!(frame.ui_tree.find_by_test_id("thread-group-plan").is_none());
+        assert!(frame.ui_tree.find_by_test_id("dock-section-working").is_some());
+        assert!(frame.ui_tree.find_by_test_id("dock-section-plan").is_none());
         assert!(state.deck_cards().is_empty());
     }
 
@@ -998,10 +995,14 @@ mod tests {
 
         let toast = err_frame
             .ui_tree
-            .find_by_test_id("status-toast")
-            .expect("missing status-toast");
-        assert_in_viewport(toast.bounds, viewport, "status-toast");
-        assert_eq!(toast.label, build_err);
+            .nodes
+            .iter()
+            .find(|node| {
+                let id = node.test_id.as_deref().unwrap_or_default();
+                id.starts_with("toast-") && id.ends_with("-message") && node.label == build_err
+            })
+            .expect("missing the build error toast");
+        assert_in_viewport(toast.bounds, viewport, "toast");
 
         // Building state disables the pill and removes click action.
         state.dev_backend_status.state = roger_core::DevBackendState::Building;
@@ -1039,6 +1040,6 @@ mod tests {
             _ => None,
         });
         assert_eq!(bots, Some(0));
-        assert!(format!("{:?}", frame.ui_tree).contains("No repos"));
+        assert!(format!("{:?}", frame.ui_tree).contains("Indexed · 0 repos"));
     }
 }

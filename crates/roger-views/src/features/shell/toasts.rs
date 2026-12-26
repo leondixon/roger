@@ -1,0 +1,138 @@
+use super::icon_button;
+use crate::main_view::RenderCtx;
+use roger_core::{Anchor, IconKind, Role, Shadow, ShellAction, ToastVariant, UiAction};
+use roger_kit::{button, paragraph, ButtonVariant};
+use roger_layout::{Align, Element, Justify, LayerSpec, LayoutStyle, Placement, Side};
+use roger_state::features::shell::{toast_test_id, Toast};
+
+const ANCHORED_WIDTH: f32 = 440.0;
+const CORNER_WIDTH: f32 = 380.0;
+
+/// Above the launcher, or in the bottom corner while something covers it.
+pub fn toast_stack(ctx: &RenderCtx<'_>) -> Option<Element> {
+    let state = ctx.state;
+    let toasts = &state.features.shell.toasts;
+    if toasts.is_empty() {
+        return None;
+    }
+    let anchored = state.inspector_task_id.is_none()
+        && !state.settings_open
+        && !state.setup_open
+        && state.features.shell.search.is_none()
+        && state.features.shell.project_editor.is_none()
+        && state.features.shell.lightbox.is_none();
+    let room = ctx.viewport.width - 32.0;
+    let width = room.min(if anchored {
+        ANCHORED_WIDTH
+    } else {
+        CORNER_WIDTH
+    });
+    let align = if anchored { Align::Center } else { Align::End };
+
+    let region = |errors: bool| {
+        let (role, id, name) = if errors {
+            (Role::Alert, "toast-errors", "Error notifications")
+        } else {
+            (Role::Region, "toast-notices", "Notifications")
+        };
+        let cards: Vec<Element> = toasts
+            .iter()
+            .filter(|toast| (toast.variant == ToastVariant::Error) == errors)
+            .map(|toast| card(ctx, toast, width))
+            .collect();
+        (!cards.is_empty()).then(|| {
+            Element::column(role)
+                .with_test_id(id)
+                .with_label(name)
+                .with_style(LayoutStyle::column().gap(8.0).align(align))
+                .children(cards)
+        })
+    };
+    let stack = Element::column(Role::Region)
+        .with_test_id("toast-stack")
+        .with_style(LayoutStyle::column().w(width).gap(8.0).align(align))
+        .children(region(false))
+        .children(region(true));
+
+    if anchored {
+        let mut layer = LayerSpec::overlay();
+        layer.anchor = Some(Anchor::Node("launcher-pill".to_string()));
+        layer.placement = Placement {
+            side: Side::Top,
+            align: Align::Center,
+            offset: 10.0,
+        };
+        return Some(stack.with_layer(layer));
+    }
+    Some(
+        Element::column(Role::Region)
+            .with_style(
+                LayoutStyle::column()
+                    .w(ctx.viewport.width)
+                    .h(ctx.viewport.height)
+                    .padding(roger_core::Edges::new(0.0, 16.0, 96.0, 0.0))
+                    .align(Align::End)
+                    .justify(Justify::End),
+            )
+            .with_layer(LayerSpec::overlay())
+            .child(stack),
+    )
+}
+
+fn card(ctx: &RenderCtx<'_>, toast: &Toast, width: f32) -> Element {
+    let tokens = ctx.tokens;
+    let id = toast_test_id(toast.id);
+    let (name, icon, color) = match toast.variant {
+        ToastVariant::Info => ("Notice", IconKind::Info, tokens.accent_text),
+        ToastVariant::Success => ("Success", IconKind::Check, tokens.success),
+        ToastVariant::Warning => ("Warning", IconKind::AlertTriangle, tokens.warning),
+        ToastVariant::Error => ("Error", IconKind::AlertTriangle, tokens.danger),
+    };
+    let mut card = Element::row(Role::Region)
+        .with_label(name)
+        .with_style(
+            LayoutStyle::row()
+                .max_w(width)
+                .padding(roger_core::Edges::new(7.0, 6.0, 7.0, 12.0))
+                .gap(8.0)
+                .align(Align::Center)
+                .shrink(0.0),
+        )
+        .with_background(tokens.bg_elevated)
+        .with_radius(10.0)
+        .with_shadow(Shadow {
+            offset_x: 0.0,
+            offset_y: 8.0,
+            blur: 24.0,
+            spread: 0.0,
+            color: tokens.shadow_pop,
+        })
+        .child(Element::icon(icon, color, 15.0))
+        .child(
+            paragraph(toast.message.clone(), 13.0, tokens.text_strong, 1.4)
+                .with_test_id(format!("{id}-message"))
+                .with_style(LayoutStyle::default().grow(1.0).shrink(1.0).min_w(0.0)),
+        )
+        .with_test_id(id.clone());
+    if let Some(action) = &toast.action {
+        let action_id = format!("{id}-action");
+        card = card.child(button(
+            &action_id,
+            action.label.clone(),
+            ButtonVariant::Secondary,
+            None,
+            ShellAction::RunToastAction(toast.id).into(),
+            ctx.is_hovered(&action_id),
+            ctx.is_focused(&action_id),
+            tokens,
+        ));
+    }
+    card.child(icon_button(
+        ctx,
+        &format!("{id}-dismiss"),
+        "Dismiss notification",
+        IconKind::X,
+        24.0,
+        UiAction::from(ShellAction::DismissToast(toast.id)),
+    ))
+}

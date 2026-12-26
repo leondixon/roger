@@ -912,12 +912,17 @@ impl Interaction {
             }
         }
 
+        let shifted = modifiers
+            .shift
+            .then(|| gestures(|g| g.on_shift_click.is_some()))
+            .flatten()
+            .and_then(|g| g.gestures.on_shift_click.clone());
         let drag = gestures(|g| g.drag.is_some())
             .map(|g| (g.id.clone(), g.gestures.drag.clone().unwrap_or_default()));
         let wanted = hit.action.is_some() || hit.focusable || drag.is_some() || double.is_some();
         self.capture = Some(Capture::Press {
             id: hit.test_id.clone(),
-            action: hit.action.clone(),
+            action: shifted.or_else(|| hit.action.clone()),
             origin: p,
             drag,
             double,
@@ -1071,6 +1076,16 @@ impl Interaction {
         if key == KeyCode::Escape && self.cancel_drag() {
             return true;
         }
+        if key != KeyCode::Tab {
+            if let Some(id) = self.capturing(frame) {
+                self.queued.push(UiAction::KeyCaptured {
+                    id,
+                    key,
+                    modifiers: m,
+                });
+                return true;
+            }
+        }
         if self.completion_key(key, m, frame) {
             return true;
         }
@@ -1094,6 +1109,12 @@ impl Interaction {
         }
         let trapped = focus::trap(&frame.interaction).is_some() && !self.text_focused;
         self.stop_key(key, m, frame) || (trapped && !m.cmd && !matches!(key, KeyCode::Char(_)))
+    }
+
+    fn capturing(&self, frame: &FrameOutput) -> Option<String> {
+        let focused = self.focus.focused_test_id.as_deref()?;
+        let captures = &frame.interaction.key_captures;
+        captures.iter().find(|id| *id == focused).cloned()
     }
 
     fn tab(&mut self, forward: bool, frame: &FrameOutput) {
@@ -1277,8 +1298,9 @@ impl Interaction {
             EditCommand::Newline => state.insert("\n"),
             EditCommand::Submit => self.queued.extend(region.on_submit.clone()),
             EditCommand::SelectAll => state.select_all(),
+            EditCommand::Copy | EditCommand::Cut if region.masked => {}
             EditCommand::Copy | EditCommand::Cut => {
-                if !region.secret && !state.selection().is_empty() {
+                if !state.selection().is_empty() {
                     host.clipboard.write_text(state.selected_text());
                     if command == EditCommand::Cut {
                         state.insert("");

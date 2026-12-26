@@ -1,0 +1,425 @@
+mod forms;
+mod models;
+mod recorder;
+mod replies;
+#[cfg(test)]
+mod tests;
+
+pub use forms::{field, NumberSetting, CLI_PATHS, CREDENTIALS, NUMBERS};
+pub(crate) use models::picked;
+pub use models::{fallback_key, ProviderModel};
+pub use recorder::command_name;
+pub use replies::status_label;
+
+use crate::events::upsert_by_id;
+use crate::logic::integrations::shortcuts::{
+    find_shortcut_conflict, format_accelerator, normalize_accelerator, parse_accelerator,
+    ShortcutAction, ShortcutBinding, ShortcutCommand, ShortcutConflict,
+};
+use crate::{AppState, BackendEffect};
+use roger_core::{
+    AppUpdateState, FallbackProfile, NativeAction, RecordTarget, SettingsAction, SettingsSection,
+    ShellAction, UiAction,
+};
+use roger_protocol::{
+    AgentUpdateOutcome, AgentUpdatesStatusResponse, AntigravityUsageResponse, DiscoveredMcpServer,
+    ExternalIntegrationsStatus, IntegrationCheck, IntegrationsModelsResponse,
+    IntegrationsStatusResponse, McpCommand, McpSetup, McpSignInSnapshot, McpSignInStatus,
+    OrchRoutingFeedback, ProviderLimitsStatus, SettingsCommand, TaskCommand, WorkerCommand,
+    WorkerSyncOutcome, WorkspaceTrust,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::HashMap;
+
+const USAGE_POLL_MS: i64 = 5 * 60_000;
+const AGENT_UPDATES_POLL_MS: i64 = 30 * 60_000;
+const SIGN_IN_POLL_MS: i64 = 2_000;
+const CLI_PATH_SETTLE_MS: i64 = 400;
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SettingsState {
+    pub models: Option<IntegrationsModelsResponse>,
+    pub integrations: Option<IntegrationsStatusResponse>,
+    pub integration_tests: HashMap<String, IntegrationCheck>,
+    pub external: Option<ExternalIntegrationsStatus>,
+    pub provider_limits: Option<ProviderLimitsStatus>,
+    pub claude_usage: Option<AntigravityUsageResponse>,
+    pub antigravity_usage: Option<AntigravityUsageResponse>,
+    pub agent_updates: Option<AgentUpdatesStatusResponse>,
+    pub update_outcomes: Vec<AgentUpdateOutcome>,
+    pub trusted_folders: Vec<WorkspaceTrust>,
+    pub mcp_sign_ins: McpSignInSnapshot,
+    pub mcp_setups: Vec<McpSetup>,
+    pub discovered_mcp_servers: Vec<DiscoveredMcpServer>,
+    pub sign_in_url: Option<String>,
+    pub routing_feedback: Vec<OrchRoutingFeedback>,
+    pub worker_sync_results: Vec<WorkerSyncOutcome>,
+    pub draft: SettingsDraft,
+    checking_update: bool,
+    refreshing_models: bool,
+    refreshing_external: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SettingsDraft {
+    pub confirming: Option<String>,
+    pub recording: Option<RecordTarget>,
+    pub record_error: Option<String>,
+    pub new_shortcut: Option<NewShortcut>,
+    pub agent_error: Option<String>,
+    pub mcp: McpForm,
+    pub card_pending: bool,
+    pub card_error: Option<String>,
+    pub profile: FallbackProfile,
+    pub naming_preset: bool,
+    pub selected_preset: Option<String>,
+    pub pair_without_sync: bool,
+    pub pair_error: Option<String>,
+    pub revealed: Vec<String>,
+    saving_credentials: bool,
+    settling_paths: HashMap<String, String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NewShortcut {
+    pub command: ShortcutCommand,
+    pub keys: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct McpForm {
+    pub json: bool,
+    pub editing: Option<String>,
+    pub transport: String,
+    pub error: Option<String>,
+}
+
+impl AppState {
+    pub(crate) fn apply_settings(&mut self, action: SettingsAction) -> Option<BackendEffect> {
+        match action {
+            SettingsAction::Patch(patch) => return self.patch_settings(patch),
+            SettingsAction::RevokeApproval(id) => self.revoke_rule(&id),
+            SettingsAction::RevokeProjectApprovals(id) => self.revoke_project_rules(&id),
+            SettingsAction::SaveShortcut {
+                id,
+                keys,
+                command,
+                enabled,
+            } => self.save_shortcut(id, &keys, &command, enabled),
+            SettingsAction::RemoveShortcut(id) => {
+                self.edit_prefs(|prefs| prefs.shortcuts.retain(|shortcut| shortcut.id != id));
+            }
+            SettingsAction::LoadUsage { refresh } => {
+                self.enqueue(SettingsCommand::ClaudeUsage { refresh });
+                return self.request(SettingsCommand::AntigravityUsage { refresh });
+            }
+            SettingsAction::LoadModels { refresh } => {
+                return self.request(SettingsCommand::Models { refresh });
+            }
+            SettingsAction::Confirm(what) => self.features.settings.draft.confirming = what,
+            SettingsAction::Record(target) => self.start_recording(target),
+            SettingsAction::KeyPressed { key, modifiers } => {
+                return self.record_key(key, modifiers);
+            }
+            SettingsAction::ShowShortcutForm(show) => return self.show_shortcut_form(show),
+            SettingsAction::SetShortcutCommand(command) => self.set_shortcut_command(command),
+            SettingsAction::SaveNewShortcut => self.save_new_shortcut(),
+            SettingsAction::SubmitAgent => return self.submit_agent(),
+            SettingsAction::DeleteAgent(id) => {
+                self.features.settings.draft.confirming = None;
+                return self.request(SettingsCommand::DeleteAgent { id });
+            }
+            SettingsAction::EditMcp(id) => self.edit_mcp(&id),
+            SettingsAction::ResetMcpForm => self.reset_mcp_form(),
+            SettingsAction::SetMcpJson(json) => {
+                let form = &mut self.features.settings.draft.mcp;
+                form.json = json;
+                form.error = None;
+            }
+            SettingsAction::SetMcpTransport(transport) => {
+                self.features.settings.draft.mcp.transport = transport;
+            }
+            SettingsAction::SubmitMcp => return self.submit_mcp(),
+            SettingsAction::ImportDiscovered(id) => return self.import_discovered(&id),
+            SettingsAction::DeleteMcp(id) => {
+                self.features.settings.draft.confirming = None;
+                return self.request(McpCommand::DeleteServer { id });
+            }
+            SettingsAction::SetUpWithCard => return self.set_up_with_card(),
+            SettingsAction::RefreshIntegrations => {
+                self.features.settings.refreshing_external = true;
+                return self.request(SettingsCommand::ExternalStatus {});
+            }
+            SettingsAction::RefreshProviders => {
+                self.features.settings.refreshing_models = true;
+                self.enqueue(SettingsCommand::IntegrationsStatus {});
+                self.enqueue(SettingsCommand::SetupStatus { refresh: true });
+                return self.request(SettingsCommand::Models { refresh: true });
+            }
+            SettingsAction::SelectProfile(profile) => {
+                self.features.settings.draft.profile = profile;
+            }
+            SettingsAction::PickTier { profile, pick } => {
+                return self.pick_tier(profile, &pick);
+            }
+            SettingsAction::ResetFallback(profile) => return self.reset_fallback(profile),
+            SettingsAction::PickModelFamily { agent, family } => {
+                return self.pick_model_family(&agent, &family);
+            }
+            SettingsAction::PickModelEffort { agent, effort } => {
+                return self.pick_model_effort(&agent, &effort);
+            }
+            SettingsAction::ApplyPreset(id) => return self.apply_preset(&id),
+            SettingsAction::SavePreset => return self.save_preset(),
+            SettingsAction::UpdatePreset(id) => return self.update_preset(&id),
+            SettingsAction::NamePreset(naming) => {
+                self.features.settings.draft.naming_preset = naming;
+                self.clear_field(field::PRESET_NAME);
+            }
+            SettingsAction::DeletePreset(id) => return self.delete_preset(&id),
+            SettingsAction::ClearRoutingFeedback => {
+                self.features.settings.draft.confirming = None;
+                return self.request(TaskCommand::ClearRoutingFeedback {});
+            }
+            SettingsAction::SetPairAutoSync(sync) => {
+                self.features.settings.draft.pair_without_sync = !sync;
+            }
+            SettingsAction::PairWorker => return self.pair_worker(),
+            SettingsAction::DeleteWorker(id) => {
+                self.features.settings.draft.confirming = None;
+                return self.request(WorkerCommand::Delete { id });
+            }
+            SettingsAction::ToggleReveal(id) => {
+                crate::features::toggle(&mut self.features.settings.draft.revealed, id);
+            }
+            SettingsAction::SaveCredentials => return self.save_credentials(),
+            SettingsAction::RefreshMcp => {
+                self.load_settings_section(SettingsSection::McpServers);
+            }
+            SettingsAction::CheckForUpdate => {
+                self.features.settings.checking_update = true;
+                return Some(BackendEffect::Native(NativeAction::CheckForUpdate));
+            }
+            SettingsAction::SaveTypedFields => {
+                self.save_cli_paths();
+                self.save_numbers();
+            }
+        }
+        None
+    }
+
+    fn clear_field(&mut self, id: &str) {
+        self.apply_action_inner(UiAction::from(ShellAction::ClearField(id.to_string())));
+    }
+
+    pub(crate) fn reset_settings_draft(&mut self) {
+        let profile = self.features.settings.draft.profile;
+        self.features.settings.draft = SettingsDraft {
+            profile,
+            ..Default::default()
+        };
+        let fields = &mut self.features.shell.fields;
+        fields.retain(|id, _| !id.starts_with(field::PREFIX));
+    }
+
+    pub(crate) fn settle_update_check(&mut self) {
+        let Some(update) = &self.native.app_update else {
+            return;
+        };
+        if !self.features.settings.checking_update {
+            return;
+        }
+        match update.state {
+            AppUpdateState::UpToDate => {
+                let message = format!("Roger {} is up to date", update.current_version);
+                self.set_success_toast(message);
+            }
+            AppUpdateState::Error => {
+                let error = update.error.clone();
+                self.set_error_toast_no_autofix(
+                    error.unwrap_or_else(|| "Update check failed".to_string()),
+                );
+            }
+            AppUpdateState::Checking => return,
+            _ => {}
+        }
+        self.features.settings.checking_update = false;
+    }
+
+    pub fn settings_dirty(&self) -> bool {
+        let typed = |id: &&str| !self.field_text(id).trim().is_empty();
+        let mcp = &self.features.settings.draft.mcp;
+        field::AGENT.iter().any(typed)
+            || mcp.editing.is_some()
+            || field::MCP.iter().any(typed)
+            || CREDENTIALS
+                .iter()
+                .any(|(id, _)| self.settings_field_changed(id))
+    }
+
+    pub fn settings_submitting(&self) -> bool {
+        self.features.settings.draft.saving_credentials
+            || self.is_loading(SettingsCommand::CreateAgent {
+                body: Default::default(),
+            })
+            || self.is_loading(McpCommand::CreateServer {
+                body: Default::default(),
+            })
+    }
+
+    pub fn saving_credentials(&self) -> bool {
+        self.features.settings.draft.saving_credentials
+    }
+
+    pub(crate) fn load_every_settings_section(&mut self) {
+        for section in SettingsSection::ALL {
+            self.load_settings_section(section);
+        }
+    }
+
+    pub(crate) fn save_cli_paths_before_closing(&mut self) {
+        if self.settings_open {
+            self.save_cli_paths();
+            self.save_numbers();
+        }
+    }
+
+    pub(crate) fn load_settings_section(&mut self, section: SettingsSection) {
+        self.features.settings.draft.confirming = None;
+        self.features.settings.draft.recording = None;
+        match section {
+            SettingsSection::General | SettingsSection::Shortcuts | SettingsSection::Approvals => {}
+            SettingsSection::Agents => self.enqueue(SettingsCommand::ListAgents {}),
+            SettingsSection::McpServers => {
+                self.enqueue(McpCommand::ListServers {});
+                self.enqueue(McpCommand::Discover {});
+                self.enqueue(McpCommand::ListTrust {});
+                self.enqueue(McpCommand::SignIns {});
+            }
+            SettingsSection::Providers => {
+                self.enqueue(SettingsCommand::Models { refresh: false });
+                self.enqueue(SettingsCommand::IntegrationsStatus {});
+                self.enqueue(SettingsCommand::ProviderLimits {});
+                self.enqueue(SettingsCommand::ClaudeUsage { refresh: false });
+                self.enqueue(SettingsCommand::AntigravityUsage { refresh: false });
+                self.enqueue(SettingsCommand::SetupStatus { refresh: false });
+                self.enqueue(SettingsCommand::ListAgents {});
+                self.enqueue(TaskCommand::ListRoutingFeedback {});
+            }
+            SettingsSection::Workers => self.enqueue(WorkerCommand::List {}),
+            SettingsSection::Integrations => self.enqueue(SettingsCommand::ExternalStatus {}),
+        }
+    }
+
+    pub(crate) fn patch_settings(&mut self, patch: Value) -> Option<BackendEffect> {
+        if self.connection.is_demo() {
+            self.apply_demo_patch(patch);
+            return None;
+        }
+        self.request(SettingsCommand::Patch { patch })
+    }
+
+    fn apply_demo_patch(&mut self, patch: Value) {
+        let settings = self.settings.clone().unwrap_or_default();
+        let Ok(Value::Object(mut merged)) = serde_json::to_value(settings) else {
+            return;
+        };
+        let Value::Object(changes) = patch else {
+            return;
+        };
+        merged.extend(changes);
+        if let Ok(settings) = serde_json::from_value(Value::Object(merged)) {
+            self.apply_app_settings(settings);
+        }
+    }
+
+    pub(crate) fn save_shortcut(
+        &mut self,
+        id: Option<String>,
+        keys: &str,
+        command: &str,
+        enabled: bool,
+    ) {
+        let Ok(command) = serde_json::from_value(Value::from(command)) else {
+            self.set_error_toast_no_autofix(format!("Unknown command {command}"));
+            return;
+        };
+        if parse_accelerator(keys).is_none() {
+            self.set_error_toast_no_autofix("Those keys can't be used as a shortcut");
+            return;
+        }
+        let keys = normalize_accelerator(keys);
+        // why: a disabled shortcut may share its keys until it is turned on.
+        let conflict = enabled
+            .then(|| self.shortcut_conflict(&keys, id.as_deref()))
+            .flatten();
+        if let Some(message) = conflict {
+            self.features.settings.draft.record_error = Some(message.clone());
+            self.set_warning_toast(message);
+            return;
+        }
+        let shortcut = ShortcutBinding {
+            id: id.unwrap_or_else(|| format!("shortcut-{}", self.now_ms)),
+            keys,
+            action: ShortcutAction::Command { command },
+            enabled,
+        };
+        self.edit_prefs(|prefs| upsert_by_id(&mut prefs.shortcuts, shortcut, |s| &s.id));
+    }
+
+    pub(crate) fn shortcut_conflict(&self, keys: &str, id: Option<&str>) -> Option<String> {
+        let other = match find_shortcut_conflict(keys, &self.prefs.shortcuts, id)? {
+            ShortcutConflict::Custom(shortcut) => shortcut.action.label(),
+            ShortcutConflict::Builtin(shortcut) => shortcut.label,
+        };
+        let shown = format_accelerator(keys, cfg!(target_os = "macos"));
+        Some(format!("{shown} is already used by {other}."))
+    }
+
+    fn poll_settings_window(&mut self) {
+        if !self.settings_open {
+            return;
+        }
+        let browser = self.features.settings.external.as_ref();
+        if browser.is_some_and(|status| status.browser.installing)
+            && self.poll_due("browser-install", SIGN_IN_POLL_MS)
+        {
+            self.enqueue(SettingsCommand::ExternalStatus {});
+        }
+        if self.poll_due("cli-paths", CLI_PATH_SETTLE_MS) {
+            self.save_settled_cli_paths();
+            self.save_settled_numbers();
+        }
+    }
+
+    pub(crate) fn receive_mcp_setup(&mut self, setup: McpSetup) {
+        upsert_by_id(&mut self.features.settings.mcp_setups, setup, |s| &s.id);
+    }
+
+    pub(crate) fn forget_mcp_setup(&mut self, id: &str) {
+        let setups = &mut self.features.settings.mcp_setups;
+        setups.retain(|setup| setup.id != id);
+    }
+
+    pub(crate) fn poll_settings(&mut self) {
+        self.poll_settings_window();
+        if self.poll_due("usage", USAGE_POLL_MS) {
+            self.enqueue(SettingsCommand::ClaudeUsage { refresh: false });
+            self.enqueue(SettingsCommand::AntigravityUsage { refresh: false });
+        }
+        if self.poll_due("agent-updates", AGENT_UPDATES_POLL_MS) {
+            self.enqueue(SettingsCommand::AgentUpdates { refresh: false });
+        }
+        let servers = &self.features.settings.mcp_sign_ins.servers;
+        let signing_in = servers
+            .iter()
+            .any(|server| server.status == McpSignInStatus::SigningIn);
+        if signing_in && self.poll_due("mcp-sign-ins", SIGN_IN_POLL_MS) {
+            self.enqueue(McpCommand::SignIns {});
+        }
+    }
+}

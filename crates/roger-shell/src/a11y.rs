@@ -204,9 +204,7 @@ impl A11yTree {
         editor: &EditorRegion,
         measurer: &dyn TextMeasurer,
     ) {
-        if editor.secret {
-            node.set_role(AkRole::PasswordInput);
-        } else if editor.multiline {
+        if editor.multiline {
             node.set_role(AkRole::MultilineTextInput);
         }
         node.set_value(editor.display_text.clone());
@@ -469,7 +467,7 @@ mod tests {
                     submit_key: SubmitKey::Enter,
                     on_submit: None,
                     catch_all: false,
-                    secret: false,
+                    masked: false,
                     caret: roger_core::Rect::default(),
                     caret_command: None,
                 }],

@@ -1,4 +1,5 @@
 mod effects;
+mod images;
 mod native;
 mod prefs;
 
@@ -12,7 +13,8 @@ use effects::{Arrival, BackendLink};
 use native::{NativeAppEvent, NativeRequest, SessionId};
 use roger_core::{
     compute_orbit_scene, CanvasMode, Color, CursorKind, FrameOutput, InputEvent, KeyCode, Modifiers,
-    PaintCommand, Point, PointerButton, Rect, Size, ThemeMode, UiAction, UiCommand, ViewMode,
+    PaintCommand, Point, PointerButton, Rect, Role, Size, ThemeMode, UiAction, UiCommand, UiTree,
+    ViewMode,
 };
 use roger_gpu::{wgpu, GpuDevice, OffscreenRenderer, UiRenderer};
 use roger_kit::interaction::cursor_at;
@@ -25,7 +27,7 @@ use roger_shell::{
 };
 use roger_state::clock::now_ms;
 use roger_state::{
-    AppState, BackendClient, BackendEffect, ConnectionStatus, LinkEvent, WakeCallback,
+    AppState, BackendClient, BackendEffect, LinkEvent, WakeCallback,
 };
 use roger_text::FontEngine;
 use roger_tokens::TokenStore;
@@ -43,6 +45,7 @@ const SYSTEM_CHECK_INTERVAL: Duration = Duration::from_secs(1);
 #[derive(Debug)]
 enum AppUserEvent {
     Wake,
+    ImageReady,
     Native(NativeAppEvent),
     Accessibility(A11yEvent),
 }
@@ -141,6 +144,7 @@ struct RogerAppHandler {
     live_client: Option<BackendClient>,
     link: Option<BackendLink>,
     backend: Option<Rc<BackendHandle>>,
+    failed_images: images::Failures,
 }
 
 impl RogerAppHandler {
@@ -159,11 +163,13 @@ impl RogerAppHandler {
         let link = live_client.clone().and_then(|client| {
             BackendLink::open(client, Arc::clone(&wake))
                 .inspect_err(|error| {
-                    state.connection = ConnectionStatus::Offline(error.to_string());
-                    state.set_error_toast_no_autofix(format!("Couldn't connect to Roger: {error}"));
+                    state.load_failed(&error.to_string());
                 })
                 .ok()
         });
+        if link.is_some() {
+            state.begin_load();
+        }
 
         if let Some(backend) = &opts.backend {
             backend.wake_with(Arc::clone(&wake));
@@ -206,6 +212,7 @@ impl RogerAppHandler {
             live_client,
             link,
             backend: opts.backend,
+            failed_images: images::Failures::default(),
         }
     }
 
@@ -258,6 +265,9 @@ impl RogerAppHandler {
             return false;
         }
         let mut dirty = self.state.tick(now_ms());
+        let backend = self.backend.as_deref();
+        self.state
+            .send_error_reports(|| backend.map(BackendHandle::log_lines).unwrap_or_default());
         while let Some(arrival) = self.link.as_mut().and_then(BackendLink::try_next) {
             let event = match &arrival {
                 Arrival::Link(link) => match link.as_ref() {
@@ -341,6 +351,7 @@ impl RogerAppHandler {
         }
         match self.views.reload_if_changed() {
             Ok(true) => {
+                self.state.note_views_reloaded();
                 let mut status = self.state.dev_backend_status.clone();
                 if self.dev_backend().is_none()
                     && (status.enabled || status.state != roger_core::DevBackendState::Clean)
@@ -511,7 +522,6 @@ impl RogerAppHandler {
             || self.state.setup_open
             || self.state.inspector_task_id.is_some()
             || self.state.linear_pane_open
-            || self.state.linear_filter_menu_open
             || self.state.perf_popover_open
             || self.state.slack_panel_open
             || self.state.repo_popover_open
@@ -624,7 +634,11 @@ impl RogerAppHandler {
                     .command(UiCommand::Focus { id }, &self.last_frame);
                 self.layout_dirty = true;
             }
-            for action in self.input.ui.take_actions() {
+            let focused = self.input.ui.focus.focused_test_id.as_deref();
+            let terminals = self
+                .state
+                .terminal_sync(&self.last_frame, focused, &self.fonts);
+            for action in self.input.ui.take_actions().into_iter().chain(terminals) {
                 self.dispatch_action(action);
             }
             if !self.layout_dirty {
@@ -634,6 +648,7 @@ impl RogerAppHandler {
         if self.is_animating() {
             let _ = self.advance_orbit_in_place(time_sec);
         }
+        self.report_inline_errors();
         self.sync_cursor();
         if let Some(ws) = &mut self.window_state {
             self.input.sync_ime(&ws.window, &self.last_frame, self.zoom);
@@ -645,6 +660,21 @@ impl RogerAppHandler {
                 );
         }
         true
+    }
+
+    fn report_failed_images(&mut self) {
+        let failed = std::mem::take(&mut *self.failed_images.lock().expect("no holder can panic"));
+        for source in failed {
+            self.state.report_media_failure(&source);
+        }
+    }
+
+    fn report_inline_errors(&mut self) {
+        if !self.state.dev_backend_status.enabled {
+            return;
+        }
+        let alerts = inline_errors(&self.last_frame.ui_tree);
+        self.state.report_alerts(alerts);
     }
 
     fn sync_cursor(&mut self) {
@@ -665,10 +695,30 @@ impl RogerAppHandler {
             // arrive before the next repaint.
             self.layout_now(self.view_time());
         }
+        let route = self.input.terminal_route(&self.state, &event, &self.last_frame);
+        if let Some(route) = route.as_ref().filter(|route| !route.toolkit) {
+            for action in route.actions.clone() {
+                self.dispatch_action(action);
+            }
+            self.mark_dirty();
+            return route.handled;
+        }
         let was_hovered = self.input.ui.focus.hovered_test_id.clone();
-        let response = self.input.handle(&event, &self.last_frame, &self.fonts);
+        let mut response = self.input.handle(&event, &self.last_frame, &self.fonts);
+        if let Some(route) = route {
+            response.actions.extend(route.actions);
+            response.handled |= route.handled;
+        }
         self.report_clipboard_problem();
         for action in response.actions {
+            self.dispatch_action(action);
+        }
+        let focus = &self.input.ui.focus;
+        let holds = self.state.toast_holds([
+            focus.hovered_test_id.as_deref(),
+            focus.focused_test_id.as_deref(),
+        ]);
+        for action in holds {
             self.dispatch_action(action);
         }
         let plain = |id: Option<&str>| {
@@ -758,6 +808,10 @@ impl RogerAppHandler {
             self.input.ui.blink(&mut self.last_frame, &tokens);
         }
 
+        if self.measure_offscreen_lightbox() {
+            self.layout_now(time_sec);
+        }
+
         // why: nobody sees a headless frame, so its pixels are only drawn for a shot.
         self.redraw_needed &= self.offscreen.is_none();
         self.sync_web_surfaces();
@@ -799,6 +853,39 @@ impl RogerAppHandler {
         );
         ws.gpu.queue.present(output);
         self.redraw_needed = false;
+        let measured =
+            images::lightbox_measurement(&self.state, viewport, ws.renderer.images_mut());
+        if let Some(action) = measured {
+            self.dispatch_action(action);
+            self.mark_dirty();
+        }
+    }
+
+    // why: a headless app draws no frames, so the image is loaded here to learn its size.
+    fn measure_offscreen_lightbox(&mut self) -> bool {
+        let Some(offscreen) = &mut self.offscreen else {
+            return false;
+        };
+        if self.state.features.shell.lightbox.is_none() {
+            return false;
+        }
+        let renderer = &mut offscreen.renderer;
+        if let Err(error) =
+            renderer.load_images(&self.last_frame.paint_list, &self.fonts, self.last_viewport)
+        {
+            tracing::error!("failed to load images: {error:#}");
+            return false;
+        }
+        let measured = images::lightbox_measurement(
+            &self.state,
+            self.last_viewport,
+            renderer.images_mut(),
+        );
+        let Some(action) = measured else {
+            return false;
+        };
+        self.dispatch_action(action);
+        true
     }
 
     fn open_window(
@@ -897,7 +984,16 @@ impl RogerAppHandler {
         surface_config.alpha_mode = alpha_mode;
         surface_config.desired_maximum_frame_latency = 1;
         surface.configure(&gpu.device, &surface_config);
-        let renderer = UiRenderer::new(&gpu.device, &gpu.queue);
+        let mut renderer = UiRenderer::new(&gpu.device, &gpu.queue);
+        images::connect(
+            renderer.images_mut(),
+            self.live_client.as_ref(),
+            &self.failed_images,
+        );
+        let proxy = self.proxy.clone();
+        renderer.images_mut().set_waker(Arc::new(move || {
+            let _ = proxy.send_event(AppUserEvent::ImageReady);
+        }));
         self.layout_dirty = true;
         self.redraw_needed = true;
         window.request_redraw();
@@ -922,6 +1018,12 @@ impl ApplicationHandler<AppUserEvent> for RogerAppHandler {
                     if let Some(ws) = &self.window_state {
                         ws.window.request_redraw();
                     }
+                }
+            }
+            AppUserEvent::ImageReady => {
+                self.report_failed_images();
+                if let Some(ws) = &self.window_state {
+                    ws.window.request_redraw();
                 }
             }
             AppUserEvent::Accessibility(event) => {
@@ -1232,6 +1334,28 @@ pub fn is_titlebar_double_click(
 
 pub fn run_gui(opts: GuiLaunchOptions, native: NativeOptions) -> Result<()> {
     native::run(opts, native)
+}
+
+fn inline_errors(tree: &UiTree) -> Vec<String> {
+    tree.nodes
+        .iter()
+        .filter(|node| node.role == Role::Alert)
+        .filter(|node| {
+            let id = node.test_id.as_deref().unwrap_or_default();
+            !id.starts_with("toast") && !id.ends_with(":discard")
+        })
+        .filter_map(|node| {
+            let mut said = node.label.clone();
+            let mut waiting = node.children.clone();
+            while let Some(child) = waiting.pop().and_then(|id| tree.get(id)) {
+                if !child.label.is_empty() && !said.contains(&child.label) {
+                    said = format!("{said} {}", child.label);
+                }
+                waiting.extend(child.children.iter().rev());
+            }
+            Some(said.trim().to_string()).filter(|said| !said.is_empty())
+        })
+        .collect()
 }
 
 #[cfg(test)]

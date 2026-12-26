@@ -1010,6 +1010,9 @@ fn walk_and_emit<'a>(
     let scroll = interact.and_then(|i| i.scroll.as_ref());
     if element.focusable && !element.disabled {
         if let Some(id) = &element.test_id {
+            if interact.is_some_and(|i| i.key_capture) {
+                ctx.interaction.key_captures.push(id.clone());
+            }
             ctx.interaction.stops.push(FocusStop {
                 id: id.clone(),
                 node: node_id,
@@ -1559,7 +1562,11 @@ fn emit_layer<'a>(deferred: DeferredLayer<'a>, viewport: Size, ctx: &mut EmitCon
         .as_ref()
         .and_then(|i| i.layer.as_ref())
         .expect("only layers are deferred");
-    let covers = matches!(spec.kind, LayerKind::Modal | LayerKind::Overlay);
+    let covers = match spec.kind {
+        LayerKind::Modal => true,
+        LayerKind::Overlay => spec.anchor.is_none(),
+        LayerKind::Popover | LayerKind::Tooltip => false,
+    };
 
     let (tree, node, origin) = if covers {
         let (tree, node) = layout_tree(element, viewport, Some(viewport), None, ctx.measurer);
@@ -1961,6 +1968,33 @@ mod tests {
             .commands
             .iter()
             .any(|c| matches!(c, PaintCommand::Orbit25 { active_workers: 4, dark_mode: true, bounds, .. } if *bounds == Rect::new(18.0, 0.0, 64.0, 64.0))));
+    }
+
+    #[test]
+    fn an_overlay_with_an_anchor_is_placed_against_it() {
+        let mut layer = LayerSpec::overlay();
+        layer.anchor = Some(Anchor::Node("field".into()));
+        layer.placement = Placement {
+            side: Side::Top,
+            align: Align::Center,
+            offset: 10.0,
+        };
+        let root = Element::column(Role::Region)
+            .with_style(LayoutStyle::column().w(400.0).h(300.0).justify(Justify::End))
+            .child(
+                Element::container(Role::Region)
+                    .with_test_id("field")
+                    .with_style(LayoutStyle::default().h(40.0)),
+            )
+            .child(
+                Element::container(Role::Region)
+                    .with_test_id("notice")
+                    .with_style(LayoutStyle::default().w(100.0).h(30.0))
+                    .with_layer(layer),
+            );
+        let frame = compute_frame(&root, Size::new(400.0, 300.0), &ApproxTextMeasurer);
+        let notice = frame.ui_tree.find_by_test_id("notice").expect("notice");
+        assert_eq!(notice.bounds, Rect::new(150.0, 220.0, 100.0, 30.0));
     }
 
     #[test]

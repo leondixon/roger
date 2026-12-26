@@ -1,3 +1,4 @@
+use super::diagram::{diagram_page, DIAGRAM_CSP};
 use super::media::{media_mime, player_page, requested_range, PLAYER_CSP};
 use super::{authorization, WebBackend, HTML_CSP};
 use crate::macos::nsview_from_winit;
@@ -30,7 +31,9 @@ use objc2_web_kit::{
     WKUserScript, WKUserScriptInjectionTime, WKWebView, WKWebViewConfiguration, WKWebsiteDataStore,
     WKWindowFeatures,
 };
-use roger_core::{PageExit, Rect, Size, WebContent, WebEvent, WebEventKind, WebSurface};
+use roger_core::{
+    DiagramColors, PageExit, Rect, Size, WebContent, WebEvent, WebEventKind, WebSurface,
+};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
@@ -713,6 +716,12 @@ enum PageSource {
         path: PathBuf,
         title: String,
     },
+    Diagram {
+        source: String,
+        title: String,
+        dark: bool,
+        colors: DiagramColors,
+    },
 }
 
 impl PageSource {
@@ -720,6 +729,17 @@ impl PageSource {
         let parse = |raw: &str| Url::parse(raw).with_context(|| format!("{raw:?} is not a URL"));
         match content {
             WebContent::Html { html } => Ok(Self::Html(html.clone())),
+            WebContent::Diagram {
+                source,
+                title,
+                dark,
+                colors,
+            } => Ok(Self::Diagram {
+                source: source.clone(),
+                title: title.clone(),
+                dark: *dark,
+                colors: colors.clone(),
+            }),
             WebContent::Url { url, auth } => {
                 let url = parse(url)?;
                 if !matches!(url.scheme(), "http" | "https") {
@@ -1202,6 +1222,19 @@ impl PageDelegate {
         let address = address.split('#').next().unwrap_or_default();
         match (&self.ivars().source, address) {
             (PageSource::Html(html), PAGE_URL) => respond_with_page(task, html, HTML_CSP),
+            (
+                PageSource::Diagram {
+                    source,
+                    title,
+                    dark,
+                    colors,
+                },
+                PAGE_URL,
+            ) => respond_with_page(
+                task,
+                &diagram_page(title, source, *dark, colors),
+                DIAGRAM_CSP,
+            ),
             (
                 PageSource::RemoteMedia { title, .. } | PageSource::LocalMedia { title, .. },
                 PAGE_URL,

@@ -19,10 +19,10 @@
 
 use crate::Interaction;
 use roger_core::{
-    EditorLine, EditorRegion, KeyCode, Modifiers, Point, ResolvedTokens, SubmitKey, TextMeasurer,
-    EditorSpan, TextStyle, UiAction,
+    EditorLine, EditorRegion, KeyCode, Modifiers, Point, ResolvedTokens, Secrecy, SubmitKey,
+    TextMeasurer, EditorSpan, TextStyle, UiAction,
 };
-use roger_layout::editor::{line_of, wrap_lines, x_in_line};
+use roger_layout::editor::{drawn_offsets, line_of, wrap_lines, x_in_line};
 use roger_layout::{EditorSpec, Element, LayoutStyle};
 use roger_text::{scan_composer_tokens, ComposerTokenKind};
 use serde::{Deserialize, Serialize};
@@ -651,16 +651,11 @@ impl<'a> Geometry<'a> {
             wrap: true,
             ..region.style.clone()
         };
-        let text = if region.secret {
-            mask(text)
-        } else {
-            text.to_string()
-        };
         Self {
             region,
             measurer,
-            lines: wrap_lines(&text, &style, width, measurer),
-            text,
+            text: text.to_string(),
+            lines: wrap_lines(text, &style, width, measurer),
         }
     }
 
@@ -670,7 +665,7 @@ impl<'a> Geometry<'a> {
 
     fn offset_in_line(&self, line: EditorLine, x: f32) -> (usize, bool) {
         let run = &self.text[line.start..line.end];
-        let xs = self.measurer.caret_offsets(run, &self.region.style);
+        let xs = drawn_offsets(run, &self.region.style, self.region.masked, self.measurer);
         let mut best = (f32::INFINITY, line.start);
         let mut chars = 0;
         for (i, g) in run.grapheme_indices(true).chain([(run.len(), "")]) {
@@ -738,7 +733,7 @@ pub struct FieldProps<'a> {
     pub spans: Vec<EditorSpan>,
     /// Typing goes here when no other field has focus.
     pub catch_all: bool,
-    pub secret: bool,
+    pub secrecy: Secrecy,
 }
 
 impl Default for FieldProps<'_> {
@@ -752,7 +747,7 @@ impl Default for FieldProps<'_> {
             on_submit: None,
             spans: Vec::new(),
             catch_all: false,
-            secret: false,
+            secrecy: Secrecy::Open,
         }
     }
 }
@@ -773,7 +768,6 @@ pub fn text_field(
         }
     };
     let (text, selection, marked) = state.display();
-    let text = if props.secret { mask(&text) } else { text };
     // why: spans were computed on the committed text and would be shifted by composed text.
     let spans = if marked.is_none() {
         props.spans
@@ -808,14 +802,10 @@ pub fn text_field(
             submit_key: props.submit_key,
             on_submit: props.on_submit,
             catch_all: props.catch_all,
-            secret: props.secret,
+            secrecy: props.secrecy,
         },
     )
     .with_style(LayoutStyle::default().grow(1.0).min_w(0.0))
-}
-
-fn mask(text: &str) -> String {
-    "*".repeat(text.len())
 }
 
 /// Colours for `/skill` and `@issue` in composers.
@@ -855,7 +845,7 @@ mod tests {
             submit_key: SubmitKey::Enter,
             on_submit: None,
             catch_all: false,
-            secret: false,
+            masked: false,
             caret: Rect::default(),
             caret_command: None,
         }
