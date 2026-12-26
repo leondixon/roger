@@ -379,11 +379,7 @@ fn build_workspace_frame(ctx: &RenderCtx<'_>) -> Element {
 
 
     if ctx.state.repos_popover_open {
-        frame = frame.child(crate::overlays::build_indexed_repos_popover(
-            ctx.state,
-            tokens,
-            ctx.hovered_test_id,
-        ));
+        frame = frame.child(crate::overlays::build_indexed_repos_popover(ctx));
     }
 
     frame
