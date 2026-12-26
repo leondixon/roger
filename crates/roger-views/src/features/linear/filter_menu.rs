@@ -1,4 +1,3 @@
-use super::ellipsize;
 use crate::main_view::RenderCtx;
 use roger_core::{
     Color, CursorKind, FontWeight, IconKind, LinearAction, LinearFacet, Role, UiAction,
@@ -58,12 +57,7 @@ fn entry(ctx: &RenderCtx<'_>, entry: Entry<'_>) -> Element {
                 .shrink(0.0),
         )
         .child(Element::icon(IconKind::Check, tick, 12.0))
-        .child(label(
-            ellipsize(entry.name, 28),
-            11.0,
-            FontWeight::Medium,
-            ink,
-        ))
+        .child(label(entry.name, 11.0, FontWeight::Medium, ink).ellipsis())
         .child(spacer());
     if let Some(count) = entry.count {
         row = row.child(label(

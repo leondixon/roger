@@ -10,6 +10,7 @@ use roger_layout::{Align, Element, LayerSpec, LayoutStyle, Placement};
 use serde::{Deserialize, Serialize};
 
 pub(crate) const TOOLTIP_DELAY: f64 = 0.5;
+pub(crate) const PREVIEW_DELAY: f64 = 0.13;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Popovers {

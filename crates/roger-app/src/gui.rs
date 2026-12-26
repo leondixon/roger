@@ -268,9 +268,13 @@ impl RogerAppHandler {
         if self.is_quick_entry {
             return false;
         }
-        if let Some(ws) = &self.window_state {
+        let window_size = self.window_state.as_ref().map(|ws| {
             let window = &ws.window;
             let size = window.inner_size().to_logical::<f32>(window.scale_factor());
+            Size::new(size.width, size.height)
+        });
+        let offscreen_size = self.offscreen.as_ref().map(|offscreen| offscreen.viewport);
+        if let Some(size) = window_size.or(offscreen_size) {
             self.state.set_slack_room(size.width, size.height);
         }
         let mut dirty = self.state.tick(now_ms());
