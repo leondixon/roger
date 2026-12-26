@@ -22,6 +22,12 @@ pub enum DiffAction {
         task_id: String,
         path: String,
     },
+    Filter {
+        task_id: String,
+        paths: Vec<String>,
+        label: String,
+    },
+    ClearFilter,
     Step {
         task_id: String,
         forward: bool,

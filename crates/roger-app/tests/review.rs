@@ -647,7 +647,7 @@ fn done_closes_a_read_only_card_and_a_repo_can_be_picked() {
 }
 
 #[test]
-fn a_touched_domain_opens_the_diff() {
+fn a_touched_domain_filters_the_diff_to_its_files() {
     let mut state = live();
     state.repo_indexes = vec![ProjectRepoIndex {
         project_id: "p1".into(),
@@ -661,7 +661,11 @@ fn a_touched_domain_opens_the_diff() {
         }],
         ..Default::default()
     }];
-    let mut app = harness(showing_in(state, task(), changes()));
+    let mut diff = changes();
+    diff["files"].as_array_mut().unwrap().push(
+        json!({ "path": "docs/tills.md", "status": "M", "additions": 1, "deletions": 0 }),
+    );
+    let mut app = harness(showing_in(state, task(), diff));
     shots(&mut app, "review-domains");
     run(
         &mut app,
@@ -672,11 +676,28 @@ fn a_touched_domain_opens_the_diff() {
     );
     let tooltip = &app.state().touched_domains("t1")[0].tooltip;
     assert!(
-        tooltip.ends_with("Click to open its first changed file in the diff"),
+        tooltip.ends_with("Click to filter diff to this domain"),
         "{tooltip}"
     );
     assert_eq!(app.state().inspector_task_id.as_deref(), Some("t1"));
     assert_eq!(app.state().inspector_tab, InspectorTab::Diff);
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "diff-filter-bar", "label_contains": "Filtered to Till · 2 of 3 files" },
+            { "op": "assert_node", "test_id": "diff-reviewed-count", "label_contains": "0 / 2 reviewed" },
+            { "op": "assert_absent", "test_id": "diff-copy-2" }
+        ]),
+    );
+    shots(&mut app, "review-domain-diff");
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "diff-filter-clear" },
+            { "op": "assert_absent", "test_id": "diff-filter-bar" },
+            { "op": "assert_node", "test_id": "diff-reviewed-count", "label_contains": "0 / 3 reviewed" }
+        ]),
+    );
 }
 
 #[test]

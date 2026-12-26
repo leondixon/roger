@@ -16,7 +16,8 @@ pub enum ReviewAction {
     ShowAllBlockerFiles(String),
     ShowDomain {
         task_id: String,
-        path: String,
+        paths: Vec<String>,
+        label: String,
     },
     ToggleRawSummary(String),
     Accept(String),

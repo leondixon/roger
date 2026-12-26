@@ -214,7 +214,7 @@ fn strip(ctx: &RenderCtx<'_>, task: &OrchTask, map: &ImpactMap) -> Element {
             impact.total_deletions,
             tokens.size_xs,
         ));
-    if let Some(first) = impact.unmapped_files.first() {
+    if !impact.unmapped_files.is_empty() {
         row = row.child(
             small_button(
                 ctx,
@@ -222,9 +222,10 @@ fn strip(ctx: &RenderCtx<'_>, task: &OrchTask, map: &ImpactMap) -> Element {
                 format!("+{} other", impact.unmapped_files.len()),
                 ButtonVariant::Ghost,
                 None,
-                DiffAction::Show {
+                DiffAction::Filter {
                     task_id: task.id.clone(),
-                    path: first.path.clone(),
+                    paths: paths_of(&impact.unmapped_files),
+                    label: "Other repo files".to_string(),
                 }
                 .into(),
             )
@@ -642,6 +643,27 @@ fn details(
             for file in &changes.files {
                 body = body.child(file_row(ctx, task, file));
             }
+            if !changes.files.is_empty() {
+                let scope = chosen.map_or_else(
+                    || domain.label.clone(),
+                    |sub| format!("{} · {}", domain.label, sub.label),
+                );
+                body = body.child(
+                    roger_kit::hstack(0.0).child(small_button(
+                        ctx,
+                        "impact-filter-diff",
+                        format!("Filter Diff to {scope} ({})", changes.files.len()),
+                        ButtonVariant::Secondary,
+                        Some(IconKind::GitCompare),
+                        DiffAction::Filter {
+                            task_id: task.id.clone(),
+                            paths: paths_of(&changes.files),
+                            label: scope,
+                        }
+                        .into(),
+                    )),
+                );
+            }
             if !touched.submodules.is_empty() {
                 body = body.child(heading(ctx, "Affected Sub-modules"));
                 for sub in &touched.submodules {
@@ -744,6 +766,10 @@ fn details(
         .with_background(tokens.bg_surface)
         .on_escape(ImpactAction::Select(None).into())
         .child(scroller)
+}
+
+fn paths_of(files: &[GitDiffFile]) -> Vec<String> {
+    files.iter().map(|file| file.path.clone()).collect()
 }
 
 fn file_row(ctx: &RenderCtx<'_>, task: &OrchTask, file: &GitDiffFile) -> Element {

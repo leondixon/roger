@@ -110,12 +110,18 @@ pub fn build(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
                 .min_h(0.0)
                 .clip(),
         )
+        .children(filter_bar(ctx, task, diff.files.len()))
         .child(toolbar(ctx, task, &doc, diff.truncated, &items));
     if items.is_empty() {
+        let message = if state.diff_scope(&task.id, &doc).is_empty() {
+            "No changed files match this filter."
+        } else {
+            "Nothing left to review here. Switch to All to see every file."
+        };
         return body.child(empty_state(
             ctx,
             "diff-filtered-empty",
-            "Nothing left to review here. Switch to All to see every file.",
+            message,
             "",
             Vec::new(),
         ));
@@ -142,6 +148,46 @@ pub fn build(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
     body.children(jump_menu(ctx, task, &doc))
 }
 
+fn filter_bar(ctx: &RenderCtx<'_>, task: &OrchTask, files: usize) -> Option<Element> {
+    let filter = ctx.state.diff_filter(&task.id)?;
+    let tokens = ctx.tokens;
+    let label = if filter.label.is_empty() {
+        "domain"
+    } else {
+        &filter.label
+    };
+    let noun = if files == 1 { "file" } else { "files" };
+    let said = format!(
+        "Filtered to {label} · {} of {files} {noun}",
+        filter.paths.len()
+    );
+    Some(
+        Element::row(Role::Region)
+            .with_test_id("diff-filter-bar")
+            .with_label(said.clone())
+            .with_style(
+                LayoutStyle::row()
+                    .w_full()
+                    .shrink(0.0)
+                    .px(12.0)
+                    .py(6.0)
+                    .gap(8.0)
+                    .align(Align::Center),
+            )
+            .with_background(tokens.accent_soft)
+            .child(text_line(said, tokens.size_xs, tokens.text_secondary))
+            .child(roger_kit::spacer())
+            .child(small_button(
+                ctx,
+                "diff-filter-clear",
+                "Show all files",
+                ButtonVariant::Secondary,
+                None,
+                DiffAction::ClearFilter.into(),
+            )),
+    )
+}
+
 fn toolbar(
     ctx: &RenderCtx<'_>,
     task: &OrchTask,
@@ -151,9 +197,11 @@ fn toolbar(
 ) -> Element {
     let state = ctx.state;
     let tokens = ctx.tokens;
-    let total = doc.files.len();
-    let reviewed = (0..total)
-        .filter(|i| state.features.diff.is_reviewed(&task.id, doc.path(*i)))
+    let scope = state.diff_scope(&task.id, doc);
+    let total = scope.len();
+    let reviewed = scope
+        .iter()
+        .filter(|&&i| state.features.diff.is_reviewed(&task.id, doc.path(i)))
         .count();
     let shown = items
         .iter()
@@ -231,7 +279,7 @@ fn toolbar(
         task_id: task.id.clone(),
         expanded,
     };
-    let all_open = (0..total).all(|i| state.diff_expanded(&task.id, doc, i));
+    let all_open = state.diff_all_expanded(&task.id, doc, &scope);
     let wrap = state.features.diff.wrap;
     bar.child(
         small_button(

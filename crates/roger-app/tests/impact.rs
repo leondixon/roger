@@ -200,6 +200,46 @@ fn a_domain_shows_its_changes_and_leads_to_the_diff() {
 }
 
 #[test]
+fn a_domain_filters_the_diff_until_the_filter_is_cleared() {
+    let mut app = opened(true);
+    answer(&mut app, changes());
+    click(&mut app, "impact-domain-beds");
+    run(
+        &mut app,
+        json!([{ "op": "assert_node", "test_id": "impact-filter-diff", "label_contains": "Filter Diff to Beds (2)" }]),
+    );
+    shots(&mut app, "impact-filter");
+    click(&mut app, "impact-filter-diff");
+    assert_eq!(app.state().inspector_tab, InspectorTab::Diff);
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "diff-filter-bar", "label_contains": "Filtered to Beds · 2 of 4 files" },
+            { "op": "assert_node", "test_id": "diff-reviewed-count", "label_contains": "0 / 2 reviewed" }
+        ]),
+    );
+    shots(&mut app, "impact-filtered-diff");
+    click(&mut app, "diff-filter-clear");
+    run(
+        &mut app,
+        json!([{ "op": "assert_absent", "test_id": "diff-filter-bar" }]),
+    );
+
+    click(&mut app, "inspector-tab-impact");
+    click(&mut app, "impact-unmapped");
+    run(
+        &mut app,
+        json!([{ "op": "assert_node", "test_id": "diff-filter-bar", "label_contains": "Filtered to Other repo files · 1 of 4 files" }]),
+    );
+    click(&mut app, "inspector-tab-activity");
+    click(&mut app, "inspector-tab-diff");
+    run(
+        &mut app,
+        json!([{ "op": "assert_absent", "test_id": "diff-filter-bar" }]),
+    );
+}
+
+#[test]
 fn the_map_zooms_and_fits() {
     let mut app = opened(true);
     answer(&mut app, changes());
