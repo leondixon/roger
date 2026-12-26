@@ -286,6 +286,9 @@ fn build_workspace_frame(ctx: &RenderCtx<'_>) -> Element {
                     Some(1.0),
                     Some(1.0),
                 )));
+                orbit_canvas = orbit_canvas
+                    .draggable(ORBIT_TURN)
+                    .with_cursor(CursorKind::Grab);
                 if ctx.state.orbit_focused_planet.is_some() {
                     orbit_canvas = orbit_canvas.with_action(UiAction::FocusOrbitPlanet(None));
                 }
@@ -388,6 +391,9 @@ fn build_workspace_frame(ctx: &RenderCtx<'_>) -> Element {
 
     frame
 }
+
+// why: nothing accepts this payload, so letting go of a drag can never act on anything.
+const ORBIT_TURN: &str = "orbit-turn";
 
 fn build_orbit_toolbar(ctx: &RenderCtx<'_>) -> Element {
     let tokens = ctx.tokens;
@@ -747,6 +753,7 @@ fn build_orbit_scene_data(
         is_quiet_light,
         planet_count,
         is_still: ctx.ui.motion.reduced,
+        turn: ctx.state.features.canvas.orbit_turn,
     };
     (params, meta, planet_counts)
 }
@@ -810,6 +817,7 @@ fn build_orbit_interactive_layer(
             .with_label(format!("{name}, {count} {thread_word}"))
             .with_selected(p.focused)
             .with_action(UiAction::FocusOrbitPlanet(Some(i)))
+            .draggable(ORBIT_TURN)
             .with_focusable(true)
             .with_cursor(CursorKind::Pointer)
             .with_style(LayoutStyle::default().absolute(Rect::new(hx, hy, hit_size, hit_size)));
@@ -897,6 +905,7 @@ fn build_orbit_interactive_layer(
 
         let bot_hit = Element::container(Role::Button)
             .with_test_id(bot_tid)
+            .draggable(ORBIT_TURN)
             .with_label(format!(
                 "{}, {}, {}",
                 meta.bot_name, meta.title, meta.status_label

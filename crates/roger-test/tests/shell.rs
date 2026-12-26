@@ -3,7 +3,7 @@ use roger_core::{
     UiAction, ViewMode,
 };
 use roger_kit::Interaction;
-use roger_protocol::Attachment;
+use roger_protocol::{Attachment, OrchTask, OrchTaskStatus};
 use roger_state::features::shell::KeyContext;
 use roger_state::AppState;
 use roger_test::{FnViewRenderer, TestHarness};
@@ -349,4 +349,32 @@ fn plain_hides_the_orbit_on_the_view_it_is_on_and_brings_it_back() {
         ]"#,
     );
     assert!(!harness.state().prefs.plain_view);
+}
+
+#[test]
+fn dragging_a_robot_turns_the_orbit_and_opens_nothing() {
+    let mut state = live();
+    state.tasks = vec![OrchTask {
+        id: "otask_1".into(),
+        title: "Price the basket".into(),
+        status: OrchTaskStatus::Running,
+        ..OrchTask::default()
+    }];
+    let mut harness = harness(state);
+    run(
+        &mut harness,
+        r#"[{"op":"drag","from":"orbit-bot-otask_1","to":"orbit-plain-btn"}]"#,
+    );
+    let state = harness.state();
+    assert!(state.features.canvas.orbit_turn.abs() > 0.1);
+    assert_eq!(state.inspector_task_id, None);
+    assert_eq!(state.selected_task_id, None);
+    assert!(!state.prefs.plain_view);
+
+    let turned = state.features.canvas.orbit_turn;
+    run(
+        &mut harness,
+        r#"[{"op":"drag","from":"orbit-ambient","to":"orbit-plain-btn"}]"#,
+    );
+    assert!((harness.state().features.canvas.orbit_turn - turned).abs() > 0.1);
 }
