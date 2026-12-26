@@ -1496,13 +1496,6 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    animation: rca-roger-breathe 14s ease-in-out infinite;
-    will-change: transform;
-  }
-
-  .ambient-trimmed.active .roger-wrap,
-  .ambient-trimmed.forging .roger-wrap {
-    animation-duration: 10s;
   }
 
   .roger-wrap :global(svg) {
@@ -1726,16 +1719,6 @@
   }
 
   /* ── Shared Motion Keyframes ── */
-  @keyframes rca-roger-breathe {
-    0%,
-    100% {
-      transform: scale(1);
-    }
-    50% {
-      transform: scale(1.038);
-    }
-  }
-
   @keyframes rca-spin-cw {
     from {
       transform: rotate(0deg);
@@ -1768,7 +1751,6 @@
     .forge-solid-reveal,
     .forge-scanline,
     .weld-spark,
-    .roger-wrap,
     .orbit-carrier,
     .bot-counter-spin,
     .orbit-arm,

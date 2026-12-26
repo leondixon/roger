@@ -97,7 +97,7 @@ function buildFaceMeta(id: RobotSpriteId, index: number): RobotFaceMeta {
   const loose: LoosePart[] = parts.slice(1).map((cells) => ({
     cells: new Set(cells),
     hasGlass: cells.some((k) => grid.get(k) === 'V'),
-    lift: cells.every((k) => AROUND.every((d) => !body.has(k - 16 + d)))
+    lift: id !== 'roger' && cells.every((k) => AROUND.every((d) => !body.has(k - 16 + d)))
   }));
 
   const glassRegions = flood(
@@ -220,9 +220,10 @@ export function robotFrameKey(
   tick: number,
   options: RobotFrameOptions = {}
 ): string {
+  const meta = ROBOT_FACE_META[botId];
   const reduced = Boolean(options.reducedMotion);
   const offsetY = options.offsetY ?? 0;
-  const t = effectiveTick(ROBOT_FACE_META[botId], state, tick, reduced);
+  const t = effectiveTick(meta, state, tick, reduced);
   let variant: string;
   switch (state) {
     case 'working':
@@ -251,7 +252,12 @@ export function robotFrameKey(
     case 'idle':
     case 'review': {
       const blink = !reduced && t % IDLE_BLINK_PERIOD === IDLE_BLINK_PERIOD - 1 ? 1 : 0;
-      const lift = !reduced && t % IDLE_LIFT_PERIOD >= IDLE_LIFT_PERIOD / 2 ? 1 : 0;
+      const lift =
+        !reduced &&
+        meta.loose.some((part) => part.lift) &&
+        t % IDLE_LIFT_PERIOD >= IDLE_LIFT_PERIOD / 2
+          ? 1
+          : 0;
       variant = `i${blink}${lift}`;
       break;
     }
