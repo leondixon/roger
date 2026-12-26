@@ -685,6 +685,7 @@ impl AppState {
                 }
             }
             LinearReply::Issue(reply) => {
+                self.resolve_linear_context(&reply.issue);
                 let issues = &mut self.features.linear.issues;
                 issues.insert(reply.issue.id.clone(), reply.issue);
             }

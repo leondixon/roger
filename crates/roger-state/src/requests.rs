@@ -142,7 +142,12 @@ impl Background for ApiCommand {
                         | S::SetupStatus { .. }
                 )
                 | Self::Slack(K::Threads {} | K::Messages { .. } | K::Refresh { .. })
-                | Self::Linear(L::Assigned { .. } | L::StatusRefs { .. } | L::TicketWaves { .. })
+                | Self::Linear(
+                    L::Assigned { .. }
+                        | L::Search { .. }
+                        | L::StatusRefs { .. }
+                        | L::TicketWaves { .. }
+                )
                 | Self::Run(R::GetSandbox { .. } | R::ListSandboxes {})
                 | Self::Worker(W::Compute {})
         )
