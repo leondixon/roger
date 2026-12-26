@@ -1,5 +1,7 @@
 pub mod a11y;
 pub mod clipboard;
+pub mod dialogs;
+pub mod files;
 pub mod macos;
 pub mod opener;
 pub mod url_policy;
