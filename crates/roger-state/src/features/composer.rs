@@ -483,10 +483,23 @@ impl AppState {
                 self.settle_quick_send(&id, Ok(()));
             }
         }
+        self.clear_launch_echo();
         if accepted {
             self.settle_reply_turns(true);
         } else {
             self.cancel_reply_turn(&id);
+        }
+    }
+
+    /// Drops the line that says a message is on its way, once nothing is being written.
+    pub(crate) fn clear_launch_echo(&mut self) {
+        let echo = &mut self.features.composer.echo;
+        let pending = ["Dispatching:", "Checking:", "Replying:"];
+        if echo
+            .as_deref()
+            .is_some_and(|line| pending.iter().any(|verb| line.starts_with(verb)))
+        {
+            *echo = None;
         }
     }
 
@@ -953,6 +966,21 @@ mod tests {
             state.features.composer.echo.as_deref(),
             Some("Dispatching: ship it")
         );
+    }
+
+    #[test]
+    fn a_reply_that_starts_no_thread_drops_the_on_its_way_line() {
+        let mut state = live();
+        typed(&mut state, "which night is bin night");
+        let effect = state.apply_action(UiAction::SubmitComposer);
+        let Some(BackendEffect::Stream(command)) = effect else {
+            panic!("expected a stream, got {effect:?}");
+        };
+        let StreamCommand::Orchestrator { chat_id, .. } = *command else {
+            panic!("expected the launcher's stream");
+        };
+        state.apply_stream_end(&StreamTarget::Orchestrator { chat_id }, Ok(()));
+        assert_eq!(state.features.composer.echo, None);
     }
 
     #[test]

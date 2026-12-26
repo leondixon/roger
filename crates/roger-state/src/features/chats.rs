@@ -459,6 +459,7 @@ impl AppState {
         if let Some(message) = message {
             self.receive_message(message);
         }
+        self.clear_launch_echo();
         self.settle_reply_turns(false);
         self.drain_queue();
     }
