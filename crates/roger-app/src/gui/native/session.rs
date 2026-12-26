@@ -1,6 +1,6 @@
 use super::*;
 use roger_state::clock::now_ms;
-use roger_state::features::shell::QuickMessage;
+use roger_state::features::shell::{QuickMessage, RestartState};
 use roger_state::fields::files_target;
 
 impl RogerAppHandler {
@@ -182,6 +182,13 @@ impl RogerAppHandler {
     /// Whether a message can be sent to Roger yet, rather than lost while the app still loads.
     pub(super) fn is_ready_for_messages(&self) -> bool {
         self.live_client.is_none() || self.state.chat.is_some()
+    }
+
+    pub(super) fn restore_screen(&mut self, restart: &RestartState) {
+        self.state.tick(now_ms());
+        self.state.restore_screen(restart);
+        self.run_waiting_effects();
+        self.mark_dirty();
     }
 
     pub(super) fn send_quick_entry(&mut self, message: QuickMessage) {

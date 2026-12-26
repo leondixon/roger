@@ -128,6 +128,7 @@ pub struct BackendHandle {
     log: BackendLog,
     /// Only in dev mode.
     views_dylib: Option<PathBuf>,
+    carried: Option<String>,
     messages: mpsc::UnboundedSender<Message>,
     events: std::sync::mpsc::Receiver<BackendEvent>,
     wake: Arc<OnceLock<WakeCallback>>,
@@ -143,6 +144,7 @@ impl BackendHandle {
             Some(_) => ReceivedHandover::from_env()?,
             None => None,
         };
+        let carried = handover.as_ref().and_then(|h| h.ui().map(str::to_string));
         let runtime = Runtime::new().context("failed to start the backend supervisor")?;
         let url = format!("http://127.0.0.1:{}", options.port);
         let token = match (&handover, &options.token) {
@@ -206,6 +208,7 @@ impl BackendHandle {
             token,
             log,
             views_dylib,
+            carried,
             messages,
             events: event_rx,
             wake,
@@ -249,12 +252,17 @@ impl BackendHandle {
         let _ = self.messages.send(Message::ReloadRequested(target));
     }
 
+    pub fn carried(&self) -> Option<&str> {
+        self.carried.as_deref()
+    }
+
     /// Runs the newest build of this app in its place and gives it the backend, which keeps
     /// running. Returns only when that failed.
-    pub fn restart_app(&self) -> Result<()> {
+    pub fn restart_app(&self, ui: Option<String>) -> Result<()> {
         let (reply, handover) = std::sync::mpsc::channel();
         let _ = self.messages.send(Message::HandOver(reply));
-        let handover = handover.recv().context("the backend supervisor is gone")?;
+        let mut handover = handover.recv().context("the backend supervisor is gone")?;
+        handover.ui = ui;
         match handover.restart_app()? {}
     }
 }
@@ -321,6 +329,7 @@ impl Supervisor {
                         let _ = reply.send(Handover {
                             token: self.token.clone(),
                             stale_backend_files: self.dev.stale_backend_files(),
+                            ui: None,
                             running: self.running.take(),
                         });
                     }
