@@ -37,6 +37,10 @@ pub fn artifact_field(artifact_id: &str) -> String {
     format!("{ARTIFACT}{artifact_id}")
 }
 
+pub fn standalone_tab(chat_id: &str) -> String {
+    format!("standalone-tab-{chat_id}")
+}
+
 pub fn chat_field(target: &StreamTarget) -> String {
     format!("{CHAT}{}", target.key())
 }

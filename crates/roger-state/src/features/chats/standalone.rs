@@ -1,4 +1,4 @@
-use crate::fields::chat_field;
+use crate::fields::{chat_field, standalone_tab};
 use crate::logic::plan::standalone_chats::build_standalone_chat_handoff_prompt;
 use crate::{AppState, BackendEffect, DeckCardKind, CHAT_CARD_ID};
 use roger_core::{CanvasMode, CanvasStyle, DockAction, UiAction, UiCommand};
@@ -51,11 +51,15 @@ impl AppState {
         let Some(chat) = self.active_standalone_chat() else {
             return;
         };
+        let tab = standalone_tab(&chat.id);
         let id = chat_field(&StreamTarget::StandaloneChat {
             chat_id: chat.id.clone(),
         });
         self.pending_effects
             .push(BackendEffect::Ui(UiCommand::Focus { id }));
+        // why: after the focus, which would otherwise ask for the field instead.
+        self.pending_effects
+            .push(BackendEffect::Ui(UiCommand::ScrollIntoView { id: tab }));
     }
 
     pub(crate) fn close_chat_card(&mut self) {
