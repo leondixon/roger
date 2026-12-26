@@ -1,0 +1,740 @@
+{
+  "answers": [
+    {
+      "command": {
+        "Task": {
+          "Snapshot": {}
+        }
+      },
+      "body": {
+        "artifacts": [],
+        "chat": {
+          "agent_id": "claude",
+          "archived": false,
+          "branch": null,
+          "context_usage": null,
+          "created_at": "2026-12-26T16:58:46.352928+00:00",
+          "id": "chat-f2c70717-2e0f-4c62-9f7e-0ea3a8b63277",
+          "is_orchestrator": true,
+          "last_message_at": "",
+          "last_message_preview": "",
+          "model": "sonnet-low",
+          "project_id": null,
+          "title": "Orchestrator",
+          "updated_at": "2026-12-26T16:58:46.352928+00:00",
+          "worktree_path": null
+        },
+        "decisions": [],
+        "events": [],
+        "live_task_activity": {},
+        "pending_approvals": [],
+        "pending_permissions": [],
+        "plan_replies": [],
+        "plan_side_chats": [],
+        "standalone_chats": [
+          {
+            "artifact_id": null,
+            "context_items": [],
+            "created_at": "2026-12-26T16:58:46.408312Z",
+            "decision_id": null,
+            "id": "oschat_6a8881d1-c58e-4c27-b832-06c5cf64228f",
+            "messages": [],
+            "model_override": null,
+            "position": 0,
+            "project_id": null,
+            "scope": "standalone",
+            "status": "archived",
+            "task_id": null,
+            "title": "New chat",
+            "updated_at": "2026-12-26T16:58:46.409327Z"
+          }
+        ],
+        "tasks": []
+      }
+    },
+    {
+      "command": {
+        "Task": {
+          "List": {}
+        }
+      },
+      "body": {
+        "tasks": []
+      }
+    },
+    {
+      "command": {
+        "Task": {
+          "RepoActivity": {}
+        }
+      },
+      "body": {
+        "task_activity": {}
+      }
+    },
+    {
+      "command": {
+        "Task": {
+          "ListRoutingFeedback": {}
+        }
+      },
+      "body": {
+        "items": []
+      }
+    },
+    {
+      "command": {
+        "Chat": {
+          "ActiveStreams": {}
+        }
+      },
+      "body": []
+    },
+    {
+      "command": {
+        "Chat": {
+          "Permissions": {}
+        }
+      },
+      "body": []
+    },
+    {
+      "command": {
+        "Chat": {
+          "Approvals": {}
+        }
+      },
+      "body": []
+    },
+    {
+      "command": {
+        "Chat": {
+          "ListStandalone": {}
+        }
+      },
+      "body": {
+        "side_chats": [
+          {
+            "artifact_id": null,
+            "context_items": [],
+            "created_at": "2026-12-26T16:58:46.408312Z",
+            "decision_id": null,
+            "id": "oschat_6a8881d1-c58e-4c27-b832-06c5cf64228f",
+            "messages": [],
+            "model_override": null,
+            "position": 0,
+            "project_id": null,
+            "scope": "standalone",
+            "status": "archived",
+            "task_id": null,
+            "title": "New chat",
+            "updated_at": "2026-12-26T16:58:46.409327Z"
+          }
+        ]
+      }
+    },
+    {
+      "command": {
+        "Chat": {
+          "Messages": {
+            "chat_id": "chat-f2c70717-2e0f-4c62-9f7e-0ea3a8b63277"
+          }
+        }
+      },
+      "body": []
+    },
+    {
+      "command": {
+        "Chat": {
+          "Skills": {
+            "chat_id": null,
+            "project_id": "proj-77198fbb-d66b-419d-a21a-ea288af58da5",
+            "agent_id": null
+          }
+        }
+      },
+      "body": {
+        "skills": [],
+        "workspace_dir": "/Users/someone/shop"
+      }
+    },
+    {
+      "command": {
+        "Project": {
+          "List": {}
+        }
+      },
+      "body": [
+        {
+          "auto_push_on_merge": true,
+          "color": "#1884fc",
+          "created_at": "2026-12-26T16:58:46.407678+00:00",
+          "default_branch": null,
+          "default_node_id": null,
+          "default_use_worktree": true,
+          "description": "",
+          "id": "proj-77198fbb-d66b-419d-a21a-ea288af58da5",
+          "linear_project_ids": [],
+          "linear_team_keys": [],
+          "name": "Shop",
+          "path": "/Users/someone/shop",
+          "run_commands": [],
+          "ticket_prefix": "SHOP",
+          "updated_at": "2026-12-26T16:58:46.407678+00:00"
+        }
+      ]
+    },
+    {
+      "command": {
+        "Project": {
+          "RepoIndexes": {}
+        }
+      },
+      "body": {
+        "indexes": [
+          {
+            "app_edges": [],
+            "apps": [],
+            "architecture_summary": "Shop repository with 1 domains (Root Workspace).",
+            "domains": [
+              {
+                "app_id": null,
+                "contracts": [],
+                "entry_points": [
+                  "README.md"
+                ],
+                "file_count": 1,
+                "globs": [
+                  "**"
+                ],
+                "id": "workspace",
+                "label": "Root Workspace",
+                "last_touched_at": "2026-12-26T16:58:46Z",
+                "layer": "core",
+                "personal_commits_30d": 1,
+                "submodules": [],
+                "summary": "Markdown domain modules for Root Workspace (1 files; key: README.md).",
+                "total_commits_30d": 1
+              }
+            ],
+            "edges": [],
+            "indexed_at": "2026-12-26T16:58:46Z",
+            "indexer_version": 3,
+            "is_monorepo": false,
+            "project_id": "proj-77198fbb-d66b-419d-a21a-ea288af58da5",
+            "repo_name": "Shop",
+            "repo_path": "/Users/someone/shop",
+            "source": "inferred",
+            "structural_hash": "38cd1dcc996f",
+            "total_files": 1
+          }
+        ]
+      }
+    },
+    {
+      "command": {
+        "Project": {
+          "RepoIndex": {
+            "project_id": "proj-77198fbb-d66b-419d-a21a-ea288af58da5"
+          }
+        }
+      },
+      "body": {
+        "app_edges": [],
+        "apps": [],
+        "architecture_summary": "Shop repository with 1 domains (Root Workspace).",
+        "domains": [
+          {
+            "app_id": null,
+            "contracts": [],
+            "entry_points": [
+              "README.md"
+            ],
+            "file_count": 1,
+            "globs": [
+              "**"
+            ],
+            "id": "workspace",
+            "label": "Root Workspace",
+            "last_touched_at": "2026-12-26T16:58:46Z",
+            "layer": "core",
+            "personal_commits_30d": 1,
+            "submodules": [],
+            "summary": "Markdown domain modules for Root Workspace (1 files; key: README.md).",
+            "total_commits_30d": 1
+          }
+        ],
+        "edges": [],
+        "indexed_at": "2026-12-26T16:58:46Z",
+        "indexer_version": 3,
+        "is_monorepo": false,
+        "project_id": "proj-77198fbb-d66b-419d-a21a-ea288af58da5",
+        "repo_name": "Shop",
+        "repo_path": "/Users/someone/shop",
+        "source": "inferred",
+        "structural_hash": "38cd1dcc996f",
+        "total_files": 1
+      }
+    },
+    {
+      "command": {
+        "Settings": {
+          "Get": {}
+        }
+      },
+      "body": {
+        "accent": "Indigo",
+        "acp_permission_mode": "default",
+        "antigravity_agent": "",
+        "antigravity_cli_path": "",
+        "antigravity_minimal_customizations": false,
+        "antigravity_model": "neon",
+        "antigravity_permission_mode": "default",
+        "antigravity_working_dir": "",
+        "auto_generate_plan_explainer_video": true,
+        "auto_resume_threads": true,
+        "auto_switch_on_provider_limit": true,
+        "claude_cli_path": "",
+        "claude_minimal_mode": false,
+        "claude_model": "sonnet-high",
+        "claude_permission_mode": "default",
+        "compute_auto_pause_enabled": true,
+        "compute_caps_enabled": true,
+        "compute_max_concurrent_tasks": 4,
+        "compute_max_cpu_pct": 90,
+        "compute_max_gpu_pct": 85,
+        "compute_max_heavy_commands": 2,
+        "compute_max_ram_pct": 85,
+        "compute_queue_paused": false,
+        "compute_sleep_idle_minutes": 10,
+        "dev_auto_fix_errors": true,
+        "execution_mode": "Ask every time",
+        "fallback_on_antigravity_limit": {
+          "build": null,
+          "chat": null,
+          "dispatcher": null,
+          "main": null,
+          "modeling_3d": null,
+          "sub": null
+        },
+        "fallback_on_claude_limit": {
+          "build": null,
+          "chat": null,
+          "dispatcher": null,
+          "main": null,
+          "modeling_3d": null,
+          "sub": null
+        },
+        "linear_api_key": "",
+        "model_presets": [],
+        "onboarding_completed_at": "",
+        "orchestration_build_agent": "claude",
+        "orchestration_build_model": "opus-orchestrator-high",
+        "orchestration_build_writers": {},
+        "orchestration_chat_agent": "agy",
+        "orchestration_chat_model": "gemini-4-helium-high",
+        "orchestration_dispatcher_agent": "claude",
+        "orchestration_dispatcher_model": "sonnet-low",
+        "orchestration_main_agent": "claude",
+        "orchestration_main_model": "opus-high",
+        "orchestration_modeling_3d_agent": "claude",
+        "orchestration_modeling_3d_model": "opus-medium",
+        "orchestration_sub_agent": "claude",
+        "orchestration_sub_model": "sonnet-medium",
+        "orchestrator_canvas_mode": "network",
+        "performance_strip_style": "chips",
+        "send_with_cmd_enter": false,
+        "slack_bot_token": "",
+        "slack_user_token": "",
+        "theme": "Follow system",
+        "ticket_manager_autopilot": false,
+        "ticket_manager_move_to_started": false,
+        "user_name": "Local User"
+      }
+    },
+    {
+      "command": {
+        "Settings": {
+          "ProviderLimits": {}
+        }
+      },
+      "body": {
+        "active_profile": "all",
+        "all_exhausted": false,
+        "antigravity": {
+          "detected_at": null,
+          "exhausted": false,
+          "in_credit_usage": false,
+          "reason": null,
+          "resets_at": null
+        },
+        "auto_switch": true,
+        "claude": {
+          "detected_at": null,
+          "exhausted": false,
+          "in_credit_usage": false,
+          "reason": null,
+          "resets_at": null
+        },
+        "defaults": {
+          "antigravity_limit": null,
+          "claude_limit": null
+        },
+        "effective": {
+          "build": {
+            "agent": "claude",
+            "model": "opus-orchestrator-high"
+          },
+          "chat": {
+            "agent": "agy",
+            "model": "gemini-4-helium-high"
+          },
+          "dispatcher": {
+            "agent": "claude",
+            "model": "sonnet-low"
+          },
+          "main": {
+            "agent": "claude",
+            "model": "opus-high"
+          },
+          "modeling_3d": {
+            "agent": "claude",
+            "model": "opus-medium"
+          },
+          "sub": {
+            "agent": "claude",
+            "model": "sonnet-medium"
+          }
+        }
+      }
+    },
+    {
+      "command": {
+        "Settings": {
+          "IntegrationsStatus": {}
+        }
+      },
+      "body": {
+        "antigravity": {
+          "active_transport": "none",
+          "available": false,
+          "binary_path": null,
+          "detail": "Antigravity CLI (`agy`) not found. Install it and run `agy acp --login` to use your subscription.",
+          "id": "antigravity",
+          "name": "Antigravity",
+          "version": null
+        },
+        "claude_code": {
+          "active_transport": "none",
+          "available": false,
+          "binary_path": null,
+          "detail": "Claude Code CLI (`claude`) not found. Install it and run `claude auth login` to use your Claude subscription.",
+          "id": "claude_code",
+          "name": "Claude Code",
+          "version": null
+        }
+      }
+    },
+    {
+      "command": {
+        "Settings": {
+          "ListAgents": {}
+        }
+      },
+      "body": [
+        {
+          "args": [
+            "acp"
+          ],
+          "available": false,
+          "builtin": true,
+          "command": "agy",
+          "default_model": "neon",
+          "description": "Local Antigravity coding agent over ACP (`agy acp`).",
+          "enabled": true,
+          "env": {},
+          "id": "agy",
+          "name": "Antigravity ACP",
+          "resolved_command": null,
+          "transport": "acp"
+        },
+        {
+          "args": [
+            "-y",
+            "@agentclientprotocol/claude-agent-acp"
+          ],
+          "available": true,
+          "builtin": true,
+          "command": "npx",
+          "default_model": "sonnet-high",
+          "description": "Claude Code via @agentclientprotocol/claude-agent-acp.",
+          "enabled": true,
+          "env": {},
+          "id": "claude",
+          "name": "Claude Code (ACP)",
+          "resolved_command": "/opt/homebrew/bin/npx",
+          "transport": "acp"
+        }
+      ]
+    },
+    {
+      "command": {
+        "Settings": {
+          "ExternalStatus": {}
+        }
+      },
+      "body": {
+        "browser": {
+          "installing": false,
+          "playwright_available": false
+        },
+        "linear": {
+          "configured": false
+        },
+        "slack": {
+          "account": null,
+          "configured": false,
+          "error": null,
+          "token_kind": null
+        }
+      }
+    },
+    {
+      "command": {
+        "Mcp": {
+          "ListServers": {}
+        }
+      },
+      "body": []
+    },
+    {
+      "command": {
+        "Mcp": {
+          "ListTrust": {}
+        }
+      },
+      "body": []
+    },
+    {
+      "command": {
+        "Mcp": {
+          "SignIns": {}
+        }
+      },
+      "body": {
+        "servers": [],
+        "workspace_dir": null
+      }
+    },
+    {
+      "command": {
+        "Mcp": {
+          "ListSetups": {}
+        }
+      },
+      "body": []
+    },
+    {
+      "command": {
+        "Slack": {
+          "Threads": {}
+        }
+      },
+      "body": {
+        "threads": []
+      }
+    },
+    {
+      "command": {
+        "Run": {
+          "ListSandboxes": {}
+        }
+      },
+      "body": {
+        "sandboxes": [],
+        "supported": true,
+        "unsupported_reason": null
+      }
+    },
+    {
+      "command": {
+        "Worker": {
+          "Compute": {}
+        }
+      },
+      "body": {
+        "active_tasks": 0,
+        "auto_paused_tasks": 0,
+        "caps_enabled": true,
+        "cpu_pct": 15.936569,
+        "gpu_memory_used_mb": null,
+        "gpu_pct": null,
+        "max_concurrent_tasks": 4,
+        "max_cpu_pct": 90,
+        "max_gpu_pct": 85,
+        "max_ram_pct": 85,
+        "queue_paused": false,
+        "queued_tasks": 0,
+        "ram_pct": 65.60109,
+        "ram_total_gb": 48.0,
+        "ram_used_gb": 31.488525,
+        "sampled_at": "2026-12-26T16:58:46.270849+00:00",
+        "throttle_reason": null,
+        "throttled": false
+      }
+    },
+    {
+      "command": {
+        "Worker": {
+          "List": {}
+        }
+      },
+      "body": {
+        "workers": []
+      }
+    }
+  ],
+  "events": [
+    {
+      "payload": {
+        "agent_id": "claude",
+        "archived": false,
+        "branch": null,
+        "context_usage": null,
+        "created_at": "2026-12-26T16:58:46.352928+00:00",
+        "id": "chat-f2c70717-2e0f-4c62-9f7e-0ea3a8b63277",
+        "is_orchestrator": true,
+        "last_message_at": "",
+        "last_message_preview": "",
+        "model": "sonnet-low",
+        "project_id": null,
+        "title": "Orchestrator",
+        "updated_at": "2026-12-26T16:58:46.352928+00:00",
+        "worktree_path": null
+      },
+      "type": "chat:updated"
+    },
+    {
+      "payload": {
+        "kind": "standalone_chat_updated",
+        "side_chat": {
+          "artifact_id": null,
+          "context_items": [],
+          "created_at": "2026-12-26T16:58:46.408312Z",
+          "decision_id": null,
+          "id": "oschat_6a8881d1-c58e-4c27-b832-06c5cf64228f",
+          "messages": [],
+          "model_override": null,
+          "position": 0,
+          "project_id": null,
+          "scope": "standalone",
+          "status": "open",
+          "task_id": null,
+          "title": "New chat",
+          "updated_at": "2026-12-26T16:58:46.408312Z"
+        }
+      },
+      "type": "orchestrator:event"
+    },
+    {
+      "payload": {
+        "kind": "standalone_chat_updated",
+        "side_chat": {
+          "artifact_id": null,
+          "context_items": [],
+          "created_at": "2026-12-26T16:58:46.408312Z",
+          "decision_id": null,
+          "id": "oschat_6a8881d1-c58e-4c27-b832-06c5cf64228f",
+          "messages": [],
+          "model_override": null,
+          "position": 0,
+          "project_id": null,
+          "scope": "standalone",
+          "status": "archived",
+          "task_id": null,
+          "title": "New chat",
+          "updated_at": "2026-12-26T16:58:46.409327Z"
+        }
+      },
+      "type": "orchestrator:event"
+    },
+    {
+      "payload": {
+        "app_edges": [],
+        "apps": [],
+        "architecture_summary": "Shop repository with 1 domains (Root Workspace).",
+        "domains": [
+          {
+            "app_id": null,
+            "contracts": [],
+            "entry_points": [
+              "README.md"
+            ],
+            "file_count": 1,
+            "globs": [
+              "**"
+            ],
+            "id": "workspace",
+            "label": "Root Workspace",
+            "last_touched_at": "2026-12-26T16:58:46Z",
+            "layer": "core",
+            "personal_commits_30d": 1,
+            "submodules": [],
+            "summary": "Markdown domain modules for Root Workspace (1 files; key: README.md).",
+            "total_commits_30d": 1
+          }
+        ],
+        "edges": [],
+        "indexed_at": "2026-12-26T16:58:46Z",
+        "indexer_version": 3,
+        "is_monorepo": false,
+        "project_id": "proj-77198fbb-d66b-419d-a21a-ea288af58da5",
+        "repo_name": "Shop",
+        "repo_path": "/Users/someone/shop",
+        "source": "inferred",
+        "structural_hash": "38cd1dcc996f",
+        "total_files": 1
+      },
+      "type": "repo_index:updated"
+    },
+    {
+      "payload": {
+        "app_edges": [],
+        "apps": [],
+        "architecture_summary": "Shop repository with 1 domains (Root Workspace).",
+        "domains": [
+          {
+            "app_id": null,
+            "contracts": [],
+            "entry_points": [
+              "README.md"
+            ],
+            "file_count": 1,
+            "globs": [
+              "**"
+            ],
+            "id": "workspace",
+            "label": "Root Workspace",
+            "last_touched_at": "2026-12-26T16:58:46Z",
+            "layer": "core",
+            "personal_commits_30d": 1,
+            "submodules": [],
+            "summary": "Markdown domain modules for Root Workspace (1 files; key: README.md).",
+            "total_commits_30d": 1
+          }
+        ],
+        "edges": [],
+        "indexed_at": "2026-12-26T16:58:46Z",
+        "indexer_version": 3,
+        "is_monorepo": false,
+        "project_id": "proj-77198fbb-d66b-419d-a21a-ea288af58da5",
+        "repo_name": "Shop",
+        "repo_path": "/Users/someone/shop",
+        "source": "inferred",
+        "structural_hash": "38cd1dcc996f",
+        "total_files": 1
+      },
+      "type": "repo_index:updated"
+    }
+  ]
+}
