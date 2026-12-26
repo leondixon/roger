@@ -1,4 +1,5 @@
 pub mod approval;
+pub mod reply;
 pub mod results;
 mod settle;
 
@@ -157,6 +158,10 @@ impl AppState {
                 return self.send_back_slack_post(&approval_id)
             }
             CardsAction::DismissReply(card_id) => self.dismiss_reply_card(&card_id),
+            CardsAction::SendReply(card_id) => return self.send_card_reply(&card_id),
+            CardsAction::ContinueReplyInChat(card_id) => {
+                return self.continue_reply_in_chat(&card_id)
+            }
             CardsAction::SetBuildModel {
                 decision_id,
                 choice,
@@ -234,7 +239,8 @@ impl AppState {
             DeckCardKind::Permission
             | DeckCardKind::Approval
             | DeckCardKind::Audit
-            | DeckCardKind::Blocked => None,
+            | DeckCardKind::Blocked
+            | DeckCardKind::Reply => None,
         }
     }
 

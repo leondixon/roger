@@ -768,7 +768,11 @@ impl AppState {
                 true
             }
             ApiCommand::Chat(ChatCommand::CreateStandalone { .. }) => {
-                self.features.chats.opening_reply.take().is_some()
+                let opening = self.features.chats.opening_reply.take().is_some();
+                if opening {
+                    self.set_error_toast_no_autofix("Could not open standalone chat");
+                }
+                opening
             }
             ApiCommand::Task(TaskCommand::Merge { task_id, .. }) => {
                 let blocker = error.merge_blocker();

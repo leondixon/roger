@@ -66,6 +66,8 @@ pub enum CardsAction {
     RejectRequest(String),
     SendBackSlackPost(String),
     DismissReply(String),
+    SendReply(String),
+    ContinueReplyInChat(String),
     /// Builds an approved plan with another model. `None` keeps the thread's own.
     SetBuildModel {
         decision_id: String,

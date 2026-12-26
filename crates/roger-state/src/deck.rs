@@ -12,6 +12,7 @@ use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum DeckCardKind {
+    Reply,
     Results,
     Plan,
     Decision,
@@ -25,6 +26,7 @@ pub enum DeckCardKind {
 impl DeckCardKind {
     pub fn label(self) -> &'static str {
         match self {
+            Self::Reply => "Reply",
             Self::Results => "Results",
             Self::Plan => "Plan",
             Self::Decision => "Decision",
@@ -38,6 +40,7 @@ impl DeckCardKind {
 
     fn sort_rank(self) -> u8 {
         match self {
+            Self::Reply => 0,
             Self::Decision => 2,
             Self::Results => 3,
             Self::Plan => 3,
@@ -282,6 +285,28 @@ impl AppState {
             }
         }
 
+        for (at, reply) in (0_i64..).zip(&self.features.cards.reply_cards) {
+            let card_id = format!("reply:{}", reply.id);
+            let prompt = reply.turns.first().map_or("", |turn| &turn.prompt_text);
+            let card = DeckCard {
+                id: card_id.clone(),
+                kind: DeckCardKind::Reply,
+                task_id: String::new(),
+                ticket_number: 0,
+                decision_id: None,
+                title: prompt.to_string(),
+                subtitle: DeckCardKind::Reply.label().to_string(),
+                summary: String::new(),
+            };
+            entries.push((
+                DeckCardKind::Reply.sort_rank(),
+                at,
+                String::new(),
+                card_id,
+                card,
+            ));
+        }
+
         entries.sort_by(|a, b| {
             a.0.cmp(&b.0)
                 .then_with(|| a.1.cmp(&b.1))
@@ -384,6 +409,10 @@ impl AppState {
         let mut effect = None;
         match (card.kind, card.decision_id) {
             (DeckCardKind::Blocked, _) => self.blocked_card_task_id = None,
+            (DeckCardKind::Reply, _) => {
+                self.dismiss_reply_card(card.id.strip_prefix("reply:")?);
+                return None;
+            }
             // why: closing results drops work, so the card asks first.
             (DeckCardKind::Results, Some(decision_id)) => {
                 return self.apply_results(ResultsAction::ConfirmClose {
