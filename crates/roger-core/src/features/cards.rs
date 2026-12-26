@@ -89,6 +89,7 @@ pub enum CardsAction {
     DismissReply(String),
     SendReply(String),
     ContinueReplyInChat(String),
+    UpdatePlan(String),
     /// Builds an approved plan with another model. `None` keeps the thread's own.
     SetBuildModel {
         decision_id: String,

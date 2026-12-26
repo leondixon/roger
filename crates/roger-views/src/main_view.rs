@@ -15,9 +15,10 @@ use roger_protocol::{
     ArtifactCommand, OrchDecision, OrchTask,
 };
 use crate::features::cards::{
-    build_approval_card, build_card_strip, build_permission_card, build_reply_card,
-    build_results_card, build_review_card, card_names, has_open_reply, plan_reply_pane,
-    plan_reply_strip, unmerged_bar, CardNames, note_dock, plan_sections,
+    build_approval_card, build_blocked_card, build_card_strip, build_decision_artifact_stage,
+    build_permission_card, build_plan_artifact_stage, build_reply_card, build_results_card,
+    build_review_card, card_names, note_dock, plan_reply_pane, plan_reply_strip, unblocked_strip,
+    unmerged_bar, CardNames, plan_sections,
 };
 use roger_state::logic::threads::assignments::{assigned_issue_key, thread_ticket_id};
 use roger_state::logic::plan::plan_card::{plan_questions, PLAN_OTHER_OPTION_ID};
@@ -1301,7 +1302,7 @@ fn build_deck_card(
         .with_radius(12.0)
         .with_shadow(shadow);
 
-    match card.kind {
+    let mut shown = match card.kind {
         DeckCardKind::Results => build_results_card(ctx, base, card, active_idx, total),
         DeckCardKind::Reply => build_reply_card(ctx, base, card, active_idx, total),
         DeckCardKind::Plan => build_plan_card(ctx, base, card, active_idx, total),
@@ -1311,7 +1312,11 @@ fn build_deck_card(
         DeckCardKind::Review => build_review_card(ctx, base, card, active_idx, total),
         DeckCardKind::Audit => build_audit_card(ctx, base, card, active_idx, total),
         DeckCardKind::Blocked => build_blocked_card(ctx, base, card, active_idx, total),
+    };
+    if let Some(strip) = unblocked_strip(ctx, card) {
+        shown.children.insert(1, strip);
     }
+    shown
 }
 
 fn source_thread_chips(ctx: &RenderCtx<'_>, task: Option<&OrchTask>, prefix: &str) -> Vec<Element> {
@@ -1721,16 +1726,22 @@ fn build_plan_card(
         if let Some(strip) = plan_reply_strip(ctx, decision) {
             base = base.child(divider(tokens)).child(strip);
         }
-        if has_open_reply(ctx, decision) {
-            return plan_reply_pane(ctx, base, decision);
+        let (pane, replaced) = plan_reply_pane(ctx, base, decision);
+        if replaced {
+            return pane;
         }
+        base = pane;
     }
 
+    let artifacts = decision.and_then(|decision| {
+        build_plan_artifact_stage(ctx, decision, &card.task_id, plan_step == 0)
+    });
     let base = base
         .child(divider(tokens))
         .child(stepper)
         .child(divider(tokens))
         .child(body)
+        .children(artifacts)
         .child(divider(tokens))
         .child(note_dock)
         .child(divider(tokens));
@@ -2651,6 +2662,7 @@ fn build_decision_card(
     base.child(build_card_head(ctx, card, active_idx, total))
         .child(divider(tokens))
         .child(top_body)
+        .children(decision.and_then(|decision| build_decision_artifact_stage(ctx, decision)))
         .child(radio_list)
         .child(dec_note_dock)
         .child(divider(tokens))
@@ -3230,188 +3242,6 @@ fn build_audit_card(
         ));
     }
     card_el
-}
-
-fn build_blocked_card(
-    ctx: &RenderCtx<'_>,
-    base: Element,
-    card: &DeckCard,
-    active_idx: usize,
-    total: usize,
-) -> Element {
-    let tokens = ctx.tokens;
-    let task = ctx.state.task_by_id(&card.task_id);
-    let ticket = short_ticket_label(ctx.state, card);
-    let blocker_title = task
-        .and_then(|t| t.blocked_by.first())
-        .map(|b| b.title.as_str())
-        .unwrap_or("Another thread");
-    let block_note = task
-        .and_then(|t| t.block_note.as_deref())
-        .unwrap_or_default();
-
-    let head = Element::row(Role::Region)
-        .with_style(
-            LayoutStyle::row()
-                .w_full()
-                .padding(Edges::xy(22.0, 11.0))
-                .align(Align::Center)
-                .justify(Justify::SpaceBetween)
-                .gap(12.0)
-                .shrink(0.0),
-        )
-        .child(
-            Element::row(Role::Region)
-                .with_style(LayoutStyle::row().align(Align::Center).gap(8.0))
-                .child(
-                    hstack(5.0)
-                        .child(dot_el(tokens.text_muted, 6.0))
-                        .child(label("Blocked", 11.0, FontWeight::SemiBold, tokens.text_muted)),
-                )
-                .child(label(ticket, 11.0, FontWeight::Medium, tokens.text_muted)),
-        )
-        .child(
-            Element::row(Role::Region)
-                .with_style(LayoutStyle::row().align(Align::Center).gap(10.0))
-                .child(autonomy_toggle(
-                    "card-autonomy-toggle",
-                    ctx.state.is_autonomous(&card.task_id),
-                    UiAction::ToggleCardAutonomy(card.task_id.clone()),
-                    ctx.is_hovered("card-autonomy-toggle"),
-                    tokens,
-                ))
-                .child(Element::text(
-                    format!("{} / {}", active_idx + 1, total),
-                    TextStyle {
-                        font: FontKind::Mono,
-                        size: 11.0,
-                        weight: FontWeight::Regular,
-                        line_height: 1.3,
-                        color: tokens.text_muted,
-                        align: TextAlign::Right,
-                        wrap: false,
-                    },
-                )),
-        );
-
-    let blocker_pill = Element::row(Role::Region)
-        .with_style(
-            LayoutStyle::row()
-                .padding(Edges::xy(8.0, 4.0))
-                .gap(6.0)
-                .align(Align::Center)
-                .shrink(0.0),
-        )
-        .with_background(Color::rgba(1.0, 1.0, 1.0, 0.03))
-        .with_border(Border::new(1.0, tokens.border_subtle))
-        .with_radius(6.0)
-        .child(dot_el(tokens.warning, 6.0))
-        .child(label(blocker_title, 11.5, FontWeight::SemiBold, tokens.text_strong))
-        .child(label("Needs decision", 11.0, FontWeight::Medium, tokens.warning));
-
-    let body = Element::column(Role::Region)
-        .with_style(
-            LayoutStyle::column()
-                .w_full()
-                .padding(Edges::xy(22.0, 20.0))
-                .gap(16.0)
-                .shrink(0.0),
-        )
-        .child(
-            Element::text(
-                card.title.clone(),
-                TextStyle {
-                    font: FontKind::Sans,
-                    size: 17.0,
-                    weight: FontWeight::SemiBold,
-                    line_height: 1.3,
-                    color: tokens.text_strong,
-                    align: TextAlign::Left,
-                    wrap: true,
-                },
-            )
-            .with_role(Role::Heading),
-        )
-        .child(
-            Element::column(Role::Region)
-                .with_style(LayoutStyle::column().gap(4.0))
-                .child(label("What this thread will do", 11.0, FontWeight::Medium, tokens.text_muted))
-                .child(paragraph(
-                    clean_inline_markdown(&card.summary),
-                    13.5,
-                    tokens.text_primary,
-                    1.45,
-                )),
-        )
-        .child(
-            Element::column(Role::Region)
-                .with_style(LayoutStyle::column().gap(6.0))
-                .child(label("Waiting for", 11.0, FontWeight::Medium, tokens.text_muted))
-                .child(label(
-                    "It stays on hold until every thread here is dealt with.",
-                    11.5,
-                    FontWeight::Regular,
-                    tokens.text_muted,
-                ))
-                .child(
-                    Element::row(Role::Region)
-                        .with_style(LayoutStyle::row().align(Align::Center).gap(8.0))
-                        .child(blocker_pill)
-                        .child(label(
-                            "Must be merged, closed, cancelled or discarded.",
-                            11.0,
-                            FontWeight::Regular,
-                            tokens.text_muted,
-                        )),
-                ),
-        )
-        .child(
-            Element::column(Role::Region)
-                .with_style(LayoutStyle::column().gap(4.0))
-                .child(label("Note about waiting", 11.0, FontWeight::Medium, tokens.text_muted))
-                .child(paragraph(block_note, 13.5, tokens.text_primary, 1.45)),
-        );
-
-    let footer = Element::row(Role::Region)
-        .with_style(
-            LayoutStyle::row()
-                .w_full()
-                .padding(Edges::xy(22.0, 11.0))
-                .align(Align::Center)
-                .gap(8.0)
-                .shrink(0.0),
-        )
-        .child(spacer())
-        .child(button_with_kbd(
-            "blocked-start-anyway",
-            "Start anyway",
-            ButtonVariant::Secondary,
-            Some(IconKind::ChevronRight),
-            None,
-            None,
-            UiAction::StartBlockedThread(card.task_id.clone()),
-            ctx.is_hovered("blocked-start-anyway"),
-            ctx.is_focused("blocked-start-anyway"),
-            tokens,
-        ))
-        .child(button_with_kbd(
-            "deck-dismiss",
-            "Dismiss",
-            ButtonVariant::Ghost,
-            Some(IconKind::X),
-            None,
-            Some("⌘2"),
-            UiAction::DismissDeckCard(card.id.clone()),
-            ctx.is_hovered("deck-dismiss"),
-            ctx.is_focused("deck-dismiss"),
-            tokens,
-        ));
-
-    base.child(head)
-        .child(divider(tokens))
-        .child(body)
-        .child(divider(tokens))
-        .child(footer)
 }
 
 fn build_empty_deck_card(ctx: &RenderCtx<'_>, shadow: Shadow) -> Element {
