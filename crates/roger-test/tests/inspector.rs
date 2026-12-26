@@ -525,3 +525,20 @@ fn an_at_mention_shows_the_highlighted_issue_beside_the_list() {
     );
     shoot(&mut harness, "mention-preview");
 }
+
+#[test]
+fn a_thread_preview_waits_for_the_pointer_to_rest_and_carries_badges() {
+    let mut state = seeded();
+    state.apply_action(roger_core::DockAction::Attach("t2".into()).into());
+    let mut harness = harness(state);
+    run(
+        &mut harness,
+        r#"[
+            {"op":"hover","test_id":"context-thread:t2"},
+            {"op":"assert_absent","test_id":"context-thread:t2-preview"},
+            {"op":"wait","seconds":0.2},
+            {"op":"assert_node","test_id":"context-thread:t2-preview","label_contains":"Second thread"}
+        ]"#,
+    );
+    shoot(&mut harness, "thread-preview");
+}

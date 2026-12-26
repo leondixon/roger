@@ -26,6 +26,7 @@ use serde::{Deserialize, Serialize};
 
 /// Time the pointer must rest on an element before its tooltip shows.
 pub(crate) const TOOLTIP_DELAY: f64 = 0.5;
+pub(crate) const PREVIEW_DELAY: f64 = 0.13;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Popovers {

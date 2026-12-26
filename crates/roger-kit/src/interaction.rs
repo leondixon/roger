@@ -16,7 +16,7 @@ use crate::dnd::{DragState, Dragging, DRAG_THRESHOLD};
 use crate::editor::{command_for_key, EditCommand, EditorState, Editors, Geometry};
 use crate::focus;
 use crate::motion::Motions;
-use crate::popover::{Popovers, TOOLTIP_DELAY};
+use crate::popover::{Popovers, PREVIEW_DELAY, TOOLTIP_DELAY};
 use crate::scroll::Scrolls;
 use crate::selection::{on_link, press_target, PageSelection, Selected};
 use roger_core::{
@@ -267,10 +267,20 @@ impl Interaction {
         Some(origin + phase * BLINK_SECS)
     }
 
-    /// When a tooltip is due, which needs a layout.
+    /// When a tooltip or hover preview is due, which needs a layout.
     pub fn next_tooltip(&self, frame: &FrameOutput) -> Option<f64> {
-        self.pending_tooltip(frame)
-            .map(|_| self.hovered_at + TOOLTIP_DELAY)
+        let preview = self.hovered_at + PREVIEW_DELAY;
+        let hovering = self.focus.hovered_test_id.is_some() && self.now < preview;
+        let tooltip = self
+            .pending_tooltip(frame)
+            .map(|_| self.hovered_at + TOOLTIP_DELAY);
+        hovering.then_some(preview).or(tooltip)
+    }
+
+    /// True once the pointer has rested on the element long enough to open its preview.
+    pub fn previews(&self, test_id: &str) -> bool {
+        self.focus.hovered_test_id.as_deref() == Some(test_id)
+            && self.now >= self.hovered_at + PREVIEW_DELAY
     }
 
     fn blink_origin(&self, frame: &FrameOutput) -> Option<f64> {

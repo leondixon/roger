@@ -883,6 +883,10 @@ fn tooltip_waits_then_hides_on_move_and_never_takes_the_pointer() {
     let p = d.bounds("row").center();
     d.send(InputEvent::PointerMove(p));
     assert!(!d.shows("tooltip"));
+    assert!(!d.ui.previews("row"));
+    let wake = d.ui.next_tooltip(&d.frame).unwrap();
+    d.wait(wake - d.now + 0.001);
+    assert!(d.ui.previews("row") && !d.shows("tooltip"));
     let wake = d.ui.next_tooltip(&d.frame).unwrap();
     d.wait(wake - d.now + 0.001);
     assert!(d.shows("tooltip"));
