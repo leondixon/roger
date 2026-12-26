@@ -108,7 +108,10 @@ pub(super) enum NativeAppEvent {
     UpdateChecked(AppUpdateStatus),
     UpdateDialogAnswered(NativeAction),
     Step(Result<Option<TestStep>>),
-    ImageFetched(Vec<u8>),
+    ImageFetched {
+        session: SessionId,
+        bytes: Vec<u8>,
+    },
     FileFetched {
         session: SessionId,
         filename: String,
@@ -326,7 +329,10 @@ impl NativeApp {
             .map(|dir| WindowState::load(dir, &displays(event_loop)));
         if let Some(headless) = &self.native.headless {
             match Offscreen::new(headless) {
-                Ok(offscreen) => {
+                Ok(mut offscreen) => {
+                    let images = offscreen.renderer.images_mut();
+                    let client = session.live_client.as_ref();
+                    super::images::connect(images, client, &session.failed_images);
                     session.offscreen = Some(offscreen);
                     session.input.use_own_clipboard();
                 }
@@ -677,7 +683,10 @@ impl NativeApp {
         let on_close = self.signal(|| NativeAppEvent::ContextMenuClosed);
         let session = self.session(id)?;
         let at = session.input.pointer();
-        let target = context_target(session.last_frame.hit_test(at), session.edit_state());
+        let mut target = context_target(session.last_frame.hit_test(at), session.edit_state());
+        if !target.is_editable {
+            target.has_selection |= session.input.ui.selection().is_some();
+        }
         let items = context_menu(&target);
         let Some(window) = session.window().filter(|_| !items.is_empty()) else {
             return Ok(());
@@ -780,7 +789,11 @@ impl NativeApp {
                 self.perform_action(event_loop, id, action)?;
             }
             NativeAppEvent::Step(step) => self.step_received(event_loop, step),
-            NativeAppEvent::ImageFetched(bytes) => write_image(&bytes)?,
+            NativeAppEvent::ImageFetched { session, bytes } => {
+                write_image(&bytes)?;
+                let copied = NativeEvent::Info("Image copied to clipboard".to_string());
+                self.session(session)?.tell(copied);
+            }
             NativeAppEvent::FileFetched {
                 session,
                 filename,
@@ -855,6 +868,11 @@ impl ApplicationHandler<AppUserEvent> for NativeApp {
             AppUserEvent::Wake => {
                 for session in self.sessions.values_mut() {
                     session.user_event(event_loop, AppUserEvent::Wake);
+                }
+            }
+            AppUserEvent::ImageReady => {
+                for session in self.sessions.values_mut() {
+                    session.user_event(event_loop, AppUserEvent::ImageReady);
                 }
             }
             AppUserEvent::Native(event) => self.native_event(event_loop, event),

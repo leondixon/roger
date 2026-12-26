@@ -333,6 +333,11 @@ impl RogerAppHandler {
             ViewMode::QuickEntry => Color::TRANSPARENT,
             ViewMode::Main => tokens.bg_sidebar,
         };
+        offscreen.renderer.load_images(
+            &self.last_frame.paint_list,
+            &self.fonts,
+            self.last_viewport,
+        )?;
         let png = offscreen.renderer.render_png_bytes(
             &self.last_frame.paint_list,
             &self.fonts,

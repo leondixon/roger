@@ -16,6 +16,7 @@ serde_json.workspace = true
 anyhow.workspace = true
 
 [dev-dependencies]
+roger-protocol.workspace = true
 roger-kit.workspace = true
 roger-layout.workspace = true
 roger-views.workspace = true

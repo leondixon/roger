@@ -1,5 +1,6 @@
 //! What each `UiAction` does.
 
+use crate::features::shell::LIGHTBOX_IMAGE;
 use crate::logic::plan::plan_card::PlanAction;
 use crate::side_chat::next_standalone_chat_after_discard;
 use crate::{default_impact_zoom_pct, AppState, BackendEffect};
@@ -41,6 +42,9 @@ impl AppState {
                 None
             }
             UiAction::TypeText(text) => {
+                if let Some(effect) = self.review_key(&text) {
+                    return effect;
+                }
                 match self.active_input {
                     TextInputTarget::Launcher => self.composer_text.push_str(&text),
                     TextInputTarget::CardNote => {
@@ -323,17 +327,26 @@ impl AppState {
                 self.linear_pane_open = false;
                 self.inspector_switcher_open = false;
                 self.active_input = TextInputTarget::Launcher;
+                if !self.settings_open {
+                    self.reset_settings_draft();
+                }
                 self.settings_open = true;
                 self.settings_section = section;
+                self.load_settings_section(section);
                 None
             }
             UiAction::CloseSettings => {
+                self.save_cli_paths_before_closing();
+                self.reset_settings_draft();
                 self.settings_open = false;
                 self.active_input = TextInputTarget::Launcher;
                 None
             }
             UiAction::SelectSettingsSection(section) => {
                 self.settings_section = section;
+                self.settings_search_text.clear();
+                self.features.settings.draft.recording = None;
+                self.load_settings_section(section);
                 None
             }
             UiAction::ToggleSettingBool(key) => {
@@ -460,6 +473,7 @@ impl AppState {
             }
             UiAction::StopActiveThread(task_id) => self.stop_thread(task_id),
             UiAction::OpenSetup(step) => {
+                self.save_cli_paths_before_closing();
                 self.settings_open = false;
                 self.perf_popover_open = false;
                 self.repos_popover_open = false;
@@ -469,6 +483,7 @@ impl AppState {
                 self.inspector_switcher_open = false;
                 self.setup_open = true;
                 self.setup_step = step;
+                self.open_setup_draft();
                 None
             }
             UiAction::CloseSetup => {
@@ -540,6 +555,7 @@ impl AppState {
                 self.inspector_task_id = Some(task_id.clone());
                 self.inspector_tab = effective_tab;
                 self.inspector_dialogue_expanded = false;
+                self.want_guide();
                 self.reload_task(&task_id);
                 None
             }
@@ -570,6 +586,7 @@ impl AppState {
                 self.action_in_repo_menu_open = false;
                 self.active_input = TextInputTarget::Launcher;
                 if let Some(task_id) = self.inspector_task_id.clone() {
+                    self.want_guide();
                     self.load_inspector_tab(task_id);
                 }
                 None
@@ -931,9 +948,19 @@ impl AppState {
                 self.drop_files(&target, paths);
                 None
             }
-            // why: the toolkit runs these itself, and no part of the app moves things by dragging.
+            UiAction::Drag(event) if event.id == LIGHTBOX_IMAGE => {
+                self.features.shell.lightbox.as_mut()?.drag(&event);
+                None
+            }
+            // why: the toolkit runs these itself, and nothing else here moves things by dragging.
             UiAction::Ui(_) | UiAction::Drag(_) | UiAction::Drop { .. } => None,
             UiAction::Native(action) => Some(BackendEffect::Native(action)),
+            UiAction::KeyCaptured { key, modifiers, .. } => {
+                self.apply_feature(FeatureAction::Settings(SettingsAction::KeyPressed {
+                    key,
+                    modifiers,
+                }))
+            }
             UiAction::Custom(message) => {
                 self.set_info_toast(message);
                 None

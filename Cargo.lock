@@ -3710,6 +3710,7 @@ name = "roger-app"
 version = "0.1.0-alpha.1"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
  "clap",
  "libc",
  "libloading",
@@ -3858,6 +3859,8 @@ dependencies = [
  "reqwest 0.12.28",
  "ring",
  "roger-core",
+ "roger-kit",
+ "roger-layout",
  "roger-protocol",
  "rusty-leveldb",
  "serde",
@@ -3879,6 +3882,7 @@ dependencies = [
  "roger-gpu",
  "roger-kit",
  "roger-layout",
+ "roger-protocol",
  "roger-state",
  "roger-text",
  "roger-tokens",

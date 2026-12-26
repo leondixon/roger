@@ -344,7 +344,7 @@ fn every_way_the_list_can_be_missing_is_said() {
         LinearCommand::Assigned {
             assignee: LinearIssueScope::Me,
         },
-        LinearReply::Assigned(Box::new(LinearAssignedIssues::default())),
+        LinearReply::Assigned(Box::default()),
     );
     run(
         &mut app,
@@ -485,7 +485,7 @@ fn escape_closes_the_wave_and_its_failures_are_shown() {
     answer(
         &mut app,
         waves(),
-        LinearReply::TicketWaves(Box::new(TicketWaveResponse::default())),
+        LinearReply::TicketWaves(Box::default()),
     );
     run(
         &mut app,

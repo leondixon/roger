@@ -3,7 +3,7 @@ use crate::{
     completions, discard_bar, drag_preview, guard_close, menu, modal, popover, scroll_area,
     stick_to_end, text_field, tooltip_layer, virtual_list, FieldProps, MenuItem,
 };
-use roger_core::{ApproxTextMeasurer, Color, Rect, Size, UiCommand, WebContent};
+use roger_core::{ApproxTextMeasurer, Color, Rect, Secrecy, Size, UiCommand, WebContent};
 use roger_layout::{compute_frame, Element, LayoutStyle, Placement};
 use std::convert::Infallible;
 
@@ -1321,6 +1321,85 @@ fn windows_do_not_share_focus_text_or_layers() {
     assert!(a.shows("menu"));
     a.send(InputEvent::WindowFocus(false));
     assert!(!a.ui.window_active() && b.ui.window_active());
+}
+
+fn secret_view(app: &App, ui: &Interaction, tokens: &ResolvedTokens) -> Element {
+    let secret = |id, secrecy, value| {
+        text_field(
+            ui,
+            id,
+            FieldProps {
+                value: Some(value),
+                secrecy,
+                ..FieldProps::default()
+            },
+            tokens,
+        )
+        .with_style(LayoutStyle::default())
+    };
+    root()
+        .child(secret("note", Secrecy::Masked, &app.note))
+        .child(secret("text", Secrecy::Private, &app.text))
+}
+
+fn secrets() -> App {
+    App {
+        note: "xoxp-secret".into(),
+        text: "KEY=secret".into(),
+        ..App::default()
+    }
+}
+
+#[test]
+fn secret_text_stays_out_of_the_accessibility_tree_and_the_clipboard() {
+    let mut d = Driver::new(secrets(), secret_view);
+    let exposed: Vec<_> = d.frame.interaction.editors.iter().map(|e| &e.display_text).collect();
+    let exposed = format!("{:?}{exposed:?}", d.frame.ui_tree);
+    assert!(!exposed.contains("secret"), "{exposed}");
+    let painted = format!("{:?}", d.frame.paint_list);
+    assert!(!painted.contains("xoxp"), "a masked field draws dots");
+    assert!(painted.contains("KEY=secret"), "a private field is drawn");
+
+    d.click("note");
+    d.cmd('a');
+    d.cmd('c');
+    d.cmd('x');
+    assert_eq!(d.clipboard.text, None);
+    assert_eq!(d.ui.editors.text("note"), "xoxp-secret");
+}
+
+fn recorder_view(_: &App, _: &Interaction, _: &ResolvedTokens) -> Element {
+    root().child(btn("record").capture_keys()).child(btn("next"))
+}
+
+#[test]
+fn a_recorder_takes_every_key_but_tab() {
+    let mut d = Driver::new(App::default(), recorder_view);
+    d.key(KeyCode::Tab);
+    assert_eq!(d.focused(), Some("record"));
+    for key in [KeyCode::Escape, KeyCode::Enter, KeyCode::Char('k')] {
+        assert!(d.key(key));
+    }
+    let captured: Vec<_> = d
+        .app
+        .log
+        .iter()
+        .filter_map(|action| match action {
+            UiAction::KeyCaptured { id, key, .. } => Some((id.as_str(), *key)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        captured,
+        [
+            ("record", KeyCode::Escape),
+            ("record", KeyCode::Enter),
+            ("record", KeyCode::Char('k'))
+        ]
+    );
+    assert_eq!(d.fired("record"), 0);
+    d.key(KeyCode::Tab);
+    assert_eq!(d.focused(), Some("next"));
 }
 
 #[test]

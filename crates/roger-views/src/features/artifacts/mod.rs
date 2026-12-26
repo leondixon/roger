@@ -1,0 +1,413 @@
+pub mod design;
+pub mod document;
+pub mod media;
+pub mod script;
+
+use crate::features::widgets::{empty_state, icon_button, loading, small_button, text_line};
+use crate::main_view::RenderCtx;
+use roger_core::{
+    ArtifactsAction, Border, CursorKind, DocumentsAction, Edges, FontWeight, IconKind,
+    InspectorAction, MdEvent, Role,
+};
+use roger_kit::{badge, label, rich::MarkdownView, virtual_list, ButtonVariant, Tone};
+use roger_layout::{Align, Element, LayoutStyle};
+use roger_protocol::{ArtifactCommand, OrchArtifact, OrchTask};
+use roger_state::logic::threads::age::{format_full_timestamp, format_relative_time};
+use roger_state::logic::threads::artifacts::{group_artifact_versions, ArtifactVersionGroup};
+use roger_state::logic::threads::design_canvas::{artifact_kind_label, is_design_kind};
+use roger_state::logic::threads::shell_script::is_shell_script_artifact;
+use roger_state::logic::threads::video::is_video_artifact;
+
+const RAIL_WIDTH: f32 = 236.0;
+const RAIL_LIST: &str = "artifact-rail-list";
+
+pub fn header_actions(ctx: &RenderCtx<'_>, task: &OrchTask) -> Vec<Element> {
+    let Some(artifact) = ctx.state.effective_artifact(&task.id) else {
+        return Vec::new();
+    };
+    let tokens = ctx.tokens;
+    let mut actions = Vec::new();
+    if let Some(path) = artifact.path.as_deref().filter(|_| artifact.kind != "url") {
+        let name = path.rsplit('/').next().unwrap_or(path).to_string();
+        actions.push(
+            text_line(name, tokens.size_xs, tokens.text_muted)
+                .with_test_id("artifact-path")
+                .with_tooltip(path.to_string()),
+        );
+    }
+    actions.extend(script::header_actions(ctx, task, artifact));
+    actions.extend(document::header_actions(ctx, task, artifact));
+    actions
+}
+
+pub fn rail_toggle(ctx: &RenderCtx<'_>, task: &OrchTask) -> Option<Element> {
+    let artifacts = ctx.state.artifacts_for_task(&task.id);
+    if artifacts.is_empty() {
+        return None;
+    }
+    let count = group_artifact_versions(artifacts).len();
+    let open = ctx.state.features.artifacts.rail;
+    Some(
+        small_button(
+            ctx,
+            "inspector-all-artifacts",
+            format!("All artifacts ({count})"),
+            if open {
+                ButtonVariant::Secondary
+            } else {
+                ButtonVariant::Ghost
+            },
+            Some(IconKind::Layers),
+            ArtifactsAction::SetRail(!open).into(),
+        )
+        .with_checked(Some(open))
+        .with_tooltip(if open {
+            "Hide all artifacts list"
+        } else {
+            "Browse all artifacts produced by this thread"
+        }),
+    )
+}
+
+pub fn rail(ctx: &RenderCtx<'_>, task: &OrchTask) -> Option<Element> {
+    if !ctx.state.features.artifacts.rail {
+        return None;
+    }
+    let groups = group_artifact_versions(ctx.state.artifacts_for_task(&task.id));
+    if groups.is_empty() {
+        return None;
+    }
+    let tokens = ctx.tokens;
+    let selected = ctx
+        .state
+        .effective_artifact(&task.id)
+        .map(|artifact| artifact.id.as_str());
+    let head = Element::row(Role::Region)
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .h(36.0)
+                .shrink(0.0)
+                .px(10.0)
+                .gap(8.0)
+                .align(Align::Center),
+        )
+        .child(label(
+            "All artifacts",
+            tokens.size_sm,
+            FontWeight::SemiBold,
+            tokens.text_strong,
+        ))
+        .child(badge(groups.len().to_string(), Tone::Neutral, tokens))
+        .child(roger_kit::spacer())
+        .child(icon_button(
+            ctx,
+            "artifact-rail-close",
+            "Collapse all artifacts list",
+            IconKind::ChevronLeft,
+            ArtifactsAction::SetRail(false).into(),
+        ));
+    let mut list = virtual_list(
+        ctx.ui,
+        RAIL_LIST,
+        groups.len(),
+        56.0,
+        tokens,
+        |index| rail_item(ctx, &groups[index], index, selected),
+    );
+    list.style.flex_grow = 1.0;
+    list.style.padding = Edges::all(6.0);
+    Some(
+        Element::column(Role::Region)
+            .with_test_id("artifact-rail")
+            .with_label("All thread artifacts")
+            .with_style(
+                LayoutStyle::column()
+                    .w(RAIL_WIDTH)
+                    .h_full()
+                    .shrink(0.0)
+                    .clip(),
+            )
+            .with_background(tokens.bg_surface)
+            .child(head)
+            .child(
+                list.with_label("Artifacts produced by this thread")
+                    .arrow_navigation(false),
+            ),
+    )
+}
+
+fn rail_item(
+    ctx: &RenderCtx<'_>,
+    group: &ArtifactVersionGroup<'_>,
+    index: usize,
+    selected: Option<&str>,
+) -> Element {
+    let tokens = ctx.tokens;
+    let artifact = group.latest;
+    let active = group
+        .versions
+        .iter()
+        .any(|version| Some(version.id.as_str()) == selected);
+    let id = format!("artifact-rail-{}", artifact.id);
+    let mut meta = Element::row(Role::Region)
+        .with_style(LayoutStyle::row().w_full().gap(5.0).align(Align::Center))
+        .child(badge(
+            artifact_kind_label(&artifact.kind),
+            Tone::Neutral,
+            tokens,
+        ));
+    if index == 0 {
+        meta = meta.child(badge("Latest", Tone::Muted, tokens));
+    }
+    if group.versions.len() > 1 {
+        meta = meta.child(badge(
+            format!("{} versions", group.versions.len()),
+            Tone::Muted,
+            tokens,
+        ));
+    }
+    if artifact.decision_id.is_some() {
+        meta = meta.child(badge("Decision", Tone::Warning, tokens));
+    }
+    let age = format_relative_time(
+        &artifact.created_at,
+        ctx.state.now_ms,
+        ctx.state.utc_offset_minutes,
+    );
+    if !age.is_empty() {
+        meta = meta.child(roger_kit::spacer()).child(
+            text_line(age, tokens.size_xs, tokens.text_muted).with_tooltip(format_full_timestamp(
+                &artifact.created_at,
+                ctx.state.utc_offset_minutes,
+            )),
+        );
+    }
+    let background = if active {
+        tokens.accent_soft
+    } else if ctx.is_hovered(&id) {
+        tokens.bg_surface_hover
+    } else {
+        tokens.bg_surface
+    };
+    let border = if active {
+        tokens.accent_border
+    } else if ctx.is_focused(&id) {
+        tokens.focus_ring
+    } else {
+        tokens.border_subtle
+    };
+    let tooltip = match &artifact.path {
+        Some(path) => format!("{} — {path}", artifact.title),
+        None => artifact.title.clone(),
+    };
+    Element::column(Role::ListItem)
+        .with_test_id(id)
+        .with_label(artifact.title.clone())
+        .with_tooltip(tooltip)
+        .with_style(
+            LayoutStyle::column()
+                .w_full()
+                .shrink(0.0)
+                .p(8.0)
+                .gap(5.0)
+                .clip(),
+        )
+        .with_background(background)
+        .with_border(Border::new(1.0, border))
+        .with_radius(tokens.radius_md)
+        .with_selected(active)
+        .with_focusable(true)
+        .with_cursor(CursorKind::Pointer)
+        .with_action(InspectorAction::ShowArtifact(artifact.id.clone()).into())
+        .child(label(
+            &artifact.title,
+            tokens.size_sm,
+            FontWeight::Medium,
+            tokens.text_strong,
+        ))
+        .child(meta)
+}
+
+pub fn build(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
+    let body = Element::column(Role::TabPanel)
+        .with_test_id("inspector-artifact-body")
+        .with_style(
+            LayoutStyle::column()
+                .grow(1.0)
+                .w_full()
+                .min_h(0.0)
+                .clip(),
+        );
+    let Some(artifact) = ctx.state.effective_artifact(&task.id) else {
+        return body.with_label("Artifacts").child(empty_state(
+            ctx,
+            "artifact-none",
+            "Select an artifact or view tab above.",
+            "",
+            Vec::new(),
+        ));
+    };
+    let content = Element::column(Role::Region)
+        .with_style(
+            LayoutStyle::column()
+                .grow(1.0)
+                .shrink(1.0)
+                .h_full()
+                .min_w(0.0)
+                .min_h(0.0)
+                .clip(),
+        )
+        .children(version_tabs(ctx, task, artifact))
+        .child(by_kind(ctx, task, artifact));
+    let row = Element::row(Role::Region)
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .align(Align::Stretch),
+        )
+        .child(content)
+        .children(document::side_panel(ctx, task, artifact));
+    body.with_label(artifact.title.clone()).child(row)
+}
+
+fn by_kind(ctx: &RenderCtx<'_>, task: &OrchTask, artifact: &OrchArtifact) -> Element {
+    if is_video_artifact(artifact) {
+        media::video(ctx, artifact)
+    } else if artifact.kind == "image" {
+        media::image(ctx, artifact)
+    } else if artifact.kind == "url" {
+        media::link(ctx, task, artifact)
+    } else if is_design_kind(&artifact.kind) {
+        design::build(ctx, task, artifact)
+    } else if is_shell_script_artifact(artifact, ctx.state.artifact_text(&artifact.id)) {
+        script::build(ctx, task, artifact)
+    } else {
+        document::build(ctx, task, artifact)
+    }
+}
+
+fn version_tabs(
+    ctx: &RenderCtx<'_>,
+    task: &OrchTask,
+    artifact: &OrchArtifact,
+) -> Option<Element> {
+    let groups = group_artifact_versions(ctx.state.artifacts_for_task(&task.id));
+    let group = groups
+        .iter()
+        .find(|group| group.versions.iter().any(|v| v.id == artifact.id))?;
+    if group.versions.len() < 2 {
+        return None;
+    }
+    let mut row = Element::row(Role::TabList)
+        .with_test_id("artifact-version-tabs")
+        .with_label("Artifact versions")
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .h(32.0)
+                .shrink(0.0)
+                .px(12.0)
+                .gap(4.0)
+                .align(Align::Center)
+                .clip(),
+        )
+        .arrow_navigation(true);
+    for (index, version) in group.versions.iter().enumerate() {
+        let selected = version.id == artifact.id;
+        row = row.child(
+            small_button(
+                ctx,
+                &format!("artifact-version-{}", version.id),
+                format!("v{}", index + 1),
+                if selected {
+                    ButtonVariant::Secondary
+                } else {
+                    ButtonVariant::Ghost
+                },
+                None,
+                InspectorAction::ShowArtifact(version.id.clone()).into(),
+            )
+            .with_role(Role::Tab)
+            .with_selected(selected)
+            .with_tooltip(format_full_timestamp(
+                &version.created_at,
+                ctx.state.utc_offset_minutes,
+            )),
+        );
+    }
+    Some(row)
+}
+
+pub fn text<'a>(ctx: &RenderCtx<'a>, artifact: &'a OrchArtifact) -> Result<&'a str, Box<Element>> {
+    if let Some(text) = ctx.state.artifact_text(&artifact.id) {
+        return Ok(text);
+    }
+    let command = ArtifactCommand::Content {
+        artifact_id: artifact.id.clone(),
+    };
+    Err(Box::new(
+        if ctx.state.features.artifacts.contents.contains_key(&artifact.id) {
+            empty_state(
+                ctx,
+                "artifact-no-preview",
+                "This file cannot be previewed inline.",
+                "",
+                Vec::new(),
+            )
+        } else if artifact.path.is_none() {
+            empty_state(
+                ctx,
+                "artifact-no-content",
+                "This artifact has no inline content or file path.",
+                "",
+                Vec::new(),
+            )
+        } else if let Some(error) = ctx.state.load_error(command) {
+            empty_state(
+                ctx,
+                "artifact-error",
+                "Couldn't load the artifact",
+                error,
+                vec![small_button(
+                    ctx,
+                    "artifact-retry",
+                    "Retry",
+                    ButtonVariant::Secondary,
+                    None,
+                    ArtifactsAction::Open(artifact.id.clone()).into(),
+                )],
+            )
+        } else {
+            loading(ctx, "artifact-loading", "Loading artifact")
+        },
+    ))
+}
+
+pub fn markdown(
+    ctx: &RenderCtx<'_>,
+    task: &OrchTask,
+    key: String,
+    source: &str,
+) -> Element {
+    let view = ctx.state.features.documents.view(&key);
+    let events = |event: MdEvent| {
+        Some(
+            DocumentsAction::Event {
+                document: key.clone(),
+                task_id: Some(task.id.clone()),
+                event,
+            }
+            .into(),
+        )
+    };
+    let markdown = MarkdownView {
+        events: Some(&events),
+        state: Some(&view),
+        size: ctx.tokens.size_md,
+        ..MarkdownView::new(&key)
+    };
+    markdown.view(source, ctx.tokens)
+}

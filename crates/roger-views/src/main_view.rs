@@ -3,18 +3,20 @@ use roger_core::{
     CardsAction, Color, CursorKind, DevBackendUpdateDisplay, Edges, FontKind, FontWeight, IconKind,
     InspectorTab, OrbitBotInput, OrbitPose, OrbitSceneParams, OrbitSign,
     PixelSpriteKind, Rect, ResolvedTokens, Role, SettingsSection, SetupStep, Shadow, Size,
-    TextAlign, TextInputTarget, TextStyle, ThemeMode, ThreadsDockView, ToastVariant, UiAction,
+    TextAlign, TextInputTarget, TextStyle, ThemeMode, ThreadsDockView, UiAction,
 };
 use roger_kit::{
-    autonomy_toggle, button_with_kbd, divider, flat_radio_option, hstack,
-    kbd_chip, label, paragraph, rich::MarkdownView, scroll_area, send_button, spacer, tooltip_layer,
-    ButtonVariant, Interaction,
+    autonomy_toggle, button_with_kbd, divider, flat_radio_option, hstack, kbd_chip, label,
+    paragraph, rich::MarkdownView, scroll_area, send_button, spacer, tooltip_layer, ButtonVariant,
+    Interaction,
 };
-use roger_layout::{AbsoluteInset, Align, Dim, Element, Justify, LayerSpec, LayoutStyle};
+use roger_layout::{AbsoluteInset, Align, Dim, Element, Justify, LayoutStyle};
 use roger_protocol::{
-    OrchDecision, OrchTask,
+    ArtifactCommand, OrchDecision, OrchTask,
 };
-use crate::features::cards::{build_approval_card, build_permission_card};
+use crate::features::cards::{
+    build_approval_card, build_permission_card, has_open_reply, plan_reply_pane, plan_reply_strip,
+};
 use roger_state::logic::threads::assignments::{assigned_issue_key, thread_ticket_id};
 use roger_state::logic::plan::plan_card::{plan_questions, PLAN_OTHER_OPTION_ID};
 use roger_state::{AppState, ConnectionStatus, DeckCard, DeckCardKind, PlanStage};
@@ -49,44 +51,19 @@ pub fn build_main_view(ctx: &RenderCtx<'_>) -> Element {
         .with_style(LayoutStyle::column().w_full().h_full().clip())
         .with_background(tokens.bg_sidebar)
         .child(build_titlebar(ctx))
+        .children(crate::features::shell::connection_banners(ctx))
         .child(build_workspace_frame(ctx));
 
     if ctx.state.inspector_task_id.is_some() {
-        root = root.child(crate::inspector_view::build_inspector_view(
-            ctx.state,
-            tokens,
-            ctx.hovered_test_id,
-            ctx.focused_test_id,
-        ));
+        root = root.child(crate::features::inspector::build(ctx));
     }
 
-    if ctx.state.setup_open {
-        root = root.child(crate::setup_modal::build_setup_modal(
-            ctx.state,
-            tokens,
-            ctx.hovered_test_id,
-            ctx.focused_test_id,
-        ));
-    }
+    root = root.children(crate::features::setup::build_setup_modal(ctx));
+    root = root.children(crate::features::settings::build_settings_modal(ctx));
+    root = root.children(crate::features::shell::project_modal(ctx));
+    root = root.children(crate::features::shell::lightbox(ctx));
 
-    root = root.children(crate::settings_modal::build_settings_modal(ctx));
-
-    if let Some(toast) = ctx.state.status_toast.as_deref().filter(|s| !s.is_empty()) {
-        let toast_layer = Element::row(Role::Region)
-            .with_style(
-                LayoutStyle::row()
-                    .padding(Edges::new(52.0, 0.0, 0.0, 0.0))
-                    .align(Align::Start)
-                    .justify(Justify::Center),
-            )
-            .with_layer(LayerSpec::overlay())
-            .child(build_status_toast(
-                toast,
-                ctx.state.status_toast_variant,
-                tokens,
-            ));
-        root = root.child(toast_layer);
-    }
+    root = root.children(crate::features::shell::toast_stack(ctx));
 
     root.children(tooltip_layer(ctx.ui, tokens))
 }
@@ -271,6 +248,9 @@ fn build_workspace_frame(ctx: &RenderCtx<'_>) -> Element {
         .child(bottom_glow);
 
     match ctx.state.canvas_mode {
+        _ if ctx.state.first_load().is_some() => {
+            frame = frame.children(crate::features::shell::first_load(ctx));
+        }
         CanvasMode::Orbit25 => {
             let is_quiet_light = ctx.state.canvas_style == CanvasStyle::Orbit25Light;
             let orbit_dark = tokens.theme == ThemeMode::Dark && !is_quiet_light;
@@ -278,7 +258,7 @@ fn build_workspace_frame(ctx: &RenderCtx<'_>) -> Element {
                 0.0,
                 0.0,
                 (ctx.viewport.width - 12.0).max(320.0),
-                (ctx.viewport.height - 50.0).max(240.0),
+                (ctx.viewport.height - 50.0 - crate::features::shell::banners_height(ctx)).max(240.0),
             );
             let (orbit_params, bot_meta, planet_counts) =
                 build_orbit_scene_data(ctx, false, is_quiet_light);
@@ -406,8 +386,7 @@ fn build_orbit_toolbar(ctx: &RenderCtx<'_>) -> Element {
     let tokens = ctx.tokens;
     let active_workers = ctx.state.active_worker_count();
     let is_quiet_light = is_quiet_light_orbit(ctx);
-    let repos_label = match ctx.state.projects.len() {
-        0 => "No repos".to_string(),
+    let repos_label = match ctx.state.repo_indexes.len() {
         1 => "Indexed · 1 repo".to_string(),
         count => format!("Indexed · {count} repos"),
     };
@@ -1251,7 +1230,8 @@ fn build_deck_nav(ctx: &RenderCtx<'_>, cards: &[DeckCard], active_idx: usize) ->
     };
 
     let mut pills = Element::row(Role::TabList)
-        .with_label("Deck cards")
+        .with_label("Pending cards")
+        .arrow_navigation(true)
         .with_style(
             LayoutStyle::row()
                 .grow(1.0)
@@ -1264,15 +1244,28 @@ fn build_deck_nav(ctx: &RenderCtx<'_>, cards: &[DeckCard], active_idx: usize) ->
     for (idx, card) in cards.iter().enumerate() {
         let test_id = format!("deck-tab-{idx}");
         let ticket = short_ticket_label(ctx.state, card);
-        pills = pills.child(build_deck_tab_pill(
-            &test_id,
-            ticket,
-            card_dot_color(card.kind, tokens),
-            idx == active_idx,
-            UiAction::SelectDeckIndex(idx),
-            ctx.is_hovered(&test_id),
-            tokens,
-        ));
+        let kind = card.kind.label();
+        let (name, tooltip) = if ctx.state.task_by_id(&card.task_id).is_some() {
+            (
+                format!("Open {ticket} — {kind}"),
+                format!("{}\n{ticket} — {kind}", card.title),
+            )
+        } else {
+            (format!("Open {kind}: {}", card.title), card.title.clone())
+        };
+        pills = pills.child(
+            build_deck_tab_pill(
+                &test_id,
+                ticket,
+                card_dot_color(card.kind, tokens),
+                idx == active_idx,
+                UiAction::SelectDeckIndex(idx),
+                ctx.is_hovered(&test_id),
+                tokens,
+            )
+            .with_label(name)
+            .with_tooltip(tooltip),
+        );
     }
 
     let mut header = Element::row(Role::Region)
@@ -1327,7 +1320,7 @@ fn build_deck_nav(ctx: &RenderCtx<'_>, cards: &[DeckCard], active_idx: usize) ->
             ))
             .child(deck_arrow_button(
                 "deck-put-away",
-                "Put away cards",
+                "Put cards away",
                 IconKind::X,
                 UiAction::SetCanvasMode(CanvasMode::Orbit25),
                 ctx,
@@ -1767,7 +1760,7 @@ fn build_plan_card(
             tokens,
         ));
 
-    let artifact_count = ctx.state.artifacts_for_task(&card.task_id).len().max(1);
+    let artifact_count = ctx.state.artifacts_for_task(&card.task_id).len();
     let next_label = if plan_step + 1 == approve_step {
         "Review & Approve"
     } else if plan_step == 0 {
@@ -1837,8 +1830,8 @@ fn build_plan_card(
             tokens,
         ));
     }
-    footer = footer
-        .child(button_with_kbd(
+    if artifact_count > 0 {
+        footer = footer.child(button_with_kbd(
             "plan-artifacts",
             format!("Artifacts ({artifact_count})"),
             ButtonVariant::Ghost,
@@ -1852,12 +1845,23 @@ fn build_plan_card(
             ctx.is_hovered("plan-artifacts"),
             ctx.is_focused("plan-artifacts"),
             tokens,
-        ))
+        ));
+    }
+    footer = footer
         .child(spacer())
         .child(primary_cta);
 
-    base.child(build_card_head(ctx, card, active_idx, total))
-        .child(divider(tokens))
+    let mut base = base.child(build_card_head(ctx, card, active_idx, total));
+    if let Some(decision) = decision {
+        if let Some(strip) = plan_reply_strip(ctx, decision) {
+            base = base.child(divider(tokens)).child(strip);
+        }
+        if has_open_reply(ctx, decision) {
+            return plan_reply_pane(ctx, base, decision);
+        }
+    }
+
+    base.child(divider(tokens))
         .child(stepper)
         .child(divider(tokens))
         .child(body)
@@ -2047,23 +2051,12 @@ fn build_plan_step_doc(ctx: &RenderCtx<'_>, card: &DeckCard) -> Element {
         .child(ticket_top)
         .child(ticket_desc);
 
-    let spec_content = card
-        .decision_id
-        .as_deref()
-        .and_then(|dec_id| {
-            ctx.state
-                .artifacts_for_decision(dec_id)
-                .into_iter()
-                .find(|a| a.kind == "spec" && a.content.is_some())
-                .and_then(|a| a.content.as_deref())
-        })
-        .or_else(|| {
-            ctx.state
-                .artifacts_for_task(&card.task_id)
-                .into_iter()
-                .find(|a| a.kind == "spec" && a.content.is_some())
-                .and_then(|a| a.content.as_deref())
-        });
+    let decision_id = card.decision_id.as_deref().unwrap_or_default();
+    let spec = ctx.state.plan_artifact(decision_id, &card.task_id);
+    let spec_content = spec.and_then(|artifact| ctx.state.artifact_text(&artifact.id));
+    let spec_request = spec.map(|artifact| ArtifactCommand::Content {
+        artifact_id: artifact.id.clone(),
+    });
 
     let mut body = scroll_area(ctx.ui, "plan-document", tokens)
         .with_label("Plan")
@@ -2218,6 +2211,15 @@ fn build_plan_step_doc(ctx: &RenderCtx<'_>, card: &DeckCard) -> Element {
                 .with_style(LayoutStyle::column().w_full().shrink(0.0))
                 .child(MarkdownView::new("plan-spec").view(md, tokens)),
         );
+    } else if let Some(error) = spec_request
+        .clone()
+        .and_then(|request| ctx.state.load_error(request))
+    {
+        body = body.child(paragraph(error, 12.0, tokens.danger, 1.45));
+    } else if spec_request.is_some_and(|request| ctx.state.is_loading(request)) {
+        body = body.child(paragraph("Loading the plan…", 12.0, tokens.text_muted, 1.45));
+    } else if !ctx.state.connection.is_demo() {
+        body = body.child(paragraph(&card.summary, 13.5, tokens.text_primary, 1.45));
     }
 
     body
@@ -4341,48 +4343,6 @@ fn build_launcher_bar(ctx: &RenderCtx<'_>) -> Element {
     crate::features::composer::launcher::launcher(ctx, pill_left, pill_w)
 }
 
-fn build_status_toast(toast: &str, variant: ToastVariant, tokens: &ResolvedTokens) -> Element {
-    let (border_color, icon_kind, icon_color) = match variant {
-        ToastVariant::Info => (tokens.accent_border, IconKind::Info, tokens.accent_text),
-        ToastVariant::Success => (
-            tokens.success.with_alpha(0.55),
-            IconKind::Check,
-            tokens.success,
-        ),
-        ToastVariant::Warning => (
-            tokens.warning.with_alpha(0.55),
-            IconKind::AlertTriangle,
-            tokens.warning,
-        ),
-        ToastVariant::Error => (tokens.danger, IconKind::AlertTriangle, tokens.danger),
-    };
-
-    Element::row(Role::Alert)
-        .with_test_id("status-toast")
-        .with_label(toast)
-        .with_style(
-            LayoutStyle::row()
-                .max_w(520.0)
-                .px(12.0)
-                .py(5.0)
-                .gap(6.0)
-                .align(Align::Center)
-                .shrink(0.0),
-        )
-        .with_background(tokens.bg_elevated)
-        .with_border(Border::new(1.0, border_color))
-        .with_radius(999.0)
-        .with_shadow(Shadow {
-            offset_x: 0.0,
-            offset_y: 8.0,
-            blur: 20.0,
-            spread: 0.0,
-            color: tokens.shadow_pop,
-        })
-        .child(Element::icon(icon_kind, icon_color, 12.0))
-        .child(label(toast, 11.0, FontWeight::Medium, tokens.text_primary))
-}
-
 fn build_inline_textbox(
     test_id: &str,
     value: &str,
@@ -4457,7 +4417,7 @@ fn card_dot_color(kind: DeckCardKind, tokens: &ResolvedTokens) -> Color {
         DeckCardKind::Decision => tokens.warning,
         DeckCardKind::Permission | DeckCardKind::Approval => tokens.danger,
         DeckCardKind::Review => tokens.accent_text,
-        DeckCardKind::Audit => tokens.warning,
+        DeckCardKind::Audit => tokens.accent_text,
         DeckCardKind::Blocked => tokens.text_muted,
     }
 }

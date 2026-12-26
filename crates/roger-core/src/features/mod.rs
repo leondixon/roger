@@ -13,8 +13,9 @@ mod settings;
 mod setup;
 mod shell;
 mod slack;
+mod terminal;
 
-pub use artifacts::ArtifactsAction;
+pub use artifacts::{ArtifactsAction, CommentFilter, DocMode, DocumentAction};
 pub use canvas::CanvasAction;
 pub use cards::{ApprovalField, CardsAction, PermissionTier};
 pub use chats::ChatsAction;
@@ -25,10 +26,11 @@ pub use documents::DocumentsAction;
 pub use guide::GuideAction;
 pub use inspector::InspectorAction;
 pub use linear::{LinearAction, LinearFacet, WaveSection};
-pub use settings::SettingsAction;
+pub use settings::{FallbackProfile, RecordTarget, SettingsAction, TierPick};
 pub use setup::SetupAction;
-pub use shell::ShellAction;
+pub use shell::{ProjectFormAction, ShellAction};
 pub use slack::{SlackAction, SlackAddTarget};
+pub use terminal::TerminalAction;
 
 use serde::{Deserialize, Serialize};
 
@@ -51,6 +53,7 @@ pub enum FeatureAction {
     Settings(SettingsAction),
     Setup(SetupAction),
     Documents(DocumentsAction),
+    Terminal(TerminalAction),
 }
 
 macro_rules! feature_actions {
@@ -79,4 +82,5 @@ feature_actions! {
     Settings(SettingsAction),
     Setup(SetupAction),
     Documents(DocumentsAction),
+    Terminal(TerminalAction),
 }

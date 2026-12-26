@@ -5,18 +5,19 @@ use roger_protocol::{
     StreamEvent, StreamTarget,
 };
 use roger_state::{
-    ApiError, AppState, BackendClient, BackendEffect, ConnectionStatus, LinkEvent, WakeCallback,
+    ApiError, AppState, BackendClient, BackendEffect, LinkEvent, WakeCallback,
 };
 use std::collections::HashMap;
 use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 use tokio::task::AbortHandle;
 
 pub(super) enum Answer {
     Loaded(Result<Box<StateSnapshotBundle>, ApiError>),
-    Finished(Box<ApiCommand>, Result<ApiResponse, ApiError>),
+    Finished(Box<ApiCommand>, Result<ApiResponse, ApiError>, u64),
     Streamed(u64, StreamTarget, StreamEvent),
     StreamEnded(u64, StreamTarget, Result<(), ApiError>),
     Uploaded {
@@ -38,6 +39,7 @@ pub(super) struct BackendLink {
     wake: WakeCallback,
     link: UnboundedReceiver<LinkEvent>,
     outbound: UnboundedSender<ClientWsMessage>,
+    socket: AbortHandle,
     answers_tx: UnboundedSender<Answer>,
     answers: UnboundedReceiver<Answer>,
     /// The reply being read for each conversation. The number tells it from an earlier one that
@@ -49,19 +51,15 @@ pub(super) struct BackendLink {
 impl BackendLink {
     pub(super) fn open(client: BackendClient, wake: WakeCallback) -> std::io::Result<Self> {
         let runtime = Runtime::new()?;
-        let (link_tx, link) = unbounded_channel();
-        let (outbound, outbound_rx) = unbounded_channel();
+        let (link, outbound, socket) = open_socket(&runtime, &client, &wake);
         let (answers_tx, answers) = unbounded_channel();
-        {
-            let _guard = runtime.enter();
-            client.spawn_link(link_tx, outbound_rx, Some(wake.clone()));
-        }
         let opened = Self {
             runtime,
             client,
             wake,
             link,
             outbound,
+            socket,
             answers_tx,
             answers,
             streams: HashMap::new(),
@@ -69,6 +67,14 @@ impl BackendLink {
         };
         opened.load();
         Ok(opened)
+    }
+
+    /// Skips the wait before the next attempt to reach the backend.
+    fn reconnect(&mut self) {
+        self.socket.abort();
+        (self.link, self.outbound, self.socket) =
+            open_socket(&self.runtime, &self.client, &self.wake);
+        self.load();
     }
 
     fn answer_with(&self, work: impl Future<Output = Answer> + Send + 'static) {
@@ -92,8 +98,9 @@ impl BackendLink {
             BackendEffect::Api(command) => {
                 let client = self.client.clone();
                 self.answer_with(async move {
+                    let started = Instant::now();
                     let result = client.execute(&command).await;
-                    Answer::Finished(command, result)
+                    Answer::Finished(command, result, elapsed_ms(started))
                 });
             }
             BackendEffect::Batch(commands) => {
@@ -104,8 +111,10 @@ impl BackendLink {
                 );
                 self.runtime.spawn(async move {
                     for command in commands {
+                        let started = Instant::now();
                         let result = client.execute(&command).await;
-                        let _ = answers.send(Answer::Finished(Box::new(command), result));
+                        let took = elapsed_ms(started);
+                        let _ = answers.send(Answer::Finished(Box::new(command), result, took));
                         wake();
                     }
                 });
@@ -129,6 +138,7 @@ impl BackendLink {
                 let _ = self.outbound.send(message);
             }
             BackendEffect::RefreshBootstrap => self.load(),
+            BackendEffect::Reconnect => self.reconnect(),
             BackendEffect::SavePrefs
             | BackendEffect::ReloadTokens
             | BackendEffect::ReloadViews
@@ -187,13 +197,15 @@ impl BackendLink {
                 state.apply_bootstrap(*bundle);
             }
             Answer::Loaded(Err(error)) => {
-                if !state.connection.is_connected() {
-                    state.connection = ConnectionStatus::Offline(error.message.clone());
-                }
-                state.set_error_toast_no_autofix(format!("Couldn't load Roger: {error}"));
+                state.load_failed(&error.message);
             }
-            Answer::Finished(command, Ok(response)) => state.apply_response(&command, response),
-            Answer::Finished(command, Err(error)) => state.apply_failure(&command, &error),
+            Answer::Finished(command, result, took) => {
+                state.record_api_call(&command, result.as_ref().err(), took);
+                match result {
+                    Ok(response) => state.apply_response(&command, response),
+                    Err(error) => state.apply_failure(&command, &error),
+                }
+            }
             Answer::Streamed(id, target, event) => {
                 if self.is_current(id, &target) {
                     state.apply_stream_event(&target, event);
@@ -210,18 +222,36 @@ impl BackendLink {
     }
 }
 
+type Socket = (
+    UnboundedReceiver<LinkEvent>,
+    UnboundedSender<ClientWsMessage>,
+    AbortHandle,
+);
+
+fn open_socket(runtime: &Runtime, client: &BackendClient, wake: &WakeCallback) -> Socket {
+    let (link_tx, link) = unbounded_channel();
+    let (outbound, outbound_rx) = unbounded_channel();
+    let _guard = runtime.enter();
+    let socket = client.spawn_link(link_tx, outbound_rx, Some(wake.clone()));
+    (link, outbound, socket.abort_handle())
+}
+
 fn apply_link_event(event: LinkEvent, state: &mut AppState) {
     match event {
-        LinkEvent::Status(status) => {
-            state.connection = status;
-            state.bump_rev();
-        }
+        LinkEvent::Status(status) => state.set_connection(status),
         LinkEvent::Server(event) => state.apply_server_event(event),
-        LinkEvent::Resynced(bundle) => state.apply_bootstrap(*bundle),
+        LinkEvent::Resynced(bundle) => {
+            state.apply_bootstrap(*bundle);
+            state.reload_terminals();
+        }
         LinkEvent::ResyncFailed(error) => {
             state.set_error_toast_no_autofix(format!("Couldn't reload Roger: {error}"));
         }
     }
+}
+
+fn elapsed_ms(started: Instant) -> u64 {
+    u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
 }
 
 async fn upload(client: &BackendClient, path: PathBuf) -> Result<Attachment, String> {
