@@ -1,7 +1,8 @@
-use roger_core::{FontKind, FontWeight, GlyphRasterizer};
+use roger_core::{FaceGlyph, FontKind, FontWeight, GlyphRasterizer, RasterizedGlyph};
 use std::collections::HashMap;
 
 pub const ATLAS_SIZE: u32 = 2048;
+const COLOR_ATLAS_SIZE: u32 = 1024;
 const PADDING: u32 = 1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -10,6 +11,7 @@ pub struct GlyphKey {
     pub font: FontKind,
     pub weight: FontWeight,
     pub px_size: u16,
+    pub shaped: Option<FaceGlyph>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -19,6 +21,7 @@ pub struct CachedGlyph {
     pub height: u32,
     pub offset_x: f32,
     pub offset_y: f32,
+    pub is_color: bool,
 }
 
 struct Shelf {
@@ -27,68 +30,28 @@ struct Shelf {
     cursor_x: u32,
 }
 
-pub struct GlyphAtlas {
-    texture: wgpu::Texture,
-    view: wgpu::TextureView,
-    sampler: wgpu::Sampler,
+struct Packer {
+    size: u32,
     shelves: Vec<Shelf>,
     next_y: u32,
-    cache: HashMap<GlyphKey, Option<CachedGlyph>>,
 }
 
-impl GlyphAtlas {
-    pub fn new(device: &wgpu::Device) -> Self {
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("roger_glyph_atlas"),
-            size: wgpu::Extent3d {
-                width: ATLAS_SIZE,
-                height: ATLAS_SIZE,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::R8Unorm,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        });
-        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("roger_glyph_sampler"),
-            address_mode_u: wgpu::AddressMode::ClampToEdge,
-            address_mode_v: wgpu::AddressMode::ClampToEdge,
-            address_mode_w: wgpu::AddressMode::ClampToEdge,
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
-            ..Default::default()
-        });
+impl Packer {
+    fn new(size: u32) -> Self {
         Self {
-            texture,
-            view,
-            sampler,
+            size,
             shelves: Vec::new(),
             next_y: PADDING,
-            cache: HashMap::new(),
         }
     }
 
-    pub fn view(&self) -> &wgpu::TextureView {
-        &self.view
-    }
-
-    pub fn sampler(&self) -> &wgpu::Sampler {
-        &self.sampler
-    }
-
-    pub fn clear(&mut self) {
+    fn clear(&mut self) {
         self.shelves.clear();
         self.next_y = PADDING;
-        self.cache.clear();
     }
 
-    pub fn allocate(&mut self, w: u32, h: u32) -> Option<(u32, u32)> {
-        if w == 0 || h == 0 || w + PADDING * 2 > ATLAS_SIZE || h + PADDING * 2 > ATLAS_SIZE {
+    fn allocate(&mut self, w: u32, h: u32) -> Option<(u32, u32)> {
+        if w == 0 || h == 0 || w + PADDING * 2 > self.size || h + PADDING * 2 > self.size {
             return None;
         }
         let alloc_w = w + PADDING;
@@ -97,7 +60,7 @@ impl GlyphAtlas {
         let mut best_idx: Option<usize> = None;
         let mut best_waste = u32::MAX;
         for (idx, shelf) in self.shelves.iter().enumerate() {
-            if shelf.height >= h && shelf.cursor_x + alloc_w <= ATLAS_SIZE {
+            if shelf.height >= h && shelf.cursor_x + alloc_w <= self.size {
                 let waste = shelf.height - h;
                 if waste < best_waste {
                     best_waste = waste;
@@ -114,7 +77,7 @@ impl GlyphAtlas {
             return Some((x, y));
         }
 
-        if self.next_y + alloc_h > ATLAS_SIZE {
+        if self.next_y + alloc_h > self.size {
             return None;
         }
 
@@ -127,6 +90,109 @@ impl GlyphAtlas {
         });
         Some((PADDING, y))
     }
+}
+
+pub struct GlyphAtlas {
+    texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    color_texture: wgpu::Texture,
+    color_view: wgpu::TextureView,
+    sampler: wgpu::Sampler,
+    mask: Packer,
+    color: Packer,
+    cache: HashMap<GlyphKey, Option<CachedGlyph>>,
+    evictions: u64,
+}
+
+fn create_texture(
+    device: &wgpu::Device,
+    label: &str,
+    format: wgpu::TextureFormat,
+    size: u32,
+) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size: wgpu::Extent3d {
+            width: size,
+            height: size,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    })
+}
+
+impl GlyphAtlas {
+    pub fn new(device: &wgpu::Device) -> Self {
+        let texture = create_texture(
+            device,
+            "roger_glyph_atlas",
+            wgpu::TextureFormat::R8Unorm,
+            ATLAS_SIZE,
+        );
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let color_texture = create_texture(
+            device,
+            "roger_color_glyph_atlas",
+            wgpu::TextureFormat::Rgba8Unorm,
+            COLOR_ATLAS_SIZE,
+        );
+        let color_view = color_texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("roger_glyph_sampler"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            address_mode_w: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
+            ..Default::default()
+        });
+        Self {
+            texture,
+            view,
+            color_texture,
+            color_view,
+            sampler,
+            mask: Packer::new(ATLAS_SIZE),
+            color: Packer::new(COLOR_ATLAS_SIZE),
+            cache: HashMap::new(),
+            evictions: 0,
+        }
+    }
+
+    pub fn view(&self) -> &wgpu::TextureView {
+        &self.view
+    }
+
+    pub fn color_view(&self) -> &wgpu::TextureView {
+        &self.color_view
+    }
+
+    pub fn sampler(&self) -> &wgpu::Sampler {
+        &self.sampler
+    }
+
+    /// Rises each time the atlas had to drop its glyphs, which invalidates every rectangle
+    /// handed out before.
+    pub fn evictions(&self) -> u64 {
+        self.evictions
+    }
+
+    pub fn clear(&mut self) {
+        self.mask.clear();
+        self.color.clear();
+        self.cache.clear();
+        self.evictions += 1;
+    }
+
+    pub fn allocate(&mut self, w: u32, h: u32) -> Option<(u32, u32)> {
+        self.mask.allocate(w, h)
+    }
 
     pub fn get_or_insert(
         &mut self,
@@ -138,56 +204,64 @@ impl GlyphAtlas {
             return *entry;
         }
 
-        let Some(rasterized) =
-            rasterizer.rasterize_glyph(key.ch, key.font, key.weight, key.px_size)
-        else {
+        let rasterized = match key.shaped {
+            Some(shaped) => rasterizer.rasterize_shaped(shaped, key.weight, key.px_size),
+            None => rasterizer.rasterize_glyph(key.ch, key.font, key.weight, key.px_size),
+        };
+        let usable = rasterized.filter(|r| {
+            let texel = if r.is_color { 4 } else { 1 };
+            r.width > 0
+                && r.height > 0
+                && r.alpha.len() >= r.width as usize * r.height as usize * texel
+        });
+        let Some(glyph) = usable else {
             self.cache.insert(key, None);
             return None;
         };
 
-        if rasterized.width == 0 || rasterized.height == 0 {
-            self.cache.insert(key, None);
-            return None;
-        }
-
-        let needed = (rasterized.width as usize).saturating_mul(rasterized.height as usize);
-        if rasterized.alpha.len() < needed {
-            self.cache.insert(key, None);
-            return None;
-        }
-
-        let Some((x, y)) = self.allocate(rasterized.width, rasterized.height) else {
+        let slot = self.allocate_for(&glyph).or_else(|| {
             self.clear();
-            let (x, y) = self.allocate(rasterized.width, rasterized.height)?;
-            return self.upload_and_cache(queue, key, x, y, &rasterized);
-        };
-
-        self.upload_and_cache(queue, key, x, y, &rasterized)
+            self.allocate_for(&glyph)
+        });
+        let cached = slot.map(|(x, y)| self.upload(queue, x, y, &glyph));
+        self.cache.insert(key, cached);
+        cached
     }
 
-    fn upload_and_cache(
+    fn allocate_for(&mut self, glyph: &RasterizedGlyph) -> Option<(u32, u32)> {
+        if glyph.is_color {
+            self.color.allocate(glyph.width, glyph.height)
+        } else {
+            self.mask.allocate(glyph.width, glyph.height)
+        }
+    }
+
+    fn upload(
         &mut self,
         queue: &wgpu::Queue,
-        key: GlyphKey,
         x: u32,
         y: u32,
-        rasterized: &roger_core::RasterizedGlyph,
-    ) -> Option<CachedGlyph> {
-        let w = rasterized.width;
-        let h = rasterized.height;
-        let byte_len = (w as usize) * (h as usize);
+        glyph: &RasterizedGlyph,
+    ) -> CachedGlyph {
+        let w = glyph.width;
+        let h = glyph.height;
+        let (texture, texel, size) = if glyph.is_color {
+            (&self.color_texture, 4, COLOR_ATLAS_SIZE)
+        } else {
+            (&self.texture, 1, ATLAS_SIZE)
+        };
 
         queue.write_texture(
             wgpu::TexelCopyTextureInfo {
-                texture: &self.texture,
+                texture,
                 mip_level: 0,
                 origin: wgpu::Origin3d { x, y, z: 0 },
                 aspect: wgpu::TextureAspect::All,
             },
-            &rasterized.alpha[..byte_len],
+            &glyph.alpha[..(w * h * texel) as usize],
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
-                bytes_per_row: Some(w),
+                bytes_per_row: Some(w * texel),
                 rows_per_image: Some(h),
             },
             wgpu::Extent3d {
@@ -197,8 +271,8 @@ impl GlyphAtlas {
             },
         );
 
-        let inv = 1.0 / ATLAS_SIZE as f32;
-        let cached = CachedGlyph {
+        let inv = 1.0 / size as f32;
+        CachedGlyph {
             uv_rect: [
                 x as f32 * inv,
                 y as f32 * inv,
@@ -207,10 +281,9 @@ impl GlyphAtlas {
             ],
             width: w,
             height: h,
-            offset_x: rasterized.offset_x,
-            offset_y: rasterized.offset_y,
-        };
-        self.cache.insert(key, Some(cached));
-        Some(cached)
+            offset_x: glyph.offset_x,
+            offset_y: glyph.offset_y,
+            is_color: glyph.is_color,
+        }
     }
 }

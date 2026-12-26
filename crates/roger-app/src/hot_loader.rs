@@ -1,9 +1,10 @@
 use anyhow::{anyhow, Context, Result};
 use libloading::Library;
 use roger_core::{
-    FocusState, FrameOutput, HotViewRenderRequest, HotViewRenderResponse, ResolvedTokens, Size,
+    FrameOutput, HotViewRenderRequest, HotViewRenderResponse, ResolvedTokens, Size,
     TextMeasurer, ViewMode, HOT_VIEW_ABI_VERSION,
 };
+use roger_kit::Interaction;
 use roger_state::AppState;
 use roger_test::ViewRenderer;
 use std::path::{Path, PathBuf};
@@ -161,7 +162,7 @@ impl HotViewEngine {
         viewport: Size,
         mode: ViewMode,
         time_sec: f32,
-        focus: &FocusState,
+        ui: &Interaction,
         measurer: &dyn TextMeasurer,
     ) -> Result<FrameOutput> {
         if let Some(dylib) = &self.loaded {
@@ -172,9 +173,10 @@ impl HotViewEngine {
                 viewport,
                 mode,
                 time_sec,
-                focused_test_id: focus.focused_test_id.clone(),
-                hovered_test_id: focus.hovered_test_id.clone(),
+                focused_test_id: ui.focus.focused_test_id.clone(),
+                hovered_test_id: ui.focus.hovered_test_id.clone(),
                 hot_reload_generation: self.generation,
+                interaction_json: serde_json::to_string(ui)?,
             };
             let req_bytes = serde_json::to_vec(&req)?;
             let mut out_len: usize = 0;
@@ -195,14 +197,13 @@ impl HotViewEngine {
             return Ok(parsed?.frame);
         }
 
-        Ok(roger_views::render_view(
+        Ok(roger_views::render_view_with(
             state,
             tokens,
             viewport,
             mode,
             time_sec,
-            focus.focused_test_id.as_deref(),
-            focus.hovered_test_id.as_deref(),
+            ui,
             self.generation,
             measurer,
         ))
@@ -217,10 +218,10 @@ impl ViewRenderer for HotViewEngine {
         viewport: Size,
         mode: ViewMode,
         time_sec: f32,
-        focus: &FocusState,
+        ui: &Interaction,
         measurer: &dyn TextMeasurer,
     ) -> Result<FrameOutput> {
-        self.render_hot(state, tokens, viewport, mode, time_sec, focus, measurer)
+        self.render_hot(state, tokens, viewport, mode, time_sec, ui, measurer)
     }
 }
 

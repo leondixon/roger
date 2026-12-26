@@ -1,7 +1,12 @@
 pub mod composer;
 pub mod diff;
+mod faces;
 pub mod font;
+pub mod highlight;
 pub mod markdown;
+pub mod md;
+mod rich;
+pub mod select;
 
 pub use composer::{scan_composer_tokens, ComposerToken, ComposerTokenKind, TextBuffer};
 pub use diff::{parse_unified_diff, DiffLine, DiffLineKind};

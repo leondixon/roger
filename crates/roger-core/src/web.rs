@@ -1,4 +1,4 @@
-use crate::{PaintCommand, Rect, Size};
+use crate::{PaintCommand, Rect, Size, Transform};
 use serde::{Deserialize, Serialize};
 
 /// Whether a request carries the app's backend token.
@@ -114,10 +114,16 @@ fn subtract(region: Rect, hole: Rect) -> Vec<Rect> {
 /// Finds what `commands[from..]` paints over `area`.
 pub fn occluders_after(commands: &[PaintCommand], from: usize, area: Rect) -> Vec<Rect> {
     let mut clips: Vec<Rect> = Vec::new();
+    let mut transforms = vec![Transform::IDENTITY];
     let mut found: Vec<Rect> = Vec::new();
     for (index, command) in commands.iter().enumerate() {
+        let to_screen = transforms.last().copied().unwrap_or(Transform::IDENTITY);
         match command {
-            PaintCommand::PushClip { bounds } => clips.push(*bounds),
+            PaintCommand::PushTransform(inner) => transforms.push(to_screen.then(*inner)),
+            PaintCommand::PopTransform => {
+                transforms.pop();
+            }
+            PaintCommand::PushClip { bounds } => clips.push(to_screen.apply_rect(*bounds)),
             PaintCommand::PopClip => {
                 clips.pop();
             }
@@ -126,6 +132,7 @@ pub fn occluders_after(commands: &[PaintCommand], from: usize, area: Rect) -> Ve
                 let Some(painted) = opaque_bounds(command) else {
                     continue;
                 };
+                let painted = to_screen.apply_rect(painted);
                 let painted = clips
                     .last()
                     .map_or(painted, |clip| painted.intersect(*clip))
@@ -147,10 +154,18 @@ fn opaque_bounds(command: &PaintCommand) -> Option<Rect> {
         PaintCommand::Text { bounds, .. }
         | PaintCommand::Icon { bounds, .. }
         | PaintCommand::PixelArt { bounds, .. }
-        | PaintCommand::Orbit25 { bounds, .. } => Some(*bounds),
-        PaintCommand::RadialGlow { .. } | PaintCommand::PushClip { .. } | PaintCommand::PopClip => {
-            None
+        | PaintCommand::Orbit25 { bounds, .. }
+        | PaintCommand::RichText { bounds, .. }
+        | PaintCommand::Image { bounds, .. } => Some(*bounds),
+        // why: the bounding box of a stroked line can span the whole page, so only fills hide it.
+        PaintCommand::Path { path, fill, .. } => {
+            fill.filter(|fill| fill.a > 0.0).and_then(|_| path.bounds())
         }
+        PaintCommand::RadialGlow { .. }
+        | PaintCommand::PushClip { .. }
+        | PaintCommand::PopClip
+        | PaintCommand::PushTransform(_)
+        | PaintCommand::PopTransform => None,
     }
 }
 
@@ -166,12 +181,27 @@ pub enum WebEventKind {
     Failed(String),
     /// JSON the page sent with `parent.postMessage`. It is untrusted.
     Message(String),
+    /// The page has the keyboard now.
+    Entered,
+    Left(PageExit),
+}
+
+/// How the keyboard left a page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PageExit {
+    /// Tab on the last element of the page.
+    Next,
+    /// Shift+Tab on the first one.
+    Previous,
+    /// Escape, when the page had no use for it.
+    Escape,
+    Other,
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Color, CornerRadii};
+    use crate::{Color, CornerRadii, Point, VectorPath};
 
     const VIEWPORT: Size = Size::new(800.0, 600.0);
 
@@ -269,6 +299,25 @@ mod tests {
         assert_eq!(
             occluders_after(&commands, 1, page),
             vec![Rect::new(40.0, 10.0, 10.0, 10.0)]
+        );
+    }
+
+    #[test]
+    fn occluders_follow_transforms_and_ignore_stroked_lines() {
+        let line = VectorPath::polyline([Point::new(0.0, 0.0), Point::new(300.0, 300.0)]);
+        let commands = [
+            PaintCommand::PushTransform(Transform::new(100.0, 50.0, 2.0)),
+            filled(Rect::new(10.0, 10.0, 20.0, 20.0), 1.0),
+            PaintCommand::PopTransform,
+            PaintCommand::Path {
+                path: line.into(),
+                fill: None,
+                stroke: Some(crate::Stroke::new(1.0, Color::WHITE)),
+            },
+        ];
+        assert_eq!(
+            occluders_after(&commands, 0, Rect::new(0.0, 0.0, 800.0, 600.0)),
+            [Rect::new(120.0, 70.0, 40.0, 40.0)]
         );
     }
 }

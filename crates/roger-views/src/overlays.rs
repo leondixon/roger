@@ -1,10 +1,11 @@
 use roger_core::{
     Border, Color, CursorKind, Edges, FontKind, FontWeight, IconKind, InspectorTab,
     PerfDisplayStyle, Rect, ResolvedTokens, Role, SettingsSection, Shadow, TextAlign,
-    TextInputTarget, TextStyle, UiAction,
+    TextInputTarget, TextStyle, UiAction, UiCommand,
 };
 use roger_kit::{
-    autonomy_toggle, divider, hstack, label, paragraph, send_button, spacer, switch_sm,
+    autonomy_toggle, divider, hstack, label, rich::MarkdownView, scroll_area, send_button, spacer,
+    stick_to_end, switch_sm, Interaction,
 };
 use roger_layout::{AbsoluteInset, Align, Dim, Element, Justify, LayoutStyle};
 use roger_protocol::NO_REPO_PROJECT_ID;
@@ -1904,6 +1905,7 @@ fn discuss_starter_chip(
 
 pub fn build_decision_discuss_pane(
     state: &AppState,
+    ui: &Interaction,
     question: &str,
     tokens: &ResolvedTokens,
     hovered_test_id: Option<&str>,
@@ -2278,6 +2280,10 @@ pub fn build_decision_discuss_pane(
         msgs
     };
 
+    let thread_id = format!(
+        "chat:{}",
+        active_decision_id.unwrap_or(active_chat_id.as_str())
+    );
     let body = if combined_messages.is_empty() {
         let heading = Element::text(
             "Discuss Decision without leaving this card",
@@ -2359,7 +2365,9 @@ pub fn build_decision_discuss_pane(
             .child(subtext)
             .child(starters)
     } else {
-        let mut thread = Element::column(Role::List)
+        let sent = combined_messages.iter().filter(|(r, _)| r == "user").count();
+        let mut thread = stick_to_end(scroll_area(ui, &thread_id, tokens), ui, sent.to_string())
+            .with_role(Role::List)
             .with_label("Discuss messages")
             .with_style(
                 LayoutStyle::column()
@@ -2367,14 +2375,21 @@ pub fn build_decision_discuss_pane(
                     .padding(Edges::xy(22.0, 18.0))
                     .gap(10.0)
                     .shrink(1.0)
-                    .min_h(0.0),
+                    .min_h(0.0)
+                    .clip(),
             );
 
         for (idx, (role, msg)) in combined_messages.iter().enumerate() {
             let msg_id = format!("discuss-msg-{idx}");
+            let body = MarkdownView {
+                size: 13.0,
+                line_height: 1.48,
+                gap: 8.0,
+                ..MarkdownView::new(&msg_id)
+            };
             if role == "user" {
                 let bubble = Element::column(Role::ListItem)
-                    .with_test_id(msg_id)
+                    .with_test_id(msg_id.as_str())
                     .with_label(msg.clone())
                     .with_style(
                         LayoutStyle::column()
@@ -2385,7 +2400,7 @@ pub fn build_decision_discuss_pane(
                     .with_background(tokens.bg_composer)
                     .with_border(Border::new(1.0, tokens.border_subtle))
                     .with_radius(10.0)
-                    .child(paragraph(msg, 13.0, tokens.text_primary, 1.48));
+                    .child(body.view(msg, tokens));
 
                 thread = thread.child(
                     Element::row(Role::Region)
@@ -2446,7 +2461,7 @@ pub fn build_decision_discuss_pane(
                     .child(hint_btn);
 
                 let card = Element::column(Role::ListItem)
-                    .with_test_id(msg_id)
+                    .with_test_id(msg_id.as_str())
                     .with_label(msg.clone())
                     .with_style(
                         LayoutStyle::column()
@@ -2460,7 +2475,7 @@ pub fn build_decision_discuss_pane(
                     .with_border(Border::new(1.0, tokens.border_subtle))
                     .with_radius(10.0)
                     .child(meta_row)
-                    .child(paragraph(msg, 13.0, tokens.text_primary, 1.48));
+                    .child(body.streaming(msg, tokens));
 
                 thread = thread.child(card);
             }
@@ -2509,6 +2524,7 @@ pub fn build_decision_discuss_pane(
 
     let composer_box = Element::row(Role::TextBox)
         .with_test_id("discuss-composer")
+        .accepts_files()
         .with_label(placeholder)
         .with_value(state.discuss_input_text.clone())
         .with_style(
@@ -2618,7 +2634,7 @@ pub fn build_decision_discuss_pane(
         .child(composer_box)
         .child(composer_meta);
 
-    if state.chat_scroll.show_jump_pill {
+    if ui.scroll.get(&thread_id).is_some_and(|s| s.show_jump_to_end()) {
         let jump_hovered = is_hovered(hovered_test_id, "chat-jump-to-bottom");
         let jump_pill = Element::row(Role::Button)
             .with_test_id("chat-jump-to-bottom")
@@ -2639,7 +2655,7 @@ pub fn build_decision_discuss_pane(
             })
             .with_border(Border::new(1.0, tokens.border_medium))
             .with_radius(999.0)
-            .with_action(UiAction::JumpChatToBottom)
+            .with_action(UiAction::Ui(UiCommand::ScrollToEnd { id: thread_id }))
             .with_focusable(true)
             .with_cursor(CursorKind::Pointer)
             .child(Element::icon(IconKind::ChevronDown, tokens.text_primary, 11.0))

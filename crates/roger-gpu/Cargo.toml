@@ -12,3 +12,7 @@ pollster.workspace = true
 png.workspace = true
 thiserror.workspace = true
 anyhow.workspace = true
+image.workspace = true
+resvg.workspace = true
+base64.workspace = true
+lyon_tessellation.workspace = true

@@ -11,9 +11,9 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 
 const WORKSPACE_FILES: [&str; 2] = ["Cargo.toml", "Cargo.lock"];
-// why: only the views link these, and none of their types cross into the app, so a dylib built from
-// changed ones still fits the running app.
-const VIEW_CRATES: [&str; 3] = ["roger-views", "roger-kit", "roger-layout"];
+// why: the app exchanges types of every other crate with the views, so a dylib built from changed
+// ones may not fit the running app.
+const VIEWS_CRATE: &str = "roger-views";
 const MAX_LISTED_FILES: usize = 8;
 const MAX_ERROR_CHARS: usize = 240;
 
@@ -57,7 +57,7 @@ fn targets_of(root: &Path, path: &Path) -> &'static [DevBuildTarget] {
     };
     match in_crates.iter().next().and_then(|name| name.to_str()) {
         Some("roger-backend") => &[Backend],
-        Some(name) if VIEW_CRATES.contains(&name) => &[Views],
+        Some(VIEWS_CRATE) => &[Views],
         _ => &[App],
     }
 }
@@ -445,7 +445,7 @@ mod tests {
         write(&root.join("Cargo.lock"));
         write(&crates.join("roger-backend/src/main.rs"));
         write(&crates.join("roger-backend/src/gone.rs"));
-        write(&crates.join("roger-kit/src/kit.rs"));
+        write(&crates.join("roger-views/src/view.rs"));
         let before = source_times(&root);
         assert_eq!(before.len(), 4);
         assert!(changes_between(&root, &before, &source_times(&root)).is_empty());
@@ -455,7 +455,7 @@ mod tests {
         write(&crates.join("roger-state/src/state.rs"));
         write(&crates.join("roger-gpu/src/ui.wgsl"));
         std::fs::remove_file(crates.join("roger-backend/src/gone.rs")).unwrap();
-        for edited in ["Cargo.lock", "crates/roger-kit/src/kit.rs"] {
+        for edited in ["Cargo.lock", "crates/roger-views/src/view.rs"] {
             std::fs::File::options()
                 .write(true)
                 .open(root.join(edited))
@@ -470,7 +470,7 @@ mod tests {
             (Backend, "Cargo.lock"),
             (App, "Cargo.lock"),
             (Backend, "gone.rs"),
-            (Views, "kit.rs"),
+            (Views, "view.rs"),
             (Backend, "new.rs"),
             (App, "state.rs"),
             (App, "ui.wgsl"),

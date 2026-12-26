@@ -5,7 +5,7 @@
 //! The window stays on top without taking the keyboard. The exit code is 1 when a check fails.
 
 use anyhow::{bail, Context, Result};
-use roger_core::{Rect, Size, WebAuth, WebContent, WebEvent, WebEventKind, WebSurface};
+use roger_core::{PageExit, Rect, Size, WebAuth, WebContent, WebEvent, WebEventKind, WebSurface};
 use roger_shell::web::{WebBackend, WebHost};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
@@ -33,6 +33,43 @@ const HELLO_PAGE: &str = r#"<!DOCTYPE html>
   });
   parent.postMessage({ type: 'hello' }, '*');
 </script>"#;
+
+const FORM_PAGE: &str = r#"<!DOCTYPE html>
+<body style="margin:0;background:#fff"><input id="first"><input id="last">
+<script>
+  let keep = true;
+  addEventListener('focusin', (e) => parent.postMessage({ type: 'focus', id: e.target.id }, '*'));
+  addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape' || !keep) return;
+    keep = false;
+    e.preventDefault();
+    parent.postMessage({ type: 'focus', id: 'kept Escape' }, '*');
+  });
+</script>"#;
+
+/// Keys pressed in the form, and what has to happen before the next one.
+const KEYS: [(Key, &str); 11] = [
+    (Key::Enter, "entered"),
+    (Key::Tab, "first"),
+    (Key::Tab, "last"),
+    (Key::Tab, "left Next"),
+    (Key::Enter, "entered"),
+    (Key::BackTab, "last"),
+    (Key::BackTab, "first"),
+    (Key::BackTab, "left Previous"),
+    (Key::Enter, "entered"),
+    (Key::Escape, "kept Escape"),
+    (Key::Escape, "left Escape"),
+];
+
+#[derive(Debug, Clone, Copy)]
+enum Key {
+    /// Not a key: the canvas gives the page the keyboard.
+    Enter,
+    Tab,
+    BackTab,
+    Escape,
+}
 
 fn hostile_page(server: &str) -> String {
     format!(
@@ -79,6 +116,8 @@ fn main() -> Result<()> {
         window: None,
         host: None,
         remaining: BTreeSet::new(),
+        keys_done: 0,
+        waiting_for: None,
         problems: Vec::new(),
         started: Instant::now(),
     };
@@ -123,6 +162,7 @@ fn surfaces(server: &str, video: Option<&Path>) -> Result<Vec<WebSurface>> {
             occluders: vec![Rect::new(120.0, 80.0, 60.0, 40.0)],
             ..surface("hello", 0.0, 0.0, html(HELLO_PAGE.to_string()))
         },
+        surface("form", 2.0, 0.0, html(FORM_PAGE.to_string())),
         surface("hostile", 1.0, 0.0, html(hostile_page(server))),
         surface(
             "private-page",
@@ -173,6 +213,8 @@ struct Example {
     window: Option<Window>,
     host: Option<WebHost>,
     remaining: BTreeSet<String>,
+    keys_done: usize,
+    waiting_for: Option<&'static str>,
     problems: Vec<String>,
     started: Instant,
 }
@@ -204,7 +246,15 @@ impl Example {
         let host = self.host.as_ref().context("no host")?;
         let id = event.surface_id.as_str();
         match event.kind {
+            WebEventKind::Loaded if id == "form" => self.take_picture(id)?,
             WebEventKind::Loaded => {}
+            WebEventKind::Entered => self.on_key_result("entered")?,
+            WebEventKind::Left(exit) => {
+                // why: a page that only lost the keyboard still reports it, which nothing awaits.
+                if exit != PageExit::Other {
+                    self.on_key_result(&format!("left {exit:?}"))?;
+                }
+            }
             WebEventKind::Failed(reason) => bail!("{id} failed: {reason}"),
             WebEventKind::Message(json) => {
                 let message: serde_json::Value = serde_json::from_str(&json)?;
@@ -228,6 +278,10 @@ impl Example {
                         }
                         self.take_picture(id)?;
                     }
+                    "focus" => {
+                        let id = message["id"].as_str().unwrap_or_default().to_string();
+                        self.on_key_result(&id)?;
+                    }
                     "page" => self.take_picture(id)?,
                     "roger:media" if message["state"] == "ready" => {
                         // why: the player reports its size before the first frame is on screen.
@@ -242,6 +296,34 @@ impl Example {
             }
         }
         Ok(())
+    }
+
+    fn on_key_result(&mut self, happened: &str) -> Result<()> {
+        if self.waiting_for != Some(happened) {
+            return Ok(());
+        }
+        self.waiting_for = None;
+        self.keys_done += 1;
+        Ok(())
+    }
+
+    fn press_next_key(&mut self) -> Result<()> {
+        let Some((key, expected)) = KEYS.get(self.keys_done).copied() else {
+            return Ok(());
+        };
+        if self.waiting_for.is_some() {
+            return Ok(());
+        }
+        self.waiting_for = Some(expected);
+        match key {
+            Key::Enter => {
+                if !self.host.as_ref().context("no host")?.enter("form") {
+                    bail!("the form did not take the keyboard");
+                }
+                Ok(())
+            }
+            key => press(key),
+        }
     }
 
     fn take_picture(&self, id: &str) -> Result<()> {
@@ -330,11 +412,23 @@ impl ApplicationHandler<Event> for Example {
             return;
         }
         // why: the hostile page tries to leave only after it has reported, so it gets some time.
-        let is_done = self.remaining.is_empty() && self.started.elapsed() > Duration::from_secs(3);
+        if self.remaining.is_empty() {
+            let pressed = self.press_next_key();
+            self.check(pressed);
+        }
+        let is_done = self.remaining.is_empty()
+            && self.keys_done == KEYS.len()
+            && self.started.elapsed() > Duration::from_secs(3);
         if is_done || !self.problems.is_empty() || self.started.elapsed() > TIMEOUT {
             if !self.remaining.is_empty() {
                 let problem = format!("no picture of {:?}", self.remaining);
                 self.problems.push(problem);
+            }
+            if self.keys_done < KEYS.len() {
+                self.problems.push(format!(
+                    "no {:?} after key {} of the form",
+                    self.waiting_for, self.keys_done
+                ));
             }
             let clicks = self.check_clicks();
             self.check(clicks);
@@ -346,6 +440,49 @@ impl ApplicationHandler<Event> for Example {
             Instant::now() + Duration::from_millis(100),
         ));
     }
+}
+
+/// Hands a key to the window itself, which works without making it the active one.
+#[cfg(target_os = "macos")]
+fn press(key: Key) -> Result<()> {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSApplication, NSEvent, NSEventModifierFlags, NSEventType};
+    use objc2_foundation::{NSPoint, NSString};
+
+    let mtm = MainThreadMarker::new().context("not on the main thread")?;
+    let window = NSApplication::sharedApplication(mtm)
+        .windows()
+        .iter()
+        .find(|window| window.frame().size.width >= 900.0)
+        .context("no window")?;
+    let (characters, code, flags) = match key {
+        Key::BackTab => ("\u{19}", 48, NSEventModifierFlags::Shift),
+        Key::Escape => ("\u{1b}", 53, NSEventModifierFlags::empty()),
+        Key::Tab | Key::Enter => ("\t", 48, NSEventModifierFlags::empty()),
+    };
+    let characters = NSString::from_str(characters);
+    for kind in [NSEventType::KeyDown, NSEventType::KeyUp] {
+        let event = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+            kind,
+            NSPoint::ZERO,
+            flags,
+            0.0,
+            window.windowNumber(),
+            None,
+            &characters,
+            &characters,
+            false,
+            code,
+        )
+        .context("no key event")?;
+        window.sendEvent(&event);
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn press(_key: Key) -> Result<()> {
+    Ok(())
 }
 
 /// A stand-in for the backend that answers only requests with the token.

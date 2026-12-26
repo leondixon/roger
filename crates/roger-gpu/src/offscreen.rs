@@ -28,6 +28,26 @@ impl OffscreenRenderer {
         })
     }
 
+    pub fn images_mut(&mut self) -> &mut crate::ImageStore {
+        self.renderer.images_mut()
+    }
+
+    /// Renders once to request the images of `paint_list`, then waits for them to decode.
+    pub fn load_images(
+        &mut self,
+        paint_list: &PaintList,
+        rasterizer: &dyn GlyphRasterizer,
+        viewport: Size,
+    ) -> Result<()> {
+        self.render_gpu_only(paint_list, rasterizer, viewport, 1.0, Color::TRANSPARENT)?;
+        self.renderer.images_mut().wait_idle(
+            &self.gpu.device,
+            &self.gpu.queue,
+            std::time::Duration::from_secs(10),
+        );
+        Ok(())
+    }
+
     fn ensure_target(&mut self, width: u32, height: u32, format: wgpu::TextureFormat) {
         let matches = self
             .target

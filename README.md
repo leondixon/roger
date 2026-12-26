@@ -46,7 +46,7 @@ This one command builds and runs the app and its backend with `ROGER_DEV=1`. The
 
 | What changed | What happens |
 | --- | --- |
-| `roger-views`, `roger-kit`, `roger-layout` | The views are rebuilt and swapped into the running app. |
+| `roger-views` | The views are rebuilt and swapped into the running app. |
 | `tokens/default.toml` | The running app reads it again. |
 | `roger-backend` | A "Backend update" button appears. It rebuilds and swaps the backend, which pauses running threads and then continues them. |
 | Any other crate | The app is rebuilt, and then a "Restart app" button appears. The backend and its threads keep running during the restart. |
