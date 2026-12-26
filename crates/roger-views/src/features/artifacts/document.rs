@@ -1,9 +1,12 @@
 use super::{markdown, text};
+use crate::features::widgets::banner;
 use crate::main_view::RenderCtx;
 use roger_core::{Edges, Role};
-use roger_kit::scroll_area;
-use roger_layout::{Element, LayoutStyle};
+use roger_kit::{scroll_area, Tone};
+use roger_layout::{Align, Element, LayoutStyle};
 use roger_protocol::{OrchArtifact, OrchTask};
+
+const READING_WIDTH: f32 = 780.0;
 
 pub fn header_actions(
     _ctx: &RenderCtx<'_>,
@@ -26,19 +29,62 @@ pub fn build(ctx: &RenderCtx<'_>, task: &OrchTask, artifact: &OrchArtifact) -> E
         Ok(source) => source,
         Err(state) => return *state,
     };
-    let key = format!("orch-art-{}", artifact.id);
-    let mut area = scroll_area(ctx.ui, "artifact-document", ctx.tokens)
-        .child(markdown(ctx, task, key, source));
-    area.style.flex_grow = 1.0;
-    Element::column(Role::Region)
+    let mut column = Element::column(Role::Region)
+        .with_test_id("artifact-editor")
         .with_label(artifact.title.clone())
         .with_style(
             LayoutStyle::column()
                 .grow(1.0)
                 .w_full()
                 .min_h(0.0)
-                .padding(Edges::xy(20.0, 12.0))
                 .clip(),
         )
-        .child(area)
+        .with_background(ctx.tokens.bg_chat);
+    if ctx.state.is_artifact_truncated(&artifact.id) {
+        let notice = banner(
+            ctx,
+            "artifact-truncated",
+            Tone::Warning,
+            "Only the start of this file is shown",
+            "It is too large to edit here.",
+            Vec::new(),
+        );
+        column = column.child(inset(notice));
+    }
+    column.child(reading(ctx, task, artifact, source))
+}
+
+fn inset(child: Element) -> Element {
+    Element::column(Role::Region)
+        .with_style(
+            LayoutStyle::column()
+                .w_full()
+                .shrink(0.0)
+                .padding(Edges::xy(12.0, 6.0)),
+        )
+        .child(child)
+}
+
+fn reading(
+    ctx: &RenderCtx<'_>,
+    task: &OrchTask,
+    artifact: &OrchArtifact,
+    source: &str,
+) -> Element {
+    let key = format!("orch-art-{}", artifact.id);
+    let page = Element::column(Role::Region)
+        .with_style(
+            LayoutStyle::column()
+                .w_full()
+                .max_w(READING_WIDTH)
+                .shrink(0.0)
+                .padding(Edges::xy(22.0, 16.0)),
+        )
+        .child(markdown(ctx, task, key, source));
+    let id = format!("artifact-read-{}", artifact.id);
+    let mut area = scroll_area(ctx.ui, &id, ctx.tokens).child(page);
+    area.style.flex_grow = 1.0;
+    area.style.width = roger_layout::Dim::Percent(100.0);
+    area.style.align_items = Align::Center;
+    area
 }
