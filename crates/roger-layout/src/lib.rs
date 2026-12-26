@@ -1,9 +1,10 @@
 use roger_core::{
     Border, Color, CornerRadii, CursorKind, Edges, FrameOutput, HitRegion, IconKind, NodeId,
-    OrbitSceneParams, PaintCommand, PaintList, PixelSpriteKind, Point, Rect, Role, SemanticNode,
-    Shadow, Size, TextMeasurer, TextStyle, UiAction, UiTree,
+    OrbitSceneParams, PaintCommand, PaintList, PixelSpriteKind, Point, Rect, RichText, Role,
+    Selectable, SemanticNode, Shadow, Size, TextMeasurer, TextStyle, UiAction, UiTree,
 };
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 use taffy::prelude::TaffyAuto;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -334,6 +335,10 @@ pub enum ElementKind {
         #[serde(default)]
         scene: OrbitSceneParams,
     },
+    RichText {
+        text: Arc<RichText>,
+        select: Option<Selectable>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -396,6 +401,25 @@ impl Element {
         el.label = text.clone();
         el.kind = ElementKind::Text { text, style };
         el
+    }
+
+    /// Styled inline text. Spans with an action become hit regions of their own.
+    pub fn rich_text(text: RichText) -> Self {
+        let mut el = Self::container(Role::Text);
+        el.label = text.plain_text();
+        el.kind = ElementKind::RichText {
+            text: Arc::new(text),
+            select: None,
+        };
+        el
+    }
+
+    pub fn with_selectable(mut self, selectable: Selectable) -> Self {
+        if let ElementKind::RichText { select, .. } = &mut self.kind {
+            *select = Some(selectable);
+            self.cursor = CursorKind::Text;
+        }
+        self
     }
 
     pub fn icon(icon: IconKind, color: Color, size: f32) -> Self {
@@ -559,6 +583,7 @@ impl Element {
 
 enum LeafMeasure<'a> {
     Text { text: &'a str, style: &'a TextStyle },
+    Rich(&'a RichText),
     Icon { size: f32 },
     PixelArt { size: f32 },
 }
@@ -728,6 +753,9 @@ fn build_taffy_tree<'a>(
                     },
                 )
                 .expect("taffy leaf allocation"),
+            ElementKind::RichText { text, .. } => tree
+                .new_leaf_with_context(taffy_style, LeafMeasure::Rich(text))
+                .expect("taffy leaf allocation"),
             ElementKind::Icon { size, .. } => tree
                 .new_leaf_with_context(taffy_style, LeafMeasure::Icon { size: *size })
                 .expect("taffy leaf allocation"),
@@ -760,7 +788,8 @@ fn build_taffy_tree<'a>(
     }
 }
 
-struct EmitContext {
+struct EmitContext<'a> {
+    measurer: &'a dyn TextMeasurer,
     next_id: u64,
     paint_list: PaintList,
     ui_nodes: Vec<SemanticNode>,
@@ -774,7 +803,7 @@ fn walk_and_emit(
     origin_x: f32,
     origin_y: f32,
     active_clip: Option<Rect>,
-    ctx: &mut EmitContext,
+    ctx: &mut EmitContext<'_>,
 ) -> NodeId {
     let layout = tree
         .layout(layout_node.taffy_id)
@@ -811,7 +840,8 @@ fn walk_and_emit(
         children: Vec::new(),
     });
 
-    if element.action.is_some() || element.focusable || element.test_id.is_some() {
+    let selectable = matches!(&element.kind, ElementKind::RichText { select: Some(_), .. });
+    if element.action.is_some() || element.focusable || element.test_id.is_some() || selectable {
         let hit_bounds = match active_clip {
             Some(clip) => bounds.intersect(clip),
             None => bounds,
@@ -860,6 +890,13 @@ fn walk_and_emit(
                 bounds: content_bounds,
                 text: text.clone(),
                 style: style.clone(),
+            });
+        }
+        ElementKind::RichText { text, select } => {
+            ctx.paint_list.push(PaintCommand::RichText {
+                bounds: content_bounds,
+                text: Arc::clone(text),
+                select: select.clone(),
             });
         }
         ElementKind::Icon { icon, color, .. } => {
@@ -912,6 +949,9 @@ fn walk_and_emit(
     }
 
     let mut child_ids = Vec::with_capacity(element.children.len());
+    if let ElementKind::RichText { text, .. } = &element.kind {
+        emit_span_actions(text, content_bounds, child_clip, ctx, &mut child_ids);
+    }
     for (child_el, child_layout) in element.children.iter().zip(layout_node.children.iter()) {
         let child_id = walk_and_emit(
             tree,
@@ -931,6 +971,62 @@ fn walk_and_emit(
 
     ctx.ui_nodes[node_idx].children = child_ids;
     node_id
+}
+
+fn emit_span_actions(
+    text: &RichText,
+    bounds: Rect,
+    clip: Option<Rect>,
+    ctx: &mut EmitContext<'_>,
+    child_ids: &mut Vec<NodeId>,
+) {
+    if text.spans.iter().all(|s| s.action.is_none()) {
+        return;
+    }
+    let layout = ctx.measurer.layout_rich(text, Some(bounds.width));
+    for (idx, span) in text.spans.iter().enumerate() {
+        let Some(action) = &span.action else {
+            continue;
+        };
+        let rects: Vec<Rect> = layout
+            .boxes
+            .iter()
+            .filter(|b| b.span as usize == idx)
+            .map(|b| Rect::new(bounds.x + b.rect.x, bounds.y + b.rect.y, b.rect.width, b.rect.height))
+            .collect();
+        let Some(first) = rects.first() else {
+            continue;
+        };
+        let node_id = NodeId(ctx.next_id);
+        ctx.next_id += 1;
+        ctx.ui_nodes.push(SemanticNode {
+            id: node_id,
+            test_id: None,
+            role: Role::Button,
+            label: span.text.clone(),
+            value: span.href.clone(),
+            bounds: *first,
+            focused: false,
+            selected: false,
+            disabled: false,
+            checked: None,
+            children: Vec::new(),
+        });
+        child_ids.push(node_id);
+        for rect in rects {
+            let visible = clip.map_or(rect, |c| rect.intersect(c));
+            if visible.width > 0.0 && visible.height > 0.0 {
+                ctx.hit_regions.push(HitRegion {
+                    node_id,
+                    test_id: None,
+                    bounds: visible,
+                    action: Some(action.clone()),
+                    focusable: true,
+                    cursor: CursorKind::Pointer,
+                });
+            }
+        }
+    }
 }
 
 pub fn compute_frame(root: &Element, viewport: Size, measurer: &dyn TextMeasurer) -> FrameOutput {
@@ -963,6 +1059,18 @@ pub fn compute_frame(root: &Element, viewport: Size, measurer: &dyn TextMeasurer
                             height: metrics.height,
                         }
                     }
+                    Some(LeafMeasure::Rich(text)) => {
+                        let max_width = known_dimensions.width.or(match available.width {
+                            taffy::AvailableSpace::Definite(w) => Some(w.max(0.0)),
+                            taffy::AvailableSpace::MinContent => Some(0.0),
+                            taffy::AvailableSpace::MaxContent => None,
+                        });
+                        let layout = measurer.layout_rich(text, max_width);
+                        taffy::Size {
+                            width: layout.width,
+                            height: layout.height,
+                        }
+                    }
                     Some(LeafMeasure::Icon { size } | LeafMeasure::PixelArt { size }) => {
                         taffy::Size {
                             width: *size,
@@ -977,6 +1085,7 @@ pub fn compute_frame(root: &Element, viewport: Size, measurer: &dyn TextMeasurer
     .expect("taffy layout computation");
 
     let mut ctx = EmitContext {
+        measurer,
         next_id: 1,
         paint_list: PaintList::default(),
         ui_nodes: Vec::new(),

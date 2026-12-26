@@ -13,3 +13,7 @@ roger-state.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 anyhow.workspace = true
+
+[dev-dependencies]
+roger-layout.workspace = true
+roger-views.workspace = true

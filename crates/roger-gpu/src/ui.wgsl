@@ -14,6 +14,9 @@ var glyph_sampler: sampler;
 @group(0) @binding(3)
 var backdrop_tex: texture_2d<f32>;
 
+@group(0) @binding(4)
+var color_glyphs: texture_2d<f32>;
+
 struct QuadInput {
     @location(0) bounds: vec4<f32>,
     @location(1) clip_rect: vec4<f32>,
@@ -124,6 +127,15 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     }
 
     let kind = in.params.z;
+
+    if kind > 5.5 {
+        let texel = textureSampleLevel(color_glyphs, glyph_sampler, in.uv, 0.0);
+        let out_a = texel.a * in.bg_color.a;
+        if out_a <= 0.001 {
+            discard;
+        }
+        return vec4<f32>(to_output_rgb(texel.rgb), out_a);
+    }
 
     if kind > 4.5 {
         return textureSampleLevel(backdrop_tex, glyph_sampler, in.uv, 0.0);

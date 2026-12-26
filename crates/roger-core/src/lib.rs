@@ -1,4 +1,9 @@
+pub mod content;
 pub mod orbit;
+pub use content::{
+    BlockBreak, FaceGlyph, ObjectFit, PathSegment, RichCluster, RichGlyph, RichLayout, RichLine,
+    RichText, Selectable, SpanBox, SpanChip, Stroke, TextSpan, Transform, VectorPath,
+};
 pub use orbit::{
     compute_orbit_scene, compute_orbit_stage, default_demo_bots, lap_point_for, OrbitBotGeom,
     OrbitBotInput, OrbitPlanetGeom, OrbitPose, OrbitSceneGeom, OrbitSceneParams, OrbitSign,
@@ -8,8 +13,9 @@ pub use orbit::{
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::sync::Arc;
 
-pub const HOT_VIEW_ABI_VERSION: u32 = 1;
+pub const HOT_VIEW_ABI_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
 pub struct Point {
@@ -354,6 +360,23 @@ pub struct TextMetrics {
 
 pub trait TextMeasurer: Send + Sync {
     fn measure(&self, text: &str, style: &TextStyle, max_width: Option<f32>) -> TextMetrics;
+
+    fn layout_rich(&self, text: &RichText, max_width: Option<f32>) -> Arc<RichLayout> {
+        let style = TextStyle {
+            size: text.size,
+            weight: text.weight,
+            line_height: text.line_height,
+            wrap: text.wrap,
+            ..TextStyle::default()
+        };
+        let metrics = self.measure(&text.plain_text(), &style, max_width);
+        Arc::new(RichLayout {
+            width: metrics.width,
+            height: metrics.height,
+            line_height: text.line_height_px(),
+            ..RichLayout::default()
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -426,6 +449,7 @@ pub struct PositionedGlyph {
     pub px_size: u16,
     pub x: f32,
     pub y: f32,
+    pub shaped: Option<FaceGlyph>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -436,6 +460,8 @@ pub struct RasterizedGlyph {
     pub offset_y: f32,
     pub advance: f32,
     pub alpha: Vec<u8>,
+    /// `alpha` holds straight RGBA rather than coverage.
+    pub is_color: bool,
 }
 
 pub trait GlyphRasterizer: Send + Sync {
@@ -447,6 +473,19 @@ pub trait GlyphRasterizer: Send + Sync {
         weight: FontWeight,
         px_size: u16,
     ) -> Option<RasterizedGlyph>;
+
+    fn rasterize_shaped(
+        &self,
+        _glyph: FaceGlyph,
+        _weight: FontWeight,
+        _px_size: u16,
+    ) -> Option<RasterizedGlyph> {
+        None
+    }
+
+    fn layout_rich_glyphs(&self, _text: &RichText, _max_width: f32) -> Arc<RichLayout> {
+        Arc::default()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -666,6 +705,11 @@ pub enum PaintCommand {
         bounds: Rect,
     },
     PopClip,
+    RichText {
+        bounds: Rect,
+        text: Arc<RichText>,
+        select: Option<Selectable>,
+    },
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

@@ -10,7 +10,7 @@ pub use wgpu;
 
 use anyhow::{Context, Result};
 use bytemuck::{Pod, Zeroable};
-use roger_core::{Color, GlyphRasterizer, PaintCommand, PaintList};
+use roger_core::{Color, GlyphRasterizer, PaintCommand, PaintList, Rect, RichText};
 use std::collections::HashMap;
 use std::mem::size_of;
 
@@ -195,6 +195,16 @@ impl UiRenderer {
                     },
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
             ],
         });
 
@@ -215,34 +225,14 @@ impl UiRenderer {
         let dummy_backdrop_view =
             dummy_backdrop_tex.create_view(&wgpu::TextureViewDescriptor::default());
 
-        let create_bg = |label: &str, backdrop_view: &wgpu::TextureView| {
-            device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some(label),
-                layout: &bind_group_layout,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: uniform_buffer.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::TextureView(atlas.view()),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: wgpu::BindingResource::Sampler(atlas.sampler()),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 3,
-                        resource: wgpu::BindingResource::TextureView(backdrop_view),
-                    },
-                ],
-            })
-        };
-
-        let bind_group = create_bg("roger_ui_bind_group", &dummy_backdrop_view);
-        let backdrop_bake_bind_group =
-            create_bg("roger_ui_backdrop_bake_bind_group", &dummy_backdrop_view);
+        let bind_group = create_bind_group(
+            device,
+            &bind_group_layout,
+            &uniform_buffer,
+            &atlas,
+            &dummy_backdrop_view,
+        );
+        let backdrop_bake_bind_group = bind_group.clone();
 
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("roger_ui_pipeline_layout"),
@@ -337,7 +327,12 @@ impl UiRenderer {
             && self.last_paint_list.as_ref() == Some(paint_list);
 
         if !same_frame {
+            let evictions = self.atlas.evictions();
             self.build_instances(queue, phys_w, phys_h, scale, paint_list, rasterizer);
+            if self.atlas.evictions() != evictions {
+                // why: glyphs placed before the atlas was emptied now point at other glyphs.
+                self.build_instances(queue, phys_w, phys_h, scale, paint_list, rasterizer);
+            }
 
             if self.instances.len() > self.instance_capacity {
                 let new_cap = self.instances.len().next_power_of_two();
@@ -390,28 +385,13 @@ impl UiRenderer {
                     view_formats: &[],
                 });
                 let bview = tex.create_view(&wgpu::TextureViewDescriptor::default());
-                self.bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("roger_ui_bind_group"),
-                    layout: &self.bind_group_layout,
-                    entries: &[
-                        wgpu::BindGroupEntry {
-                            binding: 0,
-                            resource: self.uniform_buffer.as_entire_binding(),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 1,
-                            resource: wgpu::BindingResource::TextureView(self.atlas.view()),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 2,
-                            resource: wgpu::BindingResource::Sampler(self.atlas.sampler()),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 3,
-                            resource: wgpu::BindingResource::TextureView(&bview),
-                        },
-                    ],
-                });
+                self.bind_group = create_bind_group(
+                    device,
+                    &self.bind_group_layout,
+                    &self.uniform_buffer,
+                    &self.atlas,
+                    &bview,
+                );
                 self.backdrop_tex = Some(tex);
                 self.backdrop_view = Some(bview);
                 self.backdrop_size = (w, h);
@@ -551,6 +531,76 @@ impl UiRenderer {
             cache: None,
         });
         self.pipelines.insert(target_format, pipeline);
+    }
+
+    fn emit_rich_text(
+        &mut self,
+        queue: &wgpu::Queue,
+        clip: [f32; 4],
+        bounds: Rect,
+        scale: f32,
+        text: &RichText,
+        rasterizer: &dyn GlyphRasterizer,
+    ) {
+        let layout = rasterizer.layout_rich_glyphs(text, bounds.width);
+        let to_px = |r: Rect| {
+            [
+                (bounds.x + r.x) * scale,
+                (bounds.y + r.y) * scale,
+                r.width * scale,
+                r.height * scale,
+            ]
+        };
+        for b in &layout.boxes {
+            if let Some(chip) = text.spans[b.span as usize].chip {
+                let border = chip.border.map(|b| (b.width * scale, b.color));
+                self.instances.push(box_quad(
+                    to_px(b.rect),
+                    chip.radius * scale,
+                    chip.fill,
+                    border,
+                    clip,
+                ));
+            }
+        }
+
+        let clip_top = clip[1] / scale - bounds.y - text.size * 2.0;
+        let clip_bottom = (clip[1] + clip[3]) / scale - bounds.y + text.size * 2.0;
+        for glyph in &layout.glyphs {
+            if glyph.y < clip_top || glyph.y > clip_bottom {
+                continue;
+            }
+            let span = &text.spans[glyph.span as usize];
+            let key = GlyphKey {
+                ch: glyph.ch,
+                font: span.font,
+                weight: span.weight,
+                px_size: (span.size * scale).round().clamp(8.0, 256.0) as u16,
+                shaped: glyph.shaped,
+            };
+            if let Some(cached) = self.atlas.get_or_insert(queue, key, rasterizer) {
+                let origin = [(bounds.x + glyph.x) * scale, (bounds.y + glyph.y) * scale];
+                self.instances
+                    .push(glyph_quad(&cached, origin, clip, span.color.to_array()));
+            }
+        }
+
+        for b in &layout.boxes {
+            let span = &text.spans[b.span as usize];
+            let thickness = (span.size / 14.0 * scale).round().max(1.0) / scale;
+            let mut rule = |y: f32| {
+                let mut rect = to_px(Rect::new(b.rect.x, y, b.rect.width, thickness));
+                rect[1] = rect[1].round();
+                self.instances
+                    .push(box_quad(rect, 0.0, span.color, None, clip));
+            };
+            if span.underline {
+                rule(b.baseline + span.size * 0.14);
+            }
+            if span.strike {
+                rule(b.baseline - span.size * 0.28);
+            }
+        }
     }
 
     fn build_instances(
@@ -703,22 +753,17 @@ impl UiRenderer {
                             font: glyph.font,
                             weight: glyph.weight,
                             px_size: glyph.px_size,
+                            shaped: glyph.shaped,
                         };
-                        let Some(cached) = self.atlas.get_or_insert(queue, key, rasterizer) else {
-                            continue;
-                        };
-                        let gx = (glyph.x * scale + cached.offset_x).round();
-                        let gy = (glyph.y * scale + cached.offset_y).round();
-                        self.instances.push(QuadInstance {
-                            bounds: [gx, gy, cached.width as f32, cached.height as f32],
-                            clip_rect: current_clip,
-                            corner_radii: [0.0; 4],
-                            bg_color: col,
-                            border_color: [0.0; 4],
-                            params: [0.0, 0.0, 2.0, 0.0],
-                            uv_rect: cached.uv_rect,
-                        });
+                        if let Some(cached) = self.atlas.get_or_insert(queue, key, rasterizer) {
+                            let origin = [glyph.x * scale, glyph.y * scale];
+                            self.instances
+                                .push(glyph_quad(&cached, origin, current_clip, col));
+                        }
                     }
+                }
+                PaintCommand::RichText { bounds, text, .. } => {
+                    self.emit_rich_text(queue, current_clip, *bounds, scale, text, rasterizer);
                 }
                 PaintCommand::Icon {
                     bounds,
@@ -770,6 +815,88 @@ impl UiRenderer {
     }
 }
 
+fn glyph_quad(
+    cached: &CachedGlyph,
+    origin: [f32; 2],
+    clip_rect: [f32; 4],
+    bg_color: [f32; 4],
+) -> QuadInstance {
+    let kind = if cached.is_color { 6.0 } else { 2.0 };
+    QuadInstance {
+        bounds: [
+            (origin[0] + cached.offset_x).round(),
+            (origin[1] + cached.offset_y).round(),
+            cached.width as f32,
+            cached.height as f32,
+        ],
+        clip_rect,
+        corner_radii: [0.0; 4],
+        bg_color,
+        border_color: [0.0; 4],
+        params: [0.0, 0.0, kind, 0.0],
+        uv_rect: cached.uv_rect,
+    }
+}
+
+fn box_quad(
+    rect: [f32; 4],
+    radius: f32,
+    fill: Color,
+    border: Option<(f32, Color)>,
+    clip_rect: [f32; 4],
+) -> QuadInstance {
+    let (border_w, border_color) = border.map_or((0.0, [0.0; 4]), |(w, c)| (w, c.to_array()));
+    QuadInstance {
+        bounds: rect,
+        clip_rect,
+        corner_radii: [radius; 4],
+        bg_color: fill.to_array(),
+        border_color,
+        params: [
+            border_w,
+            0.0,
+            if radius == 0.0 && border_w == 0.0 { 4.0 } else { 0.0 },
+            0.0,
+        ],
+        uv_rect: [0.0; 4],
+    }
+}
+
+fn create_bind_group(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    uniform_buffer: &wgpu::Buffer,
+    atlas: &GlyphAtlas,
+    backdrop: &wgpu::TextureView,
+) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("roger_ui_bind_group"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: uniform_buffer.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::TextureView(atlas.view()),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: wgpu::BindingResource::Sampler(atlas.sampler()),
+            },
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: wgpu::BindingResource::TextureView(backdrop),
+            },
+            wgpu::BindGroupEntry {
+                binding: 4,
+                resource: wgpu::BindingResource::TextureView(atlas.color_view()),
+            },
+        ],
+    })
+}
+
 fn create_instance_buffer(device: &wgpu::Device, capacity: usize) -> wgpu::Buffer {
     device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("roger_ui_instance_buffer"),
@@ -811,7 +938,7 @@ mod tests {
     use super::*;
     use roger_core::{
         Border, CornerRadii, FontKind, FontWeight, IconKind, PixelSpriteKind, Point,
-        PositionedGlyph, RasterizedGlyph, Rect, Shadow, Size, TextStyle,
+        PositionedGlyph, RasterizedGlyph, Shadow, Size, TextStyle,
     };
 
     struct TestBlockRasterizer;
@@ -836,6 +963,7 @@ mod tests {
                     px_size,
                     x: bounds.x + i as f32 * step,
                     y: baseline,
+                    shaped: None,
                 })
                 .collect()
         }
@@ -859,6 +987,7 @@ mod tests {
                 offset_y: -(h as f32),
                 advance: (w + 2) as f32,
                 alpha: vec![255u8; (w * h) as usize],
+                is_color: false,
             })
         }
     }
