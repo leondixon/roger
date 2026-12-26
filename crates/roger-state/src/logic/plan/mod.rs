@@ -8,6 +8,7 @@ pub mod decision_chat;
 pub mod deck_cards;
 pub mod inline_quote;
 pub mod plan_card;
+pub mod plan_change;
 pub mod plan_diff;
 pub mod plan_replies;
 pub mod plan_sections;
