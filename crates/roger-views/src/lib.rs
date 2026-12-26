@@ -1,4 +1,5 @@
 pub mod abi;
+pub mod features;
 pub mod inspector_view;
 pub mod main_view;
 pub mod overlays;
@@ -355,21 +356,19 @@ mod tests {
             1,
             &engine,
         );
-        for id in [
-            "perm-allow-once",
-            "perm-allow-session",
-            "perm-always",
-            "perm-deny",
-        ] {
+        for id in ["perm-allow-once", "perm-deny"] {
             let node = perm_frame.ui_tree.find_by_test_id(id).unwrap();
             assert_in_viewport(node.bounds, viewport, id);
+        }
+        for id in ["perm-allow-session", "perm-always"] {
+            assert!(perm_frame.ui_tree.find_by_test_id(id).is_none());
         }
         assert_eq!(
             perm_frame.action_for_test_id("perm-allow-once"),
             Some(&UiAction::from(CardsAction::AnswerPermission {
                 permission_id: "perm_pfs_9".to_string(),
                 tier: PermissionTier::Once,
-                option_id: None,
+                option_id: Some("allow_once".to_string()),
             }))
         );
 

@@ -1,3 +1,7 @@
+pub mod approval;
+
+pub use approval::{approval_field, ApprovalDraft, ApprovalForm};
+
 use crate::approvals::ApprovalRule;
 use crate::logic::plan::plan_card::{
     build_initial_plan_answers, format_plan_submission, is_question_step_valid, plan_questions,
@@ -5,14 +9,15 @@ use crate::logic::plan::plan_card::{
 };
 use crate::logic::plan::plan_replies::merge_plan_reply;
 use crate::logic::threads::thread_context::ReplyCard;
+use crate::permissions::is_thread_chat;
 use crate::{AppState, BackendEffect};
 use roger_core::{CardsAction, PermissionTier};
 use roger_protocol::{
-    ApprovalDecisionReq, OrchDecision, OrchPlanReply, PermissionRequestEvent, PlanCommand,
-    PlanReplyMessageBody, ResolveDecisionBody, TierChoice,
+    OrchDecision, OrchPlanReply, PermissionRequestEvent, PlanCommand, PlanReplyMessageBody,
+    ResolveDecisionBody, TierChoice,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// What the user has written on one decision card. Never shared between cards.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -47,6 +52,11 @@ impl ExplainerStatus {
 #[serde(default)]
 pub struct CardsState {
     pub drafts: HashMap<String, DecisionDraft>,
+    pub approvals: HashMap<String, ApprovalDraft>,
+    /// Permission requests shown with every line of what they want to run.
+    pub expanded_previews: HashSet<String>,
+    /// The deck card on screen and where it was, so cards arriving around it do not replace it.
+    viewed_card: Option<(String, usize)>,
     /// Which thread each permission or approval request came from.
     pub(crate) request_threads: HashMap<String, String>,
     /// Requests a rule is answering, kept so a failed answer can still reach the user.
@@ -102,19 +112,43 @@ impl AppState {
                 tier,
                 option_id,
             } => return self.answer_permission(&permission_id, tier, option_id.as_deref()),
-            CardsAction::AnswerApproval {
+            CardsAction::TogglePreview(permission_id) => {
+                let expanded = &mut self.features.cards.expanded_previews;
+                if !expanded.remove(&permission_id) {
+                    expanded.insert(permission_id);
+                }
+            }
+            CardsAction::ShowSlackSource {
                 approval_id,
-                approve,
-                edited_payload,
-                reason,
-            } => {
-                let body = ApprovalDecisionReq {
-                    decision: if approve { "approve" } else { "reject" }.to_string(),
-                    edited_payload,
-                    reason: reason.filter(|reason| !reason.trim().is_empty()),
-                    ..Default::default()
-                };
-                return self.answer_approval(approval_id, body);
+                source,
+            } => return self.show_slack_source(&approval_id, source),
+            CardsAction::TogglePayload(approval_id) => self.toggle_payload(&approval_id),
+            CardsAction::SetRejecting {
+                approval_id,
+                rejecting,
+            } => return self.set_rejecting(&approval_id, rejecting),
+            CardsAction::OpenDestinations {
+                approval_id,
+                popover,
+                anchor,
+            } => return self.open_destinations(&approval_id, popover, anchor),
+            CardsAction::PickDestination {
+                approval_id,
+                popover,
+                channel,
+            } => return self.pick_destination(&approval_id, popover, *channel),
+            CardsAction::SetApprovalChoice {
+                approval_id,
+                field,
+                value,
+            } => self.set_approval_choice(&approval_id, field, value),
+            CardsAction::RevertApprovalField { approval_id, field } => {
+                self.revert_approval_field(&approval_id, field);
+            }
+            CardsAction::ApproveRequest(approval_id) => return self.approve_request(&approval_id),
+            CardsAction::RejectRequest(approval_id) => return self.reject_request(&approval_id),
+            CardsAction::SendBackSlackPost(approval_id) => {
+                return self.send_back_slack_post(&approval_id)
             }
             CardsAction::DismissReply(card_id) => self.dismiss_reply_card(&card_id),
             CardsAction::SetBuildModel {
@@ -137,6 +171,32 @@ impl AppState {
             CardsAction::SendPlanReply(reply_id) => return self.send_plan_reply(reply_id),
         }
         None
+    }
+
+    // --- The deck ---
+
+    /// Follows the card on screen to its new place when others arrive or leave before it.
+    pub(crate) fn keep_viewed_card(&mut self) {
+        let cards = self.deck_cards();
+        if let Some((id, at)) = &self.features.cards.viewed_card {
+            if self.selected_deck_index == *at {
+                if let Some(index) = cards.iter().position(|card| card.id == *id) {
+                    self.selected_deck_index = index;
+                }
+            }
+        }
+        self.selected_deck_index = self.selected_deck_index.min(cards.len().saturating_sub(1));
+        self.features.cards.viewed_card = cards
+            .get(self.selected_deck_index)
+            .map(|card| (card.id.clone(), self.selected_deck_index));
+    }
+
+    // --- Permissions ---
+
+    /// Whether "for this session" and "always" mean anything for this request. Rules never answer
+    /// for threads, so inside one those choices would promise more than they do.
+    pub fn can_remember_permission(&self, request: &PermissionRequestEvent) -> bool {
+        !is_thread_chat(&request.chat_id)
     }
 
     // --- Decisions ---

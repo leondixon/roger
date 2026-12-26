@@ -164,6 +164,7 @@ impl AppState {
                 .request_threads
                 .insert(approval.id.clone(), task_id);
         }
+        self.prepare_approval(&approval);
         upsert_by_id(&mut self.pending_approvals, approval, |approval| {
             &approval.id
         });
@@ -173,11 +174,13 @@ impl AppState {
         self.pending_permissions.retain(|request| request.id != id);
         self.features.cards.rule_answers.remove(id);
         self.features.cards.request_threads.remove(id);
+        self.features.cards.expanded_previews.remove(id);
     }
 
     pub(crate) fn remove_approval(&mut self, id: &str) {
         self.pending_approvals.retain(|approval| approval.id != id);
         self.features.cards.request_threads.remove(id);
+        self.forget_approval_draft(id);
     }
 
     /// The snapshot only speaks for threads, so requests from other chats stay.
@@ -222,7 +225,9 @@ impl AppState {
         tier: PermissionTier,
         option_id: Option<&str>,
     ) -> Option<BackendEffect> {
-        if self.block_if_read_only("answering the permission request") {
+        if self.block_if_read_only("answering the permission request")
+            || self.is_answering_permission(permission_id)
+        {
             return None;
         }
         let Some(request) = self
@@ -274,6 +279,14 @@ impl AppState {
         self.request(ChatCommand::RespondPermission {
             id: request.id,
             body,
+        })
+    }
+
+    /// Whether an answer to this request is on its way.
+    pub fn is_answering_permission(&self, permission_id: &str) -> bool {
+        self.is_loading(ChatCommand::RespondPermission {
+            id: permission_id.to_string(),
+            body: PermissionDecisionReq::default(),
         })
     }
 

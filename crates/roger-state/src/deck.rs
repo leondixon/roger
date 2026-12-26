@@ -14,6 +14,8 @@ pub enum DeckCardKind {
     Plan,
     Decision,
     Permission,
+    /// A Slack or Linear change an agent wants to make.
+    Approval,
     Review,
     Audit,
     Blocked,
@@ -25,6 +27,7 @@ impl DeckCardKind {
             Self::Plan => "Plan",
             Self::Decision => "Decision",
             Self::Permission => "Permission",
+            Self::Approval => "Approval",
             Self::Review => "Review",
             Self::Audit => "Audit",
             Self::Blocked => "Blocked",
@@ -36,9 +39,10 @@ impl DeckCardKind {
             Self::Decision => 0,
             Self::Plan => 1,
             Self::Permission => 2,
-            Self::Review => 3,
-            Self::Audit => 4,
-            Self::Blocked => 5,
+            Self::Approval => 3,
+            Self::Review => 4,
+            Self::Audit => 5,
+            Self::Blocked => 6,
         }
     }
 }
@@ -119,36 +123,68 @@ impl AppState {
             ));
         }
 
-        for task in &self.tasks {
-            let hidden = acknowledged.contains(task.id.as_str());
-            if task.status == OrchTaskStatus::NeedsApproval
-                || self.permission_for_task(&task.id).is_some()
-            {
+        let thread_of = |chat_id: &str, request_id: &str| -> Option<&OrchTask> {
+            task_map.get(chat_id).copied().or_else(|| {
+                let thread = self.features.cards.request_threads.get(request_id)?;
+                task_map.get(thread.as_str()).copied()
+            })
+        };
+        let permissions = self.pending_permissions.iter().map(|request| {
+            (
+                DeckCardKind::Permission,
+                thread_of(&request.chat_id, &request.id),
+                request.id.as_str(),
+                request.title.as_str(),
+                request.created_at.as_str(),
+            )
+        });
+        let approvals = self.waiting_approvals().map(|approval| {
+            let chat_id = approval.chat_id.as_deref().unwrap_or_default();
+            (
+                DeckCardKind::Approval,
+                thread_of(chat_id, &approval.id),
+                approval.id.as_str(),
+                approval.summary.as_str(),
+                approval.created_at.as_str(),
+            )
+        });
+        let mut asking: HashSet<&str> = HashSet::new();
+        for (kind, task, request_id, title, created_at) in permissions.chain(approvals) {
+            if let Some(task) = task {
+                asking.insert(&task.id);
                 // why: only the demo may put a request aside. A live thread stays stuck on it.
-                if hidden && self.connection.is_demo() {
+                if self.connection.is_demo() && acknowledged.contains(task.id.as_str()) {
                     continue;
                 }
-                let card_id = format!("permission:{}", task.id);
-                let card = DeckCard {
-                    id: card_id.clone(),
-                    kind: DeckCardKind::Permission,
-                    task_id: task.id.clone(),
-                    ticket_number: task.ticket_number,
-                    decision_id: None,
-                    title: task.title.clone(),
-                    subtitle: task
-                        .current_activity
-                        .clone()
-                        .unwrap_or_else(|| "Permission request".to_string()),
-                    summary: task.latest_summary.clone(),
-                };
-                entries.push((
-                    DeckCardKind::Permission.sort_rank(),
-                    task.ticket_number,
-                    task.created_at.clone(),
-                    card_id,
-                    card,
-                ));
+            }
+            let prefix = match kind {
+                DeckCardKind::Approval => "approval",
+                _ => "permission",
+            };
+            let card_id = format!("{prefix}:{request_id}");
+            let ticket_number = task.map_or(0, |t| t.ticket_number);
+            let card = DeckCard {
+                id: card_id.clone(),
+                kind,
+                task_id: task.map(|t| t.id.clone()).unwrap_or_default(),
+                ticket_number,
+                decision_id: None,
+                title: task.map_or(title, |t| t.title.as_str()).to_string(),
+                subtitle: title.to_string(),
+                summary: task.map(|t| t.latest_summary.clone()).unwrap_or_default(),
+            };
+            entries.push((
+                kind.sort_rank(),
+                ticket_number,
+                created_at.to_string(),
+                card_id,
+                card,
+            ));
+        }
+
+        for task in &self.tasks {
+            let hidden = acknowledged.contains(task.id.as_str());
+            if task.status == OrchTaskStatus::NeedsApproval || asking.contains(task.id.as_str()) {
                 continue;
             }
             let is_subthread = task
@@ -349,7 +385,9 @@ impl AppState {
                     decision.status = "dismissed".to_string();
                 }
             }
-            (DeckCardKind::Permission, None) if !self.connection.is_demo() => {
+            (DeckCardKind::Permission | DeckCardKind::Approval, None)
+                if !self.connection.is_demo() =>
+            {
                 self.set_info_toast("Answer the request to close this card");
                 return None;
             }

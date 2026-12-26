@@ -1,0 +1,282 @@
+//! The deck cards on the real views, driven through the same input path as the window.
+
+use roger_core::{CanvasMode, ResolvedTokens, Size, TextMeasurer, UiAction, ViewMode};
+use roger_kit::Interaction;
+use roger_protocol::*;
+use roger_state::features::cards::approval_field;
+use roger_state::{AppState, ConnectionStatus, DEFAULT_BACKEND_URL};
+use roger_test::{FnViewRenderer, TestHarness, ViewRenderer};
+use roger_tokens::TokenStore;
+use serde_json::{json, Value};
+
+fn renderer() -> impl ViewRenderer {
+    FnViewRenderer::new(
+        |state: &AppState,
+         tokens: &ResolvedTokens,
+         viewport: Size,
+         mode: ViewMode,
+         time: f32,
+         ui: &Interaction,
+         fonts: &dyn TextMeasurer| {
+            Ok(roger_views::render_view_with(
+                state, tokens, viewport, mode, time, ui, 1, fonts,
+            ))
+        },
+    )
+}
+
+fn live() -> AppState {
+    let mut state = AppState::empty_live(DEFAULT_BACKEND_URL, false);
+    state.connection = ConnectionStatus::Connected;
+    state.projects = vec![Project {
+        id: "p1".into(),
+        name: "Orchard".into(),
+        ticket_prefix: "ORC".into(),
+        ..Default::default()
+    }];
+    state.chat = Some(Chat {
+        id: "chat_main".into(),
+        project_id: Some("p1".into()),
+        ..Default::default()
+    });
+    state.apply_action(UiAction::SetCanvasMode(CanvasMode::Cards));
+    state
+}
+
+fn harness(state: AppState) -> TestHarness<impl ViewRenderer> {
+    TestHarness::new(state, TokenStore::embedded(), renderer()).unwrap()
+}
+
+fn run(app: &mut TestHarness<impl ViewRenderer>, steps: Value) {
+    app.run_script_json(&steps.to_string()).unwrap();
+}
+
+fn shots(app: &mut TestHarness<impl ViewRenderer>, name: &str) {
+    let Ok(folder) = std::env::var("ROGER_SHOTS") else {
+        return;
+    };
+    for theme in ["Dark", "Light"] {
+        let path = format!("{folder}/{name}-{}.png", theme.to_lowercase());
+        run(
+            app,
+            json!([{ "op": "set_theme", "theme": theme }, { "op": "shot", "path": path }]),
+        );
+    }
+}
+
+fn slack_post(state: &mut AppState) {
+    state.apply_server_event(ServerEvent::ApprovalRequested(ApprovalRequestRecord {
+        id: "a1".into(),
+        chat_id: Some("chat_main".into()),
+        source: "slack".into(),
+        action: "slack.post".into(),
+        summary: "Post the release note".into(),
+        payload: json!({
+            "channel": "C1",
+            "thread_ts": "171.2",
+            "text": "Release *1.4* is out, thanks @Ada\n> Fixes the till rounding\nNotes: <https://example.com/notes|read them>",
+            "recipient": { "id": "C1", "label": "shop-floor", "kind": "channel" },
+            "posting_as": { "name": "mo", "kind": "user" },
+            "mentions": [{ "id": "U1", "name": "Ada" }]
+        }),
+        status: "pending".into(),
+        ..Default::default()
+    }));
+}
+
+#[test]
+fn a_slack_post_is_edited_reverted_and_rejected_with_a_reason() {
+    let mut state = live();
+    slack_post(&mut state);
+    let mut app = harness(state);
+    shots(&mut app, "approval-slack");
+    let text = approval_field("a1", "text");
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "appr-approve", "label_contains": "Approve once" },
+            { "op": "assert_node", "test_id": "appr-notifies", "label_contains": "Ada" },
+            { "op": "assert_node", "test_id": "appr-destination", "label_contains": "#shop-floor" },
+            { "op": "click", "test_id": "appr-view-raw" },
+            { "op": "click", "test_id": text },
+            { "op": "press_key", "key": "cmd+a" },
+            { "op": "type_text", "text": "Release 1.4 is out" },
+            { "op": "assert_node", "test_id": "appr-approve", "label_contains": "Approve edited · once" },
+            { "op": "assert_node", "test_id": "appr-hint", "label_contains": "1 field edited" },
+            { "op": "assert_absent", "test_id": "appr-notifies" }
+        ]),
+    );
+    shots(&mut app, "approval-slack-edited");
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "appr-revert-message-text" },
+            { "op": "assert_node", "test_id": "appr-approve", "label_contains": "Approve once" },
+            { "op": "click", "test_id": "appr-payload" },
+            { "op": "press_key", "key": "Escape" },
+            { "op": "assert_node", "test_id": "appr-confirm-reject" },
+            { "op": "assert_absent", "test_id": "appr-approve" },
+            { "op": "press_key", "key": "Escape" },
+            { "op": "assert_node", "test_id": "appr-approve" },
+            { "op": "click", "test_id": "appr-reject" },
+            { "op": "type_text", "text": "Wrong week" }
+        ]),
+    );
+    shots(&mut app, "approval-slack-reject");
+    assert!(!app.state().is_answering_approval("a1"));
+    run(&mut app, json!([{ "op": "press_key", "key": "Enter" }]));
+    assert!(app.state().is_answering_approval("a1"));
+}
+
+#[test]
+fn a_slack_post_moves_to_another_conversation() {
+    let mut state = live();
+    slack_post(&mut state);
+    state.features.slack.channels = vec![
+        SlackChannel {
+            id: "C1".into(),
+            name: "shop-floor".into(),
+            kind: SlackConversationKind::Channel,
+            ..Default::default()
+        },
+        SlackChannel {
+            id: "D7".into(),
+            name: "Ada".into(),
+            kind: SlackConversationKind::Dm,
+            ..Default::default()
+        },
+    ];
+    let mut app = harness(state);
+    run(
+        &mut app,
+        json!([{ "op": "click", "test_id": "appr-destination" }]),
+    );
+    shots(&mut app, "approval-destinations");
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "appr-channel-D7" },
+            { "op": "assert_absent", "test_id": "appr-channel-D7" },
+            { "op": "assert_node", "test_id": "appr-destination", "label_contains": "Ada (direct message)" },
+            { "op": "assert_node", "test_id": "appr-reply", "label_contains": "Sends as a new message" },
+            { "op": "assert_node", "test_id": "appr-approve", "label_contains": "Approve edited · once" }
+        ]),
+    );
+}
+
+#[test]
+fn a_linear_update_takes_a_new_status() {
+    let mut state = live();
+    state.apply_server_event(ServerEvent::ApprovalRequested(ApprovalRequestRecord {
+        id: "a2".into(),
+        source: "linear".into(),
+        action: "linear.issue.update".into(),
+        summary: "Move ENG-42 to review".into(),
+        payload: json!({ "id": "ENG-42", "status": "Todo", "priority": "High", "title": "Till rounding" }),
+        status: "pending".into(),
+        ..Default::default()
+    }));
+    let mut app = harness(state);
+    run(
+        &mut app,
+        json!([{ "op": "click", "test_id": "appr-status" }]),
+    );
+    shots(&mut app, "approval-linear-menu");
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "appr-status-4" },
+            { "op": "assert_node", "test_id": "appr-status", "label_contains": "Status: In Review" },
+            { "op": "assert_node", "test_id": "appr-approve", "label_contains": "Approve edited · once" }
+        ]),
+    );
+    shots(&mut app, "approval-linear");
+}
+
+fn permission(state: &mut AppState, chat_id: &str) {
+    let option = |id: &str, name: &str, kind: &str| PermissionOption {
+        option_id: id.into(),
+        name: name.into(),
+        kind: kind.into(),
+    };
+    state.apply_server_event(ServerEvent::PermissionRequested(PermissionRequestEvent {
+        id: "p1".into(),
+        chat_id: chat_id.into(),
+        agent_id: "claude".into(),
+        kind: "execute".into(),
+        title: "Run the till tests".into(),
+        tool_call_id: "tc1".into(),
+        options: vec![
+            option("once", "Yes", "allow_once"),
+            option("folder", "Yes, for this folder", "allow_once"),
+            option("no", "No", "reject_once"),
+        ],
+        ..Default::default()
+    }));
+    let call = ToolCallRecord {
+        id: "tc1".into(),
+        input: Some(json!({
+            "command": "cargo test -p till\ncargo clippy\necho one\necho two\necho three\necho four\necho five"
+        })),
+        ..Default::default()
+    };
+    state.apply_server_event(ServerEvent::ChatToolCall {
+        chat_id: chat_id.into(),
+        tool_call: call,
+    });
+}
+
+#[test]
+fn a_permission_shows_its_command_and_escape_denies_only_from_the_card() {
+    let mut state = live();
+    permission(&mut state, "chat_main");
+    let mut app = harness(state);
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "perm-allow-once", "label_contains": "Allow once" },
+            { "op": "assert_node", "test_id": "perm-allow-session" },
+            { "op": "assert_node", "test_id": "perm-always" },
+            { "op": "assert_node", "test_id": "perm-option-folder", "label_contains": "Yes, for this folder" },
+            { "op": "assert_node", "test_id": "perm-preview-toggle", "label_contains": "Show all 7 lines" },
+            { "op": "press_key", "key": "Escape" }
+        ]),
+    );
+    assert!(!app.state().is_answering_permission("p1"));
+    shots(&mut app, "permission");
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "perm-preview-toggle" },
+            { "op": "assert_node", "test_id": "perm-preview-toggle", "label_contains": "Show less" },
+            { "op": "press_key", "key": "Escape" }
+        ]),
+    );
+    assert!(app.state().is_answering_permission("p1"));
+}
+
+#[test]
+fn a_thread_permission_offers_nothing_that_would_not_last() {
+    let mut state = live();
+    state.tasks = vec![OrchTask {
+        id: "otask_7".into(),
+        ticket_number: 7,
+        title: "Fix till rounding".into(),
+        status: OrchTaskStatus::NeedsApproval,
+        project_id: Some("p1".into()),
+        branch: Some("roger/till".into()),
+        ..Default::default()
+    }];
+    permission(&mut state, "otask_7");
+    let mut app = harness(state);
+    shots(&mut app, "permission-thread");
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_absent", "test_id": "perm-allow-session" },
+            { "op": "assert_absent", "test_id": "perm-always" },
+            { "op": "click", "test_id": "perm-allow-once" }
+        ]),
+    );
+    assert!(app.state().is_answering_permission("p1"));
+}

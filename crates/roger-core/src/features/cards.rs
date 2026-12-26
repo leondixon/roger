@@ -1,6 +1,5 @@
-use roger_protocol::TierChoice;
+use roger_protocol::{SlackChannel, TierChoice};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum CardsAction {
@@ -31,12 +30,44 @@ pub enum CardsAction {
         /// The provider's own option when the choice names one.
         option_id: Option<String>,
     },
-    AnswerApproval {
+    /// Shows every line of what a permission request wants to run, or only the first few.
+    TogglePreview(String),
+    /// Switches a Slack message between how it will read and its source.
+    ShowSlackSource {
         approval_id: String,
-        approve: bool,
-        edited_payload: Option<Value>,
-        reason: Option<String>,
+        source: bool,
     },
+    TogglePayload(String),
+    SetRejecting {
+        approval_id: String,
+        rejecting: bool,
+    },
+    /// Opens the list of places a Slack message can go.
+    OpenDestinations {
+        approval_id: String,
+        popover: String,
+        anchor: String,
+    },
+    PickDestination {
+        approval_id: String,
+        popover: String,
+        channel: Box<SlackChannel>,
+    },
+    SetApprovalChoice {
+        approval_id: String,
+        field: ApprovalField,
+        value: String,
+    },
+    RevertApprovalField {
+        approval_id: String,
+        field: ApprovalField,
+    },
+    /// Runs the request once, with whatever the user changed.
+    ApproveRequest(String),
+    /// Refuses the request, with the reason written under it.
+    RejectRequest(String),
+    /// Refuses a Slack message and asks the agent to write it again.
+    SendBackSlackPost(String),
     DismissReply(String),
     /// Builds an approved plan with another model. `None` keeps the thread's own.
     SetBuildModel {
@@ -64,4 +95,15 @@ pub enum PermissionTier {
     Session,
     Always,
     Deny,
+}
+
+/// A part of an approval request the user can change before approving it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ApprovalField {
+    Text,
+    Destination,
+    Body,
+    Status,
+    Priority,
+    Title,
 }

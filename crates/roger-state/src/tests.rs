@@ -412,7 +412,7 @@ fn apply_snapshot_and_remaining_actions_behave_cleanly() {
 
     state.apply_action(UiAction::DismissDeckCard("odec_fruit_4".to_string()));
     state.apply_action(UiAction::DismissDeckCard(
-        "permission:otask_pfs_9".to_string(),
+        "permission:perm_pfs_9".to_string(),
     ));
     assert_eq!(state.deck_cards().len(), 3);
     assert_eq!(state.deck_cards()[0].kind, DeckCardKind::Review);
