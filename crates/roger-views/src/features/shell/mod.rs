@@ -1,7 +1,11 @@
+mod connection;
 mod lightbox;
+mod project_modal;
 mod toasts;
 
+pub use connection::{banners_height, connection_banners, first_load};
 pub use lightbox::lightbox;
+pub use project_modal::project_modal;
 pub use toasts::toast_stack;
 
 use crate::main_view::RenderCtx;

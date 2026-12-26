@@ -1,0 +1,191 @@
+use roger_core::{ResolvedTokens, Size, TextMeasurer, ViewMode};
+use roger_kit::Interaction;
+use roger_protocol::*;
+use roger_state::{AppState, ConnectionStatus, DEFAULT_BACKEND_URL};
+use roger_test::{FnViewRenderer, TestHarness, ViewRenderer};
+use roger_tokens::TokenStore;
+use serde_json::{json, Value};
+
+fn renderer() -> impl ViewRenderer {
+    FnViewRenderer::new(
+        |state: &AppState,
+         tokens: &ResolvedTokens,
+         viewport: Size,
+         mode: ViewMode,
+         time: f32,
+         ui: &Interaction,
+         fonts: &dyn TextMeasurer| {
+            Ok(roger_views::render_view_with(
+                state, tokens, viewport, mode, time, ui, 1, fonts,
+            ))
+        },
+    )
+}
+
+fn orchard() -> Project {
+    Project {
+        id: "p1".into(),
+        name: "Orchard".into(),
+        path: "/repos/orchard".into(),
+        ticket_prefix: "ORC".into(),
+        color: "#14c370".into(),
+        run_commands: vec![RunCommandSpec {
+            id: "web".into(),
+            label: "Web".into(),
+            command: "make web".into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    }
+}
+
+fn live() -> AppState {
+    let mut state = AppState::empty_live(DEFAULT_BACKEND_URL, false);
+    state.connection = ConnectionStatus::Connected;
+    state.projects = vec![orchard()];
+    state.chat = Some(Chat {
+        id: "chat_main".into(),
+        ..Default::default()
+    });
+    state
+}
+
+fn harness(state: AppState) -> TestHarness<impl ViewRenderer> {
+    TestHarness::new(state, TokenStore::embedded(), renderer()).unwrap()
+}
+
+fn run(app: &mut TestHarness<impl ViewRenderer>, steps: Value) {
+    app.run_script_json(&steps.to_string()).unwrap();
+}
+
+fn shots(app: &mut TestHarness<impl ViewRenderer>, name: &str) {
+    let Ok(folder) = std::env::var("ROGER_SHOTS") else {
+        return;
+    };
+    for theme in ["Dark", "Light"] {
+        let path = format!("{folder}/{name}-{}.png", theme.to_lowercase());
+        run(
+            app,
+            json!([{ "op": "set_theme", "theme": theme }, { "op": "shot", "path": path }]),
+        );
+    }
+}
+
+#[test]
+fn a_repository_is_added_from_the_launcher() {
+    let mut app = harness(live());
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "repo-chip" },
+            { "op": "click", "test_id": "repo-add-project" },
+            { "op": "assert_node", "test_id": "project-card", "label_contains": "Add Repo Folder" },
+            { "op": "assert_absent", "test_id": "project-remove" },
+        ]),
+    );
+    shots(&mut app, "project-add-empty");
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "project:name" },
+            { "op": "type_text", "text": "Harbour" },
+            { "op": "assert_node", "test_id": "project-prefix-note", "label_contains": "Example ticket: " },
+            { "op": "click", "test_id": "project-add-command" },
+            { "op": "assert_focus", "test_id": "project:run:1:command" },
+            { "op": "type_text", "text": "make run" },
+            { "op": "click", "test_id": "project-color-teal" },
+            { "op": "assert_node", "test_id": "project-color-teal", "checked": true },
+            { "op": "click", "test_id": "project-save" },
+            { "op": "assert_node", "test_id": "project-save", "label_contains": "Saving…" },
+        ]),
+    );
+    shots(&mut app, "project-add-saving");
+    let command = ApiCommand::from(ProjectCommand::Create {
+        body: CreateProjectReq::default(),
+    });
+    let created = Project {
+        id: "p2".into(),
+        name: "Harbour".into(),
+        ..Default::default()
+    };
+    app.state_mut().apply_response(
+        &command,
+        ApiResponse::Project(ProjectReply::Create(Box::new(created))),
+    );
+    run(
+        &mut app,
+        json!([{ "op": "assert_absent", "test_id": "project-card" }]),
+    );
+    assert_eq!(
+        app.state().status_toast.as_deref(),
+        Some("Added repo \"Harbour\"")
+    );
+    assert_eq!(app.state().selected_project.as_deref(), Some("p2"));
+}
+
+#[test]
+fn unsaved_changes_are_asked_about_before_the_dialog_closes() {
+    let mut app = harness(live());
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "repo-chip" },
+            { "op": "click", "test_id": "repo-edit-p1" },
+            { "op": "assert_node", "test_id": "project-card", "label_contains": "Edit Repo Folder" },
+        ]),
+    );
+    shots(&mut app, "project-edit");
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "project:description" },
+            { "op": "type_text", "text": "Fruit stall" },
+            { "op": "press_key", "key": "escape" },
+            { "op": "assert_node", "test_id": "project-modal:discard" },
+            { "op": "click", "test_id": "project-modal:discard-keep" },
+            { "op": "assert_node", "test_id": "project-save" },
+            { "op": "click", "test_id": "project-cancel" },
+            { "op": "click", "test_id": "project-modal:discard-confirm" },
+            { "op": "assert_absent", "test_id": "project-card" },
+            { "op": "click", "test_id": "repo-chip" },
+            { "op": "click", "test_id": "repo-edit-p1" },
+            { "op": "assert_node", "test_id": "project-save" },
+            { "op": "assert_absent", "test_id": "project-modal:discard" },
+            { "op": "press_key", "key": "escape" },
+            { "op": "assert_absent", "test_id": "project-card" },
+        ]),
+    );
+}
+
+#[test]
+fn removing_a_repository_says_what_goes_and_asks_first() {
+    let mut app = harness(live());
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "repo-chip" },
+            { "op": "click", "test_id": "repo-edit-p1" },
+            { "op": "click", "test_id": "project-remove" },
+            {
+                "op": "assert_node",
+                "test_id": "project-remove-question",
+                "label_contains": "Removes “Orchard” from Roger. Files on disk are not touched."
+            },
+        ]),
+    );
+    assert!(!app.state().is_removing_project());
+    shots(&mut app, "project-remove");
+    run(
+        &mut app,
+        json!([
+            { "op": "press_key", "key": "escape" },
+            { "op": "assert_node", "test_id": "project-remove" },
+            { "op": "click", "test_id": "project-remove" },
+            { "op": "click", "test_id": "project-remove-confirm" },
+            { "op": "assert_node", "test_id": "project-remove-confirm", "label_contains": "Removing…" },
+            { "op": "press_key", "key": "escape" },
+            { "op": "assert_node", "test_id": "project-card" },
+        ]),
+    );
+    assert!(app.state().is_removing_project());
+}

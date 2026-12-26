@@ -50,7 +50,8 @@ impl AppState {
         self.now_ms = now_ms;
         let changed = self.expire_toasts(elapsed)
             | self.expire_copied(elapsed)
-            | self.announce_restart_resume();
+            | self.announce_restart_resume()
+            | self.reconnect_notice_appears(elapsed);
         if self.connection.is_connected() {
             self.poll();
         }
@@ -76,6 +77,7 @@ impl AppState {
             .chain(poll)
             .chain(self.copied_remaining_ms())
             .chain(self.error_report_due_in())
+            .chain(self.reconnect_notice_due_in())
             .min()
     }
 

@@ -381,7 +381,7 @@ impl<R: ViewRenderer> TestHarness<R> {
             fonts,
             ..
         } = self;
-        let frame = ui.settle(&tokens, |ui| {
+        let frame = ui.settle_with_text(&tokens, &*fonts, |ui| {
             renderer.render_frame(
                 state,
                 &tokens,

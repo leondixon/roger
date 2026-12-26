@@ -278,3 +278,176 @@ fn a_thread_permission_offers_nothing_that_would_not_last() {
     );
     assert!(app.state().is_answering_permission("p1"));
 }
+
+fn three_question_plan(state: &mut AppState) {
+    let option = |id: &str, label: &str, recommended| OrchDecisionOption {
+        id: id.into(),
+        label: label.into(),
+        recommended,
+        ..Default::default()
+    };
+    let question = |id: &str, prompt: &str| OrchDecisionQuestion {
+        id: id.into(),
+        prompt: prompt.into(),
+        options: vec![
+            option(&format!("{id}_a"), "Keep it", true),
+            option(&format!("{id}_b"), "Change it", false),
+        ],
+        allow_custom: true,
+        ..Default::default()
+    };
+    state.tasks = vec![OrchTask {
+        id: "otask_3".into(),
+        ticket_number: 3,
+        title: "Round till totals".into(),
+        status: OrchTaskStatus::NeedsDecision,
+        project_id: Some("p1".into()),
+        work_stage: "plan".into(),
+        ..Default::default()
+    }];
+    state.decisions = vec![OrchDecision {
+        id: "odec_3".into(),
+        task_id: "otask_3".into(),
+        kind: "plan".into(),
+        title: "Round till totals".into(),
+        summary: "Round at the end of the sale rather than per line.".into(),
+        questions: vec![
+            question("q1", "Where should rounding live?"),
+            question("q2", "Which coins count?"),
+            question("q3", "Should refunds round too?"),
+        ],
+        status: "pending".into(),
+        ..Default::default()
+    }];
+}
+
+#[test]
+fn a_plan_sends_every_answer_with_its_note() {
+    let mut state = live();
+    three_question_plan(&mut state);
+    let mut app = harness(state);
+    shots(&mut app, "plan-document");
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "decision-next-step" },
+            { "op": "click", "test_id": "option-odec_3-q1_b" },
+            { "op": "click", "test_id": "decision-next-step" },
+            { "op": "click", "test_id": "option-odec_3-other" },
+            { "op": "click", "test_id": "decision-custom-input" },
+            { "op": "type_text", "text": "Only five pence" },
+            { "op": "click", "test_id": "decision-next-step" },
+            { "op": "click", "test_id": "plan-note-input" },
+            { "op": "type_text", "text": "Mind the receipts" },
+            { "op": "click", "test_id": "decision-next-step" }
+        ]),
+    );
+    shots(&mut app, "plan-approve");
+    let answers = app.state().answers("odec_3");
+    assert_eq!(answers["q1"].option_id, "q1_b");
+    assert_eq!(answers["q2"].custom_text, "Only five pence");
+    assert_eq!(answers["q3"].option_id, "q3_a");
+    assert_eq!(app.state().decision_note("odec_3"), "Mind the receipts");
+    run(&mut app, json!([{ "op": "click", "test_id": "decision-approve" }]));
+    let decision = &app.state().decisions[0];
+    assert_eq!(decision.outcome.as_deref(), Some("approved"));
+    let answer = decision.answer.clone().unwrap_or_default();
+    for part in [
+        "Change it",
+        "Only five pence",
+        "Keep it",
+        "Mind the receipts",
+    ] {
+        assert!(answer.contains(part), "{part} missing from {answer}");
+    }
+}
+
+fn plan_reply(state: &mut AppState) {
+    three_question_plan(state);
+    state.features.cards.plan_replies = vec![OrchPlanReply {
+        id: "reply_1".into(),
+        decision_id: "odec_3".into(),
+        task_id: "otask_3".into(),
+        kind: "reply".into(),
+        title: "Round refunds too".into(),
+        status: "open".into(),
+        quotes: vec![OrchPlanQuote {
+            text: "Round at the end of the sale".into(),
+            section_heading: Some("Totals".into()),
+            ..Default::default()
+        }],
+        messages: vec![
+            OrchDecisionChatMessage {
+                id: "m1".into(),
+                role: "user".into(),
+                content: "Do refunds follow the same rule?".into(),
+                ..Default::default()
+            },
+            OrchDecisionChatMessage {
+                id: "m2".into(),
+                role: "assistant".into(),
+                content: "Not yet. I can add them to the **same** step.".into(),
+                ..Default::default()
+            },
+        ],
+        proposed_change: Some(OrchPlanChange {
+            summary: "Round refunds with sales".into(),
+            edits: vec![OrchPlanEdit {
+                section_heading: Some("Totals".into()),
+                before: "Round sale totals.".into(),
+                after: "Round sale and refund totals.".into(),
+            }],
+        }),
+        ..Default::default()
+    }];
+}
+
+#[test]
+fn a_plan_reply_can_be_answered_applied_and_dismissed() {
+    let mut state = live();
+    plan_reply(&mut state);
+    let mut app = harness(state);
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "plan-reply-tab-reply_1" },
+            { "op": "assert_node", "test_id": "plan-reply-status", "label_contains": "Applying this updates the plan." },
+            { "op": "assert_absent", "test_id": "decision-next-step" }
+        ]),
+    );
+    shots(&mut app, "plan-reply");
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "plan-reply:reply_1" },
+            { "op": "type_text", "text": "Also for exchanges" },
+            { "op": "click", "test_id": "plan-reply-send" }
+        ]),
+    );
+    let send = PlanCommand::SendReplyMessage {
+        reply_id: "reply_1".into(),
+        body: PlanReplyMessageBody {
+            content: "Also for exchanges".into(),
+            ..Default::default()
+        },
+    };
+    assert!(app.state().is_loading(send));
+    run(
+        &mut app,
+        json!([{ "op": "click", "test_id": "plan-reply-apply" }]),
+    );
+    assert!(app.state().is_loading(PlanCommand::ApplyReply {
+        reply_id: "reply_1".into()
+    }));
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "plan-reply-dismiss" },
+            { "op": "click", "test_id": "plan-reply-home" },
+            { "op": "assert_node", "test_id": "decision-next-step" }
+        ]),
+    );
+    assert!(app.state().is_loading(PlanCommand::DismissReply {
+        reply_id: "reply_1".into()
+    }));
+}

@@ -5,7 +5,7 @@ use roger_protocol::{
     StreamEvent, StreamTarget,
 };
 use roger_state::{
-    ApiError, AppState, BackendClient, BackendEffect, ConnectionStatus, LinkEvent, WakeCallback,
+    ApiError, AppState, BackendClient, BackendEffect, LinkEvent, WakeCallback,
 };
 use std::collections::HashMap;
 use std::future::Future;
@@ -39,6 +39,7 @@ pub(super) struct BackendLink {
     wake: WakeCallback,
     link: UnboundedReceiver<LinkEvent>,
     outbound: UnboundedSender<ClientWsMessage>,
+    socket: AbortHandle,
     answers_tx: UnboundedSender<Answer>,
     answers: UnboundedReceiver<Answer>,
     /// The reply being read for each conversation. The number tells it from an earlier one that
@@ -50,19 +51,15 @@ pub(super) struct BackendLink {
 impl BackendLink {
     pub(super) fn open(client: BackendClient, wake: WakeCallback) -> std::io::Result<Self> {
         let runtime = Runtime::new()?;
-        let (link_tx, link) = unbounded_channel();
-        let (outbound, outbound_rx) = unbounded_channel();
+        let (link, outbound, socket) = open_socket(&runtime, &client, &wake);
         let (answers_tx, answers) = unbounded_channel();
-        {
-            let _guard = runtime.enter();
-            client.spawn_link(link_tx, outbound_rx, Some(wake.clone()));
-        }
         let opened = Self {
             runtime,
             client,
             wake,
             link,
             outbound,
+            socket,
             answers_tx,
             answers,
             streams: HashMap::new(),
@@ -70,6 +67,14 @@ impl BackendLink {
         };
         opened.load();
         Ok(opened)
+    }
+
+    /// Skips the wait before the next attempt to reach the backend.
+    fn reconnect(&mut self) {
+        self.socket.abort();
+        (self.link, self.outbound, self.socket) =
+            open_socket(&self.runtime, &self.client, &self.wake);
+        self.load();
     }
 
     fn answer_with(&self, work: impl Future<Output = Answer> + Send + 'static) {
@@ -133,6 +138,7 @@ impl BackendLink {
                 let _ = self.outbound.send(message);
             }
             BackendEffect::RefreshBootstrap => self.load(),
+            BackendEffect::Reconnect => self.reconnect(),
             BackendEffect::SavePrefs
             | BackendEffect::ReloadTokens
             | BackendEffect::ReloadViews
@@ -191,10 +197,7 @@ impl BackendLink {
                 state.apply_bootstrap(*bundle);
             }
             Answer::Loaded(Err(error)) => {
-                if !state.connection.is_connected() {
-                    state.connection = ConnectionStatus::Offline(error.message.clone());
-                }
-                state.set_error_toast_no_autofix(format!("Couldn't load Roger: {error}"));
+                state.load_failed(&error.message);
             }
             Answer::Finished(command, result, took) => {
                 state.record_api_call(&command, result.as_ref().err(), took);
@@ -219,12 +222,23 @@ impl BackendLink {
     }
 }
 
+type Socket = (
+    UnboundedReceiver<LinkEvent>,
+    UnboundedSender<ClientWsMessage>,
+    AbortHandle,
+);
+
+fn open_socket(runtime: &Runtime, client: &BackendClient, wake: &WakeCallback) -> Socket {
+    let (link_tx, link) = unbounded_channel();
+    let (outbound, outbound_rx) = unbounded_channel();
+    let _guard = runtime.enter();
+    let socket = client.spawn_link(link_tx, outbound_rx, Some(wake.clone()));
+    (link, outbound, socket.abort_handle())
+}
+
 fn apply_link_event(event: LinkEvent, state: &mut AppState) {
     match event {
-        LinkEvent::Status(status) => {
-            state.connection = status;
-            state.bump_rev();
-        }
+        LinkEvent::Status(status) => state.set_connection(status),
         LinkEvent::Server(event) => state.apply_server_event(event),
         LinkEvent::Resynced(bundle) => {
             state.apply_bootstrap(*bundle);

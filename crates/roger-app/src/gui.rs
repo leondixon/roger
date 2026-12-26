@@ -27,7 +27,7 @@ use roger_shell::{
 };
 use roger_state::clock::now_ms;
 use roger_state::{
-    AppState, BackendClient, BackendEffect, ConnectionStatus, LinkEvent, WakeCallback,
+    AppState, BackendClient, BackendEffect, LinkEvent, WakeCallback,
 };
 use roger_text::FontEngine;
 use roger_tokens::TokenStore;
@@ -163,11 +163,13 @@ impl RogerAppHandler {
         let link = live_client.clone().and_then(|client| {
             BackendLink::open(client, Arc::clone(&wake))
                 .inspect_err(|error| {
-                    state.connection = ConnectionStatus::Offline(error.to_string());
-                    state.set_error_toast_no_autofix(format!("Couldn't connect to Roger: {error}"));
+                    state.load_failed(&error.to_string());
                 })
                 .ok()
         });
+        if link.is_some() {
+            state.begin_load();
+        }
 
         if let Some(backend) = &opts.backend {
             backend.wake_with(Arc::clone(&wake));
@@ -520,7 +522,6 @@ impl RogerAppHandler {
             || self.state.setup_open
             || self.state.inspector_task_id.is_some()
             || self.state.linear_pane_open
-            || self.state.linear_filter_menu_open
             || self.state.perf_popover_open
             || self.state.slack_panel_open
             || self.state.repo_popover_open
@@ -614,7 +615,7 @@ impl RogerAppHandler {
             self.input.ui.advance(self.input.now());
             let (views, state, fonts, viewport) =
                 (&self.views, &self.state, &self.fonts, self.last_viewport);
-            let settled = self.input.ui.settle(&tokens, |ui| {
+            let settled = self.input.ui.settle_with_text(&tokens, fonts, |ui| {
                 views.render_hot(state, &tokens, viewport, state.view_mode, time_sec, ui, fonts)
             });
             match settled {
@@ -729,7 +730,16 @@ impl RogerAppHandler {
         let hovered = self.input.ui.focus.hovered_test_id.as_deref();
         let hover_shows =
             response.hover_changed && !(plain(was_hovered.as_deref()) && plain(hovered));
-        if response.handled || hover_shows {
+        if response.repaint && !self.layout_dirty && !hover_shows {
+            let tokens = self.tokens.resolve(self.state.theme, self.state.accent);
+            self.input
+                .ui
+                .repaint_selection(&mut self.last_frame, &tokens, &self.fonts);
+            self.redraw_needed = true;
+            if let Some(ws) = &self.window_state {
+                ws.window.request_redraw();
+            }
+        } else if response.handled || hover_shows {
             self.mark_dirty();
         }
         self.sync_page_focus();

@@ -288,7 +288,9 @@ impl AppState {
                 if by_roger {
                     self.attach_artifact_to_reply(&artifact.id);
                 }
+                let id = artifact.id.clone();
                 self.receive_artifact(artifact);
+                self.document_changed(&id);
             }
             OrchEvent::ArtifactUpdated {
                 artifact, by_roger, ..
@@ -451,7 +453,6 @@ impl AppState {
             }
         }
         self.clamp_deck_selection();
-        self.refresh_linear_summary();
         self.reconcile_card_inputs();
         self.bump_rev();
     }
