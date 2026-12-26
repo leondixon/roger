@@ -660,6 +660,29 @@ fn a_plan_shows_the_linear_issue_it_is_for() {
 }
 
 #[test]
+fn a_crowded_permission_header_ends_its_text_with_an_ellipsis() {
+    let mut state = live();
+    state.tasks = vec![OrchTask {
+        id: "otask_7".into(),
+        ticket_number: 7,
+        title: "Fix how the till rounds split bills across several payment cards".into(),
+        status: OrchTaskStatus::NeedsApproval,
+        project_id: Some("p1".into()),
+        branch: Some("roger/till-rounding-for-split-bills".into()),
+        model: "claude-opus-4-5-with-a-long-preview-name".into(),
+        ..Default::default()
+    }];
+    permission(&mut state, "otask_7");
+    let mut app = harness(state);
+    shots(&mut app, "permission-crowded");
+    let frame = app.render_frame().expect("a frame");
+    let cut = frame.paint_list.commands.iter().filter(|command| {
+        matches!(command, roger_core::PaintCommand::Text { text, .. } if text.ends_with('…'))
+    });
+    assert!(cut.count() > 0, "nothing was cut with an ellipsis");
+}
+
+#[test]
 fn a_plan_without_a_spec_shows_its_summary_as_formatted_text() {
     let mut state = live();
     three_question_plan(&mut state);

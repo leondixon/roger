@@ -407,6 +407,7 @@ impl AppState {
     pub(crate) fn forget_mcp_setup(&mut self, id: &str) {
         let setups = &mut self.features.settings.mcp_setups;
         setups.retain(|setup| setup.id != id);
+        self.forget_mcp_card(id);
     }
 
     pub(crate) fn poll_settings(&mut self) {
