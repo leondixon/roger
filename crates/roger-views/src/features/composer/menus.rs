@@ -216,6 +216,7 @@ fn issue_items(
             format!("No matching Linear issues for \"@{query}\"")
         };
         items.push(note(field, "empty", empty));
+        return items;
     }
     items.extend(found.into_iter().map(|issue| {
         let mention = ComposerAction::Mention {
