@@ -318,7 +318,7 @@ pub(crate) fn picker(
         )
         .with_background(tokens.bg_elevated)
         .with_border(if view.ctx.ui.is_focused(id) {
-            Border::new(1.5, tokens.focus_ring)
+            Border::new(1.0, tokens.focus_ring)
         } else {
             Border::new(1.0, tokens.border_medium)
         })

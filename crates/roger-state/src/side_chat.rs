@@ -295,7 +295,6 @@ pub fn archived_standalone_chats(chats: &[OrchStandaloneChat]) -> Vec<&OrchStand
     archived
 }
 
-/// The chat to show once `chat_id` is closed.
 pub fn next_standalone_chat_after_discard(
     chats: &[OrchStandaloneChat],
     chat_id: &str,

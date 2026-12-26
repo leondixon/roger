@@ -425,13 +425,15 @@ mod tests {
             "orbit-toolbar",
             "orbit-status-pill",
             "orbit-card-strip",
-            "orbit-mode-board",
             "orbit-mode-orbit",
             "threads-sidebar",
             "launcher-pill",
         ] {
             let node = orbit_frame.ui_tree.find_by_test_id(id).unwrap();
             assert_in_viewport(node.bounds, viewport, id);
+        }
+        for id in ["orbit-mode-board", "orbit-mode-graph"] {
+            assert!(orbit_frame.ui_tree.find_by_test_id(id).is_none(), "{id}");
         }
         assert!(orbit_frame
             .paint_list
@@ -790,7 +792,6 @@ mod tests {
             roger_protocol::NO_REPO_PROJECT_ID.to_string(),
         )));
 
-        // Audit card for repo-less research shows target repo selector & Action in repo button
         let audit_frame = render_view(
             &state,
             &tokens,
@@ -811,10 +812,6 @@ mod tests {
         assert!(audit_frame
             .ui_tree
             .find_by_test_id("audit-target-repo-chip")
-            .is_some());
-        assert!(audit_frame
-            .ui_tree
-            .find_by_test_id("audit-action-in-repo-btn")
             .is_some());
 
         // Inspector on repo-less task hides git-only tabs and offers Action in repo

@@ -48,6 +48,7 @@ pub fn toolbar(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Option<Element> 
         .with_background(tokens.bg_elevated)
         .with_border(Border::new(1.0, tokens.border_medium))
         .with_radius(tokens.radius_md)
+        .children(crate::features::chats::quote_actions(ctx, &text))
         .child(small_button(
             ctx,
             "artifact-quote",

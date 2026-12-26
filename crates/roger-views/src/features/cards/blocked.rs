@@ -1,4 +1,5 @@
 use super::shell::{body, footer, head_with_controls, heading, markdown, prose, row, CardButton};
+use crate::features::composer::hover_preview;
 use crate::main_view::RenderCtx;
 use roger_core::{
     Color, CursorKind, FontWeight, IconKind, InspectorTab, NativeAction, Role, UiAction,
@@ -9,8 +10,10 @@ use roger_protocol::{
     OrchTask, OrchTaskBlocker, OrchTaskStatus, StatusRefTone, TaskCommand, UnblockTaskBody,
 };
 use roger_state::logic::integrations::linear_issue_links::issue_url;
+use roger_state::logic::integrations::linear_mentions::linear_context_item;
 use roger_state::logic::threads::assignments::{assigned_issue_key, internal_ticket_id};
 use roger_state::logic::threads::thread_blocking::{is_linear_blocker, outcome_label};
+use roger_state::logic::threads::thread_context::{build_thread_context_item, ThreadContextOptions};
 use roger_state::logic::threads::thread_status::describe_thread_status;
 use roger_state::DeckCard;
 
@@ -190,6 +193,13 @@ fn blocker_chip(ctx: &RenderCtx<'_>, blocker: &OrchTaskBlocker) -> Element {
     };
 
     let test_id = format!("blocker-{id}");
+    let item = if is_linear_blocker(blocker) {
+        let issue = ctx.state.linear_issue(id);
+        issue.map(|issue| linear_context_item(&issue))
+    } else {
+        thread.map(|task| build_thread_context_item(task, &ThreadContextOptions::default()))
+    };
+    let card = item.and_then(|item| hover_preview(ctx, &test_id, &item));
     let hovered = action.is_some() && ctx.is_hovered(&test_id);
     let spoken = status.map_or_else(|| name.to_string(), |status| format!("{name}, {status}"));
     let mut chip = Element::row(if action.is_some() {
@@ -223,6 +233,9 @@ fn blocker_chip(ctx: &RenderCtx<'_>, blocker: &OrchTaskBlocker) -> Element {
     .child(label(name, 11.5, FontWeight::SemiBold, tokens.text_strong));
     if let Some(status) = status {
         chip = chip.child(label(status, 11.0, FontWeight::Regular, ink));
+    }
+    if let Some(card) = card {
+        chip = chip.child(card);
     }
     match action {
         Some(action) => chip

@@ -88,18 +88,20 @@ struct Cli {
     #[arg(long)]
     bench: bool,
 
-    /// Runs the whole app without a window, a Dock icon or anything else on the desktop. This is
-    /// the default inside an agent session.
-    #[arg(long, conflicts_with = "show")]
+    #[arg(
+        long,
+        conflicts_with = "show",
+        help = "Runs the whole app without a window, a Dock icon or anything else on the desktop. This is the default inside an agent session"
+    )]
     headless: bool,
 
-    /// Opens a window even inside an agent session.
-    #[arg(long)]
+    #[arg(long, help = "Opens a window even inside an agent session")]
     show: bool,
 
-    /// Reads test steps from stdin while the headless app runs, one JSON object a line. It quits
-    /// at the end of the input. Send the next step only once a restarted app is up again.
-    #[arg(long)]
+    #[arg(
+        long,
+        help = "Reads test steps from stdin while the headless app runs, one JSON object a line. It quits at the end of the input. Send the next step only once a restarted app is up again"
+    )]
     stdin_steps: bool,
 
     #[arg(long)]
@@ -193,9 +195,9 @@ fn is_headless(cli: &Cli, env: impl Fn(&str) -> Option<String>) -> bool {
 enum LaunchMode {
     Demo,
     Snapshot,
-    /// Connects to a backend someone else runs.
+    /// why: someone else runs this backend.
     Attach,
-    /// Connects to this app's own backend, starting it when it is not running yet.
+    /// why: this app's own backend, which it starts when it is not running yet.
     Supervised,
 }
 

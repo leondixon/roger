@@ -15,7 +15,6 @@ fn showing(ctx: &RenderCtx<'_>) -> (Option<String>, bool) {
     )
 }
 
-/// The height the banners take from the stage below them.
 pub fn banners_height(ctx: &RenderCtx<'_>) -> f32 {
     let (error, reconnecting) = showing(ctx);
     let count = usize::from(error.is_some()) + usize::from(reconnecting);
@@ -104,7 +103,6 @@ fn retry(ctx: &RenderCtx<'_>, test_id: &str, variant: ButtonVariant) -> Element 
     )
 }
 
-/// Stands where the deck goes until the first answer arrives.
 pub fn first_load(ctx: &RenderCtx<'_>) -> Option<Element> {
     let tokens = ctx.tokens;
     let content = match ctx.state.first_load()? {

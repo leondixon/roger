@@ -17,7 +17,7 @@ use roger_core::{
     Border, FontWeight, IconKind, Role, SettingsSection, Shadow, UiAction, UiCommand,
 };
 use roger_kit::{
-    discard_bar, divider, guard_close, label, modal, scroll_area, text_field, ButtonVariant,
+    discard_bar, divider, focus_ringed, guard_close, label, modal, scroll_area, text_field, ButtonVariant,
     FieldProps, Tone,
 };
 use roger_layout::{Align, Element, LayoutStyle};
@@ -146,7 +146,7 @@ fn nav(view: &View<'_>) -> Element {
         .with_style(LayoutStyle::row().w_full().px(10.0).py(6.0).shrink(0.0))
         .with_background(tokens.bg_elevated)
         .with_border(if focused {
-            Border::new(1.5, tokens.focus_ring)
+            Border::new(1.0, tokens.focus_ring)
         } else {
             Border::new(1.0, tokens.border_subtle)
         })
@@ -261,10 +261,7 @@ fn tab(view: &View<'_>, section: SettingsSection) -> Element {
     } else if view.ctx.ui.is_hovered(&id) {
         tab = tab.with_background(tokens.bg_surface_hover);
     }
-    if view.ctx.ui.is_focused(&id) {
-        tab = tab.with_border(Border::new(1.5, tokens.focus_ring));
-    }
-    tab
+    focus_ringed(tab, view.ctx.ui.is_focused(&id), tokens)
 }
 
 struct Section {

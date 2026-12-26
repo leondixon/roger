@@ -1,5 +1,3 @@
-//! What each `UiAction` does.
-
 use crate::features::shell::{ToastAction, LIGHTBOX_IMAGE};
 use crate::logic::plan::plan_card::PlanAction;
 use crate::side_chat::next_standalone_chat_after_discard;
@@ -313,7 +311,7 @@ impl AppState {
                         self.remember_canvas();
                         return self.save_look(json!({ "theme": self.theme_setting() }));
                     }
-                    CanvasStyle::Network | CanvasStyle::Classic => {
+                    CanvasStyle::Classic => {
                         self.canvas_mode = CanvasMode::Cards;
                         self.sync_task_to_selected_deck();
                     }

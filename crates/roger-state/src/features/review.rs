@@ -340,7 +340,7 @@ impl AppState {
     pub(crate) fn load_review_card(&mut self) {
         let shown = self
             .selected_deck_card()
-            .filter(|card| card.kind == DeckCardKind::Review)
+            .filter(|card| matches!(card.kind, DeckCardKind::Review | DeckCardKind::Audit))
             .map(|card| card.task_id);
         if self.features.review.shown != shown {
             let left = std::mem::replace(&mut self.features.review.shown, shown.clone());
@@ -450,7 +450,7 @@ impl AppState {
                 if !node.contracts.is_empty() {
                     tooltip.push_str(&format!("\nContracts: {}", node.contracts.join(", ")));
                 }
-                tooltip.push_str("\nClick to filter diff to this domain");
+                tooltip.push_str("\nClick to open its first changed file in the diff");
                 let domain = TouchedDomain {
                     id: node.id.clone(),
                     label: node.label.clone(),

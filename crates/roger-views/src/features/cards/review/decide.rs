@@ -1,3 +1,4 @@
+use super::super::hold_buttons;
 use super::{disabled, line, lines, section, Card, PAD_X};
 use roger_core::{
     Border, Color, Edges, FontWeight, IconKind, InspectorTab, MergeChoice, ReviewAction, Role,
@@ -455,7 +456,10 @@ pub(super) fn footer(card: &Card) -> Element {
         )
         .child(leading(card))
         .child(spacer())
-        .child(trailing(card));
+        .child(
+            hold_buttons(card.ctx, card.deck, ReviewAction::Submit(card.id()).into())
+                .map_or_else(|| trailing(card), |buttons| hstack(6.0).children(buttons)),
+        );
     Element::column(Role::Region)
         .with_style(LayoutStyle::column().w_full().shrink(0.0))
         .child(divider(card.ctx.tokens))

@@ -1,4 +1,4 @@
-//! The preferences every window shares. Only this writes their file.
+//! why: every window shares these, and only this writes their file.
 
 use roger_core::NativeEvent;
 use roger_state::prefs::{open_prefs, read_prefs, save_prefs, Notice, UiPrefs};
@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 pub(super) struct SharedPrefs {
     pub(super) prefs: UiPrefs,
-    /// Where changes are kept. Without it they last until the app closes.
+    /// why: without it, changes last only until the app closes.
     dir: Option<PathBuf>,
     pub(super) notice: Option<NativeEvent>,
 }

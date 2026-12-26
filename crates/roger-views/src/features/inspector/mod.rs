@@ -53,7 +53,7 @@ pub fn build(ctx: &RenderCtx<'_>) -> Element {
 
     root = root
         .children(activity::failure_banner(ctx, task))
-        .child(body(ctx, task));
+        .child(body(ctx, task).selection_region(crate::features::chats::INSPECTOR_PASSAGE));
     if state.inspector_tab != InspectorTab::Run || file.is_some() {
         root = root.child(followup::build(ctx, task));
     }

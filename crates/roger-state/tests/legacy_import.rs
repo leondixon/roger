@@ -1,6 +1,4 @@
-//! Imports from a database built here in Chromium's localStorage format. It holds overwritten and
-//! deleted keys, Latin-1 and UTF-16 values, a compressed table with a log after it, and a second
-//! origin with its own older rules.
+//! why: the fixture has overwritten and deleted keys, both encodings, tables and a second origin.
 
 use roger_state::prefs::{open_prefs, save_prefs, Notice, OpenedPrefs, UiPrefs, PREFS_FILE};
 use rusty_leveldb::{CompressorId, Options, DB};
@@ -36,7 +34,7 @@ fn set(db: &mut DB, origin: &str, key: &str, value: &str) {
     db.put(&item_key(origin, key), &encoded(value)).unwrap();
 }
 
-/// Chromium notes when each origin last changed, as a protobuf varint in field 1.
+/// why: Chromium notes when each origin last changed, as a protobuf varint in field 1.
 fn touch(db: &mut DB, origin: &str, mut at: u64) {
     let mut meta = vec![0x08];
     while at >= 0x80 {
@@ -83,7 +81,7 @@ fn old_app() -> TempDir {
     let dev = json!({ "p1": [rule("dev-only", "p1", "execute:make", "always")] });
     set(&mut db, DEV, "roger.savedApprovals", &dev.to_string());
     touch(&mut db, DEV, 13_400_000_000_000_000);
-    // Enough to move everything so far out of the log and into a table.
+    // why: enough writes to move everything so far out of the log and into a table.
     for index in 0..6 {
         set(
             &mut db,
@@ -157,7 +155,6 @@ fn old_app() -> TempDir {
     dir
 }
 
-/// The one database file with this ending or name, holding more than a header.
 fn part(data_dir: &Path, name: &str) -> PathBuf {
     let found: Vec<PathBuf> = std::fs::read_dir(leveldb(data_dir))
         .unwrap()

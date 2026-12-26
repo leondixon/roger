@@ -16,13 +16,12 @@ const BACKOFF_CAP_MS: u64 = 10_000;
 
 pub type WakeCallback = Arc<dyn Fn() + Send + Sync>;
 
-/// What the live connection reports to the app.
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug)]
 pub enum LinkEvent {
     Status(ConnectionStatus),
     Server(ServerEvent),
-    /// Fresh state after a dropped connection, which may have missed events.
+    /// why: a dropped connection may have missed events.
     Resynced(Box<StateSnapshotBundle>),
     ResyncFailed(String),
 }
@@ -32,7 +31,7 @@ pub fn reconnect_backoff_ms(attempt: u32) -> u64 {
     (scaled.round() as u64).min(BACKOFF_CAP_MS)
 }
 
-/// Decodes one socket message. Kinds this build does not know are kept and logged.
+/// why: kinds this build does not know are kept and logged.
 pub fn parse_server_event(text: &str) -> Option<ServerEvent> {
     let event = match serde_json::from_str::<ServerEvent>(text) {
         Ok(event) => event,
@@ -60,8 +59,7 @@ fn event_kind(text: &str) -> String {
 }
 
 impl BackendClient {
-    /// Keeps a live connection until the receiver of `events` or the sender of `outbound` is
-    /// dropped, reconnecting with backoff and reloading state after each gap.
+    /// why: reloads state after each gap, and ends once `events` or `outbound` is dropped.
     pub fn spawn_link(
         &self,
         events: UnboundedSender<LinkEvent>,
@@ -128,7 +126,6 @@ impl BackendClient {
     }
 }
 
-/// Runs one connection. Returns false once nobody is listening any more.
 async fn pump<S>(
     socket: tokio_tungstenite::WebSocketStream<S>,
     outbound: &mut UnboundedReceiver<ClientWsMessage>,

@@ -6,8 +6,8 @@ use roger_core::{
     TextAlign, TextInputTarget, TextStyle, ThemeMode, ThreadsDockView, UiAction,
 };
 use roger_kit::{
-    autonomy_toggle, button_with_kbd, divider, flat_radio_option, hstack, kbd_chip, label,
-    paragraph, rich::MarkdownView, scroll_area, send_button, spacer, tooltip_layer, ButtonVariant,
+    autonomy_toggle, button_with_kbd, divider, flat_radio_option, hstack, label,
+    paragraph, rich::MarkdownView, scroll_area, spacer, tooltip_layer, ButtonVariant,
     Interaction,
 };
 use roger_layout::{AbsoluteInset, Align, Dim, Element, Justify, LayoutStyle};
@@ -16,9 +16,9 @@ use roger_protocol::{
 };
 use crate::features::chats::{decision_chat, discuss_button};
 use crate::features::cards::{
-    build_approval_card, build_blocked_card, build_card_strip, build_decision_artifact_stage,
+    build_approval_card, build_blocked_card, build_card_strip, hold_bar, hold_buttons, build_decision_artifact_stage,
     build_permission_card, build_plan_artifact_stage, build_reply_card, build_results_card,
-    build_review_card, card_names, note_dock, plan_reply_pane, plan_reply_strip, unblocked_strip,
+    build_review_card, card_names, note_dock, plan_reply_pane, plan_reply_strip, unblocked_strip, under_parent,
     unmerged_bar, CardNames, plan_sections, ticket_context,
 };
 use roger_state::logic::threads::assignments::{assigned_issue_key, thread_ticket_id};
@@ -69,6 +69,7 @@ pub fn build_main_view(ctx: &RenderCtx<'_>) -> Element {
     root = root.children(crate::features::shell::lightbox(ctx));
 
     root = root.children(crate::features::shell::toast_stack(ctx));
+    root = root.children(crate::features::chats::selection_toolbar(ctx));
 
     root.children(tooltip_layer(ctx.ui, tokens))
 }
@@ -438,63 +439,6 @@ fn build_orbit_toolbar(ctx: &RenderCtx<'_>) -> Element {
         plain_btn = plain_btn.with_border(Border::new(1.0, pill_border));
     }
 
-    let seg_board = Element::row(Role::Button)
-        .with_test_id("orbit-mode-board")
-        .with_label("Board")
-        .with_style(
-            LayoutStyle::row()
-                .h(24.0)
-                .px(8.0)
-                .gap(5.0)
-                .align(Align::Center)
-                .shrink(0.0),
-        )
-        .with_background(if ctx.is_hovered("orbit-mode-board") {
-            tokens.bg_surface_hover
-        } else {
-            Color::TRANSPARENT
-        })
-        .with_radius(6.0)
-        .with_action(UiAction::SetCanvasMode(CanvasMode::Cards))
-        .with_focusable(true)
-        .with_cursor(CursorKind::Pointer)
-        .child(Element::icon(IconKind::Grid, tokens.text_muted, 11.0))
-        .child(label("Board", 11.0, FontWeight::Medium, tokens.text_muted));
-
-    let graph_action = ctx
-        .state
-        .selected_task_id
-        .clone()
-        .or_else(|| ctx.state.tasks.first().map(|t| t.id.clone()))
-        .map(|task_id| UiAction::OpenInspector {
-            task_id,
-            tab: InspectorTab::Impact,
-        })
-        .unwrap_or_else(|| UiAction::ShowToast("No active thread to inspect".to_string()));
-
-    let seg_graph = Element::row(Role::Button)
-        .with_test_id("orbit-mode-graph")
-        .with_label("Graph")
-        .with_style(
-            LayoutStyle::row()
-                .h(24.0)
-                .px(8.0)
-                .gap(5.0)
-                .align(Align::Center)
-                .shrink(0.0),
-        )
-        .with_background(if ctx.is_hovered("orbit-mode-graph") {
-            tokens.bg_surface_hover
-        } else {
-            Color::TRANSPARENT
-        })
-        .with_radius(6.0)
-        .with_action(graph_action)
-        .with_focusable(true)
-        .with_cursor(CursorKind::Pointer)
-        .child(Element::icon(IconKind::Share, tokens.text_muted, 11.0))
-        .child(label("Graph", 11.0, FontWeight::Medium, tokens.text_muted));
-
     let mut seg_orbit = Element::row(Role::Button)
         .with_test_id("orbit-mode-orbit")
         .with_label("Orbit")
@@ -532,8 +476,6 @@ fn build_orbit_toolbar(ctx: &RenderCtx<'_>) -> Element {
                 .shrink(0.0),
         )
         .with_radius(8.0)
-        .child(seg_board)
-        .child(seg_graph)
         .child(seg_orbit);
     if pill_bg.a > 0.0 {
         segmented = segmented.with_background(pill_bg);
@@ -1296,6 +1238,7 @@ fn build_deck_card(
     };
 
     let base = Element::column(Role::Region)
+        .selection_region(crate::features::chats::card_passage_region(&card.id))
         .with_test_id("active-deck-card")
         .with_label(card.title.clone())
         .with_style(LayoutStyle::column().w_full().shrink(1.0).min_h(0.0).clip())
@@ -1312,14 +1255,18 @@ fn build_deck_card(
         DeckCardKind::Decision => build_decision_card(ctx, base, card, active_idx, total),
         DeckCardKind::Permission => build_permission_card(ctx, base, card, active_idx, total),
         DeckCardKind::Approval => build_approval_card(ctx, base, card, active_idx, total),
-        DeckCardKind::Review => build_review_card(ctx, base, card, active_idx, total),
-        DeckCardKind::Audit => build_audit_card(ctx, base, card, active_idx, total),
+        DeckCardKind::Review | DeckCardKind::Audit => {
+            build_review_card(ctx, base, card, active_idx, total)
+        }
         DeckCardKind::Blocked => build_blocked_card(ctx, base, card, active_idx, total),
     };
     if let Some(strip) = unblocked_strip(ctx, card) {
         shown.children.insert(1, strip);
     }
-    shown
+    if let Some(bar) = hold_bar(ctx, card) {
+        shown.children.insert(shown.children.len().saturating_sub(1), bar);
+    }
+    under_parent(ctx, card, shown)
 }
 
 fn source_thread_chips(ctx: &RenderCtx<'_>, task: Option<&OrchTask>, prefix: &str) -> Vec<Element> {
@@ -1393,10 +1340,6 @@ fn build_card_head(
     let task = ctx.state.task_by_id(&card.task_id);
     let ticket = short_ticket_label(ctx.state, card);
     let dot_color = card_dot_color(card.kind, tokens);
-    let model = task
-        .map(|t| t.model.as_str())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_default();
     let project = ctx
         .state
         .project_name_for(task.and_then(|t| t.project_id.as_deref()))
@@ -1475,8 +1418,7 @@ fn build_card_head(
 
     let line2 = Element::row(Role::Region)
         .with_style(LayoutStyle::row().align(Align::Center).gap(6.0))
-        .child(label(model, 11.0, FontWeight::Regular, tokens.text_muted))
-        .child(Element::icon(IconKind::Flag, tokens.text_muted, 10.0));
+        .children(task.and_then(|task| crate::features::cards::model_flag(ctx, task)));
 
     let left = Element::column(Role::Region)
         .with_style(LayoutStyle::column().grow(1.0).min_w(0.0).gap(4.0))
@@ -1701,9 +1643,12 @@ fn build_plan_card(
             tokens,
         ));
     }
+    let revise = UiAction::ReviseDecision {
+        decision_id: card.decision_id.clone().unwrap_or_default(),
+    };
     footer = footer
         .child(spacer())
-        .child(primary_cta);
+        .children(hold_buttons(ctx, card, revise).unwrap_or_else(|| vec![primary_cta]));
 
     let mut base = base.child(build_card_head(ctx, card, active_idx, total));
     if let Some(decision) = decision {
@@ -2090,7 +2035,22 @@ fn build_plan_step_doc(ctx: &RenderCtx<'_>, card: &DeckCard) -> Element {
     } else if spec_request.is_some_and(|request| ctx.state.is_loading(request)) {
         body = body.child(paragraph("Loading the plan…", 12.0, tokens.text_muted, 1.45));
     } else if !ctx.state.connection.is_demo() {
-        body = body.child(paragraph(&card.summary, 13.5, tokens.text_primary, 1.45));
+        let summary = ctx
+            .state
+            .decision_by_id(decision_id)
+            .map(|decision| decision.summary.as_str())
+            .filter(|summary| !summary.trim().is_empty())
+            .unwrap_or(card.summary.as_str());
+        let markdown = MarkdownView {
+            size: 13.5,
+            line_height: 1.45,
+            ..MarkdownView::new("plan-summary")
+        };
+        body = body.child(
+            Element::column(Role::Region)
+                .with_style(LayoutStyle::column().w_full().shrink(0.0))
+                .child(markdown.view(summary, tokens)),
+        );
     }
 
     body
@@ -2592,8 +2552,11 @@ fn build_decision_card(
             ctx.is_focused("deck-dismiss"),
             tokens,
         ))
-        .child(spacer())
-        .child(button_with_kbd(
+        .child(spacer());
+    let send = UiAction::ApproveDecision {
+        decision_id: card.decision_id.clone().unwrap_or_default(),
+    };
+    let primary = button_with_kbd(
             "decision-approve",
             if later_questions { "Next question" } else { "Confirm choice" },
             ButtonVariant::Primary,
@@ -2608,7 +2571,8 @@ fn build_decision_card(
             ctx.is_hovered("decision-approve"),
             ctx.is_focused("decision-approve"),
             tokens,
-        ));
+        );
+    let footer = footer.children(hold_buttons(ctx, card, send).unwrap_or_else(|| vec![primary]));
 
     base.child(build_card_head(ctx, card, active_idx, total))
         .child(divider(tokens))
@@ -2618,581 +2582,6 @@ fn build_decision_card(
         .child(dec_note_dock)
         .child(divider(tokens))
         .child(footer)
-}
-
-fn build_audit_card(
-    ctx: &RenderCtx<'_>,
-    base: Element,
-    card: &DeckCard,
-    active_idx: usize,
-    total: usize,
-) -> Element {
-    let tokens = ctx.tokens;
-    let is_demo = ctx.state.connection.is_demo();
-    let task = ctx.state.task_by_id(&card.task_id);
-    let ticket = short_ticket_label(ctx.state, card);
-    let model = task
-        .map(|t| t.model.as_str())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_default();
-    let project_name = ctx
-        .state
-        .project_name_for(task.and_then(|t| t.project_id.as_deref()))
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "No repo".to_string());
-
-    let mut head_left = Element::row(Role::Region)
-        .with_style(LayoutStyle::row().align(Align::Center).gap(8.0).grow(1.0).min_w(0.0))
-        .child(
-            hstack(5.0)
-                .child(dot_el(tokens.warning, 6.0))
-                .child(label("Audit", 11.0, FontWeight::SemiBold, tokens.warning)),
-        )
-        .child(label("Read-only", 11.0, FontWeight::Regular, tokens.text_muted))
-        .child(label(ticket, 11.0, FontWeight::Medium, tokens.text_muted))
-        .child(label(project_name.clone(), 11.0, FontWeight::Regular, tokens.text_muted));
-    for chip in source_thread_chips(ctx, task, "audit") {
-        head_left = head_left.child(chip);
-    }
-    head_left = head_left
-        .child(label(model, 11.0, FontWeight::Regular, tokens.text_muted))
-        .child(Element::icon(IconKind::Flag, tokens.text_muted, 10.0));
-
-    let head = Element::row(Role::Region)
-        .with_style(
-            LayoutStyle::row()
-                .w_full()
-                .padding(Edges::xy(22.0, 11.0))
-                .align(Align::Center)
-                .justify(Justify::SpaceBetween)
-                .gap(12.0)
-                .shrink(0.0),
-        )
-        .child(head_left)
-        .child(
-            Element::row(Role::Region)
-                .with_style(LayoutStyle::row().align(Align::Center).gap(10.0).shrink(0.0))
-                .child(autonomy_toggle(
-                    "card-autonomy-toggle",
-                    ctx.state.is_autonomous(&card.task_id),
-                    UiAction::ToggleCardAutonomy(card.task_id.clone()),
-                    ctx.is_hovered("card-autonomy-toggle"),
-                    tokens,
-                ))
-                .child(Element::text(
-                    format!("{} / {}", active_idx + 1, total),
-                    TextStyle {
-                        font: FontKind::Mono,
-                        size: 11.0,
-                        weight: FontWeight::Regular,
-                        line_height: 1.3,
-                        color: tokens.text_muted,
-                        align: TextAlign::Right,
-                        wrap: false,
-                    },
-                )),
-        );
-
-    let artifact_title = ctx
-        .state
-        .artifacts_for_task(&card.task_id)
-        .first()
-        .map(|a| a.title.as_str())
-        .filter(|s| !s.is_empty())
-        .unwrap_or(if is_demo {
-            "Stock check"
-        } else {
-            "View artifacts"
-        });
-    let artifact_pill_hovered = ctx.is_hovered("audit-artifact-pill");
-    let artifact_pill = Element::row(Role::Button)
-        .with_test_id("audit-artifact-pill")
-        .with_label(artifact_title)
-        .with_action(UiAction::OpenInspector {
-            task_id: card.task_id.clone(),
-            tab: InspectorTab::Artifacts,
-        })
-        .with_focusable(true)
-        .with_cursor(CursorKind::Pointer)
-        .with_style(
-            LayoutStyle::row()
-                .h(28.0)
-                .px(10.0)
-                .gap(6.0)
-                .align(Align::Center)
-                .shrink(0.0),
-        )
-        .with_background(if artifact_pill_hovered {
-            tokens.bg_surface_hover
-        } else {
-            Color::rgba(1.0, 1.0, 1.0, 0.03)
-        })
-        .with_border(Border::new(1.0, tokens.border_subtle))
-        .with_radius(6.0)
-        .child(Element::icon(IconKind::Layers, tokens.text_secondary, 12.0))
-        .child(label(artifact_title, 11.5, FontWeight::Medium, tokens.text_primary))
-        .child(Element::icon(IconKind::ArrowUpRight, tokens.text_muted, 11.0));
-
-    let body = Element::column(Role::Region)
-        .with_style(
-            LayoutStyle::column()
-                .w_full()
-                .padding(Edges::xy(22.0, 20.0))
-                .gap(16.0)
-                .shrink(0.0),
-        )
-        .child(
-            Element::text(
-                card.title.clone(),
-                TextStyle {
-                    font: FontKind::Sans,
-                    size: 17.0,
-                    weight: FontWeight::SemiBold,
-                    line_height: 1.3,
-                    color: tokens.text_strong,
-                    align: TextAlign::Left,
-                    wrap: true,
-                },
-            )
-            .with_role(Role::Heading),
-        )
-        .child(paragraph(
-            clean_inline_markdown(&card.summary),
-            13.5,
-            tokens.text_primary,
-            1.45,
-        ))
-        .child(Element::row(Role::Region).with_style(LayoutStyle::row()).child(artifact_pill));
-
-    let mut actions_section = Element::column(Role::Region)
-        .with_style(
-            LayoutStyle::column()
-                .w_full()
-                .padding(Edges::xy(22.0, 14.0))
-                .gap(10.0)
-                .shrink(0.0),
-        )
-        .child(
-            Element::row(Role::Region)
-                .with_style(LayoutStyle::row().w_full().align(Align::Center).gap(6.0))
-                .child(Element::icon(IconKind::Sparkle, tokens.text_secondary, 12.0))
-                .child(label("Pick work to start", 11.5, FontWeight::SemiBold, tokens.text_primary))
-                .child(spacer())
-                .child(label("Select one or more", 11.0, FontWeight::Regular, tokens.text_muted))
-                .child(
-                    Element::row(Role::Button)
-                        .with_test_id("audit-select-all")
-                        .with_label("Select all")
-                        .with_action(UiAction::SelectAllAuditSuggestions)
-                        .with_focusable(true)
-                        .with_cursor(CursorKind::Pointer)
-                        .with_style(LayoutStyle::row().px(6.0).py(2.0).shrink(0.0))
-                        .with_radius(4.0)
-                        .child(label("Select all", 11.0, FontWeight::Medium, tokens.accent_text)),
-                ),
-        );
-
-    if let Some(t) = task {
-        for act in &t.suggested_actions {
-            let tid = format!("audit-action-{}", act.id);
-            let checked = ctx.state.selected_audit_suggestions.contains(&act.id);
-            let hovered = ctx.is_hovered(&tid);
-            let checkbox = Element::row(Role::Region)
-                .with_style(
-                    LayoutStyle::row()
-                        .w(15.0)
-                        .h(15.0)
-                        .align(Align::Center)
-                        .justify(Justify::Center)
-                        .shrink(0.0),
-                )
-                .with_background(if checked {
-                    tokens.accent_color
-                } else {
-                    Color::TRANSPARENT
-                })
-                .with_border(Border::new(
-                    1.0,
-                    if checked {
-                        tokens.accent_color
-                    } else {
-                        tokens.border_strong
-                    },
-                ))
-                .with_radius(4.0)
-                .child(if checked {
-                    Element::icon(IconKind::Check, tokens.text_on_accent, 10.0)
-                } else {
-                    Element::container(Role::Region)
-                });
-
-            let mut text_col = Element::column(Role::Region)
-                .with_style(LayoutStyle::column().grow(1.0).min_w(0.0).gap(2.0))
-                .child(
-                    Element::row(Role::Region)
-                        .with_style(LayoutStyle::row().align(Align::Center).gap(6.0))
-                        .child(label(&act.label, 12.5, FontWeight::Medium, tokens.text_strong))
-                        .child(label(
-                            act.kind.to_ascii_uppercase(),
-                            9.5,
-                            FontWeight::SemiBold,
-                            tokens.text_muted,
-                        )),
-                );
-            if let Some(desc) = act.description.as_deref() {
-                text_col = text_col.child(label(desc, 11.5, FontWeight::Regular, tokens.text_muted));
-            }
-
-            let row = Element::row(Role::Switch)
-                .with_test_id(tid)
-                .with_label(act.label.clone())
-                .with_checked(Some(checked))
-                .with_action(UiAction::ToggleAuditSuggestion(act.id.clone()))
-                .with_focusable(true)
-                .with_cursor(CursorKind::Pointer)
-                .with_style(
-                    LayoutStyle::row()
-                        .w_full()
-                        .padding(Edges::xy(8.0, 6.0))
-                        .gap(10.0)
-                        .align(Align::Start)
-                        .shrink(0.0),
-                )
-                .with_background(if hovered {
-                    tokens.bg_surface_hover
-                } else {
-                    Color::TRANSPARENT
-                })
-                .with_radius(6.0)
-                .child(checkbox)
-                .child(text_col);
-            actions_section = actions_section.child(row);
-        }
-    }
-
-    let artifact_count = ctx.state.artifacts_for_task(&card.task_id).len();
-    let artifact_label = if artifact_count == 1 || (artifact_count == 0 && is_demo) {
-        "1 artifact".to_string()
-    } else {
-        format!("{artifact_count} artifacts")
-    };
-    let audit_note_has_text = !ctx.state.card_note_text.trim().is_empty();
-    let audit_note_focused = ctx.state.active_input == TextInputTarget::CardNote
-        || ctx.is_focused("audit-note-input");
-    let audit_note_input = build_inline_textbox(
-        "audit-note-input",
-        &ctx.state.card_note_text,
-        "Describe something else to start, or ask a follow-up...",
-        audit_note_focused,
-        12.0,
-        UiAction::FocusInput(TextInputTarget::CardNote),
-        tokens,
-    );
-
-    let audit_followup_dock = Element::column(Role::Region)
-        .with_test_id("audit-note-dock")
-        .with_label("Audit follow-up")
-        .with_style(
-            LayoutStyle::column()
-                .w_full()
-                .padding(Edges::xy(22.0, 10.0))
-                .gap(10.0)
-                .shrink(0.0),
-        )
-        .child(
-            Element::row(Role::Region)
-                .with_style(LayoutStyle::row().w_full().align(Align::Center).gap(8.0))
-                .child(Element::icon(IconKind::Paperclip, tokens.text_muted, 13.0))
-                .child(audit_note_input)
-                .child(send_button(
-                    "audit-note-send",
-                    audit_note_has_text,
-                    false,
-                    26.0,
-                    UiAction::SubmitActiveInput,
-                    ctx.is_hovered("audit-note-send"),
-                    tokens,
-                )),
-        )
-        .child(
-            Element::row(Role::Region)
-                .with_style(LayoutStyle::row().w_full().align(Align::Center).gap(6.0))
-                .child(Element::icon(IconKind::Check, tokens.success, 11.0))
-                .child(label("Completed", 11.0, FontWeight::Medium, tokens.success))
-                .child(label("·", 11.0, FontWeight::Regular, tokens.text_muted))
-                .child(label(
-                    project_name,
-                    11.0,
-                    FontWeight::Regular,
-                    tokens.text_muted,
-                ))
-                .child(label("·", 11.0, FontWeight::Regular, tokens.text_muted))
-                .child(label(
-                    artifact_label,
-                    11.0,
-                    FontWeight::Regular,
-                    tokens.text_muted,
-                )),
-        );
-
-    let has_selection = !ctx.state.selected_audit_suggestions.is_empty();
-    let target_projects = ctx.state.available_target_projects();
-    let selected_actions: Vec<&roger_protocol::OrchSuggestedAction> = task
-        .map(|t| {
-            t.suggested_actions
-                .iter()
-                .filter(|a| ctx.state.selected_audit_suggestions.contains(&a.id))
-                .collect()
-        })
-        .unwrap_or_default();
-    let effective_target_pid = task
-        .and_then(|t| ctx.state.effective_audit_target_project_id(t, &selected_actions));
-    let target_repo_label = effective_target_pid
-        .as_deref()
-        .and_then(|pid| ctx.state.project_name_for(Some(pid)))
-        .unwrap_or_else(|| "No repo (Research)".to_string());
-    let target_repo_chip_hovered = ctx.is_hovered("audit-target-repo-chip");
-    let show_target_repo_row = !target_projects.is_empty();
-    let target_repo_row = show_target_repo_row.then(|| {
-        let mut row = Element::row(Role::Region)
-            .with_test_id("audit-target-repo-row")
-            .with_style(
-                LayoutStyle::row()
-                    .w_full()
-                    .padding(Edges::xy(22.0, 8.0))
-                    .align(Align::Center)
-                    .gap(8.0)
-                    .shrink(0.0),
-            )
-            .child(label(
-                "Target repo",
-                11.0,
-                FontWeight::Medium,
-                tokens.text_muted,
-            ))
-            .child(
-                Element::row(Role::Button)
-                    .with_test_id("audit-target-repo-chip")
-                    .with_label(format!("Target repository: {target_repo_label}"))
-                    .with_action(UiAction::ToggleAuditTargetRepoMenu)
-                    .with_focusable(true)
-                    .with_cursor(CursorKind::Pointer)
-                    .with_style(
-                        LayoutStyle::row()
-                            .h(24.0)
-                            .px(8.0)
-                            .gap(6.0)
-                            .align(Align::Center)
-                            .shrink(0.0),
-                    )
-                    .with_background(if target_repo_chip_hovered {
-                        tokens.bg_surface_hover
-                    } else {
-                        tokens.bg_elevated
-                    })
-                    .with_border(Border::new(
-                        1.0,
-                        if ctx.state.audit_target_repo_menu_open {
-                            tokens.accent_border
-                        } else {
-                            tokens.border_medium
-                        },
-                    ))
-                    .with_radius(6.0)
-                    .child(label(
-                        target_repo_label.clone(),
-                        11.0,
-                        FontWeight::Medium,
-                        tokens.text_primary,
-                    ))
-                    .child(Element::icon(
-                        IconKind::ChevronDown,
-                        tokens.text_muted,
-                        9.5,
-                    )),
-            );
-        if task.is_some_and(OrchTask::is_repoless) && effective_target_pid.is_none() {
-            row = row.child(label(
-                "Pick a repo to land code, or stay repo-less",
-                11.0,
-                FontWeight::Regular,
-                tokens.text_muted,
-            ));
-        }
-        row
-    });
-
-    let can_action_repo = task.is_some_and(|t| ctx.state.can_action_in_repo(t));
-    let mut footer = Element::row(Role::Region)
-        .with_style(
-            LayoutStyle::row()
-                .w_full()
-                .padding(Edges::xy(22.0, 11.0))
-                .align(Align::Center)
-                .gap(8.0)
-                .shrink(0.0),
-        )
-        .child(button_with_kbd(
-            "deck-dismiss",
-            "Done",
-            ButtonVariant::Ghost,
-            None,
-            None,
-            Some("⌘2"),
-            UiAction::DismissDeckCard(card.id.clone()),
-            ctx.is_hovered("deck-dismiss"),
-            ctx.is_focused("deck-dismiss"),
-            tokens,
-        ))
-        .child(button_with_kbd(
-            "audit-activity",
-            "Activity",
-            ButtonVariant::Ghost,
-            Some(IconKind::Activity),
-            None,
-            None,
-            UiAction::OpenInspector {
-                task_id: card.task_id.clone(),
-                tab: InspectorTab::Activity,
-            },
-            ctx.is_hovered("audit-activity"),
-            ctx.is_focused("audit-activity"),
-            tokens,
-        ))
-        .child(button_with_kbd(
-            "audit-all-artifacts",
-            format!("All artifacts ({artifact_count})"),
-            ButtonVariant::Ghost,
-            Some(IconKind::Layers),
-            None,
-            None,
-            UiAction::OpenInspector {
-                task_id: card.task_id.clone(),
-                tab: InspectorTab::Artifacts,
-            },
-            ctx.is_hovered("audit-all-artifacts"),
-            ctx.is_focused("audit-all-artifacts"),
-            tokens,
-        ))
-        .child(spacer());
-
-    if can_action_repo {
-        footer = footer.child(button_with_kbd(
-            "audit-action-in-repo-btn",
-            "Action in repo…",
-            ButtonVariant::Secondary,
-            Some(IconKind::Folder),
-            None,
-            None,
-            UiAction::ToggleActionInRepoMenu,
-            ctx.is_hovered("audit-action-in-repo-btn"),
-            ctx.is_focused("audit-action-in-repo-btn"),
-            tokens,
-        ));
-    }
-
-    footer = footer
-        .child(button_with_kbd(
-            "audit-followup",
-            "Ask follow-up",
-            ButtonVariant::Secondary,
-            Some(IconKind::MessageSquare),
-            None,
-            None,
-            UiAction::OpenInspector {
-                task_id: card.task_id.clone(),
-                tab: InspectorTab::Activity,
-            },
-            ctx.is_hovered("audit-followup"),
-            ctx.is_focused("audit-followup"),
-            tokens,
-        ))
-        .child(if has_selection {
-            button_with_kbd(
-                "audit-start-thread",
-                "Start thread",
-                ButtonVariant::Primary,
-                Some(IconKind::ChevronRight),
-                None,
-                Some("⌘1"),
-                UiAction::StartAuditThreads,
-                ctx.is_hovered("audit-start-thread"),
-                ctx.is_focused("audit-start-thread"),
-                tokens,
-            )
-        } else {
-            Element::row(Role::Button)
-                .with_test_id("audit-start-thread")
-                .with_label("Start thread")
-                .with_style(
-                    LayoutStyle::row()
-                        .h(28.0)
-                        .padding(Edges::xy(10.0, 0.0))
-                        .gap(6.0)
-                        .align(Align::Center)
-                        .justify(Justify::Center)
-                        .shrink(0.0),
-                )
-                .with_background(tokens.accent_color.with_alpha(0.55))
-                .with_border(Border::new(1.0, tokens.accent_border))
-                .with_radius(7.0)
-                .with_action(UiAction::StartAuditThreads)
-                .with_disabled(true)
-                .with_focusable(false)
-                .with_cursor(CursorKind::Default)
-                .child(Element::icon(
-                    IconKind::ChevronRight,
-                    tokens.text_on_accent.with_alpha(0.8),
-                    13.0,
-                ))
-                .child(label(
-                    "Start thread",
-                    12.0,
-                    FontWeight::Medium,
-                    tokens.text_on_accent.with_alpha(0.8),
-                ))
-                .child(kbd_chip("⌘1", true, tokens))
-        });
-
-    let mut card_el = base
-        .child(head)
-        .child(divider(tokens))
-        .child(body)
-        .child(divider(tokens))
-        .child(actions_section);
-    if let Some(row) = target_repo_row {
-        card_el = card_el.child(divider(tokens)).child(row);
-    }
-    card_el = card_el
-        .child(divider(tokens))
-        .child(audit_followup_dock)
-        .child(divider(tokens))
-        .child(footer);
-
-    if ctx.state.audit_target_repo_menu_open && show_target_repo_row {
-        card_el = card_el.child(crate::overlays::build_audit_target_repo_popover(
-            ctx.state,
-            effective_target_pid.as_deref(),
-            tokens,
-            ctx.hovered_test_id,
-        ));
-    }
-    if ctx.state.action_in_repo_menu_open && can_action_repo {
-        card_el = card_el.child(crate::overlays::build_action_in_repo_popover(
-            ctx.state,
-            &card.task_id,
-            tokens,
-            ctx.hovered_test_id,
-            AbsoluteInset {
-                left: None,
-                right: Some(22.0),
-                top: None,
-                bottom: Some(58.0),
-            },
-            Justify::End,
-        ));
-    }
-    card_el
 }
 
 fn build_empty_deck_card(ctx: &RenderCtx<'_>, shadow: Shadow) -> Element {
@@ -3512,10 +2901,6 @@ fn build_inline_textbox(
     el
 }
 
-fn clean_inline_markdown(text: &str) -> String {
-    text.replace("**", "").replace('`', "")
-}
-
 fn dot_el(color: Color, size: f32) -> Element {
     Element::container(Role::Region)
         .with_style(LayoutStyle::default().w(size).h(size).shrink(0.0))
@@ -3548,7 +2933,6 @@ pub(crate) fn short_ticket_label(state: &AppState, card: &DeckCard) -> String {
     thread_ticket_id(task, &prefixes).unwrap_or_else(|| card.kind.label().to_string())
 }
 
-/// The answers to the question on screen, ending with one in the user's own words.
 fn decision_option_list(ctx: &RenderCtx<'_>, dec: &OrchDecision, name: &str) -> Element {
     let tokens = ctx.tokens;
     let question_id = ctx.state.current_question_id(dec);

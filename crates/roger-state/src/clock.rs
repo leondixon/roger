@@ -1,9 +1,8 @@
-//! Time for the state, which never reads the system clock itself.
+//! why: the state never reads the system clock itself.
 
 use crate::AppState;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// Milliseconds since 1970.
 pub fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -13,7 +12,7 @@ pub fn now_ms() -> i64 {
 pub fn iso(ms: i64) -> String {
     let days = ms.div_euclid(86_400_000);
     let of_day = ms.rem_euclid(86_400_000);
-    // Howard Hinnant's days-to-civil algorithm, on years that start in March.
+    // why: Howard Hinnant's days-to-civil algorithm, on years that start in March.
     let shifted = days + 719_468;
     let era = shifted.div_euclid(146_097);
     let day_of_era = shifted.rem_euclid(146_097);
@@ -38,9 +37,7 @@ pub fn iso(ms: i64) -> String {
 }
 
 impl AppState {
-    /// Moves time on: notices expire and repeated reads come due. Call it before anything that
-    /// happened since, so new notices are not charged for time before they appeared. Returns
-    /// whether something visible changed.
+    /// why: call before what happened since, so new notices are not charged for earlier time.
     pub fn tick(&mut self, now_ms: i64) -> bool {
         let elapsed = if self.now_ms == 0 {
             0
@@ -64,7 +61,6 @@ impl AppState {
         changed
     }
 
-    /// Milliseconds until `tick` has something to do. `None` when nothing is waiting.
     pub fn next_tick_in(&self) -> Option<i64> {
         let toast = self
             .features
@@ -94,7 +90,7 @@ impl AppState {
         self.poll_settings();
     }
 
-    /// Whether a repeated read is due. Asking marks it as done, so ask only when it can run.
+    /// why: asking marks the read as done, so ask only when it can run.
     pub(crate) fn poll_due(&mut self, name: &str, every_ms: i64) -> bool {
         match self.polled_at.get(name) {
             Some(last) if self.now_ms - last < every_ms => false,

@@ -32,17 +32,6 @@ struct Dock<'a, 's> {
     width: f32,
 }
 
-impl Dock<'_, '_> {
-    fn short(&self, text: &str, reserved: f32, size: f32) -> String {
-        let fits = ((self.width - reserved) / (size * 0.5)).max(8.0) as usize;
-        if text.chars().count() <= fits {
-            return text.to_string();
-        }
-        let kept: String = text.chars().take(fits.saturating_sub(1)).collect();
-        format!("{}…", kept.trim_end())
-    }
-}
-
 fn small_button(
     ctx: &RenderCtx<'_>,
     id: &str,
@@ -554,4 +543,5 @@ pub fn collapsed(ctx: &RenderCtx<'_>) -> Element {
         .children(crate::features::slack::section(ctx))
         .children(slack_open.then(|| launcher_clearance(ctx, bottom)))
         .child(pill)
+        .children(dialogs::flag_dialog(ctx))
 }

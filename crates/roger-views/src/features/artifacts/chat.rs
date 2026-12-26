@@ -366,6 +366,23 @@ fn anchor(ctx: &RenderCtx<'_>, artifact: &OrchArtifact, chat: &OrchArtifactSideC
         area.style.width = roger_layout::Dim::Percent(100.0);
         block = block.child(area);
     }
+    if let Some(text) = anchor.text.clone().filter(|text| !element && !text.is_empty()) {
+        let name = anchor.section_heading.as_deref().unwrap_or("anchor");
+        let show = DocumentAction::ShowPassage {
+            artifact_id: artifact.id.clone(),
+            text,
+            heading: anchor.section_heading.clone(),
+        };
+        let link = small_button(
+            ctx,
+            "artifact-chat-view",
+            "View in artifact",
+            ButtonVariant::Ghost,
+            Some(IconKind::ArrowUpRight),
+            action(show),
+        );
+        block = block.child(link.with_label(format!("View {name} in artifact")));
+    }
     block
 }
 

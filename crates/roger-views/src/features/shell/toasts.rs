@@ -8,7 +8,6 @@ use roger_state::features::shell::{toast_test_id, Toast};
 const ANCHORED_WIDTH: f32 = 440.0;
 const CORNER_WIDTH: f32 = 380.0;
 
-/// Above the launcher, or in the bottom corner while something covers it.
 pub fn toast_stack(ctx: &RenderCtx<'_>) -> Option<Element> {
     let state = ctx.state;
     let toasts = &state.features.shell.toasts;

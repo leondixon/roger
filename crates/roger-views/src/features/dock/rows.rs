@@ -485,12 +485,15 @@ fn main_part(dock: &Dock<'_, '_>, line: Line<'_>) -> Element {
                 .clip(),
         )
         .children(line.badges);
-    title_row = title_row.child(label(
-        dock.short(&line.title, 56.0, 11.0),
-        11.0,
-        FontWeight::Medium,
-        tokens.text_primary,
-    ));
+    title_row = title_row.child(
+        label(
+            line.title.clone(),
+            11.0,
+            FontWeight::Medium,
+            tokens.text_primary,
+        )
+        .ellipsis(),
+    );
     let mut text = Element::column(Role::Region)
         .with_style(
             LayoutStyle::column()
@@ -515,12 +518,8 @@ fn main_part(dock: &Dock<'_, '_>, line: Line<'_>) -> Element {
                     .with_label("Model routing flagged"),
             );
         }
-        text = text.child(detail_row.child(label(
-            dock.short(&detail, 44.0, 9.5),
-            9.5,
-            FontWeight::Regular,
-            color,
-        )));
+        let detail = label(detail, 9.5, FontWeight::Regular, color).ellipsis();
+        text = text.child(detail_row.child(detail));
     }
     let mut main = Element::row(Role::ListItem)
         .with_test_id(id)
@@ -730,12 +729,7 @@ fn sub_row(dock: &Dock<'_, '_>, task: &OrchTask, name: &str) -> Element {
     }
     button
         .with_test_id(id)
-        .child(label(
-            dock.short(name, 130.0, 10.5),
-            10.5,
-            FontWeight::Regular,
-            tokens.text_primary,
-        ))
+        .child(label(name, 10.5, FontWeight::Regular, tokens.text_primary).ellipsis())
         .child(spacer())
         .child(label(
             subthread_state_label(task, has_card),
