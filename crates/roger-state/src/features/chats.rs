@@ -1,3 +1,4 @@
+mod quoting;
 mod standalone;
 
 pub use standalone::ARCHIVED_CHATS_POPOVER;
@@ -151,6 +152,10 @@ impl AppState {
                 return self.send_standalone(chat_id, starter);
             }
             ChatsAction::StartThread { chat_id } => return self.start_thread_from_chat(&chat_id),
+            ChatsAction::Quote { field, text, at } => return self.quote_passage(field, &text, at),
+            ChatsAction::SideChatOnPassage { decision_id, text } => {
+                return self.side_chat_on_passage(decision_id, &text);
+            }
             ChatsAction::SelectPlanSideChat {
                 decision_id,
                 chat_id,

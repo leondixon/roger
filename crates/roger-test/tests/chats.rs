@@ -1,10 +1,12 @@
 use roger_core::{
-    ChatsAction, FrameOutput, ResolvedTokens, Size, TextMeasurer, ThemeMode, UiAction, ViewMode,
+    ArtifactsAction, CanvasMode, ChatsAction, FrameOutput, InputEvent, InspectorTab, Modifiers,
+    Point, PointerButton, Rect, ResolvedTokens, Size, TextMeasurer, ThemeMode, UiAction, ViewMode,
 };
 use roger_kit::Interaction;
 use roger_protocol::{
-    ApiCommand, AttachedContextItem, ChatCommand, OrchStandaloneChat, OrchStandaloneChatMessage,
-    OrchStandaloneChatStatus, Project, StreamCommand, StreamTarget,
+    ApiCommand, AttachedContextItem, ChatCommand, OrchArtifact, OrchDecision, OrchStandaloneChat,
+    OrchStandaloneChatMessage, OrchStandaloneChatStatus, OrchTask, OrchTaskMessage, PlanCommand,
+    Project, StreamCommand, StreamEvent, StreamTarget,
 };
 use roger_state::{AppState, BackendEffect};
 use roger_test::{point_on, FnViewRenderer, TestHarness};
@@ -190,6 +192,18 @@ fn a_typed_question_is_sent_and_its_reply_can_be_stopped() {
     assert_eq!(draft(&harness, "a"), "");
     shoot(&mut harness, "chat-waiting");
 
+    let target = StreamTarget::StandaloneChat {
+        chat_id: "a".into(),
+    };
+    let delta = StreamEvent::Delta("The header row is written first.".into());
+    harness.state_mut().apply_stream_event(&target, delta);
+    let tree = frame(&mut harness).ui_tree;
+    assert!(tree.find_by_test_id("standalone-messages:a-live").is_some());
+    assert!(tree
+        .nodes
+        .iter()
+        .any(|node| node.label.contains("header row is written")));
+
     click(&mut harness, &format!("{FIELD}-stop"));
     assert!(harness
         .take_effects()
@@ -302,4 +316,175 @@ fn a_thread_is_started_from_the_conversation() {
     click(&mut harness, "standalone-start-thread");
     assert!(harness.state().composer_text.contains("last row"));
     assert!(!harness.state().features.chats.standalone_open);
+}
+
+fn pick_text(harness: &mut Harness, test_id: &str) {
+    let frame = frame(harness);
+    let node = frame.ui_tree.find_by_test_id(test_id).expect("the message");
+    drag_across(harness, node.bounds);
+}
+
+fn pick_words(harness: &mut Harness, words: &str) {
+    let frame = frame(harness);
+    let bounds = frame
+        .ui_tree
+        .nodes
+        .iter()
+        .filter(|node| node.label.contains(words) && node.bounds.width > 0.0)
+        .map(|node| node.bounds)
+        .min_by(|a, b| a.y.total_cmp(&b.y))
+        .unwrap_or_else(|| panic!("no text reading {words:?}"));
+    drag_across(harness, bounds);
+}
+
+fn drag_across(harness: &mut Harness, bounds: Rect) {
+    let from = Point::new(bounds.x + 4.0, bounds.y + bounds.height / 2.0);
+    let to = Point::new(bounds.x + bounds.width * 0.6, from.y);
+    let button = PointerButton::Primary;
+    let modifiers = Modifiers::default();
+    harness.set_time_sec(harness.time_sec() + 1.0);
+    for event in [
+        InputEvent::PointerMove(from),
+        InputEvent::PointerDown {
+            point: from,
+            button,
+            modifiers,
+        },
+        InputEvent::PointerMove(to),
+        InputEvent::PointerUp { point: to, button },
+    ] {
+        harness.send(event).expect("a pointer event");
+    }
+}
+
+#[test]
+fn text_picked_from_a_chat_is_quoted_into_it_or_into_the_launcher() {
+    let mut harness = opened();
+    pick_text(&mut harness, "standalone-messages:a-msg-m2");
+    assert!(shown(&mut harness, "selection-quote"));
+    shoot(&mut harness, "selection-toolbar");
+    click(&mut harness, "selection-quote");
+    frame(&mut harness);
+    assert!(draft(&harness, "a").contains('“'));
+    assert!(!shown(&mut harness, "selection-toolbar"));
+
+    pick_text(&mut harness, "standalone-messages:a-msg-m2");
+    click(&mut harness, "selection-to-launcher");
+    frame(&mut harness);
+    assert!(harness.state().composer_text.contains('“'));
+}
+
+const PLAN: &str = "Add a flush before the writer closes the file, then cover it with a test.";
+const REPORT: &str = "The flush is in place and the last row is written again.";
+
+fn with_a_plan() -> Harness {
+    let mut state = live();
+    state.tasks = vec![OrchTask {
+        id: "task-7".into(),
+        title: "Fix the export".into(),
+        goal: PLAN.into(),
+        ..Default::default()
+    }];
+    state.artifacts = vec![OrchArtifact {
+        id: "spec-1".into(),
+        task_id: "task-7".into(),
+        kind: "spec".into(),
+        title: "Plan".into(),
+        content: Some(PLAN.into()),
+        ..Default::default()
+    }];
+    state.task_messages.insert(
+        "task-7".into(),
+        vec![OrchTaskMessage {
+            id: "tm-1".into(),
+            task_id: "task-7".into(),
+            role: "assistant".into(),
+            content: REPORT.into(),
+            ..Default::default()
+        }],
+    );
+    state.decisions = vec![OrchDecision {
+        id: "plan-1".into(),
+        task_id: "task-7".into(),
+        kind: "plan".into(),
+        status: "pending".into(),
+        title: "Flush before closing".into(),
+        summary: PLAN.into(),
+        ..Default::default()
+    }];
+    let mut harness = harness(state);
+    dispatch(&mut harness, UiAction::SetCanvasMode(CanvasMode::Cards));
+    frame(&mut harness);
+    harness.take_effects();
+    harness
+}
+
+#[test]
+fn a_passage_of_a_plan_opens_a_side_chat_or_becomes_a_note() {
+    let mut harness = with_a_plan();
+    pick_words(&mut harness, "Add a flush");
+    shoot(&mut harness, "selection-plan");
+    click(&mut harness, "selection-side-chat");
+    let side_chat = harness.take_effects().into_iter().any(|effect| {
+        matches!(effect, BackendEffect::Api(command) if matches!(
+            *command,
+            ApiCommand::Plan(PlanCommand::CreateSideChat { ref decision_id, .. })
+                if decision_id == "plan-1"
+        ))
+    });
+    assert!(side_chat);
+
+    let mut harness = with_a_plan();
+    pick_words(&mut harness, "Add a flush");
+    click(&mut harness, "selection-quote");
+    frame(&mut harness);
+    assert!(harness.state().card_note_text.contains('“'));
+    assert!(harness.state().composer_text.is_empty());
+}
+
+fn open_viewer() -> Harness {
+    let mut harness = with_a_plan();
+    dispatch(
+        &mut harness,
+        UiAction::OpenInspector {
+            task_id: "task-7".into(),
+            tab: InspectorTab::Activity,
+        },
+    );
+    frame(&mut harness);
+    harness
+}
+
+#[test]
+fn text_picked_in_the_full_screen_viewer_is_quoted_to_the_thread_or_the_launcher() {
+    let mut harness = open_viewer();
+    click(&mut harness, "inspector-raw-toggle");
+    pick_words(&mut harness, "The flush is in place");
+    shoot(&mut harness, "selection-inspector");
+    click(&mut harness, "selection-quote");
+    frame(&mut harness);
+    assert!(harness.state().inspector_input_text.contains('“'));
+
+    pick_words(&mut harness, "The flush is in place");
+    click(&mut harness, "selection-to-launcher");
+    frame(&mut harness);
+    assert!(harness.state().inspector_task_id.is_none());
+    assert!(harness.state().composer_text.contains('“'));
+}
+
+#[test]
+fn a_passage_of_an_artifact_can_also_be_quoted_to_the_thread() {
+    let mut harness = open_viewer();
+    dispatch(
+        &mut harness,
+        UiAction::SelectInspectorTab(InspectorTab::Artifacts),
+    );
+    dispatch(&mut harness, ArtifactsAction::Open("spec-1".into()));
+    frame(&mut harness);
+    pick_words(&mut harness, "Add a flush");
+    shoot(&mut harness, "selection-artifact");
+    assert!(shown(&mut harness, "artifact-quote"));
+    click(&mut harness, "selection-quote");
+    frame(&mut harness);
+    assert!(harness.state().inspector_input_text.contains('“'));
 }

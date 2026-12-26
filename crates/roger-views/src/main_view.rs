@@ -69,6 +69,7 @@ pub fn build_main_view(ctx: &RenderCtx<'_>) -> Element {
     root = root.children(crate::features::shell::lightbox(ctx));
 
     root = root.children(crate::features::shell::toast_stack(ctx));
+    root = root.children(crate::features::chats::selection_toolbar(ctx));
 
     root.children(tooltip_layer(ctx.ui, tokens))
 }
@@ -1237,6 +1238,7 @@ fn build_deck_card(
     };
 
     let base = Element::column(Role::Region)
+        .selection_region(crate::features::chats::card_passage_region(&card.id))
         .with_test_id("active-deck-card")
         .with_label(card.title.clone())
         .with_style(LayoutStyle::column().w_full().shrink(1.0).min_h(0.0).clip())
