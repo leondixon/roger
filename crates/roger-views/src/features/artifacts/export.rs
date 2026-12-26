@@ -22,7 +22,6 @@ pub fn copy_content(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Element {
     .with_tooltip("Copy")
 }
 
-/// The file actions of any artifact, shown in the inspector's header row.
 pub fn file_actions(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Vec<Element> {
     let id = &artifact.id;
     let mut actions = Vec::new();

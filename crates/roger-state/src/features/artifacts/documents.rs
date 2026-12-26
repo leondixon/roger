@@ -134,7 +134,6 @@ pub fn quote_input_id(artifact_id: &str) -> String {
     format!("ann-quote-{artifact_id}")
 }
 
-/// The heading a passage of rendered markdown sits under.
 fn nearest_heading(source: &str, passage: &str) -> Option<String> {
     let plain = |text: &str| text.replace(['*', '`', '_', '~'], "");
     let wanted = plain(passage.trim().lines().next()?.trim());
