@@ -23,7 +23,7 @@ pub use native::{
     PickedFile, QuickEntryStatus,
 };
 pub use orbit::{
-    compute_orbit_scene, compute_orbit_stage, default_demo_bots, lap_point_for, OrbitBotGeom,
+    compute_orbit_scene, compute_orbit_stage, lap_point_for, OrbitBotGeom,
     OrbitBotInput, OrbitPlanetGeom, OrbitPose, OrbitSceneGeom, OrbitSceneParams, OrbitSign,
     OrbitStageGeom, BOT_PIXEL, FIRST_ANGLE, INNER_RING, ORBIT_EDGE, ORBIT_TILT, PLANET_NAMES,
     PLANET_PIXEL, PLANET_RADII, PLANET_RINGED, PLANET_TOP_GEAR, ROGER_PIXEL,
@@ -1412,11 +1412,23 @@ pub enum DevBackendState {
     Error,
 }
 
+/// What dev mode rebuilds. Only the app itself needs a restart to run its new build.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DevBuildTarget {
+    #[default]
+    Backend,
+    Views,
+    App,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DevBackendStatus {
     #[serde(default)]
     pub enabled: bool,
+    #[serde(default)]
+    pub target: DevBuildTarget,
     #[serde(default)]
     pub state: DevBackendState,
     #[serde(default)]
@@ -1434,6 +1446,7 @@ pub struct DevBackendUpdateDisplay {
     pub busy: bool,
     pub is_error: bool,
     pub label: String,
+    pub error: Option<String>,
     pub tooltip: String,
     pub aria_label: String,
 }
@@ -1453,27 +1466,41 @@ pub fn derive_dev_backend_update_display(
     );
     let is_error = s.state == DevBackendState::Error;
     let files = if s.changed_files.is_empty() {
-        "backend source".to_string()
+        match s.target {
+            DevBuildTarget::Backend => "backend source",
+            DevBuildTarget::Views => "views source",
+            DevBuildTarget::App => "app source",
+        }
+        .to_string()
     } else {
         s.changed_files.join(", ")
     };
-    let label = match s.state {
-        DevBackendState::Building => "Building backend…",
-        DevBackendState::Reloading => "Reloading backend…",
-        DevBackendState::Error => "Backend build failed",
-        DevBackendState::Stale => "Backend update",
-        DevBackendState::Clean => unreachable!(),
+    let label = match (s.state, s.target) {
+        (DevBackendState::Building, DevBuildTarget::Backend) => "Building backend…",
+        (DevBackendState::Building, DevBuildTarget::Views) => "Building views…",
+        (DevBackendState::Building, DevBuildTarget::App) => "Building app…",
+        (DevBackendState::Reloading, DevBuildTarget::Backend) => "Reloading backend…",
+        (DevBackendState::Reloading, DevBuildTarget::Views) => "Reloading views…",
+        (DevBackendState::Reloading, DevBuildTarget::App) => "Restarting app…",
+        (DevBackendState::Error, DevBuildTarget::Backend) => "Backend build failed",
+        (DevBackendState::Error, DevBuildTarget::Views) => "Views build failed",
+        (DevBackendState::Error, DevBuildTarget::App) => "App build failed",
+        (DevBackendState::Stale, DevBuildTarget::Backend) => "Backend update",
+        (DevBackendState::Stale, DevBuildTarget::Views) => "Views update",
+        (DevBackendState::Stale, DevBuildTarget::App) => "Restart app",
+        (DevBackendState::Clean, _) => unreachable!(),
     }
     .to_string();
+    let error = s.error.clone().filter(|e| is_error && !e.is_empty());
     let tooltip = if is_error {
-        let err = s
-            .error
-            .as_deref()
-            .filter(|e| !e.is_empty())
-            .unwrap_or("Build failed");
+        let err = error.as_deref().unwrap_or("Build failed");
         format!("{err} — Click to retry")
+    } else if busy && s.target != DevBuildTarget::Backend {
+        label.clone()
     } else if busy {
         format!("{label} (active chats will resume automatically)")
+    } else if s.target == DevBuildTarget::App {
+        format!("Changed: {files} — Click to restart the app. The backend keeps running")
     } else {
         format!("Changed: {files} — Click to rebuild, reload & continue active tasks")
     };
@@ -1483,6 +1510,7 @@ pub fn derive_dev_backend_update_display(
         busy,
         is_error,
         label,
+        error,
         tooltip,
         aria_label,
     })
@@ -1649,5 +1677,29 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(without_error.tooltip, "Build failed — Click to retry");
+    }
+
+    #[test]
+    fn derive_dev_backend_update_display_offers_an_app_restart_and_names_what_failed() {
+        let display = |target, state, error: Option<&str>| {
+            derive_dev_backend_update_display(Some(&DevBackendStatus {
+                enabled: true,
+                target,
+                state,
+                changed_files: vec!["lib.rs".into()],
+                error: error.map(Into::into),
+                ..Default::default()
+            }))
+            .unwrap()
+        };
+        let restart = display(DevBuildTarget::App, DevBackendState::Stale, None);
+        assert_eq!(restart.label, "Restart app");
+        assert_eq!(
+            restart.tooltip,
+            "Changed: lib.rs — Click to restart the app. The backend keeps running"
+        );
+        let failed = display(DevBuildTarget::Views, DevBackendState::Error, Some("error[E0425]"));
+        assert_eq!(failed.label, "Views build failed");
+        assert_eq!(failed.error.as_deref(), Some("error[E0425]"));
     }
 }

@@ -2,7 +2,7 @@ mod effects;
 mod native;
 mod prefs;
 
-pub use native::NativeOptions;
+pub use native::{HeadlessOptions, NativeOptions};
 
 use crate::backend::BackendHandle;
 use crate::hot_loader::HotViewEngine;
@@ -14,7 +14,7 @@ use roger_core::{
     compute_orbit_scene, CanvasMode, Color, CursorKind, FrameOutput, InputEvent, KeyCode, Modifiers,
     PaintCommand, Point, PointerButton, Rect, Size, ThemeMode, UiAction, UiCommand, ViewMode,
 };
-use roger_gpu::{wgpu, GpuDevice, UiRenderer};
+use roger_gpu::{wgpu, GpuDevice, OffscreenRenderer, UiRenderer};
 use roger_kit::interaction::cursor_at;
 use roger_shell::web::WebHost;
 use roger_shell::{
@@ -37,6 +37,7 @@ use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy};
 use winit::window::{Window, WindowAttributes, WindowId};
 
+const HOT_CHECK_INTERVAL: Duration = Duration::from_millis(500);
 const SYSTEM_CHECK_INTERVAL: Duration = Duration::from_secs(1);
 
 #[derive(Debug)]
@@ -97,6 +98,13 @@ struct WindowRenderState {
     accessibility: AccessKitBridge,
 }
 
+/// Stands in for the window of a headless app.
+struct Offscreen {
+    viewport: Size,
+    scale: f32,
+    renderer: OffscreenRenderer,
+}
+
 struct RogerAppHandler {
     id: SessionId,
     is_quick_entry: bool,
@@ -128,6 +136,7 @@ struct RogerAppHandler {
     last_orbit_planet_pos: Vec<(i32, i32)>,
     last_hot_check: Instant,
     window_state: Option<WindowRenderState>,
+    offscreen: Option<Offscreen>,
     last_system_check: Option<Instant>,
     live_client: Option<BackendClient>,
     link: Option<BackendLink>,
@@ -192,6 +201,7 @@ impl RogerAppHandler {
             last_orbit_planet_pos: Vec::new(),
             last_hot_check: Instant::now(),
             window_state: None,
+            offscreen: None,
             last_system_check: None,
             live_client,
             link,
@@ -274,6 +284,10 @@ impl RogerAppHandler {
         dirty
     }
 
+    fn check_hot_reload_now(&mut self) {
+        self.last_hot_check -= HOT_CHECK_INTERVAL;
+    }
+
     /// Follows the clock and the look of the system. The window's own look is fixed by the app, so
     /// the window is not told when the system's changes.
     fn sync_with_system(&mut self, event_loop: &ActiveEventLoop) {
@@ -308,7 +322,7 @@ impl RogerAppHandler {
     }
 
     fn check_hot_reload(&mut self) -> bool {
-        if self.last_hot_check.elapsed() < Duration::from_millis(500) {
+        if self.last_hot_check.elapsed() < HOT_CHECK_INTERVAL {
             return false;
         }
         self.last_hot_check = Instant::now();
@@ -437,7 +451,8 @@ impl RogerAppHandler {
                 self.state.bump_rev();
             }
             BackendEffect::ReloadDevBackend if self.dev_backend().is_some() => {
-                self.dev_backend().inspect(|backend| backend.reload_dev());
+                let target = self.state.dev_backend_status.target;
+                self.dev_backend().inspect(|backend| backend.reload_dev(target));
             }
             BackendEffect::ReloadDevBackend => {
                 match self.views.force_reload() {
@@ -512,21 +527,20 @@ impl RogerAppHandler {
             if let PaintCommand::Orbit25 {
                 bounds,
                 time_sec: ref mut cmd_time,
-                active_workers,
                 scene,
                 ..
             } = cmd
             {
                 *cmd_time = time_sec;
-                orbit_info = Some((*bounds, *active_workers, scene.clone()));
+                orbit_info = Some((*bounds, scene.clone()));
                 break;
             }
         }
-        let Some((bounds, active_workers, scene_params)) = orbit_info else {
+        let Some((bounds, scene_params)) = orbit_info else {
             return true;
         };
 
-        let orbit = compute_orbit_scene(bounds, time_sec, &scene_params, active_workers);
+        let orbit = compute_orbit_scene(bounds, time_sec, &scene_params);
         let stage_w = bounds.width;
         let stage_h = bounds.height;
         let visible_planets = if scene_params.planet_count == 0 {
@@ -683,21 +697,26 @@ impl RogerAppHandler {
 
     fn render_now(&mut self) {
         let animating = self.is_animating();
-        let Some(ws) = &mut self.window_state else {
-            return;
+        let (viewport, scale) = if let Some(offscreen) = &self.offscreen {
+            (offscreen.viewport, offscreen.scale)
+        } else {
+            let Some(ws) = &mut self.window_state else {
+                return;
+            };
+            let scale = ws.window.scale_factor() as f32 * self.zoom;
+            let phys = ws.window.inner_size();
+            if phys.width == 0 || phys.height == 0 {
+                return;
+            }
+            if phys.width != ws.surface_config.width || phys.height != ws.surface_config.height {
+                ws.surface_config.width = phys.width;
+                ws.surface_config.height = phys.height;
+                ws.surface.configure(&ws.gpu.device, &ws.surface_config);
+                self.layout_dirty = true;
+            }
+            let viewport = Size::new(phys.width as f32 / scale, phys.height as f32 / scale);
+            (viewport, scale)
         };
-        let scale = ws.window.scale_factor() as f32 * self.zoom;
-        let phys = ws.window.inner_size();
-        if phys.width == 0 || phys.height == 0 {
-            return;
-        }
-        if phys.width != ws.surface_config.width || phys.height != ws.surface_config.height {
-            ws.surface_config.width = phys.width;
-            ws.surface_config.height = phys.height;
-            ws.surface.configure(&ws.gpu.device, &ws.surface_config);
-            self.layout_dirty = true;
-        }
-        let viewport = Size::new(phys.width as f32 / scale, phys.height as f32 / scale);
         if viewport != self.last_viewport {
             self.last_viewport = viewport;
             self.layout_dirty = true;
@@ -739,6 +758,8 @@ impl RogerAppHandler {
             self.input.ui.blink(&mut self.last_frame, &tokens);
         }
 
+        // why: nobody sees a headless frame, so its pixels are only drawn for a shot.
+        self.redraw_needed &= self.offscreen.is_none();
         self.sync_web_surfaces();
         let Some(ws) = &mut self.window_state else {
             return;

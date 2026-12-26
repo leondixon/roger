@@ -978,7 +978,7 @@ mod tests {
                 state: roger_core::DevBackendState::Error,
                 changed_files: vec!["src/creator/video/mod.rs".to_string()],
                 error: Some(build_err.to_string()),
-                last_reloaded_at: None,
+                ..Default::default()
             }),
         );
         let err_frame = render_view(&state, &tokens, viewport, ViewMode::Main, 0.0, None, None, 1, &engine);
@@ -1017,5 +1017,29 @@ mod tests {
             .hit_regions
             .iter()
             .all(|h| h.test_id.as_deref() != Some("dev-backend-pill") || h.action.is_none()));
+    }
+
+    #[test]
+    fn an_empty_live_app_invents_no_threads_or_repos() {
+        let state = AppState::empty_live("http://127.0.0.1:1", false);
+        let fonts = FontEngine::new();
+        let tokens = TokenBundle::embedded().resolve(ThemeMode::Dark, AccentName::Indigo, 1);
+        let frame = render_view(
+            &state,
+            &tokens,
+            Size::new(1280.0, 820.0),
+            ViewMode::Main,
+            0.0,
+            None,
+            None,
+            0,
+            &fonts,
+        );
+        let bots = frame.paint_list.commands.iter().find_map(|c| match c {
+            PaintCommand::Orbit25 { scene, .. } => Some(scene.bots.len()),
+            _ => None,
+        });
+        assert_eq!(bots, Some(0));
+        assert!(format!("{:?}", frame.ui_tree).contains("No repos"));
     }
 }

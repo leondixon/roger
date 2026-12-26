@@ -1,7 +1,8 @@
 use anyhow::{anyhow, bail, Context, Result};
 use roger_core::{
     AccentName, Color, FocusState, FrameOutput, ImeEvent, InputEvent, KeyCode, Modifiers,
-    Point, PointerButton, ResolvedTokens, Size, TextMeasurer, ThemeMode, UiAction, UiCommand, ViewMode,
+    Point, PointerButton, ResolvedTokens, Size, TextMeasurer, ThemeMode,
+    UiAction, UiCommand, UiTree, ViewMode,
 };
 use roger_gpu::{encode_png, OffscreenRenderer};
 use roger_kit::{Host, Interaction, MemoryClipboard};
@@ -171,6 +172,87 @@ pub struct TestRunSummary {
 enum ScriptJson {
     Steps(Vec<TestStep>),
     Wrapped { steps: Vec<TestStep> },
+}
+
+/// Checks a `TestStep::AssertNode` against a rendered tree. Other steps assert nothing.
+pub fn assert_node(tree: &UiTree, step: &TestStep) -> Result<()> {
+    let TestStep::AssertNode {
+        test_id,
+        label_contains,
+        value_contains,
+        selected,
+        checked,
+    } = step
+    else {
+        return Ok(());
+    };
+    let node = tree.find_by_test_id(test_id).ok_or_else(|| {
+        anyhow!(
+            "assert_node failed: test_id '{test_id}' not found in UI tree:\n{}",
+            tree.format_indented()
+        )
+    })?;
+    if let Some(expected) = label_contains {
+        if !node.label.contains(expected) {
+            bail!(
+                "assert_node failed for '{test_id}': label {:?} does not contain {:?}",
+                node.label,
+                expected
+            );
+        }
+    }
+    if let Some(expected) = value_contains {
+        let actual = node.value.as_deref().unwrap_or("");
+        if !actual.contains(expected) {
+            bail!(
+                "assert_node failed for '{test_id}': value {:?} does not contain {:?}",
+                node.value,
+                expected
+            );
+        }
+    }
+    if let Some(expected) = selected {
+        if node.selected != *expected {
+            bail!(
+                "assert_node failed for '{test_id}': expected selected={expected}, got {}",
+                node.selected
+            );
+        }
+    }
+    if let Some(expected) = checked {
+        if node.checked != Some(*expected) {
+            bail!(
+                "assert_node failed for '{test_id}': expected checked={expected:?}, got {:?}",
+                node.checked
+            );
+        }
+    }
+    Ok(())
+}
+
+/// A spot inside the element where a click reaches it.
+pub fn point_on(frame: &FrameOutput, test_id: &str) -> Result<Point> {
+    let region = frame
+        .hit_regions
+        .iter()
+        .rev()
+        .find(|r| r.test_id.as_deref() == Some(test_id))
+        .ok_or_else(|| anyhow!("no hit region found for test_id '{test_id}'"))?;
+    let b = region.bounds;
+    // why: the middle of an element may be covered by a child with its own click target.
+    let spots = [(0.5, 0.5), (0.1, 0.5), (0.9, 0.5), (0.5, 0.1), (0.5, 0.9), (0.02, 0.02)];
+    spots
+        .iter()
+        .map(|(x, y)| Point::new(b.x + b.width * x, b.y + b.height * y))
+        .find(|p| {
+            frame
+                .hit_test(*p)
+                .is_some_and(|h| h.test_id.as_deref() == Some(test_id))
+        })
+        .ok_or_else(|| {
+            let over = frame.hit_test(b.center()).and_then(|h| h.test_id.clone());
+            anyhow!("'{test_id}' is covered by {over:?}")
+        })
 }
 
 pub struct TestHarness<R: ViewRenderer> {
@@ -401,27 +483,7 @@ impl<R: ViewRenderer> TestHarness<R> {
             &frame,
         );
         frame = self.render_frame()?;
-        let region = frame
-            .hit_regions
-            .iter()
-            .rev()
-            .find(|r| r.test_id.as_deref() == Some(test_id))
-            .ok_or_else(|| anyhow!("no hit region found for test_id '{test_id}'"))?;
-        let b = region.bounds;
-        // why: the middle of an element may be covered by a child with its own click target.
-        let spots = [(0.5, 0.5), (0.1, 0.5), (0.9, 0.5), (0.5, 0.1), (0.5, 0.9), (0.02, 0.02)];
-        spots
-            .iter()
-            .map(|(x, y)| Point::new(b.x + b.width * x, b.y + b.height * y))
-            .find(|p| {
-                frame
-                    .hit_test(*p)
-                    .is_some_and(|h| h.test_id.as_deref() == Some(test_id))
-            })
-            .ok_or_else(|| {
-                let over = frame.hit_test(b.center()).and_then(|h| h.test_id.clone());
-                anyhow!("'{test_id}' is covered by {over:?}")
-            })
+        point_on(&frame, test_id)
     }
 
     fn click_at(&mut self, point: Point) -> Result<Vec<UiAction>> {
@@ -564,59 +626,6 @@ impl<R: ViewRenderer> TestHarness<R> {
         Ok(())
     }
 
-    fn assert_node(
-        &mut self,
-        test_id: &str,
-        label_contains: Option<&str>,
-        value_contains: Option<&str>,
-        selected: Option<bool>,
-        checked: Option<bool>,
-    ) -> Result<()> {
-        let frame = self.render_frame()?;
-        let node = frame.ui_tree.find_by_test_id(test_id).ok_or_else(|| {
-            anyhow!(
-                "assert_node failed: test_id '{test_id}' not found in UI tree:\n{}",
-                frame.ui_tree.format_indented()
-            )
-        })?;
-        if let Some(expected) = label_contains {
-            if !node.label.contains(expected) {
-                bail!(
-                    "assert_node failed for '{test_id}': label {:?} does not contain {:?}",
-                    node.label,
-                    expected
-                );
-            }
-        }
-        if let Some(expected) = value_contains {
-            let actual = node.value.as_deref().unwrap_or("");
-            if !actual.contains(expected) {
-                bail!(
-                    "assert_node failed for '{test_id}': value {:?} does not contain {:?}",
-                    node.value,
-                    expected
-                );
-            }
-        }
-        if let Some(expected) = selected {
-            if node.selected != expected {
-                bail!(
-                    "assert_node failed for '{test_id}': expected selected={expected}, got {}",
-                    node.selected
-                );
-            }
-        }
-        if let Some(expected) = checked {
-            if node.checked != Some(expected) {
-                bail!(
-                    "assert_node failed for '{test_id}': expected checked={expected:?}, got {:?}",
-                    node.checked
-                );
-            }
-        }
-        Ok(())
-    }
-
     pub fn run_script(&mut self, steps: &[TestStep]) -> Result<TestRunSummary> {
         let mut steps_executed = 0usize;
         let mut assertions_passed = 0usize;
@@ -721,21 +730,9 @@ impl<R: ViewRenderer> TestHarness<R> {
                         .force_reload()
                         .with_context(|| format!("step {index} (reload_tokens) failed"))?;
                 }
-                TestStep::AssertNode {
-                    test_id,
-                    label_contains,
-                    value_contains,
-                    selected,
-                    checked,
-                } => {
-                    self.assert_node(
-                        test_id,
-                        label_contains.as_deref(),
-                        value_contains.as_deref(),
-                        *selected,
-                        *checked,
-                    )
-                    .with_context(|| format!("step {index} (assert_node '{test_id}') failed"))?;
+                TestStep::AssertNode { test_id, .. } => {
+                    assert_node(&self.render_frame()?.ui_tree, step)
+                        .with_context(|| format!("step {index} (assert_node '{test_id}') failed"))?;
                     assertions_passed += 1;
                 }
                 TestStep::AssertAbsent { test_id } => {
@@ -790,7 +787,7 @@ impl<R: ViewRenderer> TestHarness<R> {
     }
 }
 
-fn parse_chord(chord: &str) -> Result<(KeyCode, Modifiers)> {
+pub fn parse_chord(chord: &str) -> Result<(KeyCode, Modifiers)> {
     let mut parts: Vec<&str> = chord.trim().split('+').collect();
     let name = parts.pop().unwrap_or_default();
     let mut modifiers = Modifiers::default();

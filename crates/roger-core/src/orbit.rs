@@ -125,33 +125,6 @@ pub struct OrbitSceneGeom {
     pub bots: Vec<OrbitBotGeom>,
 }
 
-pub fn default_demo_bots(active_workers: u32) -> Vec<OrbitBotInput> {
-    let presets: [(usize, OrbitPose, Option<OrbitSign>); 8] = [
-        (0, OrbitPose::Park, Some(OrbitSign::Decision)),
-        (0, OrbitPose::Orbit, None),
-        (1, OrbitPose::Park, Some(OrbitSign::Permission)),
-        (1, OrbitPose::Orbit, None),
-        (1, OrbitPose::Stand, Some(OrbitSign::Review)),
-        (2, OrbitPose::Orbit, None),
-        (3, OrbitPose::Stand, Some(OrbitSign::Review)),
-        (4, OrbitPose::Park, Some(OrbitSign::Plan)),
-    ];
-    let count = (active_workers as usize).clamp(5, 8);
-    presets
-        .iter()
-        .take(count)
-        .enumerate()
-        .map(|(i, &(planet_idx, pose, sign))| OrbitBotInput {
-            bot_idx: i as u8,
-            planet_idx,
-            pose,
-            sign,
-            hovered: false,
-            selected: false,
-        })
-        .collect()
-}
-
 fn effective_dock_inset(side_inset: f32) -> f32 {
     if side_inset > 0.0 {
         side_inset.max(300.0)
@@ -219,7 +192,6 @@ pub fn compute_orbit_scene(
     bounds: Rect,
     time_sec: f32,
     params: &OrbitSceneParams,
-    fallback_workers: u32,
 ) -> OrbitSceneGeom {
     let mut stage = compute_orbit_stage(bounds, params.side_inset);
     if params.is_quiet_light {
@@ -242,17 +214,9 @@ pub fn compute_orbit_scene(
         params.planet_count.clamp(1, 5)
     };
 
-    let bots_owned;
-    let bot_inputs: &[OrbitBotInput] = if params.bots.is_empty() {
-        bots_owned = default_demo_bots(fallback_workers);
-        &bots_owned
-    } else {
-        &params.bots
-    };
-
     let mut active_per_planet = [0u8; 5];
     let mut hovered_bot_planet: Option<usize> = None;
-    for b in bot_inputs {
+    for b in &params.bots {
         let p = b.planet_idx % active_planet_count;
         if b.pose == OrbitPose::Orbit {
             active_per_planet[p] = active_per_planet[p].saturating_add(1);
@@ -331,17 +295,17 @@ pub fn compute_orbit_scene(
         .collect();
 
     let mut orbit_totals = [0usize; 5];
-    for b in bot_inputs {
+    for b in &params.bots {
         if b.pose == OrbitPose::Orbit {
             orbit_totals[b.planet_idx % active_planet_count] += 1;
         }
     }
     let mut orbit_seen = [0usize; 5];
     let mut pose_slots = [[0usize; 3]; 5];
-    let mut bots = Vec::with_capacity(bot_inputs.len());
+    let mut bots = Vec::with_capacity(params.bots.len());
     let quiet_lap_scale = if params.is_quiet_light { 0.74 } else { 1.0 };
 
-    for (input_idx, b) in bot_inputs.iter().enumerate() {
+    for (input_idx, b) in params.bots.iter().enumerate() {
         let p_idx = b.planet_idx % active_planet_count;
         let host = planets[p_idx];
         let pose_idx = match b.pose {
@@ -445,7 +409,7 @@ mod tests {
                     side_inset,
                     ..OrbitSceneParams::default()
                 };
-                let scene = compute_orbit_scene(bounds, 1.2, &params, 8);
+                let scene = compute_orbit_scene(bounds, 1.2, &params);
                 let launcher_top = bounds.y + bounds.height - 74.0;
                 for p in &scene.planets {
                     let label_bottom = p.y + p.radius_px + 20.0;
@@ -471,7 +435,7 @@ mod tests {
             focused_planet: Some(4),
             ..OrbitSceneParams::default()
         };
-        let scene = compute_orbit_scene(bounds, 1.2, &params, 8);
+        let scene = compute_orbit_scene(bounds, 1.2, &params);
         let p4 = scene.planets[4];
         assert!(p4.focused);
         assert!(p4.y + p4.radius_px + 26.0 <= bounds.y + bounds.height - 92.0 + 0.01);
@@ -481,11 +445,21 @@ mod tests {
     fn single_planet_mode_routes_all_bots_to_planet_zero() {
         let bounds = Rect::new(0.0, 0.0, 1268.0, 770.0);
         let params = OrbitSceneParams {
+            bots: (0..3)
+                .map(|i| OrbitBotInput {
+                    bot_idx: i,
+                    planet_idx: usize::from(i),
+                    pose: OrbitPose::Orbit,
+                    sign: None,
+                    hovered: false,
+                    selected: false,
+                })
+                .collect(),
             side_inset: 142.0,
             planet_count: 1,
             ..OrbitSceneParams::default()
         };
-        let scene = compute_orbit_scene(bounds, 0.0, &params, 8);
+        let scene = compute_orbit_scene(bounds, 0.0, &params);
         assert_eq!(scene.planets.len(), 1);
         assert_eq!(scene.planets[0].spec_idx, 0);
         assert!((scene.planets[0].ring - 0.75).abs() < 1e-5);

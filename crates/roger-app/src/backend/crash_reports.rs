@@ -1,6 +1,5 @@
 //! Dev-mode crash reports for the backend's auto-fix endpoint.
 
-use anyhow::{Context, Result};
 use regex::Regex;
 use serde_json::{json, Value};
 use std::backtrace::Backtrace;
@@ -11,7 +10,7 @@ use std::process::ExitStatus;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt};
-use tokio::process::Child;
+use tokio::process::{ChildStderr, ChildStdout};
 use tokio::task::JoinSet;
 
 const MAX_LOG_LINES: usize = 100;
@@ -129,9 +128,7 @@ impl BackendLog {
     }
 
     /// Still shows the output in this app's own terminal.
-    pub fn capture(&self, child: &mut Child) -> Result<ProcessOutput> {
-        let stdout = child.stdout.take().context("the backend has no stdout")?;
-        let stderr = child.stderr.take().context("the backend has no stderr")?;
+    pub fn capture(&self, stdout: ChildStdout, stderr: ChildStderr) -> ProcessOutput {
         let own = LineRing::new(&self.ring.secret, PANIC_SEARCH_LINES);
         let mut readers = JoinSet::new();
         readers.spawn(tee(
@@ -144,11 +141,11 @@ impl BackendLog {
             std::io::stderr(),
             [self.ring.clone(), own.clone()],
         ));
-        Ok(ProcessOutput {
+        ProcessOutput {
             shared: self.ring.clone(),
             own,
             readers,
-        })
+        }
     }
 
     pub fn panic_report(&self, panic: AppPanic, backend_stale: bool) -> CrashReport {
