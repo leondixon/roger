@@ -189,13 +189,22 @@ impl RogerAppHandler {
                     paths: paths.clone(),
                 });
             }
-            TestStep::Scroll { test_id, dx, dy } => {
+            TestStep::Scroll {
+                test_id,
+                dx,
+                dy,
+                cmd,
+            } => {
                 let at = self.center_of(test_id)?;
                 self.move_pointer(event_loop, at);
                 self.send_input(InputEvent::Scroll {
                     delta_x: *dx,
                     delta_y: *dy,
                     precise: true,
+                    modifiers: Modifiers {
+                        cmd: *cmd,
+                        ..Modifiers::default()
+                    },
                 });
             }
             TestStep::TypeText { text } => {
@@ -264,8 +273,9 @@ impl RogerAppHandler {
     fn press_key(&mut self, chord: &str) -> Result<()> {
         let (key, modifiers) = parse_chord(chord)?;
         let focused = self.input.ui.focus.focused_test_id.as_deref();
+        let held = self.input.ui.is_settling(self.input.now());
         if let Some(action) =
-            shortcut_action(&self.state, &self.last_frame, focused, key, modifiers)
+            shortcut_action(&self.state, &self.last_frame, focused, key, modifiers, held)
         {
             self.act(action);
             return Ok(());

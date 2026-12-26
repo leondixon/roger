@@ -35,7 +35,7 @@ pub use composer::ComposerAction;
 pub use diff::DiffAction;
 pub use dock::DockAction;
 pub use documents::DocumentsAction;
-pub use files::{FileBackdrop, FileCopy, FilesAction};
+pub use files::{FileBackdrop, FileCopy, FilesAction, ImageZoom};
 pub use impact::ImpactAction;
 pub use guide::GuideAction;
 pub use inspector::InspectorAction;

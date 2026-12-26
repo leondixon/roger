@@ -250,6 +250,7 @@ pub struct Gestures {
     pub drag: Option<String>,
     pub accepts: Option<String>,
     pub accepts_files: bool,
+    pub zooms: bool,
     pub tooltip: Option<String>,
 }
 
@@ -300,6 +301,15 @@ pub struct FrameInteraction {
     pub texts: Vec<TextNode>,
     #[serde(default)]
     pub text_regions: Vec<TextRegion>,
+    #[serde(default)]
+    pub press_guards: Vec<PressGuard>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PressGuard {
+    pub id: String,
+    pub key: String,
+    pub span: NodeSpan,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

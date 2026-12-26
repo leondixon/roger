@@ -96,6 +96,8 @@ pub enum TestStep {
         dx: f32,
         #[serde(default)]
         dy: f32,
+        #[serde(default)]
+        cmd: bool,
     },
     TypeText {
         text: String,
@@ -407,7 +409,8 @@ impl<R: ViewRenderer> TestHarness<R> {
     }
 
     fn measure_lightbox(&mut self, frame: &FrameOutput) -> Result<Option<UiAction>> {
-        if self.state.features.shell.lightbox.is_none() {
+        if self.state.features.shell.lightbox.is_none() && self.state.shown_image_source().is_none()
+        {
             return Ok(None);
         }
         self.gpu
@@ -419,6 +422,10 @@ impl<R: ViewRenderer> TestHarness<R> {
             .lightbox_measurement(self.viewport, |source| Loaded {
                 natural: sizes.get(source),
                 failed: images.has_failed(source),
+            })
+            .or_else(|| {
+                self.state
+                    .file_image_measurement(|source| sizes.get(source))
             }))
     }
 
@@ -617,6 +624,16 @@ impl<R: ViewRenderer> TestHarness<R> {
     }
 
     pub fn scroll(&mut self, test_id: &str, delta_x: f32, delta_y: f32) -> Result<()> {
+        self.scroll_with(test_id, delta_x, delta_y, Modifiers::default())
+    }
+
+    fn scroll_with(
+        &mut self,
+        test_id: &str,
+        delta_x: f32,
+        delta_y: f32,
+        modifiers: Modifiers,
+    ) -> Result<()> {
         let frame = self.render_frame()?;
         let node = frame
             .ui_tree
@@ -628,6 +645,7 @@ impl<R: ViewRenderer> TestHarness<R> {
             delta_x,
             delta_y,
             precise: true,
+            modifiers,
         })?
         .ok_or_else(|| anyhow!("nothing scrolls at '{test_id}'"))?;
         Ok(())
@@ -651,7 +669,8 @@ impl<R: ViewRenderer> TestHarness<R> {
         let (key, modifiers) = parse_chord(chord)?;
         let frame = self.render_frame()?;
         let focused = self.ui.focus.focused_test_id.as_deref();
-        if let Some(action) = shortcut_action(&self.state, &frame, focused, key, modifiers) {
+        let held = self.ui.is_settling(self.ui_time);
+        if let Some(action) = shortcut_action(&self.state, &frame, focused, key, modifiers, held) {
             return self.apply(vec![action], &frame);
         }
         if self.send(InputEvent::KeyDown { key, modifiers })?.is_some()
@@ -730,8 +749,17 @@ impl<R: ViewRenderer> TestHarness<R> {
                         paths: paths.clone(),
                     })?;
                 }
-                TestStep::Scroll { test_id, dx, dy } => {
-                    self.scroll(test_id, *dx, *dy)
+                TestStep::Scroll {
+                    test_id,
+                    dx,
+                    dy,
+                    cmd,
+                } => {
+                    let modifiers = Modifiers {
+                        cmd: *cmd,
+                        ..Modifiers::default()
+                    };
+                    self.scroll_with(test_id, *dx, *dy, modifiers)
                         .with_context(|| format!("step {index} (scroll '{test_id}') failed"))?;
                 }
                 TestStep::ImePreedit { text } => {
@@ -855,6 +883,7 @@ pub fn shortcut_action(
     focused: Option<&str>,
     key: KeyCode,
     modifiers: Modifiers,
+    held: bool,
 ) -> Option<UiAction> {
     let (code, text) = web_key(key);
     let press = KeyPress {
@@ -865,7 +894,11 @@ pub fn shortcut_action(
         alt: modifiers.alt,
         shift: modifiers.shift,
     };
-    state.key_action(&press, KeyContext::new(frame, focused))
+    let context = KeyContext {
+        held,
+        ..KeyContext::new(frame, focused)
+    };
+    state.key_action(&press, context)
 }
 
 fn web_key(key: KeyCode) -> (String, String) {

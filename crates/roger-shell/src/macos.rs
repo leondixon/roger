@@ -1,5 +1,6 @@
 use crate::{ShellError, WindowConfig, WindowRole};
-use anyhow::Result;
+use anyhow::{Context, Result};
+use roger_core::ShellAction;
 use std::time::Duration;
 
 #[cfg(target_os = "macos")]
@@ -373,6 +374,65 @@ impl Drop for DockClicks {
                 andEventID: REOPEN_APPLICATION
             ];
         }
+    }
+}
+
+/// why: AppKit reports a swipe to the view under it, and winit's view drops it.
+#[cfg(target_os = "macos")]
+pub struct Swipes {
+    monitor: objc2::rc::Retained<objc2::runtime::AnyObject>,
+}
+
+#[cfg(target_os = "macos")]
+impl Swipes {
+    pub fn watch(on_swipe: impl Fn(ShellAction) + 'static) -> Result<Self> {
+        use objc2_app_kit::{NSEvent, NSEventMask};
+        use std::ptr::NonNull;
+
+        let handler = block2::RcBlock::new(move |event: NonNull<NSEvent>| {
+            // SAFETY: AppKit passes a live event for the length of the call.
+            let delta_x = unsafe { event.as_ref() }.deltaX();
+            if let Some(action) = swipe_navigation(delta_x) {
+                on_swipe(action);
+            }
+            event.as_ptr()
+        });
+        // SAFETY: the block returns the event it was given, which stays valid for AppKit.
+        let monitor = unsafe {
+            NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask::Swipe, &handler)
+        };
+        monitor
+            .map(|monitor| Self { monitor })
+            .context("macOS refused to report swipes")
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for Swipes {
+    fn drop(&mut self) {
+        // SAFETY: `monitor` is what adding the monitor returned, and is removed only here.
+        unsafe { objc2_app_kit::NSEvent::removeMonitor(&self.monitor) };
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub struct Swipes;
+
+#[cfg(not(target_os = "macos"))]
+impl Swipes {
+    pub fn watch(_on_swipe: impl Fn(ShellAction) + 'static) -> Result<Self> {
+        Err(ShellError::Unsupported("swiping").into())
+    }
+}
+
+/// why: AppKit's horizontal delta is positive for a swipe to the left, which goes back.
+pub fn swipe_navigation(delta_x: f64) -> Option<ShellAction> {
+    if delta_x > 0.0 {
+        Some(ShellAction::NavigateBack)
+    } else if delta_x < 0.0 {
+        Some(ShellAction::NavigateForward)
+    } else {
+        None
     }
 }
 

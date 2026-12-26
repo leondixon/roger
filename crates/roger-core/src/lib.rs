@@ -15,7 +15,7 @@ pub use document::{MdEvent, MdViewState};
 pub use interaction::{
     Anchor, AnchorTo, DragEvent, DragPhase, Ease, EditorLine, EditorRegion, EscapeStop, FocusGroup,
     FocusStop, FrameInteraction, GestureRegion, Gestures, ImeEvent, LayerKind, LayerRegion,
-    MotionTarget, NodeSpan, PointerButton, RowWindow, ScrollAxis, ScrollRegion, SubmitKey,
+    MotionTarget, NodeSpan, PointerButton, PressGuard, RowWindow, ScrollAxis, ScrollRegion, SubmitKey,
     EditorSpan, Secrecy, TextNode, TextRegion, UiCommand,
 };
 pub use native::{
@@ -946,6 +946,7 @@ pub enum CursorKind {
     Default,
     Pointer,
     Text,
+    Grab,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
@@ -1166,6 +1167,10 @@ pub enum UiAction {
         delta_y: i32,
     },
     JumpChatToBottom,
+    WheelZoom {
+        factor: f32,
+        from_center: Point,
+    },
     KeyCaptured {
         id: String,
         key: KeyCode,
@@ -1281,6 +1286,7 @@ pub enum InputEvent {
         delta_y: f32,
         /// why: trackpads report exact pixels and their own momentum; wheel notches get smoothed.
         precise: bool,
+        modifiers: Modifiers,
     },
     TextInput(String),
     KeyDown {

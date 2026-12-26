@@ -155,11 +155,24 @@ impl AppState {
                 shown.extend(related.map(|issue| issue.identifier.to_string()));
                 shown.insert(key);
             }
-            shown.extend(mentioned(&task.latest_summary).map(str::to_string));
-            for decision in self.decisions.iter().filter(|d| d.task_id == task.id) {
-                shown.extend(mentioned(&decision.summary).map(str::to_string));
-                shown.extend(mentioned(&decision.question).map(str::to_string));
+            let threads = self.tasks.iter().filter(|sub| {
+                sub.id == task.id || sub.parent_task_id.as_deref() == Some(task.id.as_str())
+            });
+            let mut texts: Vec<&str> = threads.map(|sub| sub.latest_summary.as_str()).collect();
+            for action in &task.suggested_actions {
+                texts.push(&action.label);
+                texts.extend(action.description.as_deref());
             }
+            for decision in self.decisions.iter().filter(|d| d.task_id == task.id) {
+                texts.extend([decision.summary.as_str(), decision.question.as_str()]);
+                texts.extend(decision.questions.iter().map(|q| q.prompt.as_str()));
+                let asked = decision.questions.iter().flat_map(|q| &q.options);
+                for option in decision.options.iter().chain(asked) {
+                    texts.push(&option.label);
+                    texts.extend(option.description.as_deref());
+                }
+            }
+            shown.extend(texts.into_iter().flat_map(mentioned).map(str::to_string));
             for message in self.task_messages.get(&task.id).into_iter().flatten() {
                 shown.extend(mentioned(&message.content).map(str::to_string));
             }

@@ -6,7 +6,7 @@ use roger_core::{
     Border, Color, DiffAction, FontWeight, IconKind, ImpactAction, InspectorTab, PaintCommand,
     Point, Rect, Role, ScrollAxis, Stroke, UiAction, VectorPath,
 };
-use roger_kit::{badge, label, scroll_area, scroll_axis, ButtonVariant, Tone};
+use roger_kit::{badge, label, pannable, scroll_area, scroll_axis, ButtonVariant, Tone};
 use roger_layout::{Align, Dim, Element, Justify, LayoutStyle};
 use roger_protocol::{
     GitDiffFile, OrchTask, ProjectCommand, ProjectRepoIndex, RepoDomainNode, ReviewCommand,
@@ -380,6 +380,7 @@ fn canvas(
         let touched = map.impact.domain(&domain.id);
         sheet = sheet.child(card(ctx, domain, touched, bounds, scale));
     }
+    let sheet = pannable(sheet.with_test_id("impact-sheet"), "impact-canvas");
     let area = scroll_area(ctx.ui, "impact-canvas", tokens).child(sheet);
     let mut area = scroll_axis(area, ScrollAxis::Both);
     area.style.flex_grow = 1.0;

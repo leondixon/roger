@@ -1,5 +1,6 @@
 //! why: controls whose event has no action are left out, so a read-only view shows no dead buttons.
 
+use std::ops::Range;
 use crate::code::{code_lines, code_panel, scroll_x, text_button, CodeBlock, CopyPrefix};
 use crate::primitives::{hstack, label, spacer};
 use crate::table::table;
@@ -8,7 +9,7 @@ use roger_core::{
     ResolvedTokens, RichText, Role, Selectable, Size, SpanChip, TextAlign, TextSpan, TextStyle,
     ThemeMode, UiAction,
 };
-use roger_layout::{Align, Element, Justify, LayoutStyle};
+use roger_layout::{ElementKind, Align, Element, Justify, LayoutStyle};
 use roger_text::highlight::Language;
 use roger_text::md::{self, is_tight, Block, CellAlign, Inline, LinkTarget, ListItem, MdOptions, Slide};
 use roger_text::AlertKind;
@@ -26,6 +27,110 @@ pub struct StatusMark {
 }
 
 pub type StatusMarks<'a> = &'a dyn Fn(&str, &str) -> Option<StatusMark>;
+
+const REFERENCE_HOVER: &str = "inline-ref:";
+
+pub fn reference_hover(reference: &str) -> String {
+    format!("{REFERENCE_HOVER}{reference}")
+}
+
+pub fn hovered_reference(test_id: &str) -> Option<&str> {
+    let (reference, _) = test_id.strip_prefix(REFERENCE_HOVER)?.rsplit_once('#')?;
+    Some(reference)
+}
+
+pub fn highlight_text(root: &mut Element, quotes: &[&str], fill: Color) {
+    if quotes.is_empty() {
+        return;
+    }
+    let mut shown = String::new();
+    each_selectable(root, &mut |text| {
+        for span in &text.spans {
+            shown.extend(span.text.chars().filter(|c| !c.is_whitespace()));
+        }
+    });
+    let ranges: Vec<Range<usize>> = quotes
+        .iter()
+        .filter_map(|quote| {
+            let quote: String = quote.split_whitespace().collect();
+            let start = shown.find(&quote).filter(|_| !quote.is_empty())?;
+            Some(start..start + quote.len())
+        })
+        .collect();
+    if ranges.is_empty() {
+        return;
+    }
+    let mut at = 0;
+    each_selectable(root, &mut |text| {
+        let marked = std::mem::take(&mut text.spans)
+            .into_iter()
+            .flat_map(|span| mark_span(span, &mut at, &ranges, fill))
+            .collect();
+        text.spans = marked;
+    });
+}
+
+fn each_selectable(element: &mut Element, visit: &mut impl FnMut(&mut RichText)) {
+    if let ElementKind::RichText {
+        text,
+        select: Some(_),
+    } = &mut element.kind
+    {
+        visit(std::sync::Arc::make_mut(text));
+    }
+    for child in &mut element.children {
+        each_selectable(child, visit);
+    }
+}
+
+fn mark_span(
+    span: TextSpan,
+    at: &mut usize,
+    ranges: &[Range<usize>],
+    fill: Color,
+) -> Vec<TextSpan> {
+    let mut runs: Vec<(bool, String)> = Vec::new();
+    for c in span.text.chars() {
+        let marked = if c.is_whitespace() {
+            ranges.iter().any(|r| r.start < *at && *at < r.end)
+        } else {
+            let marked = ranges.iter().any(|r| r.contains(at));
+            *at += c.len_utf8();
+            marked
+        };
+        match runs.last_mut() {
+            Some((last, run)) if *last == marked => run.push(c),
+            _ => runs.push((marked, c.to_string())),
+        }
+    }
+    if !runs.iter().any(|(marked, _)| *marked) {
+        return vec![span];
+    }
+    // why: a chip is one box, so it is tinted whole instead of being cut in two.
+    if let Some(chip) = &span.chip {
+        let chip = SpanChip {
+            fill,
+            ..*chip
+        };
+        return vec![TextSpan {
+            chip: Some(chip),
+            ..span
+        }];
+    }
+    runs.into_iter()
+        .map(|(marked, text)| TextSpan {
+            text,
+            underline: span.underline || marked,
+            chip: marked.then_some(SpanChip {
+                fill,
+                border: None,
+                radius: 0.0,
+                pad_x: 0.0,
+            }),
+            ..span.clone()
+        })
+        .collect()
+}
 
 pub struct MarkdownView<'a> {
     /// why: block keys derive from it, so it must be unique within the window.
@@ -552,6 +657,9 @@ impl Builder<'_, '_> {
                         _ => None,
                     };
                     if let Some(mark) = mark {
+                        if let LinkTarget::Status(reference) = target {
+                            span.hover = Some(reference_hover(reference));
+                        }
                         span.text = mark.text;
                         span.size = style.size * 0.94;
                         span.weight = FontWeight::Medium;

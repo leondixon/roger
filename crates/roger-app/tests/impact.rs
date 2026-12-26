@@ -1,4 +1,7 @@
-use roger_core::{InspectorTab, ResolvedTokens, Size, TextMeasurer, UiAction, ViewMode};
+use roger_core::{
+    InputEvent, InspectorTab, Modifiers, Point, PointerButton, ResolvedTokens, Size, TextMeasurer,
+    UiAction, ViewMode,
+};
 use roger_kit::Interaction;
 use roger_protocol::*;
 use roger_state::{AppState, BackendEffect, ConnectionStatus, DEFAULT_BACKEND_URL};
@@ -271,4 +274,45 @@ fn a_failed_diff_offers_retry() {
     app.take_effects();
     click(&mut app, "impact-retry");
     assert_eq!(asked(&mut app), [diff()]);
+}
+
+#[test]
+fn the_map_is_panned_by_dragging_its_background() {
+    let mut app = opened(true);
+    answer(&mut app, changes());
+    for _ in 0..6 {
+        click(&mut app, "impact-zoom-in");
+    }
+    let canvas = app
+        .render_frame()
+        .unwrap()
+        .interaction
+        .scroll("impact-canvas")
+        .unwrap()
+        .clone();
+    let from = Point::new(canvas.bounds.x + 12.0, canvas.bounds.y + 12.0);
+    let to = Point::new(from.x + 60.0, from.y + 40.0);
+    let offset = |app: &mut TestHarness<_>| {
+        let frame = app.render_frame().unwrap();
+        frame.interaction.scroll("impact-canvas").unwrap().offset
+    };
+    let drag = |app: &mut TestHarness<_>, from: Point, to: Point| {
+        app.send(InputEvent::PointerMove(from)).unwrap();
+        app.send(InputEvent::PointerDown {
+            point: from,
+            button: PointerButton::Primary,
+            modifiers: Modifiers::default(),
+        })
+        .unwrap();
+        app.send(InputEvent::PointerMove(to)).unwrap();
+        app.send(InputEvent::PointerUp {
+            point: to,
+            button: PointerButton::Primary,
+        })
+        .unwrap();
+    };
+    drag(&mut app, to, from);
+    assert_eq!(offset(&mut app), Point::new(60.0, 40.0));
+    drag(&mut app, from, to);
+    assert_eq!(offset(&mut app), Point::new(0.0, 0.0));
 }

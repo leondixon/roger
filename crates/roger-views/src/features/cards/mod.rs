@@ -32,6 +32,7 @@ pub(crate) use note::note_dock;
 pub use permission::build_permission_card;
 pub use plan_replies::{plan_reply_pane, plan_reply_strip};
 pub use plan_side_chats::unmerged_bar;
+pub(crate) use plan_side_chats::{beside_side_chat, shown_side_chat};
 pub use reply::build_reply_card;
 pub use results::build_results_card;
 pub use review::build_review_card;

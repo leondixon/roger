@@ -2,7 +2,7 @@
 
 use anyhow::{Context, Result};
 use roger_core::{
-    FrameOutput, ImeEvent, InputEvent, Point, PointerButton, Rect, TextMeasurer, UiAction,
+    FrameOutput, ImeEvent, InputEvent, KeyCode, Point, PointerButton, Rect, TextMeasurer, UiAction,
     UiCommand,
 };
 use roger_kit::editor::EditCommand;
@@ -211,11 +211,19 @@ impl Input {
                     delta_x: -x,
                     delta_y: -y,
                     precise,
+                    modifiers: map_modifiers(self.modifiers),
                 })
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
                 let (key, modifiers) = map_winit_key(&self.unaccented(event), self.modifiers);
-                key.map(|key| InputEvent::KeyDown { key, modifiers })
+                // why: a held key must not press the next card's button as well.
+                let repeats_a_press = |key: &_| {
+                    event.repeat
+                        && self.ime_field.is_none()
+                        && matches!(key, KeyCode::Enter | KeyCode::Char(' '))
+                };
+                key.filter(|key| !repeats_a_press(key))
+                    .map(|key| InputEvent::KeyDown { key, modifiers })
             }
             WindowEvent::Ime(ime) => {
                 let event = match ime {

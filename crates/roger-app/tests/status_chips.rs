@@ -1,4 +1,4 @@
-use roger_core::{CanvasMode, ResolvedTokens, Size, TextMeasurer, UiAction, ViewMode};
+use roger_core::{CanvasMode, PaintCommand, ResolvedTokens, Size, TextMeasurer, UiAction, ViewMode};
 use roger_kit::Interaction;
 use roger_protocol::*;
 use roger_state::{AppState, ConnectionStatus, DEFAULT_BACKEND_URL};
@@ -155,4 +155,68 @@ fn a_thread_named_in_a_result_reads_as_the_same_chip_on_the_review_card() {
         .final_tree;
     shot(&mut app, "review-chip");
     assert!(tree.contains("Price the basket · "), "{tree}");
+}
+
+#[test]
+fn a_thread_chip_inside_text_previews_on_hover() {
+    let mut app = harness(planning());
+    let frame = app.render_frame().unwrap();
+    let chip = frame
+        .hit_regions
+        .iter()
+        .filter_map(|region| region.test_id.clone())
+        .find(|id| id.starts_with("inline-ref:otask_2#"))
+        .unwrap();
+    let preview = format!("{chip}-preview");
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_absent", "test_id": preview },
+            { "op": "hover", "test_id": chip },
+            { "op": "wait", "seconds": 0.5 },
+            { "op": "assert_node", "test_id": preview, "label_contains": "Price the basket" }
+        ]),
+    );
+    shot(&mut app, "inline-preview");
+}
+
+#[test]
+fn a_question_and_its_options_show_references_as_chips() {
+    let mut state = planning();
+    state.decisions[0].kind = "decision".into();
+    state.decisions[0].question = "Wait for [the basket work](status:otask_2)?".into();
+    state.decisions[0].options = vec![OrchDecisionOption {
+        id: "wait".into(),
+        label: "Wait on [ENG-9](status:ENG-9)".into(),
+        ..Default::default()
+    }];
+    let mut app = harness(state);
+    let frame = app.render_frame().unwrap();
+    let spans: Vec<String> = frame
+        .paint_list
+        .commands
+        .iter()
+        .filter_map(|command| match command {
+            PaintCommand::RichText { text, .. } => Some(text),
+            _ => None,
+        })
+        .flat_map(|text| &text.spans)
+        .filter(|span| span.chip.is_some())
+        .map(|span| span.text.clone())
+        .collect();
+    assert!(spans.contains(&"Price the basket · Building".to_string()), "{spans:?}");
+    assert!(spans.contains(&"ENG-9 · In progress".to_string()), "{spans:?}");
+    let ids: Vec<&str> = frame
+        .hit_regions
+        .iter()
+        .filter_map(|region| region.test_id.as_deref())
+        .collect();
+    assert!(ids.iter().any(|id| id.starts_with("inline-ref:otask_2#")));
+    assert!(!ids.iter().any(|id| id.starts_with("inline-ref:ENG-9#")));
+    let tree = app
+        .run_script_json(r#"[{ "op": "dump_tree" }]"#)
+        .unwrap()
+        .final_tree;
+    assert!(!format!("{tree:?}").contains("](status:"));
+    shot(&mut app, "option-chips");
 }

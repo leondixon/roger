@@ -543,7 +543,10 @@ impl RogerAppHandler {
         let code = format!("{code:?}");
         let modifiers = self.input.modifiers();
         let focused = self.input.ui.focus.focused_test_id.as_deref();
-        let context = KeyContext::new(&self.last_frame, focused);
+        let context = KeyContext {
+            held: press.repeat || self.input.ui.is_settling(self.input.now()),
+            ..KeyContext::new(&self.last_frame, focused)
+        };
         let press = KeyPress {
             code: &code,
             key: press.logical_key.to_text().unwrap_or_default(),
@@ -912,7 +915,8 @@ impl RogerAppHandler {
         let Some(offscreen) = &mut self.offscreen else {
             return false;
         };
-        if self.state.features.shell.lightbox.is_none() {
+        if self.state.features.shell.lightbox.is_none() && self.state.shown_image_source().is_none()
+        {
             return false;
         }
         let renderer = &mut offscreen.renderer;
@@ -1154,15 +1158,12 @@ impl ApplicationHandler<AppUserEvent> for RogerAppHandler {
             }
             WindowEvent::MouseInput {
                 state: ElementState::Pressed,
-                button: button @ (MouseButton::Back | MouseButton::Forward),
+                button,
                 ..
-            } => {
-                let action = if button == MouseButton::Back {
-                    ShellAction::NavigateBack
-                } else {
-                    ShellAction::NavigateForward
-                };
-                self.dispatch_action(action.into());
+            } if button_navigation(button).is_some() => {
+                if let Some(action) = button_navigation(button) {
+                    self.dispatch_action(action.into());
+                }
                 self.mark_dirty();
             }
             WindowEvent::MouseInput { .. } => {
@@ -1385,6 +1386,14 @@ pub fn is_titlebar_double_click(
         && (pos.x - prev_pos.x).hypot(pos.y - prev_pos.y) <= 5.0
 }
 
+fn button_navigation(button: MouseButton) -> Option<ShellAction> {
+    match button {
+        MouseButton::Back => Some(ShellAction::NavigateBack),
+        MouseButton::Forward => Some(ShellAction::NavigateForward),
+        _ => None,
+    }
+}
+
 pub fn run_gui(opts: GuiLaunchOptions, native: NativeOptions) -> Result<()> {
     native::run(opts, native)
 }
@@ -1434,6 +1443,17 @@ mod tests {
 
         let d_fallback = frame_interval_for_refresh(None, None);
         assert!((d_fallback.as_secs_f64() - 1.0 / 60.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn side_buttons_and_swipes_go_back_and_forward() {
+        let (back, forward) = (ShellAction::NavigateBack, ShellAction::NavigateForward);
+        assert_eq!(button_navigation(MouseButton::Back), Some(back.clone()));
+        assert_eq!(button_navigation(MouseButton::Forward), Some(forward.clone()));
+        assert_eq!(button_navigation(MouseButton::Left), None);
+        assert_eq!(roger_shell::swipe_navigation(1.0), Some(back));
+        assert_eq!(roger_shell::swipe_navigation(-1.0), Some(forward));
+        assert_eq!(roger_shell::swipe_navigation(0.0), None);
     }
 
     #[test]

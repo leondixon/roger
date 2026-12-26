@@ -126,6 +126,19 @@ cargo run --release -p roger-app -- --demo --bench
 cargo run --release -p roger-app -- --demo --size 1280x820 --test shot /tmp/roger-rust.png
 ```
 
+### Threads on another Mac
+
+A second Apple silicon Mac can run threads as a worker. It needs Rust, `gh`, [Tailscale](https://tailscale.com) and a signed-in agent:
+
+```bash
+gh repo clone leondixon/roger-rust && cd roger-rust
+cargo build --release -p roger-backend
+mkdir -p ~/.local/bin && cp target/release/roger-backend ~/.local/bin/
+~/.local/bin/roger-backend worker init --name "Mac Mini"
+```
+
+The last command installs a login service and prints a URL and a pairing token. Paste both into Settings → Workers. Pairing also copies your MCP servers and their keys to that Mac, unless you untick it.
+
 ## Environment variables
 
 | Variable | Purpose |

@@ -1,5 +1,5 @@
 use crate::AppState;
-use roger_core::{DragEvent, DragPhase, ShellAction, Size, UiAction};
+use roger_core::{Point, DragEvent, DragPhase, ShellAction, Size, UiAction};
 use roger_protocol::Attachment;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -132,7 +132,23 @@ impl Lightbox {
     }
 
     fn set_zoom(&mut self, zoom: f32) {
-        let zoom = ((zoom * 100.0).round() / 100.0).clamp(MIN_ZOOM, self.max_zoom());
+        self.zoom_exactly((zoom * 100.0).round() / 100.0);
+    }
+
+    /// why: the point under the pointer stays put, and a trackpad's small steps must add up
+    /// rather than be rounded away.
+    pub(crate) fn zoom_about(&mut self, factor: f32, from_center: Point) {
+        let before = self.zoom;
+        self.zoom_exactly(before * factor);
+        let shift = 1.0 - self.zoom / before;
+        self.pan_to(
+            self.pan.0 + from_center.x * shift,
+            self.pan.1 + from_center.y * shift,
+        );
+    }
+
+    fn zoom_exactly(&mut self, zoom: f32) {
+        let zoom = zoom.clamp(MIN_ZOOM, self.max_zoom());
         let ratio = zoom / self.zoom;
         self.zoom = zoom;
         self.pan_to(self.pan.0 * ratio, self.pan.1 * ratio);
@@ -371,5 +387,26 @@ mod tests {
             Some(BackendEffect::Native(NativeAction::RevealInFinder(path)))
                 if path == "/Users/x/Downloads/shot.png"
         ));
+    }
+
+    #[test]
+    fn wheel_zoom_keeps_the_point_under_the_pointer_and_adds_up_small_steps() {
+        let mut state = open(&["a"], 0);
+        measure(&mut state, 4000.0, 3000.0);
+        let wheel = |factor, x, y| roger_core::UiAction::WheelZoom {
+            factor,
+            from_center: Point::new(x, y),
+        };
+        for _ in 0..3 {
+            state.apply_action(wheel(1.001, 0.0, 0.0));
+        }
+        assert!(lightbox(&state).zoom() > 1.002);
+
+        let before = lightbox(&state).zoom();
+        state.apply_action(wheel(2.0 / before, 100.0, 50.0));
+        let ratio = 2.0 / before;
+        let pan = lightbox(&state).pan();
+        assert!((pan.0 - 100.0 * (1.0 - ratio)).abs() < 0.01, "{pan:?}");
+        assert!((pan.1 - 50.0 * (1.0 - ratio)).abs() < 0.01, "{pan:?}");
     }
 }

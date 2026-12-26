@@ -13,6 +13,7 @@ use roger_core::{MdEvent, CardsAction, HoldAction,
     FontWeight, IconKind, InspectorAction, InspectorTab, ReviewAction, Role, SpanChip, TextAlign,
     TextSpan, TextStyle, UiAction, UiCommand,
 };
+use roger_kit::rich::reference_hover;
 use roger_kit::{
     autonomy_toggle, badge, button, hstack, label, menu, paragraph, rich::MarkdownView,
     scroll_area, spacer, ButtonVariant, MenuItem, Tone,
@@ -545,6 +546,7 @@ impl Card<'_, '_> {
                     reference.and_then(|reference| Some((reference, marks(reference, text)?)));
                 if let Some((reference, mark)) = mark {
                     span.text = mark.text;
+                    span.hover = Some(reference_hover(reference));
                     span.color = tokens.text_primary;
                     span.chip = Some(SpanChip {
                         fill: mark.tone.with_alpha(0.14),
@@ -665,7 +667,7 @@ impl Card<'_, '_> {
         } else {
             SuggestedActionKind::of(action).label()
         };
-        let name = strip_status_refs(&action.label).into_owned();
+        let name = action.label.clone();
 
         let mut copy = Element::column(Role::Region)
             .with_style(LayoutStyle::column().grow(1.0).min_w(0.0).gap(3.0))
@@ -692,7 +694,6 @@ impl Card<'_, '_> {
                 .child(paragraph(note, 11.5, tokens.text_muted, 1.4))
                 .child(hstack(0.0).child(open.with_label(format!("Open thread {title}"))));
         } else if let Some(text) = action.description.as_deref().filter(|d| !d.is_empty()) {
-            let text = strip_status_refs(text).into_owned();
             copy = copy.child(paragraph(text, 11.5, tokens.text_muted, 1.4));
         }
         let error = self.state.and_then(|c| c.start_errors.get(&action.id));

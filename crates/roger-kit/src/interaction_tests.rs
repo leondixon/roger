@@ -184,6 +184,7 @@ impl Driver {
             delta_x: 0.0,
             delta_y: dy,
             precise: true,
+            modifiers: Modifiers::default(),
         });
     }
 
@@ -1464,4 +1465,64 @@ fn shift_click_runs_the_shift_action_and_a_plain_click_the_usual_one() {
     });
     d.up(point);
     assert_eq!((d.fired("row"), d.fired("attach")), (1, 1));
+}
+
+fn guarded_view(app: &App, _: &Interaction, _: &ResolvedTokens) -> Element {
+    let merge = btn("merge").with_action(custom(&format!("merge {}", app.newest)));
+    let mut card = Element::column(Role::Region)
+        .with_test_id("card")
+        .guard_presses(app.newest.clone())
+        .with_style(LayoutStyle::column().w_full());
+    card = card.child(if app.modal {
+        btn("confirm")
+    } else {
+        merge
+    });
+    root().child(card)
+}
+
+#[test]
+fn a_press_right_after_the_card_changed_does_nothing() {
+    let card = |name: &str| App {
+        newest: name.into(),
+        ..App::default()
+    };
+    let mut d = Driver::new(card("one"), guarded_view);
+    d.click("merge");
+    assert_eq!(d.fired("merge one"), 1);
+
+    d.app.newest = "two".into();
+    d.wait(1.0);
+    d.app.newest = "three".into();
+    d.wait(0.0);
+    d.click("merge");
+    d.key(KeyCode::Enter);
+    d.key(KeyCode::Char(' '));
+    assert_eq!(d.fired("merge three"), 0);
+    assert!(d.ui.is_settling(d.now));
+    assert!(!d.ui.is_settling(d.now + 1.0));
+
+    d.wait(0.6);
+    d.click("merge");
+    assert_eq!(d.fired("merge three"), 1);
+    d.wait(0.6);
+    d.key(KeyCode::Enter);
+    assert_eq!(d.fired("merge three"), 2);
+}
+
+#[test]
+fn a_double_click_does_not_press_what_replaced_the_button() {
+    let app = App {
+        newest: "one".into(),
+        ..App::default()
+    };
+    let mut d = Driver::new(app, guarded_view);
+    d.click("merge");
+    d.app.modal = true;
+    d.wait(0.1);
+    d.click("confirm");
+    assert_eq!(d.fired("confirm"), 0);
+    d.wait(0.6);
+    d.click("confirm");
+    assert_eq!(d.fired("confirm"), 1);
 }

@@ -5,7 +5,7 @@ use crate::editor::{command_for_key, EditCommand, EditorState, Editors, Geometry
 use crate::focus;
 use crate::motion::Motions;
 use crate::popover::{Popovers, PREVIEW_DELAY, TOOLTIP_DELAY};
-use crate::scroll::Scrolls;
+use crate::scroll::{pan_target, Scrolls};
 use crate::selection::{on_link, press_target, PageSelection, Selected};
 use roger_core::{
     Anchor, AnchorTo, Color, CursorKind, DragEvent, DragPhase, EditorRegion, FocusState, FocusStop, FrameOutput,
@@ -14,10 +14,13 @@ use roger_core::{
 };
 use roger_text::select::SelectionMap;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::ops::Range;
 
 const DOUBLE_CLICK_SECS: f64 = 0.5;
 const DOUBLE_CLICK_DISTANCE: f32 = 5.0;
+const SETTLE_SECS: f64 = 0.5;
+const WHEEL_ZOOM_RATE: f32 = 0.0025;
 const BLINK_SECS: f64 = 0.53;
 /// why: a pause this long starts a new wheel gesture, which may pick another container.
 const WHEEL_LATCH_SECS: f64 = 0.15;
@@ -87,6 +90,11 @@ enum Capture {
         double: Option<UiAction>,
     },
     Drag,
+    Pan {
+        scroll: String,
+        from: Point,
+        origin: Point,
+    },
     Text,
     Select {
         editor: String,
@@ -100,11 +108,18 @@ enum Capture {
     },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct Click {
     at: f64,
     point: Point,
     count: u32,
+    target: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Guarded {
+    key: String,
+    changed_at: Option<f64>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -123,6 +138,7 @@ pub struct Interaction {
     pointer: Option<Point>,
     capture: Option<Capture>,
     last_click: Option<Click>,
+    guards: HashMap<String, Guarded>,
     wheel: Option<(f64, String)>,
     hovered_at: f64,
     tooltip_done: bool,
@@ -363,7 +379,33 @@ impl Interaction {
             }
         }
         self.blink(&mut frame, tokens);
+        self.watch_guards(&frame);
         Ok(frame)
+    }
+
+    fn watch_guards(&mut self, frame: &FrameOutput) {
+        for guard in &frame.interaction.press_guards {
+            let seen = self
+                .guards
+                .entry(guard.id.clone())
+                .or_insert_with(|| Guarded {
+                    key: guard.key.clone(),
+                    changed_at: None,
+                });
+            if seen.key != guard.key {
+                seen.key.clone_from(&guard.key);
+                seen.changed_at = Some(self.now);
+            }
+        }
+    }
+
+    pub fn is_settling(&self, now: f64) -> bool {
+        self.guards.keys().any(|id| self.settles(id, now))
+    }
+
+    fn settles(&self, guard_id: &str, now: f64) -> bool {
+        let changed = self.guards.get(guard_id).and_then(|g| g.changed_at);
+        changed.is_some_and(|at| now - at < SETTLE_SECS)
     }
 
     pub fn take_actions(&mut self) -> Vec<UiAction> {
@@ -634,7 +676,12 @@ impl Interaction {
                 delta_x,
                 delta_y,
                 precise,
-            } => self.scrolled(*delta_x, *delta_y, *precise, host.frame),
+                modifiers,
+            } => {
+                let zooming = modifiers.cmd || modifiers.ctrl;
+                (zooming && self.wheel_zoomed(*delta_y, host.frame))
+                    || self.scrolled(*delta_x, *delta_y, *precise, host.frame)
+            }
             InputEvent::KeyDown { key, modifiers } => self.key_down(*key, *modifiers, host),
             InputEvent::TextInput(text) => self.text_input(text, host.frame),
             InputEvent::Ime(event) => self.ime(event, host.frame),
@@ -835,6 +882,16 @@ impl Interaction {
                 if (p.x - origin.x).hypot(p.y - origin.y) < DRAG_THRESHOLD {
                     return false;
                 }
+                if let Some(scroll) = pan_target(&payload) {
+                    let scroll = scroll.to_string();
+                    let from = self.scroll.entry(&scroll).offset();
+                    self.capture = Some(Capture::Pan {
+                        scroll,
+                        from,
+                        origin,
+                    });
+                    return self.pan(p);
+                }
                 self.capture = Some(Capture::Drag);
                 self.drag.current = Some(Dragging {
                     id,
@@ -858,6 +915,7 @@ impl Interaction {
                 false
             }
             Some(Capture::Press { .. }) => false,
+            Some(Capture::Pan { .. }) => self.pan(p),
             Some(Capture::Text) => {
                 self.selection
                     .drag(p, host.frame, host.measurer, &self.scroll);
@@ -870,6 +928,19 @@ impl Interaction {
                 true
             }
         }
+    }
+
+    fn pan(&mut self, p: Point) -> bool {
+        let Some(Capture::Pan {
+            scroll,
+            from,
+            origin,
+        }) = &self.capture
+        else {
+            return false;
+        };
+        let to = Point::new(from.x - (p.x - origin.x), from.y - (p.y - origin.y));
+        self.scroll.entry(scroll).scroll_to(to)
     }
 
     fn report_drag(&mut self, phase: DragPhase, p: Point) {
@@ -985,20 +1056,26 @@ impl Interaction {
             return found || dismissed;
         }
 
-        let count = match self.last_click {
-            Some(c)
-                if self.now - c.at <= DOUBLE_CLICK_SECS
-                    && (p.x - c.point.x).hypot(p.y - c.point.y) <= DOUBLE_CLICK_DISTANCE =>
-            {
-                c.count + 1
-            }
-            _ => 1,
-        };
+        let target = hit.and_then(|h| h.test_id.clone());
+        let previous = self.last_click.take().filter(|c| {
+            self.now - c.at <= DOUBLE_CLICK_SECS
+                && (p.x - c.point.x).hypot(p.y - c.point.y) <= DOUBLE_CLICK_DISTANCE
+        });
+        let count = previous.as_ref().map_or(1, |c| c.count + 1);
+        let moved_under_the_pointer = previous.is_some_and(|c| c.target != target);
         self.last_click = Some(Click {
             at: self.now,
             point: p,
             count,
+            target,
         });
+        let guard = hit.and_then(|h| {
+            let guards = &frame.interaction.press_guards;
+            guards.iter().find(|g| g.span.contains(h.node_id))
+        });
+        if guard.is_some_and(|g| moved_under_the_pointer || self.settles(&g.id, self.now)) {
+            return true;
+        }
 
         let in_overlay = hit.is_some_and(|h| {
             let f = &frame.interaction;
@@ -1054,7 +1131,16 @@ impl Interaction {
             .flatten()
             .and_then(|g| g.gestures.on_shift_click.clone());
         let drag = gestures(|g| g.drag.is_some())
-            .map(|g| (g.id.clone(), g.gestures.drag.clone().unwrap_or_default()));
+            .map(|g| (g.id.clone(), g.gestures.drag.clone().unwrap_or_default()))
+            .filter(|(_, payload)| {
+                pan_target(payload).is_none_or(|scroll| {
+                    let overflows = frame.interaction.scroll(scroll).is_some_and(|region| {
+                        let max = region.max_offset();
+                        max.x > 0.0 || max.y > 0.0
+                    });
+                    hit.action.is_none() && overflows
+                })
+            });
         let wanted = hit.action.is_some() || hit.focusable || drag.is_some() || double.is_some();
         if !wanted
             && self
@@ -1100,7 +1186,7 @@ impl Interaction {
     fn pointer_up(&mut self, p: Point, frame: &FrameOutput) -> bool {
         match self.capture.take() {
             None => false,
-            Some(Capture::Select { .. } | Capture::Thumb { .. }) => true,
+            Some(Capture::Select { .. } | Capture::Thumb { .. } | Capture::Pan { .. }) => true,
             Some(Capture::Text) => {
                 self.selection.release();
                 true
@@ -1163,6 +1249,30 @@ impl Interaction {
             }
         }
         self.run(action, frame);
+    }
+
+    fn wheel_zoomed(&mut self, dy: f32, frame: &FrameOutput) -> bool {
+        let Some(pointer) = self.pointer else {
+            return false;
+        };
+        let zoomable = frame
+            .hit_test(pointer)
+            .and_then(|hit| frame.interaction.gesture_at(hit, |g| g.zooms))
+            .and_then(|region| {
+                let regions = &frame.hit_regions;
+                regions
+                    .iter()
+                    .find(|r| r.test_id.as_deref() == Some(&region.id))
+            });
+        let Some(zoomable) = zoomable else {
+            return false;
+        };
+        let center = zoomable.bounds.center();
+        self.queued.push(UiAction::WheelZoom {
+            factor: (-dy * WHEEL_ZOOM_RATE).exp(),
+            from_center: Point::new(pointer.x - center.x, pointer.y - center.y),
+        });
+        true
     }
 
     fn scrolled(&mut self, dx: f32, dy: f32, precise: bool, frame: &FrameOutput) -> bool {
@@ -1229,6 +1339,9 @@ impl Interaction {
         if self.is_composing() {
             return true;
         }
+        if matches!(key, KeyCode::Enter | KeyCode::Char(' ')) && self.focus_settles(frame) {
+            return true;
+        }
         if key == KeyCode::Escape && self.cancel_drag() {
             return true;
         }
@@ -1283,6 +1396,17 @@ impl Interaction {
         }
         let trapped = focus::trap(&frame.interaction).is_some() && !self.text_focused;
         self.stop_key(key, m, frame) || (trapped && !m.cmd && !matches!(key, KeyCode::Char(_)))
+    }
+
+    fn focus_settles(&self, frame: &FrameOutput) -> bool {
+        let focused = self.focus.focused_test_id.as_deref();
+        let Some(stop) = focused.and_then(|id| frame.interaction.stop(id)) else {
+            return false;
+        };
+        let guards = &frame.interaction.press_guards;
+        guards
+            .iter()
+            .any(|g| g.span.contains(stop.node) && self.settles(&g.id, self.now))
     }
 
     fn capturing(&self, frame: &FrameOutput) -> Option<String> {

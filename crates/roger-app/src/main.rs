@@ -2,6 +2,7 @@ mod backend;
 mod gui;
 mod hot_loader;
 mod input;
+mod instance;
 
 use anyhow::{anyhow, bail, Context, Result};
 use backend::{BackendHandle, BackendOptions};
@@ -660,6 +661,31 @@ fn main() -> Result<()> {
     if cli.stdin_steps && !headless {
         bail!("--stdin-steps needs --headless");
     }
+    // why: only this app's own backend makes it the owner of the data folder.
+    let mut lock = None;
+    if mode == LaunchMode::Supervised {
+        let data_dir = roger_shell::files::user_data_dir()?;
+        match instance::claim(&data_dir)? {
+            instance::Claim::Claimed(claimed) => lock = Some(claimed),
+            instance::Claim::HeldByRoger if !headless => {
+                eprintln!("Roger is already running on {}.", data_dir.display());
+                return instance::ask_to_show(&data_dir);
+            }
+            instance::Claim::HeldByRoger => {
+                bail!("Roger is already running on {}.", data_dir.display())
+            }
+            instance::Claim::HeldByElectron => {
+                let error = anyhow!(
+                    "The Electron Roger app is already running on {}. Quit it first, then open this one.",
+                    data_dir.display()
+                );
+                if resources.is_some() && !headless {
+                    show_startup_error(&error)?;
+                }
+                return Err(error);
+            }
+        }
+    }
     let backend = match mode {
         LaunchMode::Supervised => Some(start_backend(&cli, &exe)),
         _ => None,
@@ -755,6 +781,7 @@ fn main() -> Result<()> {
         },
         gui::NativeOptions {
             data_dir,
+            instance: lock,
             open_views: Box::new(open_views),
             headless: headless.then_some(gui::HeadlessOptions {
                 viewport,

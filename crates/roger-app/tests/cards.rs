@@ -1,4 +1,4 @@
-use roger_core::{CanvasMode, ResolvedTokens, Size, TextMeasurer, UiAction, ViewMode};
+use roger_core::{PaintCommand, CanvasMode, CardsAction, ResolvedTokens, Size, TextMeasurer, UiAction, ViewMode};
 use roger_kit::Interaction;
 use roger_protocol::*;
 use roger_state::features::cards::approval_field;
@@ -540,8 +540,36 @@ fn a_plan_side_chat_is_read_answered_and_merged() {
     let mut app = harness(state);
     run(
         &mut app,
+        json!([{ "op": "click", "test_id": "plan-side-tab-side_1" }]),
+    );
+    for (width, side_by_side) in [(1680.0, true), (1100.0, false)] {
+        app.set_viewport(Size::new(width, 1000.0));
+        shots(&mut app, &format!("plan-split-{side_by_side}"));
+        let card = bounds(&mut app, "active-deck-card");
+        let plan = bounds(&mut app, "plan-split-main");
+        let side = bounds(&mut app, "plan-split-side");
+        if side_by_side {
+            assert!(plan.x + plan.width <= side.x, "{plan:?} {side:?}");
+            assert_eq!(plan.y, side.y);
+        } else {
+            assert!(plan.y + plan.height <= side.y, "{plan:?} {side:?}");
+        }
+        assert!(side.height > 200.0, "{side:?}");
+        for part in [plan, side] {
+            assert!(part.y + part.height <= card.y + card.height, "{part:?} {card:?}");
+        }
+        run(
+            &mut app,
+            json!([
+                { "op": "assert_node", "test_id": "decision-next-step" },
+                { "op": "assert_node", "test_id": "chat:plan:side_1" }
+            ]),
+        );
+    }
+    app.set_viewport(Size::new(1280.0, 820.0));
+    run(
+        &mut app,
         json!([
-            { "op": "click", "test_id": "plan-side-tab-side_1" },
             { "op": "assert_node", "test_id": "plan-side:side_1", "label_contains": "Messages" },
             { "op": "assert_node", "test_id": "plan-side-undo-e1" }
         ]),
@@ -778,4 +806,106 @@ fn a_plan_without_a_spec_shows_its_summary_as_formatted_text() {
     shots(&mut app, "plan-summary-markdown");
     assert!(tree.contains("once") && tree.contains("round_total"), "{tree}");
     assert!(!tree.contains("**") && !tree.contains('`'), "{tree}");
+}
+
+fn bounds(app: &mut TestHarness<impl ViewRenderer>, id: &str) -> roger_core::Rect {
+    let frame = app.render_frame().unwrap();
+    frame.ui_tree.find_by_test_id(id).unwrap().bounds
+}
+
+#[test]
+fn a_tall_launcher_draft_scrolls_and_leaves_the_chat_card_footer_clear() {
+    let mut state = live();
+    state.standalone_chats = vec![serde_json::from_value(
+        json!({ "id": "s1", "title": "Till notes", "status": "open" }),
+    )
+    .unwrap()];
+    state.features.chats.standalone_open = true;
+    let mut heights = Vec::new();
+    for lines in [1, 12, 60] {
+        state.composer_text = vec!["Count the tills again"; lines].join("\n");
+        let mut app = harness(state.clone());
+        shots(&mut app, &format!("launcher-draft-{lines}"));
+        let card = bounds(&mut app, "active-deck-card");
+        let launcher = bounds(&mut app, "launcher");
+        assert!(
+            card.y + card.height <= launcher.y,
+            "{lines} lines: card {card:?} launcher {launcher:?}"
+        );
+        heights.push((launcher.height, launcher.y + launcher.height, launcher.x));
+    }
+    assert!(heights[1].0 > heights[0].0);
+    assert_eq!(heights[1], heights[2], "{heights:?}");
+}
+
+#[test]
+fn a_cut_off_plan_side_chat_reply_stays_on_screen() {
+    let mut state = live();
+    three_question_plan(&mut state);
+    state.features.chats.plan_side_chats = vec![OrchPlanSideChat {
+        id: "side_1".into(),
+        decision_id: "odec_3".into(),
+        task_id: "otask_3".into(),
+        title: "Refunds".into(),
+        status: "open".into(),
+        ..Default::default()
+    }];
+    let target = StreamTarget::PlanSideChat {
+        chat_id: "side_1".into(),
+    };
+    state
+        .features
+        .chats
+        .drafts
+        .insert(target.key(), "And refunds?".into());
+    state.apply_action(
+        CardsAction::SendSideChat {
+            decision_id: "odec_3".into(),
+            chat_id: "side_1".into(),
+        }
+        .into(),
+    );
+    state.apply_stream_event(&target, StreamEvent::Delta("Refunds would".into()));
+    state.apply_stream_end(&target, Err(ApiError::local("lost")));
+    let mut app = harness(state);
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "plan-side-tab-side_1" },
+            { "op": "assert_node", "test_id": "chat-interrupted" }
+        ]),
+    );
+}
+
+#[test]
+fn a_passage_quoted_in_an_open_reply_is_highlighted_in_the_plan() {
+    let mut state = live();
+    plan_reply(&mut state);
+    state.features.cards.plan_replies[0].quotes[0].text = "once, at the\nend of the sale".into();
+    state.artifacts = vec![OrchArtifact {
+        id: "a2".into(),
+        task_id: "otask_3".into(),
+        decision_id: Some("odec_3".into()),
+        kind: "spec".into(),
+        content: Some("## Totals\n\nRound **once**, at the end of the sale. Pennies count.".into()),
+        ..Default::default()
+    }];
+    state.apply_action(UiAction::SetCanvasMode(CanvasMode::Cards));
+    let mut app = harness(state);
+    let marked: String = app
+        .render_frame()
+        .unwrap()
+        .paint_list
+        .commands
+        .iter()
+        .filter_map(|command| match command {
+            PaintCommand::RichText { text, .. } => Some(text),
+            _ => None,
+        })
+        .flat_map(|text| &text.spans)
+        .filter(|span| span.underline && span.chip.is_some())
+        .map(|span| span.text.as_str())
+        .collect();
+    assert_eq!(marked, "once, at the end of the sale");
+    shots(&mut app, "plan-quote");
 }

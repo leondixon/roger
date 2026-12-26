@@ -23,7 +23,7 @@ pub use macos::{
     layout_macos_traffic_lights, macos_double_click_interval, minimize_macos_window,
     perform_macos_titlebar_double_click, place_quick_entry_window,
     set_macos_dock_icon, sync_macos_window_appearance, toggle_macos_fullscreen,
-    DockClicks,
+    swipe_navigation, DockClicks, Swipes,
 };
 
 use anyhow::Result;
@@ -239,6 +239,7 @@ pub fn map_cursor(cursor: CursorKind) -> CursorIcon {
         CursorKind::Default => CursorIcon::Default,
         CursorKind::Pointer => CursorIcon::Pointer,
         CursorKind::Text => CursorIcon::Text,
+        CursorKind::Grab => CursorIcon::Grab,
     }
 }
 

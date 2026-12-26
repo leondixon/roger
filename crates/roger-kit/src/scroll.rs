@@ -1,6 +1,6 @@
 use crate::Interaction;
 use roger_core::{
-    Point, ResolvedTokens, Role, RowWindow, ScrollAxis, ScrollRegion, Size, ThemeMode,
+    CursorKind, Point, ResolvedTokens, Role, RowWindow, ScrollAxis, ScrollRegion, Size, ThemeMode,
 };
 use roger_layout::{Element, LayoutStyle, ScrollSpec};
 use serde::{Deserialize, Serialize};
@@ -323,6 +323,18 @@ fn spec_mut(area: &mut Element) -> &mut ScrollSpec {
 pub fn scroll_axis(mut area: Element, axis: ScrollAxis) -> Element {
     spec_mut(&mut area).axis = axis;
     area
+}
+
+const PAN: &str = "pan:";
+
+pub fn pannable(content: Element, scroll_id: &str) -> Element {
+    content
+        .draggable(format!("{PAN}{scroll_id}"))
+        .with_cursor(CursorKind::Grab)
+}
+
+pub(crate) fn pan_target(payload: &str) -> Option<&str> {
+    payload.strip_prefix(PAN)
 }
 
 pub fn stick_to_end(mut area: Element, ui: &Interaction, pin_key: impl Into<String>) -> Element {

@@ -13,13 +13,14 @@ pub(super) use quick_entry::quick_entry_request;
 
 use super::prefs::SharedPrefs;
 use super::{AppUserEvent, GuiLaunchOptions, Offscreen, RogerAppHandler};
+use crate::instance::InstanceLock;
 use crate::backend::{BackendEvent, BackendHandle};
 use crate::hot_loader::HotViewEngine;
 use anyhow::{bail, Context, Result};
 use headless::PendingStep;
 use menu::{can_edit, context_target, edit_command, recorded_key, ui_actions, APP_COMMANDS};
 use roger_core::{
-    AppUpdateStatus, Color, InputEvent, NativeAction, NativeEvent, Point, Rect, Size,
+    AppUpdateStatus, Color, InputEvent, NativeAction, NativeEvent, Point, Rect, ShellAction, Size,
     TextInputTarget, UiAction, UiCommand, ViewMode, WebEvent, WebEventKind,
 };
 use roger_gpu::{wgpu, OffscreenRenderer};
@@ -44,7 +45,7 @@ use roger_shell::web::{WebBackend, WebHost};
 use roger_shell::window_state::WindowState;
 use roger_shell::{
     focus_macos_application, hide_macos_application, place_quick_entry_window, set_macos_dock_icon,
-    toggle_macos_fullscreen, DockClicks,
+    toggle_macos_fullscreen, DockClicks, Swipes,
 };
 use roger_state::features::shell::QuickMessage;
 use roger_state::{AppState, BackendClient, ChatNotification};
@@ -77,6 +78,7 @@ pub(super) struct SessionId(u64);
 pub struct NativeOptions {
     /// why: without it nothing is stored and no global shortcut is set.
     pub data_dir: Option<PathBuf>,
+    pub instance: Option<InstanceLock>,
     pub open_views: Box<dyn Fn() -> (TokenStore, HotViewEngine)>,
     pub headless: Option<HeadlessOptions>,
 }
@@ -101,6 +103,8 @@ pub(super) enum NativeAppEvent {
     ContextMenuClosed,
     ToggleQuickEntry,
     DockClicked,
+    Swiped(ShellAction),
+    OpenedAgain,
     NotificationClicked(Option<String>),
     AppUpdate(AppUpdateStatus),
     UpdateChecked(AppUpdateStatus),
@@ -148,6 +152,7 @@ struct NativeApp {
     updater: Updater,
     menu: Option<AppMenu>,
     dock_clicks: Option<DockClicks>,
+    swipes: Option<Swipes>,
     save_window_at: Option<Instant>,
     window_state: Option<WindowState>,
     perf_watcher: Option<(SessionId, Instant)>,
@@ -223,6 +228,7 @@ impl NativeApp {
             updater,
             menu: None,
             dock_clicks: None,
+            swipes: None,
             save_window_at: None,
             window_state: None,
             perf_watcher: None,
@@ -243,6 +249,10 @@ impl NativeApp {
             }
             return Ok(());
         }
+        if let Some(lock) = &self.native.instance {
+            let proxy = self.proxy.clone();
+            lock.on_show_request(move || send(&proxy, NativeAppEvent::OpenedAgain))?;
+        }
         let options = AppMenuOptions {
             can_update: self.updater.status().enabled,
             is_dev: std::env::var("ROGER_DEV").is_ok_and(|v| v == "1"),
@@ -253,6 +263,7 @@ impl NativeApp {
         self.dock_clicks = Some(DockClicks::watch(
             self.signal(|| NativeAppEvent::DockClicked),
         )?);
+        self.swipes = Some(Swipes::watch(self.sender(NativeAppEvent::Swiped))?);
         let proxy = self.proxy.clone();
         match Notifier::new(move |chat| send(&proxy, NativeAppEvent::NotificationClicked(chat))) {
             Ok(notifier) => self.notifier = Some(notifier),
@@ -771,13 +782,20 @@ impl NativeApp {
             },
             NativeAppEvent::ContextMenuClosed => self.quick_visibility.set_menu_open(false),
             NativeAppEvent::ToggleQuickEntry => self.toggle_quick_entry(event_loop)?,
-            NativeAppEvent::DockClicked => {
+            NativeAppEvent::DockClicked | NativeAppEvent::OpenedAgain => {
                 self.focus_main_window(event_loop);
             }
             NativeAppEvent::NotificationClicked(chat) => {
                 self.focus_main_window(event_loop);
                 self.notification_target =
                     chat.map(|chat| (chat, Instant::now() + NOTIFICATION_TARGET_WAIT));
+            }
+            NativeAppEvent::Swiped(action) => {
+                if let Some(main) = self.main {
+                    let session = self.session(main)?;
+                    session.dispatch_action(action.into());
+                    session.mark_dirty();
+                }
             }
             NativeAppEvent::AppUpdate(status) => self.tell_all(&NativeEvent::AppUpdate(status)),
             NativeAppEvent::UpdateChecked(status) => {

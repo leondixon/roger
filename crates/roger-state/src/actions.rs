@@ -974,6 +974,15 @@ impl AppState {
             // why: the toolkit runs these itself, and nothing else here moves things by dragging.
             UiAction::Ui(_) | UiAction::Drag(_) | UiAction::Drop { .. } => None,
             UiAction::Native(action) => Some(BackendEffect::Native(action)),
+            UiAction::WheelZoom {
+                factor,
+                from_center,
+            } => {
+                if let Some(lightbox) = &mut self.features.shell.lightbox {
+                    lightbox.zoom_about(factor, from_center);
+                }
+                None
+            }
             UiAction::KeyCaptured { key, modifiers, .. } => {
                 self.apply_feature(FeatureAction::Settings(SettingsAction::KeyPressed {
                     key,

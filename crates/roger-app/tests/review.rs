@@ -460,10 +460,12 @@ fn a_deleted_thread_is_named_by_its_title_though_it_is_gone() {
 fn a_thread_of_a_removed_repo_never_shows_the_repo_id() {
     let mut orphan = task();
     orphan.project_id = Some("proj-397cfb23".into());
+    orphan.ticket_number = 24;
     let mut app = harness(showing(orphan, changes()));
     let tree = run_tree(&mut app);
     assert!(tree.contains("Round till totals"));
     assert!(!tree.contains("proj-397cfb23"), "{tree}");
+    assert!(!tree.contains("R-24"), "{tree}");
 }
 
 #[test]

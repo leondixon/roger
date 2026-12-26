@@ -1,5 +1,7 @@
 use roger_core::{
-    CanvasMode, ResolvedTokens, ReviewAction, Size, TextMeasurer, UiAction, ViewMode,
+    CanvasMode, InputEvent, Modifiers, Point, PointerButton, ResolvedTokens, ReviewAction, ShellAction,
+    Size,
+    TextMeasurer, UiAction, ViewMode,
 };
 use roger_kit::Interaction;
 use roger_protocol::*;
@@ -8,7 +10,7 @@ use roger_state::features::cards::reply::reply_field;
 use roger_state::features::review::review_field;
 use roger_state::logic::threads::thread_context::{ReplyCard, ReplyTurnEntry};
 use roger_state::{AppState, BackendEffect, ConnectionStatus, DeckCardKind, DEFAULT_BACKEND_URL};
-use roger_test::{FnViewRenderer, TestHarness, ViewRenderer};
+use roger_test::{point_on, FnViewRenderer, TestHarness, ViewRenderer};
 use roger_tokens::TokenStore;
 use serde_json::{json, Value};
 
@@ -703,4 +705,123 @@ fn a_search_and_a_failed_connection_say_what_happened() {
     });
     let mut app = harness(state);
     shots(&mut app, "mcp-connect-failed");
+}
+
+fn two_to_merge() -> AppState {
+    let mut state = asking();
+    state.decisions.clear();
+    let mut first = state.tasks[0].clone();
+    first.status = OrchTaskStatus::ReadyToShip;
+    first.changed_code = true;
+    first.worktree_path = Some("/repo/.worktrees/till".into());
+    first.branch = Some("roger/till".into());
+    let mut second = first.clone();
+    second.id = "otask_second".into();
+    state.tasks = vec![first, second];
+    state
+}
+
+fn merges(app: &mut TestHarness<impl ViewRenderer>) -> Vec<String> {
+    app.take_effects()
+        .into_iter()
+        .filter_map(|effect| match effect {
+            BackendEffect::Api(command) => match *command {
+                ApiCommand::Task(TaskCommand::Merge { task_id, .. }) => Some(task_id),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_double_click_on_merge_does_not_merge_the_next_thread() {
+    let mut app = harness(two_to_merge());
+    fn next(app: &mut TestHarness<impl ViewRenderer>) {
+        app.state_mut().tasks.retain(|task| task.id == "otask_till");
+    }
+    run(
+        &mut app,
+        json!([{ "op": "click", "test_id": "task-merge-otask_second" }]),
+    );
+    assert_eq!(merges(&mut app), ["otask_second"]);
+    next(&mut app);
+
+    let merge = "task-merge-otask_till";
+    let point = point_on(&app.render_frame().unwrap(), merge).unwrap();
+    press(&mut app, point);
+    run(&mut app, json!([{ "op": "press_key", "key": "cmd+1" }]));
+    assert!(merges(&mut app).is_empty());
+
+    run(
+        &mut app,
+        json!([
+            { "op": "wait", "seconds": 0.6 },
+            { "op": "click", "test_id": merge }
+        ]),
+    );
+    assert_eq!(merges(&mut app), ["otask_till"]);
+}
+
+fn press(app: &mut TestHarness<impl ViewRenderer>, point: Point) {
+    app.send(InputEvent::PointerDown {
+        point,
+        button: PointerButton::Primary,
+        modifiers: Modifiers::default(),
+    })
+    .unwrap();
+    app.send(InputEvent::PointerUp {
+        point,
+        button: PointerButton::Primary,
+    })
+    .unwrap();
+}
+
+#[test]
+fn an_error_toast_does_not_cover_the_cards_buttons() {
+    let mut app = harness(two_to_merge());
+    app.state_mut()
+        .set_error_toast("Could not merge: the branch is gone. ".repeat(4));
+    let frame = app.render_frame().unwrap();
+    let bounds = |id: &str| {
+        let node = frame.ui_tree.find_by_test_id(id);
+        node.unwrap_or_else(|| panic!("no {id}")).bounds
+    };
+    let toast = bounds("toast-stack");
+    for id in ["task-merge-otask_second", "review-activity"] {
+        let button = bounds(id);
+        assert!(button.y + button.height <= toast.y, "{id} is covered");
+    }
+    assert!(toast.y + toast.height <= bounds("launcher").y);
+}
+
+#[test]
+fn command_scrolling_over_a_picture_zooms_it() {
+    let mut app = harness(two_to_merge());
+    let picture = Attachment {
+        id: "a".into(),
+        original_name: "a.png".into(),
+        url: "/api/attachments/a.png".into(),
+        is_image: true,
+        ..Default::default()
+    };
+    app.state_mut().apply_action(
+        ShellAction::OpenLightbox {
+            images: vec![picture],
+            index: 0,
+        }
+        .into(),
+    );
+    let zoom = |app: &TestHarness<_>| app.state().features.shell.lightbox.as_ref().unwrap().zoom();
+    run(
+        &mut app,
+        json!([{ "op": "scroll", "test_id": "lightbox-stage", "dy": -100.0, "cmd": true }]),
+    );
+    let zoomed = zoom(&app);
+    assert!(zoomed > 1.2, "{zoomed}");
+    run(
+        &mut app,
+        json!([{ "op": "scroll", "test_id": "lightbox-stage", "dy": 100.0, "cmd": true }]),
+    );
+    assert!((zoom(&app) - 1.0).abs() < 0.01);
 }
