@@ -931,6 +931,14 @@ mod tests {
     }
 
     #[test]
+    fn highlighted_ranges_point_into_their_line() {
+        let code = "let n = 1; // one";
+        let lines = highlight(code, Language::from_fence("rs").unwrap());
+        assert_eq!(lines[0][0].kind, TokenKind::Keyword);
+        assert_eq!(&code[lines[0][2].range.clone()], "// one");
+    }
+
+    #[test]
     fn diff_lines_keep_comment_continuations_and_svelte_sections() {
         let rust = Language::from_fence("rust").unwrap();
         assert_eq!(highlight_line(" * more words", rust)[0].kind, TokenKind::Comment);
