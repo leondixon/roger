@@ -1,7 +1,7 @@
 use roger_core::{ResolvedTokens, Size, TextMeasurer, ViewMode};
 use roger_kit::Interaction;
 use roger_protocol::*;
-use roger_state::{AppState, ConnectionStatus, DEFAULT_BACKEND_URL};
+use roger_state::{AppState, BackendEffect, ConnectionStatus, DEFAULT_BACKEND_URL};
 use roger_test::{FnViewRenderer, TestHarness, ViewRenderer};
 use roger_tokens::TokenStore;
 use serde_json::{json, Value};
@@ -188,4 +188,84 @@ fn removing_a_repository_says_what_goes_and_asks_first() {
         ]),
     );
     assert!(app.state().is_removing_project());
+}
+
+fn orchard_index(source: &str, files: usize) -> ProjectRepoIndex {
+    ProjectRepoIndex {
+        project_id: "p1".into(),
+        repo_name: "orchard".into(),
+        structural_hash: "a1b2c3".into(),
+        source: source.into(),
+        total_files: files,
+        ..Default::default()
+    }
+}
+
+fn asked(app: &mut TestHarness<impl ViewRenderer>) -> Vec<ApiCommand> {
+    app.take_effects()
+        .into_iter()
+        .filter_map(|effect| match effect {
+            BackendEffect::Api(command) => Some(*command),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn an_indexed_repository_is_reindexed_or_refined_from_the_orbit() {
+    let mut state = live();
+    state.repo_indexes = vec![orchard_index("heuristic", 40)];
+    let mut app = harness(state);
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "orbit-repos-btn" },
+            { "op": "assert_node", "test_id": "indexed-repo-0", "value_contains": "0 domains · 40 files" }
+        ]),
+    );
+    shots(&mut app, "index-list");
+    app.take_effects();
+
+    let refine = ApiCommand::from(ProjectCommand::Refine {
+        project_id: "p1".into(),
+    });
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "indexed-refine-p1" },
+            { "op": "assert_node", "test_id": "indexed-repo-0", "value_contains": "Refining with AI…" }
+        ]),
+    );
+    assert_eq!(asked(&mut app), std::slice::from_ref(&refine));
+    shots(&mut app, "index-list-refining");
+    app.state_mut().apply_response(
+        &refine,
+        ApiResponse::Project(ProjectReply::Refine(Box::new(orchard_index(
+            "ai_refined",
+            41,
+        )))),
+    );
+    run(
+        &mut app,
+        json!([{ "op": "assert_node", "test_id": "indexed-repo-0", "value_contains": "41 files" }]),
+    );
+
+    click_and_expect(
+        &mut app,
+        "indexed-reindex-p1",
+        ProjectCommand::Reindex {
+            project_id: "p1".into(),
+        }
+        .into(),
+    );
+    click_and_expect(
+        &mut app,
+        "indexed-reindex-all",
+        ProjectCommand::ReindexAll {}.into(),
+    );
+}
+
+fn click_and_expect(app: &mut TestHarness<impl ViewRenderer>, test_id: &str, command: ApiCommand) {
+    run(app, json!([{ "op": "click", "test_id": test_id }]));
+    assert_eq!(asked(app), [command]);
 }
