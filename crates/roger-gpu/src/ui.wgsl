@@ -23,6 +23,10 @@ var image_tex: texture_2d<f32>;
 @group(1) @binding(1)
 var image_sampler: sampler;
 
+// why: frames without images or paths use a pipeline compiled without their branches, which
+// would otherwise slow down every quad.
+override HAS_CONTENT: bool = true;
+
 struct QuadInput {
     @location(0) bounds: vec4<f32>,
     @location(1) clip_rect: vec4<f32>,
@@ -73,7 +77,7 @@ fn vs_main(
     var pos = quad_origin + corner * quad_size;
     var uv = mix(inst.uv_rect.xy, inst.uv_rect.zw, corner);
 
-    if kind > 8.5 {
+    if HAS_CONTENT && kind > 8.5 {
         pos = inst.corner_radii.xy;
         uv.x = inst.border_color.z;
         if vertex_index == 0u {
@@ -83,7 +87,7 @@ fn vs_main(
             pos = inst.bounds.zw;
             uv.x = inst.border_color.y;
         }
-    } else if kind > 7.5 {
+    } else if HAS_CONTENT && kind > 7.5 {
         let along = normalize(inst.bounds.zw - inst.bounds.xy) * (inst.params.x + 1.0);
         let across = vec2<f32>(-along.y, along.x);
         pos = mix(inst.bounds.xy - along, inst.bounds.zw + along, corner.x)
@@ -152,11 +156,11 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 
     let kind = in.params.z;
 
-    if kind > 8.5 {
+    if HAS_CONTENT && kind > 8.5 {
         return vec4<f32>(to_output_rgb(in.bg_color.rgb), in.bg_color.a * clamp(in.uv.x, 0.0, 1.0));
     }
 
-    if kind > 7.5 {
+    if HAS_CONTENT && kind > 7.5 {
         let from_start = in.pos - in.bounds.xy;
         let from_end = in.pos - in.bounds.zw;
         let has_start = dot(in.corner_radii.xy, in.corner_radii.xy) > 0.0;
@@ -184,7 +188,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         return vec4<f32>(to_output_rgb(in.bg_color.rgb), in.bg_color.a * coverage);
     }
 
-    if kind > 6.5 {
+    if HAS_CONTENT && kind > 6.5 {
         let image_half = in.bounds.zw * 0.5;
         let edge = sd_rounded_box(in.pos - in.bounds.xy - image_half, image_half, in.corner_radii);
         let texel = textureSampleLevel(image_tex, image_sampler, in.uv, in.params.x);

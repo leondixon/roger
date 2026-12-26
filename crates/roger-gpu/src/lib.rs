@@ -120,7 +120,8 @@ pub struct UiRenderer {
     shader: wgpu::ShaderModule,
     bind_group_layout: wgpu::BindGroupLayout,
     pipeline_layout: wgpu::PipelineLayout,
-    pipelines: HashMap<wgpu::TextureFormat, wgpu::RenderPipeline>,
+    pipelines: HashMap<(wgpu::TextureFormat, bool), wgpu::RenderPipeline>,
+    has_content: bool,
     uniform_buffer: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
     backdrop_bake_bind_group: wgpu::BindGroup,
@@ -258,6 +259,7 @@ impl UiRenderer {
             bind_group_layout,
             pipeline_layout,
             pipelines: HashMap::new(),
+            has_content: false,
             uniform_buffer,
             bind_group,
             backdrop_bake_bind_group,
@@ -321,7 +323,6 @@ impl UiRenderer {
         let phys_h = h as f32;
         let is_srgb = target_format.is_srgb();
 
-        self.ensure_pipeline(device, target_format);
 
         let uniform_key = (w, h, is_srgb);
         if self.last_uniform_key != Some(uniform_key) {
@@ -353,6 +354,8 @@ impl UiRenderer {
                 // why: glyphs placed before the atlas was emptied now point at other glyphs.
                 self.build_instances(queue, phys_w, phys_h, scale, paint_list, rasterizer);
             }
+
+            self.has_content = self.instances.iter().any(|q| q.params[2] > 6.5);
 
             if self.instances.len() > self.instance_capacity {
                 let new_cap = self.instances.len().next_power_of_two();
@@ -438,6 +441,9 @@ impl UiRenderer {
             self.baked_backdrop_version = self.orbit_cache.backdrop_version();
         }
 
+        self.ensure_pipeline(device, target_format, false);
+        self.ensure_pipeline(device, target_format, self.has_content);
+
         let clear = color_to_wgpu(clear_color, is_srgb);
 
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -463,7 +469,7 @@ impl UiRenderer {
                     multiview_mask: None,
                 });
                 if backdrop_quad_count > 0 {
-                    let pipeline = &self.pipelines[&target_format];
+                    let pipeline = &self.pipelines[&(target_format, false)];
                     pass.set_pipeline(pipeline);
                     pass.set_bind_group(0, &self.backdrop_bake_bind_group, &[]);
                     pass.set_bind_group(1, self.images.blank(), &[]);
@@ -492,7 +498,7 @@ impl UiRenderer {
             });
 
             if !self.instances.is_empty() {
-                let pipeline = &self.pipelines[&target_format];
+                let pipeline = &self.pipelines[&(target_format, self.has_content)];
                 pass.set_pipeline(pipeline);
                 pass.set_bind_group(0, &self.bind_group, &[]);
                 pass.set_bind_group(1, self.images.blank(), &[]);
@@ -510,23 +516,33 @@ impl UiRenderer {
         queue.submit(std::iter::once(encoder.finish()));
     }
 
-    fn ensure_pipeline(&mut self, device: &wgpu::Device, target_format: wgpu::TextureFormat) {
-        if self.pipelines.contains_key(&target_format) {
+    fn ensure_pipeline(
+        &mut self,
+        device: &wgpu::Device,
+        target_format: wgpu::TextureFormat,
+        has_content: bool,
+    ) {
+        if self.pipelines.contains_key(&(target_format, has_content)) {
             return;
         }
+        let constants = [("HAS_CONTENT", f64::from(u8::from(has_content)))];
+        let options = wgpu::PipelineCompilationOptions {
+            constants: &constants,
+            ..Default::default()
+        };
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("roger_ui_pipeline"),
             layout: Some(&self.pipeline_layout),
             vertex: wgpu::VertexState {
                 module: &self.shader,
                 entry_point: Some("vs_main"),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                compilation_options: options.clone(),
                 buffers: &[Some(QuadInstance::buffer_layout())],
             },
             fragment: Some(wgpu::FragmentState {
                 module: &self.shader,
                 entry_point: Some("fs_main"),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                compilation_options: options,
                 targets: &[Some(wgpu::ColorTargetState {
                     format: target_format,
                     blend: Some(wgpu::BlendState {
@@ -558,7 +574,7 @@ impl UiRenderer {
             multiview_mask: None,
             cache: None,
         });
-        self.pipelines.insert(target_format, pipeline);
+        self.pipelines.insert((target_format, has_content), pipeline);
     }
 
     fn emit_image(
