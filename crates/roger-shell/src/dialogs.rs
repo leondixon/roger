@@ -1,5 +1,3 @@
-//! System dialogs. Each one returns at once and calls `on_done` when the user answers.
-//!
 //! why: a dialog that blocks would run a nested event loop, and winit panics when an event arrives
 //! while it is still handling another.
 
@@ -10,7 +8,7 @@ pub struct MessageBox {
     pub is_error: bool,
     pub title: String,
     pub detail: String,
-    /// The first button is the default. Escape chooses the last.
+    /// why: the first button is the default and Escape chooses the last.
     pub buttons: Vec<String>,
 }
 
@@ -85,7 +83,6 @@ mod macos {
         Ok(())
     }
 
-    /// Calls `on_done` with the index of the chosen button.
     pub fn show_message(
         window: &Window,
         message: &MessageBox,

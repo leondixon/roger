@@ -1,26 +1,4 @@
-//! Terminal emulator view: backend bytes in, keyboard and mouse bytes out.
-//!
-//! [`Terminal`] keeps the screen; the caller does the transport. Every method that returns bytes
-//! returns what has to be sent to the backend, which may be nothing.
-//!
-//! ```
-//! use roger_core::{Modifiers, Size, TextMeasurer, ThemeMode};
-//! use roger_kit::terminal::{CellSize, TermKey, Terminal};
-//! # fn run(fonts: &dyn TextMeasurer) -> roger_layout::Element {
-//! let mut terminal = Terminal::new(CellSize::measure(fonts, 12.5), ThemeMode::Dark);
-//! if let Some((cols, rows)) = terminal.fit(Size::new(640.0, 400.0)) {
-//!     // resize the backend session
-//! }
-//! let reply = terminal.feed(b"\x1b[32mready\x1b[m $ ");
-//! let typed = terminal.key(TermKey::Char('c'), Modifiers { ctrl: true, ..Modifiers::default() });
-//! terminal.view(true)
-//! # }
-//! ```
-//!
-//! Pointer positions are relative to the view's top left corner. When the program asked for the
-//! mouse they are reported to it; with Shift held, or otherwise, they select text.
-//!
-//! Output cannot read or write the clipboard: OSC 52 is off.
+//! why: output is untrusted, so OSC 52 is off and it cannot read or write the clipboard.
 
 use crate::code::hex;
 use alacritty_terminal::event::{Event, EventListener};
@@ -94,7 +72,6 @@ pub enum TermKey {
     PageDown,
     Insert,
     Delete,
-    /// F1 to F12.
     Function(u8),
 }
 
@@ -162,13 +139,12 @@ pub struct Terminal {
     theme: ThemeMode,
     title: Option<String>,
     wheel: f32,
-    /// Cell of the last reported mouse position while a button is down.
     pressed: Option<(usize, usize)>,
     selecting: bool,
 }
 
 impl Terminal {
-    /// Starts at 80 by 24 cells, like the backend.
+    /// why: 80 by 24 matches the backend's initial size.
     pub fn new(cell: CellSize, theme: ThemeMode) -> Self {
         let outbox = Outbox::default();
         let config = Config {
@@ -194,7 +170,6 @@ impl Terminal {
         self.theme = theme;
     }
 
-    /// Title set by the running program.
     pub fn title(&self) -> Option<&str> {
         self.title.as_deref()
     }
@@ -203,7 +178,6 @@ impl Terminal {
         (self.term.columns() as u16, self.term.screen_lines() as u16)
     }
 
-    /// Fits the grid to the view's size. Returns the new columns and rows if they changed.
     pub fn fit(&mut self, view: Size) -> Option<(u16, u16)> {
         let inner = Rect::new(0.0, 0.0, view.width, view.height).inset(PADDING);
         let size = GridSize {
@@ -217,14 +191,13 @@ impl Terminal {
         Some(self.grid_size())
     }
 
-    /// Applies output. The returned bytes answer queries in it.
+    /// why: the returned bytes answer queries in the output, so they have to be sent back.
     pub fn feed(&mut self, bytes: &[u8]) -> Vec<u8> {
         self.parser.advance(&mut self.term, bytes);
         self.replies()
     }
 
-    /// When a synchronised update must be shown even if its end never arrives. Call
-    /// [`Self::finish_sync`] at that time.
+    /// why: a synchronised update must show even if it never ends; call [`Self::finish_sync`] then.
     pub fn sync_deadline(&self) -> Option<Instant> {
         self.parser.sync_timeout().sync_timeout()
     }
@@ -268,7 +241,7 @@ impl Terminal {
         self.term.selection = None;
     }
 
-    /// Bytes for a key press. Keys with Cmd held are left to the app.
+    /// why: keys with Cmd held are left to the app.
     pub fn key(&mut self, key: TermKey, mods: Modifiers) -> Vec<u8> {
         if mods.cmd {
             return Vec::new();
@@ -280,7 +253,6 @@ impl Terminal {
         bytes
     }
 
-    /// Bytes for composed text from the keyboard or an input method.
     pub fn text(&mut self, text: &str) -> Vec<u8> {
         self.begin_input();
         text.as_bytes().to_vec()
@@ -342,7 +314,6 @@ impl Terminal {
         }
     }
 
-    /// `clicks` is 2 for a double click, which selects a word, and 3 for a line.
     pub fn pointer_down(&mut self, at: Point, clicks: u32, mods: Modifiers) -> Vec<u8> {
         if self.mode(TermMode::MOUSE_MODE) && !mods.shift {
             let (col, row, _) = self.viewport_cell(at);
@@ -360,7 +331,6 @@ impl Terminal {
         Vec::new()
     }
 
-    /// Dragging above or below the view scrolls while it selects.
     pub fn pointer_drag(&mut self, at: Point, mods: Modifiers) -> Vec<u8> {
         if let Some(last) = self.pressed {
             let (col, row, _) = self.viewport_cell(at);
@@ -393,7 +363,7 @@ impl Terminal {
         Vec::new()
     }
 
-    /// Scrolls by `dy` logical pixels, positive towards older output.
+    /// why: a positive `dy` scrolls towards older output.
     pub fn wheel(&mut self, dy: f32, at: Point, mods: Modifiers) -> Vec<u8> {
         self.wheel += dy / self.cell.height;
         let lines = self.wheel.trunc();
@@ -418,7 +388,6 @@ impl Terminal {
         Vec::new()
     }
 
-    /// Lines between the view and the newest output.
     pub fn scroll_offset(&self) -> usize {
         self.term.grid().display_offset()
     }
@@ -439,7 +408,6 @@ impl Terminal {
         self.term.selection_to_string().filter(|text| !text.is_empty())
     }
 
-    /// Visible rows as text, without trailing spaces.
     pub fn visible_lines(&self) -> Vec<String> {
         let mut lines = vec![String::new(); self.term.screen_lines()];
         let offset = self.scroll_offset() as i32;
@@ -469,7 +437,6 @@ impl Terminal {
         }
     }
 
-    /// Fills its parent; clip the parent if the terminal may be larger.
     pub fn view(&self, focused: bool) -> Element {
         let mut painter = Painter {
             cell: self.cell,
@@ -683,7 +650,6 @@ struct Painter {
     text: Vec<PaintCommand>,
 }
 
-/// Run of cells sharing one text command: row, next column.
 struct Run {
     row: i32,
     end: usize,
@@ -766,8 +732,7 @@ fn same_style(a: &TextSpan, b: &TextSpan) -> bool {
         == (b.color, b.weight, b.italic, b.underline, b.strike)
 }
 
-/// Weight of the left, right, up and down arm of U+2500 to U+257F: 1 light, 2 heavy, 3 double.
-/// `----` is left to the font and `r...` is a rounded corner.
+/// why: left, right, up, down arm weight (1-3) from U+2500; `----` is the font's, `r...` rounded.
 const BOX_ARMS: &str = "\
 1100 2200 0011 0022 ---- ---- ---- ---- ---- ---- ---- ---- 0101 0201 0102 0202 \
 1001 2001 1002 2002 0110 0210 0120 0220 1010 2010 1020 2020 0111 0211 0121 0112 \
@@ -778,7 +743,7 @@ const BOX_ARMS: &str = "\
 0333 3011 1033 3033 3301 1103 3303 3310 1130 3330 3311 1133 3333 r101 r001 r010 \
 r110 ---- ---- ---- 1000 0010 0100 0001 2000 0020 0200 0002 1200 0012 2100 0021 ";
 
-/// Draws line and block characters to the cell edges, where glyphs would leave gaps.
+/// why: font glyphs would leave gaps between cells.
 fn box_glyph(c: char, cell: Rect, color: Color, out: &mut Vec<PaintCommand>) -> bool {
     match c {
         '\u{2500}'..='\u{257f}' => {
@@ -828,7 +793,6 @@ fn box_lines(arms: &[u8], cell: Rect, color: Color, out: &mut Vec<PaintCommand>)
         }
         let across = if i < 2 { [arm(2), arm(3)] } else { [arm(0), arm(1)] };
         let opposite = arm(i ^ 1);
-        // Distance from the centre at which the arm starts, for the line shifted to `side`.
         let inset = |side: i8| -> f32 {
             let doubled = across.contains(&3);
             match (weight == 3, doubled) {
@@ -871,7 +835,7 @@ fn box_lines(arms: &[u8], cell: Rect, color: Color, out: &mut Vec<PaintCommand>)
     true
 }
 
-/// Extends the previous rectangle when it touches `bounds`, so that lines have no seams.
+/// why: touching rectangles are merged so that lines have no seams.
 fn join_or_push(bounds: Rect, color: Color, out: &mut Vec<PaintCommand>) {
     let near = |a: f32, b: f32| (a - b).abs() < 0.01;
     if let Some(PaintCommand::Rect { bounds: last, fill, .. }) = out.last_mut() {
@@ -894,7 +858,7 @@ fn block_element(code: u32, cell: Rect, color: Color, out: &mut Vec<PaintCommand
         )
     };
     let eighth = |n: u32| n as f32 / 8.0;
-    // Upper left, upper right, lower left, lower right.
+    // why: quadrant bits are upper left, upper right, lower left, lower right.
     const QUADRANTS: [u8; 10] = [
         0b0010, 0b0001, 0b1000, 0b1011, 0b1001, 0b1110, 0b1101, 0b0100, 0b0110, 0b0111,
     ];

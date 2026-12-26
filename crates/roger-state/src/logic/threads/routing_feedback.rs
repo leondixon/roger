@@ -36,7 +36,7 @@ impl ModelTier {
         })
     }
 
-    /// The name the backend uses.
+    /// why: has to match the backend's name.
     pub fn id(self) -> &'static str {
         match self {
             Self::Sub => "sub",
@@ -172,7 +172,6 @@ pub struct RoutingTierOption {
     pub full_model_label: String,
 }
 
-/// The agent and model each tier runs on, in the order of `ModelTier::ALL`.
 pub fn resolve_configured_tier_options(
     settings: &AppSettings,
     provider_models: Option<&IntegrationsModelsResponse>,
@@ -200,7 +199,6 @@ pub fn resolve_configured_tier_options(
     })
 }
 
-/// The tier a thread runs on: the one saved with it, or the one whose model it uses.
 pub fn infer_task_routing_tier(task: &OrchTask, settings: &AppSettings) -> Option<ModelTier> {
     if let Some(tier) = task.model_tier.as_deref().and_then(ModelTier::parse) {
         return Some(tier);
@@ -233,7 +231,6 @@ pub fn infer_task_routing_tier(task: &OrchTask, settings: &AppSettings) -> Optio
     }
 }
 
-/// The tier first offered as the one the thread should have used.
 pub fn pick_default_expected_tier(actual: Option<ModelTier>) -> ModelTier {
     match actual {
         Some(ModelTier::Sub | ModelTier::Build | ModelTier::Modeling3d) => ModelTier::Main,
@@ -255,7 +252,6 @@ pub fn default_switch_active_thread(status: OrchTaskStatus) -> bool {
 
 const MENU_PAD: f32 = 8.0;
 
-/// The `(left, top)` that keeps a context menu opened at `at` inside the viewport.
 pub fn clamp_context_menu_position(
     at: (f32, f32),
     menu_size: (f32, f32),

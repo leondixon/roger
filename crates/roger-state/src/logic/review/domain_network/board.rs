@@ -24,7 +24,6 @@ pub struct ColumnLabel {
     pub repo_id: String,
     pub label: String,
     pub origin: Point,
-    /// `DomainView::key` of every card in the column.
     pub domain_keys: Vec<String>,
 }
 
@@ -72,8 +71,7 @@ fn mark_ports(cards: &mut [BoardCard], from: usize, to: usize, link: &CardLink) 
     }
 }
 
-/// Lays one repo's domains out in columns by layer. Positions depend only on the index, never on
-/// activity, so cards stay put while agents work.
+/// why: positions depend only on the index, so cards stay put while agents work.
 pub fn layout_board(
     domains: &[Arc<DomainView>],
     edges: &[RepoDomainEdge],
@@ -155,8 +153,7 @@ fn shift_curve(curve: CubicCurve, by: Point) -> CubicCurve {
     }
 }
 
-/// Lays every frame out on one canvas. Each repo shows all of its domains, so focus can dim cards
-/// in place without moving them.
+/// why: each repo shows all its domains, so focus can dim cards in place without moving them.
 pub fn layout_board_canvas(frames: &[RepoFrame], bridges: &[RepoBridge]) -> BoardLayout {
     if frames.is_empty() {
         return BoardLayout {

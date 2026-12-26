@@ -227,7 +227,7 @@ pub fn hide_macos_application() {
     }
 }
 
-/// Brings the app to the front, even over the app the user is in. Use it only on their request.
+/// why: takes focus from whatever app the user is in, so only call it on their request.
 #[cfg(target_os = "macos")]
 pub fn focus_macos_application() {
     use objc2::MainThreadMarker;
@@ -240,7 +240,6 @@ pub fn focus_macos_application() {
     }
 }
 
-/// Puts the window on the display that holds the pointer.
 #[cfg(target_os = "macos")]
 pub fn place_quick_entry_window(window: &winit::window::Window) -> Result<()> {
     use crate::quick_entry::quick_entry_frame;
@@ -285,7 +284,7 @@ pub fn place_quick_entry_window(window: &winit::window::Window) -> Result<()> {
     Ok(())
 }
 
-/// Shows Roger's icon in the Dock for a build that does not run from an app bundle.
+/// why: a build that does not run from an app bundle gets no Dock icon by itself.
 #[cfg(target_os = "macos")]
 pub fn set_macos_dock_icon() -> Result<()> {
     use objc2::{AnyThread, MainThreadMarker};
@@ -308,7 +307,6 @@ const CORE_EVENT_CLASS: u32 = u32::from_be_bytes(*b"aevt");
 #[cfg(target_os = "macos")]
 const REOPEN_APPLICATION: u32 = u32::from_be_bytes(*b"rapp");
 
-/// Reports clicks on the Dock icon for as long as it lives.
 #[cfg(target_os = "macos")]
 pub struct DockClicks {
     _target: objc2::rc::Retained<DockClickTarget>,

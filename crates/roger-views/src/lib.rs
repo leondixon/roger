@@ -425,13 +425,15 @@ mod tests {
             "orbit-toolbar",
             "orbit-status-pill",
             "orbit-card-strip",
-            "orbit-mode-board",
             "orbit-mode-orbit",
             "threads-sidebar",
             "launcher-pill",
         ] {
             let node = orbit_frame.ui_tree.find_by_test_id(id).unwrap();
             assert_in_viewport(node.bounds, viewport, id);
+        }
+        for id in ["orbit-mode-board", "orbit-mode-graph"] {
+            assert!(orbit_frame.ui_tree.find_by_test_id(id).is_none(), "{id}");
         }
         assert!(orbit_frame
             .paint_list

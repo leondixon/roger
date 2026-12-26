@@ -122,8 +122,6 @@ impl FontEngine {
         RichText::new(style, vec![TextSpan::new(text, style)])
     }
 
-    /// Caret positions before each char and after the last, for text the per-character
-    /// metrics cannot describe. `None` means the text needs no shaping.
     pub fn shaped_caret_offsets(&self, text: &str, style: &TextStyle) -> Option<Vec<f32>> {
         if self.is_simple_text(text, style.font) {
             return None;

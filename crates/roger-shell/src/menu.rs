@@ -1,5 +1,3 @@
-//! The application menu and context menus.
-
 use crate::shortcut::Accelerator;
 use anyhow::Result;
 
@@ -34,7 +32,6 @@ pub enum MenuCommand {
 }
 
 impl MenuCommand {
-    /// The AppKit action that a focused web page or text field handles by itself.
     fn responder_action(self) -> Option<&'static std::ffi::CStr> {
         match self {
             Self::Undo => Some(c"undo:"),
@@ -50,7 +47,6 @@ impl MenuCommand {
     }
 }
 
-/// Items that macOS performs without the app's help.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SystemItem {
     About,
@@ -106,7 +102,6 @@ pub struct AppMenuOptions {
     pub is_dev: bool,
 }
 
-/// `is_supported` says whether the app can carry out a command. The others show as disabled.
 pub fn application_menu(
     options: AppMenuOptions,
     is_supported: impl Fn(MenuCommand) -> bool,
@@ -229,7 +224,6 @@ pub const KEYBOARD_SHORTCUTS: &str = "⌘N — New Request
 ⇧⌘\\ — Toggle Linear Issues
 ⌘. — Stop Roger’s Reply";
 
-/// What is under the pointer when a context menu opens.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ContextTarget {
     pub is_editable: bool,
@@ -241,7 +235,6 @@ pub struct ContextTarget {
     pub link: Option<String>,
 }
 
-/// An empty result means that no menu should open.
 pub fn context_menu(target: &ContextTarget) -> Vec<MenuItem> {
     let item = |label: &str, command, enabled| MenuItem::Command {
         label: label.to_string(),
@@ -358,8 +351,7 @@ mod macos {
         }
     }
 
-    /// Editing in a web page or a dialog belongs to AppKit. The canvas is the content view of its
-    /// window, and the app handles editing there.
+    /// why: AppKit edits pages and dialogs; the app only the canvas, which is the content view.
     fn native_editing_action(command: MenuCommand, app: &NSApplication) -> Option<Sel> {
         let action = command.responder_action()?;
         let window = app.keyWindow()?;
@@ -370,13 +362,13 @@ mod macos {
         (!is_on_canvas).then(|| Sel::register(action))
     }
 
-    /// Keep this for as long as the menu is installed: AppKit does not retain menu targets.
+    /// why: AppKit does not retain menu targets, so keep this while the menu is installed.
     pub struct AppMenu {
         target: Retained<MenuTarget>,
     }
 
     impl AppMenu {
-        /// Replaces the menu bar. `on_command` runs on the main thread, outside winit's handlers.
+        /// why: `on_command` runs on the main thread, outside winit's handlers.
         pub fn install(menus: &[Menu], on_command: impl Fn(MenuCommand) + 'static) -> Result<Self> {
             let mtm = MainThreadMarker::new().ok_or(ShellError::NotOnMainThread)?;
             let app = NSApplication::sharedApplication(mtm);
@@ -405,8 +397,7 @@ mod macos {
             Ok(Self { target })
         }
 
-        /// Updates the commands `is_enabled` knows about. macOS asks for the result when it opens
-        /// a menu or looks up a shortcut; a disabled shortcut goes to the window as a key press.
+        /// why: macOS asks on menu open or shortcut use; disabled shortcuts arrive as key presses.
         pub fn set_enabled(&self, is_enabled: impl Fn(MenuCommand) -> Option<bool>) {
             for (command, enabled) in &self.target.ivars().commands {
                 enabled.set(is_enabled(*command).unwrap_or(enabled.get()));
@@ -414,8 +405,7 @@ mod macos {
         }
     }
 
-    /// Opens a menu at `position`, in the window's points from its top left corner. The menu opens
-    /// after the current event, and `on_close` runs once it is gone, after any command.
+    /// why: the menu opens after this event; `on_close` runs once it is gone, after commands.
     pub fn show_context_menu(
         window: &winit::window::Window,
         position: Point,

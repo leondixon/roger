@@ -1,4 +1,4 @@
-//! Serialises the tree to the Svelte renderer's HTML so its test tables carry over unchanged.
+//! why: emits the Svelte renderer's HTML so its test tables carry over unchanged.
 
 use super::{Block, CellAlign, Inline, LinkTarget, ListItem, Slide};
 use crate::AlertKind;

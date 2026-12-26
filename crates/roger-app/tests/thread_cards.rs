@@ -1,9 +1,12 @@
-use roger_core::{CanvasMode, ResolvedTokens, Size, TextMeasurer, UiAction, ViewMode};
+use roger_core::{
+    CanvasMode, ResolvedTokens, ReviewAction, Size, TextMeasurer, UiAction, ViewMode,
+};
 use roger_kit::Interaction;
 use roger_protocol::*;
 use roger_state::features::cards::reply::reply_field;
+use roger_state::features::review::review_field;
 use roger_state::logic::threads::thread_context::{ReplyCard, ReplyTurnEntry};
-use roger_state::{AppState, ConnectionStatus, DEFAULT_BACKEND_URL};
+use roger_state::{AppState, ConnectionStatus, DeckCardKind, DEFAULT_BACKEND_URL};
 use roger_test::{FnViewRenderer, TestHarness, ViewRenderer};
 use roger_tokens::TokenStore;
 use serde_json::{json, Value};
@@ -287,5 +290,149 @@ fn an_unblocked_plan_offers_to_be_brought_up_to_date() {
     assert!(app.state().is_loading(DecisionCommand::Resolve {
         decision_id: "d2".into(),
         body: ResolveDecisionBody::default(),
+    }));
+}
+
+fn asking() -> AppState {
+    let mut state = live();
+    state.tasks = vec![
+        thread("otask_till", "Till screen", OrchTaskStatus::NeedsDecision),
+        thread("otask_export", "Price list export", OrchTaskStatus::Running),
+        thread("otask_tax", "Tax rounding", OrchTaskStatus::Running),
+    ];
+    state.decisions = vec![OrchDecision {
+        id: "d3".into(),
+        task_id: "otask_till".into(),
+        kind: "decision".into(),
+        title: "How many columns should the till screen use?".into(),
+        status: "pending".into(),
+        ..Default::default()
+    }];
+    state
+}
+
+#[test]
+fn a_note_that_asks_to_wait_offers_to_hold_the_card() {
+    let mut app = harness(asking());
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_absent", "test_id": "hold-bar" },
+            { "op": "click", "test_id": "note:d3" },
+            { "op": "type_text", "text": "wait for the price list export" },
+            { "op": "assert_node", "test_id": "hold-bar", "label_contains": "until this thread is done" },
+            { "op": "assert_node", "test_id": "hold-send-note", "label_contains": "Send as a note" },
+            { "op": "click", "test_id": "hold-add" }
+        ]),
+    );
+    shots(&mut app, "hold-picker");
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "hold-pick-otask_tax" },
+            { "op": "press_key", "key": "Escape" },
+            { "op": "assert_node", "test_id": "hold-bar", "label_contains": "until these threads are done" }
+        ]),
+    );
+    shots(&mut app, "hold");
+    run(&mut app, json!([{ "op": "click", "test_id": "hold-card" }]));
+    assert!(app.state().is_loading(TaskCommand::Block {
+        task_id: "otask_till".into(),
+        body: BlockTaskBody::default(),
+    }));
+}
+
+#[test]
+fn enter_in_the_note_holds_the_card_while_the_offer_is_up() {
+    let mut app = harness(asking());
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "note:d3" },
+            { "op": "type_text", "text": "wait for the price list export" },
+            { "op": "press_key", "key": "Enter" }
+        ]),
+    );
+    assert!(app.state().is_loading(TaskCommand::Block {
+        task_id: "otask_till".into(),
+        body: BlockTaskBody::default(),
+    }));
+    assert_eq!(app.state().decisions[0].status, "pending");
+}
+
+#[test]
+fn a_review_card_can_be_held_from_its_follow_up() {
+    let mut state = asking();
+    state.decisions.clear();
+    state.tasks[0].status = OrchTaskStatus::ReadyToShip;
+    state.tasks[0].changed_code = true;
+    let mut app = harness(state);
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_absent", "test_id": "hold-bar" }
+        ]),
+    );
+    let field = review_field("otask_till");
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": field },
+            { "op": "type_text", "text": "wait for the price list export" },
+            { "op": "assert_node", "test_id": "hold-card", "label_contains": "Hold card" }
+        ]),
+    );
+    shots(&mut app, "hold-review");
+    run(&mut app, json!([{ "op": "click", "test_id": "hold-card" }]));
+    assert!(app.state().is_loading(TaskCommand::Block {
+        task_id: "otask_till".into(),
+        body: BlockTaskBody::default(),
+    }));
+}
+
+#[test]
+fn a_read_only_thread_gets_the_review_card_with_done_on_command_two() {
+    let mut state = live();
+    state.tasks = vec![OrchTask {
+        latest_summary: "Both libraries support passkeys; only one handles recovery.".into(),
+        suggested_actions: vec![OrchSuggestedAction {
+            id: "a1".into(),
+            label: "Adopt the library with recovery".into(),
+            ..Default::default()
+        }],
+        ..thread(
+            "otask_logins",
+            "Compare login libraries",
+            OrchTaskStatus::Completed,
+        )
+    }];
+    assert_eq!(
+        state.selected_deck_card().map(|card| card.kind),
+        Some(DeckCardKind::Audit)
+    );
+    assert_eq!(
+        state.card_primary_action(),
+        Some(ReviewAction::StartThreads("otask_logins".into()).into())
+    );
+    assert_eq!(
+        state.card_secondary_action(),
+        Some(ReviewAction::Done("otask_logins".into()).into())
+    );
+    let mut app = harness(state);
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "deck-dismiss", "label_contains": "Done" },
+            { "op": "assert_node", "test_id": "audit-followup", "label_contains": "Ask follow-up" }
+        ]),
+    );
+    shots(&mut app, "research");
+    run(
+        &mut app,
+        json!([{ "op": "click", "test_id": "deck-dismiss" }]),
+    );
+    assert!(app.state().is_loading(TaskCommand::Accept {
+        task_id: "otask_logins".into(),
+        body: None,
     }));
 }

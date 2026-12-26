@@ -16,7 +16,6 @@ pub const UNANCHORED_SECTION_ID: &str = "__unanchored__";
 pub const SECTION_PREVIEW_MAX: usize = 180;
 pub const DEFAULT_STAGE2_BUILD_AGENT: &str = "claude";
 pub const DEFAULT_STAGE2_BUILD_MODEL: &str = "opus-orchestrator-high";
-/// Whether approving a plan switches to the build model unless the user turns it off.
 pub const DEFAULT_USE_BUILD_MODEL: bool = true;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,7 +68,6 @@ pub enum PlanStepKind<'a> {
     Approve,
 }
 
-/// One step of a Plan Card; its index is its place in the list.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlanStep<'a> {
     pub kind: PlanStepKind<'a>,
@@ -95,7 +93,6 @@ fn has_text(text: Option<&str>) -> bool {
     text.is_some_and(|text| !is_blank(text))
 }
 
-/// The plan document among a card's artifacts: the first `spec`, else the first `doc`.
 pub fn pick_primary_plan_artifact<'a>(
     artifacts: impl IntoIterator<Item = &'a OrchArtifact>,
 ) -> Option<&'a OrchArtifact> {
@@ -113,7 +110,6 @@ pub fn pick_primary_plan_artifact<'a>(
     doc
 }
 
-/// Inline content, or the file loaded for an artifact that only has a path.
 pub fn plan_document_text<'a>(
     artifact: Option<&'a OrchArtifact>,
     loaded_text: &'a HashMap<String, String>,
@@ -127,7 +123,6 @@ pub fn plan_document_text<'a>(
     }
 }
 
-/// Whether a finished thread only read code and left something to plan from.
 pub fn is_read_only_audit_task(task: &OrchTask, artifacts: &[OrchArtifact]) -> bool {
     if task.changed_code || has_text(task.worktree_path.as_deref()) {
         return false;
@@ -138,8 +133,6 @@ pub fn is_read_only_audit_task(task: &OrchTask, artifacts: &[OrchArtifact]) -> b
             .any(|a| matches!(a.kind.as_str(), "doc" | "spec" | "mermaid"))
 }
 
-// --- Headings --------------------------------------------------------------------
-
 fn strip_hashes(text: &str) -> &str {
     let rest = text.trim_start_matches('#');
     if rest.len() < text.len() {
@@ -149,7 +142,6 @@ fn strip_hashes(text: &str) -> &str {
     }
 }
 
-/// Drops a leading `1.`, `2)`, `3.1:` or `1.2 ` (up to its last dot) section number.
 fn strip_section_number(text: &str) -> &str {
     let digits = |at: usize| {
         text.as_bytes()[at..]
@@ -181,7 +173,6 @@ fn is_markup(c: char) -> bool {
     matches!(c, '*' | '_' | '`' | '~')
 }
 
-/// Joins the runs of characters `keep` accepts with single spaces, ignoring inline markup.
 fn join_words(text: &str, keep: impl Fn(char) -> bool) -> String {
     let mut out = String::with_capacity(text.len());
     let mut gap = false;
@@ -226,8 +217,6 @@ fn normalize_title(raw: &str) -> String {
     join_words(&without_prefix.to_lowercase(), char::is_alphanumeric)
 }
 
-/// Drops the document's leading `#` title when the card header already shows it: when it matches
-/// `header_title`, or is the only `#` heading.
 pub fn strip_redundant_plan_h1<'a>(markdown: &'a str, header_title: Option<&str>) -> Cow<'a, str> {
     let header = header_title.map(normalize_title).unwrap_or_default();
     if header.is_empty() {
@@ -265,16 +254,12 @@ pub fn strip_redundant_plan_h1<'a>(markdown: &'a str, header_title: Option<&str>
     Cow::Owned(lines[next..].join("\n"))
 }
 
-// --- Sections --------------------------------------------------------------------
-
 struct RawSection<'a> {
     level: usize,
     heading: &'a str,
     lines: Vec<&'a str>,
 }
 
-/// Splits a plan into sections at its `#`, `##` and `###` headings outside code fences.
-/// `header_title` is the title the card already shows; see [`strip_redundant_plan_h1`].
 pub fn parse_plan_sections(markdown: &str, header_title: Option<&str>) -> Vec<PlanSection> {
     let markdown = strip_redundant_plan_h1(markdown, header_title);
     let text = normalize_newlines(&markdown);
@@ -407,7 +392,6 @@ fn anchor_question<'a>(sections: &[SectionIndex<'a>], question: &OrchDecisionQue
     }
 }
 
-/// The section each question belongs to, or [`UNANCHORED_SECTION_ID`], by question id.
 pub fn anchor_questions_to_sections<'a>(
     sections: &'a [PlanSection],
     questions: &[&OrchDecisionQuestion],
@@ -431,7 +415,6 @@ pub fn anchor_questions_to_sections<'a>(
         .collect()
 }
 
-/// One or two lines of plain text from a section, for its collapsed context bar.
 pub fn extract_section_preview(markdown: &str, max_chars: usize) -> String {
     let text = strip_status_refs(markdown);
     let mut fences = FenceTracker::default();
@@ -462,8 +445,6 @@ pub fn extract_section_preview(markdown: &str, max_chars: usize) -> String {
     let trailing = ['.', ',', ';', ':', '-', '·'];
     ellipsize_at_word(&joined, max_chars, max_chars, &trailing)
 }
-
-// --- Answers ---------------------------------------------------------------------
 
 pub fn build_initial_plan_answers(questions: &[&OrchDecisionQuestion]) -> PlanAnswers {
     questions
@@ -538,7 +519,6 @@ pub struct RevisionDraft<'a> {
     pub queued_section_notes: usize,
 }
 
-/// Whether a revision has nothing to act on yet, so the composer should ask for a note first.
 pub fn needs_revision_comment(draft: RevisionDraft<'_>) -> bool {
     draft.has_stepper
         && !draft.is_approve_step
@@ -547,8 +527,7 @@ pub fn needs_revision_comment(draft: RevisionDraft<'_>) -> bool {
         && !has_note_commentary(draft.note)
 }
 
-/// Steps of a Plan Card: the document if there is one, a step per question, then Approve.
-/// Empty without questions, as the card then needs no stepper.
+/// why: empty without questions, as such a card needs no stepper.
 pub fn build_plan_steps<'a>(
     has_plan_document: bool,
     questions: &[&'a OrchDecisionQuestion],
@@ -577,7 +556,6 @@ pub fn build_plan_steps<'a>(
     plan.into_iter().chain(decisions).chain([approve]).collect()
 }
 
-/// The steps a decision's card shows, for code outside the card that reads its current step.
 pub fn build_plan_card_steps<'a>(
     decision: &'a OrchDecision,
     task_artifacts: &[OrchArtifact],
@@ -596,8 +574,6 @@ pub fn build_plan_card_steps<'a>(
     )
 }
 
-// --- Submission --------------------------------------------------------------------
-
 // why: pasted images share a name, so only the stored name tells them apart.
 pub fn format_files_line(files: &[Attachment]) -> String {
     let names: Vec<String> = files
@@ -610,7 +586,6 @@ pub fn format_files_line(files: &[Attachment]) -> String {
     format!("Files: {}", names.join(", "))
 }
 
-/// Lines describing the answer to the question at `index`.
 pub(super) fn answer_lines(
     index: usize,
     question: &OrchDecisionQuestion,
@@ -649,7 +624,6 @@ pub struct PlanSubmission<'a> {
     pub questions: &'a [&'a OrchDecisionQuestion],
     pub answers: &'a PlanAnswers,
     pub discourse: &'a str,
-    /// The chosen option of a plan that has no questions.
     pub selected_option_label: Option<&'a str>,
     pub section_headings: &'a HashMap<String, String>,
     pub files: &'a FilesByQuestion,
@@ -696,9 +670,6 @@ pub fn format_plan_submission(submission: PlanSubmission<'_>) -> String {
     lines.join("\n")
 }
 
-// --- Build model -------------------------------------------------------------------
-
-/// The writer model of a lead-and-writer build team id.
 fn build_team_writer(model: &str) -> Option<&str> {
     let id = trim(model);
     if let Some(effort) = strip_prefix_ignore_ascii_case(id, "opus-orchestrator") {
@@ -730,15 +701,12 @@ fn agent_for_model(model: &str) -> &'static str {
     }
 }
 
-/// The model a plan is building with now, and the one approving it would switch to.
 #[derive(Debug, Clone, Copy)]
 pub struct BuildModelChoice<'a> {
     pub is_plan: bool,
     pub current_model: &'a str,
     pub current_agent_id: &'a str,
-    /// Defaults to [`DEFAULT_STAGE2_BUILD_MODEL`]; empty never switches.
     pub target_model: Option<&'a str>,
-    /// Defaults to [`DEFAULT_STAGE2_BUILD_AGENT`].
     pub target_agent_id: Option<&'a str>,
 }
 
@@ -750,7 +718,6 @@ impl<'a> BuildModelChoice<'a> {
     }
 }
 
-/// Whether to offer switching to the build model on approval.
 pub fn can_offer_build_model(
     choice: BuildModelChoice<'_>,
     antigravity_available: bool,
@@ -770,7 +737,6 @@ pub fn can_offer_build_model(
         && build_team_writer(target).is_none_or(|writer| available(agent_for_model(writer)))
 }
 
-/// The model to submit with a plan's resolution; `None` keeps the one that planned it.
 pub fn resolve_approval_build_model<'a>(
     choice: BuildModelChoice<'a>,
     action: PlanAction,

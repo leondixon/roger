@@ -1,11 +1,13 @@
 pub mod approval;
 mod blocked;
+pub mod hold;
 pub mod reply;
 pub mod results;
 mod plan;
 pub mod plan_document;
 mod settle;
 mod side_chats;
+pub mod ticket;
 
 pub use approval::{approval_field, ApprovalDraft, ApprovalForm};
 pub use results::ResultsState;
@@ -20,8 +22,9 @@ use crate::logic::plan::plan_card::{
 use crate::logic::plan::plan_replies::merge_plan_reply;
 use crate::logic::threads::thread_context::ReplyCard;
 use crate::permissions::is_thread_chat;
+use crate::logic::integrations::hold_request::HoldRequest;
 use crate::{AppState, BackendEffect, DeckCardKind};
-use roger_core::{CanvasMode, CardsAction, PermissionTier, ResultsAction, UiAction};
+use roger_core::{CanvasMode, CardsAction, HoldAction, PermissionTier, ResultsAction, UiAction};
 use roger_protocol::{
     StreamTarget,
     OrchDecision, OrchPlanReply, PermissionRequestEvent, PlanCommand, PlanReplyMessageBody,
@@ -62,11 +65,13 @@ impl ExplainerStatus {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CardsState {
+    #[serde(skip)]
+    pub(crate) holds: HashMap<String, HoldRequest>,
     pub drafts: HashMap<String, DecisionDraft>,
     pub approvals: HashMap<String, ApprovalDraft>,
     pub expanded_previews: HashSet<String>,
     // why: cards arriving around the viewed one must not put another under the finger.
-    viewed_card: Option<(String, usize)>,
+    pub(crate) viewed_card: Option<(String, usize)>,
     /// Which thread each permission or approval request came from.
     pub(crate) request_threads: HashMap<String, String>,
     /// Requests a rule is answering, kept so a failed answer can still reach the user.
@@ -81,6 +86,8 @@ pub struct CardsState {
     pub explainers_by_decision: HashMap<String, ExplainerStatus>,
     pub(crate) listed_side_chats: HashSet<String>,
     pub confirm_unmerged: Option<String>,
+    pub(crate) read_tickets: HashSet<String>,
+    pub(crate) ticket_open: HashMap<String, bool>,
     #[serde(skip)]
     pub plan_view: Option<plan_document::PlanDocumentView>,
     #[serde(skip)]
@@ -173,6 +180,7 @@ impl AppState {
             CardsAction::ContinueReplyInChat(card_id) => {
                 return self.continue_reply_in_chat(&card_id)
             }
+            CardsAction::Hold(action) => return self.apply_hold(action),
             CardsAction::UpdatePlan(decision_id) => return self.update_plan(&decision_id),
             CardsAction::SetBuildModel {
                 decision_id,
@@ -221,6 +229,9 @@ impl AppState {
                 section_id,
             } => self.select_plan_section(&decision_id, section_id),
             CardsAction::TogglePlanSections(decision_id) => self.toggle_plan_sections(&decision_id),
+            CardsAction::ToggleTicketContext(decision_id) => {
+                self.toggle_ticket_context(&decision_id)
+            }
             CardsAction::CancelUnmergedApprove => self.features.cards.confirm_unmerged = None,
         }
         None
@@ -243,6 +254,9 @@ impl AppState {
 
     pub fn card_primary_action(&self) -> Option<UiAction> {
         let card = self.selected_deck_card()?;
+        if self.hold_offer(&card).is_some() {
+            return Some(CardsAction::Hold(HoldAction::Hold(card.id)).into());
+        }
         let decision = || self.decision_by_id(card.decision_id.as_deref()?);
         match card.kind {
             DeckCardKind::Plan => decision().map(|decision| match self.plan_stage(decision) {
@@ -262,7 +276,9 @@ impl AppState {
                     }
                 }
             }),
-            DeckCardKind::Review => self.review_primary_action(&card.task_id),
+            DeckCardKind::Review | DeckCardKind::Audit => {
+                self.review_primary_action(&card.task_id)
+            }
             DeckCardKind::Results => decision().and_then(|decision| {
                 if self.results_locked(decision) {
                     return None;
@@ -279,8 +295,8 @@ impl AppState {
             // why: a request for access is only ever answered on its own card.
             DeckCardKind::Permission
             | DeckCardKind::Approval
-            | DeckCardKind::Audit
             | DeckCardKind::Blocked
+            | DeckCardKind::Chat
             | DeckCardKind::Reply => None,
         }
     }
@@ -289,7 +305,9 @@ impl AppState {
         let card = self.selected_deck_card()?;
         match card.kind {
             DeckCardKind::Permission | DeckCardKind::Approval => None,
-            DeckCardKind::Review => self.review_secondary_action(&card.task_id),
+            DeckCardKind::Review | DeckCardKind::Audit => {
+                self.review_secondary_action(&card.task_id)
+            }
             _ => Some(UiAction::DismissDeckCard(card.id)),
         }
     }

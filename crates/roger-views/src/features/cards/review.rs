@@ -6,7 +6,7 @@ use crate::features::composer::{composer, Composer};
 use crate::features::widgets;
 use crate::main_view::RenderCtx;
 use decide::{close_confirm, footer, recovery};
-use roger_core::{
+use roger_core::{CardsAction, HoldAction, 
     AnchorTo, ArtifactStageAction, Border, Color, CursorKind, DocumentsAction, Edges, FontKind,
     FontWeight, IconKind, InspectorAction, InspectorTab, ReviewAction, Role, SpanChip, TextAlign,
     TextSpan, TextStyle, UiAction, UiCommand,
@@ -42,6 +42,7 @@ struct Card<'a, 'c> {
     facts: ReviewFacts,
     state: Option<&'a ReviewCard>,
     busy: bool,
+    deck: &'a DeckCard,
 }
 
 impl Card<'_, '_> {
@@ -164,6 +165,7 @@ pub fn build_review_card(
         facts: ctx.state.review_facts(task),
         state: ctx.state.review_card(&task.id),
         busy: ctx.state.review_busy(&task.id).is_some(),
+        deck,
     };
 
     let mut body = scroll_area(ctx.ui, "review-body", ctx.tokens)
@@ -835,7 +837,10 @@ impl Card<'_, '_> {
         } else {
             "Anything to add? Ask for tweaks, paste an image, or quote text above…".to_string()
         };
-        let send_label = if facts.read_only && !facts.push_failed {
+        let holding = ctx.state.hold_offer(self.deck).is_some();
+        let send_label = if holding {
+            "Hold card".to_string()
+        } else if facts.read_only && !facts.push_failed {
             self.read_only_primary().label
         } else {
             "Send follow-up".to_string()
@@ -851,7 +856,11 @@ impl Card<'_, '_> {
             value: ctx.state.field_text(&field),
             placeholder: &placeholder,
             lines: 1..=6,
-            submit: ReviewAction::Submit(task.id.clone()).into(),
+            submit: if holding {
+                CardsAction::Hold(HoldAction::Hold(self.deck.id.clone())).into()
+            } else {
+                ReviewAction::Submit(task.id.clone()).into()
+            },
             send_label: &send_label,
             stop: None,
             catch_all: false,

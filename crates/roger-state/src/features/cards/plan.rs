@@ -39,6 +39,7 @@ impl AppState {
                 decision_id: decision_id.to_string(),
             });
         }
+        self.load_ticket_context(&card.task_id);
         self.refresh_plan_view(decision_id, &card.task_id, &card.title);
         let Some(artifact) = self.plan_artifact(decision_id, &card.task_id) else {
             return;

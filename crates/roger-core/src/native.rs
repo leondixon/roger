@@ -1,18 +1,15 @@
 use crate::web::WebEvent;
 use serde::{Deserialize, Serialize};
 
-/// Something a view asks the operating system for. The outcome comes back as a [`NativeEvent`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum NativeAction {
     OpenExternal(String),
     OpenPath(String),
     RevealInFinder(String),
     CopyText(String),
-    /// Copies an image the backend serves.
     CopyImage {
         url: String,
     },
-    /// Saves a file the backend serves to a place the user picks.
     SaveAttachment {
         url: String,
         filename: Option<String>,
@@ -26,13 +23,10 @@ pub enum NativeAction {
     CheckForUpdate,
     DownloadUpdate,
     InstallUpdate,
-    /// Turns a [`PerfSample`] every second on or off.
     WatchPerf(bool),
-    /// Gives the keyboard to a page. A focused page element asks for this by itself.
     EnterPage {
         surface_id: String,
     },
-    /// Delivers `json` to the page as a `message` event.
     PostWebMessage {
         surface_id: String,
         json: String,
@@ -95,7 +89,6 @@ pub struct AppUpdateStatus {
     pub state: AppUpdateState,
     pub current_version: String,
     pub latest_version: Option<String>,
-    /// 0 to 1 while downloading.
     pub progress: f64,
     pub error: Option<String>,
     pub release_url: Option<String>,

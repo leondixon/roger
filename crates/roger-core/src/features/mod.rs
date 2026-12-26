@@ -26,7 +26,7 @@ pub use artifacts::{
     ArtifactsAction, CommentFilter, DesignViewport, DocMode, DocumentAction, SandboxStep,
 };
 pub use canvas::CanvasAction;
-pub use cards::{ApprovalField, CardsAction, PermissionTier, ResultsAction};
+pub use cards::{ApprovalField, CardsAction, HoldAction, PermissionTier, ResultsAction};
 pub use chats::{ChatsAction, OutcomeApply};
 pub use composer::ComposerAction;
 pub use diff::DiffAction;
@@ -50,8 +50,6 @@ pub use terminal::TerminalAction;
 
 use serde::{Deserialize, Serialize};
 
-/// Actions grouped by the part of the app that owns them. Each group has its own state and reducer
-/// under `roger-state/src/features`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum FeatureAction {
     Shell(ShellAction),

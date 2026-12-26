@@ -1,14 +1,4 @@
-//! Animated numbers. A view says where a value should be and reads where it is now; the host
-//! redraws until every value has arrived. With reduced motion values arrive at once.
-//!
-//! ```ignore
-//! let open = ctx.ui.motion.value("drawer", 0.0);
-//! drawer
-//!     .with_motion("drawer", 0.0, 1.0, 180, Ease::Out)
-//!     .with_effects(open, (1.0 - open) * 24.0, 0.0)
-//! ```
-//!
-//! A key that is missing from a frame is forgotten, so its next appearance animates again.
+//! why: a key missing from a frame is forgotten, so its next appearance animates again.
 
 use roger_core::{Ease, MotionTarget};
 use serde::{Deserialize, Serialize};
@@ -62,7 +52,6 @@ impl Motions {
         }
     }
 
-    /// Where `key` is now, or `initial` before its first frame.
     pub fn value(&self, key: &str, initial: f32) -> f32 {
         self.tweens.get(key).map_or(initial, |t| t.at(self.now))
     }
@@ -75,7 +64,6 @@ impl Motions {
         self.now = now;
     }
 
-    /// Returns true when a value jumped and the frame that asked for it is already out of date.
     pub(crate) fn sync(&mut self, targets: &[MotionTarget]) -> bool {
         self.tweens
             .retain(|key, _| targets.iter().any(|t| t.key == *key));

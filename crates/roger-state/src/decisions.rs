@@ -10,7 +10,7 @@ use crate::logic::plan::plan_replies::{
     carry_over_plan_draft, create_plan_draft, find_previous_plan_decision, PlanDraft,
 };
 use crate::{AppState, BackendEffect, DeckCardKind};
-use roger_core::CardsAction;
+use roger_core::{CardsAction, HoldAction};
 use roger_protocol::*;
 
 /// The part of a plan card that `plan_step` shows.
@@ -229,6 +229,9 @@ impl AppState {
         let card = self.selected_deck_card();
         if note.is_empty() {
             return None;
+        }
+        if let Some(card) = card.as_ref().filter(|card| self.hold_offer(card).is_some()) {
+            return self.apply_hold(HoldAction::Hold(card.id.clone()));
         }
         match card.as_ref().map(|card| (card.kind, &card.decision_id)) {
             Some((DeckCardKind::Plan, Some(id))) => self.resolve_decision(id, PlanAction::Revise),

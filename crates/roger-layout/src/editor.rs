@@ -1,5 +1,4 @@
-//! Lays out and paints one text editor. The same line data goes to the paint list and to
-//! [`EditorRegion`], so a click always lands on the character that was drawn.
+//! why: paint and [`EditorRegion`] share line data, so a click lands on the character drawn.
 
 use crate::interact::EditorSpec;
 use roger_core::{
@@ -130,7 +129,7 @@ pub fn measure(spec: &EditorSpec, width: f32, measurer: &dyn TextMeasurer) -> Si
     Size::new(width, shown as f32 * line_height(&spec.style))
 }
 
-/// The line holding `offset`. A soft wrap belongs to the lower line unless `upstream`.
+/// why: a soft-wrap offset belongs to the lower line unless `upstream`.
 pub fn line_of(lines: &[EditorLine], offset: usize, upstream: bool) -> usize {
     let idx = lines
         .partition_point(|l| l.start <= offset)

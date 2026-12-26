@@ -63,12 +63,10 @@ pub fn format_count(count: usize) -> String {
     out
 }
 
-/// Splits a path into its directory, with the trailing slash, and file name.
 pub fn split_path(path: &str) -> (&str, &str) {
     path.split_at(path.rfind('/').map_or(0, |at| at + 1))
 }
 
-/// Path that keys a parsed file against guide metadata and reviewed state.
 pub fn parsed_file_key(file: &ParsedDiffFile) -> &str {
     match file.new_path.as_str() {
         "" => &file.display_path,
@@ -106,7 +104,6 @@ pub fn filter_files_by_tier<'a>(
         .collect()
 }
 
-/// Hunks are indices into `HunkReview::hunks`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReviewFileGroup {
     pub path: String,
@@ -115,9 +112,7 @@ pub struct ReviewFileGroup {
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ReviewStoryLayout {
-    /// Only the hunks to review, riskiest file first.
     pub files: Vec<ReviewFileGroup>,
-    /// Related hunks that stay collapsed with the story.
     pub rest: Vec<usize>,
     pub review_count: usize,
     pub total: usize,
@@ -125,11 +120,9 @@ pub struct ReviewStoryLayout {
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ReviewLayout {
-    /// One entry per `HunkReview::stories`, in the same order.
     pub stories: Vec<ReviewStoryLayout>,
     pub unranked: Vec<usize>,
     pub more: Vec<usize>,
-    /// Every hunk to review, in the order shown.
     pub to_review: Vec<usize>,
     pub total: usize,
 }
@@ -192,12 +185,12 @@ pub fn review_hunk_count(review: &HunkReview) -> usize {
         .count()
 }
 
-/// Ticking a whole file in the Diff tab counts for each of its hunks.
+/// why: ticking a whole file in the Diff tab counts for each of its hunks.
 pub fn is_hunk_reviewed(reviewed: &HashSet<String>, hunk: &ReviewHunk) -> bool {
     reviewed.contains(&hunk.key) || reviewed.contains(&hunk.path)
 }
 
-/// Unticking a hunk of a file ticked as a whole keeps the file's other hunks reviewed.
+/// why: unticking one hunk of a file ticked as a whole must keep its other hunks reviewed.
 pub fn toggle_reviewed_hunk(
     reviewed: &[String],
     hunk: &ReviewHunk,
@@ -228,7 +221,6 @@ pub fn parse_hunk_patch(path: &str, patch: &str) -> Option<ParsedDiffFile> {
     parse_unified_diff(&diff, &[], false).into_iter().next()
 }
 
-/// Keyboard step through a list: enters at the near edge when nothing is focused, then clamps.
 pub fn step_index(current: Option<usize>, delta: isize, len: usize) -> Option<usize> {
     let last = len.checked_sub(1)?;
     Some(match current {

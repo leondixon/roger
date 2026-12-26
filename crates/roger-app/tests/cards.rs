@@ -624,3 +624,27 @@ fn a_revised_plan_is_compared_with_the_version_last_reviewed() {
     let command = app.state().plan_summary_command().unwrap();
     assert!(app.state().is_loading(command));
 }
+
+#[test]
+fn a_plan_shows_the_linear_issue_it_is_for() {
+    let mut state = live();
+    three_question_plan(&mut state);
+    state.tasks[0].work_key = Some("TILL-12".into());
+    state.linear_issues = vec![LinearAssignedIssue {
+        id: "lin-12".into(),
+        identifier: "TILL-12".into(),
+        title: "Totals drift by a penny".into(),
+        url: "https://linear.app/orchard/issue/TILL-12".into(),
+        ..Default::default()
+    }];
+    state.apply_action(UiAction::SetCanvasMode(CanvasMode::Cards));
+    let mut app = harness(state);
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "plan-ticket-toggle", "label_contains": "TILL-12 Totals drift" },
+            { "op": "assert_node", "test_id": "plan-ticket-open", "label_contains": "Open TILL-12 in Linear" }
+        ]),
+    );
+    shots(&mut app, "plan-ticket");
+}

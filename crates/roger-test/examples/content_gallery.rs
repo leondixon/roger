@@ -1,5 +1,3 @@
-//! Renders every content-toolkit feature to PNGs: `cargo run -p roger-test --example content_gallery -- <out-dir>`.
-
 use roger_core::*;
 use roger_gpu::OffscreenRenderer;
 use roger_kit::rich::{MarkdownView, MdEvent, MdViewState};

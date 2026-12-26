@@ -1,7 +1,6 @@
 use roger_protocol::{Project, ToolCallRecord};
 use std::collections::HashSet;
 
-/// Changes only when a project is added, removed or moved.
 pub fn repo_index_project_set(projects: &[Project]) -> Vec<(&str, &str)> {
     let mut set: Vec<_> = projects
         .iter()
@@ -11,7 +10,6 @@ pub fn repo_index_project_set(projects: &[Project]) -> Vec<(&str, &str)> {
     set
 }
 
-/// Every pinned thread, plus the most recent others that fit in `limit`.
 pub fn kept_task_detail_ids<'a>(
     recent: &'a [String],
     pinned: &HashSet<String>,

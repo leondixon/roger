@@ -10,8 +10,11 @@ use roger_protocol::{DecisionCommand, OrchTask, OrchTaskStatus};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
+pub const CHAT_CARD_ID: &str = "standalone_chat";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum DeckCardKind {
+    Chat,
     Reply,
     Results,
     Plan,
@@ -26,6 +29,7 @@ pub enum DeckCardKind {
 impl DeckCardKind {
     pub fn label(self) -> &'static str {
         match self {
+            Self::Chat => "Chat",
             Self::Reply => "Reply",
             Self::Results => "Results",
             Self::Plan => "Plan",
@@ -40,7 +44,8 @@ impl DeckCardKind {
 
     fn sort_rank(self) -> u8 {
         match self {
-            Self::Reply => 0,
+            Self::Chat => 0,
+            Self::Reply => 1,
             Self::Results | Self::Plan | Self::Decision => 2,
             Self::Permission => 3,
             Self::Approval => 4,
@@ -282,6 +287,22 @@ impl AppState {
             }
         }
 
+        if self.features.chats.standalone_open {
+            let title = self.active_standalone_chat().map(|chat| chat.title.clone());
+            let card = DeckCard {
+                id: CHAT_CARD_ID.to_string(),
+                kind: DeckCardKind::Chat,
+                task_id: String::new(),
+                ticket_number: 0,
+                decision_id: None,
+                title: title.unwrap_or_else(|| DeckCardKind::Chat.label().to_string()),
+                subtitle: DeckCardKind::Chat.label().to_string(),
+                summary: String::new(),
+            };
+            let rank = DeckCardKind::Chat.sort_rank();
+            entries.push((rank, 0, String::new(), card.id.clone(), card));
+        }
+
         for (at, reply) in (0_i64..).zip(&self.features.cards.reply_cards) {
             let card_id = format!("reply:{}", reply.id);
             let prompt = reply.turns.first().map_or("", |turn| &turn.prompt_text);
@@ -406,6 +427,10 @@ impl AppState {
         let mut effect = None;
         match (card.kind, card.decision_id) {
             (DeckCardKind::Blocked, _) => self.blocked_card_task_id = None,
+            (DeckCardKind::Chat, _) => {
+                self.close_chat_card();
+                return None;
+            }
             (DeckCardKind::Reply, _) => {
                 self.dismiss_reply_card(card.id.strip_prefix("reply:")?);
                 return None;

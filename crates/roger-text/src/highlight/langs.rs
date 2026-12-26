@@ -49,18 +49,16 @@ pub struct Spec {
     pub mode: Mode,
     pub line_comments: &'static [&'static str],
     pub block_comments: &'static [(&'static str, &'static str)],
-    /// Longest opener first.
+    /// why: longest opener first, or a shorter one would match in its place.
     pub strings: &'static [StringRule],
     pub keywords: &'static str,
     pub types: &'static str,
-    /// Extra identifier characters.
     pub ident: &'static str,
     pub ignore_case: bool,
     pub capital_types: bool,
     pub annotations: bool,
     pub sigil_variables: bool,
     pub preprocessor: bool,
-    /// The first word of a command line is a function.
     pub command_words: bool,
     pub regex_literals: bool,
 }

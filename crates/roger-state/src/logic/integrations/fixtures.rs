@@ -80,7 +80,6 @@ pub fn choice(agent: &str, model: &str) -> TierChoice {
     }
 }
 
-/// Choices in tier order, each written as `agent:model`.
 pub fn choices(tiers: [&str; 6]) -> TierChoices {
     tier_choices(|tier| {
         let (agent, model) = tiers[tier as usize].split_once(':').unwrap();

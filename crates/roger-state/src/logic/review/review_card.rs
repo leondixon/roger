@@ -11,7 +11,6 @@ pub struct DiffSizeStats {
 }
 
 impl DiffSizeStats {
-    /// File and line counts, or `None` when the diff is unavailable or empty.
     pub fn from_diff(diff: &GitDiffResponse) -> Option<Self> {
         (diff.available && !diff.files.is_empty()).then(|| Self {
             files: diff.files.len(),
@@ -31,7 +30,6 @@ pub const GUIDE_MIN_LINES: usize = 200;
 pub const GUIDE_COMBINED_MIN_FILES: usize = 3;
 pub const GUIDE_COMBINED_MIN_LINES: usize = 120;
 
-/// True when a diff is large enough that the Review guide beats skimming raw hunks.
 pub fn should_recommend_review_guide(stats: Option<DiffSizeStats>) -> bool {
     stats.is_some_and(|stats| {
         let lines = stats.total_lines();
@@ -73,8 +71,7 @@ pub enum ReviewCardDiffState {
 }
 
 impl ReviewCardDiffState {
-    /// A card has no changes only when git diff succeeded with no files and no commits ahead.
-    /// `probe` is `None` for cards that have nothing to diff.
+    /// why: a failed git diff must not count as no changes; it has to succeed with nothing in it.
     pub fn classify(probe: Option<DiffProbe>) -> Self {
         match probe {
             None => Self::NotApplicable,
@@ -89,7 +86,7 @@ impl ReviewCardDiffState {
     }
 }
 
-/// Diff and Review guide pills show while the change check runs, so neither waits on it.
+/// why: the pills show while the change check runs, so neither waits on it.
 pub fn should_show_diff_pills(
     has_repo: bool,
     is_read_only_card: bool,
@@ -98,7 +95,6 @@ pub fn should_show_diff_pills(
     has_repo && !is_read_only_card && diff_state != ReviewCardDiffState::NoChanges
 }
 
-/// The task merged locally but pushing failed, and the user has not dismissed the warning.
 pub fn has_pending_merge_push_error(task: &OrchTask) -> bool {
     !is_blank(task.merge_push_error.as_deref()) && is_blank(task.acknowledged_at.as_deref())
 }
@@ -115,8 +111,6 @@ pub(super) fn is_read_only_audit_task<'a>(
                 .any(|a| matches!(a.kind.as_str(), "doc" | "spec" | "mermaid")))
 }
 
-/// True for a finished audit, research or analysis thread: no code changes and no worktree, so the
-/// card offers follow-up threads instead of merge controls.
 pub fn is_read_only_review_card<'a>(
     task: &OrchTask,
     artifacts: impl IntoIterator<Item = &'a OrchArtifact>,
@@ -133,8 +127,7 @@ pub fn is_read_only_review_card<'a>(
         || project_uses_worktrees
 }
 
-/// The thread changed code but has no worktree recorded, so there is nothing to diff or merge. The
-/// primary checkout may hold someone else's edits, so it must not stand in.
+/// why: the primary checkout may hold someone else's edits, so it must not stand in for a worktree.
 pub fn has_untracked_code_changes(task: &OrchTask, project_uses_worktrees: bool) -> bool {
     task.changed_code
         && project_uses_worktrees
@@ -143,8 +136,7 @@ pub fn has_untracked_code_changes(task: &OrchTask, project_uses_worktrees: bool)
         && is_blank(task.worktree_path.as_deref())
 }
 
-/// Server state says the thread is merged, accepted or merging, so its card stays closed even
-/// before local acknowledgements load.
+/// why: server state keeps the card closed even before local acknowledgements load.
 pub fn is_task_closed_or_merging(task: &OrchTask) -> bool {
     let resolving_merge = task
         .conflict_resolution
@@ -160,7 +152,7 @@ pub fn is_task_closed_or_merging(task: &OrchTask) -> bool {
     is_blank(task.merge_push_error.as_deref()) && !is_blank(task.merged_at.as_deref())
 }
 
-/// The worker has handed over: its changes can be reviewed, though checks may still be running.
+/// why: once the worker hands over, its changes can be reviewed even while checks still run.
 pub fn is_reviewable_status(status: OrchTaskStatus) -> bool {
     matches!(
         status,

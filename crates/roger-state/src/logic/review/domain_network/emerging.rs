@@ -2,7 +2,6 @@ use super::paths::{best_glob, clean_relative, strip_glob_suffix};
 use crate::logic::review::text::{is_space, trim};
 use roger_protocol::RepoDomainNode;
 
-/// A new folder or file under a domain that the cached index does not know yet.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EmergingItem {
     pub id: String,
@@ -80,8 +79,6 @@ fn has_stem(lower_file: &str, stems: &[&str]) -> bool {
     })
 }
 
-/// Names the new folder or file that `path` adds under `domain`. `None` for barrel files, docs and
-/// anything already indexed.
 pub fn derive_emerging_item(domain: &RepoDomainNode, path: &str) -> Option<EmergingItem> {
     const BARRELS: [&str; 5] = ["mod", "index", "lib", "main", "types"];
     const BARRELS_IN_KNOWN_DIR: [&str; 7] =
