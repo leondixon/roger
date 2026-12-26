@@ -304,6 +304,10 @@ fn actions(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
             ));
     }
 
+    if state.inspector_tab == InspectorTab::Diff {
+        row = row.children(crate::features::diff::header_actions(ctx, task));
+    }
+
     if state.can_action_in_repo(task) {
         row = row.child(small_button(
             ctx,

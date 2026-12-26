@@ -76,6 +76,7 @@ fn body(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
     let (hovered, focused) = (ctx.hovered_test_id, ctx.focused_test_id);
     match state.inspector_tab {
         InspectorTab::Activity => activity::build(ctx, task),
+        InspectorTab::Diff => crate::features::diff::build(ctx, task),
         InspectorTab::Artifacts => {
             legacy::build_artifacts_tab(state, Some(task), tokens, hovered, focused)
         }

@@ -235,7 +235,13 @@ impl AppState {
                 task_id,
                 refresh: false,
             }),
-            InspectorTab::Diff | InspectorTab::Impact if !repoless => {
+            InspectorTab::Diff if !repoless => {
+                self.enqueue(ReviewCommand::Diff {
+                    task_id: task_id.clone(),
+                });
+                self.enqueue(ReviewCommand::Guide { task_id });
+            }
+            InspectorTab::Impact if !repoless => {
                 self.enqueue(ReviewCommand::Diff { task_id });
             }
             InspectorTab::ReviewGuide if !repoless => {

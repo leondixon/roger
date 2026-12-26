@@ -41,6 +41,9 @@ impl AppState {
                 None
             }
             UiAction::TypeText(text) => {
+                if let Some(effect) = self.review_key(&text) {
+                    return effect;
+                }
                 match self.active_input {
                     TextInputTarget::Launcher => self.composer_text.push_str(&text),
                     TextInputTarget::CardNote => {
