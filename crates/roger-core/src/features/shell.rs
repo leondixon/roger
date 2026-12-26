@@ -1,3 +1,4 @@
+use crate::Size;
 use roger_protocol::Attachment;
 use serde::{Deserialize, Serialize};
 
@@ -21,6 +22,17 @@ pub enum ShellAction {
         index: usize,
     },
     CloseLightbox,
+    LightboxStep(i32),
+    LightboxZoomBy(f32),
+    LightboxZoomScale(f32),
+    LightboxFit,
+    LightboxActualSize,
+    LightboxMeasured {
+        viewport: Size,
+        source: String,
+        natural: Option<Size>,
+        failed: bool,
+    },
     /// Empties a field that `AppState::field_text` keeps.
     ClearField(String),
     /// Opens what a system notification for this chat was about.

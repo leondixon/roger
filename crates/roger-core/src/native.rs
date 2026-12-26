@@ -45,6 +45,9 @@ pub enum NativeEvent {
     DirectoryPicked(String),
     Info(String),
     Failed(String),
+    Saved {
+        path: String,
+    },
     QuickEntry(QuickEntryStatus),
     AppUpdate(AppUpdateStatus),
     PerfSample(PerfSample),
