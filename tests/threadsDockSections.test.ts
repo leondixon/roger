@@ -204,4 +204,65 @@ describe('the Threads dock', () => {
     await settle();
     expect(rowTitles('Working')).toEqual(['STATS-12: AOES-12: Update charts']);
   });
+
+  test('keeps a running thread in Working and out of deckCards even if a stale pending plan or decision exists', async () => {
+    const { orchestratorStore } = app;
+    orchestratorStore.tasks = [
+      task('otask_split_plan', 'Split-brain plan', 'running', { ticket_number: 21 }),
+      task('otask_split_dec', 'Split-brain decision', 'running', { ticket_number: 22 }),
+      task('otask_real_plan', 'Real waiting plan', 'needs_decision', { ticket_number: 23 })
+    ];
+    orchestratorStore.decisions = [
+      {
+        id: 'd_stale_plan',
+        task_id: 'otask_split_plan',
+        kind: 'plan',
+        title: 'Stale plan',
+        question: '',
+        summary: '',
+        options: [],
+        status: 'pending',
+        answer: null,
+        created_at: at,
+        resolved_at: null
+      } as OrchDecision,
+      {
+        id: 'd_stale_dec',
+        task_id: 'otask_split_dec',
+        kind: 'decision',
+        title: 'Stale decision',
+        question: 'Pick one',
+        summary: '',
+        options: [],
+        status: 'pending',
+        answer: null,
+        created_at: at,
+        resolved_at: null
+      } as OrchDecision,
+      {
+        id: 'd_real_plan',
+        task_id: 'otask_real_plan',
+        kind: 'plan',
+        title: 'Waiting plan',
+        question: '',
+        summary: '',
+        options: [],
+        status: 'pending',
+        answer: null,
+        created_at: at,
+        resolved_at: null
+      } as OrchDecision
+    ];
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    await settle();
+
+    expect(orchestratorStore.deckCards.map((c) => c.task?.id)).toEqual(['otask_real_plan']);
+    expect(orchestratorStore.needsAttentionTasks.map((t) => t.id)).toEqual(['otask_real_plan']);
+    expect(sectionNames()).toEqual(['Plan', 'Working']);
+    expect(rowTitles('Plan')).toEqual(['R-23: Real waiting plan']);
+    expect(rowTitles('Working')).toEqual([
+      'R-21: Split-brain plan',
+      'R-22: Split-brain decision'
+    ]);
+  });
 });

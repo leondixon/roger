@@ -1528,6 +1528,61 @@ async fn retarget_thread(state: &AppState, task_id: &str) -> Option<Retarget> {
     })
 }
 
+async fn supersede_pending_decisions_for_new_turn(
+    state: &AppState,
+    task_id: &str,
+    task_title: &str,
+    feedback: &str,
+) -> Result<bool, String> {
+    let pending: Vec<_> = store::list_decisions(&state.db, Some(task_id))?
+        .into_iter()
+        .filter(|d| d.status == "pending" && d.kind != "results")
+        .collect();
+    if pending.is_empty() {
+        return Ok(false);
+    }
+    let trimmed = feedback.trim();
+    let answer = if trimmed.is_empty() {
+        "Superseded by follow-up message"
+    } else {
+        trimmed
+    };
+    let mut resolved_any = false;
+    for decision in pending {
+        let lock = state.orchestrator.plan_reply_lock_for(&decision.id).await;
+        let _guard = lock.lock().await;
+        let Some(current) = store::get_decision(&state.db, &decision.id)? else {
+            continue;
+        };
+        if current.status != "pending" {
+            continue;
+        }
+        if current.kind == "plan" {
+            // why: keeps work_stage in planning so a follow-up never promotes an unapproved plan to building.
+            store::set_decision_outcome(&state.db, &current.id, "revise")?;
+        }
+        let Some(resolved) =
+            store::resolve_decision(&state.db, &current.id, "resolved", Some(answer))?
+        else {
+            continue;
+        };
+        super::decision_chat::evict_decision_chat_sessions(state, &current.id).await;
+        super::plan_replies::close_open_replies(state, &current.id).await?;
+        if current.kind == "plan" {
+            super::plan_side_chat::close_open_side_chats(state, &current.id).await?;
+        }
+        state.orchestrator.publish_event(
+            state,
+            OrchEvent::DecisionResolved {
+                decision: resolved,
+                task_title: task_title.to_string(),
+            },
+        );
+        resolved_any = true;
+    }
+    Ok(resolved_any)
+}
+
 async fn start_turn(
     state: AppState,
     task_id: String,
@@ -1535,7 +1590,7 @@ async fn start_turn(
     attachments: Vec<Attachment>,
     resolution: ResolutionChange,
     after_restart: bool,
-    supersede_results: bool,
+    supersede_pending_decisions: bool,
 ) -> Result<OrchTask, String> {
     let effective_prompt = if prompt.trim().is_empty() {
         if attachments.is_empty() {
@@ -1671,7 +1726,7 @@ async fn start_turn(
     } else {
         None
     };
-    let task = match store::update_task(
+    let mut task = match store::update_task(
         &state.db,
         &task_id,
         UpdateOrchTaskParams {
@@ -1707,7 +1762,7 @@ async fn start_turn(
         }
     };
 
-    if supersede_results {
+    if supersede_pending_decisions {
         if let Err(err) = subthreads::resolve_pending_results_for_change_request(
             &state,
             &task.id,
@@ -1720,6 +1775,27 @@ async fn start_turn(
                 "[orchestrator] failed to resolve pending results card for {}: {err}",
                 task.id
             );
+        }
+        match supersede_pending_decisions_for_new_turn(
+            &state,
+            &task.id,
+            &task.title,
+            &effective_prompt,
+        )
+        .await
+        {
+            Ok(true) => {
+                if let Ok(Some(refreshed)) = store::get_task(&state.db, &task.id) {
+                    task = refreshed;
+                }
+            }
+            Ok(false) => {}
+            Err(err) => {
+                eprintln!(
+                    "[orchestrator] failed to supersede pending decisions for {}: {err}",
+                    task.id
+                );
+            }
         }
     }
 

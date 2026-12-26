@@ -547,7 +547,10 @@ class OrchestratorStore {
       }
     }
     for (const d of this.pendingDecisions) {
-      if (!isThreadBlocked(this.taskById[d.task_id])) attentionIds.add(d.task_id);
+      const task = this.taskById[d.task_id];
+      if (!isThreadBlocked(task) && !(task && isLiveTaskStatus(task.status))) {
+        attentionIds.add(d.task_id);
+      }
     }
     for (const p of this.pendingPermissions) {
       const tid = this.taskIdForChatId(p.chat_id);
@@ -565,7 +568,10 @@ class OrchestratorStore {
   unacknowledgedCompletedTasks = $derived.by((): OrchTask[] => {
     const ack = new Set(this.acknowledgedTaskIds);
     const blockedIds = new Set<string>();
-    for (const d of this.pendingDecisions) blockedIds.add(d.task_id);
+    for (const d of this.pendingDecisions) {
+      const task = this.taskById[d.task_id];
+      if (!task || !isLiveTaskStatus(task.status)) blockedIds.add(d.task_id);
+    }
     for (const p of this.pendingPermissions) {
       const tid = this.taskIdForChatId(p.chat_id);
       if (tid) blockedIds.add(tid);
@@ -619,12 +625,18 @@ class OrchestratorStore {
       cards.push({ key: `mcp_setup:${setup.id}`, kind: 'mcp_setup', task: null, setup });
     }
     const tasksWithActiveNonResultsDecision = new Set(
-      this.pendingDecisions.filter((d) => d.kind !== 'results').map((d) => d.task_id)
+      this.pendingDecisions
+        .filter((d) => {
+          if (d.kind === 'results') return false;
+          const task = this.taskById[d.task_id];
+          return !isThreadBlocked(task) && !(task && isLiveTaskStatus(task.status));
+        })
+        .map((d) => d.task_id)
     );
     for (const decision of this.pendingDecisions) {
-      if (isThreadBlocked(this.taskById[decision.task_id])) continue;
-      const key = decisionCardKey(decision.id);
       const task = this.taskById[decision.task_id] ?? null;
+      if (isThreadBlocked(task) || (task && isLiveTaskStatus(task.status))) continue;
+      const key = decisionCardKey(decision.id);
       if (decision.kind === 'results') {
         if (tasksWithActiveNonResultsDecision.has(decision.task_id)) continue;
         if (task) cards.push({ key, kind: 'results', task, decision });
@@ -1704,6 +1716,31 @@ class OrchestratorStore {
     }
   }
 
+  private resolvePendingDecisionsForNewTurn(taskId: string, answer: string | null) {
+    let changed = false;
+    const nowIso = new Date().toISOString();
+    const next = this.decisions.map((decision) => {
+      if (decision.task_id === taskId && decision.status === 'pending') {
+        changed = true;
+        this.stopPlanSideChatsForDecision(decision.id);
+        return {
+          ...decision,
+          status: 'resolved' as const,
+          outcome:
+            decision.kind === 'plan' || decision.kind === 'results'
+              ? ('revise' as const)
+              : decision.outcome,
+          answer: answer ?? decision.answer,
+          resolved_at: decision.resolved_at ?? nowIso
+        };
+      }
+      return decision;
+    });
+    if (changed) {
+      this.decisions = next;
+    }
+  }
+
   async sendTaskFollowup(
     id: string,
     content: string,
@@ -1714,7 +1751,7 @@ class OrchestratorStore {
     this.tasks = upsertById(this.tasks, updated);
     const wasQueued = (updated.queued_messages?.length ?? 0) > prevQueuedCount;
     if (updated.status === 'running' && !wasQueued) {
-      this.resolvePendingResultsForTask(
+      this.resolvePendingDecisionsForNewTurn(
         id,
         content.trim() || (attachments && attachments.length > 0 ? 'See attached files.' : null)
       );
@@ -1749,7 +1786,7 @@ class OrchestratorStore {
     const updated = await api.drainOrchestratorQueuedMessages(taskId);
     this.tasks = upsertById(this.tasks, updated);
     if (updated.status === 'running') {
-      this.resolvePendingResultsForTask(taskId, null);
+      this.resolvePendingDecisionsForNewTurn(taskId, null);
     }
     this.unacknowledgeTask(taskId);
     return updated;

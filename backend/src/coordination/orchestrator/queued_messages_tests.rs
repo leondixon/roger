@@ -581,3 +581,213 @@ async fn edit_delete_and_cancel_clear_queued_messages() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn mcp_task_send_refuses_pending_plan_and_decision_pointing_to_task_decide() {
+    within_deadline(async {
+        let f = fixture().await;
+
+        let plan_task = f.bare_thread("Pending plan thread", None);
+        let plan_res = mcp_call(
+            &f.client,
+            &f.base,
+            "task-worker",
+            "task_request_decision",
+            json!({
+                "task_id": plan_task.id,
+                "kind": "plan",
+                "title": "Implementation plan",
+                "question": "Approve plan?"
+            }),
+        )
+        .await
+        .unwrap();
+        let plan_id = plan_res["decision"]["id"].as_str().unwrap().to_string();
+
+        let err = mcp_call(
+            &f.client,
+            &f.base,
+            "orchestrator",
+            "task_send",
+            json!({ "task_id": plan_task.id, "content": "Go ahead and build it" }),
+        )
+        .await
+        .unwrap_err();
+        assert!(err.contains("task_decide"), "{err}");
+        assert!(err.contains(&plan_id), "{err}");
+        assert!(err.contains("approve"), "{err}");
+        assert_eq!(f.get(&plan_task.id).status, OrchTaskStatus::NeedsDecision);
+        assert_eq!(
+            store::get_decision(&f.state.db, &plan_id)
+                .unwrap()
+                .unwrap()
+                .status,
+            "pending"
+        );
+        assert!(store::list_task_messages(&f.state.db, &plan_task.id)
+            .unwrap()
+            .is_empty());
+
+        let dec_task = f.bare_thread("Pending decision thread", None);
+        let dec_res = mcp_call(
+            &f.client,
+            &f.base,
+            "task-worker",
+            "task_request_decision",
+            json!({
+                "task_id": dec_task.id,
+                "kind": "decision",
+                "title": "Choose strategy",
+                "question": "A or B?"
+            }),
+        )
+        .await
+        .unwrap();
+        let dec_id = dec_res["decision"]["id"].as_str().unwrap().to_string();
+
+        let err = mcp_call(
+            &f.client,
+            &f.base,
+            "orchestrator",
+            "task_send",
+            json!({ "task_id": dec_task.id, "content": "Pick A" }),
+        )
+        .await
+        .unwrap_err();
+        assert!(err.contains("task_decide"), "{err}");
+        assert!(err.contains(&dec_id), "{err}");
+        assert_eq!(f.get(&dec_task.id).status, OrchTaskStatus::NeedsDecision);
+        assert_eq!(
+            store::get_decision(&f.state.db, &dec_id)
+                .unwrap()
+                .unwrap()
+                .status,
+            "pending"
+        );
+        assert!(store::list_task_messages(&f.state.db, &dec_task.id)
+            .unwrap()
+            .is_empty());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn start_turn_supersedes_pending_plan_and_decision_and_unblocks_merge_and_accept() {
+    within_deadline(async {
+        let f = fixture().await;
+
+        let (plan_task, plan_wt) = f.thread("Supersede pending plan", None).await;
+        let plan_res = mcp_call(
+            &f.client,
+            &f.base,
+            "task-worker",
+            "task_request_decision",
+            json!({
+                "task_id": plan_task.id,
+                "kind": "plan",
+                "title": "Plan card",
+                "question": "Review plan"
+            }),
+        )
+        .await
+        .unwrap();
+        let plan_id = plan_res["decision"]["id"].as_str().unwrap().to_string();
+
+        let mut events = f.state.orchestrator.subscribe();
+        let (status, body) = f
+            .post(
+                &format!("/api/orchestrator/tasks/{}/send", plan_task.id),
+                Some(json!({ "content": "Adjust step 2 in the plan" })),
+            )
+            .await;
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(body["status"], "running");
+        assert_eq!(body["work_stage"], "planning");
+
+        let plan_after = store::get_decision(&f.state.db, &plan_id).unwrap().unwrap();
+        assert_eq!(plan_after.status, "resolved");
+        assert_eq!(plan_after.outcome.as_deref(), Some("revise"));
+        assert_eq!(
+            plan_after.answer.as_deref(),
+            Some("Adjust step 2 in the plan")
+        );
+        assert_eq!(
+            store::count_pending_decisions_for_task(&f.state.db, &plan_task.id).unwrap(),
+            0
+        );
+
+        let mut saw_resolved = false;
+        while let Ok(ev) = events.try_recv() {
+            if let super::types::OrchEvent::DecisionResolved { decision, .. } = ev {
+                if decision.id == plan_id {
+                    saw_resolved = true;
+                }
+            }
+        }
+        assert!(saw_resolved, "expected DecisionResolved for superseded plan");
+
+        f.wait_for(&plan_task.id, "plan followup turn end", |t| {
+            t.status != OrchTaskStatus::Running
+        })
+        .await;
+        commit_file(&plan_wt, "superseded_plan.txt", "ready\n");
+        let (merge_status, merge_body) = f
+            .post(
+                &format!("/api/orchestrator/tasks/{}/merge", plan_task.id),
+                Some(json!({ "strategy": "default" })),
+            )
+            .await;
+        assert_eq!(merge_status, 200, "{merge_body}");
+        assert!(f.on_main("superseded_plan.txt"));
+
+        let dec_task = f.bare_thread("Supersede pending decision", None);
+        let dec_res = mcp_call(
+            &f.client,
+            &f.base,
+            "task-worker",
+            "task_request_decision",
+            json!({
+                "task_id": dec_task.id,
+                "kind": "decision",
+                "title": "Trade-off",
+                "question": "Option A or B?"
+            }),
+        )
+        .await
+        .unwrap();
+        let dec_id = dec_res["decision"]["id"].as_str().unwrap().to_string();
+
+        let (dec_send_status, dec_send_body) = f
+            .post(
+                &format!("/api/orchestrator/tasks/{}/send", dec_task.id),
+                Some(json!({ "content": "Actually skip that and finish up" })),
+            )
+            .await;
+        assert_eq!(dec_send_status, 200, "{dec_send_body}");
+        assert_eq!(dec_send_body["status"], "running");
+
+        let dec_after = store::get_decision(&f.state.db, &dec_id).unwrap().unwrap();
+        assert_eq!(dec_after.status, "resolved");
+        assert_eq!(
+            dec_after.answer.as_deref(),
+            Some("Actually skip that and finish up")
+        );
+        assert_eq!(
+            store::count_pending_decisions_for_task(&f.state.db, &dec_task.id).unwrap(),
+            0
+        );
+
+        f.wait_for(&dec_task.id, "decision followup turn end", |t| {
+            t.status != OrchTaskStatus::Running
+        })
+        .await;
+        let (accept_status, accept_body) = f
+            .post(
+                &format!("/api/orchestrator/tasks/{}/accept", dec_task.id),
+                Some(json!({})),
+            )
+            .await;
+        assert_eq!(accept_status, 200, "{accept_body}");
+    })
+    .await;
+}
