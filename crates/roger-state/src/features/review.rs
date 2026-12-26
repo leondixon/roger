@@ -450,7 +450,7 @@ impl AppState {
                 if !node.contracts.is_empty() {
                     tooltip.push_str(&format!("\nContracts: {}", node.contracts.join(", ")));
                 }
-                tooltip.push_str("\nClick to filter diff to this domain");
+                tooltip.push_str("\nClick to open its first changed file in the diff");
                 let domain = TouchedDomain {
                     id: node.id.clone(),
                     label: node.label.clone(),

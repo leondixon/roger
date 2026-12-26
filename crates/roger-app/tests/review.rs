@@ -668,6 +668,11 @@ fn a_touched_domain_opens_the_diff() {
             { "op": "click", "test_id": "review-domain-till" }
         ]),
     );
+    let tooltip = &app.state().touched_domains("t1")[0].tooltip;
+    assert!(
+        tooltip.ends_with("Click to open its first changed file in the diff"),
+        "{tooltip}"
+    );
     assert_eq!(app.state().inspector_task_id.as_deref(), Some("t1"));
     assert_eq!(app.state().inspector_tab, InspectorTab::Diff);
 }
