@@ -4,6 +4,7 @@ mod text;
 
 pub mod artifact_side_chats;
 pub mod card_deck;
+pub mod decision_chat;
 pub mod deck_cards;
 pub mod inline_quote;
 pub mod plan_card;
