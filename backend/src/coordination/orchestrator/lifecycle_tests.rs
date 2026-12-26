@@ -1492,3 +1492,141 @@ async fn follow_up_is_refused_rather_than_run_in_the_primary_checkout() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn startup_reconciliation_does_not_bump_updated_at_on_old_completed_tasks() {
+    within_deadline(async {
+        let f = fixture().await;
+        let backdate = |id: &str, ts: &str| {
+            f.state
+                .db
+                .with_conn(|conn| {
+                    conn.execute(
+                        "UPDATE orch_tasks SET created_at = ?1, updated_at = ?1 WHERE id = ?2",
+                        rusqlite::params![ts, id],
+                    )
+                    .map_err(|e| e.to_string())
+                })
+                .unwrap();
+        };
+
+        let old_main_bare = store::create_task(
+            &f.state.db,
+            CreateOrchTaskParams {
+                title: "Old main bare".into(),
+                goal: "Old main bare".into(),
+                project_id: Some(f.project_id.clone()),
+                branch: Some("main".into()),
+                base_branch: Some("main".into()),
+                worktree_path: None,
+                agent_id: "mock".into(),
+                model: "mock-default".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        f.set_status(&old_main_bare.id, OrchTaskStatus::Completed);
+        backdate(&old_main_bare.id, "2026-01-10T10:00:00Z");
+
+        let old_main_checkout = store::create_task(
+            &f.state.db,
+            CreateOrchTaskParams {
+                title: "Old main checkout".into(),
+                goal: "Old main checkout".into(),
+                project_id: Some(f.project_id.clone()),
+                branch: Some("main".into()),
+                base_branch: Some("main".into()),
+                worktree_path: Some(f.repo.to_string_lossy().to_string()),
+                agent_id: "mock".into(),
+                model: "mock-default".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        f.set_status(&old_main_checkout.id, OrchTaskStatus::Completed);
+        backdate(&old_main_checkout.id, "2026-01-11T10:00:00Z");
+
+        let old_main_missing_wt = store::create_task(
+            &f.state.db,
+            CreateOrchTaskParams {
+                title: "Old main missing wt".into(),
+                goal: "Old main missing wt".into(),
+                project_id: Some(f.project_id.clone()),
+                branch: Some("main".into()),
+                base_branch: Some("main".into()),
+                worktree_path: Some(f.tmp.join("deleted-wt").to_string_lossy().to_string()),
+                agent_id: "mock".into(),
+                model: "mock-default".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        f.set_status(&old_main_missing_wt.id, OrchTaskStatus::Completed);
+        backdate(&old_main_missing_wt.id, "2026-01-12T10:00:00Z");
+
+        let (legacy_clean, _) = f.thread("Old legacy clean queued", None).await;
+        f.patch(
+            &legacy_clean.id,
+            UpdateOrchTaskParams {
+                status: Some(OrchTaskStatus::Completed),
+                merge_queued: Some(true),
+                ..Default::default()
+            },
+        );
+        backdate(&legacy_clean.id, "2026-01-13T10:00:00Z");
+
+        let (zombie, zombie_wt) = f.thread("Old merged zombie", None).await;
+        commit_file(&zombie_wt, "zombie.txt", "zombie\n");
+        let zombie_branch = zombie.branch.clone().unwrap();
+        git(
+            &f.repo,
+            &[
+                "merge",
+                "--no-ff",
+                "-m",
+                &format!("Merge 'Old merged zombie' ({zombie_branch})"),
+                &zombie_branch,
+            ],
+        );
+        f.set_status(&zombie.id, OrchTaskStatus::Completed);
+        backdate(&zombie.id, "2026-01-14T10:00:00Z");
+
+        std::fs::write(f.repo.join("dirty-untracked.txt"), "local edit\n").unwrap();
+
+        let recent = f.bare_thread("Recent active thread", None);
+        f.set_status(&recent.id, OrchTaskStatus::Paused);
+
+        let skip = HashSet::new();
+        for _ in 0..2 {
+            reconcile_interrupted_merges(f.state.clone()).await;
+            reconcile_interrupted_tasks(&f.state, &skip).await;
+        }
+
+        let got_bare = f.get(&old_main_bare.id);
+        assert_eq!(got_bare.status, OrchTaskStatus::Completed);
+        assert_eq!(got_bare.updated_at, "2026-01-10T10:00:00Z");
+
+        let got_checkout = f.get(&old_main_checkout.id);
+        assert_eq!(got_checkout.status, OrchTaskStatus::Completed);
+        assert_eq!(got_checkout.updated_at, "2026-01-11T10:00:00Z");
+
+        let got_missing = f.get(&old_main_missing_wt.id);
+        assert_eq!(got_missing.status, OrchTaskStatus::Completed);
+        assert_eq!(got_missing.updated_at, "2026-01-12T10:00:00Z");
+
+        let got_legacy_clean = f.get(&legacy_clean.id);
+        assert_eq!(got_legacy_clean.status, OrchTaskStatus::Completed);
+        assert!(!got_legacy_clean.merge_queued);
+        assert_eq!(got_legacy_clean.updated_at, "2026-01-13T10:00:00Z");
+
+        let got_zombie = f.get(&zombie.id);
+        assert_eq!(got_zombie.status, OrchTaskStatus::Completed);
+        assert!(got_zombie.merged_at.is_some());
+        assert!(got_zombie.worktree_path.is_none());
+        assert_eq!(got_zombie.updated_at, "2026-01-14T10:00:00Z");
+
+        let ordered = store::list_tasks(&f.state.db, None, None, None).unwrap();
+        assert_eq!(ordered[0].id, recent.id);
+    })
+    .await;
+}

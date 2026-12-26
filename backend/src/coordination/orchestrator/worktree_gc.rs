@@ -278,6 +278,7 @@ async fn remove_claimed(
         let _ = state.acp_manager.evict_chat_sessions(&task.id).await;
         let patch = UpdateOrchTaskParams {
             worktree_path: Some(None),
+            preserve_updated_at: true,
             ..Default::default()
         };
         match store::update_task(&state.db, &task.id, patch) {
@@ -988,6 +989,17 @@ mod tests {
         run(&f.repo, &["merge", "-q", "--no-ff", &branch]).await;
         std::fs::create_dir_all(worktree.join("ignored")).unwrap();
         std::fs::write(worktree.join("ignored/build"), "x").unwrap();
+        let old_ts = "2026-01-05T12:00:00Z";
+        f.state
+            .db
+            .with_conn(|conn| {
+                conn.execute(
+                    "UPDATE orch_tasks SET created_at = ?1, updated_at = ?1 WHERE id = ?2",
+                    rusqlite::params![old_ts, task.id],
+                )
+                .map_err(|e| e.to_string())
+            })
+            .unwrap();
 
         let report = sweep(&f.state, SystemTime::now()).await.unwrap();
 
@@ -995,7 +1007,9 @@ mod tests {
         assert!(report.failed.is_empty());
         assert!(!worktree.exists());
         assert_eq!(run(&f.repo, &["branch", "--list", &branch]).await, "");
-        assert_eq!(f.reload(&task).worktree_path, None);
+        let reloaded = f.reload(&task);
+        assert_eq!(reloaded.worktree_path, None);
+        assert_eq!(reloaded.updated_at, old_ts);
         assert!(!f.state.orchestrator.is_merge_active(&task.id).await);
 
         let reopened = crate::coordination::orchestrator::runner::ensure_task_worktree(

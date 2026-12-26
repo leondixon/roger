@@ -229,6 +229,7 @@ async fn leave_for_user(
     task: &OrchTask,
     changed: bool,
     message: Option<&str>,
+    preserve_updated_at: bool,
 ) -> Result<bool, String> {
     let updated = state
         .orchestrator
@@ -251,6 +252,7 @@ async fn leave_for_user(
                     current_activity: Some(message.map(str::to_string)),
                     merge_queued: Some(false),
                     conflict_resolution: Some(None),
+                    preserve_updated_at,
                     ..Default::default()
                 },
             )
@@ -278,7 +280,7 @@ pub(super) async fn settle_interrupted_checks(
     }
     let changed = has_unmerged_changes(state, task).await;
     let message = changed.then_some(CHECKS_INTERRUPTED_MESSAGE);
-    leave_for_user(state, task, changed, message).await
+    leave_for_user(state, task, changed, message, false).await
 }
 
 /// Threads finished before `ready_to_ship` existed show as completed with their work unmerged.
@@ -292,12 +294,19 @@ pub(super) async fn settle_legacy_completed(
     {
         return Ok(false);
     }
-    let changed = has_unmerged_changes(state, task).await;
+    let has_live_thread_worktree = non_empty(&task.worktree_path)
+        .is_some_and(|wt| Path::new(wt).is_dir())
+        && non_empty(&task.branch).is_some_and(git_diff::is_thread_branch);
+    let changed = if has_live_thread_worktree {
+        has_unmerged_changes(state, task).await
+    } else {
+        false
+    };
     if !changed && !task.merge_queued {
         return Ok(false);
     }
     let message = (changed && task.merge_queued).then_some(CHECKS_INTERRUPTED_MESSAGE);
-    leave_for_user(state, task, changed, message).await
+    leave_for_user(state, task, changed, message, true).await
 }
 
 /// Where a thread goes when its merge does not happen.
