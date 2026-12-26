@@ -651,7 +651,7 @@ impl<'a> Geometry<'a> {
         (best.1, line.wrapped && best.1 == line.end)
     }
 
-    fn offset_at(&self, p: Point) -> (usize, bool) {
+    pub(crate) fn offset_at(&self, p: Point) -> (usize, bool) {
         let r = self.region;
         let row = ((p.y - r.viewport.y + r.scroll.y) / r.line_height).floor();
         let line = self.lines[(row.max(0.0) as usize).min(self.lines.len() - 1)];
@@ -704,6 +704,7 @@ pub struct FieldProps<'a> {
     pub spans: Vec<EditorSpan>,
     pub catch_all: bool,
     pub secrecy: Secrecy,
+    pub spellcheck: bool,
 }
 
 impl Default for FieldProps<'_> {
@@ -718,6 +719,7 @@ impl Default for FieldProps<'_> {
             spans: Vec::new(),
             catch_all: false,
             secrecy: Secrecy::Open,
+            spellcheck: false,
         }
     }
 }
@@ -744,9 +746,17 @@ pub fn text_field(
     } else {
         Vec::new()
     };
+    let spellcheck = props.spellcheck && props.secrecy == Secrecy::Open;
+    let misspelled = match spellcheck && marked.is_none() {
+        true => ui.misspelled(id, &text).to_vec(),
+        false => Vec::new(),
+    };
     Element::editor(
         id,
         EditorSpec {
+            spellcheck,
+            misspelled,
+            misspelled_color: tokens.danger,
             value: props.value.map(str::to_string),
             text,
             placeholder: props.placeholder.to_string(),
@@ -815,6 +825,7 @@ mod tests {
             on_submit: None,
             catch_all: false,
             masked: false,
+            spellcheck: false,
             caret: Rect::default(),
             caret_command: None,
         }

@@ -102,6 +102,7 @@ fn message(ctx: &RenderCtx<'_>) -> Element {
             on_submit: Some(UiAction::SubmitComposer),
             spans: composer_spans(text, tokens),
             catch_all: true,
+            spellcheck: true,
             ..FieldProps::default()
         },
         tokens,

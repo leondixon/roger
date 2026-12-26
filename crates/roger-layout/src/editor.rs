@@ -8,6 +8,7 @@ use roger_core::{
 use std::cell::RefCell;
 use unicode_segmentation::UnicodeSegmentation;
 
+const SPELLING_DOT: f32 = 2.0;
 const CARET_WIDTH: f32 = 2.0;
 const WRAP_CACHE_ENTRIES: usize = 16;
 
@@ -339,6 +340,21 @@ pub fn emit(
             at = end;
         }
 
+        for &(from, to) in &spec.misspelled {
+            // why: like macOS, a word is not marked while it is still being typed.
+            let typing = spec.focused && sel_start == sel_end && sel_end == to;
+            if typing || from >= line.end || to <= line.start {
+                continue;
+            }
+            let r = range_rect(from, to);
+            let mut x = r.x;
+            while x + SPELLING_DOT <= r.right() {
+                let dot = Rect::new(x, y + lh - SPELLING_DOT, SPELLING_DOT, SPELLING_DOT);
+                fill(paint, dot, spec.misspelled_color, SPELLING_DOT * 0.5);
+                x += SPELLING_DOT * 1.6;
+            }
+        }
+
         if let Some((from, to)) = spec.marked {
             if from < line.end && to > line.start {
                 let r = range_rect(from, to);
@@ -394,6 +410,7 @@ pub fn emit(
         on_submit: spec.on_submit.clone(),
         catch_all: spec.catch_all,
         masked,
+        spellcheck: spec.spellcheck,
         caret,
         caret_command,
     }

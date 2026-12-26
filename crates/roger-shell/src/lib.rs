@@ -10,6 +10,7 @@ pub mod opener;
 pub mod perf;
 pub mod quick_entry;
 pub mod shortcut;
+pub mod spelling;
 pub mod updater;
 pub mod url_policy;
 pub mod web;

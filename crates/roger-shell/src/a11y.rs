@@ -461,6 +461,7 @@ mod tests {
                     on_submit: None,
                     catch_all: false,
                     masked: false,
+                    spellcheck: false,
                     caret: roger_core::Rect::default(),
                     caret_command: None,
                 }],

@@ -114,6 +114,7 @@ pub fn context_target(hit: Option<&HitRegion>, editor: Option<EditState>) -> Con
             can_select_all: editor.is_some_and(|e| e.has_text),
             can_paste: true,
             link: None,
+            guesses: None,
         },
         Some(UiAction::Native(NativeAction::OpenExternal(url))) => ContextTarget {
             link: Some(url.clone()),
