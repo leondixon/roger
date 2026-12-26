@@ -1,12 +1,14 @@
 use super::*;
+use crate::logic::integrations::engine_setup::{build_tier_picker, TierId};
 use crate::{ApiError, ConnectionStatus};
 use roger_core::{
-    KeyCode, Modifiers, NativeAction, SettingsAction as S, SetupAction, SetupStep, UiCommand,
+    KeyCode, Modifiers, NativeAction, SettingsAction as S, SetupAction, SetupStep, TierPick,
+    UiCommand,
 };
 use roger_protocol::{
     AgentStatusView, ApiCommand, ApiResponse, AppSettings, McpReply, McpServerConfig, McpSignInUrl,
-    ModelPreset, ProviderModelOption, SettingsReply, SetupEngine, SetupStatus, WorkerNodeStatus,
-    WorkerNodeView, WorkerReply,
+    ModelPreset, ProviderModelOption, SettingsReply, SetupEngine, SetupStatus, TierChoice,
+    WorkerNodeStatus, WorkerNodeView, WorkerReply,
 };
 use serde_json::json;
 
@@ -185,9 +187,10 @@ fn a_delete_sends_the_item_it_named() {
 #[test]
 fn a_new_shortcut_is_recorded_checked_and_saved() {
     let mut state = opened(SettingsSection::Shortcuts);
-    act(&mut state, S::ShowShortcutForm(true));
-    act(&mut state, S::SetShortcutCommand("toggle-theme".into()));
-    act(&mut state, S::Record(RecordTarget::NewShortcut));
+    let effects = act(&mut state, S::ShowShortcutForm(true));
+    assert!(effects.contains(&BackendEffect::Ui(UiCommand::Focus {
+        id: "shortcut-new-keys".into()
+    })));
     assert!(state.is_recording_shortcut());
 
     act(
@@ -213,16 +216,33 @@ fn a_new_shortcut_is_recorded_checked_and_saved() {
     assert!(state.features.settings.draft.new_shortcut.is_none());
 
     act(&mut state, S::ShowShortcutForm(true));
-    act(&mut state, S::Record(RecordTarget::NewShortcut));
     act(&mut state, chord('j'));
-    act(&mut state, S::SaveNewShortcut);
     let draft = &state.features.settings.draft;
     assert!(draft
         .record_error
         .as_ref()
         .unwrap()
-        .ends_with("Toggle theme."));
-    assert!(draft.new_shortcut.is_some());
+        .ends_with("is already used by Toggle theme."));
+    assert!(draft.new_shortcut.as_ref().unwrap().keys.is_empty());
+    assert!(state.is_recording_shortcut());
+
+    let palette = UiAction::KeyCaptured {
+        id: "record".into(),
+        key: KeyCode::Char('k'),
+        modifiers: Modifiers {
+            cmd: cfg!(target_os = "macos"),
+            ctrl: !cfg!(target_os = "macos"),
+            ..Modifiers::default()
+        },
+    };
+    act(&mut state, palette);
+    let error = state.features.settings.draft.record_error.clone().unwrap();
+    assert!(
+        error.ends_with("is already used by Search & commands."),
+        "{error}"
+    );
+
+    act(&mut state, S::SaveNewShortcut);
     assert_eq!(state.prefs.shortcuts.len(), 1);
 }
 
@@ -613,6 +633,18 @@ fn engine(id: &str, models: &[&str]) -> SetupEngine {
     }
 }
 
+fn pick_model(state: &AppState, tier: TierId, model: &str) -> TierPick {
+    let catalog = state.tier_catalog();
+    let choice = TierChoice {
+        agent: "claude".into(),
+        model: model.into(),
+    };
+    TierPick::Model {
+        tier: tier.as_str().into(),
+        option: build_tier_picker(tier, &choice, &catalog).value,
+    }
+}
+
 fn setting_up() -> AppState {
     let mut state = live();
     state.receive_setup_status(SetupStatus {
@@ -630,20 +662,14 @@ fn setup_saves_the_models_shown_and_closes_on_the_answer() {
     let mut state = setting_up();
     act(&mut state, SetupAction::ChooseModels);
     assert_eq!(state.setup_step, SetupStep::Models);
-    act(
-        &mut state,
-        SetupAction::Pick {
-            tier: "main".into(),
-            agent: "claude".into(),
-            model: "haiku".into(),
-            writers: None,
-        },
-    );
+    let pick = pick_model(&state, TierId::Main, "sonnet");
+    act(&mut state, SetupAction::Pick(pick));
     let command = only(act(&mut state, SetupAction::Save));
     let ApiCommand::Settings(SettingsCommand::Patch { patch }) = &command else {
         panic!("{command:?}");
     };
-    assert_eq!(patch["orchestration_main_model"], "haiku");
+    let main = patch["orchestration_main_model"].as_str().unwrap();
+    assert!(main.starts_with("sonnet"), "{main}");
     assert_eq!(patch["orchestration_main_agent"], "claude");
     assert!(patch["orchestration_sub_model"].is_string());
     assert!(patch["onboarding_completed_at"].is_string());
@@ -665,16 +691,16 @@ fn setup_can_go_back_to_the_recommended_models_or_a_preset() {
     act(&mut state, SetupAction::ChooseModels);
     act(&mut state, SetupAction::UseRecommended);
     let recommended = state.setup_selections().unwrap();
-    let preset = state.model_presets(&recommended)[0].clone();
-    act(
-        &mut state,
-        SetupAction::Pick {
-            tier: "chat".into(),
-            agent: "claude".into(),
-            model: "haiku".into(),
-            writers: None,
-        },
-    );
+    let chat = &recommended.get(TierId::Chat).choice;
+    let modeling = &recommended.get(TierId::Modeling3d).choice;
+    let preset = state.model_presets(chat, modeling)[0].clone();
+    let other = if chat.model == "haiku" {
+        "opus"
+    } else {
+        "haiku"
+    };
+    let pick = pick_model(&state, TierId::Chat, other);
+    act(&mut state, SetupAction::Pick(pick));
     assert_ne!(state.setup_selections().unwrap(), recommended);
     act(&mut state, SetupAction::ApplyPreset(preset.id.clone()));
     let applied = state.setup_selections().unwrap();
@@ -682,5 +708,67 @@ fn setup_can_go_back_to_the_recommended_models_or_a_preset() {
         assert_eq!(&row.choice, tier.choice(&preset.choices));
     }
     act(&mut state, SetupAction::ShowOtherTools(true));
-    assert!(state.features.setup.show_other_tools);
+    assert_eq!(state.features.setup.show_other_tools, Some(true));
+}
+
+#[test]
+fn a_tier_pick_saves_that_tier_and_a_fallback_saves_its_profile() {
+    let mut state = setting_up();
+    state.features.settings.provider_limits = Some(Default::default());
+    let pick = pick_model(&state, TierId::Sub, "opus");
+    let command = only(act(
+        &mut state,
+        S::PickTier {
+            profile: FallbackProfile::All,
+            pick,
+        },
+    ));
+    let ApiCommand::Settings(SettingsCommand::Patch { patch }) = command else {
+        panic!("not a patch");
+    };
+    let sub = patch["orchestration_sub_model"].as_str().unwrap();
+    assert!(sub.starts_with("opus"), "{sub}");
+    assert_eq!(patch.as_object().unwrap().len(), 2);
+
+    assert_eq!(
+        only(act(
+            &mut state,
+            S::ResetFallback(FallbackProfile::ClaudeLimit)
+        )),
+        SettingsCommand::Patch {
+            patch: json!({ "fallback_on_claude_limit": {} })
+        }
+        .into()
+    );
+}
+
+#[test]
+fn a_preset_is_saved_under_its_name_and_updated_in_place() {
+    let mut state = setting_up();
+    state.tick(5_000);
+    state.take_effects();
+    assert!(act(&mut state, S::SavePreset).is_empty());
+    act(&mut state, S::NamePreset(true));
+    typed(&mut state, field::PRESET_NAME, " Nights ");
+    let command = only(act(&mut state, S::SavePreset));
+    let ApiCommand::Settings(SettingsCommand::Patch { patch }) = command else {
+        panic!("not a patch");
+    };
+    assert_eq!(patch["model_presets"][0]["name"], "Nights");
+    let draft = &state.features.settings.draft;
+    let id = draft.selected_preset.clone().unwrap();
+    assert!(!draft.naming_preset);
+
+    state.requests = Default::default();
+    state.settings.as_mut().unwrap().model_presets = vec![ModelPreset {
+        id: id.clone(),
+        name: "Nights".into(),
+        ..Default::default()
+    }];
+    let command = only(act(&mut state, S::UpdatePreset(id.clone())));
+    let ApiCommand::Settings(SettingsCommand::Patch { patch }) = command else {
+        panic!("not a patch");
+    };
+    assert_eq!(patch["model_presets"][0]["id"], id);
+    assert!(patch["model_presets"][0]["main"]["model"].is_string());
 }

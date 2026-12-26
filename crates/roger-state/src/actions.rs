@@ -338,6 +338,8 @@ impl AppState {
             }
             UiAction::SelectSettingsSection(section) => {
                 self.settings_section = section;
+                self.settings_search_text.clear();
+                self.features.settings.draft.recording = None;
                 self.load_settings_section(section);
                 None
             }
@@ -481,6 +483,7 @@ impl AppState {
             }
             UiAction::StopActiveThread(task_id) => self.stop_thread(task_id),
             UiAction::OpenSetup(step) => {
+                self.save_cli_paths_before_closing();
                 self.settings_open = false;
                 self.perf_popover_open = false;
                 self.repos_popover_open = false;

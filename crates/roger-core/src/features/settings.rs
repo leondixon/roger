@@ -23,15 +23,12 @@ pub enum SettingsAction {
     LoadModels {
         refresh: bool,
     },
-    /// Asks before something that can't be undone, or withdraws the question.
     Confirm(Option<String>),
-    /// Waits for the next key chord.
     Record(RecordTarget),
     KeyPressed {
         key: KeyCode,
         modifiers: Modifiers,
     },
-    /// Opens or closes the form for a new shortcut.
     ShowShortcutForm(bool),
     SetShortcutCommand(String),
     SaveNewShortcut,
@@ -46,7 +43,24 @@ pub enum SettingsAction {
     DeleteMcp(String),
     SetUpWithCard,
     RefreshProviders,
+    RefreshIntegrations,
     SelectProfile(FallbackProfile),
+    PickTier {
+        profile: FallbackProfile,
+        pick: TierPick,
+    },
+    ResetFallback(FallbackProfile),
+    PickModelFamily {
+        agent: String,
+        family: String,
+    },
+    PickModelEffort {
+        agent: String,
+        effort: String,
+    },
+    ApplyPreset(String),
+    SavePreset,
+    UpdatePreset(String),
     NamePreset(bool),
     DeletePreset(String),
     ClearRoutingFeedback,
@@ -55,10 +69,11 @@ pub enum SettingsAction {
     DeleteWorker(String),
     ToggleReveal(String),
     SaveCredentials,
-    SaveCliPaths,
+    SaveTypedFields,
+    CheckForUpdate,
+    RefreshMcp,
 }
 
-/// What a recorded key chord is for.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RecordTarget {
     QuickEntry,
@@ -66,11 +81,18 @@ pub enum RecordTarget {
     Shortcut(String),
 }
 
-/// Which models are being chosen: the usual ones, or those used when a provider runs out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum FallbackProfile {
     #[default]
     All,
     ClaudeLimit,
     AntigravityLimit,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TierPick {
+    Model { tier: String, option: String },
+    Effort { tier: String, effort: String },
+    WriterModel(String),
+    WriterEffort(String),
 }

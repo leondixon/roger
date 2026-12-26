@@ -1,10 +1,14 @@
 mod forms;
+mod models;
 mod recorder;
 mod replies;
 #[cfg(test)]
 mod tests;
 
-pub use forms::{field, CLI_PATHS, CREDENTIALS};
+pub use forms::{field, NumberSetting, CLI_PATHS, CREDENTIALS, NUMBERS};
+pub(crate) use models::picked;
+pub use models::{fallback_key, ProviderModel};
+pub use recorder::command_name;
 pub use replies::status_label;
 
 use crate::events::upsert_by_id;
@@ -14,7 +18,8 @@ use crate::logic::integrations::shortcuts::{
 };
 use crate::{AppState, BackendEffect};
 use roger_core::{
-    FallbackProfile, RecordTarget, SettingsAction, SettingsSection, ShellAction, UiAction,
+    AppUpdateState, FallbackProfile, NativeAction, RecordTarget, SettingsAction, SettingsSection,
+    ShellAction, UiAction,
 };
 use roger_protocol::{
     AgentUpdateOutcome, AgentUpdatesStatusResponse, AntigravityUsageResponse, DiscoveredMcpServer,
@@ -48,18 +53,18 @@ pub struct SettingsState {
     pub mcp_sign_ins: McpSignInSnapshot,
     pub mcp_setups: Vec<McpSetup>,
     pub discovered_mcp_servers: Vec<DiscoveredMcpServer>,
-    /// A page the user must open to finish signing in.
     pub sign_in_url: Option<String>,
     pub routing_feedback: Vec<OrchRoutingFeedback>,
     pub worker_sync_results: Vec<WorkerSyncOutcome>,
-    /// What the open Settings window holds that is not saved yet.
     pub draft: SettingsDraft,
+    checking_update: bool,
+    refreshing_models: bool,
+    refreshing_external: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SettingsDraft {
-    /// Which destructive button is waiting to be pressed again, such as `agent:<id>`.
     pub confirming: Option<String>,
     pub recording: Option<RecordTarget>,
     pub record_error: Option<String>,
@@ -70,12 +75,11 @@ pub struct SettingsDraft {
     pub card_error: Option<String>,
     pub profile: FallbackProfile,
     pub naming_preset: bool,
+    pub selected_preset: Option<String>,
     pub pair_without_sync: bool,
     pub pair_error: Option<String>,
-    /// Secret fields shown in clear.
     pub revealed: Vec<String>,
     saving_credentials: bool,
-    /// CLI paths as they were at the last look, to save one only when typing has stopped.
     settling_paths: HashMap<String, String>,
 }
 
@@ -90,7 +94,6 @@ pub struct NewShortcut {
 pub struct McpForm {
     pub json: bool,
     pub editing: Option<String>,
-    /// `stdio`, `http` or `sse`; empty means `stdio`.
     pub transport: String,
     pub error: Option<String>,
 }
@@ -122,7 +125,7 @@ impl AppState {
             SettingsAction::KeyPressed { key, modifiers } => {
                 return self.record_key(key, modifiers);
             }
-            SettingsAction::ShowShortcutForm(show) => self.show_shortcut_form(show),
+            SettingsAction::ShowShortcutForm(show) => return self.show_shortcut_form(show),
             SettingsAction::SetShortcutCommand(command) => self.set_shortcut_command(command),
             SettingsAction::SaveNewShortcut => self.save_new_shortcut(),
             SettingsAction::SubmitAgent => return self.submit_agent(),
@@ -147,7 +150,12 @@ impl AppState {
                 return self.request(McpCommand::DeleteServer { id });
             }
             SettingsAction::SetUpWithCard => return self.set_up_with_card(),
+            SettingsAction::RefreshIntegrations => {
+                self.features.settings.refreshing_external = true;
+                return self.request(SettingsCommand::ExternalStatus {});
+            }
             SettingsAction::RefreshProviders => {
+                self.features.settings.refreshing_models = true;
                 self.enqueue(SettingsCommand::IntegrationsStatus {});
                 self.enqueue(SettingsCommand::SetupStatus { refresh: true });
                 return self.request(SettingsCommand::Models { refresh: true });
@@ -155,6 +163,19 @@ impl AppState {
             SettingsAction::SelectProfile(profile) => {
                 self.features.settings.draft.profile = profile;
             }
+            SettingsAction::PickTier { profile, pick } => {
+                return self.pick_tier(profile, &pick);
+            }
+            SettingsAction::ResetFallback(profile) => return self.reset_fallback(profile),
+            SettingsAction::PickModelFamily { agent, family } => {
+                return self.pick_model_family(&agent, &family);
+            }
+            SettingsAction::PickModelEffort { agent, effort } => {
+                return self.pick_model_effort(&agent, &effort);
+            }
+            SettingsAction::ApplyPreset(id) => return self.apply_preset(&id),
+            SettingsAction::SavePreset => return self.save_preset(),
+            SettingsAction::UpdatePreset(id) => return self.update_preset(&id),
             SettingsAction::NamePreset(naming) => {
                 self.features.settings.draft.naming_preset = naming;
                 self.clear_field(field::PRESET_NAME);
@@ -176,7 +197,17 @@ impl AppState {
                 crate::features::toggle(&mut self.features.settings.draft.revealed, id);
             }
             SettingsAction::SaveCredentials => return self.save_credentials(),
-            SettingsAction::SaveCliPaths => self.save_cli_paths(),
+            SettingsAction::RefreshMcp => {
+                self.load_settings_section(SettingsSection::McpServers);
+            }
+            SettingsAction::CheckForUpdate => {
+                self.features.settings.checking_update = true;
+                return Some(BackendEffect::Native(NativeAction::CheckForUpdate));
+            }
+            SettingsAction::SaveTypedFields => {
+                self.save_cli_paths();
+                self.save_numbers();
+            }
         }
         None
     }
@@ -185,7 +216,6 @@ impl AppState {
         self.apply_action_inner(UiAction::from(ShellAction::ClearField(id.to_string())));
     }
 
-    /// Forgets everything typed or half done in Settings.
     pub(crate) fn reset_settings_draft(&mut self) {
         let profile = self.features.settings.draft.profile;
         self.features.settings.draft = SettingsDraft {
@@ -196,7 +226,55 @@ impl AppState {
         fields.retain(|id, _| !id.starts_with(field::PREFIX));
     }
 
-    /// A search shows rows from every section.
+    pub(crate) fn settle_update_check(&mut self) {
+        let Some(update) = &self.native.app_update else {
+            return;
+        };
+        if !self.features.settings.checking_update {
+            return;
+        }
+        match update.state {
+            AppUpdateState::UpToDate => {
+                let message = format!("Roger {} is up to date", update.current_version);
+                self.set_success_toast(message);
+            }
+            AppUpdateState::Error => {
+                let error = update.error.clone();
+                self.set_error_toast_no_autofix(
+                    error.unwrap_or_else(|| "Update check failed".to_string()),
+                );
+            }
+            AppUpdateState::Checking => return,
+            _ => {}
+        }
+        self.features.settings.checking_update = false;
+    }
+
+    pub fn settings_dirty(&self) -> bool {
+        let typed = |id: &&str| !self.field_text(id).trim().is_empty();
+        let mcp = &self.features.settings.draft.mcp;
+        field::AGENT.iter().any(typed)
+            || mcp.editing.is_some()
+            || field::MCP.iter().any(typed)
+            || CREDENTIALS
+                .iter()
+                .any(|(id, _)| self.settings_field_changed(id))
+    }
+
+    pub fn settings_submitting(&self) -> bool {
+        self.features.settings.draft.saving_credentials
+            || self.is_loading(SettingsCommand::CreateAgent {
+                body: Default::default(),
+            })
+            || self.is_loading(McpCommand::CreateServer {
+                body: Default::default(),
+            })
+    }
+
+    pub fn saving_credentials(&self) -> bool {
+        self.features.settings.draft.saving_credentials
+    }
+
     pub(crate) fn load_every_settings_section(&mut self) {
         for section in SettingsSection::ALL {
             self.load_settings_section(section);
@@ -206,17 +284,15 @@ impl AppState {
     pub(crate) fn save_cli_paths_before_closing(&mut self) {
         if self.settings_open {
             self.save_cli_paths();
+            self.save_numbers();
         }
     }
 
-    /// Reads what a section shows that the app does not keep up to date by itself.
     pub(crate) fn load_settings_section(&mut self, section: SettingsSection) {
         self.features.settings.draft.confirming = None;
         self.features.settings.draft.recording = None;
         match section {
-            SettingsSection::General
-            | SettingsSection::Shortcuts
-            | SettingsSection::Approvals => {}
+            SettingsSection::General | SettingsSection::Shortcuts | SettingsSection::Approvals => {}
             SettingsSection::Agents => self.enqueue(SettingsCommand::ListAgents {}),
             SettingsSection::McpServers => {
                 self.enqueue(McpCommand::ListServers {});
@@ -247,7 +323,6 @@ impl AppState {
         self.request(SettingsCommand::Patch { patch })
     }
 
-    /// The demo has no backend to save to, so the change is only kept on screen.
     fn apply_demo_patch(&mut self, patch: Value) {
         let settings = self.settings.clone().unwrap_or_default();
         let Ok(Value::Object(mut merged)) = serde_json::to_value(settings) else {
@@ -278,15 +353,11 @@ impl AppState {
             return;
         }
         let keys = normalize_accelerator(keys);
-        let conflict = find_shortcut_conflict(&keys, &self.prefs.shortcuts, id.as_deref());
         // why: a disabled shortcut may share its keys until it is turned on.
-        if let Some(conflict) = conflict.filter(|_| enabled) {
-            let other = match conflict {
-                ShortcutConflict::Custom(shortcut) => shortcut.action.label(),
-                ShortcutConflict::Builtin(shortcut) => shortcut.label,
-            };
-            let shown = format_accelerator(&keys, cfg!(target_os = "macos"));
-            let message = format!("{shown} is already used by {other}.");
+        let conflict = enabled
+            .then(|| self.shortcut_conflict(&keys, id.as_deref()))
+            .flatten();
+        if let Some(message) = conflict {
             self.features.settings.draft.record_error = Some(message.clone());
             self.set_warning_toast(message);
             return;
@@ -298,6 +369,15 @@ impl AppState {
             enabled,
         };
         self.edit_prefs(|prefs| upsert_by_id(&mut prefs.shortcuts, shortcut, |s| &s.id));
+    }
+
+    pub(crate) fn shortcut_conflict(&self, keys: &str, id: Option<&str>) -> Option<String> {
+        let other = match find_shortcut_conflict(keys, &self.prefs.shortcuts, id)? {
+            ShortcutConflict::Custom(shortcut) => shortcut.action.label(),
+            ShortcutConflict::Builtin(shortcut) => shortcut.label,
+        };
+        let shown = format_accelerator(keys, cfg!(target_os = "macos"));
+        Some(format!("{shown} is already used by {other}."))
     }
 
     fn poll_settings_window(&mut self) {
@@ -312,6 +392,7 @@ impl AppState {
         }
         if self.poll_due("cli-paths", CLI_PATH_SETTLE_MS) {
             self.save_settled_cli_paths();
+            self.save_settled_numbers();
         }
     }
 

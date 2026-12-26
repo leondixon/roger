@@ -1,5 +1,3 @@
-//! What the forms in Settings check and send.
-
 use super::McpForm;
 use crate::logic::integrations::model_presets::delete_custom_preset;
 use crate::{AppState, BackendEffect};
@@ -11,7 +9,6 @@ use roger_protocol::{
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 
-/// The id of every text field in Settings. The id is also the key its text is kept under.
 pub mod field {
     pub const PREFIX: &str = "settings-field-";
     pub const AGENT_ID: &str = "settings-field-agent-id";
@@ -58,21 +55,57 @@ pub mod field {
     pub const SLACK_TOKEN: &str = "settings-field-slack-token";
     pub const ANTIGRAVITY_PATH: &str = "settings-field-antigravity-path";
     pub const CLAUDE_PATH: &str = "settings-field-claude-path";
+    pub const CPU_CAP: &str = "settings-field-cpu-cap";
+    pub const GPU_CAP: &str = "settings-field-gpu-cap";
+    pub const RAM_CAP: &str = "settings-field-ram-cap";
+    pub const MAX_THREADS: &str = "settings-field-max-threads";
+    pub const MAX_BUILDS: &str = "settings-field-max-builds";
+    pub const SLEEP_IDLE: &str = "settings-field-sleep-idle";
 }
 
-/// Each CLI path field and the setting it edits.
+pub struct NumberSetting {
+    pub field: &'static str,
+    pub key: &'static str,
+    pub min: u32,
+    pub max: u32,
+    pub default: u32,
+}
+
+const fn number(
+    field: &'static str,
+    key: &'static str,
+    min: u32,
+    max: u32,
+    default: u32,
+) -> NumberSetting {
+    NumberSetting {
+        field,
+        key,
+        min,
+        max,
+        default,
+    }
+}
+
+pub const NUMBERS: [NumberSetting; 6] = [
+    number(field::CPU_CAP, "compute_max_cpu_pct", 20, 100, 90),
+    number(field::GPU_CAP, "compute_max_gpu_pct", 20, 100, 85),
+    number(field::RAM_CAP, "compute_max_ram_pct", 20, 100, 85),
+    number(field::MAX_THREADS, "compute_max_concurrent_tasks", 1, 16, 4),
+    number(field::MAX_BUILDS, "compute_max_heavy_commands", 1, 8, 2),
+    number(field::SLEEP_IDLE, "compute_sleep_idle_minutes", 0, 120, 10),
+];
+
 pub const CLI_PATHS: [(&str, &str); 2] = [
     (field::ANTIGRAVITY_PATH, "antigravity_cli_path"),
     (field::CLAUDE_PATH, "claude_cli_path"),
 ];
 
-/// Each credential field and the setting it edits.
 pub const CREDENTIALS: [(&str, &str); 2] = [
     (field::LINEAR_KEY, "linear_api_key"),
     (field::SLACK_TOKEN, "slack_user_token"),
 ];
 
-/// `KEY=value` or `Header: value` lines. Lines without a name are skipped.
 fn parse_lines(raw: &str, separator: char) -> HashMap<String, String> {
     raw.lines()
         .map(str::trim)
@@ -97,7 +130,6 @@ fn words(text: &str) -> Vec<String> {
 }
 
 impl AppState {
-    /// A field's text: what was typed, or else the saved setting it edits.
     pub fn settings_field(&self, id: &str) -> &str {
         if let Some(text) = self.features.shell.fields.get(id) {
             return text;
@@ -112,6 +144,10 @@ impl AppState {
             field::SLACK_TOKEN => &settings.slack_user_token,
             _ => "",
         }
+    }
+
+    pub fn typed_text(&self, id: &str) -> Option<&str> {
+        self.features.shell.fields.get(id).map(String::as_str)
     }
 
     fn typed(&self, id: &str) -> String {
@@ -131,7 +167,6 @@ impl AppState {
         }
     }
 
-    /// Whether a field holds something other than the saved setting.
     pub fn settings_field_changed(&self, id: &str) -> bool {
         self.features
             .shell
@@ -354,7 +389,7 @@ impl AppState {
         self.patch_settings(json!({ "model_presets": next }))
     }
 
-    /// One change for each credential, so a refused one does not hold back the other.
+    // why: one change for each credential, so a refused one does not hold back the other.
     pub(super) fn save_credentials(&mut self) -> Option<BackendEffect> {
         let patches: Vec<_> = CREDENTIALS
             .iter()
@@ -372,6 +407,69 @@ impl AppState {
         effect
     }
 
+    pub fn saved_number(&self, setting: &NumberSetting) -> u32 {
+        let Some(settings) = &self.settings else {
+            return setting.default;
+        };
+        let saved = match setting.field {
+            field::CPU_CAP => u32::from(settings.compute_max_cpu_pct),
+            field::GPU_CAP => u32::from(settings.compute_max_gpu_pct),
+            field::RAM_CAP => u32::from(settings.compute_max_ram_pct),
+            field::MAX_THREADS => settings.compute_max_concurrent_tasks,
+            field::MAX_BUILDS => settings.compute_max_heavy_commands,
+            _ => return settings.compute_sleep_idle_minutes,
+        };
+        if saved == 0 {
+            setting.default
+        } else {
+            saved
+        }
+    }
+
+    fn save_number(&mut self, setting: &NumberSetting, value: u32) {
+        let text = value.to_string();
+        let fields = &mut self.features.shell.fields;
+        fields.insert(setting.field.to_string(), text);
+        if value != self.saved_number(setting) {
+            let patch = Map::from_iter([(setting.key.to_string(), Value::from(value))]);
+            let effect = self.patch_settings(Value::Object(patch));
+            self.pending_effects.extend(effect);
+        }
+    }
+
+    pub(super) fn save_numbers(&mut self) {
+        for setting in &NUMBERS {
+            if !self.features.shell.fields.contains_key(setting.field) {
+                continue;
+            }
+            let typed = self.typed(setting.field).parse::<i64>().ok();
+            let value = typed.map_or(setting.default, |typed| {
+                let clamped = typed.clamp(i64::from(setting.min), i64::from(setting.max));
+                u32::try_from(clamped).unwrap_or(setting.default)
+            });
+            self.save_number(setting, value);
+        }
+    }
+
+    // why: a half-typed number is often out of range, so only a settled one is saved.
+    pub(super) fn save_settled_numbers(&mut self) {
+        for setting in &NUMBERS {
+            let text = self.typed(setting.field);
+            let value = text.parse::<u32>().ok();
+            let Some(value) = value.filter(|v| (setting.min..=setting.max).contains(v)) else {
+                continue;
+            };
+            if value == self.saved_number(setting) {
+                continue;
+            }
+            let settling = &mut self.features.settings.draft.settling_paths;
+            if settling.insert(setting.field.to_string(), text.clone()) == Some(text) {
+                settling.remove(setting.field);
+                self.save_number(setting, value);
+            }
+        }
+    }
+
     pub(super) fn save_cli_paths(&mut self) {
         for (id, key) in CLI_PATHS {
             if self.settings_field_changed(id) {
@@ -382,7 +480,7 @@ impl AppState {
         }
     }
 
-    /// Saves a path once it has stayed the same between two looks.
+    // why: saving on every key press would probe half-typed paths.
     pub(super) fn save_settled_cli_paths(&mut self) {
         for (id, key) in CLI_PATHS {
             if !self.settings_field_changed(id) {

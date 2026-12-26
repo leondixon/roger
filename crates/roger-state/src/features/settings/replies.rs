@@ -1,11 +1,9 @@
-//! What the answers to the Settings commands change besides the data they carry.
-
 use super::{field, CREDENTIALS};
 use crate::{AppState, BackendEffect};
 use roger_core::NativeAction;
 use roger_protocol::{
-    ApiCommand, ApiResponse, McpCommand, McpReply, SettingsCommand, SettingsReply, WorkerCommand,
-    WorkerNodeStatus, WorkerNodeView, WorkerReply,
+    ApiCommand, ApiResponse, IntegrationCheck, McpCommand, McpReply, SettingsCommand,
+    SettingsReply, WorkerCommand, WorkerNodeStatus, WorkerNodeView, WorkerReply,
 };
 
 fn counted(count: usize, noun: &str) -> String {
@@ -32,7 +30,7 @@ impl AppState {
         worker.map_or_else(|| id.to_string(), |w| w.name.clone())
     }
 
-    /// Runs before the answer is applied, so what it removes can still be named.
+    // why: runs before the answer is applied, so what it removes can still be named.
     pub(crate) fn settle_settings(&mut self, command: &ApiCommand, response: &ApiResponse) {
         match (command, response) {
             (ApiCommand::Settings(command), ApiResponse::Settings(reply)) => {
@@ -48,6 +46,25 @@ impl AppState {
 
     fn settle_app_settings(&mut self, command: &SettingsCommand, reply: &SettingsReply) {
         match (command, reply) {
+            (
+                SettingsCommand::TestIntegration { integration },
+                SettingsReply::TestIntegration(check),
+            ) => self.announce_check(integration, check),
+            (SettingsCommand::Models { refresh: true }, _) => {
+                if std::mem::take(&mut self.features.settings.refreshing_models) {
+                    self.set_success_toast("Models refreshed");
+                }
+            }
+            (SettingsCommand::ExternalStatus {}, _) => {
+                if std::mem::take(&mut self.features.settings.refreshing_external) {
+                    self.set_success_toast("Integration status refreshed");
+                }
+            }
+            (SettingsCommand::InstallBrowser {}, SettingsReply::InstallBrowser(status)) => {
+                if status.browser.playwright_available {
+                    self.set_success_toast("Playwright installed and ready");
+                }
+            }
             (SettingsCommand::CreateAgent { body }, _) => {
                 self.drop_fields(&field::AGENT);
                 self.set_success_toast(format!("Added agent {}", body.name));
@@ -77,6 +94,21 @@ impl AppState {
                 }
             }
             _ => {}
+        }
+    }
+
+    fn announce_check(&mut self, integration: &str, check: &IntegrationCheck) {
+        if let Some(integrations) = &mut self.features.settings.integrations {
+            match integration {
+                "antigravity" => integrations.antigravity = check.clone(),
+                "claude_code" => integrations.claude_code = check.clone(),
+                _ => {}
+            }
+        }
+        if check.available {
+            self.set_success_toast(format!("{}: Connected", check.name));
+        } else {
+            self.set_info_toast(format!("{}: Not ready — see details", check.name));
         }
     }
 
@@ -126,9 +158,12 @@ impl AppState {
 
     fn settle_worker(&mut self, command: &WorkerCommand, reply: &WorkerReply) {
         match (command, reply) {
-            (WorkerCommand::Pair { .. }, _) => {
+            (WorkerCommand::Pair { .. }, reply) => {
                 self.drop_fields(&field::WORKER);
                 self.features.settings.draft.pair_without_sync = false;
+                if let WorkerReply::Pair(worker) = reply {
+                    self.set_success_toast(format!("Paired worker \"{}\"", worker.name));
+                }
             }
             (WorkerCommand::Delete { id }, _) => {
                 let name = self.worker_name(id);
@@ -176,7 +211,6 @@ impl AppState {
         }
     }
 
-    /// Shows a failure next to the form that caused it. Returns whether that is all it needs.
     pub(crate) fn settings_failure(&mut self, command: &ApiCommand, message: &str) -> bool {
         let message = message.to_string();
         let draft = &mut self.features.settings.draft;

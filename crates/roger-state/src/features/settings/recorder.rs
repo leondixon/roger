@@ -1,14 +1,11 @@
-//! Recording key chords for custom shortcuts and the quick-entry shortcut.
-
 use super::NewShortcut;
 use crate::logic::integrations::shortcuts::{
     record_accelerator, KeyPress, RecordedKeys, ShortcutCommand,
 };
 use crate::{AppState, BackendEffect};
-use roger_core::{KeyCode, Modifiers, NativeAction, RecordTarget};
+use roger_core::{KeyCode, Modifiers, NativeAction, RecordTarget, UiCommand};
 use serde_json::Value;
 
-/// The key named as in the web's `KeyboardEvent`, as its `code` and `key`.
 fn key_names(key: KeyCode) -> (&'static str, String) {
     let named = |name: &'static str| (name, name.to_string());
     match key {
@@ -29,7 +26,7 @@ fn key_names(key: KeyCode) -> (&'static str, String) {
     }
 }
 
-pub(super) fn command_name(command: ShortcutCommand) -> String {
+pub fn command_name(command: ShortcutCommand) -> String {
     match serde_json::to_value(command) {
         Ok(Value::String(name)) => name,
         _ => String::new(),
@@ -37,7 +34,6 @@ pub(super) fn command_name(command: ShortcutCommand) -> String {
 }
 
 impl AppState {
-    /// While this is true, the window must leave key chords to the Settings window.
     pub fn is_recording_shortcut(&self) -> bool {
         self.settings_open && self.features.settings.draft.recording.is_some()
     }
@@ -82,6 +78,15 @@ impl AppState {
             }
             RecordedKeys::Accelerator(keys) => keys,
         };
+        let conflict = match &target {
+            RecordTarget::QuickEntry => None,
+            RecordTarget::NewShortcut => self.shortcut_conflict(&keys, None),
+            RecordTarget::Shortcut(id) => self.shortcut_conflict(&keys, Some(id)),
+        };
+        if conflict.is_some() {
+            self.features.settings.draft.record_error = conflict;
+            return None;
+        }
         let draft = &mut self.features.settings.draft;
         draft.recording = None;
         draft.record_error = None;
@@ -112,14 +117,19 @@ impl AppState {
         None
     }
 
-    pub(super) fn show_shortcut_form(&mut self, show: bool) {
+    pub(super) fn show_shortcut_form(&mut self, show: bool) -> Option<BackendEffect> {
         let draft = &mut self.features.settings.draft;
-        draft.recording = None;
+        draft.recording = show.then_some(RecordTarget::NewShortcut);
         draft.record_error = None;
         draft.new_shortcut = show.then(|| NewShortcut {
-            command: ShortcutCommand::ALL[0],
+            command: ShortcutCommand::ToggleTheme,
             keys: String::new(),
         });
+        show.then(|| {
+            BackendEffect::Ui(UiCommand::Focus {
+                id: "shortcut-new-keys".to_string(),
+            })
+        })
     }
 
     pub(super) fn set_shortcut_command(&mut self, command: String) {
