@@ -41,6 +41,7 @@ pub struct FeatureState {
     pub settings: settings::SettingsState,
     pub setup: setup::SetupState,
     pub documents: documents::DocumentsState,
+    pub dock: dock::DockState,
 }
 
 impl FeatureState {

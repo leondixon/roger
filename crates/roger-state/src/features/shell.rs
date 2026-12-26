@@ -1,19 +1,25 @@
+use crate::logic::integrations::engine_setup::needs_setup;
+use crate::logic::integrations::error_reporter::ErrorReporter;
+use crate::logic::threads::navigation_history::{NavDedup, NavDirection, NavHistory};
 use crate::logic::threads::restart_resume::{
     format_restart_resume_toast, latest_restart_resume, RESUME_TOAST_SETTLE_MS,
 };
 use crate::{AppState, BackendEffect};
 
+mod history;
 mod lightbox;
+mod reporter;
 pub use lightbox::{Lightbox, Loaded, LIGHTBOX_IMAGE, LIGHTBOX_ZOOM_STEP};
-use roger_core::{CanvasMode, InspectorTab, NativeAction, ShellAction, ToastVariant, UiAction};
+use roger_core::{
+    InspectorTab, NativeAction, SetupStep, ShellAction, ToastVariant, UiAction,
+};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 const TOAST_MS: i64 = 4000;
 const TOAST_ACTION_MS: i64 = 6000;
 const TOAST_ERROR_MS: i64 = 8000;
 const MAX_TOASTS: usize = 3;
-const MAX_HISTORY: usize = 50;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Toast {
@@ -27,19 +33,14 @@ pub struct Toast {
     pub held: bool,
 }
 
+pub fn toast_test_id(id: u64) -> String {
+    format!("toast-{id}")
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ToastAction {
     pub label: String,
     pub action: Box<UiAction>,
-}
-
-/// A place the user can go back to.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Location {
-    pub canvas_mode: CanvasMode,
-    pub task_id: Option<String>,
-    pub inspector: Option<(String, InspectorTab)>,
-    pub artifact_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -54,20 +55,13 @@ pub struct ShellState {
     pub lightbox: Option<Lightbox>,
     /// Text of fields that belong to no other part, by field id.
     pub(crate) fields: HashMap<String, String>,
-    history: Vec<Location>,
-    position: usize,
+    history: NavHistory,
+    nav_dedup: NavDedup,
+    #[serde(skip)]
+    reporter: ErrorReporter,
+    seen_alerts: BTreeSet<String>,
     /// When to say that threads were resumed, once they have all had time to report.
     resume_notice_at: Option<i64>,
-}
-
-impl ShellState {
-    pub fn can_go_back(&self) -> bool {
-        self.position > 0
-    }
-
-    pub fn can_go_forward(&self) -> bool {
-        self.position + 1 < self.history.len()
-    }
 }
 
 impl AppState {
@@ -85,18 +79,8 @@ impl AppState {
             ShellAction::OpenSearch => self.features.shell.search = Some(String::new()),
             ShellAction::CloseSearch => self.features.shell.search = None,
             ShellAction::SearchInput(text) => self.features.shell.search = Some(text),
-            ShellAction::NavigateBack => {
-                if self.features.shell.can_go_back() {
-                    self.features.shell.position -= 1;
-                    self.go_to_history_position();
-                }
-            }
-            ShellAction::NavigateForward => {
-                if self.features.shell.can_go_forward() {
-                    self.features.shell.position += 1;
-                    self.go_to_history_position();
-                }
-            }
+            ShellAction::NavigateBack => return self.navigate(NavDirection::Back),
+            ShellAction::NavigateForward => return self.navigate(NavDirection::Forward),
             ShellAction::OpenProjectEditor(id) => self.features.shell.project_editor = Some(id),
             ShellAction::CloseProjectEditor => self.features.shell.project_editor = None,
             ShellAction::OpenLightbox { images, index } => {
@@ -148,6 +132,17 @@ impl AppState {
         action: Option<ToastAction>,
     ) {
         let message = message.into();
+        let (mut auto_fix, mut action) = (auto_fix, action);
+        if variant == ToastVariant::Error && needs_setup(&message) {
+            auto_fix = false;
+            action = Some(ToastAction {
+                label: "Open setup".into(),
+                action: Box::new(UiAction::OpenSetup(SetupStep::default())),
+            });
+        }
+        if variant == ToastVariant::Error && auto_fix {
+            self.report_toast(&message);
+        }
         let shell = &mut self.features.shell;
         shell.toasts.retain(|toast| toast.message != message);
         shell.last_toast_id += 1;
@@ -183,6 +178,27 @@ impl AppState {
             action: Box::new(UiAction::Native(NativeAction::RevealInFinder(path))),
         };
         self.push_toast(message, ToastVariant::Success, false, Some(reveal));
+    }
+
+    pub fn toast_holds(&self, under: [Option<&str>; 2]) -> Vec<UiAction> {
+        let is_on = |toast: &Toast| {
+            let id = toast_test_id(toast.id);
+            under.iter().flatten().any(|element| {
+                element
+                    .strip_prefix(id.as_str())
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))
+            })
+        };
+        self.features
+            .shell
+            .toasts
+            .iter()
+            .filter_map(|toast| match (is_on(toast), toast.held) {
+                (true, false) => Some(ShellAction::HoldToast(toast.id).into()),
+                (false, true) => Some(ShellAction::ReleaseToast(toast.id).into()),
+                _ => None,
+            })
+            .collect()
     }
 
     fn remove_toast(&mut self, id: u64) {
@@ -248,57 +264,4 @@ impl AppState {
         true
     }
 
-    // --- Back and forward ---
-
-    fn location(&self) -> Location {
-        Location {
-            canvas_mode: self.canvas_mode,
-            task_id: self.selected_task_id.clone(),
-            inspector: self
-                .inspector_task_id
-                .clone()
-                .map(|task_id| (task_id, self.inspector_tab)),
-            artifact_id: self.features.artifacts.open.clone(),
-        }
-    }
-
-    pub(crate) fn record_location(&mut self) {
-        let here = self.location();
-        let shell = &mut self.features.shell;
-        if shell.history.get(shell.position) == Some(&here) {
-            return;
-        }
-        shell.history.truncate(shell.position + 1);
-        shell.history.push(here);
-        if shell.history.len() > MAX_HISTORY {
-            shell.history.remove(0);
-        }
-        shell.position = shell.history.len() - 1;
-    }
-
-    fn go_to_history_position(&mut self) {
-        let shell = &self.features.shell;
-        let Some(location) = shell.history.get(shell.position).cloned() else {
-            return;
-        };
-        self.canvas_mode = location.canvas_mode;
-        if let Some(task_id) = location.task_id.filter(|id| self.task_by_id(id).is_some()) {
-            let cards = self.deck_cards();
-            if let Some(index) = cards.iter().position(|card| card.task_id == task_id) {
-                self.selected_deck_index = index;
-            }
-            self.selected_task_id = Some(task_id);
-        }
-        match location.inspector {
-            Some((task_id, tab)) if self.task_by_id(&task_id).is_some() => {
-                self.inspector_task_id = Some(task_id);
-                self.inspector_tab = tab;
-            }
-            _ => self.inspector_task_id = None,
-        }
-        self.features.artifacts.open = location.artifact_id;
-        let here = self.location();
-        let shell = &mut self.features.shell;
-        shell.history[shell.position] = here;
-    }
 }

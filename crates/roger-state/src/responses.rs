@@ -63,6 +63,7 @@ impl AppState {
     }
 
     fn apply_task_reply(&mut self, command: &TaskCommand, reply: TaskReply) {
+        self.dock_task_replied(command, &reply);
         match reply {
             TaskReply::Snapshot(snapshot) => self.apply_snapshot(*snapshot),
             TaskReply::RepoActivity(activity) => {
@@ -372,8 +373,8 @@ impl AppState {
             }
             ChatReply::Approvals(approvals) => self.sync_all_approvals(*approvals),
             ChatReply::RespondApproval(_) => {
-                if let ChatCommand::RespondApproval { id, .. } = command {
-                    self.remove_approval(id);
+                if let ChatCommand::RespondApproval { id, body } = command {
+                    self.approval_answered(id, &body.decision);
                 }
             }
             ChatReply::ListStandalone(reply) => {
@@ -562,9 +563,7 @@ impl AppState {
                 settings.update_outcomes = reply.outcomes;
                 settings.agent_updates = Some(reply.status);
             }
-            SettingsReply::ReportError(report) => {
-                tracing::info!(outcome = %report.outcome, "reported an error to the backend");
-            }
+            SettingsReply::ReportError(report) => self.error_report_answered(&report),
         }
     }
 
@@ -749,6 +748,10 @@ impl AppState {
     pub(crate) fn failure_handled(&mut self, command: &ApiCommand, error: &ApiError) -> bool {
         self.settle_slack_delivery(&command.key(), Some(&error.message));
         match command {
+            ApiCommand::Settings(SettingsCommand::ReportError { .. }) => {
+                self.error_report_failed(error);
+                true
+            }
             ApiCommand::Chat(ChatCommand::RespondPermission { id, .. }) => {
                 let Some(request) = self.features.cards.rule_answers.remove(id) else {
                     return false;

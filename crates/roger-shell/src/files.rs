@@ -93,8 +93,6 @@ pub struct BackendFile {
 }
 
 impl BackendFile {
-    /// Accepts chat files, thread images, artifact files and attachments of this backend, and
-    /// nothing else.
     pub fn resolve(raw: &str, backend: &Url) -> Result<Self> {
         Self::parse(raw.trim(), backend)
             .with_context(|| format!("{raw:?} is not a file the backend serves"))

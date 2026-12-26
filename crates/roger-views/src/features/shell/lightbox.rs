@@ -8,7 +8,7 @@ use roger_kit::{button, label, spacer, ButtonVariant};
 use roger_layout::{Align, Element, Justify, LayerSpec, LayoutStyle, Placement};
 use roger_state::features::shell::{Lightbox, LIGHTBOX_IMAGE, LIGHTBOX_ZOOM_STEP};
 
-/// Built here, not with `modal`, because the picture takes the whole window.
+// why: not `modal`, because the picture takes the whole window.
 pub fn lightbox(ctx: &RenderCtx<'_>) -> Option<Element> {
     let lightbox = ctx.state.features.shell.lightbox.as_ref()?;
     let close = UiAction::from(ShellAction::CloseLightbox);

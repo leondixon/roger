@@ -1,5 +1,3 @@
-//! Shell screens driven through the real views. Set `ROGER_SHOTS` to a folder to keep screenshots.
-
 use roger_core::{
     FrameOutput, ResolvedTokens, ShellAction, Size, TextMeasurer, ThemeMode, UiAction, ViewMode,
 };
@@ -36,8 +34,8 @@ fn render(
 
 fn harness(state: AppState) -> Harness {
     let renderer = FnViewRenderer(render as Render);
-    let mut harness = TestHarness::new(state, TokenStore::embedded(), renderer)
-        .expect("an offscreen renderer");
+    let mut harness =
+        TestHarness::new(state, TokenStore::embedded(), renderer).expect("an offscreen renderer");
     harness.set_viewport(Size::new(1280.0, 820.0));
     harness
 }
@@ -87,7 +85,10 @@ fn picture(name: &str, width: u32, height: u32) -> Attachment {
 #[test]
 fn the_lightbox_zooms_steps_through_the_gallery_and_closes() {
     let mut harness = harness(live());
-    let images = vec![picture("wide.svg", 2048, 1024), picture("small.svg", 300, 200)];
+    let images = vec![
+        picture("wide.svg", 2048, 1024),
+        picture("small.svg", 300, 200),
+    ];
     dispatch(&mut harness, ShellAction::OpenLightbox { images, index: 0 });
     run(
         &mut harness,
@@ -135,4 +136,55 @@ fn an_image_that_cannot_load_says_so_and_escape_closes() {
     shoot(&mut harness, "lightbox-failed");
     run(&mut harness, r#"[{"op":"press_key","key":"escape"}]"#);
     assert!(harness.state().features.shell.lightbox.is_none());
+}
+
+#[test]
+fn toasts_stack_by_kind_pause_under_the_pointer_and_dismiss() {
+    let mut harness = harness(live());
+    let state = harness.state_mut();
+    state.set_success_toast("Saved the plan");
+    state.set_error_toast_no_autofix(
+        "The merge failed because the branch moved on while Roger was working",
+    );
+    state.set_warning_toast("Slack is not connected");
+    let ids: Vec<u64> = state.features.shell.toasts.iter().map(|t| t.id).collect();
+    let (notice, error) = (ids[0], ids[1]);
+    run(
+        &mut harness,
+        &format!(
+            r#"[
+                {{"op":"assert_node","test_id":"toast-notices","label_contains":"Notifications"}},
+                {{"op":"assert_node","test_id":"toast-errors","label_contains":"Error notifications"}},
+                {{"op":"assert_node","test_id":"toast-{error}","label_contains":"Error"}},
+                {{"op":"hover","test_id":"toast-{notice}-message"}}
+            ]"#
+        ),
+    );
+    let held = |harness: &Harness| {
+        harness
+            .state()
+            .features
+            .shell
+            .toasts
+            .iter()
+            .map(|toast| toast.held)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(held(&harness), [true, false, false]);
+    shoot(&mut harness, "toasts");
+    run(
+        &mut harness,
+        &format!(r#"[{{"op":"hover","test_id":"toast-{error}-message"}}]"#),
+    );
+    assert_eq!(held(&harness), [false, true, false]);
+    run(
+        &mut harness,
+        &format!(
+            r#"[
+                {{"op":"click","test_id":"toast-{error}-dismiss"}},
+                {{"op":"assert_absent","test_id":"toast-{error}"}}
+            ]"#
+        ),
+    );
+    assert_eq!(harness.state().features.shell.toasts.len(), 2);
 }
