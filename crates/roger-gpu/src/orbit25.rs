@@ -33,6 +33,18 @@ const ROCK_ROWS: [&[&str]; 4] = [
     &[".BBB.", "BHHBB", "BBBBM", "BBMMM", ".MMM."],
 ];
 
+const SIGN_REPLY: [&str; 9] = [
+    ".BBBBBBBBB.",
+    "BBBBBBBBBBB",
+    "BBVBBVBBVBB",
+    "BBVBBVBBVBB",
+    "BBBBBBBBBBB",
+    ".BBBBBBBBB.",
+    "..BBB......",
+    "..BB.......",
+    "..B........",
+];
+
 const SIGN_DECISION: [&str; 10] = [
     ".BBBBBB.",
     "BBBBBBBB",
@@ -937,6 +949,9 @@ fn emit_orbit25_inner(
                 let ox = (cx - size * 0.5).round();
                 let oy = (cy - size * 0.5).round();
                 sprites::emit_roger_grid(out, clip, ox, oy, size, eyes_closed, true, card_dim);
+                if scene_params.has_reply {
+                    emit_reply_sign(out, clip, cx + 36.0 * unit, cy - 40.0 * unit, 2.5 * unit);
+                }
             }
             DepthItem::Bot {
                 x,
@@ -1693,6 +1708,17 @@ fn emit_rock(
             _ => None,
         },
     );
+}
+
+fn emit_reply_sign(out: &mut Vec<QuadInstance>, clip: [f32; 4], x: f32, y: f32, pixel: f32) {
+    let pixel = pixel.max(1.0);
+    let ox = (x - SIGN_REPLY[0].len() as f32 * pixel * 0.5).round();
+    let oy = (y - SIGN_REPLY.len() as f32 * pixel * 0.5).round();
+    emit_char_rows(out, clip, ox, oy, pixel, &SIGN_REPLY, |ch| match ch {
+        b'B' => Some(rgb8(0xea, 0xd2, 0x92)),
+        b'V' => Some(ROGER_VISOR),
+        _ => None,
+    });
 }
 
 #[allow(clippy::too_many_arguments)]

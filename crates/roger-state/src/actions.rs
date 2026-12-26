@@ -1,3 +1,4 @@
+use crate::features::canvas::ORBIT_DRAG;
 use crate::features::shell::{ToastAction, LIGHTBOX_IMAGE};
 use crate::logic::plan::plan_card::PlanAction;
 use crate::side_chat::next_standalone_chat_after_discard;
@@ -971,6 +972,10 @@ impl AppState {
             }
             UiAction::Drag(event) if event.id == LIGHTBOX_IMAGE => {
                 self.features.shell.lightbox.as_mut()?.drag(&event);
+                None
+            }
+            UiAction::Drag(event) if event.id.starts_with(ORBIT_DRAG) => {
+                self.turn_orbit(&event);
                 None
             }
             // why: the toolkit runs these itself, and nothing else here moves things by dragging.

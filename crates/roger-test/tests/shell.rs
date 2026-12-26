@@ -1,10 +1,11 @@
 use roger_core::{
-    ComposerAction, FrameOutput, ResolvedTokens, ShellAction, Size, TextMeasurer, ThemeMode,
-    UiAction, ViewMode,
+    ComposerAction, FrameOutput, InputEvent, PointerButton, ResolvedTokens, ShellAction, Size,
+    TextMeasurer, ThemeMode, UiAction, ViewMode,
 };
 use roger_kit::Interaction;
-use roger_protocol::Attachment;
+use roger_protocol::{Attachment, OrchTask, OrchTaskStatus};
 use roger_state::features::shell::KeyContext;
+use roger_state::logic::threads::thread_context::ReplyCard;
 use roger_state::AppState;
 use roger_test::{FnViewRenderer, TestHarness};
 use roger_tokens::TokenStore;
@@ -50,6 +51,10 @@ fn live() -> AppState {
 
 fn dispatch(harness: &mut Harness, action: impl Into<UiAction>) {
     harness.state_mut().apply_action(action.into());
+}
+
+fn frame(harness: &mut Harness) {
+    harness.render_frame().expect("a frame");
 }
 
 fn run(harness: &mut Harness, steps: &str) {
@@ -349,4 +354,108 @@ fn plain_hides_the_orbit_on_the_view_it_is_on_and_brings_it_back() {
         ]"#,
     );
     assert!(!harness.state().prefs.plain_view);
+}
+
+fn running_thread() -> OrchTask {
+    OrchTask {
+        id: "otask_1".into(),
+        title: "Price the basket".into(),
+        status: OrchTaskStatus::Running,
+        ..OrchTask::default()
+    }
+}
+
+#[test]
+fn dragging_a_robot_turns_the_orbit_and_opens_nothing() {
+    let mut state = live();
+    state.tasks = vec![running_thread()];
+    let mut harness = harness(state);
+    run(
+        &mut harness,
+        r#"[{"op":"drag","from":"orbit-bot-otask_1","to":"orbit-plain-btn"}]"#,
+    );
+    let state = harness.state();
+    assert!(state.features.canvas.orbit_turn.abs() > 0.1);
+    assert_eq!(state.inspector_task_id, None);
+    assert_eq!(state.selected_task_id, None);
+    assert!(!state.prefs.plain_view);
+
+    let turned = state.features.canvas.orbit_turn;
+    run(
+        &mut harness,
+        r#"[{"op":"drag","from":"orbit-ambient","to":"orbit-plain-btn"}]"#,
+    );
+    assert!((harness.state().features.canvas.orbit_turn - turned).abs() > 0.1);
+}
+
+#[test]
+fn shift_clicking_a_robot_attaches_its_thread_instead_of_opening_it() {
+    let mut state = live();
+    state.tasks = vec![running_thread()];
+    let mut harness = harness(state);
+    let drawn = harness.render_frame().expect("a frame");
+    let bot = drawn
+        .ui_tree
+        .find_by_test_id("orbit-bot-otask_1")
+        .expect("the robot");
+    let at = roger_core::Point::new(
+        bot.bounds.x + bot.bounds.width / 2.0,
+        bot.bounds.y + bot.bounds.height / 2.0,
+    );
+    let modifiers = roger_core::Modifiers {
+        shift: true,
+        ..Default::default()
+    };
+    let button = PointerButton::Primary;
+    for event in [
+        InputEvent::PointerMove(at),
+        InputEvent::PointerDown {
+            point: at,
+            button,
+            modifiers,
+        },
+        InputEvent::PointerUp { point: at, button },
+    ] {
+        harness.send(event).expect("input");
+    }
+    harness.render_frame().expect("a frame");
+    frame(&mut harness);
+    let state = harness.state();
+    let launcher = roger_state::features::composer::LAUNCHER_DRAFT;
+    assert_eq!(
+        state.features.composer.extras[launcher].context[0].ref_id,
+        "otask_1"
+    );
+    assert_eq!(state.inspector_task_id, None);
+}
+
+#[test]
+fn a_waiting_reply_is_opened_by_clicking_roger() {
+    let mut state = live();
+    state.features.cards.reply_cards = vec![ReplyCard {
+        id: "reply_1".into(),
+        ..ReplyCard::default()
+    }];
+    let mut harness = harness(state);
+    run(
+        &mut harness,
+        r#"[
+            {"op":"assert_node","test_id":"orbit-roger","label_contains":"Roger replied"},
+            {"op":"click","test_id":"orbit-roger"}
+        ]"#,
+    );
+    frame(&mut harness);
+    let state = harness.state();
+    assert_eq!(state.canvas_mode, roger_core::CanvasMode::Cards);
+    assert_eq!(
+        state.deck_cards()[state.selected_deck_index].id,
+        "reply:reply_1"
+    );
+    shoot(&mut harness, "orbit-reply-opened");
+
+    dispatch(
+        &mut harness,
+        UiAction::SetCanvasMode(roger_core::CanvasMode::Orbit25),
+    );
+    shoot(&mut harness, "orbit-reply");
 }

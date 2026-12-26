@@ -63,6 +63,10 @@ pub struct OrbitSceneParams {
     pub planet_count: usize,
     #[serde(default)]
     pub is_still: bool,
+    #[serde(default)]
+    pub turn: f32,
+    #[serde(default)]
+    pub has_reply: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -245,7 +249,7 @@ pub fn compute_orbit_scene(
                 INNER_RING + (1.0 - INNER_RING) * (i as f32) / ((active_planet_count - 1) as f32)
             };
             let base_angle = FIRST_ANGLE + (i as f32) * step;
-            let angle = base_angle + time_sec * drift_rate;
+            let angle = base_angle + time_sec * drift_rate + params.turn;
             let (sin_a, cos_a) = angle.sin_cos();
             let across = cos_a * ring;
             let near = sin_a * ring;

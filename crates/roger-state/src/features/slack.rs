@@ -231,6 +231,7 @@ impl AppState {
 
     pub fn set_slack_room(&mut self, window_width: f32, window_height: f32) {
         self.features.slack.beside = slack_fits_beside(window_width, window_height);
+        self.features.canvas.window_height = window_height;
     }
 
     fn announce_slack_reply(&mut self, id: &str, messages: &[SlackThreadMessage]) {
