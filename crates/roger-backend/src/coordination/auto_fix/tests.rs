@@ -51,6 +51,22 @@ fn signature_ignores_what_differs_between_occurrences() {
 }
 
 #[test]
+fn app_panics_are_told_apart_by_where_they_happened() {
+    let panic = |file: &str| {
+        parse(json!({
+            "source": "app_panic",
+            "message": "App panicked: boom",
+            "stack": format!("crates/roger-app/src/{file}.rs:10:5\n   1: f"),
+            "backend_log": [],
+            "backend_stale": false,
+        }))
+        .signature()
+    };
+    assert_eq!(panic("gui"), panic("gui"));
+    assert_ne!(panic("gui"), panic("main"));
+}
+
+#[test]
 fn signature_separates_different_errors() {
     let base = js_report("Cannot read title", "load (http://h/src/lib/api.ts:1:1)");
     for other in [

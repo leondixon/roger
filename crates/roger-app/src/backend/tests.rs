@@ -1,6 +1,6 @@
 use super::*;
 use roger_core::DevBackendState;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
@@ -24,9 +24,22 @@ impl Scratch {
     /// Runs `fake_backend_process` below in a process of its own.
     fn fake_backend(&self) -> PathBuf {
         self.script(&format!(
-            "FAKE_BACKEND=1 exec '{}' --exact backend::tests::fake_backend_process --nocapture",
+            "FAKE_REPORTS='{}' exec '{}' --exact backend::tests::fake_backend_process --nocapture",
+            self.reports_path().display(),
             std::env::current_exe().unwrap().display()
         ))
+    }
+
+    fn reports_path(&self) -> PathBuf {
+        self.0.join("reports")
+    }
+
+    fn reports(&self) -> Vec<serde_json::Value> {
+        std::fs::read_to_string(self.reports_path())
+            .unwrap_or_default()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
     }
 
     fn pids_path(&self) -> PathBuf {
@@ -51,9 +64,9 @@ impl Drop for Scratch {
 /// Answers like the real backend. A plain pass unless `Scratch::fake_backend` started it.
 #[test]
 fn fake_backend_process() {
-    if std::env::var_os("FAKE_BACKEND").is_none() {
+    let Some(reports) = std::env::var_os("FAKE_REPORTS") else {
         return;
-    }
+    };
     assert_eq!(std::env::var("ROGER_EXIT_WITH_LAUNCHER").unwrap(), "1");
     std::thread::spawn(|| {
         let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
@@ -63,13 +76,16 @@ fn fake_backend_process() {
     serve(
         TcpListener::bind((Ipv4Addr::LOCALHOST, port)).unwrap(),
         &std::env::var("ROGER_AUTH_TOKEN").unwrap(),
+        Some(Path::new(&reports)),
     );
 }
 
-fn serve(listener: TcpListener, token: &str) {
+fn serve(listener: TcpListener, token: &str, reports: Option<&Path>) {
     for stream in listener.incoming() {
         let mut stream = stream.unwrap();
-        let lines: Vec<String> = BufReader::new(stream.try_clone().unwrap())
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let lines: Vec<String> = reader
+            .by_ref()
             .lines()
             .map_while(Result::ok)
             .take_while(|line| !line.is_empty())
@@ -77,7 +93,27 @@ fn serve(listener: TcpListener, token: &str) {
         let Some(request) = lines.first() else {
             continue;
         };
+        if request.starts_with("GET /panic") {
+            println!("about to fail with token={token}");
+            panic!("the fake backend was told to");
+        }
         let authorized = lines.iter().any(|l| l.ends_with(&format!("Bearer {token}")));
+        if let (true, Some(reports)) = (request.contains("/api/dev/error-reports"), reports) {
+            assert!(authorized);
+            let length = lines
+                .iter()
+                .find_map(|l| l.to_lowercase().strip_prefix("content-length: ")?.parse().ok())
+                .unwrap();
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).unwrap();
+            body.push(b'\n');
+            let mut file = std::fs::File::options()
+                .create(true)
+                .append(true)
+                .open(reports)
+                .unwrap();
+            file.write_all(&body).unwrap();
+        }
         let (status, body) = if request.contains(" /api/health ") || authorized {
             ("200 OK", r#"{"paused_orchestrator_tasks":["a","b"]}"#)
         } else {
@@ -155,7 +191,7 @@ fn reuses_a_running_backend_and_leaves_it_running() {
     let scratch = Scratch::new("reuse");
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let port = listener.local_addr().unwrap().port();
-    std::thread::spawn(move || serve(listener, "theirs"));
+    std::thread::spawn(move || serve(listener, "theirs", None));
 
     let with_token = |token: Option<&str>| {
         BackendHandle::start(BackendOptions {
@@ -208,6 +244,49 @@ fn a_failed_dev_build_keeps_the_backend_and_reports_the_error() {
     assert!(state.status_toast.unwrap().contains("Cargo.toml"));
     assert_eq!(scratch.pids().len(), 1);
     assert!(listening(port));
+}
+
+#[test]
+fn dev_mode_reports_backend_crashes_and_app_panics_once_the_backend_is_back() {
+    let scratch = Scratch::new("reports");
+    let port = free_port();
+    let backend = BackendHandle::start(BackendOptions {
+        dev_root: Some(scratch.0.clone()),
+        ..options(port, &scratch.fake_backend())
+    })
+    .unwrap();
+    let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+    stream.write_all(b"GET /panic HTTP/1.1\r\n\r\n").unwrap();
+    wait_until("the crash", || !listening(port));
+    let _ = std::thread::spawn(|| panic!("the app was told to")).join();
+    assert!(scratch.reports().is_empty());
+    wait_until("both reports", || scratch.reports().len() == 2);
+
+    let reports = scratch.reports();
+    let report = |source: &str| reports.iter().find(|r| r["source"] == source).unwrap();
+    let crash = report("backend_crash");
+    let message = crash["message"].as_str().unwrap();
+    assert!(message.starts_with("Backend exited unexpectedly (exit status: 101): panicked at "));
+    assert!(message.ends_with("the fake backend was told to"), "{message}");
+    assert!(crash["stack"].as_str().unwrap().contains("src/backend/tests.rs:"));
+    assert!(!crash.to_string().contains(backend.token()));
+    assert!(crash["backend_log"].to_string().contains("token=[redacted]"));
+
+    let panic = report("app_panic");
+    assert!(panic["message"].as_str().unwrap().ends_with("the app was told to"));
+    assert!(panic["stack"].as_str().unwrap().contains("src/backend/tests.rs:"));
+    assert!(panic["backend_log"].to_string().contains("the fake backend was told to"));
+}
+
+#[test]
+fn outside_dev_mode_nothing_is_reported() {
+    let scratch = Scratch::new("no_reports");
+    let port = free_port();
+    let _backend = BackendHandle::start(options(port, &scratch.fake_backend())).unwrap();
+    kill(&scratch.pids()[0]);
+    wait_until("a restart", || scratch.pids().len() == 2 && listening(port));
+    std::thread::sleep(RESTART_DELAY);
+    assert!(scratch.reports().is_empty());
 }
 
 #[test]
@@ -283,6 +362,8 @@ fn manual_real_backend_survives_a_kill_and_a_dev_reload() {
     assert_eq!(state.status_toast.as_deref(), Some("Backend reloaded"));
     assert_eq!(scratch.pids().len(), 3);
     bootstrap().unwrap();
+    let _ = std::thread::spawn(|| panic!("reported to the real backend")).join();
+    std::thread::sleep(RESTART_DELAY);
     drop(backend);
     assert!(!listening(port));
 }
