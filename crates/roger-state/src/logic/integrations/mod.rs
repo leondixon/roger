@@ -4,6 +4,7 @@ pub mod dates;
 pub mod engine_setup;
 pub mod escape_stack;
 pub mod legacy_names;
+pub mod mcp_setup;
 pub mod model_presets;
 pub mod models;
 pub mod permission_modes;
