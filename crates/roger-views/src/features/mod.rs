@@ -1,3 +1,4 @@
+pub mod cards;
 pub mod composer;
 pub mod diff;
 pub mod guide;

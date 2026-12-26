@@ -17,7 +17,7 @@ The orbit shows your whole workload on one screen. Every planet is a repo and ev
 
 - **One card for each thing that needs you.** Click a robot or a thread to read the plan, answer the question, allow the command or review the work.
 - **A branch for each change.** Agents work in their own worktrees. Read the diff, then merge from the card. None of Roger's agent tools merges.
-- **Linear and Slack.** See your issues and conversations beside the orbit. Agents read and write them through Roger, and a write waits for your approval. The app has no approval card yet, so a write waits until the thread is stopped.
+- **Linear and Slack.** See your issues and conversations beside the orbit. Agents read and write them through Roger, and a write waits for your approval.
 - **Quick entry.** <kbd>⌘</kbd> <kbd>⇧</kbd> <kbd>Space</kbd> opens a prompt from any app.
 - **Credentials stay with Roger.** Linear, Slack and Anthropic keys are removed from the environment agents run in.
 
