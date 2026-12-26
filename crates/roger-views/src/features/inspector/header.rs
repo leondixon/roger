@@ -84,7 +84,8 @@ fn identity(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
             .gap(6.0)
             .align(Align::Center)
             .shrink(1.0)
-            .min_w(0.0),
+            .min_w(0.0)
+            .clip(),
     );
 
     let switchable = state.tasks.len() > 1;
@@ -114,6 +115,7 @@ fn identity(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
     };
     name.style.flex_shrink = 1.0;
     name.style.min_width = Dim::Px(0.0);
+    name.style = name.style.clip();
     row = row.child(name);
 
     if is_auto_fix_task(task) {

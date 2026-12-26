@@ -450,3 +450,22 @@ fn queued_follow_ups_are_edited_removed_and_sent_from_the_tray() {
     );
     shoot(&mut harness, "inspector-queued");
 }
+
+#[test]
+fn a_document_keeps_its_side_chat_button_on_screen_in_a_narrow_window() {
+    let mut state = seeded();
+    state.artifacts[0].path = Some("docs/plans/2026-12-26-weather-lookup-cache-design.md".into());
+    let mut harness = harness(state);
+    open(&mut harness, InspectorTab::Artifacts);
+    for width in [1280.0, 960.0] {
+        harness.set_viewport(Size::new(width, 700.0));
+        harness.state_mut().features.artifacts.open = Some("plan".into());
+        let frame = harness.render_frame().expect("a frame");
+        for id in ["artifact-side-chat", "inspector-close"] {
+            let node = frame.ui_tree.find_by_test_id(id).expect(id);
+            let right = node.bounds.x + node.bounds.width;
+            assert!(right <= width, "{id} ends at {right} of {width}");
+        }
+        shoot(&mut harness, &format!("artifact-header-{width}"));
+    }
+}
