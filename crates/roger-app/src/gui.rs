@@ -27,7 +27,7 @@ use roger_shell::{
 };
 use roger_state::clock::now_ms;
 use roger_state::{
-    AppState, BackendClient, BackendEffect, ConnectionStatus, LinkEvent, WakeCallback,
+    AppState, BackendClient, BackendEffect, LinkEvent, WakeCallback,
 };
 use roger_text::FontEngine;
 use roger_tokens::TokenStore;
@@ -163,11 +163,13 @@ impl RogerAppHandler {
         let link = live_client.clone().and_then(|client| {
             BackendLink::open(client, Arc::clone(&wake))
                 .inspect_err(|error| {
-                    state.connection = ConnectionStatus::Offline(error.to_string());
-                    state.set_error_toast_no_autofix(format!("Couldn't connect to Roger: {error}"));
+                    state.load_failed(&error.to_string());
                 })
                 .ok()
         });
+        if link.is_some() {
+            state.begin_load();
+        }
 
         if let Some(backend) = &opts.backend {
             backend.wake_with(Arc::clone(&wake));

@@ -12,6 +12,7 @@ impl AppState {
             failures.iter().all(|failure| failure.key != key)
         };
         self.report_missing(&failures);
+        self.note_loaded();
         if loaded(ProjectCommand::List {}.into()) {
             self.projects = bundle.projects;
         }
