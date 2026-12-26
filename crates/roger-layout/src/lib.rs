@@ -5,6 +5,7 @@ pub mod interact;
 pub use floating::{Placement, Side};
 pub use interact::{EditorSpec, Effects, Interact, LayerSpec, ScrollSpec};
 
+use std::collections::HashMap;
 use roger_core::{
     occluders_after, Anchor, Border, Color, CornerRadii, CursorKind, Edges, EscapeStop, FocusGroup,
     FocusStop, FrameInteraction, FrameOutput, GestureRegion, HitRegion, IconKind, LayerKind,
@@ -942,6 +943,7 @@ struct EmitContext<'a> {
     ui_nodes: Vec<SemanticNode>,
     hit_regions: Vec<HitRegion>,
     web_surfaces: Vec<(usize, WebSurface)>,
+    hovers: HashMap<String, u32>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1328,14 +1330,14 @@ fn emit_span_actions(
     ctx: &mut EmitContext<'_>,
     child_ids: &mut Vec<NodeId>,
 ) {
-    if text.spans.iter().all(|s| s.action.is_none()) {
+    if text.spans.iter().all(|s| s.action.is_none() && s.hover.is_none()) {
         return;
     }
     let layout = ctx.measurer.layout_rich(text, Some(bounds.width));
     for (idx, span) in text.spans.iter().enumerate() {
-        let Some(action) = &span.action else {
+        if span.action.is_none() && span.hover.is_none() {
             continue;
-        };
+        }
         let rects: Vec<Rect> = layout
             .boxes
             .iter()
@@ -1354,9 +1356,14 @@ fn emit_span_actions(
         };
         let node_id = NodeId(ctx.next_id);
         ctx.next_id += 1;
+        let test_id = span.hover.as_ref().map(|hover| {
+            let seen = ctx.hovers.entry(hover.clone()).or_default();
+            *seen += 1;
+            format!("{hover}#{seen}")
+        });
         ctx.ui_nodes.push(SemanticNode {
             id: node_id,
-            test_id: None,
+            test_id: test_id.clone(),
             role: Role::Button,
             label: span.text.clone(),
             value: span.href.clone(),
@@ -1373,11 +1380,15 @@ fn emit_span_actions(
             if visible.width > 0.0 && visible.height > 0.0 {
                 ctx.hit_regions.push(HitRegion {
                     node_id,
-                    test_id: None,
+                    test_id: test_id.clone(),
                     bounds: visible,
-                    action: Some(action.clone()),
-                    focusable: true,
-                    cursor: CursorKind::Pointer,
+                    action: span.action.clone(),
+                    focusable: span.action.is_some(),
+                    cursor: if span.action.is_some() {
+                        CursorKind::Pointer
+                    } else {
+                        CursorKind::Default
+                    },
                 });
             }
         }
@@ -1705,6 +1716,7 @@ pub fn compute_frame(root: &Element, viewport: Size, measurer: &dyn TextMeasurer
         ui_nodes: Vec::new(),
         hit_regions: Vec::new(),
         web_surfaces: Vec::new(),
+        hovers: HashMap::new(),
     };
 
     let root_id = walk_and_emit(&tree, root, &root_node, 0.0, 0.0, None, Transform::IDENTITY, &mut ctx);

@@ -13,6 +13,7 @@ use roger_core::{MdEvent, CardsAction, HoldAction,
     FontWeight, IconKind, InspectorAction, InspectorTab, ReviewAction, Role, SpanChip, TextAlign,
     TextSpan, TextStyle, UiAction, UiCommand,
 };
+use roger_kit::rich::reference_hover;
 use roger_kit::{
     autonomy_toggle, badge, button, hstack, label, menu, paragraph, rich::MarkdownView,
     scroll_area, spacer, ButtonVariant, MenuItem, Tone,
@@ -545,6 +546,7 @@ impl Card<'_, '_> {
                     reference.and_then(|reference| Some((reference, marks(reference, text)?)));
                 if let Some((reference, mark)) = mark {
                     span.text = mark.text;
+                    span.hover = Some(reference_hover(reference));
                     span.color = tokens.text_primary;
                     span.chip = Some(SpanChip {
                         fill: mark.tone.with_alpha(0.14),

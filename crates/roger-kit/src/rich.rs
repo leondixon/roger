@@ -27,6 +27,17 @@ pub struct StatusMark {
 
 pub type StatusMarks<'a> = &'a dyn Fn(&str, &str) -> Option<StatusMark>;
 
+const REFERENCE_HOVER: &str = "inline-ref:";
+
+pub fn reference_hover(reference: &str) -> String {
+    format!("{REFERENCE_HOVER}{reference}")
+}
+
+pub fn hovered_reference(test_id: &str) -> Option<&str> {
+    let (reference, _) = test_id.strip_prefix(REFERENCE_HOVER)?.rsplit_once('#')?;
+    Some(reference)
+}
+
 pub struct MarkdownView<'a> {
     /// why: block keys derive from it, so it must be unique within the window.
     pub key: &'a str,
@@ -552,6 +563,9 @@ impl Builder<'_, '_> {
                         _ => None,
                     };
                     if let Some(mark) = mark {
+                        if let LinkTarget::Status(reference) = target {
+                            span.hover = Some(reference_hover(reference));
+                        }
                         span.text = mark.text;
                         span.size = style.size * 0.94;
                         span.weight = FontWeight::Medium;

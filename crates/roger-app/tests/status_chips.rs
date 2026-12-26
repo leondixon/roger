@@ -156,3 +156,26 @@ fn a_thread_named_in_a_result_reads_as_the_same_chip_on_the_review_card() {
     shot(&mut app, "review-chip");
     assert!(tree.contains("Price the basket · "), "{tree}");
 }
+
+#[test]
+fn a_thread_chip_inside_text_previews_on_hover() {
+    let mut app = harness(planning());
+    let frame = app.render_frame().unwrap();
+    let chip = frame
+        .hit_regions
+        .iter()
+        .filter_map(|region| region.test_id.clone())
+        .find(|id| id.starts_with("inline-ref:otask_2#"))
+        .unwrap();
+    let preview = format!("{chip}-preview");
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_absent", "test_id": preview },
+            { "op": "hover", "test_id": chip },
+            { "op": "wait", "seconds": 0.5 },
+            { "op": "assert_node", "test_id": preview, "label_contains": "Price the basket" }
+        ]),
+    );
+    shot(&mut app, "inline-preview");
+}
