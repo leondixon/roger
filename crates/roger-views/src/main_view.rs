@@ -15,8 +15,9 @@ use roger_protocol::{
     ArtifactCommand, OrchDecision, OrchTask,
 };
 use crate::features::cards::{
-    build_approval_card, build_card_strip, build_permission_card, build_review_card, card_names,
-    plan_reply_pane, plan_reply_strip, unmerged_bar, CardNames, note_dock,
+    build_approval_card, build_card_strip, build_permission_card, build_reply_card,
+    build_results_card, build_review_card, card_names, has_open_reply, plan_reply_pane,
+    plan_reply_strip, unmerged_bar, CardNames, note_dock,
 };
 use roger_state::logic::threads::assignments::{assigned_issue_key, thread_ticket_id};
 use roger_state::logic::plan::plan_card::{plan_questions, PLAN_OTHER_OPTION_ID};
@@ -55,7 +56,7 @@ pub fn build_main_view(ctx: &RenderCtx<'_>) -> Element {
         .children(crate::features::shell::connection_banners(ctx))
         .child(build_workspace_frame(ctx));
 
-    if ctx.state.inspector_task_id.is_some() {
+    if ctx.state.inspector_open() {
         root = root.child(crate::features::inspector::build(ctx));
     }
 
@@ -723,7 +724,8 @@ fn build_orbit_scene_data(
             DeckCardKind::Decision => Some(OrbitSign::Decision),
             DeckCardKind::Permission | DeckCardKind::Approval => Some(OrbitSign::Permission),
             DeckCardKind::Review | DeckCardKind::Audit => Some(OrbitSign::Review),
-            DeckCardKind::Blocked => None,
+            DeckCardKind::Blocked | DeckCardKind::Reply => None,
+            DeckCardKind::Results => Some(OrbitSign::Review),
         });
         let pose = if task.status.is_active() {
             OrbitPose::Orbit
@@ -807,7 +809,7 @@ fn build_orbit_interactive_layer(
         || ctx.state.theme == ThemeMode::Light;
     let any_overlay_open = ctx.state.settings_open
         || ctx.state.setup_open
-        || ctx.state.inspector_task_id.is_some()
+        || ctx.state.inspector_open()
         || ctx.state.repos_popover_open
         || ctx.state.repo_popover_open
         || ctx.state.action_in_repo_menu_open
@@ -1300,6 +1302,8 @@ fn build_deck_card(
         .with_shadow(shadow);
 
     match card.kind {
+        DeckCardKind::Results => build_results_card(ctx, base, card, active_idx, total),
+        DeckCardKind::Reply => build_reply_card(ctx, base, card, active_idx, total),
         DeckCardKind::Plan => build_plan_card(ctx, base, card, active_idx, total),
         DeckCardKind::Decision => build_decision_card(ctx, base, card, active_idx, total),
         DeckCardKind::Permission => build_permission_card(ctx, base, card, active_idx, total),
@@ -1717,11 +1721,9 @@ fn build_plan_card(
         if let Some(strip) = plan_reply_strip(ctx, decision) {
             base = base.child(divider(tokens)).child(strip);
         }
-        let (pane, replaced) = plan_reply_pane(ctx, base, decision);
-        if replaced {
-            return pane;
+        if has_open_reply(ctx, decision) {
+            return plan_reply_pane(ctx, base, decision);
         }
-        base = pane;
     }
 
     let base = base
@@ -3746,6 +3748,8 @@ pub(crate) fn card_dot_color(kind: DeckCardKind, tokens: &ResolvedTokens) -> Col
         DeckCardKind::Review => tokens.accent_text,
         DeckCardKind::Audit => tokens.accent_text,
         DeckCardKind::Blocked => tokens.text_muted,
+        DeckCardKind::Results => tokens.accent_text,
+        DeckCardKind::Reply => tokens.warning,
     }
 }
 

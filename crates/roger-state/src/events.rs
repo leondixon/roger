@@ -260,6 +260,9 @@ impl AppState {
             } => {
                 let task_id = decision.task_id.clone();
                 self.carry_plan_draft(&decision);
+                if decision.kind != "results" {
+                    self.supersede_results(&task_id, &decision.id);
+                }
                 self.receive_decision(decision);
                 for artifact in artifacts {
                     self.receive_artifact(artifact);
@@ -505,6 +508,10 @@ impl AppState {
         features.inspector.runs.remove(task_id);
         features.inspector.summaries.remove(task_id);
         features.guide.guides.remove(task_id);
+        let file = features.inspector.open_file.as_ref();
+        if file.is_some_and(|file| file.task_id.as_deref() == Some(task_id)) {
+            features.inspector.open_file = None;
+        }
         if self.inspector_task_id.as_deref() == Some(task_id) {
             self.inspector_task_id = None;
         }

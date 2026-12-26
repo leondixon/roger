@@ -317,13 +317,10 @@ fn a_new_comment_carries_the_quoted_passage() {
             heading: Some("Notes".into()),
         },
     );
-    let field = note_input_id("doc");
-    state
-        .features
-        .shell
-        .fields
-        .insert(field, "why then?".into());
-    let effect = apply(&mut state, DocumentAction::AddComment("doc".into()));
+    let fields = &mut state.features.shell.fields;
+    fields.insert(note_input_id("doc"), "a note in progress".into());
+    fields.insert(quote_input_id("doc"), "why then?".into());
+    let effect = apply(&mut state, DocumentAction::AddQuoteComment("doc".into()));
     let ApiCommand::Artifact(ArtifactCommand::CreateAnnotation { body, .. }) = command(effect)
     else {
         panic!("expected a new comment");
@@ -331,7 +328,30 @@ fn a_new_comment_carries_the_quoted_passage() {
     assert_eq!(body.body, "why then?");
     assert_eq!(body.quote.as_deref(), Some("Ship on Monday."));
     assert_eq!(body.heading.as_deref(), Some("Notes"));
-    assert_eq!(state.field_text(&note_input_id("doc")), "");
+    assert_eq!(state.field_text(&quote_input_id("doc")), "");
+    assert_eq!(
+        state.field_text(&note_input_id("doc")),
+        "a note in progress"
+    );
+}
+
+#[test]
+fn a_picked_passage_is_filed_under_the_heading_above_it() {
+    let spec = "# Plan\n\n## Launch\n\n```sh\n# not a heading\n```\n\nShip on **Monday**.\n";
+    let mut state = live("spec", None);
+    state.artifacts[0].content = Some(spec.into());
+    apply(
+        &mut state,
+        DocumentAction::QuoteSelection {
+            artifact_id: "doc".into(),
+            quote: "Ship on Monday.".into(),
+            heading: None,
+        },
+    );
+    let quote = state.features.artifacts.documents.quote.as_ref();
+    assert_eq!(quote.unwrap().heading.as_deref(), Some("Launch"));
+    apply(&mut state, DocumentAction::CancelQuote);
+    assert!(state.features.artifacts.documents.quote.is_none());
 }
 
 #[test]
@@ -617,4 +637,14 @@ fn mermaid_prose_is_read_as_a_document() {
     ));
     assert!(!is_markdown_document("grph TD\n  A-->B"));
     assert!(is_markdown_document("graphs explained\n\n## Why"));
+}
+
+#[test]
+fn a_recording_filed_as_a_link_still_has_its_file_looked_up() {
+    let mut state = live("url", Some("/srv/orchard/walkthrough.mp4"));
+    apply(&mut state, DocumentAction::Load("doc".into()));
+    let content = ApiCommand::Artifact(ArtifactCommand::Content {
+        artifact_id: "doc".into(),
+    });
+    assert!(queued(&mut state).contains(&content));
 }

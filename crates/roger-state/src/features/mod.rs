@@ -9,11 +9,13 @@ pub mod composer;
 pub mod diff;
 pub mod dock;
 pub mod documents;
+pub mod files;
 pub mod guide;
 pub mod inspector;
 pub mod linear;
 pub mod scripts;
 pub mod review;
+pub mod run_to_test;
 pub mod settings;
 pub mod setup;
 pub mod shell;
@@ -45,9 +47,11 @@ pub struct FeatureState {
     pub setup: setup::SetupState,
     pub documents: documents::DocumentsState,
     pub review: review::ReviewState,
+    pub run_to_test: run_to_test::RunToTestState,
     pub terminal: terminal::TerminalState,
     pub dock: dock::DockState,
     pub scripts: scripts::ScriptsState,
+    pub files: files::FilesState,
 }
 
 impl FeatureState {
@@ -91,8 +95,10 @@ impl AppState {
             FeatureAction::Setup(action) => self.apply_setup(action),
             FeatureAction::Documents(action) => self.apply_documents(action),
             FeatureAction::Review(action) => self.apply_review(action),
+            FeatureAction::RunToTest(action) => self.apply_run_to_test(action),
             FeatureAction::Terminal(action) => self.apply_terminal(action),
             FeatureAction::Scripts(action) => self.apply_scripts(action),
+            FeatureAction::Files(action) => self.apply_files(action),
         }
     }
 }

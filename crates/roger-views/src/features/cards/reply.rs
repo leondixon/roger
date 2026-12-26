@@ -1,0 +1,286 @@
+use super::shell::{body, footer, head, markdown, prose, row, CardButton};
+use crate::features::composer::{composer, Composer};
+use crate::main_view::RenderCtx;
+use roger_core::{
+    ArtifactsAction, CardsAction, DocumentsAction, FontWeight, IconKind, InspectorTab, MdEvent,
+    Role, UiAction,
+};
+use roger_kit::{divider, label, stick_to_end, ButtonVariant};
+use roger_layout::{Align, Element, Justify, LayoutStyle};
+use roger_state::features::cards::reply::{reply_draft_key, reply_field};
+use roger_state::features::composer::{DraftExtras, UploadState};
+use roger_state::logic::integrations::models::format_task_model_label;
+use roger_state::logic::threads::thread_context::{
+    extract_thread_preview, ReplyCard, ReplyTurnEntry, ThreadContextOptions,
+};
+use roger_state::DeckCard;
+
+fn asked(ctx: &RenderCtx<'_>, prompt: &str) -> Element {
+    let tokens = ctx.tokens;
+    Element::row(Role::Region)
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .justify(Justify::End)
+                .shrink(0.0),
+        )
+        .child(
+            Element::column(Role::Region)
+                .with_label("Your message")
+                .with_value(prompt.to_string())
+                .with_style(
+                    LayoutStyle::column()
+                        .max_w(520.0)
+                        .px(12.0)
+                        .py(8.0)
+                        .shrink(1.0),
+                )
+                .with_background(tokens.bg_surface_active)
+                .with_radius(12.0)
+                .child(prose(
+                    prompt,
+                    13.0,
+                    FontWeight::Regular,
+                    tokens.text_primary,
+                )),
+        )
+}
+
+fn answered(ctx: &RenderCtx<'_>, turn: &ReplyTurnEntry) -> Element {
+    let mut section = Element::column(Role::Region)
+        .with_style(LayoutStyle::column().w_full().gap(10.0).shrink(0.0));
+    if !turn.prompt_text.trim().is_empty() {
+        section = section.child(asked(ctx, &turn.prompt_text));
+    }
+    section = section.child(markdown(
+        ctx,
+        &format!("reply-{}", turn.id),
+        &turn.reply_content,
+        None,
+    ));
+    for artifact in turn
+        .artifact_ids
+        .iter()
+        .filter_map(|id| ctx.state.artifacts.iter().find(|a| a.id == *id))
+    {
+        let id = format!("reply-artifact-{}", artifact.id);
+        section = section.child(
+            row().child(
+                CardButton::new(
+                    &id,
+                    artifact.title.as_str(),
+                    UiAction::from(ArtifactsAction::Open(artifact.id.clone())),
+                )
+                .icon(IconKind::FileText)
+                .build(ctx),
+            ),
+        );
+    }
+    section
+}
+
+fn chips(ctx: &RenderCtx<'_>, card: &ReplyCard) -> Vec<Element> {
+    let options = ThreadContextOptions::default();
+    card.attached_threads
+        .iter()
+        .map(|item| {
+            let task = ctx.state.task_by_id(&item.ref_id);
+            let preview = extract_thread_preview(item, task, &options);
+            let id = format!("reply-thread-{}", preview.task_id);
+            CardButton::new(
+                &id,
+                preview.title.as_str(),
+                UiAction::OpenInspector {
+                    task_id: preview.task_id.clone(),
+                    tab: InspectorTab::Activity,
+                },
+            )
+            .variant(ButtonVariant::Ghost)
+            .icon(IconKind::ArrowUpRight)
+            .build(ctx)
+            .with_tooltip(format!("Inspect {}", preview.title))
+        })
+        .collect()
+}
+
+fn copy_button(ctx: &RenderCtx<'_>, card: &ReplyCard) -> Option<Element> {
+    let reply = card.turns.last()?.reply_content.trim();
+    if reply.is_empty() {
+        return None;
+    }
+    let document = format!("reply-copy-{}", card.id);
+    let copied = ctx
+        .state
+        .features
+        .documents
+        .view(&document)
+        .copied
+        .is_some();
+    Some(
+        CardButton::new(
+            "reply-copy",
+            if copied { "Copied" } else { "Copy reply" },
+            UiAction::from(DocumentsAction::Event {
+                document: document.clone(),
+                task_id: None,
+                event: MdEvent::CopyCode {
+                    block: document,
+                    code: reply.to_string(),
+                },
+            }),
+        )
+        .variant(ButtonVariant::Ghost)
+        .build(ctx),
+    )
+}
+
+pub fn build_reply_card(
+    ctx: &RenderCtx<'_>,
+    base: Element,
+    card: &DeckCard,
+    active_idx: usize,
+    total: usize,
+) -> Element {
+    let tokens = ctx.tokens;
+    let reply = card.id.strip_prefix("reply:").and_then(|id| {
+        let cards = &ctx.state.features.cards.reply_cards;
+        cards.iter().find(|reply| reply.id == id)
+    });
+    let Some(reply) = reply else {
+        return base;
+    };
+    let pending = ctx.state.pending_reply(&reply.id);
+    let field = reply_field(&reply.id);
+    let draft = reply_draft_key(&reply.id);
+    let text = ctx.state.field_text(&field);
+    let extras = ctx.state.features.composer.extras.get(&draft);
+    let uploading = extras.is_some_and(|extras| {
+        let mut files = extras.attachments.iter();
+        files.any(|file| !matches!(file.state, UploadState::Ready(_)))
+    });
+    let written =
+        !text.trim().is_empty() || extras.is_some_and(|extras| *extras != DraftExtras::default());
+    let busy = pending.is_some();
+    let opening = ctx.state.is_opening_reply_chat();
+
+    let model = reply
+        .model
+        .as_ref()
+        .or_else(|| reply.turns.last()?.model.as_ref())
+        .or_else(|| ctx.state.chat.as_ref().map(|chat| &chat.model))
+        .map(|model| format_task_model_label(model, ctx.state.features.settings.models.as_ref()))
+        .filter(|model| !model.is_empty());
+    let mut details = Vec::new();
+    if let Some(model) = model {
+        details.push(label(model, 11.0, FontWeight::Regular, tokens.text_muted));
+    }
+    details.extend(chips(ctx, reply));
+    details.extend(copy_button(ctx, reply));
+
+    let mut turns = stick_to_end(
+        body(ctx, &format!("reply-body-{}", reply.id)),
+        ctx.ui,
+        format!("{}-{busy}", reply.turns.len()),
+    );
+    for turn in &reply.turns {
+        turns = turns.child(answered(ctx, turn));
+    }
+    if let Some(pending) = pending {
+        let mut section = Element::column(Role::Region)
+            .with_test_id("reply-pending")
+            .with_style(LayoutStyle::column().w_full().gap(10.0).shrink(0.0));
+        if !pending.prompt_text.trim().is_empty() {
+            section = section.child(asked(ctx, &pending.prompt_text));
+        }
+        section = match ctx.state.streaming_reply(&reply.id) {
+            Some(live) => section.child(markdown(
+                ctx,
+                &format!("reply-live-{}", reply.id),
+                live,
+                None,
+            )),
+            None => section.child(label(
+                ctx.state.reply_status(&reply.id),
+                12.0,
+                FontWeight::Regular,
+                tokens.text_muted,
+            )),
+        };
+        turns = turns.child(section);
+    }
+
+    let send = UiAction::from(CardsAction::SendReply(reply.id.clone()));
+    let input = composer(
+        ctx,
+        &Composer {
+            field: &field,
+            draft: &draft,
+            value: text,
+            placeholder: "Reply to Roger or turn this into action…",
+            lines: 1..=8,
+            submit: send.clone(),
+            send_label: "Reply",
+            stop: None,
+            catch_all: true,
+        },
+    );
+    let actions = footer(
+        vec![label(
+            "Reply in-card or spin up a thread",
+            11.0,
+            FontWeight::Regular,
+            tokens.text_muted,
+        )],
+        vec![
+            CardButton::new(
+                "reply-to-chat",
+                "Continue in Chat",
+                UiAction::from(CardsAction::ContinueReplyInChat(reply.id.clone())),
+            )
+            .variant(ButtonVariant::Ghost)
+            .icon(IconKind::MessageSquare)
+            .enabled(!busy && !opening)
+            .build(ctx),
+            CardButton::new(
+                "reply-dismiss",
+                "Dismiss",
+                UiAction::DismissDeckCard(card.id.clone()),
+            )
+            .variant(ButtonVariant::Ghost)
+            .icon(IconKind::X)
+            .kbd("⌘2")
+            .enabled(!opening)
+            .build(ctx),
+            CardButton::new("reply-send", "Reply", send)
+                .variant(ButtonVariant::Primary)
+                .enabled(written && !busy && !opening && !uploading)
+                .build(ctx),
+        ],
+    );
+
+    base.with_label("Roger Reply")
+        .child(head(
+            ctx,
+            "Roger Reply",
+            tokens.warning,
+            details,
+            (active_idx, total),
+        ))
+        .child(divider(tokens))
+        .child(turns)
+        .child(divider(tokens))
+        .child(
+            Element::column(Role::Region)
+                .with_label("Reply to Roger")
+                .with_style(
+                    LayoutStyle::column()
+                        .w_full()
+                        .px(22.0)
+                        .py(10.0)
+                        .align(Align::Stretch)
+                        .shrink(0.0),
+                )
+                .child(input),
+        )
+        .child(actions)
+}
