@@ -9,6 +9,7 @@ mod documents;
 mod guide;
 mod inspector;
 mod linear;
+mod scripts;
 mod settings;
 mod setup;
 mod shell;
@@ -26,6 +27,7 @@ pub use documents::DocumentsAction;
 pub use guide::GuideAction;
 pub use inspector::InspectorAction;
 pub use linear::{LinearAction, LinearFacet};
+pub use scripts::ScriptsAction;
 pub use settings::SettingsAction;
 pub use setup::SetupAction;
 pub use shell::ShellAction;
@@ -54,6 +56,7 @@ pub enum FeatureAction {
     Setup(SetupAction),
     Documents(DocumentsAction),
     Terminal(TerminalAction),
+    Scripts(ScriptsAction),
 }
 
 macro_rules! feature_actions {
@@ -83,4 +86,5 @@ feature_actions! {
     Setup(SetupAction),
     Documents(DocumentsAction),
     Terminal(TerminalAction),
+    Scripts(ScriptsAction),
 }

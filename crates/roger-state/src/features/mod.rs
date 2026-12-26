@@ -12,6 +12,7 @@ pub mod documents;
 pub mod guide;
 pub mod inspector;
 pub mod linear;
+pub mod scripts;
 pub mod settings;
 pub mod setup;
 pub mod shell;
@@ -44,6 +45,7 @@ pub struct FeatureState {
     pub documents: documents::DocumentsState,
     pub terminal: terminal::TerminalState,
     pub dock: dock::DockState,
+    pub scripts: scripts::ScriptsState,
 }
 
 impl FeatureState {
@@ -86,6 +88,7 @@ impl AppState {
             FeatureAction::Setup(action) => self.apply_setup(action),
             FeatureAction::Documents(action) => self.apply_documents(action),
             FeatureAction::Terminal(action) => self.apply_terminal(action),
+            FeatureAction::Scripts(action) => self.apply_scripts(action),
         }
     }
 }

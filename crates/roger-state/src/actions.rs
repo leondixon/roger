@@ -13,6 +13,7 @@ impl AppState {
         self.store_card_inputs();
         let effect = self.apply_action_inner(action);
         self.reconcile_card_inputs();
+        self.close_offscreen_script();
         self.record_location();
         self.bump_rev();
         effect
