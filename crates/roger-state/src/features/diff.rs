@@ -227,8 +227,10 @@ impl AppState {
 
     pub(crate) fn review_key(&mut self, key: &str) -> Option<Option<BackendEffect>> {
         let task_id = self.inspector_task_id.clone()?;
-        if self.inspector_tab != InspectorTab::Diff {
-            return None;
+        match self.inspector_tab {
+            InspectorTab::Diff => {}
+            InspectorTab::ReviewGuide => return self.guide_key(key),
+            _ => return None,
         }
         let forward = match key {
             "j" => true,

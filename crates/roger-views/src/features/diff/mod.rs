@@ -333,7 +333,9 @@ fn row(
         DiffItem::File(file) => file_header(ctx, task, doc, file),
         DiffItem::Notice(file) => notice(ctx, &doc.files[file]),
         DiffItem::Line { file, hunk, line } => {
-            line_row(ctx, &doc.files[file], &doc.files[file].hunks[hunk], line, index)
+            let file = &doc.files[file];
+            let key = format!("diff-line-{index}");
+            line_row(ctx, key, file, &file.hunks[hunk], line, wrap)
         }
         DiffItem::Gap => Element::container(Role::Region)
             .with_style(LayoutStyle::default().w_full().h(10.0).shrink(0.0)),
@@ -346,12 +348,13 @@ fn row(
     element
 }
 
-fn line_row(
+pub(crate) fn line_row(
     ctx: &RenderCtx<'_>,
+    key: String,
     file: &ParsedDiffFile,
     hunk: &DiffHunk,
     line: Option<usize>,
-    index: usize,
+    wrap: bool,
 ) -> Element {
     let row = match line.and_then(|line| hunk.lines.get(line)) {
         None => {
@@ -391,8 +394,6 @@ fn line_row(
             }
         }
     };
-    let wrap = ctx.state.features.diff.wrap;
-    let key = format!("diff-line-{index}");
     let mut rows = code::diff_rows(&key, std::slice::from_ref(&row), 0..1, wrap, ctx.tokens);
     rows.pop().map_or_else(
         || Element::row(Role::Region),

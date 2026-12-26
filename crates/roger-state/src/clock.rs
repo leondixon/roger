@@ -80,6 +80,7 @@ impl AppState {
 
     fn poll(&mut self) {
         self.poll_sandboxes();
+        self.poll_guide();
         self.poll_slack();
         self.poll_linear();
         self.poll_setup();
