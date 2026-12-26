@@ -436,3 +436,45 @@ fn a_read_only_thread_gets_the_review_card_with_done_on_command_two() {
         body: None,
     }));
 }
+
+#[test]
+fn a_question_from_a_sub_thread_is_shown_under_its_parent() {
+    let mut state = live();
+    let sub = |id: &str, title: &str, ticket_number| OrchTask {
+        parent_task_id: Some("otask_logins".into()),
+        ticket_number,
+        ..thread(id, title, OrchTaskStatus::NeedsDecision)
+    };
+    state.tasks = vec![
+        thread(
+            "otask_logins",
+            "Compare login libraries",
+            OrchTaskStatus::Running,
+        ),
+        sub("otask_sessions", "A: Sessions", 8),
+        sub("otask_oauth", "B: OAuth", 9),
+    ];
+    state.decisions = ["sessions", "oauth"]
+        .into_iter()
+        .map(|task| OrchDecision {
+            id: format!("d-{task}"),
+            task_id: format!("otask_{task}"),
+            kind: "decision".into(),
+            title: format!("Which {task} store should it use?"),
+            status: "pending".into(),
+            created_at: format!("2026-12-26T09:00:00Z-{task}"),
+            ..Default::default()
+        })
+        .collect();
+    let mut app = harness(state);
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "ask-from", "label_contains": "needs you · 1 of 2" },
+            { "op": "assert_node", "test_id": "ask-from", "label_contains": "Compare login libraries" },
+            { "op": "assert_node", "test_id": "deck-tab-0", "label_contains": "ORC-7" },
+            { "op": "assert_absent", "test_id": "deck-tab-1" }
+        ]),
+    );
+    shots(&mut app, "sub-thread-ask");
+}

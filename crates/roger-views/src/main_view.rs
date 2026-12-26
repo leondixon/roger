@@ -18,7 +18,7 @@ use crate::features::chats::{decision_chat, discuss_button};
 use crate::features::cards::{
     build_approval_card, build_blocked_card, build_card_strip, hold_bar, hold_buttons, build_decision_artifact_stage,
     build_permission_card, build_plan_artifact_stage, build_reply_card, build_results_card,
-    build_review_card, card_names, note_dock, plan_reply_pane, plan_reply_strip, unblocked_strip,
+    build_review_card, card_names, note_dock, plan_reply_pane, plan_reply_strip, unblocked_strip, under_parent,
     unmerged_bar, CardNames, plan_sections, ticket_context,
 };
 use roger_state::logic::threads::assignments::{assigned_issue_key, thread_ticket_id};
@@ -1264,7 +1264,7 @@ fn build_deck_card(
     if let Some(bar) = hold_bar(ctx, card) {
         shown.children.insert(shown.children.len().saturating_sub(1), bar);
     }
-    shown
+    under_parent(ctx, card, shown)
 }
 
 fn source_thread_chips(ctx: &RenderCtx<'_>, task: Option<&OrchTask>, prefix: &str) -> Vec<Element> {
