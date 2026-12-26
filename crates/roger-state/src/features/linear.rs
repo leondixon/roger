@@ -148,6 +148,7 @@ impl AppState {
     }
 
     pub(crate) fn poll_linear(&mut self) {
+        self.poll_mention_search();
         let now = self.now_ms;
         let statuses = &mut self.features.linear.statuses;
         statuses.poll(now);
