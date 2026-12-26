@@ -1,24 +1,29 @@
+use crate::main_view::RenderCtx;
 use roger_core::{
     AccentName, Border, CanvasStyle, Color, CursorKind, Edges, FontKind, FontWeight, IconKind,
     Rect, ResolvedTokens, Role, SettingsSection, SetupStep, Shadow, TextAlign, TextInputTarget,
     TextStyle, ThemeMode, UiAction,
 };
 use roger_kit::{
-    button_with_kbd, divider, hstack, label, mono_line, paragraph, spacer, status_dot, vstack,
+    button_with_kbd, divider, hstack, label, modal, mono_line, paragraph, scroll_area, spacer, status_dot, vstack,
     ButtonVariant, Tone,
 };
-use roger_layout::{AbsoluteInset, Align, Element, Justify, LayoutStyle};
+use roger_layout::{Align, Element, Justify, LayoutStyle};
 use roger_state::AppState;
 
-pub fn build_settings_modal(
-    state: &AppState,
-    tokens: &ResolvedTokens,
-    hovered_test_id: Option<&str>,
-    focused_test_id: Option<&str>,
-) -> Element {
+pub fn build_settings_modal(ctx: &RenderCtx<'_>) -> Option<Element> {
+    let close = Some(UiAction::CloseSettings);
+    modal(ctx.ui, "settings-backdrop", ctx.state.settings_open, close, || {
+        build_settings_card(ctx)
+    })
+}
+
+fn build_settings_card(ctx: &RenderCtx<'_>) -> Element {
+    let (state, tokens) = (ctx.state, ctx.tokens);
+    let (hovered_test_id, focused_test_id) = (ctx.hovered_test_id, ctx.focused_test_id);
     let header = build_header(tokens, hovered_test_id, focused_test_id);
     let sidebar = build_sidebar(state, tokens, hovered_test_id, focused_test_id);
-    let content = build_content_pane(state, tokens, hovered_test_id, focused_test_id);
+    let content = build_content_pane(ctx);
 
     let vertical_divider = Element::container(Role::Separator)
         .with_style(LayoutStyle::default().w(1.0).h_full().shrink(0.0))
@@ -32,7 +37,7 @@ pub fn build_settings_modal(
 
     let mut modal_style = LayoutStyle::column().w(840.0).h(696.0).max_w(840.0).clip();
     modal_style.max_height = roger_layout::Dim::Percent(100.0);
-    let modal = Element::column(Role::Dialog)
+    Element::column(Role::Dialog)
         .with_test_id("settings-modal")
         .with_label("Settings")
         .with_style(modal_style)
@@ -48,22 +53,7 @@ pub fn build_settings_modal(
         })
         .child(header)
         .child(divider(tokens))
-        .child(body);
-
-    Element::column(Role::Region)
-        .with_test_id("settings-backdrop")
-        .with_label("Settings backdrop")
-        .with_style(
-            LayoutStyle::column()
-                .pos_absolute(AbsoluteInset::fill())
-                .align(Align::Center)
-                .justify(Justify::Center)
-                .p(24.0),
-        )
-        .with_background(Color::rgba(0.0, 0.0, 0.0, 0.52))
-        .with_action(UiAction::CloseSettings)
-        .with_cursor(CursorKind::Default)
-        .child(modal)
+        .child(body)
 }
 
 fn build_header(
@@ -309,12 +299,9 @@ fn build_sidebar(
     nav
 }
 
-fn build_content_pane(
-    state: &AppState,
-    tokens: &ResolvedTokens,
-    hovered_test_id: Option<&str>,
-    focused_test_id: Option<&str>,
-) -> Element {
+fn build_content_pane(ctx: &RenderCtx<'_>) -> Element {
+    let (state, tokens) = (ctx.state, ctx.tokens);
+    let (hovered_test_id, focused_test_id) = (ctx.hovered_test_id, ctx.focused_test_id);
     let gap = match state.settings_section {
         SettingsSection::General => 8.0,
         SettingsSection::McpServers => 8.0,
@@ -322,9 +309,8 @@ fn build_content_pane(
         _ => 12.0,
     };
 
-    let base = Element::column(Role::TabPanel)
-        .with_test_id("settings-content")
-        .with_label(state.settings_section.label())
+    let scroll_id = format!("settings-scroll-{}", state.settings_section.id());
+    let base = scroll_area(ctx.ui, &scroll_id, tokens)
         .with_style(
             LayoutStyle::column()
                 .grow(1.0)
@@ -336,7 +322,7 @@ fn build_content_pane(
                 .clip(),
         );
 
-    match state.settings_section {
+    let section = match state.settings_section {
         SettingsSection::General => {
             build_general_section(base, state, tokens, hovered_test_id, focused_test_id)
         }
@@ -358,7 +344,20 @@ fn build_content_pane(
         SettingsSection::Integrations => {
             build_integrations_section(base, state, tokens, hovered_test_id, focused_test_id)
         }
-    }
+    };
+
+    Element::column(Role::TabPanel)
+        .with_test_id("settings-content")
+        .with_label(state.settings_section.label())
+        .with_style(
+            LayoutStyle::column()
+                .grow(1.0)
+                .min_w(0.0)
+                .h_full()
+                .min_h(0.0)
+                .clip(),
+        )
+        .child(section)
 }
 
 fn section_header(title: &str, subtitle: &str, tokens: &ResolvedTokens) -> Element {

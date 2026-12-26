@@ -279,3 +279,6 @@ impl Input {
         self.ui.take_actions()
     }
 }
+
+#[cfg(test)]
+mod tests;
