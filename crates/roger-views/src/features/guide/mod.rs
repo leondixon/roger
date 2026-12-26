@@ -73,6 +73,7 @@ pub fn build(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
     );
     list.style.flex_grow = 1.0;
     list.style.padding = Edges::xy(16.0, 0.0);
+    let list = list.selection_region(GUIDE_LIST);
 
     let mut body = Element::column(Role::Region)
         .with_test_id("inspector-guide")
