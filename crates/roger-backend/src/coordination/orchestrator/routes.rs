@@ -6138,7 +6138,7 @@ fn decode_data_url(url: &str) -> Option<Vec<u8>> {
     }
 }
 
-/// The exact bytes "Save" writes to disk, chosen with the same precedence the viewer renders with.
+/// why: "Save" must write the exact bytes the viewer renders, chosen with the same precedence.
 async fn api_artifact_download(State(state): State<AppState>, Path(id): Path<String>) -> Response {
     let artifact = match store::get_artifact(&state.db, &id) {
         Ok(Some(a)) => a,

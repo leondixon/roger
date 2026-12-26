@@ -18,7 +18,7 @@ use std::process::Stdio;
 use std::time::Duration;
 use tokio::process::{Child, ChildStdin, Command};
 
-/// Rebuilt from `sandbox-client/` by `scripts/build-sandbox-client.sh`.
+/// why: rebuilt from `sandbox-client/` by `scripts/build-sandbox-client.sh`.
 const CLIENT_JS: &str = include_str!("client.js");
 const READY_POLL: Duration = Duration::from_millis(100);
 const LOG_TAIL_BYTES: u64 = 4 * 1024;
@@ -32,7 +32,6 @@ pub struct LaunchConfig {
     pub home: PathBuf,
     /// Copied into each sandbox, so rebuilding the live app does not change a running one.
     pub backend_bin: PathBuf,
-    /// Defines `window.roger` in a connected mockup.
     pub client_js: String,
     /// A sandbox fills itself with demo data after it starts listening; wait for that too.
     pub wait_for_demo_data: bool,
