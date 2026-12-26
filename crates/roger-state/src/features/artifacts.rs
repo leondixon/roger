@@ -1,4 +1,6 @@
+pub mod design;
 pub mod documents;
+pub mod sandbox;
 
 use crate::logic::threads::artifacts::sort_artifacts_newest_first;
 use crate::{AppState, BackendEffect};
@@ -6,13 +8,11 @@ use roger_core::ArtifactsAction;
 use roger_protocol::{
     ArtifactCommand, ArtifactContentResponse, OrchArtifact, OrchArtifactAnnotation,
     OrchArtifactRevision,
-    OrchPlanChangeSummary, RunCommand, Sandbox, SandboxListResponse, SandboxStatus,
+    OrchPlanChangeSummary,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
-
-const SANDBOX_START_POLL_MS: i64 = 2_000;
-const SANDBOX_HEARTBEAT_MS: i64 = 60_000;
+use serde_json::Value;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -24,18 +24,17 @@ pub struct ArtifactsState {
     pub revisions: HashMap<String, Vec<OrchArtifactRevision>>,
     pub annotations: HashMap<String, Vec<OrchArtifactAnnotation>>,
     pub change_summaries: HashMap<String, OrchPlanChangeSummary>,
-    pub sandboxes: SandboxListResponse,
     pub rail: bool,
+    pub design: design::DesignView,
+    pub sandbox: sandbox::SandboxHost,
+    pub failed_videos: HashSet<String>,
     pub documents: documents::DocumentState,
 }
 
-impl ArtifactsState {
-    pub fn sandbox_for(&self, artifact_id: &str) -> Option<&Sandbox> {
-        self.sandboxes
-            .sandboxes
-            .iter()
-            .find(|sandbox| sandbox.artifact_id == artifact_id)
-    }
+const VIDEO_SURFACE: &str = "artifact-video-";
+
+pub fn video_surface(artifact_id: &str) -> String {
+    format!("{VIDEO_SURFACE}{artifact_id}")
 }
 
 impl AppState {
@@ -47,13 +46,15 @@ impl AppState {
                 self.enqueue(ArtifactCommand::Annotations {
                     artifact_id: artifact_id.clone(),
                 });
+                self.open_sandbox(&artifact_id);
                 if self.artifact_text(&artifact_id).is_none() {
                     return self.request(ArtifactCommand::Content { artifact_id });
                 }
                 None
             }
             ArtifactsAction::Edit { artifact_id, text } => {
-                self.edit_document(artifact_id, text);
+                self.edit_document(artifact_id.clone(), text);
+                self.design_typed(&artifact_id);
                 None
             }
             ArtifactsAction::SetRail(open) => {
@@ -63,10 +64,26 @@ impl AppState {
             ArtifactsAction::Save(artifact_id) => self.save_document(&artifact_id),
             ArtifactsAction::Discard(artifact_id) => self.discard_draft(&artifact_id),
             ArtifactsAction::Document(action) => self.apply_document(action),
+            ArtifactsAction::Sandbox(step) => {
+                self.step_sandbox(step);
+                None
+            }
+            canvas => self.apply_design(canvas),
         }
     }
 
-    /// An artifact's saved text, from the record itself or the file it points at.
+    pub(crate) fn artifact_page_message(&mut self, surface_id: &str, json: &str) -> bool {
+        let Some(artifact_id) = surface_id.strip_prefix(VIDEO_SURFACE) else {
+            return self.design_message(surface_id, json);
+        };
+        let message: Value = serde_json::from_str(json).unwrap_or_default();
+        if message["type"] == "roger:media" && message["state"] == "error" {
+            let failed = &mut self.features.artifacts.failed_videos;
+            failed.insert(artifact_id.to_string());
+        }
+        true
+    }
+
     pub fn effective_artifact(&self, task_id: &str) -> Option<&OrchArtifact> {
         let of_task = || self.artifacts.iter().filter(|a| a.task_id == task_id);
         let open = self.features.artifacts.open.as_deref();
@@ -75,6 +92,7 @@ impl AppState {
             .or_else(|| sort_artifacts_newest_first(of_task()).first().copied())
     }
 
+    /// An artifact's saved text, from the record itself or the file it points at.
     pub fn artifact_text(&self, artifact_id: &str) -> Option<&str> {
         let recorded = self
             .artifacts
@@ -86,40 +104,6 @@ impl AppState {
             let loaded = self.features.artifacts.contents.get(artifact_id)?;
             loaded.content.as_deref()
         })
-    }
-
-    pub(crate) fn poll_sandboxes(&mut self) {
-        let sandboxes: Vec<(String, SandboxStatus)> = self
-            .features
-            .artifacts
-            .sandboxes
-            .sandboxes
-            .iter()
-            .map(|sandbox| (sandbox.id.clone(), sandbox.status))
-            .collect();
-        for (id, status) in sandboxes {
-            match status {
-                SandboxStatus::Starting => {
-                    if self.poll_due(&format!("sandbox:{id}"), SANDBOX_START_POLL_MS) {
-                        self.enqueue(RunCommand::GetSandbox { id });
-                    }
-                }
-                // why: the backend stops a preview nobody is looking at.
-                SandboxStatus::Ready => {
-                    let on_screen = self.features.artifacts.sandboxes.sandboxes.iter().any(|s| {
-                        s.id == id
-                            && self.features.artifacts.open.as_deref() == Some(&s.artifact_id)
-                    });
-                    if on_screen
-                        && !self.read_only
-                        && self.poll_due(&format!("sandbox:{id}"), SANDBOX_HEARTBEAT_MS)
-                    {
-                        self.enqueue(RunCommand::HeartbeatSandbox { id });
-                    }
-                }
-                SandboxStatus::Failed | SandboxStatus::Unknown => {}
-            }
-        }
     }
 }
 

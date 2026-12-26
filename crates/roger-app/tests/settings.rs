@@ -391,3 +391,47 @@ fn a_shortcut_is_recorded_from_the_keyboard() {
     );
     assert_eq!(app.state().prefs.shortcuts.len(), 1);
 }
+
+#[test]
+fn the_models_button_opens_the_models_once_an_engine_is_ready() {
+    let mut state = live();
+    let mut claude = engine("claude", "Claude Code", SetupEngineState::Ready);
+    claude.models = vec![ProviderModelOption {
+        id: "sonnet".into(),
+        name: "Sonnet".into(),
+        ..Default::default()
+    }];
+    claude.default_model = "sonnet".into();
+    state.apply_response(
+        &ApiCommand::from(SettingsCommand::SetupStatus { refresh: true }),
+        ApiResponse::Settings(SettingsReply::SetupStatus(Box::new(SetupStatus {
+            ready: true,
+            engines: vec![claude],
+            ..Default::default()
+        }))),
+    );
+    let mut app = harness(state);
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "open-models-btn" },
+            { "op": "assert_node", "test_id": "setup-modal", "label_contains": "Choose your models" }
+        ]),
+    );
+}
+
+#[test]
+fn the_demo_says_setup_is_unavailable_instead_of_checking_forever() {
+    let mut app = harness(AppState::demo());
+    run(
+        &mut app,
+        json!([{ "op": "click", "test_id": "open-models-btn" }]),
+    );
+    let tree = app.dump_tree().unwrap();
+    assert!(
+        tree.contains("Setup isn't available in the demo."),
+        "{tree}"
+    );
+    assert!(!tree.contains("Checking this Mac"), "{tree}");
+    shots(&mut app, "setup-demo");
+}

@@ -57,10 +57,11 @@ pub(super) fn pill(ctx: &RenderCtx<'_>, beside: bool) -> Element {
     let mut pill = Element::row(Role::Button)
         .with_test_id("linear-pill")
         .with_label(text.clone())
-        .with_tooltip(format!(
-            "Show {}Linear issues (⌘⇧\\)",
-            if filtered { "filtered " } else { "" }
-        ))
+        .with_tooltip(if filtered {
+            "Show filtered Linear issues"
+        } else {
+            "Show Linear issues"
+        })
         .with_action(show)
         .with_focusable(true)
         .with_cursor(CursorKind::Pointer)
@@ -289,7 +290,7 @@ impl Pane<'_, '_> {
             .child(self.icon_button(
                 "linear-pane-close",
                 "Collapse Linear pane",
-                "Collapse Linear (⌘⇧\\)",
+                "Collapse Linear",
                 IconKind::ChevronDown,
                 Some(close(overlay)),
             ));

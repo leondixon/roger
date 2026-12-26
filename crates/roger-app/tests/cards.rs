@@ -451,3 +451,62 @@ fn a_plan_reply_can_be_answered_applied_and_dismissed() {
         reply_id: "reply_1".into()
     }));
 }
+
+#[test]
+fn a_plan_side_chat_is_read_answered_and_merged() {
+    let mut state = live();
+    three_question_plan(&mut state);
+    state.features.chats.plan_side_chats = vec![OrchPlanSideChat {
+        id: "side_1".into(),
+        decision_id: "odec_3".into(),
+        task_id: "otask_3".into(),
+        title: "Refunds".into(),
+        highlight_text: "Round at the end of the sale".into(),
+        status: "open".into(),
+        messages: vec![OrchDecisionChatMessage {
+            id: "s1".into(),
+            role: "assistant".into(),
+            content: "Refunds would follow the sale.".into(),
+            ..Default::default()
+        }],
+        edits: vec![OrchPlanSideChatEdit {
+            id: "e1".into(),
+            summary: "Round refunds".into(),
+            spec_edits: vec![OrchPlanEdit {
+                section_heading: Some("Totals".into()),
+                before: "Sales only.".into(),
+                after: "Sales and refunds.".into(),
+            }],
+            ..Default::default()
+        }],
+        ..Default::default()
+    }];
+    let mut app = harness(state);
+    run(
+        &mut app,
+        json!([{ "op": "click", "test_id": "plan-side-tab-side_1" }]),
+    );
+    shots(&mut app, "plan-side-chat");
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "plan-side-merge" },
+            { "op": "click", "test_id": "chat:plan:side_1" },
+            { "op": "type_text", "text": "And exchanges?" },
+            { "op": "click", "test_id": "plan-side-send" },
+            { "op": "assert_node", "test_id": "plan-side-stop" },
+            { "op": "click", "test_id": "plan-reply-home" },
+            { "op": "assert_node", "test_id": "decision-next-step" },
+            { "op": "click", "test_id": "plan-step-4" },
+            { "op": "click", "test_id": "decision-approve" },
+            { "op": "assert_node", "test_id": "plan-unmerged-merge" }
+        ]),
+    );
+    shots(&mut app, "plan-unmerged");
+    assert_eq!(app.state().decisions[0].status, "pending");
+    run(
+        &mut app,
+        json!([{ "op": "click", "test_id": "plan-unmerged-approve" }]),
+    );
+    assert_eq!(app.state().decisions[0].status, "resolved");
+}

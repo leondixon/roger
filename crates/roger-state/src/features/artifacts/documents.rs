@@ -972,7 +972,7 @@ impl AppState {
                     .map(|chat| chat.id.clone());
                 match target {
                     Some(chat_id) => {
-                        self.show_side_chat(artifact_id, chat_id);
+                        self.show_artifact_chat(artifact_id, chat_id);
                         None
                     }
                     None => self.create_side_chat(artifact_id, None),
@@ -990,7 +990,7 @@ impl AppState {
                 artifact_id,
                 chat_id,
             } => {
-                self.show_side_chat(artifact_id, chat_id);
+                self.show_artifact_chat(artifact_id, chat_id);
                 None
             }
             D::NewSideChat(artifact_id) => self.create_side_chat(artifact_id, None),
@@ -1020,7 +1020,7 @@ impl AppState {
             D::SendSideChat {
                 artifact_id,
                 chat_id,
-            } => self.send_side_chat(artifact_id, chat_id),
+            } => self.send_artifact_chat(artifact_id, chat_id),
             D::ApplySideChat {
                 artifact_id,
                 chat_id,
@@ -1194,7 +1194,7 @@ impl AppState {
         effect
     }
 
-    fn show_side_chat(&mut self, artifact_id: String, chat_id: String) {
+    fn show_artifact_chat(&mut self, artifact_id: String, chat_id: String) {
         let documents = &mut self.features.artifacts.documents;
         documents.view_base = false;
         documents.quote = None;
@@ -1260,14 +1260,14 @@ impl AppState {
             Some(chat_id) => {
                 let quotes = &mut self.features.artifacts.documents.quotes;
                 add_side_chat_quotes(quotes.entry(chat_id.clone()).or_default(), [quote]);
-                self.show_side_chat(artifact_id, chat_id);
+                self.show_artifact_chat(artifact_id, chat_id);
                 None
             }
             None => self.create_side_chat(artifact_id, Some(quote)),
         }
     }
 
-    fn send_side_chat(&mut self, artifact_id: String, chat_id: String) -> Option<BackendEffect> {
+    fn send_artifact_chat(&mut self, artifact_id: String, chat_id: String) -> Option<BackendEffect> {
         let target = side_chat_target(&chat_id);
         let key = target.key();
         let chats = &self.features.chats;
