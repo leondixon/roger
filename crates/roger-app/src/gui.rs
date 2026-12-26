@@ -615,7 +615,7 @@ impl RogerAppHandler {
             self.input.ui.advance(self.input.now());
             let (views, state, fonts, viewport) =
                 (&self.views, &self.state, &self.fonts, self.last_viewport);
-            let settled = self.input.ui.settle(&tokens, |ui| {
+            let settled = self.input.ui.settle_with_text(&tokens, fonts, |ui| {
                 views.render_hot(state, &tokens, viewport, state.view_mode, time_sec, ui, fonts)
             });
             match settled {
@@ -730,7 +730,16 @@ impl RogerAppHandler {
         let hovered = self.input.ui.focus.hovered_test_id.as_deref();
         let hover_shows =
             response.hover_changed && !(plain(was_hovered.as_deref()) && plain(hovered));
-        if response.handled || hover_shows {
+        if response.repaint && !self.layout_dirty && !hover_shows {
+            let tokens = self.tokens.resolve(self.state.theme, self.state.accent);
+            self.input
+                .ui
+                .repaint_selection(&mut self.last_frame, &tokens, &self.fonts);
+            self.redraw_needed = true;
+            if let Some(ws) = &self.window_state {
+                ws.window.request_redraw();
+            }
+        } else if response.handled || hover_shows {
             self.mark_dirty();
         }
         self.sync_page_focus();

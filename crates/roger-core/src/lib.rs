@@ -16,7 +16,7 @@ pub use interaction::{
     Anchor, AnchorTo, DragEvent, DragPhase, Ease, EditorLine, EditorRegion, EscapeStop, FocusGroup,
     FocusStop, FrameInteraction, GestureRegion, Gestures, ImeEvent, LayerKind, LayerRegion,
     MotionTarget, NodeSpan, PointerButton, RowWindow, ScrollAxis, ScrollRegion, SubmitKey,
-    EditorSpan, Secrecy, UiCommand,
+    EditorSpan, Secrecy, TextNode, TextRegion, UiCommand,
 };
 pub use native::{
     AppUpdateState, AppUpdateStatus, NativeAction, NativeEvent, PerfProcessUsage, PerfSample,

@@ -67,6 +67,7 @@ pub struct Interact {
     pub motions: Vec<MotionTarget>,
     pub effects: Option<Effects>,
     pub key_capture: bool,
+    pub text_region: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -158,6 +159,11 @@ impl Element {
 
     pub fn accepts_drop(mut self, payload_prefix: impl Into<String>) -> Self {
         self.gestures_mut().accepts = Some(payload_prefix.into());
+        self
+    }
+
+    pub fn selection_region(mut self, id: impl Into<String>) -> Self {
+        self.interact_mut().text_region = Some(id.into());
         self
     }
 
