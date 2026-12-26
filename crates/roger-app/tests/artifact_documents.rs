@@ -301,3 +301,82 @@ fn a_note_is_typed_and_added_with_cmd_enter() {
     assert_eq!(app.state().field_text("ann-note-brief"), "");
     assert!(app.state().is_adding_comment("brief"));
 }
+
+fn revision(version: i64, author: &str, content: &str) -> OrchArtifactRevision {
+    OrchArtifactRevision {
+        id: format!("r{version}"),
+        artifact_id: "brief".into(),
+        version,
+        author: author.into(),
+        title: "Returns desk brief".into(),
+        content: Some(content.into()),
+        summary: Some(format!("Edit {version}")),
+        created_at: "2026-12-23T08:00:00Z".into(),
+    }
+}
+
+fn with_history(kind: &str, content: &str, earlier: &str) -> AppState {
+    let mut state = live(artifact(kind, content));
+    let revisions = &mut state.features.artifacts.revisions;
+    revisions.insert(
+        "brief".into(),
+        vec![revision(3, "agent", content), revision(2, "user", earlier)],
+    );
+    state
+}
+
+#[test]
+fn an_earlier_revision_is_compared_and_restored() {
+    let earlier = BRIEF.replace("17:30", "16:00");
+    let mut app = harness(with_history("doc", BRIEF, &earlier));
+    shots(&mut app, "history-closed");
+    click(&mut app, "artifact-history");
+    shots(&mut app, "history");
+    run(
+        &mut app,
+        json!([{ "op": "assert_absent", "test_id": "revision-3-restore" }]),
+    );
+    assert_eq!(
+        click(&mut app, "revision-2-compare"),
+        document(DocumentAction::Compare {
+            artifact_id: "brief".into(),
+            version: Some(2),
+        })
+    );
+    run(&mut app, json!([{ "op": "press_key", "key": "escape" }]));
+    run(
+        &mut app,
+        json!([{ "op": "assert_node", "test_id": "compare-title", "label_contains": "v2 (You)" }]),
+    );
+    shots(&mut app, "compare");
+    click(&mut app, "compare-close");
+    run(
+        &mut app,
+        json!([{ "op": "assert_absent", "test_id": "artifact-compare" }]),
+    );
+    click(&mut app, "artifact-history");
+    assert_eq!(
+        click(&mut app, "revision-2-restore"),
+        document(DocumentAction::Restore {
+            artifact_id: "brief".into(),
+            version: 2,
+        })
+    );
+}
+
+#[test]
+fn text_that_is_not_markdown_is_compared_side_by_side() {
+    let now = "open = 9\nclose = 17\n";
+    let mut app = harness(with_history("json", now, "open = 9\nclose = 16\n"));
+    click(&mut app, "artifact-history");
+    click(&mut app, "revision-2-compare");
+    run(&mut app, json!([{ "op": "press_key", "key": "escape" }]));
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "compare-previous-pane" },
+            { "op": "assert_node", "test_id": "compare-current-pane" },
+        ]),
+    );
+    shots(&mut app, "compare-panes");
+}

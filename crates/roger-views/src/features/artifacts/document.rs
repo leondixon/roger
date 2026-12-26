@@ -1,4 +1,4 @@
-use super::{comments, editing, markdown, text};
+use super::{comments, editing, markdown, revisions, text};
 use crate::features::widgets::banner;
 use crate::main_view::RenderCtx;
 use roger_core::{DocMode, Edges, Role};
@@ -52,10 +52,14 @@ pub fn build(ctx: &RenderCtx<'_>, task: &OrchTask, artifact: &OrchArtifact) -> E
         .child(editing::toolbar(
             ctx,
             artifact,
-            Vec::new(),
+            vec![revisions::trigger(ctx, artifact)],
             vec![comments::toggle(ctx, artifact)],
         ))
-        .children(editing::conflict(ctx, artifact));
+        .children(editing::conflict(ctx, artifact))
+        .children(revisions::history(ctx, artifact));
+    if let Some(compared) = revisions::comparison(ctx, task, artifact) {
+        return column.child(compared);
+    }
     let shown = ctx.state.document_text(&artifact.id).unwrap_or(source);
     let body = match editing::mode(ctx, artifact) {
         DocMode::Read => reading(ctx, task, artifact, shown),

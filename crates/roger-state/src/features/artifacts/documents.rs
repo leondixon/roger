@@ -51,7 +51,8 @@ pub struct Comparison {
     pub artifact_id: String,
     pub version: i64,
     pub by_user: bool,
-    pub previous: String,
+    pub previous_lines: Vec<String>,
+    pub current_lines: Vec<String>,
     pub diff: Option<PlanDiff>,
 }
 
@@ -279,11 +280,16 @@ impl AppState {
             let diff = self.is_markdown_artifact(artifact_id).then(|| {
                 diff_plan_documents(revision.content.as_deref(), current, Some(&artifact.title))
             });
+            let lines = |text: &str| match diff {
+                Some(_) => Vec::new(),
+                None => text.split('\n').map(str::to_string).collect(),
+            };
             Some(Comparison {
                 artifact_id: artifact_id.to_string(),
                 version,
                 by_user: revision.author == "user",
-                previous: revision.content.clone().unwrap_or_default(),
+                previous_lines: lines(revision.content.as_deref().unwrap_or_default()),
+                current_lines: lines(current),
                 diff,
             })
         });
