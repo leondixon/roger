@@ -1,6 +1,5 @@
-use roger_protocol::TierChoice;
+use roger_protocol::{SlackChannel, TierChoice};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum CardsAction {
@@ -31,12 +30,38 @@ pub enum CardsAction {
         /// The provider's own option when the choice names one.
         option_id: Option<String>,
     },
-    AnswerApproval {
+    TogglePreview(String),
+    ShowSlackSource {
         approval_id: String,
-        approve: bool,
-        edited_payload: Option<Value>,
-        reason: Option<String>,
+        source: bool,
     },
+    TogglePayload(String),
+    SetRejecting {
+        approval_id: String,
+        rejecting: bool,
+    },
+    OpenDestinations {
+        approval_id: String,
+        popover: String,
+        anchor: String,
+    },
+    PickDestination {
+        approval_id: String,
+        popover: String,
+        channel: Box<SlackChannel>,
+    },
+    SetApprovalChoice {
+        approval_id: String,
+        field: ApprovalField,
+        value: String,
+    },
+    RevertApprovalField {
+        approval_id: String,
+        field: ApprovalField,
+    },
+    ApproveRequest(String),
+    RejectRequest(String),
+    SendBackSlackPost(String),
     DismissReply(String),
     /// Builds an approved plan with another model. `None` keeps the thread's own.
     SetBuildModel {
@@ -64,4 +89,14 @@ pub enum PermissionTier {
     Session,
     Always,
     Deny,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ApprovalField {
+    Text,
+    Destination,
+    Body,
+    Status,
+    Priority,
+    Title,
 }
