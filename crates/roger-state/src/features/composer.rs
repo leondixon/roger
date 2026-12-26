@@ -6,6 +6,7 @@ use crate::logic::integrations::linear_pane::to_attachable_linear_issue;
 use crate::logic::integrations::mcp_setup::is_mcp_secret_message;
 use crate::logic::integrations::slash_skills::match_slash_trigger;
 use crate::logic::integrations::tool_steps::is_internal_scheduler_tool_call;
+use crate::logic::plan::inline_quote::delete_inline_quote_on_backspace;
 use crate::logic::threads::thread_context::{build_reply_card_followup_prompt, PendingReplyTurn};
 use crate::{AppState, BackendEffect};
 use roger_core::{AnchorTo, ComposerAction, LinearAction, NativeAction, UiAction, UiCommand};
@@ -492,6 +493,9 @@ impl AppState {
             return after;
         };
         let typed = inserted_range(before, &after);
+        if let Some(kept) = without_broken_quote(before, &after, typed.start) {
+            return kept;
+        }
         let secret_blocked = &mut self.features.composer.secret_blocked;
         if id == "launcher-input" && *secret_blocked && !is_mcp_secret_message(&after) {
             *secret_blocked = false;
@@ -627,15 +631,20 @@ impl AppState {
     fn edit_loop(&mut self) -> BackendEffect {
         let known = self.features.composer.loop_config.clone();
         let config = known.clone().unwrap_or_default();
-        self.features.composer.loop_draft = known.map_or_else(LoopDraft::default, |config| {
-            LoopDraft {
+        self.features.composer.loop_draft =
+            known.map_or_else(LoopDraft::default, |config| LoopDraft {
                 mode: config.mode,
                 max_iterations: config.max_iterations,
-            }
-        });
+            });
         for (field, text) in [
-            (LOOP_COMMAND_FIELD, config.verify_command.unwrap_or_default()),
-            (LOOP_CRITERIA_FIELD, config.check_criteria.unwrap_or_default()),
+            (
+                LOOP_COMMAND_FIELD,
+                config.verify_command.unwrap_or_default(),
+            ),
+            (
+                LOOP_CRITERIA_FIELD,
+                config.check_criteria.unwrap_or_default(),
+            ),
             (LOOP_TIMEOUT_FIELD, config.check_timeout_secs.to_string()),
         ] {
             self.features.shell.fields.insert(field.to_string(), text);
@@ -665,7 +674,9 @@ impl AppState {
             max_iterations: draft.max_iterations,
             verify_command,
             check_criteria: text(LOOP_CRITERIA_FIELD).filter(|_| !shell),
-            check_timeout_secs: timeout.unwrap_or(defaults.check_timeout_secs).clamp(10, 1800),
+            check_timeout_secs: timeout
+                .unwrap_or(defaults.check_timeout_secs)
+                .clamp(10, 1800),
             ..defaults
         })
     }
@@ -688,11 +699,13 @@ impl AppState {
             let calls = reply.tool_calls.iter().rev();
             calls.filter(|call| !is_internal_scheduler_tool_call(call) && !call.title.is_empty())
         };
-        let active = calls().find(|call| {
-            matches!(call.status.as_str(), "pending" | "in_progress" | "running")
-        });
+        let active = calls()
+            .find(|call| matches!(call.status.as_str(), "pending" | "in_progress" | "running"));
         let step = || {
-            let step = reply.plan.iter().find(|entry| entry.status == "in_progress");
+            let step = reply
+                .plan
+                .iter()
+                .find(|entry| entry.status == "in_progress");
             step.map(|entry| entry.content.trim())
                 .filter(|content| !content.is_empty())
         };
@@ -740,6 +753,17 @@ fn launch_echo(draft: &str, extras: &DraftExtras, checking: bool) -> String {
     format!("{verb}: {line}")
 }
 
+/// Deleting any one character of an inline quote removes the whole quote.
+fn without_broken_quote(before: &str, after: &str, at: usize) -> Option<String> {
+    let removed = before.len().checked_sub(after.len())?;
+    let gone = before.get(at..at + removed)?;
+    if gone.chars().count() != 1 || before[at + removed..] != after[at..] {
+        return None;
+    }
+    let caret = at + removed;
+    delete_inline_quote_on_backspace(before, caret..caret).map(|edit| edit.text)
+}
+
 /// The bytes of `after` that the last edit put there.
 fn inserted_range(before: &str, after: &str) -> std::ops::Range<usize> {
     let pairs = before.chars().zip(after.chars());
@@ -747,7 +771,10 @@ fn inserted_range(before: &str, after: &str) -> std::ops::Range<usize> {
         .take_while(|(a, b)| a == b)
         .map(|(c, _)| c.len_utf8())
         .sum();
-    let pairs = before[start..].chars().rev().zip(after[start..].chars().rev());
+    let pairs = before[start..]
+        .chars()
+        .rev()
+        .zip(after[start..].chars().rev());
     let kept: usize = pairs
         .take_while(|(a, b)| a == b)
         .map(|(c, _)| c.len_utf8())
@@ -817,7 +844,10 @@ mod tests {
     #[test]
     fn a_pasted_issue_link_becomes_a_mention_with_a_chip() {
         let mut state = live();
-        typed(&mut state, "look at https://linear.app/acme/issue/OPS-12/slow-start");
+        typed(
+            &mut state,
+            "look at https://linear.app/acme/issue/OPS-12/slow-start",
+        );
         assert_eq!(state.composer_text, "look at @OPS-12");
         assert_eq!(attached(&state)[0].subtitle, "Loading…");
         let issue = LinearIssue {
@@ -938,6 +968,16 @@ mod tests {
             state.take_effects().as_slice(),
             [BackendEffect::Upload { key, .. }] if key == "file-1"
         ));
+    }
+
+    #[test]
+    fn backspace_takes_a_whole_inline_quote() {
+        let mut state = live();
+        state.composer_text = "see “the plan”".into();
+        typed(&mut state, "see “the plan");
+        assert_eq!(state.composer_text, "see ");
+        typed(&mut state, "see");
+        assert_eq!(state.composer_text, "see");
     }
 
     #[test]
