@@ -30,8 +30,8 @@ use roger_protocol::{
     OrchDecision, OrchDecisionChatMessage, OrchDecisionOption, OrchEvent, OrchStandaloneChat,
     OrchStandaloneChatStatus, OrchTask, OrchTaskMessage, OrchTaskStatus, OrchestratorSnapshot,
     PatchStandaloneChatBody, PermissionDecisionReq, PermissionRequestEvent, Project,
-    ProjectRepoIndex, ResolveDecisionBody, ServerEvent, SlackThread, StateSnapshotBundle,
-    TaskDetailResponse, WorkerNodeView,
+    ProjectRepoIndex, ResolveDecisionBody, ServerEvent, SlackThread, SpawnFollowupTaskBody,
+    StateSnapshotBundle, TaskDetailResponse, WorkerNodeView, NO_REPO_PROJECT_ID,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -243,6 +243,10 @@ pub enum BackendEffect {
     DiscardStandaloneChat {
         chat_id: String,
     },
+    SpawnFollowupTasks {
+        source_task_id: String,
+        bodies: Vec<SpawnFollowupTaskBody>,
+    },
     FetchTaskDetail {
         task_id: String,
     },
@@ -401,6 +405,12 @@ pub struct AppState {
     pub slack_panel_open: bool,
     #[serde(default)]
     pub repo_popover_open: bool,
+    #[serde(default)]
+    pub action_in_repo_menu_open: bool,
+    #[serde(default)]
+    pub audit_target_repo_menu_open: bool,
+    #[serde(default)]
+    pub audit_target_project_override: Option<String>,
     #[serde(default)]
     pub selected_project: Option<String>,
     #[serde(default)]
@@ -594,6 +604,9 @@ impl Default for AppState {
             linear_ready_only: false,
             slack_panel_open: false,
             repo_popover_open: false,
+            action_in_repo_menu_open: false,
+            audit_target_repo_menu_open: false,
+            audit_target_project_override: None,
             selected_project: None,
             threads_dock_view: ThreadsDockView::Recent,
             inspector_task_id: None,
@@ -735,7 +748,10 @@ impl AppState {
     }
 
     pub fn project_name_for(&self, project_id: Option<&str>) -> Option<String> {
-        let pid = project_id?;
+        let pid = project_id.map(str::trim).filter(|s| !s.is_empty())?;
+        if pid == NO_REPO_PROJECT_ID {
+            return Some("No repo".to_string());
+        }
         if let Some(proj) = self
             .projects
             .iter()
@@ -744,6 +760,143 @@ impl AppState {
             return Some(proj.name.clone());
         }
         Some(pid.to_string())
+    }
+
+    /// Formats a compact source thread badge label matching Roger's `formatSourceThreadRef`.
+    pub fn format_source_thread_ref(&self, source_task_id: &str) -> String {
+        let Some(source) = self.task_by_id(source_task_id) else {
+            return source_task_id.chars().take(8).collect();
+        };
+        if let Some(key) = source
+            .work_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return key.to_string();
+        }
+        if source.ticket_number > 0 {
+            let prefix = source
+                .project_id
+                .as_deref()
+                .and_then(|pid| {
+                    self.projects
+                        .iter()
+                        .find(|p| p.id == pid || p.name.eq_ignore_ascii_case(pid))
+                })
+                .map(|p| p.ticket_prefix.trim())
+                .filter(|s| !s.is_empty())
+                .unwrap_or("ROGER");
+            return format!("{prefix}-{}", source.ticket_number);
+        }
+        let title = source.title.trim();
+        if !title.is_empty() {
+            return title.chars().take(24).collect();
+        }
+        source_task_id.chars().take(8).collect()
+    }
+
+    /// Projects available as cross-repo handoff targets: `(id, name, color_hex)`.
+    pub fn available_target_projects(&self) -> Vec<(String, String, Option<String>)> {
+        if !self.projects.is_empty() {
+            return self
+                .projects
+                .iter()
+                .map(|p| {
+                    let color = Some(p.color.trim().to_string()).filter(|c| !c.is_empty());
+                    (p.id.clone(), p.name.clone(), color)
+                })
+                .collect();
+        }
+        if self.connection.is_demo() {
+            return vec![(
+                "Pixel Fruit Shop".to_string(),
+                "Pixel Fruit Shop".to_string(),
+                Some("#e5484d".to_string()),
+            )];
+        }
+        Vec::new()
+    }
+
+    /// Matches Roger's `canActionInRepo`: repo-less or research threads when repos exist.
+    pub fn can_action_in_repo(&self, task: &OrchTask) -> bool {
+        (task.is_repoless() || task.work_stage == "research")
+            && !self.available_target_projects().is_empty()
+    }
+
+    /// Matches Roger's `withTargetProject` prompt prefix for launcher submissions.
+    pub fn with_target_project_prompt(&self, content: &str) -> String {
+        match self.selected_project.as_deref() {
+            Some(NO_REPO_PROJECT_ID) => {
+                let trimmed = content.trim();
+                if trimmed.is_empty() {
+                    content.to_string()
+                } else {
+                    format!("[Repo-less research: omit project_id]\n{trimmed}")
+                }
+            }
+            Some(pid) => {
+                let name = self
+                    .projects
+                    .iter()
+                    .find(|p| p.id == pid || p.name.eq_ignore_ascii_case(pid))
+                    .map(|p| p.name.as_str())
+                    .unwrap_or(pid);
+                let resolved_id = self
+                    .projects
+                    .iter()
+                    .find(|p| p.id == pid || p.name.eq_ignore_ascii_case(pid))
+                    .map(|p| p.id.as_str())
+                    .unwrap_or(pid);
+                let line = format!("[Target project: {name} (project_id: {resolved_id})]");
+                if content.is_empty() {
+                    line
+                } else {
+                    format!("{line}\n\n{content}")
+                }
+            }
+            None => content.to_string(),
+        }
+    }
+
+    /// Effective selected target project for the read-only/audit card override row.
+    /// Returns `None` for repo-less, or `Some(project_id)` for a repository.
+    pub fn effective_audit_target_project_id(
+        &self,
+        source_task: &OrchTask,
+        selected_actions: &[&roger_protocol::OrchSuggestedAction],
+    ) -> Option<String> {
+        if let Some(ov) = self.audit_target_project_override.as_deref() {
+            return if ov.is_empty() || ov == NO_REPO_PROJECT_ID {
+                None
+            } else {
+                Some(ov.to_string())
+            };
+        }
+        if selected_actions.len() == 1 {
+            if let Some(pid) = selected_actions[0]
+                .project_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                return Some(pid.to_string());
+            }
+        }
+        source_task
+            .project_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    }
+
+    fn resolve_target_project_label(&self, project_id: &str) -> String {
+        self.projects
+            .iter()
+            .find(|p| p.id == project_id || p.name.eq_ignore_ascii_case(project_id))
+            .map(|p| p.name.clone())
+            .unwrap_or_else(|| project_id.to_string())
     }
 
     pub fn planet_names(&self) -> Vec<String> {
@@ -1072,6 +1225,7 @@ impl AppState {
             .as_deref()
             .or_else(|| self.chat.as_ref().and_then(|c| c.project_id.as_deref()));
         match proj {
+            Some(NO_REPO_PROJECT_ID) => "RES",
             Some("Checkout API") => "API",
             Some("Delivery Map") => "MAP",
             Some("Stock Counter") => "STK",
@@ -1448,6 +1602,9 @@ impl AppState {
             UiAction::SelectDeckIndex(index) => {
                 self.plan_step = 0;
                 self.decision_discuss_open = false;
+                self.action_in_repo_menu_open = false;
+                self.audit_target_repo_menu_open = false;
+                self.audit_target_project_override = None;
                 let cards = self.deck_cards();
                 if cards.is_empty() {
                     self.selected_deck_index = 0;
@@ -1460,6 +1617,9 @@ impl AppState {
             UiAction::PrevDeckCard => {
                 self.plan_step = 0;
                 self.decision_discuss_open = false;
+                self.action_in_repo_menu_open = false;
+                self.audit_target_repo_menu_open = false;
+                self.audit_target_project_override = None;
                 let cards = self.deck_cards();
                 if !cards.is_empty() {
                     self.selected_deck_index = self.selected_deck_index.saturating_sub(1);
@@ -1472,6 +1632,9 @@ impl AppState {
             UiAction::NextDeckCard => {
                 self.plan_step = 0;
                 self.decision_discuss_open = false;
+                self.action_in_repo_menu_open = false;
+                self.audit_target_repo_menu_open = false;
+                self.audit_target_project_override = None;
                 let cards = self.deck_cards();
                 if !cards.is_empty() {
                     self.selected_deck_index = (self.selected_deck_index + 1).min(cards.len() - 1);
@@ -1512,6 +1675,9 @@ impl AppState {
                 }
                 if dismissed {
                     self.plan_step = 0;
+                    self.action_in_repo_menu_open = false;
+                    self.audit_target_repo_menu_open = false;
+                    self.audit_target_project_override = None;
                     self.status_toast = Some("Card dismissed".to_string());
                     self.sync_task_to_selected_deck();
                 }
@@ -1734,6 +1900,7 @@ impl AppState {
                 self.dispatched_messages.push(content.clone());
 
                 if self.connection.is_demo() {
+                    let is_no_repo = self.selected_project.as_deref() == Some(NO_REPO_PROJECT_ID);
                     let next_ticket = self
                         .tasks
                         .iter()
@@ -1744,11 +1911,18 @@ impl AppState {
                     let prefix = self.demo_project_prefix();
                     let work_key = format!("{prefix}-{next_ticket}");
                     let task_id = format!("otask_demo_{next_ticket}");
-                    let activity = "Building · Claude Haiku 5.5 (Medium)".to_string();
-                    let project_id = self
-                        .selected_project
-                        .clone()
-                        .or_else(|| self.chat.as_ref().and_then(|c| c.project_id.clone()));
+                    let activity = if is_no_repo {
+                        "Researching (no repo) · Claude Haiku 5.5 (Medium)".to_string()
+                    } else {
+                        "Building · Claude Haiku 5.5 (Medium)".to_string()
+                    };
+                    let project_id = if is_no_repo {
+                        None
+                    } else {
+                        self.selected_project
+                            .clone()
+                            .or_else(|| self.chat.as_ref().and_then(|c| c.project_id.clone()))
+                    };
                     let task = OrchTask {
                         id: task_id.clone(),
                         ticket_number: next_ticket,
@@ -1756,13 +1930,25 @@ impl AppState {
                         goal: content,
                         status: OrchTaskStatus::Running,
                         project_id,
-                        branch: Some(format!("roger/{}-{next_ticket}", prefix.to_ascii_lowercase())),
-                        base_branch: Some("main".to_string()),
+                        branch: if is_no_repo {
+                            None
+                        } else {
+                            Some(format!("roger/{}-{next_ticket}", prefix.to_ascii_lowercase()))
+                        },
+                        base_branch: if is_no_repo {
+                            None
+                        } else {
+                            Some("main".to_string())
+                        },
                         worktree_path: None,
                         agent_id: "claude".to_string(),
                         model: "Claude Haiku 5.5 (Medium)".to_string(),
                         work_key: Some(work_key.clone()),
-                        latest_summary: "Dispatched from local demo composer.".to_string(),
+                        latest_summary: if is_no_repo {
+                            "Dispatched repo-less research thread from demo composer.".to_string()
+                        } else {
+                            "Dispatched from local demo composer.".to_string()
+                        },
                         current_activity: Some(activity.clone()),
                         error: None,
                         suggested_actions: Vec::new(),
@@ -1770,12 +1956,17 @@ impl AppState {
                         merge_in_progress: false,
                         merged_at: None,
                         acknowledged_at: None,
-                        work_stage: "implement".to_string(),
+                        work_stage: if is_no_repo {
+                            "research".to_string()
+                        } else {
+                            "implement".to_string()
+                        },
                         blocked_by: Vec::new(),
                         block_note: None,
                         changed_code: false,
                         parent_task_id: None,
-                        unfinished_subthreads: 1,
+                        source_task_ids: Vec::new(),
+                        unfinished_subthreads: if is_no_repo { 0 } else { 1 },
                         autonomy_mode: if self.autonomous_mode {
                             AutonomyMode::Full
                         } else {
@@ -1789,13 +1980,18 @@ impl AppState {
                     self.live_activity.insert(task_id.clone(), activity);
                     self.tasks.push(task);
                     self.selected_task_id = Some(task_id);
-                    self.status_toast = Some(format!("Dispatched [{work_key}]"));
+                    self.status_toast = Some(if is_no_repo {
+                        format!("Dispatched repo-less research [{work_key}]")
+                    } else {
+                        format!("Dispatched [{work_key}]")
+                    });
                     None
                 } else {
+                    let wire_content = self.with_target_project_prompt(&content);
                     self.status_toast = Some("Sent to Roger orchestrator".to_string());
                     Some(BackendEffect::SendLauncherMessage {
                         chat_id: self.chat.as_ref().map(|c| c.id.clone()),
-                        content,
+                        content: wire_content,
                     })
                 }
             }
@@ -2201,12 +2397,32 @@ impl AppState {
                 self.perf_popover_open = false;
                 self.repos_popover_open = false;
                 self.repo_popover_open = false;
+                self.action_in_repo_menu_open = false;
+                self.audit_target_repo_menu_open = false;
+                let effective_tab = if self
+                    .task_by_id(&task_id)
+                    .is_some_and(OrchTask::is_repoless)
+                    && matches!(
+                        tab,
+                        InspectorTab::Diff | InspectorTab::Impact | InspectorTab::ReviewGuide
+                    )
+                {
+                    InspectorTab::Activity
+                } else {
+                    tab
+                };
                 self.selected_task_id = Some(task_id.clone());
                 self.inspector_task_id = Some(task_id.clone());
-                self.inspector_tab = tab;
+                self.inspector_tab = effective_tab;
                 self.inspector_dialogue_expanded = false;
                 if self.connection.is_live() {
-                    if tab == InspectorTab::Diff && !self.task_diffs.contains_key(&task_id) {
+                    let is_repoless = self
+                        .task_by_id(&task_id)
+                        .is_some_and(OrchTask::is_repoless);
+                    if effective_tab == InspectorTab::Diff
+                        && !is_repoless
+                        && !self.task_diffs.contains_key(&task_id)
+                    {
                         return Some(BackendEffect::FetchTaskDiff { task_id });
                     }
                     if !self.task_messages.contains_key(&task_id) {
@@ -2218,14 +2434,32 @@ impl AppState {
             UiAction::CloseInspector => {
                 self.inspector_task_id = None;
                 self.inspector_switcher_open = false;
+                self.action_in_repo_menu_open = false;
                 self.active_input = TextInputTarget::Launcher;
                 None
             }
             UiAction::SelectInspectorTab(tab) => {
-                self.inspector_tab = tab;
+                let is_repoless = self
+                    .inspector_task_id
+                    .as_deref()
+                    .and_then(|id| self.task_by_id(id))
+                    .is_some_and(OrchTask::is_repoless);
+                let effective_tab = if is_repoless
+                    && matches!(
+                        tab,
+                        InspectorTab::Diff | InspectorTab::Impact | InspectorTab::ReviewGuide
+                    )
+                {
+                    InspectorTab::Activity
+                } else {
+                    tab
+                };
+                self.inspector_tab = effective_tab;
                 self.inspector_switcher_open = false;
+                self.action_in_repo_menu_open = false;
                 self.active_input = TextInputTarget::Launcher;
-                if self.connection.is_live() && tab == InspectorTab::Diff {
+                if self.connection.is_live() && effective_tab == InspectorTab::Diff && !is_repoless
+                {
                     if let Some(tid) = self.inspector_task_id.clone() {
                         if !self.task_diffs.contains_key(&tid) {
                             return Some(BackendEffect::FetchTaskDiff { task_id: tid });
@@ -2395,19 +2629,210 @@ impl AppState {
                 }
                 None
             }
+            UiAction::ToggleActionInRepoMenu => {
+                self.action_in_repo_menu_open = !self.action_in_repo_menu_open;
+                if self.action_in_repo_menu_open {
+                    self.audit_target_repo_menu_open = false;
+                    self.inspector_switcher_open = false;
+                    self.repo_popover_open = false;
+                }
+                None
+            }
+            UiAction::ToggleAuditTargetRepoMenu => {
+                self.audit_target_repo_menu_open = !self.audit_target_repo_menu_open;
+                if self.audit_target_repo_menu_open {
+                    self.action_in_repo_menu_open = false;
+                    self.repo_popover_open = false;
+                }
+                None
+            }
+            UiAction::SelectAuditTargetProject(project_id) => {
+                self.audit_target_project_override = Some(
+                    project_id
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or_else(|| NO_REPO_PROJECT_ID.to_string()),
+                );
+                self.audit_target_repo_menu_open = false;
+                None
+            }
+            UiAction::ActionTaskInRepo {
+                source_task_id,
+                project_id,
+            } => {
+                self.action_in_repo_menu_open = false;
+                self.audit_target_repo_menu_open = false;
+                if self.block_if_read_only("starting plan thread in repository") {
+                    return None;
+                }
+                let source = self.task_by_id(&source_task_id).cloned()?;
+                let target_name = self.resolve_target_project_label(&project_id);
+                let extra_note = self.card_note_text.trim().to_string();
+                let base_prompt = format!(
+                    "Create a Stage-1 Plan in {target_name} acting on the findings from \"{}\".",
+                    source.title
+                );
+                let prompt = if extra_note.is_empty() {
+                    base_prompt
+                } else {
+                    format!("{base_prompt}\n\nAdditional direction:\n{extra_note}")
+                };
+                let title = format!("Plan: {}", source.title);
+
+                if self.connection.is_live() {
+                    let body = SpawnFollowupTaskBody {
+                        title: Some(title),
+                        prompt,
+                        action_id: None,
+                        project_id: Some(Some(project_id)),
+                        source_task_ids: vec![source.id.clone()],
+                        sibling_titles: Vec::new(),
+                        start_in_plan_mode: true,
+                    };
+                    self.card_note_text.clear();
+                    self.status_toast =
+                        Some(format!("Starting Plan thread in {target_name}…"));
+                    return Some(BackendEffect::SpawnFollowupTasks {
+                        source_task_id: source.id,
+                        bodies: vec![body],
+                    });
+                }
+
+                let next_ticket = self
+                    .tasks
+                    .iter()
+                    .map(|t| t.ticket_number)
+                    .max()
+                    .unwrap_or(10)
+                    + 1;
+                let task_id = format!("otask_handoff_{next_ticket}");
+                let activity = format!("Planning in {target_name} · Claude Haiku 5.5 (Medium)");
+                let new_task = OrchTask {
+                    id: task_id.clone(),
+                    ticket_number: next_ticket,
+                    title: title.clone(),
+                    goal: prompt,
+                    status: OrchTaskStatus::Running,
+                    project_id: Some(project_id),
+                    branch: None,
+                    base_branch: None,
+                    worktree_path: None,
+                    agent_id: "claude".to_string(),
+                    model: "Claude Haiku 5.5 (Medium)".to_string(),
+                    work_key: Some(format!("PLAN-{next_ticket}")),
+                    latest_summary: format!(
+                        "Linked Plan thread created from \"{}\".",
+                        source.title
+                    ),
+                    current_activity: Some(activity.clone()),
+                    error: None,
+                    suggested_actions: Vec::new(),
+                    merge_queued: false,
+                    merge_in_progress: false,
+                    merged_at: None,
+                    acknowledged_at: None,
+                    work_stage: "plan".to_string(),
+                    blocked_by: Vec::new(),
+                    block_note: None,
+                    changed_code: false,
+                    parent_task_id: None,
+                    source_task_ids: vec![source.id],
+                    unfinished_subthreads: 0,
+                    autonomy_mode: AutonomyMode::Off,
+                    node_id: None,
+                    node_name: None,
+                    created_at: "just now".to_string(),
+                    updated_at: "just now".to_string(),
+                };
+                self.live_activity.insert(task_id, activity);
+                self.tasks.push(new_task);
+                self.card_note_text.clear();
+                self.status_toast =
+                    Some(format!("Started Plan thread in {target_name}: “{title}”"));
+                None
+            }
             UiAction::StartAuditThreads => {
                 if self.selected_audit_suggestions.is_empty() {
                     return None;
                 }
+                if self.block_if_read_only("starting follow-up threads") {
+                    return None;
+                }
                 let selected_ids = self.selected_audit_suggestions.clone();
-                let mut actions_to_start = Vec::new();
+                let mut actions_to_start: Vec<(OrchTask, roger_protocol::OrchSuggestedAction)> =
+                    Vec::new();
                 for task in &self.tasks {
                     for act in &task.suggested_actions {
                         if selected_ids.contains(&act.id) {
-                            actions_to_start.push((task.project_id.clone(), act.clone()));
+                            actions_to_start.push((task.clone(), act.clone()));
                         }
                     }
                 }
+                if actions_to_start.is_empty() {
+                    return None;
+                }
+                let extra_note = self.card_note_text.trim().to_string();
+                let override_opt = self.audit_target_project_override.clone();
+
+                if self.connection.is_live() {
+                    let source_task_id = actions_to_start[0].0.id.clone();
+                    let all_labels: Vec<String> =
+                        actions_to_start.iter().map(|(_, a)| a.label.clone()).collect();
+                    let bodies: Vec<SpawnFollowupTaskBody> = actions_to_start
+                        .into_iter()
+                        .map(|(source, act)| {
+                            let resolved_project: Option<Option<String>> =
+                                if let Some(ref ov) = override_opt {
+                                    if ov.is_empty() || ov == NO_REPO_PROJECT_ID {
+                                        Some(None)
+                                    } else {
+                                        Some(Some(ov.clone()))
+                                    }
+                                } else {
+                                    act.project_id
+                                        .as_deref()
+                                        .map(str::trim)
+                                        .filter(|s| !s.is_empty())
+                                        .map(|pid| Some(pid.to_string()))
+                                };
+                            let siblings: Vec<String> = all_labels
+                                .iter()
+                                .filter(|l| l.as_str() != act.label.as_str())
+                                .cloned()
+                                .collect();
+                            let base_prompt = act.prompt.trim();
+                            let prompt = if extra_note.is_empty() {
+                                base_prompt.to_string()
+                            } else {
+                                format!("{base_prompt}\n\nAdditional direction:\n{extra_note}")
+                            };
+                            let start_in_plan_mode =
+                                act.kind.is_empty() || act.kind.eq_ignore_ascii_case("plan");
+                            SpawnFollowupTaskBody {
+                                title: Some(act.label),
+                                prompt,
+                                action_id: Some(act.id),
+                                project_id: resolved_project,
+                                source_task_ids: vec![source.id],
+                                sibling_titles: siblings,
+                                start_in_plan_mode,
+                            }
+                        })
+                        .collect();
+                    let count = bodies.len();
+                    self.selected_audit_suggestions.clear();
+                    self.audit_target_project_override = None;
+                    self.audit_target_repo_menu_open = false;
+                    self.card_note_text.clear();
+                    self.status_toast = Some(format!(
+                        "Starting {count} follow-up thread{}…",
+                        if count == 1 { "" } else { "s" }
+                    ));
+                    return Some(BackendEffect::SpawnFollowupTasks {
+                        source_task_id,
+                        bodies,
+                    });
+                }
+
                 let base_ticket = self
                     .tasks
                     .iter()
@@ -2416,20 +2841,60 @@ impl AppState {
                     .unwrap_or(10)
                     + 1;
                 let mut started = 0usize;
-                for (offset, (project_id, act)) in actions_to_start.into_iter().enumerate() {
+                for (offset, (source, act)) in actions_to_start.into_iter().enumerate() {
                     let next_ticket = base_ticket + offset as i64;
-                    let work_key = format!("PFS-{next_ticket}");
+                    let target_project_id: Option<String> = if let Some(ref ov) = override_opt {
+                        if ov.is_empty() || ov == NO_REPO_PROJECT_ID {
+                            None
+                        } else {
+                            Some(ov.clone())
+                        }
+                    } else if let Some(pid) = act
+                        .project_id
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        Some(pid.to_string())
+                    } else {
+                        source.project_id.clone()
+                    };
+                    let same_repo = target_project_id == source.project_id;
+                    let is_repoless = target_project_id.is_none();
+                    let work_key = if is_repoless {
+                        format!("RES-{next_ticket}")
+                    } else {
+                        format!("PFS-{next_ticket}")
+                    };
                     let task_id = format!("otask_pfs_{next_ticket}");
-                    let activity = "Building · Claude Haiku 5.5 (Medium)".to_string();
+                    let activity = if is_repoless {
+                        "Researching (no repo) · Claude Haiku 5.5 (Medium)".to_string()
+                    } else {
+                        "Building · Claude Haiku 5.5 (Medium)".to_string()
+                    };
+                    let base_prompt = act.prompt.trim();
+                    let goal = if extra_note.is_empty() {
+                        base_prompt.to_string()
+                    } else {
+                        format!("{base_prompt}\n\nAdditional direction:\n{extra_note}")
+                    };
                     let new_task = OrchTask {
                         id: task_id.clone(),
                         ticket_number: next_ticket,
                         title: act.label.clone(),
-                        goal: act.prompt.clone(),
+                        goal,
                         status: OrchTaskStatus::Running,
-                        project_id: project_id.or_else(|| Some("Pixel Fruit Shop".to_string())),
-                        branch: Some(format!("roger/pfs-{next_ticket}")),
-                        base_branch: Some("main".to_string()),
+                        project_id: target_project_id,
+                        branch: if same_repo && !is_repoless {
+                            Some(format!("roger/pfs-{next_ticket}"))
+                        } else {
+                            None
+                        },
+                        base_branch: if same_repo && !is_repoless {
+                            Some("main".to_string())
+                        } else {
+                            None
+                        },
                         worktree_path: None,
                         agent_id: "claude".to_string(),
                         model: "Claude Haiku 5.5 (Medium)".to_string(),
@@ -2445,12 +2910,17 @@ impl AppState {
                         merge_in_progress: false,
                         merged_at: None,
                         acknowledged_at: None,
-                        work_stage: "implement".to_string(),
+                        work_stage: if is_repoless {
+                            "research".to_string()
+                        } else {
+                            "implement".to_string()
+                        },
                         blocked_by: Vec::new(),
                         block_note: None,
                         changed_code: false,
                         parent_task_id: None,
-                        unfinished_subthreads: 1,
+                        source_task_ids: vec![source.id],
+                        unfinished_subthreads: if is_repoless { 0 } else { 1 },
                         autonomy_mode: AutonomyMode::Off,
                         node_id: None,
                         node_name: None,
@@ -2462,6 +2932,9 @@ impl AppState {
                     started += 1;
                 }
                 self.selected_audit_suggestions.clear();
+                self.audit_target_project_override = None;
+                self.audit_target_repo_menu_open = false;
+                self.card_note_text.clear();
                 if started > 0 {
                     self.status_toast = Some(format!(
                         "Started {started} follow-up thread{}",
@@ -2593,6 +3066,10 @@ impl AppState {
                     self.repos_popover_open = false;
                 } else if self.repo_popover_open {
                     self.repo_popover_open = false;
+                } else if self.action_in_repo_menu_open {
+                    self.action_in_repo_menu_open = false;
+                } else if self.audit_target_repo_menu_open {
+                    self.audit_target_repo_menu_open = false;
                 } else if self.side_chat_model_picker_open {
                     self.side_chat_model_picker_open = false;
                 } else if self.archived_chats_popover_open {
@@ -4252,5 +4729,154 @@ mod tests {
             .apply_action(UiAction::ArchiveStandaloneChat("sc_1".to_string()))
             .is_none());
         assert_eq!(state.open_standalone_chats().len(), 1);
+    }
+
+    #[test]
+    fn repoless_launcher_and_cross_repo_handoff_preserve_null_project_and_source_links() {
+        // Demo mode: strict project_id: None with no worktree/branch/project fallback
+        let mut demo = AppState::demo();
+        demo.chat = Some(Chat {
+            id: "chat_demo".to_string(),
+            project_id: Some("Pixel Fruit Shop".to_string()),
+            ..Chat::default()
+        });
+        demo.apply_action(UiAction::SelectProject(Some(NO_REPO_PROJECT_ID.to_string())));
+        demo.composer_text = "Compare metal vs wgpu".to_string();
+        let before_len = demo.tasks.len();
+        assert!(demo.apply_action(UiAction::SubmitComposer).is_none());
+        assert_eq!(demo.tasks.len(), before_len + 1);
+        let research = demo.tasks.last().unwrap().clone();
+        assert!(research.project_id.is_none());
+        assert!(research.branch.is_none());
+        assert!(research.base_branch.is_none());
+        assert!(research.worktree_path.is_none());
+        assert_eq!(research.work_stage, "research");
+        assert!(research.is_repoless());
+
+        // Inspector refuses git-only tabs on repo-less threads
+        demo.apply_action(UiAction::OpenInspector {
+            task_id: research.id.clone(),
+            tab: InspectorTab::Diff,
+        });
+        assert_eq!(demo.inspector_tab, InspectorTab::Activity);
+        demo.apply_action(UiAction::SelectInspectorTab(InspectorTab::Impact));
+        assert_eq!(demo.inspector_tab, InspectorTab::Activity);
+
+        // Cross-repo Action in repo creates linked Plan task with source_task_ids
+        demo.apply_action(UiAction::ActionTaskInRepo {
+            source_task_id: research.id.clone(),
+            project_id: "Pixel Fruit Shop".to_string(),
+        });
+        let handed_off = demo.tasks.last().unwrap();
+        assert_eq!(handed_off.project_id.as_deref(), Some("Pixel Fruit Shop"));
+        assert_eq!(handed_off.work_stage, "plan");
+        assert_eq!(handed_off.source_task_ids, vec![research.id.clone()]);
+        assert_eq!(
+            demo.format_source_thread_ref(&research.id),
+            research.work_key.clone().unwrap()
+        );
+
+        // Live mode: launcher prefixes [Repo-less research: omit project_id]
+        let mut live = AppState::empty_live(DEFAULT_BACKEND_URL, false);
+        live.chat = Some(Chat {
+            id: "chat_live".to_string(),
+            project_id: Some("proj_1".to_string()),
+            ..Chat::default()
+        });
+        live.projects = vec![
+            Project {
+                id: "proj_1".to_string(),
+                name: "roger".to_string(),
+                ticket_prefix: "RGR".to_string(),
+                ..Project::default()
+            },
+            Project {
+                id: "proj_2".to_string(),
+                name: "roger-rust".to_string(),
+                ticket_prefix: "RR".to_string(),
+                ..Project::default()
+            },
+        ];
+        live.tasks = vec![OrchTask {
+            id: "otask_src".to_string(),
+            ticket_number: 7,
+            title: "Audit cross-repo sync".to_string(),
+            status: OrchTaskStatus::Completed,
+            project_id: None,
+            work_stage: "research".to_string(),
+            suggested_actions: vec![roger_protocol::OrchSuggestedAction {
+                id: "act_1".to_string(),
+                label: "Port to roger-rust".to_string(),
+                prompt: "Implement parity".to_string(),
+                kind: "plan".to_string(),
+                project_id: Some("proj_2".to_string()),
+                ..roger_protocol::OrchSuggestedAction::default()
+            }],
+            ..OrchTask::default()
+        }];
+        live.apply_action(UiAction::SelectProject(Some(NO_REPO_PROJECT_ID.to_string())));
+        live.composer_text = "Survey native UI crates".to_string();
+        match live.apply_action(UiAction::SubmitComposer) {
+            Some(BackendEffect::SendLauncherMessage { content, .. }) => {
+                assert_eq!(
+                    content,
+                    "[Repo-less research: omit project_id]\nSurvey native UI crates"
+                );
+            }
+            other => panic!("expected SendLauncherMessage, got {:?}", other),
+        }
+
+        // Live StartAuditThreads respects action.project_id and sends source_task_ids
+        live.apply_action(UiAction::ToggleAuditSuggestion("act_1".to_string()));
+        match live.apply_action(UiAction::StartAuditThreads) {
+            Some(BackendEffect::SpawnFollowupTasks {
+                source_task_id,
+                bodies,
+            }) => {
+                assert_eq!(source_task_id, "otask_src");
+                assert_eq!(bodies.len(), 1);
+                assert_eq!(bodies[0].project_id, Some(Some("proj_2".to_string())));
+                assert_eq!(bodies[0].source_task_ids, vec!["otask_src".to_string()]);
+                assert!(bodies[0].start_in_plan_mode);
+            }
+            other => panic!("expected SpawnFollowupTasks, got {:?}", other),
+        }
+
+        // Live StartAuditThreads with explicit No repo override emits Some(None) -> JSON null
+        live.apply_action(UiAction::SelectAuditTargetProject(None));
+        live.apply_action(UiAction::ToggleAuditSuggestion("act_1".to_string()));
+        match live.apply_action(UiAction::StartAuditThreads) {
+            Some(BackendEffect::SpawnFollowupTasks { bodies, .. }) => {
+                assert_eq!(bodies[0].project_id, Some(None));
+            }
+            other => panic!("expected SpawnFollowupTasks with null project_id, got {:?}", other),
+        }
+
+        // Live ActionTaskInRepo emits explicit target project_id + source_task_ids
+        match live.apply_action(UiAction::ActionTaskInRepo {
+            source_task_id: "otask_src".to_string(),
+            project_id: "proj_2".to_string(),
+        }) {
+            Some(BackendEffect::SpawnFollowupTasks {
+                source_task_id,
+                bodies,
+            }) => {
+                assert_eq!(source_task_id, "otask_src");
+                assert_eq!(bodies[0].project_id, Some(Some("proj_2".to_string())));
+                assert_eq!(bodies[0].source_task_ids, vec!["otask_src".to_string()]);
+                assert!(bodies[0].start_in_plan_mode);
+            }
+            other => panic!("expected SpawnFollowupTasks, got {:?}", other),
+        }
+
+        // Live OpenInspector on repo-less task must NOT request Diff
+        assert!(matches!(
+            live.apply_action(UiAction::OpenInspector {
+                task_id: "otask_src".to_string(),
+                tab: InspectorTab::Diff,
+            }),
+            Some(BackendEffect::FetchTaskDetail { ref task_id }) if task_id == "otask_src"
+        ));
+        assert_eq!(live.inspector_tab, InspectorTab::Activity);
     }
 }

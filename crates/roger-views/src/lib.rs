@@ -730,4 +730,166 @@ mod tests {
         assert!(frame.ui_tree.find_by_test_id("thread-group-plan").is_none());
         assert!(state.deck_cards().is_empty());
     }
+
+    #[test]
+    fn renders_repoless_research_controls_and_source_chips() {
+        let mut state = AppState::empty_live("http://127.0.0.1:47821", false);
+        state.canvas_mode = CanvasMode::Cards;
+        state.projects = vec![roger_protocol::Project {
+            id: "proj_rust".to_string(),
+            name: "roger-rust".to_string(),
+            ticket_prefix: "RR".to_string(),
+            color: "#6366f1".to_string(),
+            ..roger_protocol::Project::default()
+        }];
+        state.tasks = vec![
+            roger_protocol::OrchTask {
+                id: "otask_research".to_string(),
+                ticket_number: 1,
+                title: "Research native GPU UIs".to_string(),
+                status: roger_protocol::OrchTaskStatus::Completed,
+                project_id: None,
+                work_stage: "research".to_string(),
+                work_key: Some("RES-1".to_string()),
+                latest_summary: "Evaluated Metal vs wgpu trade-offs.".to_string(),
+                suggested_actions: vec![roger_protocol::OrchSuggestedAction {
+                    id: "sact_port".to_string(),
+                    label: "Port renderer".to_string(),
+                    prompt: "Implement parity".to_string(),
+                    kind: "plan".to_string(),
+                    project_id: Some("proj_rust".to_string()),
+                    ..roger_protocol::OrchSuggestedAction::default()
+                }],
+                ..roger_protocol::OrchTask::default()
+            },
+            roger_protocol::OrchTask {
+                id: "otask_followup".to_string(),
+                ticket_number: 2,
+                title: "Port renderer to roger-rust".to_string(),
+                status: roger_protocol::OrchTaskStatus::Running,
+                project_id: Some("proj_rust".to_string()),
+                work_stage: "plan".to_string(),
+                source_task_ids: vec!["otask_research".to_string()],
+                ..roger_protocol::OrchTask::default()
+            },
+        ];
+
+        let tokens = resolve_embedded_tokens(ThemeMode::Dark, AccentName::Indigo);
+        let engine = FontEngine::new();
+        let viewport = Size::new(1280.0, 820.0);
+
+        // Launcher repo popover includes "No repo (Research)"
+        state.apply_action(UiAction::ToggleRepoPopover);
+        let popover_frame = render_view(
+            &state,
+            &tokens,
+            viewport,
+            ViewMode::Main,
+            0.0,
+            None,
+            None,
+            1,
+            &engine,
+        );
+        assert!(popover_frame
+            .ui_tree
+            .find_by_test_id("repo-opt-no-repo")
+            .is_some());
+        state.apply_action(UiAction::SelectProject(Some(
+            roger_protocol::NO_REPO_PROJECT_ID.to_string(),
+        )));
+
+        // Audit card for repo-less research shows target repo selector & Action in repo button
+        let audit_frame = render_view(
+            &state,
+            &tokens,
+            viewport,
+            ViewMode::Main,
+            0.0,
+            None,
+            None,
+            1,
+            &engine,
+        );
+        let repo_chip = audit_frame.ui_tree.find_by_test_id("repo-chip").unwrap();
+        assert_eq!(repo_chip.label, "No repo");
+        assert!(audit_frame
+            .ui_tree
+            .find_by_test_id("audit-target-repo-row")
+            .is_some());
+        assert!(audit_frame
+            .ui_tree
+            .find_by_test_id("audit-target-repo-chip")
+            .is_some());
+        assert!(audit_frame
+            .ui_tree
+            .find_by_test_id("audit-action-in-repo-btn")
+            .is_some());
+
+        // Inspector on repo-less task hides git-only tabs and offers Action in repo
+        state.apply_action(UiAction::OpenInspector {
+            task_id: "otask_research".to_string(),
+            tab: roger_core::InspectorTab::Activity,
+        });
+        let insp_research = render_view(
+            &state,
+            &tokens,
+            viewport,
+            ViewMode::Main,
+            0.0,
+            None,
+            None,
+            1,
+            &engine,
+        );
+        assert!(insp_research
+            .ui_tree
+            .find_by_test_id("inspector-tab-diff")
+            .is_none());
+        assert!(insp_research
+            .ui_tree
+            .find_by_test_id("inspector-tab-impact")
+            .is_none());
+        assert!(insp_research
+            .ui_tree
+            .find_by_test_id("inspector-tab-guide")
+            .is_none());
+        assert!(insp_research
+            .ui_tree
+            .find_by_test_id("inspector-action-in-repo-btn")
+            .is_some());
+
+        // Inspector on handed-off task shows clickable From <ref> chip and git tabs
+        state.apply_action(UiAction::OpenInspector {
+            task_id: "otask_followup".to_string(),
+            tab: roger_core::InspectorTab::Activity,
+        });
+        let insp_followup = render_view(
+            &state,
+            &tokens,
+            viewport,
+            ViewMode::Main,
+            0.0,
+            None,
+            None,
+            1,
+            &engine,
+        );
+        let src_chip = insp_followup
+            .ui_tree
+            .find_by_test_id("inspector-source-chip-otask_research")
+            .unwrap();
+        assert_eq!(src_chip.label, "From RES-1");
+        assert!(insp_followup
+            .ui_tree
+            .find_by_test_id("inspector-tab-diff")
+            .is_some());
+        assert_eq!(
+            insp_followup.action_for_test_id("inspector-source-chip-otask_research"),
+            Some(&UiAction::OpenInspector {
+                task_id: "otask_research".to_string(),
+                tab: roger_core::InspectorTab::Activity,
+            })
+        );
+    }
 }
