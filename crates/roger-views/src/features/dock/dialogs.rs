@@ -638,19 +638,19 @@ fn flag_card(ctx: &RenderCtx<'_>) -> Element {
 
 pub(super) fn overlays(dock: &Dock<'_, '_>) -> Vec<Element> {
     let ctx = dock.ctx;
+    [context_menu(ctx), block_picker(ctx), flag_dialog(ctx)]
+        .into_iter()
+        .flatten()
+        .collect()
+}
+
+pub(super) fn flag_dialog(ctx: &RenderCtx<'_>) -> Option<Element> {
     let open = ctx.state.features.dock.flag.is_some();
-    [
-        context_menu(ctx),
-        block_picker(ctx),
-        modal(
-            ctx.ui,
-            FLAG_MODAL,
-            open,
-            Some(DockAction::CloseFlag.into()),
-            || flag_card(ctx),
-        ),
-    ]
-    .into_iter()
-    .flatten()
-    .collect()
+    modal(
+        ctx.ui,
+        FLAG_MODAL,
+        open,
+        Some(DockAction::CloseFlag.into()),
+        || flag_card(ctx),
+    )
 }

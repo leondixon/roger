@@ -2,6 +2,7 @@ mod decide;
 mod run;
 
 use crate::features::cards::artifacts::{build_artifact_stage, ArtifactStage, DiffPills};
+use crate::features::cards::model_flag;
 use crate::features::composer::{composer, Composer};
 use crate::features::widgets;
 use crate::main_view::RenderCtx;
@@ -20,7 +21,6 @@ use roger_protocol::{OrchSuggestedAction, OrchTask, OrchTaskStatus};
 use roger_state::features::review::{
     review_draft, review_field, ReviewBusy, ReviewCard, ReviewFacts,
 };
-use roger_state::logic::integrations::models::format_task_model_label;
 use roger_state::logic::review::followup::{
     read_only_primary_action, CardBusy, PrimaryAction, ReadOnlyCard, SuggestedActionKind,
 };
@@ -326,11 +326,7 @@ impl Card<'_, '_> {
         if let Some(node) = task.node_name.as_deref().filter(|node| !node.is_empty()) {
             left = left.child(meta(node.to_string()).with_tooltip(format!("Runs on {node}")));
         }
-        let model =
-            format_task_model_label(&task.model, ctx.state.features.settings.models.as_ref());
-        if !model.is_empty() {
-            left = left.child(meta(model).with_tooltip(task.model.clone()));
-        }
+        left = left.children(model_flag(ctx, task));
 
         let mut right = hstack(10.0);
         let settled = task.status == OrchTaskStatus::Cancelled
