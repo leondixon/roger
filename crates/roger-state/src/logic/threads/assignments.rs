@@ -41,7 +41,7 @@ pub fn assigned_issue_key(task: &OrchTask) -> Option<&str> {
         .filter(|key| !key.is_empty() && !key.contains('/'))
 }
 
-pub fn internal_ticket_id(task: &OrchTask, prefixes: &TicketPrefixes) -> Option<String> {
+pub fn lookup_ticket_id(task: &OrchTask, prefixes: &TicketPrefixes) -> Option<String> {
     if task.ticket_number == 0 {
         return None;
     }
@@ -52,6 +52,15 @@ pub fn internal_ticket_id(task: &OrchTask, prefixes: &TicketPrefixes) -> Option<
         .filter(|prefix| !prefix.is_empty())
         .map_or("R", String::as_str);
     Some(format!("{prefix}-{}", task.ticket_number))
+}
+
+pub fn internal_ticket_id(task: &OrchTask, prefixes: &TicketPrefixes) -> Option<String> {
+    let repo = task.project_id.as_deref().filter(|id| !id.is_empty());
+    // why: a removed repo takes its prefix with it, so "R-n" would read as a different ticket.
+    if repo.is_some_and(|id| !prefixes.contains_key(id)) {
+        return None;
+    }
+    lookup_ticket_id(task, prefixes)
 }
 
 pub fn thread_ticket_id(task: &OrchTask, prefixes: &TicketPrefixes) -> Option<String> {
@@ -207,6 +216,18 @@ mod tests {
     }
 
     #[test]
+    fn a_thread_whose_repo_was_removed_has_no_internal_ticket() {
+        let orphan = titled("A", json!({ "work_key": null, "project_id": "gone" }));
+        let kept = prefixes(&[("kept", "KEPT")]);
+        assert_eq!(thread_ticket_id(&orphan, &kept), None);
+        assert_eq!(lookup_ticket_id(&orphan, &kept).as_deref(), Some("R-158"));
+        assert_eq!(
+            thread_ticket_id(&orphan, &prefixes(&[("gone", "")])).as_deref(),
+            Some("R-158")
+        );
+    }
+
+    #[test]
     fn a_leading_copy_of_the_shown_id_is_dropped_from_the_title() {
         for title in [
             "Plan CA-964: Tighten TLS",
@@ -287,9 +308,7 @@ mod tests {
             Some("STATS-42")
         );
 
-        for project in [json!("unknown"), json!(null)] {
-            let other = titled("A", json!({ "ticket_number": 9, "project_id": project }));
-            assert_eq!(internal_ticket_id(&other, &known).as_deref(), Some("R-9"));
-        }
+        let loose = titled("A", json!({ "ticket_number": 9, "project_id": null }));
+        assert_eq!(internal_ticket_id(&loose, &known).as_deref(), Some("R-9"));
     }
 }
