@@ -828,6 +828,7 @@ struct OrbitBotMeta {
     status_label: &'static str,
 }
 
+const MAX_DEV_ERROR_CHARS: usize = 90;
 const CREW_BOT_NAMES: [&str; 8] = [
     "Pip", "Milo", "Nova", "Chip", "Bramble", "Kiko", "Tally", "Sora",
 ];
@@ -5934,6 +5935,15 @@ fn build_dev_backend_pill(
             FontWeight::Medium,
             tokens.text_primary,
         ));
+
+    if let Some(error) = &display.error {
+        pill = pill.child(label(
+            truncate_chars(error, MAX_DEV_ERROR_CHARS),
+            11.5,
+            FontWeight::Regular,
+            tokens.text_secondary,
+        ));
+    }
 
     if let Some(tail) = tail_icon {
         pill = pill.child(Element::icon(tail, tail_color, 13.0));

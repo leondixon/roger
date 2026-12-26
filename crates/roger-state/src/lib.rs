@@ -23,6 +23,7 @@ pub use stick_to_bottom::{
 use parking_lot::RwLock;
 use roger_core::{
     AccentName, ArtifactViewMode, CanvasMode, CanvasStyle, DevBackendState, DevBackendStatus,
+    DevBuildTarget,
     InspectorTab, NativeAction, PerfDisplayStyle, SettingsSection, SetupStep, TaskFilter,
     TextInputTarget, ThemeMode, ThreadsDockView, ToastVariant, UiAction, ViewMode, PLANET_NAMES,
 };
@@ -1986,7 +1987,14 @@ impl AppState {
                 ) {
                     return None;
                 }
-                self.dev_backend_status.state = DevBackendState::Building;
+                self.dev_backend_status.state = match self.dev_backend_status {
+                    DevBackendStatus {
+                        target: DevBuildTarget::App,
+                        state: DevBackendState::Stale,
+                        ..
+                    } => DevBackendState::Reloading,
+                    _ => DevBackendState::Building,
+                };
                 self.dev_backend_status.error = None;
                 Some(BackendEffect::ReloadDevBackend)
             }
@@ -5040,14 +5048,14 @@ mod tests {
             state: DevBackendState::Error,
             changed_files: vec!["src/creator/video/mod.rs".to_string()],
             error: Some(build_error.to_string()),
-            last_reloaded_at: None,
+            ..Default::default()
         };
         state.dev_backend_status = DevBackendStatus {
             enabled: true,
             state: DevBackendState::Stale,
             changed_files: vec!["src/creator/video/mod.rs".to_string()],
             error: None,
-            last_reloaded_at: None,
+            ..Default::default()
         };
 
         let eff = state.apply_action(UiAction::ReloadDevBackend);
@@ -5072,6 +5080,11 @@ mod tests {
         state.apply_dev_backend_reload_result(false, None, 0, None);
         assert_eq!(state.status_toast.as_deref(), Some("Backend build failed"));
         assert!(!state.should_auto_fix_toast());
+
+        state.dev_backend_status.target = DevBuildTarget::App;
+        state.dev_backend_status.state = DevBackendState::Stale;
+        assert!(state.apply_action(UiAction::ReloadDevBackend).is_some());
+        assert_eq!(state.dev_backend_status.state, DevBackendState::Reloading);
 
         // Success toast formats resumed thread count.
         state.apply_dev_backend_reload_result(
