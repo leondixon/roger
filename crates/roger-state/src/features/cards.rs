@@ -1,5 +1,6 @@
 pub mod approval;
 mod blocked;
+pub mod hold;
 pub mod reply;
 pub mod results;
 mod plan;
@@ -19,8 +20,9 @@ use crate::logic::plan::plan_card::{
 use crate::logic::plan::plan_replies::merge_plan_reply;
 use crate::logic::threads::thread_context::ReplyCard;
 use crate::permissions::is_thread_chat;
+use crate::logic::integrations::hold_request::HoldRequest;
 use crate::{AppState, BackendEffect, DeckCardKind};
-use roger_core::{CanvasMode, CardsAction, PermissionTier, ResultsAction, UiAction};
+use roger_core::{CanvasMode, CardsAction, HoldAction, PermissionTier, ResultsAction, UiAction};
 use roger_protocol::{
     StreamTarget,
     OrchDecision, OrchPlanReply, PermissionRequestEvent, PlanCommand, PlanReplyMessageBody,
@@ -61,6 +63,8 @@ impl ExplainerStatus {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CardsState {
+    #[serde(skip)]
+    pub(crate) holds: HashMap<String, HoldRequest>,
     pub drafts: HashMap<String, DecisionDraft>,
     pub approvals: HashMap<String, ApprovalDraft>,
     pub expanded_previews: HashSet<String>,
@@ -168,6 +172,7 @@ impl AppState {
             CardsAction::ContinueReplyInChat(card_id) => {
                 return self.continue_reply_in_chat(&card_id)
             }
+            CardsAction::Hold(action) => return self.apply_hold(action),
             CardsAction::UpdatePlan(decision_id) => return self.update_plan(&decision_id),
             CardsAction::SetBuildModel {
                 decision_id,
@@ -228,6 +233,9 @@ impl AppState {
 
     pub fn card_primary_action(&self) -> Option<UiAction> {
         let card = self.selected_deck_card()?;
+        if self.hold_offer(&card).is_some() {
+            return Some(CardsAction::Hold(HoldAction::Hold(card.id)).into());
+        }
         let decision = || self.decision_by_id(card.decision_id.as_deref()?);
         match card.kind {
             DeckCardKind::Plan => decision().map(|decision| match self.plan_stage(decision) {

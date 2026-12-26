@@ -25,7 +25,7 @@ pub use artifacts::{
     ArtifactsAction, CommentFilter, DesignViewport, DocMode, DocumentAction, SandboxStep,
 };
 pub use canvas::CanvasAction;
-pub use cards::{ApprovalField, CardsAction, PermissionTier, ResultsAction};
+pub use cards::{ApprovalField, CardsAction, PermissionTier, HoldAction, ResultsAction};
 pub use chats::ChatsAction;
 pub use composer::ComposerAction;
 pub use diff::DiffAction;

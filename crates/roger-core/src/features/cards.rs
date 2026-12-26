@@ -1,7 +1,9 @@
 use roger_protocol::{SlackChannel, TierChoice};
 use serde::{Deserialize, Serialize};
 
+mod hold;
 mod results;
+pub use hold::HoldAction;
 pub use results::ResultsAction;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -81,6 +83,7 @@ pub enum CardsAction {
     DismissReply(String),
     SendReply(String),
     ContinueReplyInChat(String),
+    Hold(HoldAction),
     UpdatePlan(String),
     /// Builds an approved plan with another model. `None` keeps the thread's own.
     SetBuildModel {
