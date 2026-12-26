@@ -1,4 +1,4 @@
-//! Wire types for MCP setup cards. Mirrored in `src/lib/types.ts`. Nothing here ever holds a key
+//! Wire types for MCP setup cards. Nothing here ever holds a key
 //! or token: cards are persisted and broadcast as they are.
 
 use crate::mcp::client::{ConnectError, ToolInfo};

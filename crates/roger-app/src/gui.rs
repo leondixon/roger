@@ -1,3 +1,4 @@
+use crate::backend::BackendHandle;
 use crate::hot_loader::HotViewEngine;
 use anyhow::Result;
 use roger_core::{
@@ -64,6 +65,7 @@ pub struct GuiLaunchOptions {
     pub tokens: TokenStore,
     pub views: HotViewEngine,
     pub live_client: Option<BackendClient>,
+    pub backend: Option<BackendHandle>,
     pub read_only: bool,
     pub fps_override: Option<f32>,
 }
@@ -119,6 +121,7 @@ struct RogerAppHandler {
     window_state: Option<WindowRenderState>,
     runtime: Option<tokio::runtime::Runtime>,
     live_client: Option<BackendClient>,
+    backend: Option<BackendHandle>,
     ws_event_rx: Option<mpsc::UnboundedReceiver<ServerEvent>>,
     ws_status_rx: Option<mpsc::UnboundedReceiver<ConnectionStatus>>,
     resync_tx: Option<mpsc::UnboundedSender<StateSnapshotBundle>>,
@@ -191,6 +194,10 @@ impl RogerAppHandler {
             }
         }
 
+        if let Some(backend) = &opts.backend {
+            backend.wake_with(Arc::clone(&wake));
+        }
+
         let last_dark_mode = matches!(state.theme, ThemeMode::Dark);
         Self {
             state,
@@ -220,6 +227,7 @@ impl RogerAppHandler {
             window_state: None,
             runtime,
             live_client,
+            backend: opts.backend,
             ws_event_rx,
             ws_status_rx,
             resync_tx,
@@ -261,6 +269,10 @@ impl RogerAppHandler {
         }
     }
 
+    fn dev_backend(&self) -> Option<&BackendHandle> {
+        self.backend.as_ref().filter(|backend| backend.is_dev())
+    }
+
     fn drain_live_events(&mut self) -> bool {
         let mut dirty = false;
         if let Some(rx) = &mut self.ws_event_rx {
@@ -287,6 +299,10 @@ impl RogerAppHandler {
                 }
                 dirty = true;
             }
+        }
+        while let Some(event) = self.backend.as_ref().and_then(BackendHandle::try_event) {
+            event.apply(&mut self.state);
+            dirty = true;
         }
         while let Ok(result) = self.backend_result_rx.try_recv() {
             match result {
@@ -388,7 +404,9 @@ impl RogerAppHandler {
         match self.views.reload_if_changed() {
             Ok(true) => {
                 let mut status = self.state.dev_backend_status.clone();
-                if status.enabled || status.state != roger_core::DevBackendState::Clean {
+                if self.dev_backend().is_none()
+                    && (status.enabled || status.state != roger_core::DevBackendState::Clean)
+                {
                     status.state = roger_core::DevBackendState::Clean;
                     status.changed_files.clear();
                     status.error = None;
@@ -407,11 +425,13 @@ impl RogerAppHandler {
             Ok(false) => {}
             Err(err) => {
                 let msg = err.to_string();
-                let mut status = self.state.dev_backend_status.clone();
-                status.enabled = true;
-                status.state = roger_core::DevBackendState::Error;
-                status.error = Some(msg.clone());
-                self.state.set_dev_backend_status(status);
+                if self.dev_backend().is_none() {
+                    let mut status = self.state.dev_backend_status.clone();
+                    status.enabled = true;
+                    status.state = roger_core::DevBackendState::Error;
+                    status.error = Some(msg.clone());
+                    self.state.set_dev_backend_status(status);
+                }
                 self.state.set_error_toast_no_autofix(msg);
                 changed = true;
             }
@@ -444,7 +464,10 @@ impl RogerAppHandler {
                     match self.views.force_reload() {
                         Ok(_) => {
                             let mut status = self.state.dev_backend_status.clone();
-                            if status.enabled || status.state != roger_core::DevBackendState::Clean {
+                            if self.dev_backend().is_none()
+                                && (status.enabled
+                                    || status.state != roger_core::DevBackendState::Clean)
+                            {
                                 status.state = roger_core::DevBackendState::Clean;
                                 status.changed_files.clear();
                                 status.error = None;
@@ -461,15 +484,20 @@ impl RogerAppHandler {
                         }
                         Err(err) => {
                             let msg = err.to_string();
-                            let mut status = self.state.dev_backend_status.clone();
-                            status.enabled = true;
-                            status.state = roger_core::DevBackendState::Error;
-                            status.error = Some(msg.clone());
-                            self.state.set_dev_backend_status(status);
+                            if self.dev_backend().is_none() {
+                                let mut status = self.state.dev_backend_status.clone();
+                                status.enabled = true;
+                                status.state = roger_core::DevBackendState::Error;
+                                status.error = Some(msg.clone());
+                                self.state.set_dev_backend_status(status);
+                            }
                             self.state.set_error_toast_no_autofix(msg);
                         }
                     }
                     self.state.bump_rev();
+                }
+                BackendEffect::ReloadDevBackend if self.dev_backend().is_some() => {
+                    self.dev_backend().inspect(|backend| backend.reload_dev());
                 }
                 BackendEffect::ReloadDevBackend => {
                     match self.views.force_reload() {
@@ -1195,6 +1223,10 @@ impl ApplicationHandler<AppUserEvent> for RogerAppHandler {
                 }
             }
         }
+    }
+
+    fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+        self.backend = None;
     }
 
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {

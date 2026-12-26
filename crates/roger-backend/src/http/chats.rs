@@ -295,7 +295,7 @@ pub async fn hand_off_threads_for_shutdown(state: &AppState) {
         .filter(|id| !handoff.orchestrator_task_ids.contains(id))
         .collect();
     handoff.shutdown_task_ids.extend(new_ids);
-    // Written before the wait: Electron kills us 2 seconds after asking us to stop.
+    // Written before the wait: the app kills us 2 seconds after asking us to stop.
     let written = serde_json::to_vec_pretty(&handoff)
         .map_err(|e| e.to_string())
         .and_then(|bytes| std::fs::write(&path, bytes).map_err(|e| e.to_string()));

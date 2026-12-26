@@ -3271,6 +3271,7 @@ dependencies = [
  "anyhow",
  "clap",
  "libloading",
+ "reqwest 0.12.28",
  "roger-core",
  "roger-gpu",
  "roger-protocol",
