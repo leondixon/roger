@@ -946,6 +946,7 @@ pub enum CursorKind {
     Default,
     Pointer,
     Text,
+    Grab,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]

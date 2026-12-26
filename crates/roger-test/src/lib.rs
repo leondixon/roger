@@ -407,7 +407,8 @@ impl<R: ViewRenderer> TestHarness<R> {
     }
 
     fn measure_lightbox(&mut self, frame: &FrameOutput) -> Result<Option<UiAction>> {
-        if self.state.features.shell.lightbox.is_none() {
+        if self.state.features.shell.lightbox.is_none() && self.state.shown_image_source().is_none()
+        {
             return Ok(None);
         }
         self.gpu
@@ -419,6 +420,10 @@ impl<R: ViewRenderer> TestHarness<R> {
             .lightbox_measurement(self.viewport, |source| Loaded {
                 natural: sizes.get(source),
                 failed: images.has_failed(source),
+            })
+            .or_else(|| {
+                self.state
+                    .file_image_measurement(|source| sizes.get(source))
             }))
     }
 

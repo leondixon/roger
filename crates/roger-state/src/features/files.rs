@@ -4,8 +4,11 @@ use crate::logic::integrations::file_viewer::{
     parse_csv_table, parse_json_for_viewer, CsvTable, JsonView, MAX_TABLE_ROWS,
 };
 use crate::{AppState, BackendEffect};
-use roger_core::{FileBackdrop, FileCopy, FilesAction, InspectorAction, NativeAction, UiCommand};
-use roger_protocol::{ApiCommand, ChatCommand, FileViewerContent, ReviewCommand};
+use roger_core::{
+    FileBackdrop, FileCopy, FilesAction, ImageZoom, InspectorAction, NativeAction, Size, UiAction,
+    UiCommand,
+};
+use roger_protocol::{task_image_path, ApiCommand, ChatCommand, FileViewerContent, ReviewCommand};
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 
@@ -26,6 +29,29 @@ pub struct FilesState {
     pub json: Option<JsonView>,
     pub backdrop: FileBackdrop,
     pub reloads: u32,
+    pub zoom: Option<u16>,
+    pub measured: Option<(String, Size)>,
+}
+
+const ZOOM_STEP: u16 = 25;
+const MIN_ZOOM: u16 = 25;
+const MAX_ZOOM: u16 = 800;
+
+impl FilesState {
+    pub fn image_size(&self, source: &str) -> Option<Size> {
+        let (measured, size) = self.measured.as_ref()?;
+        (measured == source).then_some(*size)
+    }
+
+    fn zoom_to(&mut self, step: ImageZoom) {
+        let current = self.zoom.unwrap_or(100);
+        self.zoom = match step {
+            ImageZoom::In => Some((current + ZOOM_STEP).min(MAX_ZOOM)),
+            ImageZoom::Out => Some(current.saturating_sub(ZOOM_STEP).max(MIN_ZOOM)),
+            ImageZoom::Actual => Some(100),
+            ImageZoom::Fit => None,
+        };
+    }
 }
 
 impl AppState {
@@ -48,8 +74,31 @@ impl AppState {
             }
             FilesAction::SetBackdrop(backdrop) => self.features.files.backdrop = backdrop,
             FilesAction::ReloadPreview => self.features.files.reloads += 1,
+            FilesAction::Zoom(step) => self.features.files.zoom_to(step),
+            FilesAction::ImageMeasured { source, natural } => {
+                self.features.files.measured = Some((source, natural));
+            }
         }
         None
+    }
+
+    pub fn shown_image_source(&self) -> Option<String> {
+        let open = self.features.inspector.open_file.as_ref()?;
+        if let Some(task_id) = open.task_id.as_ref().filter(|_| is_image_path(&open.path)) {
+            return Some(task_image_path(task_id, &open.path));
+        }
+        let file = self.features.files.content.as_ref()?;
+        matches!(file.viewer_kind.as_str(), "image" | "svg").then(|| file.raw_url.clone())
+    }
+
+    pub fn file_image_measurement(
+        &self,
+        lookup: impl FnOnce(&str) -> Option<Size>,
+    ) -> Option<UiAction> {
+        let source = self.shown_image_source()?;
+        let natural = lookup(&source)?;
+        (self.features.files.image_size(&source) != Some(natural))
+            .then(|| FilesAction::ImageMeasured { source, natural }.into())
     }
 
     pub fn inspector_open(&self) -> bool {

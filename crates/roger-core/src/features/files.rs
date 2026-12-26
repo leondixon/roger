@@ -1,3 +1,4 @@
+use crate::Size;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -8,6 +9,16 @@ pub enum FilesAction {
     ResetSort,
     SetBackdrop(FileBackdrop),
     ReloadPreview,
+    Zoom(ImageZoom),
+    ImageMeasured { source: String, natural: Size },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ImageZoom {
+    In,
+    Out,
+    Actual,
+    Fit,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

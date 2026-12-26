@@ -915,7 +915,8 @@ impl RogerAppHandler {
         let Some(offscreen) = &mut self.offscreen else {
             return false;
         };
-        if self.state.features.shell.lightbox.is_none() {
+        if self.state.features.shell.lightbox.is_none() && self.state.shown_image_source().is_none()
+        {
             return false;
         }
         let renderer = &mut offscreen.renderer;
