@@ -382,6 +382,7 @@ impl<R: ViewRenderer> TestHarness<R> {
             fonts,
             ..
         } = self;
+        state.set_slack_room(viewport.width, viewport.height);
         let frame = ui.settle_with_text(&tokens, &*fonts, |ui| {
             renderer.render_frame(
                 state,
