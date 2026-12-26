@@ -1,4 +1,4 @@
-import { api } from '../api';
+import { api, type CreateStandaloneChatBody } from '../api';
 import { terminalStore } from './terminal.svelte';
 import { isEditableElement } from '../clipboardPaste';
 import { statusRefStore } from './statusRefs.svelte';
@@ -36,6 +36,12 @@ import {
   sideChatsForArtifact as filterSideChatsForArtifact,
   upsertArtifactSideChat as mergeArtifactSideChatIntoList
 } from '../orchestratorArtifactSideChats';
+import {
+  deriveStandaloneChatTitle,
+  nextStandaloneChatAfterDiscard,
+  openStandaloneChats as filterOpenStandaloneChats,
+  upsertStandaloneChat as mergeStandaloneChatIntoList
+} from '../orchestratorStandaloneChats';
 import { isLiveTaskStatus } from '../orchestratorActivity';
 import { keptTaskDetailIds, withoutToolOutput } from '../orchestratorRetention';
 import { FAILED_THREADS_WINDOW_MS, type ThreadDismissals } from '../orchestratorThreadsHud';
@@ -81,6 +87,7 @@ import type {
   OrchPlanSideChatEdit,
   OrchRoutingFeedback,
   OrchSideChatQuote,
+  OrchStandaloneChat,
   OrchTask,
   OrchTaskAcceptResponse,
   OrchTaskDetailResponse,
@@ -119,6 +126,14 @@ export interface ArtifactSideChatStreamState {
   thought: string;
   toolCalls: ToolCallRecord[];
   edits: OrchArtifactSideChatEdit[];
+  error: string | null;
+}
+
+export interface StandaloneChatStreamState {
+  streaming: boolean;
+  content: string;
+  thought: string;
+  toolCalls: ToolCallRecord[];
   error: string | null;
 }
 
@@ -369,6 +384,11 @@ class OrchestratorStore {
   sideChatOpenByArtifact = $state<Record<string, boolean>>({});
   artifactSideChatStreams = $state<Record<string, ArtifactSideChatStreamState>>({});
   artifactSideChatDrafts = $state<Record<string, string>>({});
+  standaloneChats = $state<OrchStandaloneChat[]>([]);
+  activeStandaloneChatId = $state<string | null>(null);
+  standaloneChatOpen = $state<boolean>(false);
+  standaloneChatStreams = $state<Record<string, StandaloneChatStreamState>>({});
+  standaloneChatDrafts = $state<Record<string, string>>({});
   planReplyProgress = $state<Record<string, { activity: string | null; preview: string }>>({});
   /** Unsent Plan and Decision Card input by decision id, so switching cards loses nothing. */
   planDrafts = $state<Record<string, PlanDraft>>({});
@@ -430,6 +450,7 @@ class OrchestratorStore {
   >();
   private planSideChatAborts = new Map<string, AbortController>();
   private artifactSideChatAborts = new Map<string, AbortController>();
+  private standaloneChatAborts = new Map<string, AbortController>();
 
   get tasks(): OrchTask[] {
     return this.taskList;
@@ -768,6 +789,16 @@ class OrchestratorStore {
           (acc, chat) => mergePlanSideChatIntoList(acc, chat),
           []
         );
+        if (snap.standalone_chats !== undefined) {
+          this.standaloneChats = filterOpenStandaloneChats(snap.standalone_chats);
+          if (
+            this.activeStandaloneChatId &&
+            !this.standaloneChats.some((c) => c.id === this.activeStandaloneChatId)
+          ) {
+            this.activeStandaloneChatId =
+              this.standaloneChats[this.standaloneChats.length - 1]?.id ?? null;
+          }
+        }
         for (const reply of this.planReplies) {
           if (!reply.working) this.clearPlanReplyProgress(reply.id);
           void this.sendQueuedPlanReply(reply.id);
@@ -956,6 +987,7 @@ class OrchestratorStore {
       this.planReplies = [];
       this.stopAllPlanSideChatStreams();
       this.stopAllArtifactSideChatStreams();
+      this.stopAllStandaloneChatStreams();
       this.planSideChats = [];
       this.activeSideChatByDecision = {};
       this.sideChatOpenByDecision = {};
@@ -966,6 +998,9 @@ class OrchestratorStore {
       this.sideChatOpenByArtifact = {};
       this.artifactSideChatStreams = {};
       this.artifactSideChatDrafts = {};
+      this.standaloneChatOpen = false;
+      this.standaloneChatStreams = {};
+      this.standaloneChatDrafts = {};
       this.planReplyProgress = {};
       this.planDrafts = {};
       this.planReplyDrafts = {};
@@ -1141,13 +1176,7 @@ class OrchestratorStore {
     }
 
     if (outcome.kind === 'create_card') {
-      const next = [
-        outcome.card,
-        ...this.replyCards.filter((c) => c.id !== outcome.card.id)
-      ].slice(0, 10);
-      this.replyCards = next;
-      saveReplyCardsForChat(this.chat?.id ?? this.replyCardsChatId, next);
-      this.focusReplyCard(outcome.card.id, turn);
+      void this.seedStandaloneChatFromReply(outcome.card, turn);
       return 'created';
     }
 
@@ -2829,6 +2858,321 @@ class OrchestratorStore {
     return res.side_chat;
   }
 
+  get openStandaloneChats(): OrchStandaloneChat[] {
+    return filterOpenStandaloneChats(this.standaloneChats);
+  }
+
+  get activeStandaloneChat(): OrchStandaloneChat | null {
+    const open = this.openStandaloneChats;
+    if (open.length === 0) return null;
+    if (this.activeStandaloneChatId) {
+      const found = open.find((chat) => chat.id === this.activeStandaloneChatId);
+      if (found) return found;
+    }
+    return open[open.length - 1] ?? null;
+  }
+
+  get hasStreamingStandaloneChat(): boolean {
+    return Object.values(this.standaloneChatStreams).some((s) => s.streaming);
+  }
+
+  isStandaloneChatStreaming(chatId: string): boolean {
+    return Boolean(this.standaloneChatStreams[chatId]?.streaming);
+  }
+
+  stopStandaloneChatStream(chatId: string) {
+    const controller = this.standaloneChatAborts.get(chatId);
+    if (controller) {
+      this.standaloneChatAborts.delete(chatId);
+      controller.abort();
+    }
+    const existing = this.standaloneChatStreams[chatId];
+    if (existing?.streaming) {
+      this.standaloneChatStreams[chatId] = {
+        ...existing,
+        streaming: false,
+        content: '',
+        thought: '',
+        toolCalls: []
+      };
+    }
+  }
+
+  stopAllStandaloneChatStreams() {
+    for (const controller of this.standaloneChatAborts.values()) {
+      controller.abort();
+    }
+    this.standaloneChatAborts.clear();
+    for (const [chatId, state] of Object.entries(this.standaloneChatStreams)) {
+      if (state.streaming) {
+        this.standaloneChatStreams[chatId] = {
+          ...state,
+          streaming: false,
+          content: '',
+          thought: '',
+          toolCalls: []
+        };
+      }
+    }
+  }
+
+  upsertStandaloneChat(chat: OrchStandaloneChat): void {
+    this.standaloneChats = mergeStandaloneChatIntoList(this.standaloneChats, chat);
+    if (chat.status !== 'open') {
+      this.stopStandaloneChatStream(chat.id);
+    }
+    if (chat.status === 'discarded' && this.activeStandaloneChatId === chat.id) {
+      const nextId = nextStandaloneChatAfterDiscard(this.standaloneChats, chat.id);
+      this.activeStandaloneChatId = nextId;
+      if (!nextId) {
+        this.standaloneChatOpen = false;
+      }
+    }
+  }
+
+  async loadStandaloneChats(): Promise<OrchStandaloneChat[]> {
+    const res = await api.listOrchestratorStandaloneChats();
+    let merged: OrchStandaloneChat[] = [];
+    for (const chat of res.side_chats ?? []) {
+      merged = mergeStandaloneChatIntoList(merged, chat);
+    }
+    this.standaloneChats = merged;
+    if (
+      this.activeStandaloneChatId &&
+      !this.openStandaloneChats.some((c) => c.id === this.activeStandaloneChatId)
+    ) {
+      this.activeStandaloneChatId =
+        this.openStandaloneChats[this.openStandaloneChats.length - 1]?.id ?? null;
+    }
+    return this.openStandaloneChats;
+  }
+
+  openStandaloneChat(opts?: { createIfEmpty?: boolean; projectId?: string | null }): void {
+    this.standaloneChatOpen = true;
+    const open = this.openStandaloneChats;
+    if (open.length > 0) {
+      if (!this.activeStandaloneChatId || !open.some((c) => c.id === this.activeStandaloneChatId)) {
+        this.activeStandaloneChatId = open[open.length - 1].id;
+      }
+      return;
+    }
+    if (opts?.createIfEmpty !== false) {
+      void this.createStandaloneChat({ project_id: opts?.projectId ?? null }).catch((e: unknown) => {
+        this.onErrorToast?.(
+          e instanceof Error ? e.message : 'Could not open standalone chat.'
+        );
+      });
+    }
+  }
+
+  toggleStandaloneChat(opts?: { projectId?: string | null }): void {
+    if (this.standaloneChatOpen) {
+      this.closeStandaloneChat();
+    } else {
+      this.openStandaloneChat({ createIfEmpty: true, projectId: opts?.projectId ?? null });
+    }
+  }
+
+  async createStandaloneChat(body?: CreateStandaloneChatBody): Promise<OrchStandaloneChat> {
+    const res = await api.createOrchestratorStandaloneChat(body);
+    this.upsertStandaloneChat(res.side_chat);
+    this.activeStandaloneChatId = res.side_chat.id;
+    this.standaloneChatOpen = true;
+    return res.side_chat;
+  }
+
+  selectStandaloneChat(chatId: string): void {
+    this.activeStandaloneChatId = chatId;
+    this.standaloneChatOpen = true;
+  }
+
+  closeStandaloneChat(): void {
+    this.standaloneChatOpen = false;
+  }
+
+  async updateStandaloneChatModel(
+    chatId: string,
+    modelOverride: string | null
+  ): Promise<OrchStandaloneChat> {
+    this.stopStandaloneChatStream(chatId);
+    const res = await api.updateOrchestratorStandaloneChat(chatId, {
+      model_override: modelOverride
+    });
+    this.upsertStandaloneChat(res.side_chat);
+    return res.side_chat;
+  }
+
+  async sendStandaloneChatMessage(
+    chatId: string,
+    body: {
+      content: string;
+      attachments?: Attachment[];
+      model_override?: string | null;
+    }
+  ): Promise<{ ok: boolean; sawUserEvent: boolean }> {
+    if (this.standaloneChatStreams[chatId]?.streaming) {
+      this.stopStandaloneChatStream(chatId);
+    }
+    const currentSnapshot = this.standaloneChats.find((c) => c.id === chatId) ?? null;
+    const controller = new AbortController();
+    this.standaloneChatAborts.set(chatId, controller);
+    this.standaloneChatStreams[chatId] = {
+      streaming: true,
+      content: '',
+      thought: '',
+      toolCalls: [],
+      error: null
+    };
+
+    let sawUserEvent = false;
+    let sawDoneOrError = false;
+    let hadError = false;
+
+    const patchStream = (
+      updater: (prev: StandaloneChatStreamState) => StandaloneChatStreamState
+    ) => {
+      if (this.standaloneChatAborts.get(chatId) !== controller) return;
+      const prev = this.standaloneChatStreams[chatId];
+      if (!prev) return;
+      this.standaloneChatStreams[chatId] = updater(prev);
+    };
+
+    try {
+      await api.streamOrchestratorStandaloneChat(
+        chatId,
+        body,
+        {
+          onUserMessage: (userMsg) => {
+            sawUserEvent = true;
+            const existing = this.standaloneChats.find((c) => c.id === chatId) ?? currentSnapshot;
+            if (existing && !existing.messages.some((m) => m.id === userMsg.id)) {
+              this.upsertStandaloneChat({
+                ...existing,
+                messages: [...existing.messages, userMsg]
+              });
+            }
+          },
+          onDelta: (chunk) => {
+            patchStream((prev) => ({ ...prev, content: prev.content + chunk }));
+          },
+          onThought: (thought) => {
+            patchStream((prev) => ({ ...prev, thought }));
+          },
+          onToolCall: (tc) => {
+            patchStream((prev) => {
+              const idx = prev.toolCalls.findIndex((item) => item.id === tc.id);
+              const nextToolCalls =
+                idx >= 0
+                  ? prev.toolCalls.map((item, i) => (i === idx ? { ...item, ...tc } : item))
+                  : [...prev.toolCalls, tc];
+              return { ...prev, toolCalls: nextToolCalls };
+            });
+          },
+          onDone: ({ message: assistantMsg, side_chat: updatedSideChat }) => {
+            sawDoneOrError = true;
+            if (updatedSideChat) {
+              this.upsertStandaloneChat(updatedSideChat);
+            } else if (assistantMsg) {
+              const existing =
+                this.standaloneChats.find((c) => c.id === chatId) ?? currentSnapshot;
+              if (existing && !existing.messages.some((m) => m.id === assistantMsg.id)) {
+                this.upsertStandaloneChat({
+                  ...existing,
+                  messages: [...existing.messages, assistantMsg]
+                });
+              }
+            }
+          },
+          onError: (err) => {
+            sawDoneOrError = true;
+            hadError = true;
+            patchStream((prev) => ({ ...prev, error: err }));
+          }
+        },
+        controller.signal
+      );
+
+      if (!sawDoneOrError && !controller.signal.aborted) {
+        const streamed = this.standaloneChatStreams[chatId]?.content.trim() ?? '';
+        if (streamed) {
+          await this.loadStandaloneChats().catch(() => null);
+        } else {
+          hadError = true;
+          patchStream((prev) => ({
+            ...prev,
+            error: 'Chat stream ended unexpectedly. Try again.'
+          }));
+        }
+      }
+      return { ok: !hadError && !controller.signal.aborted, sawUserEvent };
+    } catch (e: unknown) {
+      if (e instanceof Error && e.name === 'AbortError') {
+        return { ok: false, sawUserEvent };
+      }
+      const msg = e instanceof Error ? e.message : 'Chat request failed';
+      patchStream((prev) => ({ ...prev, error: msg }));
+      return { ok: false, sawUserEvent };
+    } finally {
+      if (this.standaloneChatAborts.get(chatId) === controller) {
+        this.standaloneChatAborts.delete(chatId);
+        const existing = this.standaloneChatStreams[chatId];
+        if (existing) {
+          this.standaloneChatStreams[chatId] = {
+            ...existing,
+            streaming: false,
+            content: '',
+            thought: '',
+            toolCalls: []
+          };
+        }
+      }
+    }
+  }
+
+  async discardStandaloneChat(chatId: string): Promise<OrchStandaloneChat> {
+    this.stopStandaloneChatStream(chatId);
+    delete this.standaloneChatStreams[chatId];
+    delete this.standaloneChatDrafts[chatId];
+    const res = await api.discardOrchestratorStandaloneChat(chatId);
+    this.upsertStandaloneChat(res.side_chat);
+    return res.side_chat;
+  }
+
+  async seedStandaloneChatFromReply(
+    card: OrchReplyCard,
+    turn: PendingLauncherReplyTurn,
+    projectId?: string | null
+  ): Promise<OrchStandaloneChat | null> {
+    const seed_messages = card.turns.flatMap((t) => [
+      { role: 'user' as const, content: t.promptText },
+      {
+        role: 'assistant' as const,
+        content: t.replyContent,
+        ...(t.artifactIds && t.artifactIds.length > 0 ? { artifact_ids: t.artifactIds } : {})
+      }
+    ]);
+    try {
+      const res = await api.createOrchestratorStandaloneChat({
+        title: deriveStandaloneChatTitle(card.turns[0]?.promptText),
+        project_id: projectId ?? null,
+        context_items: card.attachedThreads,
+        seed_messages
+      });
+      this.upsertStandaloneChat(res.side_chat);
+      this.activeStandaloneChatId = res.side_chat.id;
+      if (this.mcpSetupTurnMs !== turn.submittedAtMs) {
+        this.standaloneChatOpen = true;
+      }
+      return res.side_chat;
+    } catch {
+      const next = [card, ...this.replyCards.filter((c) => c.id !== card.id)].slice(0, 10);
+      this.replyCards = next;
+      saveReplyCardsForChat(this.chat?.id ?? this.replyCardsChatId, next);
+      this.focusReplyCard(card.id, turn);
+      return null;
+    }
+  }
+
   async retryPlanExplainer(decisionId: string): Promise<void> {
     this.explainerStatusByDecision = {
       ...this.explainerStatusByDecision,
@@ -3088,6 +3432,10 @@ class OrchestratorStore {
       }
       case 'artifact_side_chat_updated': {
         this.upsertArtifactSideChat(ev.side_chat);
+        break;
+      }
+      case 'standalone_chat_updated': {
+        this.upsertStandaloneChat(ev.side_chat);
         break;
       }
       case 'plan_reply_progress': {

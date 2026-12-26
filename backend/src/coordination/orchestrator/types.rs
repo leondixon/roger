@@ -1,5 +1,7 @@
 use crate::mcp::setup::types::McpSetupUpdate;
-use crate::models::{ApprovalRequestRecord, Attachment, PermissionRequestEvent, ToolCallRecord};
+use crate::models::{
+    ApprovalRequestRecord, AttachedContextItem, Attachment, PermissionRequestEvent, ToolCallRecord,
+};
 use crate::workspace::git_diff::{MergeBlockerInfo, MergeWorktreeResult};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -761,6 +763,43 @@ pub struct OrchArtifactSideChat {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OrchStandaloneChatMessage {
+    pub id: String,
+    pub chat_id: String,
+    pub role: String,
+    pub content: String,
+    #[serde(default)]
+    pub attachments: Vec<Attachment>,
+    #[serde(default)]
+    pub thoughts: Vec<String>,
+    #[serde(default)]
+    pub tool_calls: Vec<ToolCallRecord>,
+    #[serde(default)]
+    pub artifact_ids: Vec<String>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OrchStandaloneChat {
+    pub id: String,
+    pub scope: String,
+    pub task_id: Option<String>,
+    pub decision_id: Option<String>,
+    pub artifact_id: Option<String>,
+    pub project_id: Option<String>,
+    pub title: String,
+    pub status: String,
+    pub model_override: Option<String>,
+    #[serde(default)]
+    pub context_items: Vec<AttachedContextItem>,
+    pub position: i64,
+    pub created_at: String,
+    pub updated_at: String,
+    #[serde(default)]
+    pub messages: Vec<OrchStandaloneChatMessage>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OrchArtifact {
     pub id: String,
     pub task_id: String,
@@ -1067,6 +1106,9 @@ pub enum OrchEvent {
     ArtifactSideChatUpdated {
         side_chat: OrchArtifactSideChat,
     },
+    StandaloneChatUpdated {
+        side_chat: Box<OrchStandaloneChat>,
+    },
     PlanExplainerStatus {
         task_id: String,
         decision_id: String,
@@ -1116,6 +1158,7 @@ impl OrchEvent {
             Self::PlanReplyProgress { .. } => "plan_reply_progress",
             Self::PlanSideChatUpdated { .. } => "plan_side_chat_updated",
             Self::ArtifactSideChatUpdated { .. } => "artifact_side_chat_updated",
+            Self::StandaloneChatUpdated { .. } => "standalone_chat_updated",
             Self::PlanExplainerStatus { .. } => "plan_explainer_status",
             Self::McpSetupUpdated { .. } => "mcp_setup_updated",
             Self::WakeupStatus { .. } => "wakeup_status",
@@ -1150,7 +1193,9 @@ impl OrchEvent {
             Self::ArtifactPublished { artifact, .. }
             | Self::ArtifactUpdated { artifact, .. } => Some(artifact.task_id.as_str()),
             Self::TaskActivitySummaryUpdated { summary } => Some(summary.task_id.as_str()),
-            Self::McpSetupUpdated { .. } | Self::WakeupStatus { .. } => None,
+            Self::McpSetupUpdated { .. }
+            | Self::WakeupStatus { .. }
+            | Self::StandaloneChatUpdated { .. } => None,
         }
     }
 
@@ -1163,6 +1208,7 @@ impl OrchEvent {
                 | Self::PlanReplyProgress { .. }
                 | Self::PlanSideChatUpdated { .. }
                 | Self::ArtifactSideChatUpdated { .. }
+                | Self::StandaloneChatUpdated { .. }
                 | Self::PlanExplainerStatus { .. }
                 | Self::McpSetupUpdated { .. }
                 | Self::WakeupStatus { .. }

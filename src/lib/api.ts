@@ -80,6 +80,8 @@ import type {
   OrchPlanSideChatEdit,
   OrchRoutingFeedback,
   OrchSideChatQuote,
+  OrchStandaloneChat,
+  OrchStandaloneChatMessage,
   OrchTask,
   OrchTaskAcceptResponse,
   OrchTaskDetailResponse,
@@ -424,6 +426,33 @@ export interface ArtifactSideChatStreamHandlers {
   onLiveEdit?: (edit: OrchArtifactSideChatEdit, sideChat: OrchArtifactSideChat) => void;
   onDone?: (message: OrchArtifactSideChatMessage, sideChat: OrchArtifactSideChat) => void;
   onError?: (message: string) => void;
+}
+
+export interface StandaloneChatSeedMessage {
+  role: 'user' | 'assistant';
+  content: string;
+  attachments?: Attachment[];
+  artifact_ids?: string[];
+}
+
+export interface CreateStandaloneChatBody {
+  title?: string | null;
+  project_id?: string | null;
+  model_override?: string | null;
+  context_items?: AttachedContextItem[];
+  seed_messages?: StandaloneChatSeedMessage[];
+}
+
+export interface StandaloneChatStreamHandlers {
+  onUserMessage?: (message: OrchStandaloneChatMessage) => void;
+  onDelta?: (text: string) => void;
+  onThought?: (text: string) => void;
+  onToolCall?: (toolCall: ToolCallRecord) => void;
+  onDone?: (payload: {
+    message: OrchStandaloneChatMessage;
+    side_chat: OrchStandaloneChat;
+  }) => void;
+  onError?: (error: string) => void;
 }
 
 async function readSseStream<TUser = ChatMessage, TDone = ChatMessage | null>(
@@ -1526,6 +1555,66 @@ export const api = {
   discardOrchestratorArtifactSideChat: (artifactId: string, chatId: string) =>
     req<{ side_chat: OrchArtifactSideChat }>(
       `/api/orchestrator/artifacts/${encodeURIComponent(artifactId)}/side-chats/${encodeURIComponent(chatId)}/discard`,
+      { method: 'POST' }
+    ),
+  listOrchestratorStandaloneChats: () =>
+    req<{ side_chats: OrchStandaloneChat[] }>('/api/orchestrator/side-chats'),
+  createOrchestratorStandaloneChat: (body?: CreateStandaloneChatBody) =>
+    req<{ side_chat: OrchStandaloneChat }>('/api/orchestrator/side-chats', {
+      method: 'POST',
+      body: JSON.stringify(body ?? {})
+    }),
+  updateOrchestratorStandaloneChat: (
+    chatId: string,
+    body: { title?: string; project_id?: string | null; model_override?: string | null }
+  ) =>
+    req<{ side_chat: OrchStandaloneChat }>(
+      `/api/orchestrator/side-chats/${encodeURIComponent(chatId)}`,
+      { method: 'PATCH', body: JSON.stringify(body) }
+    ),
+  streamOrchestratorStandaloneChat: (
+    chatId: string,
+    body: { content: string; attachments?: Attachment[]; model_override?: string | null },
+    handlers: StandaloneChatStreamHandlers,
+    signal?: AbortSignal
+  ): Promise<void> =>
+    readSseStream<
+      OrchStandaloneChatMessage | { message?: OrchStandaloneChatMessage },
+      { message: OrchStandaloneChatMessage; side_chat: OrchStandaloneChat }
+    >(
+      `${baseUrl}/api/orchestrator/side-chats/${encodeURIComponent(chatId)}/stream`,
+      body,
+      {
+        onUserMessage: (raw) => {
+          const msg =
+            raw && typeof raw === 'object' && 'message' in raw && raw.message
+              ? raw.message
+              : (raw as OrchStandaloneChatMessage);
+          if (msg && typeof msg === 'object') {
+            handlers.onUserMessage?.(msg);
+          }
+        },
+        onDelta: handlers.onDelta,
+        onThought: handlers.onThought,
+        onToolCall: (raw) => {
+          const maybeWrapped = raw as unknown as { tool_call?: ToolCallRecord };
+          const tc = maybeWrapped?.tool_call ?? raw;
+          if (tc && typeof tc === 'object') {
+            handlers.onToolCall?.(tc);
+          }
+        },
+        onDone: (payload) => {
+          if (payload?.message && payload?.side_chat) {
+            handlers.onDone?.(payload);
+          }
+        },
+        onError: handlers.onError
+      },
+      signal
+    ),
+  discardOrchestratorStandaloneChat: (chatId: string) =>
+    req<{ side_chat: OrchStandaloneChat }>(
+      `/api/orchestrator/side-chats/${encodeURIComponent(chatId)}/discard`,
       { method: 'POST' }
     ),
   submitOrchestratorRoutingFeedback: (id: string, body: CreateOrchRoutingFeedbackRequest) =>

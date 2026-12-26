@@ -1,7 +1,13 @@
 import { afterAll, beforeEach, describe, expect, spyOn, test, type Mock } from 'bun:test';
 import { render } from 'svelte/server';
-import type { ChatStreamHandlers } from '../src/lib/api';
-import type { Chat, ChatMessage, OrchTask, ToolCallRecord } from '../src/lib/types';
+import type { ChatStreamHandlers, CreateStandaloneChatBody } from '../src/lib/api';
+import type {
+  Chat,
+  ChatMessage,
+  OrchStandaloneChat,
+  OrchTask,
+  ToolCallRecord
+} from '../src/lib/types';
 import { registerSvelteServer } from './fixtures/svelteServer';
 
 registerSvelteServer();
@@ -23,6 +29,7 @@ interface Stream {
 const spies: Mock<(...args: never[]) => unknown>[] = [];
 let streams: Stream[] = [];
 let chatSeq = 0;
+let standaloneSeq = 0;
 let chatId = '';
 
 function message(id: string, role: ChatMessage['role'], content: string): ChatMessage {
@@ -58,6 +65,37 @@ const cardReplies = () =>
     card.turns.map((turn) => [turn.promptText, turn.replyContent])
   );
 
+const standaloneChatReplies = () =>
+  orchestratorStore.openStandaloneChats.map((chat) => {
+    const pairs: [string, string][] = [];
+    for (let i = 0; i < chat.messages.length; i += 2) {
+      pairs.push([chat.messages[i]?.content ?? '', chat.messages[i + 1]?.content ?? '']);
+    }
+    return pairs;
+  });
+
+function seedLegacyCard(id: string, promptText: string, replyContent: string) {
+  const card = {
+    id,
+    turns: [
+      {
+        id,
+        promptText,
+        replyContent,
+        model: null,
+        createdAt: '2026-12-23T11:47:07Z',
+        attachedThreads: []
+      }
+    ],
+    attachedThreads: [],
+    latestMessageId: id,
+    model: null,
+    createdAt: '2026-12-23T11:47:07Z'
+  };
+  orchestratorStore.replyCards = [card];
+  return card;
+}
+
 beforeEach(() => {
   chatId = `chat_turns_${++chatSeq}`;
   streams = [];
@@ -73,10 +111,44 @@ beforeEach(() => {
         });
       });
     }),
-    spyOn(api, 'listMessages').mockResolvedValue([])
+    spyOn(api, 'listMessages').mockResolvedValue([]),
+    spyOn(api, 'createOrchestratorStandaloneChat').mockImplementation(
+      async (body?: CreateStandaloneChatBody) => {
+        const id = `oschat_${++standaloneSeq}`;
+        const now = '2026-12-23T11:47:07Z';
+        const side_chat: OrchStandaloneChat = {
+          id,
+          scope: 'standalone',
+          task_id: null,
+          decision_id: null,
+          artifact_id: null,
+          project_id: body?.project_id ?? null,
+          title: body?.title ?? 'New chat',
+          status: 'open',
+          model_override: body?.model_override ?? null,
+          context_items: body?.context_items ?? [],
+          position: standaloneSeq,
+          created_at: now,
+          updated_at: now,
+          messages: (body?.seed_messages ?? []).map((m, idx) => ({
+            id: `${id}_m${idx + 1}`,
+            chat_id: id,
+            role: m.role,
+            content: m.content,
+            attachments: m.attachments,
+            artifact_ids: m.artifact_ids,
+            created_at: now
+          }))
+        };
+        return { side_chat };
+      }
+    )
   );
   orchestratorStore.chat = { id: chatId, agent_id: 'mock', model: 'm', is_orchestrator: true } as Chat;
   orchestratorStore.replyCards = [];
+  orchestratorStore.standaloneChats = [];
+  orchestratorStore.activeStandaloneChatId = null;
+  orchestratorStore.standaloneChatOpen = false;
   orchestratorStore.pendingReplyTurns = [];
   orchestratorStore.lastLaunchEcho = null;
   orchestratorStore.dispatchSubmitting = false;
@@ -86,6 +158,9 @@ afterAll(() => {
   for (const spy of spies.splice(0)) spy.mockRestore();
   orchestratorStore.chat = null;
   orchestratorStore.replyCards = [];
+  orchestratorStore.standaloneChats = [];
+  orchestratorStore.activeStandaloneChatId = null;
+  orchestratorStore.standaloneChatOpen = false;
   orchestratorStore.pendingReplyTurns = [];
   orchestratorStore.lastLaunchEcho = null;
 });
@@ -99,7 +174,11 @@ describe('questions asked while Roger is answering', () => {
     confirm(1, 'u2');
     await answer(1, 'a2', 'Second answer');
 
-    expect(cardReplies()).toEqual([[['second?', 'Second answer']], [['first?', 'First answer']]]);
+    expect(standaloneChatReplies()).toEqual([
+      [['first?', 'First answer']],
+      [['second?', 'Second answer']]
+    ]);
+    expect(orchestratorStore.standaloneChatOpen).toBe(true);
     expect(orchestratorStore.pendingReplyTurns).toEqual([]);
   });
 
@@ -113,7 +192,7 @@ describe('questions asked while Roger is answering', () => {
     streams[1].end();
     await settle();
 
-    expect(cardReplies()).toEqual([[['first?', 'First answer']]]);
+    expect(standaloneChatReplies()).toEqual([[['first?', 'First answer']]]);
     expect(orchestratorStore.pendingReplyTurns).toEqual([]);
   });
 
@@ -128,7 +207,7 @@ describe('questions asked while Roger is answering', () => {
     streams[1].end();
     await settle();
 
-    expect(cardReplies()).toEqual([[['first?', 'First answer']]]);
+    expect(standaloneChatReplies()).toEqual([[['first?', 'First answer']]]);
     expect(orchestratorStore.pendingReplyTurns).toEqual([]);
   });
 
@@ -158,17 +237,15 @@ describe('questions asked while Roger is answering', () => {
   });
 
   test('a follow-up that starts a thread without saying anything clears its card', async () => {
-    await store.sendFromLauncher('what is wrong?');
-    confirm(0, 'u1');
-    await answer(0, 'a1', 'The build.');
+    const card = seedLegacyCard(`${chatId}_a1`, 'what is wrong?', 'The build.');
     const turnId = orchestratorStore.beginLauncherTurn({
-      targetReplyCardId: orchestratorStore.replyCards[0].id,
+      targetReplyCardId: card.id,
       promptText: 'fix it',
       attachedThreads: []
     });
     await store.sendOrchestratorPrompt('fix it', null, [], [], turnId);
-    confirm(1, 'u2');
-    await answer(1, 'a2', '', [
+    confirm(0, 'u2');
+    await answer(0, 'a2', '', [
       { id: 'tc', title: 'MCP Tool task_spawn', kind: 'other', status: 'completed' }
     ]);
     expect(orchestratorStore.replyCards).toEqual([]);
@@ -182,9 +259,9 @@ describe('questions asked while Roger is answering', () => {
     orchestratorStore.handleEvent({ kind: 'task_created', task: thread });
     orchestratorStore.handleEvent({ kind: 'task_updated', task: thread });
     await answer(0, 'a1', 'One thread.');
-    const [card] = orchestratorStore.replyCards;
-    expect(card.turns[0].replyContent).toBe('One thread.');
+    expect(standaloneChatReplies()).toEqual([[['what is running?', 'One thread.']]]);
 
+    const card = seedLegacyCard(`${chatId}_a1`, 'what is running?', 'One thread.');
     const turnId = orchestratorStore.beginLauncherTurn({
       targetReplyCardId: card.id,
       promptText: 'which?',
@@ -220,19 +297,16 @@ describe('questions asked while Roger is answering', () => {
   });
 
   test('a card shows the live answer only for its own question', async () => {
-    await store.sendFromLauncher('first?');
-    confirm(0, 'u1');
-    await answer(0, 'a1', 'First answer');
-    const [card] = orchestratorStore.replyCards;
+    const card = seedLegacyCard(`${chatId}_a1`, 'first?', 'First answer');
     await store.sendFromLauncher('elsewhere?');
-    confirm(1, 'u2');
+    confirm(0, 'u2');
     const turnId = orchestratorStore.beginLauncherTurn({
       targetReplyCardId: card.id,
       promptText: 'and then?',
       attachedThreads: []
     });
     await store.sendOrchestratorPrompt('and then?', null, [], [], turnId);
-    streams[1].handlers.onDelta?.('Streaming for elsewhere');
+    streams[0].handlers.onDelta?.('Streaming for elsewhere');
     await new Promise((resolve) => setTimeout(resolve, 40));
 
     const { body } = render(OrchestratorReplyCard, { props: { replyCard: card } });
@@ -240,9 +314,9 @@ describe('questions asked while Roger is answering', () => {
     expect(body).toContain('Roger is thinking');
     expect(body).not.toContain('Streaming for elsewhere');
 
-    streams[1].end();
+    streams[0].end();
     await settle();
-    streams[2].end();
+    streams[1].end();
     await settle();
   });
 });

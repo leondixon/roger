@@ -22,6 +22,7 @@ pub mod runner;
 pub mod settle;
 pub mod sleep;
 pub mod slack_threads;
+pub mod standalone_chat;
 pub mod status_refs;
 pub mod stills;
 pub mod store;

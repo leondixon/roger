@@ -19,6 +19,7 @@ use super::plan_change_summary::{self, ChangeSummaryError, ChangeSummaryRequest}
 use super::plan_explainer;
 use super::plan_replies;
 use super::plan_side_chat;
+use super::standalone_chat;
 use super::status_refs;
 use super::settle::{
     close_handed_back_turn, close_task, resume_shipping, settle_finished_task,
@@ -384,6 +385,7 @@ pub fn orchestrator_router() -> Router<AppState> {
             "/api/orchestrator/decisions/{id}/side-chats/{chat_id}/discard",
             post(plan_side_chat::api_discard_side_chat),
         )
+        .merge(standalone_chat::router())
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -844,6 +846,7 @@ async fn api_get_orchestrator(State(state): State<AppState>) -> Response {
         "live_task_activity": live_task_activity,
         "plan_replies": plan_replies::list_for_snapshot(&state.db),
         "plan_side_chats": plan_side_chat::list_for_snapshot(&state.db),
+        "standalone_chats": standalone_chat::list_for_snapshot(&state.db),
     }))
     .into_response()
 }

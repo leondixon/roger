@@ -303,6 +303,7 @@ impl OrchestratorCoordinator {
             | OrchEvent::DecisionUpdated { .. }
             | OrchEvent::PlanSideChatUpdated { .. }
             | OrchEvent::ArtifactSideChatUpdated { .. }
+            | OrchEvent::StandaloneChatUpdated { .. }
             | OrchEvent::PlanExplainerStatus { .. }
             | OrchEvent::McpSetupUpdated { .. }
             | OrchEvent::WakeupStatus { .. }

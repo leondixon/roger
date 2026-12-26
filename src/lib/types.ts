@@ -454,6 +454,37 @@ export interface OrchArtifactSideChat {
   messages: OrchArtifactSideChatMessage[];
 }
 
+export type OrchStandaloneChatStatus = 'open' | 'discarded';
+
+export interface OrchStandaloneChatMessage {
+  id: string;
+  chat_id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  attachments?: Attachment[];
+  thoughts?: string[];
+  tool_calls?: ToolCallRecord[];
+  artifact_ids?: string[];
+  created_at: string;
+}
+
+export interface OrchStandaloneChat {
+  id: string;
+  scope: 'standalone';
+  task_id: null;
+  decision_id: null;
+  artifact_id: null;
+  project_id: string | null;
+  title: string;
+  status: OrchStandaloneChatStatus;
+  model_override: string | null;
+  context_items: AttachedContextItem[];
+  position: number;
+  created_at: string;
+  updated_at: string;
+  messages: OrchStandaloneChatMessage[];
+}
+
 export type OrchArtifactKind =
   | 'spec'
   | 'doc'
@@ -679,6 +710,7 @@ export type OrchEvent =
   | { kind: 'plan_reply_updated'; reply: OrchPlanReply }
   | { kind: 'plan_side_chat_updated'; side_chat: OrchPlanSideChat }
   | { kind: 'artifact_side_chat_updated'; side_chat: OrchArtifactSideChat }
+  | { kind: 'standalone_chat_updated'; side_chat: OrchStandaloneChat }
   | { kind: 'mcp_setup_updated'; setup_id: string; setup: McpSetup | null }
   | { kind: 'wakeup_status'; text: string }
   | { kind: 'task_test_run_updated'; task_id: string; run: TaskTestRun | null }
@@ -731,6 +763,7 @@ export interface OrchestratorSnapshotResponse {
   live_task_activity?: Record<string, OrchLiveTaskTelemetry>;
   plan_replies?: OrchPlanReply[];
   plan_side_chats?: OrchPlanSideChat[];
+  standalone_chats?: OrchStandaloneChat[];
 }
 
 export interface RepoSubmodule {
