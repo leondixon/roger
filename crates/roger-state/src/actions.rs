@@ -600,6 +600,9 @@ impl AppState {
                 self.decision_discuss_open = !self.decision_discuss_open;
                 self.archived_chats_popover_open = false;
                 self.side_chat_model_picker_open = false;
+                if !self.decision_discuss_open {
+                    self.features.chats.discussion = Default::default();
+                }
                 if !self.decision_discuss_open && self.active_input == TextInputTarget::Discuss {
                     self.active_input = TextInputTarget::Launcher;
                 } else if self.decision_discuss_open {
@@ -812,8 +815,10 @@ impl AppState {
                 } else if self.archived_chats_popover_open {
                     self.archived_chats_popover_open = false;
                 } else if self.decision_discuss_open {
-                    self.decision_discuss_open = false;
-                    self.active_input = TextInputTarget::Launcher;
+                    if !self.close_discussion_layer() {
+                        self.decision_discuss_open = false;
+                        self.active_input = TextInputTarget::Launcher;
+                    }
                 } else if self.threads_dock_view != ThreadsDockView::Recent {
                     self.threads_dock_view = ThreadsDockView::Recent;
                 } else if self.orbit_focused_planet.is_some() {

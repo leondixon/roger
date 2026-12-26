@@ -160,9 +160,16 @@ fn queued_row(ctx: &RenderCtx<'_>, task: &OrchTask, message: &OrchQueuedMessage)
         .cloned()
         .partition(|file| file.mime.starts_with("image/"));
     let previews = attachments(ctx, "inspector-queued-image", &images);
-    words = words.children(previews.into_iter().zip(&images).map(|(chip, image)| {
-        chip.with_label(format!("Preview {}", image.original_name))
-    }));
+    if !images.is_empty() {
+        let chips = previews.into_iter().zip(&images).map(|(chip, image)| {
+            chip.with_label(format!("Preview {}", image.original_name))
+        });
+        words = words.child(
+            Element::row(Role::Region)
+                .with_style(LayoutStyle::row().w_full().gap(6.0))
+                .children(chips),
+        );
+    }
     for file in files {
         words = words.child(text_line(
             file.original_name,

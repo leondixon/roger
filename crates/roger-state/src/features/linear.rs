@@ -548,7 +548,7 @@ mod tests {
     use roger_protocol::{
         ApiCommand, ApiResponse, ComputeSnapshot, LinearAssignedIssues, LinearIssueRef,
         LinearIssueResponse, LinearIssueState, LinearIssuesResponse, LinearReply, OrchTask,
-        TicketBatchSkippedItem, TicketBatchSpawnedTask,
+        SettingsCommand, TicketBatchSkippedItem, TicketBatchSpawnedTask,
     };
     use serde_json::json;
 
@@ -1145,5 +1145,20 @@ mod tests {
             Some("Suggested waves need a running backend.")
         );
         assert!(!manager.is_loading);
+    }
+
+    #[test]
+    fn the_autopilot_switch_saves_only_the_ticket_manager_setting() {
+        let mut state = live();
+        for on in [true, false] {
+            let toggle = UiAction::ToggleSettingBool("perf_auto_pilot".into());
+            let Some(BackendEffect::Api(command)) = state.apply_action(toggle) else {
+                panic!("nothing was saved");
+            };
+            let ApiCommand::Settings(SettingsCommand::Patch { patch }) = *command else {
+                panic!("not a settings save: {command:?}");
+            };
+            assert_eq!(patch, json!({ "ticket_manager_autopilot": on }));
+        }
     }
 }

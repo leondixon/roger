@@ -1,8 +1,12 @@
 use super::Composer;
 use crate::main_view::RenderCtx;
-use roger_core::{ComposerAction, IconKind, LinearAction, SettingsSection, UiAction, UiCommand};
-use roger_kit::{completions, MenuItem};
-use roger_layout::{Align, Element, Placement, Side};
+use roger_core::{
+    Anchor, Border, ComposerAction, FontWeight, IconKind, LayerKind, LinearAction, Role,
+    SettingsSection, UiAction, UiCommand,
+};
+use roger_kit::{completions, label, paragraph, MenuItem};
+use roger_layout::{Align, Element, LayerSpec, LayoutStyle, Placement, Side};
+use roger_state::logic::integrations::linear_mentions::truncate_preview_text;
 use roger_protocol::{LinearCommand, LinearErrorCode, LinearIssue};
 use roger_state::logic::integrations::slash_skills::filter_slash_skills;
 
@@ -32,7 +36,70 @@ fn counted(count: usize, noun: &str) -> String {
     format!("{count} {noun}{}", if count == 1 { "" } else { "s" })
 }
 
-pub fn menus(ctx: &RenderCtx<'_>, props: &Composer<'_>) -> Option<Element> {
+pub fn menus(ctx: &RenderCtx<'_>, props: &Composer<'_>) -> Vec<Element> {
+    let Some(menu) = menu(ctx, props) else {
+        return Vec::new();
+    };
+    let preview = ctx.ui.editors.get(props.field).and_then(|editor| {
+        let query = editor.trigger('@')?.query;
+        mention_preview(ctx, props.field, query)
+    });
+    std::iter::once(menu).chain(preview).collect()
+}
+
+fn mention_preview(ctx: &RenderCtx<'_>, field: &str, query: &str) -> Option<Element> {
+    let tokens = ctx.tokens;
+    let found = found_issues(ctx, query);
+    let highlighted = ctx.ui.popovers.highlighted();
+    let issue = found
+        .iter()
+        .find(|issue| highlighted == Some(format!("{field}-issue-{}", issue.code).as_str()))
+        .or_else(|| found.first())?;
+    let searched = &ctx.state.features.linear.search_results;
+    let description = searched
+        .iter()
+        .find(|known| known.id == issue.id)
+        .map(|known| truncate_preview_text(&known.description, 400).text)
+        .filter(|text| !text.is_empty());
+    let mut card = Element::column(Role::Tooltip)
+        .with_test_id(format!("{field}-mention-preview"))
+        .with_label(format!("Preview of {}", issue.code))
+        .with_style(LayoutStyle::column().w(280.0).p(11.0).gap(8.0))
+        .with_background(tokens.bg_elevated)
+        .with_border(Border::new(1.0, tokens.border_medium))
+        .with_radius(tokens.radius_lg)
+        .with_layer(LayerSpec {
+            kind: LayerKind::Tooltip,
+            anchor: Some(Anchor::Node(format!("{field}-linear-menu"))),
+            placement: Placement {
+                side: Side::Top,
+                align: Align::End,
+                offset: 6.0,
+            },
+            dismiss: None,
+            takes_focus: false,
+            autofocus: None,
+            inert: true,
+        })
+        .child(label(
+            format!("{} · {}", issue.code, issue.status),
+            tokens.size_xs,
+            FontWeight::Medium,
+            tokens.text_muted,
+        ))
+        .child(paragraph(issue.title, 12.5, tokens.text_primary, 1.35));
+    if let Some(description) = description {
+        card = card.child(paragraph(description, 11.5, tokens.text_secondary, 1.4));
+    }
+    Some(card.child(label(
+        "Enter or click to mention & attach",
+        11.0,
+        FontWeight::Regular,
+        tokens.text_muted,
+    )))
+}
+
+fn menu(ctx: &RenderCtx<'_>, props: &Composer<'_>) -> Option<Element> {
     let editor = ctx.ui.editors.get(props.field)?;
     let (name, items) = if let Some(trigger) = editor.trigger('/') {
         (
