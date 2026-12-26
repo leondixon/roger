@@ -62,6 +62,29 @@ pub fn slugify(label: &str) -> String {
     slug.trim_matches('-').to_string()
 }
 
+pub fn utf16_len(text: &str) -> usize {
+    text.chars().map(char::len_utf16).sum()
+}
+
+/// The longest prefix of at most `max` UTF-16 units, the unit the old app's limits count in.
+pub fn utf16_prefix(text: &str, max: usize) -> &str {
+    let mut units = 0;
+    let end = text
+        .char_indices()
+        .find(|(_, c)| {
+            units += c.len_utf16();
+            units > max
+        })
+        .map_or(text.len(), |(at, _)| at);
+    &text[..end]
+}
+
+pub fn eq_ignore_case(a: &str, b: &str) -> bool {
+    a.chars()
+        .flat_map(char::to_lowercase)
+        .eq(b.chars().flat_map(char::to_lowercase))
+}
+
 pub fn collapse_whitespace(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
