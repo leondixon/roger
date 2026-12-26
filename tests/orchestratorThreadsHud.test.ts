@@ -127,6 +127,16 @@ describe('classifyThreadGroup', () => {
     );
   });
 
+  test('keeps running tasks in working even with a stale pending decision or review card, unless blocked by a live gate', () => {
+    const running = makeTask('r', 'running');
+    expect(classifyThreadGroup(running, { r: 'decision:d1' })).toBe('working');
+    expect(classifyThreadGroup(running, { r: 'review:r' })).toBe('working');
+    expect(classifyThreadGroup(running, { r: 'permission:p1' })).toBe('attention');
+    expect(classifyThreadGroup(running, { r: 'approval:a1' })).toBe('attention');
+    expect(classifyThreadGroup(makeTask('t', 'testing'), { t: 'decision:d2' })).toBe('working');
+    expect(classifyThreadGroup(makeTask('s', 'shipping'), { s: 'decision:d3' })).toBe('working');
+  });
+
   test('keeps ready_to_ship in attention with or without a card, and never in history', () => {
     const ready = makeTask('r', 'ready_to_ship', -COMPLETED_THREAD_TTL_MS * 2);
     expect(classifyThreadGroup(ready)).toBe('attention');

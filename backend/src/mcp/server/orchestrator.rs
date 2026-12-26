@@ -469,7 +469,7 @@ pub fn orchestrator_tools() -> Vec<ToolDef> {
         ),
         ToolDef::new(
             "task_send",
-            "Send a follow-up prompt to an existing Orchestrator task and start its next turn.",
+            "Send a follow-up prompt to an existing Orchestrator task and start its next turn. For a task with a pending plan or decision card, use task_decide instead.",
             json!({
                 "type": "object",
                 "properties": {
@@ -2759,6 +2759,31 @@ async fn execute_tool(
                 Some(v) if !v.trim().is_empty() => v,
                 _ => return ToolOutput::err("Missing required string argument 'content'"),
             };
+            match store::list_decisions(&state.db, Some(&task_id)) {
+                Ok(decisions) => {
+                    if let Some(pending) = decisions
+                        .into_iter()
+                        .find(|d| d.status == "pending" && d.kind != "results")
+                    {
+                        let guidance = if pending.kind == "plan" {
+                            format!(
+                                "Use `task_decide` with decision_id=\"{}\" and action=\"approve\" or \"revise\" instead of `task_send`.",
+                                pending.id
+                            )
+                        } else {
+                            format!(
+                                "Use `task_decide` with decision_id=\"{}\" and answer/option_id instead of `task_send`.",
+                                pending.id
+                            )
+                        };
+                        return ToolOutput::err(format!(
+                            "Task '{task_id}' has a pending {} card (decision_id: '{}'). {guidance}",
+                            pending.kind, pending.id
+                        ));
+                    }
+                }
+                Err(e) => return ToolOutput::err(e),
+            }
             match send_or_queue_task_message(state.clone(), task_id, content, Vec::new()).await {
                 Ok((task, queued)) => ToolOutput::ok_json(&json!({
                     "task": task,

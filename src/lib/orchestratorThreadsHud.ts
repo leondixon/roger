@@ -111,13 +111,14 @@ export interface ThreadsHudSelection {
   nextExpiryMs: number | null;
 }
 
-function hasCardForTask(
+function cardKeyForTask(
   taskId: string,
   cardTaskIds: ReadonlySet<string> | Readonly<Record<string, string>> | undefined
-): boolean {
-  if (!cardTaskIds) return false;
-  if (cardTaskIds instanceof Set) return cardTaskIds.has(taskId);
-  return Boolean((cardTaskIds as Readonly<Record<string, string>>)[taskId]);
+): string | null {
+  if (!cardTaskIds) return null;
+  if (cardTaskIds instanceof Set) return cardTaskIds.has(taskId) ? '' : null;
+  const key = (cardTaskIds as Readonly<Record<string, string>>)[taskId];
+  return key ? key : null;
 }
 
 /**
@@ -188,12 +189,13 @@ export function classifyThreadGroup(
   task: OrchTask,
   cardTaskIds?: ReadonlySet<string> | Readonly<Record<string, string>>
 ): ThreadHudGroupKey {
-  // A testing thread's Review Card is an early look, not something it is waiting on.
-  const onlyEarlyReviewCard =
-    task.status === 'testing' &&
-    (cardTaskIds as Readonly<Record<string, string>> | undefined)?.[task.id] ===
-      `review:${task.id}`;
-  const hasCard = hasCardForTask(task.id, cardTaskIds) && !onlyEarlyReviewCard;
+  const cardKey = cardKeyForTask(task.id, cardTaskIds);
+  // why: a stale decision or early review card must not pull a live thread out of Working.
+  const ignoredLiveCard =
+    isLiveTaskStatus(task.status) &&
+    cardKey !== null &&
+    (cardKey.startsWith('decision:') || cardKey.startsWith('review:'));
+  const hasCard = cardKey !== null && !ignoredLiveCard;
   if (!hasCard && isThreadBlocked(task)) return 'blocked';
   if (
     hasCard ||
