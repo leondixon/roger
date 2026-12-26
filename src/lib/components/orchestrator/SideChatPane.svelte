@@ -48,6 +48,7 @@
     onSelectTab: (chatId: string) => void;
     onNewTab?: () => void;
     newTabLabel?: string;
+    closeLabel?: string;
     onClose: () => void;
     modelValue: string;
     modelDisabled: boolean;
@@ -96,6 +97,7 @@
     onSelectTab,
     onNewTab,
     newTabLabel = 'New side chat tab',
+    closeLabel = 'Close side chat',
     onClose,
     modelValue,
     modelDisabled,
@@ -315,8 +317,8 @@
       <IconButton
         size="sm"
         variant="ghost"
-        ariaLabel="Close side chat"
-        title="Close side chat (Esc)"
+        ariaLabel={closeLabel}
+        title={`${closeLabel} (Esc)`}
         onclick={onClose}
       >
         <X size={14} aria-hidden="true" />

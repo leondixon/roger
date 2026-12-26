@@ -19,7 +19,8 @@
     type OrchDeckCard,
     type OrchestratorInspectorTarget
   } from '../../stores/orchestrator.svelte';
-  import type { OrchArtifact, OrchDecision, OrchTask } from '../../types';
+  import type { OrchArtifact, OrchDecision, OrchStandaloneChat, OrchTask } from '../../types';
+  import { Spinner } from '../ui';
   import OrchestratorBlockedCard from './OrchestratorBlockedCard.svelte';
   import OrchestratorDecisionCard from './OrchestratorDecisionCard.svelte';
   import OrchestratorMcpSetupCard from './OrchestratorMcpSetupCard.svelte';
@@ -27,6 +28,7 @@
   import OrchestratorReplyCard from './OrchestratorReplyCard.svelte';
   import OrchestratorResultsCard from './OrchestratorResultsCard.svelte';
   import OrchestratorReviewCard from './OrchestratorReviewCard.svelte';
+  import StandaloneChatPane from './StandaloneChatPane.svelte';
 
   interface Props {
     cards: OrchDeckCard[];
@@ -36,6 +38,7 @@
     onExpandArtifact: (target: OrchestratorInspectorTarget) => void;
     onOpenAllArtifacts: (taskId: string) => void;
     onOpenLogs: (taskId: string) => void;
+    onStartStandaloneThread?: (chat: OrchStandaloneChat) => void;
     onFlagWrongModel?: (task: OrchTask) => void;
     onCompareWideChange?: (wide: boolean) => void;
     onPutAway?: () => void;
@@ -49,6 +52,7 @@
     onExpandArtifact,
     onOpenAllArtifacts,
     onOpenLogs,
+    onStartStandaloneThread,
     onFlagWrongModel,
     onCompareWideChange,
     onPutAway
@@ -62,6 +66,7 @@
   let resultsCardRef = $state<ReturnType<typeof OrchestratorResultsCard> | undefined>();
   let reviewCardRef = $state<ReturnType<typeof OrchestratorReviewCard> | undefined>();
   let replyCardRef = $state<ReturnType<typeof OrchestratorReplyCard> | undefined>();
+  let standaloneChatRef = $state<ReturnType<typeof StandaloneChatPane> | undefined>();
 
   const resolvedSelection = $derived(resolveDeckSelection(cards, activeCardId, lastKnownIndex));
   const safeIndex = $derived(resolvedSelection.activeIndex);
@@ -153,6 +158,7 @@
 
   export function hasActiveCardFollowup(): boolean {
     return (
+      activeCard?.kind === 'chat' ||
       activeCard?.kind === 'reply' ||
       activeCard?.kind === 'results' ||
       activeCard?.kind === 'decision' ||
@@ -162,6 +168,7 @@
 
   export function activeCardTitle(): string | null {
     if (!activeCard) return null;
+    if (activeCard.kind === 'chat') return activeCard.activeChat?.title || 'Chat';
     if (activeCard.kind === 'reply') {
       const firstPrompt = activeCard.reply.turns[0]?.promptText?.trim();
       return firstPrompt ? `Roger — ${firstPrompt}` : 'Roger Reply';
@@ -195,6 +202,10 @@
     sourceLabel?: string | null,
     sectionHeading?: string | null
   ): boolean {
+    if (activeCard?.kind === 'chat' && standaloneChatRef) {
+      standaloneChatRef.insertQuote(text, sourceLabel ?? 'Roger');
+      return true;
+    }
     if (activeCard?.kind === 'reply' && replyCardRef) {
       replyCardRef.insertQuote(text, sourceLabel ?? 'Roger');
       return true;
@@ -248,7 +259,10 @@
         return;
       }
       if (e.key === '2') {
-        if (activeCard?.kind === 'reply') {
+        if (activeCard?.kind === 'chat') {
+          e.preventDefault();
+          orchestratorStore.closeStandaloneChat();
+        } else if (activeCard?.kind === 'reply') {
           e.preventDefault();
           replyCardRef?.dismissSecondary();
         } else if (activeCard?.kind === 'decision') {
@@ -296,7 +310,11 @@
             aria-label={deckCardThread(card) ? deckCardTooltip(card, store.projectPrefixById) : undefined}
             onclick={() => selectCardAt(idx)}
           >
-            <span class={`deck-pill-dot ${deckCardTone(card)}`} aria-hidden="true"></span>
+            {#if card.kind === 'chat' && orchestratorStore.hasStreamingStandaloneChat}
+              <Spinner size={9} />
+            {:else}
+              <span class={`deck-pill-dot ${deckCardTone(card)}`} aria-hidden="true"></span>
+            {/if}
             <span>{deckCardTabText(card, store.projectPrefixById)}</span>
           </button>
         {/each}
@@ -353,7 +371,29 @@
       <div class="deck-front">
         <!-- why: keying by card.kind isolates each branch's reactive card source so an outgoing card never reads another kind's shape (e.g. undefined decision) during Svelte 5 teardown -->
         {#each activeCard ? [activeCard] : [] as card (card.kind)}
-          {#if card.kind === 'reply'}
+          {#if card.kind === 'chat'}
+            <article class="deck-card chat-deck-card" aria-label="Standalone chat">
+              {#if card.activeChat}
+                <StandaloneChatPane
+                  bind:this={standaloneChatRef}
+                  tabs={card.chats}
+                  sideChat={card.activeChat}
+                  onSelectTab={(chatId) => orchestratorStore.selectStandaloneChat(chatId)}
+                  onNewTab={() =>
+                    void orchestratorStore.createStandaloneChat({
+                      project_id: store.launcherProjectId
+                    })}
+                  onClose={() => orchestratorStore.closeStandaloneChat()}
+                  onOpenThread={onOpenLogs}
+                  onStartThread={onStartStandaloneThread}
+                />
+              {:else}
+                <div class="chat-deck-loading">
+                  <Spinner size={16} label="Opening chat" />
+                </div>
+              {/if}
+            </article>
+          {:else if card.kind === 'reply'}
             <OrchestratorReplyCard
               bind:this={replyCardRef}
               replyCard={card.reply}
@@ -659,5 +699,29 @@
     flex: 0 1 auto;
     min-height: 0;
     max-height: 100%;
+  }
+
+  .chat-deck-card {
+    position: relative;
+    z-index: 2;
+    display: flex;
+    flex-direction: column;
+    flex: 0 1 auto;
+    width: 100%;
+    height: clamp(420px, 66vh, 680px);
+    min-height: 0;
+    max-height: 100%;
+    border: 1px solid var(--border-medium);
+    border-radius: var(--radius-lg);
+    background: var(--bg-surface);
+    box-shadow: 0 2px 14px rgba(0, 0, 0, 0.16);
+    overflow: hidden;
+  }
+
+  .chat-deck-loading {
+    display: flex;
+    flex: 1;
+    align-items: center;
+    justify-content: center;
   }
 </style>

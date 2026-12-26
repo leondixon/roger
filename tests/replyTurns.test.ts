@@ -14,7 +14,9 @@ registerSvelteServer();
 
 const { api } = await import('../src/lib/api');
 const { store } = await import('../src/lib/stores/app.svelte');
-const { orchestratorStore } = await import('../src/lib/stores/orchestrator.svelte');
+const { orchestratorStore, STANDALONE_CHAT_CARD_KEY } = await import(
+  '../src/lib/stores/orchestrator.svelte'
+);
 const { default: OrchestratorReplyCard } = await import(
   '../src/lib/components/orchestrator/OrchestratorReplyCard.svelte'
 );
@@ -149,6 +151,7 @@ beforeEach(() => {
   orchestratorStore.standaloneChats = [];
   orchestratorStore.activeStandaloneChatId = null;
   orchestratorStore.standaloneChatOpen = false;
+  orchestratorStore.activeCardKey = null;
   orchestratorStore.pendingReplyTurns = [];
   orchestratorStore.lastLaunchEcho = null;
   orchestratorStore.dispatchSubmitting = false;
@@ -161,6 +164,7 @@ afterAll(() => {
   orchestratorStore.standaloneChats = [];
   orchestratorStore.activeStandaloneChatId = null;
   orchestratorStore.standaloneChatOpen = false;
+  orchestratorStore.activeCardKey = null;
   orchestratorStore.pendingReplyTurns = [];
   orchestratorStore.lastLaunchEcho = null;
 });
@@ -179,6 +183,8 @@ describe('questions asked while Roger is answering', () => {
       [['second?', 'Second answer']]
     ]);
     expect(orchestratorStore.standaloneChatOpen).toBe(true);
+    expect(orchestratorStore.activeCardKey).toBe(STANDALONE_CHAT_CARD_KEY);
+    expect(orchestratorStore.deckCards[0]?.kind).toBe('chat');
     expect(orchestratorStore.pendingReplyTurns).toEqual([]);
   });
 
@@ -335,5 +341,23 @@ describe('background task updates', () => {
     orchestratorStore.handleEvent({ kind: 'wakeup_status', text: 'Another update' });
     expect(orchestratorStore.lastLaunchEcho).toBe('Billing fix is ready');
     orchestratorStore.dispatchSubmitting = false;
+  });
+});
+
+describe('toggleStandaloneChat', () => {
+  test('opens, refocuses when another card is active, and closes when active', async () => {
+    orchestratorStore.toggleStandaloneChat();
+    await settle();
+    expect(orchestratorStore.standaloneChatOpen).toBe(true);
+    expect(orchestratorStore.activeCardKey).toBe(STANDALONE_CHAT_CARD_KEY);
+
+    orchestratorStore.activeCardKey = 'review:other';
+    orchestratorStore.toggleStandaloneChat();
+    expect(orchestratorStore.standaloneChatOpen).toBe(true);
+    expect(orchestratorStore.activeCardKey).toBe(STANDALONE_CHAT_CARD_KEY);
+
+    orchestratorStore.toggleStandaloneChat();
+    expect(orchestratorStore.standaloneChatOpen).toBe(false);
+    expect(orchestratorStore.activeCardKey).toBeNull();
   });
 });
