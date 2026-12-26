@@ -20,9 +20,9 @@ pub use stick_to_bottom::{
 
 use parking_lot::RwLock;
 use roger_core::{
-    AccentName, ArtifactViewMode, CanvasMode, CanvasStyle, InspectorTab, PerfDisplayStyle,
-    SettingsSection, SetupStep, TaskFilter, TextInputTarget, ThemeMode, ThreadsDockView, UiAction,
-    ViewMode, PLANET_NAMES,
+    AccentName, ArtifactViewMode, CanvasMode, CanvasStyle, DevBackendState, DevBackendStatus,
+    InspectorTab, PerfDisplayStyle, SettingsSection, SetupStep, TaskFilter, TextInputTarget,
+    ThemeMode, ThreadsDockView, ToastVariant, UiAction, ViewMode, PLANET_NAMES,
 };
 use roger_protocol::{
     AgentStatusView, AppSettings, ApprovalDecisionReq, ApprovalRequestRecord, AutonomyMode, Chat,
@@ -257,6 +257,7 @@ pub enum BackendEffect {
     RefreshSlackThreads,
     ReloadTokens,
     ReloadViews,
+    ReloadDevBackend,
     ToggleQuickEntry,
 }
 
@@ -272,6 +273,7 @@ impl BackendEffect {
                 | Self::RefreshSlackThreads
                 | Self::ReloadTokens
                 | Self::ReloadViews
+                | Self::ReloadDevBackend
                 | Self::ToggleQuickEntry
         )
     }
@@ -343,6 +345,12 @@ pub struct AppState {
     pub autonomous_mode: bool,
     pub composer_text: String,
     pub status_toast: Option<String>,
+    #[serde(default)]
+    pub status_toast_variant: ToastVariant,
+    #[serde(default = "default_true")]
+    pub status_toast_auto_fix: bool,
+    #[serde(default)]
+    pub dev_backend_status: DevBackendStatus,
     pub live_activity: HashMap<String, String>,
     pub dispatched_messages: Vec<String>,
     #[serde(default)]
@@ -564,6 +572,9 @@ impl Default for AppState {
             autonomous_mode: false,
             composer_text: String::new(),
             status_toast: None,
+            status_toast_variant: ToastVariant::Info,
+            status_toast_auto_fix: true,
+            dev_backend_status: DevBackendStatus::default(),
             live_activity: HashMap::new(),
             dispatched_messages: Vec::new(),
             plan_step: 0,
@@ -709,6 +720,84 @@ impl AppState {
 
     pub fn bump_rev(&mut self) {
         self.state_rev = self.state_rev.wrapping_add(1);
+    }
+
+    pub fn set_toast(&mut self, message: impl Into<String>, variant: ToastVariant, auto_fix: bool) {
+        self.status_toast = Some(message.into());
+        self.status_toast_variant = variant;
+        self.status_toast_auto_fix = auto_fix;
+    }
+
+    pub fn set_info_toast(&mut self, message: impl Into<String>) {
+        self.set_toast(message, ToastVariant::Info, true);
+    }
+
+    pub fn set_success_toast(&mut self, message: impl Into<String>) {
+        self.set_toast(message, ToastVariant::Success, false);
+    }
+
+    pub fn set_warning_toast(&mut self, message: impl Into<String>) {
+        self.set_toast(message, ToastVariant::Warning, false);
+    }
+
+    pub fn set_error_toast(&mut self, message: impl Into<String>) {
+        self.set_toast(message, ToastVariant::Error, true);
+    }
+
+    /// Surfaces an error toast without triggering automatic error-fix threads.
+    /// Used for dev-mode backend rebuild failures compiling working-tree WIP edits.
+    pub fn set_error_toast_no_autofix(&mut self, message: impl Into<String>) {
+        self.set_toast(message, ToastVariant::Error, false);
+    }
+
+    pub fn clear_toast(&mut self) {
+        self.status_toast = None;
+        self.status_toast_variant = ToastVariant::Info;
+        self.status_toast_auto_fix = true;
+    }
+
+    /// Mirrors Roger's `if (variant === 'error' && !setupError && opts.autoFix !== false)`.
+    pub fn should_auto_fix_toast(&self) -> bool {
+        self.status_toast.is_some()
+            && self.status_toast_variant == ToastVariant::Error
+            && self.status_toast_auto_fix
+    }
+
+    pub fn set_dev_backend_status(&mut self, status: DevBackendStatus) {
+        self.dev_backend_status = status;
+    }
+
+    /// Applies the result of a dev-mode backend rebuild/reload attempt.
+    /// Mirrors `reloadDevBackend()` in Roger's `src/lib/stores/app.svelte.ts`.
+    pub fn apply_dev_backend_reload_result(
+        &mut self,
+        ok: bool,
+        error: Option<String>,
+        resumed_threads: usize,
+        status: Option<DevBackendStatus>,
+    ) {
+        if let Some(next_status) = status {
+            self.dev_backend_status = next_status;
+        }
+        if ok {
+            let detail = if resumed_threads > 0 {
+                let noun = if resumed_threads == 1 {
+                    "thread"
+                } else {
+                    "threads"
+                };
+                format!(" — continuing {resumed_threads} {noun}")
+            } else {
+                String::new()
+            };
+            self.set_success_toast(format!("Backend reloaded{detail}"));
+        } else {
+            // why: dev rebuilds compile working-tree WIP edits that an auto-fix worktree at HEAD cannot see.
+            let msg = error
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "Backend build failed".to_string());
+            self.set_error_toast_no_autofix(msg);
+        }
     }
 
     /// Compact clone for C-ABI hot-reload dylib rendering: keeps only the active task's diff/messages
@@ -1710,12 +1799,23 @@ impl AppState {
                 None
             }
             UiAction::ReloadTokens => {
-                self.status_toast = Some("Reloading design tokens".to_string());
+                self.set_info_toast("Reloading design tokens");
                 Some(BackendEffect::ReloadTokens)
             }
             UiAction::ReloadViews => {
-                self.status_toast = Some("Reloading views".to_string());
+                self.set_info_toast("Reloading views");
                 Some(BackendEffect::ReloadViews)
+            }
+            UiAction::ReloadDevBackend => {
+                if matches!(
+                    self.dev_backend_status.state,
+                    DevBackendState::Building | DevBackendState::Reloading
+                ) {
+                    return None;
+                }
+                self.dev_backend_status.state = DevBackendState::Building;
+                self.dev_backend_status.error = None;
+                Some(BackendEffect::ReloadDevBackend)
             }
             UiAction::ComposerInput(text) => {
                 self.composer_text = text;
@@ -2539,7 +2639,7 @@ impl AppState {
             }
             UiAction::ShowToast(msg) => {
                 let is_refresh = msg.to_ascii_lowercase().contains("refresh");
-                self.status_toast = Some(msg);
+                self.set_info_toast(msg);
                 if is_refresh && self.connection.is_live() {
                     return Some(BackendEffect::RefreshBootstrap);
                 }
@@ -2840,7 +2940,7 @@ impl AppState {
                 None
             }
             UiAction::Custom(message) => {
-                self.status_toast = Some(message);
+                self.set_info_toast(message);
                 None
             }
         }
@@ -3229,7 +3329,7 @@ impl AppState {
                     }
                 }
                 if !error.is_empty() {
-                    self.status_toast = Some(format!("Task failed: {error}"));
+                    self.set_error_toast(format!("Task failed: {error}"));
                 }
                 self.clamp_deck_selection();
             }
@@ -3310,7 +3410,7 @@ impl AppState {
                     task.merged_at = Some("just now".to_string());
                 }
                 if !title.is_empty() {
-                    self.status_toast = Some(format!("Merged: {title}"));
+                    self.set_success_toast(format!("Merged: {title}"));
                 }
                 self.clamp_deck_selection();
             }
@@ -3323,7 +3423,7 @@ impl AppState {
                     task.merge_in_progress = false;
                 }
                 let label = if !title.is_empty() { title } else { task_id };
-                self.status_toast = Some(format!("Merge blocked ({label}): {reason}"));
+                self.set_warning_toast(format!("Merge blocked ({label}): {reason}"));
             }
             OrchEvent::TaskActivitySummaryUpdated { task_id, summary } => {
                 if !summary.is_empty() {
@@ -4252,5 +4352,77 @@ mod tests {
             .apply_action(UiAction::ArchiveStandaloneChat("sc_1".to_string()))
             .is_none());
         assert_eq!(state.open_standalone_chats().len(), 1);
+    }
+
+    #[test]
+    fn reload_dev_backend_failure_sets_error_toast_with_autofix_disabled() {
+        let mut state = AppState::empty_live("http://127.0.0.1:47821", false);
+        let build_error =
+            "error[E0599]: no variant, associated function, or constant named `SiteShowcase` found for enum `SceneLayout` in the current scope";
+        let error_status = DevBackendStatus {
+            enabled: true,
+            state: DevBackendState::Error,
+            changed_files: vec!["src/creator/video/mod.rs".to_string()],
+            error: Some(build_error.to_string()),
+            last_reloaded_at: None,
+        };
+        state.dev_backend_status = DevBackendStatus {
+            enabled: true,
+            state: DevBackendState::Stale,
+            changed_files: vec!["src/creator/video/mod.rs".to_string()],
+            error: None,
+            last_reloaded_at: None,
+        };
+
+        let eff = state.apply_action(UiAction::ReloadDevBackend);
+        assert!(matches!(eff, Some(BackendEffect::ReloadDevBackend)));
+        assert_eq!(state.dev_backend_status.state, DevBackendState::Building);
+        // Busy state ignores duplicate click attempts.
+        assert!(state.apply_action(UiAction::ReloadDevBackend).is_none());
+
+        state.apply_dev_backend_reload_result(
+            false,
+            Some(build_error.to_string()),
+            0,
+            Some(error_status.clone()),
+        );
+        assert_eq!(state.dev_backend_status, error_status);
+        assert_eq!(state.status_toast.as_deref(), Some(build_error));
+        assert_eq!(state.status_toast_variant, ToastVariant::Error);
+        assert!(!state.status_toast_auto_fix);
+        assert!(!state.should_auto_fix_toast());
+
+        // Fallback message when error string is missing.
+        state.apply_dev_backend_reload_result(false, None, 0, None);
+        assert_eq!(state.status_toast.as_deref(), Some("Backend build failed"));
+        assert!(!state.should_auto_fix_toast());
+
+        // Success toast formats resumed thread count.
+        state.apply_dev_backend_reload_result(
+            true,
+            None,
+            1,
+            Some(DevBackendStatus {
+                enabled: true,
+                state: DevBackendState::Clean,
+                ..Default::default()
+            }),
+        );
+        assert_eq!(
+            state.status_toast.as_deref(),
+            Some("Backend reloaded — continuing 1 thread")
+        );
+        assert_eq!(state.status_toast_variant, ToastVariant::Success);
+        assert!(!state.should_auto_fix_toast());
+
+        // Regular error toast keeps auto-fix enabled.
+        state.set_error_toast("unexpected crash");
+        assert!(state.should_auto_fix_toast());
+
+        // Info toast clears error variant and restores default auto-fix flag.
+        state.apply_action(UiAction::ShowToast("Done".to_string()));
+        assert_eq!(state.status_toast_variant, ToastVariant::Info);
+        assert!(state.status_toast_auto_fix);
+        assert!(!state.should_auto_fix_toast());
     }
 }

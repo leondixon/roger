@@ -730,4 +730,75 @@ mod tests {
         assert!(frame.ui_tree.find_by_test_id("thread-group-plan").is_none());
         assert!(state.deck_cards().is_empty());
     }
+
+    #[test]
+    fn renders_dev_backend_error_pill_and_toast_within_viewport() {
+        let mut state = AppState::empty_live("http://127.0.0.1:47821", false);
+        let tokens = resolve_embedded_tokens(ThemeMode::Dark, AccentName::Indigo);
+        let engine = FontEngine::new();
+        let viewport = Size::new(1280.0, 820.0);
+
+        // Hidden when disabled or clean.
+        let clean_frame = render_view(&state, &tokens, viewport, ViewMode::Main, 0.0, None, None, 1, &engine);
+        assert!(clean_frame.ui_tree.find_by_test_id("dev-backend-pill").is_none());
+
+        state.dev_backend_status = roger_core::DevBackendStatus {
+            enabled: true,
+            state: roger_core::DevBackendState::Clean,
+            ..Default::default()
+        };
+        let clean_enabled = render_view(&state, &tokens, viewport, ViewMode::Main, 0.0, None, None, 1, &engine);
+        assert!(clean_enabled.ui_tree.find_by_test_id("dev-backend-pill").is_none());
+
+        // Error state renders red Backend build failed pill + clickable retry + error toast.
+        let build_err = "error[E0599]: no variant named `SiteShowcase`";
+        state.apply_dev_backend_reload_result(
+            false,
+            Some(build_err.to_string()),
+            0,
+            Some(roger_core::DevBackendStatus {
+                enabled: true,
+                state: roger_core::DevBackendState::Error,
+                changed_files: vec!["src/creator/video/mod.rs".to_string()],
+                error: Some(build_err.to_string()),
+                last_reloaded_at: None,
+            }),
+        );
+        let err_frame = render_view(&state, &tokens, viewport, ViewMode::Main, 0.0, None, None, 1, &engine);
+        let pill = err_frame
+            .ui_tree
+            .find_by_test_id("dev-backend-pill")
+            .expect("missing dev-backend-pill");
+        assert_in_viewport(pill.bounds, viewport, "dev-backend-pill");
+        assert!(!pill.disabled);
+        assert!(pill.label.contains("Backend build failed"));
+        assert!(pill.label.contains(build_err));
+        let hit = err_frame
+            .hit_regions
+            .iter()
+            .find(|h| h.test_id.as_deref() == Some("dev-backend-pill"))
+            .expect("missing hit region for dev-backend-pill");
+        assert_eq!(hit.action, Some(UiAction::ReloadDevBackend));
+
+        let toast = err_frame
+            .ui_tree
+            .find_by_test_id("status-toast")
+            .expect("missing status-toast");
+        assert_in_viewport(toast.bounds, viewport, "status-toast");
+        assert_eq!(toast.label, build_err);
+
+        // Building state disables the pill and removes click action.
+        state.dev_backend_status.state = roger_core::DevBackendState::Building;
+        let busy_frame = render_view(&state, &tokens, viewport, ViewMode::Main, 0.0, None, None, 1, &engine);
+        let busy_pill = busy_frame
+            .ui_tree
+            .find_by_test_id("dev-backend-pill")
+            .expect("missing busy dev-backend-pill");
+        assert!(busy_pill.disabled);
+        assert!(busy_pill.label.contains("Building backend…"));
+        assert!(busy_frame
+            .hit_regions
+            .iter()
+            .all(|h| h.test_id.as_deref() != Some("dev-backend-pill") || h.action.is_none()));
+    }
 }

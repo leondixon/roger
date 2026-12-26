@@ -24,7 +24,8 @@ pub const ROGER_GOLD: Color = rgb8(0xd4, 0x9a, 0x24);
 pub const ROGER_BRONZE: Color = rgb8(0x45, 0x22, 0x0d);
 pub const ROGER_HIGHLIGHT: Color = rgb8(0xea, 0xd2, 0x92);
 pub const ROGER_VISOR: Color = rgb8(0x15, 0x16, 0x19);
-pub const ROGER_ICON_BG: Color = rgb8(0x17, 0x18, 0x1c);
+/// Complementary cosmic navy backdrop opposing Roger's amber-gold palette (matches roger commit 5c21a228).
+pub const ROGER_ICON_BG: Color = rgb8(0x10, 0x19, 0x2d);
 
 #[derive(Clone, Copy)]
 pub struct CrewPalette {
