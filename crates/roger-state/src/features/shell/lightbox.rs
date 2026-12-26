@@ -4,7 +4,6 @@ use roger_protocol::Attachment;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-/// The element that shows the image, which the user drags to pan.
 pub const LIGHTBOX_IMAGE: &str = "lightbox-image";
 
 const MIN_ZOOM: f32 = 0.5;
@@ -17,7 +16,6 @@ const STAGE_HEIGHT: f32 = 0.76;
 
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
 pub struct Loaded {
-    /// `None` while the size is unknown.
     pub natural: Option<Size>,
     pub failed: bool,
 }
@@ -26,7 +24,6 @@ pub struct Loaded {
 pub struct Lightbox {
     images: Vec<Attachment>,
     index: usize,
-    /// 1 is the size that fits the window.
     zoom: f32,
     pan: (f32, f32),
     pan_from: (f32, f32),
@@ -52,7 +49,6 @@ impl Lightbox {
         &self.images[self.index]
     }
 
-    /// The position of the current image and how many there are.
     pub fn position(&self) -> (usize, usize) {
         (self.index, self.images.len())
     }
@@ -100,7 +96,6 @@ impl Lightbox {
         self.fit().is_some()
     }
 
-    /// The size to draw the image at in a window of `viewport`.
     pub fn shown(&self, viewport: Size) -> Size {
         match (self.loaded().natural, self.fit()) {
             (Some(natural), Some(fit)) => Size::new(
@@ -195,8 +190,6 @@ impl Lightbox {
 }
 
 impl AppState {
-    /// What the window should report about the open image, or `None` when nothing changed.
-    /// `lookup` answers for an image source.
     pub fn lightbox_measurement(
         &self,
         viewport: Size,
@@ -368,7 +361,10 @@ mod tests {
         });
         let toast = state.features.shell.toasts.last().expect("toast").clone();
         assert_eq!(toast.message, "Saved shot.png");
-        assert_eq!(toast.action.as_ref().expect("action").label, "Show in Finder");
+        assert_eq!(
+            toast.action.as_ref().expect("action").label,
+            "Show in Finder"
+        );
         let effect = state.apply_action(ShellAction::RunToastAction(toast.id).into());
         assert!(matches!(
             effect,

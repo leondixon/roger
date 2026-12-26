@@ -6,7 +6,9 @@ use roger_core::{InspectorAction, InspectorTab, UiAction};
 
 impl AppState {
     fn nav_entry(&self, cards: &[DeckCard]) -> NavEntry {
-        let card_key = cards.get(self.selected_deck_index).map(|card| card.id.clone());
+        let card_key = cards
+            .get(self.selected_deck_index)
+            .map(|card| card.id.clone());
         let Some((modal_target, artifacts_list_open)) = self.nav_modal() else {
             return NavEntry::Deck { card_key };
         };
@@ -17,7 +19,6 @@ impl AppState {
         }
     }
 
-    /// What is open over the deck, and whether it is a list of artifacts.
     fn nav_modal(&self) -> Option<(ModalTarget, bool)> {
         if let Some(file) = &self.features.inspector.open_file {
             let target = FileTarget {
@@ -112,9 +113,11 @@ impl AppState {
                     .is_some_and(|id| self.task_by_id(id).is_some()),
             },
             NavEntry::Drawer { .. } => false,
-            NavEntry::Deck { card_key } => card_key
-                .as_ref()
-                .map_or(deck_card_keys.is_empty(), |key| deck_card_keys.contains(key)),
+            NavEntry::Deck { card_key } => {
+                card_key.as_ref().map_or(deck_card_keys.is_empty(), |key| {
+                    deck_card_keys.contains(key)
+                })
+            }
         }
     }
 

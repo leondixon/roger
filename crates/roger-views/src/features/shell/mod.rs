@@ -6,7 +6,6 @@ use crate::main_view::RenderCtx;
 use roger_core::{Border, CursorKind, IconKind, Role, UiAction};
 use roger_layout::{Align, Element, Justify, LayoutStyle};
 
-/// A round button that shows only an icon, named for assistive technology and its tooltip.
 pub(crate) fn icon_button(
     ctx: &RenderCtx<'_>,
     test_id: &str,

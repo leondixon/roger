@@ -125,6 +125,7 @@ struct Supervisor {
 pub struct BackendHandle {
     url: String,
     token: String,
+    log: BackendLog,
     /// Only in dev mode.
     views_dylib: Option<PathBuf>,
     messages: mpsc::UnboundedSender<Message>,
@@ -160,6 +161,7 @@ impl BackendHandle {
         let (events, event_rx) = std::sync::mpsc::channel();
         let (quit, quit_rx) = watch::channel(false);
         let wake = Arc::new(OnceLock::new());
+        let log = BackendLog::new(&token);
         let mut supervisor = Supervisor {
             options,
             url: url.clone(),
@@ -172,7 +174,7 @@ impl BackendHandle {
             running: None,
             dev: DevProgress::default(),
             dev_build,
-            log: BackendLog::new(&token),
+            log: log.clone(),
             is_up: true,
             held_reports: Vec::new(),
             messages: messages.clone(),
@@ -202,6 +204,7 @@ impl BackendHandle {
         Ok(Self {
             url,
             token,
+            log,
             views_dylib,
             messages,
             events: event_rx,
@@ -210,6 +213,10 @@ impl BackendHandle {
             task: Some(task),
             runtime,
         })
+    }
+
+    pub fn log_lines(&self) -> Vec<String> {
+        self.log.lines()
     }
 
     pub fn url(&self) -> &str {

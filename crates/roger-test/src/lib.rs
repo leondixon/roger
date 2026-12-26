@@ -397,7 +397,6 @@ impl<R: ViewRenderer> TestHarness<R> {
         self.render_frame()
     }
 
-    /// What the window would report about the open image once it had loaded.
     fn measure_lightbox(&mut self, frame: &FrameOutput) -> Result<Option<UiAction>> {
         if self.state.features.shell.lightbox.is_none() {
             return Ok(None);

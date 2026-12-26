@@ -1,5 +1,3 @@
-//! Shell screens driven through the real views. Set `ROGER_SHOTS` to a folder to keep screenshots.
-
 use roger_core::{
     FrameOutput, ResolvedTokens, ShellAction, Size, TextMeasurer, ThemeMode, UiAction, ViewMode,
 };
@@ -36,8 +34,8 @@ fn render(
 
 fn harness(state: AppState) -> Harness {
     let renderer = FnViewRenderer(render as Render);
-    let mut harness = TestHarness::new(state, TokenStore::embedded(), renderer)
-        .expect("an offscreen renderer");
+    let mut harness =
+        TestHarness::new(state, TokenStore::embedded(), renderer).expect("an offscreen renderer");
     harness.set_viewport(Size::new(1280.0, 820.0));
     harness
 }
@@ -87,7 +85,10 @@ fn picture(name: &str, width: u32, height: u32) -> Attachment {
 #[test]
 fn the_lightbox_zooms_steps_through_the_gallery_and_closes() {
     let mut harness = harness(live());
-    let images = vec![picture("wide.svg", 2048, 1024), picture("small.svg", 300, 200)];
+    let images = vec![
+        picture("wide.svg", 2048, 1024),
+        picture("small.svg", 300, 200),
+    ];
     dispatch(&mut harness, ShellAction::OpenLightbox { images, index: 0 });
     run(
         &mut harness,

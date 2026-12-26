@@ -1,3 +1,5 @@
+use crate::logic::integrations::engine_setup::needs_setup;
+use crate::logic::integrations::error_reporter::ErrorReporter;
 use crate::logic::threads::navigation_history::{NavDedup, NavDirection, NavHistory};
 use crate::logic::threads::restart_resume::{
     format_restart_resume_toast, latest_restart_resume, RESUME_TOAST_SETTLE_MS,
@@ -6,10 +8,13 @@ use crate::{AppState, BackendEffect};
 
 mod history;
 mod lightbox;
+mod reporter;
 pub use lightbox::{Lightbox, Loaded, LIGHTBOX_IMAGE, LIGHTBOX_ZOOM_STEP};
-use roger_core::{InspectorTab, NativeAction, ShellAction, ToastVariant, UiAction};
+use roger_core::{
+    InspectorTab, NativeAction, SetupStep, ShellAction, ToastVariant, UiAction,
+};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 const TOAST_MS: i64 = 4000;
 const TOAST_ACTION_MS: i64 = 6000;
@@ -48,6 +53,9 @@ pub struct ShellState {
     pub(crate) fields: HashMap<String, String>,
     history: NavHistory,
     nav_dedup: NavDedup,
+    #[serde(skip)]
+    reporter: ErrorReporter,
+    seen_alerts: BTreeSet<String>,
     /// When to say that threads were resumed, once they have all had time to report.
     resume_notice_at: Option<i64>,
 }
@@ -120,6 +128,17 @@ impl AppState {
         action: Option<ToastAction>,
     ) {
         let message = message.into();
+        let (mut auto_fix, mut action) = (auto_fix, action);
+        if variant == ToastVariant::Error && needs_setup(&message) {
+            auto_fix = false;
+            action = Some(ToastAction {
+                label: "Open setup".into(),
+                action: Box::new(UiAction::OpenSetup(SetupStep::default())),
+            });
+        }
+        if variant == ToastVariant::Error && auto_fix {
+            self.report_toast(&message);
+        }
         let shell = &mut self.features.shell;
         shell.toasts.retain(|toast| toast.message != message);
         shell.last_toast_id += 1;
