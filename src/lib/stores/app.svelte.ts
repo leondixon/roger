@@ -818,7 +818,7 @@ class AppStore {
         break;
       }
       case 'workers:updated': {
-        this.workers = event.payload;
+        this.workers = Array.isArray(event.payload) ? event.payload : [];
         break;
       }
       case 'repo_index:updated': {
@@ -1679,7 +1679,8 @@ class AppStore {
 
   async refreshWorkers() {
     try {
-      this.workers = await api.listWorkers();
+      const res = await api.listWorkers();
+      this.workers = Array.isArray(res.workers) ? res.workers : [];
     } catch {
       return;
     }
@@ -1719,13 +1720,17 @@ class AppStore {
 
   async syncWorkerConfig(id: string, includeMcpSecrets = true): Promise<SyncWorkerConfigResponse> {
     const res = await api.syncWorkerConfig(id, { include_mcp_secrets: includeMcpSecrets });
-    this.upsertWorker(res.node);
+    if (res.node) {
+      this.upsertWorker(res.node);
+    }
     return res;
   }
 
   async syncAllWorkersConfig(includeMcpSecrets = true): Promise<SyncAllWorkersResponse> {
     const res = await api.syncAllWorkersConfig({ include_mcp_secrets: includeMcpSecrets });
-    this.workers = res.workers;
+    if (Array.isArray(res.workers)) {
+      this.workers = res.workers;
+    }
     return res;
   }
 

@@ -1685,7 +1685,7 @@ export const api = {
         : `/api/orchestrator/tasks/${encodeURIComponent(taskId)}/run-test`,
       { method: 'DELETE' }
     ),
-  listWorkers: () => req<WorkerNodeView[]>('/api/workers'),
+  listWorkers: () => req<{ workers: WorkerNodeView[] }>('/api/workers'),
   pairWorker: (body: PairWorkerRequest) =>
     req<WorkerNodeView>('/api/workers/pair', {
       method: 'POST',
@@ -1697,7 +1697,7 @@ export const api = {
       body: JSON.stringify(body)
     }),
   deleteWorker: (id: string) =>
-    req<{ ok: boolean }>(`/api/workers/${encodeURIComponent(id)}`, {
+    req<{ deleted: boolean; id: string }>(`/api/workers/${encodeURIComponent(id)}`, {
       method: 'DELETE'
     }),
   drainWorker: (id: string) =>

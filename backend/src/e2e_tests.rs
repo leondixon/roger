@@ -3035,3 +3035,33 @@ async fn test_mockup_picture_shows_the_mockup_when_the_backend_needs_a_token() {
     server_handle.abort();
     std::fs::remove_dir_all(&data_dir).unwrap();
 }
+
+#[tokio::test]
+async fn workers_http_contract_returns_expected_envelopes() {
+    let (addr, _state, server_handle) = spawn_test_server("master-secret").await;
+    let client = reqwest::Client::new();
+
+    let list_resp = client
+        .get(format!("http://{addr}/api/workers"))
+        .bearer_auth("master-secret")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(list_resp.status(), 200);
+    let list_body: Value = list_resp.json().await.unwrap();
+    assert!(list_body["workers"].is_array(), "{list_body}");
+
+    let sync_all_resp = client
+        .post(format!("http://{addr}/api/workers/sync-all"))
+        .bearer_auth("master-secret")
+        .json(&json!({ "include_mcp_secrets": false }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(sync_all_resp.status(), 200);
+    let sync_all_body: Value = sync_all_resp.json().await.unwrap();
+    assert!(sync_all_body["results"].is_array(), "{sync_all_body}");
+    assert!(sync_all_body["workers"].is_array(), "{sync_all_body}");
+
+    server_handle.abort();
+}
