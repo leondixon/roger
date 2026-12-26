@@ -436,3 +436,44 @@ fn a_read_only_thread_gets_the_review_card_with_done_on_command_two() {
         body: None,
     }));
 }
+
+#[test]
+fn blocker_chips_preview_the_ticket_or_thread_under_the_pointer() {
+    let mut state = live();
+    let mut held = waiting(None);
+    held.blocked_by[1] = OrchTaskBlocker {
+        task_id: "ENG-12".into(),
+        title: "ENG-12".into(),
+        kind: "linear".into(),
+        ..Default::default()
+    };
+    state.tasks = vec![
+        held,
+        thread("otask_export", "Price list export", OrchTaskStatus::Running),
+    ];
+    let issue = serde_json::from_value(json!({
+        "id": "lin-12", "identifier": "ENG-12", "title": "Price list export API"
+    }))
+    .unwrap();
+    state.features.linear.issues.insert("lin-12".into(), issue);
+    state.blocked_card_task_id = Some("till".into());
+    let mut app = harness(state);
+    run(
+        &mut app,
+        json!([
+            { "op": "hover", "test_id": "blocker-ENG-12" },
+            { "op": "assert_absent", "test_id": "blocker-ENG-12-preview" },
+            { "op": "wait", "seconds": 0.2 },
+            { "op": "assert_node", "test_id": "blocker-ENG-12-preview", "label_contains": "Preview Linear issue" }
+        ]),
+    );
+    shots(&mut app, "blocked-ticket-preview");
+    run(
+        &mut app,
+        json!([
+            { "op": "hover", "test_id": "blocker-otask_export" },
+            { "op": "wait", "seconds": 0.2 },
+            { "op": "assert_node", "test_id": "blocker-otask_export-preview", "label_contains": "Price list export" }
+        ]),
+    );
+}
