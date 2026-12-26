@@ -62,6 +62,10 @@ fn signature_separates_different_errors() {
         assert_ne!(base.signature(), other.signature(), "{other:?}");
     }
     assert_ne!(
+        js_report("boom", "a::b (/x/crates/roger-app/src/gui.rs:1:1)").signature(),
+        js_report("boom", "a::b (/x/crates/roger-views/src/gui.rs:1:1)").signature()
+    );
+    assert_ne!(
         parse(error("GET /api/chats failed")).signature(),
         parse(error("GET /api/projects failed")).signature()
     );
