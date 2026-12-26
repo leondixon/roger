@@ -3548,7 +3548,6 @@ pub(crate) fn short_ticket_label(state: &AppState, card: &DeckCard) -> String {
     thread_ticket_id(task, &prefixes).unwrap_or_else(|| card.kind.label().to_string())
 }
 
-/// The answers to the question on screen, ending with one in the user's own words.
 fn decision_option_list(ctx: &RenderCtx<'_>, dec: &OrchDecision, name: &str) -> Element {
     let tokens = ctx.tokens;
     let question_id = ctx.state.current_question_id(dec);
