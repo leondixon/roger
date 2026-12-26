@@ -1,6 +1,7 @@
 pub mod client;
 pub mod demo;
 pub mod logic;
+pub mod native;
 pub mod side_chat;
 pub mod stick_to_bottom;
 
@@ -8,6 +9,7 @@ pub use client::{
     default_runtime_manifest_path, discover_runtime_manifest, reconnect_backoff_ms, BackendClient,
     WakeCallback, DEFAULT_BACKEND_URL,
 };
+pub use native::{ChatNotification, NativeState, WebSurfaceState};
 pub use side_chat::{
     archived_standalone_chats, build_side_chat_model_options, format_model_label,
     infer_model_brand, next_standalone_chat_after_discard, open_standalone_chats,
@@ -22,8 +24,8 @@ pub use stick_to_bottom::{
 use parking_lot::RwLock;
 use roger_core::{
     AccentName, ArtifactViewMode, CanvasMode, CanvasStyle, DevBackendState, DevBackendStatus,
-    InspectorTab, PerfDisplayStyle, SettingsSection, SetupStep, TaskFilter, TextInputTarget,
-    ThemeMode, ThreadsDockView, ToastVariant, UiAction, ViewMode, PLANET_NAMES,
+    InspectorTab, NativeAction, PerfDisplayStyle, SettingsSection, SetupStep, TaskFilter,
+    TextInputTarget, ThemeMode, ThreadsDockView, ToastVariant, UiAction, ViewMode, PLANET_NAMES,
 };
 use roger_protocol::{
     AgentStatusView, AppSettings, ApprovalDecisionReq, ApprovalRequestRecord, AutonomyMode, Chat,
@@ -264,6 +266,7 @@ pub enum BackendEffect {
     ReloadViews,
     ReloadDevBackend,
     ToggleQuickEntry,
+    Native(NativeAction),
 }
 
 impl BackendEffect {
@@ -280,6 +283,7 @@ impl BackendEffect {
                 | Self::ReloadViews
                 | Self::ReloadDevBackend
                 | Self::ToggleQuickEntry
+                | Self::Native(_)
         )
     }
 }
@@ -562,6 +566,8 @@ pub struct AppState {
     pub task_messages: HashMap<String, Vec<OrchTaskMessage>>,
     #[serde(default)]
     pub decision_chats: HashMap<String, Vec<OrchDecisionChatMessage>>,
+    #[serde(default)]
+    pub native: NativeState,
 }
 
 impl Default for AppState {
@@ -690,6 +696,7 @@ impl Default for AppState {
             task_diffs: HashMap::new(),
             task_messages: HashMap::new(),
             decision_chats: HashMap::new(),
+            native: NativeState::default(),
         }
     }
 }
@@ -3425,6 +3432,7 @@ impl AppState {
                 self.chat_scroll.pin(true);
                 None
             }
+            UiAction::Native(action) => Some(BackendEffect::Native(action)),
             UiAction::Custom(message) => {
                 self.set_info_toast(message);
                 None

@@ -1,7 +1,9 @@
+mod backend;
 mod gui;
 mod hot_loader;
 
 use anyhow::{anyhow, Context, Result};
+use backend::{BackendHandle, BackendOptions};
 use clap::{Parser, Subcommand};
 use hot_loader::HotViewEngine;
 use roger_core::{
@@ -15,8 +17,11 @@ use roger_state::{
 use roger_test::TestHarness;
 use roger_text::FontEngine;
 use roger_tokens::TokenStore;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::Instant;
+
+const DEFAULT_BACKEND_PORT: u16 = 47821;
 
 #[derive(Parser, Debug)]
 #[command(name = "roger-app", about = "Native Rust GPU UI for Roger")]
@@ -144,8 +149,56 @@ fn parse_size(raw: Option<&str>, mode: ViewMode) -> Result<Size> {
     })
 }
 
-fn default_tokens_path() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tokens/default.toml")
+fn default_tokens_path(resources: Option<&Path>) -> PathBuf {
+    resources
+        .map_or_else(backend::repo_root, Path::to_path_buf)
+        .join("tokens/default.toml")
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LaunchMode {
+    Demo,
+    Snapshot,
+    /// Connects to a backend someone else runs.
+    Attach,
+    /// Connects to this app's own backend, starting it when it is not running yet.
+    Supervised,
+}
+
+fn launch_mode(cli: &Cli) -> LaunchMode {
+    launch_mode_with_env(
+        cli,
+        env_non_empty("ROGER_BACKEND_URL"),
+        env_non_empty("ROGER_SESSION_TOKEN"),
+        env_non_empty("ROGER_DATA_DIR"),
+    )
+}
+
+fn launch_mode_with_env(
+    cli: &Cli,
+    env_backend_url: Option<String>,
+    env_agent_session: Option<String>,
+    env_data_dir: Option<String>,
+) -> LaunchMode {
+    if cli.snapshot.is_some() {
+        LaunchMode::Snapshot
+    } else if cli.demo {
+        LaunchMode::Demo
+    } else if cli.live {
+        LaunchMode::Attach
+    } else if cli.bench || cli.command.is_some() {
+        LaunchMode::Demo
+    } else if cli.backend_url.is_some()
+        || cli.runtime_manifest.is_some()
+        || env_backend_url.is_some()
+    {
+        LaunchMode::Attach
+    } else if env_agent_session.is_some() && env_data_dir.is_none() {
+        // why: an agent trying out its changes must not run unfinished code on the user's data.
+        LaunchMode::Demo
+    } else {
+        LaunchMode::Supervised
+    }
 }
 
 fn env_non_empty(key: &str) -> Option<String> {
@@ -195,6 +248,21 @@ fn resolve_connection_with_env(
         })
         .unwrap_or_else(|| DEFAULT_BACKEND_URL.to_string());
 
+    let auth_token = match explicit_token(cli)? {
+        Some(token) => Some(token),
+        None if cli.token_file.is_some() => None,
+        None => env_token.or_else(|| {
+            manifest
+                .and_then(|m| m.token)
+                .map(|t| t.trim().to_string())
+                .filter(|t| !t.is_empty())
+        }),
+    };
+
+    Ok((backend_url, auth_token))
+}
+
+fn explicit_token(cli: &Cli) -> Result<Option<String>> {
     let token_from_cli = cli
         .token
         .as_deref()
@@ -202,27 +270,72 @@ fn resolve_connection_with_env(
         .filter(|s| !s.is_empty())
         .map(ToString::to_string);
 
-    let auth_token = if token_from_cli.is_some() {
-        token_from_cli
-    } else if let Some(path) = &cli.token_file {
-        let raw = std::fs::read_to_string(path)
-            .with_context(|| format!("failed to read --token-file {}", path.display()))?;
-        let trimmed = raw.trim().to_string();
-        if trimmed.is_empty() {
-            None
-        } else {
-            Some(trimmed)
-        }
-    } else {
-        env_token.or_else(|| {
-            manifest
-                .and_then(|m| m.token)
-                .map(|t| t.trim().to_string())
-                .filter(|t| !t.is_empty())
-        })
+    if token_from_cli.is_some() {
+        return Ok(token_from_cli);
+    }
+    let Some(path) = &cli.token_file else {
+        return Ok(None);
     };
+    let raw = std::fs::read_to_string(path)
+        .with_context(|| format!("failed to read --token-file {}", path.display()))?;
+    Ok(Some(raw.trim().to_string()).filter(|token| !token.is_empty()))
+}
 
-    Ok((backend_url, auth_token))
+fn supervised_backend_options(
+    cli: &Cli,
+    exe: &Path,
+    env_port: Option<String>,
+    env_token: Option<String>,
+    env_dev: Option<String>,
+) -> Result<BackendOptions> {
+    let port = match (cli.port, env_port) {
+        (Some(port), _) => port,
+        (None, Some(raw)) => raw
+            .parse()
+            .with_context(|| format!("invalid ROGER_PORT '{raw}'"))?,
+        (None, None) => DEFAULT_BACKEND_PORT,
+    };
+    let dev_root = (env_dev.as_deref() == Some("1") && backend::bundle_resources_dir(exe).is_none())
+        .then(|| {
+            backend::repo_root()
+                .canonicalize()
+                .context("ROGER_DEV needs the checkout this app was built from")
+        })
+        .transpose()?;
+    Ok(BackendOptions {
+        port,
+        token: explicit_token(cli)?.or(env_token),
+        binaries: backend::backend_binary_candidates(exe, dev_root.as_deref()),
+        dev_root,
+    })
+}
+
+fn start_backend(cli: &Cli, exe: &Path) -> Result<BackendHandle> {
+    let options = supervised_backend_options(
+        cli,
+        exe,
+        env_non_empty("ROGER_PORT"),
+        env_non_empty("ROGER_AUTH_TOKEN"),
+        env_non_empty("ROGER_DEV"),
+    )?;
+    BackendHandle::start(options).context("failed to start the Roger backend")
+}
+
+/// why: an app opened from Finder has no terminal to print its startup error to.
+fn show_startup_error(error: &anyhow::Error) -> Result<()> {
+    std::process::Command::new("/usr/bin/osascript")
+        .args([
+            "-e",
+            "on run argv",
+            "-e",
+            "display alert \"Roger Startup Error\" message (item 1 of argv) as critical",
+            "-e",
+            "end run",
+        ])
+        .arg(format!("{error:#}"))
+        .status()
+        .context("failed to show the startup error")?;
+    Ok(())
 }
 
 fn export_snapshot(cli: &Cli, out: &PathBuf) -> Result<()> {
@@ -251,7 +364,11 @@ fn export_snapshot(cli: &Cli, out: &PathBuf) -> Result<()> {
     Ok(())
 }
 
-fn build_initial_state(cli: &Cli) -> Result<(AppState, Option<BackendClient>)> {
+fn build_initial_state(
+    cli: &Cli,
+    mode: LaunchMode,
+    backend: Option<&BackendHandle>,
+) -> Result<(AppState, Option<BackendClient>)> {
     let (mut state, live_client) = if let Some(snapshot_path) = &cli.snapshot {
         let raw = std::fs::read_to_string(snapshot_path)
             .with_context(|| format!("failed to read snapshot {}", snapshot_path.display()))?;
@@ -262,9 +379,15 @@ fn build_initial_state(cli: &Cli) -> Result<(AppState, Option<BackendClient>)> {
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| snapshot_path.display().to_string());
         (AppState::from_snapshot_bundle(bundle, source_label), None)
-    } else if cli.live && !cli.demo {
-        let read_only = cli.read_only || !cli.writable;
-        let (backend_url, auth_token) = resolve_connection(cli)?;
+    } else if matches!(mode, LaunchMode::Attach | LaunchMode::Supervised) {
+        let read_only = cli.read_only || (cli.live && !cli.writable);
+        let (backend_url, auth_token) = match backend {
+            Some(backend) => (
+                backend.url().to_string(),
+                Some(backend.token().to_string()),
+            ),
+            None => resolve_connection(cli)?,
+        };
         let client = BackendClient::new(backend_url.clone(), auth_token).with_read_only(read_only);
         let mut live_state = AppState::empty_live(backend_url, read_only);
         // why: GUI launch owns the single Tokio runtime and runs async bootstrap immediately; headless bench/test modes hydrate synchronously here.
@@ -493,16 +616,41 @@ fn main() -> Result<()> {
         }
     }
 
-    let (state, live_client) = build_initial_state(&cli)?;
-    let tokens_path = cli.tokens_path.clone().unwrap_or_else(default_tokens_path);
-    let tokens = TokenStore::from_path_or_default(tokens_path);
-    let views = if cli.static_views {
-        HotViewEngine::static_only()
-    } else if cli.hot_dylib || cli.dylib_path.is_some() {
-        HotViewEngine::auto_discover(cli.dylib_path.clone())
-    } else {
-        HotViewEngine::zero_copy_with_hot_watch(None)
+    let exe = std::env::current_exe()
+        .and_then(|exe| exe.canonicalize())
+        .context("failed to locate the running app")?;
+    let resources = backend::bundle_resources_dir(&exe);
+    let mode = launch_mode(&cli);
+    let backend = match mode {
+        LaunchMode::Supervised => Some(start_backend(&cli, &exe)),
+        _ => None,
     };
+    if let (Some(Err(error)), Some(_)) = (&backend, &resources) {
+        show_startup_error(error)?;
+    }
+    let backend = backend.transpose()?;
+
+    let (state, live_client) = build_initial_state(&cli, mode, backend.as_ref())?;
+    let tokens_path = cli
+        .tokens_path
+        .clone()
+        .unwrap_or_else(|| default_tokens_path(resources.as_deref()));
+    let (static_views, is_bundled) = (cli.static_views, resources.is_some());
+    let finds_dylib = cli.hot_dylib || cli.dylib_path.is_some();
+    let dylib_path = cli.dylib_path.clone();
+    let open_views = move || {
+        let views = if static_views {
+            HotViewEngine::static_only()
+        } else if finds_dylib {
+            HotViewEngine::auto_discover(dylib_path.clone())
+        } else if is_bundled {
+            HotViewEngine::static_only()
+        } else {
+            HotViewEngine::zero_copy_with_hot_watch(None)
+        };
+        (TokenStore::from_path_or_default(tokens_path.clone()), views)
+    };
+    let (tokens, views) = open_views();
     let viewport = parse_size(cli.size.as_deref(), state.view_mode)?;
 
     if cli.bench {
@@ -545,14 +693,25 @@ fn main() -> Result<()> {
     });
 
     let read_only = state.read_only;
-    gui::run_gui(gui::GuiLaunchOptions {
-        state,
-        tokens,
-        views,
-        live_client,
-        read_only,
-        fps_override,
-    })
+    // why: a demo must not read or change the settings of the real app.
+    let data_dir = matches!(mode, LaunchMode::Attach | LaunchMode::Supervised)
+        .then(roger_shell::files::user_data_dir)
+        .transpose()?;
+    gui::run_gui(
+        gui::GuiLaunchOptions {
+            state,
+            tokens,
+            views,
+            live_client,
+            backend: backend.map(Rc::new),
+            read_only,
+            fps_override,
+        },
+        gui::NativeOptions {
+            data_dir,
+            open_views: Box::new(open_views),
+        },
+    )
 }
 
 #[cfg(test)]
@@ -575,7 +734,7 @@ mod tests {
         assert!(!live_ro.read_only);
         assert!(!live_ro.writable);
         assert_eq!(live_ro.port, Some(48123));
-        let (live_state, live_client) = build_initial_state(&live_ro).unwrap();
+        let (live_state, live_client) = build_initial_state(&live_ro, launch_mode_with_env(&live_ro, None, None, None), None).unwrap();
         assert!(live_state.read_only);
         assert_eq!(live_state.backend_url, "http://127.0.0.1:48123");
         assert_eq!(live_state.connection, ConnectionStatus::Connecting);
@@ -584,7 +743,7 @@ mod tests {
         assert_eq!(client.base_url(), "http://127.0.0.1:48123");
 
         let live_rw = Cli::parse_from(["roger-app", "--live", "--writable", "--port", "48124"]);
-        let (rw_state, rw_client) = build_initial_state(&live_rw).unwrap();
+        let (rw_state, rw_client) = build_initial_state(&live_rw, launch_mode_with_env(&live_rw, None, None, None), None).unwrap();
         assert!(!rw_state.read_only);
         assert!(!rw_client.unwrap().is_read_only());
 
@@ -596,7 +755,7 @@ mod tests {
             "--port",
             "48125",
         ]);
-        let (forced_state, forced_client) = build_initial_state(&forced_ro).unwrap();
+        let (forced_state, forced_client) = build_initial_state(&forced_ro, launch_mode_with_env(&forced_ro, None, None, None), None).unwrap();
         assert!(forced_state.read_only);
         assert!(forced_client.unwrap().is_read_only());
 
@@ -622,6 +781,97 @@ mod tests {
             }) => assert_eq!(out, PathBuf::from("/tmp/exported.json")),
             other => panic!("expected Snapshot::Export, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn only_a_plain_launch_starts_a_backend() {
+        let mode = |args: &[&str]| {
+            let cli = Cli::parse_from([&["roger-app"], args].concat());
+            launch_mode_with_env(&cli, None, None, None)
+        };
+        for args in [
+            &[] as &[&str],
+            &["--read-only"],
+            &["--port", "48200"],
+            &["--quick-entry"],
+        ] {
+            assert_eq!(mode(args), LaunchMode::Supervised, "{args:?}");
+        }
+        for args in [
+            &["--demo"] as &[&str],
+            &["--bench"],
+            &["test", "tree"],
+            &["--port", "48200", "test", "shot", "/tmp/x.png"],
+            &["--demo", "--live"],
+        ] {
+            assert_eq!(mode(args), LaunchMode::Demo, "{args:?}");
+        }
+        for args in [
+            &["--live"] as &[&str],
+            &["--live", "--bench"],
+            &["--live", "test", "tree"],
+            &["--backend-url", "http://127.0.0.1:48200"],
+        ] {
+            assert_eq!(mode(args), LaunchMode::Attach, "{args:?}");
+        }
+        assert_eq!(mode(&["--snapshot", "/tmp/s.json"]), LaunchMode::Snapshot);
+
+        let plain = Cli::parse_from(["roger-app"]);
+        let set = || Some("set".to_string());
+        assert_eq!(launch_mode_with_env(&plain, set(), None, None), LaunchMode::Attach);
+        assert_eq!(launch_mode_with_env(&plain, None, set(), None), LaunchMode::Demo);
+        assert_eq!(launch_mode_with_env(&plain, None, set(), set()), LaunchMode::Supervised);
+    }
+
+    #[test]
+    fn a_plain_launch_is_live_and_writable() {
+        for (args, read_only) in [
+            (&["roger-app", "--port", "48126"] as &[&str], false),
+            (&["roger-app", "--port", "48126", "--read-only"], true),
+        ] {
+            let cli = Cli::parse_from(args);
+            let (state, client) = build_initial_state(&cli, LaunchMode::Supervised, None).unwrap();
+            assert_eq!(state.connection, ConnectionStatus::Connecting);
+            assert_eq!(state.read_only, read_only);
+            assert_eq!(client.unwrap().is_read_only(), read_only);
+        }
+    }
+
+    #[test]
+    fn the_supervised_backend_takes_its_port_token_and_dev_mode_from_flags_then_env() {
+        let exe = Path::new("/src/target/debug/roger-app");
+        let env = |value: &str| Some(value.to_string());
+        let plain = Cli::parse_from(["roger-app"]);
+        let options = supervised_backend_options(&plain, exe, None, None, None).unwrap();
+        assert_eq!(options.port, 47821);
+        assert_eq!(options.token, None);
+        assert_eq!(options.dev_root, None);
+
+        let options =
+            supervised_backend_options(&plain, exe, env("48300"), env("env"), env("1")).unwrap();
+        assert_eq!(options.port, 48300);
+        assert_eq!(options.token.as_deref(), Some("env"));
+        assert!(options.dev_root.unwrap().join("crates/roger-backend").is_dir());
+
+        let flags = Cli::parse_from(["roger-app", "--port", "48301", "--token", "cli"]);
+        let options =
+            supervised_backend_options(&flags, exe, env("48300"), env("env"), None).unwrap();
+        assert_eq!(options.port, 48301);
+        assert_eq!(options.token.as_deref(), Some("cli"));
+
+        let bundled = Path::new("/Applications/Roger.app/Contents/MacOS/roger-app");
+        let options = supervised_backend_options(&plain, bundled, None, None, env("1")).unwrap();
+        assert_eq!(options.dev_root, None);
+        assert!(supervised_backend_options(&plain, exe, env("many"), None, None).is_err());
+    }
+
+    #[test]
+    fn a_bundle_reads_the_tokens_it_ships_with() {
+        assert!(default_tokens_path(None).is_file());
+        assert_eq!(
+            default_tokens_path(Some(Path::new("/Applications/Roger.app/Contents/Resources"))),
+            Path::new("/Applications/Roger.app/Contents/Resources/tokens/default.toml")
+        );
     }
 
     #[test]
@@ -660,7 +910,7 @@ mod tests {
             "--snapshot",
             temp_path.to_str().unwrap(),
         ]);
-        let (state, live_client) = build_initial_state(&cli).unwrap();
+        let (state, live_client) = build_initial_state(&cli, launch_mode_with_env(&cli, None, None, None), None).unwrap();
         let _ = std::fs::remove_file(&temp_path);
 
         assert!(live_client.is_none());

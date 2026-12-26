@@ -823,6 +823,7 @@ mod tests {
                     paint_list,
                     ui_tree,
                     hit_regions,
+                    ..FrameOutput::default()
                 })
             },
         )

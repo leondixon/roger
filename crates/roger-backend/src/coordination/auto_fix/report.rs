@@ -27,6 +27,7 @@ pub enum Source {
     Alert,
     BackendCrash,
     WindowCrash,
+    AppPanic,
 }
 
 impl Source {
@@ -41,6 +42,7 @@ impl Source {
             Self::Alert => "alert",
             Self::BackendCrash => "backend_crash",
             Self::WindowCrash => "window_crash",
+            Self::AppPanic => "app_panic",
         }
     }
 }
@@ -381,7 +383,7 @@ fn app_frame(stack: &str) -> Option<String> {
         .filter(|line| !line.contains("node_modules"))
         .find_map(|line| {
             let start = line
-                .find("backend/src")
+                .find("crates/")
                 .or_else(|| line.find("/src/").map(|i| i + 1))?;
             let path = line[start..]
                 .split(|c: char| matches!(c, '?' | ':' | ')' | '#') || c.is_whitespace())

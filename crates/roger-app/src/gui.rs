@@ -1,5 +1,11 @@
+mod native;
+
+pub use native::NativeOptions;
+
+use crate::backend::BackendHandle;
 use crate::hot_loader::HotViewEngine;
 use anyhow::Result;
+use native::{NativeAppEvent, NativeRequest, SessionId};
 use roger_core::{
     compute_orbit_scene, CanvasMode, Color, CursorKind, FocusState, FrameOutput, KeyCode,
     PaintCommand, Point, Rect, Size, ThemeMode, UiAction, ViewMode,
@@ -10,6 +16,7 @@ use roger_protocol::{
     OrchEvent, OrchStandaloneChat, OrchTask, OrchTaskStatus, ServerEvent, SlackThread,
     StateSnapshotBundle, TaskDetailResponse,
 };
+use roger_shell::web::WebHost;
 use roger_shell::{
     configure_macos_window, hide_macos_application, layout_macos_traffic_lights,
     macos_double_click_interval, map_cursor, map_winit_key, minimize_macos_window,
@@ -19,18 +26,20 @@ use roger_shell::{
 use roger_state::{AppState, BackendClient, BackendEffect, ConnectionStatus, WakeCallback};
 use roger_text::FontEngine;
 use roger_tokens::TokenStore;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy};
 use winit::keyboard::ModifiersState;
-use winit::window::{Window, WindowId};
+use winit::window::{Window, WindowAttributes, WindowId};
 
 #[derive(Debug)]
-pub enum AppUserEvent {
+enum AppUserEvent {
     Wake,
+    Native(NativeAppEvent),
 }
 
 enum BackendAsyncResult {
@@ -64,6 +73,7 @@ pub struct GuiLaunchOptions {
     pub tokens: TokenStore,
     pub views: HotViewEngine,
     pub live_client: Option<BackendClient>,
+    pub backend: Option<Rc<BackendHandle>>,
     pub read_only: bool,
     pub fps_override: Option<f32>,
 }
@@ -92,6 +102,12 @@ struct WindowRenderState {
 }
 
 struct RogerAppHandler {
+    id: SessionId,
+    is_quick_entry: bool,
+    native_requests: Vec<NativeRequest>,
+    web: Option<WebHost>,
+    zoom: f32,
+    proxy: EventLoopProxy<AppUserEvent>,
     state: AppState,
     tokens: TokenStore,
     fonts: FontEngine,
@@ -119,6 +135,7 @@ struct RogerAppHandler {
     window_state: Option<WindowRenderState>,
     runtime: Option<tokio::runtime::Runtime>,
     live_client: Option<BackendClient>,
+    backend: Option<Rc<BackendHandle>>,
     ws_event_rx: Option<mpsc::UnboundedReceiver<ServerEvent>>,
     ws_status_rx: Option<mpsc::UnboundedReceiver<ConnectionStatus>>,
     resync_tx: Option<mpsc::UnboundedSender<StateSnapshotBundle>>,
@@ -129,10 +146,13 @@ struct RogerAppHandler {
 }
 
 impl RogerAppHandler {
-    fn new(opts: GuiLaunchOptions, proxy: EventLoopProxy<AppUserEvent>) -> Self {
-        let wake: WakeCallback = Arc::new(move || {
-            let _ = proxy.send_event(AppUserEvent::Wake);
-        });
+    fn new(id: SessionId, opts: GuiLaunchOptions, proxy: EventLoopProxy<AppUserEvent>) -> Self {
+        let wake: WakeCallback = {
+            let proxy = proxy.clone();
+            Arc::new(move || {
+                let _ = proxy.send_event(AppUserEvent::Wake);
+            })
+        };
         let (backend_result_tx, backend_result_rx) = mpsc::unbounded_channel();
 
         let mut runtime = None;
@@ -191,8 +211,18 @@ impl RogerAppHandler {
             }
         }
 
+        if let Some(backend) = &opts.backend {
+            backend.wake_with(Arc::clone(&wake));
+        }
+
         let last_dark_mode = matches!(state.theme, ThemeMode::Dark);
         Self {
+            id,
+            is_quick_entry: false,
+            native_requests: Vec::new(),
+            web: None,
+            zoom: 1.0,
+            proxy,
             state,
             tokens: opts.tokens,
             fonts: FontEngine::new(),
@@ -220,6 +250,7 @@ impl RogerAppHandler {
             window_state: None,
             runtime,
             live_client,
+            backend: opts.backend,
             ws_event_rx,
             ws_status_rx,
             resync_tx,
@@ -261,10 +292,17 @@ impl RogerAppHandler {
         }
     }
 
+    fn dev_backend(&self) -> Option<&BackendHandle> {
+        self.backend.as_deref().filter(|backend| backend.is_dev())
+    }
+
     fn drain_live_events(&mut self) -> bool {
         let mut dirty = false;
         if let Some(rx) = &mut self.ws_event_rx {
             while let Ok(ev) = rx.try_recv() {
+                if let Some(notification) = self.state.notification_for(&ev) {
+                    self.native_requests.push(NativeRequest::Notify(notification));
+                }
                 self.state.apply_server_event(ev);
                 dirty = true;
             }
@@ -388,7 +426,9 @@ impl RogerAppHandler {
         match self.views.reload_if_changed() {
             Ok(true) => {
                 let mut status = self.state.dev_backend_status.clone();
-                if status.enabled || status.state != roger_core::DevBackendState::Clean {
+                if self.dev_backend().is_none()
+                    && (status.enabled || status.state != roger_core::DevBackendState::Clean)
+                {
                     status.state = roger_core::DevBackendState::Clean;
                     status.changed_files.clear();
                     status.error = None;
@@ -407,11 +447,13 @@ impl RogerAppHandler {
             Ok(false) => {}
             Err(err) => {
                 let msg = err.to_string();
-                let mut status = self.state.dev_backend_status.clone();
-                status.enabled = true;
-                status.state = roger_core::DevBackendState::Error;
-                status.error = Some(msg.clone());
-                self.state.set_dev_backend_status(status);
+                if self.dev_backend().is_none() {
+                    let mut status = self.state.dev_backend_status.clone();
+                    status.enabled = true;
+                    status.state = roger_core::DevBackendState::Error;
+                    status.error = Some(msg.clone());
+                    self.state.set_dev_backend_status(status);
+                }
                 self.state.set_error_toast_no_autofix(msg);
                 changed = true;
             }
@@ -424,6 +466,12 @@ impl RogerAppHandler {
     }
 
     fn dispatch_action(&mut self, action: UiAction) {
+        if self.is_quick_entry {
+            if let Some(request) = native::quick_entry_request(&action, &self.state) {
+                self.native_requests.push(request);
+                return;
+            }
+        }
         if let Some(effect) = self.state.apply_action(action) {
             match effect {
                 BackendEffect::ReloadTokens => {
@@ -444,7 +492,10 @@ impl RogerAppHandler {
                     match self.views.force_reload() {
                         Ok(_) => {
                             let mut status = self.state.dev_backend_status.clone();
-                            if status.enabled || status.state != roger_core::DevBackendState::Clean {
+                            if self.dev_backend().is_none()
+                                && (status.enabled
+                                    || status.state != roger_core::DevBackendState::Clean)
+                            {
                                 status.state = roger_core::DevBackendState::Clean;
                                 status.changed_files.clear();
                                 status.error = None;
@@ -461,15 +512,20 @@ impl RogerAppHandler {
                         }
                         Err(err) => {
                             let msg = err.to_string();
-                            let mut status = self.state.dev_backend_status.clone();
-                            status.enabled = true;
-                            status.state = roger_core::DevBackendState::Error;
-                            status.error = Some(msg.clone());
-                            self.state.set_dev_backend_status(status);
+                            if self.dev_backend().is_none() {
+                                let mut status = self.state.dev_backend_status.clone();
+                                status.enabled = true;
+                                status.state = roger_core::DevBackendState::Error;
+                                status.error = Some(msg.clone());
+                                self.state.set_dev_backend_status(status);
+                            }
                             self.state.set_error_toast_no_autofix(msg);
                         }
                     }
                     self.state.bump_rev();
+                }
+                BackendEffect::ReloadDevBackend if self.dev_backend().is_some() => {
+                    self.dev_backend().inspect(|backend| backend.reload_dev());
                 }
                 BackendEffect::ReloadDevBackend => {
                     match self.views.force_reload() {
@@ -507,6 +563,10 @@ impl RogerAppHandler {
                         ViewMode::QuickEntry => ViewMode::Main,
                     };
                     self.state.bump_rev();
+                    self.native_requests.push(NativeRequest::ToggleQuickEntry);
+                }
+                BackendEffect::Native(action) => {
+                    self.native_requests.push(NativeRequest::Action(action));
                 }
                 BackendEffect::ResolveDecision { decision_id, body } => {
                     if let (Some(rt), Some(client)) = (&self.runtime, &self.live_client) {
@@ -1066,7 +1126,7 @@ impl RogerAppHandler {
         let Some(ws) = &mut self.window_state else {
             return;
         };
-        let scale = ws.window.scale_factor() as f32;
+        let scale = ws.window.scale_factor() as f32 * self.zoom;
         let phys = ws.window.inner_size();
         if phys.width == 0 || phys.height == 0 {
             return;
@@ -1148,6 +1208,7 @@ impl RogerAppHandler {
             }
         }
 
+        self.sync_web_surfaces();
         let Some(ws) = &mut self.window_state else {
             return;
         };
@@ -1156,6 +1217,11 @@ impl RogerAppHandler {
             | wgpu::CurrentSurfaceTexture::Suboptimal(tex) => tex,
             wgpu::CurrentSurfaceTexture::Lost | wgpu::CurrentSurfaceTexture::Outdated => {
                 ws.surface.configure(&ws.gpu.device, &ws.surface_config);
+                return;
+            }
+            wgpu::CurrentSurfaceTexture::Occluded => {
+                // why: asking again before the window can be seen would keep a core busy.
+                self.redraw_needed = false;
                 return;
             }
             _ => return,
@@ -1182,22 +1248,12 @@ impl RogerAppHandler {
         ws.gpu.queue.present(output);
         self.redraw_needed = false;
     }
-}
 
-impl ApplicationHandler<AppUserEvent> for RogerAppHandler {
-    fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: AppUserEvent) {
-        match event {
-            AppUserEvent::Wake => {
-                if self.drain_live_events() {
-                    if let Some(ws) = &self.window_state {
-                        ws.window.request_redraw();
-                    }
-                }
-            }
-        }
-    }
-
-    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+    fn open_window(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        place: impl FnOnce(WindowAttributes) -> WindowAttributes,
+    ) {
         if self.window_state.is_some() {
             return;
         }
@@ -1207,7 +1263,7 @@ impl ApplicationHandler<AppUserEvent> for RogerAppHandler {
             WindowRole::Main => WindowConfig::main_default(dark_mode),
             WindowRole::QuickEntry => WindowConfig::quick_entry_default(dark_mode),
         };
-        let attrs = window_attributes(&config);
+        let attrs = place(window_attributes(&config));
         let window = match event_loop.create_window(attrs) {
             Ok(w) => Arc::new(w),
             Err(err) => {
@@ -1297,6 +1353,25 @@ impl ApplicationHandler<AppUserEvent> for RogerAppHandler {
         self.refresh_frame_interval();
         self.next_anim_frame = Instant::now() + self.frame_interval;
     }
+}
+
+impl ApplicationHandler<AppUserEvent> for RogerAppHandler {
+    fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: AppUserEvent) {
+        match event {
+            AppUserEvent::Wake => {
+                if self.drain_live_events() {
+                    if let Some(ws) = &self.window_state {
+                        ws.window.request_redraw();
+                    }
+                }
+            }
+            AppUserEvent::Native(_) => {}
+        }
+    }
+
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        self.open_window(event_loop, |attributes| attributes);
+    }
 
     fn window_event(
         &mut self,
@@ -1305,12 +1380,13 @@ impl ApplicationHandler<AppUserEvent> for RogerAppHandler {
         event: WindowEvent,
     ) {
         match event {
-            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::CloseRequested => self.native_requests.push(NativeRequest::Close),
             WindowEvent::Focused(_) => {
                 if let Some(ws) = &self.window_state {
                     layout_macos_traffic_lights(&ws.window);
                 }
             }
+            WindowEvent::Occluded(false) => self.mark_dirty(),
             WindowEvent::Moved(_) => {
                 self.refresh_frame_interval();
             }
@@ -1337,7 +1413,8 @@ impl ApplicationHandler<AppUserEvent> for RogerAppHandler {
                     .window_state
                     .as_ref()
                     .map(|ws| ws.window.scale_factor() as f32)
-                    .unwrap_or(1.0);
+                    .unwrap_or(1.0)
+                    * self.zoom;
                 self.pointer_pos = Point::new(position.x as f32 / scale, position.y as f32 / scale);
                 if let Some(origin) = self.titlebar_drag_origin {
                     let moved = (self.pointer_pos.x - origin.x).hypot(self.pointer_pos.y - origin.y);
@@ -1471,7 +1548,7 @@ impl ApplicationHandler<AppUserEvent> for RogerAppHandler {
                                 self.focus.focused_test_id = None;
                                 self.dispatch_action(UiAction::CloseOverlay);
                             } else {
-                                event_loop.exit();
+                                self.native_requests.push(NativeRequest::Close);
                                 return;
                             }
                         }
@@ -1592,12 +1669,8 @@ pub fn is_titlebar_double_click(
         && (pos.x - prev_pos.x).hypot(pos.y - prev_pos.y) <= 5.0
 }
 
-pub fn run_gui(opts: GuiLaunchOptions) -> Result<()> {
-    let event_loop = EventLoop::<AppUserEvent>::with_user_event().build()?;
-    let proxy = event_loop.create_proxy();
-    let mut handler = RogerAppHandler::new(opts, proxy);
-    event_loop.run_app(&mut handler)?;
-    Ok(())
+pub fn run_gui(opts: GuiLaunchOptions, native: NativeOptions) -> Result<()> {
+    native::run(opts, native)
 }
 
 #[cfg(test)]

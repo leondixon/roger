@@ -5,7 +5,6 @@ use super::profile::{Profile, SANDBOX_EXEC};
 use super::record::{delete_root, Record};
 use super::sweep::kill_processes_in;
 use super::tools::AgentTools;
-use crate::integrations::external::find_executable_in_augmented_path;
 use crate::models::AppSettings;
 use crate::runtime::process_tree;
 use crate::sandbox_mode::SEEDED_FILE;
@@ -19,7 +18,8 @@ use std::process::Stdio;
 use std::time::Duration;
 use tokio::process::{Child, ChildStdin, Command};
 
-const BUNDLE_TIMEOUT: Duration = Duration::from_secs(60);
+/// Rebuilt from `sandbox-client/` by `scripts/build-sandbox-client.sh`.
+const CLIENT_JS: &str = include_str!("client.js");
 const READY_POLL: Duration = Duration::from_millis(100);
 const LOG_TAIL_BYTES: u64 = 4 * 1024;
 const LOG_TAIL_LINES: usize = 15;
@@ -32,10 +32,8 @@ pub struct LaunchConfig {
     pub home: PathBuf,
     /// Copied into each sandbox, so rebuilding the live app does not change a running one.
     pub backend_bin: PathBuf,
-    /// The checkout the app runs from. Sandboxes are only available when there is one.
-    pub dev_root: Option<PathBuf>,
-    /// Used in place of bundling `src/lib/mockClient.ts`.
-    pub prebuilt_client_js: Option<String>,
+    /// Defines `window.roger` in a connected mockup.
+    pub client_js: String,
     /// A sandbox fills itself with demo data after it starts listening; wait for that too.
     pub wait_for_demo_data: bool,
     pub ready_timeout: Duration,
@@ -51,8 +49,7 @@ impl LaunchConfig {
             roots: temp.canonicalize().unwrap_or(temp).join("roger-sandboxes"),
             home: dirs::home_dir().unwrap_or_default(),
             backend_bin: std::env::current_exe().unwrap_or_default(),
-            dev_root: std::env::var_os("ROGER_DEV_ROOT").map(PathBuf::from),
-            prebuilt_client_js: None,
+            client_js: CLIENT_JS.to_string(),
             wait_for_demo_data: true,
             ready_timeout: Duration::from_secs(30),
             idle_timeout: Duration::from_secs(30 * 60),
@@ -65,8 +62,8 @@ impl LaunchConfig {
             Some("Sandboxes need macOS.")
         } else if !Path::new(SANDBOX_EXEC).is_file() {
             Some("Sandboxes need /usr/bin/sandbox-exec, which is missing.")
-        } else if self.dev_root.is_none() {
-            Some("Sandboxes are only available when Roger runs from source.")
+        } else if !self.backend_bin.is_file() {
+            Some("Sandboxes need the backend's own program file, which is missing.")
         } else if crate::sandbox_mode::enabled() {
             Some("A sandbox cannot start another sandbox.")
         } else {
@@ -121,32 +118,6 @@ fn private_dir(path: &Path) -> Result<(), String> {
         &format!("create {}", path.display()),
         DirBuilder::new().mode(0o700).create(path),
     )
-}
-
-async fn bundle_client(dev_root: &Path) -> Result<String, String> {
-    let bun = find_executable_in_augmented_path("bun")
-        .ok_or("Bundling the sandbox client needs bun, which was not found")?;
-    let entry = dev_root.join("src/lib/mockClient.ts");
-    let mut command = Command::new(bun);
-    command
-        .arg("build")
-        .arg(&entry)
-        .args(["--format=iife", "--minify", "--target=browser"])
-        .current_dir(dev_root)
-        .stdin(Stdio::null())
-        .kill_on_drop(true);
-    let output = tokio::time::timeout(BUNDLE_TIMEOUT, command.output())
-        .await
-        .map_err(|_| "Bundling the sandbox client timed out".to_string())?;
-    let output = context("run bun", output)?;
-    if !output.status.success() {
-        return Err(format!(
-            "Could not bundle {}: {}",
-            entry.display(),
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
-    }
-    String::from_utf8(output.stdout).map_err(|e| format!("The bundled client is not text: {e}"))
 }
 
 /// `program` under the sandbox's profile, with the environment a sandbox gets and nothing else.
@@ -215,11 +186,6 @@ impl Instance {
         settings: &AppSettings,
         on_tools: impl FnOnce(bool),
     ) -> Result<Ready, String> {
-        let client_js = match (&config.prebuilt_client_js, &config.dev_root) {
-            (Some(js), _) => js.clone(),
-            (None, Some(dev_root)) => bundle_client(dev_root).await?,
-            (None, None) => return Err("There is no checkout to bundle the client from".into()),
-        };
         let home = context("resolve the home folder", config.home.canonicalize())?;
         let tools = AgentTools::discover(&home, settings).await;
         on_tools(tools.model_available());
@@ -269,7 +235,7 @@ impl Instance {
                     return Ok(Ready {
                         port,
                         token,
-                        client_js,
+                        client_js: config.client_js.clone(),
                     })
                 }
                 Err(reason) => {
