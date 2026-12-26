@@ -4,6 +4,7 @@ use crate::prefs::UiPrefs;
 use crate::{AppState, ConnectionStatus};
 use roger_core::{AccentName, CanvasMode, CanvasStyle, TaskFilter, ThemeMode, ViewMode};
 use roger_protocol::{
+    LinearAssignedIssue, LinearIssueProject, LinearIssueRef, LinearIssueState,
     AutonomyMode, Chat, OrchArtifact, OrchDecision, OrchDecisionOption, OrchDecisionQuestion,
     OrchSuggestedAction, OrchTask, OrchTaskBlocker, OrchTaskStatus, PermissionOption,
     PermissionRequestEvent, Project, ProjectRepoIndex, RepoDomainNode,
@@ -759,7 +760,7 @@ pub fn build_demo_state() -> AppState {
         perf_ram_pct: 61,
         perf_slots_used: 3,
         perf_slots_total: 4,
-        linear_summary: "2 in review · 3 Linear".to_string(),
+        linear_issues: demo_linear_issues(),
         failed_count: failed_tasks.len(),
         history_count: history_tasks.len(),
         claude_agent_enabled: true,
@@ -837,4 +838,42 @@ fn demo_permission() -> PermissionRequestEvent {
         ],
         ..Default::default()
     }
+}
+
+fn demo_linear_issues() -> Vec<LinearAssignedIssue> {
+    let project = LinearIssueProject {
+        id: "winter-shop".to_string(),
+        name: "Winter shop".to_string(),
+        initiatives: vec![LinearIssueRef {
+            id: "sell-more-fruit".to_string(),
+            name: "Sell more fruit".to_string(),
+        }],
+    };
+    let issue = |key: &str, title: &str, state: (&str, &str), priority: (u8, &str)| {
+        LinearAssignedIssue {
+            id: key.to_ascii_lowercase(),
+            identifier: key.to_string(),
+            title: title.to_string(),
+            state: LinearIssueState {
+                name: state.0.to_string(),
+                state_type: state.1.to_string(),
+                ..Default::default()
+            },
+            priority: priority.0,
+            priority_label: priority.1.to_string(),
+            project: Some(project.clone()),
+            ..Default::default()
+        }
+    };
+    let review = ("In Review", "started");
+    vec![
+        issue("FRUIT-1", "Discount codes at checkout", review, (2, "High")),
+        issue("FRUIT-2", "Seasonal banner on the home page", review, (3, "Medium")),
+        issue(
+            "FRUIT-4",
+            "Cart forgets items after a reload",
+            ("Todo", "unstarted"),
+            (1, "Urgent"),
+        ),
+    ]
 }

@@ -6,13 +6,16 @@ use roger_core::{
     TextAlign, TextInputTarget, TextStyle, ThemeMode, ThreadsDockView, UiAction,
 };
 use roger_kit::{
-    autonomy_toggle, button_with_kbd, divider, flat_radio_option, hstack, kbd_chip, label, paragraph, rich::MarkdownView, scroll_area, send_button, spacer, tooltip_layer, ButtonVariant, Interaction, };
+    autonomy_toggle, button_with_kbd, divider, flat_radio_option, hstack, kbd_chip, label,
+    paragraph, rich::MarkdownView, scroll_area, send_button, spacer, tooltip_layer, ButtonVariant,
+    Interaction,
+};
 use roger_layout::{AbsoluteInset, Align, Dim, Element, Justify, LayoutStyle};
 use roger_protocol::{
     ArtifactCommand, OrchDecision, OrchTask,
 };
 use crate::features::cards::{
-    build_approval_card, build_permission_card, plan_reply_pane, plan_reply_strip,
+    build_approval_card, build_permission_card, has_open_reply, plan_reply_pane, plan_reply_strip,
 };
 use roger_state::logic::threads::assignments::{assigned_issue_key, thread_ticket_id};
 use roger_state::logic::plan::plan_card::{plan_questions, PLAN_OTHER_OPTION_ID};
@@ -57,6 +60,7 @@ pub fn build_main_view(ctx: &RenderCtx<'_>) -> Element {
 
     root = root.children(crate::features::setup::build_setup_modal(ctx));
     root = root.children(crate::features::settings::build_settings_modal(ctx));
+    root = root.children(crate::features::shell::project_modal(ctx));
     root = root.children(crate::features::shell::lightbox(ctx));
 
     root = root.children(crate::features::shell::toast_stack(ctx));
@@ -355,22 +359,7 @@ fn build_workspace_frame(ctx: &RenderCtx<'_>) -> Element {
         .child(build_launcher_bar(ctx))
         .child(build_bottom_left_controls(ctx));
 
-    if ctx.state.linear_pane_open {
-        frame = frame.child(crate::overlays::build_linear_pane(
-            ctx.state,
-            tokens,
-            ctx.hovered_test_id,
-        ));
-        if ctx.state.linear_filter_menu_open {
-            frame = frame.child(crate::overlays::build_linear_filter_menu(
-                ctx.state,
-                tokens,
-                ctx.hovered_test_id,
-            ));
-        }
-    } else {
-        frame = frame.child(build_linear_pill(ctx));
-    }
+    frame = frame.children(crate::features::linear::elements(ctx));
 
     frame = frame.children(crate::features::dock::readout(ctx));
 
@@ -916,7 +905,7 @@ fn build_orbit_interactive_layer(
         || ctx.state.audit_target_repo_menu_open
         || ctx.state.perf_popover_open
         || ctx.state.slack_panel_open
-        || ctx.state.linear_pane_open;
+        || crate::features::linear::pane_shown(ctx);
     let stage_right = if is_dock_expanded(ctx) {
         (stage_bounds.width - 316.0).max(16.0)
     } else {
@@ -1136,7 +1125,11 @@ fn build_card_deck_stage(ctx: &RenderCtx<'_>) -> Element {
     } else {
         0.0
     };
-    let left_dock_w = if ctx.state.linear_pane_open { 264.0 } else { 0.0 };
+    let left_dock_w = if crate::features::linear::pane_shown(ctx) {
+        264.0
+    } else {
+        0.0
+    };
     let dock_clearance = |w: f32| -> f32 {
         if w <= 0.0 {
             20.0
@@ -1863,10 +1856,9 @@ fn build_plan_card(
         if let Some(strip) = plan_reply_strip(ctx, decision) {
             base = base.child(divider(tokens)).child(strip);
         }
-        base = match plan_reply_pane(ctx, base, decision) {
-            Ok(pane) => return pane,
-            Err(base) => base,
-        };
+        if has_open_reply(ctx, decision) {
+            return plan_reply_pane(ctx, base, decision);
+        }
     }
 
     base.child(divider(tokens))
@@ -4150,40 +4142,6 @@ fn build_empty_deck_card(ctx: &RenderCtx<'_>, shadow: Shadow) -> Element {
                     tokens,
                 )),
         )
-}
-
-fn build_linear_pill(ctx: &RenderCtx<'_>) -> Element {
-    let tokens = ctx.tokens;
-    let hovered = ctx.is_hovered("linear-pill");
-    let mut pill = Element::row(Role::Button)
-        .with_test_id("linear-pill")
-        .with_label(ctx.state.linear_summary.clone())
-        .with_style(
-            LayoutStyle::row()
-                .pos_absolute(AbsoluteInset::bl(50.0, 16.0))
-                .h(28.0)
-                .px(8.0)
-                .gap(6.0)
-                .align(Align::Center)
-                .shrink(0.0),
-        )
-        .with_radius(6.0)
-        .with_action(UiAction::ToggleLinearPane)
-        .with_focusable(true)
-        .with_cursor(CursorKind::Pointer)
-        .child(Element::icon(IconKind::TicketInReview, tokens.accent_text, 12.0))
-        .child(label(
-            &ctx.state.linear_summary,
-            11.0,
-            FontWeight::Medium,
-            tokens.text_muted,
-        ))
-        .child(Element::icon(IconKind::ChevronUp, tokens.text_muted, 11.0));
-
-    if hovered {
-        pill = pill.with_background(tokens.bg_surface_hover);
-    }
-    pill
 }
 
 fn build_bottom_left_controls(ctx: &RenderCtx<'_>) -> Element {

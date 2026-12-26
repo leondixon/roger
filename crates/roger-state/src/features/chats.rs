@@ -190,6 +190,7 @@ impl AppState {
                 if let Some(reply) = &mut reply {
                     reply.prompt = None;
                 }
+                self.side_chat_quotes_delivered(target);
                 self.store_message(target, message, true);
             }
             StreamEvent::Done { message, side_chat } => {

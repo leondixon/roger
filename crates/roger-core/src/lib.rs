@@ -28,7 +28,10 @@ pub use orbit::{
     OrbitStageGeom, BOT_PIXEL, FIRST_ANGLE, INNER_RING, ORBIT_EDGE, ORBIT_TILT, PLANET_NAMES,
     PLANET_PIXEL, PLANET_RADII, PLANET_RINGED, PLANET_TOP_GEAR, ROGER_PIXEL,
 };
-pub use web::{occluders_after, PageExit, WebAuth, WebContent, WebEvent, WebEventKind, WebSurface};
+pub use web::{
+    occluders_after, DiagramColors, PageExit, WebAuth, WebContent, WebEvent, WebEventKind,
+    WebSurface,
+};
 
 use roger_protocol::{ApiCommand, StreamCommand, StreamTarget};
 use serde::{Deserialize, Serialize};
@@ -1079,8 +1082,6 @@ pub enum UiAction {
     ToggleClaudeAgent,
     ToggleLinearKeyReveal,
     ToggleSlackTokenReveal,
-    ToggleLinearInitiative(String),
-    ToggleLinearProject(String),
     ToggleDiffFile(String),
     ToggleGuideUnranked,
     ToggleGuideSkip,
@@ -1110,7 +1111,6 @@ pub enum UiAction {
     CloseSetup,
     SelectModelPreset(String),
     ToggleLinearPane,
-    ToggleLinearReadyFilter,
     ToggleSlackPanel,
     ToggleRepoPopover,
     SelectProject(Option<String>),
@@ -1128,8 +1128,6 @@ pub enum UiAction {
     SetPerfDisplayStyle(PerfDisplayStyle),
     ToggleThreadGroup(String),
     ToggleSetupOtherTools,
-    ToggleLinearFilterMenu,
-    SetLinearAssigneeFilter(String),
     ToggleInspectorSwitcher,
     SetArtifactViewMode(ArtifactViewMode),
     ToggleAuditSuggestion(String),
