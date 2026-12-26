@@ -46,4 +46,5 @@ pub enum TerminalAction {
         focused: bool,
     },
     Reload(String),
+    Hidden(String),
 }

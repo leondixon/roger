@@ -61,7 +61,6 @@ impl AppState {
                 None
             }
             InspectorAction::LoadRun(task_id) => {
-                self.autofocus_terminal();
                 self.enqueue(RunCommand::Targets {
                     task_id: task_id.clone(),
                 });
