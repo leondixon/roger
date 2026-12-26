@@ -14,6 +14,7 @@ impl AppState {
         let key = command.key();
         self.requests.finished(&key, None);
         self.settle_slack_delivery(&key, None);
+        self.settle_settings(command, &response);
         match (command, response) {
             (ApiCommand::Task(command), ApiResponse::Task(reply)) => {
                 self.apply_task_reply(command, reply);
@@ -747,6 +748,9 @@ impl AppState {
     /// Handles failures that need more than a notice. Returns whether nothing else is needed.
     pub(crate) fn failure_handled(&mut self, command: &ApiCommand, error: &ApiError) -> bool {
         self.settle_slack_delivery(&command.key(), Some(&error.message));
+        if self.settings_failure(command, &error.message) {
+            return true;
+        }
         match command {
             ApiCommand::Chat(ChatCommand::RespondPermission { id, .. }) => {
                 let Some(request) = self.features.cards.rule_answers.remove(id) else {
@@ -783,7 +787,7 @@ impl AppState {
                 false
             }
             ApiCommand::Settings(SettingsCommand::Patch { .. }) => {
-                self.features.setup.finishing = false;
+                self.setup_save_failed();
                 false
             }
             ApiCommand::Linear(LinearCommand::Assigned { .. }) => {

@@ -135,6 +135,7 @@ fn section_matches_query(sec: SettingsSection, query_lower: &str) -> bool {
         SettingsSection::Providers => {
             "models providers antigravity claude gemini hybrid preset routing effort compute caps cli path"
         }
+        SettingsSection::Workers => "distributed tailscale worker nodes config sync pair",
         SettingsSection::Integrations => {
             "linear slack api key token credentials browser playwright external tools"
         }
@@ -238,6 +239,7 @@ fn build_sidebar(
             SettingsSection::Agents => IconKind::Sparkle,
             SettingsSection::McpServers => IconKind::Database,
             SettingsSection::Providers => IconKind::Cpu,
+            SettingsSection::Workers => IconKind::Cpu,
             SettingsSection::Integrations => IconKind::Layers,
         };
 
@@ -342,6 +344,7 @@ fn build_content_pane(ctx: &RenderCtx<'_>) -> Element {
         SettingsSection::Providers => {
             build_providers_section(base, state, tokens, hovered_test_id, focused_test_id)
         }
+        SettingsSection::Workers => base,
         SettingsSection::Integrations => {
             build_integrations_section(base, state, tokens, hovered_test_id, focused_test_id)
         }

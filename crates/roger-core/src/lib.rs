@@ -612,17 +612,19 @@ pub enum SettingsSection {
     Agents,
     McpServers,
     Providers,
+    Workers,
     Integrations,
 }
 
 impl SettingsSection {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::General,
         Self::Shortcuts,
         Self::Approvals,
         Self::Agents,
         Self::McpServers,
         Self::Providers,
+        Self::Workers,
         Self::Integrations,
     ];
 
@@ -634,6 +636,7 @@ impl SettingsSection {
             Self::Agents => "agents",
             Self::McpServers => "mcp",
             Self::Providers => "providers",
+            Self::Workers => "workers",
             Self::Integrations => "integrations",
         }
     }
@@ -646,6 +649,7 @@ impl SettingsSection {
             Self::Agents => "Agents",
             Self::McpServers => "MCP Servers",
             Self::Providers => "Models & Providers",
+            Self::Workers => "Workers",
             Self::Integrations => "Integrations",
         }
     }
