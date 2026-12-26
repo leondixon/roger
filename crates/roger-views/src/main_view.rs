@@ -46,6 +46,7 @@ pub fn build_main_view(ctx: &RenderCtx<'_>) -> Element {
         .with_style(LayoutStyle::column().w_full().h_full().clip())
         .with_background(tokens.bg_sidebar)
         .child(build_titlebar(ctx))
+        .children(crate::features::shell::connection_banners(ctx))
         .child(build_workspace_frame(ctx));
 
     if ctx.state.inspector_task_id.is_some() {
@@ -241,6 +242,9 @@ fn build_workspace_frame(ctx: &RenderCtx<'_>) -> Element {
         .child(bottom_glow);
 
     match ctx.state.canvas_mode {
+        _ if ctx.state.first_load().is_some() => {
+            frame = frame.children(crate::features::shell::first_load(ctx));
+        }
         CanvasMode::Orbit25 => {
             let is_quiet_light = ctx.state.canvas_style == CanvasStyle::Orbit25Light;
             let orbit_dark = tokens.theme == ThemeMode::Dark && !is_quiet_light;
@@ -248,7 +252,7 @@ fn build_workspace_frame(ctx: &RenderCtx<'_>) -> Element {
                 0.0,
                 0.0,
                 (ctx.viewport.width - 12.0).max(320.0),
-                (ctx.viewport.height - 50.0).max(240.0),
+                (ctx.viewport.height - 50.0 - crate::features::shell::banners_height(ctx)).max(240.0),
             );
             let (orbit_params, bot_meta, planet_counts) =
                 build_orbit_scene_data(ctx, false, is_quiet_light);

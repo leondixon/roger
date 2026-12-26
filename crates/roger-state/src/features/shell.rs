@@ -6,9 +6,11 @@ use crate::logic::threads::restart_resume::{
 };
 use crate::{AppState, BackendEffect};
 
+mod connection;
 mod history;
 mod lightbox;
 mod reporter;
+pub use connection::FirstLoad;
 pub use lightbox::{Lightbox, Loaded, LIGHTBOX_IMAGE, LIGHTBOX_ZOOM_STEP};
 use roger_core::{
     InspectorTab, NativeAction, SetupStep, ShellAction, ToastVariant, UiAction,
@@ -60,6 +62,8 @@ pub struct ShellState {
     #[serde(skip)]
     reporter: ErrorReporter,
     seen_alerts: BTreeSet<String>,
+    #[serde(skip)]
+    load: connection::Load,
     /// When to say that threads were resumed, once they have all had time to report.
     resume_notice_at: Option<i64>,
 }
@@ -113,10 +117,11 @@ impl AppState {
                 }
             }
             ShellAction::Reload => {
+                self.retry_load();
                 return self
                     .connection
                     .is_live()
-                    .then_some(BackendEffect::RefreshBootstrap)
+                    .then_some(BackendEffect::Reconnect);
             }
         }
         None

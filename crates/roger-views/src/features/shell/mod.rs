@@ -1,6 +1,8 @@
+mod connection;
 mod lightbox;
 mod toasts;
 
+pub use connection::{banners_height, connection_banners, first_load};
 pub use lightbox::lightbox;
 pub use toasts::toast_stack;
 
