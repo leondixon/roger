@@ -1,0 +1,242 @@
+use super::{field, CREDENTIALS};
+use crate::{AppState, BackendEffect};
+use roger_core::NativeAction;
+use roger_protocol::{
+    ApiCommand, ApiResponse, IntegrationCheck, McpCommand, McpReply, SettingsCommand,
+    SettingsReply, WorkerCommand, WorkerNodeStatus, WorkerNodeView, WorkerReply,
+};
+
+fn counted(count: usize, noun: &str) -> String {
+    format!("{count} {noun}{}", if count == 1 { "" } else { "s" })
+}
+
+pub fn status_label(status: WorkerNodeStatus) -> &'static str {
+    match status {
+        WorkerNodeStatus::Online => "Online",
+        WorkerNodeStatus::Degraded => "Degraded",
+        WorkerNodeStatus::Draining => "Draining",
+        WorkerNodeStatus::Offline | WorkerNodeStatus::Unknown => "Offline",
+    }
+}
+
+impl AppState {
+    fn drop_fields(&mut self, ids: &[&str]) {
+        let fields = &mut self.features.shell.fields;
+        fields.retain(|id, _| !ids.contains(&id.as_str()));
+    }
+
+    fn worker_name(&self, id: &str) -> String {
+        let worker = self.workers.iter().find(|w| w.id == id);
+        worker.map_or_else(|| id.to_string(), |w| w.name.clone())
+    }
+
+    // why: runs before the answer is applied, so what it removes can still be named.
+    pub(crate) fn settle_settings(&mut self, command: &ApiCommand, response: &ApiResponse) {
+        match (command, response) {
+            (ApiCommand::Settings(command), ApiResponse::Settings(reply)) => {
+                self.settle_app_settings(command, reply);
+            }
+            (ApiCommand::Mcp(command), ApiResponse::Mcp(reply)) => self.settle_mcp(command, reply),
+            (ApiCommand::Worker(command), ApiResponse::Worker(reply)) => {
+                self.settle_worker(command, reply);
+            }
+            _ => {}
+        }
+    }
+
+    fn settle_app_settings(&mut self, command: &SettingsCommand, reply: &SettingsReply) {
+        match (command, reply) {
+            (
+                SettingsCommand::TestIntegration { integration },
+                SettingsReply::TestIntegration(check),
+            ) => self.announce_check(integration, check),
+            (SettingsCommand::Models { refresh: true }, _) => {
+                if std::mem::take(&mut self.features.settings.refreshing_models) {
+                    self.set_success_toast("Models refreshed");
+                }
+            }
+            (SettingsCommand::ExternalStatus {}, _) => {
+                if std::mem::take(&mut self.features.settings.refreshing_external) {
+                    self.set_success_toast("Integration status refreshed");
+                }
+            }
+            (SettingsCommand::InstallBrowser {}, SettingsReply::InstallBrowser(status)) => {
+                if status.browser.playwright_available {
+                    self.set_success_toast("Playwright installed and ready");
+                }
+            }
+            (SettingsCommand::CreateAgent { body }, _) => {
+                self.drop_fields(&field::AGENT);
+                self.set_success_toast(format!("Added agent {}", body.name));
+            }
+            (SettingsCommand::DeleteAgent { id }, _) => {
+                let agent = self.agents.iter().find(|a| a.id == *id);
+                let name = agent.map_or_else(|| id.clone(), |a| a.name.clone());
+                self.set_success_toast(format!("Deleted agent {name}"));
+            }
+            (SettingsCommand::Patch { .. }, SettingsReply::Patch(settings)) => {
+                if !self.features.settings.draft.saving_credentials {
+                    return;
+                }
+                let saved = CREDENTIALS.map(|(id, key)| {
+                    let stored = match key {
+                        "linear_api_key" => &settings.linear_api_key,
+                        _ => &settings.slack_user_token,
+                    };
+                    let typed = self.features.shell.fields.get(id);
+                    typed.is_none_or(|text| text.trim() == stored)
+                });
+                if saved.iter().all(|saved| *saved) {
+                    self.features.settings.draft.saving_credentials = false;
+                    self.drop_fields(&CREDENTIALS.map(|(id, _)| id));
+                    self.set_success_toast("API credentials saved");
+                    self.enqueue(SettingsCommand::ExternalStatus {});
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn announce_check(&mut self, integration: &str, check: &IntegrationCheck) {
+        if let Some(integrations) = &mut self.features.settings.integrations {
+            match integration {
+                "antigravity" => integrations.antigravity = check.clone(),
+                "claude_code" => integrations.claude_code = check.clone(),
+                _ => {}
+            }
+        }
+        if check.available {
+            self.set_success_toast(format!("{}: Connected", check.name));
+        } else {
+            self.set_info_toast(format!("{}: Not ready — see details", check.name));
+        }
+    }
+
+    fn settle_mcp(&mut self, command: &McpCommand, reply: &McpReply) {
+        match (command, reply) {
+            (McpCommand::CreateServer { body }, _) => {
+                let editing = self.features.settings.draft.mcp.editing.as_deref();
+                let verb = if editing == Some(&body.id) {
+                    "Updated"
+                } else if self.field_text(field::MCP_ID).trim() == body.id {
+                    "Added"
+                } else {
+                    "Imported"
+                };
+                if verb != "Imported" {
+                    self.reset_mcp_form();
+                }
+                self.set_success_toast(format!("{verb} MCP server {}", body.name));
+                self.enqueue(McpCommand::Discover {});
+            }
+            (McpCommand::DeleteServer { id }, _) => {
+                let server = self.mcp_servers.iter().find(|s| s.id == *id);
+                let name = server.map_or_else(|| id.clone(), |s| s.name.clone());
+                if self.features.settings.draft.mcp.editing.as_ref() == Some(id) {
+                    self.reset_mcp_form();
+                }
+                self.set_success_toast(format!("Removed MCP server {name}"));
+                self.enqueue(McpCommand::Discover {});
+            }
+            (McpCommand::Import { .. }, _) => {
+                self.drop_fields(&[field::MCP_JSON]);
+                self.enqueue(McpCommand::Discover {});
+            }
+            (McpCommand::CreateSetup { .. }, _) => {
+                if std::mem::take(&mut self.features.settings.draft.card_pending) {
+                    self.drop_fields(&[field::MCP_CARD]);
+                    self.settings_open = false;
+                }
+            }
+            (McpCommand::StartSignIn { .. }, McpReply::StartSignIn(reply)) => {
+                let open = NativeAction::OpenExternal(reply.url.clone());
+                self.pending_effects.push(BackendEffect::Native(open));
+            }
+            _ => {}
+        }
+    }
+
+    fn settle_worker(&mut self, command: &WorkerCommand, reply: &WorkerReply) {
+        match (command, reply) {
+            (WorkerCommand::Pair { .. }, reply) => {
+                self.drop_fields(&field::WORKER);
+                self.features.settings.draft.pair_without_sync = false;
+                if let WorkerReply::Pair(worker) = reply {
+                    self.set_success_toast(format!("Paired worker \"{}\"", worker.name));
+                }
+            }
+            (WorkerCommand::Delete { id }, _) => {
+                let name = self.worker_name(id);
+                self.set_success_toast(format!("Removed worker \"{name}\""));
+            }
+            (WorkerCommand::Test { .. }, WorkerReply::Test(worker)) => self.announce_test(worker),
+            (WorkerCommand::Drain { .. }, WorkerReply::Drain(worker)) => {
+                self.set_info_toast(format!("Draining {}", worker.name));
+            }
+            (WorkerCommand::Update { body, .. }, WorkerReply::Update(worker))
+                if body.enabled == Some(true) =>
+            {
+                self.set_success_toast(format!("Resumed {}", worker.name));
+            }
+            (WorkerCommand::SyncConfig { id, .. }, WorkerReply::SyncConfig(reply)) => {
+                let name = self.worker_name(id);
+                self.set_success_toast(format!(
+                    "Synced {name} ({} MCP, {} agents)",
+                    reply.result.mcp_server_count, reply.result.agent_count
+                ));
+            }
+            (WorkerCommand::SyncAll { .. }, WorkerReply::SyncAll(reply)) => {
+                let total = reply.results.len();
+                let done = reply.results.iter().filter(|r| r.ok).count();
+                if done == total {
+                    self.set_success_toast(format!("Synced {}", counted(done, "worker")));
+                } else {
+                    self.set_warning_toast(format!(
+                        "Synced {done} of {total} workers ({} failed)",
+                        total - done
+                    ));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn announce_test(&mut self, worker: &WorkerNodeView) {
+        let message = format!("{}: {}", worker.name, status_label(worker.status));
+        match worker.status {
+            WorkerNodeStatus::Online | WorkerNodeStatus::Degraded => {
+                self.set_success_toast(message);
+            }
+            _ => self.set_warning_toast(message),
+        }
+    }
+
+    pub(crate) fn settings_failure(&mut self, command: &ApiCommand, message: &str) -> bool {
+        let message = message.to_string();
+        let draft = &mut self.features.settings.draft;
+        match command {
+            ApiCommand::Settings(SettingsCommand::CreateAgent { .. }) => {
+                draft.agent_error = Some(message);
+            }
+            ApiCommand::Settings(SettingsCommand::Patch { .. }) => {
+                draft.saving_credentials = false;
+                return false;
+            }
+            ApiCommand::Mcp(McpCommand::Import { .. }) => draft.mcp.error = Some(message),
+            ApiCommand::Mcp(McpCommand::CreateServer { body }) => {
+                let typed = self.features.shell.fields.get(field::MCP_ID);
+                if typed.is_none_or(|id| id.trim() != body.id) {
+                    return false;
+                }
+                draft.mcp.error = Some(message);
+            }
+            ApiCommand::Mcp(McpCommand::CreateSetup { .. }) if draft.card_pending => {
+                draft.card_pending = false;
+                draft.card_error = Some(message);
+            }
+            ApiCommand::Worker(WorkerCommand::Pair { .. }) => draft.pair_error = Some(message),
+            _ => return false,
+        }
+        self.settings_open
+    }
+}

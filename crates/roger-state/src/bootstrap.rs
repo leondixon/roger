@@ -12,6 +12,7 @@ impl AppState {
             failures.iter().all(|failure| failure.key != key)
         };
         self.report_missing(&failures);
+        self.note_loaded();
         if loaded(ProjectCommand::List {}.into()) {
             self.projects = bundle.projects;
         }
@@ -89,6 +90,7 @@ impl AppState {
         self.enqueue(SettingsCommand::AntigravityUsage { refresh: false });
         self.enqueue(SettingsCommand::AgentUpdates { refresh: false });
         self.enqueue(TaskCommand::RepoActivity {});
+        self.enqueue(TaskCommand::ListRoutingFeedback {});
         self.enqueue(RunCommand::ListSandboxes {});
         let linear = self.load_linear_issues();
         self.pending_effects.extend(linear);
@@ -257,7 +259,6 @@ impl AppState {
             self.ensure_default_option(decision);
         }
 
-        self.refresh_linear_summary();
         self.clamp_deck_selection();
         let selected_valid = self
             .selected_task_id

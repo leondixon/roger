@@ -1,0 +1,656 @@
+use super::Dock;
+use crate::main_view::RenderCtx;
+use roger_core::{
+    Border, CursorKind, DockAction, FontWeight, IconKind, InspectorTab, Role, SubmitKey, UiAction,
+};
+use roger_kit::{
+    button, label, menu, modal, paragraph, popover, spacer, text_field, ButtonVariant, FieldProps,
+    MenuItem,
+};
+use roger_layout::{Align, Element, Justify, LayoutStyle, Placement, Side};
+use roger_protocol::{OrchTaskStatus, TaskCommand};
+use roger_state::features::dock::{
+    can_block, is_cancellable, DOCK_BLOCK_PICKER, DOCK_BLOCK_SEARCH, DOCK_FLAG_REASON, DOCK_MENU,
+};
+use roger_state::logic::integrations::models::format_compact_task_model_label;
+use roger_state::logic::threads::routing_feedback::{
+    can_switch_thread_model, format_routing_tier_label, resolve_configured_tier_options,
+    ROUTING_REASON_PRESETS,
+};
+use roger_state::logic::threads::thread_status::describe_thread_status;
+use roger_state::logic::threads::threads_hud::describe_task_loop_badge;
+
+const FLAG_MODAL: &str = "dock-flag";
+const MODEL_MENU: &str = "dock-flag-models";
+
+fn context_menu(ctx: &RenderCtx<'_>) -> Option<Element> {
+    let id = ctx.state.features.dock.menu_task.as_ref()?;
+    let task = ctx.state.task_by_id(id)?;
+    let set = |value: &Option<String>| value.as_deref().is_some_and(|text| !text.is_empty());
+    let item = |id: &str, name: &str, action: UiAction| MenuItem::new(id, name, action);
+    let mut items = vec![
+        item(
+            "menu-flag",
+            "Flag wrong model…",
+            DockAction::FlagModel(task.id.clone()).into(),
+        )
+        .icon(IconKind::Flag),
+        item(
+            "menu-activity",
+            "Open activity",
+            UiAction::OpenInspector {
+                task_id: task.id.clone(),
+                tab: InspectorTab::Activity,
+            },
+        )
+        .icon(IconKind::Activity),
+    ];
+    if !set(&task.merged_at)
+        && !set(&task.acknowledged_at)
+        && !matches!(
+            task.status,
+            OrchTaskStatus::Cancelled | OrchTaskStatus::Completed
+        )
+    {
+        let name = if ctx.state.is_autonomous(&task.id) {
+            "Disable Autonomous mode"
+        } else {
+            "Enable Autonomous mode"
+        };
+        items.push(
+            item(
+                "menu-autonomy",
+                name,
+                UiAction::ToggleCardAutonomy(task.id.clone()),
+            )
+            .icon(IconKind::Bolt),
+        );
+    }
+    if describe_task_loop_badge(task).is_some_and(|badge| badge.active) {
+        let stopping = task
+            .loop_state
+            .as_ref()
+            .is_some_and(|state| state.stop_after_current);
+        let stop = |graceful| {
+            DockAction::StopLoop {
+                task_id: task.id.clone(),
+                graceful,
+            }
+            .into()
+        };
+        items.push(
+            item("menu-loop-after", "Stop loop after pass", stop(true))
+                .icon(IconKind::RotateCcw)
+                .disabled(stopping),
+        );
+        items.push(item("menu-loop-now", "Stop loop now", stop(false)).icon(IconKind::Stop));
+    }
+    items.push(
+        item(
+            "menu-attach",
+            "Attach to launcher",
+            DockAction::Attach(task.id.clone()).into(),
+        )
+        .icon(IconKind::Paperclip)
+        .hint("⇧Click"),
+    );
+    if can_block(task) {
+        items.push(
+            item(
+                "menu-block",
+                "Blocked by…",
+                DockAction::PickBlockers(task.id.clone()).into(),
+            )
+            .icon(IconKind::Clock),
+        );
+    }
+    let (end_id, name, action) = if is_cancellable(task.status) {
+        (
+            "menu-cancel",
+            "Cancel thread",
+            DockAction::Cancel(task.id.clone()),
+        )
+    } else {
+        (
+            "menu-remove",
+            "Remove thread",
+            DockAction::Remove(task.id.clone()),
+        )
+    };
+    items.push(item(end_id, name, action.into()).icon(IconKind::X).danger());
+    menu(
+        ctx.ui,
+        DOCK_MENU,
+        Placement {
+            side: Side::Bottom,
+            ..Default::default()
+        },
+        items,
+        ctx.tokens,
+    )
+    .map(|menu| menu.with_label(format!("Actions for {}", task.title)))
+}
+
+fn check_row(
+    ctx: &RenderCtx<'_>,
+    id: String,
+    title: &str,
+    status: &str,
+    checked: bool,
+    action: UiAction,
+) -> Element {
+    let tokens = ctx.tokens;
+    let active = ctx.is_hovered(&id) || ctx.is_focused(&id);
+    let mut row = Element::row(Role::ListItem)
+        .with_label(title)
+        .with_checked(Some(checked))
+        .with_action(action)
+        .with_focusable(true)
+        .with_cursor(CursorKind::Pointer)
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .px(6.0)
+                .py(4.0)
+                .gap(8.0)
+                .align(Align::Center)
+                .shrink(0.0),
+        )
+        .with_radius(tokens.radius_sm);
+    if active {
+        row = row.with_background(tokens.bg_surface_hover);
+    }
+    let tick = if checked {
+        tokens.accent_text
+    } else {
+        roger_core::Color::TRANSPARENT
+    };
+    row.with_test_id(id)
+        .child(
+            Element::row(Role::Region)
+                .with_style(
+                    LayoutStyle::row()
+                        .w(14.0)
+                        .h(14.0)
+                        .align(Align::Center)
+                        .justify(Justify::Center)
+                        .shrink(0.0),
+                )
+                .with_border(Border::new(1.0, tokens.border_medium))
+                .with_radius(3.0)
+                .child(Element::icon(IconKind::Check, tick, 10.0)),
+        )
+        .child(
+            Element::row(Role::Region)
+                .with_style(LayoutStyle::row().grow(1.0).min_w(0.0).clip())
+                .child(label(title, 11.0, FontWeight::Regular, tokens.text_primary)),
+        )
+        .child(label(status, 10.0, FontWeight::Regular, tokens.text_muted))
+}
+
+fn block_picker(ctx: &RenderCtx<'_>) -> Option<Element> {
+    let picker = ctx.state.features.dock.block_picker.as_ref()?;
+    let tokens = ctx.tokens;
+    popover(
+        ctx.ui,
+        DOCK_BLOCK_PICKER,
+        Placement {
+            side: Side::Bottom,
+            ..Default::default()
+        },
+        tokens,
+        || {
+            let (total, choices) = ctx.state.blocker_choices(&picker.task_id);
+            let search = text_field(
+                ctx.ui,
+                DOCK_BLOCK_SEARCH,
+                FieldProps {
+                    value: Some(ctx.state.field_text(DOCK_BLOCK_SEARCH)),
+                    placeholder: "Search threads",
+                    size: tokens.size_sm,
+                    ..Default::default()
+                },
+                tokens,
+            )
+            .with_label("Search threads");
+            let mut list = roger_kit::scroll_area(ctx.ui, "dock-block-list", tokens)
+                .with_role(Role::List)
+                .with_label("Threads to wait for")
+                .with_style(LayoutStyle::column().w_full().max_h(220.0).clip());
+            if choices.is_empty() {
+                list = list.child(paragraph(
+                    if total == 0 {
+                        "No other open threads."
+                    } else {
+                        "No threads match."
+                    },
+                    11.0,
+                    tokens.text_muted,
+                    1.4,
+                ));
+            }
+            list = list.children(choices.into_iter().map(|task| {
+                check_row(
+                    ctx,
+                    format!("block-pick-{}", task.id),
+                    &task.title,
+                    describe_thread_status(task).label,
+                    picker.selected.contains(&task.id),
+                    DockAction::ToggleBlocker(task.id.clone()).into(),
+                )
+            }));
+            let busy = ctx.state.is_loading(TaskCommand::Block {
+                task_id: picker.task_id.clone(),
+                body: Default::default(),
+            });
+            let confirm = "dock-block-confirm";
+            Element::column(Role::Dialog)
+                .with_label("Threads to wait for")
+                .with_style(LayoutStyle::column().w(300.0).p(8.0).gap(6.0))
+                .child(boxed(ctx, DOCK_BLOCK_SEARCH, search))
+                .child(list)
+                .child(
+                    Element::row(Role::Region)
+                        .with_style(LayoutStyle::row().w_full().justify(Justify::End))
+                        .child(
+                            button(
+                                confirm,
+                                "Hold until done",
+                                ButtonVariant::Primary,
+                                None,
+                                DockAction::ConfirmBlock.into(),
+                                ctx.is_hovered(confirm),
+                                ctx.is_focused(confirm),
+                                tokens,
+                            )
+                            .with_disabled(busy || picker.selected.is_empty()),
+                        ),
+                )
+        },
+    )
+}
+
+fn boxed(ctx: &RenderCtx<'_>, id: &str, field: Element) -> Element {
+    let tokens = ctx.tokens;
+    let border = if ctx.is_focused(id) {
+        tokens.accent_border
+    } else {
+        tokens.border_medium
+    };
+    Element::column(Role::Region)
+        .with_style(LayoutStyle::column().w_full().px(8.0).py(6.0).shrink(0.0))
+        .with_background(tokens.bg_composer)
+        .with_border(Border::new(1.0, border))
+        .with_radius(tokens.radius_sm)
+        .child(field)
+}
+
+fn chip(ctx: &RenderCtx<'_>, id: &str, name: &str, on: bool, action: UiAction) -> Element {
+    let tokens = ctx.tokens;
+    let fill = if on {
+        tokens.accent_soft
+    } else if ctx.is_hovered(id) || ctx.is_focused(id) {
+        tokens.bg_surface_hover
+    } else {
+        tokens.bg_surface
+    };
+    Element::row(Role::Button)
+        .with_test_id(id)
+        .with_label(name)
+        .with_selected(on)
+        .with_action(action)
+        .with_focusable(true)
+        .with_cursor(CursorKind::Pointer)
+        .with_style(LayoutStyle::row().h(22.0).px(8.0).align(Align::Center))
+        .with_background(fill)
+        .with_border(Border::new(
+            1.0,
+            if on {
+                tokens.accent_border
+            } else {
+                tokens.border_subtle
+            },
+        ))
+        .with_radius(999.0)
+        .child(label(name, 10.5, FontWeight::Regular, tokens.text_primary))
+}
+
+fn flag_card(ctx: &RenderCtx<'_>) -> Element {
+    let tokens = ctx.tokens;
+    let card = Element::column(Role::Dialog)
+        .with_label("Flag wrong model")
+        .with_style(LayoutStyle::column().w(472.0).p(18.0).gap(12.0))
+        .with_background(tokens.bg_surface)
+        .with_border(Border::new(1.0, tokens.border_medium))
+        .with_radius(12.0);
+    let Some(flag) = &ctx.state.features.dock.flag else {
+        return card;
+    };
+    let Some(task) = ctx.state.task_by_id(&flag.task_id) else {
+        return card;
+    };
+    let settings = ctx.state.settings.clone().unwrap_or_default();
+    let models = ctx.state.features.settings.models.as_ref();
+    let actual = ctx.state.routing_tier_of(task);
+    let used = format_compact_task_model_label(&task.model, models)
+        .map_or_else(|| task.model.clone(), |display| display.label);
+    let mut meta = format!("Used: {used}");
+    if let Some(tier) = actual {
+        meta = format!("{meta} · {}", format_routing_tier_label(tier.id()));
+    }
+    if let Some(project) = task
+        .project_id
+        .as_ref()
+        .and_then(|id| ctx.state.projects.iter().find(|p| p.id == *id))
+    {
+        meta = format!("{meta}   {}", project.name);
+    }
+    let goal = roger_state::logic::threads::status_ref_text::strip_status_refs(&task.goal);
+    let prompt: String = if goal.trim().is_empty() {
+        task.title.clone()
+    } else {
+        goal.trim().chars().take(220).collect()
+    };
+    let options = resolve_configured_tier_options(&settings, models);
+    let chosen = (!flag.specific.is_empty())
+        .then(|| {
+            ctx.state
+                .routing_model_choices()
+                .into_iter()
+                .find(|(value, _)| *value == flag.specific)
+        })
+        .flatten();
+    let tier_model = options
+        .iter()
+        .find(|option| option.tier.id() == flag.tier)
+        .map_or_else(|| flag.tier.clone(), |o| o.compact_model_label.clone());
+    let target = chosen
+        .as_ref()
+        .map_or_else(|| tier_model.clone(), |(_, label)| label.clone());
+    let toggle_id = "dock-flag-specific";
+    let mut tiers = Element::row(Role::Region)
+        .with_label("Expected routing tier")
+        .with_style(LayoutStyle::row().w_full().gap(6.0).align(Align::Stretch));
+    for option in &options {
+        let current = actual == Some(option.tier);
+        let selected = chosen.is_none() && flag.tier == option.tier.id();
+        let id = format!("dock-flag-tier-{}", option.tier.id());
+        let name = option.tier.short_title();
+        let tile = Element::column(Role::Button)
+            .with_label(format!(
+                "{}: {}",
+                option.tier.title(),
+                option.compact_model_label
+            ))
+            .with_checked(Some(selected))
+            .with_disabled(current)
+            .with_action(DockAction::FlagTier(option.tier.id().to_string()).into())
+            .with_focusable(!current)
+            .with_cursor(CursorKind::Pointer)
+            .with_tooltip(option.tier.description())
+            .with_style(LayoutStyle::column().w(82.0).p(6.0).gap(3.0).shrink(0.0))
+            .with_background(if selected {
+                tokens.accent_soft
+            } else {
+                tokens.bg_surface_hover
+            })
+            .with_border(Border::new(
+                1.0,
+                if selected {
+                    tokens.accent_border
+                } else {
+                    tokens.border_subtle
+                },
+            ))
+            .with_radius(tokens.radius_md)
+            .with_test_id(id)
+            .child(label(
+                if current {
+                    format!("{name} · Used")
+                } else {
+                    name.to_string()
+                },
+                11.0,
+                FontWeight::SemiBold,
+                if current {
+                    tokens.text_muted
+                } else {
+                    tokens.text_primary
+                },
+            ))
+            .child(paragraph(
+                option.compact_model_label.clone(),
+                9.5,
+                tokens.text_secondary,
+                1.3,
+            ));
+        tiers = tiers.child(tile);
+    }
+    let mut body = card
+        .child(label(
+            "Flag wrong model",
+            15.0,
+            FontWeight::SemiBold,
+            tokens.text_strong,
+        ))
+        .child(paragraph(
+            "Saves context so Roger routes similar prompts better next time.",
+            11.5,
+            tokens.text_secondary,
+            1.4,
+        ))
+        .child(
+            Element::column(Role::Region)
+                .with_label("Thread context")
+                .with_style(LayoutStyle::column().w_full().p(10.0).gap(4.0))
+                .with_background(tokens.bg_surface_hover)
+                .with_radius(tokens.radius_md)
+                .child(label(
+                    task.title.clone(),
+                    12.0,
+                    FontWeight::Medium,
+                    tokens.text_primary,
+                ))
+                .child(label(meta, 10.5, FontWeight::Regular, tokens.text_muted))
+                .child(paragraph(
+                    format!("“{prompt}”"),
+                    11.0,
+                    tokens.text_secondary,
+                    1.4,
+                )),
+        )
+        .child(
+            Element::row(Role::Region)
+                .with_style(LayoutStyle::row().w_full().align(Align::Center))
+                .child(label(
+                    "Which model tier should Roger have used?",
+                    11.5,
+                    FontWeight::Medium,
+                    tokens.text_primary,
+                ))
+                .child(spacer())
+                .child(super::link_button(
+                    ctx,
+                    toggle_id,
+                    if flag.show_specific {
+                        "Use tier default"
+                    } else {
+                        "Pick specific model ▸"
+                    }
+                    .to_string(),
+                    DockAction::FlagToggleSpecific.into(),
+                )),
+        )
+        .child(tiers);
+    if flag.show_specific {
+        let select_id = "dock-flag-model";
+        let text = chosen.map_or_else(
+            || format!("Use selected tier default ({tier_model})"),
+            |(_, label)| label,
+        );
+        body = body.child(
+            chip(
+                ctx,
+                select_id,
+                &text,
+                false,
+                UiAction::Ui(roger_core::UiCommand::TogglePopover {
+                    id: MODEL_MENU.to_string(),
+                    anchor: roger_core::AnchorTo::Node(select_id.to_string()),
+                }),
+            )
+            .with_label(format!("Specific model override: {text}")),
+        );
+        if ctx.ui.popovers.anchor(MODEL_MENU).is_some() {
+            let mut items = vec![MenuItem::new(
+                "dock-flag-model-default",
+                format!("Use selected tier default ({tier_model})"),
+                DockAction::FlagSpecific(String::new()).into(),
+            )];
+            items.extend(
+                ctx.state
+                    .routing_model_choices()
+                    .into_iter()
+                    .map(|(value, label)| {
+                        MenuItem::new(
+                            format!("dock-flag-model-{value}"),
+                            label,
+                            DockAction::FlagSpecific(value.clone()).into(),
+                        )
+                        .checked(value == flag.specific)
+                    }),
+            );
+            body = body.children(menu(
+                ctx.ui,
+                MODEL_MENU,
+                Placement {
+                    side: Side::Bottom,
+                    ..Default::default()
+                },
+                items,
+                tokens,
+            ));
+        }
+    }
+    let reason = ctx.state.field_text(DOCK_FLAG_REASON);
+    let mut presets = Element::row(Role::Region).with_style(LayoutStyle::row().gap(5.0));
+    let mut more_presets = Element::row(Role::Region).with_style(LayoutStyle::row().gap(5.0));
+    for (index, preset) in ROUTING_REASON_PRESETS.iter().enumerate() {
+        let tile = chip(
+            ctx,
+            &format!("dock-flag-reason-{}", preset.id),
+            preset.label,
+            reason.trim() == preset.reason,
+            DockAction::FlagReason(preset.reason.to_string()).into(),
+        );
+        if index < 2 {
+            presets = presets.child(tile);
+        } else {
+            more_presets = more_presets.child(tile);
+        }
+    }
+    let can_submit = ctx.state.flag_changes_model();
+    let submitting = ctx.state.is_loading(TaskCommand::SubmitRoutingFeedback {
+        task_id: task.id.clone(),
+        body: Default::default(),
+    });
+    body = body
+        .child(label(
+            "Why? (optional)",
+            11.5,
+            FontWeight::Medium,
+            tokens.text_primary,
+        ))
+        .child(presets)
+        .child(more_presets)
+        .child(boxed(
+            ctx,
+            DOCK_FLAG_REASON,
+            text_field(
+                ctx.ui,
+                DOCK_FLAG_REASON,
+                FieldProps {
+                    value: Some(reason),
+                    placeholder: "Optional note explaining why this model fits better…",
+                    size: tokens.size_sm,
+                    lines: 2..=4,
+                    submit_key: SubmitKey::CmdEnter,
+                    on_submit: Some(DockAction::FlagSubmit.into()),
+                    ..Default::default()
+                },
+                tokens,
+            )
+            .with_label("Why?"),
+        ));
+    if can_switch_thread_model(task.status) {
+        let note = if task.status == OrchTaskStatus::Running {
+            "Stops the in-flight turn and restarts it on the selected model."
+        } else {
+            "Updates this thread so its next turn runs on the selected model."
+        };
+        body = body
+            .child(check_row(
+                ctx,
+                "dock-flag-switch".to_string(),
+                &format!("Switch this thread to {target} now"),
+                "",
+                flag.switch_now,
+                DockAction::FlagToggleSwitch.into(),
+            ))
+            .child(paragraph(note, 10.0, tokens.text_muted, 1.3));
+    }
+    let footer_button = |id: &str, text: &str, variant, action: UiAction| {
+        button(
+            id,
+            text,
+            variant,
+            None,
+            action,
+            ctx.is_hovered(id),
+            ctx.is_focused(id),
+            tokens,
+        )
+    };
+    body.child(
+        Element::row(Role::Region)
+            .with_style(LayoutStyle::row().w_full().gap(8.0).justify(Justify::End))
+            .child(footer_button(
+                "dock-flag-cancel",
+                "Cancel",
+                ButtonVariant::Ghost,
+                DockAction::CloseFlag.into(),
+            ))
+            .child(
+                footer_button(
+                    "dock-flag-submit",
+                    if submitting {
+                        "Saving…"
+                    } else {
+                        "Save routing feedback"
+                    },
+                    ButtonVariant::Primary,
+                    DockAction::FlagSubmit.into(),
+                )
+                .with_disabled(submitting || !can_submit),
+            ),
+    )
+}
+
+pub(super) fn overlays(dock: &Dock<'_, '_>) -> Vec<Element> {
+    let ctx = dock.ctx;
+    let open = ctx.state.features.dock.flag.is_some();
+    [
+        context_menu(ctx),
+        block_picker(ctx),
+        modal(
+            ctx.ui,
+            FLAG_MODAL,
+            open,
+            Some(DockAction::CloseFlag.into()),
+            || flag_card(ctx),
+        ),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}

@@ -93,13 +93,9 @@ impl AppState {
                 self.features.settings.provider_limits = Some(limits);
             }
             ServerEvent::TerminalOutput { id, data_b64 } => {
-                self.receive_terminal_output(id, &data_b64);
+                self.receive_terminal_output(&id, &data_b64);
             }
-            ServerEvent::TerminalExit { id, exit_code } => {
-                let terminal = self.features.inspector.terminals.entry(id).or_default();
-                terminal.exited = true;
-                terminal.exit_code = exit_code;
-            }
+            ServerEvent::TerminalExit { id, exit_code } => self.terminal_exited(&id, exit_code),
             // why: only per-chat worktrees have these, and Roger's threads load their own diff.
             ServerEvent::ChatDiff { .. } => {}
             ServerEvent::Unknown { event_type, .. } => {
@@ -291,7 +287,9 @@ impl AppState {
                 if by_roger {
                     self.attach_artifact_to_reply(&artifact.id);
                 }
+                let id = artifact.id.clone();
                 self.receive_artifact(artifact);
+                self.document_changed(&id);
             }
             OrchEvent::ArtifactUpdated {
                 artifact, by_roger, ..
@@ -442,7 +440,6 @@ impl AppState {
             }
         }
         self.clamp_deck_selection();
-        self.refresh_linear_summary();
         self.reconcile_card_inputs();
         self.bump_rev();
     }

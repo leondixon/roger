@@ -4,8 +4,6 @@ pub mod inspector_view;
 pub mod main_view;
 pub mod overlays;
 pub mod quick_entry;
-pub mod settings_modal;
-pub mod setup_modal;
 
 pub use abi::{roger_views_abi_version, roger_views_free_buf, roger_views_render_json};
 
@@ -191,10 +189,9 @@ mod tests {
                 "plan-artifacts",
                 "decision-next-step",
                 "threads-sidebar",
-                "orbit-mode-toggle",
                 "threads-list",
                 "task-row-otask_fruit_5",
-                "linear-pill",
+                "linear-pane",
                 "bottom-left-controls",
                 "open-settings-btn",
                 "open-models-btn",
@@ -780,8 +777,8 @@ mod tests {
             &engine,
         );
 
-        assert!(frame.ui_tree.find_by_test_id("thread-group-working").is_some());
-        assert!(frame.ui_tree.find_by_test_id("thread-group-plan").is_none());
+        assert!(frame.ui_tree.find_by_test_id("dock-section-working").is_some());
+        assert!(frame.ui_tree.find_by_test_id("dock-section-plan").is_none());
         assert!(state.deck_cards().is_empty());
     }
 
@@ -1043,6 +1040,6 @@ mod tests {
             _ => None,
         });
         assert_eq!(bots, Some(0));
-        assert!(format!("{:?}", frame.ui_tree).contains("No repos"));
+        assert!(format!("{:?}", frame.ui_tree).contains("Indexed · 0 repos"));
     }
 }
