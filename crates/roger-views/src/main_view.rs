@@ -219,6 +219,7 @@ fn orbit_planet_count(state: &AppState) -> usize {
 fn build_workspace_frame(ctx: &RenderCtx<'_>) -> Element {
     let tokens = ctx.tokens;
     let dock_expanded = is_dock_expanded(ctx);
+    let plain = ctx.state.prefs.plain_view;
 
     let top_glow = Element::radial_glow(
         0.5,
@@ -251,8 +252,8 @@ fn build_workspace_frame(ctx: &RenderCtx<'_>) -> Element {
         .with_background(tokens.bg_chat)
         .with_border(Border::new(1.0, tokens.border_subtle))
         .with_radius(8.0)
-        .child(top_glow)
-        .child(bottom_glow);
+        .children((!plain).then_some(top_glow))
+        .children((!plain).then_some(bottom_glow));
 
     match ctx.state.canvas_mode {
         _ if ctx.state.first_load().is_some() => {
@@ -267,45 +268,48 @@ fn build_workspace_frame(ctx: &RenderCtx<'_>) -> Element {
                 (ctx.viewport.width - 12.0).max(320.0),
                 (ctx.viewport.height - 50.0 - crate::features::shell::banners_height(ctx)).max(240.0),
             );
-            let (orbit_params, bot_meta, planet_counts) =
-                build_orbit_scene_data(ctx, false, is_quiet_light);
-            let mut orbit_canvas = Element::orbit25_with_scene(
-                ctx.time_sec,
-                ctx.state.active_worker_count(),
-                orbit_dark,
-                tokens.accent_color,
-                orbit_params.clone(),
-            )
-            .with_test_id("orbit-ambient")
-            .with_label("Orbit 2.5D")
-            .with_style(LayoutStyle::default().pos_absolute(AbsoluteInset::new(
-                Some(1.0),
-                Some(1.0),
-                Some(1.0),
-                Some(1.0),
-            )));
-            if ctx.state.orbit_focused_planet.is_some() {
-                orbit_canvas = orbit_canvas.with_action(UiAction::FocusOrbitPlanet(None));
+            if !plain {
+                let (orbit_params, bot_meta, planet_counts) =
+                    build_orbit_scene_data(ctx, false, is_quiet_light);
+                let mut orbit_canvas = Element::orbit25_with_scene(
+                    ctx.time_sec,
+                    ctx.state.active_worker_count(),
+                    orbit_dark,
+                    tokens.accent_color,
+                    orbit_params.clone(),
+                )
+                .with_test_id("orbit-ambient")
+                .with_label("Orbit 2.5D")
+                .with_style(LayoutStyle::default().pos_absolute(AbsoluteInset::new(
+                    Some(1.0),
+                    Some(1.0),
+                    Some(1.0),
+                    Some(1.0),
+                )));
+                if ctx.state.orbit_focused_planet.is_some() {
+                    orbit_canvas = orbit_canvas.with_action(UiAction::FocusOrbitPlanet(None));
+                }
+                frame = frame
+                    .child(orbit_canvas)
+                    .child(build_orbit_interactive_layer(
+                        ctx,
+                        stage_bounds,
+                        &orbit_params,
+                        &bot_meta,
+                        &planet_counts,
+                    ));
             }
-            frame = frame
-                .child(orbit_canvas)
-                .child(build_orbit_interactive_layer(
-                    ctx,
-                    stage_bounds,
-                    &orbit_params,
-                    &bot_meta,
-                    &planet_counts,
-                ))
-                .child(build_orbit_toolbar(ctx));
+            frame = frame.child(build_orbit_toolbar(ctx));
             if let Some(strip) = build_orbit_card_strip(ctx) {
                 frame = frame.child(strip);
             }
         }
         CanvasMode::Cards => {
-            if matches!(
+            let orbit_style = matches!(
                 ctx.state.canvas_style,
                 CanvasStyle::Orbit25 | CanvasStyle::Orbit25Light
-            ) {
+            );
+            if orbit_style && !plain {
                 let is_quiet_light = ctx.state.canvas_style == CanvasStyle::Orbit25Light;
                 let orbit_dark = tokens.theme == ThemeMode::Dark && !is_quiet_light;
                 let (orbit_params, _, _) = build_orbit_scene_data(ctx, true, is_quiet_light);
@@ -405,11 +409,14 @@ fn build_orbit_toolbar(ctx: &RenderCtx<'_>) -> Element {
         tokens.border_subtle
     };
 
+    let plain = ctx.state.prefs.plain_view;
     let plain_hovered = ctx.is_hovered("orbit-plain-btn");
     let mut plain_btn = Element::row(Role::Button)
         .with_test_id("orbit-plain-btn")
         .with_label("Plain")
-        .with_action(UiAction::SetCanvasStyle(CanvasStyle::Classic))
+        .with_action(roger_core::CanvasAction::SetPlainView(!plain).into())
+        .with_selected(plain)
+        .with_tooltip("Hide robots, background art, glows and idle animation")
         .with_focusable(true)
         .with_cursor(CursorKind::Pointer)
         .with_style(
@@ -432,7 +439,9 @@ fn build_orbit_toolbar(ctx: &RenderCtx<'_>) -> Element {
                 tokens.text_muted
             },
         ));
-    if plain_hovered {
+    if plain {
+        plain_btn = plain_btn.with_background(tokens.bg_surface_active);
+    } else if plain_hovered {
         plain_btn = plain_btn.with_background(tokens.bg_surface_hover);
     } else if pill_bg.a > 0.0 {
         plain_btn = plain_btn.with_background(pill_bg);
