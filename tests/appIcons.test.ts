@@ -25,6 +25,16 @@ describe('app icons', () => {
     expect(defaultPng.width).toBe(512);
     expect(defaultPng.height).toBe(512);
 
+    const publicPng = readPngHeader(resolve(ROOT, 'public', 'icon.png'));
+    expect(publicPng.width).toBe(256);
+    expect(publicPng.height).toBe(256);
+    expect(publicPng.colorType).toBe(6);
+
+    const faviconPng = readPngHeader(resolve(ROOT, 'public', 'favicon.png'));
+    expect(faviconPng.width).toBe(64);
+    expect(faviconPng.height).toBe(64);
+    expect(faviconPng.colorType).toBe(6);
+
     const icns = readFileSync(resolve(ROOT, 'build', 'icon.icns'));
     expect(icns.subarray(0, 4).toString('ascii')).toBe('icns');
     expect(icns.length).toBeGreaterThan(10_000);

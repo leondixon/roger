@@ -4,13 +4,6 @@
   import { deriveLiveStatusLabel } from '../../chatStreams';
   import { formatTaskModelLabel } from '../../models';
   import {
-    ROGER_APP_AVATAR_ANTENNA_TIP_RECTS,
-    ROGER_APP_AVATAR_BODY_RECTS,
-    ROGER_APP_AVATAR_PALETTE,
-    ROGER_APP_AVATAR_VISOR_BAR,
-    ROGER_APP_AVATAR_VISOR_CAVITY
-  } from '../../orchestratorCrew';
-  import {
     buildReplyCardFollowupPrompt,
     extractThreadPreviewFromContextItem,
     type OrchReplyCard
@@ -22,6 +15,7 @@
   import { Button, CopyButton, IconButton, Spinner } from '../ui';
   import InlineArtifactStage from './InlineArtifactStage.svelte';
   import OrchestratorFollowupInput from './OrchestratorFollowupInput.svelte';
+  import RobotSprite from './RobotSprite.svelte';
 
   interface Props {
     replyCard: OrchReplyCard;
@@ -197,40 +191,7 @@
   <header class="card-head">
     <div class="card-head-left">
       <span class="roger-avatar" aria-hidden="true">
-        <svg viewBox="0 0 16 16" shape-rendering="crispEdges">
-          {#each ROGER_APP_AVATAR_BODY_RECTS as rect, i (i)}
-            <rect
-              x={rect.x}
-              y={rect.y}
-              width={rect.width}
-              height={rect.height}
-              fill={ROGER_APP_AVATAR_PALETTE[rect.ink]}
-            />
-          {/each}
-          {#each ROGER_APP_AVATAR_ANTENNA_TIP_RECTS as tip, i (i)}
-            <rect
-              x={tip.x}
-              y={tip.y}
-              width={tip.width}
-              height={tip.height}
-              fill={ROGER_APP_AVATAR_PALETTE.G}
-            />
-          {/each}
-          <rect
-            x={ROGER_APP_AVATAR_VISOR_CAVITY.x}
-            y={ROGER_APP_AVATAR_VISOR_CAVITY.y}
-            width={ROGER_APP_AVATAR_VISOR_CAVITY.width}
-            height={ROGER_APP_AVATAR_VISOR_CAVITY.height}
-            fill={ROGER_APP_AVATAR_PALETTE.V}
-          />
-          <rect
-            x={ROGER_APP_AVATAR_VISOR_BAR.x}
-            y={ROGER_APP_AVATAR_VISOR_BAR.y}
-            width={ROGER_APP_AVATAR_VISOR_BAR.width}
-            height={ROGER_APP_AVATAR_VISOR_BAR.height}
-            fill={ROGER_APP_AVATAR_PALETTE.G}
-          />
-        </svg>
+        <RobotSprite botId="roger" staticFrame />
       </span>
       <span id={titleId} class="kind-label reply">Roger Reply</span>
       {#if modelLabel}
@@ -410,7 +371,7 @@
     justify-content: center;
   }
 
-  .roger-avatar svg {
+  .roger-avatar :global(svg) {
     width: 16px;
     height: 16px;
     display: block;
