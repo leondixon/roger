@@ -1,17 +1,7 @@
-//! Bordered table with content-sized columns.
-//!
-//! ```
-//! use roger_kit::{label, table::table};
-//! # fn view(tokens: &roger_core::ResolvedTokens) -> roger_layout::Element {
-//! let cell = |t: &str| label(t, 12.5, roger_core::FontWeight::Regular, tokens.text_primary);
-//! table(vec![cell("Name"), cell("Role")], vec![vec![cell("Ada"), cell("Engineer")]], tokens)
-//! # }
-//! ```
-
 use roger_core::{Border, Color, CornerRadii, Edges, ResolvedTokens, Role, ThemeMode};
 use roger_layout::{AbsoluteInset, Element, LayoutStyle};
 
-/// Every row must have as many cells as `head`.
+/// why: every row needs as many cells as `head`, or the grid shifts.
 pub fn table(head: Vec<Element>, rows: Vec<Vec<Element>>, tokens: &ResolvedTokens) -> Element {
     let columns = head.len();
     let last_row = rows.len();

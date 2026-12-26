@@ -1,18 +1,3 @@
-//! Scroll containers and virtualized lists. [`Scrolls`] keeps each container's position by id;
-//! [`scroll_area`] and [`virtual_list`] draw one frame of it. Use an id per content (for example
-//! `chat:{id}`) and every chat remembers its own position.
-//!
-//! ```ignore
-//! scroll_area(ctx.ui, "log", tokens)
-//!     .with_style(LayoutStyle::column().grow(1.0).min_h(0.0).gap(8.0))
-//!     .children(rows);
-//!
-//! // Chat: stays at the end while streaming, and jumps there when `newest_sent_id` changes.
-//! stick_to_end(scroll_area(ctx.ui, "chat:42", tokens), ctx.ui, newest_sent_id);
-//!
-//! virtual_list(ctx.ui, "threads", threads.len(), 32.0, tokens, |i| thread_row(&threads[i]));
-//! ```
-
 use crate::Interaction;
 use roger_core::{
     Point, ResolvedTokens, Role, RowWindow, ScrollAxis, ScrollRegion, Size, ThemeMode,
@@ -21,17 +6,14 @@ use roger_layout::{Element, LayoutStyle, ScrollSpec};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-/// Scrolling down to within this distance of the end sticks to it again.
 const PIN_THRESHOLD: f32 = 8.0;
-/// Distance from the end at which a "jump to latest" button is worth showing.
 const JUMP_THRESHOLD: f32 = 120.0;
 const OVERSCAN: f32 = 240.0;
-/// Stands in for the viewport height until the first layout reports it.
+/// why: stands in until the first layout reports the viewport height.
 const FIRST_VIEWPORT: f32 = 1000.0;
 const GLIDE_RATE: f32 = 18.0;
 
-/// Row heights with prefix sums in `O(log n)` (a Fenwick tree), so a changed height costs the
-/// same in row 10 and row 10,000.
+/// why: a Fenwick tree, so a changed height costs `O(log n)` in row 10 and row 10,000 alike.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 struct RowHeights {
     estimate: f32,
@@ -153,7 +135,7 @@ impl ScrollState {
         Point::new(p.x.clamp(0.0, max.x), p.y.clamp(0.0, max.y))
     }
 
-    /// Any upward move unpins, however small; only a downward one near the end pins again.
+    /// why: any upward move unpins, however small; only a downward one near the end pins again.
     pub fn scroll_to(&mut self, to: Point) -> bool {
         let to = self.clamp(to);
         if to.y < self.offset.y {
@@ -175,7 +157,6 @@ impl ScrollState {
         self.scroll_to(Point::new(self.offset.x + dx, self.offset.y + dy));
     }
 
-    /// Moves smoothly; repeated notches add up instead of restarting.
     pub(crate) fn glide_by(&mut self, dx: f32, dy: f32) {
         let from = self.glide.unwrap_or(self.offset);
         self.glide = Some(self.clamp(Point::new(from.x + dx, from.y + dy)));
@@ -245,7 +226,6 @@ impl ScrollState {
         first..(last + 1).min(count)
     }
 
-    /// Takes in what layout found; true when the frame must be laid out again.
     pub(crate) fn sync(&mut self, region: &ScrollRegion) -> bool {
         let width_changed = self.viewport.width != region.bounds.width && self.viewport.width > 0.0;
         self.viewport = Size::new(region.bounds.width, region.bounds.height);
@@ -310,7 +290,7 @@ impl Scrolls {
     }
 }
 
-/// A vertically scrolling column. Give it a bounded height through its style.
+/// why: it only scrolls when its style bounds the height.
 pub fn scroll_area(ui: &Interaction, id: &str, tokens: &ResolvedTokens) -> Element {
     let state = ui.scroll.get(id);
     let hovered = ui.is_scroll_active(id);
@@ -355,8 +335,7 @@ pub fn stick_to_end(mut area: Element, ui: &Interaction, pin_key: impl Into<Stri
     area
 }
 
-/// Lays out only the rows near the viewport. Rows can have any height; `estimate` is used until
-/// a row has been seen. Don't put a `gap` on the list, pad the rows instead.
+/// why: don't put a `gap` on the list, which row heights leave out; pad the rows instead.
 pub fn virtual_list(
     ui: &Interaction,
     id: &str,

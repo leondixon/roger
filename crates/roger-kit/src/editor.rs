@@ -1,22 +1,3 @@
-//! Text fields. [`EditorState`] keeps caret, selection, undo and composition between frames;
-//! [`text_field`] draws one frame of it.
-//!
-//! The application owns the text: pass it as `value` and store what arrives in
-//! `UiAction::InputChanged`. If `value` changes for another reason, the field adopts it. With
-//! `value: None` the field keeps its own text until it leaves the screen; read it with
-//! `ui.editors.text(id)`.
-//!
-//! ```ignore
-//! text_field(ctx.ui, "reply", FieldProps {
-//!     value: Some(&state.reply),
-//!     placeholder: "Reply...",
-//!     lines: 1..=8,
-//!     on_submit: Some(UiAction::SubmitActiveInput),
-//!     spans: composer_spans(&state.reply, tokens),
-//!     ..FieldProps::default()
-//! }, tokens)
-//! ```
-
 use crate::Interaction;
 use roger_core::{
     EditorLine, EditorRegion, KeyCode, Modifiers, Point, ResolvedTokens, Secrecy, SubmitKey,
@@ -63,18 +44,16 @@ pub enum EditCommand {
     SelectAll,
     Copy,
     Cut,
-    /// Files and pictures when the field takes them, otherwise text.
     Paste,
     PasteText,
     Undo,
     Redo,
-    /// Ctrl+K and Ctrl+Y, which use their own buffer and not the clipboard.
+    /// why: as on macOS, Ctrl+K and Ctrl+Y use their own buffer and not the clipboard.
     Kill,
     Yank,
     Transpose,
 }
 
-/// The macOS text bindings.
 pub fn command_for_key(key: KeyCode, m: Modifiers, region: &EditorRegion) -> Option<EditCommand> {
     use EditCommand as C;
     use Motion as M;
@@ -306,12 +285,10 @@ impl EditorState {
         self.undo.push(edit);
     }
 
-    /// Typed text: consecutive characters undo a word at a time.
     pub fn type_text(&mut self, text: &str) {
         self.apply(self.selection(), text, EditKind::Type);
     }
 
-    /// Pasted or generated text: always its own undo step.
     pub fn insert(&mut self, text: &str) {
         self.replace(self.selection(), text);
     }
@@ -379,7 +356,7 @@ impl EditorState {
         self.sealed = true;
     }
 
-    /// Keeps what is being composed as plain text, as macOS does when a field loses focus.
+    /// why: macOS keeps the composition as plain text when a field loses focus.
     pub fn finish_composition(&mut self) -> bool {
         match self.preedit.take() {
             Some(p) => {
@@ -577,8 +554,6 @@ impl EditorState {
         }
     }
 
-    /// `clicks`: 1 places the caret, 2 selects a word, 3 the paragraph. With `from`, extends
-    /// that earlier selection, which is how dragging and Shift+click work.
     pub fn point(
         &mut self,
         point: Point,
@@ -602,7 +577,6 @@ impl EditorState {
         origin
     }
 
-    /// The word being typed when it starts with `trigger`, for `/skill` and `@issue` lists.
     pub fn trigger(&self, trigger: char) -> Option<Trigger<'_>> {
         if !self.selection().is_empty() || self.is_composing() {
             return None;
@@ -626,14 +600,13 @@ impl EditorState {
     }
 }
 
-/// Pass `range` to `UiCommand::InsertText` to replace the trigger with the chosen entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Trigger<'a> {
     pub range: (usize, usize),
     pub query: &'a str,
 }
 
-/// Line positions for the text as it is now, which may be newer than the last frame.
+/// why: measured from the current text, which may be newer than the last frame.
 pub struct Geometry<'a> {
     region: &'a EditorRegion,
     measurer: &'a dyn TextMeasurer,
@@ -725,13 +698,10 @@ pub struct FieldProps<'a> {
     pub value: Option<&'a str>,
     pub placeholder: &'a str,
     pub size: f32,
-    /// Fewest and most visible lines; anything past `1..=1` accepts newlines. Longer text
-    /// scrolls inside the field.
     pub lines: RangeInclusive<usize>,
     pub submit_key: SubmitKey,
     pub on_submit: Option<UiAction>,
     pub spans: Vec<EditorSpan>,
-    /// Typing goes here when no other field has focus.
     pub catch_all: bool,
     pub secrecy: Secrecy,
 }
@@ -808,7 +778,6 @@ pub fn text_field(
     .with_style(LayoutStyle::default().grow(1.0).min_w(0.0))
 }
 
-/// Colours for `/skill` and `@issue` in composers.
 pub fn composer_spans(text: &str, tokens: &ResolvedTokens) -> Vec<EditorSpan> {
     scan_composer_tokens(text)
         .into_iter()
