@@ -69,6 +69,8 @@ pub struct Spawning {
 pub struct ReviewCard {
     busy: Option<(ReviewBusy, ApiCommand)>,
     spawning: Option<Spawning>,
+    // why: the backend says the thread is gone before it answers the delete.
+    deleting_title: Option<String>,
     pub confirming_close: bool,
     pub fixing_manually: bool,
     pub show_all_files: bool,
@@ -85,6 +87,7 @@ impl ReviewCard {
         *self = Self {
             busy: self.busy.take(),
             spawning: self.spawning.take(),
+            deleting_title: self.deleting_title.take(),
             ..Self::default()
         };
     }
@@ -664,12 +667,13 @@ impl AppState {
         if !self.review_card(task_id)?.confirming_close {
             return None;
         }
-        self.task_by_id(task_id)?;
+        let title = title_of(self.task_by_id(task_id)?);
         if self.connection.is_demo() {
             self.remove_task(task_id);
             self.sync_task_to_selected_deck();
             return None;
         }
+        self.card_mut(task_id).deleting_title = Some(title);
         let command = TaskCommand::Delete {
             task_id: task_id.to_string(),
         };
@@ -825,9 +829,8 @@ impl AppState {
             }
             (TaskCommand::Delete { task_id }, TaskReply::Delete(_)) => {
                 if self.take_busy(task_id, command).is_some() {
-                    let title = self.task_by_id(task_id).map(|task| task.title.clone());
-                    let title = title.unwrap_or_else(|| task_id.clone());
-                    self.features.review.cards.remove(task_id);
+                    let card = self.features.review.cards.remove(task_id);
+                    let title = card.and_then(|card| card.deleting_title).unwrap_or_default();
                     self.set_info_toast(format!("Deleted “{title}” and its branch"));
                 }
             }

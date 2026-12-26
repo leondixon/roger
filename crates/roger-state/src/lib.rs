@@ -728,14 +728,10 @@ impl AppState {
         if pid == NO_REPO_PROJECT_ID {
             return Some("No repo".to_string());
         }
-        if let Some(proj) = self
-            .projects
+        self.projects
             .iter()
             .find(|p| p.id == pid || p.name.eq_ignore_ascii_case(pid))
-        {
-            return Some(proj.name.clone());
-        }
-        Some(pid.to_string())
+            .map(|proj| proj.name.clone())
     }
 
     /// Formats a compact source thread badge label matching Roger's `formatSourceThreadRef`.
