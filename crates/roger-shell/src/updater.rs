@@ -14,6 +14,7 @@ use std::cmp::Ordering;
 use std::ffi::{OsStr, OsString};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{self, AtomicU64};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -196,11 +197,14 @@ impl Updater {
     }
 
     async fn stage(&self, asset: &Asset, releases_url: &str) -> Result<PathBuf> {
+        // why: two downloads can start in the same millisecond.
+        static NEXT_DOWNLOAD: AtomicU64 = AtomicU64::new(0);
         let work_dir = std::env::temp_dir().join(format!(
-            "roger-update-{}-{}-{}",
+            "roger-update-{}-{}-{}-{}",
             asset.version,
             std::process::id(),
-            now_ms()
+            now_ms(),
+            NEXT_DOWNLOAD.fetch_add(1, atomic::Ordering::Relaxed)
         ));
         std::fs::create_dir(&work_dir)
             .with_context(|| format!("failed to create {}", work_dir.display()))?;
