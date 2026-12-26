@@ -1,4 +1,7 @@
 pub mod activity;
+pub mod age;
+pub mod artifact_save;
+pub mod artifacts;
 pub mod assignments;
 pub mod crew;
 pub mod deck_card;
@@ -21,6 +24,7 @@ pub mod threads_hud;
 pub mod ticket_prefix;
 pub mod ticket_status;
 pub mod toast;
+pub mod video;
 
 mod text;
 mod time;
