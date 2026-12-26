@@ -16,8 +16,8 @@ mod unblocked;
 
 pub use approval::build_approval_card;
 pub use artifacts::{
-    build_artifact_stage, build_decision_artifact_stage, build_plan_artifact_stage,
-    build_research_artifact_stage, ArtifactStage, DiffPills,
+    build_artifact_stage, build_decision_artifact_stage, build_plan_artifact_stage, ArtifactStage,
+    DiffPills,
 };
 pub use blocked::build_blocked_card;
 pub(crate) use note::note_dock;
