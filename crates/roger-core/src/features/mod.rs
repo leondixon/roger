@@ -16,7 +16,7 @@ mod slack;
 
 pub use artifacts::ArtifactsAction;
 pub use canvas::CanvasAction;
-pub use cards::{ApprovalField, CardsAction, PermissionTier};
+pub use cards::{ApprovalField, CardsAction, PermissionTier, ResultsAction};
 pub use chats::ChatsAction;
 pub use composer::ComposerAction;
 pub use diff::DiffAction;

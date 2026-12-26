@@ -1,6 +1,10 @@
 pub mod approval;
+pub mod results;
+mod settle;
 
 pub use approval::{approval_field, ApprovalDraft, ApprovalForm};
+pub use results::ResultsState;
+pub(crate) use settle::OnSuccess;
 
 use crate::approvals::ApprovalRule;
 use crate::decisions::PlanStage;
@@ -12,7 +16,7 @@ use crate::logic::plan::plan_replies::merge_plan_reply;
 use crate::logic::threads::thread_context::ReplyCard;
 use crate::permissions::is_thread_chat;
 use crate::{AppState, BackendEffect, DeckCardKind};
-use roger_core::{CardsAction, PermissionTier, UiAction};
+use roger_core::{CardsAction, PermissionTier, ResultsAction, UiAction};
 use roger_protocol::{
     OrchDecision, OrchPlanReply, PermissionRequestEvent, PlanCommand, PlanReplyMessageBody,
     ResolveDecisionBody, TierChoice,
@@ -71,6 +75,8 @@ pub struct CardsState {
     pub explainers_by_decision: HashMap<String, ExplainerStatus>,
     pub explainers_by_task: HashMap<String, ExplainerStatus>,
     pub reply_cards: Vec<ReplyCard>,
+    pub results: ResultsState,
+    pub(crate) on_success: HashMap<String, OnSuccess>,
 }
 
 impl AppState {
@@ -169,10 +175,10 @@ impl AppState {
                 self.features.cards.plan_reply_drafts.insert(reply_id, text);
             }
             CardsAction::SendPlanReply(reply_id) => return self.send_plan_reply(reply_id),
+            CardsAction::Results(action) => return self.apply_results(action),
         }
         None
     }
-
 
     pub(crate) fn keep_viewed_card(&mut self) {
         let cards = self.deck_cards();
@@ -188,7 +194,6 @@ impl AppState {
             .get(self.selected_deck_index)
             .map(|card| (card.id.clone(), self.selected_deck_index));
     }
-
 
     pub fn card_primary_action(&self) -> Option<UiAction> {
         let card = self.selected_deck_card()?;
@@ -212,6 +217,19 @@ impl AppState {
                 }
             }),
             DeckCardKind::Review => Some(UiAction::MergeTask(card.task_id.clone())),
+            DeckCardKind::Results => decision().and_then(|decision| {
+                if self.results_locked(decision) {
+                    return None;
+                }
+                let picked = self.picked_results(decision);
+                (!picked.is_empty()).then(|| {
+                    CardsAction::Results(ResultsAction::Continue {
+                        decision_id: decision.id.clone(),
+                        picked_ids: picked.iter().map(|sub| sub.id.clone()).collect(),
+                    })
+                    .into()
+                })
+            }),
             // why: a request for access is only ever answered on its own card.
             DeckCardKind::Permission
             | DeckCardKind::Approval

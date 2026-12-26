@@ -263,6 +263,9 @@ impl AppState {
             } => {
                 let task_id = decision.task_id.clone();
                 self.carry_plan_draft(&decision);
+                if decision.kind != "results" {
+                    self.supersede_results(&task_id, &decision.id);
+                }
                 self.receive_decision(decision);
                 for artifact in artifacts {
                     self.receive_artifact(artifact);

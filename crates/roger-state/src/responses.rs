@@ -56,6 +56,7 @@ impl AppState {
                 debug_assert!(false, "{} was answered by another group", command.key());
             }
         }
+        self.request_succeeded(&key);
         self.clamp_deck_selection();
         self.refresh_linear_summary();
         self.reconcile_card_inputs();

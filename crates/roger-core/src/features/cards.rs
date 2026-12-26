@@ -1,6 +1,9 @@
 use roger_protocol::{SlackChannel, TierChoice};
 use serde::{Deserialize, Serialize};
 
+mod results;
+pub use results::ResultsAction;
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum CardsAction {
     /// The note belongs to this decision alone.
@@ -79,6 +82,7 @@ pub enum CardsAction {
     },
     /// Sends the draft now, or once the reply being written is finished.
     SendPlanReply(String),
+    Results(ResultsAction),
 }
 
 /// How far an answer to a permission request reaches.
