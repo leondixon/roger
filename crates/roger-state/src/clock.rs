@@ -56,6 +56,7 @@ impl AppState {
         if self.connection.is_connected() {
             self.poll();
         }
+        self.sync_workspace_trust();
         if changed {
             self.bump_rev();
         }

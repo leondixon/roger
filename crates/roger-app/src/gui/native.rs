@@ -20,7 +20,7 @@ use crate::backend::{BackendEvent, BackendHandle};
 use crate::hot_loader::HotViewEngine;
 use anyhow::{bail, Context, Result};
 use headless::PendingStep;
-use menu::{can_edit, context_target, edit_command, ui_actions, APP_COMMANDS};
+use menu::{can_edit, context_target, edit_command, recorded_key, ui_actions, APP_COMMANDS};
 use roger_core::{
     AppUpdateStatus, Color, InputEvent, NativeAction, NativeEvent, Point, Rect, Size,
     TextInputTarget, UiAction, UiCommand, ViewMode, WebEvent, WebEventKind,
@@ -49,6 +49,7 @@ use roger_shell::{
     focus_macos_application, hide_macos_application, place_quick_entry_window, set_macos_dock_icon,
     toggle_macos_fullscreen, DockClicks,
 };
+use roger_state::features::shell::QuickMessage;
 use roger_state::{AppState, BackendClient, ChatNotification};
 use roger_test::TestStep;
 use roger_tokens::TokenStore;
@@ -90,7 +91,7 @@ pub(super) enum NativeRequest {
     ToggleQuickEntry,
     HideQuickEntry,
     ContextMenu,
-    SubmitQuickEntry(String),
+    SubmitQuickEntry(QuickMessage),
     SavePrefs,
     Close,
 }
@@ -145,7 +146,7 @@ struct NativeApp {
     quick: Option<SessionId>,
     quick_visibility: QuickEntryVisibility,
     quick_shortcut: Option<QuickEntryShortcut>,
-    quick_submits: VecDeque<String>,
+    quick_submits: VecDeque<(QuickMessage, Instant)>,
     notification_target: Option<(String, Instant)>,
     notifier: Option<Notifier>,
     updater: Updater,
@@ -451,11 +452,6 @@ impl NativeApp {
         let Some(main) = self.main.and_then(|id| self.sessions.get_mut(&id)) else {
             return;
         };
-        if main.is_ready_for_messages() {
-            for text in self.quick_submits.drain(..) {
-                main.submit_quick_entry(text);
-            }
-        }
         if let Some((chat_id, until)) = &self.notification_target {
             match main.state.notification_target(chat_id) {
                 Some(action) => {
@@ -506,6 +502,10 @@ impl NativeApp {
             }
         }
         self.deliver_waiting();
+        let delivered = self.deliver_quick_entry(event_loop);
+        if let Some(id) = self.quick {
+            self.report(id, delivered);
+        }
         loop {
             let requests: Vec<(SessionId, NativeRequest)> = self
                 .sessions
@@ -560,7 +560,9 @@ impl NativeApp {
             NativeRequest::ToggleQuickEntry => self.toggle_quick_entry(event_loop),
             NativeRequest::ContextMenu => self.open_context_menu(id),
             NativeRequest::HideQuickEntry => self.hide_quick_entry(true),
-            NativeRequest::SubmitQuickEntry(text) => self.submit_quick_entry(event_loop, &text),
+            NativeRequest::SubmitQuickEntry(message) => {
+                self.submit_quick_entry(event_loop, message)
+            }
             NativeRequest::SavePrefs => self.save_prefs(id),
             NativeRequest::Close => self.close(event_loop, id),
         }
@@ -593,6 +595,14 @@ impl NativeApp {
     }
 
     fn menu_command(&mut self, event_loop: &ActiveEventLoop, command: MenuCommand) -> Result<()> {
+        let recording = self
+            .target_window()
+            .and_then(|id| self.sessions.get_mut(&id))
+            .filter(|session| session.state.is_recording_shortcut());
+        if let (Some(session), Some(key)) = (recording, recorded_key(command)) {
+            session.act(key);
+            return Ok(());
+        }
         match command {
             MenuCommand::Quit => {
                 event_loop.exit();
@@ -951,6 +961,7 @@ impl ApplicationHandler<AppUserEvent> for NativeApp {
             self.save_window_at,
             self.quick_visibility.idle_deadline(),
             self.perf_watcher.map(|(_, due)| due),
+            self.quick_submits.front().map(|(_, until)| *until),
         ];
         for deadline in own_deadlines.into_iter().flatten() {
             next = sooner(next, ControlFlow::WaitUntil(deadline));

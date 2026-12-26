@@ -683,10 +683,7 @@ impl<R: ViewRenderer> TestHarness<R> {
         modifiers: Modifiers,
     ) -> Option<UiAction> {
         let focused = self.ui.focus.focused_test_id.as_deref();
-        let context = KeyContext {
-            editing: focused.is_some_and(|id| frame.interaction.editor(id).is_some()),
-            in_launcher: focused == Some("launcher-input"),
-        };
+        let context = KeyContext::new(frame, focused);
         let (code, text) = web_key(key);
         let press = KeyPress {
             code: &code,

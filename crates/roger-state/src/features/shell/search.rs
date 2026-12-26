@@ -402,8 +402,11 @@ impl AppState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use roger_core::{ComposerAction, RecordTarget, SettingsAction};
     use crate::features::shell::KeyContext;
-    use crate::logic::integrations::shortcuts::KeyPress;
+    use crate::logic::integrations::shortcuts::{
+        KeyPress, ShortcutAction, ShortcutBinding, ShortcutCommand,
+    };
     use roger_protocol::Project;
 
     fn state() -> AppState {
@@ -568,6 +571,7 @@ mod tests {
         let typing = KeyContext {
             editing: true,
             in_launcher: false,
+            attach: None,
         };
         assert_eq!(state.key_action(&left, typing), None);
         assert_eq!(
@@ -595,6 +599,62 @@ mod tests {
         assert_eq!(
             state.key_action(&forward, KeyContext::default()),
             Some(ShellAction::NavigateForward.into())
+        );
+    }
+
+    #[test]
+    fn a_key_being_recorded_is_left_to_the_recorder() {
+        let mut state = AppState::demo();
+        state.apply_action(ShellAction::Run(ShellCommand::Settings).into());
+        state.apply_action(SettingsAction::Record(RecordTarget::NewShortcut).into());
+        for (code, key) in [("KeyK", "k"), ("KeyN", "n"), ("Comma", ",")] {
+            assert_eq!(state.key_action(&command(code, key), KeyContext::default()), None);
+        }
+    }
+
+    #[test]
+    fn the_panels_attach_and_performance_keys_are_bound() {
+        let mut state = state();
+        let run = |command| Some(UiAction::from(ShellAction::Run(command)));
+        let backslash = command("Backslash", "\\");
+        let nothing = KeyContext::default();
+        assert_eq!(
+            state.key_action(&backslash, nothing.clone()),
+            run(ShellCommand::ToggleThreads)
+        );
+        let shifted = KeyPress {
+            shift: true,
+            ..command("Backslash", "|")
+        };
+        assert_eq!(
+            state.key_action(&shifted, nothing.clone()),
+            run(ShellCommand::ToggleLinear)
+        );
+        let attach = UiAction::from(ComposerAction::PickFiles {
+            draft: "launcher".into(),
+        });
+        let focused = KeyContext {
+            editing: true,
+            in_launcher: true,
+            attach: Some(attach.clone()),
+        };
+        assert_eq!(state.key_action(&command("KeyU", "u"), focused), Some(attach));
+        assert_eq!(state.key_action(&command("KeyU", "u"), nothing.clone()), None);
+        state.prefs.shortcuts = vec![ShortcutBinding {
+            id: "mine".into(),
+            keys: "CommandOrControl+Shift+P".into(),
+            action: ShortcutAction::Command {
+                command: ShortcutCommand::TogglePerformance,
+            },
+            enabled: true,
+        }];
+        let perf = KeyPress {
+            shift: true,
+            ..command("KeyP", "p")
+        };
+        assert_eq!(
+            state.key_action(&perf, nothing),
+            run(ShellCommand::TogglePerformance)
         );
     }
 

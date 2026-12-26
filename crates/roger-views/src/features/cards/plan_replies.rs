@@ -1,3 +1,4 @@
+use super::plan_side_chats::{shown_side_chat, side_chat_pane};
 use crate::main_view::RenderCtx;
 use roger_core::{
     Border, CardsAction, DocumentsAction, FontWeight, IconKind, Role, SubmitKey, UiAction,
@@ -7,8 +8,9 @@ use roger_kit::{
     spacer, text_field, ButtonVariant, FieldProps,
 };
 use roger_layout::{Align, Element, LayoutStyle};
-use roger_protocol::{OrchDecision, OrchPlanReply, PlanCommand};
+use roger_protocol::{OrchDecision, OrchPlanEdit, OrchPlanReply, PlanCommand};
 use roger_state::fields::plan_reply_field;
+use roger_state::logic::plan::plan_side_chats::side_chats_for_decision;
 
 fn open_replies<'a>(ctx: &'a RenderCtx<'a>, decision_id: &'a str) -> Vec<&'a OrchPlanReply> {
     ctx.state
@@ -55,15 +57,20 @@ fn shown_reply<'a>(ctx: &'a RenderCtx<'a>, decision_id: &'a str) -> Option<&'a O
         .find(|reply| reply.id == *shown)
 }
 
-pub fn plan_reply_strip<'a>(
-    ctx: &'a RenderCtx<'a>,
-    decision: &'a OrchDecision,
-) -> Option<Element> {
+pub fn plan_reply_strip<'a>(ctx: &'a RenderCtx<'a>, decision: &'a OrchDecision) -> Option<Element> {
     let tokens = ctx.tokens;
     let replies = open_replies(ctx, &decision.id);
-    if replies.is_empty() {
+    let side_chats =
+        side_chats_for_decision(&ctx.state.features.chats.plan_side_chats, &decision.id);
+    if replies.is_empty() && side_chats.is_empty() {
         return None;
     }
+    let heading = if replies.is_empty() {
+        "Side chats"
+    } else {
+        "Replies"
+    };
+    let side = shown_side_chat(ctx, &decision.id).map(|chat| chat.id.as_str());
     let shown = shown_reply(ctx, &decision.id).map(|reply| reply.id.as_str());
     let open = |reply_id: Option<String>| -> UiAction {
         CardsAction::OpenPlanReply {
@@ -85,7 +92,7 @@ pub fn plan_reply_strip<'a>(
         .with_selected(active)
     };
     let mut strip = Element::row(Role::TabList)
-        .with_label("Replies")
+        .with_label(heading)
         .with_style(
             LayoutStyle::row()
                 .w_full()
@@ -98,7 +105,7 @@ pub fn plan_reply_strip<'a>(
         )
         .arrow_navigation(true)
         .child(label(
-            "Replies",
+            heading,
             11.0,
             FontWeight::SemiBold,
             tokens.text_muted,
@@ -106,9 +113,13 @@ pub fn plan_reply_strip<'a>(
         .child(chip(
             "plan-reply-home",
             "Plan",
-            shown.is_none(),
+            shown.is_none() && side.is_none(),
             None,
-            open(None),
+            CardsAction::ShowSideChat {
+                decision_id: decision.id.clone(),
+                chat_id: None,
+            }
+            .into(),
         ));
     for reply in replies {
         let icon = if reply.working {
@@ -126,6 +137,19 @@ pub fn plan_reply_strip<'a>(
             open(Some(reply.id.clone())),
         ));
     }
+    for chat in side_chats {
+        strip = strip.child(chip(
+            &format!("plan-side-tab-{}", chat.id),
+            &chat.title,
+            side == Some(chat.id.as_str()),
+            Some(IconKind::MessageSquare),
+            CardsAction::ShowSideChat {
+                decision_id: decision.id.clone(),
+                chat_id: Some(chat.id.clone()),
+            }
+            .into(),
+        ));
+    }
     if let Some(waiting) = waiting_text(applied_count(ctx, &decision.id)) {
         strip = strip.child(spacer()).child(label(
             waiting,
@@ -137,7 +161,7 @@ pub fn plan_reply_strip<'a>(
     Some(strip)
 }
 
-fn markdown(ctx: &RenderCtx<'_>, key: String, task_id: &str, text: &str) -> Element {
+pub(super) fn markdown(ctx: &RenderCtx<'_>, key: String, task_id: &str, text: &str) -> Element {
     let view = ctx.state.features.documents.view(&key);
     let document = key.clone();
     let task_id = task_id.to_string();
@@ -157,7 +181,7 @@ fn markdown(ctx: &RenderCtx<'_>, key: String, task_id: &str, text: &str) -> Elem
     rendered.view(text, ctx.tokens)
 }
 
-fn user_bubble(ctx: &RenderCtx<'_>, text: &str) -> Element {
+pub(super) fn user_bubble(ctx: &RenderCtx<'_>, text: &str) -> Element {
     let tokens = ctx.tokens;
     Element::column(Role::Region)
         .with_label("Your message")
@@ -194,33 +218,8 @@ fn failure(ctx: &RenderCtx<'_>, reply: &OrchPlanReply, error: &str) -> Element {
         ))
 }
 
-fn change_preview(ctx: &RenderCtx<'_>, reply: &OrchPlanReply) -> Option<Element> {
+pub(super) fn edit_blocks(ctx: &RenderCtx<'_>, edits: &[OrchPlanEdit]) -> Vec<Element> {
     let tokens = ctx.tokens;
-    let change = reply.proposed_change.as_ref()?;
-    let mut preview = Element::column(Role::Region)
-        .with_test_id("plan-reply-change")
-        .with_label("Proposed change")
-        .with_style(
-            LayoutStyle::column()
-                .w_full()
-                .p(10.0)
-                .gap(8.0)
-                .shrink(0.0),
-        )
-        .with_border(Border::new(1.0, tokens.border_medium))
-        .with_radius(8.0)
-        .child(label(
-            "Proposed change",
-            11.0,
-            FontWeight::SemiBold,
-            tokens.accent_text,
-        ))
-        .child(paragraph(
-            change.summary.as_str(),
-            13.0,
-            tokens.text_primary,
-            1.45,
-        ));
     let block = |sign: &str, text: &str, color: roger_core::Color| {
         Element::row(Role::Region)
             .with_value(text.to_string())
@@ -237,16 +236,44 @@ fn change_preview(ctx: &RenderCtx<'_>, reply: &OrchPlanReply) -> Option<Element>
             .child(mono_line(sign, 12.0, color))
             .child(paragraph(text, 12.5, tokens.text_primary, 1.45))
     };
-    for edit in &change.edits {
+    let mut blocks = Vec::new();
+    for edit in edits {
         if let Some(heading) = edit.section_heading.as_deref() {
-            preview = preview.child(label(heading, 11.5, FontWeight::Medium, tokens.text_muted));
+            blocks.push(label(heading, 11.5, FontWeight::Medium, tokens.text_muted));
         }
         if !edit.before.trim().is_empty() {
-            preview = preview.child(block("-", &edit.before, tokens.danger));
+            blocks.push(block("-", &edit.before, tokens.danger));
         }
         if !edit.after.trim().is_empty() {
-            preview = preview.child(block("+", &edit.after, tokens.success));
+            blocks.push(block("+", &edit.after, tokens.success));
         }
+    }
+    blocks
+}
+
+fn change_preview(ctx: &RenderCtx<'_>, reply: &OrchPlanReply) -> Option<Element> {
+    let tokens = ctx.tokens;
+    let change = reply.proposed_change.as_ref()?;
+    let mut preview = Element::column(Role::Region)
+        .with_test_id("plan-reply-change")
+        .with_label("Proposed change")
+        .with_style(LayoutStyle::column().w_full().p(10.0).gap(8.0).shrink(0.0))
+        .with_border(Border::new(1.0, tokens.border_medium))
+        .with_radius(8.0)
+        .child(label(
+            "Proposed change",
+            11.0,
+            FontWeight::SemiBold,
+            tokens.accent_text,
+        ))
+        .child(paragraph(
+            change.summary.as_str(),
+            13.0,
+            tokens.text_primary,
+            1.45,
+        ));
+    for block in edit_blocks(ctx, &change.edits) {
+        preview = preview.child(block);
     }
     Some(preview)
 }
@@ -277,13 +304,7 @@ fn conversation(ctx: &RenderCtx<'_>, reply: &OrchPlanReply) -> Element {
         let heading = quote.section_heading.as_deref().unwrap_or("Plan");
         body = body.child(
             Element::column(Role::Region)
-                .with_style(
-                    LayoutStyle::column()
-                        .w_full()
-                        .px(10.0)
-                        .gap(2.0)
-                        .shrink(0.0),
-                )
+                .with_style(LayoutStyle::column().w_full().px(10.0).gap(2.0).shrink(0.0))
                 .child(label(heading, 11.0, FontWeight::Medium, tokens.text_muted))
                 .child(paragraph(
                     format!("“{}”", quote.text),
@@ -449,14 +470,9 @@ fn footer(ctx: &RenderCtx<'_>, decision: &OrchDecision, reply: &OrchPlanReply) -
                 .shrink(0.0),
         )
         .child(
-            label(
-                status.clone(),
-                11.0,
-                FontWeight::Regular,
-                tokens.text_muted,
-            )
-            .with_test_id("plan-reply-status")
-            .with_label(status),
+            label(status.clone(), 11.0, FontWeight::Regular, tokens.text_muted)
+                .with_test_id("plan-reply-status")
+                .with_label(status),
         )
         .child(spacer())
         .child(finish(
@@ -486,23 +502,23 @@ fn footer(ctx: &RenderCtx<'_>, decision: &OrchDecision, reply: &OrchPlanReply) -
     row
 }
 
-pub fn has_open_reply<'a>(ctx: &'a RenderCtx<'a>, decision: &'a OrchDecision) -> bool {
-    shown_reply(ctx, &decision.id).is_some()
-}
-
 pub fn plan_reply_pane<'a>(
     ctx: &'a RenderCtx<'a>,
     base: Element,
     decision: &'a OrchDecision,
-) -> Element {
+) -> (Element, bool) {
+    if let Some(chat) = shown_side_chat(ctx, &decision.id) {
+        return (side_chat_pane(ctx, base, chat), true);
+    }
     let Some(reply) = shown_reply(ctx, &decision.id) else {
-        return base;
+        return (base, false);
     };
-    base
+    let pane = base
         .child(divider(ctx.tokens))
         .child(conversation(ctx, reply))
         .child(divider(ctx.tokens))
         .child(composer(ctx, reply))
         .child(divider(ctx.tokens))
-        .child(footer(ctx, decision, reply))
+        .child(footer(ctx, decision, reply));
+    (pane, true)
 }

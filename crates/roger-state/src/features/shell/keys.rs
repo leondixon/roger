@@ -2,14 +2,32 @@ use crate::logic::integrations::shortcuts::{
     matches_accelerator, KeyPress, ShortcutAction, ShortcutCommand, BUILTIN_SHORTCUTS,
 };
 use crate::AppState;
-use roger_core::{NativeAction, ShellAction, ShellCommand, UiAction};
+use roger_core::{FrameOutput, NativeAction, ShellAction, ShellCommand, UiAction};
 
 use super::LIGHTBOX_ZOOM_STEP;
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct KeyContext {
     pub editing: bool,
     pub in_launcher: bool,
+    pub attach: Option<UiAction>,
+}
+
+impl KeyContext {
+    pub fn new(frame: &FrameOutput, focused: Option<&str>) -> Self {
+        Self {
+            editing: focused.is_some_and(|id| frame.interaction.editor(id).is_some()),
+            in_launcher: focused == Some("launcher-input"),
+            // why: each composer names its attach button after its field, and the button already
+            // knows which draft the files belong to.
+            attach: focused.and_then(|id| {
+                let composer = id.strip_suffix("-input").unwrap_or(id);
+                frame
+                    .action_for_test_id(&format!("{composer}-attach"))
+                    .cloned()
+            }),
+        }
+    }
 }
 
 fn command_for(command: ShortcutCommand) -> ShellCommand {
@@ -28,6 +46,9 @@ fn command_for(command: ShortcutCommand) -> ShellCommand {
 impl AppState {
     // why: the user's own shortcuts come before the built-in ones, except over a dialog.
     pub fn key_action(&self, press: &KeyPress, context: KeyContext) -> Option<UiAction> {
+        if self.is_recording_shortcut() {
+            return None;
+        }
         let primary = press.meta || press.ctrl;
         let bare = !primary && !press.alt && !press.shift;
         if let Some(action) = self.dialog_key_action(press, bare) {
@@ -53,8 +74,17 @@ impl AppState {
         if let Some(command) = command {
             return Some(ShellAction::Run(command_for(command)).into());
         }
+        if let Some(attach) = context.attach.filter(|_| {
+            primary && !press.alt && !press.shift && (press.code == "KeyU" || press.key == "u")
+        }) {
+            // why: a dialog may hold a composer of its own, but never the one behind it.
+            return Some(attach);
+        }
         if dialog {
             return None;
+        }
+        if press.meta && !press.alt && (press.code == "KeyS" || matches!(press.key, "s" | "S")) {
+            return self.artifact_save_shortcut();
         }
         let back = |key: &str| key == "ArrowLeft" || key == "BracketLeft" || key == "[";
         let forward = |key: &str| key == "ArrowRight" || key == "BracketRight" || key == "]";

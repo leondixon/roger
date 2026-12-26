@@ -792,7 +792,7 @@ mod tests {
 #[cfg(test)]
 mod shortcut_tests {
     use crate::{AppState, DeckCardKind};
-    use roger_core::UiAction;
+    use roger_core::{ReviewAction, UiAction};
 
     #[test]
     fn shortcuts_follow_the_card_on_screen_and_never_answer_a_request() {
@@ -808,8 +808,9 @@ mod shortcut_tests {
                     assert_eq!((primary, secondary), (None, None));
                 }
                 DeckCardKind::Review => {
+                    let close = ReviewAction::AskClose(card.task_id.clone());
                     assert_eq!(primary, Some(UiAction::MergeTask(card.task_id)));
-                    assert_eq!(secondary, Some(UiAction::DismissDeckCard(card.id)));
+                    assert_eq!(secondary, Some(close.into()));
                 }
                 _ => assert_eq!(secondary, Some(UiAction::DismissDeckCard(card.id))),
             }

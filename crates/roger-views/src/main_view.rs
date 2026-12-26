@@ -15,7 +15,8 @@ use roger_protocol::{
     ArtifactCommand, OrchDecision, OrchTask,
 };
 use crate::features::cards::{
-    build_approval_card, build_permission_card, has_open_reply, plan_reply_pane, plan_reply_strip,
+    build_approval_card, build_permission_card, build_review_card, plan_reply_pane,
+    plan_reply_strip, unmerged_bar,
 };
 use roger_state::logic::threads::assignments::{assigned_issue_key, thread_ticket_id};
 use roger_state::logic::plan::plan_card::{plan_questions, PLAN_OTHER_OPTION_ID};
@@ -364,13 +365,6 @@ fn build_workspace_frame(ctx: &RenderCtx<'_>) -> Element {
 
     frame = frame.children(crate::features::dock::readout(ctx));
 
-    if ctx.state.slack_panel_open {
-        frame = frame.child(crate::overlays::build_slack_panel(
-            ctx.state,
-            tokens,
-            ctx.hovered_test_id,
-        ));
-    }
 
     if ctx.state.repos_popover_open {
         frame = frame.child(crate::overlays::build_indexed_repos_popover(
@@ -1857,19 +1851,26 @@ fn build_plan_card(
         if let Some(strip) = plan_reply_strip(ctx, decision) {
             base = base.child(divider(tokens)).child(strip);
         }
-        if has_open_reply(ctx, decision) {
-            return plan_reply_pane(ctx, base, decision);
+        let (pane, replaced) = plan_reply_pane(ctx, base, decision);
+        if replaced {
+            return pane;
         }
+        base = pane;
     }
 
-    base.child(divider(tokens))
+    let base = base
+        .child(divider(tokens))
         .child(stepper)
         .child(divider(tokens))
         .child(body)
         .child(divider(tokens))
         .child(note_dock)
-        .child(divider(tokens))
-        .child(footer)
+        .child(divider(tokens));
+    let base = match decision.and_then(|decision| unmerged_bar(ctx, decision)) {
+        Some(bar) => base.child(bar),
+        None => base,
+    };
+    base.child(footer)
 }
 
 fn plan_step_tab(
@@ -2814,502 +2815,6 @@ fn build_decision_card(
         .child(footer)
 }
 
-fn build_review_card(
-    ctx: &RenderCtx<'_>,
-    base: Element,
-    card: &DeckCard,
-    active_idx: usize,
-    total: usize,
-) -> Element {
-    let tokens = ctx.tokens;
-    let is_demo = ctx.state.connection.is_demo();
-    let task = ctx.state.task_by_id(&card.task_id);
-    let is_fruit_2 = is_demo && card.task_id == "otask_fruit_2";
-
-    let fruit_1_merged = ctx
-        .state
-        .history_tasks
-        .iter()
-        .any(|t| t.id == "otask_fruit_1");
-
-    let relation_info: Option<(String, String, String)> = if is_demo {
-        if is_fruit_2 {
-            if fruit_1_merged {
-                Some((
-                    "Unblocked by".to_string(),
-                    "FRUIT-1".to_string(),
-                    "Merged".to_string(),
-                ))
-            } else {
-                Some((
-                    "Blocked by".to_string(),
-                    "FRUIT-1".to_string(),
-                    "In review".to_string(),
-                ))
-            }
-        } else {
-            Some((
-                "Blocks".to_string(),
-                "FRUIT-2".to_string(),
-                "In review".to_string(),
-            ))
-        }
-    } else if let Some(blocker) = task.and_then(|t| t.blocked_by.first()) {
-        let target = ctx.state.task_by_id(&blocker.task_id);
-        let key = target
-            .and_then(|t| t.work_key.clone().filter(|s| !s.is_empty()))
-            .or_else(|| target.map(|t| format!("ROGER-{}", t.ticket_number)))
-            .unwrap_or_else(|| {
-                if !blocker.title.is_empty() {
-                    blocker.title.clone()
-                } else {
-                    blocker.task_id.clone()
-                }
-            });
-        let status = if blocker.resolved_at.is_some() {
-            "Merged".to_string()
-        } else {
-            target
-                .map(|t| t.status.label().to_string())
-                .unwrap_or_else(|| "Blocked".to_string())
-        };
-        let verb = if blocker.resolved_at.is_some() {
-            "Unblocked by"
-        } else {
-            "Blocked by"
-        };
-        Some((verb.to_string(), key, status))
-    } else if let Some(parent_id) = task.and_then(|t| t.parent_task_id.as_deref()) {
-        let target = ctx.state.task_by_id(parent_id);
-        let key = target
-            .and_then(|t| t.work_key.clone().filter(|s| !s.is_empty()))
-            .or_else(|| target.map(|t| format!("ROGER-{}", t.ticket_number)))
-            .unwrap_or_else(|| parent_id.to_string());
-        let status = target
-            .map(|t| t.status.label().to_string())
-            .unwrap_or_else(|| "Parent".to_string());
-        Some(("Subthread of".to_string(), key, status))
-    } else {
-        None
-    };
-
-    let (diff_stats, file_count): (Option<(String, String)>, String) = if is_demo {
-        if is_fruit_2 {
-            (Some(("+18".to_string(), "-0".to_string())), "2 files".to_string())
-        } else {
-            (Some(("+33".to_string(), "-7".to_string())), "2 files".to_string())
-        }
-    } else if let Some(diff) = ctx.state.task_diffs.get(&card.task_id) {
-        if diff.available {
-            let add: usize = diff.files.iter().map(|f| f.additions).sum();
-            let del: usize = diff.files.iter().map(|f| f.deletions).sum();
-            let fc = if diff.files.len() == 1 {
-                "1 file".to_string()
-            } else {
-                format!("{} files", diff.files.len())
-            };
-            (Some((format!("+{add}"), format!("-{del}"))), fc)
-        } else {
-            (None, "Changed files".to_string())
-        }
-    } else {
-        (None, "Diff loading…".to_string())
-    };
-
-    let relations_strip = relation_info.map(|(rel_verb, rel_key, rel_status)| {
-        let relation_pill = Element::row(Role::Region)
-            .with_style(
-                LayoutStyle::row()
-                    .padding(Edges::xy(7.0, 2.0))
-                    .gap(5.0)
-                    .align(Align::Center)
-                    .shrink(0.0),
-            )
-            .with_border(Border::new(1.0, tokens.border_subtle))
-            .with_radius(6.0)
-            .child(Element::icon(IconKind::TicketInReview, tokens.accent_text, 12.0))
-            .child(label(rel_key, 11.0, FontWeight::SemiBold, tokens.text_primary))
-            .child(label(
-                rel_status.clone(),
-                10.5,
-                FontWeight::Regular,
-                if rel_status == "Merged" {
-                    tokens.success
-                } else {
-                    tokens.text_muted
-                },
-            ));
-
-        Element::row(Role::Region)
-            .with_style(
-                LayoutStyle::row()
-                    .w_full()
-                    .padding(Edges::xy(22.0, 8.0))
-                    .align(Align::Center)
-                    .gap(8.0)
-                    .shrink(0.0),
-            )
-            .child(label(rel_verb, 11.0, FontWeight::Regular, tokens.text_muted))
-            .child(relation_pill)
-    });
-
-    let domain_pills: Option<Element> = if is_demo {
-        Some(if is_fruit_2 {
-            Element::row(Role::Region)
-                .with_style(LayoutStyle::row().align(Align::Center).gap(6.0).shrink(0.0))
-                .child(domain_pill("Root Config", "2", tokens.success, tokens))
-        } else {
-            Element::row(Role::Region)
-                .with_style(LayoutStyle::row().align(Align::Center).gap(6.0).shrink(0.0))
-                .child(domain_pill("Core Source", "1", tokens.spark, tokens))
-                .child(domain_pill("Test Suite", "1", tokens.danger, tokens))
-        })
-    } else if let Some(repo_idx) = ctx
-        .state
-        .repo_index_for_project(task.and_then(|t| t.project_id.as_deref()))
-        .filter(|r| !r.domains.is_empty())
-    {
-        let palette = [tokens.spark, tokens.accent_text, tokens.success, tokens.merged];
-        let mut row = Element::row(Role::Region)
-            .with_style(LayoutStyle::row().align(Align::Center).gap(6.0).shrink(0.0));
-        for (i, d) in repo_idx.domains.iter().take(4).enumerate() {
-            let color = palette[i % palette.len()];
-            let count_str = d.file_count.to_string();
-            row = row.child(domain_pill(&d.label, &count_str, color, tokens));
-        }
-        Some(row)
-    } else {
-        None
-    };
-
-    let summary = task
-        .map(|t| t.latest_summary.as_str())
-        .filter(|s| !s.is_empty())
-        .unwrap_or(card.summary.as_str());
-
-    let review_pill = |tid: &str,
-                       text: &str,
-                       icon: IconKind,
-                       icon_size: f32,
-                       trailing_arrow: bool,
-                       extra: Option<(&str, &str)>,
-                       action: UiAction| {
-        let hovered = ctx.is_hovered(tid);
-        let mut row = Element::row(Role::Button)
-            .with_test_id(tid)
-            .with_label(text)
-            .with_action(action)
-            .with_focusable(true)
-            .with_cursor(CursorKind::Pointer)
-            .with_style(
-                LayoutStyle::row()
-                    .h(28.0)
-                    .padding(Edges::xy(10.0, 0.0))
-                    .gap(6.0)
-                    .align(Align::Center)
-                    .justify(Justify::Center)
-                    .shrink(0.0),
-            )
-            .with_background(if hovered {
-                tokens.bg_surface_hover
-            } else {
-                Color::rgba(1.0, 1.0, 1.0, 0.025)
-            })
-            .with_border(Border::new(1.0, tokens.border_subtle))
-            .with_radius(6.0)
-            .child(Element::icon(icon, tokens.text_secondary, icon_size))
-            .child(label(text, 11.5, FontWeight::Medium, tokens.text_primary));
-        if let Some((add, del)) = extra {
-            row = row
-                .child(Element::text(
-                    add,
-                    TextStyle {
-                        font: FontKind::Mono,
-                        size: 10.5,
-                        weight: FontWeight::Medium,
-                        line_height: 1.2,
-                        color: tokens.success,
-                        align: TextAlign::Left,
-                        wrap: false,
-                    },
-                ))
-                .child(Element::text(
-                    del,
-                    TextStyle {
-                        font: FontKind::Mono,
-                        size: 10.5,
-                        weight: FontWeight::Medium,
-                        line_height: 1.2,
-                        color: tokens.danger,
-                        align: TextAlign::Left,
-                        wrap: false,
-                    },
-                ));
-        }
-        if trailing_arrow {
-            row = row.child(Element::icon(IconKind::ArrowUpRight, tokens.text_muted, 11.0));
-        }
-        row
-    };
-
-    let diff_extra = diff_stats
-        .as_ref()
-        .map(|(a, d)| (a.as_str(), d.as_str()));
-
-    let action_pills = Element::row(Role::Region)
-        .with_style(LayoutStyle::row().w_full().align(Align::Center).gap(8.0).shrink(0.0))
-        .child(review_pill(
-            "review-run-to-test",
-            "Run to test",
-            IconKind::Play,
-            11.0,
-            false,
-            None,
-            UiAction::RunToTest(card.task_id.clone()),
-        ))
-        .child(review_pill(
-            "review-open-diff",
-            "Diff",
-            IconKind::GitCompare,
-            12.0,
-            true,
-            diff_extra,
-            UiAction::OpenInspector {
-                task_id: card.task_id.clone(),
-                tab: InspectorTab::Diff,
-            },
-        ))
-        .child(review_pill(
-            "review-open-impact",
-            "Impact",
-            IconKind::Share,
-            12.0,
-            true,
-            None,
-            UiAction::OpenInspector {
-                task_id: card.task_id.clone(),
-                tab: InspectorTab::Impact,
-            },
-        ))
-        .child(review_pill(
-            "review-open-guide",
-            "Review guide",
-            IconKind::ListChecks,
-            12.0,
-            true,
-            None,
-            UiAction::OpenInspector {
-                task_id: card.task_id.clone(),
-                tab: InspectorTab::ReviewGuide,
-            },
-        ));
-
-    let mut body = Element::column(Role::Region)
-        .with_style(
-            LayoutStyle::column()
-                .w_full()
-                .padding(Edges::xy(22.0, 20.0))
-                .gap(16.0)
-                .shrink(1.0)
-                .min_h(0.0)
-                .clip(),
-        )
-        .child(
-            Element::text(
-                card.title.clone(),
-                TextStyle {
-                    font: FontKind::Sans,
-                    size: 17.0,
-                    weight: FontWeight::SemiBold,
-                    line_height: 1.3,
-                    color: tokens.text_strong,
-                    align: TextAlign::Left,
-                    wrap: true,
-                },
-            )
-            .with_role(Role::Heading),
-        );
-
-    if let Some(pills) = domain_pills {
-        body = body.child(pills);
-    }
-
-    if !summary.is_empty() {
-        let mut summary_col = Element::column(Role::Region)
-            .with_style(LayoutStyle::column().w_full().gap(6.0).shrink(0.0));
-        for raw_line in summary.lines() {
-            let trimmed = raw_line.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            if let Some(bullet_text) = trimmed.strip_prefix("- ") {
-                let bullet_dot = Element::container(Role::Region)
-                    .with_style(
-                        LayoutStyle::default()
-                            .w(4.0)
-                            .h(4.0)
-                            .margin(Edges::new(7.5, 0.0, 0.0, 0.0))
-                            .shrink(0.0),
-                    )
-                    .with_background(tokens.text_muted)
-                    .with_radius(2.0);
-                summary_col = summary_col.child(
-                    Element::row(Role::Region)
-                        .with_style(LayoutStyle::row().w_full().align(Align::Start).gap(8.0))
-                        .child(bullet_dot)
-                        .child(paragraph(
-                            clean_inline_markdown(bullet_text),
-                            13.5,
-                            tokens.text_primary,
-                            1.5,
-                        )),
-                );
-            } else {
-                summary_col = summary_col.child(paragraph(
-                    clean_inline_markdown(trimmed),
-                    13.5,
-                    tokens.text_primary,
-                    1.5,
-                ));
-            }
-        }
-        body = body.child(summary_col);
-    }
-
-    body = body.child(action_pills);
-
-    let review_note_has_text = !ctx.state.card_note_text.trim().is_empty();
-    let review_note_focused = ctx.state.active_input == TextInputTarget::CardNote
-        || ctx.is_focused("review-note-input");
-    let review_note_input = build_inline_textbox(
-        "review-note-input",
-        &ctx.state.card_note_text,
-        "Anything to add? Ask for tweaks, paste an image, or quote text above...",
-        review_note_focused,
-        11.5,
-        UiAction::FocusInput(TextInputTarget::CardNote),
-        tokens,
-    );
-
-    let project_label = ctx
-        .state
-        .project_name_for(task.and_then(|t| t.project_id.as_deref()))
-        .filter(|s| !s.is_empty())
-        .or_else(|| {
-            if is_demo {
-                Some("Pixel Fruit Shop".to_string())
-            } else {
-                None
-            }
-        });
-
-    let mut meta_row = Element::row(Role::Region)
-        .with_style(LayoutStyle::row().w_full().align(Align::Center).gap(6.0))
-        .child(label("Ready to ship", 11.0, FontWeight::Medium, tokens.warning));
-    if let Some(proj) = project_label {
-        meta_row = meta_row
-            .child(label("·", 11.0, FontWeight::Regular, tokens.text_muted))
-            .child(label(proj, 11.0, FontWeight::Regular, tokens.text_muted));
-    }
-    if let Some((add, del)) = &diff_stats {
-        meta_row = meta_row
-            .child(label("·", 11.0, FontWeight::Regular, tokens.text_muted))
-            .child(label(add, 11.0, FontWeight::Medium, tokens.success))
-            .child(label(del, 11.0, FontWeight::Medium, tokens.danger));
-    }
-    meta_row = meta_row
-        .child(label("·", 11.0, FontWeight::Regular, tokens.text_muted))
-        .child(label(file_count, 11.0, FontWeight::Regular, tokens.text_muted));
-
-    let followup_dock = Element::column(Role::Region)
-        .with_style(
-            LayoutStyle::column()
-                .w_full()
-                .padding(Edges::xy(22.0, 10.0))
-                .gap(8.0)
-                .shrink(0.0),
-        )
-        .child(
-            Element::row(Role::Region)
-                .with_style(LayoutStyle::row().w_full().align(Align::Center).gap(8.0))
-                .child(Element::icon(IconKind::Paperclip, tokens.text_muted, 13.0))
-                .child(review_note_input)
-                .child(send_button(
-                    "review-note-send",
-                    review_note_has_text,
-                    false,
-                    24.0,
-                    UiAction::SubmitActiveInput,
-                    ctx.is_hovered("review-note-send"),
-                    tokens,
-                )),
-        )
-        .child(meta_row);
-
-    let merge_id = format!("task-merge-{}", card.task_id);
-    let footer = Element::row(Role::Region)
-        .with_style(
-            LayoutStyle::row()
-                .w_full()
-                .padding(Edges::xy(22.0, 11.0))
-                .align(Align::Center)
-                .gap(8.0)
-                .shrink(0.0),
-        )
-        .child(button_with_kbd(
-            "deck-dismiss",
-            "Close",
-            ButtonVariant::Ghost,
-            None,
-            None,
-            Some("⌘2"),
-            UiAction::DismissDeckCard(card.id.clone()),
-            ctx.is_hovered("deck-dismiss"),
-            ctx.is_focused("deck-dismiss"),
-            tokens,
-        ))
-        .child(button_with_kbd(
-            "review-activity",
-            "Activity",
-            ButtonVariant::Ghost,
-            Some(IconKind::Activity),
-            None,
-            None,
-            UiAction::OpenInspector {
-                task_id: card.task_id.clone(),
-                tab: InspectorTab::Activity,
-            },
-            ctx.is_hovered("review-activity"),
-            ctx.is_focused("review-activity"),
-            tokens,
-        ))
-        .child(spacer())
-        .child(button_with_kbd(
-            &merge_id,
-            "Merge to main",
-            ButtonVariant::Primary,
-            Some(IconKind::GitBranch),
-            None,
-            Some("⌘1"),
-            UiAction::MergeTask(card.task_id.clone()),
-            ctx.is_hovered(&merge_id),
-            ctx.is_focused(&merge_id),
-            tokens,
-        ));
-
-    let mut out = base
-        .child(build_card_head(ctx, card, active_idx, total))
-        .child(divider(tokens));
-    if let Some(strip) = relations_strip {
-        out = out.child(strip).child(divider(tokens));
-    }
-    out.child(body)
-        .child(divider(tokens))
-        .child(followup_dock)
-        .child(divider(tokens))
-        .child(footer)
-}
-
 fn build_audit_card(
     ctx: &RenderCtx<'_>,
     base: Element,
@@ -4067,24 +3572,6 @@ fn build_blocked_card(
         .child(footer)
 }
 
-fn domain_pill(name: &str, count: &str, dot_color: Color, tokens: &ResolvedTokens) -> Element {
-    Element::row(Role::Badge)
-        .with_label(format!("{name} {count}"))
-        .with_style(
-            LayoutStyle::row()
-                .padding(Edges::xy(8.0, 3.0))
-                .gap(5.0)
-                .align(Align::Center)
-                .shrink(0.0),
-        )
-        .with_background(tokens.bg_surface)
-        .with_border(Border::new(1.0, tokens.border_subtle))
-        .with_radius(999.0)
-        .child(dot_el(dot_color, 6.0))
-        .child(label(name, 11.0, FontWeight::Medium, tokens.text_primary))
-        .child(label(count, 10.5, FontWeight::Regular, tokens.text_muted))
-}
-
 fn build_empty_deck_card(ctx: &RenderCtx<'_>, shadow: Shadow) -> Element {
     let tokens = ctx.tokens;
     Element::column(Role::Region)
@@ -4176,7 +3663,8 @@ fn build_bottom_left_controls(ctx: &RenderCtx<'_>) -> Element {
                 .gap(6.0),
         )
         .child(settings_btn)
-        .child(models_btn);
+        .child(models_btn)
+        .children(crate::features::shell::update_pills(ctx));
 
     if let Some(dev_update) =
         derive_dev_backend_update_display(Some(&ctx.state.dev_backend_status))

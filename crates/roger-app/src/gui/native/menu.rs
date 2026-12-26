@@ -1,7 +1,11 @@
-use roger_core::{HitRegion, NativeAction, SetupStep, ShellAction, ShellCommand, UiAction};
+use roger_core::{
+    HitRegion, KeyCode, NativeAction, SetupStep, ShellAction, ShellCommand, UiAction,
+};
 use roger_kit::editor::EditCommand;
 use roger_kit::EditState;
-use roger_shell::menu::{ContextTarget, MenuCommand};
+use roger_shell::menu::{
+    application_menu, AppMenuOptions, ContextTarget, MenuCommand, MenuItem,
+};
 
 /// The commands the app carries out. The editing commands follow the focused text field, see
 /// [`can_edit`]. In web pages and dialogs macOS performs them.
@@ -42,6 +46,35 @@ pub fn ui_actions(command: MenuCommand) -> Option<Vec<UiAction>> {
         MenuCommand::ToggleThreads => vec![ShellAction::Run(ShellCommand::ToggleThreads).into()],
         MenuCommand::Reload => vec![UiAction::ReloadTokens, UiAction::ReloadViews],
         _ => return None,
+    })
+}
+
+// why: a menu's key equivalent fires before the window sees the key, so while a shortcut is being
+// recorded the menu has to hand the key on instead of acting on it.
+pub fn recorded_key(command: MenuCommand) -> Option<UiAction> {
+    if command == MenuCommand::Quit {
+        return None;
+    }
+    let options = AppMenuOptions {
+        can_update: true,
+        is_dev: true,
+    };
+    let accelerator = application_menu(options, |_| true)
+        .ok()?
+        .into_iter()
+        .flat_map(|menu| menu.items)
+        .find_map(|item| match item {
+            MenuItem::Command {
+                command: found,
+                accelerator,
+                ..
+            } if found == command => accelerator,
+            _ => None,
+        })?;
+    Some(UiAction::KeyCaptured {
+        id: String::new(),
+        key: KeyCode::Char(accelerator.key.character),
+        modifiers: accelerator.modifiers,
     })
 }
 
@@ -95,7 +128,8 @@ pub fn context_target(hit: Option<&HitRegion>, editor: Option<EditState>) -> Con
 #[cfg(test)]
 mod tests {
     use super::*;
-    use roger_core::{CursorKind, NodeId, Rect, TextInputTarget};
+    use roger_core::{CursorKind, NodeId, RecordTarget, Rect, SettingsAction, TextInputTarget};
+    use roger_state::AppState;
     use roger_shell::menu::context_menu;
 
     fn region(action: UiAction) -> HitRegion {
@@ -153,6 +187,28 @@ mod tests {
         let field = region(UiAction::FocusComposer);
         let target = context_target(Some(&field), Some(typed));
         assert!(target.can_undo && target.can_select_all && !target.has_selection);
+    }
+
+    #[test]
+    fn menu_keys_are_recorded_instead_of_run_while_recording() {
+        let mut state = AppState::demo();
+        state.apply_action(ShellAction::Run(ShellCommand::Settings).into());
+        for command in [
+            MenuCommand::NewRequest,
+            MenuCommand::Search,
+            MenuCommand::Settings,
+            MenuCommand::ToggleThreads,
+            MenuCommand::StopReply,
+        ] {
+            state.apply_action(SettingsAction::Record(RecordTarget::NewShortcut).into());
+            let key = recorded_key(command).expect("the menu item has a key");
+            state.apply_action(key);
+            let draft = &state.features.settings.draft;
+            assert!(draft.record_error.is_some(), "{command:?} was not recorded");
+            assert!(state.settings_open && state.features.shell.search.is_none());
+        }
+        assert!(recorded_key(MenuCommand::Quit).is_none());
+        assert!(recorded_key(MenuCommand::Setup).is_none());
     }
 
     #[test]

@@ -407,6 +407,10 @@ impl RogerAppHandler {
         if let Some(effect) = self.state.apply_action(action) {
             self.perform(effect);
         }
+        if let Some(message) = self.state.take_quick_submission() {
+            self.native_requests
+                .push(NativeRequest::SubmitQuickEntry(message));
+        }
         self.run_waiting_effects();
         self.sync_window_theme();
         self.layout_dirty = true;
@@ -531,10 +535,7 @@ impl RogerAppHandler {
         let code = format!("{code:?}");
         let modifiers = self.input.modifiers();
         let focused = self.input.ui.focus.focused_test_id.as_deref();
-        let context = KeyContext {
-            editing: focused.is_some_and(|id| self.last_frame.interaction.editor(id).is_some()),
-            in_launcher: focused == Some("launcher-input"),
-        };
+        let context = KeyContext::new(&self.last_frame, focused);
         let press = KeyPress {
             code: &code,
             key: press.logical_key.to_text().unwrap_or_default(),

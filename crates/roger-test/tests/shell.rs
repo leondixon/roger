@@ -1,8 +1,10 @@
 use roger_core::{
-    FrameOutput, ResolvedTokens, ShellAction, Size, TextMeasurer, ThemeMode, UiAction, ViewMode,
+    ComposerAction, FrameOutput, ResolvedTokens, ShellAction, Size, TextMeasurer, ThemeMode,
+    UiAction, ViewMode,
 };
 use roger_kit::Interaction;
 use roger_protocol::Attachment;
+use roger_state::features::shell::KeyContext;
 use roger_state::AppState;
 use roger_test::{FnViewRenderer, TestHarness};
 use roger_tokens::TokenStore;
@@ -296,4 +298,15 @@ fn the_palette_is_driven_from_the_keyboard() {
         ]"#,
     );
     assert_eq!(harness.state().inspector_task_id.as_deref(), Some("a"));
+}
+
+#[test]
+fn the_attach_key_asks_for_the_focused_composers_draft() {
+    let frame = harness(AppState::demo()).render_frame().unwrap();
+    let context = KeyContext::new(&frame, Some("launcher-input"));
+    let pick = ComposerAction::PickFiles {
+        draft: "launcher".into(),
+    };
+    assert_eq!(context.attach, Some(pick.into()));
+    assert_eq!(KeyContext::new(&frame, Some("search-input")).attach, None);
 }

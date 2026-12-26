@@ -66,6 +66,11 @@ pub enum ShellAction {
     OpenProjectEditor(Option<String>),
     CloseProjectEditor,
     Project(ProjectFormAction),
+    QuickPicker,
+    QuickRepository(Option<String>),
+    DecideTrust { root: String, trusted: bool },
+    RunAppUpdate,
+    UpdateAgents,
     OpenLightbox {
         images: Vec<Attachment>,
         index: usize,
