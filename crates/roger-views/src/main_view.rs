@@ -15,8 +15,10 @@ use roger_protocol::{
     ArtifactCommand, OrchDecision, OrchTask,
 };
 use crate::features::cards::{
-    build_approval_card, build_permission_card, build_review_card, plan_reply_pane,
-    plan_reply_strip, unmerged_bar,
+    build_approval_card, build_blocked_card, build_card_strip, build_decision_artifact_stage,
+    build_permission_card, build_plan_artifact_stage, build_reply_card, build_results_card,
+    build_review_card, card_names, note_dock, plan_reply_pane, plan_reply_strip, unblocked_strip,
+    unmerged_bar, CardNames,
 };
 use roger_state::logic::threads::assignments::{assigned_issue_key, thread_ticket_id};
 use roger_state::logic::plan::plan_card::{plan_questions, PLAN_OTHER_OPTION_ID};
@@ -55,7 +57,7 @@ pub fn build_main_view(ctx: &RenderCtx<'_>) -> Element {
         .children(crate::features::shell::connection_banners(ctx))
         .child(build_workspace_frame(ctx));
 
-    if ctx.state.inspector_task_id.is_some() {
+    if ctx.state.inspector_open() {
         root = root.child(crate::features::inspector::build(ctx));
     }
 
@@ -291,8 +293,10 @@ fn build_workspace_frame(ctx: &RenderCtx<'_>) -> Element {
                     &bot_meta,
                     &planet_counts,
                 ))
-                .child(build_orbit_toolbar(ctx))
-                .child(build_orbit_card_strip(ctx));
+                .child(build_orbit_toolbar(ctx));
+            if let Some(strip) = build_orbit_card_strip(ctx) {
+                frame = frame.child(strip);
+            }
         }
         CanvasMode::Cards => {
             if matches!(
@@ -654,115 +658,28 @@ fn build_orbit_toolbar(ctx: &RenderCtx<'_>) -> Element {
     bar.child(right_group)
 }
 
-fn build_orbit_card_strip(ctx: &RenderCtx<'_>) -> Element {
-    let tokens = ctx.tokens;
-    let is_quiet_light = is_quiet_light_orbit(ctx);
+fn build_orbit_card_strip(ctx: &RenderCtx<'_>) -> Option<Element> {
     let cards = ctx.state.deck_cards();
-    let hovered = ctx.is_hovered("orbit-card-strip");
+    if cards.is_empty() {
+        return None;
+    }
     let strip_right = if is_dock_expanded(ctx) { 292.0 } else { 16.0 };
-
-    let card_strip = if is_quiet_light {
-        let count_text = if cards.is_empty() {
-            "All caught up".to_string()
-        } else {
-            format!("{} need you", cards.len())
-        };
-        Element::row(Role::Button)
-            .with_test_id("orbit-card-strip")
-            .with_label(count_text.clone())
+    let strip = build_card_strip(ctx, &cards, is_quiet_light_orbit(ctx));
+    Some(
+        Element::row(Role::Region)
             .with_style(
                 LayoutStyle::row()
-                    .h(34.0)
-                    .px(16.0)
-                    .gap(7.0)
+                    .pos_absolute(AbsoluteInset::new(
+                        Some(56.0),
+                        Some(strip_right),
+                        None,
+                        Some(16.0),
+                    ))
                     .align(Align::Center)
-                    .shrink(0.0),
+                    .justify(Justify::Center),
             )
-            .with_background(if hovered {
-                Color::from_rgba8(0xf8, 0xf9, 0xfc, 0xff)
-            } else {
-                Color::WHITE
-            })
-            .with_border(Border::new(1.0, Color::rgba(0.0, 0.0, 0.0, 0.07)))
-            .with_radius(999.0)
-            .with_shadow(Shadow {
-                offset_x: 0.0,
-                offset_y: 6.0,
-                blur: 18.0,
-                spread: 0.0,
-                color: Color::rgba(0.0, 0.0, 0.0, 0.09),
-            })
-            .with_action(UiAction::SetCanvasMode(CanvasMode::Cards))
-            .with_focusable(true)
-            .with_cursor(CursorKind::Pointer)
-            .child(dot_el(tokens.warning, 6.5))
-            .child(label(
-                count_text,
-                12.0,
-                FontWeight::SemiBold,
-                tokens.text_strong,
-            ))
-    } else {
-        let mut strip = Element::row(Role::Button)
-            .with_test_id("orbit-card-strip")
-            .with_label("Return to cards")
-            .with_style(
-                LayoutStyle::row()
-                    .h(38.0)
-                    .px(18.0)
-                    .gap(18.0)
-                    .align(Align::Center)
-                    .shrink(0.0),
-            )
-            .with_background(if hovered {
-                tokens.bg_surface_hover
-            } else {
-                tokens.bg_surface
-            })
-            .with_border(Border::new(1.0, tokens.border_subtle))
-            .with_radius(999.0)
-            .with_action(UiAction::SetCanvasMode(CanvasMode::Cards))
-            .with_focusable(true)
-            .with_cursor(CursorKind::Pointer);
-
-        if cards.is_empty() {
-            strip = strip.child(label(
-                "All caught up",
-                12.0,
-                FontWeight::Medium,
-                tokens.text_secondary,
-            ));
-        } else {
-            for card in &cards {
-                let ticket = short_ticket_label(ctx.state, card);
-                let item = Element::row(Role::Region)
-                    .with_style(LayoutStyle::row().align(Align::Center).gap(6.0).shrink(0.0))
-                    .child(dot_el(card_dot_color(card.kind, tokens), 6.0))
-                    .child(label(
-                        ticket,
-                        12.0,
-                        FontWeight::Medium,
-                        tokens.text_primary,
-                    ));
-                strip = strip.child(item);
-            }
-        }
-        strip
-    };
-
-    Element::row(Role::Region)
-        .with_style(
-            LayoutStyle::row()
-                .pos_absolute(AbsoluteInset::new(
-                    Some(56.0),
-                    Some(strip_right),
-                    None,
-                    Some(16.0),
-                ))
-                .align(Align::Center)
-                .justify(Justify::Center),
-        )
-        .child(card_strip)
+            .child(strip),
+    )
 }
 
 struct OrbitBotMeta {
@@ -809,7 +726,8 @@ fn build_orbit_scene_data(
             DeckCardKind::Decision => Some(OrbitSign::Decision),
             DeckCardKind::Permission | DeckCardKind::Approval => Some(OrbitSign::Permission),
             DeckCardKind::Review | DeckCardKind::Audit => Some(OrbitSign::Review),
-            DeckCardKind::Blocked => None,
+            DeckCardKind::Blocked | DeckCardKind::Reply => None,
+            DeckCardKind::Results => Some(OrbitSign::Review),
         });
         let pose = if task.status.is_active() {
             OrbitPose::Orbit
@@ -893,7 +811,7 @@ fn build_orbit_interactive_layer(
         || ctx.state.theme == ThemeMode::Light;
     let any_overlay_open = ctx.state.settings_open
         || ctx.state.setup_open
-        || ctx.state.inspector_task_id.is_some()
+        || ctx.state.inspector_open()
         || ctx.state.repos_popover_open
         || ctx.state.repo_popover_open
         || ctx.state.action_in_repo_menu_open
@@ -1238,20 +1156,11 @@ fn build_deck_nav(ctx: &RenderCtx<'_>, cards: &[DeckCard], active_idx: usize) ->
 
     for (idx, card) in cards.iter().enumerate() {
         let test_id = format!("deck-tab-{idx}");
-        let ticket = short_ticket_label(ctx.state, card);
-        let kind = card.kind.label();
-        let (name, tooltip) = if ctx.state.task_by_id(&card.task_id).is_some() {
-            (
-                format!("Open {ticket} — {kind}"),
-                format!("{}\n{ticket} — {kind}", card.title),
-            )
-        } else {
-            (format!("Open {kind}: {}", card.title), card.title.clone())
-        };
+        let CardNames { tab, name, tooltip } = card_names(ctx.state, card);
         pills = pills.child(
             build_deck_tab_pill(
                 &test_id,
-                ticket,
+                tab,
                 card_dot_color(card.kind, tokens),
                 idx == active_idx,
                 UiAction::SelectDeckIndex(idx),
@@ -1394,7 +1303,9 @@ fn build_deck_card(
         .with_radius(12.0)
         .with_shadow(shadow);
 
-    match card.kind {
+    let mut shown = match card.kind {
+        DeckCardKind::Results => build_results_card(ctx, base, card, active_idx, total),
+        DeckCardKind::Reply => build_reply_card(ctx, base, card, active_idx, total),
         DeckCardKind::Plan => build_plan_card(ctx, base, card, active_idx, total),
         DeckCardKind::Decision => build_decision_card(ctx, base, card, active_idx, total),
         DeckCardKind::Permission => build_permission_card(ctx, base, card, active_idx, total),
@@ -1402,7 +1313,11 @@ fn build_deck_card(
         DeckCardKind::Review => build_review_card(ctx, base, card, active_idx, total),
         DeckCardKind::Audit => build_audit_card(ctx, base, card, active_idx, total),
         DeckCardKind::Blocked => build_blocked_card(ctx, base, card, active_idx, total),
+    };
+    if let Some(strip) = unblocked_strip(ctx, card) {
+        shown.children.insert(1, strip);
     }
+    shown
 }
 
 fn source_thread_chips(ctx: &RenderCtx<'_>, task: Option<&OrchTask>, prefix: &str) -> Vec<Element> {
@@ -1708,52 +1623,13 @@ fn build_plan_card(
         PlanStage::Approve => build_plan_step_approve(ctx, card, decision),
     };
 
-    let note_src = if !ctx.state.card_note_text.is_empty() {
-        ctx.state.card_note_text.as_str()
-    } else {
-        ctx.state.plan_note.as_str()
-    };
-    let note_has_text = !note_src.trim().is_empty();
-    let note_focused = ctx.state.active_input == TextInputTarget::CardNote
-        || ctx.is_focused("plan-note-input")
-        || ctx.is_focused("plan-note-dock");
     let note_placeholder = match stage {
         PlanStage::Question { .. } => "Add a note or nuance for this decision... (optional)",
         PlanStage::Approve => "Add build guidance, or send changes to revise the plan...",
         PlanStage::Document => "Add a note or nuance for this plan... (optional)",
     };
-    let note_input = build_inline_textbox(
-        "plan-note-input",
-        note_src,
-        note_placeholder,
-        note_focused,
-        12.0,
-        UiAction::FocusInput(TextInputTarget::CardNote),
-        tokens,
-    );
-    let note_dock = Element::row(Role::Region)
-        .with_test_id("plan-note-dock")
-        .with_label("Plan note")
-        .with_action(UiAction::FocusInput(TextInputTarget::CardNote))
-        .with_style(
-            LayoutStyle::row()
-                .w_full()
-                .padding(Edges::xy(22.0, 10.0))
-                .align(Align::Center)
-                .gap(8.0)
-                .shrink(0.0),
-        )
-        .child(note_input)
-        .child(Element::icon(IconKind::Paperclip, tokens.text_muted, 13.0))
-        .child(send_button(
-            "plan-note-send",
-            note_has_text,
-            false,
-            26.0,
-            UiAction::SubmitActiveInput,
-            ctx.is_hovered("plan-note-send"),
-            tokens,
-        ));
+    let note_id = card.decision_id.as_deref().unwrap_or(&card.id);
+    let note_dock = note_dock(ctx, "plan-note", note_id, note_placeholder);
 
     let artifact_count = ctx.state.artifacts_for_task(&card.task_id).len();
     let next_label = if plan_step + 1 == approve_step {
@@ -1858,11 +1734,15 @@ fn build_plan_card(
         base = pane;
     }
 
+    let artifacts = decision.and_then(|decision| {
+        build_plan_artifact_stage(ctx, decision, &card.task_id, plan_step == 0)
+    });
     let base = base
         .child(divider(tokens))
         .child(stepper)
         .child(divider(tokens))
         .child(body)
+        .children(artifacts)
         .child(divider(tokens))
         .child(note_dock)
         .child(divider(tokens));
@@ -2731,41 +2611,13 @@ fn build_decision_card(
 
     let later_questions =
         decision.is_some_and(|d| ctx.state.plan_step + 1 < d.questions.len());
-    let dec_note_has_text = !ctx.state.card_note_text.trim().is_empty();
-    let dec_note_focused = ctx.state.active_input == TextInputTarget::CardNote
-        || ctx.is_focused("decision-note-input");
-    let dec_note_input = build_inline_textbox(
-        "decision-note-input",
-        &ctx.state.card_note_text,
+    let note_id = card.decision_id.as_deref().unwrap_or(&card.id);
+    let dec_note_dock = note_dock(
+        ctx,
+        "decision-note",
+        note_id,
         "Anything to add? (optional nuance, pasted image, or quote)",
-        dec_note_focused,
-        12.0,
-        UiAction::FocusInput(TextInputTarget::CardNote),
-        tokens,
     );
-    let dec_note_dock = Element::row(Role::Region)
-        .with_test_id("decision-note-dock")
-        .with_label("Decision note")
-        .with_action(UiAction::FocusInput(TextInputTarget::CardNote))
-        .with_style(
-            LayoutStyle::row()
-                .w_full()
-                .padding(Edges::xy(22.0, 10.0))
-                .align(Align::Center)
-                .gap(8.0)
-                .shrink(0.0),
-        )
-        .child(Element::icon(IconKind::Paperclip, tokens.text_muted, 13.0))
-        .child(dec_note_input)
-        .child(send_button(
-            "decision-note-send",
-            dec_note_has_text,
-            false,
-            26.0,
-            UiAction::SubmitActiveInput,
-            ctx.is_hovered("decision-note-send"),
-            tokens,
-        ));
 
     let footer = Element::row(Role::Region)
         .with_style(
@@ -2809,6 +2661,7 @@ fn build_decision_card(
     base.child(build_card_head(ctx, card, active_idx, total))
         .child(divider(tokens))
         .child(top_body)
+        .children(decision.and_then(|decision| build_decision_artifact_stage(ctx, decision)))
         .child(radio_list)
         .child(dec_note_dock)
         .child(divider(tokens))
@@ -3390,188 +3243,6 @@ fn build_audit_card(
     card_el
 }
 
-fn build_blocked_card(
-    ctx: &RenderCtx<'_>,
-    base: Element,
-    card: &DeckCard,
-    active_idx: usize,
-    total: usize,
-) -> Element {
-    let tokens = ctx.tokens;
-    let task = ctx.state.task_by_id(&card.task_id);
-    let ticket = short_ticket_label(ctx.state, card);
-    let blocker_title = task
-        .and_then(|t| t.blocked_by.first())
-        .map(|b| b.title.as_str())
-        .unwrap_or("Another thread");
-    let block_note = task
-        .and_then(|t| t.block_note.as_deref())
-        .unwrap_or_default();
-
-    let head = Element::row(Role::Region)
-        .with_style(
-            LayoutStyle::row()
-                .w_full()
-                .padding(Edges::xy(22.0, 11.0))
-                .align(Align::Center)
-                .justify(Justify::SpaceBetween)
-                .gap(12.0)
-                .shrink(0.0),
-        )
-        .child(
-            Element::row(Role::Region)
-                .with_style(LayoutStyle::row().align(Align::Center).gap(8.0))
-                .child(
-                    hstack(5.0)
-                        .child(dot_el(tokens.text_muted, 6.0))
-                        .child(label("Blocked", 11.0, FontWeight::SemiBold, tokens.text_muted)),
-                )
-                .child(label(ticket, 11.0, FontWeight::Medium, tokens.text_muted)),
-        )
-        .child(
-            Element::row(Role::Region)
-                .with_style(LayoutStyle::row().align(Align::Center).gap(10.0))
-                .child(autonomy_toggle(
-                    "card-autonomy-toggle",
-                    ctx.state.is_autonomous(&card.task_id),
-                    UiAction::ToggleCardAutonomy(card.task_id.clone()),
-                    ctx.is_hovered("card-autonomy-toggle"),
-                    tokens,
-                ))
-                .child(Element::text(
-                    format!("{} / {}", active_idx + 1, total),
-                    TextStyle {
-                        font: FontKind::Mono,
-                        size: 11.0,
-                        weight: FontWeight::Regular,
-                        line_height: 1.3,
-                        color: tokens.text_muted,
-                        align: TextAlign::Right,
-                        wrap: false,
-                    },
-                )),
-        );
-
-    let blocker_pill = Element::row(Role::Region)
-        .with_style(
-            LayoutStyle::row()
-                .padding(Edges::xy(8.0, 4.0))
-                .gap(6.0)
-                .align(Align::Center)
-                .shrink(0.0),
-        )
-        .with_background(Color::rgba(1.0, 1.0, 1.0, 0.03))
-        .with_border(Border::new(1.0, tokens.border_subtle))
-        .with_radius(6.0)
-        .child(dot_el(tokens.warning, 6.0))
-        .child(label(blocker_title, 11.5, FontWeight::SemiBold, tokens.text_strong))
-        .child(label("Needs decision", 11.0, FontWeight::Medium, tokens.warning));
-
-    let body = Element::column(Role::Region)
-        .with_style(
-            LayoutStyle::column()
-                .w_full()
-                .padding(Edges::xy(22.0, 20.0))
-                .gap(16.0)
-                .shrink(0.0),
-        )
-        .child(
-            Element::text(
-                card.title.clone(),
-                TextStyle {
-                    font: FontKind::Sans,
-                    size: 17.0,
-                    weight: FontWeight::SemiBold,
-                    line_height: 1.3,
-                    color: tokens.text_strong,
-                    align: TextAlign::Left,
-                    wrap: true,
-                },
-            )
-            .with_role(Role::Heading),
-        )
-        .child(
-            Element::column(Role::Region)
-                .with_style(LayoutStyle::column().gap(4.0))
-                .child(label("What this thread will do", 11.0, FontWeight::Medium, tokens.text_muted))
-                .child(paragraph(
-                    clean_inline_markdown(&card.summary),
-                    13.5,
-                    tokens.text_primary,
-                    1.45,
-                )),
-        )
-        .child(
-            Element::column(Role::Region)
-                .with_style(LayoutStyle::column().gap(6.0))
-                .child(label("Waiting for", 11.0, FontWeight::Medium, tokens.text_muted))
-                .child(label(
-                    "It stays on hold until every thread here is dealt with.",
-                    11.5,
-                    FontWeight::Regular,
-                    tokens.text_muted,
-                ))
-                .child(
-                    Element::row(Role::Region)
-                        .with_style(LayoutStyle::row().align(Align::Center).gap(8.0))
-                        .child(blocker_pill)
-                        .child(label(
-                            "Must be merged, closed, cancelled or discarded.",
-                            11.0,
-                            FontWeight::Regular,
-                            tokens.text_muted,
-                        )),
-                ),
-        )
-        .child(
-            Element::column(Role::Region)
-                .with_style(LayoutStyle::column().gap(4.0))
-                .child(label("Note about waiting", 11.0, FontWeight::Medium, tokens.text_muted))
-                .child(paragraph(block_note, 13.5, tokens.text_primary, 1.45)),
-        );
-
-    let footer = Element::row(Role::Region)
-        .with_style(
-            LayoutStyle::row()
-                .w_full()
-                .padding(Edges::xy(22.0, 11.0))
-                .align(Align::Center)
-                .gap(8.0)
-                .shrink(0.0),
-        )
-        .child(spacer())
-        .child(button_with_kbd(
-            "blocked-start-anyway",
-            "Start anyway",
-            ButtonVariant::Secondary,
-            Some(IconKind::ChevronRight),
-            None,
-            None,
-            UiAction::StartBlockedThread(card.task_id.clone()),
-            ctx.is_hovered("blocked-start-anyway"),
-            ctx.is_focused("blocked-start-anyway"),
-            tokens,
-        ))
-        .child(button_with_kbd(
-            "deck-dismiss",
-            "Dismiss",
-            ButtonVariant::Ghost,
-            Some(IconKind::X),
-            None,
-            Some("⌘2"),
-            UiAction::DismissDeckCard(card.id.clone()),
-            ctx.is_hovered("deck-dismiss"),
-            ctx.is_focused("deck-dismiss"),
-            tokens,
-        ));
-
-    base.child(head)
-        .child(divider(tokens))
-        .child(body)
-        .child(divider(tokens))
-        .child(footer)
-}
-
 fn build_empty_deck_card(ctx: &RenderCtx<'_>, shadow: Shadow) -> Element {
     let tokens = ctx.tokens;
     Element::column(Role::Region)
@@ -3900,7 +3571,7 @@ fn dot_el(color: Color, size: f32) -> Element {
         .with_radius(size * 0.5)
 }
 
-fn card_dot_color(kind: DeckCardKind, tokens: &ResolvedTokens) -> Color {
+pub(crate) fn card_dot_color(kind: DeckCardKind, tokens: &ResolvedTokens) -> Color {
     match kind {
         DeckCardKind::Plan => tokens.success,
         DeckCardKind::Decision => tokens.warning,
@@ -3908,10 +3579,12 @@ fn card_dot_color(kind: DeckCardKind, tokens: &ResolvedTokens) -> Color {
         DeckCardKind::Review => tokens.accent_text,
         DeckCardKind::Audit => tokens.accent_text,
         DeckCardKind::Blocked => tokens.text_muted,
+        DeckCardKind::Results => tokens.accent_text,
+        DeckCardKind::Reply => tokens.warning,
     }
 }
 
-fn short_ticket_label(state: &AppState, card: &DeckCard) -> String {
+pub(crate) fn short_ticket_label(state: &AppState, card: &DeckCard) -> String {
     let Some(task) = state.task_by_id(&card.task_id) else {
         return card.kind.label().to_string();
     };

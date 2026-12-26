@@ -14,6 +14,7 @@ mod lightbox;
 mod project_form;
 mod quick;
 mod reporter;
+mod restart;
 mod search;
 mod trust;
 mod updates;
@@ -26,6 +27,7 @@ pub use project_form::{
     PROJECT_DESCRIPTION, PROJECT_FIELD, PROJECT_NAME, PROJECT_PATH, PROJECT_PREFIX, PROJECT_TEAMS,
 };
 pub use quick::{QuickEntry, QuickMessage};
+pub use restart::RestartState;
 pub use trust::TrustPrompt;
 pub use updates::AppUpdatePill;
 use roger_core::{InspectorTab, NativeAction, SetupStep, ShellAction, ToastVariant, UiAction};

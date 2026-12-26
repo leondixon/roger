@@ -4,7 +4,7 @@ use roger_core::ChatsAction;
 use roger_protocol::{PlanCommand, StreamCommand, StreamSideChatBody, StreamTarget};
 
 impl AppState {
-    pub(crate) fn show_side_chat(
+    pub(crate) fn show_plan_side_chat(
         &mut self,
         decision_id: String,
         chat_id: Option<String>,
@@ -16,7 +16,7 @@ impl AppState {
         })
     }
 
-    pub(crate) fn send_side_chat(
+    pub(crate) fn send_plan_side_chat(
         &mut self,
         decision_id: String,
         chat_id: String,
@@ -54,7 +54,7 @@ impl AppState {
         true
     }
 
-    pub(crate) fn merge_side_chats(&mut self, decision_id: &str) {
+    pub(crate) fn merge_plan_side_chats(&mut self, decision_id: &str) {
         let chats = &self.features.chats.plan_side_chats;
         let commands: Vec<PlanCommand> = unmerged_side_chats_for_decision(chats, decision_id)
             .into_iter()

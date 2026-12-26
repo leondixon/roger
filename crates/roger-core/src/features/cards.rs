@@ -1,6 +1,9 @@
 use roger_protocol::{SlackChannel, TierChoice};
 use serde::{Deserialize, Serialize};
 
+mod results;
+pub use results::ResultsAction;
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum CardsAction {
     /// The note belongs to this decision alone.
@@ -73,7 +76,12 @@ pub enum CardsAction {
     StopSideChat(String),
     MergeSideChats(String),
     CancelUnmergedApprove,
+    OpenDeckCard(usize),
+    SubmitNote,
     DismissReply(String),
+    SendReply(String),
+    ContinueReplyInChat(String),
+    UpdatePlan(String),
     /// Builds an approved plan with another model. `None` keeps the thread's own.
     SetBuildModel {
         decision_id: String,
@@ -90,6 +98,7 @@ pub enum CardsAction {
     },
     /// Sends the draft now, or once the reply being written is finished.
     SendPlanReply(String),
+    Results(ResultsAction),
 }
 
 /// How far an answer to a permission request reaches.

@@ -1085,7 +1085,6 @@ pub enum UiAction {
     ToggleDiffFile(String),
     ToggleGuideUnranked,
     ToggleGuideSkip,
-    SetImpactZoom(i32),
     ToggleCardAutonomy(String),
     DenyPermission {
         task_id: String,
@@ -1142,7 +1141,6 @@ pub enum UiAction {
     SelectAuditTargetProject(Option<String>),
     OpenBlockedCard(String),
     StartBlockedThread(String),
-    RunToTest(String),
     ToggleMcpAddTab(String),
     FocusOrbitPlanet(Option<usize>),
     OpenOrbitBot(String),

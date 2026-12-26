@@ -1,13 +1,15 @@
 mod decide;
+mod run;
 
+use crate::features::cards::artifacts::{build_artifact_stage, ArtifactStage, DiffPills};
 use crate::features::composer::{composer, Composer};
 use crate::features::widgets;
 use crate::main_view::RenderCtx;
 use decide::{close_confirm, footer, recovery};
 use roger_core::{
-    AnchorTo, Border, Color, CursorKind, DocumentsAction, Edges, FontKind, FontWeight, IconKind,
-    InspectorTab, ReviewAction, Role, SpanChip, TextAlign, TextSpan, TextStyle,
-    UiAction, UiCommand,
+    AnchorTo, ArtifactStageAction, Border, Color, CursorKind, DocumentsAction, Edges, FontKind,
+    FontWeight, IconKind, InspectorAction, InspectorTab, ReviewAction, Role, SpanChip, TextAlign,
+    TextSpan, TextStyle, UiAction, UiCommand,
 };
 use roger_kit::{
     autonomy_toggle, badge, button, hstack, label, menu, paragraph, rich::MarkdownView,
@@ -167,6 +169,7 @@ pub fn build_review_card(
     let mut body = scroll_area(ctx.ui, "review-body", ctx.tokens)
         .with_style(LayoutStyle::column().w_full().shrink(1.0).min_h(0.0).clip())
         .child(card.copy());
+    body = body.children(card.work());
     body = body.children(card.suggestions());
     body = body.children(card.warning());
     body = body.children(card.target_repo());
@@ -183,6 +186,59 @@ pub fn build_review_card(
 }
 
 impl Card<'_, '_> {
+    fn work(&self) -> Vec<Element> {
+        let ctx = self.ctx;
+        let (state, id) = (ctx.state, self.task.id.as_str());
+        let shown = state.card_artifacts(id, None);
+        let artifacts: Vec<_> = shown
+            .into_iter()
+            .flat_map(|shown| &shown.ids)
+            .filter_map(|id| state.artifact_by_id(id))
+            .collect();
+        let explainer = state.features.cards.explainers_by_task.get(id);
+        let waiting = explainer.is_some_and(|status| status.status != "ready");
+        let can_generate = self.facts.read_only && !waiting;
+        let facts = &self.facts;
+        let diff = facts.shows_diff_pills()
+            .then(|| DiffPills {
+                task_id: id,
+                stats: facts.diff_stats,
+                guide_count: state.review_guide_count(id),
+            });
+        let has_other_pills =
+            !artifacts.is_empty() || explainer.is_some() && waiting || can_generate || diff.is_some();
+
+        let mut leading = None;
+        let mut menu = None;
+        if has_other_pills {
+            if let Some((pill, list)) = self.leading_run_pill() {
+                leading = Some(pill);
+                menu = list;
+            }
+        }
+        let stage = build_artifact_stage(
+            ctx,
+            ArtifactStage {
+                leading,
+                artifacts,
+                explainer,
+                explain: Some(ArtifactStageAction::GenerateExplainer(self.id()).into()),
+                can_generate,
+                diff,
+                hidden: shown.map_or(0, |shown| shown.hidden),
+                open_all: shown
+                    .and_then(|shown| shown.latest.clone())
+                    .map(|latest| InspectorAction::ShowArtifact(latest).into()),
+            },
+        );
+        let mut rows = Vec::new();
+        if let Some(stage) = stage {
+            rows.push(section().child(stage).children(menu));
+        }
+        rows.extend(self.run_section(has_other_pills));
+        rows
+    }
+
     fn head(&self, (index, total): (usize, usize)) -> Element {
         let ctx = self.ctx;
         let (tokens, task, facts) = (ctx.tokens, self.task, &self.facts);

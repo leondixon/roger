@@ -1,11 +1,9 @@
+use super::lines;
 use crate::features::inspector::terminal;
 use crate::features::widgets::{banner, icon_button, loading, small_button, text_line};
 use crate::main_view::RenderCtx;
-use roger_core::{
-    BlockBreak, FontKind, FontWeight, IconKind, RichText, Role, ScriptsAction, Selectable,
-    TextAlign, TextSpan, TextStyle, UiAction,
-};
-use roger_kit::{code::token_color, virtual_list, ButtonVariant, Tone};
+use roger_core::{IconKind, Role, ScriptsAction, UiAction};
+use roger_kit::{ButtonVariant, Tone};
 use roger_layout::{Align, Element, LayoutStyle};
 use roger_protocol::{OrchArtifact, OrchTask};
 use roger_state::features::scripts::ScriptRun;
@@ -14,10 +12,7 @@ use roger_state::logic::threads::shell_script::{
     format_cwd_short, format_cwd_source_label, format_script_exit_status, is_shell_script_artifact,
 };
 use roger_state::logic::threads::task_run_helpers::{RunStatus, RunTone};
-use roger_text::highlight::{highlight_line, Language};
-
-const CODE_SIZE: f32 = 12.5;
-const CODE_LINE_HEIGHT: f32 = 1.6;
+use roger_text::highlight::Language;
 
 pub fn header_actions(
     ctx: &RenderCtx<'_>,
@@ -317,82 +312,17 @@ fn source(
             Vec::new(),
         ));
     }
-    let mut list = virtual_list(
-        ctx.ui,
-        &format!("script-source:{}", artifact.id),
-        lines.len(),
-        CODE_SIZE * CODE_LINE_HEIGHT,
-        tokens,
-        |index| code_line(ctx, artifact, index, lines[index].trim_end_matches('\r')),
-    );
-    list.style.flex_grow = 1.0;
-    parts.push(
-        list.with_label(format!("Shell script: {}", artifact.title))
-            .selection_region(format!("script:{}", artifact.id)),
-    );
-    parts
-}
-
-fn code_line(ctx: &RenderCtx<'_>, artifact: &OrchArtifact, index: usize, line: &str) -> Element {
-    let tokens = ctx.tokens;
-    let style = TextStyle {
-        font: FontKind::Mono,
-        size: CODE_SIZE,
-        weight: FontWeight::Regular,
-        line_height: CODE_LINE_HEIGHT,
-        color: tokens.text_primary,
-        align: TextAlign::Left,
-        wrap: true,
-    };
-    let number = TextStyle {
-        color: tokens.text_muted,
-        align: TextAlign::Right,
-        wrap: false,
-        ..style
-    };
-    let mut spans = Vec::new();
-    let mut at = 0;
-    let language = Language::from_fence("bash");
-    for token in language.map_or_else(Vec::new, |l| highlight_line(line, l)) {
-        if token.range.start > at {
-            spans.push(TextSpan::new(&line[at..token.range.start], &style));
-        }
-        let mut span = TextSpan::new(&line[token.range.clone()], &style);
-        span.color = token_color(token.kind, tokens);
-        spans.push(span);
-        at = token.range.end;
-    }
-    // why: an empty rich text has no line, which would collapse a blank row.
-    if at < line.len() || spans.is_empty() {
-        let rest = if line.is_empty() { " " } else { &line[at..] };
-        spans.push(TextSpan::new(rest, &style));
-    }
-    let select = Selectable {
-        key: format!("script:{}/{index}", artifact.id),
-        brk: if index == 0 {
-            BlockBreak::Paragraph
-        } else {
-            BlockBreak::Line
+    parts.push(lines::list(
+        ctx,
+        lines::Code {
+            list: &format!("script-source:{}", artifact.id),
+            row: "script-line",
+            label: format!("Shell script: {}", artifact.title),
+            numbered: true,
+            language: Language::from_fence("bash"),
+            marked: None,
         },
-        ..Default::default()
-    };
-    let mut gutter = Element::text((index + 1).to_string(), number);
-    gutter.style.width = roger_layout::Dim::Px(38.0);
-    gutter.style.flex_shrink = 0.0;
-    let mut code = Element::rich_text(RichText::new(&style, spans)).with_selectable(select);
-    code.style.flex_grow = 1.0;
-    code.style.min_width = roger_layout::Dim::Px(0.0);
-    Element::row(Role::ListItem)
-        .with_test_id(format!("script-line-{}", index + 1))
-        .with_label(line)
-        .with_style(
-            LayoutStyle::row()
-                .w_full()
-                .shrink(0.0)
-                .px(20.0)
-                .gap(14.0)
-                .align(Align::Start),
-        )
-        .child(gutter)
-        .child(code)
+        &lines,
+    ));
+    parts
 }

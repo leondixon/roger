@@ -7,6 +7,7 @@ use crate::logic::review::followup::{build_followup_requests, FollowupDraft};
 use crate::logic::review::outcome::{format_review_outcome, OutcomeLimits, ReviewOutcome};
 use crate::logic::review::review_card::{
     has_pending_merge_push_error, has_untracked_code_changes, is_read_only_review_card,
+    should_show_diff_pills,
     DiffProbe, DiffSizeStats, ReviewCardDiffState,
 };
 use crate::logic::threads::assignments::{assignment_key, find_assignment_holder};
@@ -127,6 +128,11 @@ pub struct ReviewFacts {
 }
 
 impl ReviewFacts {
+    pub fn shows_diff_pills(&self) -> bool {
+        let state = self.diff_state.unwrap_or(ReviewCardDiffState::NotApplicable);
+        should_show_diff_pills(self.has_repo, self.read_only, state)
+    }
+
     pub fn can_close_unmerged(&self) -> bool {
         !self.read_only && !self.no_diff && !self.checking && !self.push_failed && self.worktree
     }
@@ -377,6 +383,12 @@ impl AppState {
             self.enqueue(ReviewCommand::Diff {
                 task_id: task_id.clone(),
             });
+        }
+        if facts.shows_diff_pills() {
+            self.load_guide_count(&task_id, &key);
+        }
+        if self.run_eligible(task, &facts) {
+            self.load_run_targets(&task_id, &key);
         }
         let mergeable = facts.worktree
             && !facts.read_only

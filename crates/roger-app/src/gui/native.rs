@@ -8,6 +8,7 @@ mod actions;
 mod headless;
 mod menu;
 mod quick_entry;
+mod restart;
 mod session;
 mod updates;
 
@@ -158,6 +159,7 @@ struct NativeApp {
     runtime: Runtime,
     /// The backend is then kept for the next run of the app.
     is_restarting: bool,
+    restart: restart::Restart,
     step: Option<PendingStep>,
     next_step: Option<std::sync::mpsc::Sender<()>>,
     failure: Option<anyhow::Error>,
@@ -180,8 +182,9 @@ pub(super) fn run(opts: GuiLaunchOptions, native: NativeOptions) -> Result<()> {
     if let Some(failure) = app.failure {
         return Err(failure);
     }
+    let carried = app.restart.carried_out.take();
     match app.backend {
-        Some(backend) => backend.restart_app(),
+        Some(backend) => backend.restart_app(carried),
         None => Ok(()),
     }
 }
@@ -210,6 +213,7 @@ impl NativeApp {
                 fps_override: opts.fps_override,
             },
             backend: opts.backend.clone(),
+            restart: restart::Restart::from_backend(opts.backend.as_deref()),
             first: Some(opts),
             native,
             sessions: BTreeMap::new(),
@@ -502,6 +506,7 @@ impl NativeApp {
             }
         }
         self.deliver_waiting();
+        self.restore_screens();
         let delivered = self.deliver_quick_entry(event_loop);
         if let Some(id) = self.quick {
             self.report(id, delivered);
@@ -871,6 +876,7 @@ impl ApplicationHandler<AppUserEvent> for NativeApp {
         let started = self.start();
         let id = self.open_main_window(event_loop);
         self.report(id, started);
+        self.restore_unsent(event_loop, id);
     }
 
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: AppUserEvent) {
@@ -980,6 +986,9 @@ impl ApplicationHandler<AppUserEvent> for NativeApp {
             if let Err(error) = self.save_window_state(id) {
                 tracing::warn!("{error:#}");
             }
+        }
+        if self.is_restarting {
+            self.carry_over();
         }
         self.sessions.clear();
         if !self.is_restarting {

@@ -1,9 +1,10 @@
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub const MAX_TABLE_ROWS: usize = 2000;
 pub const MAX_JSONL_RECORDS: usize = 500;
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CsvTable {
     /// As many as the longest row, with missing names filled in.
     pub headers: Vec<String>,
@@ -92,7 +93,7 @@ pub fn parse_csv_table(content: &str, delimiter: char, max_rows: usize) -> CsvTa
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JsonlRecord {
     /// Counted from 1.
     pub line: usize,
@@ -101,7 +102,7 @@ pub struct JsonlRecord {
     pub error: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum JsonView {
     Document {
         formatted: String,
