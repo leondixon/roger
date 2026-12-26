@@ -5,7 +5,7 @@ use crate::logic::integrations::slack_mrkdwn::{
 use crate::{AppState, BackendEffect};
 use roger_core::{AnchorTo, ApprovalField, UiCommand};
 use roger_protocol::{
-    ApprovalDecisionReq, ApprovalRequestRecord, ChatCommand, SlackChannel, SlackCommand,
+    ApprovalDecisionReq, ApprovalRequestRecord, Attachment, ChatCommand, SlackChannel, SlackCommand,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -30,6 +30,14 @@ pub const APPROVAL_SEARCH: &str = "search";
 
 pub fn approval_field(approval_id: &str, field: &str) -> String {
     format!("approval:{approval_id}:{field}")
+}
+
+pub fn approval_reject_draft(approval_id: &str) -> String {
+    format!("approval-reject:{approval_id}")
+}
+
+pub fn approval_revise_draft(approval_id: &str) -> String {
+    format!("approval-revise:{approval_id}")
 }
 
 fn field_name(field: ApprovalField) -> &'static str {
@@ -247,9 +255,11 @@ impl AppState {
             .map(str::trim)
             .filter(|reason| !reason.is_empty())
             .map(str::to_string);
+        let attachments = self.approval_files(&approval_reject_draft(approval_id))?;
         let body = ApprovalDecisionReq {
             decision: "reject".to_string(),
             reason,
+            attachments,
             ..Default::default()
         };
         self.send_approval_answer(approval_id, body, false)
@@ -258,15 +268,17 @@ impl AppState {
     pub(crate) fn send_back_slack_post(&mut self, approval_id: &str) -> Option<BackendEffect> {
         let prompt = self
             .typed(approval_id, APPROVAL_REVISION)
-            .unwrap_or_default();
-        if prompt.trim().is_empty() {
+            .unwrap_or_default()
+            .to_string();
+        let attachments = self.approval_files(&approval_revise_draft(approval_id))?;
+        if prompt.trim().is_empty() && attachments.is_empty() {
             return None;
         }
         let approval = self.pending_approval(approval_id)?;
         let form = self.approval_form(approval);
         let people = read_people(&approval.payload["mentions"]);
         let reason = revision_request(&SlackRevision {
-            prompt,
+            prompt: &prompt,
             destination: form.destination,
             edited_text: form
                 .edited
@@ -277,6 +289,7 @@ impl AppState {
         let body = ApprovalDecisionReq {
             decision: "reject".to_string(),
             reason: Some(reason),
+            attachments,
             ..Default::default()
         };
         self.send_approval_answer(approval_id, body, true)
@@ -296,8 +309,19 @@ impl AppState {
         });
     }
 
+    fn approval_files(&mut self, draft: &str) -> Option<Vec<Attachment>> {
+        if let Some(blocker) = self.attachments_blocker(draft) {
+            self.set_info_toast(blocker);
+            return None;
+        }
+        Some(self.ready_attachments(draft))
+    }
+
     pub(crate) fn forget_approval_draft(&mut self, approval_id: &str) {
         self.features.cards.approvals.remove(approval_id);
+        let extras = &mut self.features.composer.extras;
+        extras.remove(&approval_reject_draft(approval_id));
+        extras.remove(&approval_revise_draft(approval_id));
         let prefix = approval_field(approval_id, "");
         self.features
             .shell
@@ -706,10 +730,16 @@ mod tests {
         let Some(BackendEffect::Api(command)) = effect else {
             panic!("nothing sent");
         };
-        state.apply_response(&command, ApiResponse::Chat(ChatReply::RespondApproval(Box::new(Ack))));
+        state.apply_response(
+            &command,
+            ApiResponse::Chat(ChatReply::RespondApproval(Box::new(Ack))),
+        );
         assert!(state.pending_approvals.is_empty());
         assert!(state.approval_draft("a1").is_none());
-        assert_eq!(state.field_text(&approval_field("a1", APPROVAL_REVISION)), "");
+        assert_eq!(
+            state.field_text(&approval_field("a1", APPROVAL_REVISION)),
+            ""
+        );
         assert_eq!(state.status_toast.as_deref(), Some("Sent back for changes"));
     }
 

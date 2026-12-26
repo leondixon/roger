@@ -1,9 +1,9 @@
+use super::note::docked;
 use super::plan_replies::{edit_blocks, markdown, user_bubble};
+use crate::features::composer::{Composer, Stop};
 use crate::main_view::RenderCtx;
-use roger_core::{Border, CardsAction, FontWeight, IconKind, Role, SubmitKey, UiAction};
-use roger_kit::{
-    button, divider, label, paragraph, scroll_area, spacer, text_field, ButtonVariant, FieldProps,
-};
+use roger_core::{Border, CardsAction, FontWeight, IconKind, Role, UiAction};
+use roger_kit::{button, divider, label, paragraph, scroll_area, spacer, ButtonVariant};
 use roger_layout::{Align, Element, LayoutStyle};
 use roger_protocol::{OrchDecision, OrchPlanSideChat, PlanCommand, StreamTarget};
 use roger_state::fields::chat_field;
@@ -179,67 +179,29 @@ fn composer(ctx: &RenderCtx<'_>, chat: &OrchPlanSideChat) -> Element {
     let target = StreamTarget::PlanSideChat {
         chat_id: chat.id.clone(),
     };
+    let key = target.key();
     let field = chat_field(&target);
-    let draft = ctx
-        .state
-        .features
-        .chats
-        .drafts
-        .get(&target.key())
-        .map_or("", String::as_str);
+    let drafts = &ctx.state.features.chats.drafts;
     let replying = ctx.state.features.chats.live_reply(&target).is_some();
-    let send: UiAction = CardsAction::SendSideChat {
-        decision_id: chat.decision_id.clone(),
-        chat_id: chat.id.clone(),
-    }
-    .into();
-    let editor = text_field(
-        ctx.ui,
-        &field,
-        FieldProps {
-            value: Some(draft),
-            placeholder: "Ask about this part of the plan…",
-            size: 13.0,
-            lines: 1..=6,
-            submit_key: if ctx.state.send_with_cmd_enter {
-                SubmitKey::CmdEnter
-            } else {
-                SubmitKey::Enter
-            },
-            on_submit: Some(send.clone()),
-            ..FieldProps::default()
-        },
-        ctx.tokens,
-    )
-    .with_label(format!("Message {}", chat.title));
-    let button = if replying {
-        action_button(
-            ctx,
-            "plan-side-stop",
-            "Stop",
-            ButtonVariant::Secondary,
-            None,
-            CardsAction::StopSideChat(chat.id.clone()).into(),
-            false,
-        )
-    } else {
-        action_button(
-            ctx,
-            "plan-side-send",
-            "Send",
-            ButtonVariant::Secondary,
-            Some(IconKind::Send),
-            send,
-            draft.trim().is_empty(),
-        )
+    let props = Composer {
+        field: &field,
+        draft: &key,
+        value: drafts.get(&key).map_or("", String::as_str),
+        placeholder: "Ask about this part of the plan…",
+        lines: 1..=6,
+        submit: CardsAction::SendSideChat {
+            decision_id: chat.decision_id.clone(),
+            chat_id: chat.id.clone(),
+        }
+        .into(),
+        send_label: "Send",
+        stop: replying.then(|| Stop {
+            label: "Stop",
+            action: CardsAction::StopSideChat(chat.id.clone()).into(),
+        }),
+        catch_all: false,
     };
-    row(10.0)
-        .child(
-            Element::column(Role::Region)
-                .with_style(LayoutStyle::column().grow(1.0).shrink(1.0).min_w(0.0))
-                .child(editor),
-        )
-        .child(button)
+    docked(ctx, "plan-side-composer".to_string(), &props)
 }
 
 fn footer(ctx: &RenderCtx<'_>, chat: &OrchPlanSideChat) -> Element {

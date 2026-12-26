@@ -1,11 +1,11 @@
+use super::note::docked;
 use super::plan_side_chats::{shown_side_chat, side_chat_pane};
+use crate::features::composer::Composer;
 use crate::main_view::RenderCtx;
-use roger_core::{
-    Border, CardsAction, DocumentsAction, FontWeight, IconKind, Role, SubmitKey, UiAction,
-};
+use roger_core::{Border, CardsAction, DocumentsAction, FontWeight, IconKind, Role, UiAction};
 use roger_kit::{
     button, chip_toggle, divider, label, mono_line, paragraph, rich::MarkdownView, scroll_area,
-    spacer, text_field, ButtonVariant, FieldProps,
+    spacer, ButtonVariant,
 };
 use roger_layout::{Align, Element, LayoutStyle};
 use roger_protocol::{OrchDecision, OrchPlanEdit, OrchPlanReply, PlanCommand};
@@ -363,70 +363,28 @@ fn conversation(ctx: &RenderCtx<'_>, reply: &OrchPlanReply) -> Element {
 }
 
 fn composer(ctx: &RenderCtx<'_>, reply: &OrchPlanReply) -> Element {
-    let tokens = ctx.tokens;
     let field = plan_reply_field(&reply.id);
-    let draft = ctx
-        .state
-        .features
-        .cards
-        .plan_reply_drafts
-        .get(&reply.id)
-        .map_or("", String::as_str);
-    let send: UiAction = CardsAction::SendPlanReply(reply.id.clone()).into();
-    let placeholder = if reply.proposed_change.is_some() {
-        "Reply to adjust this change…"
-    } else {
-        "Reply…"
-    };
-    let editor = text_field(
-        ctx.ui,
-        &field,
-        FieldProps {
-            value: Some(draft),
-            placeholder,
-            size: 13.0,
-            lines: 1..=6,
-            submit_key: if ctx.state.send_with_cmd_enter {
-                SubmitKey::CmdEnter
-            } else {
-                SubmitKey::Enter
-            },
-            on_submit: Some(send.clone()),
-            ..FieldProps::default()
+    let drafts = &ctx.state.features.cards.plan_reply_drafts;
+    let props = Composer {
+        field: &field,
+        draft: &field,
+        value: drafts.get(&reply.id).map_or("", String::as_str),
+        placeholder: if reply.proposed_change.is_some() {
+            "Reply to adjust this change…"
+        } else {
+            "Reply…"
         },
-        tokens,
-    )
-    .with_label(format!("Reply about {}", reply.title));
-    let text = if reply.working {
-        "Queue reply"
-    } else {
-        "Reply"
+        lines: 1..=6,
+        submit: CardsAction::SendPlanReply(reply.id.clone()).into(),
+        send_label: if reply.working {
+            "Queue reply"
+        } else {
+            "Reply"
+        },
+        stop: None,
+        catch_all: false,
     };
-    Element::row(Role::Region)
-        .with_style(
-            LayoutStyle::row()
-                .w_full()
-                .px(22.0)
-                .py(10.0)
-                .gap(8.0)
-                .align(Align::Center)
-                .shrink(0.0),
-        )
-        .child(
-            Element::column(Role::Region)
-                .with_style(LayoutStyle::column().grow(1.0).shrink(1.0).min_w(0.0))
-                .child(editor),
-        )
-        .child(button(
-            "plan-reply-send",
-            text,
-            ButtonVariant::Secondary,
-            Some(IconKind::Send),
-            send,
-            ctx.is_hovered("plan-reply-send"),
-            ctx.is_focused("plan-reply-send"),
-            tokens,
-        ))
+    docked(ctx, "plan-reply-composer".to_string(), &props)
 }
 
 fn footer(ctx: &RenderCtx<'_>, decision: &OrchDecision, reply: &OrchPlanReply) -> Element {
