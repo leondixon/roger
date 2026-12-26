@@ -771,7 +771,7 @@
   }
 
   .idle-arc {
-    animation: rca-spin-cw 128s linear infinite;
+    animation: rca-spin-cw 240s linear infinite;
   }
 
   /* Dispatch ripple emitted by Roger when a forged crew robot launches */
@@ -1496,13 +1496,13 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    animation: rca-roger-breathe 4.4s ease-in-out infinite;
+    animation: rca-roger-breathe 14s ease-in-out infinite;
     will-change: transform;
   }
 
   .ambient-trimmed.active .roger-wrap,
   .ambient-trimmed.forging .roger-wrap {
-    animation-duration: 3.1s;
+    animation-duration: 10s;
   }
 
   .roger-wrap :global(svg) {
@@ -1538,7 +1538,7 @@
     top: 0;
     width: 0;
     height: 0;
-    animation: rca-spin-cw var(--orbit-dur, 100s) linear infinite;
+    animation: rca-spin-cw var(--orbit-dur, 200s) linear infinite;
     will-change: transform;
   }
 
@@ -1588,7 +1588,7 @@
   }
 
   .bot-counter-spin {
-    animation: rca-spin-ccw var(--orbit-dur, 100s) linear infinite;
+    animation: rca-spin-ccw var(--orbit-dur, 200s) linear infinite;
     will-change: transform;
   }
 

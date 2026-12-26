@@ -22,6 +22,10 @@ export type RobotFaceState =
 export const ROBOT_TICK_MS = 180;
 export const ROBOT_WORKING_BEAT = 16;
 export const ROBOT_STARTING_STEPS = 22;
+export const IDLE_BLINK_PERIOD = 56;
+export const IDLE_LIFT_PERIOD = 64;
+export const NEEDS_YOU_PERIOD = 18;
+export const FAILED_BLINK_PERIOD = 33;
 export const ROGER_NOD_STEPS = [0, 1, 1, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0] as const;
 export const ROGER_NOD_TICKS = ROGER_NOD_STEPS.length;
 
@@ -231,7 +235,7 @@ export function robotFrameKey(
       variant = `s${options.buildStep !== undefined ? options.buildStep : t % ROBOT_STARTING_STEPS}`;
       break;
     case 'needs_you':
-      variant = t % 6 < 4 ? 'a1' : 'a0';
+      variant = t % NEEDS_YOU_PERIOD < (NEEDS_YOU_PERIOD * 2) / 3 ? 'a1' : 'a0';
       break;
     case 'done': {
       const hop = options.allowHop && !reduced ? [0, -1, -2, -1, 0, 0][t % 6] : 0;
@@ -239,15 +243,15 @@ export function robotFrameKey(
       break;
     }
     case 'failed':
-      variant = !reduced && t % 11 > 8 ? 'f0' : 'f1';
+      variant = !reduced && t % FAILED_BLINK_PERIOD > FAILED_BLINK_PERIOD - 3 ? 'f0' : 'f1';
       break;
     case 'asleep':
       variant = 'z0';
       break;
     case 'idle':
     case 'review': {
-      const blink = !reduced && t % 17 === 16 ? 1 : 0;
-      const lift = !reduced && t % 6 > 2 ? 1 : 0;
+      const blink = !reduced && t % IDLE_BLINK_PERIOD === IDLE_BLINK_PERIOD - 1 ? 1 : 0;
+      const lift = !reduced && t % IDLE_LIFT_PERIOD >= IDLE_LIFT_PERIOD / 2 ? 1 : 0;
       variant = `i${blink}${lift}`;
       break;
     }
@@ -290,16 +294,16 @@ export function computeRobotFrameRects(
       const span = Math.max(0, scanXs.length - width);
       const from = Math.round(sweepProgress(t) * span);
       show(scanXs.slice(from, from + width).map((x) => at(x, scanRowY)));
-    } else if (state === 'needs_you' && t % 6 < 4) {
+    } else if (state === 'needs_you' && t % NEEDS_YOU_PERIOD < (NEEDS_YOU_PERIOD * 2) / 3) {
       show(alertEyes);
     } else if (state === 'done') {
       show([...meta.joyKeys]);
     } else if (state === 'asleep') {
       for (const k of eyes) cells.set(k, 'V');
       for (const k of lowestEyes) cells.set(k, 'M');
-    } else if (state === 'failed' && !reduced && t % 11 > 8) {
+    } else if (state === 'failed' && !reduced && t % FAILED_BLINK_PERIOD > FAILED_BLINK_PERIOD - 3) {
       show([]);
-    } else if ((state === 'idle' || state === 'review') && !reduced && t % 17 === 16) {
+    } else if ((state === 'idle' || state === 'review') && !reduced && t % IDLE_BLINK_PERIOD === IDLE_BLINK_PERIOD - 1) {
       show(eyes.some((k) => eyes.includes(k + 16)) ? lowestEyes : []);
     }
   }
@@ -335,9 +339,9 @@ export function computeRobotFrameRects(
     let ink: SpriteInk = c;
 
     if (part && part.lift && !reduced) {
-      if ((state === 'idle' || state === 'review') && t % 6 > 2) dy -= 1;
+      if ((state === 'idle' || state === 'review') && t % IDLE_LIFT_PERIOD >= IDLE_LIFT_PERIOD / 2) dy -= 1;
       if (state === 'working' && t % ROBOT_WORKING_BEAT < ROBOT_WORKING_BEAT / 2) dy -= 1;
-      if (state === 'needs_you' && t % 6 < 4) dy -= 1;
+      if (state === 'needs_you' && t % NEEDS_YOU_PERIOD < (NEEDS_YOU_PERIOD * 2) / 3) dy -= 1;
       if (state === 'done' && hop !== 0) dy -= 1;
     }
 

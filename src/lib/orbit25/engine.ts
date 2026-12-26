@@ -462,7 +462,7 @@ export class OrbitEngine {
       unit: approach(this.stage.unit, target.unit, settle)
     };
 
-    const follow = min(1, dt * 3);
+    const follow = min(1, dt * 1.2);
     this.parallax.x = approach(this.parallax.x, this.isStill ? 0 : this.pointer.x, follow);
     this.parallax.y = approach(this.parallax.y, this.isStill ? 0 : this.pointer.y, follow);
 
@@ -500,7 +500,7 @@ export class OrbitEngine {
     planet.dim = approach(planet.dim, this.dimOf(planet, isHot), settle);
     planet.activity = approach(planet.activity, min(1, working * 0.5), min(1, dt * 3));
     planet.hot = approach(planet.hot, isHot ? 1 : 0, min(1, dt * 7));
-    if (!this.isStill) planet.spin += dt * this.flow * 0.2;
+    if (!this.isStill) planet.spin += dt * this.flow * 0.06;
 
     const angle = this.orbitAngle(planet.angle);
     const across = cos(angle) * planet.ring;
@@ -556,7 +556,7 @@ export class OrbitEngine {
   }
 
   private orbitAngle(angle: number): number {
-    return angle + this.time * 0.0025 + this.turn;
+    return angle + this.time * 0.0008 + this.turn;
   }
 
   private hostOf(bot: BotBody): { at: Point; radius: number; angle: number; topGear: number; gap: number; dim: number } {
@@ -599,7 +599,7 @@ export class OrbitEngine {
 
   private lapAngle(bot: BotBody): number {
     const offset = bot.lapOffset ?? 0;
-    return this.isStill ? offset : this.time * 0.07 + this.hostOf(bot).angle * 2 + offset;
+    return this.isStill ? offset : this.time * 0.025 + this.hostOf(bot).angle * 2 + offset;
   }
 
   private targetOf(bot: BotBody, slot: number): Point {
@@ -611,7 +611,7 @@ export class OrbitEngine {
       case 'orbit':
         return this.lapPoint(bot, slot, this.lapAngle(bot));
       case 'park': {
-        const bob = this.isStill ? 0 : sin(time * 0.22 + bot.phase) * 1.2 * u;
+        const bob = this.isStill ? 0 : sin(time * 0.08 + bot.phase) * 1.2 * u;
         // why: 0, +1, -1, +2 … keeps a queue of waiting bots centred over the planet.
         const side = (slot % 2 ? 1 : -1) * ceil(slot / 2);
         return {
@@ -752,7 +752,7 @@ export class OrbitEngine {
     const { at } = bot;
     if (isWorking) {
       const host = this.hostOf(bot);
-      bot.nextSpark = 0.4 + random() * 0.6;
+      bot.nextSpark = 1.4 + random() * 1.6;
       if (host.dim > 0.1) return;
       this.sparks.push({
         x: at.x,
@@ -914,8 +914,8 @@ export class OrbitEngine {
       max((width + 40) / HAZE_WIDTH, (height + 40) / HAZE_HEIGHT)
     );
     for (const star of this.stars) {
-      const isTwinkling = star.tone > 0.9 && !this.isStill;
-      if (isTwinkling && sin(this.time * 2 + star.tone * 99) > 0.5) continue;
+      const isTwinkling = star.tone > 0.96 && !this.isStill;
+      if (isTwinkling && sin(this.time * 0.25 + star.tone * 99) > 0.5) continue;
       const shift = [7, 12, 20][star.layer];
       const size = star.layer === 2 ? 3 : 2;
       const x = star.x * (width + 40) - 20 - parallax.x * shift;
@@ -982,7 +982,7 @@ export class OrbitEngine {
     if (!scenery) return;
     const alpha = view.focusedPlanetId ? 0.4 : 0.85;
     for (const rock of this.rocks) {
-      const angle = rock.angle + this.time * 0.0015 + this.turn;
+      const angle = rock.angle + this.time * 0.0005 + this.turn;
       const near = sin(angle) * rock.ring;
       add(near, () =>
         this.stamp(
@@ -1040,7 +1040,7 @@ export class OrbitEngine {
       plan.pose !== 'orbit' &&
       !isWaiting &&
       plan.mood === 'awake';
-    const hop = isHopping ? round(sin(this.time * 0.45 + bot.phase) * 0.6) * pixel * 0.5 : 0;
+    const hop = isHopping ? round(sin(this.time * 0.14 + bot.phase) * 0.6) * pixel * 0.5 : 0;
     const image = this.botSprite(identity, state, this.beatTick, look.calm, buildStep);
     add(at.depth, () => {
       if (isSettled && plan.pose === 'stand') {
@@ -1091,7 +1091,7 @@ export class OrbitEngine {
     const { at } = bot;
     const image = this.sprite(`sign:${sign}`, () => paintSign(sign));
     if (!this.view.focusedPlanetId && !this.view.isQuiet && !this.isStill) {
-      const wave = (this.time * 0.05 + bot.phase) % 1;
+      const wave = (this.time * 0.02 + bot.phase) % 1;
       this.pixelCircle(
         at.x,
         at.y,
@@ -1101,7 +1101,7 @@ export class OrbitEngine {
       );
     }
     if (sign === 'review') {
-      const flutter = this.isStill ? 0 : round(sin(this.time * 0.35) * 0.7) * pixel * 0.35;
+      const flutter = this.isStill ? 0 : round(sin(this.time * 0.12) * 0.7) * pixel * 0.35;
       this.stamp(image, at.x + 11 * pixel, at.y - 6 * pixel + flutter, pixel * 0.82, signAlpha);
       return;
     }
@@ -1110,7 +1110,7 @@ export class OrbitEngine {
 
   private paintRogerSprite(): void {
     const { centerX, centerY, unit } = this.stage;
-    const bob = this.isStill ? 0 : round(sin(this.time * 0.2) * 1.2);
+    const bob = this.isStill ? 0 : round(sin(this.time * 0.06) * 1.2);
     let rogerState: RobotFaceState = 'idle';
     let rogerTick = this.beatTick;
     if (this.rogerNodStartMs !== null) {
