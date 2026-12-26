@@ -47,7 +47,6 @@ pub fn text_line(text: impl Into<String>, size: f32, color: Color) -> Element {
     label(text, size, FontWeight::Regular, color)
 }
 
-/// A notice with a title, a message and its buttons.
 pub fn banner(
     ctx: &RenderCtx<'_>,
     test_id: &str,
@@ -94,7 +93,6 @@ pub fn wrapped(text: impl Into<String>, size: f32, color: Color) -> Element {
     roger_kit::paragraph(text, size, color, 1.45)
 }
 
-/// A centred title and explanation for a pane with nothing in it.
 pub fn empty_state(
     ctx: &RenderCtx<'_>,
     test_id: &str,

@@ -1,14 +1,10 @@
-use super::activity::flexible;
+use crate::features::composer::{composer, Composer, Stop};
 use crate::features::widgets::{icon_button, small_button, text_line, wrapped};
 use crate::main_view::RenderCtx;
-use roger_core::{
-    ComposerAction, Edges, FontWeight, IconKind, InspectorAction, InspectorTab, Role, SubmitKey,
-    UiAction,
-};
-use roger_kit::{badge, label, send_button, text_field, ButtonVariant, FieldProps, Tone};
+use roger_core::{Edges, FontWeight, IconKind, InspectorAction, InspectorTab, Role, UiAction};
+use roger_kit::{badge, label, text_field, ButtonVariant, FieldProps, Tone};
 use roger_layout::{Align, Element, LayoutStyle};
 use roger_protocol::{OrchQueuedMessage, OrchTask, OrchTaskStatus};
-use roger_state::features::composer::UploadState;
 use roger_state::features::inspector::QUEUED_EDIT_FIELD;
 
 pub fn build(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
@@ -27,135 +23,39 @@ pub fn build(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
         column = column.child(queued_tray(ctx, task));
     }
     column
-        .child(composer(ctx, task))
+        .child(follow_up(ctx, task))
         .with_background(tokens.bg_chat)
 }
 
-fn composer(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
-    let state = ctx.state;
-    let tokens = ctx.tokens;
+fn follow_up(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
     let running = task.status.is_active();
-    let placeholder = if running {
-        "Queue a follow-up for when this turn finishes…"
-    } else {
-        "Steer or follow up on this thread…"
-    };
-    let send_label = if running {
-        "Queue follow-up"
-    } else {
-        "Send follow-up"
-    };
-    let attachments = state
-        .features
-        .composer
-        .extras
-        .get(&task.id)
-        .map_or(&[][..], |extras| &extras.attachments);
-    let can_send = !state.inspector_input_text.trim().is_empty()
-        || attachments
-            .iter()
-            .any(|a| matches!(a.state, UploadState::Ready(_)));
-
-    let send = UiAction::from(InspectorAction::SendFollowUp(task.id.clone()));
-    let field = text_field(
-        ctx.ui,
-        "inspector-input",
-        FieldProps {
-            value: Some(&state.inspector_input_text),
-            placeholder,
-            size: 13.5,
-            lines: 1..=6,
-            submit_key: if state.send_with_cmd_enter {
-                SubmitKey::CmdEnter
+    let label = format!("Follow up on {}", task.title);
+    composer(
+        ctx,
+        &Composer {
+            field: "inspector-input",
+            draft: &task.id,
+            value: &ctx.state.inspector_input_text,
+            placeholder: if running {
+                "Queue a follow-up for when this turn finishes…"
             } else {
-                SubmitKey::Enter
+                "Steer or follow up on this thread…"
             },
-            on_submit: Some(send.clone()),
-            ..Default::default()
+            lines: 1..=8,
+            submit: InspectorAction::SendFollowUp(task.id.clone()).into(),
+            send_label: if running {
+                "Queue follow-up"
+            } else {
+                "Send follow-up"
+            },
+            stop: running.then(|| Stop {
+                label: "Stop turn",
+                action: UiAction::StopActiveThread(task.id.clone()),
+            }),
+            catch_all: false,
         },
-        tokens,
     )
-    .with_label(format!("Follow up on {}", task.title));
-
-    let mut chips = Element::row(Role::Region).with_style(
-        LayoutStyle::row()
-            .w_full()
-            .gap(6.0)
-            .align(Align::Center),
-    );
-    for attachment in attachments {
-        let note = match &attachment.state {
-            UploadState::Uploading => " · uploading…".to_string(),
-            UploadState::Failed(error) => format!(" · {error}"),
-            UploadState::Ready(_) => String::new(),
-        };
-        let remove = format!("inspector-attachment-remove-{}", attachment.key);
-        chips = chips
-            .child(badge(
-                format!("{}{note}", attachment.name),
-                Tone::Muted,
-                tokens,
-            ))
-            .child(icon_button(
-                ctx,
-                &remove,
-                &format!("Remove {}", attachment.name),
-                IconKind::X,
-                ComposerAction::RemoveAttachment {
-                    draft: task.id.clone(),
-                    key: attachment.key.clone(),
-                }
-                .into(),
-            ));
-    }
-
-    let mut bar = Element::row(Role::Region)
-        .with_style(LayoutStyle::row().w_full().gap(8.0).align(Align::End))
-        .child(icon_button(
-            ctx,
-            "inspector-attach",
-            "Attach files",
-            IconKind::Paperclip,
-            ComposerAction::PickFiles {
-                draft: task.id.clone(),
-            }
-            .into(),
-        ))
-        .child(flexible(field));
-    if running {
-        bar = bar.child(icon_button(
-            ctx,
-            "inspector-stop",
-            "Stop turn",
-            IconKind::Stop,
-            UiAction::StopActiveThread(task.id.clone()),
-        ));
-    }
-    bar = bar.child(
-        send_button(
-            "inspector-send",
-            can_send,
-            false,
-            30.0,
-            send,
-            ctx.is_hovered("inspector-send"),
-            tokens,
-        )
-        .with_label(send_label),
-    );
-
-    let mut pill = Element::column(Role::Region)
-        .with_test_id("inspector-followup-pill")
-        .with_label("Follow-up")
-        .accepts_files()
-        .with_style(LayoutStyle::column().w_full().gap(6.0).p(8.0))
-        .with_background(tokens.bg_composer)
-        .with_border(roger_core::Border::new(1.0, tokens.border_medium))
-        .with_radius(tokens.radius_lg);
-    if !attachments.is_empty() {
-        pill = pill.child(chips);
-    }
-    pill.child(bar)
+    .with_label(label)
 }
 
 fn queued_header(status: OrchTaskStatus, count: usize) -> &'static str {

@@ -57,7 +57,6 @@ pub struct InspectorState {
     /// Unsent text for each thread.
     pub drafts: HashMap<String, String>,
     pub loop_output_open: bool,
-    /// The queued message being rewritten. Its text is in the field [`QUEUED_EDIT_FIELD`].
     pub queued_edit: Option<String>,
 }
 

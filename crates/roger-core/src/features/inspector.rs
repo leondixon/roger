@@ -42,6 +42,5 @@ pub enum InspectorAction {
         message_id: String,
     },
     SendQueuedNow(String),
-    /// Puts one of the thread's artifacts on screen.
     ShowArtifact(String),
 }

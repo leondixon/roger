@@ -12,7 +12,6 @@ use std::hash::{Hash, Hasher};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 pub const DIFF_LIST: &str = "diff-files";
-/// Past this many files only the first few start open.
 const LARGE_DIFF_FILES: usize = 15;
 const LARGE_DIFF_OPEN: usize = 8;
 const COPIED_MS: i64 = 1_400;
@@ -22,9 +21,7 @@ const CACHED_DOCS: usize = 8;
 #[serde(default)]
 pub struct DiffState {
     reviewed: HashMap<String, BTreeSet<String>>,
-    /// Files the user opened or closed, by thread then path.
     expanded: HashMap<String, BTreeMap<String, bool>>,
-    /// The file j and k are on, as thread and path.
     pub focused: Option<(String, String)>,
     pub tier: usize,
     pub wrap: bool,
@@ -56,12 +53,10 @@ impl DiffState {
     }
 }
 
-/// A thread's diff, parsed once.
 #[derive(Debug, Default)]
 pub struct DiffDoc {
     pub files: Vec<ParsedDiffFile>,
     pub guide: HashMap<String, ChangeGuideFile>,
-    /// Characters in the longest line.
     pub widest: usize,
 }
 
@@ -84,12 +79,10 @@ impl DiffDoc {
     }
 }
 
-/// One row of the diff list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DiffItem {
     File(usize),
     Notice(usize),
-    /// A hunk's header when `line` is `None`.
     Line {
         file: usize,
         hunk: usize,
@@ -157,7 +150,6 @@ impl AppState {
         Some(doc)
     }
 
-    /// The files the review priority filter lets through, as indexes into the document.
     pub fn diff_visible(&self, task_id: &str, doc: &DiffDoc) -> Vec<usize> {
         let tier = self.features.diff.tier();
         if tier == DiffTierFilter::All || doc.guide.is_empty() {
@@ -219,7 +211,6 @@ impl AppState {
         paths.or_default().insert(path.to_string(), expanded);
     }
 
-    /// Scrolls the list to a file and marks it as the one the keys are on.
     fn go_to_diff_file(&mut self, task_id: &str, path: &str) -> Option<BackendEffect> {
         self.features.diff.focused = Some((task_id.to_string(), path.to_string()));
         let doc = self.diff_doc(task_id)?;
@@ -234,7 +225,6 @@ impl AppState {
         }))
     }
 
-    /// Runs a single-key shortcut of the diff. `None` when the key was not one.
     pub(crate) fn review_key(&mut self, key: &str) -> Option<Option<BackendEffect>> {
         let task_id = self.inspector_task_id.clone()?;
         if self.inspector_tab != InspectorTab::Diff {
