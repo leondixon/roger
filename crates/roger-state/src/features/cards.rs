@@ -3,6 +3,7 @@ pub mod approval;
 pub use approval::{approval_field, ApprovalDraft, ApprovalForm};
 
 use crate::approvals::ApprovalRule;
+use crate::decisions::PlanStage;
 use crate::logic::plan::plan_card::{
     build_initial_plan_answers, format_plan_submission, is_question_step_valid, plan_questions,
     PlanAction, PlanAnswer, PlanAnswers, PlanSubmission, PLAN_OTHER_OPTION_ID,
@@ -10,8 +11,8 @@ use crate::logic::plan::plan_card::{
 use crate::logic::plan::plan_replies::merge_plan_reply;
 use crate::logic::threads::thread_context::ReplyCard;
 use crate::permissions::is_thread_chat;
-use crate::{AppState, BackendEffect};
-use roger_core::{CardsAction, PermissionTier};
+use crate::{AppState, BackendEffect, DeckCardKind};
+use roger_core::{CardsAction, PermissionTier, UiAction};
 use roger_protocol::{
     OrchDecision, OrchPlanReply, PermissionRequestEvent, PlanCommand, PlanReplyMessageBody,
     ResolveDecisionBody, TierChoice,
@@ -188,6 +189,44 @@ impl AppState {
             .map(|card| (card.id.clone(), self.selected_deck_index));
     }
 
+
+    pub fn card_primary_action(&self) -> Option<UiAction> {
+        let card = self.selected_deck_card()?;
+        let decision = || self.decision_by_id(card.decision_id.as_deref()?);
+        match card.kind {
+            DeckCardKind::Plan => decision().map(|decision| match self.plan_stage(decision) {
+                PlanStage::Approve => UiAction::ApproveDecision {
+                    decision_id: decision.id.clone(),
+                },
+                PlanStage::Document | PlanStage::Question { .. } => {
+                    UiAction::SetPlanStep(self.plan_step + 1)
+                }
+            }),
+            DeckCardKind::Decision => decision().map(|decision| {
+                if self.plan_step + 1 < decision.questions.len() {
+                    UiAction::SetPlanStep(self.plan_step + 1)
+                } else {
+                    UiAction::ApproveDecision {
+                        decision_id: decision.id.clone(),
+                    }
+                }
+            }),
+            DeckCardKind::Review => Some(UiAction::MergeTask(card.task_id.clone())),
+            // why: a request for access is only ever answered on its own card.
+            DeckCardKind::Permission
+            | DeckCardKind::Approval
+            | DeckCardKind::Audit
+            | DeckCardKind::Blocked => None,
+        }
+    }
+
+    pub fn card_secondary_action(&self) -> Option<UiAction> {
+        let card = self.selected_deck_card()?;
+        match card.kind {
+            DeckCardKind::Permission | DeckCardKind::Approval => None,
+            _ => Some(UiAction::DismissDeckCard(card.id)),
+        }
+    }
 
     // why: rules never answer for threads, so a lasting choice there would promise more than it does.
     pub fn can_remember_permission(&self, request: &PermissionRequestEvent) -> bool {

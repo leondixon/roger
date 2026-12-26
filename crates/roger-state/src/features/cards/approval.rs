@@ -788,3 +788,31 @@ mod tests {
         assert!(!remembered);
     }
 }
+
+#[cfg(test)]
+mod shortcut_tests {
+    use crate::{AppState, DeckCardKind};
+    use roger_core::UiAction;
+
+    #[test]
+    fn shortcuts_follow_the_card_on_screen_and_never_answer_a_request() {
+        let mut state = AppState::demo();
+        let kinds: Vec<_> = state.deck_cards().iter().map(|card| card.kind).collect();
+        for (index, kind) in kinds.into_iter().enumerate() {
+            state.apply_action(UiAction::SelectDeckIndex(index));
+            let card = state.selected_deck_card().unwrap();
+            let primary = state.card_primary_action();
+            let secondary = state.card_secondary_action();
+            match kind {
+                DeckCardKind::Permission | DeckCardKind::Approval => {
+                    assert_eq!((primary, secondary), (None, None));
+                }
+                DeckCardKind::Review => {
+                    assert_eq!(primary, Some(UiAction::MergeTask(card.task_id)));
+                    assert_eq!(secondary, Some(UiAction::DismissDeckCard(card.id)));
+                }
+                _ => assert_eq!(secondary, Some(UiAction::DismissDeckCard(card.id))),
+            }
+        }
+    }
+}
