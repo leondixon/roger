@@ -6,12 +6,11 @@ pub use floating::{Placement, Side};
 pub use interact::{EditorSpec, Effects, Interact, LayerSpec, ScrollSpec};
 
 use roger_core::{
-    Anchor, Border, Color, CornerRadii, CursorKind, Edges, EscapeStop, FocusGroup,
+    occluders_after, Anchor, Border, Color, CornerRadii, CursorKind, Edges, EscapeStop, FocusGroup,
     FocusStop, FrameInteraction, FrameOutput, GestureRegion, HitRegion, IconKind, LayerKind,
-    LayerRegion, NodeId, NodeSpan,
-    OrbitSceneParams, PaintCommand, PaintList, PixelSpriteKind, Point, Rect, Role, RowWindow, ScrollRegion,
-    SemanticNode,
-    Shadow, Size, TextMeasurer, TextStyle, UiAction, UiTree,
+    LayerRegion, NodeId, NodeSpan, OrbitSceneParams, PaintCommand, PaintList, PixelSpriteKind,
+    Point, Rect, Role, RowWindow, ScrollRegion, SemanticNode, Shadow, Size, TextMeasurer,
+    TextStyle, UiAction, UiTree, WebContent, WebSurface,
 };
 use serde::{Deserialize, Serialize};
 use taffy::prelude::TaffyAuto;
@@ -345,6 +344,11 @@ pub enum ElementKind {
         scene: OrbitSceneParams,
     },
     Editor(Box<EditorSpec>),
+    /// Children are drawn beneath the page, so they serve as its loading or fallback content.
+    Web {
+        id: String,
+        content: WebContent,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -468,6 +472,16 @@ impl Element {
             dark_mode,
             accent,
             scene,
+        };
+        el
+    }
+
+    /// Native web content that fills this element. See `roger_shell::web`.
+    pub fn web(id: impl Into<String>, content: WebContent) -> Self {
+        let mut el = Self::container(Role::Region);
+        el.kind = ElementKind::Web {
+            id: id.into(),
+            content,
         };
         el
     }
@@ -761,9 +775,10 @@ fn build_taffy_tree<'a>(
             ElementKind::Editor(spec) => tree
                 .new_leaf_with_context(taffy_style, LeafMeasure::Editor(spec))
                 .expect("taffy leaf allocation"),
-            ElementKind::Box | ElementKind::Orbit25 { .. } | ElementKind::RadialGlow { .. } => {
-                tree.new_leaf(taffy_style).expect("taffy leaf allocation")
-            }
+            ElementKind::Box
+            | ElementKind::Orbit25 { .. }
+            | ElementKind::RadialGlow { .. }
+            | ElementKind::Web { .. } => tree.new_leaf(taffy_style).expect("taffy leaf allocation"),
         };
         LayoutNode {
             taffy_id,
@@ -821,6 +836,7 @@ struct EmitContext<'a> {
     paint_list: PaintList,
     ui_nodes: Vec<SemanticNode>,
     hit_regions: Vec<HitRegion>,
+    web_surfaces: Vec<(usize, WebSurface)>,
 }
 
 fn walk_and_emit<'a>(
@@ -943,7 +959,7 @@ fn walk_and_emit<'a>(
     };
 
     match &element.kind {
-        ElementKind::Box => {}
+        ElementKind::Box | ElementKind::Web { .. } => {}
         ElementKind::Editor(spec) => {
             let clip = active_clip.map_or(content_bounds, |c| c.intersect(content_bounds));
             ctx.paint_list.push(PaintCommand::PushClip { bounds: clip });
@@ -1089,6 +1105,19 @@ fn walk_and_emit<'a>(
     }
     if let Some(horizontal) = interact.and_then(|i| i.group_horizontal) {
         ctx.interaction.groups.push(FocusGroup { span, horizontal });
+    }
+    if let ElementKind::Web { id, content } = &element.kind {
+        ctx.web_surfaces.push((
+            ctx.paint_list.commands.len(),
+            WebSurface {
+                id: id.clone(),
+                content: content.clone(),
+                bounds: content_bounds,
+                clip: child_clip,
+                occluders: Vec::new(),
+                corner_radius: element.radii.tl,
+            },
+        ));
     }
 
     if element.style.overflow_clip {
@@ -1358,6 +1387,7 @@ pub fn compute_frame(root: &Element, viewport: Size, measurer: &dyn TextMeasurer
         paint_list: PaintList::default(),
         ui_nodes: Vec::new(),
         hit_regions: Vec::new(),
+        web_surfaces: Vec::new(),
     };
 
     let root_id = walk_and_emit(&tree, root, &root_node, 0.0, 0.0, None, &mut ctx);
@@ -1367,6 +1397,19 @@ pub fn compute_frame(root: &Element, viewport: Size, measurer: &dyn TextMeasurer
         emit_layer(deferred, viewport, &mut ctx);
     }
 
+    let web_surfaces = ctx
+        .web_surfaces
+        .into_iter()
+        .map(|(painted_before, surface)| WebSurface {
+            occluders: occluders_after(
+                &ctx.paint_list.commands,
+                painted_before,
+                surface.visible_rect(viewport),
+            ),
+            ..surface
+        })
+        .collect();
+
     FrameOutput {
         paint_list: ctx.paint_list,
         ui_tree: UiTree {
@@ -1375,6 +1418,7 @@ pub fn compute_frame(root: &Element, viewport: Size, measurer: &dyn TextMeasurer
         },
         hit_regions: ctx.hit_regions,
         interaction: ctx.interaction,
+        web_surfaces,
     }
 }
 
@@ -1428,6 +1472,44 @@ mod tests {
 
         let body = frame.ui_tree.find_by_test_id("body").unwrap();
         assert_eq!(body.bounds, Rect::new(138.0, 68.0, 244.0, 114.0));
+    }
+
+    #[test]
+    fn web_element_reports_its_clip_and_what_is_painted_over_it() {
+        let page = || {
+            Element::web(
+                "page",
+                WebContent::Html {
+                    html: "<p>hi</p>".into(),
+                },
+            )
+            .with_background(Color::BLACK)
+            .with_style(LayoutStyle::column().w(200.0).h(300.0).shrink(0.0))
+            .child(
+                Element::container(Role::Region)
+                    .with_background(Color::WHITE)
+                    .with_style(LayoutStyle::column().w(50.0).h(50.0)),
+            )
+        };
+        let scroller = Element::container(Role::Region)
+            .with_style(LayoutStyle::column().w(200.0).h(100.0).clip())
+            .child(page());
+        let popover = Element::container(Role::Dialog)
+            .with_background(Color::WHITE)
+            .with_style(LayoutStyle::column().absolute(Rect::new(150.0, 20.0, 100.0, 30.0)));
+        let root = Element::container(Role::Window)
+            .with_style(LayoutStyle::column().w(400.0).h(400.0))
+            .child(scroller)
+            .child(popover);
+
+        let frame = compute_frame(&root, Size::new(400.0, 400.0), &ApproxTextMeasurer);
+
+        let [surface] = frame.web_surfaces.as_slice() else {
+            panic!("expected one web surface, got {:?}", frame.web_surfaces);
+        };
+        assert_eq!(surface.bounds, Rect::new(0.0, 0.0, 200.0, 300.0));
+        assert_eq!(surface.clip, Some(Rect::new(0.0, 0.0, 200.0, 100.0)));
+        assert_eq!(surface.occluders, vec![Rect::new(150.0, 20.0, 50.0, 30.0)]);
     }
 
     #[test]

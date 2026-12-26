@@ -1,0 +1,855 @@
+//! Runs the windows of the app and connects them to the operating system.
+//!
+//! Every window is a session with its own state and its own connection to the backend. A session
+//! never calls the system itself: it queues a [`NativeRequest`], and the answer comes back to it as
+//! a [`NativeEvent`].
+
+mod actions;
+mod menu;
+mod quick_entry;
+mod session;
+mod updates;
+
+pub(super) use quick_entry::quick_entry_request;
+
+use super::{AppUserEvent, GuiLaunchOptions, RogerAppHandler};
+use crate::backend::BackendHandle;
+use crate::hot_loader::HotViewEngine;
+use anyhow::{Context, Result};
+use menu::{context_target, ui_actions, APP_COMMANDS};
+use roger_core::{
+    AppUpdateStatus, InputEvent, NativeAction, NativeEvent, Point, Rect, TextInputTarget, UiAction, ViewMode,
+};
+use roger_gpu::wgpu;
+use roger_shell::clipboard::{read_paste, write_image, Paste};
+use roger_shell::dialogs::{
+    pick_directory, pick_files, pick_save_path, show_message, MessageBox, SaveSuggestion,
+};
+use roger_shell::files::{describe_picked_file, store_pasted_image, BackendFile};
+use roger_shell::menu::{
+    application_menu, context_menu, show_context_menu, AppMenu, AppMenuOptions, MenuCommand,
+    KEYBOARD_SHORTCUTS,
+};
+use roger_shell::notifications::{Notification, Notifier};
+use roger_shell::opener::{open_external, open_path, reveal_in_finder};
+use roger_shell::quick_entry::{
+    validate_quick_entry_text, Hide, QuickEntryShortcut, QuickEntryVisibility,
+};
+use roger_shell::updater::Updater;
+use roger_shell::web::{WebBackend, WebHost};
+use roger_shell::window_state::WindowState;
+use roger_shell::{
+    focus_macos_application, hide_macos_application, place_quick_entry_window, set_macos_dock_icon,
+    toggle_macos_fullscreen, DockClicks,
+};
+use roger_state::{AppState, BackendClient, ChatNotification};
+use roger_tokens::TokenStore;
+use session::picked_events;
+use std::collections::{BTreeMap, VecDeque};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+use tokio::runtime::Runtime;
+use winit::application::ApplicationHandler;
+use winit::dpi::{LogicalPosition, LogicalSize};
+use winit::event::{ElementState, MouseButton, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
+use winit::window::{Window, WindowId};
+
+const SAVE_WINDOW_DELAY: Duration = Duration::from_millis(250);
+const PERF_INTERVAL: Duration = Duration::from_secs(1);
+const NOTIFICATION_TARGET_WAIT: Duration = Duration::from_secs(10);
+const WINDOW_OFFSET: f64 = 24.0;
+const MAX_WINDOW_OFFSET: f64 = 120.0;
+const ZOOM_STEP: f32 = 1.095_445_1;
+const ZOOM_RANGE: std::ops::RangeInclusive<f32> = 0.5..=3.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct SessionId(u64);
+
+pub struct NativeOptions {
+    /// Where settings files are kept. Without it nothing is stored and no global shortcut is set.
+    pub data_dir: Option<PathBuf>,
+    pub open_views: Box<dyn Fn() -> (TokenStore, HotViewEngine)>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum NativeRequest {
+    Action(NativeAction),
+    Notify(ChatNotification),
+    ToggleQuickEntry,
+    HideQuickEntry,
+    SubmitQuickEntry(String),
+    Close,
+}
+
+#[derive(Debug)]
+pub(super) enum NativeAppEvent {
+    Session(SessionId, NativeEvent),
+    Menu(MenuCommand),
+    ContextMenu(SessionId, MenuCommand, Option<String>),
+    ContextMenuClosed,
+    ToggleQuickEntry,
+    DockClicked,
+    NotificationClicked(Option<String>),
+    AppUpdate(AppUpdateStatus),
+    UpdateChecked(AppUpdateStatus),
+    UpdateDialogAnswered(NativeAction),
+    ImageFetched(Vec<u8>),
+    FileFetched {
+        session: SessionId,
+        filename: String,
+        bytes: Vec<u8>,
+    },
+}
+
+fn send(proxy: &EventLoopProxy<AppUserEvent>, event: NativeAppEvent) {
+    // why: sending fails only once the event loop has ended, when nobody waits for the event.
+    let _ = proxy.send_event(AppUserEvent::Native(event));
+}
+
+/// What a new window starts from.
+struct Template {
+    state: AppState,
+    live_client: Option<BackendClient>,
+    read_only: bool,
+    fps_override: Option<f32>,
+}
+
+struct NativeApp {
+    proxy: EventLoopProxy<AppUserEvent>,
+    native: NativeOptions,
+    template: Template,
+    first: Option<GuiLaunchOptions>,
+    backend: Option<Rc<BackendHandle>>,
+    sessions: BTreeMap<SessionId, RogerAppHandler>,
+    next_id: u64,
+    main: Option<SessionId>,
+    quick: Option<SessionId>,
+    quick_visibility: QuickEntryVisibility,
+    quick_shortcut: Option<QuickEntryShortcut>,
+    quick_submits: VecDeque<String>,
+    notification_target: Option<(String, Instant)>,
+    notifier: Option<Notifier>,
+    updater: Updater,
+    menu: Option<AppMenu>,
+    dock_clicks: Option<DockClicks>,
+    save_window_at: Option<Instant>,
+    window_state: Option<WindowState>,
+    perf_watcher: Option<(SessionId, Instant)>,
+    runtime: Runtime,
+}
+
+pub(super) fn run(opts: GuiLaunchOptions, native: NativeOptions) -> Result<()> {
+    let mut builder = EventLoop::<AppUserEvent>::with_user_event();
+    #[cfg(target_os = "macos")]
+    {
+        use winit::platform::macos::EventLoopBuilderExtMacOS;
+        builder.with_default_menu(false);
+    }
+    let event_loop = builder.build()?;
+    let mut app = NativeApp::new(opts, native, event_loop.create_proxy())?;
+    event_loop.run_app(&mut app)?;
+    Ok(())
+}
+
+impl NativeApp {
+    fn new(
+        opts: GuiLaunchOptions,
+        native: NativeOptions,
+        proxy: EventLoopProxy<AppUserEvent>,
+    ) -> Result<Self> {
+        let status_proxy = proxy.clone();
+        let updater = Updater::from_environment(env!("CARGO_PKG_VERSION"), move |status| {
+            send(&status_proxy, NativeAppEvent::AppUpdate(status));
+        })?;
+        Ok(Self {
+            template: Template {
+                state: opts.state.clone(),
+                live_client: opts.live_client.clone(),
+                read_only: opts.read_only,
+                fps_override: opts.fps_override,
+            },
+            backend: opts.backend.clone(),
+            first: Some(opts),
+            native,
+            sessions: BTreeMap::new(),
+            next_id: 0,
+            main: None,
+            quick: None,
+            quick_visibility: QuickEntryVisibility::default(),
+            quick_shortcut: None,
+            quick_submits: VecDeque::new(),
+            notification_target: None,
+            notifier: None,
+            updater,
+            menu: None,
+            dock_clicks: None,
+            save_window_at: None,
+            window_state: None,
+            perf_watcher: None,
+            runtime: Runtime::new().context("failed to start the runtime for native work")?,
+            proxy,
+        })
+    }
+
+    fn start(&mut self) -> Result<()> {
+        let options = AppMenuOptions {
+            can_update: self.updater.status().enabled,
+            is_dev: std::env::var("ROGER_DEV").is_ok_and(|v| v == "1"),
+        };
+        let menus = application_menu(options, |command| APP_COMMANDS.contains(&command))?;
+        self.menu = Some(AppMenu::install(&menus, self.sender(NativeAppEvent::Menu))?);
+        set_macos_dock_icon()?;
+        self.dock_clicks = Some(DockClicks::watch(
+            self.signal(|| NativeAppEvent::DockClicked),
+        )?);
+        let proxy = self.proxy.clone();
+        match Notifier::new(move |chat| send(&proxy, NativeAppEvent::NotificationClicked(chat))) {
+            Ok(notifier) => self.notifier = Some(notifier),
+            Err(error) => tracing::info!("{error:#}"),
+        }
+        if let Some(dir) = &self.native.data_dir {
+            let on_press = self.signal(|| NativeAppEvent::ToggleQuickEntry);
+            self.quick_shortcut = Some(QuickEntryShortcut::load(dir, on_press)?);
+        }
+        updates::schedule_checks(&self.runtime, &self.updater);
+        Ok(())
+    }
+
+    fn sender<T: 'static>(&self, event: fn(T) -> NativeAppEvent) -> impl Fn(T) + 'static {
+        let proxy = self.proxy.clone();
+        move |value| send(&proxy, event(value))
+    }
+
+    fn signal(&self, event: fn() -> NativeAppEvent) -> impl Fn() + 'static {
+        let proxy = self.proxy.clone();
+        move || send(&proxy, event())
+    }
+
+    fn next_session_id(&mut self) -> SessionId {
+        self.next_id += 1;
+        SessionId(self.next_id)
+    }
+
+    fn session(&mut self, id: SessionId) -> Result<&mut RogerAppHandler> {
+        self.sessions
+            .get_mut(&id)
+            .context("that window is already closed")
+    }
+
+    fn open_main_window(&mut self, event_loop: &ActiveEventLoop) -> SessionId {
+        let id = self.next_session_id();
+        let opts = self.first.take().unwrap_or_else(|| {
+            let (tokens, views) = (self.native.open_views)();
+            GuiLaunchOptions {
+                state: self.template.state.clone(),
+                tokens,
+                views,
+                live_client: self.template.live_client.clone(),
+                backend: self.backend.clone(),
+                read_only: self.template.read_only,
+                fps_override: self.template.fps_override,
+            }
+        });
+        let mut session = RogerAppHandler::new(id, opts, self.proxy.clone());
+        if let Some(main) = self.main.and_then(|id| self.sessions.get(&id)) {
+            session.state.theme = main.state.theme;
+            session.state.accent = main.state.accent;
+        }
+        if let Some(shortcut) = &self.quick_shortcut {
+            session.tell(NativeEvent::QuickEntry(shortcut.status()));
+        }
+        session.tell(NativeEvent::AppUpdate(self.updater.status()));
+
+        let others = self.main_windows().count();
+        let is_main_view = session.state.view_mode == ViewMode::Main;
+        let placement = self
+            .native
+            .data_dir
+            .as_deref()
+            .filter(|_| is_main_view)
+            .map(|dir| WindowState::load(dir, &displays(event_loop)));
+        session.open_window(event_loop, |attributes| match placement {
+            Some(state) => {
+                let attributes =
+                    attributes.with_inner_size(LogicalSize::new(state.width, state.height));
+                match state.x.zip(state.y) {
+                    Some((x, y)) => {
+                        let offset = (others as f64 * WINDOW_OFFSET).min(MAX_WINDOW_OFFSET);
+                        attributes.with_position(LogicalPosition::new(x + offset, y + offset))
+                    }
+                    None => attributes,
+                }
+            }
+            None => attributes,
+        });
+        if let (Some(window), Some(state)) = (session.window(), placement) {
+            if state.is_maximized && others == 0 {
+                window.set_maximized(true);
+            }
+        }
+        self.window_state = placement;
+        self.sessions.insert(id, session);
+        self.main = Some(id);
+        id
+    }
+
+    fn main_windows(&self) -> impl Iterator<Item = SessionId> + '_ {
+        self.sessions
+            .keys()
+            .copied()
+            .filter(|id| Some(*id) != self.quick)
+    }
+
+    fn focus_main_window(&mut self, event_loop: &ActiveEventLoop) -> SessionId {
+        let id = match self.main {
+            Some(id) => id,
+            None => self.open_main_window(event_loop),
+        };
+        focus_macos_application();
+        if let Some(window) = self.sessions.get(&id).and_then(|s| s.window()) {
+            window.set_minimized(false);
+            window.set_visible(true);
+            window.focus_window();
+        }
+        id
+    }
+
+    fn close(&mut self, event_loop: &ActiveEventLoop, id: SessionId) -> Result<()> {
+        if Some(id) == self.quick {
+            return self.hide_quick_entry(true);
+        }
+        let saved = self.save_window_state(id);
+        self.sessions.remove(&id);
+        if self.main == Some(id) {
+            let next = self.main_windows().next();
+            self.main = next;
+        }
+        // why: on macOS an app without windows stays in the Dock, and the global shortcut works.
+        if self.main.is_none() && !cfg!(target_os = "macos") {
+            event_loop.exit();
+        }
+        saved
+    }
+
+    fn save_window_state(&mut self, id: SessionId) -> Result<()> {
+        self.save_window_at = None;
+        let (Some(dir), Some(session)) = (&self.native.data_dir, self.sessions.get(&id)) else {
+            return Ok(());
+        };
+        let Some(window) = session.window() else {
+            return Ok(());
+        };
+        let is_minimized = window.is_minimized().unwrap_or_default();
+        if session.state.view_mode != ViewMode::Main
+            || is_minimized
+            || window.fullscreen().is_some()
+        {
+            return Ok(());
+        }
+        let state = if window.is_maximized() {
+            WindowState {
+                is_maximized: true,
+                ..self.window_state.unwrap_or_default()
+            }
+        } else {
+            let scale = window.scale_factor();
+            let size = window.inner_size().to_logical::<f64>(scale);
+            let position = window
+                .outer_position()
+                .context("failed to read the window position")?
+                .to_logical::<f64>(scale);
+            WindowState {
+                width: size.width.round(),
+                height: size.height.round(),
+                x: Some(position.x.round()),
+                y: Some(position.y.round()),
+                is_maximized: false,
+            }
+        };
+        self.window_state = Some(state);
+        state.save(dir)
+    }
+
+    fn deliver_waiting(&mut self) {
+        let Some(main) = self.main.and_then(|id| self.sessions.get_mut(&id)) else {
+            return;
+        };
+        if main.is_ready_for_messages() {
+            for text in self.quick_submits.drain(..) {
+                main.submit_quick_entry(text);
+            }
+        }
+        if let Some((chat_id, until)) = &self.notification_target {
+            match main.state.notification_target(chat_id) {
+                Some(action) => {
+                    main.act(action);
+                    self.notification_target = None;
+                }
+                None if Instant::now() > *until => self.notification_target = None,
+                None => {}
+            }
+        }
+    }
+
+    fn notify(&self, from: SessionId, notification: ChatNotification) {
+        // why: every window hears about the same event, and one notification is enough.
+        let Some(main) = self.main.filter(|main| *main == from) else {
+            return;
+        };
+        let is_focused = self
+            .sessions
+            .get(&main)
+            .is_some_and(RogerAppHandler::has_focus);
+        if let (Some(notifier), false) = (&self.notifier, is_focused) {
+            notifier.show(&Notification {
+                title: notification.title,
+                body: notification.body,
+                chat_id: Some(notification.chat_id),
+            });
+        }
+    }
+
+    /// Carries out what the sessions asked for, and what that leads to.
+    fn settle(&mut self, event_loop: &ActiveEventLoop) {
+        while let Some(event) = self
+            .backend
+            .as_ref()
+            .and_then(|backend| backend.try_event())
+        {
+            for session in self.sessions.values_mut() {
+                event.clone().apply(&mut session.state);
+                session.mark_dirty();
+            }
+        }
+        self.deliver_waiting();
+        loop {
+            let requests: Vec<(SessionId, NativeRequest)> = self
+                .sessions
+                .iter_mut()
+                .flat_map(|(id, session)| {
+                    session
+                        .native_requests
+                        .drain(..)
+                        .map(|request| (*id, request))
+                })
+                .collect();
+            if requests.is_empty() {
+                break;
+            }
+            for (id, request) in requests {
+                let result = self.perform(event_loop, id, request);
+                self.report(id, result);
+            }
+        }
+    }
+
+    fn report(&mut self, id: SessionId, result: Result<()>) {
+        let Err(error) = result else {
+            return;
+        };
+        tracing::warn!("{error:#}");
+        let shown_in = if self.sessions.contains_key(&id) && Some(id) != self.quick {
+            Some(id)
+        } else {
+            self.main
+        };
+        if let Some(session) = shown_in.and_then(|id| self.sessions.get_mut(&id)) {
+            session.tell(NativeEvent::Failed(format!("{error:#}")));
+        }
+    }
+
+    fn perform(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        id: SessionId,
+        request: NativeRequest,
+    ) -> Result<()> {
+        match request {
+            NativeRequest::Action(action) => self.perform_action(event_loop, id, action),
+            NativeRequest::Notify(notification) => {
+                self.notify(id, notification);
+                Ok(())
+            }
+            NativeRequest::ToggleQuickEntry => self.toggle_quick_entry(event_loop),
+            NativeRequest::HideQuickEntry => self.hide_quick_entry(true),
+            NativeRequest::SubmitQuickEntry(text) => self.submit_quick_entry(event_loop, &text),
+            NativeRequest::Close => self.close(event_loop, id),
+        }
+    }
+
+    fn tell_all(&mut self, event: &NativeEvent) {
+        for session in self.sessions.values_mut() {
+            session.tell(event.clone());
+        }
+    }
+
+    /// The window the user is in, or else the last one they used.
+    fn target_window(&self) -> Option<SessionId> {
+        self.sessions
+            .iter()
+            .find_map(|(id, session)| session.has_focus().then_some(*id))
+            .or(self.main)
+    }
+
+    fn menu_command(&mut self, event_loop: &ActiveEventLoop, command: MenuCommand) -> Result<()> {
+        match command {
+            MenuCommand::Quit => {
+                event_loop.exit();
+                return Ok(());
+            }
+            MenuCommand::NewWindow => {
+                self.open_main_window(event_loop);
+                return Ok(());
+            }
+            MenuCommand::NewRequest if self.main.is_none() => {
+                self.open_main_window(event_loop);
+                return Ok(());
+            }
+            MenuCommand::CheckForUpdates => {
+                let proxy = self.proxy.clone();
+                updates::check(&self.runtime, &self.updater, move |status| {
+                    send(&proxy, NativeAppEvent::UpdateChecked(status));
+                });
+                return Ok(());
+            }
+            _ => {}
+        }
+        let Some(target) = self.target_window() else {
+            return Ok(());
+        };
+        if let Some(actions) = ui_actions(command) {
+            let id = if Some(target) == self.quick {
+                self.focus_main_window(event_loop)
+            } else {
+                target
+            };
+            let session = self.session(id)?;
+            for action in actions {
+                session.act(action);
+            }
+            return Ok(());
+        }
+        let session = self.session(target)?;
+        match command {
+            MenuCommand::Close if session.has_dismissible_overlay() => {
+                session.input.ui.focus.focused_test_id = None;
+                session.act(UiAction::CloseOverlay);
+            }
+            MenuCommand::Close => return self.close(event_loop, target),
+            MenuCommand::Paste => session.paste(false)?,
+            MenuCommand::PasteAndMatchStyle => session.paste(true)?,
+            MenuCommand::ActualSize => session.set_zoom(1.0),
+            MenuCommand::ZoomIn => session.set_zoom(session.zoom * ZOOM_STEP),
+            MenuCommand::ZoomOut => session.set_zoom(session.zoom / ZOOM_STEP),
+            MenuCommand::ToggleFullscreen => {
+                if let Some(window) = session.window() {
+                    toggle_macos_fullscreen(window);
+                }
+            }
+            MenuCommand::KeyboardShortcuts => {
+                let message = MessageBox {
+                    is_error: false,
+                    title: "Keyboard Shortcuts".to_string(),
+                    detail: KEYBOARD_SHORTCUTS.to_string(),
+                    buttons: vec!["OK".to_string()],
+                };
+                show_message(self.window_of(target)?, &message, |_| {})?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn open_context_menu(&mut self, id: SessionId) -> Result<()> {
+        let is_quick = Some(id) == self.quick;
+        let proxy = self.proxy.clone();
+        let on_close = self.signal(|| NativeAppEvent::ContextMenuClosed);
+        let session = self.session(id)?;
+        let at = session.input.pointer();
+        let target = context_target(session.last_frame.hit_test(at));
+        let items = context_menu(&target);
+        let Some(window) = session.window().filter(|_| !items.is_empty()) else {
+            return Ok(());
+        };
+        let link = target.link;
+        show_context_menu(
+            window,
+            Point::new(at.x * session.zoom, at.y * session.zoom),
+            &items,
+            move |command| {
+                send(
+                    &proxy,
+                    NativeAppEvent::ContextMenu(id, command, link.clone()),
+                );
+            },
+            on_close,
+        )?;
+        if is_quick {
+            self.quick_visibility.set_menu_open(true);
+        }
+        Ok(())
+    }
+
+    fn native_event(&mut self, event_loop: &ActiveEventLoop, event: NativeAppEvent) {
+        let target = match &event {
+            NativeAppEvent::Session(id, _)
+            | NativeAppEvent::ContextMenu(id, ..)
+            | NativeAppEvent::FileFetched { session: id, .. } => Some(*id),
+            _ => self.main,
+        };
+        let result = self.apply_native_event(event_loop, event);
+        match target {
+            Some(id) => self.report(id, result),
+            None => {
+                if let Err(error) = result {
+                    tracing::warn!("{error:#}");
+                }
+            }
+        }
+    }
+
+    fn apply_native_event(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        event: NativeAppEvent,
+    ) -> Result<()> {
+        match event {
+            NativeAppEvent::Session(id, event) => {
+                // why: a page or a dialog may still answer after its window was closed.
+                if let Some(session) = self.sessions.get_mut(&id) {
+                    session.tell(event);
+                }
+            }
+            NativeAppEvent::Menu(command) => self.menu_command(event_loop, command)?,
+            NativeAppEvent::ContextMenu(id, command, link) => match (command, link) {
+                (MenuCommand::OpenLink, Some(link)) => open_external(&link)?,
+                (MenuCommand::CopyLink, Some(link)) => {
+                    self.session(id)?.input.copy_text(&link)?;
+                }
+                (MenuCommand::Paste, _) => self.session(id)?.paste(false)?,
+                _ => {}
+            },
+            NativeAppEvent::ContextMenuClosed => self.quick_visibility.set_menu_open(false),
+            NativeAppEvent::ToggleQuickEntry => self.toggle_quick_entry(event_loop)?,
+            NativeAppEvent::DockClicked => {
+                self.focus_main_window(event_loop);
+            }
+            NativeAppEvent::NotificationClicked(chat) => {
+                self.focus_main_window(event_loop);
+                self.notification_target =
+                    chat.map(|chat| (chat, Instant::now() + NOTIFICATION_TARGET_WAIT));
+            }
+            NativeAppEvent::AppUpdate(status) => self.tell_all(&NativeEvent::AppUpdate(status)),
+            NativeAppEvent::UpdateChecked(status) => {
+                let Some(dialog) = updates::dialog(&status) else {
+                    return Ok(());
+                };
+                let id = self.focus_main_window(event_loop);
+                let proxy = self.proxy.clone();
+                show_message(self.window_of(id)?, &dialog.message, move |button| {
+                    if let (0, Some(action)) = (button, dialog.on_confirm) {
+                        send(&proxy, NativeAppEvent::UpdateDialogAnswered(action));
+                    }
+                })?;
+            }
+            NativeAppEvent::UpdateDialogAnswered(action) => {
+                let id = self.focus_main_window(event_loop);
+                self.perform_action(event_loop, id, action)?;
+            }
+            NativeAppEvent::ImageFetched(bytes) => write_image(&bytes)?,
+            NativeAppEvent::FileFetched {
+                session,
+                filename,
+                bytes,
+            } => self.save_fetched(session, filename, bytes)?,
+        }
+        Ok(())
+    }
+
+    fn sample_perf(&mut self) -> Result<()> {
+        let Some((id, due)) = self.perf_watcher else {
+            return Ok(());
+        };
+        if Instant::now() < due {
+            return Ok(());
+        }
+        let Some(session) = self.sessions.get_mut(&id) else {
+            self.perf_watcher = None;
+            return Ok(());
+        };
+        self.perf_watcher = Some((id, Instant::now() + PERF_INTERVAL));
+        let is_software = session
+            .window_state
+            .as_ref()
+            .is_some_and(|ws| ws.gpu.adapter.get_info().device_type == wgpu::DeviceType::Cpu);
+        session.tell(NativeEvent::PerfSample(roger_shell::perf::sample(
+            is_software,
+        )?));
+        Ok(())
+    }
+
+    fn session_of(&self, window_id: WindowId) -> Option<SessionId> {
+        self.sessions
+            .iter()
+            .find_map(|(id, session)| (session.window()?.id() == window_id).then_some(*id))
+    }
+}
+
+fn displays(event_loop: &ActiveEventLoop) -> Vec<Rect> {
+    event_loop
+        .available_monitors()
+        .map(|monitor| {
+            let scale = monitor.scale_factor();
+            let position = monitor.position().to_logical::<f32>(scale);
+            let size = monitor.size().to_logical::<f32>(scale);
+            Rect::new(position.x, position.y, size.width, size.height)
+        })
+        .collect()
+}
+
+/// The earlier of two wishes about when to wake up again.
+fn sooner(a: ControlFlow, b: ControlFlow) -> ControlFlow {
+    match (a, b) {
+        (ControlFlow::Poll, _) | (_, ControlFlow::Poll) => ControlFlow::Poll,
+        (ControlFlow::Wait, other) | (other, ControlFlow::Wait) => other,
+        (ControlFlow::WaitUntil(a), ControlFlow::WaitUntil(b)) => ControlFlow::WaitUntil(a.min(b)),
+    }
+}
+
+impl ApplicationHandler<AppUserEvent> for NativeApp {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.first.is_none() {
+            return;
+        }
+        let started = self.start();
+        let id = self.open_main_window(event_loop);
+        self.report(id, started);
+    }
+
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: AppUserEvent) {
+        match event {
+            AppUserEvent::Wake => {
+                for session in self.sessions.values_mut() {
+                    session.user_event(event_loop, AppUserEvent::Wake);
+                }
+            }
+            AppUserEvent::Native(event) => self.native_event(event_loop, event),
+            AppUserEvent::Accessibility(event) => {
+                let session = self
+                    .session_of(event.window_id)
+                    .and_then(|id| self.sessions.get_mut(&id));
+                if let Some(session) = session {
+                    session.user_event(event_loop, AppUserEvent::Accessibility(event));
+                }
+            }
+        }
+        self.settle(event_loop);
+    }
+
+    fn window_event(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        window_id: WindowId,
+        event: WindowEvent,
+    ) {
+        let Some(id) = self.session_of(window_id) else {
+            return;
+        };
+        let is_quick = Some(id) == self.quick;
+        let mut result = Ok(());
+        match &event {
+            WindowEvent::Focused(is_focused) => {
+                if let Some(session) = self.sessions.get_mut(&id) {
+                    session.tell(NativeEvent::WindowFocused(*is_focused));
+                }
+                if *is_focused && is_quick {
+                    self.quick_visibility.focus();
+                } else if *is_focused {
+                    self.main = Some(id);
+                } else if is_quick {
+                    let hide = self.quick_visibility.blur(Instant::now());
+                    result = self.apply_hide(hide);
+                }
+            }
+            WindowEvent::Moved(_) | WindowEvent::Resized(_) if self.main == Some(id) => {
+                self.save_window_at = Some(Instant::now() + SAVE_WINDOW_DELAY);
+            }
+            WindowEvent::DroppedFile(path) => {
+                if let Some(session) = self.sessions.get_mut(&id) {
+                    session.tell_picked(std::slice::from_ref(path));
+                }
+            }
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button: MouseButton::Right,
+                ..
+            } => result = self.open_context_menu(id),
+            _ => {}
+        }
+        self.report(id, result);
+        if let Some(session) = self.sessions.get_mut(&id) {
+            session.window_event(event_loop, window_id, event);
+        }
+        self.settle(event_loop);
+    }
+
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        if let (Some(due), Some(id)) = (self.save_window_at, self.main) {
+            if Instant::now() >= due {
+                if let Err(error) = self.save_window_state(id) {
+                    tracing::warn!("{error:#}");
+                }
+            }
+        }
+        self.close_idle_quick_entry();
+        if let Err(error) = self.sample_perf() {
+            self.perf_watcher = None;
+            tracing::warn!("{error:#}");
+        }
+
+        let mut next = ControlFlow::Wait;
+        for session in self.sessions.values_mut() {
+            session.about_to_wait(event_loop);
+            next = sooner(next, event_loop.control_flow());
+        }
+        let own_deadlines = [
+            self.save_window_at,
+            self.quick_visibility.idle_deadline(),
+            self.perf_watcher.map(|(_, due)| due),
+        ];
+        for deadline in own_deadlines.into_iter().flatten() {
+            next = sooner(next, ControlFlow::WaitUntil(deadline));
+        }
+        event_loop.set_control_flow(next);
+        self.settle(event_loop);
+    }
+
+    fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+        if let Some(id) = self.main {
+            if let Err(error) = self.save_window_state(id) {
+                tracing::warn!("{error:#}");
+            }
+        }
+        self.sessions.clear();
+        self.backend = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_loop_wakes_for_the_earliest_deadline() {
+        let now = Instant::now();
+        let (soon, late) = (
+            ControlFlow::WaitUntil(now),
+            ControlFlow::WaitUntil(now + Duration::from_secs(1)),
+        );
+        assert_eq!(sooner(ControlFlow::Wait, late), late);
+        assert_eq!(sooner(late, soon), soon);
+        assert_eq!(sooner(soon, ControlFlow::Poll), ControlFlow::Poll);
+    }
+}

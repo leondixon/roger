@@ -44,6 +44,7 @@ futures-util = "0.3"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 tokio-tungstenite = "0.26"
 url = "2.5"
+regex = "1"
 taffy = "0.14"
 wgpu = "30.0"
 winit = "0.30"
@@ -61,10 +62,17 @@ clap = { version = "4.6", features = ["derive"] }
 parking_lot = "0.12"
 tracing = "0.1"
 tracing-subscriber = "0.3"
+sha2 = "0.10"
+base64 = "0.22"
+libc = "0.2"
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", features = ["NSWindow", "NSPanel", "NSView", "NSColor", "NSApplication", "NSResponder", "NSGraphics", "NSAppearance", "NSButton", "NSControl", "NSToolbar", "NSEvent", "NSWorkspace", "NSAccessibility"] }
-objc2-foundation = { version = "0.3", features = ["NSGeometry", "NSString", "NSArray", "NSUserDefaults"] }
-objc2-quartz-core = { version = "0.3", features = ["CALayer", "CAMetalLayer"] }
+block2 = "0.6"
+objc2-app-kit = { version = "0.3", features = ["NSWindow", "NSPanel", "NSView", "NSColor", "NSApplication", "NSResponder", "NSGraphics", "NSAppearance", "NSButton", "NSControl", "NSToolbar", "NSEvent", "NSMenu", "NSMenuItem", "NSOpenPanel", "NSSavePanel", "NSPasteboard", "NSWorkspace", "NSAlert", "NSImage", "NSImageRep", "NSBitmapImageRep", "NSRunningApplication", "NSScreen", "NSAccessibility"] }
+objc2-foundation = { version = "0.3", features = ["NSAppleEventDescriptor", "NSAppleEventManager", "NSGeometry", "NSString", "NSArray", "NSUserDefaults", "NSURL", "NSURLRequest", "NSURLResponse", "NSURLSession", "NSOperation", "NSData", "NSDictionary", "NSError", "NSRunLoop", "NSBundle", "NSSet"] }
+objc2-quartz-core = { version = "0.3", features = ["CALayer", "CAMetalLayer", "CAShapeLayer", "CATransaction"] }
+objc2-core-graphics = { version = "0.3", features = ["CGPath"] }
+objc2-web-kit = "0.3"
+objc2-user-notifications = "0.3"
 
 [profile.dev]
 opt-level = 2

@@ -9,6 +9,7 @@
 //! input.sync_ime(&window, &frame); // after every layout
 //! ```
 
+use anyhow::Result;
 use roger_core::{
     FrameOutput, ImeEvent, InputEvent, Point, PointerButton, Rect, TextMeasurer, UiAction,
     UiCommand,
@@ -82,8 +83,17 @@ impl Input {
         self.pointer
     }
 
+    /// Keeps the pointer over the same spot of the screen when the layout is scaled.
+    pub fn rescale_pointer(&mut self, shift: f32) {
+        self.pointer = Point::new(self.pointer.x * shift, self.pointer.y * shift);
+    }
+
     pub fn clipboard_text(&mut self) -> Option<String> {
         self.clipboard.read_text()
+    }
+
+    pub fn copy_text(&mut self, text: &str) -> Result<()> {
+        self.clipboard.0.set_text(text)
     }
 
     pub fn refresh_preferences(&mut self) {
@@ -196,11 +206,12 @@ impl Input {
     ///
     /// why: winit sends one event per file and none while they move, so drops are collected and
     /// the position is polled.
-    pub fn poll_files(&mut self, window: &Window) -> Option<InputEvent> {
+    pub fn poll_files(&mut self, window: &Window, zoom: f32) -> Option<InputEvent> {
         if !self.files_over && self.files_dropped.is_empty() {
             return None;
         }
-        let point = roger_shell::pointer_in_window(window).unwrap_or(self.pointer);
+        let point = roger_shell::pointer_in_window(window)
+            .map_or(self.pointer, |at| Point::new(at.x / zoom, at.y / zoom));
         if self.files_dropped.is_empty() {
             Some(InputEvent::FilesHover { point })
         } else {
@@ -233,8 +244,11 @@ impl Input {
         )
     }
 
-    pub fn sync_ime(&mut self, window: &Window, frame: &FrameOutput) {
-        let area = self.ui.ime_area(frame);
+    pub fn sync_ime(&mut self, window: &Window, frame: &FrameOutput, zoom: f32) {
+        let area = self
+            .ui
+            .ime_area(frame)
+            .map(|r| Rect::new(r.x * zoom, r.y * zoom, r.width * zoom, r.height * zoom));
         let field = area.and_then(|_| self.ui.focus.focused_test_id.clone());
         // why: turning it off is the only way to make the input method drop what it is composing.
         let stale = self.ime_composing && !self.ui.is_composing();

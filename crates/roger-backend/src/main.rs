@@ -392,6 +392,18 @@ fn take_auth_token() -> Arc<String> {
     Arc::new(token.trim().to_string())
 }
 
+/// Long enough to stop test runs and hand threads over; open connections must not outlast it.
+const LAUNCHER_GONE_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
+const EXIT_WITH_LAUNCHER_ENV: &str = "ROGER_EXIT_WITH_LAUNCHER";
+
+/// Set by the desktop app, which holds this process's stdin open for as long as it runs. Removed
+/// for the same reason as the token: a backend started by an agent has another launcher.
+fn take_exit_with_launcher() -> bool {
+    let requested = env::var(EXIT_WITH_LAUNCHER_ENV).as_deref() == Ok("1");
+    env::remove_var(EXIT_WITH_LAUNCHER_ENV);
+    requested
+}
+
 fn main() {
     if let Some(code) = runtime::build_slots::run_if_requested() {
         std::process::exit(code);
@@ -401,6 +413,7 @@ fn main() {
     }
     // Before the runtime starts: changing the environment is not safe once threads are running.
     let auth_token = take_auth_token();
+    let exit_with_launcher = take_exit_with_launcher();
     if sandbox_mode::enabled() {
         sandbox_mode::pin_cheap_models();
     }
@@ -408,10 +421,10 @@ fn main() {
         .enable_all()
         .build()
         .expect("Failed to start the async runtime")
-        .block_on(serve(auth_token));
+        .block_on(serve(auth_token, exit_with_launcher));
 }
 
-async fn serve(auth_token: Arc<String>) {
+async fn serve(auth_token: Arc<String>, exit_with_launcher: bool) {
     let port: u16 = env::var("ROGER_PORT")
         .or_else(|_| env::var("PORT"))
         .ok()
@@ -580,6 +593,12 @@ async fn serve(auth_token: Arc<String>) {
                     _ = sandbox_mode::launcher_gone() => {}
                 }
                 sandbox_mode::force_exit_soon();
+            } else if exit_with_launcher {
+                tokio::select! {
+                    _ = shutdown_signal() => {}
+                    _ = sandbox_mode::launcher_gone() => {}
+                }
+                sandbox_mode::force_exit_after(LAUNCHER_GONE_GRACE);
             } else {
                 shutdown_signal().await;
             }

@@ -6138,8 +6138,7 @@ fn decode_data_url(url: &str) -> Option<Vec<u8>> {
     }
 }
 
-/// The exact bytes "Save" writes to disk, chosen with the same precedence the viewer renders with
-/// (mirrored by `artifactSaveSource` in `src/lib/artifactSave.ts`, which names the file).
+/// The exact bytes "Save" writes to disk, chosen with the same precedence the viewer renders with.
 async fn api_artifact_download(State(state): State<AppState>, Path(id): Path<String>) -> Response {
     let artifact = match store::get_artifact(&state.db, &id) {
         Ok(Some(a)) => a,

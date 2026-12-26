@@ -1072,6 +1072,7 @@ mod tests {
                         stops,
                         ..FrameInteraction::default()
                     },
+                    ..FrameOutput::default()
                 })
             },
         )

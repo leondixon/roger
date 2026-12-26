@@ -1,0 +1,369 @@
+use super::*;
+use roger_core::DevBackendState;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new(name: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("roger_app_{name}_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+
+    fn script(&self, body: &str) -> PathBuf {
+        let path = self.0.join("roger-backend");
+        std::fs::write(&path, format!("#!/bin/sh\necho $$ >> '{}'\n{body}\n", self.pids_path().display())).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        path
+    }
+
+    /// Runs `fake_backend_process` below in a process of its own.
+    fn fake_backend(&self) -> PathBuf {
+        self.script(&format!(
+            "FAKE_REPORTS='{}' exec '{}' --exact backend::tests::fake_backend_process --nocapture",
+            self.reports_path().display(),
+            std::env::current_exe().unwrap().display()
+        ))
+    }
+
+    fn reports_path(&self) -> PathBuf {
+        self.0.join("reports")
+    }
+
+    fn reports(&self) -> Vec<serde_json::Value> {
+        std::fs::read_to_string(self.reports_path())
+            .unwrap_or_default()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+
+    fn pids_path(&self) -> PathBuf {
+        self.0.join("pids")
+    }
+
+    fn pids(&self) -> Vec<String> {
+        std::fs::read_to_string(self.pids_path())
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_string)
+            .collect()
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Answers like the real backend. A plain pass unless `Scratch::fake_backend` started it.
+#[test]
+fn fake_backend_process() {
+    let Some(reports) = std::env::var_os("FAKE_REPORTS") else {
+        return;
+    };
+    assert_eq!(std::env::var("ROGER_EXIT_WITH_LAUNCHER").unwrap(), "1");
+    std::thread::spawn(|| {
+        let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
+        std::process::exit(0);
+    });
+    let port = std::env::var("ROGER_PORT").unwrap().parse().unwrap();
+    serve(
+        TcpListener::bind((Ipv4Addr::LOCALHOST, port)).unwrap(),
+        &std::env::var("ROGER_AUTH_TOKEN").unwrap(),
+        Some(Path::new(&reports)),
+    );
+}
+
+fn serve(listener: TcpListener, token: &str, reports: Option<&Path>) {
+    for stream in listener.incoming() {
+        let mut stream = stream.unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let lines: Vec<String> = reader
+            .by_ref()
+            .lines()
+            .map_while(Result::ok)
+            .take_while(|line| !line.is_empty())
+            .collect();
+        let Some(request) = lines.first() else {
+            continue;
+        };
+        if request.starts_with("GET /panic") {
+            println!("about to fail with token={token}");
+            panic!("the fake backend was told to");
+        }
+        let authorized = lines.iter().any(|l| l.ends_with(&format!("Bearer {token}")));
+        if let (true, Some(reports)) = (request.contains("/api/dev/error-reports"), reports) {
+            assert!(authorized);
+            let length = lines
+                .iter()
+                .find_map(|l| l.to_lowercase().strip_prefix("content-length: ")?.parse().ok())
+                .unwrap();
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).unwrap();
+            body.push(b'\n');
+            let mut file = std::fs::File::options()
+                .create(true)
+                .append(true)
+                .open(reports)
+                .unwrap();
+            file.write_all(&body).unwrap();
+        }
+        let (status, body) = if request.contains(" /api/health ") || authorized {
+            ("200 OK", r#"{"paused_orchestrator_tasks":["a","b"]}"#)
+        } else {
+            ("401 Unauthorized", "{}")
+        };
+        write!(
+            stream,
+            "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+    }
+}
+
+fn free_port() -> u16 {
+    TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+fn options(port: u16, binary: &Path) -> BackendOptions {
+    BackendOptions {
+        port,
+        token: None,
+        binaries: vec![binary.to_path_buf()],
+        dev_root: None,
+    }
+}
+
+fn listening(port: u16) -> bool {
+    TcpStream::connect((Ipv4Addr::LOCALHOST, port)).is_ok()
+}
+
+fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !done() {
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn kill(pid: &str) {
+    let status = std::process::Command::new("kill").args(["-9", pid]).status();
+    assert!(status.unwrap().success());
+}
+
+#[test]
+fn starts_a_backend_restarts_it_when_it_dies_and_stops_it_at_the_end() {
+    let scratch = Scratch::new("restart");
+    let port = free_port();
+    let backend = BackendHandle::start(options(port, &scratch.fake_backend())).unwrap();
+    assert_eq!(backend.url(), format!("http://127.0.0.1:{port}"));
+    assert_eq!(backend.token().len(), 64);
+
+    for started in 1..=MAX_RESTARTS as usize {
+        kill(&scratch.pids()[started - 1]);
+        wait_until("a restart", || scratch.pids().len() == started + 1 && listening(port));
+    }
+    kill(scratch.pids().last().unwrap());
+    wait_until("the last backend to go", || !listening(port));
+    std::thread::sleep(RESTART_DELAY * 2);
+    assert_eq!(scratch.pids().len(), 1 + MAX_RESTARTS as usize);
+    drop(backend);
+
+    let backend = BackendHandle::start(options(port, &scratch.fake_backend())).unwrap();
+    assert!(listening(port));
+    drop(backend);
+    assert!(!listening(port));
+}
+
+#[test]
+fn reuses_a_running_backend_and_leaves_it_running() {
+    let scratch = Scratch::new("reuse");
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || serve(listener, "theirs", None));
+
+    let with_token = |token: Option<&str>| {
+        BackendHandle::start(BackendOptions {
+            token: token.map(str::to_string),
+            ..options(port, &scratch.fake_backend())
+        })
+    };
+    drop(with_token(Some("theirs")).unwrap());
+    let error = with_token(None).err().unwrap().to_string();
+    assert!(error.contains("different token"), "{error}");
+    assert!(scratch.pids().is_empty());
+    assert!(listening(port));
+}
+
+#[test]
+fn says_why_a_backend_could_not_be_started() {
+    let scratch = Scratch::new("broken");
+    let error = |binary: &Path| {
+        BackendHandle::start(options(free_port(), binary))
+            .err()
+            .unwrap()
+            .to_string()
+    };
+    let missing = error(&scratch.0.join("missing"));
+    assert!(missing.contains("cargo build -p roger-backend"), "{missing}");
+    let broken = error(&scratch.script("exit 3"));
+    assert!(broken.contains("exit status: 3"), "{broken}");
+}
+
+#[test]
+fn a_failed_dev_build_keeps_the_backend_and_reports_the_error() {
+    let scratch = Scratch::new("dev");
+    let port = free_port();
+    let backend = BackendHandle::start(BackendOptions {
+        dev_root: Some(scratch.0.clone()),
+        ..options(port, &scratch.fake_backend())
+    })
+    .unwrap();
+    let mut state = AppState::demo();
+    backend.try_event().unwrap().apply(&mut state);
+    assert!(state.dev_backend_status.enabled);
+
+    backend.reload_dev();
+    wait_until("the build to fail", || {
+        while let Some(event) = backend.try_event() {
+            event.apply(&mut state);
+        }
+        state.dev_backend_status.state == DevBackendState::Error
+    });
+    assert!(state.status_toast.unwrap().contains("Cargo.toml"));
+    assert_eq!(scratch.pids().len(), 1);
+    assert!(listening(port));
+}
+
+#[test]
+fn dev_mode_reports_backend_crashes_and_app_panics_once_the_backend_is_back() {
+    let scratch = Scratch::new("reports");
+    let port = free_port();
+    let backend = BackendHandle::start(BackendOptions {
+        dev_root: Some(scratch.0.clone()),
+        ..options(port, &scratch.fake_backend())
+    })
+    .unwrap();
+    let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+    stream.write_all(b"GET /panic HTTP/1.1\r\n\r\n").unwrap();
+    wait_until("the crash", || !listening(port));
+    let _ = std::thread::spawn(|| panic!("the app was told to")).join();
+    assert!(scratch.reports().is_empty());
+    wait_until("both reports", || scratch.reports().len() == 2);
+
+    let reports = scratch.reports();
+    let report = |source: &str| reports.iter().find(|r| r["source"] == source).unwrap();
+    let crash = report("backend_crash");
+    let message = crash["message"].as_str().unwrap();
+    assert!(message.starts_with("Backend exited unexpectedly (exit status: 101): panicked at "));
+    assert!(message.ends_with("the fake backend was told to"), "{message}");
+    assert!(crash["stack"].as_str().unwrap().contains("src/backend/tests.rs:"));
+    assert!(!crash.to_string().contains(backend.token()));
+    assert!(crash["backend_log"].to_string().contains("token=[redacted]"));
+
+    let panic = report("app_panic");
+    assert!(panic["message"].as_str().unwrap().ends_with("the app was told to"));
+    assert!(panic["stack"].as_str().unwrap().contains("src/backend/tests.rs:"));
+    assert!(panic["backend_log"].to_string().contains("the fake backend was told to"));
+}
+
+#[test]
+fn outside_dev_mode_nothing_is_reported() {
+    let scratch = Scratch::new("no_reports");
+    let port = free_port();
+    let _backend = BackendHandle::start(options(port, &scratch.fake_backend())).unwrap();
+    kill(&scratch.pids()[0]);
+    wait_until("a restart", || scratch.pids().len() == 2 && listening(port));
+    std::thread::sleep(RESTART_DELAY);
+    assert!(scratch.reports().is_empty());
+}
+
+#[test]
+fn a_dev_reload_swaps_the_backend_and_counts_resumed_threads() {
+    let scratch = Scratch::new("reload");
+    let binary = scratch.fake_backend();
+    let crate_dir = scratch.0.join("crates/roger-backend");
+    std::fs::create_dir_all(crate_dir.join("src")).unwrap();
+    std::fs::write(
+        scratch.0.join("Cargo.toml"),
+        "[workspace]\nresolver = \"2\"\nmembers = [\"crates/roger-backend\"]\n",
+    )
+    .unwrap();
+    std::fs::write(
+        crate_dir.join("Cargo.toml"),
+        "[package]\nname = \"roger-backend\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )
+    .unwrap();
+    std::fs::write(crate_dir.join("src/main.rs"), "fn main() {}\n").unwrap();
+
+    let port = free_port();
+    let backend = BackendHandle::start(BackendOptions {
+        dev_root: Some(scratch.0.clone()),
+        ..options(port, &binary)
+    })
+    .unwrap();
+    let mut state = AppState::demo();
+    backend.reload_dev();
+    wait_until("the reload", || {
+        while let Some(event) = backend.try_event() {
+            event.apply(&mut state);
+        }
+        state.dev_backend_status.last_reloaded_at.is_some()
+    });
+    assert_eq!(
+        state.status_toast.as_deref(),
+        Some("Backend reloaded — continuing 2 threads")
+    );
+    assert_eq!(scratch.pids().len(), 2);
+    assert!(listening(port));
+}
+
+/// By hand: the real backend on throwaway data.
+#[test]
+#[ignore = "needs a built roger-backend; run with ROGER_DATA_DIR set to an empty folder"]
+fn manual_real_backend_survives_a_kill_and_a_dev_reload() {
+    std::env::var_os("ROGER_DATA_DIR").expect("set ROGER_DATA_DIR to an empty folder");
+    let scratch = Scratch::new("real");
+    let root = repo_root().canonicalize().unwrap();
+    let real = root.join("target/debug/roger-backend");
+    let binary = scratch.script(&format!("exec '{}'", real.display()));
+    let port = free_port();
+    let backend = BackendHandle::start(BackendOptions {
+        dev_root: Some(root),
+        ..options(port, &binary)
+    })
+    .unwrap();
+    let client = roger_state::BackendClient::new(backend.url(), Some(backend.token().to_string()));
+    let bootstrap = || backend.runtime.block_on(client.fetch_bootstrap());
+    bootstrap().unwrap();
+
+    kill(&scratch.pids()[0]);
+    wait_until("the restarted backend", || scratch.pids().len() == 2 && bootstrap().is_ok());
+
+    backend.reload_dev();
+    let mut state = AppState::demo();
+    wait_until("the reload", || {
+        while let Some(event) = backend.try_event() {
+            event.apply(&mut state);
+        }
+        state.dev_backend_status.last_reloaded_at.is_some()
+    });
+    assert_eq!(state.status_toast.as_deref(), Some("Backend reloaded"));
+    assert_eq!(scratch.pids().len(), 3);
+    bootstrap().unwrap();
+    let _ = std::thread::spawn(|| panic!("reported to the real backend")).join();
+    std::thread::sleep(RESTART_DELAY);
+    drop(backend);
+    assert!(!listening(port));
+}
