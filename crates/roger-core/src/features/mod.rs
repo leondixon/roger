@@ -9,6 +9,7 @@ mod documents;
 mod guide;
 mod inspector;
 mod linear;
+mod review;
 mod settings;
 mod setup;
 mod shell;
@@ -25,6 +26,7 @@ pub use documents::DocumentsAction;
 pub use guide::GuideAction;
 pub use inspector::InspectorAction;
 pub use linear::{LinearAction, LinearFacet};
+pub use review::{MergeChoice, ReviewAction};
 pub use settings::SettingsAction;
 pub use setup::SetupAction;
 pub use shell::ShellAction;
@@ -51,6 +53,7 @@ pub enum FeatureAction {
     Settings(SettingsAction),
     Setup(SetupAction),
     Documents(DocumentsAction),
+    Review(ReviewAction),
 }
 
 macro_rules! feature_actions {
@@ -79,4 +82,5 @@ feature_actions! {
     Settings(SettingsAction),
     Setup(SetupAction),
     Documents(DocumentsAction),
+    Review(ReviewAction),
 }

@@ -12,6 +12,7 @@ pub mod documents;
 pub mod guide;
 pub mod inspector;
 pub mod linear;
+pub mod review;
 pub mod settings;
 pub mod setup;
 pub mod shell;
@@ -41,6 +42,7 @@ pub struct FeatureState {
     pub settings: settings::SettingsState,
     pub setup: setup::SetupState,
     pub documents: documents::DocumentsState,
+    pub review: review::ReviewState,
 }
 
 impl FeatureState {
@@ -86,6 +88,7 @@ impl AppState {
             FeatureAction::Settings(action) => self.apply_settings(action),
             FeatureAction::Setup(action) => self.apply_setup(action),
             FeatureAction::Documents(action) => self.apply_documents(action),
+            FeatureAction::Review(action) => self.apply_review(action),
         }
     }
 }

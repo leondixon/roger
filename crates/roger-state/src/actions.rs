@@ -844,7 +844,9 @@ impl AppState {
                 }
                 None
             }
-            UiAction::MergeTask(task_id) => self.merge_thread(task_id),
+            UiAction::MergeTask(task_id) => {
+                self.merge_review(&task_id, MergeChoice::Default)
+            }
             UiAction::AcceptTask(task_id) => self.accept_thread(task_id),
             UiAction::ArchiveStandaloneChat(chat_id) => {
                 if self.block_if_read_only("archiving chat") {

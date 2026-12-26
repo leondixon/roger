@@ -11,7 +11,7 @@ const MAX_REVIEW_CODE_CHARS: usize = 500;
 const SLOT_OPEN: char = '\u{FDD0}';
 const SLOT_CLOSE: char = '\u{FDD1}';
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct OutcomeTextRun {
     pub text: String,
     pub code: bool,
@@ -34,7 +34,7 @@ impl OutcomeTextRun {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum OutcomeBlock {
     Heading(Vec<OutcomeTextRun>),
     Paragraph(Vec<OutcomeTextRun>),
@@ -53,7 +53,7 @@ pub struct OutcomeLimits {
     pub max_lead_chars: Option<usize>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ReviewOutcome {
     pub lead: Option<String>,
     pub lead_paragraphs: Vec<Vec<OutcomeTextRun>>,

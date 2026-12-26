@@ -63,6 +63,7 @@ impl AppState {
     }
 
     fn apply_task_reply(&mut self, command: &TaskCommand, reply: TaskReply) {
+        self.review_replied(command, &reply);
         match reply {
             TaskReply::Snapshot(snapshot) => self.apply_snapshot(*snapshot),
             TaskReply::RepoActivity(activity) => {
@@ -105,19 +106,7 @@ impl AppState {
                 self.unacknowledge_task(&task.id);
                 self.receive_task(*task);
             }
-            TaskReply::Merge(reply) => {
-                let push_error = reply
-                    .merge
-                    .as_ref()
-                    .and_then(|merge| merge.push_error.clone())
-                    .filter(|error| !error.trim().is_empty());
-                if let Some(error) = push_error {
-                    self.set_warning_toast(format!("Merged, but not pushed: {error}"));
-                } else if reply.queued {
-                    self.set_info_toast(format!("Queued to merge: {}", reply.task.title));
-                }
-                self.receive_task(reply.task);
-            }
+            TaskReply::Merge(reply) => self.receive_task(reply.task),
             TaskReply::CancelMerge(reply) => self.receive_task(reply.task),
             TaskReply::Accept(reply) => {
                 self.acknowledge_task(&reply.task.id);
@@ -746,6 +735,14 @@ impl AppState {
     /// Handles failures that need more than a notice. Returns whether nothing else is needed.
     pub(crate) fn failure_handled(&mut self, command: &ApiCommand, error: &ApiError) -> bool {
         self.settle_slack_delivery(&command.key(), Some(&error.message));
+        if let ApiCommand::Review(ReviewCommand::Diff { task_id }) = command {
+            self.finish_early_approval(task_id);
+        }
+        if let ApiCommand::Task(command) = command {
+            if self.review_failed(command, error) {
+                return true;
+            }
+        }
         match command {
             ApiCommand::Settings(SettingsCommand::ReportError { .. }) => {
                 self.error_report_failed(error);
@@ -770,16 +767,6 @@ impl AppState {
             }
             ApiCommand::Chat(ChatCommand::CreateStandalone { .. }) => {
                 self.features.chats.opening_reply.take().is_some()
-            }
-            ApiCommand::Task(TaskCommand::Merge { task_id, .. }) => {
-                let blocker = error.merge_blocker();
-                if blocker.is_none() {
-                    return false;
-                }
-                self.block_merge(task_id, blocker);
-                self.unacknowledge_task(task_id);
-                self.set_warning_toast(error.message.clone());
-                true
             }
             ApiCommand::Task(TaskCommand::Send { task_id, body }) => {
                 self.return_thread_message(task_id, &body.content);
