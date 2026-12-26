@@ -519,7 +519,7 @@ fn file_header(ctx: &RenderCtx<'_>, task: &OrchTask, doc: &DiffDoc, index: usize
 
     let copied = state.features.diff.just_copied(&path, state.now_ms);
     let border = if focused {
-        Border::new(1.5, tokens.focus_ring)
+        Border::new(1.0, tokens.focus_ring)
     } else {
         Border::new(1.0, tokens.border_subtle)
     };

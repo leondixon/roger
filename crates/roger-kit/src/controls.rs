@@ -14,6 +14,18 @@ pub enum ButtonVariant {
     Danger,
 }
 
+pub fn focus_ringed(element: Element, focused: bool, tokens: &ResolvedTokens) -> Element {
+    let border = element
+        .border
+        .unwrap_or(Border::new(1.0, Color::TRANSPARENT));
+    let color = if focused {
+        tokens.focus_ring
+    } else {
+        border.color
+    };
+    element.with_border(Border::new(border.width, color))
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn button(
     test_id: &str,
@@ -77,11 +89,7 @@ pub fn button(
         ),
     };
 
-    let border = if focused {
-        Border::new(1.5, tokens.focus_ring)
-    } else {
-        Border::new(1.0, base_border)
-    };
+    let border = Border::new(1.0, if focused { tokens.focus_ring } else { base_border });
 
     let mut el = Element::row(Role::Button)
         .with_test_id(test_id)
@@ -523,13 +531,7 @@ pub fn button_with_kbd(
         ),
     };
 
-    let border = if focused {
-        Some(Border::new(1.5, tokens.focus_ring))
-    } else if base_border.a > 0.0 {
-        Some(Border::new(1.0, base_border))
-    } else {
-        None
-    };
+    let border = Border::new(1.0, if focused { tokens.focus_ring } else { base_border });
 
     let mut el = Element::row(Role::Button)
         .with_test_id(test_id)
@@ -543,6 +545,7 @@ pub fn button_with_kbd(
                 .justify(Justify::Center)
                 .shrink(0.0),
         )
+        .with_border(border)
         .with_radius(7.0)
         .with_action(action)
         .with_focusable(true)
@@ -551,9 +554,6 @@ pub fn button_with_kbd(
 
     if bg.a > 0.0 {
         el = el.with_background(bg);
-    }
-    if let Some(b) = border {
-        el = el.with_border(b);
     }
     if let Some(icon_kind) = icon {
         el = el.child(Element::icon(icon_kind, fg, 13.0));
@@ -787,4 +787,65 @@ pub fn deck_tab_pill(
         el = el.with_border(b);
     }
     el
+}
+
+#[cfg(test)]
+mod focus_size_tests {
+    use super::*;
+    use roger_core::{ApproxTextMeasurer, PaintCommand, Rect, Size, ThemeMode};
+    use roger_layout::compute_frame;
+
+    fn placed(element: Element) -> Vec<Rect> {
+        let root = Element::column(Role::Region)
+            .with_style(LayoutStyle::column().align(Align::Start).gap(4.0))
+            .child(element)
+            .child(label("after", 12.0, FontWeight::Regular, Color::WHITE));
+        let frame = compute_frame(&root, Size::new(400.0, 200.0), &ApproxTextMeasurer);
+        let stops = frame.interaction.stops.iter().map(|stop| stop.bounds);
+        let drawn = frame.paint_list.commands.iter().filter_map(|command| match command {
+            PaintCommand::Text { bounds, .. } | PaintCommand::Icon { bounds, .. } => Some(*bounds),
+            _ => None,
+        });
+        stops.chain(drawn).collect()
+    }
+
+    #[test]
+    fn focus_never_moves_or_resizes_a_button_or_what_is_around_it() {
+        let tokens = crate::tests::sample_tokens(ThemeMode::Dark);
+        let icon = Some(IconKind::Flag);
+        let act = || UiAction::FocusComposer;
+        for variant in [
+            ButtonVariant::Primary,
+            ButtonVariant::Secondary,
+            ButtonVariant::Ghost,
+            ButtonVariant::Danger,
+        ] {
+            for hovered in [false, true] {
+                let plain =
+                    |focused| button("b", "Save", variant, icon, act(), hovered, focused, &tokens);
+                let keyed = |focused| {
+                    button_with_kbd(
+                        "b",
+                        "Save",
+                        variant,
+                        icon,
+                        None,
+                        Some("⌘S"),
+                        act(),
+                        hovered,
+                        focused,
+                        &tokens,
+                    )
+                };
+                assert_eq!(placed(plain(true)), placed(plain(false)), "{variant:?}");
+                assert_eq!(placed(keyed(true)), placed(keyed(false)), "{variant:?}");
+            }
+            let bare = || button("b", "Save", variant, None, act(), false, false, &tokens);
+            assert_eq!(
+                placed(focus_ringed(bare(), true, &tokens)),
+                placed(bare()),
+                "{variant:?}"
+            );
+        }
+    }
 }

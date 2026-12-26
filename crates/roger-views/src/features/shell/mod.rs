@@ -15,7 +15,8 @@ pub use trust_banner::trust_banner;
 pub use update_pills::update_pills;
 
 use crate::main_view::RenderCtx;
-use roger_core::{Border, CursorKind, IconKind, Role, UiAction};
+use roger_core::{CursorKind, IconKind, Role, UiAction};
+use roger_kit::focus_ringed;
 use roger_layout::{Align, Element, Justify, LayoutStyle};
 
 pub(crate) fn icon_button(
@@ -33,7 +34,7 @@ pub(crate) fn icon_button(
     } else {
         tokens.bg_surface
     };
-    let mut button = Element::row(Role::Button)
+    let button = Element::row(Role::Button)
         .with_test_id(test_id)
         .with_label(name)
         .with_action(action)
@@ -49,8 +50,5 @@ pub(crate) fn icon_button(
                 .justify(Justify::Center),
         )
         .child(Element::icon(icon, tokens.text_primary, size * 0.5));
-    if ctx.is_focused(test_id) {
-        button = button.with_border(Border::new(1.5, tokens.focus_ring));
-    }
-    button
+    focus_ringed(button, ctx.is_focused(test_id), tokens)
 }

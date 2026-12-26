@@ -543,4 +543,5 @@ pub fn collapsed(ctx: &RenderCtx<'_>) -> Element {
         .children(crate::features::slack::section(ctx))
         .children(slack_open.then(|| launcher_clearance(ctx, bottom)))
         .child(pill)
+        .children(dialogs::flag_dialog(ctx))
 }

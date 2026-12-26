@@ -1340,10 +1340,6 @@ fn build_card_head(
     let task = ctx.state.task_by_id(&card.task_id);
     let ticket = short_ticket_label(ctx.state, card);
     let dot_color = card_dot_color(card.kind, tokens);
-    let model = task
-        .map(|t| t.model.as_str())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_default();
     let project = ctx
         .state
         .project_name_for(task.and_then(|t| t.project_id.as_deref()))
@@ -1422,8 +1418,7 @@ fn build_card_head(
 
     let line2 = Element::row(Role::Region)
         .with_style(LayoutStyle::row().align(Align::Center).gap(6.0))
-        .child(label(model, 11.0, FontWeight::Regular, tokens.text_muted))
-        .child(Element::icon(IconKind::Flag, tokens.text_muted, 10.0));
+        .children(task.and_then(|task| crate::features::cards::model_flag(ctx, task)));
 
     let left = Element::column(Role::Region)
         .with_style(LayoutStyle::column().grow(1.0).min_w(0.0).gap(4.0))
@@ -2040,7 +2035,22 @@ fn build_plan_step_doc(ctx: &RenderCtx<'_>, card: &DeckCard) -> Element {
     } else if spec_request.is_some_and(|request| ctx.state.is_loading(request)) {
         body = body.child(paragraph("Loading the plan…", 12.0, tokens.text_muted, 1.45));
     } else if !ctx.state.connection.is_demo() {
-        body = body.child(paragraph(&card.summary, 13.5, tokens.text_primary, 1.45));
+        let summary = ctx
+            .state
+            .decision_by_id(decision_id)
+            .map(|decision| decision.summary.as_str())
+            .filter(|summary| !summary.trim().is_empty())
+            .unwrap_or(card.summary.as_str());
+        let markdown = MarkdownView {
+            size: 13.5,
+            line_height: 1.45,
+            ..MarkdownView::new("plan-summary")
+        };
+        body = body.child(
+            Element::column(Role::Region)
+                .with_style(LayoutStyle::column().w_full().shrink(0.0))
+                .child(markdown.view(summary, tokens)),
+        );
     }
 
     body
