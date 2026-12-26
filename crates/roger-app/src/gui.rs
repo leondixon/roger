@@ -224,6 +224,11 @@ impl RogerAppHandler {
         self.state.view_mode == ViewMode::Main && self.state.canvas_mode == CanvasMode::Orbit25
     }
 
+    fn pointing_at_bot(&self) -> bool {
+        let hovered = self.input.ui.focus.hovered_test_id.as_deref();
+        hovered.is_some_and(|id| id.starts_with("orbit-bot-") || id.starts_with("task-row-"))
+    }
+
     fn refresh_frame_interval(&mut self) {
         let mhz = self
             .window_state
@@ -617,14 +622,7 @@ impl RogerAppHandler {
                 .push((p.x.round() as i32, p.y.round() as i32));
         }
 
-        let hovering_bot = self
-            .input
-            .ui
-            .focus
-            .hovered_test_id
-            .as_deref()
-            .is_some_and(|id| id.starts_with("orbit-bot-"));
-        if moved_label || hovering_bot {
+        if moved_label || self.pointing_at_bot() {
             return true;
         }
 
@@ -828,14 +826,11 @@ impl RogerAppHandler {
             .min(0.05);
         self.last_anim_tick = now;
         if animating {
-            let hovering_bot = self
-                .input
-                .ui
-                .focus
-                .hovered_test_id
-                .as_deref()
-                .is_some_and(|id| id.starts_with("orbit-bot-"));
-            let flow = if hovering_bot { 0.15 } else { 1.0 };
+            let flow = if self.pointing_at_bot() {
+                0.15
+            } else {
+                1.0
+            };
             self.orbit_time_sec += dt * flow;
         }
         let time_sec = self.view_time();

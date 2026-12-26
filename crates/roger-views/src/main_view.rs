@@ -652,8 +652,14 @@ fn build_orbit_scene_data(
     let hovered_bot_task = if is_card_open {
         None
     } else {
+        let tabbed_to = ctx.ui.focus.focused_test_id.as_deref();
+        let tabbed_to = tabbed_to.filter(|_| ctx.ui.shows_ring());
         ctx.hovered_test_id
-            .and_then(|tid| tid.strip_prefix("orbit-bot-"))
+            .and_then(|tid| {
+                tid.strip_prefix("orbit-bot-")
+                    .or_else(|| tid.strip_prefix("task-row-"))
+            })
+            .or_else(|| tabbed_to.and_then(|tid| tid.strip_prefix("task-row-")))
     };
 
     let mut bots = Vec::with_capacity(ctx.state.tasks.len());
