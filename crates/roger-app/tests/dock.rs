@@ -563,3 +563,27 @@ fn the_section_counts_sit_clear_of_the_scrollbar() {
     };
     assert!(right_of("dock-section-working") <= right_of("threads-list") - 8.0);
 }
+
+#[test]
+fn pointing_at_a_row_picks_out_its_robot_in_the_orbit() {
+    let mut state = loaded();
+    // why: an open Linear pane hides the robot tooltip, which is what this reads.
+    state.prefs.linear_pane.pane_collapsed = true;
+    let mut app = harness(state);
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_absent", "test_id": "orbit-bot-tooltip" },
+            { "op": "hover", "test_id": "task-row-t3" },
+            { "op": "assert_node", "test_id": "orbit-bot-tooltip", "label_contains": "Rotate the signing keys" }
+        ]),
+    );
+    shots(&mut app, "dock-linked-hover");
+    run(
+        &mut app,
+        json!([
+            { "op": "hover", "test_id": "task-row-c1" },
+            { "op": "assert_node", "test_id": "orbit-bot-tooltip", "label_contains": "Cover the retry with a test" }
+        ]),
+    );
+}
