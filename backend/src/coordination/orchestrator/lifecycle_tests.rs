@@ -90,6 +90,7 @@ pub(super) async fn fixture() -> Fixture {
             linear_project_ids: None,
             ticket_prefix: None,
             run_commands: None,
+            default_node_id: None,
         })
         .unwrap()
         .id;
@@ -1437,6 +1438,7 @@ async fn follow_up_after_a_failed_push_gets_the_output_and_a_fresh_worktree() {
                     linear_project_ids: None,
                     ticket_prefix: None,
                     run_commands: None,
+                    default_node_id: None,
                 },
             )
             .unwrap();

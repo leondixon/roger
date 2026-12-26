@@ -14,6 +14,7 @@
   import type { SectionId } from './settings/model';
   import ProvidersSettingsSection from './settings/ProvidersSettingsSection.svelte';
   import ShortcutsSettingsSection from './settings/ShortcutsSettingsSection.svelte';
+  import WorkersSettingsSection from './settings/WorkersSettingsSection.svelte';
   import { SettingsSearch } from './settings/search.svelte';
   import SettingsNav from './settings/SettingsNav.svelte';
   import { AgentFormState, CredentialsState, McpFormState } from './settings/state.svelte';
@@ -115,6 +116,8 @@
           <McpSettingsSection {search} {onOpen} form={mcpForm} />
         {:else if section.id === 'providers'}
           <ProvidersSettingsSection {search} {onOpen} />
+        {:else if section.id === 'workers'}
+          <WorkersSettingsSection {search} {onOpen} />
         {:else}
           <IntegrationsSettingsSection {search} {onOpen} {credentials} />
         {/if}

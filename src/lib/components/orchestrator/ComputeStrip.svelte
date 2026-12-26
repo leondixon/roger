@@ -1,6 +1,6 @@
 <script lang="ts">
-  import { Cpu, Pause, Play, Settings2 } from 'lucide-svelte';
-  import type { ComputeSnapshot, PerformanceStripStyle } from '../../types';
+  import { Cpu, Pause, Play, Server, Settings2 } from 'lucide-svelte';
+  import type { ComputeSnapshot, PerformanceStripStyle, WorkerNodeView } from '../../types';
   import Popover from '../ui/Popover.svelte';
   import Switch from '../ui/Switch.svelte';
 
@@ -9,21 +9,25 @@
     styleMode,
     autoPauseEnabled = true,
     autopilot,
+    workers = [],
     onToggleQueuePaused,
     onToggleAutoPause,
     onToggleAutopilot,
     onChangeStyle,
-    onOpenSettings
+    onOpenSettings,
+    onOpenWorkersSettings
   }: {
     snapshot: ComputeSnapshot | null;
     styleMode: PerformanceStripStyle;
     autoPauseEnabled?: boolean;
     autopilot: boolean;
+    workers?: WorkerNodeView[];
     onToggleQueuePaused: () => void;
     onToggleAutoPause?: () => void;
     onToggleAutopilot: () => void;
     onChangeStyle: (style: PerformanceStripStyle) => void;
     onOpenSettings: () => void;
+    onOpenWorkersSettings?: () => void;
   } = $props();
 
   const uid = $props.id();
@@ -150,6 +154,24 @@
     return slotsText;
   });
 
+  const workerSummary = $derived.by(() => {
+    if (workers.length === 0) return null;
+    let onlineCount = 0;
+    let activeRemote = 0;
+    let maxRemote = 0;
+    for (const w of workers) {
+      if (w.status === 'online' || w.status === 'degraded') onlineCount += 1;
+      activeRemote += w.telemetry.active_slots;
+      maxRemote += w.telemetry.max_slots;
+    }
+    return {
+      onlineCount,
+      activeRemote,
+      maxRemote,
+      label: `${onlineCount} online · ${activeRemote}/${maxRemote} remote`
+    };
+  });
+
   const ariaSummary = $derived.by(() => {
     const parts = metrics.map((m) => `${m.label} ${formatPct(m.pct)}`);
     return `Performance: ${parts.join(', ')}, ${badgeText}`;
@@ -215,6 +237,24 @@
         {/each}
       </span>
     </button>
+
+    {#if workerSummary}
+      <button
+        type="button"
+        class="perf-workers-pill"
+        aria-label={`Worker nodes: ${workerSummary.label}`}
+        title={`Worker nodes: ${workerSummary.label}`}
+        onclick={togglePopover}
+      >
+        <span
+          class="perf-dot"
+          class:ok={workerSummary.onlineCount > 0}
+          aria-hidden="true"
+        ></span>
+        <Server size={10} aria-hidden="true" />
+        <span class="perf-workers-text">{workerSummary.label}</span>
+      </button>
+    {/if}
   {:else}
     <button
       bind:this={anchorEl}
@@ -241,6 +281,23 @@
       </span>
       <span class="perf-compact-pill" class:paused={isPaused}>{compactPillText}</span>
     </button>
+    {#if workerSummary}
+      <button
+        type="button"
+        class="perf-workers-pill"
+        aria-label={`Worker nodes: ${workerSummary.label}`}
+        title={`Worker nodes: ${workerSummary.label}`}
+        onclick={togglePopover}
+      >
+        <span
+          class="perf-dot"
+          class:ok={workerSummary.onlineCount > 0}
+          aria-hidden="true"
+        ></span>
+        <Server size={10} aria-hidden="true" />
+        <span class="perf-workers-text">{workerSummary.label}</span>
+      </button>
+    {/if}
   {/if}
 </section>
 
@@ -335,6 +392,48 @@
         </div>
       {/each}
     </div>
+
+    {#if workers.length > 0}
+      <div class="perf-pop-workers">
+        <div class="perf-pop-workers-head">
+          <span class="perf-pop-workers-title">
+            <Server size={11} aria-hidden="true" />
+            <span>Workers</span>
+          </span>
+          {#if onOpenWorkersSettings}
+            <button
+              type="button"
+              class="perf-pop-link"
+              onclick={() => {
+                open = false;
+                onOpenWorkersSettings?.();
+              }}
+            >
+              Manage
+            </button>
+          {/if}
+        </div>
+        <div class="perf-worker-list">
+          {#each workers as worker (worker.id)}
+            <div class="perf-worker-row">
+              <span class="perf-worker-name">
+                <span
+                  class="perf-dot"
+                  class:ok={worker.status === 'online'}
+                  class:warning={worker.status === 'degraded' || worker.status === 'draining'}
+                  class:danger={worker.status === 'offline'}
+                  aria-hidden="true"
+                ></span>
+                <span class="perf-worker-label">{worker.name}</span>
+              </span>
+              <span class="perf-worker-stats">
+                {worker.telemetry.active_slots}/{worker.telemetry.max_slots} · {clampPct(worker.telemetry.cpu_pct)}%/{clampPct(worker.telemetry.ram_pct)}%
+              </span>
+            </div>
+          {/each}
+        </div>
+      </div>
+    {/if}
 
     <div class="perf-pop-controls">
       <div class="perf-pop-control">
@@ -813,6 +912,103 @@
     color: var(--text-muted);
     font-size: var(--text-2xs);
     font-variant-numeric: tabular-nums;
+  }
+
+  .perf-workers-pill {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    width: 100%;
+    padding: 4px 7px;
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm);
+    background: color-mix(in srgb, var(--bg-surface) 78%, transparent);
+    color: var(--text-secondary);
+    font: inherit;
+    font-size: var(--text-2xs);
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+    cursor: pointer;
+    transition:
+      background-color var(--dur-fast) var(--ease-out),
+      border-color var(--dur-fast) var(--ease-out);
+  }
+
+  .perf-workers-pill:hover {
+    background: var(--bg-surface-hover);
+    border-color: var(--border-medium);
+    color: var(--text-primary);
+  }
+
+  .perf-workers-pill:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 1px;
+  }
+
+  .perf-workers-text {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .perf-pop-workers {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    padding-top: 8px;
+    border-top: 1px solid var(--border-subtle);
+  }
+
+  .perf-pop-workers-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .perf-pop-workers-title {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    color: var(--text-secondary);
+    font-size: var(--text-xs);
+    font-weight: 500;
+  }
+
+  .perf-worker-list {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .perf-worker-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: var(--text-2xs);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .perf-worker-name {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    min-width: 0;
+    color: var(--text-primary);
+    font-weight: 500;
+  }
+
+  .perf-worker-label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .perf-worker-stats {
+    flex: none;
+    color: var(--text-muted);
+    white-space: nowrap;
   }
 
   .perf-pop-controls {

@@ -7,6 +7,7 @@
     Pencil,
     Plus,
     Repeat,
+    Server,
     Square,
     Zap
   } from 'lucide-svelte';
@@ -88,6 +89,7 @@
   let picking = $state(false);
   let dragOver = $state(false);
   let repoMenuOpen = $state(false);
+  let nodeMenuOpen = $state(false);
   let pillEl = $state<HTMLFormElement | null>(null);
   let pillWidth = $state(0);
   let inputEl = $state<HTMLTextAreaElement | null>(null);
@@ -96,6 +98,8 @@
   let fileInputEl = $state<HTMLInputElement | null>(null);
   let repoPopoverEl = $state<HTMLDivElement | null>(null);
   let repoChipEl = $state<HTMLButtonElement | null>(null);
+  let nodePopoverEl = $state<HTMLDivElement | null>(null);
+  let nodeChipEl = $state<HTMLButtonElement | null>(null);
   let loopPopoverWrapEl = $state<HTMLDivElement | null>(null);
   let loopChipEl = $state<HTMLButtonElement | null>(null);
   let loopPopoverRef = $state<ReturnType<typeof LoopConfigPopover> | undefined>();
@@ -331,6 +335,29 @@
   });
 
   $effect(() => {
+    if (!nodeMenuOpen) return;
+    const offEsc = untrack(() =>
+      registerEscapeLayer(`orch-node-menu-${uid}`, () => {
+        nodeMenuOpen = false;
+        nodeChipEl?.focus();
+      })
+    );
+    void tick().then(() =>
+      nodePopoverEl?.querySelector<HTMLButtonElement>('[aria-checked="true"]')?.focus()
+    );
+    const offOut = listenOutsideClick(
+      () => [nodePopoverEl, nodeChipEl],
+      () => {
+        nodeMenuOpen = false;
+      }
+    );
+    return () => {
+      offEsc();
+      offOut();
+    };
+  });
+
+  $effect(() => {
     if (!loopPopoverOpen) return;
     const offOut = listenOutsideClick(
       () => [loopPopoverWrapEl, loopChipEl],
@@ -356,6 +383,19 @@
     store.projects.find((p) => p.id === store.launcherProjectId) ?? null
   );
   const selectedProjectId = $derived(selectedProject?.id ?? null);
+  const selectedNodeId = $derived(store.launcherNodeId);
+  const selectedWorker = $derived(
+    selectedNodeId && selectedNodeId !== 'local'
+      ? (store.workers.find((w) => w.id === selectedNodeId) ?? null)
+      : null
+  );
+  const selectedNodeLabel = $derived(
+    selectedNodeId === 'local'
+      ? 'This Mac'
+      : selectedWorker
+        ? selectedWorker.name
+        : 'Auto'
+  );
 
   const orchMessages = $derived(orchChatId ? store.getChatMessages(orchChatId) : []);
 
@@ -811,7 +851,8 @@
         atts,
         ctxSnapshot,
         launchAutonomous,
-        launchLoopConfig
+        launchLoopConfig,
+        selectedNodeId
       );
     } finally {
       submitting = false;
@@ -926,6 +967,33 @@
     store.launcherProjectId = id;
     repoMenuOpen = false;
     inputEl?.focus();
+  }
+
+  function pickNode(id: string | null) {
+    store.launcherNodeId = id;
+    nodeMenuOpen = false;
+    inputEl?.focus();
+  }
+
+  function handleNodeMenuKeydown(e: KeyboardEvent) {
+    if (e.key === 'Tab') {
+      nodeMenuOpen = false;
+      nodeChipEl?.focus();
+      return;
+    }
+    const items = Array.from(
+      nodePopoverEl?.querySelectorAll<HTMLButtonElement>('[role^="menuitem"]') ?? []
+    );
+    const idx = items.indexOf(document.activeElement as HTMLButtonElement);
+    const targets: Record<string, number> = {
+      ArrowDown: (idx + 1) % items.length,
+      ArrowUp: (idx <= 0 ? items.length : idx) - 1,
+      Home: 0,
+      End: items.length - 1
+    };
+    if (!(e.key in targets)) return;
+    e.preventDefault();
+    items[targets[e.key]]?.focus();
   }
 
   function editProject(proj: (typeof store.projects)[number]) {
@@ -1046,6 +1114,62 @@
             loopChipEl?.focus();
           }}
         />
+      </div>
+    {/if}
+
+    {#if nodeMenuOpen && store.workers.length > 0}
+      <div
+        bind:this={nodePopoverEl}
+        class="repo-popover node-popover"
+        role="menu"
+        aria-label="Execution node"
+        tabindex="-1"
+        onkeydown={handleNodeMenuKeydown}
+      >
+        <button
+          type="button"
+          role="menuitemradio"
+          aria-checked={selectedNodeId === null}
+          class="repo-item"
+          class:active={selectedNodeId === null}
+          onclick={() => pickNode(null)}
+        >
+          <span class="repo-dot muted"></span>
+          <span class="repo-item-name">Auto (overflow)</span>
+        </button>
+        <button
+          type="button"
+          role="menuitemradio"
+          aria-checked={selectedNodeId === 'local'}
+          class="repo-item"
+          class:active={selectedNodeId === 'local'}
+          onclick={() => pickNode('local')}
+        >
+          <span class="repo-dot online"></span>
+          <span class="repo-item-name">This Mac</span>
+        </button>
+        <div class="repo-sep" role="separator"></div>
+        {#each store.workers as worker (worker.id)}
+          <button
+            type="button"
+            role="menuitemradio"
+            aria-checked={selectedNodeId === worker.id}
+            class="repo-item"
+            class:active={selectedNodeId === worker.id}
+            onclick={() => pickNode(worker.id)}
+          >
+            <span
+              class="repo-dot"
+              class:online={worker.status === 'online'}
+              class:warn={worker.status === 'degraded' || worker.status === 'draining'}
+              class:offline={worker.status === 'offline'}
+            ></span>
+            <span class="repo-item-name">{worker.name}</span>
+            <span class="repo-prefix-badge">
+              {worker.telemetry.active_slots}/{worker.telemetry.max_slots}
+            </span>
+          </button>
+        {/each}
       </div>
     {/if}
 
@@ -1253,6 +1377,7 @@
         onclick={() => {
           loopPopoverOpen = false;
           repoMenuOpen = false;
+          nodeMenuOpen = false;
           orchestratorStore.toggleStandaloneChat({ projectId: selectedProjectId });
         }}
       >
@@ -1294,6 +1419,7 @@
           : 'Configure Repeat-Until-Check loop runner'}
         onclick={() => {
           repoMenuOpen = false;
+          nodeMenuOpen = false;
           loopPopoverOpen = !loopPopoverOpen;
         }}
       >
@@ -1311,6 +1437,7 @@
           title="Optional project hint for new threads"
           onclick={() => {
             loopPopoverOpen = false;
+            nodeMenuOpen = false;
             repoMenuOpen = !repoMenuOpen;
           }}
         >
@@ -1324,6 +1451,36 @@
           {:else}
             <Folder size={11} aria-hidden="true" />
             <span>Auto</span>
+          {/if}
+        </button>
+      {/if}
+
+      {#if store.workers.length > 0}
+        <button
+          bind:this={nodeChipEl}
+          type="button"
+          class="repo-chip"
+          aria-expanded={nodeMenuOpen}
+          aria-haspopup="menu"
+          title="Choose where this new thread runs"
+          onclick={() => {
+            loopPopoverOpen = false;
+            repoMenuOpen = false;
+            nodeMenuOpen = !nodeMenuOpen;
+          }}
+        >
+          {#if selectedWorker}
+            <span
+              class="repo-dot"
+              class:online={selectedWorker.status === 'online'}
+              class:warn={selectedWorker.status === 'degraded' || selectedWorker.status === 'draining'}
+              class:offline={selectedWorker.status === 'offline'}
+              aria-hidden="true"
+            ></span>
+            <span>{selectedNodeLabel}</span>
+          {:else}
+            <Server size={11} aria-hidden="true" />
+            <span>{selectedNodeLabel}</span>
           {/if}
         </button>
       {/if}
@@ -1666,6 +1823,22 @@
 
   .repo-dot.muted {
     background: var(--text-muted);
+  }
+
+  .repo-dot.online {
+    background: var(--success);
+  }
+
+  .repo-dot.warn {
+    background: var(--warning);
+  }
+
+  .repo-dot.offline {
+    background: var(--danger);
+  }
+
+  .node-popover {
+    min-width: 220px;
   }
 
   .repo-popover {

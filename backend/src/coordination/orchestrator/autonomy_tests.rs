@@ -68,6 +68,7 @@ async fn autonomy_mode_persistence_and_migration_idempotency() {
                 work_key: None,
                 allow_duplicate_work_key: false,
                 parent_task_id: None,
+                requested_node_id: None,
             },
         )
         .unwrap();
@@ -380,6 +381,7 @@ async fn execute_decision_request_respects_autonomy_mode() {
                 work_key: None,
                 allow_duplicate_work_key: false,
                 parent_task_id: Some(parent_task.id.clone()),
+                requested_node_id: None,
             },
         )
         .unwrap();

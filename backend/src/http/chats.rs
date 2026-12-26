@@ -354,6 +354,7 @@ pub async fn resume_after_restart(state: AppState) {
             agent_id: None,
             attachments: Vec::new(),
             context_items: Vec::new(),
+            requested_node_id: None,
         };
         let prepared = match prepare_chat_send(&state, chat, req) {
             Ok(p) => p,
@@ -507,6 +508,11 @@ fn prepare_chat_send(
         }
     }
 
+    if chat.is_orchestrator {
+        state
+            .workers
+            .set_pending_launcher_node(req.requested_node_id.clone());
+    }
     let context_items = req.context_items.clone();
     let user_message = state
         .db

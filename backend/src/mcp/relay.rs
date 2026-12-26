@@ -39,7 +39,7 @@ struct Upstream {
     headers: HeaderMap,
 }
 
-async fn relay(
+pub(crate) async fn relay(
     State(state): State<AppState>,
     Path(id): Path<String>,
     method: Method,

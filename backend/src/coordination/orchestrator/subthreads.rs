@@ -245,6 +245,7 @@ async fn create_subthread(
             work_key: None,
             allow_duplicate_work_key: false,
             parent_task_id: Some(parent.id.clone()),
+            requested_node_id: None,
         },
     )?;
     match ensure_task_worktree(state, &task).await {

@@ -688,6 +688,8 @@ pub struct SendChatMessageReq {
     pub attachments: Vec<Attachment>,
     #[serde(default)]
     pub context_items: Vec<AttachedContextItem>,
+    #[serde(default)]
+    pub requested_node_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -794,6 +796,8 @@ pub struct Project {
     pub linear_project_ids: Vec<String>,
     #[serde(default)]
     pub run_commands: Vec<RunCommandSpec>,
+    #[serde(default)]
+    pub default_node_id: Option<String>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -819,6 +823,8 @@ pub struct CreateProjectReq {
     pub ticket_prefix: Option<String>,
     #[serde(default)]
     pub run_commands: Option<Vec<RunCommandSpec>>,
+    #[serde(default)]
+    pub default_node_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
@@ -836,6 +842,8 @@ pub struct UpdateProjectReq {
     #[serde(default)]
     pub ticket_prefix: Option<String>,
     pub run_commands: Option<Vec<RunCommandSpec>>,
+    #[serde(default)]
+    pub default_node_id: Option<String>,
 }
 
 // ============================================================================
@@ -936,7 +944,7 @@ pub struct AntigravityUsageResponse {
 // ACP Agent Registry, Permissions, Git Diff, Handoff, Approvals & Screenshots
 // ============================================================================
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AgentConfig {
     pub id: String,
     pub name: String,

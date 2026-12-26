@@ -150,6 +150,10 @@ mod tests {
             loop_state: None,
             created_at: String::new(),
             updated_at: String::new(),
+            node_id: None,
+            requested_node_id: None,
+            remote_branch_sha: None,
+            node_name: None,
         }
     }
 

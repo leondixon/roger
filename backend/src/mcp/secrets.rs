@@ -74,6 +74,59 @@ impl SecretStore {
         self.retain(|entry| !entry.starts_with(prefix))
     }
 
+    pub fn export_prefix(&self, prefix: &str) -> Result<BTreeMap<String, String>, String> {
+        let mut cached = self.key.lock().map_err(|_| "Secret store lock poisoned")?;
+        let entries = self.read_entries()?;
+        let matching: Vec<(&String, &String)> = entries
+            .iter()
+            .filter(|(k, _)| k.starts_with(prefix))
+            .collect();
+        if matching.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        let key = self.existing_key(&mut cached)?.ok_or(LOCKED_OUT)?;
+        let mut out = BTreeMap::new();
+        for (name, sealed) in matching {
+            if let Ok(plain) = open(&key, name, sealed) {
+                out.insert(name.clone(), plain);
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn replace_prefix(
+        &self,
+        prefix: &str,
+        replacements: &BTreeMap<String, String>,
+    ) -> Result<usize, String> {
+        let mut cached = self.key.lock().map_err(|_| "Secret store lock poisoned")?;
+        let mut entries = self.read_entries()?;
+        entries.retain(|k, _| !k.starts_with(prefix));
+        if replacements.is_empty() {
+            self.write_entries(&entries)?;
+            return Ok(0);
+        }
+        let key = match self.existing_key(&mut cached)? {
+            Some(existing) => existing,
+            None => {
+                let fresh = random::<KEY_LEN>()?;
+                key_store::create(&self.data_dir, &B64.encode(fresh))?;
+                *cached = Some(fresh);
+                fresh
+            }
+        };
+        let mut count = 0usize;
+        for (name, value) in replacements {
+            if !name.starts_with(prefix) {
+                continue;
+            }
+            entries.insert(name.clone(), seal(&key, name, value)?);
+            count += 1;
+        }
+        self.write_entries(&entries)?;
+        Ok(count)
+    }
+
     fn retain(&self, keep: impl Fn(&str) -> bool) -> Result<(), String> {
         let _lock = self.key.lock().map_err(|_| "Secret store lock poisoned")?;
         let mut entries = self.read_entries()?;

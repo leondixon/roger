@@ -236,6 +236,19 @@ pub(crate) fn require_project_folder(proj: &Project) -> Result<(), String> {
 /// Every thread on a git repo runs in its own worktree, so agent edits never land in the
 /// primary checkout. Only a per-repo `default_use_worktree = false` opts out.
 pub async fn ensure_task_worktree(state: &AppState, task: &OrchTask) -> Result<Option<OrchTask>, String> {
+    if task.node_id.as_deref().is_some_and(|n| !n.trim().is_empty())
+        || task
+            .requested_node_id
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|n| {
+                !n.is_empty()
+                    && !n.eq_ignore_ascii_case("local")
+                    && !n.eq_ignore_ascii_case("auto")
+            })
+    {
+        return Ok(None);
+    }
     if task
         .worktree_path
         .as_deref()
@@ -1734,30 +1747,49 @@ async fn start_turn(
         let context_block = turn_context_block(&state, &task);
 
         let (acp_tx, mut acp_rx) = mpsc::channel::<AcpStreamEvent>(128);
-        let turn_req = AcpTurnRequest {
-            chat_id: task.id.clone(),
-            agent_id: task.agent_id.clone(),
-            model: Some(task.model.clone()),
-            project,
-            workspace_override,
-            branch: task.branch.clone(),
-            history,
-            context_block,
-            settings,
-            attachments_dir: state.db.attachments_dir.clone(),
+        let turn_handle = if let Some(remote_node_id) = task.node_id.clone() {
+            let st = state.clone();
+            let t = task.clone();
+            let rid = run_id.clone();
+            let prompt_for_remote = effective_prompt.clone();
+            tokio::spawn(async move {
+                st.workers
+                    .execute_remote_turn(
+                        st.clone(),
+                        t,
+                        rid,
+                        remote_node_id,
+                        prompt_for_remote,
+                        context_block,
+                        acp_tx,
+                        cancel_rx,
+                    )
+                    .await
+            })
+        } else {
+            let turn_req = AcpTurnRequest {
+                chat_id: task.id.clone(),
+                agent_id: task.agent_id.clone(),
+                model: Some(task.model.clone()),
+                project,
+                workspace_override,
+                branch: task.branch.clone(),
+                history,
+                context_block,
+                settings,
+                attachments_dir: state.db.attachments_dir.clone(),
+            };
+            let retarget = {
+                let (state, task_id) = (state.clone(), task.id.clone());
+                move || async move { retarget_thread(&state, &task_id).await }
+            };
+            let st = state.clone();
+            tokio::spawn(async move {
+                fallback::run_turn_with_fallback(st, turn_req, acp_tx, cancel_rx, retarget)
+                    .await
+                    .result
+            })
         };
-
-        let retarget = {
-            let (state, task_id) = (state.clone(), task.id.clone());
-            move || async move { retarget_thread(&state, &task_id).await }
-        };
-        let turn_handle = tokio::spawn(fallback::run_turn_with_fallback(
-            state.clone(),
-            turn_req,
-            acp_tx,
-            cancel_rx,
-            retarget,
-        ));
 
         let mut accumulated = String::new();
         let mut thoughts: Vec<String> = Vec::new();
@@ -1934,7 +1966,7 @@ async fn start_turn(
             }
         }
 
-        let outcome = turn_handle.await.map(|turn| turn.result);
+        let outcome = turn_handle.await;
         stream_err = resolve_turn_join_error(outcome, stream_err);
 
         let final_content = accumulated.trim_end().to_string();
@@ -2038,6 +2070,25 @@ async fn start_turn(
         if let Some(err) = stream_err {
             let current = store::get_task(&state.db, &task.id).ok().flatten();
             if current.as_ref().is_some_and(|t| t.status == OrchTaskStatus::Cancelled) {
+                return;
+            }
+            if super::nodes::is_worker_offline_error(&err) {
+                let _ = store::hold_prompt(&state.db, &task.id, COMPUTE_PAUSE_RESUME_PROMPT);
+                let _ = store::set_queue_reason(&state.db, &task.id, Some("Worker offline"));
+                if let Ok(Some(updated)) = store::update_task(
+                    &state.db,
+                    &task.id,
+                    UpdateOrchTaskParams {
+                        status: Some(OrchTaskStatus::Queued),
+                        current_activity: Some(None),
+                        error: Some(None),
+                        ..Default::default()
+                    },
+                ) {
+                    state
+                        .orchestrator
+                        .publish_event(&state, OrchEvent::TaskUpdated { task: updated });
+                }
                 return;
             }
             // why: Its sub-threads' results must still reach the user.
@@ -2332,6 +2383,10 @@ mod tests {
             loop_state: None,
             created_at: "2026-01-01T00:00:00Z".into(),
             updated_at: "2026-01-01T00:00:00Z".into(),
+            node_id: None,
+            requested_node_id: None,
+            remote_branch_sha: None,
+            node_name: None,
         };
 
         let ctx = build_worker_context_block(&task);
@@ -2371,6 +2426,7 @@ mod tests {
                 linear_project_ids: None,
                 ticket_prefix: None,
                 run_commands: None,
+                default_node_id: None,
             })
             .unwrap();
         state

@@ -1984,6 +1984,7 @@
         styleMode={perfStripStyle}
         autoPauseEnabled={store.settings.compute_auto_pause_enabled ?? true}
         autopilot={Boolean(store.settings.ticket_manager_autopilot)}
+        workers={store.workers}
         onToggleQueuePaused={() =>
           void store.patchSettings({
             compute_queue_paused: !store.settings.compute_queue_paused
@@ -1999,6 +2000,7 @@
         onChangeStyle={(style) =>
           void store.patchSettings({ performance_strip_style: style })}
         onOpenSettings={openProviderSettings}
+        onOpenWorkersSettings={() => store.openSettings('workers')}
       />
       <header class="dock-head">
         <div class="dock-head-title">
@@ -2250,6 +2252,7 @@
                             {#if task.autonomy_mode === 'full' && !task.merged_at && !task.acknowledged_at && task.status !== 'cancelled' && task.status !== 'completed'}<Badge size="xs" tone="accent">Auto</Badge>{/if}
                             {#if loopBadge && !task.merged_at && !task.acknowledged_at}<Badge size="xs" tone={loopBadge.tone} title={loopBadge.detail}>{loopBadge.label}</Badge>{/if}
                             {#if computePaused}<Badge size="xs" tone="warning">Paused · Compute</Badge>{/if}
+                            {#if task.node_name}<Badge size="xs" variant="outline" title={`Runs on ${task.node_name}`}>{task.node_name}</Badge>{/if}
                             {@render ticketTitle(task)}
                           </span>
                           {#if blocked}

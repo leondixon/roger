@@ -102,7 +102,12 @@ import type {
   TaskTestRun,
   WorkspaceTrust,
   SlackThread,
-  SlackThreadMessage
+  SlackThreadMessage,
+  WorkerNodeView,
+  PairWorkerRequest,
+  UpdateWorkerRequest,
+  SyncWorkerConfigResponse,
+  SyncAllWorkersResponse
 } from './types';
 
 let baseUrl = 'http://127.0.0.1:47821';
@@ -580,6 +585,7 @@ export const api = {
       agent_id?: string;
       attachments?: Attachment[];
       context_items?: AttachedContextItem[];
+      requested_node_id?: string | null;
     },
     handlers: ChatStreamHandlers,
     signal?: AbortSignal
@@ -1679,6 +1685,39 @@ export const api = {
         : `/api/orchestrator/tasks/${encodeURIComponent(taskId)}/run-test`,
       { method: 'DELETE' }
     ),
+  listWorkers: () => req<WorkerNodeView[]>('/api/workers'),
+  pairWorker: (body: PairWorkerRequest) =>
+    req<WorkerNodeView>('/api/workers/pair', {
+      method: 'POST',
+      body: JSON.stringify(body)
+    }),
+  updateWorker: (id: string, body: UpdateWorkerRequest) =>
+    req<WorkerNodeView>(`/api/workers/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body)
+    }),
+  deleteWorker: (id: string) =>
+    req<{ ok: boolean }>(`/api/workers/${encodeURIComponent(id)}`, {
+      method: 'DELETE'
+    }),
+  drainWorker: (id: string) =>
+    req<WorkerNodeView>(`/api/workers/${encodeURIComponent(id)}/drain`, {
+      method: 'POST'
+    }),
+  testWorker: (id: string) =>
+    req<WorkerNodeView>(`/api/workers/${encodeURIComponent(id)}/test`, {
+      method: 'POST'
+    }),
+  syncWorkerConfig: (id: string, body?: { include_mcp_secrets?: boolean }) =>
+    req<SyncWorkerConfigResponse>(`/api/workers/${encodeURIComponent(id)}/sync-config`, {
+      method: 'POST',
+      body: JSON.stringify(body ?? {})
+    }),
+  syncAllWorkersConfig: (body?: { include_mcp_secrets?: boolean }) =>
+    req<SyncAllWorkersResponse>('/api/workers/sync-all', {
+      method: 'POST',
+      body: JSON.stringify(body ?? {})
+    }),
   reseedSandbox: () =>
     req<{ ok: boolean; seeded_at: string }>('/api/sandbox/reseed', {
       method: 'POST'

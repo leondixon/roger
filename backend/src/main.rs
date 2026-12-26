@@ -12,6 +12,7 @@ mod runtime;
 mod sandbox_mode;
 mod setup;
 mod ticket_prefix;
+mod worker;
 mod workspace;
 
 use crate::db::Database;
@@ -34,7 +35,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use tower_http::cors::{AllowOrigin, CorsLayer};
 
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
     }
@@ -45,7 +46,7 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
-fn extract_bearer(auth_header: Option<&str>) -> Option<&str> {
+pub(crate) fn extract_bearer(auth_header: Option<&str>) -> Option<&str> {
     let h = auth_header?;
     h.strip_prefix("Bearer ")
         .or_else(|| h.strip_prefix("bearer "))
@@ -395,6 +396,9 @@ fn main() {
     if let Some(code) = runtime::build_slots::run_if_requested() {
         std::process::exit(code);
     }
+    if let Some(code) = worker::cli::run_if_requested() {
+        std::process::exit(code);
+    }
     // Before the runtime starts: changing the environment is not safe once threads are running.
     let auth_token = take_auth_token();
     if sandbox_mode::enabled() {
@@ -535,6 +539,7 @@ async fn serve(auth_token: Arc<String>) {
     if let Err(e) = crate::coordination::orchestrator::reset_interrupted_plan_replies(&state.db) {
         eprintln!("[orchestrator] failed to reset interrupted plan replies: {e}");
     }
+    state.workers.spawn_supervisor(state.clone());
     let startup_state = state.clone();
     let shutdown_state = state.clone();
     let app = build_app(state, auth_token);

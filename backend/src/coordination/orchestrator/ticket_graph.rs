@@ -601,6 +601,7 @@ mod tests {
             run_commands: Vec::new(),
             created_at: String::new(),
             updated_at: String::new(),
+            default_node_id: None,
         }
     }
 

@@ -37,6 +37,11 @@ export const SECTIONS: SectionMeta[] = [
     description: 'Models are discovered from your local Antigravity and Claude CLIs.'
   },
   {
+    id: 'workers',
+    label: 'Workers',
+    description: 'Distributed Tailscale worker nodes & config sync'
+  },
+  {
     id: 'integrations',
     label: 'Integrations',
     description: 'External tools available to agents via the Roger CLI and approval gate.'
@@ -230,6 +235,27 @@ export const BASE_ENTRIES: SettingEntry[] = [
     label: 'Compute Caps & Ticket Manager',
     description: 'Hardware ceilings, auto-pause, queue throttling, performance strip style, and Linear ticket auto-pilot controls.',
     keywords: 'compute caps cpu gpu ram memory builds tests heavy commands sleep idle agents concurrent threads queue pause auto-pause auto pause throttle performance strip compact chips ticket manager autopilot auto-pilot linear started in progress wave'
+  },
+  {
+    id: 'workers-list',
+    section: 'workers',
+    label: 'Paired worker nodes',
+    description: 'Monitor remote Tailscale workers, sync MCP servers and configs, drain, test, or remove nodes.',
+    keywords: 'workers remote tailscale distributed nodes mac mini slots sync config mcp drain resume test remove'
+  },
+  {
+    id: 'workers-pair',
+    section: 'workers',
+    label: 'Pair a worker node',
+    description: 'Connect another Mac running roger-backend over Tailscale using its pairing token.',
+    keywords: 'workers pair add connect tailscale url token pairing remote node auto sync'
+  },
+  {
+    id: 'workers-install',
+    section: 'workers',
+    label: 'Quick install on macOS (Tailscale)',
+    description: 'Install roger-backend on a remote Apple Silicon Mac with one command and initialize it as a worker.',
+    keywords: 'workers install curl script macos apple silicon arm64 tailscale init'
   },
   {
     id: 'linear-key',

@@ -219,6 +219,10 @@ export interface OrchTask {
   autonomy_mode?: OrchAutonomyMode;
   loop_config?: OrchLoopConfig | null;
   loop_state?: OrchLoopState | null;
+  node_id?: string | null;
+  requested_node_id?: string | null;
+  remote_branch_sha?: string | null;
+  node_name?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -1072,6 +1076,7 @@ export interface Project {
   linear_team_keys?: string[];
   linear_project_ids?: string[];
   run_commands?: RunCommandSpec[];
+  default_node_id?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -2045,6 +2050,7 @@ export type ServerWsEvent =
   | { type: 'repo_index:updated'; payload: ProjectRepoIndex }
   | { type: 'slack_thread:updated'; payload: SlackThread }
   | { type: 'system:compute_updated'; payload: ComputeSnapshot }
+  | { type: 'workers:updated'; payload: WorkerNodeView[] }
   | { type: 'orchestrator:event'; payload: OrchestratorEventPayload };
 
 export interface PickedFile {
@@ -2409,6 +2415,101 @@ export interface RunArtifactTerminalResponse {
   script_name: string;
 }
 
+export type WorkerNodeStatus = 'online' | 'degraded' | 'draining' | 'offline';
+
+export interface WorkerAgentCapability {
+  id: string;
+  available: boolean;
+  version?: string | null;
+  logged_in: boolean;
+}
+
+export interface WorkerCapabilities {
+  agents: WorkerAgentCapability[];
+  max_concurrent_tasks: number;
+  max_heavy_commands: number;
+  cached_project_ids: string[];
+  supports_browser_capture: boolean;
+  worker_version?: string | null;
+  hostname?: string | null;
+  os?: string | null;
+  arch?: string | null;
+}
+
+export interface WorkerTelemetry {
+  cpu_pct: number;
+  gpu_pct?: number | null;
+  ram_pct: number;
+  ram_total_gb: number;
+  cpu_cores: number;
+  throttled_metrics: string[];
+  active_slots: number;
+  max_slots: number;
+  active_task_ids: string[];
+}
+
+export interface WorkerNodeView {
+  id: string;
+  name: string;
+  tailscale_url: string;
+  enabled: boolean;
+  auto_sync_configs: boolean;
+  routing_priority: number;
+  max_slots_override?: number | null;
+  status: WorkerNodeStatus;
+  capabilities: WorkerCapabilities;
+  telemetry: WorkerTelemetry;
+  synced_config_hash?: string | null;
+  synced_config_at?: string | null;
+  hub_config_hash?: string | null;
+  config_in_sync: boolean;
+  last_seen_at?: string | null;
+  last_error?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface WorkerConfigSyncResult {
+  config_hash: string;
+  synced_at: string;
+  mcp_server_count: number;
+  secret_count: number;
+  agent_count: number;
+}
+
+export interface PairWorkerRequest {
+  name: string;
+  tailscale_url: string;
+  pairing_token: string;
+  auto_sync_configs?: boolean;
+  routing_priority?: number;
+  max_slots_override?: number | null;
+}
+
+export interface UpdateWorkerRequest {
+  name?: string;
+  enabled?: boolean;
+  auto_sync_configs?: boolean;
+  routing_priority?: number;
+  max_slots_override?: number | null;
+  pairing_token?: string;
+}
+
+export interface SyncWorkerConfigResponse {
+  node: WorkerNodeView;
+  result: WorkerConfigSyncResult;
+}
+
+export interface SyncAllWorkersResponse {
+  results: Array<{
+    node_id: string;
+    ok: boolean;
+    result?: WorkerConfigSyncResult;
+    error?: string;
+  }>;
+  workers: WorkerNodeView[];
+}
+
 export type SettingsTab =
   | 'general'
   | 'shortcuts'
@@ -2416,4 +2517,5 @@ export type SettingsTab =
   | 'agents'
   | 'mcp'
   | 'providers'
+  | 'workers'
   | 'integrations';

@@ -16,6 +16,7 @@
     Layers,
     MessageSquare,
     RefreshCw,
+    Server,
     Sparkles,
     Upload,
     X
@@ -1052,6 +1053,13 @@
       {:else if projectName}
         <span class="meta-sep" aria-hidden="true">·</span>
         <span class="meta-item">{projectName}</span>
+      {/if}
+      {#if task.node_name}
+        <span class="meta-sep" aria-hidden="true">·</span>
+        <span class="meta-item" title={`Runs on ${task.node_name}`}>
+          <Server size={11} aria-hidden="true" />
+          {task.node_name}
+        </span>
       {/if}
       {#if task.model}
         {@const modelLabel = formatTaskModelLabel(task.model, store.providerModels) || task.model}

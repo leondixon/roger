@@ -731,6 +731,14 @@ impl McpRegistry {
         self.servers.read().map(|g| g.clone()).unwrap_or_default()
     }
 
+    pub fn replace_all_from_sync(&self, servers: Vec<McpServerConfig>) -> Result<usize, String> {
+        let mut guard = self.servers.write().map_err(|e| e.to_string())?;
+        let count = servers.len();
+        *guard = servers;
+        self.commit(&guard)?;
+        Ok(count)
+    }
+
     pub fn get(&self, id: &str) -> Option<McpServerConfig> {
         let trimmed = id.trim();
         self.servers

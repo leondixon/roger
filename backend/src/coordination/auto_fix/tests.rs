@@ -234,6 +234,7 @@ async fn fixture(setup: Setup) -> Fixture {
                 linear_project_ids: None,
                 ticket_prefix: None,
                 run_commands: None,
+                default_node_id: None,
             })
             .unwrap();
     }

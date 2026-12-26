@@ -116,7 +116,10 @@ async fn create_mcp_server(
     })
     .await;
     match saved {
-        Ok(Ok(cfg)) => (StatusCode::CREATED, Json(redacted(cfg))).into_response(),
+        Ok(Ok(cfg)) => {
+            state.workers.on_hub_config_changed(state.clone());
+            (StatusCode::CREATED, Json(redacted(cfg))).into_response()
+        }
         Ok(Err(e)) => err_resp(StatusCode::BAD_REQUEST, e),
         Err(response) => response,
     }
@@ -159,7 +162,10 @@ async fn update_mcp_server(
         oauth: existing.oauth,
     };
     match on_registry(&state, move |mcp| mcp.upsert(merged)).await {
-        Ok(Ok(cfg)) => Json(redacted(cfg)).into_response(),
+        Ok(Ok(cfg)) => {
+            state.workers.on_hub_config_changed(state.clone());
+            Json(redacted(cfg)).into_response()
+        }
         Ok(Err(e)) => err_resp(StatusCode::BAD_REQUEST, e),
         Err(response) => response,
     }
@@ -167,7 +173,10 @@ async fn update_mcp_server(
 
 async fn delete_mcp_server(State(state): State<AppState>, Path(id): Path<String>) -> Response {
     match state.mcp.delete(&id) {
-        Ok(true) => Json(json!({ "deleted": true })).into_response(),
+        Ok(true) => {
+            state.workers.on_hub_config_changed(state.clone());
+            Json(json!({ "deleted": true })).into_response()
+        }
         Ok(false) => err_resp(StatusCode::NOT_FOUND, "MCP server not found".into()),
         Err(e) => err_resp(StatusCode::BAD_REQUEST, e),
     }

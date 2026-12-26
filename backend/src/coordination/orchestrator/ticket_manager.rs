@@ -1,3 +1,4 @@
+use super::nodes::{NodePlacement, WorkerNodeManager};
 use super::runner::{
     spawn_restart_resume_turn, spawn_task_turn, spawn_task_turn_with_attachments,
 };
@@ -22,6 +23,8 @@ pub struct TicketBatchSpawnItem {
     pub kind: Option<String>,
     #[serde(default)]
     pub allow_multiple: bool,
+    #[serde(default)]
+    pub requested_node_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -220,6 +223,7 @@ pub async fn spawn_ticket_batch(
                 work_key: Some(candidate.identifier.clone()),
                 allow_duplicate_work_key: item.allow_multiple,
                 parent_task_id: None,
+                requested_node_id: item.requested_node_id.clone(),
             },
         ) {
             Ok(created) => created,
@@ -393,7 +397,11 @@ pub(super) async fn start_or_hold(
     }
 
     let settings = state.db.get_settings().unwrap_or_default();
-    let wait = match evaluate_thread_cap(&settings, state.orchestrator.active_task_count()) {
+    let project = task
+        .project_id
+        .as_deref()
+        .and_then(|pid| state.db.get_project(pid).ok().flatten());
+    let local_err = match evaluate_thread_cap(&settings, state.orchestrator.active_task_count()) {
         Err(reason) => Some(reason),
         Ok(())
             if settings.compute_caps_enabled
@@ -404,6 +412,29 @@ pub(super) async fn start_or_hold(
             Some("Waiting for a free thread (others are ahead in line)".to_string())
         }
         Ok(()) => None,
+    };
+
+    let wait = match WorkerNodeManager::select_node_for_task(
+        state,
+        &task,
+        project.as_ref(),
+        local_err.as_deref(),
+    ) {
+        NodePlacement::Remote(node_id) => {
+            if task.node_id.as_deref() != Some(node_id.as_str()) {
+                let _ = store::update_task(
+                    &state.db,
+                    task_id,
+                    UpdateOrchTaskParams {
+                        node_id: Some(Some(node_id)),
+                        ..Default::default()
+                    },
+                );
+            }
+            None
+        }
+        NodePlacement::WaitForNode { reason, .. } => Some(reason),
+        NodePlacement::Local => local_err,
     };
 
     let Some(reason) = wait else {
@@ -452,11 +483,42 @@ pub(super) async fn start_held_or_wait(
     start: &QueuedStart,
 ) -> Result<bool, String> {
     let settings = state.db.get_settings().unwrap_or_default();
-    if let Err(reason) = evaluate_thread_cap(&settings, state.orchestrator.active_task_count()) {
-        if task.status != OrchTaskStatus::Queued || task.queue_reason.as_ref() != Some(&reason) {
-            wait_in_line(state, &task.id, &reason)?;
+    let project = task
+        .project_id
+        .as_deref()
+        .and_then(|pid| state.db.get_project(pid).ok().flatten());
+    let local_err = evaluate_thread_cap(&settings, state.orchestrator.active_task_count()).err();
+    match WorkerNodeManager::select_node_for_task(state, task, project.as_ref(), local_err.as_deref())
+    {
+        NodePlacement::Remote(node_id) => {
+            if task.node_id.as_deref() != Some(node_id.as_str()) {
+                let _ = store::update_task(
+                    &state.db,
+                    &task.id,
+                    UpdateOrchTaskParams {
+                        node_id: Some(Some(node_id)),
+                        ..Default::default()
+                    },
+                );
+            }
         }
-        return Ok(false);
+        NodePlacement::WaitForNode { reason, .. } => {
+            if task.status != OrchTaskStatus::Queued || task.queue_reason.as_ref() != Some(&reason)
+            {
+                wait_in_line(state, &task.id, &reason)?;
+            }
+            return Ok(false);
+        }
+        NodePlacement::Local => {
+            if let Some(reason) = local_err {
+                if task.status != OrchTaskStatus::Queued
+                    || task.queue_reason.as_ref() != Some(&reason)
+                {
+                    wait_in_line(state, &task.id, &reason)?;
+                }
+                return Ok(false);
+            }
+        }
     }
     start_held(state, task, start.restart_resume).await?;
     Ok(true)
@@ -502,11 +564,48 @@ pub async fn admit_or_queue_task(
 ) -> Result<bool, String> {
     let _starts = state.orchestrator.lock_starts().await;
     let settings = state.db.get_settings().unwrap_or_default();
-    if let Err(reason) = state.compute.evaluate_admission(
-        &settings,
-        state.orchestrator.active_task_count(),
-        force_override,
-    ) {
+    let task = store::get_task(&state.db, task_id)?;
+    let project = task
+        .as_ref()
+        .and_then(|t| t.project_id.as_deref())
+        .and_then(|pid| state.db.get_project(pid).ok().flatten());
+    let local_err = state
+        .compute
+        .evaluate_admission(
+            &settings,
+            state.orchestrator.active_task_count(),
+            force_override,
+        )
+        .err();
+
+    let wait_reason = if let Some(ref task) = task {
+        match WorkerNodeManager::select_node_for_task(
+            state,
+            task,
+            project.as_ref(),
+            local_err.as_deref(),
+        ) {
+            NodePlacement::Remote(node_id) => {
+                if task.node_id.as_deref() != Some(node_id.as_str()) {
+                    let _ = store::update_task(
+                        &state.db,
+                        task_id,
+                        UpdateOrchTaskParams {
+                            node_id: Some(Some(node_id)),
+                            ..Default::default()
+                        },
+                    );
+                }
+                None
+            }
+            NodePlacement::WaitForNode { reason, .. } => Some(reason),
+            NodePlacement::Local => local_err,
+        }
+    } else {
+        local_err
+    };
+
+    if let Some(reason) = wait_reason {
         store::hold_prompt(&state.db, task_id, &prompt)?;
         store::set_queue_reason(&state.db, task_id, Some(&reason))?;
         if let Some(task) = store::get_task(&state.db, task_id)? {
@@ -667,11 +766,37 @@ pub async fn release_next_compute_queued(state: &AppState) -> bool {
         return false;
     };
 
-    if let Err(reason) =
-        state
-            .compute
-            .evaluate_admission(&settings, state.orchestrator.active_task_count(), false)
-    {
+    let local_err = state
+        .compute
+        .evaluate_admission(&settings, state.orchestrator.active_task_count(), false)
+        .err();
+    let project = task
+        .project_id
+        .as_deref()
+        .and_then(|pid| state.db.get_project(pid).ok().flatten());
+    let wait_reason = match WorkerNodeManager::select_node_for_task(
+        state,
+        &task,
+        project.as_ref(),
+        local_err.as_deref(),
+    ) {
+        NodePlacement::Remote(node_id) => {
+            if task.node_id.as_deref() != Some(node_id.as_str()) {
+                let _ = store::update_task(
+                    &state.db,
+                    &task.id,
+                    UpdateOrchTaskParams {
+                        node_id: Some(Some(node_id)),
+                        ..Default::default()
+                    },
+                );
+            }
+            None
+        }
+        NodePlacement::WaitForNode { reason, .. } => Some(reason),
+        NodePlacement::Local => local_err,
+    };
+    if let Some(reason) = wait_reason {
         for queued_task in compute_queued {
             if queued_task.id != task.id && queued_task.compute_paused_at.is_none() {
                 continue;
@@ -780,6 +905,7 @@ pub async fn maybe_run_autopilot_tick(state: &AppState) {
                 project_id: candidate.target_project_id,
                 kind: Some("plan".to_string()),
                 allow_multiple: false,
+                requested_node_id: None,
             }],
             serialize_related: Some(true),
         },

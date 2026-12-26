@@ -1,0 +1,462 @@
+use crate::mcp::secrets::write_private;
+use crate::models::AppSettings;
+use crate::runtime::providers;
+use crate::worker::config_sync;
+use crate::worker::launchd;
+use crate::worker::protocol::{validate_worker_bind_ip, DEFAULT_WORKER_PORT};
+use crate::worker::server::{serve_worker, WorkerServerConfig};
+use ring::rand::{SecureRandom, SystemRandom};
+use serde::{Deserialize, Serialize};
+use std::env;
+use std::fs;
+use std::net::IpAddr;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use uuid::Uuid;
+
+pub const WORKER_TOKEN_ENV: &str = "ROGER_WORKER_TOKEN";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkerConfigFile {
+    pub node_id: String,
+    pub name: String,
+    pub bind_ip: String,
+    pub port: u16,
+    pub data_dir: PathBuf,
+    pub token_path: PathBuf,
+    #[serde(default = "default_max_tasks")]
+    pub max_concurrent_tasks: u32,
+    #[serde(default = "default_max_heavy")]
+    pub max_heavy_commands: u32,
+}
+
+fn default_max_tasks() -> u32 {
+    2
+}
+
+fn default_max_heavy() -> u32 {
+    2
+}
+
+pub fn run_if_requested() -> Option<i32> {
+    let args: Vec<String> = env::args().collect();
+    if args.get(1).map(String::as_str) != Some("worker") {
+        return None;
+    }
+    let sub = args.get(2).map(String::as_str).unwrap_or("help");
+    let rest = if args.len() > 3 { &args[3..] } else { &[] };
+    let res = match sub {
+        "init" => cmd_init(rest),
+        "serve" => cmd_serve(rest),
+        "status" => cmd_status(rest),
+        "rotate" => cmd_rotate(rest),
+        "uninstall" => cmd_uninstall(rest),
+        "help" | "--help" | "-h" => {
+            print_help();
+            Ok(())
+        }
+        other => Err(format!("Unknown worker subcommand '{other}'. Run `roger-backend worker help`.")),
+    };
+    match res {
+        Ok(()) => Some(0),
+        Err(e) => {
+            eprintln!("ERROR: {e}");
+            Some(1)
+        }
+    }
+}
+
+fn print_help() {
+    println!(
+        "Usage: roger-backend worker <subcommand> [options]\n\n\
+         Subcommands:\n\
+           init      Configure worker, generate token, and install launchd service\n\
+           serve     Run the headless worker HTTP/WebSocket server\n\
+           status    Show worker configuration, agent availability, and service status\n\
+           rotate    Generate and save a new pairing token\n\
+           uninstall Unload and remove the macOS launchd service"
+    );
+}
+
+fn default_config_dir() -> PathBuf {
+    dirs::config_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("roger-worker")
+}
+
+fn default_config_path() -> PathBuf {
+    default_config_dir().join("config.json")
+}
+
+fn default_data_dir() -> PathBuf {
+    dirs::data_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("roger-worker")
+}
+
+fn generate_worker_token() -> Result<String, String> {
+    let mut bytes = [0u8; 32];
+    SystemRandom::new()
+        .fill(&mut bytes)
+        .map_err(|_| "Failed to generate random token bytes".to_string())?;
+    let mut out = String::with_capacity(4 + bytes.len() * 2);
+    out.push_str("rgw_");
+    for b in bytes {
+        out.push_str(&format!("{b:02x}"));
+    }
+    Ok(out)
+}
+
+fn generate_node_id() -> String {
+    let short: String = Uuid::new_v4().simple().to_string().chars().take(12).collect();
+    format!("wkr_{short}")
+}
+
+fn resolve_tailscale_ip() -> Result<IpAddr, String> {
+    let out = Command::new("tailscale")
+        .args(["ip", "-4"])
+        .output()
+        .map_err(|e| format!("Failed to run `tailscale ip -4`: {e}"))?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(format!("`tailscale ip -4` failed: {stderr}"));
+    }
+    let first = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(str::trim)
+        .find(|s| !s.is_empty())
+        .ok_or_else(|| "Tailscale returned no IPv4 address".to_string())?
+        .to_string();
+    first
+        .parse::<IpAddr>()
+        .map_err(|e| format!("Invalid Tailscale IP '{first}': {e}"))
+}
+
+fn parse_flag_value(args: &[String], idx: &mut usize, flag: &str) -> Result<String, String> {
+    *idx += 1;
+    args.get(*idx)
+        .cloned()
+        .ok_or_else(|| format!("Missing value for {flag}"))
+}
+
+fn load_config(path: &Path) -> Result<WorkerConfigFile, String> {
+    let raw = fs::read_to_string(path)
+        .map_err(|e| format!("Failed to read worker config {}: {e}", path.display()))?;
+    serde_json::from_str(&raw)
+        .map_err(|e| format!("Failed to parse worker config {}: {e}", path.display()))
+}
+
+fn save_config(path: &Path, cfg: &WorkerConfigFile) -> Result<(), String> {
+    let json = serde_json::to_vec_pretty(cfg).map_err(|e| e.to_string())?;
+    write_private(path, &json)
+}
+
+fn default_worker_name() -> String {
+    sysinfo::System::host_name().unwrap_or_else(|| "roger-worker".to_string())
+}
+
+fn cmd_init(args: &[String]) -> Result<(), String> {
+    let mut name: Option<String> = None;
+    let mut port: u16 = DEFAULT_WORKER_PORT;
+    let mut bind_arg: Option<String> = None;
+    let mut data_dir = default_data_dir();
+    let mut config_dir = default_config_dir();
+    let mut allow_non_tailscale = false;
+    let mut no_launchd = false;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--name" => name = Some(parse_flag_value(args, &mut i, "--name")?),
+            "--port" => {
+                let raw = parse_flag_value(args, &mut i, "--port")?;
+                port = raw
+                    .parse::<u16>()
+                    .map_err(|e| format!("Invalid --port '{raw}': {e}"))?;
+            }
+            "--bind" => bind_arg = Some(parse_flag_value(args, &mut i, "--bind")?),
+            "--data-dir" => data_dir = PathBuf::from(parse_flag_value(args, &mut i, "--data-dir")?),
+            "--config-dir" => {
+                config_dir = PathBuf::from(parse_flag_value(args, &mut i, "--config-dir")?)
+            }
+            "--allow-non-tailscale" => allow_non_tailscale = true,
+            "--no-launchd" => no_launchd = true,
+            other => return Err(format!("Unknown option '{other}' for worker init")),
+        }
+        i += 1;
+    }
+
+    let bind_ip: IpAddr = match bind_arg {
+        Some(raw) => raw
+            .trim()
+            .parse::<IpAddr>()
+            .map_err(|e| format!("Invalid --bind IP '{raw}': {e}"))?,
+        None => resolve_tailscale_ip()?,
+    };
+    validate_worker_bind_ip(bind_ip, allow_non_tailscale)?;
+
+    fs::create_dir_all(&config_dir)
+        .map_err(|e| format!("create {}: {e}", config_dir.display()))?;
+    fs::create_dir_all(&data_dir).map_err(|e| format!("create {}: {e}", data_dir.display()))?;
+
+    let token_path = config_dir.join("token");
+    let token = generate_worker_token()?;
+    write_private(&token_path, token.as_bytes())?;
+
+    let config_path = config_dir.join("config.json");
+    let cfg = WorkerConfigFile {
+        node_id: generate_node_id(),
+        name: name.unwrap_or_else(default_worker_name),
+        bind_ip: bind_ip.to_string(),
+        port,
+        data_dir: data_dir.clone(),
+        token_path: token_path.clone(),
+        max_concurrent_tasks: default_max_tasks(),
+        max_heavy_commands: default_max_heavy(),
+    };
+    save_config(&config_path, &cfg)?;
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| format!("runtime init failed: {e}"))?;
+    let checks = rt.block_on(providers::check_all_integrations(&AppSettings::default()));
+
+    let launchd_note = if cfg!(target_os = "macos") && !no_launchd {
+        let exe = env::current_exe().map_err(|e| format!("find current executable: {e}"))?;
+        let logs_dir = data_dir.join("logs");
+        match launchd::install_launchd_service(&exe, &config_path, &logs_dir) {
+            Ok(plist) => format!("installed ({})", plist.display()),
+            Err(e) => format!("failed ({e})"),
+        }
+    } else {
+        "skipped".to_string()
+    };
+
+    println!("Roger worker initialized");
+    println!("  Node ID:       {}", cfg.node_id);
+    println!("  Name:          {}", cfg.name);
+    println!("  Worker URL:    http://{bind_ip}:{port}");
+    println!("  Pairing Token: {token}");
+    println!("  Config:        {}", config_path.display());
+    println!("  Token File:    {} (0600)", token_path.display());
+    println!("  Data Dir:      {}", data_dir.display());
+    println!(
+        "  Agents:        claude={}, agy={}",
+        if checks.claude_code.available { "ready" } else { "missing" },
+        if checks.antigravity.available { "ready" } else { "missing" }
+    );
+    println!("  launchd:       {launchd_note}");
+    Ok(())
+}
+
+fn cmd_serve(args: &[String]) -> Result<(), String> {
+    let env_token = env::var(WORKER_TOKEN_ENV)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    env::remove_var(WORKER_TOKEN_ENV);
+
+    let mut config_path = default_config_path();
+    let mut explicit_config = false;
+    let mut bind_arg: Option<String> = None;
+    let mut port_arg: Option<u16> = None;
+    let mut data_dir_arg: Option<PathBuf> = None;
+    let mut token_arg: Option<String> = None;
+    let mut token_file_arg: Option<PathBuf> = None;
+    let mut allow_non_tailscale = false;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--config" => {
+                config_path = PathBuf::from(parse_flag_value(args, &mut i, "--config")?);
+                explicit_config = true;
+            }
+            "--bind" => bind_arg = Some(parse_flag_value(args, &mut i, "--bind")?),
+            "--port" => {
+                let raw = parse_flag_value(args, &mut i, "--port")?;
+                port_arg = Some(
+                    raw.parse::<u16>()
+                        .map_err(|e| format!("Invalid --port '{raw}': {e}"))?,
+                );
+            }
+            "--data-dir" => {
+                data_dir_arg = Some(PathBuf::from(parse_flag_value(args, &mut i, "--data-dir")?))
+            }
+            "--token" => token_arg = Some(parse_flag_value(args, &mut i, "--token")?),
+            "--token-file" => {
+                token_file_arg = Some(PathBuf::from(parse_flag_value(
+                    args,
+                    &mut i,
+                    "--token-file",
+                )?))
+            }
+            "--allow-non-tailscale" => allow_non_tailscale = true,
+            other => return Err(format!("Unknown option '{other}' for worker serve")),
+        }
+        i += 1;
+    }
+
+    let file_cfg = if explicit_config || config_path.is_file() {
+        Some(load_config(&config_path)?)
+    } else {
+        None
+    };
+
+    let node_id = file_cfg
+        .as_ref()
+        .map(|c| c.node_id.clone())
+        .unwrap_or_else(generate_node_id);
+    let worker_name = file_cfg
+        .as_ref()
+        .map(|c| c.name.clone())
+        .unwrap_or_else(default_worker_name);
+    let bind_ip_str = bind_arg
+        .or_else(|| file_cfg.as_ref().map(|c| c.bind_ip.clone()))
+        .ok_or_else(|| "Missing --bind and no worker config.json found".to_string())?;
+    let bind_ip: IpAddr = bind_ip_str
+        .trim()
+        .parse::<IpAddr>()
+        .map_err(|e| format!("Invalid bind IP '{bind_ip_str}': {e}"))?;
+    validate_worker_bind_ip(bind_ip, allow_non_tailscale)?;
+
+    let port = port_arg
+        .or_else(|| file_cfg.as_ref().map(|c| c.port))
+        .unwrap_or(DEFAULT_WORKER_PORT);
+    let data_dir = data_dir_arg
+        .or_else(|| file_cfg.as_ref().map(|c| c.data_dir.clone()))
+        .unwrap_or_else(default_data_dir);
+    let max_concurrent_tasks = file_cfg
+        .as_ref()
+        .map(|c| c.max_concurrent_tasks)
+        .unwrap_or_else(default_max_tasks);
+    let max_heavy_commands = file_cfg
+        .as_ref()
+        .map(|c| c.max_heavy_commands)
+        .unwrap_or_else(default_max_heavy);
+
+    let token = if let Some(tok) = token_arg.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+        tok
+    } else if let Some(tok_file) = token_file_arg {
+        fs::read_to_string(&tok_file)
+            .map_err(|e| format!("Failed to read token file {}: {e}", tok_file.display()))?
+            .trim()
+            .to_string()
+    } else if let Some(tok) = env_token {
+        tok
+    } else if let Some(cfg) = &file_cfg {
+        fs::read_to_string(&cfg.token_path)
+            .map_err(|e| format!("Failed to read token file {}: {e}", cfg.token_path.display()))?
+            .trim()
+            .to_string()
+    } else {
+        return Err("Worker token required (--token, --token-file, ROGER_WORKER_TOKEN, or config.json)".to_string());
+    };
+    if token.is_empty() {
+        return Err("Worker token cannot be empty".to_string());
+    }
+
+    let server_cfg = WorkerServerConfig {
+        node_id,
+        worker_name,
+        bind_ip,
+        port,
+        data_dir,
+        token,
+        max_concurrent_tasks,
+        max_heavy_commands,
+        register_mock_agent: false,
+    };
+
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| format!("Failed to start Tokio runtime: {e}"))?
+        .block_on(serve_worker(server_cfg))
+}
+
+fn cmd_status(args: &[String]) -> Result<(), String> {
+    let mut config_path = default_config_path();
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--config" => config_path = PathBuf::from(parse_flag_value(args, &mut i, "--config")?),
+            other => return Err(format!("Unknown option '{other}' for worker status")),
+        }
+        i += 1;
+    }
+
+    let cfg = load_config(&config_path)?;
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| format!("runtime init failed: {e}"))?;
+    let checks = rt.block_on(providers::check_all_integrations(&AppSettings::default()));
+    let marker = config_sync::load_synced_marker(&cfg.data_dir);
+    let plist_status = match launchd::plist_path() {
+        Ok(p) if p.is_file() => format!("installed ({})", p.display()),
+        Ok(p) => format!("not installed ({})", p.display()),
+        Err(e) => format!("unknown ({e})"),
+    };
+
+    println!("Roger worker status");
+    println!("  Node ID:     {}", cfg.node_id);
+    println!("  Name:        {}", cfg.name);
+    println!("  Bind:        {}:{}", cfg.bind_ip, cfg.port);
+    println!("  Data Dir:    {}", cfg.data_dir.display());
+    println!(
+        "  Token File:  {} ({})",
+        cfg.token_path.display(),
+        if cfg.token_path.is_file() { "present" } else { "missing" }
+    );
+    println!(
+        "  Agents:      claude={}, agy={}",
+        if checks.claude_code.available { "ready" } else { "missing" },
+        if checks.antigravity.available { "ready" } else { "missing" }
+    );
+    match marker {
+        Some(m) => println!("  Config Sync: {} (at {})", m.config_hash, m.synced_at),
+        None => println!("  Config Sync: not synced yet"),
+    }
+    println!("  launchd:     {plist_status}");
+    Ok(())
+}
+
+fn cmd_rotate(args: &[String]) -> Result<(), String> {
+    let mut config_path = default_config_path();
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--config" => config_path = PathBuf::from(parse_flag_value(args, &mut i, "--config")?),
+            other => return Err(format!("Unknown option '{other}' for worker rotate")),
+        }
+        i += 1;
+    }
+    let cfg = load_config(&config_path)?;
+    let token = generate_worker_token()?;
+    write_private(&cfg.token_path, token.as_bytes())?;
+    println!("Rotated pairing token for {} ({})", cfg.name, cfg.node_id);
+    println!("  New Pairing Token: {token}");
+    Ok(())
+}
+
+fn cmd_uninstall(args: &[String]) -> Result<(), String> {
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--config" => {
+                let _ = parse_flag_value(args, &mut i, "--config")?;
+            }
+            other => return Err(format!("Unknown option '{other}' for worker uninstall")),
+        }
+        i += 1;
+    }
+    let removed = launchd::uninstall_launchd_service()?;
+    if removed {
+        println!("Uninstalled launchd service ({})", launchd::LAUNCHD_LABEL);
+    } else {
+        println!("launchd service ({}) was not installed", launchd::LAUNCHD_LABEL);
+    }
+    Ok(())
+}
