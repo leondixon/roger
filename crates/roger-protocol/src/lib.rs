@@ -1,5 +1,6 @@
 mod artifacts;
 mod chats;
+pub mod commands;
 mod common;
 mod decisions;
 mod events;
@@ -19,6 +20,7 @@ mod workers;
 
 pub use artifacts::*;
 pub use chats::*;
+pub use commands::*;
 pub use common::*;
 pub use decisions::*;
 pub use events::*;

@@ -220,3 +220,9 @@ pub struct ReseedSandboxResponse {
     pub ok: bool,
     pub seeded_at: String,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct StoppedResponse {
+    #[serde(default)]
+    pub stopped: bool,
+}

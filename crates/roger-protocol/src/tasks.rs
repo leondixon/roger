@@ -4,6 +4,7 @@ use crate::{
     OrchTaskMergeResult, RunCommandSpec, ToolCallRecord,
 };
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 
 pub const NO_REPO_PROJECT_ID: &str = "__no_repo__";
 
@@ -589,4 +590,10 @@ pub struct SpawnFollowupTaskBody {
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<Attachment>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct RepoActivityResponse {
+    #[serde(default)]
+    pub task_activity: HashMap<String, OrchLiveTaskTelemetry>,
 }

@@ -112,3 +112,15 @@ pub struct ErrorReport {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub screenshot_png_base64: Option<String>,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct ErrorReportResponse {
+    #[serde(default)]
+    pub outcome: String,
+    #[serde(default)]
+    pub signature: String,
+    #[serde(default)]
+    pub occurrences: i64,
+    #[serde(default)]
+    pub task_id: Option<String>,
+}
