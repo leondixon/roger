@@ -24,6 +24,7 @@ pub use artifacts::{
     DiffPills,
 };
 pub use blocked::build_blocked_card;
+pub(crate) use head::model_flag;
 pub use hold::{hold_bar, hold_buttons};
 pub(crate) use note::note_dock;
 pub use permission::build_permission_card;

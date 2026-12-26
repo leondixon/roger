@@ -1338,10 +1338,6 @@ fn build_card_head(
     let task = ctx.state.task_by_id(&card.task_id);
     let ticket = short_ticket_label(ctx.state, card);
     let dot_color = card_dot_color(card.kind, tokens);
-    let model = task
-        .map(|t| t.model.as_str())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_default();
     let project = ctx
         .state
         .project_name_for(task.and_then(|t| t.project_id.as_deref()))
@@ -1420,8 +1416,7 @@ fn build_card_head(
 
     let line2 = Element::row(Role::Region)
         .with_style(LayoutStyle::row().align(Align::Center).gap(6.0))
-        .child(label(model, 11.0, FontWeight::Regular, tokens.text_muted))
-        .child(Element::icon(IconKind::Flag, tokens.text_muted, 10.0));
+        .children(task.and_then(|task| crate::features::cards::model_flag(ctx, task)));
 
     let left = Element::column(Role::Region)
         .with_style(LayoutStyle::column().grow(1.0).min_w(0.0).gap(4.0))

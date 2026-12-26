@@ -1209,3 +1209,24 @@ fn a_plan_shows_its_other_artifacts_under_the_document_only() {
         json!([{ "op": "assert_absent", "test_id": "artifact-pill-r1" }]),
     );
 }
+
+#[test]
+fn the_model_on_a_review_card_opens_the_wrong_model_dialog_for_that_thread() {
+    let mut reviewed = task();
+    reviewed.model = "claude-sonnet-4-5".into();
+    let mut state = showing(reviewed, changes());
+    state.threads_dock_expanded = false;
+    let mut app = harness(state);
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_absent", "test_id": "dock-flag" },
+            { "op": "click", "test_id": "card-model-flag" },
+            { "op": "wait", "seconds": 0.4 },
+            { "op": "assert_node", "test_id": "dock-flag-submit" }
+        ]),
+    );
+    shots(&mut app, "review-model-flag");
+    let flag = app.state().features.dock.flag.as_ref().unwrap();
+    assert_eq!(flag.task_id, "t1");
+}
