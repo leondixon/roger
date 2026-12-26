@@ -5858,6 +5858,8 @@ fn build_dev_backend_pill(
         ));
 
     if let Some(error) = &display.error {
+        // why: beside the other buttons, a pill this long would cover the composer.
+        pill.style = pill.style.pos_absolute(AbsoluteInset::bl(72.0, 0.0));
         pill = pill.child(label(
             truncate_chars(error, MAX_DEV_ERROR_CHARS),
             11.5,

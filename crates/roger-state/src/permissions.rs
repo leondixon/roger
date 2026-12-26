@@ -2,7 +2,7 @@
 //! own answers.
 
 use crate::approvals::{
-    approval_tool_key, find_approval_rule, option_for_tier, pick_rule_option, upsert_approval_rule,
+    approval_tool_key, classify_permission_option, find_approval_rule, option_for_tier, pick_rule_option, upsert_approval_rule,
     ApprovalRule, ApprovalScope,
 };
 use crate::events::upsert_by_id;
@@ -237,11 +237,16 @@ impl AppState {
         let named = match option_id {
             Some(id) => {
                 let option = request.options.iter().find(|option| option.option_id == id);
-                if option.is_none() {
+                let Some(option) = option else {
                     self.set_error_toast_no_autofix("That choice is no longer offered");
                     return None;
+                };
+                let denies = classify_permission_option(option) == PermissionTier::Deny;
+                if denies != (tier == PermissionTier::Deny) {
+                    self.set_error_toast_no_autofix("That choice does not match its button");
+                    return None;
                 }
-                option
+                Some(option)
             }
             None => None,
         };
