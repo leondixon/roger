@@ -15,6 +15,7 @@ use roger_core::{
 };
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
+use unicode_segmentation::UnicodeSegmentation;
 use taffy::prelude::TaffyAuto;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -148,6 +149,7 @@ pub struct LayoutStyle {
     pub absolute: Option<Rect>,
     pub inset: Option<AbsoluteInset>,
     pub overflow_clip: bool,
+    pub ellipsis: bool,
     /// Lays children out in this many content-sized columns, row by row; 0 keeps flex layout.
     #[serde(default)]
     pub grid_columns: u16,
@@ -173,6 +175,7 @@ impl Default for LayoutStyle {
             absolute: None,
             inset: None,
             overflow_clip: false,
+            ellipsis: false,
             grid_columns: 0,
         }
     }
@@ -445,6 +448,17 @@ impl Element {
         el.label = text.clone();
         el.kind = ElementKind::Text { text, style };
         el
+    }
+
+    pub fn ellipsis(mut self) -> Self {
+        if let ElementKind::Text { style, .. } = &mut self.kind {
+            style.wrap = false;
+            self.style.ellipsis = true;
+            self.style.min_width = Dim::Px(0.0);
+            self.style.max_width = Dim::Percent(100.0);
+            self.style.flex_shrink = 1.0;
+        }
+        self
     }
 
     /// Styled inline text. Spans with an action become hit regions of their own.
@@ -1112,9 +1126,14 @@ fn walk_and_emit<'a>(
                 clip.bottom() > on_screen.y && on_screen.bottom() > clip.y
             });
             if visible {
+                let shown = if element.style.ellipsis {
+                    cut_to_width(text, style, content_bounds.width, ctx.measurer)
+                } else {
+                    text.clone()
+                };
                 ctx.paint_list.push(PaintCommand::Text {
                     bounds: content_bounds,
-                    text: text.clone(),
+                    text: shown,
                     style: style.clone(),
                 });
             }
@@ -1670,6 +1689,25 @@ fn emit_layer<'a>(deferred: DeferredLayer<'a>, viewport: Size, ctx: &mut EmitCon
         last: ctx.next_id - 1,
     };
     layer.bounds = ctx.ui_nodes[(first - 1) as usize].bounds;
+}
+
+pub fn cut_to_width(
+    text: &str,
+    style: &TextStyle,
+    width: f32,
+    measurer: &dyn TextMeasurer,
+) -> String {
+    let fits = |shown: &str| measurer.measure(shown, style, None).width <= width + 0.5;
+    let line = text.lines().next().unwrap_or_default();
+    if line.len() == text.len() && fits(line) {
+        return text.to_string();
+    }
+    let ends: Vec<usize> = std::iter::once(0)
+        .chain(line.grapheme_indices(true).map(|(at, g)| at + g.len()))
+        .collect();
+    let cut = |end: usize| format!("{}…", line[..end].trim_end());
+    let kept = ends.partition_point(|&end| fits(&cut(end)));
+    cut(ends[kept.saturating_sub(1)])
 }
 
 pub fn compute_frame(root: &Element, viewport: Size, measurer: &dyn TextMeasurer) -> FrameOutput {
