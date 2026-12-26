@@ -117,6 +117,11 @@ fn run(app: &mut TestHarness<impl ViewRenderer>, steps: Value) {
     app.run_script_json(&steps.to_string()).unwrap();
 }
 
+fn run_tree(app: &mut TestHarness<impl ViewRenderer>) -> String {
+    let summary = app.run_script_json(r#"[{ "op": "dump_tree" }]"#).unwrap();
+    summary.final_tree
+}
+
 fn shots(app: &mut TestHarness<impl ViewRenderer>, name: &str) {
     let Ok(folder) = std::env::var("ROGER_SHOTS") else {
         return;
@@ -448,6 +453,16 @@ fn a_deleted_thread_is_named_by_its_title_though_it_is_gone() {
         state.features.shell.toasts[0].message,
         "Deleted “Round till totals” and its branch"
     );
+}
+
+#[test]
+fn a_thread_of_a_removed_repo_never_shows_the_repo_id() {
+    let mut orphan = task();
+    orphan.project_id = Some("proj-397cfb23".into());
+    let mut app = harness(showing(orphan, changes()));
+    let tree = run_tree(&mut app);
+    assert!(tree.contains("Round till totals"));
+    assert!(!tree.contains("proj-397cfb23"), "{tree}");
 }
 
 #[test]
