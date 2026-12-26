@@ -4,13 +4,13 @@ use futures_util::{SinkExt, StreamExt};
 use reqwest::header::{HeaderMap, HeaderValue, AUTHORIZATION};
 use roger_protocol::{
     AgentStatusView, AppSettings, ApprovalDecisionReq, AutonomyMode, ComputeSnapshot,
-    GitDiffResponse, HealthResponse, LinearAssignedIssue, LinearAssignedIssuesResponse,
-    McpServerConfig, OrchDecision, OrchDecisionChatMessage, OrchStandaloneChat, OrchTask,
-    OrchestratorSnapshot, PatchStandaloneChatBody, PermissionDecisionReq, Project,
-    ProjectRepoIndex, ResolveDecisionBody, RuntimeDiscoveryManifest, SendDecisionChatBody,
-    SendMessageBody, ServerEvent, SetTaskAutonomyBody, SlackThread, SpawnFollowupTaskBody,
-    StandaloneChatResponse, StateSnapshotBundle, TaskDetailResponse, UnblockTaskBody,
-    WorkerNodeView, WorkersResponse, SNAPSHOT_BUNDLE_SCHEMA_VERSION,
+    GitDiffResponse, HealthResponse, LinearAssignedIssue, LinearAssignedIssues, McpServerConfig,
+    OrchDecision, OrchDecisionChatMessage, OrchStandaloneChat, OrchTask, OrchestratorSnapshot,
+    PatchStandaloneChatBody, PermissionDecisionReq, Project, ProjectRepoIndex, ResolveDecisionBody,
+    RuntimeDiscoveryManifest, SendDecisionChatBody, SendTaskMessageBody, ServerEvent,
+    SetTaskAutonomyBody, SlackThread, SpawnFollowupTaskBody, StandaloneChatResponse,
+    StateSnapshotBundle, TaskDetailResponse, UnblockTaskBody, WorkerNodeView, WorkersResponse,
+    SNAPSHOT_BUNDLE_SCHEMA_VERSION,
 };
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -251,7 +251,7 @@ impl BackendClient {
     }
 
     pub async fn fetch_linear_issues(&self) -> Result<Vec<LinearAssignedIssue>> {
-        let resp: LinearAssignedIssuesResponse = self
+        let resp: LinearAssignedIssues = self
             .get_json("/api/integrations/linear/assigned", "fetch linear issues")
             .await?;
         Ok(resp.issues)
@@ -363,8 +363,9 @@ impl BackendClient {
     pub async fn send_chat_message(&self, chat_id: &str, content: &str) -> Result<()> {
         self.ensure_writable("send_chat_message")?;
         let url = self.endpoint(&format!("/api/chats/{chat_id}/messages"));
-        let payload = SendMessageBody {
+        let payload = SendTaskMessageBody {
             content: content.to_string(),
+            ..Default::default()
         };
         let resp = self
             .http
@@ -476,8 +477,9 @@ impl BackendClient {
     pub async fn send_task_message(&self, task_id: &str, content: &str) -> Result<OrchTask> {
         self.ensure_writable("send_task_message")?;
         let url = self.endpoint(&format!("/api/orchestrator/tasks/{task_id}/send"));
-        let payload = SendMessageBody {
+        let payload = SendTaskMessageBody {
             content: content.to_string(),
+            ..Default::default()
         };
         let resp = self
             .http
@@ -594,6 +596,7 @@ impl BackendClient {
         let payload = SendDecisionChatBody {
             content: content.to_string(),
             question_id: None,
+            ..Default::default()
         };
         let resp = self
             .http
@@ -790,7 +793,8 @@ impl BackendClient {
                     }
                 }
 
-                let backoff = Duration::from_millis(reconnect_backoff_ms(attempt.saturating_sub(1)));
+                let backoff =
+                    Duration::from_millis(reconnect_backoff_ms(attempt.saturating_sub(1)));
                 tokio::select! {
                     _ = event_tx.closed() => return,
                     _ = tokio::time::sleep(backoff) => {}

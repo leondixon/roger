@@ -1,5 +1,6 @@
 pub mod client;
 pub mod demo;
+pub mod logic;
 pub mod side_chat;
 pub mod stick_to_bottom;
 
@@ -827,9 +828,7 @@ impl AppState {
         projected
             .task_messages
             .retain(|tid, _| active_task == Some(tid.as_str()));
-        let active_decision = self
-            .selected_deck_card()
-            .and_then(|c| c.decision_id);
+        let active_decision = self.selected_deck_card().and_then(|c| c.decision_id);
         projected
             .decision_chats
             .retain(|did, _| active_decision.as_deref() == Some(did.as_str()));
@@ -1783,17 +1782,19 @@ impl AppState {
                 if self.block_if_read_only("approving decision") {
                     return None;
                 }
-                let chosen_option_id = self.selected_options.get(&decision_id).cloned().or_else(
-                    || {
-                        self.decision_by_id(&decision_id).and_then(|d| {
-                            let opts = Self::decision_options(d);
-                            opts.iter()
-                                .find(|o| o.recommended)
-                                .or_else(|| opts.first())
-                                .map(|o| o.id.clone())
-                        })
-                    },
-                );
+                let chosen_option_id =
+                    self.selected_options
+                        .get(&decision_id)
+                        .cloned()
+                        .or_else(|| {
+                            self.decision_by_id(&decision_id).and_then(|d| {
+                                let opts = Self::decision_options(d);
+                                opts.iter()
+                                    .find(|o| o.recommended)
+                                    .or_else(|| opts.first())
+                                    .map(|o| o.id.clone())
+                            })
+                        });
 
                 let mut resolved_answer = "Approved".to_string();
                 let mut toast_title = decision_id.clone();
@@ -1842,6 +1843,7 @@ impl AppState {
                         option_id: chosen_option_id,
                         action: Some("approve".to_string()),
                         resume: Some(true),
+                        ..Default::default()
                     },
                 })
             }
@@ -1914,6 +1916,7 @@ impl AppState {
                         option_id: chosen_option_id,
                         action: Some("revise".to_string()),
                         resume: Some(true),
+                        ..Default::default()
                     },
                 })
             }
@@ -1931,7 +1934,8 @@ impl AppState {
                 self.theme_system = false;
                 if mode == ThemeMode::Light && self.canvas_style == CanvasStyle::Orbit25 {
                     self.canvas_style = CanvasStyle::Orbit25Light;
-                } else if mode == ThemeMode::Dark && self.canvas_style == CanvasStyle::Orbit25Light {
+                } else if mode == ThemeMode::Dark && self.canvas_style == CanvasStyle::Orbit25Light
+                {
                     self.canvas_style = CanvasStyle::Orbit25;
                 }
                 None
@@ -2033,7 +2037,10 @@ impl AppState {
                         branch: if is_no_repo {
                             None
                         } else {
-                            Some(format!("roger/{}-{next_ticket}", prefix.to_ascii_lowercase()))
+                            Some(format!(
+                                "roger/{}-{next_ticket}",
+                                prefix.to_ascii_lowercase()
+                            ))
                         },
                         base_branch: if is_no_repo {
                             None
@@ -2076,6 +2083,7 @@ impl AppState {
                         node_name: None,
                         created_at: "just now".to_string(),
                         updated_at: "just now".to_string(),
+                        ..Default::default()
                     };
                     self.live_activity.insert(task_id.clone(), activity);
                     self.tasks.push(task);
@@ -2195,7 +2203,9 @@ impl AppState {
                     }
                     "auto_plan_explainer" => {
                         self.auto_plan_explainer = !self.auto_plan_explainer;
-                        Some(json!({ "auto_generate_plan_explainer_video": self.auto_plan_explainer }))
+                        Some(
+                            json!({ "auto_generate_plan_explainer_video": self.auto_plan_explainer }),
+                        )
                     }
                     "send_with_cmd_enter" => {
                         self.send_with_cmd_enter = !self.send_with_cmd_enter;
@@ -2327,9 +2337,7 @@ impl AppState {
                 if self.block_if_read_only("denying permission") {
                     return None;
                 }
-                let matching_perm_id = self
-                    .permission_for_task(&task_id)
-                    .map(|p| p.id.clone());
+                let matching_perm_id = self.permission_for_task(&task_id).map(|p| p.id.clone());
                 if !decision_id.is_empty() {
                     if let Some(dec) = self.decisions.iter_mut().find(|d| d.id == decision_id) {
                         dec.status = "resolved".to_string();
@@ -2499,14 +2507,11 @@ impl AppState {
                 self.repo_popover_open = false;
                 self.action_in_repo_menu_open = false;
                 self.audit_target_repo_menu_open = false;
-                let effective_tab = if self
-                    .task_by_id(&task_id)
-                    .is_some_and(OrchTask::is_repoless)
+                let effective_tab = if self.task_by_id(&task_id).is_some_and(OrchTask::is_repoless)
                     && matches!(
                         tab,
                         InspectorTab::Diff | InspectorTab::Impact | InspectorTab::ReviewGuide
-                    )
-                {
+                    ) {
                     InspectorTab::Activity
                 } else {
                     tab
@@ -2516,9 +2521,7 @@ impl AppState {
                 self.inspector_tab = effective_tab;
                 self.inspector_dialogue_expanded = false;
                 if self.connection.is_live() {
-                    let is_repoless = self
-                        .task_by_id(&task_id)
-                        .is_some_and(OrchTask::is_repoless);
+                    let is_repoless = self.task_by_id(&task_id).is_some_and(OrchTask::is_repoless);
                     if effective_tab == InspectorTab::Diff
                         && !is_repoless
                         && !self.task_diffs.contains_key(&task_id)
@@ -2548,8 +2551,7 @@ impl AppState {
                     && matches!(
                         tab,
                         InspectorTab::Diff | InspectorTab::Impact | InspectorTab::ReviewGuide
-                    )
-                {
+                    ) {
                     InspectorTab::Activity
                 } else {
                     tab
@@ -2615,7 +2617,8 @@ impl AppState {
                         return None;
                     }
                     if let Some(did) = self.selected_deck_card().and_then(|c| c.decision_id) {
-                        self.discuss_messages.push(("user".to_string(), prompt.clone()));
+                        self.discuss_messages
+                            .push(("user".to_string(), prompt.clone()));
                         self.decision_chats.entry(did.clone()).or_default().push(
                             OrchDecisionChatMessage {
                                 id: user_msg_id.clone(),
@@ -2624,6 +2627,7 @@ impl AppState {
                                 role: "user".to_string(),
                                 content: prompt.clone(),
                                 created_at: "just now".to_string(),
+                                ..Default::default()
                             },
                         );
                         let next_h = (self.discuss_messages.len() as f32 * 84.0).max(360.0);
@@ -2787,10 +2791,10 @@ impl AppState {
                         source_task_ids: vec![source.id.clone()],
                         sibling_titles: Vec::new(),
                         start_in_plan_mode: true,
+                        ..Default::default()
                     };
                     self.card_note_text.clear();
-                    self.status_toast =
-                        Some(format!("Starting Plan thread in {target_name}…"));
+                    self.status_toast = Some(format!("Starting Plan thread in {target_name}…"));
                     return Some(BackendEffect::SpawnFollowupTasks {
                         source_task_id: source.id,
                         bodies: vec![body],
@@ -2842,6 +2846,7 @@ impl AppState {
                     node_name: None,
                     created_at: "just now".to_string(),
                     updated_at: "just now".to_string(),
+                    ..Default::default()
                 };
                 self.live_activity.insert(task_id, activity);
                 self.tasks.push(new_task);
@@ -2875,8 +2880,10 @@ impl AppState {
 
                 if self.connection.is_live() {
                     let source_task_id = actions_to_start[0].0.id.clone();
-                    let all_labels: Vec<String> =
-                        actions_to_start.iter().map(|(_, a)| a.label.clone()).collect();
+                    let all_labels: Vec<String> = actions_to_start
+                        .iter()
+                        .map(|(_, a)| a.label.clone())
+                        .collect();
                     let bodies: Vec<SpawnFollowupTaskBody> = actions_to_start
                         .into_iter()
                         .map(|(source, act)| {
@@ -2915,6 +2922,7 @@ impl AppState {
                                 source_task_ids: vec![source.id],
                                 sibling_titles: siblings,
                                 start_in_plan_mode,
+                                ..Default::default()
                             }
                         })
                         .collect();
@@ -3026,6 +3034,7 @@ impl AppState {
                         node_name: None,
                         created_at: "just now".to_string(),
                         updated_at: "just now".to_string(),
+                        ..Default::default()
                     };
                     self.live_activity.insert(task_id, activity);
                     self.tasks.push(new_task);
@@ -3488,9 +3497,15 @@ impl AppState {
         self.perf_auto_pause = settings.compute_auto_pause_enabled;
         self.perf_pause_queue = settings.compute_queue_paused;
         self.perf_auto_pilot = settings.ticket_manager_autopilot;
-        if settings.performance_strip_style.eq_ignore_ascii_case("compact") {
+        if settings
+            .performance_strip_style
+            .eq_ignore_ascii_case("compact")
+        {
             self.perf_display_style = PerfDisplayStyle::Compact;
-        } else if settings.performance_strip_style.eq_ignore_ascii_case("chips") {
+        } else if settings
+            .performance_strip_style
+            .eq_ignore_ascii_case("chips")
+        {
             self.perf_display_style = PerfDisplayStyle::ThreeChip;
         }
         self.settings = Some(settings);
@@ -3576,7 +3591,10 @@ impl AppState {
         let mut merged_chats = Vec::new();
         for chat in snapshot.standalone_chats {
             if chat.status != OrchStandaloneChatStatus::Discarded {
-                if let Some(existing) = merged_chats.iter_mut().find(|c: &&mut OrchStandaloneChat| c.id == chat.id) {
+                if let Some(existing) = merged_chats
+                    .iter_mut()
+                    .find(|c: &&mut OrchStandaloneChat| c.id == chat.id)
+                {
                     *existing = chat;
                 } else {
                     merged_chats.push(chat);
@@ -3598,11 +3616,9 @@ impl AppState {
         }
 
         self.live_activity.clear();
-        if let Value::Object(map) = snapshot.live_task_activity {
-            for (task_id, val) in map {
-                if let Some(text) = extract_activity_text(&val) {
-                    self.live_activity.insert(task_id, text);
-                }
+        for (task_id, telemetry) in snapshot.live_task_activity {
+            if let Some(text) = telemetry.activity.filter(|text| !text.trim().is_empty()) {
+                self.live_activity.insert(task_id, text);
             }
         }
         for task in &self.tasks {
@@ -3658,7 +3674,7 @@ impl AppState {
                 upsert_permission(&mut self.pending_permissions, req);
                 self.bump_rev();
             }
-            ServerEvent::PermissionResolved { id } => {
+            ServerEvent::PermissionResolved { id, .. } => {
                 self.pending_permissions.retain(|p| p.id != id);
                 self.bump_rev();
             }
@@ -3666,8 +3682,8 @@ impl AppState {
                 upsert_approval(&mut self.pending_approvals, rec);
                 self.bump_rev();
             }
-            ServerEvent::ApprovalResolved { id } => {
-                self.pending_approvals.retain(|a| a.id != id);
+            ServerEvent::ApprovalResolved(approval) => {
+                self.pending_approvals.retain(|a| a.id != approval.id);
                 self.bump_rev();
             }
             ServerEvent::SettingsUpdated(settings) => {
@@ -3700,8 +3716,20 @@ impl AppState {
                 }
                 self.bump_rev();
             }
-            ServerEvent::ChatDelta { .. }
+            ServerEvent::ChatStreamSnapshot(_)
+            | ServerEvent::ChatDelta { .. }
+            | ServerEvent::ChatThought { .. }
+            | ServerEvent::ChatToolCall { .. }
+            | ServerEvent::ChatPlan { .. }
+            | ServerEvent::ChatUsage { .. }
+            | ServerEvent::ChatDiff { .. }
             | ServerEvent::ChatDone { .. }
+            | ServerEvent::BrowserScreenshot(_)
+            | ServerEvent::SkillsUpdated { .. }
+            | ServerEvent::ClaudeUsageUpdated(_)
+            | ServerEvent::ProviderLimitsUpdated(_)
+            | ServerEvent::TerminalOutput { .. }
+            | ServerEvent::TerminalExit { .. }
             | ServerEvent::Unknown { .. } => {}
         }
     }
@@ -3866,9 +3894,7 @@ impl AppState {
                 upsert_artifact(&mut self.artifacts, artifact);
             }
             OrchEvent::PermissionRequested { permission, .. } => {
-                if let Some(req) = permission {
-                    upsert_permission(&mut self.pending_permissions, req);
-                }
+                upsert_permission(&mut self.pending_permissions, permission);
             }
             OrchEvent::PermissionResolved { permission_id, .. } => {
                 if !permission_id.is_empty() {
@@ -3876,19 +3902,10 @@ impl AppState {
                 }
             }
             OrchEvent::ApprovalRequested { approval, .. } => {
-                if let Some(rec) = approval {
-                    upsert_approval(&mut self.pending_approvals, rec);
-                }
+                upsert_approval(&mut self.pending_approvals, approval);
             }
-            OrchEvent::ApprovalResolved { approval, id, .. } => {
-                let resolved_id = approval
-                    .as_ref()
-                    .map(|a| a.id.as_str())
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or(id.as_str());
-                if !resolved_id.is_empty() {
-                    self.pending_approvals.retain(|a| a.id != resolved_id);
-                }
+            OrchEvent::ApprovalResolved { approval, .. } => {
+                self.pending_approvals.retain(|a| a.id != approval.id);
             }
             OrchEvent::TaskMergeCompleted { task_id, title, .. } => {
                 self.live_activity.remove(&task_id);
@@ -3915,12 +3932,7 @@ impl AppState {
                 let detail = if !error.trim().is_empty() {
                     error
                 } else {
-                    blocker
-                        .as_ref()
-                        .and_then(|b| b.get("summary"))
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .to_string()
+                    blocker.map(|b| b.summary).unwrap_or_default()
                 };
                 if detail.is_empty() {
                     self.set_warning_toast(format!("Merge blocked ({label})"));
@@ -4003,18 +4015,6 @@ fn upsert_artifact(artifacts: &mut Vec<OrchArtifact>, artifact: OrchArtifact) {
         *existing = artifact;
     } else {
         artifacts.push(artifact);
-    }
-}
-
-fn extract_activity_text(value: &Value) -> Option<String> {
-    match value {
-        Value::String(s) if !s.trim().is_empty() => Some(s.clone()),
-        Value::Object(map) => ["activity", "text", "label", "summary"]
-            .iter()
-            .find_map(|key| map.get(*key).and_then(Value::as_str))
-            .filter(|s| !s.trim().is_empty())
-            .map(ToString::to_string),
-        _ => None,
     }
 }
 
@@ -4218,7 +4218,10 @@ mod tests {
         let demo_effect = state.apply_action(UiAction::SubmitComposer);
         assert!(demo_effect.is_none());
         assert!(state.composer_text.is_empty());
-        assert_eq!(state.dispatched_messages, vec!["Add keyboard shortcut hints"]);
+        assert_eq!(
+            state.dispatched_messages,
+            vec!["Add keyboard shortcut hints"]
+        );
         assert_eq!(state.tasks.len(), 10);
         assert_eq!(state.tasks.last().unwrap().ticket_number, 11);
 
@@ -4356,8 +4359,7 @@ mod tests {
             "ws://127.0.0.1:47821/api/ws?token=tok_123"
         );
 
-        let client_https =
-            BackendClient::new("https://roger.local:8443", Some("a+b".to_string()));
+        let client_https = BackendClient::new("https://roger.local:8443", Some("a+b".to_string()));
         assert_eq!(
             client_https.ws_url(),
             "wss://roger.local:8443/api/ws?token=a%2Bb"
@@ -4382,9 +4384,13 @@ mod tests {
             tasks: demo.tasks.clone(),
             decisions: demo.decisions.clone(),
             artifacts: demo.artifacts.clone(),
-            live_task_activity: json!({
-                "otask_fruit_3": { "activity": "Drawing the watermelon sprite" }
-            }),
+            live_task_activity: HashMap::from([(
+                "otask_fruit_3".to_string(),
+                roger_protocol::OrchLiveTaskTelemetry {
+                    activity: Some("Drawing the watermelon sprite".to_string()),
+                    ..Default::default()
+                },
+            )]),
             ..OrchestratorSnapshot::default()
         });
         assert_eq!(state.tasks.len(), 9);
@@ -4411,7 +4417,9 @@ mod tests {
         assert!(state.plan_note.is_empty());
 
         state.apply_action(UiAction::DismissDeckCard("odec_fruit_4".to_string()));
-        state.apply_action(UiAction::DismissDeckCard("permission:otask_pfs_9".to_string()));
+        state.apply_action(UiAction::DismissDeckCard(
+            "permission:otask_pfs_9".to_string(),
+        ));
         assert_eq!(state.deck_cards().len(), 3);
         assert_eq!(state.deck_cards()[0].kind, DeckCardKind::Review);
 
@@ -4564,19 +4572,30 @@ mod tests {
         state.apply_action(UiAction::StartAuditThreads);
         assert!(state.status_toast.is_none());
         let tasks_before = state.tasks.len();
-        state.apply_action(UiAction::ToggleAuditSuggestion("sact_low_stock".to_string()));
+        state.apply_action(UiAction::ToggleAuditSuggestion(
+            "sact_low_stock".to_string(),
+        ));
         state.apply_action(UiAction::StartAuditThreads);
         assert_eq!(state.tasks.len(), tasks_before + 1);
-        assert_eq!(state.tasks.last().unwrap().model, "Claude Haiku 5.5 (Medium)");
+        assert_eq!(
+            state.tasks.last().unwrap().model,
+            "Claude Haiku 5.5 (Medium)"
+        );
         assert_eq!(
             state.status_toast.as_deref(),
             Some("Started 1 follow-up thread")
         );
 
         state.apply_action(UiAction::DismissDeckCard("odec_fruit_4".to_string()));
-        assert!(!state.deck_cards().iter().any(|c| c.task_id == "otask_fruit_4"));
+        assert!(!state
+            .deck_cards()
+            .iter()
+            .any(|c| c.task_id == "otask_fruit_4"));
         state.apply_action(UiAction::SelectTask("otask_fruit_4".to_string()));
-        assert!(state.deck_cards().iter().any(|c| c.task_id == "otask_fruit_4"));
+        assert!(state
+            .deck_cards()
+            .iter()
+            .any(|c| c.task_id == "otask_fruit_4"));
 
         state.apply_action(UiAction::SetCanvasStyle(CanvasStyle::Orbit25Light));
         assert_eq!(state.theme, ThemeMode::Light);
@@ -4605,7 +4624,10 @@ mod tests {
         assert_eq!(state.provider_model_idx.get("claude"), Some(&1));
         state.apply_action(UiAction::CycleSetupEffort("coding".to_string()));
         assert_eq!(
-            state.setup_effort_overrides.get("coding").map(String::as_str),
+            state
+                .setup_effort_overrides
+                .get("coding")
+                .map(String::as_str),
             Some("High")
         );
     }
@@ -4798,15 +4820,15 @@ mod tests {
             },
         ];
 
-        let card_task_ids: Vec<String> = state.deck_cards().into_iter().map(|c| c.task_id).collect();
+        let card_task_ids: Vec<String> =
+            state.deck_cards().into_iter().map(|c| c.task_id).collect();
         assert_eq!(card_task_ids, vec!["otask_real_plan"]);
         assert_eq!(state.needs_attention_task_ids(), vec!["otask_real_plan"]);
 
         // New follow-up turn supersedes pending plan with outcome="revise".
-        assert!(state.resolve_pending_decisions_for_new_turn(
-            "otask_real_plan",
-            Some("Adjust step 2")
-        ));
+        assert!(
+            state.resolve_pending_decisions_for_new_turn("otask_real_plan", Some("Adjust step 2"))
+        );
         let resolved = state.decision_by_id("d_real_plan").unwrap();
         assert_eq!(resolved.status, "resolved");
         assert_eq!(resolved.outcome.as_deref(), Some("revise"));
@@ -4837,13 +4859,19 @@ mod tests {
         state.active_standalone_chat_id = Some("sc_2".to_string());
 
         let eff = state.apply_action(UiAction::ArchiveStandaloneChat("sc_2".to_string()));
-        assert!(matches!(eff, Some(BackendEffect::PatchStandaloneChat { .. })));
+        assert!(matches!(
+            eff,
+            Some(BackendEffect::PatchStandaloneChat { .. })
+        ));
         assert_eq!(state.active_standalone_chat_id.as_deref(), Some("sc_1"));
         assert_eq!(state.open_standalone_chats().len(), 1);
         assert_eq!(state.archived_standalone_chats().len(), 1);
 
         let eff_restore = state.apply_action(UiAction::RestoreStandaloneChat("sc_2".to_string()));
-        assert!(matches!(eff_restore, Some(BackendEffect::PatchStandaloneChat { .. })));
+        assert!(matches!(
+            eff_restore,
+            Some(BackendEffect::PatchStandaloneChat { .. })
+        ));
         assert_eq!(state.active_standalone_chat_id.as_deref(), Some("sc_2"));
         assert_eq!(state.open_standalone_chats().len(), 2);
         assert!(state.archived_standalone_chats().is_empty());
@@ -4852,7 +4880,10 @@ mod tests {
             chat_id: "sc_2".to_string(),
             model_override: Some("claude::sonnet-high".to_string()),
         });
-        assert!(matches!(eff_model, Some(BackendEffect::PatchStandaloneChat { .. })));
+        assert!(matches!(
+            eff_model,
+            Some(BackendEffect::PatchStandaloneChat { .. })
+        ));
         assert_eq!(
             state
                 .active_standalone_chat()
@@ -4861,7 +4892,10 @@ mod tests {
         );
 
         let eff_discard = state.apply_action(UiAction::DiscardStandaloneChat("sc_2".to_string()));
-        assert!(matches!(eff_discard, Some(BackendEffect::DiscardStandaloneChat { .. })));
+        assert!(matches!(
+            eff_discard,
+            Some(BackendEffect::DiscardStandaloneChat { .. })
+        ));
         assert_eq!(state.standalone_chats.len(), 1);
         assert_eq!(state.active_standalone_chat_id.as_deref(), Some("sc_1"));
 
@@ -4882,7 +4916,9 @@ mod tests {
             project_id: Some("Pixel Fruit Shop".to_string()),
             ..Chat::default()
         });
-        demo.apply_action(UiAction::SelectProject(Some(NO_REPO_PROJECT_ID.to_string())));
+        demo.apply_action(UiAction::SelectProject(Some(
+            NO_REPO_PROJECT_ID.to_string(),
+        )));
         demo.composer_text = "Compare metal vs wgpu".to_string();
         let before_len = demo.tasks.len();
         assert!(demo.apply_action(UiAction::SubmitComposer).is_none());
@@ -4956,7 +4992,9 @@ mod tests {
             }],
             ..OrchTask::default()
         }];
-        live.apply_action(UiAction::SelectProject(Some(NO_REPO_PROJECT_ID.to_string())));
+        live.apply_action(UiAction::SelectProject(Some(
+            NO_REPO_PROJECT_ID.to_string(),
+        )));
         live.composer_text = "Survey native UI crates".to_string();
         match live.apply_action(UiAction::SubmitComposer) {
             Some(BackendEffect::SendLauncherMessage { content, .. }) => {
@@ -4991,7 +5029,10 @@ mod tests {
             Some(BackendEffect::SpawnFollowupTasks { bodies, .. }) => {
                 assert_eq!(bodies[0].project_id, Some(None));
             }
-            other => panic!("expected SpawnFollowupTasks with null project_id, got {:?}", other),
+            other => panic!(
+                "expected SpawnFollowupTasks with null project_id, got {:?}",
+                other
+            ),
         }
 
         // Live ActionTaskInRepo emits explicit target project_id + source_task_ids

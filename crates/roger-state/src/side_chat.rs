@@ -333,12 +333,48 @@ mod tests {
 
     #[test]
     fn filters_open_and_archived_standalone_chats() {
-        let a = make_chat("a", OrchStandaloneChatStatus::Open, 2, "2026-01-01T00:00:01Z", "");
-        let b = make_chat("b", OrchStandaloneChatStatus::Open, 1, "2026-01-01T00:00:05Z", "");
-        let c = make_chat("c", OrchStandaloneChatStatus::Open, 1, "2026-01-01T00:00:02Z", "");
-        let d = make_chat("d", OrchStandaloneChatStatus::Discarded, 0, "", "2026-01-04T00:00:00Z");
-        let e = make_chat("e", OrchStandaloneChatStatus::Archived, 0, "", "2026-01-01T00:00:00Z");
-        let f = make_chat("f", OrchStandaloneChatStatus::Archived, 0, "", "2026-01-02T00:00:00Z");
+        let a = make_chat(
+            "a",
+            OrchStandaloneChatStatus::Open,
+            2,
+            "2026-01-01T00:00:01Z",
+            "",
+        );
+        let b = make_chat(
+            "b",
+            OrchStandaloneChatStatus::Open,
+            1,
+            "2026-01-01T00:00:05Z",
+            "",
+        );
+        let c = make_chat(
+            "c",
+            OrchStandaloneChatStatus::Open,
+            1,
+            "2026-01-01T00:00:02Z",
+            "",
+        );
+        let d = make_chat(
+            "d",
+            OrchStandaloneChatStatus::Discarded,
+            0,
+            "",
+            "2026-01-04T00:00:00Z",
+        );
+        let e = make_chat(
+            "e",
+            OrchStandaloneChatStatus::Archived,
+            0,
+            "",
+            "2026-01-01T00:00:00Z",
+        );
+        let f = make_chat(
+            "f",
+            OrchStandaloneChatStatus::Archived,
+            0,
+            "",
+            "2026-01-02T00:00:00Z",
+        );
         let all = [a, b, c, d, e, f];
 
         let open_ids: Vec<&str> = open_standalone_chats(&all)
@@ -399,8 +435,7 @@ mod tests {
             .unwrap();
         assert_eq!(legacy.label, "My Model (High)");
 
-        let def_disp =
-            resolve_side_chat_model_display("", &no_fast, "Gemini 4 Neon", "Fast");
+        let def_disp = resolve_side_chat_model_display("", &no_fast, "Gemini 4 Neon", "Fast");
         assert_eq!(def_disp.label, "Gemini 4 Neon");
         assert_eq!(def_disp.tag.as_deref(), Some("Default"));
         assert_eq!(def_disp.brand, ModelBrand::Gemini);

@@ -56,9 +56,10 @@ pub fn build_demo_state() -> AppState {
         id: "chat_pixel_fruit_shop".to_string(),
         title: PROJECT_NAME.to_string(),
         project_id: Some(PROJECT_NAME.to_string()),
-        agent_id: Some("claude".to_string()),
-        model: Some(MODEL_HAIKU.to_string()),
+        agent_id: "claude".to_string(),
+        model: MODEL_HAIKU.to_string(),
         updated_at: "2026-12-25T14:20:00Z".to_string(),
+        ..Default::default()
     };
 
     let tasks = vec![
@@ -97,7 +98,8 @@ pub fn build_demo_state() -> AppState {
             node_name: None,
             created_at: "2026-12-25T11:10:00Z".to_string(),
             updated_at: "2026-12-25T13:45:00Z".to_string(),
-        },
+..Default::default()
+},
         OrchTask {
             id: "otask_fruit_5".to_string(),
             ticket_number: 5,
@@ -132,7 +134,8 @@ pub fn build_demo_state() -> AppState {
             node_name: None,
             created_at: "2026-12-25T11:20:00Z".to_string(),
             updated_at: "2026-12-25T13:50:00Z".to_string(),
-        },
+..Default::default()
+},
         OrchTask {
             id: "otask_pfs_9".to_string(),
             ticket_number: 9,
@@ -166,7 +169,8 @@ pub fn build_demo_state() -> AppState {
             node_name: None,
             created_at: "2026-12-25T13:30:00Z".to_string(),
             updated_at: "2026-12-25T14:05:00Z".to_string(),
-        },
+..Default::default()
+},
         OrchTask {
             id: "otask_fruit_1".to_string(),
             ticket_number: 1,
@@ -205,7 +209,8 @@ pub fn build_demo_state() -> AppState {
             node_name: None,
             created_at: "2026-12-25T10:30:00Z".to_string(),
             updated_at: "2026-12-25T13:55:00Z".to_string(),
-        },
+..Default::default()
+},
         OrchTask {
             id: "otask_fruit_2".to_string(),
             ticket_number: 2,
@@ -242,7 +247,8 @@ pub fn build_demo_state() -> AppState {
             node_name: None,
             created_at: "2026-12-25T10:45:00Z".to_string(),
             updated_at: "2026-12-25T13:58:00Z".to_string(),
-        },
+..Default::default()
+},
         OrchTask {
             id: "otask_pfs_10".to_string(),
             ticket_number: 10,
@@ -285,7 +291,8 @@ pub fn build_demo_state() -> AppState {
             node_name: None,
             created_at: "2026-12-25T09:15:00Z".to_string(),
             updated_at: "2026-12-25T13:40:00Z".to_string(),
-        },
+..Default::default()
+},
         OrchTask {
             id: "otask_pfs_5".to_string(),
             ticket_number: 5,
@@ -319,7 +326,8 @@ pub fn build_demo_state() -> AppState {
             node_name: None,
             created_at: "2026-12-25T13:15:00Z".to_string(),
             updated_at: "2026-12-25T14:15:00Z".to_string(),
-        },
+..Default::default()
+},
         OrchTask {
             id: "otask_fruit_3".to_string(),
             ticket_number: 3,
@@ -353,7 +361,8 @@ pub fn build_demo_state() -> AppState {
             node_name: None,
             created_at: "2026-12-25T13:20:00Z".to_string(),
             updated_at: "2026-12-25T14:18:00Z".to_string(),
-        },
+..Default::default()
+},
         OrchTask {
             id: "otask_pfs_8".to_string(),
             ticket_number: 8,
@@ -396,7 +405,8 @@ pub fn build_demo_state() -> AppState {
             node_name: None,
             created_at: "2026-12-25T12:40:00Z".to_string(),
             updated_at: "2026-12-25T13:42:00Z".to_string(),
-        },
+..Default::default()
+},
     ];
 
     let decision_fruit_4 = OrchDecision {
@@ -548,8 +558,7 @@ pub fn build_demo_state() -> AppState {
             id: "otask_fruit_0".to_string(),
             ticket_number: 0,
             title: "Scaffold fruit basket state".to_string(),
-            goal: "Create the initial basket store with item counts and subtotal math."
-                .to_string(),
+            goal: "Create the initial basket store with item counts and subtotal math.".to_string(),
             status: OrchTaskStatus::Completed,
             project_id: Some(PROJECT_NAME.to_string()),
             branch: Some("roger/fruit-basket-state".to_string()),
@@ -579,13 +588,13 @@ pub fn build_demo_state() -> AppState {
             node_name: None,
             created_at: "2026-12-23T10:00:00Z".to_string(),
             updated_at: "2026-12-23T11:30:00Z".to_string(),
+            ..Default::default()
         },
         OrchTask {
             id: "otask_pfs_4".to_string(),
             ticket_number: 4,
             title: "Add apple and banana pixel sprites".to_string(),
-            goal: "Draw crisp 16x16 apple and banana pixel sprites for the storefront."
-                .to_string(),
+            goal: "Draw crisp 16x16 apple and banana pixel sprites for the storefront.".to_string(),
             status: OrchTaskStatus::Completed,
             project_id: Some(PROJECT_NAME.to_string()),
             branch: Some("roger/apple-banana-sprites".to_string()),
@@ -615,6 +624,7 @@ pub fn build_demo_state() -> AppState {
             node_name: None,
             created_at: "2026-12-22T09:15:00Z".to_string(),
             updated_at: "2026-12-22T10:45:00Z".to_string(),
+            ..Default::default()
         },
         OrchTask {
             id: "otask_pfs_3".to_string(),
@@ -650,6 +660,7 @@ pub fn build_demo_state() -> AppState {
             node_name: None,
             created_at: "2026-12-21T14:00:00Z".to_string(),
             updated_at: "2026-12-21T15:20:00Z".to_string(),
+            ..Default::default()
         },
     ];
 
@@ -687,6 +698,7 @@ pub fn build_demo_state() -> AppState {
             node_name: None,
             created_at: "2026-12-24T10:00:00Z".to_string(),
             updated_at: "2026-12-24T10:15:00Z".to_string(),
+            ..Default::default()
         },
         OrchTask {
             id: "otask_pfs_12_cancelled".to_string(),
@@ -721,6 +733,7 @@ pub fn build_demo_state() -> AppState {
             node_name: None,
             created_at: "2026-12-24T09:00:00Z".to_string(),
             updated_at: "2026-12-24T09:10:00Z".to_string(),
+            ..Default::default()
         },
     ];
 
