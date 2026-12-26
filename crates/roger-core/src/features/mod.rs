@@ -50,8 +50,6 @@ pub use terminal::TerminalAction;
 
 use serde::{Deserialize, Serialize};
 
-/// Actions grouped by the part of the app that owns them. Each group has its own state and reducer
-/// under `roger-state/src/features`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum FeatureAction {
     Shell(ShellAction),

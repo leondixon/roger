@@ -28,18 +28,17 @@ pub struct ApiRequest {
     pub path: String,
     pub body: Option<Value>,
     pub mutating: bool,
-    /// Completes "Couldn't …".
+    /// why: shown to the user as "Couldn't {label}".
     pub label: &'static str,
 }
 
 impl ApiRequest {
-    /// Two commands with one key are the same operation on the same thing.
+    /// why: equal keys mean the same operation on the same thing.
     pub fn key(&self) -> String {
         format!("{} {}", self.method.as_str(), self.path)
     }
 }
 
-/// A response whose content nothing reads.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 pub struct Ack;
 
@@ -49,7 +48,7 @@ impl<'de> Deserialize<'de> for Ack {
     }
 }
 
-/// Matches JavaScript's `encodeURIComponent`.
+/// why: has to match JavaScript's `encodeURIComponent`.
 pub fn encode_component(raw: &str) -> String {
     let mut encoded = String::with_capacity(raw.len());
     for byte in raw.bytes() {
@@ -98,8 +97,6 @@ macro_rules! is_mutating {
     };
 }
 
-/// One line per backend route: access, name and fields, method, path, optional body, response
-/// type and failure label.
 macro_rules! api_commands {
     ($command:ident, $response:ident;
      $($access:ident $variant:ident { $($field:ident: $ty:ty),* $(,)? } $method:ident $path:expr $(, $body:expr)? => $result:ty, $label:literal;)+) => {
@@ -177,7 +174,6 @@ pub use workers::*;
 
 macro_rules! command_groups {
     ($($group:ident($command:ident, $response:ident)),+ $(,)?) => {
-        /// Every backend operation the UI can ask for, apart from streams and uploads.
         #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
         pub enum ApiCommand {
             $($group($command),)+

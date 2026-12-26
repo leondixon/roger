@@ -16,7 +16,6 @@ use serde_json::Value;
 use std::cmp::Reverse;
 use std::collections::HashMap;
 
-/// Selects issues with no project, or no initiative.
 pub const LINEAR_NONE_ID: &str = "none";
 
 #[derive(Debug, Clone, PartialEq)]
@@ -112,7 +111,6 @@ impl LinearFacet {
         }
     }
 
-    /// The `(id, name)` pairs an issue has, or the "none" pair.
     fn refs(self, issue: &LinearAssignedIssue) -> Vec<(&str, &str)> {
         let project = issue.project.as_ref();
         let mut refs: Vec<(&str, &str)> = match self {
@@ -133,7 +131,7 @@ impl LinearFacet {
     }
 }
 
-/// Names are stored beside ids so a selection whose issues have all closed still has a label.
+/// why: names are stored beside ids so a selection whose issues have all closed still has a label.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct LinearPaneFilters {
     #[serde(default)]
@@ -193,7 +191,6 @@ pub fn filter_linear_issues<'a>(
 pub struct LinearFilterOption<'a> {
     pub id: &'a str,
     pub name: &'a str,
-    /// Issues with this option that also match the other facet's selection.
     pub count: usize,
     pub selected: bool,
 }
@@ -252,7 +249,6 @@ fn parse_refs(value: Option<&Value>) -> Vec<LinearIssueRef> {
         .collect()
 }
 
-/// Reads stored filters, dropping anything that isn't a well-formed ref.
 pub fn parse_linear_filters(value: &Value) -> LinearPaneFilters {
     LinearPaneFilters {
         projects: parse_refs(value.get("projects")),
@@ -268,7 +264,6 @@ pub fn parse_linear_scope(value: &Value) -> LinearIssueScope {
     }
 }
 
-/// `overrides` holds the groups the user opened or closed, by group key.
 pub fn is_linear_group_expanded(
     key: &str,
     status: Option<TicketStatus>,
@@ -304,7 +299,6 @@ fn thread_link<'a>(
     LinearThreadLink { task, state, label }
 }
 
-/// `card_keys` holds the key of the card waiting in the deck, by task id.
 pub fn find_linear_thread_links<'a>(
     tasks: &'a [OrchTask],
     identifier: &str,
@@ -423,7 +417,7 @@ pub fn format_linear_age(loaded_at_ms: i64, now_ms: i64) -> String {
     }
 }
 
-/// The launcher attaches a `LinearIssue`; the backend re-reads the body by identifier.
+/// why: the backend re-reads the body by identifier.
 pub fn to_attachable_linear_issue(issue: &LinearAssignedIssue) -> LinearIssue {
     LinearIssue {
         id: issue.id.clone(),
@@ -438,7 +432,7 @@ pub fn to_attachable_linear_issue(issue: &LinearAssignedIssue) -> LinearIssue {
     }
 }
 
-/// Anything without a recognised `code`, including network failures, counts as upstream.
+/// why: anything without a recognised `code`, network failures included, counts as upstream.
 pub fn parse_linear_error_code(body: &Value) -> LinearErrorCode {
     match body.get("code").and_then(Value::as_str) {
         Some("not_configured") => LinearErrorCode::NotConfigured,

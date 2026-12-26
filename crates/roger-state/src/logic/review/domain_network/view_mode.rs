@@ -40,13 +40,11 @@ impl OrbitStyle {
         Self::ALL.into_iter().find(|style| style.as_str() == raw)
     }
 
-    /// Style to restore from a stored view mode.
     pub fn from_stored(stored: Option<&str>) -> Self {
         stored.and_then(Self::parse).unwrap_or_default()
     }
 }
 
-/// The user's canvas setting, `orchestrator_canvas_mode`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum CanvasMode {
     #[default]
@@ -96,14 +94,12 @@ impl ViewMode {
         )
     }
 
-    /// The last mode the user picked, else the canvas setting.
     pub fn initial(stored: Option<&str>, setting: CanvasMode) -> Self {
         stored
             .and_then(Self::parse)
             .unwrap_or_else(|| Self::Board.for_setting(setting))
     }
 
-    /// Mode after the canvas setting changes; the network setting keeps an open board or graph.
     pub fn for_setting(self, setting: CanvasMode) -> Self {
         match setting {
             CanvasMode::Orbit(style) => Self::Orbit(style),
@@ -124,8 +120,7 @@ pub const LOD_OVERVIEW_THRESHOLD: f32 = 0.55;
 pub const LOD_DETAIL_THRESHOLD: f32 = 1.15;
 pub const LOD_HYSTERESIS: f32 = 0.03;
 
-/// Level of detail for a zoom scale. `previous` adds hysteresis, so pinching across a boundary
-/// does not flicker.
+/// why: `previous` adds hysteresis, so pinching across a boundary does not flicker.
 pub fn graph_lod(scale: f32, previous: Option<GraphLod>) -> GraphLod {
     let overview_below = match previous {
         Some(GraphLod::Overview) => LOD_OVERVIEW_THRESHOLD + LOD_HYSTERESIS,

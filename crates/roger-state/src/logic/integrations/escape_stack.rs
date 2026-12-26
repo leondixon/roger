@@ -6,7 +6,6 @@ pub struct EscapeLayer {
     pub token: u64,
 }
 
-/// Open overlays in the order they opened; Escape goes to the last one only.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EscapeStack {
     layers: Vec<EscapeLayer>,
@@ -14,7 +13,6 @@ pub struct EscapeStack {
 }
 
 impl EscapeStack {
-    /// Registering an id again moves it to the top. The token is for `unregister`.
     pub fn register(&mut self, id: impl Into<String>) -> u64 {
         let id = id.into();
         self.layers.retain(|layer| layer.id != id);
@@ -24,7 +22,7 @@ impl EscapeStack {
         token
     }
 
-    /// Does nothing for a token whose layer has gone or was registered again.
+    /// why: a stale token must not remove a layer that was registered again.
     pub fn unregister(&mut self, token: u64) {
         self.layers.retain(|layer| layer.token != token);
     }
@@ -33,8 +31,7 @@ impl EscapeStack {
         !self.layers.is_empty()
     }
 
-    /// The layer a key press should close. It stays open until unregistered, so an overlay with
-    /// unsaved changes can ask first.
+    /// why: a layer stays open until unregistered, so one with unsaved changes can ask first.
     pub fn layer_for_key(&self, key: &str, is_composing: bool) -> Option<&EscapeLayer> {
         if is_composing || !key.eq_ignore_ascii_case("escape") {
             return None;

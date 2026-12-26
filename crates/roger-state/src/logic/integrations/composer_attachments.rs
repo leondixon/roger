@@ -2,10 +2,8 @@ use roger_protocol::{AttachedContextItem, Attachment};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-/// The input a new request to Roger is typed in.
 pub const LAUNCHER_DRAFT_KEY: &str = "__orch_launcher__";
 
-/// A file in an input. It has no `attachment` until its upload finishes.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ComposerAttachment {
     pub key: String,
@@ -30,7 +28,6 @@ impl ComposerAttachment {
         }
     }
 
-    /// An already uploaded file, put back in an input.
     pub fn uploaded(attachment: Attachment) -> Self {
         let name = if attachment.original_name.is_empty() {
             &attachment.filename
@@ -85,7 +82,6 @@ fn is_same_context(a: &AttachedContextItem, b: &AttachedContextItem) -> bool {
     a.id == b.id || (a.kind == b.kind && a.ref_id == b.ref_id)
 }
 
-/// Context attached to each input, by draft key. Inputs with nothing attached have no entry.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct DraftContexts(BTreeMap<String, Vec<AttachedContextItem>>);
 
@@ -94,7 +90,6 @@ impl DraftContexts {
         self.0.get(draft_key).map_or(&[], Vec::as_slice)
     }
 
-    /// A newer diff replaces the one attached; anything else already attached stays as it is.
     pub fn attach(&mut self, draft_key: &str, item: AttachedContextItem) -> ContextAttachStatus {
         let items = self.0.entry(draft_key.to_string()).or_default();
         match items.iter_mut().find(|known| is_same_context(known, &item)) {
@@ -139,7 +134,6 @@ impl DraftContexts {
         self.0.remove(draft_key);
     }
 
-    /// Puts items back after a failed send, keeping what was attached meanwhile.
     pub fn restore(&mut self, draft_key: &str, items: Vec<AttachedContextItem>) {
         if items.is_empty() {
             return;
@@ -153,7 +147,6 @@ impl DraftContexts {
     }
 }
 
-/// Files in each input, by draft key. Inputs without files have no entry.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct DraftAttachments(BTreeMap<String, Vec<ComposerAttachment>>);
 
@@ -171,7 +164,7 @@ impl DraftAttachments {
         }
     }
 
-    /// The input a file is in now, which can change while the file uploads.
+    /// why: a file can move to another input while it uploads.
     pub fn find_draft_key(&self, key: &str) -> Option<&str> {
         self.0
             .iter()
@@ -188,7 +181,7 @@ impl DraftAttachments {
         self.0.remove(draft_key).unwrap_or_default()
     }
 
-    /// Returns the files removed, so the caller can free their previews.
+    /// why: the caller has to free the previews of the removed files.
     pub fn remove(&mut self, draft_key: &str, keys: &[&str]) -> Vec<ComposerAttachment> {
         let (removed, kept): (Vec<_>, Vec<_>) = self
             .clear(draft_key)
@@ -202,7 +195,7 @@ impl DraftAttachments {
         self.0.values_mut().flatten().find(|item| item.key == key)
     }
 
-    /// Gives the upload back when its file was removed meanwhile, so the caller can delete it.
+    /// why: hands the upload back if its file was removed meanwhile, so the caller can delete it.
     pub fn finish_upload(&mut self, key: &str, uploaded: Attachment) -> Option<Attachment> {
         let Some(item) = self.find_mut(key) else {
             return Some(uploaded);
@@ -216,7 +209,7 @@ impl DraftAttachments {
         None
     }
 
-    /// False when the file was removed meanwhile, and the failure needs no notice.
+    /// why: false means the file was removed meanwhile, so the failure needs no notice.
     pub fn fail_upload(&mut self, key: &str, message: &str) -> bool {
         let Some(item) = self.find_mut(key) else {
             return false;
@@ -226,7 +219,6 @@ impl DraftAttachments {
         true
     }
 
-    /// True when the caller should upload the file again.
     pub fn retry_upload(&mut self, key: &str) -> bool {
         let Some(item) = self.find_mut(key).filter(|item| !item.is_uploading) else {
             return false;

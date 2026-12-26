@@ -5,13 +5,11 @@ use std::collections::VecDeque;
 
 pub const LOG_LINES_KEPT: usize = 100;
 const LINE_MAX: usize = 2000;
-/// Panics in request tasks leave the backend running, so only one this close to the exit can have
-/// caused it.
+/// why: a task panic leaves the backend running, so only one near the exit can have caused it.
 const PANIC_SEARCH_LINES: usize = 20;
-/// Looser than the line cap because ANSI codes and secrets are removed before a line is cut.
+/// why: looser than the line cap because ANSI codes and secrets are removed before a line is cut.
 const PARTIAL_LINE_MAX: usize = LINE_MAX * 4;
 
-/// Length of the terminal escape sequence at the start of `text`.
 fn ansi_len(text: &str) -> Option<usize> {
     let bytes = text.as_bytes();
     let kind = *bytes.get(1).filter(|_| bytes[0] == 0x1b)?;
@@ -51,7 +49,7 @@ fn strip_ansi(text: &str) -> String {
     out + rest
 }
 
-/// The last lines a process printed, without colour codes or secrets.
+/// why: these lines go into reports, so colour codes and secrets are stripped.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LineRing {
     lines: VecDeque<String>,
@@ -82,7 +80,6 @@ impl LineRing {
     }
 }
 
-/// Joins output that arrives in chunks back into lines.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LineSplitter {
     partial: Vec<u8>,
@@ -127,7 +124,6 @@ pub struct ProcessSnapshot {
     pub process_lines: Vec<String>,
 }
 
-/// Feeds one backend process's output into the ring that all of them share.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProcessOutput {
     own: LineRing,
@@ -167,7 +163,7 @@ impl ProcessOutput {
         }
     }
 
-    /// Fixed on the first call, so a restarted backend cannot shift or pollute the lines.
+    /// why: fixed on the first call, so a restarted backend cannot shift or pollute the lines.
     pub fn snapshot(&mut self, shared: &LineRing) -> &ProcessSnapshot {
         self.snapshot.get_or_insert_with(|| ProcessSnapshot {
             backend_log: shared.lines(),
@@ -189,7 +185,7 @@ fn as_location(text: &str) -> Option<&str> {
     (has_position && parts.next().is_some_and(|path| !path.is_empty())).then_some(text)
 }
 
-/// The latest panic in `lines`, in either format Rust has used.
+/// why: Rust has printed panics in two formats.
 pub fn extract_rust_panic(lines: &[String]) -> Option<RustPanic> {
     const MARKER: &str = "panicked at ";
     let (index, start) = lines
@@ -220,7 +216,6 @@ pub fn extract_rust_panic(lines: &[String]) -> Option<RustPanic> {
     })
 }
 
-/// `rect` is in the view's own pixels; the result is in window pixels, within the content.
 pub fn clamp_capture_rect(
     rect: &DevScreenshotRect,
     content_width: f64,
@@ -259,7 +254,6 @@ fn or_null(value: Option<impl ToString>) -> String {
     value.map_or("null".to_string(), |value| value.to_string())
 }
 
-/// `process_lines` are the lines this process printed last, where its panic would be.
 pub fn backend_crash_report(
     code: Option<i32>,
     signal: Option<&str>,
@@ -307,8 +301,7 @@ pub fn window_crash_report(
     }
 }
 
-/// Holds crashes while the backend is down. Build each report from what this returns, so output
-/// drained after the process exits is still included.
+/// why: build reports from this return, so output drained after the process exits is included.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CrashReportQueue<T> {
     held: Vec<T>,

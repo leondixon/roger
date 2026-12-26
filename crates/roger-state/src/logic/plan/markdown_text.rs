@@ -5,7 +5,6 @@ use std::collections::HashMap;
 const SLOT_OPEN: char = '\u{fdd0}';
 const SLOT_CLOSE: char = '\u{fdd1}';
 
-/// Replaces `[name](status:…)` and `[name](artifact:…)` links with their name.
 pub(super) fn strip_status_refs(text: &str) -> String {
     if !text.contains("](") {
         return text.to_string();
@@ -118,7 +117,6 @@ fn strip_inline_list_marker(text: &str) -> Option<&str> {
     after.starts_with([' ', '\t']).then_some(after)
 }
 
-/// Index just past the fenced block that opens at `open`.
 fn fence_end(lines: &[&str], open: usize, fence: &FenceOpen<'_>) -> usize {
     for (i, line) in lines.iter().enumerate().skip(open + 1) {
         let mut content = *line;
@@ -137,7 +135,6 @@ fn fence_end(lines: &[&str], open: usize, fence: &FenceOpen<'_>) -> usize {
     lines.len()
 }
 
-/// The text a reader would see: inline syntax removed, fenced code kept as it is.
 pub(super) fn strip_markdown(raw: &str) -> String {
     let normalized = raw.replace("\r\n", "\n").replace('\r', "\n");
     let lines: Vec<&str> = normalized.split('\n').collect();
@@ -232,8 +229,6 @@ fn push_plain_inline(out: &mut String, text: &[char], slots: &[String]) {
     }
 }
 
-// --- Literals ------------------------------------------------------------------
-
 fn hold_slot(out: &mut Vec<char>, slots: &mut Vec<String>, text: String) {
     out.push(SLOT_OPEN);
     out.extend(slots.len().to_string().chars());
@@ -273,7 +268,6 @@ const NAMED_ENTITIES: [(&str, &str); 29] = [
     ("check", "✓"),
 ];
 
-/// Decoded text and length of the HTML entity at the start of `text`.
 fn decode_entity(text: &[char]) -> Option<(String, usize)> {
     let end = text.iter().take(10).position(|c| *c == ';')?;
     let body: String = text[1..end].iter().collect();
@@ -360,7 +354,6 @@ fn crosses_block(text: &[char], single_line: bool) -> bool {
     })
 }
 
-/// Headings and table rows end with their line.
 fn on_single_line_block(input: &[char], pos: usize) -> bool {
     let start = input[..pos]
         .iter()
@@ -511,7 +504,6 @@ fn code_text(body: &[char]) -> String {
     }
 }
 
-/// Swaps code spans, backslash escapes and HTML entities for slots that later passes skip.
 fn protect_literals(input: &[char], slots: &mut Vec<String>) -> Vec<char> {
     let mut runs: Vec<BacktickRun> = Vec::new();
     for (index, _) in input.iter().enumerate().filter(|(_, c)| **c == '`') {
@@ -585,8 +577,6 @@ fn protect_literals(input: &[char], slots: &mut Vec<String>) -> Vec<char> {
     out
 }
 
-// --- Links ---------------------------------------------------------------------
-
 fn match_pairs(text: &[char], open: char, close: char, single_line: bool) -> HashMap<usize, usize> {
     let mut pairs = HashMap::new();
     let mut stack = Vec::new();
@@ -611,7 +601,6 @@ fn skip_spaces(text: &[char], mut at: usize) -> usize {
     at
 }
 
-/// Whether the destination is present, and the index past the closing parenthesis.
 fn angle_destination(text: &[char], from: usize) -> Option<(bool, usize)> {
     let open = text.len() - skip_blanks(&text[from..]).len();
     if text.get(open) != Some(&'<') {
@@ -649,7 +638,6 @@ fn angle_destination(text: &[char], from: usize) -> Option<(bool, usize)> {
     }
 }
 
-/// Replaces `[label](dest)`, or `![alt](src)` when `images`, with its label.
 fn replace_links(text: &[char], images: bool) -> Vec<char> {
     if !text.windows(2).any(|pair| pair == [']', '(']) {
         return text.to_vec();
@@ -706,8 +694,6 @@ fn link_at(
             && !label.windows(2).any(|pair| pair == [']', '(']));
     (has_dest && label_ok).then_some((label_end, end))
 }
-
-// --- Emphasis ------------------------------------------------------------------
 
 struct Delimiter {
     ch: char,
@@ -796,7 +782,6 @@ fn dunder_len(text: &[char], at: usize) -> usize {
     }
 }
 
-/// Asterisks that belong to globs, wildcards and arithmetic rather than emphasis.
 fn is_literal_asterisk(text: &[char], at: usize, length: usize) -> bool {
     let before = char_before(text, at).unwrap_or(' ');
     let rest = &text[at + length..];
@@ -881,7 +866,6 @@ fn can_pair(opener: &Delimiter, closer: &Delimiter) -> bool {
 
 const MAX_LOOSE_BOLD: usize = 64;
 
-/// Drops leftover `**` pairs with a stray inner space (`**Note: **text`).
 fn pair_loose_bold(text: &[char], tokens: &mut [Token], spans: &[(usize, usize)]) {
     let loose: Vec<(usize, bool, bool)> = tokens
         .iter()
@@ -925,7 +909,6 @@ fn pair_loose_bold(text: &[char], tokens: &mut [Token], spans: &[(usize, usize)]
     }
 }
 
-/// Removes paired `*`, `_` and `~~` runs using CommonMark's delimiter-stack algorithm.
 fn strip_emphasis(text: &[char]) -> Vec<char> {
     let mut tokens = Vec::new();
     let mut cursor = 0;
@@ -1016,9 +999,6 @@ fn pair_delimiters(tokens: &mut [Token]) -> Vec<(usize, usize)> {
     spans
 }
 
-// --- Agent activity markers ------------------------------------------------------
-
-/// Removes `_[Thinking...]_` and `_[Using tool: ...]_` markers left in agent replies.
 pub(super) fn strip_activity_markers(raw: &str) -> String {
     let after_thinking = |text: &str| -> Option<usize> {
         let rest = strip_prefix_ignore_ascii_case(text, "thinking")?;
@@ -1050,7 +1030,6 @@ pub(super) fn strip_activity_markers(raw: &str) -> String {
     drop_marker_lines(&out)
 }
 
-/// Cuts each `_[` or `__[` whose content `match_len` accepts, with the length it returns.
 fn remove_markers(text: &str, match_len: impl Fn(&str) -> Option<usize>) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
@@ -1113,7 +1092,6 @@ fn drop_marker_lines(text: &str) -> String {
     trim_end(&kept.join("\n")).to_string()
 }
 
-/// Replaces every ```` ``` ```` block with a space.
 pub(super) fn drop_code_fences(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;

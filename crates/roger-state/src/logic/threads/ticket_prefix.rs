@@ -13,7 +13,6 @@ pub fn normalize_ticket_prefix(raw: &str) -> String {
     raw.trim().to_uppercase()
 }
 
-/// What is wrong with a prefix, or None when it can be used.
 pub fn validate_ticket_prefix(
     raw: &str,
     projects: &[Project],
@@ -154,7 +153,6 @@ pub fn suggest_ticket_prefix(
         .unwrap_or_else(|| "PRJ".into())
 }
 
-/// The prefix, when it is also the key of a Linear team.
 pub fn matching_linear_team_key(
     prefix: &str,
     projects: &[Project],

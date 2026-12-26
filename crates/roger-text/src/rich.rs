@@ -1,7 +1,4 @@
-//! Rich text layout: span shaping, UAX #14 line breaking and UAX #9 reordering.
-//!
-//! Layout is in logical units and independent of the display scale, so measuring and painting
-//! always break lines at the same places.
+//! why: logical units independent of display scale, so measuring and painting break lines alike.
 
 use crate::faces;
 use crate::font::{hash_text, FontEngine, MAX_TEXT_CACHE_ENTRIES};

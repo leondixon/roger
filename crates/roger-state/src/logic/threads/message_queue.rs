@@ -14,7 +14,6 @@ pub struct QueuedMessage {
     pub turn_id: Option<String>,
 }
 
-/// Messages waiting for each chat's current turn to end, oldest first.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct MessageQueues {
     chats: BTreeMap<String, VecDeque<QueuedMessage>>,

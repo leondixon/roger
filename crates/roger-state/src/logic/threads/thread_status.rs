@@ -19,8 +19,7 @@ fn is_set(value: &Option<String>) -> bool {
     value.as_deref().is_some_and(|text| !text.is_empty())
 }
 
-/// The one answer to "what is this thread doing". The backend applies the same rule in
-/// `status_refs.rs`, and its test cases match the ones below.
+/// why: the backend applies the same rule in `status_refs.rs`, with matching test cases.
 pub fn describe_thread_status(task: &OrchTask) -> ThreadStatus {
     let status = |label, tone| ThreadStatus { label, tone };
     if is_thread_blocked(task) {

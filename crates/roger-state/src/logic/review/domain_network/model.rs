@@ -38,7 +38,6 @@ impl DomainView {
         self.node.app_id.as_deref()
     }
 
-    /// Key that stays unique when several repos share a canvas.
     pub fn key(&self) -> String {
         domain_key(&self.repo_id, &self.node.id)
     }
@@ -48,7 +47,6 @@ pub(super) fn domain_key(repo_id: &str, domain_id: &str) -> String {
     format!("{repo_id}::{domain_id}")
 }
 
-/// Two repos that seem to share a concern, such as billing or skills.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RepoBridge {
     pub id: String,
@@ -65,7 +63,6 @@ pub struct RepoBridge {
 pub struct RepoFrame {
     pub index: ProjectRepoIndex,
     pub active_task_ids: Vec<String>,
-    /// App the view is drilled into, when the repo is a monorepo.
     pub selected_app_id: Option<String>,
     pub visible_domains: Vec<Arc<DomainView>>,
     pub dormant_domains: Vec<Arc<DomainView>>,
@@ -103,7 +100,7 @@ pub struct NetworkModel {
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum RepoFilter {
-    /// Repos with live threads, else the most recently used ones.
+    /// why: an empty selection falls back to the most recently used repos.
     #[default]
     Auto,
     All,
@@ -111,7 +108,6 @@ pub enum RepoFilter {
 }
 
 impl RepoFilter {
-    /// Project the launcher should target while this filter is on, or `None` for automatic.
     pub fn launcher_project_id(&self, known_project_ids: &[String]) -> Option<&str> {
         match self {
             Self::Repo(id) if known_project_ids.contains(id) => Some(id),
@@ -125,12 +121,9 @@ pub struct NetworkOptions<'a> {
     pub indexes: &'a [ProjectRepoIndex],
     pub tasks: &'a [OrchTask],
     pub live_activity: &'a HashMap<&'a str, LiveTaskActivity<'a>>,
-    /// Folds domains no thread or person has worked on lately.
     pub smart_focus: bool,
     pub repo_filter: &'a RepoFilter,
-    /// Drills a single monorepo into one app.
     pub app_id: Option<&'a str>,
-    /// Repos whose dormant domains the user expanded.
     pub expanded_repo_ids: &'a HashSet<String>,
 }
 
@@ -270,8 +263,6 @@ fn build_views(
     views
 }
 
-/// Every active domain, then owned and neighbor ones up to `cap`. A repo with none of those shows
-/// its largest dormant domains instead.
 fn pick_focused<'a>(views: &[&'a Arc<DomainView>], cap: usize) -> Vec<&'a str> {
     let of_tier = |wanted: &'static [RelevanceTier]| {
         views
@@ -288,7 +279,7 @@ fn pick_focused<'a>(views: &[&'a Arc<DomainView>], cap: usize) -> Vec<&'a str> {
     picked
 }
 
-/// Gives each app of a monorepo its own budget, so primary apps stay readable side by side.
+/// why: each app has its own budget, so primary apps stay readable side by side.
 fn pick_focused_per_app<'a>(
     index: &ProjectRepoIndex,
     views: &'a [Arc<DomainView>],
@@ -458,8 +449,6 @@ fn find_bridge(a: &RepoFrame, b: &RepoFrame) -> Option<RepoBridge> {
     None
 }
 
-/// Derives the whole activity network from tasks and their streamed telemetry: heat and overlap per
-/// domain, which domains matter now, and which repos to show.
 pub fn build_network_model(options: NetworkOptions) -> NetworkModel {
     let mut unmapped_task_ids = Vec::new();
     let mut tasks_by_repo: HashMap<&str, RepoTasks> = HashMap::new();

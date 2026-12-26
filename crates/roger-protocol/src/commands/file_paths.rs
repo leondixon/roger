@@ -1,6 +1,3 @@
-//! Backend paths that serve a file's bytes. Views load them as media, and `CopyImage` and
-//! `SaveAttachment` take them as they are.
-
 use super::with_query;
 
 pub fn artifact_download_path(artifact_id: &str) -> String {
@@ -15,7 +12,6 @@ pub fn artifact_still_path(artifact_id: &str) -> String {
     route!("/api/orchestrator/artifacts/{}/still", artifact_id)
 }
 
-/// A picture in the thread's checkout.
 pub fn task_image_path(task_id: &str, path: &str) -> String {
     with_query(
         &route!("/api/orchestrator/tasks/{}/image", task_id),
@@ -23,7 +19,6 @@ pub fn task_image_path(task_id: &str, path: &str) -> String {
     )
 }
 
-/// A file in the chat's workspace. `from` is the file whose relative link names it.
 pub fn chat_file_path(chat_id: &str, path: &str, download: bool, from: Option<&str>) -> String {
     with_query(
         &route!("/api/chats/{}/files/raw", chat_id),

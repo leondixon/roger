@@ -1,4 +1,4 @@
-//! `window-state.json`: where the main window was, in the format the Electron app uses.
+//! why: the format the Electron app uses for `window-state.json`.
 
 use anyhow::{Context, Result};
 use roger_core::Rect;
@@ -37,7 +37,7 @@ impl Default for WindowState {
 }
 
 impl WindowState {
-    /// A missing or broken file gives the defaults, because a window must open either way.
+    /// why: a window must open either way, so a missing or broken file gives the defaults.
     pub fn load(user_data_dir: &Path, displays: &[Rect]) -> Self {
         std::fs::read_to_string(user_data_dir.join("window-state.json"))
             .ok()

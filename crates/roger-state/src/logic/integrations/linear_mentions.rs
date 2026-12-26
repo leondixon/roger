@@ -57,7 +57,6 @@ pub fn issue_preview(issue: &LinearIssue) -> LinearIssuePreview {
     }
 }
 
-/// Carries what both the backend's prompt and the preview popup need.
 pub fn linear_context_item(issue: &LinearIssue) -> AttachedContextItem {
     let preview = issue_preview(issue);
     let recent = &issue.comments[issue.comments.len().saturating_sub(3)..];
@@ -108,7 +107,7 @@ fn title_from_item<'a>(item: &'a AttachedContextItem, code: &'a str) -> &'a str 
     non_empty(after_code).or(non_empty(raw)).unwrap_or(code)
 }
 
-/// Items saved before descriptions had their own field only have them in the snippet.
+/// why: items saved before descriptions had their own field only have them in the snippet.
 fn description_from_snippet(snippet: &str, code: &str) -> String {
     let heading = format!("{code}:");
     let body: Vec<&str> = snippet
@@ -212,7 +211,6 @@ fn with_ellipsis(cut: &str) -> TruncatedText {
     }
 }
 
-/// Cuts at the last of `breaks` in `slice`, unless that would lose more than the share kept.
 fn cut_at<'a>(slice: &'a str, breaks: &[char], min_units: usize) -> Option<&'a str> {
     let cut = &slice[..slice.rfind(breaks)?];
     (utf16_len(cut) >= min_units).then_some(cut)
@@ -230,7 +228,6 @@ pub fn truncate_preview_text(raw: &str, max: usize) -> TruncatedText {
     with_ellipsis(cut_at(slice, &[' ', '\n'], max * 7 / 10).unwrap_or(slice))
 }
 
-/// Cuts on a line where it can, and closes a code block that the cut left open.
 pub fn truncate_markdown_preview(raw: &str, max: usize) -> TruncatedText {
     let text = normalize_lines(raw);
     if utf16_len(&text) <= max {
@@ -255,7 +252,6 @@ pub fn truncate_markdown_preview(raw: &str, max: usize) -> TruncatedText {
 }
 
 struct Fence<'a> {
-    /// Blockquote markers before the fence.
     quote: &'a str,
     marker: &'a str,
 }
@@ -297,7 +293,6 @@ fn open_fence(line: &str) -> Option<Fence<'_>> {
 }
 
 impl Fence<'_> {
-    /// The line without the fence's blockquote markers, or `None` once the quote has ended.
     fn unquote<'l>(&self, line: &'l str) -> Option<&'l str> {
         self.quote
             .matches('>')
@@ -325,7 +320,6 @@ fn open_fence_closer(text: &str) -> Option<String> {
     open.map(|fence| format!("{}{}", fence.quote, fence.marker))
 }
 
-/// Email addresses do not trigger.
 pub fn match_at_trigger(text: &str, cursor: usize) -> Option<TriggerMatch<'_>> {
     match_trigger(text, cursor, '@', |c| {
         c.is_whitespace() || matches!(c, '(' | '[' | '{')
@@ -369,12 +363,11 @@ fn issue_key(issue: &LinearIssue) -> String {
     non_empty(code).unwrap_or(issue.id.trim()).to_lowercase()
 }
 
-/// Keeps the server's order among equal matches, and one entry per issue.
 pub fn filter_linear_issues<'a>(issues: &'a [LinearIssue], query: &str) -> Vec<&'a LinearIssue> {
     merge_and_rank_linear_issues(issues, &[], query)
 }
 
-/// Remote hits are kept even when Linear matched them on comments or word stems, ranked last.
+/// why: remote hits may have matched on comments or word stems, so they are kept but ranked last.
 pub fn merge_and_rank_linear_issues<'a>(
     local: &'a [LinearIssue],
     remote: &'a [LinearIssue],
@@ -409,7 +402,6 @@ pub struct LinearIssueUrl {
     pub url: String,
 }
 
-/// Length of a URL without the punctuation that ends its sentence. Balanced parentheses stay.
 fn url_len(raw: &str) -> usize {
     let mut url = raw;
     while let Some(last) = url.chars().next_back() {
@@ -462,7 +454,6 @@ pub fn parse_linear_issue_url(raw: &str) -> Option<LinearIssueUrl> {
     })
 }
 
-/// The next `http(s)://` run from `from`, as a byte range up to whitespace or an angle bracket.
 fn next_raw_url(text: &str, from: usize) -> Option<(usize, usize)> {
     let mut at = from;
     while let Some(offset) = text[at..].find(['h', 'H']) {
@@ -516,7 +507,6 @@ pub fn replace_linear_issue_urls(text: &str) -> ReplacedIssueUrls {
     out
 }
 
-/// Stands in for a pasted issue URL while the issue is fetched.
 pub fn pending_linear_context_item(code: &str, url: &str, is_loading: bool) -> AttachedContextItem {
     let code = code.to_uppercase();
     AttachedContextItem {
@@ -541,9 +531,7 @@ pub enum RichSegmentKind<'a> {
     Plain,
     Skill(&'a SkillInfo),
     Linear(&'a LinearIssuePreview),
-    /// Holds the words between the quotation marks.
     Quote(&'a str),
-    /// Holds the address to open.
     Link(String),
 }
 
@@ -660,7 +648,6 @@ fn next_quote(text: &str, from: usize) -> Option<(usize, &str)> {
     None
 }
 
-/// Splits a message into text, “quotes”, links, known `/skills` and known `@ISSUE` mentions.
 pub fn tokenize_composer_text<'a>(
     text: &'a str,
     skills: &'a [SkillInfo],
@@ -746,7 +733,6 @@ mod tests {
         Some(TriggerMatch { query, start, end })
     }
 
-    /// Writes segments compactly: `kind:text`.
     fn segments(text: &str, skills: &[SkillInfo], issues: &[LinearIssuePreview]) -> Vec<String> {
         let segments = tokenize_composer_text(text, skills, issues);
         let joined: String = segments.iter().map(|s| s.text).collect();

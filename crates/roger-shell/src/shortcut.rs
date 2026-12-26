@@ -1,5 +1,3 @@
-//! Keyboard shortcuts in Electron's accelerator format, and system-wide registration.
-
 use anyhow::{bail, Result};
 use roger_core::Modifiers;
 
@@ -9,17 +7,14 @@ pub struct Accelerator {
     pub key: AcceleratorKey,
 }
 
-/// A key by the position it has on an ANSI keyboard.
+/// why: keys are identified by their position on an ANSI keyboard, not by what they type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AcceleratorKey {
-    /// The macOS virtual key code.
     pub code: u32,
-    /// The character that a menu item uses for the key.
     pub character: char,
 }
 
 impl Accelerator {
-    /// Parses text such as `CommandOrControl+Shift+Space`. Names ignore case.
     pub fn parse(text: &str) -> Result<Self> {
         let mut modifiers = Modifiers::default();
         let mut key = None;
@@ -202,7 +197,6 @@ mod carbon {
 
     type Callback = Box<dyn Fn()>;
 
-    /// A shortcut that works in every app until this value is dropped.
     pub struct GlobalShortcut {
         hot_key: *mut c_void,
         handler: *mut c_void,
@@ -210,8 +204,7 @@ mod carbon {
     }
 
     impl GlobalShortcut {
-        /// `on_press` runs on the main thread. Hold at most one of these at a time, because each
-        /// handler hears every shortcut the app registered.
+        /// why: handlers hear every registered shortcut, so hold one; `on_press` is on main thread.
         pub fn register(accelerator: &Accelerator, on_press: impl Fn() + 'static) -> Result<Self> {
             MainThreadMarker::new().ok_or(ShellError::NotOnMainThread)?;
             let m = accelerator.modifiers;

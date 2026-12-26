@@ -72,7 +72,6 @@ pub fn ticket_status_label(status: Option<TicketStatus>, name: &str) -> &str {
     status.map_or(name, |status| status.label())
 }
 
-/// The tracker's own wording, when it says something the shown label does not.
 pub fn original_status_name(status: Option<TicketStatus>, name: &str) -> Option<&str> {
     let status = status?;
     let name = name.trim();

@@ -24,7 +24,6 @@ impl FileLink {
         basename(&self.path)
     }
 
-    /// The full path with its line range, as shown in a tooltip.
     pub fn title(&self) -> String {
         match (self.line_start, self.line_end) {
             (Some(start), Some(end)) => format!("{}:{start}-{end}", self.path),
@@ -59,7 +58,6 @@ pub(super) fn is_http(s: &str) -> bool {
     starts_with_ci(s, "http://") || starts_with_ci(s, "https://")
 }
 
-/// `None` when an escape is malformed or the bytes are not UTF-8.
 fn percent_decode(s: &str) -> Option<String> {
     let mut out = Vec::with_capacity(s.len());
     let mut bytes = s.bytes();
@@ -201,8 +199,6 @@ fn looks_like_file_path(path: &str) -> bool {
     ["./", "../", "/", "~/"].iter().any(|p| trimmed.starts_with(p))
 }
 
-/// Parses a link target that is a local path, such as `src/App.svelte#L10-L25` or `README.md:12`.
-/// Anything with a URL scheme, a protocol-relative URL or a plain word is rejected.
 pub fn parse_relative_file_href(raw: &str) -> Option<FileLink> {
     let clean = raw.trim();
     if clean.is_empty()
@@ -246,14 +242,12 @@ fn is_md_path(path: &str) -> bool {
     has_md_ext && rest.split('/').all(|s| !s.is_empty() && s.chars().all(is_md_path_char))
 }
 
-/// Length of a `#L10-L20` or `:10-20` suffix at the start of `s`.
 fn line_suffix_len(s: &str) -> usize {
     static SUFFIX_RE: LazyLock<Regex> =
         LazyLock::new(|| regex(r"^(?i:#L?[0-9]+(?:-L?[0-9]+)?|:[0-9]+(?:-[0-9]+)?)"));
     SUFFIX_RE.find(s).ok().flatten().map_or(0, |m| m.end())
 }
 
-/// Parses a bare `.md`, `.markdown` or `.mdx` path with an optional line suffix and nothing else.
 pub fn parse_markdown_path_ref(raw: &str) -> Option<FileLink> {
     let clean = raw.trim();
     let split = clean.find(['#', ':']).unwrap_or(clean.len());
@@ -265,7 +259,6 @@ pub fn parse_markdown_path_ref(raw: &str) -> Option<FileLink> {
     Some(FileLink::new(clean, path, range))
 }
 
-/// Replaces bare Markdown paths in prose.
 pub(super) fn replace_bare_md_paths(text: &str, mut f: impl FnMut(&str) -> Option<String>) -> String {
     if !text.to_ascii_lowercase().contains(".m") {
         return text.to_string();
@@ -340,8 +333,7 @@ fn trim_file_punct(s: &str) -> &str {
     s.trim_end_matches(|c| ".,;:!?*_~\">".contains(c))
 }
 
-/// Replaces bare `file:///` URLs, reading across single spaces while the path is clearly not
-/// finished (`…/Application Support/…/file.ts`).
+/// why: paths such as `Application Support` hold spaces, so this reads across single ones.
 pub(super) fn replace_bare_file_urls(text: &str, mut f: impl FnMut(&str) -> Option<String>) -> String {
     let lower = text.to_ascii_lowercase();
     if !lower.contains(BARE_FILE) {
@@ -455,7 +447,6 @@ pub(super) fn replace_bare_urls(text: &str, mut f: impl FnMut(&str) -> String) -
     out
 }
 
-/// Host of an http(s) URL without `www.`.
 pub(super) fn external_domain(href: &str) -> Option<String> {
     if !is_http(href) {
         return None;
@@ -467,7 +458,6 @@ pub(super) fn external_domain(href: &str) -> Option<String> {
     (!host.is_empty()).then(|| host.to_string())
 }
 
-/// Labels that only point at a source (`[1]`, `[source]`, the URL or its domain).
 pub(super) fn is_citation_label(label: &str, href: &str, domain: &str) -> bool {
     let plain = label.trim();
     let plain = plain.strip_prefix('[').unwrap_or(plain);

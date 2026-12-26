@@ -1,25 +1,4 @@
-//! Image textures for `PaintCommand::Image`.
-//!
-//! A paint command only names its image. The bytes come from the [`ImageResolver`] the host
-//! installs, so rendering untrusted content can never open a file or a socket by itself; the
-//! default resolver accepts nothing but `data:` URIs. Resolving and decoding run on a worker
-//! thread and the frame draws nothing in the image's place until the texture is ready.
-//!
-//! ```no_run
-//! # use roger_gpu::{ImageResolver, UiRenderer};
-//! # use std::sync::Arc;
-//! struct Attachments;
-//! impl ImageResolver for Attachments {
-//!     fn resolve(&self, source: &str) -> Option<Vec<u8>> {
-//!         let id = source.strip_prefix("attachment:")?;
-//!         std::fs::read(format!("/known/attachments/{id}")).ok()
-//!     }
-//! }
-//! # fn demo(renderer: &mut UiRenderer, request_redraw: Arc<dyn Fn() + Send + Sync>) {
-//! renderer.images_mut().set_resolver(Arc::new(Attachments));
-//! renderer.images_mut().set_waker(request_redraw);
-//! # }
-//! ```
+//! why: untrusted content must never open a file or socket; only the host's resolver reads bytes.
 
 use base64::Engine as _;
 use resvg::{tiny_skia, usvg};
@@ -38,12 +17,10 @@ const MAX_TEXTURE_SIDE: u32 = 2048;
 const SVG_RASTER_SCALE: f32 = 2.0;
 
 pub trait ImageResolver: Send + Sync {
-    /// Turns a source into encoded image bytes. Runs on the decode thread. `None` means the
-    /// source is not allowed or not found, and is remembered until [`ImageStore::forget`].
+    /// why: runs on the decode thread, and `None` is remembered until [`ImageStore::forget`].
     fn resolve(&self, source: &str) -> Option<Vec<u8>>;
 }
 
-/// Accepts `data:` URIs and refuses everything else.
 pub struct DataUriResolver;
 
 impl ImageResolver for DataUriResolver {
@@ -77,7 +54,6 @@ pub struct DecodedImage {
     pub natural: Size,
     pub width: u32,
     pub height: u32,
-    /// Straight-alpha RGBA, full size first and then each mip level.
     pub levels: Vec<Vec<u8>>,
 }
 
@@ -87,7 +63,6 @@ impl DecodedImage {
     }
 }
 
-/// Decodes PNG, JPEG, WebP, the first frame of a GIF, or SVG.
 pub fn decode(bytes: &[u8]) -> Option<DecodedImage> {
     if bytes.len() > MAX_ENCODED_BYTES {
         return None;
@@ -255,8 +230,6 @@ pub(crate) struct Texture {
 type Waker = Arc<dyn Fn() + Send + Sync>;
 type Job = (String, Arc<dyn ImageResolver>, Option<Waker>);
 
-/// Natural sizes of the images decoded so far. Cheap to clone and safe to read while building
-/// a view.
 #[derive(Clone, Default)]
 pub struct ImageSizes(Arc<RwLock<HashMap<String, Size>>>);
 
@@ -349,7 +322,7 @@ impl ImageStore {
         self.entries.retain(|_, e| matches!(e, Entry::Ready(_)));
     }
 
-    /// Called from the decode thread after each image, so the host can request a redraw.
+    /// why: called from the decode thread.
     pub fn set_waker(&mut self, waker: Waker) {
         self.waker = Some(waker);
     }
@@ -370,14 +343,12 @@ impl ImageStore {
         matches!(self.entries.get(source), Some(Entry::Failed))
     }
 
-    /// Drops what is known about `source` so the next frame resolves it again.
     pub fn forget(&mut self, source: &str) {
         if let Some(Entry::Ready(t)) = self.entries.remove(source) {
             self.used_bytes -= t.bytes;
         }
     }
 
-    /// Starts loading an image before it is painted, for example to learn its size.
     pub fn prefetch(&mut self, source: &str) {
         if self.entries.contains_key(source) {
             return;
@@ -390,7 +361,7 @@ impl ImageStore {
             .expect("the image worker lives as long as its job queue");
     }
 
-    /// Blocks until every requested image has been decoded or has failed. For screenshots.
+    /// why: blocking is only acceptable for screenshots.
     pub fn wait_idle(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, timeout: Duration) {
         while self.in_flight > 0 {
             let Ok((source, image)) = self.done.recv_timeout(timeout) else {

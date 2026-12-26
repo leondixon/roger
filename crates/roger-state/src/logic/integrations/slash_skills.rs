@@ -1,9 +1,7 @@
 use roger_protocol::SkillInfo;
 
-/// An unfinished `/skill` or `@issue` token that the cursor is in. Offsets are in bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TriggerMatch<'a> {
-    /// Text after the leading `/` or `@`.
     pub query: &'a str,
     pub start: usize,
     pub end: usize,
@@ -12,7 +10,6 @@ pub struct TriggerMatch<'a> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TokenEdit {
     pub text: String,
-    /// Byte offset in `text`.
     pub cursor: usize,
 }
 
@@ -52,7 +49,6 @@ pub(super) fn replace_trigger(
     }
 }
 
-/// Paths such as `/Users/foo` and URLs do not trigger.
 pub fn match_slash_trigger(text: &str, cursor: usize) -> Option<TriggerMatch<'_>> {
     match_trigger(text, cursor, '/', char::is_whitespace)
 }

@@ -2,7 +2,6 @@ use super::plan_card::normalize_plan_heading;
 use super::plan_diff::{PlanDiffSection, PlanSectionStatus};
 use super::text::{is_blank, non_empty, trim};
 
-/// A top-level section with its `###` subsections folded into its text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlanDisplaySection {
     pub id: String,
@@ -13,7 +12,6 @@ pub struct PlanDisplaySection {
     pub body: String,
     pub previous_body: Option<String>,
     pub child_section_ids: Vec<String>,
-    /// Current and previous headings of the folded subsections.
     pub child_headings: Vec<String>,
 }
 
@@ -100,7 +98,6 @@ pub fn group_plan_display_sections(sections: &[PlanDiffSection]) -> Vec<PlanDisp
     out
 }
 
-/// The section with this id, or the one a subsection with this id is folded into.
 pub fn find_display_section_by_id<'a>(
     sections: &'a [PlanDisplaySection],
     target_id: &str,
@@ -129,7 +126,6 @@ pub fn find_display_section_by_heading<'a>(
     })
 }
 
-/// The first changed section of a revised plan, else the first section.
 pub fn pick_default_plan_section_id(
     sections: &[PlanDisplaySection],
     has_previous_version: bool,
@@ -150,7 +146,6 @@ pub struct PlanPager<'a> {
     pub next: Option<&'a PlanDisplaySection>,
 }
 
-/// Where the reader is among the sections; an unknown `active_id` means the default section.
 pub fn plan_pager<'a>(
     sections: &'a [PlanDisplaySection],
     active_id: Option<&str>,

@@ -3,17 +3,14 @@ use super::text::ends_with_ignore_case;
 use roger_protocol::OrchArtifact;
 use serde::{Deserialize, Serialize};
 
-/// A workspace file opened read-only in the inspector.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileTarget {
-    /// Thread whose folder the path is read from; `None` reads from Roger's own chat.
     pub task_id: Option<String>,
     pub path: String,
     pub line_start: Option<u32>,
     pub line_end: Option<u32>,
 }
 
-/// The newest artifact at `file_path`, which may be relative to the thread's folder or absolute.
 pub fn find_artifact_for_path<'a>(
     artifacts: &'a [OrchArtifact],
     file_path: &str,
@@ -45,7 +42,6 @@ fn is_drive(text: &str) -> bool {
     matches!(text.as_bytes(), [letter, b':'] if letter.is_ascii_alphabetic())
 }
 
-/// Resolves a link or image found inside a document against that document's folder.
 pub fn resolve_doc_relative_path(document_path: &str, target: &str) -> String {
     let target = target.trim();
     let is_on_drive = target.get(..2).is_some_and(is_drive) && target[2..].starts_with(['/', '\\']);

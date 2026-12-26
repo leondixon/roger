@@ -14,7 +14,6 @@ fn month_day(local_ms: i64) -> String {
     format!("{} {}", MONTHS[date.month as usize - 1], date.day)
 }
 
-/// "just now", "4m ago", "2h ago", "3d ago", then "Dec 19". Empty when `iso` is not a time.
 pub fn format_relative_time(iso: &str, now_ms: i64, utc_offset_minutes: i32) -> String {
     let Some(ms) = parse_ms(iso) else {
         return String::new();
@@ -37,7 +36,6 @@ pub fn format_date(iso: &str, utc_offset_minutes: i32) -> String {
     format!("{}, {}", month_day(local), civil_from_ms(local).year)
 }
 
-/// "Dec 19, 9:05 PM", or `iso` itself when it is not a time.
 pub fn format_full_timestamp(iso: &str, utc_offset_minutes: i32) -> String {
     let Some(ms) = parse_ms(iso) else {
         return iso.to_owned();

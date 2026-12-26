@@ -160,7 +160,6 @@ fn shared_prefix_len(titles: &[&str]) -> usize {
     }
 }
 
-/// Thread titles without the words they all start with, in the order given.
 pub fn short_subthread_names<'a>(subs: &[&'a OrchTask]) -> Vec<&'a str> {
     let titles: Vec<&str> = subs.iter().map(|task| task.title.trim()).collect();
     let shared = shared_prefix_len(&titles);

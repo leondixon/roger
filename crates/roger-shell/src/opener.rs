@@ -1,10 +1,8 @@
-//! Hands addresses and files to other apps.
-
 use crate::url_policy::is_allowed_external_url;
 use anyhow::{bail, Result};
 use std::path::Path;
 
-/// Opens a web or `claude:` address in its default app. Any other scheme is refused.
+/// why: any scheme other than web or `claude:` is refused, for safety.
 pub fn open_external(url: &str) -> Result<()> {
     let url = url.trim();
     if !is_allowed_external_url(url) {

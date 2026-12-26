@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 const OLD_PREFIX: &str = "clankers.";
 
-/// Moves preferences saved under the app's old name, keeping any value already saved under the new one.
+/// why: preferences saved under the app's old name carry over, but one under the new name wins.
 pub fn adopt_legacy_keys(preferences: &mut BTreeMap<String, String>) {
     let old: Vec<String> = preferences
         .keys()

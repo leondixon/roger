@@ -24,14 +24,12 @@ pub struct MergeBlockerView<'a> {
     pub total_files: usize,
     pub can_stash_and_merge: bool,
     pub can_commit_wip_and_merge: bool,
-    /// Offers the ways to resolve conflicts instead of retrying or dismissing.
     pub can_resolve_conflicts: bool,
     pub can_retry: bool,
     pub can_dismiss: bool,
     pub can_approve_missing_worktree: bool,
 }
 
-/// The blocker in the body of a failed merge request, if it has one.
 pub fn extract_merge_blocker(error_body: &Value) -> Option<MergeBlockerInfo> {
     let blocker = error_body.get("blocker")?;
     if !blocker.get("code")?.is_string() || !blocker.get("summary")?.is_string() {
@@ -250,7 +248,6 @@ pub struct MergeToastWindow {
 }
 
 impl MergeToastWindow {
-    /// Whether to show the toast for this merge now.
     pub fn claim(&mut self, task_id: &str, now_ms: i64) -> bool {
         self.shown_at
             .retain(|_, shown_at| now_ms - *shown_at < MERGE_TOAST_WINDOW_MS);

@@ -14,10 +14,7 @@ fn matches_normalized(target: &str, turn: &str) -> bool {
         || (!turn.contains('/') && basename(target) == turn)
 }
 
-/// Whether a repo-relative diff path is one of the files a turn touched. Turn paths come from tool
-/// calls and may be absolute or relative to a sub-directory, so suffix matches count. Bare
-/// filenames fall back to basename; paths with directories never do, to avoid matching every
-/// `index.ts`.
+/// why: turn paths may be absolute or relative; only bare names match by basename, not `index.ts`.
 pub fn matches_turn_file<S: AsRef<str>>(diff_path: &str, turn_files: &[S]) -> bool {
     let target = normalize_posix(diff_path);
     turn_files

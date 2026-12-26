@@ -80,7 +80,6 @@ const REMOVED_MENU_ITEMS: [&str; 9] = [
 type EventSink = Rc<dyn Fn(WebEvent)>;
 type SchemeTask = ProtocolObject<dyn WKURLSchemeTask>;
 
-/// Keeps one native page per declared [`WebSurface`].
 pub struct WebHost {
     parent: Retained<NSView>,
     backend: Option<WebBackend>,
@@ -107,8 +106,7 @@ struct Placement {
 }
 
 impl WebHost {
-    /// `on_event` runs on the main thread, during the run loop and never inside a `WebHost` call
-    /// other than [`WebHost::sync`], which reports content it cannot load.
+    /// why: `on_event` is not re-entrant, except when [`WebHost::sync`] reports unloadable content.
     pub fn new(
         window: &winit::window::Window,
         backend: Option<WebBackend>,
@@ -124,7 +122,6 @@ impl WebHost {
         })
     }
 
-    /// Makes the native pages match `surfaces`. Call it after every frame. `scale` is the UI zoom.
     pub fn sync(&mut self, surfaces: &[WebSurface], viewport: Size, scale: f32) {
         let declared: HashSet<&str> = surfaces.iter().map(|s| s.id.as_str()).collect();
         let parent = &self.parent;
@@ -164,7 +161,6 @@ impl WebHost {
         CATransaction::commit();
     }
 
-    /// Fires a `message` event in the page. Fails when the surface is not in the latest frame.
     pub fn post_message(&self, surface_id: &str, json: &str) -> Result<()> {
         serde_json::from_str::<serde::de::IgnoredAny>(json)
             .with_context(|| format!("message for web surface {surface_id:?} is not JSON"))?;
@@ -187,7 +183,6 @@ impl WebHost {
         Ok(())
     }
 
-    /// Gives the page the keyboard. False while the page cannot be seen.
     pub fn enter(&self, surface_id: &str) -> bool {
         self.pages.get(surface_id).is_some_and(|page| {
             !page.container.isHidden()
@@ -199,22 +194,19 @@ impl WebHost {
         })
     }
 
-    /// The page that has the keyboard.
     pub fn entered(&self) -> Option<&str> {
         self.pages
             .iter()
             .find_map(|(id, page)| page.has_keyboard(&self.parent).then_some(id.as_str()))
     }
 
-    /// Gives the keyboard back to the canvas.
     pub fn leave(&self) {
         for page in self.pages.values() {
             page.release_focus(&self.parent);
         }
     }
 
-    /// Takes a PNG of the page as it looks now, including parts that are clipped or covered.
-    /// WebKit does not answer until the window itself can be seen.
+    /// why: WebKit does not answer until the window itself can be seen.
     pub fn capture_png(
         &self,
         surface_id: &str,
