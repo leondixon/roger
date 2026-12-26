@@ -62,7 +62,7 @@ fn card_field(ctx: &RenderCtx<'_>, card: &DeckCard) -> Option<String> {
         }),
         DeckCardKind::Reply => card.id.strip_prefix("reply:").map(reply_field),
         DeckCardKind::Results => decision.map(note_field),
-        DeckCardKind::Review => Some(review_field(&card.task_id)),
+        DeckCardKind::Review | DeckCardKind::Audit => Some(review_field(&card.task_id)),
         DeckCardKind::Plan => {
             let decision = decision?;
             if let Some(reply) = state.features.cards.open_plan_reply.get(decision) {
@@ -79,8 +79,10 @@ fn card_field(ctx: &RenderCtx<'_>, card: &DeckCard) -> Option<String> {
         DeckCardKind::Decision => {
             discussion_field(ctx).or_else(|| Some("decision-note-input".to_string()))
         }
-        DeckCardKind::Audit => Some("audit-note-input".to_string()),
-        DeckCardKind::Permission | DeckCardKind::Approval | DeckCardKind::Blocked => None,
+        DeckCardKind::McpSetup
+        | DeckCardKind::Permission
+        | DeckCardKind::Approval
+        | DeckCardKind::Blocked => None,
     }
 }
 
