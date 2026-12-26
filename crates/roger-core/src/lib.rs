@@ -1062,6 +1062,7 @@ pub enum UiAction {
         delta_y: i32,
     },
     JumpChatToBottom,
+    Native(NativeAction),
     Custom(String),
 }
 
