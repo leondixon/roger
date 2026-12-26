@@ -66,7 +66,7 @@ pub struct CardsState {
     pub approvals: HashMap<String, ApprovalDraft>,
     pub expanded_previews: HashSet<String>,
     // why: cards arriving around the viewed one must not put another under the finger.
-    viewed_card: Option<(String, usize)>,
+    pub(crate) viewed_card: Option<(String, usize)>,
     /// Which thread each permission or approval request came from.
     pub(crate) request_threads: HashMap<String, String>,
     /// Requests a rule is answering, kept so a failed answer can still reach the user.
@@ -281,6 +281,7 @@ impl AppState {
             | DeckCardKind::Approval
             | DeckCardKind::Audit
             | DeckCardKind::Blocked
+            | DeckCardKind::Chat
             | DeckCardKind::Reply => None,
         }
     }
