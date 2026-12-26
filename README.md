@@ -139,7 +139,7 @@ cargo run --release -p roger-app -- --demo --size 1280x820 --test shot /tmp/roge
 | `LINEAR_API_KEY` | Linear API key, used when none is saved |
 | `SLACK_USER_TOKEN` | Slack user token, used when none is saved |
 
-The app can't save the Linear key or Slack token yet, so set them here unless an earlier Roger already saved them.
+The Linear key and Slack token can also be saved in Settings.
 
 ## Architecture
 

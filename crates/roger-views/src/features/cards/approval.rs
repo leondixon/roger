@@ -1,4 +1,5 @@
 use super::head::{artifacts_footer, request_head};
+use crate::features::composer::{composer, Composer};
 use crate::main_view::RenderCtx;
 use roger_core::{
     AnchorTo, ApprovalField, Border, CardsAction, CursorKind, DocumentsAction, Edges, FontKind,
@@ -11,7 +12,10 @@ use roger_kit::{
 };
 use roger_layout::{Align, Element, LayoutStyle, Placement};
 use roger_protocol::{ApprovalRequestRecord, SlackChannel, SlackCommand, SlackConversationKind};
-use roger_state::features::cards::approval::{APPROVAL_REASON, APPROVAL_REVISION, APPROVAL_SEARCH};
+use roger_state::features::cards::approval::{
+    approval_reject_draft, approval_revise_draft, APPROVAL_REASON, APPROVAL_REVISION,
+    APPROVAL_SEARCH,
+};
 use roger_state::features::cards::{approval_field, ApprovalForm};
 use roger_state::logic::integrations::slack::{
     conversation_name, describe_dm_access, describe_post, group_channels, pinged_names, read_people,
@@ -673,57 +677,39 @@ impl Card<'_> {
 
     fn reason(&self) -> Element {
         let id = approval_field(&self.approval.id, APPROVAL_REASON);
+        let draft = approval_reject_draft(&self.approval.id);
+        let props = Composer {
+            field: &id,
+            draft: &draft,
+            value: self.ctx.state.field_text(&id),
+            placeholder: "Tell the agent why… (⏎ confirm · Esc cancel)",
+            lines: 1..=6,
+            submit: CardsAction::RejectRequest(self.id()).into(),
+            send_label: "Confirm rejection",
+            stop: None,
+            catch_all: false,
+        };
         Element::column(Role::Region)
             .with_style(LayoutStyle::column().w_full().gap(4.0).shrink(0.0))
             .child(self.muted("Rejection reason (optional)", 11.5))
-            .child(self.field(Field {
-                name: APPROVAL_REASON,
-                value: self.ctx.state.field_text(&id),
-                label: "Rejection reason (optional)",
-                placeholder: "Tell the agent why… (⏎ confirm · Esc cancel)",
-                lines: 1..=6,
-                submit: Some(CardsAction::RejectRequest(self.id()).into()),
-            }))
+            .child(composer(self.ctx, &props))
     }
 
     fn revision(&self) -> Element {
         let id = approval_field(&self.approval.id, APPROVAL_REVISION);
-        let value = self.ctx.state.field_text(&id);
-        let send: UiAction = CardsAction::SendBackSlackPost(self.id()).into();
-        let ask = self.button(
-            "appr-send-back",
-            "Ask for changes",
-            ButtonVariant::Secondary,
-            Some(IconKind::Send),
-            None,
-            send.clone(),
-        );
-        let ask = if value.trim().is_empty() {
-            disabled(ask)
-        } else {
-            ask
+        let draft = approval_revise_draft(&self.approval.id);
+        let props = Composer {
+            field: &id,
+            draft: &draft,
+            value: self.ctx.state.field_text(&id),
+            placeholder: "Ask for changes to this message… (optional)",
+            lines: 1..=6,
+            submit: CardsAction::SendBackSlackPost(self.id()).into(),
+            send_label: "Ask for changes",
+            stop: None,
+            catch_all: false,
         };
-        Element::row(Role::Region)
-            .with_style(
-                LayoutStyle::row()
-                    .w_full()
-                    .gap(8.0)
-                    .align(Align::Center)
-                    .shrink(0.0),
-            )
-            .child(
-                Element::column(Role::Region)
-                    .with_style(LayoutStyle::column().grow(1.0).shrink(1.0).min_w(0.0))
-                    .child(self.field(Field {
-                        name: APPROVAL_REVISION,
-                        value,
-                        label: "Changes you want to this message",
-                        placeholder: "Ask for changes to this message… (optional)",
-                        lines: 1..=6,
-                        submit: Some(send),
-                    })),
-            )
-            .child(ask)
+        composer(self.ctx, &props)
     }
 
     fn rejecting_toggle(&self, rejecting: bool) -> UiAction {

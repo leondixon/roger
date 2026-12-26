@@ -1344,10 +1344,6 @@ fn build_card_head(
     let task = ctx.state.task_by_id(&card.task_id);
     let ticket = short_ticket_label(ctx.state, card);
     let dot_color = card_dot_color(card.kind, tokens);
-    let model = task
-        .map(|t| t.model.as_str())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_default();
     let project = ctx
         .state
         .project_name_for(task.and_then(|t| t.project_id.as_deref()))
@@ -1426,8 +1422,7 @@ fn build_card_head(
 
     let line2 = Element::row(Role::Region)
         .with_style(LayoutStyle::row().align(Align::Center).gap(6.0))
-        .child(label(model, 11.0, FontWeight::Regular, tokens.text_muted))
-        .child(Element::icon(IconKind::Flag, tokens.text_muted, 10.0));
+        .children(task.and_then(|task| crate::features::cards::model_flag(ctx, task)));
 
     let left = Element::column(Role::Region)
         .with_style(LayoutStyle::column().grow(1.0).min_w(0.0).gap(4.0))
@@ -1490,6 +1485,11 @@ fn build_card_head(
         )
         .child(left)
         .child(right)
+}
+
+fn card_relations(ctx: &RenderCtx<'_>, card: &DeckCard) -> Option<Element> {
+    let task = ctx.state.task_by_id(&card.task_id)?;
+    crate::features::status_chips::relations_strip(ctx, task, false)
 }
 
 fn build_plan_card(
@@ -1659,7 +1659,9 @@ fn build_plan_card(
         .child(spacer())
         .children(hold_buttons(ctx, card, revise).unwrap_or_else(|| vec![primary_cta]));
 
-    let mut base = base.child(build_card_head(ctx, card, active_idx, total));
+    let mut base = base
+        .child(build_card_head(ctx, card, active_idx, total))
+        .children(card_relations(ctx, card));
     if let Some(decision) = decision {
         if let Some(strip) = plan_reply_strip(ctx, decision) {
             base = base.child(divider(tokens)).child(strip);
@@ -2044,7 +2046,24 @@ fn build_plan_step_doc(ctx: &RenderCtx<'_>, card: &DeckCard) -> Element {
     } else if spec_request.is_some_and(|request| ctx.state.is_loading(request)) {
         body = body.child(paragraph("Loading the plan…", 12.0, tokens.text_muted, 1.45));
     } else if !ctx.state.connection.is_demo() {
-        body = body.child(paragraph(&card.summary, 13.5, tokens.text_primary, 1.45));
+        let summary = ctx
+            .state
+            .decision_by_id(decision_id)
+            .map(|decision| decision.summary.as_str())
+            .filter(|summary| !summary.trim().is_empty())
+            .unwrap_or(card.summary.as_str());
+        let marks = crate::features::status_chips::status_marks(ctx);
+        let markdown = MarkdownView {
+            size: 13.5,
+            line_height: 1.45,
+            statuses: Some(&marks),
+            ..MarkdownView::new("plan-summary")
+        };
+        body = body.child(
+            Element::column(Role::Region)
+                .with_style(LayoutStyle::column().w_full().shrink(0.0))
+                .child(markdown.view(summary, tokens)),
+        );
     }
 
     body
@@ -2502,9 +2521,11 @@ fn build_decision_card(
         .filter(|s| !s.is_empty())
         .unwrap_or(card.summary.as_str());
     if !summary_src.trim().is_empty() {
+        let marks = crate::features::status_chips::status_marks(ctx);
         let summary = MarkdownView {
             size: 13.5,
             line_height: 1.45,
+            statuses: Some(&marks),
             ..MarkdownView::new("decision-summary")
         };
         top_body = top_body.child(summary.view(summary_src, tokens));
@@ -2569,6 +2590,7 @@ fn build_decision_card(
     let footer = footer.children(hold_buttons(ctx, card, send).unwrap_or_else(|| vec![primary]));
 
     base.child(build_card_head(ctx, card, active_idx, total))
+        .children(card_relations(ctx, card))
         .child(divider(tokens))
         .child(top_body)
         .children(decision.and_then(|decision| build_decision_artifact_stage(ctx, decision)))

@@ -2,7 +2,7 @@ use roger_core::{CanvasMode, ResolvedTokens, Size, TextMeasurer, UiAction, ViewM
 use roger_kit::Interaction;
 use roger_protocol::*;
 use roger_state::features::cards::approval_field;
-use roger_state::{AppState, ConnectionStatus, DEFAULT_BACKEND_URL};
+use roger_state::{ApiError, AppState, BackendEffect, ConnectionStatus, DEFAULT_BACKEND_URL};
 use roger_test::{FnViewRenderer, TestHarness, ViewRenderer};
 use roger_tokens::TokenStore;
 use serde_json::{json, Value};
@@ -321,14 +321,50 @@ fn three_question_plan(state: &mut AppState) {
     }];
 }
 
+fn dismiss_plan(app: &mut TestHarness<impl ViewRenderer>) -> ApiCommand {
+    run(app, json!([{ "op": "click", "test_id": "deck-dismiss" }]));
+    app.take_effects()
+        .into_iter()
+        .find_map(|effect| match effect {
+            BackendEffect::Api(command) if matches!(*command, ApiCommand::Decision(_)) => {
+                Some(*command)
+            }
+            _ => None,
+        })
+        .unwrap()
+}
+
+fn notices(app: &TestHarness<impl ViewRenderer>) -> Vec<&str> {
+    let toasts = &app.state().features.shell.toasts;
+    toasts.iter().map(|toast| toast.message.as_str()).collect()
+}
+
 #[test]
 fn dismissing_a_plan_says_that_the_thread_is_closed() {
     let mut state = live();
     three_question_plan(&mut state);
+    let mut dismissed = state.decisions[0].clone();
+    dismissed.status = "dismissed".into();
     let mut app = harness(state);
-    run(&mut app, json!([{ "op": "click", "test_id": "deck-dismiss" }]));
-    let toasts = &app.state().features.shell.toasts;
-    assert_eq!(toasts[0].message, "Plan dismissed — thread closed");
+    let command = dismiss_plan(&mut app);
+    assert!(notices(&app).is_empty());
+
+    let reply = DecisionReply::Dismiss(Box::new(dismissed));
+    app.state_mut()
+        .apply_response(&command, ApiResponse::Decision(reply));
+    assert_eq!(notices(&app), ["Plan dismissed — thread closed"]);
+}
+
+#[test]
+fn a_refused_dismissal_is_not_announced_as_done() {
+    let mut state = live();
+    three_question_plan(&mut state);
+    let mut app = harness(state);
+    let command = dismiss_plan(&mut app);
+
+    app.state_mut()
+        .apply_failure(&command, &ApiError::local("database is locked"));
+    assert_eq!(notices(&app), ["Couldn't dismiss the card: database is locked"]);
 }
 
 #[test]
@@ -431,7 +467,7 @@ fn a_plan_reply_can_be_answered_applied_and_dismissed() {
         json!([
             { "op": "click", "test_id": "plan-reply:reply_1" },
             { "op": "type_text", "text": "Also for exchanges" },
-            { "op": "click", "test_id": "plan-reply-send" }
+            { "op": "click", "test_id": "plan-reply:reply_1-send" }
         ]),
     );
     let send = PlanCommand::SendReplyMessage {
@@ -503,8 +539,8 @@ fn a_plan_side_chat_is_read_answered_and_merged() {
             { "op": "assert_node", "test_id": "plan-side-merge" },
             { "op": "click", "test_id": "chat:plan:side_1" },
             { "op": "type_text", "text": "And exchanges?" },
-            { "op": "click", "test_id": "plan-side-send" },
-            { "op": "assert_node", "test_id": "plan-side-stop" },
+            { "op": "click", "test_id": "chat:plan:side_1-send" },
+            { "op": "assert_node", "test_id": "chat:plan:side_1-stop" },
             { "op": "click", "test_id": "plan-reply-home" },
             { "op": "assert_node", "test_id": "decision-next-step" },
             { "op": "click", "test_id": "plan-step-4" },
@@ -565,6 +601,7 @@ fn a_decision_note_is_typed_into_an_editor_and_sent_with_enter() {
     run(
         &mut app,
         json!([
+            { "op": "assert_node", "test_id": "note:odec_3-attach", "label_contains": "Attach files or images" },
             { "op": "click", "test_id": "note:odec_3" },
             { "op": "type_text", "text": "Keep pennies" },
             { "op": "press_key", "key": "Enter" }
@@ -657,4 +694,42 @@ fn a_plan_shows_the_linear_issue_it_is_for() {
         ]),
     );
     shots(&mut app, "plan-ticket");
+}
+
+#[test]
+fn a_crowded_permission_header_ends_its_text_with_an_ellipsis() {
+    let mut state = live();
+    state.tasks = vec![OrchTask {
+        id: "otask_7".into(),
+        ticket_number: 7,
+        title: "Fix how the till rounds split bills across several payment cards".into(),
+        status: OrchTaskStatus::NeedsApproval,
+        project_id: Some("p1".into()),
+        branch: Some("roger/till-rounding-for-split-bills".into()),
+        model: "claude-opus-4-5-with-a-long-preview-name".into(),
+        ..Default::default()
+    }];
+    permission(&mut state, "otask_7");
+    let mut app = harness(state);
+    shots(&mut app, "permission-crowded");
+    let frame = app.render_frame().expect("a frame");
+    let cut = frame.paint_list.commands.iter().filter(|command| {
+        matches!(command, roger_core::PaintCommand::Text { text, .. } if text.ends_with('…'))
+    });
+    assert!(cut.count() > 0, "nothing was cut with an ellipsis");
+}
+
+#[test]
+fn a_plan_without_a_spec_shows_its_summary_as_formatted_text() {
+    let mut state = live();
+    three_question_plan(&mut state);
+    state.decisions[0].summary = "Round **once**, in `round_total`.".into();
+    let mut app = harness(state);
+    let tree = app
+        .run_script_json(r#"[{ "op": "dump_tree" }]"#)
+        .unwrap()
+        .final_tree;
+    shots(&mut app, "plan-summary-markdown");
+    assert!(tree.contains("once") && tree.contains("round_total"), "{tree}");
+    assert!(!tree.contains("**") && !tree.contains('`'), "{tree}");
 }

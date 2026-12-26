@@ -202,6 +202,8 @@ impl AppState {
                     .cards
                     .plan_reply_drafts
                     .remove(&reply.reply.id);
+                let draft = crate::fields::plan_reply_field(&reply.reply.id);
+                self.features.composer.extras.remove(&draft);
                 self.upsert_plan_reply(reply.reply);
             }
             PlanReply::AddNote(reply)
@@ -861,12 +863,13 @@ impl AppState {
                 self.ticket_batch_failed(error);
                 false
             }
-            // why: the open details say so themselves.
+            // why: the open details say so themselves, and a plan goes without its ticket.
             ApiCommand::Linear(LinearCommand::Issue { id }) => {
                 let selected = self.features.linear.selected.as_deref();
-                selected
-                    .and_then(|selected| self.linear_issue(selected))
-                    .is_some_and(|issue| issue.identifier.eq_ignore_ascii_case(id))
+                self.features.cards.read_tickets.contains(id)
+                    || selected
+                        .and_then(|selected| self.linear_issue(selected))
+                        .is_some_and(|issue| issue.identifier.eq_ignore_ascii_case(id))
             }
             ApiCommand::Linear(LinearCommand::StatusRefs { refs }) => {
                 let now = self.now_ms;
