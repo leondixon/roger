@@ -15,6 +15,7 @@ let args = CommandLine.arguments
 let sourcePath = args.count > 1 ? args[1] : "electron/icon.png"
 let outMacPngPath = args.count > 2 ? args[2] : "electron/icon-mac.png"
 let outIcnsPath = args.count > 3 ? args[3] : "build/icon.icns"
+let outTilePngPath = args.count > 4 ? args[4] : "public/icon.png"
 
 guard let srcImage = NSImage(contentsOfFile: sourcePath),
       let srcCg = srcImage.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
@@ -292,6 +293,98 @@ func renderPixelSpaceSky(tilePixels: Int, iconSize: Int) -> CGImage {
     )!
 }
 
+func makeTileLayer(tileSize: CGFloat, iconSize: Int, scale: CGFloat, cornerRadius: CGFloat, includeRim: Bool) -> CALayer {
+    let tileLayer = CALayer()
+    tileLayer.frame = CGRect(x: 0, y: 0, width: tileSize, height: tileSize)
+    tileLayer.cornerRadius = cornerRadius
+    tileLayer.cornerCurve = .continuous
+    tileLayer.masksToBounds = true
+
+    let tilePixels = max(1, Int(round(tileSize)))
+    let spaceLayer = CALayer()
+    spaceLayer.frame = tileLayer.bounds
+    spaceLayer.contents = renderPixelSpaceSky(tilePixels: tilePixels, iconSize: iconSize)
+    tileLayer.addSublayer(spaceLayer)
+
+    let spriteMax = CGFloat(max(robotSprite.width, robotSprite.height))
+    let spriteScale = (576.0 * scale) / spriteMax
+    let robotW = round(CGFloat(robotSprite.width) * spriteScale)
+    let robotH = round(CGFloat(robotSprite.height) * spriteScale)
+    let robotX = round((tileSize - robotW) / 2.0)
+    let robotY = round((tileSize - robotH) / 2.0)
+
+    let robotLayer = CALayer()
+    robotLayer.frame = CGRect(x: robotX, y: robotY, width: robotW, height: robotH)
+    robotLayer.contents = robotSprite
+    robotLayer.magnificationFilter = .nearest
+    robotLayer.minificationFilter = iconSize >= 128 ? .nearest : .trilinear
+    robotLayer.shadowColor = CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 1.0)
+    robotLayer.shadowOpacity = 0.52
+    robotLayer.shadowOffset = CGSize(width: 0, height: -10.0 * scale)
+    robotLayer.shadowRadius = 15.0 * scale
+    tileLayer.addSublayer(robotLayer)
+
+    if includeRim {
+        let rimGradient = CAGradientLayer()
+        rimGradient.frame = tileLayer.bounds
+        rimGradient.colors = [
+            CGColor(srgbRed: 0.800, green: 0.840, blue: 1.0, alpha: 0.28),
+            CGColor(srgbRed: 0.720, green: 0.770, blue: 1.0, alpha: 0.11),
+            CGColor(srgbRed: 0.650, green: 0.700, blue: 0.95, alpha: 0.06),
+        ]
+        rimGradient.locations = [0.0, 0.45, 1.0]
+        rimGradient.startPoint = CGPoint(x: 0.5, y: 0.0)
+        rimGradient.endPoint = CGPoint(x: 0.5, y: 1.0)
+
+        let rimStrokeWidth = max(1.0, 3.0 * scale)
+        let rimMask = CALayer()
+        rimMask.frame = tileLayer.bounds
+        rimMask.cornerRadius = cornerRadius
+        rimMask.cornerCurve = .continuous
+        rimMask.borderWidth = rimStrokeWidth
+        rimMask.borderColor = CGColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 1.0)
+        rimGradient.mask = rimMask
+        tileLayer.addSublayer(rimGradient)
+    }
+
+    return tileLayer
+}
+
+func renderFullBleedTile(size: Int) -> CGImage {
+    let s = CGFloat(size)
+    let scale = s / 824.0
+    let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
+    guard let ctx = CGContext(
+        data: nil,
+        width: size,
+        height: size,
+        bitsPerComponent: 8,
+        bytesPerRow: 0,
+        space: colorSpace,
+        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+    ) else {
+        fatalError("Failed to create render context")
+    }
+
+    ctx.clear(CGRect(x: 0, y: 0, width: s, height: s))
+
+    let rootLayer = CALayer()
+    rootLayer.frame = CGRect(x: 0, y: 0, width: s, height: s)
+    rootLayer.isGeometryFlipped = true
+    rootLayer.addSublayer(makeTileLayer(tileSize: s, iconSize: size, scale: scale, cornerRadius: 0, includeRim: false))
+
+    ctx.saveGState()
+    ctx.translateBy(x: 0, y: s)
+    ctx.scaleBy(x: 1, y: -1)
+    rootLayer.render(in: ctx)
+    ctx.restoreGState()
+
+    guard let outImage = ctx.makeImage() else {
+        fatalError("Failed to create output image")
+    }
+    return outImage
+}
+
 func renderMacIcon(size: Int) -> CGImage {
     let s = CGFloat(size)
     let scale = s / 1024.0
@@ -332,60 +425,8 @@ func renderMacIcon(size: Int) -> CGImage {
     shadowLayer.shadowRadius = 16.0 * scale
     rootLayer.addSublayer(shadowLayer)
 
-    // Clipped continuous squircle tile
-    let tileLayer = CALayer()
+    let tileLayer = makeTileLayer(tileSize: tileSize, iconSize: size, scale: scale, cornerRadius: cornerRadius, includeRim: true)
     tileLayer.frame = CGRect(x: tileMargin, y: tileMargin, width: tileSize, height: tileSize)
-    tileLayer.cornerRadius = cornerRadius
-    tileLayer.cornerCurve = .continuous
-    tileLayer.masksToBounds = true
-
-    // Bayer-dithered complementary cosmic navy sky + pixel stars locked to 2x Roger's pixel grid
-    let tilePixels = max(1, Int(round(tileSize)))
-    let spaceLayer = CALayer()
-    spaceLayer.frame = tileLayer.bounds
-    spaceLayer.contents = renderPixelSpaceSky(tilePixels: tilePixels, iconSize: size)
-    tileLayer.addSublayer(spaceLayer)
-
-    let spriteMax = CGFloat(max(robotSprite.width, robotSprite.height))
-    let spriteScale = (576.0 * scale) / spriteMax
-    let robotW = round(CGFloat(robotSprite.width) * spriteScale)
-    let robotH = round(CGFloat(robotSprite.height) * spriteScale)
-    let robotX = round((tileSize - robotW) / 2.0)
-    let robotY = round((tileSize - robotH) / 2.0)
-
-    let robotLayer = CALayer()
-    robotLayer.frame = CGRect(x: robotX, y: robotY, width: robotW, height: robotH)
-    robotLayer.contents = robotSprite
-    robotLayer.magnificationFilter = .nearest
-    robotLayer.minificationFilter = size >= 128 ? .nearest : .trilinear
-    robotLayer.shadowColor = CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 1.0)
-    robotLayer.shadowOpacity = 0.52
-    robotLayer.shadowOffset = CGSize(width: 0, height: -10.0 * scale)
-    robotLayer.shadowRadius = 15.0 * scale
-    tileLayer.addSublayer(robotLayer)
-
-    // Subtle cool top-lit specular inner rim so the dark squircle reads cleanly against dark Docks too
-    let rimGradient = CAGradientLayer()
-    rimGradient.frame = tileLayer.bounds
-    rimGradient.colors = [
-        CGColor(srgbRed: 0.800, green: 0.840, blue: 1.0, alpha: 0.28),
-        CGColor(srgbRed: 0.720, green: 0.770, blue: 1.0, alpha: 0.11),
-        CGColor(srgbRed: 0.650, green: 0.700, blue: 0.95, alpha: 0.06),
-    ]
-    rimGradient.locations = [0.0, 0.45, 1.0]
-    rimGradient.startPoint = CGPoint(x: 0.5, y: 0.0)
-    rimGradient.endPoint = CGPoint(x: 0.5, y: 1.0)
-
-    let rimStrokeWidth = max(1.0, 3.0 * scale)
-    let rimMask = CALayer()
-    rimMask.frame = tileLayer.bounds
-    rimMask.cornerRadius = cornerRadius
-    rimMask.cornerCurve = .continuous
-    rimMask.borderWidth = rimStrokeWidth
-    rimMask.borderColor = CGColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 1.0)
-    rimGradient.mask = rimMask
-    tileLayer.addSublayer(rimGradient)
-
     rootLayer.addSublayer(tileLayer)
 
     ctx.saveGState()
@@ -417,6 +458,9 @@ func savePNG(_ image: CGImage, to path: String) {
 let macMaster1024 = renderMacIcon(size: 1024)
 let macDock512 = renderMacIcon(size: 512)
 savePNG(macDock512, to: outMacPngPath)
+
+let tile256 = renderFullBleedTile(size: 256)
+savePNG(tile256, to: outTilePngPath)
 
 // 2. Build complete macOS .iconset and compile .icns via iconutil
 let tmpDir = FileManager.default.temporaryDirectory
@@ -459,4 +503,4 @@ guard proc.terminationStatus == 0 else {
     exit(proc.terminationStatus)
 }
 
-print("Generated \(outMacPngPath) and \(outIcnsPath)")
+print("Generated \(outMacPngPath), \(outIcnsPath), and \(outTilePngPath)")
