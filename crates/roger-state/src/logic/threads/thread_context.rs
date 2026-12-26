@@ -26,7 +26,6 @@ pub struct ThreadPreview {
     pub status: OrchTaskStatus,
     pub status_label: &'static str,
     pub status_tone: StatusRefTone,
-    /// CSS hex colour.
     pub accent: String,
     pub bot: Option<CrewBot>,
     pub palette: Option<CrewPalette>,
@@ -55,7 +54,7 @@ fn clip_text(text: &str, max: usize) -> Option<String> {
     }
 }
 
-/// For display, so status links are reduced to the name before anything is cut.
+/// why: status links are reduced to the name before anything is cut.
 fn compact_text(text: Option<&str>, max: usize) -> Option<String> {
     clip_text(&strip_status_refs(text?), max)
 }
@@ -99,7 +98,6 @@ pub fn resolve_thread_status_tone(
     }
 }
 
-/// CSS hex colour for a thread: its robot's while it works, otherwise that of its tone.
 pub fn resolve_thread_accent(
     status: OrchTaskStatus,
     crew_accent: Option<&str>,
@@ -210,8 +208,6 @@ pub fn build_thread_context_item(
     }
 }
 
-/// Preview of an attached thread: from the live thread when it still exists, otherwise from what
-/// was saved with the item.
 pub fn extract_thread_preview(
     item: &AttachedContextItem,
     live_task: Option<&OrchTask>,
@@ -344,7 +340,6 @@ pub fn extract_thread_preview(
     }
 }
 
-/// The last answer before the next question, once there is one with text or a started thread.
 pub fn find_turn_reply<'a>(
     messages: &'a [ChatMessage],
     user_message_id: Option<&str>,
@@ -395,7 +390,7 @@ pub struct ReplyTurnEntry {
     pub created_at: Option<String>,
     #[serde(default)]
     pub attached_threads: Vec<AttachedContextItem>,
-    /// Absent on cards saved before replies could carry artifacts.
+    /// why: cards saved before replies could carry artifacts lack this field.
     #[serde(default)]
     pub artifact_ids: Vec<String>,
 }
@@ -420,12 +415,10 @@ pub struct PendingReplyTurn {
     pub id: String,
     /// why: None until the backend saves the question, and only then can a reply be matched to it.
     pub user_message_id: Option<String>,
-    /// The Reply Card the user replied inside; None for a fresh launcher prompt.
     pub target_reply_card_id: Option<String>,
     pub submitted_at_ms: i64,
     pub prompt_text: String,
     pub attached_threads: Vec<AttachedContextItem>,
-    /// Artifacts Roger published or revised during this turn.
     pub published_artifact_ids: Vec<String>,
 }
 
@@ -501,8 +494,6 @@ fn starts_with_list_marker(line: &str) -> bool {
     after_marker.is_some_and(|rest| rest.starts_with(char::is_whitespace))
 }
 
-/// Whether a reply opens as a Deck Card instead of a one-line echo above the launcher. Dispatch
-/// confirmations stay echoes; substantive answers become cards.
 pub fn should_promote_reply_to_deck_card(
     prompt_text: &str,
     reply_content: &str,
@@ -529,7 +520,6 @@ fn context_key(item: &AttachedContextItem) -> &str {
     }
 }
 
-/// One item per thread, with the newest version kept in the place of the first.
 pub fn merge_attached_threads(
     existing: &[AttachedContextItem],
     incoming: &[AttachedContextItem],
@@ -547,7 +537,6 @@ pub fn merge_attached_threads(
     merged
 }
 
-/// What to do with a launcher or in-card turn, given the latest orchestrator messages.
 pub fn reconcile_pending_reply_turn(
     pending: &PendingReplyTurn,
     messages: &[ChatMessage],
@@ -608,8 +597,7 @@ pub fn reconcile_pending_reply_turn(
     })
 }
 
-/// A follow-up typed in a Reply Card, with what it answers, so Roger keeps the context even when
-/// other updates arrived in between.
+/// why: carries what it answers, so Roger keeps the context when other updates arrived in between.
 pub fn build_reply_card_followup_prompt(card: &ReplyCard, reply_text: &str) -> String {
     let reply = reply_text.trim();
     let Some(latest) = card.turns.last() else {

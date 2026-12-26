@@ -7,7 +7,9 @@ use roger_state::features::cards::mcp::mcp_value_field;
 use roger_state::features::cards::reply::reply_field;
 use roger_state::features::review::review_field;
 use roger_state::logic::threads::thread_context::{ReplyCard, ReplyTurnEntry};
-use roger_state::{AppState, BackendEffect, ConnectionStatus, DeckCardKind, DEFAULT_BACKEND_URL};
+use roger_state::{
+    AppState, BackendEffect, ConnectionStatus, DeckCardKind, DEFAULT_BACKEND_URL,
+};
 use roger_test::{FnViewRenderer, TestHarness, ViewRenderer};
 use roger_tokens::TokenStore;
 use serde_json::{json, Value};
@@ -478,6 +480,47 @@ fn a_question_from_a_sub_thread_is_shown_under_its_parent() {
         ]),
     );
     shots(&mut app, "sub-thread-ask");
+}
+
+#[test]
+fn blocker_chips_preview_the_ticket_or_thread_under_the_pointer() {
+    let mut state = live();
+    let mut held = waiting(None);
+    held.blocked_by[1] = OrchTaskBlocker {
+        task_id: "ENG-12".into(),
+        title: "ENG-12".into(),
+        kind: "linear".into(),
+        ..Default::default()
+    };
+    state.tasks = vec![
+        held,
+        thread("otask_export", "Price list export", OrchTaskStatus::Running),
+    ];
+    let issue = serde_json::from_value(json!({
+        "id": "lin-12", "identifier": "ENG-12", "title": "Price list export API"
+    }))
+    .unwrap();
+    state.features.linear.issues.insert("lin-12".into(), issue);
+    state.blocked_card_task_id = Some("till".into());
+    let mut app = harness(state);
+    run(
+        &mut app,
+        json!([
+            { "op": "hover", "test_id": "blocker-ENG-12" },
+            { "op": "assert_absent", "test_id": "blocker-ENG-12-preview" },
+            { "op": "wait", "seconds": 0.2 },
+            { "op": "assert_node", "test_id": "blocker-ENG-12-preview", "label_contains": "Preview Linear issue" }
+        ]),
+    );
+    shots(&mut app, "blocked-ticket-preview");
+    run(
+        &mut app,
+        json!([
+            { "op": "hover", "test_id": "blocker-otask_export" },
+            { "op": "wait", "seconds": 0.2 },
+            { "op": "assert_node", "test_id": "blocker-otask_export-preview", "label_contains": "Price list export" }
+        ]),
+    );
 }
 
 const API_KEY: &str = "orchard-test-key-0123456789";

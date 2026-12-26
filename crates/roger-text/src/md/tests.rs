@@ -1,4 +1,4 @@
-//! Ported from the Svelte app's `tests/markdown*.test.ts`.
+//! why: ported from the Svelte app's `tests/markdown*.test.ts`, whose behaviour must match.
 
 use super::cases::{self, Case};
 use super::html::{blocks, escape};
@@ -8,7 +8,7 @@ fn render(md: &str) -> String {
     blocks(&parse(md, &MdOptions::default()))
 }
 
-/// Drops link chrome so expectations show structure only.
+/// why: drops link chrome so expectations show structure only.
 fn html(md: &str) -> String {
     let out = render(md).replace(r#"<svg class="md-file-link-ico"></svg>"#, "");
     let out = replace_all(
@@ -408,7 +408,6 @@ fn action_links_carry_their_action_and_argument() {
     }
 }
 
-/// Path, first line, last line and label of every file link in `md`.
 type FileLinkInfo = (String, Option<u32>, Option<u32>, String);
 
 fn file_links(md: &str) -> Vec<FileLinkInfo> {

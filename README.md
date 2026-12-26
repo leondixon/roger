@@ -2,7 +2,7 @@
 
 Roger is a macOS app for running many coding agents at once without losing track of them. You ask for something in plain words. Roger picks the repo and the model, starts an agent in its own git worktree, and comes back to you when there is something to decide. It uses the agents you already have, **Claude Code** and **Antigravity** (Gemini), signed in with your own subscriptions.
 
-This is Roger as a native Rust app: a Metal GPU UI (`crates/roger-app`) and the backend it runs (`crates/roger-backend`). The UI is still being ported from the older app, and some of its controls don't do anything yet.
+This is Roger as a native Rust app: a Metal GPU UI (`crates/roger-app`) and the backend it runs (`crates/roger-backend`).
 
 ## What you get
 

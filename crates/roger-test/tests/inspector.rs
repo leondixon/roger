@@ -423,3 +423,194 @@ fn the_design_canvas_loads_the_preview_and_pins_what_was_clicked() {
     assert!(beside.bounds.width > 300.0, "{beside:?}");
     shoot(&mut harness, "artifacts-design-edit");
 }
+
+#[test]
+fn queued_follow_ups_are_edited_removed_and_sent_from_the_tray() {
+    let mut state = seeded();
+    state.tasks[0].status = OrchTaskStatus::Paused;
+    state.tasks[0].queued_messages[0].attachments = vec![serde_json::from_value(json!({
+        "id": "a1", "original_name": "gauge.png", "mime": "image/png", "size": 4,
+        "url": "/api/attachments/a1", "path": "/tmp/gauge.png", "is_image": true,
+        "created_at": "2026-12-26T09:00:00Z"
+    }))
+    .unwrap()];
+    let mut harness = harness(state);
+    open(&mut harness, InspectorTab::Activity);
+    run(
+        &mut harness,
+        r#"[
+            {"op":"assert_node","test_id":"inspector-queued","label_contains":"Queued follow-up messages"},
+            {"op":"assert_node","test_id":"inspector-queued-send-now","label_contains":"Send now"},
+            {"op":"assert_node","test_id":"inspector-queued-image-a1","label_contains":"Preview gauge.png"},
+            {"op":"click","test_id":"inspector-queued-edit-q1"},
+            {"op":"assert_node","test_id":"inspector-queued-editor"},
+            {"op":"click","test_id":"inspector-queued-cancel"},
+            {"op":"assert_node","test_id":"inspector-queued-delete-q1","label_contains":"Cancel queued message"}
+        ]"#,
+    );
+    shoot(&mut harness, "inspector-queued");
+}
+
+#[test]
+fn a_document_keeps_its_side_chat_button_on_screen_in_a_narrow_window() {
+    let mut state = seeded();
+    state.artifacts[0].path = Some("docs/plans/2026-12-26-weather-lookup-cache-design.md".into());
+    let mut harness = harness(state);
+    open(&mut harness, InspectorTab::Artifacts);
+    for width in [1280.0, 960.0] {
+        harness.set_viewport(Size::new(width, 700.0));
+        harness.state_mut().features.artifacts.open = Some("plan".into());
+        let frame = harness.render_frame().expect("a frame");
+        for id in ["artifact-side-chat", "inspector-close"] {
+            let node = frame.ui_tree.find_by_test_id(id).expect(id);
+            let right = node.bounds.x + node.bounds.width;
+            assert!(right <= width, "{id} ends at {right} of {width}");
+        }
+        let frame = harness.render_frame().expect("a frame");
+        let title = frame.ui_tree.find_by_test_id("inspector-thread-switcher");
+        let key = frame.ui_tree.find_by_test_id("inspector-ticket-key");
+        if let (Some(title), Some(key)) = (title, key) {
+            let end = title.bounds.x + title.bounds.width;
+            assert!(end <= key.bounds.x, "{:?} {:?}", title.bounds, key.bounds);
+        }
+        shoot(&mut harness, &format!("artifact-header-{width}"));
+    }
+}
+
+#[test]
+fn slack_sits_open_on_a_wide_window_and_stays_collapsed_once_closed() {
+    let mut state = seeded();
+    state.settings = Some(roger_protocol::AppSettings {
+        slack_bot_token: "set".into(),
+        ..Default::default()
+    });
+    let mut harness = harness(state);
+    harness.set_viewport(Size::new(1440.0, 900.0));
+    run(
+        &mut harness,
+        r#"[
+            {"op":"assert_node","test_id":"slack-panel"},
+            {"op":"click","test_id":"slack-panel-close"},
+            {"op":"assert_absent","test_id":"slack-panel"},
+            {"op":"assert_node","test_id":"slack-pill"}
+        ]"#,
+    );
+    assert!(harness.state().prefs.slack_pane_collapsed);
+    harness.set_viewport(Size::new(1280.0, 820.0));
+    run(
+        &mut harness,
+        r#"[{"op":"click","test_id":"slack-pill"},{"op":"assert_node","test_id":"slack-panel"}]"#,
+    );
+    assert!(harness.state().prefs.slack_pane_collapsed);
+}
+
+#[test]
+fn an_at_mention_shows_the_highlighted_issue_beside_the_list() {
+    let mut state = seeded();
+    state.linear_issues = vec![serde_json::from_value(json!({
+        "id": "lin-4", "identifier": "ACME-4", "title": "Show the air quality index",
+        "url": "https://linear.app/acme/issue/ACME-4",
+        "state": {"name": "Todo", "type": "unstarted"}
+    }))
+    .unwrap()];
+    let mut harness = harness(state);
+    open(&mut harness, InspectorTab::Activity);
+    run(
+        &mut harness,
+        r#"[
+            {"op":"click","test_id":"inspector-input"},
+            {"op":"type_text","text":"@"},
+            {"op":"assert_node","test_id":"inspector-input-mention-preview","label_contains":"Preview of ACME-4"}
+        ]"#,
+    );
+    shoot(&mut harness, "mention-preview");
+}
+
+fn long_plan() -> AppState {
+    let mut state = seeded();
+    let filler: String = (1..=60).map(|i| format!("Paragraph {i}.\n\n")).collect();
+    state.artifacts[0].content = Some(format!("# Cache\n\n{filler}Ten minutes per city.\n"));
+    state
+}
+
+fn scrolled_down(harness: &mut Harness) -> bool {
+    let frame = harness.render_frame().expect("a frame");
+    let regions = &frame.interaction.scrolls;
+    regions
+        .iter()
+        .any(|region| region.id == "artifact-read-plan" && region.offset.y > 200.0)
+}
+
+#[test]
+fn view_in_artifact_scrolls_from_the_side_chat_to_its_passage() {
+    let mut state = long_plan();
+    let chat = serde_json::from_value(json!({
+        "id": "c1", "artifact_id": "plan", "task_id": "t1", "status": "open",
+        "anchor_kind": "text",
+        "anchor": {
+            "id": "a1", "kind": "text", "label": "Passage", "text": "Ten minutes per city."
+        },
+        "created_at": "2026-12-26T09:00:00Z", "updated_at": "2026-12-26T09:00:00Z"
+    }))
+    .expect("a side chat");
+    state.features.chats.artifact_side_chats = vec![chat];
+    let mut harness = harness(state);
+    open(&mut harness, InspectorTab::Activity);
+    run(
+        &mut harness,
+        r#"[{"op":"click","test_id":"inspector-artifact-tab-plan"}]"#,
+    );
+    let toggle = roger_core::DocumentAction::ToggleSideChat("plan".into());
+    let show = roger_core::ArtifactsAction::Document(toggle);
+    harness.state_mut().apply_action(show.into());
+    assert!(!scrolled_down(&mut harness), "starts at the top");
+    run(
+        &mut harness,
+        r#"[{"op":"click","test_id":"artifact-chat-view"}]"#,
+    );
+    assert!(scrolled_down(&mut harness), "scrolled to the passage");
+    shoot(&mut harness, "artifact-side-chat-view");
+}
+
+#[test]
+fn picking_a_comment_scrolls_the_document_to_its_passage() {
+    let mut state = long_plan();
+    let comment = serde_json::from_value(json!({
+        "id": "c1", "artifact_id": "plan", "task_id": "t1", "kind": "comment",
+        "status": "open", "body": "Why ten?", "quote": "Ten minutes per city.",
+        "created_at": "2026-12-26T09:00:00Z", "updated_at": "2026-12-26T09:00:00Z"
+    }))
+    .unwrap();
+    let annotations = &mut state.features.artifacts.annotations;
+    annotations.insert("plan".into(), vec![comment]);
+    let mut harness = harness(state);
+    open(&mut harness, InspectorTab::Activity);
+    run(
+        &mut harness,
+        r#"[{"op":"click","test_id":"inspector-artifact-tab-plan"}]"#,
+    );
+    assert!(!scrolled_down(&mut harness), "starts at the top");
+    run(
+        &mut harness,
+        r#"[{"op":"click","test_id":"comment-c1"}]"#,
+    );
+    assert!(scrolled_down(&mut harness), "scrolled to the passage");
+    shoot(&mut harness, "artifact-passage");
+}
+
+#[test]
+fn a_thread_preview_waits_for_the_pointer_to_rest_and_carries_badges() {
+    let mut state = seeded();
+    state.apply_action(roger_core::DockAction::Attach("t2".into()).into());
+    let mut harness = harness(state);
+    run(
+        &mut harness,
+        r#"[
+            {"op":"hover","test_id":"context-thread:t2"},
+            {"op":"assert_absent","test_id":"context-thread:t2-preview"},
+            {"op":"wait","seconds":0.2},
+            {"op":"assert_node","test_id":"context-thread:t2-preview","label_contains":"Second thread"}
+        ]"#,
+    );
+    shoot(&mut harness, "thread-preview");
+}

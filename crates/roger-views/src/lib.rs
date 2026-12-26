@@ -1,6 +1,5 @@
 pub mod abi;
 pub mod features;
-pub mod inspector_view;
 pub mod main_view;
 pub mod overlays;
 pub mod quick_entry;
@@ -426,13 +425,15 @@ mod tests {
             "orbit-toolbar",
             "orbit-status-pill",
             "orbit-card-strip",
-            "orbit-mode-board",
             "orbit-mode-orbit",
             "threads-sidebar",
             "launcher-pill",
         ] {
             let node = orbit_frame.ui_tree.find_by_test_id(id).unwrap();
             assert_in_viewport(node.bounds, viewport, id);
+        }
+        for id in ["orbit-mode-board", "orbit-mode-graph"] {
+            assert!(orbit_frame.ui_tree.find_by_test_id(id).is_none(), "{id}");
         }
         assert!(orbit_frame
             .paint_list
@@ -686,65 +687,6 @@ mod tests {
     }
 
     #[test]
-    fn renders_side_chat_model_picker_and_archived_popover() {
-        let mut state = AppState::demo();
-        state.apply_action(UiAction::SetCanvasMode(CanvasMode::Cards));
-        state.apply_action(UiAction::SelectDeckIndex(0));
-        state.decision_discuss_open = true;
-        state.standalone_chats = vec![
-            roger_protocol::OrchStandaloneChat {
-                id: "sc_open".to_string(),
-                title: "Open chat".to_string(),
-                status: roger_protocol::OrchStandaloneChatStatus::Open,
-                position: 0,
-                ..roger_protocol::OrchStandaloneChat::default()
-            },
-            roger_protocol::OrchStandaloneChat {
-                id: "sc_arch".to_string(),
-                title: "Old chat".to_string(),
-                status: roger_protocol::OrchStandaloneChatStatus::Archived,
-                position: 1,
-                ..roger_protocol::OrchStandaloneChat::default()
-            },
-        ];
-        state.active_standalone_chat_id = Some("sc_open".to_string());
-        state.archived_chats_popover_open = true;
-        state.side_chat_model_picker_open = true;
-
-        let tokens = resolve_embedded_tokens(ThemeMode::Dark, AccentName::Indigo);
-        let engine = FontEngine::new();
-        let viewport = Size::new(1280.0, 820.0);
-        let frame = render_view(
-            &state,
-            &tokens,
-            viewport,
-            ViewMode::Main,
-            0.0,
-            None,
-            None,
-            1,
-            &engine,
-        );
-
-        assert!(frame.ui_tree.find_by_test_id("side-chat-composer-meta").is_some());
-        assert!(frame.ui_tree.find_by_test_id("side-chat-model-trigger").is_some());
-        assert!(frame.ui_tree.find_by_test_id("side-chat-model-popover").is_some());
-        assert!(frame.ui_tree.find_by_test_id("side-chat-archived-btn").is_some());
-        assert!(frame.ui_tree.find_by_test_id("side-chat-archive-btn").is_some());
-        assert!(frame.ui_tree.find_by_test_id("archived-chats-popover").is_some());
-
-        let trigger = frame
-            .ui_tree
-            .find_by_test_id("side-chat-model-trigger")
-            .unwrap();
-        let composer = frame.ui_tree.find_by_test_id("discuss-composer").unwrap();
-        assert!(
-            trigger.bounds.y >= composer.bounds.bottom() - 1.0,
-            "model picker trigger should sit below composer"
-        );
-    }
-
-    #[test]
     fn split_brain_running_task_renders_under_working_group() {
         let mut state = AppState::empty_live("http://127.0.0.1:47821", false);
         state.tasks = vec![roger_protocol::OrchTask {
@@ -850,7 +792,6 @@ mod tests {
             roger_protocol::NO_REPO_PROJECT_ID.to_string(),
         )));
 
-        // Audit card for repo-less research shows target repo selector & Action in repo button
         let audit_frame = render_view(
             &state,
             &tokens,
@@ -871,10 +812,6 @@ mod tests {
         assert!(audit_frame
             .ui_tree
             .find_by_test_id("audit-target-repo-chip")
-            .is_some());
-        assert!(audit_frame
-            .ui_tree
-            .find_by_test_id("audit-action-in-repo-btn")
             .is_some());
 
         // Inspector on repo-less task hides git-only tabs and offers Action in repo

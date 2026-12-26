@@ -1,6 +1,5 @@
 use super::text::basename;
 
-/// Highlighter language name for a file path, by file name first and then extension.
 pub fn detect_language_from_path(path: &str) -> Option<&'static str> {
     let base = basename(path).to_lowercase();
     if base == "dockerfile" || base.starts_with("dockerfile.") {

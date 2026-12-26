@@ -19,7 +19,7 @@ const QUEUE_MAX: usize = 50;
 const MESSAGE_MAX: usize = 2000;
 const STACK_MAX: usize = 6000;
 const CONSOLE_LINE_MAX: usize = 1000;
-/// Shorter texts ("Error", "Failed") must match exactly, or they would swallow unrelated messages.
+/// why: shorter texts ("Error", "Failed") must match exactly, or they swallow unrelated messages.
 const CONTAINMENT_MIN: usize = 8;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -42,7 +42,7 @@ impl DevErrorSource {
         matches!(self, Self::Toast | Self::Alert)
     }
 
-    /// A rejection is often just an un-awaited request, so expected failures apply to it too.
+    /// why: a rejection is often just an un-awaited request, so expected failures apply to it too.
     fn is_suppressible(self) -> bool {
         self.is_displayed() || self == Self::Promise
     }
@@ -146,11 +146,9 @@ pub struct ErrorSignal {
     pub context: ErrorContext,
 }
 
-/// What is on screen when an error appears.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ErrorScene {
     pub view: Option<String>,
-    /// Context for signals that carry none, such as API failures and toasts.
     pub ambient: ErrorContext,
 }
 
@@ -213,7 +211,6 @@ fn is_network_drop(text: &str) -> bool {
         || contains_any_word(text, &["load failed", "aborted"])
 }
 
-/// The segments after `prefix`, when `path` starts with it.
 fn segments_after<'a>(path: &'a str, prefix: &str) -> Option<std::str::Split<'a, char>> {
     Some(path.strip_prefix(prefix)?.split('/'))
 }
@@ -229,7 +226,6 @@ fn is_artifact_load(path: &str) -> bool {
     artifact || task_file
 }
 
-/// True for a failure worth reporting, rather than one the app expects now and then.
 pub fn is_reportable_api_failure(method: &str, path: &str, status: Option<u16>) -> bool {
     let Some(status) = status else {
         return false;
@@ -312,7 +308,7 @@ impl PendingError {
     }
 }
 
-/// One failure usually surfaces several ways (500, then toast, then banner); collapse them.
+/// why: one failure usually surfaces several ways (500, then toast, then banner).
 fn fold_errors(errors: Vec<PendingError>) -> Vec<PendingError> {
     let (shown, mut hidden): (Vec<_>, Vec<_>) = errors
         .into_iter()
@@ -352,17 +348,15 @@ fn fold_errors(errors: Vec<PendingError>) -> Vec<PendingError> {
     causes
 }
 
-/// A screenshot to take straight away, before the screen moves on.
+/// why: taken straight away, before the screen moves on.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CaptureRequest {
     pub id: u64,
     pub rect: Option<DevScreenshotRect>,
 }
 
-/// A report ready to send once the screenshot and backend log it needs have been collected.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PreparedReport {
-    /// The `CaptureRequest` whose screenshot belongs to this report.
     pub capture_id: Option<u64>,
     report: DevErrorReport,
 }
@@ -393,14 +387,12 @@ impl ReporterNotice {
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 enum Phase {
-    /// Errors are held until dev mode is confirmed.
     #[default]
     Pending,
     Enabled,
     Disabled,
 }
 
-/// Decides which errors are worth a report. The caller sends the reports and owns the clock.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ErrorReporter {
     phase: Phase,
@@ -566,7 +558,7 @@ impl ErrorReporter {
         self.quiet_until = self.quiet_until.max(now_ms + HOT_UPDATE_GRACE_MS);
     }
 
-    /// Call `take_due` afterwards: errors held since startup may be ready.
+    /// why: errors held since startup may be ready now, so call `take_due` afterwards.
     pub fn enable(&mut self) {
         if self.phase == Phase::Pending {
             self.phase = Phase::Enabled;
@@ -579,7 +571,6 @@ impl ErrorReporter {
         self.settles_at = None;
     }
 
-    /// When `take_due` next has something to do.
     pub fn due_at(&self) -> Option<i64> {
         self.settles_at.filter(|_| self.phase == Phase::Enabled)
     }
@@ -628,7 +619,6 @@ impl ErrorReporter {
         }
     }
 
-    /// The warning to log, the first time a report cannot be sent.
     pub fn handle_send_failure(&mut self) -> Option<&'static str> {
         let is_first = !std::mem::replace(&mut self.has_warned, true);
         is_first.then_some("Auto-fix: could not send an error report")

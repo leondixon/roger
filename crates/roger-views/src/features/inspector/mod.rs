@@ -1,11 +1,11 @@
 mod activity;
 mod followup;
 mod header;
+mod impact;
 mod run;
 pub mod terminal;
 
 use crate::features::artifacts::files;
-use crate::inspector_view as legacy;
 use crate::main_view::RenderCtx;
 use roger_core::{InspectorTab, Role, UiAction};
 use roger_layout::{AbsoluteInset, Element, Justify, LayoutStyle};
@@ -53,7 +53,7 @@ pub fn build(ctx: &RenderCtx<'_>) -> Element {
 
     root = root
         .children(activity::failure_banner(ctx, task))
-        .child(body(ctx, task));
+        .child(body(ctx, task).selection_region(crate::features::chats::INSPECTOR_PASSAGE));
     if state.inspector_tab != InspectorTab::Run || file.is_some() {
         root = root.child(followup::build(ctx, task));
     }
@@ -81,8 +81,6 @@ pub fn build(ctx: &RenderCtx<'_>) -> Element {
 
 fn body(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
     let state = ctx.state;
-    let tokens = ctx.tokens;
-    let (hovered, focused) = (ctx.hovered_test_id, ctx.focused_test_id);
     if let Some(file) = &state.features.inspector.open_file {
         return files::build(ctx, Some(task), file);
     }
@@ -103,6 +101,6 @@ fn body(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
                 .children(crate::features::artifacts::rail(ctx, task));
             shown.child(crate::features::artifacts::build(ctx, task))
         }
-        _ => legacy::build_center_body(state, Some(task), tokens, hovered, focused),
+        InspectorTab::Impact => impact::build(ctx, task),
     }
 }

@@ -1,19 +1,4 @@
-//! Popovers, menus and tooltips. They are drawn above everything, flip when they don't fit, and
-//! close on Escape or an outside click. The toolkit remembers which are open.
-//!
-//! ```ignore
-//! let menu = UiCommand::TogglePopover { id: "sort".into(), anchor: AnchorTo::Node("sort-btn".into()) };
-//! button.with_action(UiAction::Ui(menu));
-//! row.on_context(UiAction::Ui(UiCommand::OpenPopover { id: "row".into(), anchor: AnchorTo::Pointer }));
-//!
-//! root.children(menu(ctx.ui, "sort", Placement::default(), vec![
-//!     MenuItem::new("sort-new", "Newest first", UiAction::Custom("new".into())).checked(true),
-//! ], tokens))
-//! ```
-//!
-//! For a completion list under a text field use [`completions`]: focus stays in the field while
-//! arrows, Enter and Tab work the list. Tooltips are `element.with_tooltip("text")`; mount
-//! [`tooltip_layer`] once at the root.
+//! why: tooltips only show when [`tooltip_layer`] is mounted once at the root.
 
 use crate::primitives::label;
 use crate::{kbd_chip, Interaction};
@@ -24,8 +9,8 @@ use roger_core::{
 use roger_layout::{Align, Element, LayerSpec, LayoutStyle, Placement};
 use serde::{Deserialize, Serialize};
 
-/// Time the pointer must rest on an element before its tooltip shows.
 pub(crate) const TOOLTIP_DELAY: f64 = 0.5;
+pub(crate) const PREVIEW_DELAY: f64 = 0.13;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Popovers {
@@ -37,6 +22,10 @@ pub struct Popovers {
 impl Popovers {
     pub fn is_open(&self, id: &str) -> bool {
         self.anchor(id).is_some()
+    }
+
+    pub fn highlighted(&self) -> Option<&str> {
+        self.highlighted.as_deref()
     }
 
     pub fn anchor(&self, id: &str) -> Option<&Anchor> {
@@ -65,7 +54,6 @@ fn enter(ui: &Interaction, id: &str, el: Element) -> Element {
         .with_effects(shown, 0.0, (shown - 1.0) * 2.0)
 }
 
-/// A panel with any content. `None` while closed.
 pub fn popover(
     ui: &Interaction,
     id: &str,
@@ -205,7 +193,6 @@ fn menu_panel(
         .children(items.into_iter().map(|item| menu_row(ui, item, tokens)))
 }
 
-/// Arrows and first letters move, Enter or Space runs the item and closes the menu.
 pub fn menu(
     ui: &Interaction,
     id: &str,
@@ -218,8 +205,6 @@ pub fn menu(
     })
 }
 
-/// A list driven from the focused field `field`, usually built from `EditorState::trigger`.
-/// Each item's action should be an `InsertText` for the trigger's range.
 pub fn completions(
     ui: &Interaction,
     id: &str,

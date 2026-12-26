@@ -124,7 +124,7 @@ pub fn is_orchestrator_model(model: &ProviderModelOption) -> bool {
         || contains_ignore_case(&model.name, "orchestrator")
 }
 
-/// Retired models are hidden from pickers but still parsed and displayed for older chats.
+/// why: retired models are hidden from pickers but must still parse and display for older chats.
 pub fn is_retired_model(model: &ProviderModelOption) -> bool {
     contains_word(&model.id, "hydrogen") || contains_word(&model.name, "hydrogen")
 }
@@ -141,7 +141,6 @@ impl ModelFamily {
     }
 }
 
-/// Families strong enough to lead planning in Orchestration mode.
 pub fn is_orchestrator_capable_family(family: &ModelFamily) -> bool {
     contains_any_word(
         &family.names(),
@@ -575,8 +574,7 @@ pub fn resolve_claude_agent_id(agents: &[AgentStatusView]) -> &str {
         .map_or(CLAUDE_AGENT, |agent| &agent.id)
 }
 
-/// Models across every detected provider. With both detected, Claude models come from Claude Code
-/// and Antigravity adds only its own; enabled custom agents are appended.
+/// why: with both detected, Claude models come from Claude Code; Antigravity adds only its own.
 pub fn build_unified_model_families(
     provider_models: Option<&IntegrationsModelsResponse>,
     agents: &[AgentStatusView],
@@ -723,7 +721,6 @@ fn format_model_name(raw: &str) -> String {
     }
 }
 
-/// `gemini-4-helium-xhigh` reads as `Gemini 4 Helium (Extra High)`; an empty id stays empty.
 pub fn format_task_model_label(
     model_id: &str,
     provider_models: Option<&IntegrationsModelsResponse>,
@@ -748,7 +745,6 @@ const MODEL_TIER_NAMES: [&str; 10] = [
     "fable", "opus", "sonnet", "haiku", "carbon", "neon", "helium", "hydrogen", "argon", "grok",
 ];
 
-/// `claude-opus-5-5` reads as `Opus`; unrecognised ids are shown verbatim.
 pub fn short_model_name(model: &str) -> String {
     MODEL_TIER_NAMES
         .iter()

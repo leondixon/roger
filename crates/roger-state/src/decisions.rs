@@ -1,6 +1,3 @@
-//! Answering plans and decisions: what is typed for each card, the steps of a plan, the answer
-//! that is sent, and the discussion next to it.
-
 use crate::features::cards::{decision_draft_key, DecisionDraft};
 use crate::features::chats::UNSAVED_PREFIX;
 use crate::logic::plan::plan_card::{
@@ -13,7 +10,6 @@ use crate::{AppState, BackendEffect, DeckCardKind};
 use roger_core::{CardsAction, HoldAction};
 use roger_protocol::*;
 
-/// The part of a plan card that `plan_step` shows.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum PlanStage<'a> {
     Document,
@@ -25,8 +21,6 @@ pub enum PlanStage<'a> {
 }
 
 impl AppState {
-    // --- Steps and options ---
-
     pub fn plan_stage<'a>(&self, decision: &'a OrchDecision) -> PlanStage<'a> {
         let questions = plan_questions(decision);
         match self.plan_step {
@@ -40,12 +34,10 @@ impl AppState {
         }
     }
 
-    /// The document, one step for each question, and the approval.
     pub fn plan_step_count(decision: &OrchDecision) -> usize {
         plan_questions(decision).len() + 2
     }
 
-    /// The question on screen, or the decision's own id when it asks nothing separately.
     pub fn current_question_id<'a>(&self, decision: &'a OrchDecision) -> &'a str {
         if is_plan_decision(decision) {
             return match self.plan_stage(decision) {
@@ -60,7 +52,6 @@ impl AppState {
             .map_or(&decision.id, |question| &question.id)
     }
 
-    /// Whether the card shows this option as the answer to a question.
     pub fn is_option_selected(
         &self,
         decision_id: &str,
@@ -104,8 +95,6 @@ impl AppState {
         }
     }
 
-    // --- Input fields ---
-
     fn current_card_inputs(&self) -> Option<(String, String)> {
         let card = self.selected_deck_card()?;
         let question = card
@@ -117,7 +106,6 @@ impl AppState {
         Some((card.id, question))
     }
 
-    /// Keeps what was typed under the card and question it was typed for.
     pub(crate) fn store_card_inputs(&mut self) {
         let typed = !self.card_note_text.is_empty()
             || !self.plan_note.is_empty()
@@ -167,7 +155,6 @@ impl AppState {
         }
     }
 
-    /// Fills the input fields for the card, question and thread now on screen.
     pub(crate) fn reconcile_card_inputs(&mut self) {
         self.keep_viewed_card();
         self.load_review_card();
@@ -205,7 +192,6 @@ impl AppState {
         }
     }
 
-    /// Changes a draft from outside its input fields, which then show the new text.
     pub(crate) fn draft_mut(&mut self, card_id: &str) -> &mut DecisionDraft {
         self.card_inputs_for = None;
         self.card_note_text.clear();
@@ -223,7 +209,6 @@ impl AppState {
         self.plan_note.clear();
     }
 
-    /// Enter in the note field of a card.
     pub(crate) fn submit_card_note(&mut self) -> Option<BackendEffect> {
         let note = self.card_note_text.trim().to_string();
         let card = self.selected_deck_card();
@@ -250,8 +235,6 @@ impl AppState {
             }
         }
     }
-
-    // --- Answering ---
 
     pub(crate) fn resolve_decision(
         &mut self,
@@ -357,8 +340,7 @@ impl AppState {
         effect
     }
 
-    /// Closes the cards of a thread that was given something else to do. A plan ends as "revise",
-    /// so one nobody approved is never built.
+    /// why: a superseded plan ends as "revise", so one nobody approved is never built.
     pub fn resolve_pending_decisions_for_new_turn(
         &mut self,
         task_id: &str,
@@ -390,7 +372,6 @@ impl AppState {
         !closed.is_empty()
     }
 
-    /// Moves what was written for a plan to the version that replaces it.
     pub(crate) fn carry_plan_draft(&mut self, next: &OrchDecision) {
         if !is_plan_decision(next) || self.decision_by_id(&next.id).is_some() {
             return;
@@ -431,10 +412,7 @@ impl AppState {
         }
     }
 
-    // --- Discussion ---
-
-    /// The decision card on screen and the question being discussed, if it has several.
-    pub(crate) fn discussed(&self) -> Option<(String, Option<String>)> {
+    pub fn discussed(&self) -> Option<(String, Option<String>)> {
         let decision_id = self.selected_deck_card()?.decision_id?;
         let decision = self.decision_by_id(&decision_id)?;
         let question = self.current_question_id(decision);
@@ -467,6 +445,7 @@ impl AppState {
     }
 
     pub(crate) fn show_decision_chat(&mut self, decision_id: &str) {
+        self.read_proposals(decision_id);
         let Some((shown, question_id)) = self.discussed() else {
             return;
         };

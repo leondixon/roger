@@ -392,7 +392,7 @@ pub struct CreateArtifactSideChatBody {
     pub anchor: Option<OrchSideChatQuote>,
 }
 
-/// `model_override: None` clears the override.
+/// why: `model_override: None` clears the override.
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 pub struct PatchSideChatModelBody {
     pub model_override: Option<String>,

@@ -1,9 +1,4 @@
-//! Font faces used when the primary face cannot draw a character by itself.
-//!
-//! ab_glyph stays the fast path for text the primary face covers one glyph per character.
-//! Everything else goes through harfrust (HarfBuzz shaping, needed for Arabic joining, Indic
-//! reordering, mark placement and emoji sequences) and swash (outline and colour bitmap
-//! rasterising). Faces are mapped on first use because the emoji font alone is close to 200 MB.
+//! why: ab_glyph is the fast path, harfrust and swash the rest; the ~200 MB emoji font maps lazily.
 
 use memmap2::Mmap;
 use roger_core::{FontKind, RasterizedGlyph};
@@ -170,7 +165,6 @@ fn is_joiner(ch: char) -> bool {
         | '\u{2066}'..='\u{2069}' | '\u{202a}'..='\u{202e}')
 }
 
-/// Characters drawn as emoji without a variation selector.
 fn is_emoji_by_default(ch: char) -> bool {
     match ch as u32 {
         0x231A..=0x231B | 0x23E9..=0x23EC | 0x23F0 | 0x23F3 | 0x25FD..=0x25FE | 0x2614..=0x2615
@@ -197,7 +191,6 @@ pub(crate) fn is_simple_script(ch: char) -> bool {
     )
 }
 
-/// True when `cluster` is one character the primary face can draw without shaping.
 pub(crate) fn is_simple(cluster: &str, primary_has: impl Fn(char) -> bool) -> bool {
     let mut chars = cluster.chars();
     let (Some(ch), None) = (chars.next(), chars.next()) else {
@@ -208,7 +201,6 @@ pub(crate) fn is_simple(cluster: &str, primary_has: impl Fn(char) -> bool) -> bo
         || (is_simple_script(ch) && !is_joiner(ch) && !is_emoji_by_default(ch) && primary_has(ch))
 }
 
-/// Picks the first face in the chain that covers the whole cluster.
 pub(crate) fn pick(cluster: &str, font: FontKind, italic: bool) -> u16 {
     let covers = |id: u16| {
         face(id).is_some_and(|f| cluster.chars().all(|c| is_joiner(c) || f.has(c)))

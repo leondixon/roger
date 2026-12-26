@@ -101,13 +101,10 @@ impl ThreadDockSection {
     }
 }
 
-/// Completed (and failed/cancelled) threads age out of the compact dock after 5 minutes.
 pub const COMPLETED_THREAD_TTL_MS: i64 = 5 * 60 * 1000;
-/// Compact total row budget for the bottom-right dock; completed threads yield first.
 pub const DEFAULT_HUD_MAX_ROWS: usize = 7;
-/// Ticker cadence so aged-out completed threads fade without a reload.
+/// why: so aged-out completed threads fade without a reload.
 pub const HUD_TICK_INTERVAL_MS: i64 = 15_000;
-/// How far back the dock's Failed / Cancelled view reaches.
 pub const FAILED_THREADS_WINDOW_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -138,10 +135,8 @@ impl<'a> ThreadsHudGroups<'a> {
 #[derive(Debug, Clone, Copy)]
 pub struct ThreadsHudOptions<'a> {
     pub now_ms: i64,
-    /// Key of the card waiting in the deck, by task id.
     pub card_keys: Option<&'a HashMap<String, String>>,
     pub completed_ttl_ms: i64,
-    /// Maximum total rows before completed/terminal threads yield.
     pub max_visible_rows: usize,
 }
 
@@ -158,20 +153,15 @@ impl ThreadsHudOptions<'_> {
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ThreadsHudSelection<'a> {
-    /// Filtered groups shown in the compact bottom-right dock.
     pub visible: ThreadsHudGroups<'a>,
-    /// Full groups shown when the user expands History.
     pub all: ThreadsHudGroups<'a>,
     pub visible_count: usize,
     pub active_count: usize,
-    /// Terminal threads hidden by age or by the row budget.
     pub hidden_history: Vec<&'a OrchTask>,
     pub total_history_count: usize,
-    /// Milliseconds until the earliest visible terminal thread ages out.
     pub next_expiry_ms: Option<i64>,
 }
 
-/// When the thread was last updated, or created when that is missing or invalid.
 pub fn thread_timestamp_ms(task: &OrchTask) -> Option<i64> {
     parse_ms(&task.updated_at).or_else(|| parse_ms(&task.created_at))
 }
@@ -182,7 +172,7 @@ fn is_merging_after_resolve(task: &OrchTask) -> bool {
         .is_some_and(|resolution| resolution.mode == AfterResolve::Merge)
 }
 
-/// A merge that will happen without the user can still be called off until it starts.
+/// why: a merge that will happen without the user can still be called off until it starts.
 pub fn can_cancel_merge(task: &OrchTask) -> bool {
     !task.merge_in_progress && (task.merge_queued || is_merging_after_resolve(task))
 }
@@ -228,7 +218,6 @@ pub fn is_compute_paused_task(task: &OrchTask) -> bool {
     task.status == OrchTaskStatus::Queued && is_set(&task.compute_paused_at)
 }
 
-/// `card_key` is the key of the card this thread has in the deck, if any.
 pub fn classify_thread_group(task: &OrchTask, card_key: Option<&str>) -> ThreadHudGroup {
     // why: a stale decision or early review card must not pull a live thread out of Working.
     let has_card = card_key.is_some_and(|key| {
@@ -291,7 +280,6 @@ fn thread_step(task: &OrchTask, steps: &HashMap<&str, ThreadStep>) -> ThreadStep
     }
 }
 
-/// Every dock section in display order, including the empty ones.
 pub fn split_dock_sections<'a>(
     groups: &ThreadsHudGroups<'a>,
     steps: &HashMap<&str, ThreadStep>,
@@ -315,7 +303,6 @@ pub fn split_dock_sections<'a>(
     })
 }
 
-/// Saved sections in display order. Unknown entries and unreadable text are left out.
 pub fn parse_collapsed_thread_sections(raw: Option<&str>) -> Vec<ThreadDockSection> {
     let saved: Vec<serde_json::Value> = raw
         .and_then(|raw| serde_json::from_str(raw).ok())
@@ -330,10 +317,6 @@ pub fn parse_collapsed_thread_sections(raw: Option<&str>) -> Vec<ThreadDockSecti
         .collect()
 }
 
-/// Select which threads the compact HUD shows and which are only in History.
-///
-/// Active threads always stay visible. Completed and ended ones only appear while fresh and
-/// while the row budget has room, newest first.
 pub fn select_threads_hud_state<'a>(
     tasks: impl IntoIterator<Item = &'a OrchTask>,
     options: &ThreadsHudOptions,
@@ -407,8 +390,7 @@ pub fn select_threads_hud_state<'a>(
     }
 }
 
-/// Threads for the Failed / Cancelled view, in the order given.
-/// A thread updated after its dismissal (resumed, then failed again) is listed again.
+/// why: a thread resumed and failed again after its dismissal has to be listed again.
 pub fn select_recent_ended_threads<'a>(
     ended: &[&'a OrchTask],
     now_ms: i64,
@@ -463,7 +445,6 @@ fn is_real_size(size: f32) -> bool {
     size.is_finite() && size > 0.0
 }
 
-/// Horizontal stage space a side dock needs, or the plain stage padding when there is none.
 fn dock_clearance(dock_width: f32) -> f32 {
     if !is_real_size(dock_width) {
         return ORCH_STAGE_MIN_PADDING_X;
@@ -478,9 +459,6 @@ pub struct CardDeckStagePadding {
     pub right: f32,
 }
 
-/// Stage padding that keeps deck cards clear of the open docks. A dock that is closed or drawn
-/// over the stage has width 0. Cards stay centred while `card_max_width` fits between equal
-/// paddings, and shift only as far as needed below that.
 pub fn compute_card_deck_stage_padding(
     canvas_width: f32,
     right_dock_width: f32,
@@ -504,7 +482,7 @@ pub fn compute_card_deck_stage_padding(
     }
 }
 
-/// True when a side pane fits beside the launcher: the same room that keeps Threads un-lifted.
+/// why: the same room that keeps Threads un-lifted.
 pub fn has_side_pane_room(canvas_width: f32) -> bool {
     is_real_size(canvas_width)
         && !compute_threads_dock_layout(canvas_width).lift_dock_above_launcher
@@ -512,7 +490,7 @@ pub fn has_side_pane_room(canvas_width: f32) -> bool {
 
 pub const SLACK_PANEL_WIDTH: f32 = 320.0;
 pub const SLACK_PANEL_GAP: f32 = 12.0;
-/// Clears the top bar.
+/// why: clears the top bar.
 pub const SLACK_PANEL_TOP: f32 = 52.0;
 pub const SLACK_PANEL_MIN_HEIGHT: f32 = 280.0;
 pub const SLACK_PILL_HEIGHT: f32 = 28.0;
@@ -523,14 +501,10 @@ pub const SLACK_PANEL_MIN_CANVAS_WIDTH: f32 = THREADS_DOCK_LAUNCHER_MAX_WIDTH
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SlackPanelLayout {
-    /// True when the panel sits beside the card; otherwise it opens as an overlay.
     pub inline: bool,
-    /// Distance from the canvas bottom to the panel bottom.
     pub bottom: f32,
 }
 
-/// Place the Slack panel above the Threads dock. `dock_reach` and `launcher_reach` are the
-/// distances from the canvas bottom to the top of the dock (or its pill) and of the launcher.
 pub fn compute_slack_panel_layout(
     canvas_width: f32,
     canvas_height: f32,
@@ -590,18 +564,14 @@ pub fn compute_threads_dock_max_height(
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DockViewportLayout {
-    /// True when the viewport is too narrow to keep the dock expanded by default.
     pub narrow: bool,
-    /// True when the compact dock must sit above the centered launcher pill to avoid collision.
     pub lift_dock_above_launcher: bool,
     pub lift_expanded_dock_above_launcher: bool,
-    /// True when even the collapsed status pill must sit above the launcher pill.
     pub lift_pill_above_launcher: bool,
     pub dock_width: f32,
     pub expanded_dock_width: f32,
 }
 
-/// Placement and width of the bottom-right dock, so it never overlaps the centered launcher pill.
 pub fn compute_threads_dock_layout(canvas_width: f32) -> DockViewportLayout {
     if !is_real_size(canvas_width) {
         return DockViewportLayout {
@@ -633,7 +603,6 @@ pub fn compute_threads_dock_layout(canvas_width: f32) -> DockViewportLayout {
     }
 }
 
-/// Toasts sit above the launcher pill unless an inspector or a shell modal covers it.
 pub fn should_anchor_orchestrator_toast(
     inspector_modal_open: bool,
     shell_modal_open: bool,

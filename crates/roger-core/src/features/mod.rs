@@ -8,6 +8,7 @@ mod diff;
 mod dock;
 mod documents;
 mod files;
+mod impact;
 mod guide;
 mod inspector;
 mod linear;
@@ -25,13 +26,16 @@ pub use artifacts::{
     ArtifactsAction, CommentFilter, DesignViewport, DocMode, DocumentAction, SandboxStep,
 };
 pub use canvas::CanvasAction;
-pub use cards::{ApprovalField, CardsAction, PermissionTier, HoldAction, McpCardAction, McpEditing, ResultsAction};
-pub use chats::ChatsAction;
+pub use cards::{
+    ApprovalField, CardsAction, HoldAction, McpCardAction, McpEditing, PermissionTier, ResultsAction,
+};
+pub use chats::{ChatsAction, OutcomeApply};
 pub use composer::ComposerAction;
 pub use diff::DiffAction;
 pub use dock::DockAction;
 pub use documents::DocumentsAction;
 pub use files::{FileBackdrop, FileCopy, FilesAction};
+pub use impact::ImpactAction;
 pub use guide::GuideAction;
 pub use inspector::InspectorAction;
 pub use linear::{LinearAction, LinearFacet, WaveSection};
@@ -40,14 +44,14 @@ pub use review::{MergeChoice, ReviewAction};
 pub use run_to_test::RunToTestAction;
 pub use settings::{FallbackProfile, RecordTarget, SettingsAction, TierPick};
 pub use setup::SetupAction;
-pub use shell::{ProjectFormAction, ShellAction};
+pub use shell::{
+    PaletteCommand, ProjectFormAction, SearchFilter, SearchTarget, ShellAction, ShellCommand,
+};
 pub use slack::{SlackAction, SlackAddTarget};
 pub use terminal::TerminalAction;
 
 use serde::{Deserialize, Serialize};
 
-/// Actions grouped by the part of the app that owns them. Each group has its own state and reducer
-/// under `roger-state/src/features`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum FeatureAction {
     Shell(ShellAction),
@@ -71,6 +75,7 @@ pub enum FeatureAction {
     Terminal(TerminalAction),
     Scripts(ScriptsAction),
     Files(FilesAction),
+    Impact(ImpactAction),
 }
 
 macro_rules! feature_actions {
@@ -105,4 +110,5 @@ feature_actions! {
     Terminal(TerminalAction),
     Scripts(ScriptsAction),
     Files(FilesAction),
+    Impact(ImpactAction),
 }

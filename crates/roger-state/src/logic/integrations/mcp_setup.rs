@@ -44,16 +44,13 @@ pub struct AccessSelection {
     pub agents: Vec<String>,
 }
 
-/// What the person has entered on the card so far.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct McpSetupForm {
-    /// Set while the address or command input is showing.
     pub custom_text: Option<String>,
     pub method: Option<SignInMethod>,
     pub values: BTreeMap<String, String>,
     pub access: Option<AccessSelection>,
     pub agent_ids: Vec<String>,
-    /// Chosen after a failed test; moves on to Access without one.
     pub add_anyway: bool,
 }
 
@@ -251,7 +248,7 @@ pub fn access_ready(access: &AccessSelection, agent_ids: &[String]) -> bool {
         && (agent_ids.is_empty() || !access.agents.is_empty())
 }
 
-/// An empty list means every repo or agent, including ones added later.
+/// why: an empty list means every repo or agent, including ones added later.
 pub fn access_payload(access: &AccessSelection, agent_ids: &[String]) -> McpAccessBody {
     McpAccessBody {
         agents: if agent_ids.iter().all(|id| access.agents.contains(id)) {
@@ -403,7 +400,7 @@ fn host_len(text: &str) -> usize {
         .unwrap_or(text.len())
 }
 
-/// Splits a URL around its host, so the card can show who it really goes to.
+/// why: the card has to show the host a URL really goes to.
 pub fn split_target(url: &str) -> TargetParts<'_> {
     let whole = TargetParts {
         before: url,
@@ -443,7 +440,6 @@ pub struct CommandPiece<'a> {
     pub strong: bool,
 }
 
-/// The command line in pieces that join back to it, marking the program and the package.
 pub fn split_command(target: &str) -> Vec<CommandPiece<'_>> {
     let mut pieces = Vec::new();
     let mut rest = target;
@@ -586,7 +582,7 @@ pub fn connect_error_text(kind: McpConnectErrorKind) -> ConnectErrorText {
     ConnectErrorText { title, fix }
 }
 
-/// Sign-in pages must be https; plain http is only for a server on this Mac.
+/// why: sign-in pages must be https; plain http is only for a server on this Mac.
 pub fn is_safe_auth_url(url: &str) -> bool {
     Url::parse(url).is_ok_and(|parsed| match parsed.scheme() {
         "https" => true,

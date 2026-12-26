@@ -1,22 +1,10 @@
-//! Turns input events into [`UiAction`]s and keeps everything that outlives a frame.
-//!
-//! [`Interaction`] is the only persistent interaction state. Views read it (`ctx.ui`) and never
-//! change it; they return elements and `UiAction::Ui(UiCommand)`s. The host, which is either the
-//! window or the test harness, runs this loop:
-//!
-//! ```ignore
-//! let response = ui.handle(event, &mut Host { frame: &frame, measurer, clipboard, now });
-//! for action in response.actions { state.apply_action(action); }
-//! // Before painting:
-//! ui.advance(now_secs);
-//! let frame = ui.settle(tokens, |ui| render(&state, ui));
-//! ```
+//! why: the only interaction state kept between frames; views read it and never change it.
 
 use crate::dnd::{DragState, Dragging, DRAG_THRESHOLD};
 use crate::editor::{command_for_key, EditCommand, EditorState, Editors, Geometry};
 use crate::focus;
 use crate::motion::Motions;
-use crate::popover::{Popovers, TOOLTIP_DELAY};
+use crate::popover::{Popovers, PREVIEW_DELAY, TOOLTIP_DELAY};
 use crate::scroll::Scrolls;
 use crate::selection::{on_link, press_target, PageSelection, Selected};
 use roger_core::{
@@ -24,21 +12,21 @@ use roger_core::{
     HitRegion, ImeEvent, InputEvent, KeyCode, LayerKind, Modifiers, NativeAction, NodeId, PageExit, PaintCommand, Point,
     PointerButton, ResolvedTokens, Role, TextMeasurer, UiAction, UiCommand,
 };
+use roger_text::select::SelectionMap;
 use serde::{Deserialize, Serialize};
 use std::ops::Range;
 
 const DOUBLE_CLICK_SECS: f64 = 0.5;
 const DOUBLE_CLICK_DISTANCE: f32 = 5.0;
 const BLINK_SECS: f64 = 0.53;
-/// A pause this long starts a new wheel gesture, which may pick another container.
+/// why: a pause this long starts a new wheel gesture, which may pick another container.
 const WHEEL_LATCH_SECS: f64 = 0.15;
-/// Layout can reveal something that needs another layout; it settles in two or three.
+/// why: layout can reveal something that needs another layout; it settles in two or three passes.
 const MAX_PASSES: usize = 5;
 
 pub trait Clipboard {
     fn read_text(&mut self) -> Option<String>;
-    /// Paths of copied files, or of a copied picture stored as a file. Asked for only when the
-    /// focused element accepts files, and then preferred over text.
+    /// why: only asked for when the focused element takes files, and then preferred over text.
     fn read_files(&mut self) -> Vec<String>;
     fn write_text(&mut self, text: &str);
 }
@@ -76,13 +64,11 @@ pub struct Host<'a> {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Response {
     pub actions: Vec<UiAction>,
-    /// The event was used and the frame needs redrawing. When false the application may use it.
     pub handled: bool,
     pub hover_changed: bool,
     pub repaint: bool,
 }
 
-/// What an Edit menu can do with the focused text field.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct EditState {
     pub can_undo: bool,
@@ -139,14 +125,13 @@ pub struct Interaction {
     last_click: Option<Click>,
     wheel: Option<(f64, String)>,
     hovered_at: f64,
-    /// A press on an element means its tooltip is no longer needed.
     tooltip_done: bool,
     fresh_popover: Option<String>,
-    /// Focus-taking layers on screen, with what had focus before each opened.
     returns: Vec<(String, Option<String>)>,
     // why: a focus request made after closing one has to replace where it would return focus.
     closed: Vec<String>,
     reveal: Option<String>,
+    reveal_text: Option<(String, Vec<String>)>,
     queued: Vec<UiAction>,
     wants_frame: bool,
     selection: PageSelection,
@@ -154,7 +139,6 @@ pub struct Interaction {
 }
 
 impl Interaction {
-    /// State with only focus and hover set and nothing in motion, for rendering without a host.
     pub fn with_focus(focused: Option<&str>, hovered: Option<&str>) -> Self {
         Self {
             motion: Motions::still(),
@@ -175,7 +159,7 @@ impl Interaction {
         self.focus.hovered_test_id.as_deref() == Some(id)
     }
 
-    /// Whether the frame draws a focus ring, so a view must not mark focus itself.
+    /// why: a view must not mark focus itself while the frame draws the ring.
     pub fn shows_ring(&self) -> bool {
         self.keyboard && !self.text_focused && self.window_active()
     }
@@ -198,7 +182,6 @@ impl Interaction {
             .editor(self.focus.focused_test_id.as_deref()?)
     }
 
-    /// Where the input method should show its window, while a text field has focus.
     pub fn ime_area(&self, frame: &FrameOutput) -> Option<roger_core::Rect> {
         self.focused_editor(frame).map(|e| e.caret)
     }
@@ -236,7 +219,6 @@ impl Interaction {
         })
     }
 
-    /// Moves time forward: animations, gliding scrolls, tooltips.
     pub fn advance(&mut self, now: f64) -> bool {
         let dt = (now - self.advanced_at).clamp(0.0, 0.05) as f32;
         let moving = self.is_animating();
@@ -260,17 +242,24 @@ impl Interaction {
             || !self.selection.autoscroll().is_empty()
     }
 
-    /// When the caret next changes, which needs [`Self::blink`] and a repaint.
     pub fn next_blink(&self, frame: &FrameOutput) -> Option<f64> {
         let origin = self.blink_origin(frame)?;
         let phase = ((self.now - origin) / BLINK_SECS).floor() + 1.0;
         Some(origin + phase * BLINK_SECS)
     }
 
-    /// When a tooltip is due, which needs a layout.
     pub fn next_tooltip(&self, frame: &FrameOutput) -> Option<f64> {
-        self.pending_tooltip(frame)
-            .map(|_| self.hovered_at + TOOLTIP_DELAY)
+        let preview = self.hovered_at + PREVIEW_DELAY;
+        let hovering = self.focus.hovered_test_id.is_some() && self.now < preview;
+        let tooltip = self
+            .pending_tooltip(frame)
+            .map(|_| self.hovered_at + TOOLTIP_DELAY);
+        hovering.then_some(preview).or(tooltip)
+    }
+
+    pub fn previews(&self, test_id: &str) -> bool {
+        self.focus.hovered_test_id.as_deref() == Some(test_id)
+            && self.now >= self.hovered_at + PREVIEW_DELAY
     }
 
     fn blink_origin(&self, frame: &FrameOutput) -> Option<f64> {
@@ -279,7 +268,6 @@ impl Interaction {
         self.editors.get(&region.id).map(|s| s.active_at)
     }
 
-    /// Shows or hides the caret in an already laid out frame. True when it changed.
     pub fn blink(&self, frame: &mut FrameOutput, tokens: &ResolvedTokens) -> bool {
         let Some(origin) = self.blink_origin(frame) else {
             return false;
@@ -304,7 +292,6 @@ impl Interaction {
         Some((region.id.clone(), region.gestures.tooltip.clone()?))
     }
 
-    /// Lays out until the frame and this state agree, then adds the focus ring and caret.
     pub fn settle<E>(
         &mut self,
         tokens: &ResolvedTokens,
@@ -348,7 +335,9 @@ impl Interaction {
         for _ in 1..MAX_PASSES {
             let moved = measurer
                 .is_some_and(|m| self.selection.refresh(self.pointer, &frame, m));
-            if !(self.sync(&frame) | moved) {
+            let synced = self.sync(&frame);
+            let found = measurer.is_some_and(|m| self.reveal_passage(&frame, m));
+            if !(synced | moved | found) {
                 break;
             }
             frame = render(self)?;
@@ -362,7 +351,7 @@ impl Interaction {
             {
                 node.focused = true;
             }
-            // A menu highlights the focused item itself.
+            // why: a menu highlights the focused item itself.
             let in_menu = frame
                 .interaction
                 .stop(&id)
@@ -375,7 +364,6 @@ impl Interaction {
         Ok(frame)
     }
 
-    /// Actions caused by layout rather than by an event, such as focus returning to a field.
     pub fn take_actions(&mut self) -> Vec<UiAction> {
         std::mem::take(&mut self.queued)
     }
@@ -513,7 +501,7 @@ impl Interaction {
             .extend(stop.filter(runs_on_focus).and_then(|s| s.action.clone()));
     }
 
-    /// Forgets a press the window system took over, for example to move the window.
+    /// why: the window system can take a press over, for example to move the window.
     pub fn cancel_pointer(&mut self) {
         self.cancel_drag();
         self.capture = None;
@@ -546,7 +534,7 @@ impl Interaction {
         };
         let mut b = node.bounds;
         let mut moved = false;
-        // Inner containers are pushed before the ones around them.
+        // why: inner containers are pushed before the ones around them.
         for region in frame
             .interaction
             .scrolls
@@ -566,6 +554,49 @@ impl Interaction {
             b.x -= to.x - from.x;
             b.y -= to.y - from.y;
             moved |= to != from;
+        }
+        moved
+    }
+
+    fn reveal_passage(&mut self, frame: &FrameOutput, measurer: &dyn TextMeasurer) -> bool {
+        let Some((id, texts)) = self.reveal_text.take() else {
+            return false;
+        };
+        let regions = &frame.interaction.text_regions;
+        let Some(passage) = regions.iter().find(|r| r.id == id) else {
+            return false;
+        };
+        let (from, to) = passage.commands;
+        let map = SelectionMap::collect(&frame.paint_list, measurer, |i, _| {
+            (from..to).contains(&i)
+        });
+        let tidy = |text: &str| {
+            let words: Vec<&str> = text.split_whitespace().collect();
+            words.join(" ").to_lowercase()
+        };
+        let Some(at) = texts
+            .iter()
+            .map(|text| tidy(text.trim().lines().next().unwrap_or_default()))
+            .filter(|needle| !needle.is_empty())
+            .find_map(|needle| map.blocks().find(|b| tidy(b.text).contains(&needle)))
+            .map(|block| block.origin)
+        else {
+            return false;
+        };
+        let mut y = at.y;
+        let mut moved = false;
+        let node = NodeId(passage.span.first);
+        for region in frame.interaction.scrolls.iter().filter(|s| s.span.contains(node)) {
+            let state = self.scroll.entry(&region.id);
+            let from = state.offset();
+            let middle = y - region.bounds.y + region.offset.y;
+            let half = region.bounds.height / 2.0 - 1.0;
+            state.reveal_rect(
+                Point::new(from.x, middle - half),
+                Point::new(from.x, middle + half),
+            );
+            y -= state.offset().y - from.y;
+            moved |= state.offset() != from;
         }
         moved
     }
@@ -650,8 +681,6 @@ impl Interaction {
         }
     }
 
-    /// Runs a command from a menu on the focused text field. Pasting without one goes where
-    /// typing would.
     pub fn edit(&mut self, command: EditCommand, host: &mut Host<'_>) -> Response {
         self.now = host.now;
         let handled = if self.is_composing() {
@@ -681,7 +710,6 @@ impl Interaction {
         }
     }
 
-    /// Carries out a command that came from application code instead of a click.
     pub fn command(&mut self, command: UiCommand, frame: &FrameOutput) {
         match command {
             UiCommand::OpenPopover { id, anchor } => self.open_popover(id, anchor, frame),
@@ -704,6 +732,9 @@ impl Interaction {
                 self.reveal = Some(id);
             }
             UiCommand::ScrollIntoView { id } => self.reveal = Some(id),
+            UiCommand::ScrollToText { region, texts } => {
+                self.reveal_text = Some((region, texts));
+            }
             UiCommand::ScrollToEnd { id } => self.scroll.entry(&id).pin(),
             UiCommand::ScrollToRow { id, row } => self.scroll.entry(&id).reveal_row(row),
             UiCommand::InsertText { id, text, range } => {
@@ -729,7 +760,6 @@ impl Interaction {
             }
         };
         let f = &frame.interaction;
-        // Only the popovers this one was opened from stay open.
         self.popovers.open.retain(|(open, _)| {
             from.is_some_and(|node| {
                 f.layers
@@ -895,8 +925,7 @@ impl Interaction {
         ))
     }
 
-    /// Closes popovers the press landed outside of. A press on the button that opened one is
-    /// left alone, because that button toggles it.
+    /// why: a popover's own button is left alone, because that button toggles it.
     fn dismiss_outside(&mut self, hit: Option<&HitRegion>, frame: &FrameOutput) -> bool {
         let f = &frame.interaction;
         let mut closed = false;
@@ -1052,7 +1081,7 @@ impl Interaction {
         wanted || dismissed
     }
 
-    /// Prepares a text field for its context menu, which acts on the selection under the pointer.
+    /// why: a context menu acts on the selection, so that has to be what is under the pointer.
     fn aim_at_text(&mut self, id: &str, p: Point, host: &Host<'_>) {
         if host.frame.interaction.editor(id).is_none() {
             return;
@@ -1114,7 +1143,6 @@ impl Interaction {
         }
     }
 
-    /// Runs an element's action; choosing an item closes its menu.
     fn activate(&mut self, action: UiAction, id: Option<&str>, frame: &FrameOutput) {
         let node = id.and_then(|id| frame.ui_tree.find_by_test_id(id));
         if let Some(item) = node.filter(|n| n.role == Role::MenuItem) {
@@ -1277,7 +1305,6 @@ impl Interaction {
         }
     }
 
-    /// The web page whose element has focus, by its surface id.
     pub fn focused_page<'f>(&self, frame: &'f FrameOutput) -> Option<&'f str> {
         page_of(frame.interaction.stop(self.focus.focused_test_id.as_deref()?)?)
     }
@@ -1509,7 +1536,6 @@ impl Interaction {
         true
     }
 
-    /// The element that takes files for the focused one, or for the field typing would go to.
     fn focused_file_target(&self, frame: &FrameOutput) -> Option<String> {
         let f = &frame.interaction;
         let node = match self.focus.focused_test_id.as_deref() {
@@ -1531,7 +1557,6 @@ impl Interaction {
             .find(|e| e.catch_all && trap.is_none_or(|t| focus::within(f, t, e.node)))
     }
 
-    /// The field typing should go to, moving focus to the catch-all field when none has it.
     fn typing_target(&mut self, frame: &FrameOutput) -> Option<String> {
         if let Some(region) = self.focused_editor(frame) {
             return Some(region.id.clone());
@@ -1597,7 +1622,6 @@ impl Interaction {
         true
     }
 
-    /// Assistive technology asked to press an element.
     pub fn press(&mut self, id: &str, frame: &FrameOutput) {
         let Some(stop) = frame.interaction.stop(id) else {
             if let Some(action) = frame.action_for_test_id(id).cloned() {
@@ -1613,7 +1637,6 @@ impl Interaction {
         }
     }
 
-    /// Assistive technology moved the selection of a text field.
     pub fn select_text(&mut self, id: &str, anchor: usize, head: usize, frame: &FrameOutput) {
         self.set_focus(frame, id);
         self.editors.entry(id).select(anchor, head);
@@ -1649,7 +1672,8 @@ fn file_target(frame: &FrameOutput, p: Point) -> Option<String> {
 }
 
 fn grab_thumb(frame: &FrameOutput, hit: &HitRegion, p: Point) -> Option<Capture> {
-    const REACH: f32 = 3.0;
+    // why: the reach eases a grab on blank space. Over a control it would take the control's click.
+    let reach: f32 = if hit.action.is_some() { 0.0 } else { 3.0 };
     frame
         .interaction
         .scrolls
@@ -1658,7 +1682,7 @@ fn grab_thumb(frame: &FrameOutput, hit: &HitRegion, p: Point) -> Option<Capture>
         .filter(|s| s.span.contains(hit.node_id))
         .find_map(|s| {
             let on = |t: roger_core::Rect| {
-                p.x >= t.x - REACH && p.x <= t.right() + REACH && p.y >= t.y && p.y <= t.bottom()
+                p.x >= t.x - reach && p.x <= t.right() + reach && p.y >= t.y && p.y <= t.bottom()
             };
             if let Some(t) = s.thumb_v.filter(|&t| on(t)) {
                 return Some(Capture::Thumb {
@@ -1675,7 +1699,6 @@ fn grab_thumb(frame: &FrameOutput, hit: &HitRegion, p: Point) -> Option<Capture>
         })
 }
 
-/// Items of the list driven by the focused field, if one is showing.
 fn completion_list(frame: &FrameOutput) -> Vec<&str> {
     let f = &frame.interaction;
     let layer = f
@@ -1703,7 +1726,6 @@ fn last_descendant(frame: &FrameOutput, id: NodeId) -> u64 {
     last.0
 }
 
-/// The cursor for the current pointer position.
 pub fn cursor_at(frame: &FrameOutput, p: Point) -> CursorKind {
     frame.hit_test(p).map(|h| h.cursor).unwrap_or_default()
 }

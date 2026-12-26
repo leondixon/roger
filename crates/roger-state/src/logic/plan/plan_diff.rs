@@ -92,8 +92,6 @@ impl PlanDiff {
     }
 }
 
-/// Pairs a plan with the version the user last reviewed: the newest earlier one on a resolved plan
-/// decision, else the one just before it.
 pub fn find_plan_revision<'a>(
     task_artifacts: &'a [OrchArtifact],
     current: &'a OrchArtifact,
@@ -136,7 +134,6 @@ pub fn find_plan_revision<'a>(
     }
 }
 
-/// Splits a section body into paragraphs, single list items and code fences.
 pub fn split_markdown_blocks(body: &str) -> Vec<String> {
     fn flush(buffer: &mut Vec<&str>, blocks: &mut Vec<String>) {
         let text = buffer.join("\n");
@@ -218,7 +215,6 @@ fn strip_bold(line: &str) -> String {
     out
 }
 
-/// Length of bold text up to its closing `**`. It starts and ends with a non-space character.
 fn bold_len(inner: &str) -> Option<usize> {
     let first = inner.chars().next().filter(|c| !is_space(*c))?.len_utf8();
     let mut chars = inner.char_indices().skip(1);
@@ -255,7 +251,7 @@ fn normalize_line(line: &str) -> String {
     }
 }
 
-/// Reduces a block to its content, so re-wrapping or restyling Markdown is not a change.
+/// why: re-wrapping or restyling Markdown must not count as a change.
 fn normalize_for_compare(text: &str) -> String {
     if is_fence_line(trim_start(text)) {
         return collapse_and_trim(text);
@@ -281,7 +277,6 @@ fn dice_similarity(a: &HashSet<String>, b: &HashSet<String>) -> f64 {
     (2 * a.intersection(b).count()) as f64 / (a.len() + b.len()) as f64
 }
 
-/// Splits text into words, whitespace runs and whole inline code spans.
 fn tokenize_words(text: &str) -> Vec<&str> {
     let mut tokens = Vec::new();
     let mut rest = text;
@@ -304,7 +299,6 @@ fn tokenize_words(text: &str) -> Vec<&str> {
 // why: the word diff is quadratic, so very large blocks are shown as replaced instead.
 const MAX_WORD_DIFF_CELLS: usize = 160_000;
 
-/// Word-level diff with neighbouring words of the same kind joined.
 pub fn diff_words(old_text: &str, new_text: &str) -> Vec<WordSegment> {
     let (old, new) = (tokenize_words(old_text), tokenize_words(new_text));
     if old.len() * new.len() > MAX_WORD_DIFF_CELLS {
@@ -339,7 +333,6 @@ pub fn diff_words(old_text: &str, new_text: &str) -> Vec<WordSegment> {
 const MIN_BLOCK_SIMILARITY: f64 = 0.32;
 const MIN_RENAME_SIMILARITY: f64 = 0.58;
 
-/// The most similar unused candidate, if any is similar at all.
 fn most_similar<'a>(
     words: &HashSet<String>,
     candidates: impl Iterator<Item = (usize, &'a HashSet<String>)>,
@@ -356,7 +349,6 @@ fn most_similar<'a>(
     best
 }
 
-/// Pairs removed blocks with the added ones that replaced them.
 fn push_replaced_blocks(out: &mut Vec<PlanDiffBlock>, removed: &[&String], added: &[&String]) {
     let added_words: Vec<_> = added.iter().map(|text| word_set(text)).collect();
     let mut used = vec![false; added.len()];
@@ -446,9 +438,7 @@ fn diff_section(
     }
 }
 
-/// Section, block and word diff between two versions of a plan. Without a previous version every
-/// section is unchanged. This is quadratic in the number of blocks: keep the result, and do not
-/// call it per frame.
+/// why: quadratic in the number of blocks, so keep the result rather than calling this per frame.
 pub fn diff_plan_documents(
     previous_markdown: Option<&str>,
     current_markdown: &str,
@@ -571,7 +561,7 @@ fn change_passage(block: &PlanDiffBlock) -> Option<OrchPlanChangePassage> {
     })
 }
 
-/// The changes of a diff as the backend summarises them. Unchanged text is left out.
+/// why: has to match how the backend summarises plan changes.
 pub fn build_plan_change_payload(diff: &PlanDiff) -> Vec<OrchPlanChangeSection> {
     let changed = diff.sections.iter().filter_map(|section| {
         let status = match section.status {

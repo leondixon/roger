@@ -1,7 +1,13 @@
+mod quoting;
+mod standalone;
+
+pub use standalone::ARCHIVED_CHATS_POPOVER;
+
 use crate::client::ApiError;
 use crate::events::upsert_by_id;
+use crate::fields::chat_field;
 use crate::{AppState, BackendEffect};
-use roger_core::{ChatsAction, ComposerAction};
+use roger_core::{ChatsAction, ComposerAction, UiCommand};
 use roger_protocol::{
     ActiveStreamSnapshot, ArtifactCommand, BrowserScreenshot, ChatCommand, ChatMessage,
     ContextWindowUsage, OrchArtifactSideChat, OrchPlanSideChat,
@@ -13,16 +19,18 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
 
+mod discussion;
+use crate::logic::plan::decision_chat::DecisionChatReply;
+pub use discussion::{discussion_target, Discussion, DiscussionScope, OUTCOME_FIELD};
+
 const MAX_SCREENSHOTS: usize = 50;
 
-/// Marks a message shown before the backend has saved it.
+/// why: marks a message shown before the backend has saved it.
 pub(crate) const UNSAVED_PREFIX: &str = "u_";
 
-/// A reply being written.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LiveReply {
-    /// The user's message, until the backend has saved it.
     pub prompt: Option<String>,
     pub text: String,
     pub thoughts: Vec<String>,
@@ -31,7 +39,7 @@ pub struct LiveReply {
     pub usage: Option<ContextWindowUsage>,
     pub started_at_ms: i64,
     error: Option<String>,
-    /// Whether this app started it, so the socket's copy of the same reply is ignored.
+    /// why: the socket's copy of a reply this app started is ignored.
     local: bool,
     stopped: bool,
 }
@@ -39,22 +47,20 @@ pub struct LiveReply {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ChatsState {
-    /// The conversation with Roger.
     pub messages: Vec<ChatMessage>,
     pub(crate) live: HashMap<String, LiveReply>,
     // why: the reply that failed is gone, but its conversation still has to say why.
     errors: HashMap<String, String>,
-    /// Unsent text, by `StreamTarget::key`.
+    pub discussion: Discussion,
+    pub proposals: HashMap<String, DecisionChatReply>,
     pub drafts: HashMap<String, String>,
     pub plan_side_chats: Vec<OrchPlanSideChat>,
     pub artifact_side_chats: Vec<OrchArtifactSideChat>,
     pub active_plan_side_chat: HashMap<String, String>,
     pub active_artifact_side_chat: HashMap<String, String>,
     pub standalone_open: bool,
-    /// The reply card being turned into a chat.
     pub(crate) opening_reply: Option<String>,
     pub skills: Vec<SkillInfo>,
-    /// Newest last.
     pub screenshots: Vec<BrowserScreenshot>,
 }
 
@@ -105,7 +111,51 @@ impl AppState {
             ChatsAction::CreateStandalone(body) => {
                 return self.request(ChatCommand::CreateStandalone { body });
             }
-            ChatsAction::SetStandaloneOpen(open) => chats.standalone_open = open,
+            ChatsAction::SendDiscussion {
+                decision_id,
+                question_id,
+            } => return self.send_discussion(decision_id, question_id),
+            ChatsAction::UseStarter { target, text } => {
+                chats.drafts.insert(target.key(), text);
+                let id = chat_field(&target);
+                return Some(BackendEffect::Ui(UiCommand::Focus { id }));
+            }
+            ChatsAction::ToggleDiscussionContext {
+                decision_id,
+                question_id,
+            } => self.toggle_discussion_context(&decision_id, question_id.as_deref()),
+            ChatsAction::AskClearDiscussion {
+                decision_id,
+                question_id,
+            } => self.arm_clear_discussion(&decision_id, question_id.as_deref()),
+            ChatsAction::CancelClearDiscussion => self.disarm_clear_discussion(),
+            ChatsAction::ClearDiscussion {
+                decision_id,
+                question_id,
+            } => return self.clear_discussion(decision_id, question_id),
+            ChatsAction::EditOutcome {
+                decision_id,
+                question_id,
+                message_id,
+            } => return self.edit_outcome(&decision_id, question_id.as_deref(), message_id),
+            ChatsAction::CancelOutcomeEdit => self.cancel_outcome_edit(),
+            ChatsAction::ApplyOutcome {
+                decision_id,
+                question_id,
+                message_id,
+                apply,
+            } => self.apply_outcome(&decision_id, question_id.as_deref(), &message_id, apply),
+            ChatsAction::SetStandaloneOpen(true) => self.show_chat_card(),
+            ChatsAction::SetStandaloneOpen(false) => self.close_chat_card(),
+            ChatsAction::NewStandaloneTab => return self.new_standalone_chat(),
+            ChatsAction::SendStandalone { chat_id, starter } => {
+                return self.send_standalone(chat_id, starter);
+            }
+            ChatsAction::StartThread { chat_id } => return self.start_thread_from_chat(&chat_id),
+            ChatsAction::Quote { field, text, at } => return self.quote_passage(field, &text, at),
+            ChatsAction::SideChatOnPassage { decision_id, text } => {
+                return self.side_chat_on_passage(decision_id, &text);
+            }
             ChatsAction::SelectPlanSideChat {
                 decision_id,
                 chat_id,
@@ -131,8 +181,6 @@ impl AppState {
         }
         None
     }
-
-    // --- Starting and stopping ---
 
     pub(crate) fn start_stream(&mut self, mut command: StreamCommand) -> Option<BackendEffect> {
         if self.block_if_read_only("sending the message") {
@@ -176,8 +224,6 @@ impl AppState {
             .is_local(&target)
             .then_some(BackendEffect::StopStream(target))
     }
-
-    // --- A reply this app started ---
 
     pub fn apply_stream_event(&mut self, target: &StreamTarget, event: StreamEvent) {
         self.bump_rev();
@@ -223,7 +269,6 @@ impl AppState {
         }
     }
 
-    /// The connection that carried a reply closed, for any reason.
     pub fn apply_stream_end(&mut self, target: &StreamTarget, result: Result<(), ApiError>) {
         self.bump_rev();
         let Some(reply) = self.features.chats.live.remove(&target.key()) else {
@@ -249,7 +294,10 @@ impl AppState {
         match reply.prompt {
             Some(prompt) => {
                 self.drop_unsaved_message(target);
-                self.features.chats.drafts.insert(target.key(), prompt);
+                let draft = self.features.chats.drafts.entry(target.key()).or_default();
+                if draft.trim().is_empty() {
+                    *draft = prompt;
+                }
                 self.set_error_toast_no_autofix(format!("Not sent: {error}"));
             }
             None => self.set_error_toast_no_autofix(format!("The reply stopped: {error}")),
@@ -352,9 +400,7 @@ impl AppState {
         }
     }
 
-    // --- Replies seen over the socket ---
-
-    /// The reply to add a socket event to. `None` when this app reads that reply directly.
+    /// why: `None` when this app reads that reply directly, so it is not added twice.
     pub(crate) fn socket_reply(&mut self, chat_id: String) -> Option<&mut LiveReply> {
         let started_at_ms = self.now_ms;
         let reply = self
@@ -405,11 +451,10 @@ impl AppState {
         if let Some(message) = message {
             self.receive_message(message);
         }
+        self.clear_launch_echo();
         self.settle_reply_turns(false);
         self.drain_queue();
     }
-
-    // --- Stored conversations ---
 
     pub(crate) fn receive_message(&mut self, message: ChatMessage) {
         if self.chat.as_ref().is_some_and(|c| c.id == message.chat_id) {
@@ -417,7 +462,7 @@ impl AppState {
         }
     }
 
-    /// Replaces the conversation, keeping messages that arrived while it was loading.
+    /// why: keeps messages that arrived while the history was loading.
     pub(crate) fn receive_history(&mut self, chat_id: &str, mut loaded: Vec<ChatMessage>) {
         if self.chat.as_ref().is_none_or(|chat| chat.id != chat_id) {
             return;
@@ -455,7 +500,7 @@ impl AppState {
         self.sync_design_content(&artifact_id);
     }
 
-    /// A settled plan can no longer change, so replies still being written for it are stopped.
+    /// why: a settled plan can no longer change, so replies still being written for it are stopped.
     pub(crate) fn stop_plan_side_chats(&mut self, decision_id: &str) {
         let chats = &self.features.chats;
         let effects: Vec<BackendEffect> = chats

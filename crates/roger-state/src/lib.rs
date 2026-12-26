@@ -27,7 +27,7 @@ pub use client::{
     BackendClient, LinkEvent, WakeCallback, DEFAULT_BACKEND_URL,
 };
 pub use decisions::PlanStage;
-pub use deck::{DeckCard, DeckCardKind};
+pub use deck::{DeckCard, DeckCardKind, CHAT_CARD_ID};
 pub use effect::BackendEffect;
 pub use features::FeatureState;
 pub use native::{ChatNotification, NativeState, WebSurfaceState};
@@ -201,10 +201,6 @@ fn default_mcp_add_mode() -> String {
     "form".to_string()
 }
 
-fn default_impact_zoom_pct() -> u16 {
-    105
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppState {
     pub connection: ConnectionStatus,
@@ -357,8 +353,6 @@ pub struct AppState {
     pub guide_unranked_open: bool,
     #[serde(default)]
     pub guide_skip_open: bool,
-    #[serde(default = "default_impact_zoom_pct")]
-    pub impact_zoom_pct: u16,
     #[serde(default)]
     pub card_autonomy_overrides: HashMap<String, bool>,
     #[serde(default = "default_true")]
@@ -427,7 +421,7 @@ pub struct AppState {
     pub features: FeatureState,
     #[serde(default)]
     pub prefs: UiPrefs,
-    /// Whether changes to `prefs` are saved. Off in demo, snapshot and read-only modes.
+    /// why: off in demo, snapshot and read-only modes, which must not write preferences.
     #[serde(default)]
     pub prefs_writable: bool,
     #[serde(default)]
@@ -435,7 +429,6 @@ pub struct AppState {
     #[serde(skip)]
     #[doc(hidden)]
     pub pending_effects: Vec<BackendEffect>,
-    /// The time of the last `tick`.
     #[serde(default)]
     pub now_ms: i64,
     #[serde(default)]
@@ -443,14 +436,11 @@ pub struct AppState {
     #[serde(default)]
     #[doc(hidden)]
     pub polled_at: HashMap<String, i64>,
-    /// The look macOS is set to, used while `theme_system` is on.
     #[serde(default)]
     pub system_theme: ThemeMode,
-    /// The card and question whose text is in the card's input fields.
     #[serde(default)]
     #[doc(hidden)]
     pub card_inputs_for: Option<(String, String)>,
-    /// The thread whose text is in `inspector_input_text`.
     #[serde(default)]
     #[doc(hidden)]
     pub inspector_input_for: Option<String>,
@@ -543,7 +533,6 @@ impl Default for AppState {
             collapsed_diff_files: Vec::new(),
             guide_unranked_open: false,
             guide_skip_open: false,
-            impact_zoom_pct: default_impact_zoom_pct(),
             card_autonomy_overrides: HashMap::new(),
             perf_show_cpu: true,
             perf_show_gpu: true,
@@ -735,14 +724,10 @@ impl AppState {
         if pid == NO_REPO_PROJECT_ID {
             return Some("No repo".to_string());
         }
-        if let Some(proj) = self
-            .projects
+        self.projects
             .iter()
             .find(|p| p.id == pid || p.name.eq_ignore_ascii_case(pid))
-        {
-            return Some(proj.name.clone());
-        }
-        Some(pid.to_string())
+            .map(|proj| proj.name.clone())
     }
 
     /// Formats a compact source thread badge label matching Roger's `formatSourceThreadRef`.
@@ -882,7 +867,7 @@ impl AppState {
             .unwrap_or_else(|| project_id.to_string())
     }
 
-    /// Takes over the saved preferences. `writable` says whether later changes are saved.
+    /// why: `writable` says whether later changes may be saved.
     pub fn load_prefs(&mut self, prefs: UiPrefs, writable: bool) {
         self.prefs = prefs;
         self.prefs_writable = writable;
@@ -891,7 +876,7 @@ impl AppState {
         self.bump_rev();
     }
 
-    /// Takes over what another window changed, without changing the view this one shows.
+    /// why: another window's changes must not change the view this one shows.
     pub fn share_prefs(&mut self, prefs: UiPrefs) {
         self.prefs = prefs;
         self.bump_rev();
@@ -1019,6 +1004,10 @@ impl AppState {
     pub fn upsert_standalone_chat(&mut self, chat: OrchStandaloneChat) {
         let chat_id = chat.id.clone();
         let next_status = chat.status;
+        let was_open = self
+            .standalone_chats
+            .iter()
+            .any(|chat| chat.id == chat_id && chat.status == OrchStandaloneChatStatus::Open);
         if next_status == OrchStandaloneChatStatus::Discarded {
             let next_after = if self.active_standalone_chat_id.as_deref() == Some(chat_id.as_str())
             {
@@ -1028,6 +1017,9 @@ impl AppState {
             };
             self.standalone_chats.retain(|c| c.id != chat_id);
             self.active_standalone_chat_id = next_after;
+            if was_open {
+                self.close_chat_card_if_empty();
+            }
             return;
         }
 
@@ -1047,6 +1039,9 @@ impl AppState {
 
         if next_status != OrchStandaloneChatStatus::Open {
             self.active_standalone_chat_id = next_after;
+            if was_open {
+                self.close_chat_card_if_empty();
+            }
         }
     }
 

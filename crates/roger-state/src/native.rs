@@ -10,7 +10,6 @@ use std::collections::HashMap;
 
 const MAX_WAITING_WEB_MESSAGES: usize = 64;
 
-/// What the operating system last told this window.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct NativeState {
     pub picked_directory: Option<String>,
@@ -25,7 +24,7 @@ pub struct NativeState {
 pub struct WebSurfaceState {
     pub loaded: bool,
     pub error: Option<String>,
-    /// Untrusted JSON from the page, oldest first, until [`AppState::take_web_messages`] is called.
+    /// why: untrusted JSON from the page, kept until [`AppState::take_web_messages`] takes it.
     pub messages: Vec<String>,
 }
 
@@ -111,7 +110,6 @@ impl AppState {
             .unwrap_or_default()
     }
 
-    /// Where a click on a notification about `chat_id` leads.
     pub fn notification_target(&self, chat_id: &str) -> Option<UiAction> {
         let cards = self.deck_cards();
         let task = self.task_for_chat(chat_id);
@@ -135,8 +133,7 @@ impl AppState {
         }
     }
 
-    /// What `event` should tell a user who is looking elsewhere. Call it before applying the event,
-    /// because a request that is already pending is not announced again.
+    /// why: call before applying the event, as an already pending request is not announced again.
     pub fn notification_for(&self, event: &ServerEvent) -> Option<ChatNotification> {
         match event {
             ServerEvent::ChatDone { chat_id, message } => {
@@ -203,7 +200,6 @@ impl AppState {
     }
 }
 
-/// Replaces `[name](status:id)` and `[name](artifact:id)` with `name`.
 fn strip_status_links(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;

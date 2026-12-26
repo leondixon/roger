@@ -65,7 +65,6 @@ fn join<T>(items: &[T], separator: &str, text: impl Fn(&T) -> String) -> String 
     items.iter().map(text).collect::<Vec<_>>().join(separator)
 }
 
-/// None while every attached agent is up to date.
 pub fn derive_agent_update_display(
     agents: &[AgentUpdateInfo],
     updating: bool,

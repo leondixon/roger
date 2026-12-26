@@ -6,16 +6,21 @@ use crate::logic::threads::restart_resume::{
 };
 use crate::{AppState, BackendEffect};
 
+mod commands;
 mod connection;
 mod history;
+mod keys;
 mod lightbox;
 mod project_form;
 mod quick;
 mod reporter;
 mod restart;
+mod search;
 mod trust;
 mod updates;
 pub use connection::FirstLoad;
+pub use keys::KeyContext;
+pub use search::{search_hit_id, Search, SearchGroup, SearchHit, ThreadPreview};
 pub use lightbox::{Lightbox, Loaded, LIGHTBOX_IMAGE, LIGHTBOX_ZOOM_STEP};
 pub use project_form::{
     run_field, ProjectForm, ProjectValues, RunCommandDraft, RunPart, MAX_RUN_COMMANDS,
@@ -39,7 +44,6 @@ pub struct Toast {
     pub id: u64,
     pub message: String,
     pub variant: ToastVariant,
-    /// Whether an error may start a thread that fixes it.
     pub auto_fix: bool,
     pub action: Option<ToastAction>,
     pub remaining_ms: i64,
@@ -59,17 +63,15 @@ pub struct ToastAction {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ShellState {
-    /// Oldest first.
     pub toasts: Vec<Toast>,
     last_toast_id: u64,
-    pub search: Option<String>,
-    /// `Some(None)` adds a repository.
+    #[serde(skip)]
+    pub search: Option<Search>,
     pub project_editor: Option<Option<String>>,
     pub project_form: ProjectForm,
     pub quick: QuickEntry,
     pub trust: TrustPrompt,
     pub lightbox: Option<Lightbox>,
-    /// Text of fields that belong to no other part, by field id.
     pub(crate) fields: HashMap<String, String>,
     history: NavHistory,
     nav_dedup: NavDedup,
@@ -78,7 +80,7 @@ pub struct ShellState {
     seen_alerts: BTreeSet<String>,
     #[serde(skip)]
     load: connection::Load,
-    /// When to say that threads were resumed, once they have all had time to report.
+    /// why: waits until every resumed thread has had time to report.
     resume_notice_at: Option<i64>,
 }
 
@@ -94,9 +96,19 @@ impl AppState {
             }
             ShellAction::HoldToast(id) => self.hold_toast(id, true),
             ShellAction::ReleaseToast(id) => self.hold_toast(id, false),
-            ShellAction::OpenSearch => self.features.shell.search = Some(String::new()),
+            ShellAction::Run(command) => return self.run_command(command),
+            ShellAction::OpenSearch => self.open_search(),
             ShellAction::CloseSearch => self.features.shell.search = None,
-            ShellAction::SearchInput(text) => self.features.shell.search = Some(text),
+            ShellAction::SearchFilter(filter) => self.set_search_filter(filter),
+            ShellAction::SearchCycleFilter => self.cycle_search_filter(),
+            ShellAction::SearchMove(step) => self.move_search_highlight(step),
+            ShellAction::SearchJump { last } => self.jump_search_highlight(last),
+            ShellAction::SearchHighlight(index) => self.highlight_search(index),
+            ShellAction::SearchChoose(target) => return self.choose_search(target),
+            ShellAction::SearchSubmit => {
+                let target = self.features.shell.search.as_ref()?.highlighted()?;
+                return self.choose_search(target.target.clone());
+            }
             ShellAction::NavigateBack => return self.navigate(NavDirection::Back),
             ShellAction::NavigateForward => return self.navigate(NavDirection::Forward),
             ShellAction::OpenProjectEditor(id) => self.open_project_form(id),
@@ -140,8 +152,8 @@ impl AppState {
                     });
                 }
                 if self.standalone_chats.iter().any(|chat| chat.id == chat_id) {
-                    self.features.chats.standalone_open = true;
-                    return self.apply_action_inner(UiAction::SelectStandaloneChat(chat_id));
+                    self.apply_action_inner(UiAction::SelectStandaloneChat(chat_id));
+                    self.show_chat_card();
                 }
             }
             ShellAction::Reload => {
@@ -155,7 +167,17 @@ impl AppState {
         None
     }
 
-    // --- Toasts ---
+    pub(crate) fn close_shell_layer(&mut self) -> bool {
+        let shell = &mut self.features.shell;
+        if shell.lightbox.take().is_some() || shell.search.take().is_some() {
+            return true;
+        }
+        let editing = shell.project_editor.is_some();
+        if editing {
+            self.close_project_form();
+        }
+        editing
+    }
 
     pub(crate) fn push_toast(
         &mut self,
@@ -213,7 +235,18 @@ impl AppState {
         self.push_toast(message, ToastVariant::Success, false, Some(reveal));
     }
 
-    pub fn toast_holds(&self, under: [Option<&str>; 2]) -> Vec<UiAction> {
+    // why: views cannot ask to be told about hovering, so the window asks after each input.
+    pub fn hover_actions(
+        &mut self,
+        hovered: Option<&str>,
+        focused: Option<&str>,
+    ) -> Vec<UiAction> {
+        let mut actions = self.toast_holds([hovered, focused]);
+        actions.extend(self.search_pointer_moved(hovered));
+        actions
+    }
+
+    fn toast_holds(&self, under: [Option<&str>; 2]) -> Vec<UiAction> {
         let is_on = |toast: &Toast| {
             let id = toast_test_id(toast.id);
             under.iter().flatten().any(|element| {
@@ -254,7 +287,6 @@ impl AppState {
         self.status_toast_auto_fix = newest.is_none_or(|toast| toast.auto_fix);
     }
 
-    /// Returns whether a toast went away.
     pub(crate) fn expire_toasts(&mut self, elapsed_ms: i64) -> bool {
         let toasts = &mut self.features.shell.toasts;
         let before = toasts.len();

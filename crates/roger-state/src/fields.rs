@@ -1,15 +1,4 @@
-//! Which text and which draft each toolkit field and drop target belongs to.
-//!
-//! A text field reports its id with every edit, so the id says where the text is kept:
-//!
-//! | id | text |
-//! | --- | --- |
-//! | `launcher-input` | the launcher |
-//! | `discuss-input`, `inspector-input`, `search-input`, `settings-search` | that part of the app |
-//! | `decision-custom-input`, `…-note-input` | the card on screen |
-//! | [`note_field`], [`plan_reply_field`], [`artifact_field`], [`chat_field`] | that item's draft |
-//!
-//! Any other id keeps its text in [`AppState::field_text`] until [`ShellAction::ClearField`](roger_core::ShellAction).
+//! why: a field's id decides where its text is kept; unknown ids go to [`AppState::field_text`].
 
 use crate::features::composer::LAUNCHER_DRAFT;
 use crate::features::shell::PROJECT_FIELD;
@@ -37,6 +26,10 @@ pub fn artifact_field(artifact_id: &str) -> String {
     format!("{ARTIFACT}{artifact_id}")
 }
 
+pub fn standalone_tab(chat_id: &str) -> String {
+    format!("standalone-tab-{chat_id}")
+}
+
 pub fn chat_field(target: &StreamTarget) -> String {
     format!("{CHAT}{}", target.key())
 }
@@ -45,8 +38,6 @@ pub fn slack_reply_field(slack_id: &str) -> String {
     format!("{SLACK_REPLY}{slack_id}")
 }
 
-/// The test id for an element that takes files for this draft: a thread id, `decision:<id>` or a
-/// `StreamTarget::key`.
 pub fn files_target(draft: &str) -> String {
     format!("{FILES}{draft}")
 }
@@ -55,6 +46,34 @@ impl AppState {
     pub fn field_text(&self, id: &str) -> &str {
         let fields = &self.features.shell.fields;
         fields.get(id).map_or("", String::as_str)
+    }
+
+    pub(crate) fn field_value(&self, id: &str) -> &str {
+        match id {
+            "launcher-input" => &self.composer_text,
+            "discuss-input" => &self.discuss_input_text,
+            "inspector-input" => &self.inspector_input_text,
+            _ if id.ends_with("-note-input") => {
+                if self.card_note_text.is_empty() {
+                    &self.plan_note
+                } else {
+                    &self.card_note_text
+                }
+            }
+            _ => {
+                if let Some(decision_id) = id.strip_prefix(NOTE) {
+                    self.decision_note(decision_id)
+                } else if let Some(reply_id) = id.strip_prefix(PLAN_REPLY) {
+                    let drafts = &self.features.cards.plan_reply_drafts;
+                    drafts.get(reply_id).map_or("", String::as_str)
+                } else if let Some(target) = id.strip_prefix(CHAT) {
+                    let drafts = &self.features.chats.drafts;
+                    drafts.get(target).map_or("", String::as_str)
+                } else {
+                    self.field_text(id)
+                }
+            }
+        }
     }
 
     pub(crate) fn apply_input(&mut self, id: &str, text: String) -> Option<BackendEffect> {
@@ -66,7 +85,7 @@ impl AppState {
             "launcher-input" => self.composer_text = text,
             "discuss-input" => self.discuss_input_text = text,
             "inspector-input" => self.inspector_input_text = text,
-            "search-input" => self.features.shell.search = Some(text),
+            "search-input" => self.set_search_query(text),
             "settings-search" => {
                 if self.settings_search_text.is_empty() && !text.is_empty() {
                     self.load_every_settings_section();
@@ -141,7 +160,6 @@ impl AppState {
         self.attach_files(draft, paths);
     }
 
-    /// Names the conversation in the discussion pane, for its draft and its scroll position.
     pub fn discussion_key(&self) -> Option<String> {
         let target = match self.discussed() {
             Some((decision_id, question_id)) => StreamTarget::DecisionChat {
@@ -155,7 +173,6 @@ impl AppState {
         Some(target.key())
     }
 
-    /// The draft that takes files while typing goes to a field without its own drop target.
     pub fn typed_draft(&self) -> Option<String> {
         match self.active_input {
             TextInputTarget::Launcher => Some(LAUNCHER_DRAFT.to_string()),
@@ -206,12 +223,14 @@ mod tests {
             chat_id: "c1".into(),
         };
         typed(&mut state, "launcher-input", "launch");
+        state.apply_action(ShellAction::OpenSearch.into());
         typed(&mut state, "search-input", "find");
         typed(&mut state, &chat_field(&chat), "side");
         typed(&mut state, &note_field("other-decision"), "note");
         typed(&mut state, "project-name", "Shop");
         assert_eq!(state.composer_text, "launch");
-        assert_eq!(state.features.shell.search.as_deref(), Some("find"));
+        let search = state.features.shell.search.as_ref().expect("open");
+        assert_eq!(search.query, "find");
         assert_eq!(state.features.chats.drafts[&chat.key()], "side");
         assert_eq!(state.decision_note("other-decision"), "note");
         assert_eq!(state.field_text("project-name"), "Shop");

@@ -48,7 +48,6 @@ fn is_rule(line: &str) -> bool {
     }) && count >= 3
 }
 
-/// Level and content of a trimmed `## heading ##` line.
 pub(super) fn heading(line: &str) -> Option<(u8, &str)> {
     let hashes = line.bytes().take_while(|&b| b == b'#').count();
     let rest = &line[hashes..];
@@ -68,7 +67,6 @@ struct Marker<'t> {
     rest: &'t str,
 }
 
-/// Length of a `-` or `12.` list marker at the start of `text`.
 fn marker_len(text: &str) -> Option<usize> {
     if text.starts_with(['-', '*', '+']) {
         return Some(1);
@@ -107,9 +105,7 @@ fn quote_content(line: &str) -> Option<&str> {
 pub(super) struct Fence<'t> {
     marker: &'t str,
     lang: &'t str,
-    /// Blockquote markers before the fence.
     quote: &'t str,
-    /// Indentation and list markers before the fence.
     lead: &'t str,
 }
 
@@ -146,7 +142,6 @@ pub(super) fn fence_open(line: &str) -> Option<Fence<'_>> {
     })
 }
 
-/// Line content past the fence's blockquote markers, or `None` once the quote has ended.
 fn unquote<'t>(line: &'t str, fence: &Fence) -> Option<&'t str> {
     let mut rest = line;
     for _ in 0..fence.quote.matches('>').count() {
@@ -198,7 +193,6 @@ pub(super) fn scan_fence<'t>(lines: &[&'t str], open: usize, fence: &Fence) -> F
     }
 }
 
-/// Appends the closing marker of a fence that is still open.
 pub fn close_open_fence(text: &str) -> String {
     let lines: Vec<&str> = text.split('\n').collect();
     let mut i = 0;
@@ -217,11 +211,8 @@ pub fn close_open_fence(text: &str) -> String {
     text.to_string()
 }
 
-/// Indentation past its list's marker that makes a line belong to the item above it.
 const LIST_CONTENT_INDENT: usize = 2;
 
-/// Index just past the list starting at `start`: its items plus indented continuation lines,
-/// nested blocks and fenced code.
 pub(super) fn list_end(lines: &[&str], start: usize) -> usize {
     let base = line_indent(lines[start]);
     let mut end = start;
@@ -243,13 +234,11 @@ pub(super) fn list_end(lines: &[&str], start: usize) -> usize {
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct StreamingBlocks {
-    /// Top-level blocks that later text can no longer change.
     pub completed: Vec<String>,
     pub tail: String,
 }
 
-/// Splits growing Markdown into finished top-level blocks and the block still being written.
-/// An open code fence and a loose list each stay in one piece.
+/// why: an open code fence and a loose list each have to stay in one piece.
 pub fn split_streaming_blocks(input: &str) -> StreamingBlocks {
     fn flush(current: &mut Vec<&str>, completed: &mut Vec<String>) {
         let joined = current.join("\n");
@@ -305,7 +294,7 @@ pub fn split_streaming_blocks(input: &str) -> StreamingBlocks {
         }
         if in_list {
             match (i + 1..lines.len()).find(|&n| !lines[n].trim().is_empty()) {
-                // Another item may still follow.
+                // why: another item may still follow.
                 None => {
                     current.push(line);
                     i += 1;
@@ -337,7 +326,6 @@ pub fn split_streaming_blocks(input: &str) -> StreamingBlocks {
     }
 }
 
-/// Splits a carousel body on `<!-- slide -->` lines that are not inside a nested fence.
 pub fn split_carousel_slides(body: &str) -> Vec<String> {
     let normalized = body.replace("\r\n", "\n");
     let lines: Vec<&str> = normalized.split('\n').collect();
@@ -415,7 +403,7 @@ fn extract_fences(text: &str, slots: &mut Slots, opts: &MdOptions) -> String {
                 code,
             },
         };
-        // Quote and list prefixes stay so the block remains inside its container.
+        // why: quote and list prefixes stay so the block remains inside its container.
         out.push(format!("{}{}{}", fence.quote, fence.lead, slots.hold_block(block)));
     }
     out.join("\n")
@@ -440,7 +428,7 @@ fn split_row(line: &str) -> Vec<&str> {
     line.split('|').map(str::trim).collect()
 }
 
-/// GFM needs a pipe in the delimiter row too, unless the table has a single column.
+/// why: GFM needs a pipe in the delimiter row too, unless the table has a single column.
 fn is_table_start(lines: &[&str], index: usize) -> bool {
     let header = lines[index];
     let Some(separator) = lines.get(index + 1) else {
@@ -533,7 +521,7 @@ impl BlockParser<'_> {
                 out.push(Block::Rule);
                 i += 1;
             } else if let Some((level, content)) = heading(trimmed) {
-                // Only top-level headings are listed by `extract_headings`.
+                // why: only top-level headings are listed by `extract_headings`.
                 let id = (depth == 0).then(|| {
                     slugify(&plain_inline_text(content, &self.slots), &mut self.used_ids)
                 });

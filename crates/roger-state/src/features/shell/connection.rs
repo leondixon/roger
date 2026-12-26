@@ -1,5 +1,3 @@
-//! What the window says while the backend cannot be reached.
-
 use crate::{AppState, ConnectionStatus};
 
 // why: a socket that comes straight back should not flash a warning.
@@ -13,7 +11,6 @@ pub(super) struct Load {
     lost_at: Option<i64>,
 }
 
-/// What stands in for the deck until the first answer arrives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FirstLoad<'a> {
     Waiting,
@@ -67,7 +64,6 @@ impl AppState {
         self.bump_rev();
     }
 
-    /// Why the backend could not be reached at all.
     pub fn connection_error(&self) -> Option<&str> {
         match &self.connection {
             ConnectionStatus::Offline(message) => Some(message),

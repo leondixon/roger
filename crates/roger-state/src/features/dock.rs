@@ -99,7 +99,6 @@ impl DockThreads<'_> {
     }
 }
 
-/// What each thread waits for. A thread with several cards is listed under its first.
 fn thread_steps(cards: &[DeckCard]) -> HashMap<&str, ThreadStep> {
     let mut steps = HashMap::new();
     for card in cards {
@@ -112,9 +111,10 @@ fn thread_steps(cards: &[DeckCard]) -> HashMap<&str, ThreadStep> {
                 DeckCardKind::Decision | DeckCardKind::Results => ThreadStep::Decision,
                 DeckCardKind::Permission | DeckCardKind::Approval => ThreadStep::Approval,
                 DeckCardKind::Review | DeckCardKind::Audit => ThreadStep::Review,
-                DeckCardKind::Blocked | DeckCardKind::Reply | DeckCardKind::McpSetup => {
-                    continue
-                }
+                DeckCardKind::Blocked
+                | DeckCardKind::Chat
+                | DeckCardKind::Reply
+                | DeckCardKind::McpSetup => continue,
             };
             steps.entry(task_id).or_insert(step);
         }

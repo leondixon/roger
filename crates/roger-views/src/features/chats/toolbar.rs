@@ -1,0 +1,223 @@
+use super::passage_region;
+use crate::features::widgets::small_button;
+use crate::main_view::RenderCtx;
+use roger_core::{
+    Anchor, Border, CanvasMode, ChatsAction, IconKind, InspectorTab, LayerKind, Point, Role,
+    UiAction, UiCommand,
+};
+use roger_kit::{ButtonVariant, Selected};
+use roger_layout::{Align, Element, LayerSpec, LayoutStyle, Placement, Side};
+use roger_protocol::StreamTarget;
+use roger_state::features::cards::reply::reply_field;
+use roger_state::features::chats::discussion_target;
+use roger_state::features::diff::DIFF_LIST;
+use roger_state::features::review::review_field;
+use roger_state::fields::{chat_field, note_field, plan_reply_field};
+use roger_state::{DeckCard, DeckCardKind};
+
+pub const INSPECTOR_PASSAGE: &str = "inspector-passage";
+const LAUNCHER_FIELD: &str = "launcher-input";
+
+pub fn card_passage_region(card_id: &str) -> String {
+    format!("card-passage:{card_id}")
+}
+
+struct Targets {
+    follow_up: Option<String>,
+    plan: Option<String>,
+}
+
+fn inspector_targets(ctx: &RenderCtx<'_>, region: &str) -> Option<Targets> {
+    let task_id = ctx.state.inspector_task_id.as_ref()?;
+    let inside = region == INSPECTOR_PASSAGE
+        || region == DIFF_LIST
+        || region == "guide-list"
+        || region.starts_with("file-")
+        || region.starts_with("script:");
+    let steers =
+        ctx.state.inspector_tab != InspectorTab::Run && ctx.state.task_by_id(task_id).is_some();
+    inside.then(|| Targets {
+        follow_up: steers.then(|| "inspector-input".to_string()),
+        plan: None,
+    })
+}
+
+fn discussion_field(ctx: &RenderCtx<'_>) -> Option<String> {
+    if !ctx.state.decision_discuss_open {
+        return None;
+    }
+    let (decision_id, question_id) = ctx.state.discussed()?;
+    let target = discussion_target(&decision_id, question_id.as_deref());
+    Some(chat_field(&target))
+}
+
+fn card_field(ctx: &RenderCtx<'_>, card: &DeckCard) -> Option<String> {
+    let state = ctx.state;
+    let decision = card.decision_id.as_deref();
+    match card.kind {
+        DeckCardKind::Chat => state.active_standalone_chat().map(|chat| {
+            chat_field(&StreamTarget::StandaloneChat {
+                chat_id: chat.id.clone(),
+            })
+        }),
+        DeckCardKind::Reply => card.id.strip_prefix("reply:").map(reply_field),
+        DeckCardKind::Results => decision.map(note_field),
+        DeckCardKind::Review | DeckCardKind::Audit => Some(review_field(&card.task_id)),
+        DeckCardKind::Plan => {
+            let decision = decision?;
+            if let Some(reply) = state.features.cards.open_plan_reply.get(decision) {
+                return Some(plan_reply_field(reply));
+            }
+            let side_chat = state.features.chats.active_plan_side_chat.get(decision);
+            if let Some(chat_id) = side_chat {
+                return Some(chat_field(&StreamTarget::PlanSideChat {
+                    chat_id: chat_id.clone(),
+                }));
+            }
+            discussion_field(ctx).or_else(|| Some("plan-note-input".to_string()))
+        }
+        DeckCardKind::Decision => {
+            discussion_field(ctx).or_else(|| Some("decision-note-input".to_string()))
+        }
+        DeckCardKind::McpSetup
+        | DeckCardKind::Permission
+        | DeckCardKind::Approval
+        | DeckCardKind::Blocked => None,
+    }
+}
+
+fn card_targets(ctx: &RenderCtx<'_>, region: &str) -> Option<Targets> {
+    if ctx.state.canvas_mode != CanvasMode::Cards {
+        return None;
+    }
+    let card = ctx.state.selected_deck_card()?;
+    let chat = ctx.state.active_standalone_chat();
+    let inside = region == card_passage_region(&card.id)
+        || region == DIFF_LIST
+        || region.starts_with("script:")
+        || region.starts_with("dchat:")
+        || (card.kind == DeckCardKind::Chat
+            && chat.is_some_and(|chat| region == passage_region(&chat.id)));
+    if !inside {
+        return None;
+    }
+    let pending_plan = card
+        .decision_id
+        .clone()
+        .filter(|_| card.kind == DeckCardKind::Plan);
+    Some(Targets {
+        follow_up: card_field(ctx, &card),
+        plan: pending_plan,
+    })
+}
+
+fn quote(ctx: &RenderCtx<'_>, field: &str, text: &str) -> UiAction {
+    let caret = ctx.ui.editors.get(field).map(|editor| editor.selection());
+    ChatsAction::Quote {
+        field: field.to_string(),
+        text: text.to_string(),
+        at: caret.map(|range| (range.start, range.end)),
+    }
+    .into()
+}
+
+fn quote_buttons(
+    ctx: &RenderCtx<'_>,
+    follow_up: Option<&str>,
+    passage: &str,
+    side_chat: Option<UiAction>,
+) -> Vec<Element> {
+    let button = |test_id: &str, text: &str, key: &str, icon, action| {
+        small_button(ctx, test_id, text, ButtonVariant::Ghost, Some(icon), action)
+            .with_tooltip(format!("{text} (⌘⇧{key})"))
+    };
+    let mut buttons = vec![button(
+        "selection-quote",
+        "Quote",
+        "Q",
+        IconKind::MessageSquare,
+        quote(ctx, follow_up.unwrap_or(LAUNCHER_FIELD), passage),
+    )];
+    if let Some(action) = side_chat {
+        buttons.push(button(
+            "selection-side-chat",
+            "Side chat",
+            "S",
+            IconKind::MessageSquare,
+            action,
+        ));
+    }
+    if follow_up.is_some() {
+        buttons.push(button(
+            "selection-to-launcher",
+            "To launcher",
+            "L",
+            IconKind::ArrowUp,
+            quote(ctx, LAUNCHER_FIELD, passage),
+        ));
+    }
+    buttons
+}
+
+fn floating_bar(ctx: &RenderCtx<'_>, selected: &Selected, buttons: Vec<Element>) -> Element {
+    let tokens = ctx.tokens;
+    let bounds = selected.bounds;
+    Element::row(Role::Menu)
+        .with_test_id("selection-toolbar")
+        .with_label("Selection actions (Alt+Down to focus)")
+        .with_style(LayoutStyle::row().p(4.0).gap(2.0).align(Align::Center))
+        .with_background(tokens.bg_elevated)
+        .with_border(Border::new(1.0, tokens.border_medium))
+        .with_radius(tokens.radius_md)
+        .arrow_navigation(true)
+        .children(buttons)
+        .with_layer(LayerSpec {
+            kind: LayerKind::Popover,
+            anchor: Some(Anchor::Point(Point::new(
+                bounds.x + bounds.width / 2.0,
+                bounds.y,
+            ))),
+            placement: Placement {
+                side: Side::Top,
+                align: Align::Center,
+                offset: 8.0,
+            },
+            dismiss: Some(UiAction::Ui(UiCommand::ClearSelection)),
+            takes_focus: false,
+            autofocus: None,
+            inert: false,
+        })
+}
+
+pub fn quote_actions(ctx: &RenderCtx<'_>, passage: &str) -> Vec<Element> {
+    let follow_up = if ctx.state.inspector_task_id.is_some() {
+        inspector_targets(ctx, INSPECTOR_PASSAGE).and_then(|targets| targets.follow_up)
+    } else {
+        let card = ctx.state.selected_deck_card();
+        card.and_then(|card| card_field(ctx, &card))
+    };
+    quote_buttons(ctx, follow_up.as_deref(), passage, None)
+}
+
+pub fn selection_toolbar(ctx: &RenderCtx<'_>) -> Option<Element> {
+    let selected = ctx.ui.selection()?;
+    let text = selected.text.trim();
+    if text.is_empty() || ctx.state.settings_open || ctx.state.setup_open {
+        return None;
+    }
+    let region = selected.region.as_str();
+    let targets = if ctx.state.inspector_task_id.is_some() {
+        inspector_targets(ctx, region)?
+    } else {
+        card_targets(ctx, region)?
+    };
+    let side_chat = targets.plan.map(|decision_id| {
+        ChatsAction::SideChatOnPassage {
+            decision_id,
+            text: text.to_string(),
+        }
+        .into()
+    });
+    let buttons = quote_buttons(ctx, targets.follow_up.as_deref(), text, side_chat);
+    Some(floating_bar(ctx, selected, buttons))
+}

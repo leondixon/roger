@@ -1,11 +1,8 @@
-//! Pictures and files on the clipboard. Text stays with [`ClipboardBridge`](crate::ClipboardBridge).
-
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Paste {
     Files(Vec<PathBuf>),
-    /// PNG data.
     Image(Vec<u8>),
     Text(String),
     Empty,
@@ -32,13 +29,11 @@ mod macos {
     use objc2_foundation::{NSArray, NSData, NSDictionary, NSNumber, NSURL};
     use std::path::PathBuf;
 
-    /// Files win over pictures and pictures over text, because Finder and browsers put a name or
-    /// an address beside them.
+    /// why: Finder and browsers put a name or address beside files and pictures, which beat text.
     pub fn read_paste() -> Result<Paste> {
         read_from(&NSPasteboard::generalPasteboard())
     }
 
-    /// Accepts any picture format macOS can decode.
     pub fn write_image(data: &[u8]) -> Result<()> {
         write_to(&NSPasteboard::generalPasteboard(), data)
     }

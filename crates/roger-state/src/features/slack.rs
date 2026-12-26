@@ -1,8 +1,10 @@
 use super::toggle;
 use crate::client::ApiError;
+use crate::logic::threads::threads_hud::compute_slack_panel_layout;
 use crate::logic::integrations::slack_threads::{
     append_slack_note, decide_slack_add_target, format_slack_transcript, max_slack_ts,
-    merge_slack_thread, pick_slack_poll, slack_messages_to_add, slack_poll_delay, thread_name,
+    merge_slack_thread, pick_slack_poll, slack_author_name, slack_messages_to_add, slack_poll_delay,
+    thread_name,
     ShownQuestion, SlackAddContext, SlackAddTarget as Target, SLACK_BACKGROUND_GAP_MS,
     SLACK_BACKGROUND_POLL_MS, SLACK_OPEN_POLL_MS,
 };
@@ -16,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 pub const SLACK_WATCH_FIELD: &str = "slack-watch";
+const TITLEBAR: f32 = 44.0;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct SlackOffer {
@@ -30,7 +33,6 @@ struct PollHealth {
     failures: u32,
 }
 
-/// Messages on their way from Slack into a thread or a plan.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 struct Delivery {
     slack_id: String,
@@ -43,7 +45,6 @@ struct Delivery {
 #[serde(default)]
 pub struct SlackState {
     pub open: Option<String>,
-    /// Where the unread messages started when the open conversation came on screen.
     pub divider_ts: Option<String>,
     pub conversations: HashMap<String, Vec<SlackThreadMessage>>,
     pub drafts: HashMap<String, String>,
@@ -55,6 +56,10 @@ pub struct SlackState {
     pub added: HashMap<String, String>,
     pub loaded: bool,
     pub watch_open: bool,
+    #[serde(skip)]
+    pub beside: bool,
+    #[serde(skip)]
+    pub announcement: String,
     pub watch_error: Option<String>,
     pub stop_error: Option<String>,
     pub channels: Vec<SlackChannel>,
@@ -63,7 +68,7 @@ pub struct SlackState {
     health: HashMap<String, PollHealth>,
     background_not_before: i64,
     paused_until: i64,
-    /// The keys the threads were read with. Other keys may belong to someone else.
+    /// why: threads are only good for the keys that read them; other keys may be someone else's.
     #[serde(skip)]
     keys: Option<(String, String)>,
 }
@@ -216,11 +221,53 @@ impl AppState {
         self.enqueue(SlackCommand::Messages { id });
     }
 
+    pub fn slack_panel_shown(&self, beside: bool) -> bool {
+        if beside {
+            !self.prefs.slack_pane_collapsed
+        } else {
+            self.slack_panel_open
+        }
+    }
+
+    pub fn set_slack_room(&mut self, window_width: f32, window_height: f32) {
+        self.features.slack.beside = slack_fits_beside(window_width, window_height);
+    }
+
+    fn announce_slack_reply(&mut self, id: &str, messages: &[SlackThreadMessage]) {
+        let slack = &self.features.slack;
+        if slack.open.as_deref() != Some(id) {
+            return;
+        }
+        let latest = |list: &[SlackThreadMessage]| {
+            list.iter()
+                .rev()
+                .find(|m| !m.is_self)
+                .map(|m| m.message.ts.clone())
+        };
+        let Some(before) = slack.conversations.get(id).map(|list| latest(list)) else {
+            return;
+        };
+        if latest(messages) == before {
+            return;
+        }
+        let reply = messages.iter().rev().find(|m| !m.is_self);
+        let (Some(reply), Some(thread)) = (reply, self.slack_thread(id)) else {
+            return;
+        };
+        let author = slack_author_name(reply, thread);
+        let text = match reply.message.text.as_str() {
+            "" => "Has a file",
+            text => text,
+        };
+        self.features.slack.announcement = format!("{author}: {text}");
+    }
+
     pub(crate) fn apply_slack(&mut self, action: SlackAction) -> Option<BackendEffect> {
         match action {
             SlackAction::Open(id) => {
                 let divider = self.slack_thread(&id)?.last_read_ts.clone();
                 self.features.slack.open = Some(id.clone());
+                self.features.slack.announcement.clear();
                 self.features.slack.divider_ts = divider;
                 self.features.slack.stop_error = None;
                 return self.request(SlackCommand::Messages { id });
@@ -361,7 +408,7 @@ impl AppState {
         effect
     }
 
-    /// Marks messages as added here first, so a failed save cannot offer them again.
+    /// why: marked here first, so a failed save cannot offer them again.
     fn slack_messages_added(
         &mut self,
         id: &str,
@@ -379,7 +426,6 @@ impl AppState {
         })
     }
 
-    /// Follows up on a request that carried Slack messages.
     pub(crate) fn settle_slack_delivery(&mut self, request_key: &str, error: Option<&str>) {
         let deliveries = &mut self.features.slack.deliveries;
         let Some(index) = deliveries.iter().position(|d| d.request_key == request_key) else {
@@ -396,8 +442,6 @@ impl AppState {
         self.pending_effects.extend(effect);
     }
 
-    // --- What Slack says ---
-
     pub(crate) fn receive_slack_thread(&mut self, thread: SlackThread) {
         match self.slack_threads.iter_mut().find(|t| t.id == thread.id) {
             Some(known) => *known = merge_slack_thread(known, &thread),
@@ -405,8 +449,7 @@ impl AppState {
         }
     }
 
-    /// Threads the user stopped watching leave with their messages and drafts. The open one
-    /// stays until its own read says it is gone.
+    /// why: unwatched threads leave with drafts; the open one stays until its own read drops it.
     pub(crate) fn receive_slack_threads(&mut self, threads: Vec<SlackThread>) {
         let open = self.features.slack.open.clone();
         let gone: Vec<String> = self
@@ -440,11 +483,13 @@ impl AppState {
         messages: Vec<SlackThreadMessage>,
     ) {
         self.receive_slack_thread(thread);
+        self.announce_slack_reply(id, &messages);
         let newest = messages.last().map(|message| message.message.ts.clone());
+        let shown = self.slack_panel_shown(self.features.slack.beside);
         let slack = &mut self.features.slack;
         slack.conversations.insert(id.to_string(), messages);
         slack.errors.remove(id);
-        let on_screen = slack.open.as_deref() == Some(id) && self.slack_panel_open;
+        let on_screen = slack.open.as_deref() == Some(id) && shown;
         self.schedule_slack(id, 0, 0);
         let unread = self.slack_thread(id).is_some_and(|t| t.unread_count > 0);
         if let (Some(ts), true, false) = (newest, unread && on_screen, self.read_only) {
@@ -500,7 +545,7 @@ impl AppState {
         self.schedule_slack(id, failures + 1, retry_after);
     }
 
-    /// Drops everything when the Slack keys change.
+    /// why: other keys may belong to someone else, so nothing read with the old ones is kept.
     pub(crate) fn check_slack_keys(&mut self, bot_token: &str, user_token: &str) {
         let keys = (bot_token.to_string(), user_token.to_string());
         let known = self.features.slack.keys.as_ref();
@@ -512,8 +557,6 @@ impl AppState {
         }
         self.features.slack.keys = Some(keys);
     }
-
-    // --- Keeping conversations fresh ---
 
     fn schedule_slack(&mut self, id: &str, failures: u32, retry_after: i64) {
         let is_open = self.features.slack.open.as_deref() == Some(id);
@@ -539,7 +582,7 @@ impl AppState {
         }
         // why: the pill counts unread replies, so threads are read while the panel is closed.
         let open = self.features.slack.open.clone();
-        let open = open.filter(|_| self.slack_panel_open);
+        let open = open.filter(|_| self.slack_panel_shown(self.features.slack.beside));
         if let Some(id) = open.clone().filter(|id| self.slack_due_at(id) <= now) {
             self.enqueue(SlackCommand::Messages { id });
         }
@@ -556,6 +599,10 @@ impl AppState {
             self.enqueue(SlackCommand::Refresh { id });
         }
     }
+}
+
+pub fn slack_fits_beside(window_width: f32, window_height: f32) -> bool {
+    compute_slack_panel_layout(window_width, window_height - TITLEBAR, 44.0, 100.0).inline
 }
 
 #[cfg(test)]
@@ -751,5 +798,23 @@ mod tests {
             state.take_effects(),
             [BackendEffect::Api(Box::new(read.into()))]
         );
+    }
+
+    #[test]
+    fn the_panel_beside_stays_collapsed_and_only_new_replies_are_announced() {
+        let mut state = live();
+        state.set_slack_room(1440.0, 900.0);
+        assert!(state.slack_panel_shown(true));
+        assert!(!state.slack_panel_shown(false));
+        act(&mut state, SlackAction::SetPaneCollapsed(true));
+        assert!(!state.slack_panel_shown(true));
+        act(&mut state, SlackAction::SetPaneCollapsed(false));
+        act(&mut state, SlackAction::Open("s1".into()));
+
+        state.receive_slack_messages("s1", thread("s1"), vec![said("1", "First")]);
+        assert_eq!(state.features.slack.announcement, "");
+        let both = vec![said("1", "First"), said("2", "Second")];
+        state.receive_slack_messages("s1", thread("s1"), both);
+        assert!(state.features.slack.announcement.ends_with(": Second"));
     }
 }

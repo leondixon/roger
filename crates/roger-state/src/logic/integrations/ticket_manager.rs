@@ -8,7 +8,6 @@ pub struct WaveRequest {
     pub is_forced: bool,
 }
 
-/// The ticket wave card. Each `WaveRequest` is for the caller to send, then hand to `finish_refresh`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct TicketManager {
     pub wave: Option<TicketWaveResponse>,
@@ -21,7 +20,6 @@ pub struct TicketManager {
 }
 
 impl TicketManager {
-    /// Without an assignee, asks for the one asked for last.
     pub fn begin_refresh(
         &mut self,
         assignee: Option<LinearIssueScope>,
@@ -37,7 +35,7 @@ impl TicketManager {
         }
     }
 
-    /// Ignores an answer that a newer request has replaced.
+    /// why: an answer that a newer request replaced must not overwrite it.
     pub fn finish_refresh(&mut self, seq: u64, result: Result<TicketWaveResponse, String>) {
         if seq != self.seq {
             return;
@@ -66,7 +64,7 @@ impl TicketManager {
         self.error = None;
     }
 
-    /// Queued tickets change the waves, so a success asks for them again.
+    /// why: queued tickets change the waves, so a success asks for them again.
     pub fn finish_spawn(&mut self, result: Result<(), String>) -> Option<WaveRequest> {
         self.is_spawning = false;
         match result {

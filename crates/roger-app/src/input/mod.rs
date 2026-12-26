@@ -1,13 +1,4 @@
-//! Connects the window to [`roger_kit::Interaction`]: winit events become [`InputEvent`]s, and
-//! the toolkit's state is reported back to the input method and the accessibility tree.
-//!
-//! ```ignore
-//! for event in input.translate(&window_event, scale) {
-//!     let response = input.handle(&event, &frame, &fonts);
-//!     // apply response.actions; use the event yourself when !response.handled
-//! }
-//! input.sync_ime(&window, &frame); // after every layout
-//! ```
+//! why: call `sync_ime` after every layout, and use an event yourself only when it was not handled.
 
 use anyhow::{Context, Result};
 use roger_core::{
@@ -31,12 +22,10 @@ use winit::keyboard::{Key, ModifiersState};
 use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
 use winit::window::Window;
 
-/// Distance of one notch of a mouse wheel.
 const WHEEL_NOTCH: f32 = 40.0;
 
 struct SystemClipboard {
     text: ClipboardBridge,
-    /// Used instead of the clipboard of this computer.
     memory: Option<MemoryClipboard>,
     problem: Option<anyhow::Error>,
 }
@@ -104,7 +93,6 @@ pub struct Input {
     started_at: Instant,
     pointer: Point,
     modifiers: ModifiersState,
-    /// The field the input method is attached to, and whether it is composing.
     ime_field: Option<String>,
     ime_area: Option<Rect>,
     ime_composing: bool,
@@ -132,7 +120,7 @@ impl Input {
         }
     }
 
-    /// Leaves the clipboard of this computer alone.
+    /// why: leaves the clipboard of this computer alone.
     pub fn use_own_clipboard(&mut self) {
         self.clipboard.memory = Some(MemoryClipboard::default());
     }
@@ -149,7 +137,7 @@ impl Input {
         self.pointer
     }
 
-    /// Keeps the pointer over the same spot of the screen when the layout is scaled.
+    /// why: keeps the pointer over the same spot of the screen when the layout is scaled.
     pub fn rescale_pointer(&mut self, shift: f32) {
         self.pointer = Point::new(self.pointer.x * shift, self.pointer.y * shift);
     }
@@ -162,7 +150,6 @@ impl Input {
         self.clipboard.read_files()
     }
 
-    /// Why the last copy or paste failed.
     pub fn take_clipboard_problem(&mut self) -> Option<anyhow::Error> {
         self.clipboard.problem.take()
     }
@@ -176,8 +163,7 @@ impl Input {
         self.ui.motion.reduced = prefers_reduced_motion();
     }
 
-    /// `None` when there is nothing to pass on yet. A key press comes without its text, which
-    /// [`Self::typed`] returns.
+    /// why: a key press comes without its text, which [`Self::typed`] returns.
     pub fn translate(&mut self, event: &WindowEvent, scale: f64) -> Option<InputEvent> {
         match event {
             WindowEvent::ModifiersChanged(m) => {
@@ -274,7 +260,10 @@ impl Input {
         }
     }
 
-    /// Text of a key press nothing used as a command.
+    pub fn modifiers(&self) -> roger_core::Modifiers {
+        map_modifiers(self.modifiers)
+    }
+
     pub fn typed(&self, event: &WindowEvent) -> Option<InputEvent> {
         let WindowEvent::KeyboardInput { event, .. } = event else {
             return None;
@@ -287,8 +276,6 @@ impl Input {
         printable.then(|| InputEvent::TextInput(text.to_string()))
     }
 
-    /// Files being dragged over the window or just dropped on it.
-    ///
     /// why: winit sends one event per file and none while they move, so drops are collected and
     /// the position is polled.
     pub fn poll_files(&mut self, window: &Window, zoom: f32) -> Option<InputEvent> {

@@ -1,15 +1,3 @@
-//! Highlighted code blocks and diff rows.
-//!
-//! ```
-//! use roger_kit::code::CodeBlock;
-//! # fn view(tokens: &roger_core::ResolvedTokens) -> roger_layout::Element {
-//! CodeBlock { lang: "rust", code: "let a = 1;", ..CodeBlock::new("msg-4/code") }.view(tokens)
-//! # }
-//! ```
-//!
-//! A diff shows all its rows with [`diff_view`]. For a long one keep the prepared rows and build
-//! only the visible range with [`diff_rows`]; unwrapped rows are [`DIFF_ROW_HEIGHT`] tall.
-
 use crate::primitives::{label, spacer};
 use roger_core::{
     BlockBreak, Border, Color, CornerRadii, CursorKind, Edges, FontKind, FontWeight, ResolvedTokens, RichText,
@@ -20,11 +8,10 @@ use roger_text::diff::{prepare_diff, DiffLineKind, DiffRow};
 use roger_text::highlight::{highlight, Language, Token, TokenKind};
 use std::ops::Range;
 
-/// Lines shown before a block offers "Show all".
 pub const COLLAPSED_LINES: usize = 24;
 pub const DIFF_ROW_HEIGHT: f32 = 18.0;
 
-/// Lines per paint command, so that clipped parts of a long block are skipped whole.
+/// why: chunked paint commands let clipped parts of a long block be skipped whole.
 const CHUNK_LINES: usize = 40;
 
 pub(crate) const fn hex(v: u32) -> Color {
@@ -114,8 +101,6 @@ fn push_code_spans(
     }
 }
 
-/// List or quote markers around a block when it is copied: on the blank line before it, on its
-/// first line and on its further lines.
 #[derive(Debug, Clone, Default)]
 pub struct CopyPrefix {
     pub blank: String,
@@ -123,7 +108,6 @@ pub struct CopyPrefix {
     pub rest: String,
 }
 
-/// The lines of a highlighted block without any frame around them.
 pub fn code_lines(
     key: &str,
     code: &str,
@@ -191,7 +175,6 @@ pub(crate) fn text_button(text: &str, action: UiAction, tokens: &ResolvedTokens)
         .child(label(text, 11.0, FontWeight::Medium, tokens.text_primary))
 }
 
-/// Rounded panel with a language pill and actions, shared by code and Mermaid blocks.
 pub(crate) fn code_panel(
     lang: &str,
     actions: Vec<Element>,
@@ -236,12 +219,10 @@ pub(crate) fn code_panel(
 }
 
 pub struct CodeBlock<'a> {
-    /// Stable id; also names the scroll nodes `{key}/view` and `{key}/content`.
     pub key: &'a str,
     pub lang: &'a str,
     pub code: &'a str,
     pub expanded: bool,
-    /// Shows the copy button's confirmation.
     pub copied: bool,
     pub scroll_x: f32,
     pub on_copy: Option<UiAction>,
@@ -316,7 +297,6 @@ impl<'a> CodeBlock<'a> {
     }
 }
 
-/// Clips `content` to the available width and shifts it by `offset`.
 pub(crate) fn scroll_x(key: &str, offset: f32, content: Element, padding: Edges) -> Element {
     Element::column(Role::Region)
         .with_test_id(format!("{key}/view"))
@@ -488,7 +468,6 @@ fn diff_row(key: &str, row: &DiffRow, wrap: bool, tokens: &ResolvedTokens) -> El
     el.child(text)
 }
 
-/// Rows `range` of a prepared diff. Without `wrap` every row is [`DIFF_ROW_HEIGHT`] tall.
 pub fn diff_rows(
     key: &str,
     rows: &[DiffRow],

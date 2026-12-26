@@ -12,6 +12,7 @@ use anyhow::Result;
 use effects::{Arrival, BackendLink};
 use native::{NativeAppEvent, NativeRequest, SessionId};
 use roger_core::{
+    ShellAction,
     compute_orbit_scene, CanvasMode, Color, CursorKind, FrameOutput, InputEvent, KeyCode, Modifiers,
     PaintCommand, Point, PointerButton, Rect, Role, Size, ThemeMode, UiAction, UiCommand, UiTree,
     ViewMode,
@@ -26,6 +27,8 @@ use roger_shell::{
     window_attributes, A11yEvent, A11yWindowEvent, AccessKitBridge, WindowConfig, WindowRole,
 };
 use roger_state::clock::now_ms;
+use roger_state::features::shell::KeyContext;
+use roger_state::logic::integrations::shortcuts::KeyPress;
 use roger_state::{
     AppState, BackendClient, BackendEffect, LinkEvent, WakeCallback,
 };
@@ -35,8 +38,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use winit::application::ApplicationHandler;
-use winit::event::WindowEvent;
+use winit::event::{ElementState, KeyEvent, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy};
+use winit::keyboard::PhysicalKey;
 use winit::window::{Window, WindowAttributes, WindowId};
 
 const HOT_CHECK_INTERVAL: Duration = Duration::from_millis(500);
@@ -101,7 +105,7 @@ struct WindowRenderState {
     accessibility: AccessKitBridge,
 }
 
-/// Stands in for the window of a headless app.
+/// why: stands in for the window of a headless app.
 struct Offscreen {
     viewport: Size,
     scale: f32,
@@ -264,6 +268,15 @@ impl RogerAppHandler {
         if self.is_quick_entry {
             return false;
         }
+        let window_size = self.window_state.as_ref().map(|ws| {
+            let window = &ws.window;
+            let size = window.inner_size().to_logical::<f32>(window.scale_factor());
+            Size::new(size.width, size.height)
+        });
+        let offscreen_size = self.offscreen.as_ref().map(|offscreen| offscreen.viewport);
+        if let Some(size) = window_size.or(offscreen_size) {
+            self.state.set_slack_room(size.width, size.height);
+        }
         let mut dirty = self.state.tick(now_ms());
         let backend = self.backend.as_deref();
         self.state
@@ -298,8 +311,7 @@ impl RogerAppHandler {
         self.last_hot_check -= HOT_CHECK_INTERVAL;
     }
 
-    /// Follows the clock and the look of the system. The window's own look is fixed by the app, so
-    /// the window is not told when the system's changes.
+    /// why: the app fixes the window's look, so the window is not told when the system's changes.
     fn sync_with_system(&mut self, event_loop: &ActiveEventLoop) {
         if self
             .last_system_check
@@ -521,8 +533,31 @@ impl RogerAppHandler {
         }
     }
 
+    fn shortcut_action(&self, press: &KeyEvent) -> Option<UiAction> {
+        if self.is_quick_entry || self.input.ui.is_composing() {
+            return None;
+        }
+        let PhysicalKey::Code(code) = press.physical_key else {
+            return None;
+        };
+        let code = format!("{code:?}");
+        let modifiers = self.input.modifiers();
+        let focused = self.input.ui.focus.focused_test_id.as_deref();
+        let context = KeyContext::new(&self.last_frame, focused);
+        let press = KeyPress {
+            code: &code,
+            key: press.logical_key.to_text().unwrap_or_default(),
+            meta: modifiers.cmd,
+            ctrl: modifiers.ctrl,
+            alt: modifiers.alt,
+            shift: modifiers.shift,
+        };
+        self.state.key_action(&press, context)
+    }
+
     fn has_dismissible_overlay(&self) -> bool {
-        self.state.settings_open
+        self.state.has_shell_dialog()
+            || self.state.settings_open
             || self.state.setup_open
             || self.state.inspector_task_id.is_some()
             || self.state.linear_pane_open
@@ -611,7 +646,6 @@ impl RogerAppHandler {
         false
     }
 
-    /// Lays out the current state; false when the views failed.
     fn layout_now(&mut self, time_sec: f32) -> bool {
         // why: focus moving during layout can change the state, which then needs one more pass.
         for _ in 0..3 {
@@ -691,7 +725,6 @@ impl RogerAppHandler {
         }
     }
 
-    /// Gives an event to the toolkit; false when the application may use it instead.
     fn send_input(&mut self, event: InputEvent) -> bool {
         let moving = matches!(event, InputEvent::PointerMove(_) | InputEvent::Scroll { .. });
         if self.layout_dirty && !moving && self.last_viewport.width > 0.0 {
@@ -718,10 +751,10 @@ impl RogerAppHandler {
             self.dispatch_action(action);
         }
         let focus = &self.input.ui.focus;
-        let holds = self.state.toast_holds([
+        let holds = self.state.hover_actions(
             focus.hovered_test_id.as_deref(),
             focus.focused_test_id.as_deref(),
-        ]);
+        );
         for action in holds {
             self.dispatch_action(action);
         }
@@ -1119,6 +1152,19 @@ impl ApplicationHandler<AppUserEvent> for RogerAppHandler {
                 self.send_input(InputEvent::PointerMove(at));
                 self.sync_cursor();
             }
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button: button @ (MouseButton::Back | MouseButton::Forward),
+                ..
+            } => {
+                let action = if button == MouseButton::Back {
+                    ShellAction::NavigateBack
+                } else {
+                    ShellAction::NavigateForward
+                };
+                self.dispatch_action(action.into());
+                self.mark_dirty();
+            }
             WindowEvent::MouseInput { .. } => {
                 self.titlebar_drag_origin = None;
                 let Some(input) = input else {
@@ -1171,6 +1217,11 @@ impl ApplicationHandler<AppUserEvent> for RogerAppHandler {
                 }
             }
             WindowEvent::KeyboardInput { event: ref press, .. } if press.state.is_pressed() => {
+                if let Some(action) = self.shortcut_action(press) {
+                    self.dispatch_action(action);
+                    self.mark_dirty();
+                    return;
+                }
                 let (key, mods) = match input {
                     Some(InputEvent::KeyDown { key, modifiers }) => {
                         if self.send_input(InputEvent::KeyDown { key, modifiers }) {
@@ -1218,16 +1269,6 @@ impl ApplicationHandler<AppUserEvent> for RogerAppHandler {
                             self.dispatch_action(UiAction::ReloadTokens);
                             self.dispatch_action(UiAction::ReloadViews);
                         }
-                        Some(KeyCode::Char(',')) => {
-                            self.dispatch_action(UiAction::OpenSettings(
-                                roger_core::SettingsSection::General,
-                            ));
-                        }
-                        Some(KeyCode::Char('s')) | Some(KeyCode::Char('S')) => {
-                            if let Some(action) = self.state.artifact_save_shortcut() {
-                                self.dispatch_action(action);
-                            }
-                        }
                         Some(KeyCode::Char('t')) | Some(KeyCode::Char('T')) => {
                             self.dispatch_action(UiAction::CycleTheme);
                         }
@@ -1245,12 +1286,6 @@ impl ApplicationHandler<AppUserEvent> for RogerAppHandler {
                         Some(KeyCode::Enter) => self.dispatch_action(UiAction::SubmitActiveInput),
                         Some(KeyCode::Backspace) => {
                             self.dispatch_action(UiAction::BackspaceInput);
-                        }
-                        Some(KeyCode::Left) => {
-                            self.dispatch_action(UiAction::PrevDeckCard);
-                        }
-                        Some(KeyCode::Right) => {
-                            self.dispatch_action(UiAction::NextDeckCard);
                         }
                         Some(KeyCode::Escape) => {
                             self.input.ui.focus.focused_test_id = None;

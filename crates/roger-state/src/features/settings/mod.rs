@@ -193,6 +193,10 @@ impl AppState {
                 self.features.settings.draft.confirming = None;
                 return self.request(WorkerCommand::Delete { id });
             }
+            SettingsAction::PickAgentModel(model) => {
+                let fields = &mut self.features.shell.fields;
+                fields.insert(forms::field::AGENT_MODEL.to_string(), model);
+            }
             SettingsAction::ToggleReveal(id) => {
                 crate::features::toggle(&mut self.features.settings.draft.revealed, id);
             }

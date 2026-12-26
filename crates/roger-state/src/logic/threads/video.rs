@@ -7,13 +7,12 @@ pub fn is_local_video_path(path: &str) -> bool {
     is_local_file_path(path) && VIDEO_EXTENSIONS.contains(&file_extension(path).as_str())
 }
 
-/// Decided by the file, not the kind: agents publish recordings as `doc` or `image` too.
+/// why: agents publish recordings as `doc` or `image` too, so the file decides, not the kind.
 pub fn is_video_artifact(artifact: &OrchArtifact) -> bool {
     inline_video_src(artifact).is_some()
         || artifact.path.as_deref().is_some_and(is_local_video_path)
 }
 
-/// None when the video is a file the backend has to stream.
 pub fn inline_video_src(artifact: &OrchArtifact) -> Option<&str> {
     let content = artifact.content.as_deref()?.trim();
     content.starts_with("data:video/").then_some(content)

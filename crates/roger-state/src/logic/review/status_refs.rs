@@ -4,7 +4,6 @@ use std::ops::Range;
 
 pub(super) struct StatusRef {
     pub range: Range<usize>,
-    /// Link text between the brackets, or `None` for a bare thread id.
     pub name: Option<Range<usize>>,
 }
 
@@ -12,7 +11,6 @@ fn is_line_break(c: char) -> bool {
     matches!(c, '\n' | '\r' | '\u{2028}' | '\u{2029}')
 }
 
-/// Length of link text that may hold escapes and one level of nested brackets.
 fn link_name_len(text: &str) -> Option<usize> {
     let mut at = 0;
     while let Some(c) = text[at..].chars().next() {
@@ -39,7 +37,6 @@ fn link_name_len(text: &str) -> Option<usize> {
     None
 }
 
-/// Matches `[name](status:target)` or `[name](artifact:target)` at the start of `text`.
 fn match_link(text: &str) -> Option<(usize, usize)> {
     let name = link_name_len(text.strip_prefix('[')?)?;
     let target = text[1 + name..].strip_prefix("](")?;
@@ -107,7 +104,6 @@ fn scan(text: &str, with_bare_ids: bool) -> Vec<StatusRef> {
     refs
 }
 
-/// Status and artifact links plus bare thread ids, in order.
 pub(super) fn find_status_refs(text: &str) -> Vec<StatusRef> {
     scan(text, true)
 }
@@ -131,7 +127,6 @@ fn unescape_link_name(name: &str) -> String {
     out
 }
 
-/// Replaces each status or artifact link with its name.
 pub(super) fn strip_status_refs(text: &str) -> Cow<'_, str> {
     let links = find_status_links(text);
     if links.is_empty() {

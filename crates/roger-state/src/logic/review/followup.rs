@@ -42,7 +42,6 @@ pub struct FollowupButton {
     pub tooltip: &'static str,
 }
 
-/// Follow up button of a card with no diff: focuses the composer when empty, sends once typed.
 pub fn no_diff_followup_button(has_input: bool, is_sending: bool) -> FollowupButton {
     if is_sending {
         FollowupButton {
@@ -70,7 +69,6 @@ pub enum CardBusy {
     #[default]
     Idle,
     Spawning,
-    /// Another action on the card, or an upload, is in flight.
     Other,
 }
 
@@ -91,8 +89,6 @@ pub struct PrimaryAction {
     pub enabled: bool,
 }
 
-/// Primary button of a read-only card: one thread per ticked next step, one from the typed
-/// direction, or one from the card's findings when it offers no next steps.
 pub fn read_only_primary_action(card: ReadOnlyCard) -> PrimaryAction {
     let (label, tooltip, can_start) = match card.selected_actions {
         [first, _, ..] => {
@@ -174,7 +170,6 @@ fn compact_title(raw: &str) -> String {
     trim_at_word_boundary(&line, MAX_TITLE_CHARS).unwrap_or_else(|| trim(&line).to_string())
 }
 
-/// Ticket id of a source thread, or a short title when it has no number.
 pub fn source_thread_ref(
     source_task_id: &str,
     source: Option<&OrchTask>,
@@ -202,14 +197,10 @@ pub fn source_thread_ref(
 #[derive(Debug, Clone, Copy, Default)]
 pub struct FollowupDraft<'a> {
     pub selected_actions: &'a [&'a OrchSuggestedAction],
-    /// Full direction, including any quoted text.
     pub input: &'a str,
-    /// What the user typed, without quotes. Becomes the title when it differs from `input`.
     pub typed: Option<&'a str>,
     pub attachments: &'a [Attachment],
-    /// Title of the source card, to start from its findings when nothing else is given.
     pub findings_title: Option<&'a str>,
-    /// Outer `None` keeps each action's own project; inner `None` means no repository.
     pub target_project_id: Option<Option<&'a str>>,
 }
 
@@ -223,8 +214,6 @@ fn strip_kind_prefix(title: &str) -> &str {
         .map_or(title, |(_, subject)| subject.trim_start())
 }
 
-/// One request per ticked next step, or a single one from the typed direction or the findings.
-/// Empty when there is nothing to start.
 pub fn build_followup_requests(draft: FollowupDraft) -> Vec<SpawnFollowupTaskBody> {
     let input = trim(draft.input);
     let target = draft

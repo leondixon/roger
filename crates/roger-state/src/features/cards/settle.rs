@@ -36,6 +36,10 @@ impl AppState {
         then: OnSuccess,
     ) -> Option<BackendEffect> {
         let command = command.into();
+        // why: a second press before the reply would start the same thread twice.
+        if self.is_loading(command.clone()) {
+            return None;
+        }
         let key = command.key();
         let effect = self.request(command)?;
         self.features.cards.on_success.insert(key, then);

@@ -883,6 +883,10 @@ fn tooltip_waits_then_hides_on_move_and_never_takes_the_pointer() {
     let p = d.bounds("row").center();
     d.send(InputEvent::PointerMove(p));
     assert!(!d.shows("tooltip"));
+    assert!(!d.ui.previews("row"));
+    let wake = d.ui.next_tooltip(&d.frame).unwrap();
+    d.wait(wake - d.now + 0.001);
+    assert!(d.ui.previews("row") && !d.shows("tooltip"));
     let wake = d.ui.next_tooltip(&d.frame).unwrap();
     d.wait(wake - d.now + 0.001);
     assert!(d.shows("tooltip"));
@@ -951,6 +955,25 @@ fn tab_scrolls_the_focused_element_into_view_through_both_containers() {
     d.shift(KeyCode::Tab);
     let (b, inner) = (d.bounds("in-9"), d.bounds("inner"));
     assert!(b.y >= inner.y && b.bottom() <= inner.bottom() && b.y >= 0.0);
+}
+
+fn listed_view(_: &App, ui: &Interaction, tokens: &ResolvedTokens) -> Element {
+    root().child(
+        scroll_area(ui, "list", tokens)
+            .with_style(LayoutStyle::column().h(100.0).clip())
+            .children((0..10).map(|i| btn(&format!("row-{i}")))),
+    )
+}
+
+#[test]
+fn a_control_beside_the_scrollbar_thumb_takes_its_own_click() {
+    let mut d = Driver::new(App::default(), listed_view);
+    let list = d.frame.interaction.scroll("list").unwrap();
+    let thumb = list.thumb_v.unwrap();
+    let beside = Point::new(thumb.x - 1.0, thumb.center().y);
+    d.down(beside, PointerButton::Primary);
+    d.up(beside);
+    assert_eq!(d.fired("row-0"), 1);
 }
 
 #[test]
@@ -1133,7 +1156,6 @@ fn focus_ring_shows_for_the_keyboard_only() {
     );
 }
 
-/// A page between two buttons in a scrolling list, with something of every kind that can cover it.
 fn page_view(app: &App, ui: &Interaction, tokens: &ResolvedTokens) -> Element {
     let page = WebContent::Html {
         html: String::new(),

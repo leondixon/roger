@@ -1,5 +1,3 @@
-//! The cards waiting for the user, and which one is shown.
-
 use crate::logic::integrations::mcp_setup::setup_name;
 use crate::logic::review::review_card::{
     has_pending_merge_push_error, is_reviewable_status, is_task_closed_or_merging,
@@ -12,8 +10,11 @@ use roger_protocol::{DecisionCommand, OrchTask, OrchTaskStatus};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
+pub const CHAT_CARD_ID: &str = "standalone_chat";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum DeckCardKind {
+    Chat,
     Reply,
     McpSetup,
     Results,
@@ -29,6 +30,7 @@ pub enum DeckCardKind {
 impl DeckCardKind {
     pub fn label(self) -> &'static str {
         match self {
+            Self::Chat => "Chat",
             Self::Reply => "Reply",
             Self::McpSetup => "MCP setup",
             Self::Results => "Results",
@@ -44,13 +46,14 @@ impl DeckCardKind {
 
     fn sort_rank(self) -> u8 {
         match self {
-            Self::Reply => 0,
-            Self::McpSetup => 1,
-            Self::Results | Self::Plan | Self::Decision => 2,
-            Self::Permission => 3,
-            Self::Approval => 4,
-            Self::Review | Self::Audit => 5,
-            Self::Blocked => 6,
+            Self::Chat => 0,
+            Self::Reply => 1,
+            Self::McpSetup => 2,
+            Self::Results | Self::Plan | Self::Decision => 3,
+            Self::Permission => 4,
+            Self::Approval => 5,
+            Self::Review | Self::Audit => 6,
+            Self::Blocked => 7,
         }
     }
 }
@@ -303,6 +306,23 @@ impl AppState {
             }
         }
 
+        if self.features.chats.standalone_open {
+            let title = self.active_standalone_chat().map(|chat| chat.title.clone());
+            let card = DeckCard {
+                ask: None,
+                id: CHAT_CARD_ID.to_string(),
+                kind: DeckCardKind::Chat,
+                task_id: String::new(),
+                ticket_number: 0,
+                decision_id: None,
+                title: title.unwrap_or_else(|| DeckCardKind::Chat.label().to_string()),
+                subtitle: DeckCardKind::Chat.label().to_string(),
+                summary: String::new(),
+            };
+            let rank = DeckCardKind::Chat.sort_rank();
+            entries.push((rank, 0, String::new(), card.id.clone(), card));
+        }
+
         for (at, reply) in (0_i64..).zip(&self.features.cards.reply_cards) {
             let card_id = format!("reply:{}", reply.id);
             let prompt = reply.turns.first().map_or("", |turn| &turn.prompt_text);
@@ -440,7 +460,6 @@ impl AppState {
         ids
     }
 
-    /// Shows a card again that the user had closed.
     pub(crate) fn restore_dismissed_task(&mut self, task_id: &str) {
         self.unacknowledge_task(task_id);
         let Some(index) = self.dismissed_deck_keys.iter().position(|k| k == task_id) else {
@@ -460,10 +479,12 @@ impl AppState {
         match (card.kind, card.decision_id) {
             (DeckCardKind::Blocked, _) => self.blocked_card_task_id = None,
             (DeckCardKind::McpSetup, _) => {
-                return self.apply_mcp_card(
-                    card.id.strip_prefix("mcp_setup:")?,
-                    McpCardAction::Dismiss,
-                );
+                return self
+                    .apply_mcp_card(card.id.strip_prefix("mcp_setup:")?, McpCardAction::Dismiss);
+            }
+            (DeckCardKind::Chat, _) => {
+                self.close_chat_card();
+                return None;
             }
             (DeckCardKind::Reply, _) => {
                 self.dismiss_reply_card(card.id.strip_prefix("reply:")?);
@@ -478,7 +499,7 @@ impl AppState {
             }
             (_, Some(decision_id)) => {
                 if self.connection.is_demo() {
-                    self.dismissed_deck_keys.push(card.task_id);
+                    self.dismissed_deck_keys.push(card.task_id.clone());
                 } else {
                     effect = self.request(DecisionCommand::Dismiss {
                         decision_id: decision_id.clone(),
@@ -500,7 +521,15 @@ impl AppState {
         }
         self.plan_step = 0;
         self.close_card_menus();
-        self.set_info_toast("Card dismissed");
+        let waiting = self
+            .decisions
+            .iter()
+            .any(|d| d.task_id == card.task_id && d.status == "pending");
+        self.set_info_toast(match card.kind {
+            DeckCardKind::Plan if !waiting => "Plan dismissed — thread closed",
+            DeckCardKind::Decision if !waiting => "Decision dismissed — thread cancelled",
+            _ => "Card dismissed",
+        });
         self.sync_task_to_selected_deck();
         effect
     }

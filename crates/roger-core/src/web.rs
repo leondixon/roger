@@ -1,10 +1,7 @@
 use crate::{PaintCommand, Rect, Size, Transform};
 use serde::{Deserialize, Serialize};
 
-/// Whether a request carries the app's backend token.
-///
-/// The token never appears in a frame: the shell holds it and adds it only to requests for the
-/// backend's own origin.
+/// why: the token never appears in a frame; the shell adds it only for the backend's own origin.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum WebAuth {
     #[default]
@@ -14,11 +11,10 @@ pub enum WebAuth {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum WebContent {
-    /// Untrusted markup. It runs scripts in an opaque origin and cannot make network connections.
+    /// why: untrusted markup, so it runs in an opaque origin without network access.
     Html { html: String },
-    /// A page, such as an artifact preview. `auth` covers the first request only.
+    /// why: `auth` covers the first request only.
     Url { url: String, auth: WebAuth },
-    /// A video or audio file, from `http(s)://` or `file://`, in the shell's own player page.
     Media {
         url: String,
         title: String,
@@ -43,16 +39,14 @@ pub struct DiagramColors {
     pub danger: String,
 }
 
-/// Native web content placed over a rectangle of the frame.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WebSurface {
-    /// The page keeps its state for as long as consecutive frames declare this id with equal content.
+    /// why: page state survives only while consecutive frames declare this id with equal content.
     pub id: String,
     pub content: WebContent,
     pub bounds: Rect,
     #[serde(default)]
     pub clip: Option<Rect>,
-    /// Areas that later paint covers, such as a popover drawn over the page.
     #[serde(default)]
     pub occluders: Vec<Rect>,
     #[serde(default)]
@@ -70,7 +64,6 @@ impl WebSurface {
         }
     }
 
-    /// The visible area as non-overlapping rectangles, with every occluder cut out.
     pub fn visible_regions(&self, viewport: Size) -> Vec<Rect> {
         let mut regions = vec![snap(self.visible_rect(viewport))];
         regions.retain(|r| !is_empty(*r));
@@ -128,7 +121,6 @@ fn subtract(region: Rect, hole: Rect) -> Vec<Rect> {
     .collect()
 }
 
-/// Finds what `commands[from..]` paints over `area`.
 pub fn occluders_after(commands: &[PaintCommand], from: usize, area: Rect) -> Vec<Rect> {
     let mut clips: Vec<Rect> = Vec::new();
     let mut transforms = vec![Transform::IDENTITY];
@@ -196,21 +188,16 @@ pub struct WebEvent {
 pub enum WebEventKind {
     Loaded,
     Failed(String),
-    /// JSON the page sent with `parent.postMessage`. It is untrusted.
+    /// why: sent by the page with `parent.postMessage`, so it is untrusted.
     Message(String),
-    /// The page has the keyboard now.
     Entered,
     Left(PageExit),
 }
 
-/// How the keyboard left a page.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PageExit {
-    /// Tab on the last element of the page.
     Next,
-    /// Shift+Tab on the first one.
     Previous,
-    /// Escape, when the page had no use for it.
     Escape,
     Other,
 }

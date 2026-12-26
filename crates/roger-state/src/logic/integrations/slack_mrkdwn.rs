@@ -1,6 +1,4 @@
-//! Slack's mrkdwn as a typed tree, and back.
-//!
-//! Parsing keeps each block's source, so blocks that were not edited serialize byte for byte.
+//! why: blocks keep their source, so ones that were not edited serialize byte for byte.
 
 use super::slack::SlackPerson;
 use super::text::{non_empty, starts_with_ignore_case};
@@ -39,7 +37,6 @@ impl SlackMark {
     }
 }
 
-/// Text in these is what the reader sees, with Slack's entities decoded.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SlackInline {
     Text(String),
@@ -48,13 +45,13 @@ pub enum SlackInline {
         mark: SlackMark,
         children: Vec<SlackInline>,
     },
-    /// Edited as one unit: `source` is written back as it is.
+    /// why: edited as one unit, so `source` is written back as it is.
     Link {
         href: String,
         shown: String,
         source: String,
     },
-    /// Edited as one unit: `source` is written back as it is.
+    /// why: edited as one unit, so `source` is written back as it is.
     Mention {
         shown: String,
         source: String,
@@ -92,7 +89,6 @@ struct Origin {
     inlines: Vec<SlackInline>,
 }
 
-/// One line, or one whole code fence. A quote's `>` is not part of `inlines`; a list's bullet is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SlackBlock {
     pub kind: SlackBlockKind,
@@ -236,7 +232,6 @@ fn is_link_target(text: &str) -> bool {
         && !text.contains(char::is_whitespace)
 }
 
-/// Reads the inside of `<...>`. `label_source` is the label with code spans already shown as text.
 fn read_token(
     head: &str,
     label: &str,
@@ -616,7 +611,6 @@ impl BlockReader<'_> {
         });
     }
 
-    /// Adds the lines between fences and returns the joiner for the fence that follows.
     fn push_lines(&mut self, segment: &str, after_fence: bool, before_fence: bool) -> &'static str {
         if after_fence && !before_fence && segment.is_empty() {
             return "";
@@ -649,7 +643,6 @@ impl BlockReader<'_> {
     }
 }
 
-/// `people` are those the draft may mention; their `@Name` becomes a mention.
 pub fn parse_slack_mrkdwn(text: &str, people: &[SlackPerson]) -> Vec<SlackBlock> {
     let mut reader = BlockReader {
         people,
@@ -803,7 +796,6 @@ fn write_fence(block: &SlackBlock, out: &mut String) {
     }
 }
 
-/// Blocks that still follow the block they were parsed after keep how they were joined to it.
 pub fn serialize_slack_mrkdwn(blocks: &[SlackBlock]) -> String {
     let mut out = String::new();
     for (at, block) in blocks.iter().enumerate() {
@@ -894,7 +886,6 @@ mod tests {
             .collect()
     }
 
-    /// Writes the tree as compact tags, so expectations stay readable.
     fn tags(inlines: &[SlackInline]) -> String {
         inlines
             .iter()

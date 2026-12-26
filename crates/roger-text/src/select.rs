@@ -1,26 +1,4 @@
-//! Text selection across the rich text blocks of a frame.
-//!
-//! The view keeps a [`TextSelection`] and updates it from pointer events. Before painting it adds
-//! the highlight to the frame:
-//!
-//! ```
-//! use roger_core::{Color, PaintList, Point, TextMeasurer};
-//! use roger_text::select::{SelectionMap, TextSelection};
-//! # fn view(paint: &mut PaintList, fonts: &dyn TextMeasurer, down: Point, drag: Point) {
-//! let map = SelectionMap::new(paint, fonts, "msg-4/");
-//! if let (Some(anchor), Some(focus)) = (map.hit(down), map.hit(drag)) {
-//!     let selection = TextSelection { anchor, focus };
-//!     let clipboard = map.markdown(&selection);
-//!     let highlight = map.highlight(&selection, Color::rgba(0.4, 0.6, 1.0, 0.3));
-//!     highlight.insert_into(paint);
-//! }
-//! # }
-//! ```
-//!
-//! `scope` limits the map to blocks whose key starts with it, so that dragging out of a chat does
-//! not select the panel beside it. Positions name a block and a byte offset, so they stay valid
-//! while text is appended or the window is resized. A block that is not in the frame cannot be
-//! selected: a virtualised list has to keep the block holding the anchor.
+//! why: only blocks in the frame are selectable, so a virtualised list must keep the anchor's.
 
 use roger_core::{
     BlockBreak, Color, CornerRadii, FontKind, FontWeight, PaintCommand, PaintList, Point, Rect,
@@ -57,7 +35,6 @@ struct MapBlock {
     layout: Arc<RichLayout>,
     bounds: Rect,
     transform: Transform,
-    /// Part of the block inside every clip, in screen space.
     visible: Rect,
 }
 
@@ -72,7 +49,6 @@ pub struct BlockText<'a> {
     pub origin: Point,
 }
 
-/// Highlight quads waiting to be placed under the text they belong to.
 pub struct Highlight {
     quads: Vec<(usize, PaintCommand)>,
 }
@@ -146,7 +122,6 @@ impl SelectionMap {
         Self { blocks }
     }
 
-    /// Whether `p` is on a line of text, for the I-beam cursor and for starting a selection.
     pub fn is_over_text(&self, p: Point) -> bool {
         self.blocks.iter().filter(|b| b.visible.contains(p)).any(|b| {
             let local = b.local(p);
@@ -159,7 +134,6 @@ impl SelectionMap {
         })
     }
 
-    /// Text position nearest to `p`.
     pub fn hit(&self, p: Point) -> Option<TextPoint> {
         let gap = |lo: f32, hi: f32, v: f32| (lo - v).max(v - hi).max(0.0);
         let block = self
@@ -186,7 +160,6 @@ impl SelectionMap {
         })
     }
 
-    /// The word under `point`, for a double click.
     pub fn word_at(&self, point: &TextPoint) -> Option<TextSelection> {
         let block = &self.blocks[self.index_of(point)?];
         let (start, word) = block
@@ -197,7 +170,6 @@ impl SelectionMap {
         Some(block.select_range(start..start + word.len()))
     }
 
-    /// The whole block under `point`, for a triple click.
     pub fn block_at(&self, point: &TextPoint) -> Option<TextSelection> {
         let block = &self.blocks[self.index_of(point)?];
         Some(block.select_range(0..block.plain.len()))
@@ -266,7 +238,6 @@ impl SelectionMap {
         })
     }
 
-    /// Visible highlight rectangles in screen space.
     pub fn rects(&self, selection: &TextSelection) -> Vec<Rect> {
         self.ranges(selection)
             .flat_map(|(block, range)| {
@@ -310,8 +281,6 @@ impl SelectionMap {
         out
     }
 
-    /// The selection as Markdown source. Part of one block copies without its list, heading or
-    /// quote marker.
     pub fn markdown(&self, selection: &TextSelection) -> String {
         let ranges: Vec<_> = self.ranges(selection).collect();
         let mut out = String::new();

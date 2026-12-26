@@ -1,10 +1,10 @@
-//! Runs the app without showing anything: no window, no Dock icon, no focus, no dialogs.
+//! why: a headless run must show no window, Dock icon or dialog, and must not take focus.
 
 use super::*;
 use crate::gui::Offscreen;
 use anyhow::{bail, Context};
 use roger_core::{ImeEvent, KeyCode, Modifiers};
-use roger_test::{assert_node, parse_chord, point_on, TestStep};
+use roger_test::{assert_node, parse_chord, shortcut_action, point_on, TestStep};
 use serde_json::json;
 use std::io::Read;
 use winit::dpi::PhysicalPosition;
@@ -15,11 +15,10 @@ const STEP_TIMEOUT: Duration = Duration::from_secs(60);
 pub struct HeadlessOptions {
     pub viewport: Size,
     pub scale: f32,
-    /// Reads test steps from stdin, one JSON object a line, and quits when it ends.
     pub reads_steps: bool,
 }
 
-/// Steps wait for the node they name, because a live app changes on its own.
+/// why: steps wait for the node they name, because a live app changes on its own.
 pub(super) struct PendingStep {
     step: TestStep,
     since: Instant,
@@ -37,7 +36,7 @@ pub(super) fn is_allowed(request: &NativeRequest) -> bool {
     )
 }
 
-/// Reads bytes singly so that nothing is lost in a buffer when dev mode restarts the app.
+/// why: reads single bytes so nothing is lost in a buffer when dev mode restarts the app.
 fn read_line(mut from: impl Read) -> std::io::Result<Option<String>> {
     let mut line = Vec::new();
     let mut byte = [0];
@@ -264,6 +263,13 @@ impl RogerAppHandler {
 
     fn press_key(&mut self, chord: &str) -> Result<()> {
         let (key, modifiers) = parse_chord(chord)?;
+        let focused = self.input.ui.focus.focused_test_id.as_deref();
+        if let Some(action) =
+            shortcut_action(&self.state, &self.last_frame, focused, key, modifiers)
+        {
+            self.act(action);
+            return Ok(());
+        }
         if self.send_input(InputEvent::KeyDown { key, modifiers }) {
             return Ok(());
         }

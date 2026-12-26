@@ -1,11 +1,9 @@
-//! CPU and memory use of the app, in the shape of Electron's `perfSample.cjs`.
+//! why: the shape has to match Electron's `perfSample.cjs`.
 
 use anyhow::Result;
 use roger_core::PerfSample;
 
-/// `is_software_rendered` says that the GPU adapter is a CPU fallback.
-///
-/// `gpu` is always empty: Electron draws in a separate GPU process, and this app draws in its own.
+/// why: `gpu` stays empty: unlike Electron with its GPU process, this app draws in its own.
 pub fn sample(is_software_rendered: bool) -> Result<PerfSample> {
     let at_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)?

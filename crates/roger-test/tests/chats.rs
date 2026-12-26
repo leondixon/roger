@@ -1,0 +1,517 @@
+use roger_core::{
+    ArtifactsAction, CanvasMode, ChatsAction, FrameOutput, InputEvent, InspectorTab, Modifiers,
+    Point, PointerButton, Rect, ResolvedTokens, Size, TextMeasurer, ThemeMode, UiAction, ViewMode,
+};
+use roger_kit::Interaction;
+use roger_protocol::{
+    ApiCommand, AttachedContextItem, ChatCommand, OrchArtifact, OrchDecision, OrchStandaloneChat,
+    OrchStandaloneChatMessage, OrchStandaloneChatStatus, OrchTask, OrchTaskMessage, PlanCommand,
+    Project, StreamCommand, StreamEvent, StreamTarget,
+};
+use roger_state::{AppState, BackendEffect};
+use roger_test::{point_on, FnViewRenderer, TestHarness};
+use roger_tokens::TokenStore;
+
+type Render = fn(
+    &AppState,
+    &ResolvedTokens,
+    Size,
+    ViewMode,
+    f32,
+    &Interaction,
+    &dyn TextMeasurer,
+) -> anyhow::Result<FrameOutput>;
+type Harness = TestHarness<FnViewRenderer<Render>>;
+
+const FIELD: &str = "chat:standalone:a";
+
+fn render(
+    state: &AppState,
+    tokens: &ResolvedTokens,
+    viewport: Size,
+    mode: ViewMode,
+    time: f32,
+    ui: &Interaction,
+    measurer: &dyn TextMeasurer,
+) -> anyhow::Result<FrameOutput> {
+    Ok(roger_views::render_view_with(
+        state, tokens, viewport, mode, time, ui, 1, measurer,
+    ))
+}
+
+fn message(id: &str, role: &str, content: &str) -> OrchStandaloneChatMessage {
+    OrchStandaloneChatMessage {
+        id: id.into(),
+        role: role.into(),
+        content: content.into(),
+        ..Default::default()
+    }
+}
+
+fn chat(id: &str, title: &str, position: i64) -> OrchStandaloneChat {
+    OrchStandaloneChat {
+        id: id.into(),
+        title: title.into(),
+        status: OrchStandaloneChatStatus::Open,
+        position,
+        ..Default::default()
+    }
+}
+
+fn live() -> AppState {
+    let mut state = AppState::empty_live("http://127.0.0.1:0", false);
+    state.connection = roger_state::ConnectionStatus::Connected;
+    state.projects = vec![Project {
+        id: "ledger".into(),
+        name: "Ledger".into(),
+        ..Default::default()
+    }];
+    let mut first = chat("a", "Why the export loses a row", 0);
+    first.project_id = Some("ledger".into());
+    first.context_items = vec![AttachedContextItem {
+        id: "ctx".into(),
+        kind: "thread".into(),
+        ref_id: "task-7".into(),
+        title: "Fix the export".into(),
+        ..Default::default()
+    }];
+    first.messages = vec![
+        message("m1", "user", "Why does the export lose its last row?"),
+        message(
+            "m2",
+            "assistant",
+            "The writer closes the file before the buffer is flushed, so whatever is still \
+             waiting in memory is dropped. Flush it first and the final row is written.",
+        ),
+    ];
+    let mut archived = chat("z", "Naming the release branch", 2);
+    archived.status = OrchStandaloneChatStatus::Archived;
+    archived.messages = vec![message("m9", "user", "What should we call it?")];
+    state.standalone_chats = vec![first, chat("b", "Retry limits", 1), archived];
+    state.active_standalone_chat_id = Some("a".into());
+    state
+}
+
+fn harness(state: AppState) -> Harness {
+    let renderer = FnViewRenderer(render as Render);
+    let mut harness =
+        TestHarness::new(state, TokenStore::embedded(), renderer).expect("an offscreen renderer");
+    harness.set_viewport(Size::new(1280.0, 860.0));
+    harness
+}
+
+fn opened() -> Harness {
+    let mut harness = harness(live());
+    dispatch(&mut harness, ChatsAction::SetStandaloneOpen(true));
+    frame(&mut harness);
+    harness.take_effects();
+    harness
+}
+
+fn dispatch(harness: &mut Harness, action: impl Into<UiAction>) {
+    harness.state_mut().apply_action(action.into());
+}
+
+fn frame(harness: &mut Harness) -> FrameOutput {
+    harness.render_frame().expect("a frame")
+}
+
+fn shown(harness: &mut Harness, test_id: &str) -> bool {
+    point_on(&frame(harness), test_id).is_ok()
+}
+
+fn click(harness: &mut Harness, test_id: &str) {
+    frame(harness);
+    harness
+        .click_test_id(test_id)
+        .unwrap_or_else(|error| panic!("click {test_id}: {error:#}"));
+}
+
+fn keys(harness: &mut Harness, text: &str, chord: &str) {
+    frame(harness);
+    harness.type_text(text).expect("typing");
+    frame(harness);
+    harness.press_key(chord).expect("a key");
+}
+
+fn sent(harness: &mut Harness) -> Option<String> {
+    harness.take_effects().into_iter().find_map(|effect| {
+        let BackendEffect::Stream(command) = effect else {
+            return None;
+        };
+        match *command {
+            StreamCommand::StandaloneChat { body, .. } => Some(body.content),
+            _ => None,
+        }
+    })
+}
+
+fn commands(harness: &mut Harness) -> Vec<ChatCommand> {
+    harness
+        .take_effects()
+        .into_iter()
+        .filter_map(|effect| match effect {
+            BackendEffect::Api(command) => match *command {
+                ApiCommand::Chat(command) => Some(command),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+fn shoot(harness: &mut Harness, name: &str) {
+    let Some(folder) = std::env::var_os("ROGER_SHOTS") else {
+        return;
+    };
+    let themes = [(ThemeMode::Light, "light"), (ThemeMode::Dark, "dark")];
+    for (theme, suffix) in themes {
+        dispatch(harness, UiAction::SetTheme(theme));
+        frame(harness);
+        harness.set_time_sec(harness.time_sec() + 2.0);
+        let path = std::path::Path::new(&folder).join(format!("{name}-{suffix}.png"));
+        harness.shot_png(path).expect("a screenshot");
+    }
+}
+
+fn draft(harness: &Harness, chat_id: &str) -> String {
+    let target = StreamTarget::StandaloneChat {
+        chat_id: chat_id.into(),
+    };
+    let drafts = &harness.state().features.chats.drafts;
+    drafts.get(&target.key()).cloned().unwrap_or_default()
+}
+
+#[test]
+fn a_typed_question_is_sent_and_its_reply_can_be_stopped() {
+    let mut harness = opened();
+    shoot(&mut harness, "chat-conversation");
+    click(&mut harness, FIELD);
+    keys(&mut harness, "And the header?", "Enter");
+    assert_eq!(sent(&mut harness).as_deref(), Some("And the header?"));
+    assert_eq!(draft(&harness, "a"), "");
+    shoot(&mut harness, "chat-waiting");
+
+    let target = StreamTarget::StandaloneChat {
+        chat_id: "a".into(),
+    };
+    let delta = StreamEvent::Delta("The header row is written first.".into());
+    harness.state_mut().apply_stream_event(&target, delta);
+    let tree = frame(&mut harness).ui_tree;
+    assert!(tree.find_by_test_id("standalone-messages:a-live").is_some());
+    assert!(tree
+        .nodes
+        .iter()
+        .any(|node| node.label.contains("header row is written")));
+
+    click(&mut harness, &format!("{FIELD}-stop"));
+    assert!(harness
+        .take_effects()
+        .iter()
+        .any(|effect| matches!(effect, BackendEffect::StopStream(_))));
+}
+
+#[test]
+fn a_reply_that_fails_shows_why_and_gives_the_text_back() {
+    let mut harness = opened();
+    click(&mut harness, FIELD);
+    keys(&mut harness, "And the header?", "Enter");
+    let target = StreamTarget::StandaloneChat {
+        chat_id: "a".into(),
+    };
+    harness.state_mut().apply_stream_end(
+        &target,
+        Err(roger_state::client::ApiError::local("the agent exited")),
+    );
+    assert!(shown(&mut harness, "chat-error"));
+    assert_eq!(draft(&harness, "a"), "And the header?");
+    shoot(&mut harness, "chat-error");
+}
+
+#[test]
+fn tabs_switch_open_and_close() {
+    let mut harness = opened();
+    click(&mut harness, "standalone-tab-b");
+    assert_eq!(
+        harness.state().active_standalone_chat_id.as_deref(),
+        Some("b")
+    );
+    assert!(shown(&mut harness, "standalone-empty"));
+    shoot(&mut harness, "chat-empty");
+
+    click(&mut harness, "standalone-starter-0");
+    assert!(sent(&mut harness).is_some());
+
+    click(&mut harness, "standalone-new-tab");
+    assert!(matches!(
+        commands(&mut harness).as_slice(),
+        [ChatCommand::CreateStandalone { .. }]
+    ));
+
+    click(&mut harness, "standalone-close");
+    assert!(!shown(&mut harness, "standalone-tab-b"));
+    assert!(!harness.state().features.chats.standalone_open);
+}
+
+#[test]
+fn many_tabs_keep_their_width_and_the_selected_one_stays_in_view() {
+    let mut state = live();
+    for position in 3..10 {
+        let id = format!("c{position}");
+        state
+            .standalone_chats
+            .push(chat(&id, "A question about the receipts", position));
+    }
+    let mut harness = harness(state);
+    dispatch(&mut harness, ChatsAction::SetStandaloneOpen(true));
+    dispatch(&mut harness, UiAction::SelectStandaloneChat("c9".into()));
+    // why: a click is what hands the state's own requests to the toolkit.
+    click(&mut harness, "standalone-starter-0");
+    frame(&mut harness);
+
+    let shown = frame(&mut harness);
+    let bounds = |id: &str| shown.ui_tree.find_by_test_id(id).expect(id).bounds;
+    let (list, last) = (bounds("standalone-tabs"), bounds("standalone-tab-c9"));
+    assert!(last.width > 100.0, "{last:?}");
+    assert!(
+        last.x >= list.x && last.right() <= list.right() + 0.5,
+        "{last:?} in {list:?}"
+    );
+    shoot(&mut harness, "chat-many-tabs");
+}
+
+#[test]
+fn escape_closes_the_chat() {
+    let mut harness = opened();
+    click(&mut harness, FIELD);
+    frame(&mut harness);
+    harness.press_key("Escape").expect("a key");
+    assert!(!harness.state().features.chats.standalone_open);
+}
+
+#[test]
+fn a_chat_is_archived_restored_and_deleted() {
+    let mut harness = opened();
+    click(&mut harness, "standalone-archive");
+    assert!(matches!(
+        commands(&mut harness).as_slice(),
+        [ChatCommand::PatchStandalone { chat_id, .. }] if chat_id == "a"
+    ));
+    click(&mut harness, "standalone-archived");
+    assert!(shown(&mut harness, "standalone-restore-a"));
+    shoot(&mut harness, "chat-archived");
+    click(&mut harness, "standalone-restore-a");
+    assert!(matches!(
+        commands(&mut harness).as_slice(),
+        [ChatCommand::PatchStandalone { chat_id, .. }] if chat_id == "a"
+    ));
+
+    click(&mut harness, "standalone-archived");
+    click(&mut harness, "standalone-delete-z");
+    assert!(matches!(
+        commands(&mut harness).as_slice(),
+        [ChatCommand::DiscardStandalone { chat_id }] if chat_id == "z"
+    ));
+}
+
+#[test]
+fn the_tab_can_be_closed_from_the_footer() {
+    let mut harness = opened();
+    click(&mut harness, "standalone-close-tab");
+    assert!(matches!(
+        commands(&mut harness).as_slice(),
+        [ChatCommand::DiscardStandalone { chat_id }] if chat_id == "a"
+    ));
+}
+
+#[test]
+fn another_model_is_chosen_from_the_menu() {
+    let mut harness = opened();
+    click(&mut harness, "standalone-model");
+    assert!(shown(&mut harness, "standalone-model-default"));
+    shoot(&mut harness, "chat-models");
+    click(&mut harness, "standalone-model-default");
+    assert!(matches!(
+        commands(&mut harness).as_slice(),
+        [ChatCommand::PatchStandalone { chat_id, .. }] if chat_id == "a"
+    ));
+}
+
+#[test]
+fn a_thread_is_started_from_the_conversation() {
+    let mut harness = opened();
+    click(&mut harness, "standalone-start-thread");
+    assert!(harness.state().composer_text.contains("last row"));
+    assert!(!harness.state().features.chats.standalone_open);
+}
+
+fn pick_text(harness: &mut Harness, test_id: &str) {
+    let frame = frame(harness);
+    let node = frame.ui_tree.find_by_test_id(test_id).expect("the message");
+    drag_across(harness, node.bounds);
+}
+
+fn pick_words(harness: &mut Harness, words: &str) {
+    let frame = frame(harness);
+    let bounds = frame
+        .ui_tree
+        .nodes
+        .iter()
+        .filter(|node| node.label.contains(words) && node.bounds.width > 0.0)
+        .map(|node| node.bounds)
+        .min_by(|a, b| a.y.total_cmp(&b.y))
+        .unwrap_or_else(|| panic!("no text reading {words:?}"));
+    drag_across(harness, bounds);
+}
+
+fn drag_across(harness: &mut Harness, bounds: Rect) {
+    let from = Point::new(bounds.x + 4.0, bounds.y + bounds.height / 2.0);
+    let to = Point::new(bounds.x + bounds.width * 0.6, from.y);
+    let button = PointerButton::Primary;
+    let modifiers = Modifiers::default();
+    harness.set_time_sec(harness.time_sec() + 1.0);
+    for event in [
+        InputEvent::PointerMove(from),
+        InputEvent::PointerDown {
+            point: from,
+            button,
+            modifiers,
+        },
+        InputEvent::PointerMove(to),
+        InputEvent::PointerUp { point: to, button },
+    ] {
+        harness.send(event).expect("a pointer event");
+    }
+}
+
+#[test]
+fn text_picked_from_a_chat_is_quoted_into_it_or_into_the_launcher() {
+    let mut harness = opened();
+    pick_text(&mut harness, "standalone-messages:a-msg-m2");
+    assert!(shown(&mut harness, "selection-quote"));
+    shoot(&mut harness, "selection-toolbar");
+    click(&mut harness, "selection-quote");
+    frame(&mut harness);
+    assert!(draft(&harness, "a").contains('“'));
+    assert!(!shown(&mut harness, "selection-toolbar"));
+
+    pick_text(&mut harness, "standalone-messages:a-msg-m2");
+    click(&mut harness, "selection-to-launcher");
+    frame(&mut harness);
+    assert!(harness.state().composer_text.contains('“'));
+}
+
+const PLAN: &str = "Add a flush before the writer closes the file, then cover it with a test.";
+const REPORT: &str = "The flush is in place and the last row is written again.";
+
+fn with_a_plan() -> Harness {
+    let mut state = live();
+    state.tasks = vec![OrchTask {
+        id: "task-7".into(),
+        title: "Fix the export".into(),
+        goal: PLAN.into(),
+        ..Default::default()
+    }];
+    state.artifacts = vec![OrchArtifact {
+        id: "spec-1".into(),
+        task_id: "task-7".into(),
+        kind: "spec".into(),
+        title: "Plan".into(),
+        content: Some(PLAN.into()),
+        ..Default::default()
+    }];
+    state.task_messages.insert(
+        "task-7".into(),
+        vec![OrchTaskMessage {
+            id: "tm-1".into(),
+            task_id: "task-7".into(),
+            role: "assistant".into(),
+            content: REPORT.into(),
+            ..Default::default()
+        }],
+    );
+    state.decisions = vec![OrchDecision {
+        id: "plan-1".into(),
+        task_id: "task-7".into(),
+        kind: "plan".into(),
+        status: "pending".into(),
+        title: "Flush before closing".into(),
+        summary: PLAN.into(),
+        ..Default::default()
+    }];
+    let mut harness = harness(state);
+    dispatch(&mut harness, UiAction::SetCanvasMode(CanvasMode::Cards));
+    frame(&mut harness);
+    harness.take_effects();
+    harness
+}
+
+#[test]
+fn a_passage_of_a_plan_opens_a_side_chat_or_becomes_a_note() {
+    let mut harness = with_a_plan();
+    pick_words(&mut harness, "Add a flush");
+    shoot(&mut harness, "selection-plan");
+    click(&mut harness, "selection-side-chat");
+    let side_chat = harness.take_effects().into_iter().any(|effect| {
+        matches!(effect, BackendEffect::Api(command) if matches!(
+            *command,
+            ApiCommand::Plan(PlanCommand::CreateSideChat { ref decision_id, .. })
+                if decision_id == "plan-1"
+        ))
+    });
+    assert!(side_chat);
+
+    let mut harness = with_a_plan();
+    pick_words(&mut harness, "Add a flush");
+    click(&mut harness, "selection-quote");
+    frame(&mut harness);
+    assert!(harness.state().card_note_text.contains('“'));
+    assert!(harness.state().composer_text.is_empty());
+}
+
+fn open_viewer() -> Harness {
+    let mut harness = with_a_plan();
+    dispatch(
+        &mut harness,
+        UiAction::OpenInspector {
+            task_id: "task-7".into(),
+            tab: InspectorTab::Activity,
+        },
+    );
+    frame(&mut harness);
+    harness
+}
+
+#[test]
+fn text_picked_in_the_full_screen_viewer_is_quoted_to_the_thread_or_the_launcher() {
+    let mut harness = open_viewer();
+    click(&mut harness, "inspector-raw-toggle");
+    pick_words(&mut harness, "The flush is in place");
+    shoot(&mut harness, "selection-inspector");
+    click(&mut harness, "selection-quote");
+    frame(&mut harness);
+    assert!(harness.state().inspector_input_text.contains('“'));
+
+    pick_words(&mut harness, "The flush is in place");
+    click(&mut harness, "selection-to-launcher");
+    frame(&mut harness);
+    assert!(harness.state().inspector_task_id.is_none());
+    assert!(harness.state().composer_text.contains('“'));
+}
+
+#[test]
+fn a_passage_of_an_artifact_can_also_be_quoted_to_the_thread() {
+    let mut harness = open_viewer();
+    dispatch(
+        &mut harness,
+        UiAction::SelectInspectorTab(InspectorTab::Artifacts),
+    );
+    dispatch(&mut harness, ArtifactsAction::Open("spec-1".into()));
+    frame(&mut harness);
+    pick_words(&mut harness, "Add a flush");
+    shoot(&mut harness, "selection-artifact");
+    assert!(shown(&mut harness, "artifact-quote"));
+    click(&mut harness, "selection-quote");
+    frame(&mut harness);
+    assert!(harness.state().inspector_input_text.contains('“'));
+}

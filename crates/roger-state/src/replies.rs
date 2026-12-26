@@ -1,5 +1,3 @@
-//! Turns Roger's answers to launcher messages into cards the user can reply to.
-
 use crate::logic::plan::standalone_chats::{
     derive_standalone_chat_title, STANDALONE_CHAT_TITLE_MAX,
 };
@@ -33,7 +31,7 @@ impl AppState {
         turns.retain(|turn| turn.id != turn_id);
     }
 
-    /// Questions are answered in the order they were sent, so an artifact belongs to the oldest.
+    /// why: questions are answered in the order sent, so an artifact belongs to the oldest.
     pub(crate) fn attach_artifact_to_reply(&mut self, artifact_id: &str) {
         if let Some(turn) = self.features.composer.turns.first_mut() {
             let ids = &mut turn.published_artifact_ids;
@@ -43,8 +41,7 @@ impl AppState {
         }
     }
 
-    /// Settles every question that has its answer. With `ended`, nothing is being written any
-    /// more, so a saved question without an answer never gets one.
+    /// why: with `ended` nothing more is written, so a question without an answer never gets one.
     pub(crate) fn settle_reply_turns(&mut self, ended: bool) {
         for turn in std::mem::take(&mut self.features.composer.turns) {
             let messages = &self.features.chats.messages;
@@ -88,7 +85,7 @@ impl AppState {
         }
     }
 
-    /// Continues an answer as a chat of its own. The card stays until that chat exists.
+    /// why: the card stays until the new chat exists.
     fn open_reply_as_chat(&mut self, card: ReplyCard, turn: &PendingReplyTurn) {
         let project_id = self.chat.as_ref().and_then(|chat| chat.project_id.clone());
         let command = chat_seeded_from(&card, &turn.prompt_text, project_id);
@@ -147,7 +144,6 @@ impl AppState {
         });
     }
 
-    /// Shows the cards saved for this conversation. Cards of an earlier one are left out.
     pub(crate) fn restore_reply_cards(&mut self) {
         let (Some(chat), Some(raw)) = (&self.chat, &self.prefs.reply_cards) else {
             return;

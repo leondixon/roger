@@ -1,6 +1,4 @@
-//! What an [`Element`] declares about interaction. Everything here is rebuilt each frame;
-//! values that change between events (offsets, selection) are passed in from
-//! `roger_kit::Interaction`. Views normally use the `roger_kit` helpers, which fill these in.
+//! why: rebuilt each frame; values that change between events come from `roger_kit::Interaction`.
 
 use crate::floating::Placement;
 use crate::{Element, ElementKind};
@@ -14,12 +12,10 @@ use serde::{Deserialize, Serialize};
 pub struct ScrollSpec {
     pub axis: ScrollAxis,
     pub offset: Point,
-    /// Ignore `offset` and show the end.
     pub pinned: bool,
-    /// Pins again whenever this value changes, such as the id of the newest sent message.
     pub pin_key: Option<String>,
     pub thumb: Color,
-    /// Set when the children are `[spacer, rows.., spacer]`; layout fills in the heights.
+    /// why: layout expects the children to be `[spacer, rows.., spacer]`.
     pub rows: Option<RowWindow>,
 }
 
@@ -31,12 +27,11 @@ pub struct LayerSpec {
     pub dismiss: Option<UiAction>,
     pub takes_focus: bool,
     pub autofocus: Option<String>,
-    /// Drawn but ignored by pointer and keyboard, for tooltips and closing animations.
+    /// why: for tooltips and closing animations, which are drawn but must not take input.
     pub inert: bool,
 }
 
 impl LayerSpec {
-    /// Drawn over everything, modals included, without taking focus.
     pub fn overlay() -> Self {
         Self {
             kind: LayerKind::Overlay,
@@ -80,15 +75,11 @@ pub struct EditorSpec {
     pub selection_color: Color,
     pub caret_color: Color,
     pub spans: Vec<EditorSpan>,
-    /// Fixed end and moving end, as byte offsets into `text`.
     pub selection: (usize, usize),
-    /// At a soft wrap, show the caret at the end of the upper line.
     pub upstream: bool,
-    /// Range of `text` still being composed by the input method.
     pub marked: Option<(usize, usize)>,
     pub focused: bool,
     pub scroll: Point,
-    /// Adjust `scroll` so the caret is visible.
     pub reveal_caret: bool,
     pub multiline: bool,
     pub min_lines: usize,
@@ -182,13 +173,11 @@ impl Element {
         self
     }
 
-    /// Arrow keys move between the focusable children.
     pub fn arrow_navigation(mut self, horizontal: bool) -> Self {
         self.interact_mut().group_horizontal = Some(horizontal);
         self
     }
 
-    /// Escape runs `action` while this element is on screen and nothing above it wants the key.
     pub fn on_escape(mut self, action: UiAction) -> Self {
         self.interact_mut().escape = Some(action);
         self
@@ -212,7 +201,6 @@ impl Element {
         self
     }
 
-    /// Fades and shifts the element and its children without affecting layout around it.
     pub fn with_effects(mut self, opacity: f32, dx: f32, dy: f32) -> Self {
         self.interact_mut().effects = Some(Effects { opacity, dx, dy });
         self

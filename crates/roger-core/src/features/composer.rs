@@ -8,7 +8,6 @@ pub enum ComposerAction {
         draft: String,
         paths: Vec<PathBuf>,
     },
-    /// Asks for files with the system's dialog.
     PickFiles {
         draft: String,
     },
@@ -29,7 +28,6 @@ pub enum ComposerAction {
     RemoveQueued(String),
     RetryLast,
     StopReply,
-    /// The next message answers this reply card.
     ReplyToCard(Option<String>),
     NewSession,
     RetryUpload {

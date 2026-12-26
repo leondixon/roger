@@ -7,6 +7,7 @@ mod hold;
 mod mcp;
 mod note;
 mod permission;
+mod plan_document;
 mod plan_replies;
 mod plan_side_chats;
 mod reply;
@@ -14,13 +15,14 @@ mod results;
 mod review;
 mod shell;
 mod strip;
+mod ticket;
 mod unblocked;
 
 pub use approval::build_approval_card;
 pub use ask::under_parent;
 pub use artifacts::{
-    build_artifact_stage, build_decision_artifact_stage, build_plan_artifact_stage,
-    build_research_artifact_stage, ArtifactStage, DiffPills,
+    build_artifact_stage, build_decision_artifact_stage, build_plan_artifact_stage, ArtifactStage,
+    DiffPills,
 };
 pub use blocked::build_blocked_card;
 pub use hold::{hold_bar, hold_buttons};
@@ -32,5 +34,7 @@ pub use plan_side_chats::unmerged_bar;
 pub use reply::build_reply_card;
 pub use results::build_results_card;
 pub use review::build_review_card;
+pub(crate) use plan_document::plan_sections;
+pub(crate) use ticket::ticket_context;
 pub(crate) use strip::{build_card_strip, card_names, CardNames};
 pub use unblocked::unblocked_strip;

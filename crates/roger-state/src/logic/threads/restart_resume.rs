@@ -23,7 +23,7 @@ pub fn is_resumed_after_restart(task: &OrchTask) -> bool {
     resumed_at(task).is_some()
 }
 
-/// Every thread resumed by the same restart shares one timestamp.
+/// why: every thread resumed by the same restart shares one timestamp.
 pub fn latest_restart_resume(tasks: &[OrchTask]) -> Option<RestartResume<'_>> {
     let times = || tasks.iter().filter_map(resumed_at);
     let at = times().reduce(|latest, at| {

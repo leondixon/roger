@@ -1,21 +1,4 @@
-//! Chat and document Markdown, parsed to a typed tree with the same dialect as the Svelte app.
-//!
-//! Parsing never touches the network or the disk: image sources come back as opaque strings that
-//! a view hands to its image resolver, and unsafe link schemes stay literal text.
-//!
-//! ```
-//! use roger_text::md::{self, Block, Inline, MdOptions};
-//! let blocks = md::parse_cached("Hello **world**", &MdOptions::default());
-//! assert_eq!(
-//!     blocks[0],
-//!     Block::Paragraph(vec![
-//!         Inline::Text("Hello ".into()),
-//!         Inline::Strong(vec![Inline::Text("world".into())]),
-//!     ])
-//! );
-//! ```
-//!
-//! For text that is still arriving use [`parse_streaming`], which only re-parses the last block.
+//! why: parsing never touches network or disk; images stay opaque and unsafe links literal.
 
 mod block;
 mod inline;
@@ -41,7 +24,6 @@ use std::sync::{Arc, LazyLock};
 #[derive(Debug, Clone, PartialEq)]
 pub enum Block {
     Paragraph(Vec<Inline>),
-    /// `id` is the anchor slug; nested headings have none.
     Heading {
         level: u8,
         id: Option<String>,
@@ -76,7 +58,6 @@ pub enum Block {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ListItem {
-    /// `Some(checked)` for task items.
     pub task: Option<bool>,
     pub body: Vec<Block>,
 }
@@ -120,37 +101,29 @@ pub enum Inline {
 #[derive(Debug, Clone, PartialEq)]
 pub enum LinkTarget {
     Url(String),
-    /// A source citation shown as its domain only.
     DomainChip(String),
-    /// Heading id within the same document.
     Anchor(String),
     File(FileLink),
-    /// `roger-action:name:arg`.
     Action { name: String, arg: String },
-    /// A thread whose live status belongs beside the link.
     Status(String),
     Artifact(String),
     Issue { key: String, href: String },
 }
 
-/// The connected Linear workspace; only keys of its teams become ticket links.
 #[derive(Debug, Clone, Copy)]
 pub struct IssueLinks<'a> {
     pub url_key: &'a str,
     pub team_keys: &'a [String],
 }
 
-/// Turns a local image path into the source key given to the image store.
 pub type ImageKeys<'a> = dyn Fn(&str) -> Option<String> + 'a;
 
 #[derive(Clone, Copy, Default)]
 pub struct MdOptions<'a> {
     pub mentions: bool,
-    /// Names with spaces that may follow an `@`.
     pub bot_names: &'a [String],
     pub image_base_url: Option<&'a str>,
     pub resolve_image: Option<&'a ImageKeys<'a>>,
-    /// Shows bare URLs and `[1]`-style citations as domain chips.
     pub domain_chips: bool,
     pub issues: Option<IssueLinks<'a>>,
 }
@@ -203,8 +176,7 @@ impl ParseCache {
 
 static CACHE: LazyLock<Mutex<ParseCache>> = LazyLock::new(Mutex::default);
 
-/// Cached parse for finished text. A custom image resolver bypasses the cache because its
-/// answers can change.
+/// why: a custom image resolver bypasses the cache because its answers can change.
 pub fn parse_cached(input: &str, opts: &MdOptions) -> Arc<Vec<Block>> {
     if opts.resolve_image.is_some() {
         return Arc::new(parse(input, opts));
@@ -212,8 +184,7 @@ pub fn parse_cached(input: &str, opts: &MdOptions) -> Arc<Vec<Block>> {
     CACHE.lock().get_or_parse(input, opts)
 }
 
-/// Parses text that is still growing. Finished top-level blocks come from the cache, so each new
-/// token costs one parse of the last block.
+/// why: finished blocks come from the cache, so each new token only costs a parse of the last one.
 pub fn parse_streaming(input: &str, opts: &MdOptions) -> Vec<Arc<Vec<Block>>> {
     let split = split_streaming_blocks(input);
     let mut out: Vec<_> = split.completed.iter().map(|b| parse_cached(b, opts)).collect();
@@ -242,7 +213,6 @@ fn char_at(text: &str, at: usize) -> Option<char> {
     text[at..].chars().next()
 }
 
-/// Whether a container holds a single paragraph and so needs no paragraph spacing.
 pub fn is_tight(body: &[Block]) -> bool {
     body.iter().filter(|b| matches!(b, Block::Paragraph(_))).count() == 1
 }

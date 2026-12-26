@@ -61,6 +61,7 @@ impl AppState {
             self.check_first_run();
             self.notice_restart_resume();
         }
+        self.sync_impact();
     }
 
     fn report_missing(&mut self, failures: &[LoadFailure]) {
@@ -74,7 +75,7 @@ impl AppState {
         self.set_error_toast_no_autofix(format!("Couldn't {}: {}{more}", first.label, first.error));
     }
 
-    /// Loads what the first screen can do without.
+    /// why: the first screen can do without these.
     fn load_the_rest(&mut self) {
         self.enqueue(ChatCommand::Permissions {});
         self.enqueue(ChatCommand::Approvals {});

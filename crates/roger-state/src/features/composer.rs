@@ -11,8 +11,8 @@ use crate::logic::threads::thread_context::{build_reply_card_followup_prompt, Pe
 use crate::{AppState, BackendEffect};
 use roger_core::{AnchorTo, ComposerAction, LinearAction, NativeAction, UiAction, UiCommand};
 use roger_protocol::{
-    AttachedContextItem, Attachment, ChatCommand, CreateStandaloneChatBody, LinearCommand,
-    LinearIssue, LoopMode, OrchLoopConfig, OrchStandaloneChatStatus, SendChatMessageBody,
+    AttachedContextItem, Attachment, ChatCommand, LinearCommand,
+    LinearIssue, LoopMode, OrchLoopConfig, SendChatMessageBody,
     StreamCommand, StreamTarget, NO_REPO_PROJECT_ID,
 };
 use serde::{Deserialize, Serialize};
@@ -63,7 +63,6 @@ pub struct PendingAttachment {
     pub state: UploadState,
 }
 
-/// Files and references attached to a message being written.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DraftExtras {
@@ -83,12 +82,11 @@ impl DraftExtras {
     }
 }
 
-/// A launcher message on its way to Roger.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Outgoing {
     pub id: String,
     pub content: String,
-    /// What the user typed, given back when the message cannot be sent.
+    /// why: given back to the user when the message cannot be sent.
     pub draft: String,
     pub extras: DraftExtras,
     pub node_id: Option<String>,
@@ -98,7 +96,7 @@ pub struct Outgoing {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ComposerState {
-    /// By draft key: `launcher`, `decision:<id>`, a thread id or a chat's stream key.
+    /// why: draft keys are `launcher`, `decision:<id>`, a thread id or a chat's stream key.
     pub extras: HashMap<String, DraftExtras>,
     pub loop_config: Option<OrchLoopConfig>,
     pub node_id: Option<String>,
@@ -107,7 +105,6 @@ pub struct ComposerState {
     pub(crate) sending: Option<Outgoing>,
     pub failed: Option<Outgoing>,
     pub(crate) turns: Vec<PendingReplyTurn>,
-    /// One line on what Roger last did, shown by the launcher.
     pub echo: Option<String>,
     pub loop_draft: LoopDraft,
     pub secret_blocked: bool,
@@ -301,7 +298,6 @@ impl AppState {
         extras.map(DraftExtras::ready_files).unwrap_or_default()
     }
 
-    /// Why a draft's files keep it from being sent.
     pub(crate) fn attachments_blocker(&self, draft: &str) -> Option<&'static str> {
         let attachments = &self.features.composer.extras.get(draft)?.attachments;
         attachments.iter().find_map(|a| match a.state {
@@ -310,8 +306,6 @@ impl AppState {
             UploadState::Ready(_) => None,
         })
     }
-
-    // --- Launcher ---
 
     pub fn is_roger_replying(&self) -> bool {
         self.chat.as_ref().is_some_and(|chat| {
@@ -448,7 +442,7 @@ impl AppState {
         self.pending_effects.extend(effect);
     }
 
-    /// A launcher message's stream ended. Without `accepted` the backend never saved the message.
+    /// why: without `accepted` the backend never saved the message.
     pub(crate) fn finish_outgoing(&mut self, error: Option<String>, lost_connection: bool) {
         let Some(message) = self.features.composer.sending.take() else {
             return;
@@ -483,10 +477,23 @@ impl AppState {
                 self.settle_quick_send(&id, Ok(()));
             }
         }
+        self.clear_launch_echo();
         if accepted {
             self.settle_reply_turns(true);
         } else {
             self.cancel_reply_turn(&id);
+        }
+    }
+
+    /// Drops the line that says a message is on its way, once nothing is being written.
+    pub(crate) fn clear_launch_echo(&mut self) {
+        let echo = &mut self.features.composer.echo;
+        let pending = ["Dispatching:", "Checking:", "Replying:"];
+        if echo
+            .as_deref()
+            .is_some_and(|line| pending.iter().any(|verb| line.starts_with(verb)))
+        {
+            *echo = None;
         }
     }
 
@@ -644,24 +651,18 @@ impl AppState {
 
 
     fn toggle_chat(&mut self) -> Option<BackendEffect> {
-        if self.features.chats.standalone_open {
-            self.features.chats.standalone_open = false;
+        if self.chat_card_shown() {
+            self.close_chat_card();
             return None;
         }
-        let open = self
-            .standalone_chats
-            .iter()
-            .find(|chat| chat.status == OrchStandaloneChatStatus::Open);
-        if let Some(chat_id) = open.map(|chat| chat.id.clone()) {
-            self.features.chats.standalone_open = true;
-            return self.apply_action_inner(UiAction::SelectStandaloneChat(chat_id));
+        if let Some(chat_id) = self.active_standalone_chat().map(|chat| chat.id.clone()) {
+            self.apply_action_inner(UiAction::SelectStandaloneChat(chat_id));
+            self.show_chat_card();
+            return None;
         }
-        self.request(ChatCommand::CreateStandalone {
-            body: CreateStandaloneChatBody {
-                project_id: self.launcher_project_id(),
-                ..Default::default()
-            },
-        })
+        let effect = self.new_standalone_chat()?;
+        self.show_chat_card();
+        Some(effect)
     }
 
     fn edit_loop(&mut self) -> BackendEffect {
@@ -959,6 +960,21 @@ mod tests {
             state.features.composer.echo.as_deref(),
             Some("Dispatching: ship it")
         );
+    }
+
+    #[test]
+    fn a_reply_that_starts_no_thread_drops_the_on_its_way_line() {
+        let mut state = live();
+        typed(&mut state, "which night is bin night");
+        let effect = state.apply_action(UiAction::SubmitComposer);
+        let Some(BackendEffect::Stream(command)) = effect else {
+            panic!("expected a stream, got {effect:?}");
+        };
+        let StreamCommand::Orchestrator { chat_id, .. } = *command else {
+            panic!("expected the launcher's stream");
+        };
+        state.apply_stream_end(&StreamTarget::Orchestrator { chat_id }, Ok(()));
+        assert_eq!(state.features.composer.echo, None);
     }
 
     #[test]

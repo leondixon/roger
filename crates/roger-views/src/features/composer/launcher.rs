@@ -147,7 +147,7 @@ fn secret_notice(ctx: &RenderCtx<'_>) -> Option<Element> {
 }
 
 fn chat_chip(ctx: &RenderCtx<'_>) -> Element {
-    let open = ctx.state.features.chats.standalone_open;
+    let open = ctx.state.chat_card_shown();
     let count = ctx.state.open_standalone_chats().len();
     let text = if count > 0 {
         format!("Chat {count}")
@@ -159,7 +159,11 @@ fn chat_chip(ctx: &RenderCtx<'_>) -> Element {
         Chip {
             id: "launcher-chat",
             text,
-            icon: Some(IconKind::MessageSquare),
+            icon: Some(if ctx.state.has_streaming_standalone_chat() {
+                IconKind::Refresh
+            } else {
+                IconKind::MessageSquare
+            }),
             dot: None,
             active: open,
             action: ComposerAction::ToggleChat.into(),
