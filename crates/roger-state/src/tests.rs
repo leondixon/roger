@@ -1215,7 +1215,7 @@ fn live_ws_orch_events_mutate_state_using_roger_wire_shapes() {
     assert!(!state.task_by_id("otask_ws_1").unwrap().merge_in_progress);
     assert_eq!(
         state.status_toast.as_deref(),
-        Some("Merge blocked (Wire parity): Dirty main branch")
+        Some("Couldn’t merge “Wire parity”: Uncommitted changes on primary checkout")
     );
-    assert_eq!(state.status_toast_variant, ToastVariant::Warning);
+    assert_eq!(state.status_toast_variant, ToastVariant::Error);
 }

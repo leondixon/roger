@@ -321,6 +321,7 @@ impl AppState {
             } => {
                 let push_error = merge
                     .push_error
+                    .as_deref()
                     .map(|error| error.trim().to_string())
                     .filter(|error| !error.is_empty());
                 if push_error.is_some() {
@@ -349,11 +350,7 @@ impl AppState {
                     task.current_activity = None;
                     task.error = None;
                 });
-                if failed_push {
-                    self.set_warning_toast(format!("Merged, but not pushed: {title}"));
-                } else if !title.is_empty() {
-                    self.set_success_toast(format!("Merged: {title}"));
-                }
+                self.review_merge_reported(&title, merge);
             }
             OrchEvent::TaskMergeBlocked {
                 task_id,
@@ -363,17 +360,8 @@ impl AppState {
             } => {
                 self.unacknowledge_task(&task_id);
                 self.block_merge(&task_id, blocker.clone());
-                let label = if title.is_empty() { task_id } else { title };
-                let detail = if error.trim().is_empty() {
-                    blocker.map(|blocker| blocker.summary).unwrap_or_default()
-                } else {
-                    error
-                };
-                if detail.is_empty() {
-                    self.set_warning_toast(format!("Merge blocked ({label})"));
-                } else {
-                    self.set_warning_toast(format!("Merge blocked ({label}): {detail}"));
-                }
+                let label = if title.is_empty() { &task_id } else { &title };
+                self.say_merge_blocked(&task_id, label, &error, blocker.as_ref());
             }
             OrchEvent::TaskActivitySummaryUpdated { summary } => {
                 let text = summary
