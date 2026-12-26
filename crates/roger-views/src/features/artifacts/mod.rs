@@ -1,6 +1,8 @@
+pub mod comments;
 pub mod design;
 pub mod document;
 pub mod editing;
+pub mod files;
 pub mod media;
 pub mod script;
 

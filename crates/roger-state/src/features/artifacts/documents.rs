@@ -78,6 +78,7 @@ pub struct DocumentState {
     pub comment_filter: CommentFilter,
     pub quote: Option<PassageQuote>,
     pub editing_comment: Option<String>,
+    adding_comment: Option<String>,
     sent_comments: Option<SentComments>,
     side_chat: HashMap<String, String>,
     pub quotes: HashMap<String, Vec<OrchSideChatQuote>>,
@@ -305,6 +306,17 @@ impl AppState {
         let version = self.artifact(artifact_id)?.version;
         (self.is_artifact_dirty(artifact_id) && version != base.version)
             .then_some(Conflict::NewVersion(version))
+    }
+
+    pub fn is_adding_comment(&self, artifact_id: &str) -> bool {
+        let adding = &self.features.artifacts.documents.adding_comment;
+        adding.as_deref() == Some(artifact_id)
+    }
+
+    pub fn is_sending_comments(&self, artifact_id: &str) -> bool {
+        let sent = &self.features.artifacts.documents.sent_comments;
+        sent.as_ref()
+            .is_some_and(|sent| sent.artifact_id == artifact_id)
     }
 
     pub fn comments_of(&self, artifact_id: &str) -> &[OrchArtifactAnnotation] {
@@ -560,6 +572,7 @@ impl AppState {
                 false
             }
             A::Artifact(ArtifactCommand::CreateAnnotation { artifact_id, body }) => {
+                self.features.artifacts.documents.adding_comment = None;
                 let field = note_input_id(artifact_id);
                 let fields = &mut self.features.shell.fields;
                 if fields.get(&field).is_none_or(|text| text.trim().is_empty()) {
@@ -613,6 +626,7 @@ impl AppState {
             }
             (_, ArtifactReply::CreateAnnotation(annotation)) => {
                 let documents = &mut self.features.artifacts.documents;
+                documents.adding_comment = None;
                 documents.selected_comment = Some(annotation.id.clone());
                 documents
                     .comments_toggled
@@ -1050,6 +1064,10 @@ impl AppState {
             .quote
             .clone()
             .filter(|quote| quote.artifact_id == artifact_id);
+        if self.is_adding_comment(&artifact_id) {
+            return None;
+        }
+        let owner = artifact_id.clone();
         let effect = self.request(ArtifactCommand::CreateAnnotation {
             artifact_id,
             body: CreateAnnotationBody {
@@ -1065,6 +1083,7 @@ impl AppState {
             self.features.shell.fields.remove(&field);
             self.features.composer.extras.remove(&draft);
             let documents = &mut self.features.artifacts.documents;
+            documents.adding_comment = Some(owner);
             documents.quote = None;
             if documents.comment_filter != CommentFilter::All {
                 documents.comment_filter = CommentFilter::Open;

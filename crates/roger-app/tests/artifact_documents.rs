@@ -1,6 +1,6 @@
 use roger_core::{
-    ArtifactsAction, DocumentAction, InspectorTab, ResolvedTokens, Size, TextMeasurer, UiAction,
-    ViewMode,
+    ArtifactsAction, CommentFilter, DocumentAction, InspectorTab, ResolvedTokens, Size,
+    TextMeasurer, UiAction, ViewMode,
 };
 use roger_kit::Interaction;
 use roger_protocol::*;
@@ -204,4 +204,100 @@ fn a_file_changed_underneath_is_not_overwritten_silently() {
         &mut app,
         json!([{ "op": "assert_absent", "test_id": "artifact-conflict" }]),
     );
+}
+
+fn comment(id: &str, status: &str, body: &str) -> OrchArtifactAnnotation {
+    OrchArtifactAnnotation {
+        id: id.into(),
+        artifact_id: "brief".into(),
+        task_id: "t1".into(),
+        kind: "text".into(),
+        status: status.into(),
+        body: body.into(),
+        quote: Some("closes at 17:30".into()),
+        heading: Some("Opening hours".into()),
+        created_at: "2026-12-23T08:00:00Z".into(),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn comments_are_listed_edited_resolved_deleted_and_sent() {
+    let mut state = live(artifact("doc", BRIEF));
+    let annotations = &mut state.features.artifacts.annotations;
+    annotations.insert(
+        "brief".into(),
+        vec![
+            comment("a", "open", "Say which days."),
+            comment("b", "resolved", "Fixed the price."),
+        ],
+    );
+    let mut app = harness(state);
+    shots(&mut app, "comments");
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "comments-rail" },
+            { "op": "assert_node", "test_id": "artifact-comments", "label_contains": "Comments (1)" },
+            { "op": "assert_node", "test_id": "comments-send", "label_contains": "Send 1 annotation to thread" },
+            { "op": "assert_absent", "test_id": "comment-b" },
+        ]),
+    );
+    let status = |status: &str| {
+        document(DocumentAction::SetCommentStatus {
+            annotation_id: "a".into(),
+            status: status.into(),
+        })
+    };
+    assert_eq!(click(&mut app, "comment-a-resolve"), status("resolved"));
+    assert_eq!(
+        click(&mut app, "comments-send"),
+        document(DocumentAction::SendComments("brief".into()))
+    );
+    click(&mut app, "comment-a-edit");
+    shots(&mut app, "comments-edit");
+    assert_eq!(
+        click(&mut app, "comment-edit-cancel"),
+        document(DocumentAction::CancelCommentEdit)
+    );
+    assert_eq!(
+        click(&mut app, "comment-a-delete"),
+        document(DocumentAction::DeleteComment("a".into()))
+    );
+    assert_eq!(
+        click(&mut app, "comments-filter-resolved"),
+        document(DocumentAction::FilterComments(CommentFilter::Resolved))
+    );
+    run(
+        &mut app,
+        json!([{ "op": "assert_node", "test_id": "comment-b-reopen" }]),
+    );
+    click(&mut app, "comments-filter-sent");
+    run(
+        &mut app,
+        json!([{ "op": "assert_node", "test_id": "comments-empty" }]),
+    );
+    click(&mut app, "comments-close");
+    run(
+        &mut app,
+        json!([{ "op": "assert_absent", "test_id": "comments-rail" }]),
+    );
+}
+
+#[test]
+fn a_note_is_typed_and_added_with_cmd_enter() {
+    let mut app = harness(live(artifact("doc", BRIEF)));
+    click(&mut app, "artifact-comments");
+    shots(&mut app, "comments-empty");
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "comments-send", "label_contains": "No open annotations to send" },
+            { "op": "click", "test_id": "ann-note-brief" },
+            { "op": "type_text", "text": "Add the bank holiday hours" },
+            { "op": "press_key", "key": "cmd+enter" },
+        ]),
+    );
+    assert_eq!(app.state().field_text("ann-note-brief"), "");
+    assert!(app.state().is_adding_comment("brief"));
 }

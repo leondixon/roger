@@ -1,10 +1,11 @@
-use super::{editing, markdown, text};
+use super::{comments, editing, markdown, text};
 use crate::features::widgets::banner;
 use crate::main_view::RenderCtx;
 use roger_core::{DocMode, Edges, Role};
 use roger_kit::{scroll_area, Tone};
 use roger_layout::{Align, Element, LayoutStyle};
 use roger_protocol::{OrchArtifact, OrchTask};
+use roger_state::logic::threads::video::is_video_artifact;
 
 const READING_WIDTH: f32 = 780.0;
 
@@ -17,11 +18,13 @@ pub fn header_actions(
 }
 
 pub fn side_panel(
-    _ctx: &RenderCtx<'_>,
+    ctx: &RenderCtx<'_>,
     _task: &OrchTask,
-    _artifact: &OrchArtifact,
+    artifact: &OrchArtifact,
 ) -> Option<Element> {
-    None
+    let commentable =
+        !matches!(artifact.kind.as_str(), "image" | "url") && !is_video_artifact(artifact);
+    (commentable && ctx.state.comments_shown(&artifact.id)).then(|| comments::rail(ctx, artifact))
 }
 
 pub fn build(ctx: &RenderCtx<'_>, task: &OrchTask, artifact: &OrchArtifact) -> Element {
@@ -46,7 +49,12 @@ pub fn build(ctx: &RenderCtx<'_>, task: &OrchTask, artifact: &OrchArtifact) -> E
         column = column.child(inset(notice));
     }
     column = column
-        .child(editing::toolbar(ctx, artifact, Vec::new(), Vec::new()))
+        .child(editing::toolbar(
+            ctx,
+            artifact,
+            Vec::new(),
+            vec![comments::toggle(ctx, artifact)],
+        ))
         .children(editing::conflict(ctx, artifact));
     let shown = ctx.state.document_text(&artifact.id).unwrap_or(source);
     let body = match editing::mode(ctx, artifact) {
