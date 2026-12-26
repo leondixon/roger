@@ -1,5 +1,3 @@
-//! Files that move between the user's disk and the backend.
-
 use anyhow::{bail, Context, Result};
 use roger_core::PickedFile;
 use std::path::{Path, PathBuf};
@@ -10,7 +8,7 @@ pub const MAX_PICKED_FILE_BYTES: u64 = 25 * 1024 * 1024;
 const MAX_ARTIFACT_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_ATTACHMENT_NAME: usize = 200;
 
-/// The folder that holds Roger's settings files, which the Electron app and the backend share.
+/// why: the Electron app and the backend share this settings folder.
 pub fn user_data_dir() -> Result<PathBuf> {
     if let Some(dir) = std::env::var_os("ROGER_DATA_DIR").filter(|dir| !dir.is_empty()) {
         return Ok(PathBuf::from(dir));
@@ -42,7 +40,7 @@ pub fn describe_picked_file(path: &Path) -> Result<PickedFile> {
     })
 }
 
-/// Stores a pasted picture as a file, so that it can be attached like any other.
+/// why: stored as a file so that a pasted picture attaches like any other.
 pub fn store_pasted_image(png: &[u8]) -> Result<PickedFile> {
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)?
@@ -85,7 +83,7 @@ fn mime_for_path(path: &Path) -> &'static str {
     }
 }
 
-/// A file on the backend that may be saved or copied, with everything but its identity stripped.
+/// why: everything but the file's identity is stripped before it is saved or copied.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BackendFile {
     pub url: Url,
