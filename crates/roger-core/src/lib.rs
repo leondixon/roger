@@ -599,7 +599,6 @@ pub enum CanvasMode {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum CanvasStyle {
-    Network,
     Classic,
     #[default]
     Orbit25,

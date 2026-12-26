@@ -313,7 +313,7 @@ impl AppState {
                         self.remember_canvas();
                         return self.save_look(json!({ "theme": self.theme_setting() }));
                     }
-                    CanvasStyle::Network | CanvasStyle::Classic => {
+                    CanvasStyle::Classic => {
                         self.canvas_mode = CanvasMode::Cards;
                         self.sync_task_to_selected_deck();
                     }

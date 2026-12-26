@@ -438,63 +438,6 @@ fn build_orbit_toolbar(ctx: &RenderCtx<'_>) -> Element {
         plain_btn = plain_btn.with_border(Border::new(1.0, pill_border));
     }
 
-    let seg_board = Element::row(Role::Button)
-        .with_test_id("orbit-mode-board")
-        .with_label("Board")
-        .with_style(
-            LayoutStyle::row()
-                .h(24.0)
-                .px(8.0)
-                .gap(5.0)
-                .align(Align::Center)
-                .shrink(0.0),
-        )
-        .with_background(if ctx.is_hovered("orbit-mode-board") {
-            tokens.bg_surface_hover
-        } else {
-            Color::TRANSPARENT
-        })
-        .with_radius(6.0)
-        .with_action(UiAction::SetCanvasMode(CanvasMode::Cards))
-        .with_focusable(true)
-        .with_cursor(CursorKind::Pointer)
-        .child(Element::icon(IconKind::Grid, tokens.text_muted, 11.0))
-        .child(label("Board", 11.0, FontWeight::Medium, tokens.text_muted));
-
-    let graph_action = ctx
-        .state
-        .selected_task_id
-        .clone()
-        .or_else(|| ctx.state.tasks.first().map(|t| t.id.clone()))
-        .map(|task_id| UiAction::OpenInspector {
-            task_id,
-            tab: InspectorTab::Impact,
-        })
-        .unwrap_or_else(|| UiAction::ShowToast("No active thread to inspect".to_string()));
-
-    let seg_graph = Element::row(Role::Button)
-        .with_test_id("orbit-mode-graph")
-        .with_label("Graph")
-        .with_style(
-            LayoutStyle::row()
-                .h(24.0)
-                .px(8.0)
-                .gap(5.0)
-                .align(Align::Center)
-                .shrink(0.0),
-        )
-        .with_background(if ctx.is_hovered("orbit-mode-graph") {
-            tokens.bg_surface_hover
-        } else {
-            Color::TRANSPARENT
-        })
-        .with_radius(6.0)
-        .with_action(graph_action)
-        .with_focusable(true)
-        .with_cursor(CursorKind::Pointer)
-        .child(Element::icon(IconKind::Share, tokens.text_muted, 11.0))
-        .child(label("Graph", 11.0, FontWeight::Medium, tokens.text_muted));
-
     let mut seg_orbit = Element::row(Role::Button)
         .with_test_id("orbit-mode-orbit")
         .with_label("Orbit")
@@ -532,8 +475,6 @@ fn build_orbit_toolbar(ctx: &RenderCtx<'_>) -> Element {
                 .shrink(0.0),
         )
         .with_radius(8.0)
-        .child(seg_board)
-        .child(seg_graph)
         .child(seg_orbit);
     if pill_bg.a > 0.0 {
         segmented = segmented.with_background(pill_bg);
