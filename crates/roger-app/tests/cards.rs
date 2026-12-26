@@ -467,7 +467,7 @@ fn a_plan_reply_can_be_answered_applied_and_dismissed() {
         json!([
             { "op": "click", "test_id": "plan-reply:reply_1" },
             { "op": "type_text", "text": "Also for exchanges" },
-            { "op": "click", "test_id": "plan-reply-send" }
+            { "op": "click", "test_id": "plan-reply:reply_1-send" }
         ]),
     );
     let send = PlanCommand::SendReplyMessage {
@@ -539,8 +539,8 @@ fn a_plan_side_chat_is_read_answered_and_merged() {
             { "op": "assert_node", "test_id": "plan-side-merge" },
             { "op": "click", "test_id": "chat:plan:side_1" },
             { "op": "type_text", "text": "And exchanges?" },
-            { "op": "click", "test_id": "plan-side-send" },
-            { "op": "assert_node", "test_id": "plan-side-stop" },
+            { "op": "click", "test_id": "chat:plan:side_1-send" },
+            { "op": "assert_node", "test_id": "chat:plan:side_1-stop" },
             { "op": "click", "test_id": "plan-reply-home" },
             { "op": "assert_node", "test_id": "decision-next-step" },
             { "op": "click", "test_id": "plan-step-4" },
@@ -601,6 +601,7 @@ fn a_decision_note_is_typed_into_an_editor_and_sent_with_enter() {
     run(
         &mut app,
         json!([
+            { "op": "assert_node", "test_id": "note:odec_3-attach", "label_contains": "Attach files or images" },
             { "op": "click", "test_id": "note:odec_3" },
             { "op": "type_text", "text": "Keep pennies" },
             { "op": "press_key", "key": "Enter" }

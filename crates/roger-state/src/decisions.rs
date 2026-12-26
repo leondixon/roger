@@ -212,7 +212,12 @@ impl AppState {
     pub(crate) fn submit_card_note(&mut self) -> Option<BackendEffect> {
         let note = self.card_note_text.trim().to_string();
         let card = self.selected_deck_card();
-        if note.is_empty() {
+        let decision_id = card.as_ref().and_then(|card| card.decision_id.as_deref());
+        let has_files = decision_id.is_some_and(|id| {
+            let draft = decision_draft_key(id);
+            !self.ready_attachments(&draft).is_empty()
+        });
+        if note.is_empty() && !has_files {
             return None;
         }
         if let Some(card) = card.as_ref().filter(|card| self.hold_offer(card).is_some()) {

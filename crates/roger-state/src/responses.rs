@@ -202,6 +202,8 @@ impl AppState {
                     .cards
                     .plan_reply_drafts
                     .remove(&reply.reply.id);
+                let draft = crate::fields::plan_reply_field(&reply.reply.id);
+                self.features.composer.extras.remove(&draft);
                 self.upsert_plan_reply(reply.reply);
             }
             PlanReply::AddNote(reply)

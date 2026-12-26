@@ -25,8 +25,11 @@ impl AppState {
             chat_id: chat_id.clone(),
         }
         .key();
-        let content = self.features.chats.drafts.get(&key)?.trim().to_string();
-        if content.is_empty() {
+        let typed = self.features.chats.drafts.get(&key);
+        let content = typed.map_or("", |text| text.trim()).to_string();
+        let extras = self.features.composer.extras.get(&key);
+        let has_files = extras.is_some_and(|extras| !extras.attachments.is_empty());
+        if content.is_empty() && !has_files {
             return None;
         }
         self.start_stream(StreamCommand::PlanSideChat {
