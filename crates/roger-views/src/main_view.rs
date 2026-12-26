@@ -3,7 +3,7 @@ use roger_core::{
     CardsAction, Color, CursorKind, DevBackendUpdateDisplay, Edges, FontKind, FontWeight, IconKind,
     InspectorTab, PermissionTier, OrbitBotInput, OrbitPose, OrbitSceneParams, OrbitSign, PerfDisplayStyle,
     PixelSpriteKind, Rect, ResolvedTokens, Role, SettingsSection, SetupStep, Shadow, Size,
-    TextAlign, TextInputTarget, TextStyle, ThemeMode, ThreadsDockView, ToastVariant, UiAction,
+    TextAlign, TextInputTarget, TextStyle, ThemeMode, ThreadsDockView, UiAction,
     UiCommand,
 };
 use roger_kit::{
@@ -11,7 +11,7 @@ use roger_kit::{
     kbd_chip, label, paragraph, rich::MarkdownView, send_button, spacer, text_field, tooltip_layer,
     ButtonVariant, FieldProps, Interaction, Tone,
 };
-use roger_layout::{AbsoluteInset, Align, Dim, Element, Justify, LayerSpec, LayoutStyle};
+use roger_layout::{AbsoluteInset, Align, Dim, Element, Justify, LayoutStyle};
 use roger_protocol::{
     OrchDecision, OrchTask, OrchTaskStatus, NO_REPO_PROJECT_ID,
 };
@@ -71,22 +71,7 @@ pub fn build_main_view(ctx: &RenderCtx<'_>) -> Element {
     root = root.children(crate::settings_modal::build_settings_modal(ctx));
     root = root.children(crate::features::shell::lightbox(ctx));
 
-    if let Some(toast) = ctx.state.status_toast.as_deref().filter(|s| !s.is_empty()) {
-        let toast_layer = Element::row(Role::Region)
-            .with_style(
-                LayoutStyle::row()
-                    .padding(Edges::new(52.0, 0.0, 0.0, 0.0))
-                    .align(Align::Start)
-                    .justify(Justify::Center),
-            )
-            .with_layer(LayerSpec::overlay())
-            .child(build_status_toast(
-                toast,
-                ctx.state.status_toast_variant,
-                tokens,
-            ));
-        root = root.child(toast_layer);
-    }
+    root = root.children(crate::features::shell::toast_stack(ctx));
 
     root.children(tooltip_layer(ctx.ui, tokens))
 }
@@ -6144,48 +6129,6 @@ fn build_launcher_bar(ctx: &RenderCtx<'_>) -> Element {
         .child(auto_pill)
         .child(project_pill)
         .child(send_btn)
-}
-
-fn build_status_toast(toast: &str, variant: ToastVariant, tokens: &ResolvedTokens) -> Element {
-    let (border_color, icon_kind, icon_color) = match variant {
-        ToastVariant::Info => (tokens.accent_border, IconKind::Info, tokens.accent_text),
-        ToastVariant::Success => (
-            tokens.success.with_alpha(0.55),
-            IconKind::Check,
-            tokens.success,
-        ),
-        ToastVariant::Warning => (
-            tokens.warning.with_alpha(0.55),
-            IconKind::AlertTriangle,
-            tokens.warning,
-        ),
-        ToastVariant::Error => (tokens.danger, IconKind::AlertTriangle, tokens.danger),
-    };
-
-    Element::row(Role::Alert)
-        .with_test_id("status-toast")
-        .with_label(toast)
-        .with_style(
-            LayoutStyle::row()
-                .max_w(520.0)
-                .px(12.0)
-                .py(5.0)
-                .gap(6.0)
-                .align(Align::Center)
-                .shrink(0.0),
-        )
-        .with_background(tokens.bg_elevated)
-        .with_border(Border::new(1.0, border_color))
-        .with_radius(999.0)
-        .with_shadow(Shadow {
-            offset_x: 0.0,
-            offset_y: 8.0,
-            blur: 20.0,
-            spread: 0.0,
-            color: tokens.shadow_pop,
-        })
-        .child(Element::icon(icon_kind, icon_color, 12.0))
-        .child(label(toast, 11.0, FontWeight::Medium, tokens.text_primary))
 }
 
 fn build_inline_textbox(

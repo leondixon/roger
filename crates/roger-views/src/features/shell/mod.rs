@@ -1,6 +1,8 @@
 mod lightbox;
+mod toasts;
 
 pub use lightbox::lightbox;
+pub use toasts::toast_stack;
 
 use crate::main_view::RenderCtx;
 use roger_core::{Border, CursorKind, IconKind, Role, UiAction};

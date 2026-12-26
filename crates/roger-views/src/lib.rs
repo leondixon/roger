@@ -579,7 +579,7 @@ mod tests {
             &engine,
         );
 
-        for id in ["active-deck-card", "status-toast", "launcher-pill"] {
+        for id in ["active-deck-card", "toast-stack", "launcher-pill"] {
             let node = frame
                 .ui_tree
                 .find_by_test_id(id)
@@ -1000,10 +1000,14 @@ mod tests {
 
         let toast = err_frame
             .ui_tree
-            .find_by_test_id("status-toast")
-            .expect("missing status-toast");
-        assert_in_viewport(toast.bounds, viewport, "status-toast");
-        assert_eq!(toast.label, build_err);
+            .nodes
+            .iter()
+            .find(|node| {
+                let id = node.test_id.as_deref().unwrap_or_default();
+                id.starts_with("toast-") && id.ends_with("-message") && node.label == build_err
+            })
+            .expect("missing the build error toast");
+        assert_in_viewport(toast.bounds, viewport, "toast");
 
         // Building state disables the pill and removes click action.
         state.dev_backend_status.state = roger_core::DevBackendState::Building;

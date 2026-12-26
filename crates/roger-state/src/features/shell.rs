@@ -33,6 +33,10 @@ pub struct Toast {
     pub held: bool,
 }
 
+pub fn toast_test_id(id: u64) -> String {
+    format!("toast-{id}")
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ToastAction {
     pub label: String,
@@ -174,6 +178,27 @@ impl AppState {
             action: Box::new(UiAction::Native(NativeAction::RevealInFinder(path))),
         };
         self.push_toast(message, ToastVariant::Success, false, Some(reveal));
+    }
+
+    pub fn toast_holds(&self, under: [Option<&str>; 2]) -> Vec<UiAction> {
+        let is_on = |toast: &Toast| {
+            let id = toast_test_id(toast.id);
+            under.iter().flatten().any(|element| {
+                element
+                    .strip_prefix(id.as_str())
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))
+            })
+        };
+        self.features
+            .shell
+            .toasts
+            .iter()
+            .filter_map(|toast| match (is_on(toast), toast.held) {
+                (true, false) => Some(ShellAction::HoldToast(toast.id).into()),
+                (false, true) => Some(ShellAction::ReleaseToast(toast.id).into()),
+                _ => None,
+            })
+            .collect()
     }
 
     fn remove_toast(&mut self, id: u64) {

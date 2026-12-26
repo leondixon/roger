@@ -696,6 +696,14 @@ impl RogerAppHandler {
         for action in response.actions {
             self.dispatch_action(action);
         }
+        let focus = &self.input.ui.focus;
+        let holds = self.state.toast_holds([
+            focus.hovered_test_id.as_deref(),
+            focus.focused_test_id.as_deref(),
+        ]);
+        for action in holds {
+            self.dispatch_action(action);
+        }
         let plain = |id: Option<&str>| {
             matches!(
                 id,
