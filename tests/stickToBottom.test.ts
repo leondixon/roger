@@ -297,4 +297,52 @@ describe('createStickToBottomController', () => {
 
     ctrl.destroy();
   });
+
+  test('does not re-pin on upward scroll within pinThreshold and ignores content growth while unpinned', () => {
+    const node = new FakeScrollContainer();
+    const ctrl = createStickToBottomController(node as unknown as HTMLElement);
+
+    node.dispatch('wheel', { deltaY: -4 });
+    expect(ctrl.pinned).toBe(false);
+
+    node.scrollTop = 496;
+    node.dispatch('scroll');
+    expect(ctrl.pinned).toBe(false);
+
+    node.scrollHeight = 1400;
+    ctrl.notifyContentChanged();
+    expect(node.scrollTop).toBe(496);
+    expect(ctrl.pinned).toBe(false);
+
+    node.scrollTop = 895;
+    node.dispatch('scroll');
+    expect(ctrl.pinned).toBe(true);
+
+    node.scrollHeight = 1600;
+    ctrl.notifyContentChanged();
+    expect(node.scrollTop).toBe(1600);
+
+    ctrl.destroy();
+  });
+
+  test('unpins on upward scroll during continuous auto-scroll tokens (overlay scrollbar drag)', () => {
+    const node = new FakeScrollContainer();
+    const ctrl = createStickToBottomController(node as unknown as HTMLElement);
+
+    node.scrollHeight = 1200;
+    ctrl.notifyContentChanged();
+    expect(ctrl.pinned).toBe(true);
+    expect(node.scrollTop).toBe(1200);
+
+    node.scrollTop = 620;
+    node.dispatch('scroll');
+    expect(ctrl.pinned).toBe(false);
+
+    node.scrollHeight = 1500;
+    ctrl.notifyContentChanged();
+    expect(node.scrollTop).toBe(620);
+    expect(ctrl.pinned).toBe(false);
+
+    ctrl.destroy();
+  });
 });

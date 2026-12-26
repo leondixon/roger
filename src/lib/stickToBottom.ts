@@ -132,7 +132,7 @@ export function createStickToBottomController(
   let showJumpPill = false;
   let isProgrammaticScroll = false;
   let programmaticTimer: ReturnType<typeof setTimeout> | null = null;
-  let programmaticMode: 'auto' | 'smooth' = 'auto';
+  let programmaticMode: 'auto' | 'smooth' | 'restore' = 'auto';
   let lastScrollTop = node.scrollTop ?? 0;
   let lastTouchY: number | null = null;
   let destroyed = false;
@@ -305,10 +305,17 @@ export function createStickToBottomController(
 
   function handleScroll(): void {
     const currentTop = node.scrollTop;
+    const dist = distanceFromBottom();
     if (isProgrammaticScroll) {
+      if (pinned && programmaticMode === 'auto' && currentTop < lastScrollTop - 1 && dist > pinThreshold()) {
+        cancelProgrammaticScroll();
+        lastScrollTop = currentTop;
+        emitState(false, dist > pillThreshold());
+        persistCurrentPosition();
+        return;
+      }
       lastScrollTop = currentTop;
       if (programmaticMode === 'smooth') {
-        // Keep resetting the fallback timer while smooth scroll is actively moving.
         scheduleProgrammaticFallback(PROGRAMMATIC_SMOOTH_FALLBACK_MS);
       }
       return;
@@ -316,7 +323,6 @@ export function createStickToBottomController(
 
     const scrolledUp = currentTop < lastScrollTop - 1;
     lastScrollTop = currentTop;
-    const dist = distanceFromBottom();
 
     if (scrolledUp && pinned) {
       emitState(false, dist > pillThreshold());
@@ -324,7 +330,7 @@ export function createStickToBottomController(
       return;
     }
 
-    if (!pinned && dist <= pinThreshold()) {
+    if (!pinned && !scrolledUp && dist <= pinThreshold()) {
       emitState(true, false);
       persistCurrentPosition();
       return;
@@ -385,7 +391,7 @@ export function createStickToBottomController(
     }
     cancelProgrammaticScroll();
     isProgrammaticScroll = true;
-    programmaticMode = 'auto';
+    programmaticMode = 'restore';
     node.scrollTop = saved.scrollTop;
     lastScrollTop = node.scrollTop;
     const dist = distanceFromBottom();

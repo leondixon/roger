@@ -143,8 +143,20 @@
     (draft.trim().length > 0 || hasFollowupExtras) && !streaming && !followupUploading
   );
 
+  const scopeKey = $derived(`orch-dchat:${decisionId}::${questionId}`);
+  let lastScrollScopeKey: string | null = null;
+  let lastUserMessageId: string | null = null;
+
+  function latestUserMessageId(list: readonly OrchDecisionChatMessage[]): string | null {
+    for (let i = list.length - 1; i >= 0; i--) {
+      if (list[i].role === 'user') return list[i].id;
+    }
+    return null;
+  }
+
   function stickParams(): StickToBottomParams {
     return {
+      key: scopeKey,
       contentEl: messagesInnerEl
     };
   }
@@ -162,14 +174,46 @@
 
   $effect(() => {
     void messagesInnerEl;
+    void scopeKey;
     untrack(() => stick?.update(stickParams()));
   });
 
   $effect(() => {
-    void messages.length;
+    const key = scopeKey;
+    const msgs = messages;
+    const nextUserId = latestUserMessageId(msgs);
     void streamingContent;
     void streaming;
-    void tick().then(() => stick?.pin());
+
+    if (key !== lastScrollScopeKey) {
+      lastScrollScopeKey = key;
+      lastUserMessageId = nextUserId;
+      untrack(() => {
+        stick?.update(stickParams());
+        void tick().then(() => {
+          if (key === scopeKey) stick?.restoreOrPin(key);
+        });
+      });
+      return;
+    }
+
+    if (!nextUserId) {
+      lastUserMessageId = null;
+    } else if (nextUserId !== lastUserMessageId) {
+      lastUserMessageId = nextUserId;
+      untrack(() => {
+        void tick().then(() => {
+          if (key === scopeKey) stick?.pin({ smooth: false });
+        });
+      });
+      return;
+    }
+
+    untrack(() => {
+      void tick().then(() => {
+        if (key === scopeKey) stick?.notifyContentChanged();
+      });
+    });
   });
 
   // Register LIFO Escape handler: close edit / clear-confirm first, else return to decision view.

@@ -1,9 +1,15 @@
 <script lang="ts">
+  import { tick, untrack } from 'svelte';
   import { ArrowUpRight } from 'lucide-svelte';
   import { tokenizeComposerRichText } from '../../linearMentions';
   import { handleMarkdownClickEvent, renderMarkdown, stripStatusRefs } from '../../markdown';
   import { statusChips } from '../../statusRefMount';
   import { formatReplyStatusLine, groupPlanQuotes } from '../../orchestratorPlanReplies';
+  import {
+    createStickToBottomController,
+    type StickToBottomController,
+    type StickToBottomParams
+  } from '../../stickToBottom';
   import { store } from '../../stores/app.svelte';
   import { orchestratorStore } from '../../stores/orchestrator.svelte';
   import type { OrchPlanReply } from '../../types';
@@ -28,9 +34,12 @@
 
   let busyAction = $state<'send' | 'retry' | 'apply' | 'dismiss' | null>(null);
   let bodyEl = $state<HTMLDivElement | null>(null);
+  let bodyInnerEl = $state<HTMLDivElement | null>(null);
+  let stick: StickToBottomController | null = null;
   let followupInputRef = $state<ReturnType<typeof OrchestratorFollowupInput> | undefined>();
-  // Starts true so the thread opens on the latest turn; scrolling up to read turns it off.
-  let followBottom = true;
+  const replyScrollKey = $derived(`orch-plan-reply:${reply.id}`);
+  let lastScrollReplyKey: string | null = null;
+  let lastUserMessageId: string | null = null;
 
   const draftKey = $derived(`orch-plan-reply:${reply.id}`);
   const draft = $derived(orchestratorStore.planReplyDrafts[reply.id] ?? '');
@@ -58,19 +67,74 @@
     progress?.preview ? renderMarkdown(progress.preview, { cache: false }) : ''
   );
 
+  function latestUserMessageId(list: readonly OrchPlanReply['messages'][number][]): string | null {
+    for (let i = list.length - 1; i >= 0; i--) {
+      if (list[i].role === 'user') return list[i].id;
+    }
+    return null;
+  }
+
+  function stickParams(): StickToBottomParams {
+    return {
+      key: replyScrollKey,
+      contentEl: bodyInnerEl
+    };
+  }
+
   $effect(() => {
-    void reply.messages.length;
-    void previewHtml;
-    void queued;
-    requestAnimationFrame(() => {
-      if (bodyEl && followBottom) bodyEl.scrollTop = bodyEl.scrollHeight;
-    });
+    const el = bodyEl;
+    if (!el) return;
+    const controller = untrack(() => createStickToBottomController(el, stickParams()));
+    stick = controller;
+    return () => {
+      controller.destroy();
+      if (stick === controller) stick = null;
+    };
   });
 
-  function trackFollowBottom() {
-    if (!bodyEl) return;
-    followBottom = bodyEl.scrollHeight - bodyEl.scrollTop - bodyEl.clientHeight < 48;
-  }
+  $effect(() => {
+    void bodyInnerEl;
+    void replyScrollKey;
+    untrack(() => stick?.update(stickParams()));
+  });
+
+  $effect(() => {
+    const key = replyScrollKey;
+    const msgs = reply.messages;
+    const nextUserId = latestUserMessageId(msgs);
+    void previewHtml;
+    void queued;
+
+    if (key !== lastScrollReplyKey) {
+      lastScrollReplyKey = key;
+      lastUserMessageId = nextUserId;
+      untrack(() => {
+        stick?.update(stickParams());
+        void tick().then(() => {
+          if (key === replyScrollKey) stick?.restoreOrPin(key);
+        });
+      });
+      return;
+    }
+
+    if (!nextUserId) {
+      lastUserMessageId = null;
+    } else if (nextUserId !== lastUserMessageId) {
+      lastUserMessageId = nextUserId;
+      untrack(() => {
+        void tick().then(() => {
+          if (key === replyScrollKey) stick?.pin({ smooth: false });
+        });
+      });
+      return;
+    }
+
+    untrack(() => {
+      void tick().then(() => {
+        if (key === replyScrollKey) stick?.notifyContentChanged();
+      });
+    });
+  });
 
   export function insertQuote(text: string, sourceLabel?: string | null) {
     followupInputRef?.insertQuote(text, sourceLabel ?? reply.title);
@@ -118,7 +182,7 @@
       content: payload.text || 'See the attached files.',
       attachments: payload.attachments
     };
-    followBottom = true;
+    stick?.pin({ smooth: false });
     if (reply.working || queued) {
       orchestratorStore.queuePlanReplyMessage(id, body);
       store.clearPendingAttachments(attachmentDraftKey, keys);
@@ -149,7 +213,8 @@
 </script>
 
 <div class="reply-pane">
-  <div bind:this={bodyEl} class="card-body" onscroll={trackFollowBottom}>
+  <div bind:this={bodyEl} class="card-body">
+    <div bind:this={bodyInnerEl} class="card-body-inner">
     <h2 id={titleId} class="card-title selectable"><IssueLinkedText text={reply.title} /></h2>
 
     {#if quoteGroups.length > 0}
@@ -251,6 +316,7 @@
     {#if change}
       <PlanChangePreview {planMarkdown} {change} onMarkdownClick={handleMarkdownClick} />
     {/if}
+    </div>
   </div>
 
   <div class="composer-dock">

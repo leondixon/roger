@@ -1,8 +1,13 @@
 <script lang="ts">
-  import { untrack } from 'svelte';
+  import { tick, untrack } from 'svelte';
   import { ArrowUpRight, MessageSquare, X } from 'lucide-svelte';
   import { deriveLiveStatusLabel } from '../../chatStreams';
   import { formatTaskModelLabel } from '../../models';
+  import {
+    createStickToBottomController,
+    type StickToBottomController,
+    type StickToBottomParams
+  } from '../../stickToBottom';
   import {
     buildReplyCardFollowupPrompt,
     extractThreadPreviewFromContextItem,
@@ -40,7 +45,12 @@
   let submitting = $state(false);
   let promoting = $state(false);
   let bodyEl = $state<HTMLDivElement | null>(null);
+  let bodyInnerEl = $state<HTMLDivElement | null>(null);
+  let stick: StickToBottomController | null = null;
   let followupInputRef = $state<ReturnType<typeof OrchestratorFollowupInput> | undefined>();
+  const replyScrollKey = $derived(`orch-reply:${replyCard.id}`);
+  let lastScrollCardKey: string | null = null;
+  let wasWaitingReply = false;
 
   const titleId = $derived(`orch-reply-title-${replyCard.id}`);
   const inputId = $derived(`orch-reply-input-${replyCard.id}`);
@@ -104,14 +114,63 @@
     });
   });
 
-  // Scroll card body to reveal newly appended answers or live streaming reply.
+  function stickParams(): StickToBottomParams {
+    return {
+      key: replyScrollKey,
+      contentEl: bodyInnerEl
+    };
+  }
+
   $effect(() => {
+    const el = bodyEl;
+    if (!el) return;
+    const controller = untrack(() => createStickToBottomController(el, stickParams()));
+    stick = controller;
+    return () => {
+      controller.destroy();
+      if (stick === controller) stick = null;
+    };
+  });
+
+  $effect(() => {
+    void bodyInnerEl;
+    void replyScrollKey;
+    untrack(() => stick?.update(stickParams()));
+  });
+
+  $effect(() => {
+    const key = replyScrollKey;
+    const waiting = isWaitingReply;
     void replyCard.turns.length;
     void liveStreamContent;
-    void isWaitingReply;
-    if (!bodyEl) return;
-    requestAnimationFrame(() => {
-      if (bodyEl) bodyEl.scrollTop = bodyEl.scrollHeight;
+
+    if (key !== lastScrollCardKey) {
+      lastScrollCardKey = key;
+      wasWaitingReply = waiting;
+      untrack(() => {
+        stick?.update(stickParams());
+        void tick().then(() => {
+          if (key === replyScrollKey) stick?.restoreOrPin(key);
+        });
+      });
+      return;
+    }
+
+    if (waiting && !wasWaitingReply) {
+      wasWaitingReply = waiting;
+      untrack(() => {
+        void tick().then(() => {
+          if (key === replyScrollKey) stick?.pin({ smooth: false });
+        });
+      });
+      return;
+    }
+    wasWaitingReply = waiting;
+
+    untrack(() => {
+      void tick().then(() => {
+        if (key === replyScrollKey) stick?.notifyContentChanged();
+      });
     });
   });
 
@@ -261,6 +320,7 @@
   </header>
 
   <div bind:this={bodyEl} class="card-body">
+    <div bind:this={bodyInnerEl} class="card-body-inner">
     {#each renderedTurns as turn (turn.id)}
       {@const soleArtifact = turn.artifacts.length === 1 ? turn.artifacts[0] : null}
       <section
@@ -303,6 +363,7 @@
         {/if}
       </section>
     {/if}
+    </div>
   </div>
 
   <footer class="card-foot">
@@ -513,6 +574,9 @@
     min-height: 0;
     overflow-y: auto;
     padding: 16px 22px 18px;
+  }
+
+  .card-body-inner {
     display: flex;
     flex-direction: column;
     gap: 16px;
