@@ -1,6 +1,7 @@
 //! What each `UiAction` does.
 
 use crate::logic::plan::plan_card::PlanAction;
+use crate::features::shell::LIGHTBOX_IMAGE;
 use crate::side_chat::next_standalone_chat_after_discard;
 use crate::{default_impact_zoom_pct, AppState, BackendEffect};
 use roger_core::*;
@@ -960,6 +961,10 @@ impl AppState {
                 None
             }
             // why: the toolkit runs these itself, and no part of the app moves things by dragging.
+            UiAction::Drag(event) if event.id == LIGHTBOX_IMAGE => {
+                self.features.shell.lightbox.as_mut()?.drag(&event);
+                None
+            }
             UiAction::Ui(_) | UiAction::Drag(_) | UiAction::Drop { .. } => None,
             UiAction::Native(action) => Some(BackendEffect::Native(action)),
             UiAction::Custom(message) => {
