@@ -166,7 +166,6 @@ impl Element {
         self
     }
 
-    /// While focused, key presses other than Tab arrive as `UiAction::KeyCaptured`.
     pub fn capture_keys(mut self) -> Self {
         self.interact_mut().key_capture = true;
         self

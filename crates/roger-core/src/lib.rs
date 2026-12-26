@@ -1165,7 +1165,6 @@ pub enum UiAction {
         delta_y: i32,
     },
     JumpChatToBottom,
-    /// A key pressed while an element that captures keys had focus.
     KeyCaptured {
         id: String,
         key: KeyCode,

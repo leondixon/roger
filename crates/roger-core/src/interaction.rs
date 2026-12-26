@@ -179,14 +179,11 @@ pub enum SubmitKey {
     CmdEnter,
 }
 
-/// How much of a text field's content may leave it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum Secrecy {
     #[default]
     Open,
-    /// Shown on screen, but left out of the accessibility tree and test output.
     Private,
-    /// Also painted as dots, and can't be copied.
     Masked,
 }
 
@@ -322,7 +319,6 @@ pub struct FrameInteraction {
     pub escapes: Vec<EscapeStop>,
     pub gestures: Vec<GestureRegion>,
     pub motions: Vec<MotionTarget>,
-    /// Elements that receive key presses as they are while focused.
     pub key_captures: Vec<String>,
 }
 

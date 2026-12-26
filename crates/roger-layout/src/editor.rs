@@ -156,12 +156,10 @@ pub fn x_in_line(
     measurer.caret_offsets(run, style)[chars]
 }
 
-/// One dot for each character a reader would count.
 pub fn dots(text: &str) -> String {
     "\u{2022}".repeat(text.graphemes(true).count())
 }
 
-/// The x of every character boundary in `run`, as drawn.
 pub fn drawn_offsets(
     run: &str,
     style: &TextStyle,
@@ -180,7 +178,6 @@ pub fn drawn_offsets(
     offsets
 }
 
-/// The same field with every character replaced by a dot.
 fn masked_spec(spec: &EditorSpec) -> EditorSpec {
     let at = |offset: usize| dots(&spec.text[..offset]).len();
     EditorSpec {
