@@ -931,11 +931,11 @@ fn emit_orbit25_inner(
                 }
             }
             DepthItem::Roger { .. } => {
-                let bob = (time_sec * 1.2).sin() * 1.2 * unit;
+                // Keep center Roger static so only eyes blink (matches roger commit 34fd6ac1).
                 let eyes_closed = (time_sec * 0.9).sin() > 0.992;
                 let size = (16.0 * ROGER_PIXEL * unit).round().max(16.0);
                 let ox = (cx - size * 0.5).round();
-                let oy = (cy + bob - size * 0.5).round();
+                let oy = (cy - size * 0.5).round();
                 sprites::emit_roger_grid(out, clip, ox, oy, size, eyes_closed, true, card_dim);
             }
             DepthItem::Bot {

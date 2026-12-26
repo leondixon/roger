@@ -347,7 +347,11 @@ impl RogerAppHandler {
                     self.state.apply_app_settings(settings);
                 }
                 BackendAsyncResult::Toast(message) => {
-                    self.state.status_toast = Some(message);
+                    if message.starts_with("Backend error:") {
+                        self.state.set_error_toast(message);
+                    } else {
+                        self.state.set_info_toast(message);
+                    }
                     self.state.bump_rev();
                 }
             }
@@ -367,19 +371,48 @@ impl RogerAppHandler {
         }
         self.last_hot_check = Instant::now();
         let mut changed = false;
-        if matches!(self.tokens.reload_if_changed(), Ok(true)) {
-            self.state.status_toast = Some(format!(
-                "Hot-reloaded tokens (v{})",
-                self.tokens.generation()
-            ));
-            changed = true;
+        match self.tokens.reload_if_changed() {
+            Ok(true) => {
+                self.state
+                    .set_success_toast(format!("Hot-reloaded tokens (v{})", self.tokens.generation()));
+                changed = true;
+            }
+            Ok(false) => {}
+            Err(err) => {
+                self.state.set_error_toast_no_autofix(err.to_string());
+                changed = true;
+            }
         }
-        if matches!(self.views.reload_if_changed(), Ok(true)) {
-            self.state.status_toast = Some(format!(
-                "Hot-reloaded roger-views dylib (v{})",
-                self.views.generation()
-            ));
-            changed = true;
+        match self.views.reload_if_changed() {
+            Ok(true) => {
+                let mut status = self.state.dev_backend_status.clone();
+                if status.enabled || status.state != roger_core::DevBackendState::Clean {
+                    status.state = roger_core::DevBackendState::Clean;
+                    status.changed_files.clear();
+                    status.error = None;
+                    status.last_reloaded_at = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .ok()
+                        .map(|d| d.as_secs());
+                    self.state.set_dev_backend_status(status);
+                }
+                self.state.set_success_toast(format!(
+                    "Hot-reloaded roger-views dylib (v{})",
+                    self.views.generation()
+                ));
+                changed = true;
+            }
+            Ok(false) => {}
+            Err(err) => {
+                let msg = err.to_string();
+                let mut status = self.state.dev_backend_status.clone();
+                status.enabled = true;
+                status.state = roger_core::DevBackendState::Error;
+                status.error = Some(msg.clone());
+                self.state.set_dev_backend_status(status);
+                self.state.set_error_toast_no_autofix(msg);
+                changed = true;
+            }
         }
         if changed {
             self.layout_dirty = true;
@@ -392,19 +425,78 @@ impl RogerAppHandler {
         if let Some(effect) = self.state.apply_action(action) {
             match effect {
                 BackendEffect::ReloadTokens => {
-                    let _ = self.tokens.force_reload();
-                    self.state.status_toast = Some(format!(
-                        "Tokens reloaded (v{})",
-                        self.tokens.generation()
-                    ));
+                    match self.tokens.force_reload() {
+                        Ok(_) => {
+                            self.state.set_success_toast(format!(
+                                "Tokens reloaded (v{})",
+                                self.tokens.generation()
+                            ));
+                        }
+                        Err(err) => {
+                            self.state.set_error_toast_no_autofix(err.to_string());
+                        }
+                    }
                     self.state.bump_rev();
                 }
                 BackendEffect::ReloadViews => {
-                    let _ = self.views.force_reload();
-                    self.state.status_toast = Some(format!(
-                        "Views reloaded (v{})",
-                        self.views.generation()
-                    ));
+                    match self.views.force_reload() {
+                        Ok(_) => {
+                            let mut status = self.state.dev_backend_status.clone();
+                            if status.enabled || status.state != roger_core::DevBackendState::Clean {
+                                status.state = roger_core::DevBackendState::Clean;
+                                status.changed_files.clear();
+                                status.error = None;
+                                status.last_reloaded_at = std::time::SystemTime::now()
+                                    .duration_since(std::time::UNIX_EPOCH)
+                                    .ok()
+                                    .map(|d| d.as_secs());
+                                self.state.set_dev_backend_status(status);
+                            }
+                            self.state.set_success_toast(format!(
+                                "Views reloaded (v{})",
+                                self.views.generation()
+                            ));
+                        }
+                        Err(err) => {
+                            let msg = err.to_string();
+                            let mut status = self.state.dev_backend_status.clone();
+                            status.enabled = true;
+                            status.state = roger_core::DevBackendState::Error;
+                            status.error = Some(msg.clone());
+                            self.state.set_dev_backend_status(status);
+                            self.state.set_error_toast_no_autofix(msg);
+                        }
+                    }
+                    self.state.bump_rev();
+                }
+                BackendEffect::ReloadDevBackend => {
+                    match self.views.force_reload() {
+                        Ok(_) => {
+                            let mut status = self.state.dev_backend_status.clone();
+                            status.state = roger_core::DevBackendState::Clean;
+                            status.changed_files.clear();
+                            status.error = None;
+                            status.last_reloaded_at = std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .ok()
+                                .map(|d| d.as_secs());
+                            self.state
+                                .apply_dev_backend_reload_result(true, None, 0, Some(status));
+                        }
+                        Err(err) => {
+                            let msg = err.to_string();
+                            let mut status = self.state.dev_backend_status.clone();
+                            status.enabled = true;
+                            status.state = roger_core::DevBackendState::Error;
+                            status.error = Some(msg.clone());
+                            self.state.apply_dev_backend_reload_result(
+                                false,
+                                Some(msg),
+                                0,
+                                Some(status),
+                            );
+                        }
+                    }
                     self.state.bump_rev();
                 }
                 BackendEffect::ToggleQuickEntry => {

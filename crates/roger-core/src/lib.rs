@@ -954,6 +954,7 @@ pub enum UiAction {
     CycleAccent,
     ReloadTokens,
     ReloadViews,
+    ReloadDevBackend,
     FocusComposer,
     FocusInput(TextInputTarget),
     TypeText(String),
@@ -1214,6 +1215,100 @@ pub struct HotViewRenderRequest {
     pub hot_reload_generation: u64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ToastVariant {
+    #[default]
+    Info,
+    Success,
+    Warning,
+    Error,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DevBackendState {
+    #[default]
+    Clean,
+    Stale,
+    Building,
+    Reloading,
+    Error,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DevBackendStatus {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub state: DevBackendState,
+    #[serde(default)]
+    pub changed_files: Vec<String>,
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub last_reloaded_at: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DevBackendUpdateDisplay {
+    pub state: DevBackendState,
+    pub busy: bool,
+    pub is_error: bool,
+    pub label: String,
+    pub tooltip: String,
+    pub aria_label: String,
+}
+
+/// Returns `None` outside dev mode or when the backend matches disk.
+/// Mirrors Roger's `src/lib/devBackendUpdate.ts`.
+pub fn derive_dev_backend_update_display(
+    status: Option<&DevBackendStatus>,
+) -> Option<DevBackendUpdateDisplay> {
+    let s = status?;
+    if !s.enabled || s.state == DevBackendState::Clean {
+        return None;
+    }
+    let busy = matches!(s.state, DevBackendState::Building | DevBackendState::Reloading);
+    let is_error = s.state == DevBackendState::Error;
+    let files = if s.changed_files.is_empty() {
+        "backend source".to_string()
+    } else {
+        s.changed_files.join(", ")
+    };
+    let label = match s.state {
+        DevBackendState::Building => "Building backend…",
+        DevBackendState::Reloading => "Reloading backend…",
+        DevBackendState::Error => "Backend build failed",
+        DevBackendState::Stale => "Backend update",
+        DevBackendState::Clean => unreachable!(),
+    }
+    .to_string();
+    let tooltip = if is_error {
+        let err = s
+            .error
+            .as_deref()
+            .filter(|e| !e.is_empty())
+            .unwrap_or("Build failed");
+        format!("{err} — Click to retry")
+    } else if busy {
+        format!("{label} (active chats will resume automatically)")
+    } else {
+        format!("Changed: {files} — Click to rebuild, reload & continue active tasks")
+    };
+    let aria_label = format!("{label}. {tooltip}");
+    Some(DevBackendUpdateDisplay {
+        state: s.state,
+        busy,
+        is_error,
+        label,
+        tooltip,
+        aria_label,
+    })
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HotViewRenderResponse {
     pub frame: FrameOutput,
@@ -1272,5 +1367,105 @@ mod tests {
         let rendered = tree.format_indented();
         assert!(rendered.contains("- window \"Roger\" [id=app-root]"));
         assert!(rendered.contains("  - button \"Send\" [id=send-btn] [focused]"));
+    }
+
+    #[test]
+    fn derive_dev_backend_update_display_returns_none_when_missing_disabled_or_clean() {
+        assert!(derive_dev_backend_update_display(None).is_none());
+        assert!(derive_dev_backend_update_display(Some(&DevBackendStatus {
+            enabled: false,
+            state: DevBackendState::Stale,
+            ..Default::default()
+        }))
+        .is_none());
+        assert!(derive_dev_backend_update_display(Some(&DevBackendStatus {
+            enabled: true,
+            state: DevBackendState::Clean,
+            ..Default::default()
+        }))
+        .is_none());
+    }
+
+    #[test]
+    fn derive_dev_backend_update_display_formats_stale_busy_and_error_states() {
+        let with_files = derive_dev_backend_update_display(Some(&DevBackendStatus {
+            enabled: true,
+            state: DevBackendState::Stale,
+            changed_files: vec!["src/main.rs".into(), "Cargo.toml".into()],
+            ..Default::default()
+        }))
+        .unwrap();
+        assert_eq!(with_files.state, DevBackendState::Stale);
+        assert!(!with_files.busy);
+        assert!(!with_files.is_error);
+        assert_eq!(with_files.label, "Backend update");
+        assert_eq!(
+            with_files.tooltip,
+            "Changed: src/main.rs, Cargo.toml — Click to rebuild, reload & continue active tasks"
+        );
+        assert_eq!(
+            with_files.aria_label,
+            "Backend update. Changed: src/main.rs, Cargo.toml — Click to rebuild, reload & continue active tasks"
+        );
+
+        let without_files = derive_dev_backend_update_display(Some(&DevBackendStatus {
+            enabled: true,
+            state: DevBackendState::Stale,
+            ..Default::default()
+        }))
+        .unwrap();
+        assert_eq!(
+            without_files.tooltip,
+            "Changed: backend source — Click to rebuild, reload & continue active tasks"
+        );
+
+        let building = derive_dev_backend_update_display(Some(&DevBackendStatus {
+            enabled: true,
+            state: DevBackendState::Building,
+            ..Default::default()
+        }))
+        .unwrap();
+        assert!(building.busy);
+        assert!(!building.is_error);
+        assert_eq!(building.label, "Building backend…");
+        assert_eq!(
+            building.tooltip,
+            "Building backend… (active chats will resume automatically)"
+        );
+
+        let reloading = derive_dev_backend_update_display(Some(&DevBackendStatus {
+            enabled: true,
+            state: DevBackendState::Reloading,
+            ..Default::default()
+        }))
+        .unwrap();
+        assert!(reloading.busy);
+        assert!(!reloading.is_error);
+        assert_eq!(reloading.label, "Reloading backend…");
+        assert_eq!(
+            reloading.tooltip,
+            "Reloading backend… (active chats will resume automatically)"
+        );
+
+        let with_error = derive_dev_backend_update_display(Some(&DevBackendStatus {
+            enabled: true,
+            state: DevBackendState::Error,
+            error: Some("cargo exited with code 101".into()),
+            ..Default::default()
+        }))
+        .unwrap();
+        assert!(!with_error.busy);
+        assert!(with_error.is_error);
+        assert_eq!(with_error.label, "Backend build failed");
+        assert_eq!(with_error.tooltip, "cargo exited with code 101 — Click to retry");
+
+        let without_error = derive_dev_backend_update_display(Some(&DevBackendStatus {
+            enabled: true,
+            state: DevBackendState::Error,
+            error: None,
+            ..Default::default()
+        }))
+        .unwrap();
+        assert_eq!(without_error.tooltip, "Build failed — Click to retry");
     }
 }

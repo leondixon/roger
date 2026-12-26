@@ -1,8 +1,9 @@
 use roger_core::{
-    compute_orbit_scene, Border, CanvasMode, CanvasStyle, Color, CursorKind, Edges, FontKind,
-    FontWeight, IconKind, InspectorTab, OrbitBotInput, OrbitPose, OrbitSceneParams, OrbitSign,
-    PerfDisplayStyle, PixelSpriteKind, Rect, ResolvedTokens, Role, SettingsSection, SetupStep,
-    Shadow, Size, TextAlign, TextInputTarget, TextStyle, ThemeMode, ThreadsDockView, UiAction,
+    compute_orbit_scene, derive_dev_backend_update_display, Border, CanvasMode, CanvasStyle,
+    Color, CursorKind, DevBackendUpdateDisplay, Edges, FontKind, FontWeight, IconKind,
+    InspectorTab, OrbitBotInput, OrbitPose, OrbitSceneParams, OrbitSign, PerfDisplayStyle,
+    PixelSpriteKind, Rect, ResolvedTokens, Role, SettingsSection, SetupStep, Shadow, Size,
+    TextAlign, TextInputTarget, TextStyle, ThemeMode, ThreadsDockView, ToastVariant, UiAction,
 };
 use roger_kit::{
     autonomy_toggle, badge, button_with_kbd, divider, flat_radio_option, hstack, kbd_chip, label,
@@ -79,7 +80,11 @@ pub fn build_main_view(ctx: &RenderCtx<'_>) -> Element {
                     .pos_absolute(AbsoluteInset::new(Some(52.0), Some(0.0), None, Some(0.0)))
                     .justify(Justify::Center),
             )
-            .child(build_status_toast(toast, tokens));
+            .child(build_status_toast(
+                toast,
+                ctx.state.status_toast_variant,
+                tokens,
+            ));
         root = root.child(toast_layer);
     }
 
@@ -5836,7 +5841,7 @@ fn build_bottom_left_controls(ctx: &RenderCtx<'_>) -> Element {
         tokens,
     );
 
-    Element::row(Role::Region)
+    let mut row = Element::row(Role::Region)
         .with_test_id("bottom-left-controls")
         .with_label("Bottom left controls")
         .with_style(
@@ -5846,7 +5851,102 @@ fn build_bottom_left_controls(ctx: &RenderCtx<'_>) -> Element {
                 .gap(6.0),
         )
         .child(settings_btn)
-        .child(models_btn)
+        .child(models_btn);
+
+    if let Some(dev_update) =
+        derive_dev_backend_update_display(Some(&ctx.state.dev_backend_status))
+    {
+        row = row.child(build_dev_backend_pill(
+            &dev_update,
+            ctx.is_hovered("dev-backend-pill"),
+            tokens,
+        ));
+    }
+
+    row
+}
+
+fn build_dev_backend_pill(
+    display: &DevBackendUpdateDisplay,
+    hovered: bool,
+    tokens: &ResolvedTokens,
+) -> Element {
+    let (bg, border_color, lead_icon, lead_color, tail_icon, tail_color) = if display.is_error {
+        (
+            if hovered {
+                tokens.bg_surface_hover
+            } else {
+                tokens.bg_surface
+            },
+            tokens.danger,
+            IconKind::AlertTriangle,
+            tokens.danger,
+            Some(IconKind::ArrowUp),
+            tokens.accent_text,
+        )
+    } else if display.busy {
+        (
+            tokens.bg_surface,
+            tokens.border_medium,
+            IconKind::Refresh,
+            tokens.text_secondary,
+            None,
+            tokens.accent_text,
+        )
+    } else {
+        (
+            if hovered {
+                tokens.bg_surface_hover
+            } else {
+                tokens.bg_surface
+            },
+            if hovered {
+                tokens.accent_border
+            } else {
+                tokens.border_subtle
+            },
+            IconKind::Refresh,
+            tokens.text_secondary,
+            Some(IconKind::ArrowUp),
+            tokens.accent_text,
+        )
+    };
+
+    let mut pill = Element::row(Role::Button)
+        .with_test_id("dev-backend-pill")
+        .with_label(&display.aria_label)
+        .with_disabled(display.busy)
+        .with_style(
+            LayoutStyle::row()
+                .h(28.0)
+                .px(10.0)
+                .gap(7.0)
+                .align(Align::Center)
+                .shrink(0.0),
+        )
+        .with_background(bg)
+        .with_border(Border::new(1.0, border_color))
+        .with_radius(999.0)
+        .child(Element::icon(lead_icon, lead_color, 13.0))
+        .child(label(
+            &display.label,
+            11.5,
+            FontWeight::Medium,
+            tokens.text_primary,
+        ));
+
+    if let Some(tail) = tail_icon {
+        pill = pill.child(Element::icon(tail, tail_color, 13.0));
+    }
+
+    if !display.busy {
+        pill = pill
+            .with_action(UiAction::ReloadDevBackend)
+            .with_focusable(true)
+            .with_cursor(CursorKind::Pointer);
+    }
+
+    pill
 }
 
 fn frameless_icon_text_btn(
@@ -6093,7 +6193,22 @@ fn build_launcher_bar(ctx: &RenderCtx<'_>) -> Element {
         .child(send_btn)
 }
 
-fn build_status_toast(toast: &str, tokens: &ResolvedTokens) -> Element {
+fn build_status_toast(toast: &str, variant: ToastVariant, tokens: &ResolvedTokens) -> Element {
+    let (border_color, icon_kind, icon_color) = match variant {
+        ToastVariant::Info => (tokens.accent_border, IconKind::Info, tokens.accent_text),
+        ToastVariant::Success => (
+            tokens.success.with_alpha(0.55),
+            IconKind::Check,
+            tokens.success,
+        ),
+        ToastVariant::Warning => (
+            tokens.warning.with_alpha(0.55),
+            IconKind::AlertTriangle,
+            tokens.warning,
+        ),
+        ToastVariant::Error => (tokens.danger, IconKind::AlertTriangle, tokens.danger),
+    };
+
     Element::row(Role::Alert)
         .with_test_id("status-toast")
         .with_label(toast)
@@ -6107,7 +6222,7 @@ fn build_status_toast(toast: &str, tokens: &ResolvedTokens) -> Element {
                 .shrink(0.0),
         )
         .with_background(tokens.bg_elevated)
-        .with_border(Border::new(1.0, tokens.accent_border))
+        .with_border(Border::new(1.0, border_color))
         .with_radius(999.0)
         .with_shadow(Shadow {
             offset_x: 0.0,
@@ -6116,7 +6231,7 @@ fn build_status_toast(toast: &str, tokens: &ResolvedTokens) -> Element {
             spread: 0.0,
             color: tokens.shadow_pop,
         })
-        .child(Element::icon(IconKind::Info, tokens.accent_text, 12.0))
+        .child(Element::icon(icon_kind, icon_color, 12.0))
         .child(label(toast, 11.0, FontWeight::Medium, tokens.text_primary))
 }
 
