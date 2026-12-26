@@ -14,6 +14,7 @@ use roger_layout::{AbsoluteInset, Align, Dim, Element, Justify, LayoutStyle};
 use roger_protocol::{
     ArtifactCommand, OrchDecision, OrchTask,
 };
+use crate::features::chats::{decision_chat, discuss_button};
 use crate::features::cards::{
     build_approval_card, build_blocked_card, build_card_strip, build_decision_artifact_stage,
     build_permission_card, build_plan_artifact_stage, build_reply_card, build_results_card,
@@ -64,6 +65,7 @@ pub fn build_main_view(ctx: &RenderCtx<'_>) -> Element {
     root = root.children(crate::features::setup::build_setup_modal(ctx));
     root = root.children(crate::features::settings::build_settings_modal(ctx));
     root = root.children(crate::features::shell::project_modal(ctx));
+    root = root.children(crate::features::shell::search_palette(ctx));
     root = root.children(crate::features::shell::lightbox(ctx));
 
     root = root.children(crate::features::shell::toast_stack(ctx));
@@ -1029,7 +1031,7 @@ fn build_card_deck_stage(ctx: &RenderCtx<'_>) -> Element {
     let dock_open = is_dock_expanded(ctx);
     let elevated_dock = ctx.state.threads_dock_view != ThreadsDockView::Recent;
     let right_dock_w = if dock_open {
-        if elevated_dock || ctx.state.slack_panel_open {
+        if elevated_dock || crate::features::slack::is_open(ctx) {
             308.0
         } else {
             264.0
@@ -1558,6 +1560,11 @@ fn build_plan_card(
         .clone()
         .unwrap_or_else(|| card.id.clone());
 
+    let asking = matches!(stage, PlanStage::Question { .. });
+    if asking && ctx.state.decision_discuss_open {
+        return base.child(decision_chat(ctx, &decision_id));
+    }
+
     let sep = || label("›", 11.0, FontWeight::Regular, tokens.border_medium);
 
     let mut stepper = Element::row(Role::TabList)
@@ -1587,33 +1594,9 @@ fn build_plan_card(
         plan_step,
         ctx,
     ));
-    let asking = matches!(stage, PlanStage::Question { .. });
     if asking {
-        stepper = stepper.child(spacer()).child(
-            Element::row(Role::Button)
-                .with_test_id("plan-step-discuss")
-                .with_label("Discuss")
-                .with_action(UiAction::ToggleDecisionDiscuss)
-                .with_focusable(true)
-                .with_cursor(CursorKind::Pointer)
-                .with_style(
-                    LayoutStyle::row()
-                        .h(24.0)
-                        .px(9.0)
-                        .gap(5.0)
-                        .align(Align::Center)
-                        .shrink(0.0),
-                )
-                .with_background(if ctx.is_hovered("plan-step-discuss") {
-                    tokens.bg_surface_hover
-                } else {
-                    Color::TRANSPARENT
-                })
-                .with_border(Border::new(1.0, tokens.border_subtle))
-                .with_radius(6.0)
-                .child(Element::icon(IconKind::MessageSquare, tokens.text_secondary, 11.0))
-                .child(label("Discuss", 11.0, FontWeight::Medium, tokens.text_secondary)),
-        );
+        let button = discuss_button(ctx, "plan-step-discuss", &decision_id);
+        stepper = stepper.child(spacer()).child(button);
     }
 
     let body = match stage {
@@ -2512,47 +2495,10 @@ fn build_decision_card(
         .unwrap_or(card.subtitle.as_str());
 
     if ctx.state.decision_discuss_open {
-        return base.child(crate::overlays::build_decision_discuss_pane(
-            ctx.state,
-            ctx.ui,
-            question_text,
-            tokens,
-            ctx.hovered_test_id,
-        ));
+        return base.child(decision_chat(ctx, &decision_id));
     }
 
-    let discuss_btn = Element::row(Role::Button)
-        .with_test_id("decision-discuss")
-        .with_label("Discuss")
-        .with_style(
-            LayoutStyle::row()
-                .h(26.0)
-                .px(10.0)
-                .gap(6.0)
-                .align(Align::Center)
-                .shrink(0.0),
-        )
-        .with_background(if ctx.is_hovered("decision-discuss") {
-            tokens.bg_surface_hover
-        } else {
-            Color::TRANSPARENT
-        })
-        .with_border(Border::new(1.0, tokens.border_subtle))
-        .with_radius(6.0)
-        .with_action(UiAction::ToggleDecisionDiscuss)
-        .with_focusable(true)
-        .with_cursor(CursorKind::Pointer)
-        .child(Element::icon(
-            IconKind::MessageSquare,
-            tokens.text_secondary,
-            11.0,
-        ))
-        .child(label(
-            "Discuss",
-            11.0,
-            FontWeight::Medium,
-            tokens.text_secondary,
-        ));
+    let discuss_btn = discuss_button(ctx, "decision-discuss", &decision_id);
 
     let eyebrow_row = Element::row(Role::Region)
         .with_style(

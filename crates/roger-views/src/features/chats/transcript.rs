@@ -8,6 +8,7 @@ use roger_kit::{label, rich::MarkdownView, scroll_area, stick_to_end, virtual_li
 use roger_layout::{Align, Dim, Element, Justify, LayoutStyle};
 use roger_protocol::{Attachment, ToolCallRecord};
 use roger_state::features::chats::LiveReply;
+use roger_state::logic::plan::decision_chat::streaming_body;
 use roger_state::logic::integrations::linear_mentions::{tokenize_composer_text, RichSegmentKind};
 use roger_state::logic::threads::status_ref_text::strip_status_refs;
 
@@ -48,14 +49,22 @@ enum Row<'a> {
     Error(&'a str),
 }
 
+fn shown_text(kind: Kind, reply: &LiveReply) -> &str {
+    match kind {
+        Kind::Chat => &reply.text,
+        Kind::Decision => streaming_body(&reply.text),
+    }
+}
+
 pub fn transcript(ctx: &RenderCtx<'_>, props: Transcript<'_>) -> Element {
     let mut rows: Vec<Row<'_>> = (0..props.entries.len()).map(Row::Entry).collect();
     if let Some(reply) = props.live {
         rows.extend(reply.prompt.as_deref().map(Row::Prompt));
-        if !reply.text.is_empty() {
+        let text = shown_text(props.kind, reply);
+        if !text.is_empty() {
             rows.push(Row::Streaming(reply));
         }
-        if reply.text.is_empty() || props.kind == Kind::Chat {
+        if text.is_empty() || props.kind == Kind::Chat {
             rows.push(Row::Working(reply));
         }
     }
@@ -206,7 +215,7 @@ fn streaming(ctx: &RenderCtx<'_>, props: &Transcript<'_>, reply: &LiveReply) -> 
     if props.kind == Kind::Decision && !reply.tool_calls.is_empty() {
         column = column.child(lookups(ctx, reply.tool_calls.len()));
     }
-    column.child(markdown(ctx, &key, &strip_status_refs(&reply.text), true))
+    column.child(markdown(ctx, &key, &strip_status_refs(shown_text(props.kind, reply)), true))
 }
 
 fn markdown(ctx: &RenderCtx<'_>, key: &str, text: &str, streaming: bool) -> Element {

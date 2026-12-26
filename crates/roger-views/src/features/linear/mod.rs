@@ -2,6 +2,7 @@ mod filter_menu;
 mod pane;
 mod popover;
 mod wave;
+pub use wave::AUTOPILOT_HINT;
 
 use crate::main_view::RenderCtx;
 use roger_core::{

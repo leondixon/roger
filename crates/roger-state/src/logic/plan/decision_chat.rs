@@ -6,20 +6,21 @@ use super::text::{
     strip_prefix_ignore_ascii_case, trim, trim_start, utf16_len,
 };
 use roger_protocol::{OrchDecisionChatMessage, OrchDecisionOption};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
 
 /// Scope of messages about the whole decision rather than one of its questions.
 pub const ROOT_DECISION_CHAT_SCOPE: &str = "";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DecisionOutcomeMode {
     Option,
     Custom,
     Note,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DecisionOutcome {
     pub mode: DecisionOutcomeMode,
     pub option_id: Option<String>,
@@ -27,7 +28,7 @@ pub struct DecisionOutcome {
     pub summary: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DecisionChatReply {
     pub body_markdown: String,
     pub outcome: Option<DecisionOutcome>,
@@ -176,6 +177,16 @@ fn cut_partial_outcome(body: &mut String) {
     if !name.is_empty() && strip_prefix_ignore_ascii_case(&tag[1..], name).is_some() {
         body.truncate(open);
     }
+}
+
+pub fn streaming_body(raw: &str) -> &str {
+    let tag = OUTCOME_OPEN.trim_end_matches('>').as_bytes();
+    let cut = raw.match_indices('<').map(|(at, _)| at).find(|&at| {
+        let rest = &raw.as_bytes()[at..];
+        let shared = rest.len().min(tag.len());
+        shared > 1 && rest[..shared].eq_ignore_ascii_case(&tag[..shared])
+    });
+    cut.map_or(raw, |at| raw[..at].trim_end())
 }
 
 /// Splits an advisor reply into what to show and the outcome it proposes. Safe on a reply that is

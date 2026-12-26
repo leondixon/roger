@@ -33,34 +33,6 @@ pub struct DiffPills<'a> {
     pub guide_count: Option<usize>,
 }
 
-pub fn build_research_artifact_stage(ctx: &RenderCtx<'_>, task_id: &str) -> Option<Element> {
-    let state = ctx.state;
-    let shown = state.card_artifacts(task_id, None)?;
-    let artifacts = shown
-        .ids
-        .iter()
-        .filter_map(|id| state.artifact_by_id(id))
-        .collect();
-    let explainer = state.features.cards.explainers_by_task.get(task_id);
-    let generate = ArtifactStageAction::GenerateExplainer(task_id.to_string());
-    let stage = build_artifact_stage(
-        ctx,
-        ArtifactStage {
-            artifacts,
-            explainer,
-            explain: Some(generate.into()),
-            can_generate: explainer.is_none_or(|status| status.status == "ready"),
-            hidden: shown.hidden,
-            open_all: shown
-                .latest
-                .clone()
-                .map(|id| InspectorAction::ShowArtifact(id).into()),
-            ..ArtifactStage::default()
-        },
-    )?;
-    Some(padded(stage))
-}
-
 fn padded(stage: Element) -> Element {
     Element::column(Role::Region)
         .with_style(

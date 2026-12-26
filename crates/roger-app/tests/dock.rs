@@ -423,7 +423,6 @@ fn slack_threads_are_watched_read_and_answered() {
     run(
         &mut app,
         json!([
-            { "op": "click", "test_id": "slack-pill" },
             { "op": "assert_node", "test_id": "slack-panel" }
         ]),
     );

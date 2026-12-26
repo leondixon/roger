@@ -141,7 +141,7 @@ fn check_row(
 ) -> Element {
     let tokens = ctx.tokens;
     let active = ctx.is_hovered(&id) || ctx.is_focused(&id);
-    let mut row = Element::row(Role::ListItem)
+    let mut row = Element::row(Role::CheckBox)
         .with_label(title)
         .with_checked(Some(checked))
         .with_action(action)

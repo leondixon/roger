@@ -27,7 +27,7 @@ pub use artifacts::{
 };
 pub use canvas::CanvasAction;
 pub use cards::{ApprovalField, CardsAction, PermissionTier, ResultsAction};
-pub use chats::ChatsAction;
+pub use chats::{ChatsAction, OutcomeApply};
 pub use composer::ComposerAction;
 pub use diff::DiffAction;
 pub use dock::DockAction;
@@ -42,7 +42,9 @@ pub use review::{MergeChoice, ReviewAction};
 pub use run_to_test::RunToTestAction;
 pub use settings::{FallbackProfile, RecordTarget, SettingsAction, TierPick};
 pub use setup::SetupAction;
-pub use shell::{ProjectFormAction, ShellAction};
+pub use shell::{
+    PaletteCommand, ProjectFormAction, SearchFilter, SearchTarget, ShellAction, ShellCommand,
+};
 pub use slack::{SlackAction, SlackAddTarget};
 pub use terminal::TerminalAction;
 

@@ -68,6 +68,7 @@ pub enum SettingsAction {
     PairWorker,
     DeleteWorker(String),
     ToggleReveal(String),
+    PickAgentModel(String),
     SaveCredentials,
     SaveTypedFields,
     CheckForUpdate,

@@ -3,7 +3,7 @@ use super::markdown;
 use crate::features::widgets::{small_button, text_line, wrapped};
 use crate::main_view::RenderCtx;
 use roger_core::{
-    AnchorTo, Border, DocumentAction, Edges, FontKind, FontWeight, RichText, Role, TextSpan,
+    AnchorTo, Border, DocumentAction, Edges, FontKind, FontWeight, Role,
     UiAction, UiCommand,
 };
 use roger_kit::{badge, label, popover, scroll_area, virtual_list, ButtonVariant, Tone};
@@ -11,7 +11,7 @@ use roger_layout::{Align, Element, ElementKind, LayoutStyle, Placement, Side};
 use roger_protocol::{OrchArtifact, OrchArtifactRevision, OrchTask};
 use roger_state::features::artifacts::documents::Comparison;
 use roger_state::logic::plan::plan_diff::{
-    PlanDiff, PlanDiffBlock, PlanSectionStatus, WordChange, WordSegment,
+    PlanDiff, PlanDiffBlock, PlanSectionStatus,
 };
 use roger_state::logic::threads::age::{format_full_timestamp, format_relative_time};
 
@@ -306,8 +306,16 @@ fn sections(
                 PlanDiffBlock::Removed(text) => {
                     changed(ctx, "Removed", Tone::Danger, markdown(ctx, task, key, text))
                 }
-                PlanDiffBlock::Modified { words, .. } => {
-                    changed(ctx, "Modified", Tone::Neutral, words_of(ctx, words))
+                PlanDiffBlock::Modified {
+                    old_text, new_text, ..
+                } => {
+                    let old = markdown(ctx, task, format!("{key}:old"), old_text);
+                    let new = markdown(ctx, task, key, new_text);
+                    Element::column(Role::Region)
+                        .with_label("Modified")
+                        .with_style(LayoutStyle::column().w_full().gap(4.0))
+                        .child(changed(ctx, "Previous", Tone::Danger, old))
+                        .child(changed(ctx, "Current", Tone::Success, new))
                 }
             }
         });
@@ -331,33 +339,6 @@ fn changed(ctx: &RenderCtx<'_>, name: &str, tone: Tone, content: Element) -> Ele
         .with_border(Border::new(1.0, border))
         .with_radius(ctx.tokens.radius_sm)
         .child(content)
-}
-
-fn words_of(ctx: &RenderCtx<'_>, words: &[WordSegment]) -> Element {
-    let tokens = ctx.tokens;
-    let plain = wrapped("", tokens.size_md, tokens.text_primary);
-    let ElementKind::Text { style, .. } = &plain.kind else {
-        return plain;
-    };
-    let spans = words
-        .iter()
-        .map(|word| {
-            let mut span = TextSpan::new(word.text.clone(), style);
-            match word.change {
-                WordChange::Same => {}
-                WordChange::Added => {
-                    span.color = tokens.success;
-                    span.underline = true;
-                }
-                WordChange::Removed => {
-                    span.color = tokens.danger;
-                    span.strike = true;
-                }
-            }
-            span
-        })
-        .collect();
-    Element::rich_text(RichText::new(style, spans))
 }
 
 fn panes(ctx: &RenderCtx<'_>, artifact: &OrchArtifact, compared: &Comparison) -> Element {
