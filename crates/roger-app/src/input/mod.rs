@@ -21,7 +21,9 @@ use roger_shell::files::store_pasted_image;
 use roger_shell::{
     map_modifiers, map_winit_key, prefers_reduced_motion, A11yCommand, ClipboardBridge,
 };
+use roger_state::features::terminal::TerminalRoute;
 use roger_state::logic::integrations::clipboard_paste::large_paste;
+use roger_state::AppState;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use winit::dpi::{LogicalPosition, LogicalSize};
 use winit::event::{ElementState, Ime, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent};
@@ -308,6 +310,31 @@ impl Input {
 
     pub fn files_over(&self) -> bool {
         self.files_over
+    }
+
+    pub fn terminal_route(
+        &mut self,
+        state: &AppState,
+        event: &InputEvent,
+        frame: &FrameOutput,
+    ) -> Option<TerminalRoute> {
+        let now = self.now();
+        let focused = self.ui.focus.focused_test_id.as_deref();
+        let pointer = self.ui.pointer();
+        let clipboard = &mut self.clipboard;
+        state.terminal_route(event, focused, pointer, now, frame, || {
+            clipboard.read_text()
+        })
+    }
+
+    pub fn terminal_edit(
+        &mut self,
+        state: &AppState,
+        command: EditCommand,
+    ) -> Option<Vec<UiAction>> {
+        let focused = self.ui.focus.focused_test_id.as_deref();
+        let clipboard = &mut self.clipboard;
+        state.terminal_edit(command, focused, || clipboard.read_text())
     }
 
     pub fn handle(

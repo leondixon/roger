@@ -59,6 +59,12 @@ fn identity(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
     } else {
         &task.title
     };
+    let title = &match state.features.inspector.runs.get(&task.id) {
+        Some(run) if state.inspector_tab == InspectorTab::Run => {
+            format!("Run to test · {}", run.label)
+        }
+        _ => title.to_string(),
+    };
     let mut row = Element::row(Role::Region).with_style(
         LayoutStyle::row()
             .gap(6.0)
@@ -306,6 +312,11 @@ fn actions(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
 
     if state.inspector_tab == InspectorTab::Diff {
         row = row.children(crate::features::diff::header_actions(ctx, task));
+    }
+
+    row = row.children(crate::features::artifacts::rail_toggle(ctx, task));
+    if state.inspector_tab == InspectorTab::Artifacts {
+        row = row.children(crate::features::artifacts::header_actions(ctx, task));
     }
 
     if state.can_action_in_repo(task) {

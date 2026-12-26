@@ -635,7 +635,11 @@ impl RogerAppHandler {
                     .command(UiCommand::Focus { id }, &self.last_frame);
                 self.layout_dirty = true;
             }
-            for action in self.input.ui.take_actions() {
+            let focused = self.input.ui.focus.focused_test_id.as_deref();
+            let terminals = self
+                .state
+                .terminal_sync(&self.last_frame, focused, &self.fonts);
+            for action in self.input.ui.take_actions().into_iter().chain(terminals) {
                 self.dispatch_action(action);
             }
             if !self.layout_dirty {
@@ -692,8 +696,20 @@ impl RogerAppHandler {
             // arrive before the next repaint.
             self.layout_now(self.view_time());
         }
+        let route = self.input.terminal_route(&self.state, &event, &self.last_frame);
+        if let Some(route) = route.as_ref().filter(|route| !route.toolkit) {
+            for action in route.actions.clone() {
+                self.dispatch_action(action);
+            }
+            self.mark_dirty();
+            return route.handled;
+        }
         let was_hovered = self.input.ui.focus.hovered_test_id.clone();
-        let response = self.input.handle(&event, &self.last_frame, &self.fonts);
+        let mut response = self.input.handle(&event, &self.last_frame, &self.fonts);
+        if let Some(route) = route {
+            response.actions.extend(route.actions);
+            response.handled |= route.handled;
+        }
         self.report_clipboard_problem();
         for action in response.actions {
             self.dispatch_action(action);

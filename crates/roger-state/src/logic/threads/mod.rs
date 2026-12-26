@@ -7,6 +7,7 @@ pub mod assignments;
 pub mod build_copy;
 pub mod crew;
 pub mod deck_card;
+pub mod design_canvas;
 pub mod forge;
 pub mod merge_recovery;
 pub mod message_queue;
