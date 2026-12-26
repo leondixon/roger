@@ -1,8 +1,9 @@
 use crate::features::widgets::{banner, loading, small_button, text_line, wrapped};
 use crate::main_view::RenderCtx;
 use roger_core::{
-    DocumentsAction, Edges, FontWeight, IconKind, InspectorAction, InspectorTab, MdEvent, Role,
-    SetupStep, UiAction,
+    DocumentsAction, Edges, FontKind, FontWeight, IconKind, InspectorAction, InspectorTab,
+    MdEvent, ResolvedTokens, RichText, Role, SetupStep, SpanChip, TextAlign, TextSpan, TextStyle,
+    UiAction,
 };
 use roger_kit::{badge, label, mono_line, rich::MarkdownView, virtual_list, ButtonVariant, Tone};
 use roger_layout::{Align, Dim, Element, Justify, LayoutStyle};
@@ -11,6 +12,7 @@ use roger_protocol::{
     OrchTaskMessage, OrchTaskStatus, TaskCommand, ToolCallRecord,
 };
 use roger_state::logic::integrations::engine_setup::needs_setup;
+use roger_state::logic::review::outcome::parse_outcome_inline_runs;
 use roger_state::logic::threads::activity::{
     format_activity_model_label, format_raw_log_toggle_label, is_waiting_task_status,
 };
@@ -91,6 +93,39 @@ pub fn build(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
     let summary = state.features.inspector.summaries.get(&task.id);
     list.with_label("Activity")
         .with_value(summary.map_or_else(String::new, |s| s.headline.clone()))
+}
+
+fn headline(tokens: &ResolvedTokens, text: &str) -> Element {
+    let base = TextStyle {
+        font: FontKind::Sans,
+        size: tokens.size_lg,
+        weight: FontWeight::Regular,
+        line_height: 1.45,
+        color: tokens.text_strong,
+        align: TextAlign::Left,
+        wrap: true,
+    };
+    let spans = parse_outcome_inline_runs(&strip_status_refs(text))
+        .into_iter()
+        .map(|run| {
+            let mut span = TextSpan::new(run.text, &base);
+            if run.bold {
+                span.weight = FontWeight::SemiBold;
+            }
+            if run.code {
+                span.font = FontKind::Mono;
+                span.size = base.size - 1.5;
+                span.chip = Some(SpanChip {
+                    fill: tokens.bg_surface_hover,
+                    border: None,
+                    radius: 4.0,
+                    pad_x: 3.0,
+                });
+            }
+            span
+        })
+        .collect();
+    Element::rich_text(RichText::new(&base, spans))
 }
 
 fn column_style() -> LayoutStyle {
@@ -244,13 +279,9 @@ fn row(ctx: &RenderCtx<'_>, task: &OrchTask, row: &Row<'_>) -> Element {
         Row::Loop => loop_banner(ctx, task),
         Row::Merge => merge_banner(ctx, task),
         Row::Breakdown => breakdown_head(ctx, task),
-        Row::Headline(summary) => wrapped(
-            strip_status_refs(&summary.headline),
-            tokens.size_lg,
-            tokens.text_strong,
-        )
-        .with_role(Role::Heading)
-        .with_test_id("inspector-headline"),
+        Row::Headline(summary) => headline(tokens, &summary.headline)
+            .with_role(Role::Heading)
+            .with_test_id("inspector-headline"),
         Row::Focus(focus) => focus_strip(ctx, task, focus),
         Row::Step(index, step) => milestone(ctx, *index, step),
         Row::Goal => Element::column(Role::Region)
