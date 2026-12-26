@@ -3,13 +3,15 @@ use roger_gpu::{DataUriResolver, ImageResolver, ImageStore};
 use roger_shell::files::BackendFile;
 use roger_state::features::shell::Loaded;
 use roger_state::{AppState, BackendClient};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use tokio::runtime::{Builder, Runtime};
 
-/// Loads `data:` URIs and the files the backend serves. Anything else is refused.
+pub(super) type Failures = Arc<Mutex<Vec<String>>>;
+
 struct BackendImages {
     client: BackendClient,
     runtime: Runtime,
+    failures: Failures,
 }
 
 impl ImageResolver for BackendImages {
@@ -18,18 +20,23 @@ impl ImageResolver for BackendImages {
             return DataUriResolver.resolve(source);
         }
         let base = self.client.base_url().parse().ok()?;
-        let fetched = BackendFile::resolve(source, &base).and_then(|file| {
-            self.runtime
-                .block_on(file.fetch(self.client.auth_token()))
-        });
+        let fetched = BackendFile::resolve(source, &base)
+            .and_then(|file| self.runtime.block_on(file.fetch(self.client.auth_token())));
         fetched
-            .inspect_err(|error| tracing::warn!("failed to load an image: {error:#}"))
+            .inspect_err(|error| {
+                tracing::warn!("failed to load an image: {error:#}");
+                let mut failures = self.failures.lock().expect("no holder can panic");
+                failures.push(source.to_string());
+            })
             .ok()
     }
 }
 
-/// Without a backend only `data:` URIs load, which the store does on its own.
-pub(super) fn connect(images: &mut ImageStore, client: Option<&BackendClient>) {
+pub(super) fn connect(
+    images: &mut ImageStore,
+    client: Option<&BackendClient>,
+    failures: &Failures,
+) {
     let Some(client) = client else {
         return;
     };
@@ -37,6 +44,7 @@ pub(super) fn connect(images: &mut ImageStore, client: Option<&BackendClient>) {
         Ok(runtime) => images.set_resolver(Arc::new(BackendImages {
             client: client.clone(),
             runtime,
+            failures: Arc::clone(failures),
         })),
         Err(error) => tracing::error!("images from Roger will not load: {error}"),
     }

@@ -235,6 +235,18 @@ impl AppState {
                 },
                 name,
             });
+            let lines = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .and_then(|name| {
+                    name.strip_prefix("pasted-text-")?
+                        .strip_suffix("-lines.txt")
+                });
+            if let Some(lines) = lines {
+                self.set_info_toast(format!(
+                    "Large paste attached as a text file ({lines} lines)"
+                ));
+            }
             if is_demo {
                 continue;
             }
@@ -313,14 +325,17 @@ impl AppState {
         })
     }
 
+    /// Keeps a message that carries an API key in the launcher, and says why.
+    pub(crate) fn holds_back_secret(&mut self) -> bool {
+        let secret = is_mcp_secret_message(&self.composer_text);
+        self.features.composer.secret_blocked = secret;
+        secret
+    }
+
     pub(crate) fn submit_launcher(&mut self) -> Option<BackendEffect> {
         let draft = self.composer_text.trim().to_string();
         let extras = self.features.composer.extras.get(LAUNCHER_DRAFT);
         if draft.is_empty() && extras.is_none_or(|e| *e == DraftExtras::default()) {
-            return None;
-        }
-        if is_mcp_secret_message(&draft) {
-            self.features.composer.secret_blocked = true;
             return None;
         }
         if self.block_if_read_only("dispatching message") {

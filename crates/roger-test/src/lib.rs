@@ -397,7 +397,6 @@ impl<R: ViewRenderer> TestHarness<R> {
         self.render_frame()
     }
 
-    /// What the window would report about the open image once it had loaded.
     fn measure_lightbox(&mut self, frame: &FrameOutput) -> Result<Option<UiAction>> {
         if self.state.features.shell.lightbox.is_none() {
             return Ok(None);
@@ -445,6 +444,12 @@ impl<R: ViewRenderer> TestHarness<R> {
             },
         );
         self.apply(response.actions.clone())?;
+        let focus = &self.ui.focus;
+        let holds = self.state.toast_holds([
+            focus.hovered_test_id.as_deref(),
+            focus.focused_test_id.as_deref(),
+        ]);
+        self.apply(holds)?;
         Ok(response.handled.then_some(response.actions))
     }
 

@@ -331,7 +331,8 @@ impl NativeApp {
             match Offscreen::new(headless) {
                 Ok(mut offscreen) => {
                     let images = offscreen.renderer.images_mut();
-                    super::images::connect(images, session.live_client.as_ref());
+                    let client = session.live_client.as_ref();
+                    super::images::connect(images, client, &session.failed_images);
                     session.offscreen = Some(offscreen);
                     session.input.use_own_clipboard();
                 }
