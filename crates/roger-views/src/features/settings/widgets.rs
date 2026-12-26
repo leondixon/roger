@@ -5,7 +5,7 @@ use roger_core::{
     Role, Secrecy, SettingsAction, SpanChip, TextAlign, TextSpan, TextStyle, UiAction, UiCommand,
 };
 use roger_kit::{
-    badge, button, label, menu, paragraph, spacer, switch_sm, text_field, ButtonVariant,
+    badge, button, focus_ringed, label, menu, paragraph, spacer, switch_sm, text_field, ButtonVariant,
     FieldProps, MenuItem, Tone,
 };
 use roger_layout::{Align, Element, Justify, LayoutStyle, Placement};
@@ -232,11 +232,7 @@ impl View<'_> {
     }
 
     fn ringed(&self, element: Element, id: &str) -> Element {
-        if self.ctx.ui.is_focused(id) {
-            element.with_border(Border::new(1.5, self.tokens.focus_ring))
-        } else {
-            element
-        }
+        focus_ringed(element, self.ctx.ui.is_focused(id), self.tokens)
     }
 
     pub fn switch(
@@ -401,7 +397,7 @@ impl View<'_> {
     pub fn field(&self, field: Field<'_>) -> Element {
         let focused = self.ctx.ui.is_focused(field.id);
         let border = if focused {
-            Border::new(1.5, self.tokens.focus_ring)
+            Border::new(1.0, self.tokens.focus_ring)
         } else {
             Border::new(1.0, self.tokens.border_medium)
         };

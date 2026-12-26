@@ -351,9 +351,9 @@ fn actions(
     let resumable = can_resume(task, has_card);
     let mut shown = Vec::new();
     if blocked {
-        let id = &task.id;
-        shown.push(if open_row {
-            pill(
+        if open_row {
+            let id = &task.id;
+            shown.push(pill(
                 ctx,
                 Pill {
                     id: format!("blocked-start-{id}"),
@@ -365,22 +365,8 @@ fn actions(
                     strong: true,
                 },
                 busy,
-            )
-        } else {
-            pill(
-                ctx,
-                Pill {
-                    id: format!("blocked-why-{id}"),
-                    text: "Why?",
-                    name: format!("Why is {subject} blocked?"),
-                    tooltip: "See why this thread is blocked",
-                    icon: None,
-                    action: UiAction::OpenBlockedCard(id.clone()),
-                    strong: false,
-                },
-                false,
-            )
-        });
+            ));
+        }
     } else if queued {
         shown.push(start_now(ctx, task, busy));
     } else if open_row && can_cancel_merge(task) {
@@ -427,6 +413,23 @@ fn actions(
             .with_disabled(busy)
             .with_tooltip(tooltip),
         );
+    }
+    // why: last in both states, so the pointer that opened the row is still on it and not on ✕.
+    if blocked {
+        let id = &task.id;
+        shown.push(pill(
+            ctx,
+            Pill {
+                id: format!("blocked-why-{id}"),
+                text: "Why?",
+                name: format!("Why is {subject} blocked?"),
+                tooltip: "See why this thread is blocked",
+                icon: None,
+                action: UiAction::OpenBlockedCard(id.clone()),
+                strong: false,
+            },
+            false,
+        ));
     }
     shown
 }
