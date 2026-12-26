@@ -81,6 +81,7 @@ pub fn field(ctx: &RenderCtx<'_>, props: &Composer<'_>) -> Element {
             on_submit: Some(props.submit.clone()),
             spans: spans(props.value, ctx.tokens),
             catch_all: props.catch_all,
+            spellcheck: true,
             ..FieldProps::default()
         },
         ctx.tokens,

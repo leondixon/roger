@@ -643,6 +643,7 @@ fn footer(ctx: &RenderCtx<'_>, thread: &SlackThread, name: &str) -> Element {
             lines: 1..=5,
             submit_key: SubmitKey::Enter,
             on_submit: Some(send.clone()),
+            spellcheck: true,
             ..Default::default()
         },
         tokens,

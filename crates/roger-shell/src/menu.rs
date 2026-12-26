@@ -29,6 +29,8 @@ pub enum MenuCommand {
     KeyboardShortcuts,
     OpenLink,
     CopyLink,
+    Correct(u8),
+    LearnSpelling,
 }
 
 impl MenuCommand {
@@ -227,6 +229,8 @@ pub const KEYBOARD_SHORTCUTS: &str = "⌘N — New Request
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ContextTarget {
     pub is_editable: bool,
+    /// why: `Some` only over a misspelled word, and empty when the system has nothing to offer.
+    pub guesses: Option<Vec<String>>,
     pub can_undo: bool,
     pub can_redo: bool,
     pub has_selection: bool,
@@ -244,7 +248,18 @@ pub fn context_menu(target: &ContextTarget) -> Vec<MenuItem> {
     };
     use MenuCommand as C;
     if target.is_editable {
-        return vec![
+        let mut items = Vec::new();
+        if let Some(guesses) = &target.guesses {
+            let offered = guesses.iter().zip(0..);
+            items.extend(offered.map(|(guess, index)| item(guess, C::Correct(index), true)));
+            if guesses.is_empty() {
+                items.push(item("No Guesses Found", C::Correct(0), false));
+            }
+            items.push(MenuItem::Separator);
+            items.push(item("Learn Spelling", C::LearnSpelling, true));
+            items.push(MenuItem::Separator);
+        }
+        items.extend([
             item("Undo", C::Undo, target.can_undo),
             item("Redo", C::Redo, target.can_redo),
             MenuItem::Separator,
@@ -254,7 +269,8 @@ pub fn context_menu(target: &ContextTarget) -> Vec<MenuItem> {
             item("Delete", C::Delete, target.has_selection),
             MenuItem::Separator,
             item("Select All", C::SelectAll, target.can_select_all),
-        ];
+        ]);
+        return items;
     }
     let mut items = Vec::new();
     if target.has_selection {
@@ -624,6 +640,22 @@ mod tests {
                 seen.push(accelerator);
             }
         }
+    }
+
+    #[test]
+    fn a_misspelled_word_offers_the_systems_guesses() {
+        let menu = |guesses: &[&str]| {
+            labels(&context_menu(&ContextTarget {
+                is_editable: true,
+                guesses: Some(guesses.iter().map(|g| g.to_string()).collect()),
+                ..Default::default()
+            }))
+        };
+        assert_eq!(
+            menu(&["hello", "help"])[..5],
+            ["hello", "help", "-", "Learn Spelling", "-"]
+        );
+        assert_eq!(menu(&[])[..3], ["(No Guesses Found)", "-", "Learn Spelling"]);
     }
 
     #[test]

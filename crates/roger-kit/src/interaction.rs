@@ -117,6 +117,12 @@ struct Click {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Spelling {
+    text: String,
+    misspelled: Vec<(usize, usize)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct Guarded {
     key: String,
     changed_at: Option<f64>,
@@ -139,6 +145,7 @@ pub struct Interaction {
     capture: Option<Capture>,
     last_click: Option<Click>,
     guards: HashMap<String, Guarded>,
+    spelling: HashMap<String, Spelling>,
     wheel: Option<(f64, String)>,
     hovered_at: f64,
     tooltip_done: bool,
@@ -406,6 +413,54 @@ impl Interaction {
     fn settles(&self, guard_id: &str, now: f64) -> bool {
         let changed = self.guards.get(guard_id).and_then(|g| g.changed_at);
         changed.is_some_and(|at| now - at < SETTLE_SECS)
+    }
+
+    /// why: checking belongs to the system, so the app asks it about the text of each field named
+    /// here and hands the answer back.
+    pub fn unchecked_spelling<'f>(&self, frame: &'f FrameOutput) -> Vec<(&'f str, &'f str)> {
+        frame
+            .interaction
+            .editors
+            .iter()
+            .filter(|e| e.spellcheck)
+            .filter(|e| {
+                let checked = self.spelling.get(&e.id);
+                checked.is_none_or(|c| c.text != e.display_text)
+            })
+            .map(|e| (e.id.as_str(), e.display_text.as_str()))
+            .collect()
+    }
+
+    pub fn set_misspelled(&mut self, id: &str, text: &str, misspelled: Vec<(usize, usize)>) {
+        let text = text.to_string();
+        self.spelling
+            .insert(id.to_string(), Spelling { text, misspelled });
+    }
+
+    pub fn misspelled(&self, id: &str, text: &str) -> &[(usize, usize)] {
+        match self.spelling.get(id) {
+            Some(checked) if checked.text == text => &checked.misspelled,
+            _ => &[],
+        }
+    }
+
+    pub fn forget_spelling(&mut self) {
+        self.spelling.clear();
+    }
+
+    pub fn misspelling_at(
+        &self,
+        frame: &FrameOutput,
+        measurer: &dyn TextMeasurer,
+        p: Point,
+    ) -> Option<(String, Range<usize>)> {
+        let id = frame.hit_test(p)?.test_id.as_deref()?;
+        let region = frame.interaction.editor(id)?;
+        let text = &region.display_text;
+        let (at, _) = Geometry::new(text, region, measurer).offset_at(p);
+        let found = self.misspelled(id, text);
+        let &(start, end) = found.iter().find(|(from, to)| (*from..=*to).contains(&at))?;
+        Some((id.to_string(), start..end))
     }
 
     pub fn take_actions(&mut self) -> Vec<UiAction> {

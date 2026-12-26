@@ -193,6 +193,8 @@ pub struct EditorRegion {
     pub on_submit: Option<UiAction>,
     pub catch_all: bool,
     pub masked: bool,
+    #[serde(default)]
+    pub spellcheck: bool,
     pub caret: Rect,
     /// why: blinking the caret must not need a layout.
     pub caret_command: Option<usize>,

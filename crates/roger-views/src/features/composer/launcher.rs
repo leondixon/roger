@@ -492,6 +492,7 @@ fn loop_field(ctx: &RenderCtx<'_>, id: &str, placeholder: &str) -> Element {
             placeholder,
             size: 12.0,
             on_submit: Some(ComposerAction::ApplyLoop.into()),
+            spellcheck: true,
             ..FieldProps::default()
         },
         tokens,

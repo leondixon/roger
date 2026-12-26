@@ -19,7 +19,9 @@ use roger_core::{
 };
 use roger_gpu::{wgpu, GpuDevice, OffscreenRenderer, UiRenderer};
 use roger_kit::interaction::cursor_at;
+use roger_shell::spelling;
 use roger_shell::web::WebHost;
+use std::ops::Range;
 use roger_shell::{
     configure_macos_window, hide_macos_application, layout_macos_traffic_lights,
     macos_double_click_interval, map_cursor, minimize_macos_window,
@@ -112,8 +114,16 @@ struct Offscreen {
     renderer: OffscreenRenderer,
 }
 
+struct Correction {
+    id: String,
+    text: String,
+    word: Range<usize>,
+    guesses: Vec<String>,
+}
+
 struct RogerAppHandler {
     id: SessionId,
+    correction: Option<Correction>,
     is_quick_entry: bool,
     native_requests: Vec<NativeRequest>,
     web: Option<WebHost>,
@@ -184,6 +194,7 @@ impl RogerAppHandler {
         let last_dark_mode = matches!(state.theme, ThemeMode::Dark);
         Self {
             id,
+            correction: None,
             is_quick_entry: false,
             native_requests: Vec::new(),
             web: None,
@@ -677,6 +688,7 @@ impl RogerAppHandler {
                 }
             }
             self.layout_dirty = false;
+            self.check_spelling();
             let quick_entry = self.state.view_mode == ViewMode::QuickEntry;
             if quick_entry && self.input.ui.focus.focused_test_id.is_none() {
                 let id = "launcher-input".to_string();
@@ -711,6 +723,15 @@ impl RogerAppHandler {
                 );
         }
         true
+    }
+
+    fn check_spelling(&mut self) {
+        for (id, text) in self.input.ui.unchecked_spelling(&self.last_frame) {
+            let found = spelling::misspelled(text);
+            self.layout_dirty |= !found.is_empty();
+            let (id, text) = (id.to_string(), text.to_string());
+            self.input.ui.set_misspelled(&id, &text, found);
+        }
     }
 
     fn report_failed_images(&mut self) {

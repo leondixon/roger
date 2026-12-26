@@ -81,7 +81,7 @@ sha2 = "0.10"
 libc = "0.2"
 objc2 = "0.6"
 block2 = "0.6"
-objc2-app-kit = { version = "0.3", features = ["NSWindow", "NSPanel", "NSView", "NSColor", "NSApplication", "NSResponder", "NSGraphics", "NSAppearance", "NSButton", "NSControl", "NSToolbar", "NSEvent", "NSMenu", "NSMenuItem", "NSOpenPanel", "NSSavePanel", "NSPasteboard", "NSWorkspace", "NSAlert", "NSImage", "NSImageRep", "NSBitmapImageRep", "NSRunningApplication", "NSScreen", "NSAccessibility"] }
+objc2-app-kit = { version = "0.3", features = ["NSWindow", "NSPanel", "NSView", "NSColor", "NSApplication", "NSResponder", "NSGraphics", "NSAppearance", "NSButton", "NSControl", "NSToolbar", "NSEvent", "NSMenu", "NSMenuItem", "NSOpenPanel", "NSSavePanel", "NSPasteboard", "NSWorkspace", "NSAlert", "NSImage", "NSImageRep", "NSBitmapImageRep", "NSRunningApplication", "NSScreen", "NSAccessibility", "NSSpellChecker"] }
 objc2-foundation = { version = "0.3", features = ["NSAppleEventDescriptor", "NSAppleEventManager", "NSGeometry", "NSString", "NSArray", "NSUserDefaults", "NSURL", "NSURLRequest", "NSURLResponse", "NSURLSession", "NSOperation", "NSData", "NSDictionary", "NSError", "NSRunLoop", "NSBundle", "NSSet"] }
 objc2-quartz-core = { version = "0.3", features = ["CALayer", "CAMetalLayer", "CAShapeLayer", "CATransaction"] }
 objc2-core-graphics = { version = "0.3", features = ["CGPath"] }

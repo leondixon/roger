@@ -137,6 +137,51 @@ impl RogerAppHandler {
         self.mark_dirty();
     }
 
+    pub(super) fn correction_at(&self, at: Point) -> Option<Correction> {
+        let ui = &self.input.ui;
+        let (id, word) = ui.misspelling_at(&self.last_frame, &self.fonts, at)?;
+        let text = self.last_frame.interaction.editor(&id)?.display_text.clone();
+        let guesses = spelling::guesses(&text, word.clone());
+        Some(Correction {
+            id,
+            text,
+            word,
+            guesses,
+        })
+    }
+
+    pub(super) fn correct(&mut self, index: usize) {
+        let Some(mut correction) = self.correction.take() else {
+            return;
+        };
+        let editor = self.last_frame.interaction.editor(&correction.id);
+        let unchanged = editor.is_some_and(|e| e.display_text == correction.text);
+        if !unchanged || index >= correction.guesses.len() {
+            return;
+        }
+        let command = UiCommand::InsertText {
+            id: correction.id,
+            text: correction.guesses.swap_remove(index),
+            range: Some((correction.word.start, correction.word.end)),
+        };
+        self.input.ui.command(command, &self.last_frame);
+        for action in self.input.ui.take_actions() {
+            self.dispatch_action(action);
+        }
+        self.mark_dirty();
+    }
+
+    pub(super) fn learn_spelling(&mut self) {
+        let Some(correction) = self.correction.take() else {
+            return;
+        };
+        if let Some(word) = correction.text.get(correction.word) {
+            spelling::learn(word);
+            self.input.ui.forget_spelling();
+            self.mark_dirty();
+        }
+    }
+
     /// why: a field that is not a toolkit editor yet only grows at the end.
     pub(in crate::gui) fn paste_into_plain_field(&mut self, is_plain: bool) {
         if let Some(draft) = self.plain_field_draft().filter(|_| !is_plain) {

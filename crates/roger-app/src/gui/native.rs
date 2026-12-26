@@ -12,7 +12,7 @@ pub use headless::HeadlessOptions;
 pub(super) use quick_entry::quick_entry_request;
 
 use super::prefs::SharedPrefs;
-use super::{AppUserEvent, GuiLaunchOptions, Offscreen, RogerAppHandler};
+use super::{AppUserEvent, Correction, GuiLaunchOptions, Offscreen, RogerAppHandler};
 use crate::instance::InstanceLock;
 use crate::backend::{BackendEvent, BackendHandle};
 use crate::hot_loader::HotViewEngine;
@@ -37,6 +37,7 @@ use roger_shell::menu::{
 };
 use roger_shell::notifications::{Notification, Notifier};
 use roger_shell::opener::{open_external, open_path, reveal_in_finder};
+use roger_shell::spelling;
 use roger_shell::quick_entry::{
     validate_quick_entry_text, Hide, QuickEntryShortcut, QuickEntryVisibility,
 };
@@ -706,6 +707,9 @@ impl NativeApp {
         if !target.is_editable {
             target.has_selection |= session.input.ui.selection().is_some();
         }
+        let correction = session.correction_at(at);
+        target.guesses = correction.as_ref().map(|found| found.guesses.clone());
+        session.correction = correction;
         let items = context_menu(&target);
         let Some(window) = session.window().filter(|_| !items.is_empty()) else {
             return Ok(());
@@ -774,6 +778,8 @@ impl NativeApp {
                 (MenuCommand::CopyLink, Some(link)) => {
                     self.session(id)?.input.copy_text(&link)?;
                 }
+                (MenuCommand::Correct(index), _) => self.session(id)?.correct(index.into()),
+                (MenuCommand::LearnSpelling, _) => self.session(id)?.learn_spelling(),
                 _ => {
                     if let Some(edit) = edit_command(command) {
                         self.session(id)?.edit(edit);

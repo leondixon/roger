@@ -1526,3 +1526,49 @@ fn a_double_click_does_not_press_what_replaced_the_button() {
     d.click("confirm");
     assert_eq!(d.fired("confirm"), 1);
 }
+
+fn spelled_view(app: &App, ui: &Interaction, tokens: &ResolvedTokens) -> Element {
+    let field = |id: &str, secrecy| {
+        let props = FieldProps {
+            value: Some(&app.text),
+            spellcheck: true,
+            secrecy,
+            ..FieldProps::default()
+        };
+        text_field(ui, id, props, tokens).with_style(LayoutStyle::default())
+    };
+    root()
+        .child(field("text", Secrecy::Open))
+        .child(field("token", Secrecy::Masked))
+}
+
+#[test]
+fn misspelled_words_are_underlined_and_found_under_the_pointer_but_never_in_secrets() {
+    let app = App {
+        text: "helo there".into(),
+        ..App::default()
+    };
+    let mut d = Driver::new(app, spelled_view);
+    let asked: Vec<_> = d.ui.unchecked_spelling(&d.frame);
+    assert_eq!(asked, [("text", "helo there")]);
+    let underlines = |d: &Driver| {
+        let danger = d.tokens.danger;
+        let commands = d.frame.paint_list.commands.iter();
+        commands
+            .filter(|c| matches!(c, PaintCommand::Rect { fill, .. } if *fill == danger))
+            .count()
+    };
+    assert_eq!(underlines(&d), 0);
+
+    d.ui.set_misspelled("text", "helo there", vec![(0, 4)]);
+    d.wait(0.0);
+    assert!(underlines(&d) > 3);
+    assert!(d.ui.unchecked_spelling(&d.frame).is_empty());
+    let field = d.bounds("text");
+    let found = |x: f32| {
+        let at = Point::new(field.x + x, field.y + field.height * 0.5);
+        d.ui.misspelling_at(&d.frame, &ApproxTextMeasurer, at)
+    };
+    assert_eq!(found(5.0), Some(("text".to_string(), 0..4)));
+    assert_eq!(found(60.0), None);
+}
