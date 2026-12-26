@@ -35,13 +35,13 @@ impl DeckCardKind {
 
     fn sort_rank(self) -> u8 {
         match self {
-            Self::Decision => 0,
-            Self::Plan => 1,
-            Self::Permission => 2,
-            Self::Approval => 3,
-            Self::Review => 4,
-            Self::Audit => 5,
-            Self::Blocked => 6,
+            Self::Decision => 2,
+            Self::Plan => 2,
+            Self::Permission => 4,
+            Self::Approval => 5,
+            Self::Review => 6,
+            Self::Audit => 7,
+            Self::Blocked => 8,
         }
     }
 }

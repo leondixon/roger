@@ -1,4 +1,5 @@
 pub mod design;
+pub mod documents;
 pub mod sandbox;
 
 use crate::logic::threads::artifacts::sort_artifacts_newest_first;
@@ -7,7 +8,7 @@ use roger_core::ArtifactsAction;
 use roger_protocol::{
     ArtifactCommand, ArtifactContentResponse, OrchArtifact, OrchArtifactAnnotation,
     OrchArtifactRevision,
-    OrchPlanChangeSummary, UpdateArtifactBody,
+    OrchPlanChangeSummary,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -27,6 +28,7 @@ pub struct ArtifactsState {
     pub design: design::DesignView,
     pub sandbox: sandbox::SandboxHost,
     pub failed_videos: HashSet<String>,
+    pub documents: documents::DocumentState,
 }
 
 const VIDEO_SURFACE: &str = "artifact-video-";
@@ -40,6 +42,7 @@ impl AppState {
         match action {
             ArtifactsAction::Open(artifact_id) => {
                 self.features.artifacts.open = Some(artifact_id.clone());
+                self.load_document(&artifact_id);
                 self.enqueue(ArtifactCommand::Annotations {
                     artifact_id: artifact_id.clone(),
                 });
@@ -50,29 +53,17 @@ impl AppState {
                 None
             }
             ArtifactsAction::Edit { artifact_id, text } => {
-                self.features.artifacts.drafts.insert(artifact_id.clone(), text);
+                self.edit_document(artifact_id.clone(), text);
                 self.design_typed(&artifact_id);
-                None
-            }
-            ArtifactsAction::Save(artifact_id) => {
-                let content = self.features.artifacts.drafts.get(&artifact_id)?.clone();
-                self.request(ArtifactCommand::Update {
-                    artifact_id,
-                    body: UpdateArtifactBody {
-                        content: Some(content),
-                        sync_to_file: Some(true),
-                        ..Default::default()
-                    },
-                })
-            }
-            ArtifactsAction::Discard(artifact_id) => {
-                self.features.artifacts.drafts.remove(&artifact_id);
                 None
             }
             ArtifactsAction::SetRail(open) => {
                 self.features.artifacts.rail = open;
                 None
             }
+            ArtifactsAction::Save(artifact_id) => self.save_document(&artifact_id),
+            ArtifactsAction::Discard(artifact_id) => self.discard_draft(&artifact_id),
+            ArtifactsAction::Document(action) => self.apply_document(action),
             ArtifactsAction::Sandbox(step) => {
                 self.step_sandbox(step);
                 None

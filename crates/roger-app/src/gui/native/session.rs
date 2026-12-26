@@ -114,6 +114,13 @@ impl RogerAppHandler {
         if self.layout_dirty {
             self.layout_now(self.view_time());
         }
+        if let Some(actions) = self.input.terminal_edit(&self.state, command) {
+            self.report_clipboard_problem();
+            for action in actions {
+                self.act(action);
+            }
+            return;
+        }
         let response = self.input.edit(command, &self.last_frame, &self.fonts);
         self.report_clipboard_problem();
         for action in response.actions {
@@ -174,7 +181,10 @@ impl RogerAppHandler {
 
     /// The Edit menu's view of this window.
     pub(super) fn edit_state(&self) -> Option<EditState> {
-        self.input.ui.edit_state(&self.last_frame)
+        let focused = self.input.ui.focus.focused_test_id.as_deref();
+        self.state
+            .terminal_edit_state(focused)
+            .or_else(|| self.input.ui.edit_state(&self.last_frame))
     }
 
     /// Whether a message can be sent to Roger yet, rather than lost while the app still loads.

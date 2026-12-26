@@ -1,3 +1,6 @@
+mod document;
+pub use document::{CommentFilter, DocMode, DocumentAction};
+
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -33,4 +36,5 @@ pub enum ArtifactsAction {
     DropPin,
     CancelPin,
     Sandbox(SandboxStep),
+    Document(DocumentAction),
 }
