@@ -108,7 +108,14 @@ async fn api_sync_worker_config(
         .sync_config_to_node(&state, &id, include_mcp_secrets)
         .await
     {
-        Ok(result) => Json(result).into_response(),
+        Ok(result) => {
+            let node = state
+                .workers
+                .list_views(&state)
+                .ok()
+                .and_then(|views| views.into_iter().find(|v| v.id == id));
+            Json(json!({ "node": node, "result": result })).into_response()
+        }
         Err(e) if e.contains("not found") => err_resp(StatusCode::NOT_FOUND, e),
         Err(e) => err_resp(StatusCode::BAD_GATEWAY, e),
     }
@@ -130,5 +137,6 @@ async fn api_sync_all_workers(
             Err(error) => json!({ "node_id": node_id, "ok": false, "error": error }),
         })
         .collect();
-    Json(json!({ "results": items })).into_response()
+    let workers = state.workers.list_views(&state).unwrap_or_default();
+    Json(json!({ "results": items, "workers": workers })).into_response()
 }
