@@ -1,15 +1,53 @@
+use crate::logic::integrations::linear_mentions::{
+    issue_code, linear_context_item, match_at_trigger, pending_linear_context_item,
+    replace_linear_issue_urls,
+};
+use crate::logic::integrations::linear_pane::to_attachable_linear_issue;
+use crate::logic::integrations::mcp_setup::is_mcp_secret_message;
+use crate::logic::integrations::slash_skills::match_slash_trigger;
+use crate::logic::integrations::tool_steps::is_internal_scheduler_tool_call;
+use crate::logic::plan::inline_quote::delete_inline_quote_on_backspace;
 use crate::logic::threads::thread_context::{build_reply_card_followup_prompt, PendingReplyTurn};
 use crate::{AppState, BackendEffect};
-use roger_core::{ComposerAction, NativeAction, UiAction};
+use roger_core::{AnchorTo, ComposerAction, LinearAction, NativeAction, UiAction, UiCommand};
 use roger_protocol::{
-    AttachedContextItem, Attachment, ChatCommand, LoopMode, OrchLoopConfig, SendChatMessageBody,
-    StreamCommand, StreamTarget,
+    AttachedContextItem, Attachment, ChatCommand, CreateStandaloneChatBody, LinearCommand,
+    LinearIssue, LoopMode, OrchLoopConfig, OrchStandaloneChatStatus, SendChatMessageBody,
+    StreamCommand, StreamTarget, NO_REPO_PROJECT_ID,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
 
 pub const LAUNCHER_DRAFT: &str = "launcher";
+pub const LOOP_POPOVER: &str = "loop-popover";
+pub const LOOP_TOGGLE: &str = "launcher-loop";
+pub const LOOP_COMMAND_FIELD: &str = "loop-verify-command";
+pub const LOOP_CRITERIA_FIELD: &str = "loop-criteria";
+pub const LOOP_TIMEOUT_FIELD: &str = "loop-timeout";
+const COMPOSER_FIELD: &str = "composer:";
+const MENTION_SEARCH_DELAY_MS: i64 = 220;
+
+/// The id of a composer's text field whose text is kept in `AppState::field_text`.
+pub fn composer_field(draft: &str) -> String {
+    format!("{COMPOSER_FIELD}{draft}")
+}
+
+/// The loop settings being edited.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct LoopDraft {
+    pub mode: LoopMode,
+    pub max_iterations: u32,
+}
+
+impl Default for LoopDraft {
+    fn default() -> Self {
+        Self {
+            mode: LoopMode::ShellCheck,
+            max_iterations: OrchLoopConfig::default().max_iterations,
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum UploadState {
@@ -22,6 +60,8 @@ pub enum UploadState {
 pub struct PendingAttachment {
     pub key: String,
     pub name: String,
+    #[serde(default)]
+    pub path: PathBuf,
     pub state: UploadState,
 }
 
@@ -71,6 +111,10 @@ pub struct ComposerState {
     pub(crate) turns: Vec<PendingReplyTurn>,
     /// One line on what Roger last did, shown by the launcher.
     pub echo: Option<String>,
+    pub loop_draft: LoopDraft,
+    /// The launcher held a message back because it looks like it carries an API key.
+    pub secret_blocked: bool,
+    mention_search: Option<(String, i64)>,
     pub(crate) picking: Option<String>,
     last_id: u64,
 }
@@ -104,6 +148,35 @@ impl AppState {
             }
             ComposerAction::SetLoop(config) => {
                 self.features.composer.loop_config = config.filter(|c| c.mode != LoopMode::Off);
+                return Some(close_loop_settings());
+            }
+            ComposerAction::EditLoop => return Some(self.edit_loop()),
+            ComposerAction::LoopMode(mode) => self.features.composer.loop_draft.mode = mode,
+            ComposerAction::LoopStep(by) => {
+                let max = &mut self.features.composer.loop_draft.max_iterations;
+                *max = max.saturating_add_signed(by).clamp(1, 25);
+            }
+            ComposerAction::ApplyLoop => return self.apply_loop(),
+            ComposerAction::ToggleChat => return self.toggle_chat(),
+            ComposerAction::RetryUpload { draft, key } => self.retry_upload(draft, &key),
+            ComposerAction::Mention {
+                field,
+                draft,
+                range,
+                issue_id,
+            } => {
+                let issue = self.linear_issue(&issue_id)?;
+                let item = linear_context_item(&issue);
+                let text = format!("@{} ", issue_code(&issue));
+                if !self.features.linear.issues.contains_key(&issue.id) {
+                    self.enqueue(LinearCommand::Issue { id: issue.id });
+                }
+                self.apply_composer(ComposerAction::AttachContext { draft, item });
+                return Some(BackendEffect::Ui(UiCommand::InsertText {
+                    id: field,
+                    text,
+                    range: Some(range),
+                }));
             }
             ComposerAction::SetNode(node_id) => self.features.composer.node_id = node_id,
             ComposerAction::ReplyToCard(card_id) => self.features.composer.reply_card_id = card_id,
@@ -150,6 +223,7 @@ impl AppState {
             let extras = self.features.composer.extras.entry(draft.clone());
             extras.or_default().attachments.push(PendingAttachment {
                 key: key.clone(),
+                path: path.clone(),
                 state: if is_demo {
                     UploadState::Ready(Attachment {
                         id: key.clone(),
@@ -170,6 +244,24 @@ impl AppState {
                 path,
             });
         }
+    }
+
+    fn retry_upload(&mut self, draft: String, key: &str) {
+        if self.block_if_read_only("attaching files") || !self.connection.is_live() {
+            return;
+        }
+        let extras = self.features.composer.extras.get_mut(&draft);
+        let Some(slot) = extras.and_then(|e| e.attachments.iter_mut().find(|a| a.key == key))
+        else {
+            return;
+        };
+        if !matches!(slot.state, UploadState::Failed(_)) {
+            return;
+        }
+        slot.state = UploadState::Uploading;
+        let (key, path) = (slot.key.clone(), slot.path.clone());
+        self.pending_effects
+            .push(BackendEffect::Upload { draft, key, path });
     }
 
     pub fn apply_upload(&mut self, draft: &str, key: &str, result: Result<Attachment, String>) {
@@ -227,6 +319,10 @@ impl AppState {
         if draft.is_empty() && extras.is_none_or(|e| *e == DraftExtras::default()) {
             return None;
         }
+        if is_mcp_secret_message(&draft) {
+            self.features.composer.secret_blocked = true;
+            return None;
+        }
         if self.block_if_read_only("dispatching message") {
             return None;
         }
@@ -263,7 +359,9 @@ impl AppState {
             .extras
             .remove(LAUNCHER_DRAFT)
             .unwrap_or_default();
+        let checking = extras.context.iter().any(|item| item.kind == "thread");
         let composer = &mut self.features.composer;
+        composer.echo = Some(launch_echo(&draft, &extras, checking));
         composer.last_id += 1;
         composer.loop_config = None;
         composer.turns.push(PendingReplyTurn {
@@ -372,5 +470,521 @@ impl AppState {
         launcher.attachments.extend(message.extras.attachments);
         launcher.context.extend(message.extras.context);
         self.set_error_toast_no_autofix(format!("Not sent: {reason}"));
+    }
+}
+
+// --- What is typed into a composer ---
+
+impl AppState {
+    fn composer_text_of(&self, id: &str) -> Option<&str> {
+        Some(match id {
+            "launcher-input" => &self.composer_text,
+            "inspector-input" => &self.inspector_input_text,
+            "discuss-input" => &self.discuss_input_text,
+            _ if id.starts_with(COMPOSER_FIELD) => self.field_text(id),
+            _ => return None,
+        })
+    }
+
+    /// Looks at a composer's new text before it is stored: it asks for what an `@` or `/` menu
+    /// will list, and turns pasted Linear links into mentions. Returns the text to store.
+    pub(crate) fn composer_typed(&mut self, id: &str, after: String) -> String {
+        let Some(before) = self.composer_text_of(id) else {
+            return after;
+        };
+        let typed = inserted_range(before, &after);
+        if let Some(kept) = without_broken_quote(before, &after, typed.start) {
+            return kept;
+        }
+        let secret_blocked = &mut self.features.composer.secret_blocked;
+        if id == "launcher-input" && *secret_blocked && !is_mcp_secret_message(&after) {
+            *secret_blocked = false;
+        }
+        if after[typed.clone()].contains("linear.app/") {
+            return self.mention_pasted_links(id, after);
+        }
+        if let Some(trigger) = match_at_trigger(&after, typed.end) {
+            let query = trigger.query.to_string();
+            self.features.composer.mention_search = Some((query, self.now_ms));
+            if self.linear_issues.is_empty() {
+                let effect = self.load_linear_issues();
+                self.pending_effects.extend(effect);
+            }
+        }
+        if match_slash_trigger(&after, typed.end).is_some() && self.features.chats.skills.is_empty()
+        {
+            self.load_skills();
+        }
+        after
+    }
+
+    /// Searches Linear once the typing in an `@` word pauses.
+    pub(crate) fn poll_mention_search(&mut self) {
+        let due = self.features.composer.mention_search.as_ref();
+        if due.is_none_or(|(_, typed_at)| self.now_ms - typed_at < MENTION_SEARCH_DELAY_MS) {
+            return;
+        }
+        let search = self.features.composer.mention_search.take();
+        if let Some((query, _)) = search.filter(|(query, _)| !query.is_empty()) {
+            let effect = self.apply_linear(LinearAction::Search(query));
+            self.pending_effects.extend(effect);
+        }
+    }
+
+    fn load_skills(&mut self) {
+        let chat = self.chat.as_ref();
+        let command = ChatCommand::Skills {
+            chat_id: chat.map(|chat| chat.id.clone()),
+            project_id: self.launcher_project_id(),
+            agent_id: chat
+                .map(|chat| chat.agent_id.clone())
+                .filter(|id| !id.is_empty()),
+        };
+        self.enqueue(command);
+    }
+
+    /// The chosen repository, unless the user chose none or left it to Roger.
+    pub fn launcher_project_id(&self) -> Option<String> {
+        let chosen = self.selected_project.as_deref()?;
+        (chosen != NO_REPO_PROJECT_ID).then(|| chosen.to_string())
+    }
+
+    fn mention_pasted_links(&mut self, id: &str, text: String) -> String {
+        let replaced = replace_linear_issue_urls(&text);
+        let draft = match id {
+            "launcher-input" => Some(LAUNCHER_DRAFT.to_string()),
+            "inspector-input" => self.inspector_task_id.clone(),
+            "discuss-input" => self.discussion_key(),
+            _ => id.strip_prefix(COMPOSER_FIELD).map(str::to_string),
+        };
+        let Some(draft) = draft else {
+            return text;
+        };
+        for link in replaced.matches {
+            let code = link.code.to_uppercase();
+            let item = match self.linear_issue(&code) {
+                Some(issue) => linear_context_item(&issue),
+                None => {
+                    self.enqueue(LinearCommand::Issue { id: code.clone() });
+                    pending_linear_context_item(&code, &link.url, self.connection.is_live())
+                }
+            };
+            self.apply_composer(ComposerAction::AttachContext {
+                draft: draft.clone(),
+                item,
+            });
+        }
+        replaced.text
+    }
+
+    /// An issue the app knows, by its id or its code, with as much of it as has been read.
+    pub fn linear_issue(&self, reference: &str) -> Option<LinearIssue> {
+        let linear = &self.features.linear;
+        let matches = |id: &str, identifier: &str| {
+            id == reference || identifier.eq_ignore_ascii_case(reference)
+        };
+        let known = |issue: &&LinearIssue| matches(&issue.id, &issue.identifier);
+        let read = linear.issues.values().find(known);
+        if let Some(issue) = read.or_else(|| linear.search_results.iter().find(known)) {
+            return Some(issue.clone());
+        }
+        let assigned = self.linear_issues.iter();
+        let mut assigned = assigned.filter(|issue| matches(&issue.id, &issue.identifier));
+        assigned.next().map(to_attachable_linear_issue)
+    }
+
+    /// Fills in the chips that were attached before their issue was read.
+    pub(crate) fn resolve_linear_context(&mut self, issue: &LinearIssue) {
+        let item = linear_context_item(issue);
+        for extras in self.features.composer.extras.values_mut() {
+            for known in &mut extras.context {
+                if known.kind == "linear" && known.id.eq_ignore_ascii_case(&item.id) {
+                    *known = item.clone();
+                }
+            }
+        }
+    }
+
+    // --- Launcher ---
+
+    fn toggle_chat(&mut self) -> Option<BackendEffect> {
+        if self.features.chats.standalone_open {
+            self.features.chats.standalone_open = false;
+            return None;
+        }
+        let open = self
+            .standalone_chats
+            .iter()
+            .find(|chat| chat.status == OrchStandaloneChatStatus::Open);
+        if let Some(chat_id) = open.map(|chat| chat.id.clone()) {
+            self.features.chats.standalone_open = true;
+            return self.apply_action_inner(UiAction::SelectStandaloneChat(chat_id));
+        }
+        self.request(ChatCommand::CreateStandalone {
+            body: CreateStandaloneChatBody {
+                project_id: self.launcher_project_id(),
+                ..Default::default()
+            },
+        })
+    }
+
+    fn edit_loop(&mut self) -> BackendEffect {
+        let known = self.features.composer.loop_config.clone();
+        let config = known.clone().unwrap_or_default();
+        self.features.composer.loop_draft =
+            known.map_or_else(LoopDraft::default, |config| LoopDraft {
+                mode: config.mode,
+                max_iterations: config.max_iterations,
+            });
+        for (field, text) in [
+            (
+                LOOP_COMMAND_FIELD,
+                config.verify_command.unwrap_or_default(),
+            ),
+            (
+                LOOP_CRITERIA_FIELD,
+                config.check_criteria.unwrap_or_default(),
+            ),
+            (LOOP_TIMEOUT_FIELD, config.check_timeout_secs.to_string()),
+        ] {
+            self.features.shell.fields.insert(field.to_string(), text);
+        }
+        BackendEffect::Ui(UiCommand::TogglePopover {
+            id: LOOP_POPOVER.to_string(),
+            anchor: AnchorTo::Node(LOOP_TOGGLE.to_string()),
+        })
+    }
+
+    /// What the loop settings would save, or `None` while they are incomplete.
+    pub fn loop_draft_config(&self) -> Option<OrchLoopConfig> {
+        let draft = self.features.composer.loop_draft;
+        let text = |field| {
+            let text = self.field_text(field).trim();
+            (!text.is_empty()).then(|| text.to_string())
+        };
+        let shell = draft.mode == LoopMode::ShellCheck;
+        let verify_command = text(LOOP_COMMAND_FIELD).filter(|_| shell);
+        if shell && verify_command.is_none() {
+            return None;
+        }
+        let timeout = text(LOOP_TIMEOUT_FIELD).and_then(|text| text.parse::<u64>().ok());
+        let defaults = OrchLoopConfig::default();
+        Some(OrchLoopConfig {
+            mode: draft.mode,
+            max_iterations: draft.max_iterations,
+            verify_command,
+            check_criteria: text(LOOP_CRITERIA_FIELD).filter(|_| !shell),
+            check_timeout_secs: timeout
+                .unwrap_or(defaults.check_timeout_secs)
+                .clamp(10, 1800),
+            ..defaults
+        })
+    }
+
+    fn apply_loop(&mut self) -> Option<BackendEffect> {
+        let config = self.loop_draft_config()?;
+        self.features.composer.loop_config = Some(config);
+        self.autonomous_mode = true;
+        Some(close_loop_settings())
+    }
+
+    /// What Roger is doing right now, while it answers the launcher.
+    pub fn roger_status(&self) -> Option<&str> {
+        let chat_id = self.chat.as_ref()?.id.clone();
+        let reply = self
+            .features
+            .chats
+            .live_reply(&StreamTarget::Orchestrator { chat_id })?;
+        let calls = || {
+            let calls = reply.tool_calls.iter().rev();
+            calls.filter(|call| !is_internal_scheduler_tool_call(call) && !call.title.is_empty())
+        };
+        let active = calls()
+            .find(|call| matches!(call.status.as_str(), "pending" | "in_progress" | "running"));
+        let step = || {
+            let step = reply
+                .plan
+                .iter()
+                .find(|entry| entry.status == "in_progress");
+            step.map(|entry| entry.content.trim())
+                .filter(|content| !content.is_empty())
+        };
+        let thought = || {
+            let lines = reply.thoughts.iter().rev().flat_map(|t| t.lines().rev());
+            lines.map(str::trim).find(|line| !line.is_empty())
+        };
+        Some(
+            active
+                .map(|call| call.title.as_str())
+                .or_else(step)
+                .or_else(thought)
+                .or_else(|| calls().next().map(|call| call.title.as_str()))
+                .unwrap_or(if reply.text.trim().is_empty() {
+                    "Thinking"
+                } else {
+                    "Responding"
+                }),
+        )
+    }
+}
+
+fn close_loop_settings() -> BackendEffect {
+    BackendEffect::Ui(UiCommand::ClosePopover {
+        id: LOOP_POPOVER.to_string(),
+    })
+}
+
+fn launch_echo(draft: &str, extras: &DraftExtras, checking: bool) -> String {
+    let files = extras.attachments.len();
+    let label = if !draft.is_empty() {
+        draft.to_string()
+    } else if files > 0 {
+        let plural = if files == 1 { "" } else { "s" };
+        format!("Sent {files} attachment{plural}")
+    } else {
+        let first = extras.context.first().map(|item| item.title.clone());
+        first.unwrap_or_else(|| "New thread".to_string())
+    };
+    let mut line: String = label.split_whitespace().collect::<Vec<_>>().join(" ");
+    if line.chars().count() > 72 {
+        line = line.chars().take(71).chain(['…']).collect();
+    }
+    let verb = if checking { "Checking" } else { "Dispatching" };
+    format!("{verb}: {line}")
+}
+
+/// Deleting any one character of an inline quote removes the whole quote.
+fn without_broken_quote(before: &str, after: &str, at: usize) -> Option<String> {
+    let removed = before.len().checked_sub(after.len())?;
+    let gone = before.get(at..at + removed)?;
+    if gone.chars().count() != 1 || before[at + removed..] != after[at..] {
+        return None;
+    }
+    let caret = at + removed;
+    delete_inline_quote_on_backspace(before, caret..caret).map(|edit| edit.text)
+}
+
+/// The bytes of `after` that the last edit put there.
+fn inserted_range(before: &str, after: &str) -> std::ops::Range<usize> {
+    let pairs = before.chars().zip(after.chars());
+    let start: usize = pairs
+        .take_while(|(a, b)| a == b)
+        .map(|(c, _)| c.len_utf8())
+        .sum();
+    let pairs = before[start..]
+        .chars()
+        .rev()
+        .zip(after[start..].chars().rev());
+    let kept: usize = pairs
+        .take_while(|(a, b)| a == b)
+        .map(|(c, _)| c.len_utf8())
+        .sum();
+    start..after.len() - kept
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use roger_protocol::{ApiCommand, LinearAssignedIssue};
+
+    fn live() -> AppState {
+        let mut state = AppState::demo();
+        state.connection = crate::ConnectionStatus::Connected;
+        state.linear_issues = vec![LinearAssignedIssue {
+            id: "lin-1".into(),
+            identifier: "ACME-7".into(),
+            title: "Retry failed uploads".into(),
+            url: "https://linear.app/acme/issue/ACME-7".into(),
+            ..Default::default()
+        }];
+        state
+    }
+
+    fn typed(state: &mut AppState, text: &str) {
+        state.apply_action(UiAction::InputChanged {
+            id: "launcher-input".into(),
+            text: text.into(),
+        });
+    }
+
+    fn attached(state: &AppState) -> &[AttachedContextItem] {
+        let extras = state.features.composer.extras.get(LAUNCHER_DRAFT);
+        extras.map_or(&[], |extras| &extras.context)
+    }
+
+    #[test]
+    fn choosing_a_mention_writes_its_code_and_attaches_that_issue() {
+        let mut state = live();
+        typed(&mut state, "Fix @ac");
+        let effect = state.apply_action(
+            ComposerAction::Mention {
+                field: "launcher-input".into(),
+                draft: LAUNCHER_DRAFT.into(),
+                range: (4, 7),
+                issue_id: "lin-1".into(),
+            }
+            .into(),
+        );
+        assert_eq!(
+            effect,
+            Some(BackendEffect::Ui(UiCommand::InsertText {
+                id: "launcher-input".into(),
+                text: "@ACME-7 ".into(),
+                range: Some((4, 7)),
+            }))
+        );
+        assert_eq!(attached(&state)[0].ref_id, "ACME-7");
+        assert!(state.take_effects().iter().any(|effect| matches!(
+            effect,
+            BackendEffect::Api(command)
+                if matches!(**command, ApiCommand::Linear(LinearCommand::Issue { ref id }) if id == "lin-1")
+        )));
+    }
+
+    #[test]
+    fn a_pasted_issue_link_becomes_a_mention_with_a_chip() {
+        let mut state = live();
+        typed(
+            &mut state,
+            "look at https://linear.app/acme/issue/OPS-12/slow-start",
+        );
+        assert_eq!(state.composer_text, "look at @OPS-12");
+        assert_eq!(attached(&state)[0].subtitle, "Loading…");
+        let issue = LinearIssue {
+            id: "lin-12".into(),
+            identifier: "OPS-12".into(),
+            title: "Slow start".into(),
+            ..Default::default()
+        };
+        state.resolve_linear_context(&issue);
+        assert_eq!(attached(&state)[0].title, "OPS-12 Slow start");
+    }
+
+    #[test]
+    fn an_at_word_searches_linear_once_typing_pauses() {
+        let mut state = live();
+        state.tick(1_000);
+        state.take_effects();
+        typed(&mut state, "see @upl");
+        state.tick(1_100);
+        assert!(state.features.linear.search_text.is_empty());
+        state.tick(1_300);
+        assert_eq!(state.features.linear.search_text, "upl");
+    }
+
+    #[test]
+    fn a_slash_word_loads_the_skills() {
+        let mut state = live();
+        typed(&mut state, "/rev");
+        assert!(state.take_effects().iter().any(|effect| matches!(
+            effect,
+            BackendEffect::Api(command)
+                if matches!(**command, ApiCommand::Chat(ChatCommand::Skills { .. }))
+        )));
+    }
+
+    #[test]
+    fn a_message_with_a_key_is_held_until_the_key_is_gone() {
+        let mut state = live();
+        let secret = format!("Add the MCP server, key sk-{}", "a1B2".repeat(12));
+        typed(&mut state, &secret);
+        assert_eq!(state.apply_action(UiAction::SubmitComposer), None);
+        assert!(state.features.composer.secret_blocked);
+        assert_eq!(state.composer_text, secret);
+        assert!(state.take_effects().is_empty());
+        typed(&mut state, "Add the MCP server");
+        assert!(!state.features.composer.secret_blocked);
+    }
+
+    #[test]
+    fn the_loop_settings_reach_the_message_and_turn_autonomy_on() {
+        let mut state = live();
+        state.apply_action(ComposerAction::EditLoop.into());
+        assert_eq!(state.loop_draft_config(), None);
+        assert_eq!(state.apply_action(ComposerAction::ApplyLoop.into()), None);
+        state.apply_action(UiAction::InputChanged {
+            id: LOOP_COMMAND_FIELD.into(),
+            text: "cargo test".into(),
+        });
+        state.apply_action(ComposerAction::LoopStep(30).into());
+        state.apply_action(ComposerAction::ApplyLoop.into());
+        let config = state.features.composer.loop_config.clone().unwrap();
+        assert_eq!(config.verify_command.as_deref(), Some("cargo test"));
+        assert_eq!(config.max_iterations, 25);
+        assert!(state.autonomous_mode);
+        typed(&mut state, "ship it");
+        let effect = state.apply_action(UiAction::SubmitComposer);
+        let Some(BackendEffect::Stream(command)) = effect else {
+            panic!("expected a stream, got {effect:?}");
+        };
+        let StreamCommand::Orchestrator { body, .. } = *command else {
+            panic!("expected the launcher's stream");
+        };
+        assert!(body.content.starts_with("[Loop config: {"));
+        assert!(body.content.contains("[Autonomous mode: full]\n"));
+        assert!(!state.autonomous_mode);
+        assert_eq!(
+            state.features.composer.echo.as_deref(),
+            Some("Dispatching: ship it")
+        );
+    }
+
+    #[test]
+    fn the_chat_button_starts_a_chat_then_closes_and_reopens_it() {
+        let mut state = live();
+        state.standalone_chats.clear();
+        state.features.chats.standalone_open = false;
+        let effect = state.apply_action(ComposerAction::ToggleChat.into());
+        assert!(matches!(
+            effect,
+            Some(BackendEffect::Api(command))
+                if matches!(*command, ApiCommand::Chat(ChatCommand::CreateStandalone { .. }))
+        ));
+        state.features.chats.standalone_open = true;
+        state.apply_action(ComposerAction::ToggleChat.into());
+        assert!(!state.features.chats.standalone_open);
+    }
+
+    #[test]
+    fn a_failed_upload_is_sent_again() {
+        let mut state = live();
+        state.apply_action(
+            ComposerAction::AddFiles {
+                draft: LAUNCHER_DRAFT.into(),
+                paths: vec!["/tmp/notes.txt".into()],
+            }
+            .into(),
+        );
+        state.take_effects();
+        state.apply_upload(LAUNCHER_DRAFT, "file-1", Err("too big".into()));
+        state.apply_action(
+            ComposerAction::RetryUpload {
+                draft: LAUNCHER_DRAFT.into(),
+                key: "file-1".into(),
+            }
+            .into(),
+        );
+        assert!(matches!(
+            state.take_effects().as_slice(),
+            [BackendEffect::Upload { key, .. }] if key == "file-1"
+        ));
+    }
+
+    #[test]
+    fn backspace_takes_a_whole_inline_quote() {
+        let mut state = live();
+        state.composer_text = "see “the plan”".into();
+        typed(&mut state, "see “the plan");
+        assert_eq!(state.composer_text, "see ");
+        typed(&mut state, "see");
+        assert_eq!(state.composer_text, "see");
+    }
+
+    #[test]
+    fn finds_what_an_edit_put_in() {
+        assert_eq!(inserted_range("", "@ab"), 0..3);
+        assert_eq!(inserted_range("fix now", "fix @a now"), 4..7);
+        assert_eq!(inserted_range("aa", "aaa"), 2..3);
+        assert_eq!(inserted_range("né", "n"), 1..1);
     }
 }
