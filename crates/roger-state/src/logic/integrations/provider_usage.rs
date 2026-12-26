@@ -483,7 +483,6 @@ pub fn should_refresh_usage_on_focus(last_attempt_ms: i64, now_ms: i64) -> bool 
     now_ms - last_attempt_ms >= USAGE_FOCUS_THROTTLE_MS
 }
 
-/// The providers whose usage an agent draws on; empty when it draws on neither.
 pub fn providers_from_agent_id(agent_id: &str) -> &'static [UsageProvider] {
     match agent_id.trim().to_lowercase().as_str() {
         "orchestration" => &[UsageProvider::Claude, UsageProvider::Antigravity],

@@ -20,7 +20,7 @@ fn team_of(key: &str) -> &str {
     key.rsplit_once('-').map_or("", |(team, _)| team)
 }
 
-/// Only keys of a known team link, so `UTF-8` or `SHA-256` stay text; without a workspace nothing does.
+/// why: only keys of a known team link, so `UTF-8` or `SHA-256` stay text.
 pub fn issue_url(key: &str, workspace: Option<&LinearWorkspace>) -> Option<String> {
     let workspace = workspace?;
     let team = team_of(key);
@@ -69,7 +69,6 @@ fn key_len(text: &str) -> Option<usize> {
     .then_some(team + 1 + digits)
 }
 
-/// Rejects keys that are part of a path, branch name, file name, anchor or query string.
 fn find_issue_keys(text: &str) -> Vec<Range<usize>> {
     let mut found = Vec::new();
     let mut at = 0;
@@ -84,7 +83,7 @@ fn find_issue_keys(text: &str) -> Vec<Range<usize>> {
     found
 }
 
-/// `text` must already have code, links and URLs taken out, as Markdown rendering does.
+/// why: `text` must already have code, links and URLs taken out, as Markdown rendering does.
 pub fn replace_issue_keys(
     text: &str,
     workspace: Option<&LinearWorkspace>,
@@ -131,7 +130,6 @@ fn split_keys(text: &str, workspace: Option<&LinearWorkspace>) -> Vec<TextSegmen
     segments
 }
 
-/// For plain-text titles, which are not Markdown.
 pub fn split_issue_keys(text: &str, workspace: Option<&LinearWorkspace>) -> Vec<TextSegment> {
     split_keys(&strip_status_refs(text), workspace)
 }
@@ -139,7 +137,6 @@ pub fn split_issue_keys(text: &str, workspace: Option<&LinearWorkspace>) -> Vec<
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StatusSegment {
     pub text: String,
-    /// The thread or issue whose live status shows beside the text.
     pub status_ref: Option<String>,
     pub artifact: Option<String>,
 }
@@ -165,7 +162,7 @@ fn link_name_len(text: &str) -> Option<usize> {
     }
 }
 
-/// `status_get` escapes these in the links it hands out, because titles may contain brackets.
+/// why: `status_get` escapes link names, because titles may contain brackets.
 fn unescape_link_name(name: &str) -> String {
     let mut out = String::with_capacity(name.len());
     let mut chars = name.chars().peekable();
@@ -202,7 +199,6 @@ fn status_link(text: &str) -> Option<(usize, StatusSegment)> {
 
 const THREAD_ID_LEN: usize = "otask_00000000-0000-0000-0000-000000000000".len();
 
-/// A full thread id in prose, not one that is part of a path, URL, file name or code.
 fn bare_thread_id<'a>(before: &str, text: &'a str) -> Option<&'a str> {
     let id = text.get(..THREAD_ID_LEN)?;
     let is_uuid = id
@@ -229,7 +225,6 @@ fn bare_thread_id<'a>(before: &str, text: &'a str) -> Option<&'a str> {
     (is_uuid && !is_joined && !continues).then_some(id)
 }
 
-/// Like `split_issue_keys`, for text that shows a live status beside what it names.
 pub fn split_status_refs(text: &str, workspace: Option<&LinearWorkspace>) -> Vec<StatusSegment> {
     let mut segments = Vec::new();
     let push_plain = |segments: &mut Vec<StatusSegment>, plain: &str| {

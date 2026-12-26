@@ -22,7 +22,6 @@ pub(super) enum RelationKind {
     Related,
 }
 
-/// What `relation` means for the issue it was read from.
 pub(super) fn relation_kind(relation: &LinearIssueRelation) -> Option<RelationKind> {
     let kind = relation.relation_type.trim();
     let is = |name: &str| kind.eq_ignore_ascii_case(name);
@@ -56,7 +55,6 @@ fn upsert<'a>(entries: &mut Vec<BlockingIssue<'a>>, entry: BlockingIssue<'a>) {
     }
 }
 
-/// Open issues come first in both lists.
 pub fn extract_linear_blocking_relations<'a>(
     issue_key: &str,
     relations: &'a [LinearIssueRelation],

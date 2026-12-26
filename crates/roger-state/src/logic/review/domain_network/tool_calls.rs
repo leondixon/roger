@@ -140,7 +140,6 @@ fn has_short_extension(path: &str) -> bool {
     })
 }
 
-/// Path-like tokens in free text: absolute paths, or relative ones with at least one slash.
 fn path_tokens(text: &str) -> Vec<&str> {
     let is_segment = |b: &u8| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-');
     let is_absolute = |b: &u8| is_segment(b) || matches!(b, b'@' | b'/');
@@ -174,7 +173,6 @@ fn path_tokens(text: &str) -> Vec<&str> {
     tokens
 }
 
-/// Repo-relative paths a tool call mentions in its input, title or diff headers.
 pub fn extract_tool_call_paths(
     call: &ToolCallRecord,
     repo_path: Option<&str>,

@@ -22,7 +22,6 @@ pub fn upsert_standalone_chat(chats: &mut Vec<OrchStandaloneChat>, incoming: Orc
     chats.sort_by(|a, b| (a.position, &a.created_at).cmp(&(b.position, &b.created_at)));
 }
 
-/// The last open chat left once `discarded_id` is gone.
 pub fn next_standalone_chat_after_discard<'a>(
     chats: &'a [OrchStandaloneChat],
     discarded_id: &str,
@@ -42,8 +41,6 @@ pub fn derive_standalone_chat_title(seed: &str, max_len: usize) -> String {
     ellipsize(&normalized, max_len)
 }
 
-/// Prompt that carries a chat into a thread, dropping the oldest messages that do not fit.
-/// Empty when the chat has nothing to carry.
 pub fn build_standalone_chat_handoff_prompt(chat: &OrchStandaloneChat) -> String {
     let lines: Vec<String> = chat
         .messages

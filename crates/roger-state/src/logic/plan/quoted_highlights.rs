@@ -2,8 +2,7 @@ use super::text::{collapse_and_trim, collapse_spaces, is_space, trim_end, trim_s
 use std::cmp::Reverse;
 use std::ops::Range;
 
-/// A quoted passage and the text around it, so it can be found again after a re-render.
-/// Offsets are bytes into the text it was taken from.
+/// why: the surrounding text lets the passage be found again after a re-render.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RangeAnchor {
     pub exact_text: String,
@@ -74,7 +73,6 @@ fn overlapping_matches(text: &str, needle: &str) -> Vec<usize> {
     found
 }
 
-/// Text with whitespace runs as one space, and the source range of every byte of it.
 fn normalized_map(full: &str) -> (String, Vec<Range<usize>>) {
     let mut text = String::with_capacity(full.len());
     let mut sources = Vec::with_capacity(full.len());
@@ -97,8 +95,6 @@ fn normalized_map(full: &str) -> (String, Vec<Range<usize>>) {
     (text, sources)
 }
 
-/// Byte range of an anchored passage in `full`: its stored offsets if they still hold, else the
-/// occurrence with the best matching context, else the same ignoring whitespace changes.
 pub fn resolve_text_range(full: &str, anchor: &RangeAnchor) -> Option<Range<usize>> {
     if full.is_empty() || anchor.exact_text.is_empty() {
         return None;

@@ -70,7 +70,6 @@ fn preferred<'a>(artifacts: &[&'a OrchArtifact]) -> Option<&'a OrchArtifact> {
         .copied()
 }
 
-/// Artifacts a decision card shows: the ones linked to it, else the newest turn's latest per kind.
 pub(super) fn visible_card_artifacts<'a>(
     task_artifacts: &'a [OrchArtifact],
     decision_artifacts: &'a [OrchArtifact],

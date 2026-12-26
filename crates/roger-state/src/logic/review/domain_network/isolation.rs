@@ -5,26 +5,22 @@ use std::collections::{HashMap, HashSet};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum IsolationMode {
     Edited,
-    /// The thread has no edits yet, so the domains it has read stand in.
+    /// why: a thread with no edits yet is isolated by the domains it has read.
     Touched,
 }
 
-/// What stays visible on the board while a thread is hovered.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ThreadIsolation {
     pub mode: IsolationMode,
     pub domain_keys: HashSet<String>,
-    /// Indices into `BoardLayout::cards`.
     pub cards: Vec<usize>,
     pub edge_ids: HashSet<String>,
     pub bridge_ids: HashSet<String>,
     pub column_label_ids: HashSet<String>,
-    /// Visible cards per zone; a zone without an entry is hidden.
     pub count_by_zone_key: HashMap<String, usize>,
 }
 
-/// Isolates the domains a thread edited, or read when it has not edited any. `None` when none are
-/// on the board, so hovering never blanks the canvas.
+/// why: `None` when no domain is on the board, so hovering never blanks the canvas.
 pub fn isolate_thread(layout: &BoardLayout, task_id: &str) -> Option<ThreadIsolation> {
     if task_id.is_empty() {
         return None;

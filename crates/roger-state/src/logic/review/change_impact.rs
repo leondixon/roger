@@ -30,7 +30,6 @@ impl ChangeKind {
     }
 }
 
-/// Totals and files of a domain or submodule that a diff touches.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct ChangeTotals {
     pub additions: usize,
@@ -38,7 +37,6 @@ pub struct ChangeTotals {
     pub added_count: usize,
     pub modified_count: usize,
     pub deleted_count: usize,
-    /// Largest change first.
     pub files: Vec<GitDiffFile>,
 }
 
@@ -47,7 +45,6 @@ impl ChangeTotals {
         self.files.len()
     }
 
-    /// Added or deleted only when every file is; anything mixed is modified.
     pub fn kind(&self) -> ChangeKind {
         match (self.added_count, self.modified_count, self.deleted_count) {
             (1.., 0, 0) => ChangeKind::Added,
@@ -77,7 +74,6 @@ pub struct SubmoduleImpact {
     pub id: String,
     pub label: String,
     pub path: String,
-    /// Added by this diff and not in the index yet.
     pub emerging: bool,
     pub changes: ChangeTotals,
 }
@@ -95,7 +91,6 @@ impl DomainImpact {
         self.submodules.iter().find(|sub| sub.id == id)
     }
 
-    /// New submodules, largest change first.
     pub fn emerging_submodules(&self) -> Vec<&SubmoduleImpact> {
         let mut emerging: Vec<_> = self.submodules.iter().filter(|sub| sub.emerging).collect();
         emerging.sort_by(|a, b| {
@@ -141,7 +136,6 @@ impl DomainImpact {
     }
 }
 
-/// Which domains of a repo a diff touches.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ChangeImpact {
     pub repo_id: String,
@@ -153,9 +147,7 @@ pub struct ChangeImpact {
     pub total_additions: usize,
     pub total_deletions: usize,
     pub total_domains: usize,
-    /// Touched domains, in the order the diff reaches them.
     pub domains: Vec<DomainImpact>,
-    /// Files outside every domain, largest change first.
     pub unmapped_files: Vec<GitDiffFile>,
 }
 
@@ -172,7 +164,6 @@ impl ChangeImpact {
     }
 }
 
-/// Submodule with the longest path that contains the file.
 pub fn match_submodule<'a>(domain: &'a RepoDomainNode, path: &str) -> Option<&'a RepoSubmodule> {
     let path = normalize_posix(path);
     let mut best: Option<(usize, &RepoSubmodule)> = None;
@@ -211,7 +202,6 @@ pub struct ImpactSource<'a> {
     pub branch: Option<&'a str>,
 }
 
-/// Projects a diff onto a repo's domains and submodules.
 pub fn compute_change_impact(
     index: &ProjectRepoIndex,
     diff: &GitDiffResponse,
@@ -283,7 +273,6 @@ pub enum ImpactEdgeClass {
     Untouched,
 }
 
-/// How an edge between two domains relates to the change shown on the graph.
 pub fn classify_impact_edge(
     from: &str,
     to: &str,
@@ -323,7 +312,6 @@ fn index_for_root<'a>(root: &str, indexes: &'a [ProjectRepoIndex]) -> Option<&'a
         .or_else(|| named(basename(&root)))
 }
 
-/// Repo index for a task, falling back to the root its diff was taken from.
 pub fn resolve_diff_index<'a>(
     task: Option<&OrchTask>,
     diff: Option<&GitDiffResponse>,
@@ -333,8 +321,6 @@ pub fn resolve_diff_index<'a>(
         .or_else(|| index_for_root(diff?.repo_root.as_deref()?, indexes))
 }
 
-/// Tasks worth offering in the change impact picker: on a branch of an indexed repo, not merged and
-/// not failed. Pending reviews come first, then running, then waiting, newest first within each.
 pub fn select_impact_tasks<'a>(
     tasks: &'a [OrchTask],
     indexes: &[ProjectRepoIndex],

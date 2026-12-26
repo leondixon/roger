@@ -29,7 +29,6 @@ pub fn is_status_ref(text: &str) -> bool {
     is_thread_ref(text) || is_linear_ref(text)
 }
 
-/// A full artifact id, or the short name an agent gave the artifact.
 pub fn is_artifact_target(text: &str) -> bool {
     let is_short_name = (1..=40).contains(&text.len())
         && !text.starts_with('-')
@@ -39,7 +38,6 @@ pub fn is_artifact_target(text: &str) -> bool {
     is_short_name || text.strip_prefix("oart_").is_some_and(is_ref_name)
 }
 
-/// Length of the name at the start of `text`, up to the bracket that closes it.
 fn link_name_len(text: &str) -> Option<usize> {
     let mut index = 0;
     loop {
@@ -86,7 +84,6 @@ fn push_unescaped(out: &mut String, name: &str) {
     }
 }
 
-/// Text with each `[name](status:…)` and `[name](artifact:…)` link reduced to its name.
 pub fn strip_status_refs(text: &str) -> Cow<'_, str> {
     if !text.contains("](") {
         return Cow::Borrowed(text);

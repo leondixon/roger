@@ -30,7 +30,6 @@ pub enum DeckItemKind<'a> {
     McpSetup(&'a McpSetup),
 }
 
-/// Questions from the sub-threads of one parent, which share a card.
 #[derive(Debug, Clone)]
 pub struct SubthreadAsk<'a> {
     pub parent: &'a OrchTask,
@@ -44,7 +43,6 @@ pub struct DeckItem<'a> {
     pub ask: Option<SubthreadAsk<'a>>,
 }
 
-/// Ticket prefix by project id. Projects without one use `R`.
 pub type TicketPrefixes = HashMap<String, String>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -105,7 +103,6 @@ fn strip_ticket_id<'a>(title: &'a str, id: &str) -> Option<&'a str> {
         .filter(|title| !title.is_empty())
 }
 
-/// Thread title without the ticket ID that is shown next to it.
 fn display_title<'a>(task: &'a OrchTask, id: Option<&str>) -> &'a str {
     id.and_then(|id| strip_ticket_id(&task.title, id))
         .unwrap_or(&task.title)
@@ -174,7 +171,6 @@ impl<'a> DeckItem<'a> {
             .unwrap_or_else(|| self.label().to_string())
     }
 
-    /// The step, then the other ticket ID and the sub-thread it came from, where there is one.
     fn meta(&self, step: String, thread: &OrchTask, prefixes: &TicketPrefixes) -> String {
         let subthread = self
             .ask

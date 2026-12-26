@@ -17,7 +17,6 @@ pub enum SynapseKind {
     Edit,
 }
 
-/// What a running or waiting task has streamed so far.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct LiveTaskActivity<'a> {
     pub activity: Option<&'a str>,
@@ -45,7 +44,6 @@ pub struct EmergingSubmodule {
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct DomainActivity {
-    /// Live tasks whose latest touched domain is this one.
     pub stationed_task_ids: Vec<String>,
     pub touched_by_task_ids: Vec<String>,
     pub editing_task_ids: Vec<String>,
@@ -53,18 +51,15 @@ pub struct DomainActivity {
     pub edits: usize,
     pub execs: usize,
     pub ops_count: usize,
-    /// Activity intensity in `0.0..=1.0`.
     pub heat: f64,
     pub ops_per_min: usize,
     pub touched_files: Vec<String>,
     pub emerging: Vec<EmergingSubmodule>,
     pub recent_actions: Vec<RecentAction>,
-    /// Two or more threads work here and at least one edits, or two are stationed here.
     pub overlap_risk: bool,
     pub overlap_task_ids: Vec<String>,
 }
 
-/// Movement of threads between two domains, in the latest direction seen.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LiveTransition {
     pub from: String,
@@ -91,7 +86,6 @@ pub(super) fn is_overlap_eligible(task: &OrchTask) -> bool {
     )
 }
 
-/// Best guess at a task's domain from its words, for tasks that have not named a file yet.
 pub(super) fn infer_domain(
     domains: &[RepoDomainNode],
     activity: Option<&str>,
@@ -218,7 +212,6 @@ impl DomainDraft {
     }
 }
 
-/// Maps task telemetry onto one repo's domains.
 struct ActivityMapper<'a> {
     index: &'a ProjectRepoIndex,
     domains: Vec<DomainDraft>,
@@ -255,7 +248,6 @@ impl ActivityMapper<'_> {
         }
     }
 
-    /// Records worktree files as edits and returns the last domain touched.
     fn record_worktree_files(
         &mut self,
         task: &OrchTask,
@@ -396,7 +388,6 @@ fn current_activity<'a>(task: &'a OrchTask, live: LiveTaskActivity<'a>) -> Optio
         .or(task.current_activity.as_deref())
 }
 
-/// Activity per domain, in `index.domains` order, plus the moves between domains.
 pub(super) fn map_activity<'a>(
     index: &ProjectRepoIndex,
     tasks: impl Iterator<Item = (&'a OrchTask, LiveTaskActivity<'a>)>,

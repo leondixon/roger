@@ -10,7 +10,6 @@ pub fn has_shell_script_extension(name: &str) -> bool {
     SHELL_EXTENSIONS.iter().any(|ext| lower.ends_with(ext))
 }
 
-/// The shell named by a leading `#!` line, or None when it names anything else.
 pub fn detect_shell_shebang(content: &str) -> Option<&'static str> {
     let content = content.strip_prefix('\u{feff}').unwrap_or(content);
     let line = content.split('\n').next()?.trim();
@@ -28,8 +27,6 @@ pub fn detect_shell_shebang(content: &str) -> Option<&'static str> {
     SHELLS.into_iter().find(|shell| *shell == program)
 }
 
-/// Whether an artifact is a script that can be run. `loaded_content` is its text when that was
-/// fetched separately.
 pub fn is_shell_script_artifact(artifact: &OrchArtifact, loaded_content: Option<&str>) -> bool {
     matches!(artifact.kind.as_str(), "doc" | "spec")
         && (has_shell_script_extension(&artifact.title)
@@ -63,7 +60,6 @@ pub fn shell_quote_arg(arg: &str) -> String {
     }
 }
 
-/// A command to copy and run by hand, like `bash '/path/to/my script.sh'`.
 pub fn build_manual_run_command(disk_path: Option<&str>, interpreter: &str) -> Option<String> {
     let path = non_empty(disk_path)?;
     let shell = SHELLS
