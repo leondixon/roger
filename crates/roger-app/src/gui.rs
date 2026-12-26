@@ -138,6 +138,8 @@ struct RogerAppHandler {
     orbit_time_sec: f32,
     last_anim_tick: Instant,
     next_anim_frame: Instant,
+    window_focused: bool,
+    window_occluded: bool,
     frame_interval: Duration,
     fps_override: Option<f32>,
     last_orbit_planet_pos: Vec<(i32, i32)>,
@@ -206,6 +208,8 @@ impl RogerAppHandler {
             orbit_time_sec: 0.0,
             last_anim_tick: Instant::now(),
             next_anim_frame: Instant::now(),
+            window_focused: true,
+            window_occluded: false,
             frame_interval: frame_interval_for_refresh(opts.fps_override, None),
             fps_override: opts.fps_override,
             last_orbit_planet_pos: Vec::new(),
@@ -221,7 +225,11 @@ impl RogerAppHandler {
     }
 
     fn is_animating(&self) -> bool {
-        self.state.view_mode == ViewMode::Main && self.state.canvas_mode == CanvasMode::Orbit25
+        orbit_moves(
+            self.state.view_mode == ViewMode::Main && self.state.canvas_mode == CanvasMode::Orbit25,
+            self.input.ui.motion.reduced,
+            self.window_focused && !self.window_occluded,
+        )
     }
 
     fn refresh_frame_interval(&mut self) {
@@ -787,7 +795,8 @@ impl RogerAppHandler {
     }
 
     fn view_time(&self) -> f32 {
-        if self.is_animating() {
+        // why: a paused orbit must stay where it stopped, not jump to the wall clock.
+        if self.state.view_mode == ViewMode::Main {
             self.orbit_time_sec
         } else {
             self.started_at.elapsed().as_secs_f32()
@@ -1112,7 +1121,8 @@ impl ApplicationHandler<AppUserEvent> for RogerAppHandler {
         let input = self.input.translate(&event, scale);
         match event {
             WindowEvent::CloseRequested => self.native_requests.push(NativeRequest::Close),
-            WindowEvent::Focused(_) => {
+            WindowEvent::Focused(focused) => {
+                self.window_focused = focused;
                 self.input.refresh_preferences();
                 if let Some(input) = input {
                     self.send_input(input);
@@ -1121,7 +1131,12 @@ impl ApplicationHandler<AppUserEvent> for RogerAppHandler {
                     layout_macos_traffic_lights(&ws.window);
                 }
             }
-            WindowEvent::Occluded(false) => self.mark_dirty(),
+            WindowEvent::Occluded(occluded) => {
+                self.window_occluded = occluded;
+                if !occluded {
+                    self.mark_dirty();
+                }
+            }
             WindowEvent::Moved(_) => {
                 self.refresh_frame_interval();
             }
@@ -1420,9 +1435,22 @@ fn inline_errors(tree: &UiTree) -> Vec<String> {
         .collect()
 }
 
+// why: nobody watches a hidden or unfocused window, so drawing it only spends power.
+fn orbit_moves(shown: bool, reduced_motion: bool, watched: bool) -> bool {
+    shown && !reduced_motion && watched
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_orbit_only_moves_when_someone_can_see_it_and_wants_motion() {
+        assert!(orbit_moves(true, false, true));
+        assert!(!orbit_moves(false, false, true));
+        assert!(!orbit_moves(true, true, true));
+        assert!(!orbit_moves(true, false, false));
+    }
 
     #[test]
     fn frame_interval_adapts_to_any_display_hz_and_override() {

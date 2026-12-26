@@ -737,6 +737,7 @@ fn build_orbit_scene_data(
         is_card_open,
         is_quiet_light,
         planet_count,
+        is_still: ctx.ui.motion.reduced,
     };
     (params, meta, planet_counts)
 }
