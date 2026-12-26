@@ -183,6 +183,7 @@ impl LayoutStyle {
         }
     }
 
+    /// Children fill rows of `columns` cells. Columns fit their content and share spare width.
     pub fn grid(columns: usize) -> Self {
         Self {
             grid_columns: columns.min(usize::from(u16::MAX)) as u16,
@@ -449,6 +450,24 @@ impl Element {
         el
     }
 
+    /// Paint commands with their origin at the element's top left corner. Give it a size:
+    /// commands do not take part in layout.
+    ///
+    /// ```
+    /// use roger_core::{Color, PaintCommand, Point, Stroke, Transform, VectorPath};
+    /// use roger_layout::{Element, LayoutStyle};
+    /// let edge = VectorPath::default().move_to(Point::new(0.0, 0.0)).line_to(Point::new(80.0, 40.0));
+    /// let graph = Element::drawing(vec![PaintCommand::Path {
+    ///     path: edge.into(),
+    ///     fill: None,
+    ///     stroke: Some(Stroke::new(1.5, Color::WHITE)),
+    /// }])
+    /// .with_style(LayoutStyle::default().w(80.0).h(40.0));
+    /// let canvas = Element::container(roger_core::Role::Canvas)
+    ///     .with_style(LayoutStyle::default().w(400.0).h(300.0).clip())
+    ///     .with_transform(Transform::new(20.0, 10.0, 1.5))
+    ///     .child(graph);
+    /// ```
     pub fn drawing(commands: Vec<PaintCommand>) -> Self {
         let mut el = Self::container(Role::Canvas);
         el.kind = ElementKind::Drawing {
