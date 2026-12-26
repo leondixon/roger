@@ -65,6 +65,17 @@ pub enum CardsAction {
     ApproveRequest(String),
     RejectRequest(String),
     SendBackSlackPost(String),
+    ShowSideChat {
+        decision_id: String,
+        chat_id: Option<String>,
+    },
+    SendSideChat {
+        decision_id: String,
+        chat_id: String,
+    },
+    StopSideChat(String),
+    MergeSideChats(String),
+    CancelUnmergedApprove,
     DismissReply(String),
     SendReply(String),
     ContinueReplyInChat(String),

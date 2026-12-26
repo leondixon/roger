@@ -262,6 +262,9 @@ impl AppState {
         }) {
             return None;
         }
+        if approve && self.hold_for_unmerged_edits(decision_id) {
+            return None;
+        }
         let Some(decision) = self.decision_by_id(decision_id).cloned() else {
             self.set_error_toast_no_autofix("That decision is no longer waiting");
             return None;
