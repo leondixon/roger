@@ -638,9 +638,16 @@ fn main() -> Result<()> {
     let (static_views, is_bundled) = (cli.static_views, resources.is_some());
     let finds_dylib = cli.hot_dylib || cli.dylib_path.is_some();
     let dylib_path = cli.dylib_path.clone();
+    let dev_dylib = backend
+        .as_ref()
+        .and_then(BackendHandle::views_dylib)
+        .filter(|_| dylib_path.is_none())
+        .map(Path::to_path_buf);
     let open_views = move || {
         let views = if static_views {
             HotViewEngine::static_only()
+        } else if dev_dylib.is_some() {
+            HotViewEngine::auto_discover(dev_dylib.clone())
         } else if finds_dylib {
             HotViewEngine::auto_discover(dylib_path.clone())
         } else if is_bundled {

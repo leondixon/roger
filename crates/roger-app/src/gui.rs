@@ -36,6 +36,8 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy};
 use winit::keyboard::ModifiersState;
 use winit::window::{Window, WindowAttributes, WindowId};
 
+const HOT_CHECK_INTERVAL: Duration = Duration::from_millis(500);
+
 #[derive(Debug)]
 enum AppUserEvent {
     Wake,
@@ -405,8 +407,12 @@ impl RogerAppHandler {
         dirty
     }
 
+    fn check_hot_reload_now(&mut self) {
+        self.last_hot_check -= HOT_CHECK_INTERVAL;
+    }
+
     fn check_hot_reload(&mut self) -> bool {
-        if self.last_hot_check.elapsed() < Duration::from_millis(500) {
+        if self.last_hot_check.elapsed() < HOT_CHECK_INTERVAL {
             return false;
         }
         self.last_hot_check = Instant::now();
@@ -525,7 +531,8 @@ impl RogerAppHandler {
                     self.state.bump_rev();
                 }
                 BackendEffect::ReloadDevBackend if self.dev_backend().is_some() => {
-                    self.dev_backend().inspect(|backend| backend.reload_dev());
+                    let target = self.state.dev_backend_status.target;
+                    self.dev_backend().inspect(|backend| backend.reload_dev(target));
                 }
                 BackendEffect::ReloadDevBackend => {
                     match self.views.force_reload() {

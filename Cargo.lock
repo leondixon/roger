@@ -3371,6 +3371,7 @@ version = "0.1.0-alpha.1"
 dependencies = [
  "anyhow",
  "clap",
+ "libc",
  "libloading",
  "regex",
  "reqwest 0.12.28",
@@ -3383,6 +3384,7 @@ dependencies = [
  "roger-text",
  "roger-tokens",
  "roger-views",
+ "serde",
  "serde_json",
  "tokio",
  "tracing",

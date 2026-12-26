@@ -13,7 +13,7 @@ mod updates;
 pub(super) use quick_entry::quick_entry_request;
 
 use super::{AppUserEvent, GuiLaunchOptions, RogerAppHandler};
-use crate::backend::BackendHandle;
+use crate::backend::{BackendEvent, BackendHandle};
 use crate::hot_loader::HotViewEngine;
 use anyhow::{Context, Result};
 use menu::{context_target, ui_actions, APP_COMMANDS};
@@ -138,6 +138,8 @@ struct NativeApp {
     window_state: Option<WindowState>,
     perf_watcher: Option<(SessionId, Instant)>,
     runtime: Runtime,
+    /// The backend is then kept for the next run of the app.
+    is_restarting: bool,
 }
 
 pub(super) fn run(opts: GuiLaunchOptions, native: NativeOptions) -> Result<()> {
@@ -150,7 +152,10 @@ pub(super) fn run(opts: GuiLaunchOptions, native: NativeOptions) -> Result<()> {
     let event_loop = builder.build()?;
     let mut app = NativeApp::new(opts, native, event_loop.create_proxy())?;
     event_loop.run_app(&mut app)?;
-    Ok(())
+    match app.backend {
+        Some(backend) => backend.restart_app(),
+        None => Ok(()),
+    }
 }
 
 impl NativeApp {
@@ -190,6 +195,7 @@ impl NativeApp {
             perf_watcher: None,
             runtime: Runtime::new().context("failed to start the runtime for native work")?,
             proxy,
+            is_restarting: false,
         })
     }
 
@@ -418,7 +424,14 @@ impl NativeApp {
             .as_ref()
             .and_then(|backend| backend.try_event())
         {
+            if matches!(event, BackendEvent::RestartApp) {
+                self.is_restarting = true;
+                event_loop.exit();
+            }
             for session in self.sessions.values_mut() {
+                if matches!(event, BackendEvent::ViewsBuilt) {
+                    session.check_hot_reload_now();
+                }
                 event.clone().apply(&mut session.state);
                 session.mark_dirty();
             }
@@ -825,7 +838,9 @@ impl ApplicationHandler<AppUserEvent> for NativeApp {
             }
         }
         self.sessions.clear();
-        self.backend = None;
+        if !self.is_restarting {
+            self.backend = None;
+        }
     }
 }
 
