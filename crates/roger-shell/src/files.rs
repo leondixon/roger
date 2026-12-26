@@ -93,7 +93,8 @@ pub struct BackendFile {
 }
 
 impl BackendFile {
-    /// Accepts chat files, artifact downloads and attachments of this backend, and nothing else.
+    /// Accepts chat files, thread images, artifact files and attachments of this backend, and
+    /// nothing else.
     pub fn resolve(raw: &str, backend: &Url) -> Result<Self> {
         Self::parse(raw.trim(), backend)
             .with_context(|| format!("{raw:?} is not a file the backend serves"))
@@ -117,19 +118,24 @@ impl BackendFile {
         url.set_fragment(None);
         url.set_path(parsed.path());
         let mut max_bytes = MAX_PICKED_FILE_BYTES;
+        let query = |name: &str| {
+            parsed
+                .query_pairs()
+                .find_map(|(key, value)| (key == name).then_some(value))
+                .filter(|value| !value.is_empty() && !value.contains('\0'))
+        };
         match segments.as_slice() {
             ["api", "chats", chat, "files", "raw"] if !chat.is_empty() => {
-                let path = parsed
-                    .query_pairs()
-                    .find_map(|(key, value)| (key == "path").then_some(value))
-                    .filter(|path| !path.is_empty() && !path.contains('\0'))?;
-                url.query_pairs_mut().append_pair("path", &path);
+                url.query_pairs_mut().append_pair("path", &query("path")?);
+                if let Some(from) = query("from") {
+                    url.query_pairs_mut().append_pair("from", &from);
+                }
             }
-            ["api", "orchestrator", "artifacts", id, "download"]
-                if !id.is_empty()
-                    && id
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')) =>
+            ["api", "orchestrator", "tasks", id, "image"] if is_plain_id(id) => {
+                url.query_pairs_mut().append_pair("path", &query("path")?);
+            }
+            ["api", "orchestrator", "artifacts", id, "download" | "media" | "still"]
+                if is_plain_id(id) =>
             {
                 max_bytes = MAX_ARTIFACT_BYTES;
             }
@@ -201,6 +207,13 @@ fn decode(segment: &str) -> String {
         .unwrap_or_default()
 }
 
+fn is_plain_id(id: &str) -> bool {
+    !id.is_empty()
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+}
+
 fn is_plain_name(name: &str) -> bool {
     !name.is_empty()
         && name.chars().count() <= MAX_ATTACHMENT_NAME
@@ -232,6 +245,18 @@ mod tests {
                 "/api/chats/c1/files/raw?path=src%2Fa.rs&token=secret",
                 "http://127.0.0.1:48000/api/chats/c1/files/raw?path=src%2Fa.rs",
             ),
+            (
+                "/api/chats/c1/files/raw?path=a.png&download=1&from=docs%2Fb.md",
+                "http://127.0.0.1:48000/api/chats/c1/files/raw?path=a.png&from=docs%2Fb.md",
+            ),
+            (
+                "/api/orchestrator/tasks/orch_1/image?path=img%2Fa.png&token=secret",
+                "http://127.0.0.1:48000/api/orchestrator/tasks/orch_1/image?path=img%2Fa.png",
+            ),
+            (
+                "/api/orchestrator/artifacts/art_1/still",
+                "http://127.0.0.1:48000/api/orchestrator/artifacts/art_1/still",
+            ),
         ];
         for (raw, expected) in cases {
             assert_eq!(resolve(raw).unwrap().url.as_str(), expected);
@@ -252,6 +277,9 @@ mod tests {
             "/api/attachments/..%5Cx",
             "/api/chats/c1/files/raw",
             "/api/orchestrator/artifacts/a.b/download",
+            "/api/orchestrator/artifacts/art_1/delete",
+            "/api/orchestrator/tasks/orch_1/image",
+            "/api/orchestrator/tasks/%2E%2E/image?path=a.png",
         ] {
             assert!(resolve(raw).is_err(), "{raw}");
         }
