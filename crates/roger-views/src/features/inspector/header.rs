@@ -17,6 +17,8 @@ use roger_state::logic::threads::threads_hud::{
     describe_task_loop_badge, is_compute_paused_task, LoopBadgeTone,
 };
 
+// why: Activity, Diff, Impact and Review guide side by side, so header stats yield first.
+const VIEW_TABS_WIDTH: f32 = 290.0;
 const SWITCHER: &str = "insp-switcher";
 const SWITCHER_ANCHOR: &str = "inspector-thread-switcher";
 
@@ -196,6 +198,7 @@ fn tabs(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
     let tokens = ctx.tokens;
     let state = ctx.state;
     let area = scroll_area(ctx.ui, "inspector-tabs", tokens);
+    let in_repo = task.project_id.is_some() && !task.is_repoless() || task.worktree_path.is_some();
     let mut list = scroll_axis(area, ScrollAxis::Horizontal)
         .with_role(Role::TabList)
         .with_label("Thread views and artifacts")
@@ -203,7 +206,7 @@ fn tabs(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
             LayoutStyle::row()
                 .w(0.0)
                 .grow(1.0)
-                .min_w(96.0)
+                .min_w(if in_repo { VIEW_TABS_WIDTH } else { 96.0 })
                 .gap(4.0)
                 .padding(Edges::xy(0.0, 5.0))
                 .align(Align::Center)
@@ -245,7 +248,7 @@ fn tabs(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
         ));
     }
 
-    if task.project_id.is_some() && !task.is_repoless() || task.worktree_path.is_some() {
+    if in_repo {
         list = list
             .child(view(InspectorTab::Diff, "inspector-tab-diff", "Diff"))
             .child(view(InspectorTab::Impact, "inspector-tab-impact", "Impact"))
@@ -313,7 +316,8 @@ fn actions(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
     let mut row = Element::row(Role::Region).with_style(
         LayoutStyle::row()
             .gap(6.0)
-            .shrink(0.0)
+            .shrink(8.0)
+            .min_w(0.0)
             .align(Align::Center)
             .padding(Edges::default()),
     );

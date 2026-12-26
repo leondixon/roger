@@ -26,10 +26,18 @@ pub fn header_actions(ctx: &RenderCtx<'_>, task: &OrchTask) -> Vec<Element> {
     let diff = ctx.state.task_diffs.get(&task.id);
     let mut items = Vec::new();
     if let Some(branch) = diff.and_then(|d| d.branch.as_deref()) {
-        items.push(badge(branch, Tone::Muted, tokens).with_test_id("inspector-diff-branch"));
+        let mut chip = badge(branch, Tone::Muted, tokens)
+            .with_test_id("inspector-diff-branch")
+            .with_tooltip(branch.to_string());
+        chip.children = chip.children.into_iter().map(Element::ellipsis).collect();
+        items.push(yielding(chip));
     }
     if let Some(summary) = diff.map(|d| d.summary.as_str()).filter(|s| !s.is_empty()) {
-        items.push(text_line(summary, tokens.size_xs, tokens.text_muted));
+        let line = text_line(summary, tokens.size_xs, tokens.text_muted)
+            .ellipsis()
+            .with_test_id("inspector-diff-summary")
+            .with_tooltip(summary.to_string());
+        items.push(yielding(line));
     }
     items.push(icon_button(
         ctx,
@@ -39,6 +47,13 @@ pub fn header_actions(ctx: &RenderCtx<'_>, task: &OrchTask) -> Vec<Element> {
         DiffAction::Refresh(task.id.clone()).into(),
     ));
     items
+}
+
+fn yielding(mut stat: Element) -> Element {
+    stat.style.flex_shrink = 1.0;
+    stat.style.min_width = Dim::Px(0.0);
+    stat.style.overflow_clip = true;
+    stat
 }
 
 pub fn build(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
