@@ -779,3 +779,33 @@ fn a_plan_without_a_spec_shows_its_summary_as_formatted_text() {
     assert!(tree.contains("once") && tree.contains("round_total"), "{tree}");
     assert!(!tree.contains("**") && !tree.contains('`'), "{tree}");
 }
+
+fn bounds(app: &mut TestHarness<impl ViewRenderer>, id: &str) -> roger_core::Rect {
+    let frame = app.render_frame().unwrap();
+    frame.ui_tree.find_by_test_id(id).unwrap().bounds
+}
+
+#[test]
+fn a_tall_launcher_draft_scrolls_and_leaves_the_chat_card_footer_clear() {
+    let mut state = live();
+    state.standalone_chats = vec![serde_json::from_value(
+        json!({ "id": "s1", "title": "Till notes", "status": "open" }),
+    )
+    .unwrap()];
+    state.features.chats.standalone_open = true;
+    let mut heights = Vec::new();
+    for lines in [1, 12, 60] {
+        state.composer_text = vec!["Count the tills again"; lines].join("\n");
+        let mut app = harness(state.clone());
+        shots(&mut app, &format!("launcher-draft-{lines}"));
+        let card = bounds(&mut app, "active-deck-card");
+        let launcher = bounds(&mut app, "launcher");
+        assert!(
+            card.y + card.height <= launcher.y,
+            "{lines} lines: card {card:?} launcher {launcher:?}"
+        );
+        heights.push((launcher.height, launcher.y + launcher.height, launcher.x));
+    }
+    assert!(heights[1].0 > heights[0].0);
+    assert_eq!(heights[1], heights[2], "{heights:?}");
+}

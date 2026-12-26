@@ -1037,7 +1037,7 @@ fn build_card_deck_stage(ctx: &RenderCtx<'_>) -> Element {
                 .w_full()
                 .grow(1.0)
                 .min_h(0.0)
-                .padding(Edges::new(12.0, right_inset, 114.0, left_inset))
+                .padding(Edges::new(12.0, right_inset, 23.0, left_inset))
                 .align(Align::Center)
                 .justify(Justify::Center)
                 .clip(),
@@ -2872,7 +2872,12 @@ fn build_launcher_bar(ctx: &RenderCtx<'_>) -> Element {
     let max_left = (stage_w - right_reserved - pill_w).max(left_reserved);
     let pill_left = centered_left.clamp(left_reserved, max_left);
 
-    crate::features::composer::launcher::launcher(ctx, pill_left, pill_w)
+    let mut launcher = crate::features::composer::launcher::launcher(ctx, pill_left, pill_w);
+    if ctx.state.canvas_mode == CanvasMode::Cards && ctx.state.first_load().is_none() {
+        launcher.style.inset = None;
+        launcher.style.margin = Edges::new(0.0, 0.0, 14.0, pill_left);
+    }
+    launcher
 }
 
 fn build_inline_textbox(
