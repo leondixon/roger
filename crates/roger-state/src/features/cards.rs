@@ -14,7 +14,7 @@ use crate::logic::plan::plan_replies::merge_plan_reply;
 use crate::logic::threads::thread_context::ReplyCard;
 use crate::permissions::is_thread_chat;
 use crate::{AppState, BackendEffect, DeckCardKind};
-use roger_core::{CardsAction, PermissionTier, UiAction};
+use roger_core::{CanvasMode, CardsAction, PermissionTier, UiAction};
 use roger_protocol::{
     StreamTarget,
     OrchDecision, OrchPlanReply, PermissionRequestEvent, PlanCommand, PlanReplyMessageBody,
@@ -187,6 +187,10 @@ impl AppState {
                 return self.stop_stream(StreamTarget::PlanSideChat { chat_id })
             }
             CardsAction::MergeSideChats(decision_id) => self.merge_plan_side_chats(&decision_id),
+            CardsAction::OpenDeckCard(index) => {
+                self.apply_action_inner(UiAction::SelectDeckIndex(index));
+                return self.apply_action_inner(UiAction::SetCanvasMode(CanvasMode::Cards));
+            }
             CardsAction::CancelUnmergedApprove => self.features.cards.confirm_unmerged = None,
         }
         None

@@ -16,7 +16,7 @@ use roger_protocol::{
 };
 use crate::features::cards::{
     build_approval_card, build_permission_card, has_open_reply, plan_reply_pane, plan_reply_strip,
-    unmerged_bar,
+    unmerged_bar, build_card_strip, card_names, CardNames,
 };
 use roger_state::logic::threads::assignments::{assigned_issue_key, thread_ticket_id};
 use roger_state::logic::plan::plan_card::{plan_questions, PLAN_OTHER_OPTION_ID};
@@ -290,8 +290,10 @@ fn build_workspace_frame(ctx: &RenderCtx<'_>) -> Element {
                     &bot_meta,
                     &planet_counts,
                 ))
-                .child(build_orbit_toolbar(ctx))
-                .child(build_orbit_card_strip(ctx));
+                .child(build_orbit_toolbar(ctx));
+            if let Some(strip) = build_orbit_card_strip(ctx) {
+                frame = frame.child(strip);
+            }
         }
         CanvasMode::Cards => {
             if matches!(
@@ -660,115 +662,28 @@ fn build_orbit_toolbar(ctx: &RenderCtx<'_>) -> Element {
     bar.child(right_group)
 }
 
-fn build_orbit_card_strip(ctx: &RenderCtx<'_>) -> Element {
-    let tokens = ctx.tokens;
-    let is_quiet_light = is_quiet_light_orbit(ctx);
+fn build_orbit_card_strip(ctx: &RenderCtx<'_>) -> Option<Element> {
     let cards = ctx.state.deck_cards();
-    let hovered = ctx.is_hovered("orbit-card-strip");
+    if cards.is_empty() {
+        return None;
+    }
     let strip_right = if is_dock_expanded(ctx) { 292.0 } else { 16.0 };
-
-    let card_strip = if is_quiet_light {
-        let count_text = if cards.is_empty() {
-            "All caught up".to_string()
-        } else {
-            format!("{} need you", cards.len())
-        };
-        Element::row(Role::Button)
-            .with_test_id("orbit-card-strip")
-            .with_label(count_text.clone())
+    let strip = build_card_strip(ctx, &cards, is_quiet_light_orbit(ctx));
+    Some(
+        Element::row(Role::Region)
             .with_style(
                 LayoutStyle::row()
-                    .h(34.0)
-                    .px(16.0)
-                    .gap(7.0)
+                    .pos_absolute(AbsoluteInset::new(
+                        Some(56.0),
+                        Some(strip_right),
+                        None,
+                        Some(16.0),
+                    ))
                     .align(Align::Center)
-                    .shrink(0.0),
+                    .justify(Justify::Center),
             )
-            .with_background(if hovered {
-                Color::from_rgba8(0xf8, 0xf9, 0xfc, 0xff)
-            } else {
-                Color::WHITE
-            })
-            .with_border(Border::new(1.0, Color::rgba(0.0, 0.0, 0.0, 0.07)))
-            .with_radius(999.0)
-            .with_shadow(Shadow {
-                offset_x: 0.0,
-                offset_y: 6.0,
-                blur: 18.0,
-                spread: 0.0,
-                color: Color::rgba(0.0, 0.0, 0.0, 0.09),
-            })
-            .with_action(UiAction::SetCanvasMode(CanvasMode::Cards))
-            .with_focusable(true)
-            .with_cursor(CursorKind::Pointer)
-            .child(dot_el(tokens.warning, 6.5))
-            .child(label(
-                count_text,
-                12.0,
-                FontWeight::SemiBold,
-                tokens.text_strong,
-            ))
-    } else {
-        let mut strip = Element::row(Role::Button)
-            .with_test_id("orbit-card-strip")
-            .with_label("Return to cards")
-            .with_style(
-                LayoutStyle::row()
-                    .h(38.0)
-                    .px(18.0)
-                    .gap(18.0)
-                    .align(Align::Center)
-                    .shrink(0.0),
-            )
-            .with_background(if hovered {
-                tokens.bg_surface_hover
-            } else {
-                tokens.bg_surface
-            })
-            .with_border(Border::new(1.0, tokens.border_subtle))
-            .with_radius(999.0)
-            .with_action(UiAction::SetCanvasMode(CanvasMode::Cards))
-            .with_focusable(true)
-            .with_cursor(CursorKind::Pointer);
-
-        if cards.is_empty() {
-            strip = strip.child(label(
-                "All caught up",
-                12.0,
-                FontWeight::Medium,
-                tokens.text_secondary,
-            ));
-        } else {
-            for card in &cards {
-                let ticket = short_ticket_label(ctx.state, card);
-                let item = Element::row(Role::Region)
-                    .with_style(LayoutStyle::row().align(Align::Center).gap(6.0).shrink(0.0))
-                    .child(dot_el(card_dot_color(card.kind, tokens), 6.0))
-                    .child(label(
-                        ticket,
-                        12.0,
-                        FontWeight::Medium,
-                        tokens.text_primary,
-                    ));
-                strip = strip.child(item);
-            }
-        }
-        strip
-    };
-
-    Element::row(Role::Region)
-        .with_style(
-            LayoutStyle::row()
-                .pos_absolute(AbsoluteInset::new(
-                    Some(56.0),
-                    Some(strip_right),
-                    None,
-                    Some(16.0),
-                ))
-                .align(Align::Center)
-                .justify(Justify::Center),
-        )
-        .child(card_strip)
+            .child(strip),
+    )
 }
 
 struct OrbitBotMeta {
@@ -1244,20 +1159,11 @@ fn build_deck_nav(ctx: &RenderCtx<'_>, cards: &[DeckCard], active_idx: usize) ->
 
     for (idx, card) in cards.iter().enumerate() {
         let test_id = format!("deck-tab-{idx}");
-        let ticket = short_ticket_label(ctx.state, card);
-        let kind = card.kind.label();
-        let (name, tooltip) = if ctx.state.task_by_id(&card.task_id).is_some() {
-            (
-                format!("Open {ticket} — {kind}"),
-                format!("{}\n{ticket} — {kind}", card.title),
-            )
-        } else {
-            (format!("Open {kind}: {}", card.title), card.title.clone())
-        };
+        let CardNames { tab, name, tooltip } = card_names(ctx.state, card);
         pills = pills.child(
             build_deck_tab_pill(
                 &test_id,
-                ticket,
+                tab,
                 card_dot_color(card.kind, tokens),
                 idx == active_idx,
                 UiAction::SelectDeckIndex(idx),
@@ -4417,7 +4323,7 @@ fn dot_el(color: Color, size: f32) -> Element {
         .with_radius(size * 0.5)
 }
 
-fn card_dot_color(kind: DeckCardKind, tokens: &ResolvedTokens) -> Color {
+pub(crate) fn card_dot_color(kind: DeckCardKind, tokens: &ResolvedTokens) -> Color {
     match kind {
         DeckCardKind::Plan => tokens.success,
         DeckCardKind::Decision => tokens.warning,
@@ -4428,7 +4334,7 @@ fn card_dot_color(kind: DeckCardKind, tokens: &ResolvedTokens) -> Color {
     }
 }
 
-fn short_ticket_label(state: &AppState, card: &DeckCard) -> String {
+pub(crate) fn short_ticket_label(state: &AppState, card: &DeckCard) -> String {
     let Some(task) = state.task_by_id(&card.task_id) else {
         return card.kind.label().to_string();
     };
