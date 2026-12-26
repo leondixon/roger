@@ -345,15 +345,16 @@ fn restarting_app_process() {
     .unwrap();
     let runs = root.join("runs");
     let before = std::fs::read_to_string(&runs).unwrap_or_default();
-    let run = format!("{} {}\n", std::process::id(), backend.token());
+    let carried = backend.carried().map_or(0, str::len);
+    let run = format!("{} {} {carried}\n", std::process::id(), backend.token());
     std::fs::write(&runs, format!("{before}{run}")).unwrap();
     if before.is_empty() {
-        panic!("{:?}", backend.restart_app());
+        panic!("{:?}", backend.restart_app(Some("x".repeat(1 << 20))));
     }
 }
 
 #[test]
-fn restarting_the_app_keeps_its_backend_and_still_stops_it_at_the_end() {
+fn restarting_the_app_keeps_its_backend_and_what_it_held() {
     let scratch = Scratch::new("app_restart");
     scratch.fake_backend();
     let port = free_port();
@@ -367,7 +368,8 @@ fn restarting_the_app_keeps_its_backend_and_still_stops_it_at_the_end() {
     let runs = std::fs::read_to_string(scratch.0.join("runs")).unwrap();
     let runs: Vec<&str> = runs.lines().collect();
     assert_eq!(runs.len(), 2);
-    assert_eq!(runs[0], runs[1]);
+    let first = runs[0].strip_suffix(" 0").unwrap();
+    assert_eq!(runs[1], format!("{first} {}", 1 << 20));
     assert_eq!(scratch.pids().len(), 1);
     assert!(!listening(port));
 }

@@ -4,14 +4,16 @@ use super::crash_reports::{BackendLog, ProcessOutput};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::convert::Infallible;
-use std::io::{Error, PipeReader, Read, Write};
+use std::io::{Error, Read, Write};
+use std::mem::size_of;
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::unix::net::UnixStream;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::process::ExitStatus;
 use std::time::Duration;
 use tokio::process::{Child, ChildStderr, ChildStdout};
 
-/// Names an inherited pipe, because an environment variable's value can be read by other processes.
+// why: an environment variable's value can be read by other processes, so it only names a socket.
 const HANDOVER_ENV: &str = "ROGER_DEV_HANDOVER_FD";
 const EXIT_POLL: Duration = Duration::from_millis(50);
 
@@ -142,6 +144,7 @@ impl Captured {
 pub struct Handover {
     pub token: String,
     pub stale_backend_files: Vec<String>,
+    pub ui: Option<String>,
     /// Absent when the backend was started by someone else.
     pub running: Option<Running>,
 }
@@ -150,6 +153,7 @@ pub struct Handover {
 struct Message {
     token: String,
     stale_backend_files: Vec<String>,
+    ui: Option<String>,
     process: Option<InheritedFds>,
 }
 
@@ -173,13 +177,10 @@ impl Handover {
         let message = serde_json::to_vec(&Message {
             token: self.token,
             stale_backend_files: self.stale_backend_files,
+            ui: self.ui,
             process,
         })?;
-        let (reader, mut writer) = std::io::pipe().context("failed to open the handover pipe")?;
-        writer
-            .write_all(&message)
-            .context("failed to write the handover")?;
-        drop(writer);
+        let reader = hold(&message)?;
         set_inheritable(reader.as_raw_fd(), true)?;
         let error = std::process::Command::new(&exe)
             .args(std::env::args_os().skip(1))
@@ -226,7 +227,7 @@ impl ReceivedHandover {
             .parse()
             .with_context(|| format!("invalid {HANDOVER_ENV} '{fd}'"))?;
         let mut message = Vec::new();
-        PipeReader::from(take_inherited(fd)?)
+        UnixStream::from(take_inherited(fd)?)
             .read_to_end(&mut message)
             .context("failed to read the handover")?;
         let message = serde_json::from_slice(&message).context("the handover is not readable")?;
@@ -235,6 +236,10 @@ impl ReceivedHandover {
 
     pub fn token(&self) -> &str {
         &self.0.token
+    }
+
+    pub fn ui(&self) -> Option<&str> {
+        self.0.ui.as_deref()
     }
 
     /// Needs a Tokio runtime for the backend's output.
@@ -262,9 +267,41 @@ impl ReceivedHandover {
         Ok(Handover {
             token: self.0.token,
             stale_backend_files: self.0.stale_backend_files,
+            ui: None,
             running,
         })
     }
+}
+
+// why: nobody reads until that program runs, and a pipe blocks its writer after a few kilobytes.
+// A socket stays in memory, so unsent text never reaches the disk.
+fn hold(message: &[u8]) -> Result<UnixStream> {
+    let (reader, mut writer) =
+        UnixStream::pair().context("failed to open the handover socket")?;
+    let room = libc::c_int::try_from(message.len() + 64 * 1024)
+        .context("the handover is too large")?;
+    for (socket, option) in [(&writer, libc::SO_SNDBUF), (&reader, libc::SO_RCVBUF)] {
+        // SAFETY: the socket is open, and `room` is a c_int of the length given.
+        let set = unsafe {
+            libc::setsockopt(
+                socket.as_raw_fd(),
+                libc::SOL_SOCKET,
+                option,
+                std::ptr::from_ref(&room).cast(),
+                size_of::<libc::c_int>() as libc::socklen_t,
+            )
+        };
+        if set == -1 {
+            return Err(Error::last_os_error()).context("the handover is too large to hold");
+        }
+    }
+    writer
+        .set_nonblocking(true)
+        .context("failed to set up the handover socket")?;
+    writer
+        .write_all(message)
+        .context("the handover did not fit in its socket")?;
+    Ok(reader)
 }
 
 fn take_inherited(fd: RawFd) -> Result<OwnedFd> {
@@ -281,4 +318,17 @@ fn set_inheritable(fd: RawFd, inheritable: bool) -> Result<()> {
         return Err(Error::last_os_error()).context("failed to pass on a file descriptor");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_long_unsent_message_is_held_until_someone_reads_it() {
+        let message = vec![b'x'; 4 * 1024 * 1024];
+        let mut read = Vec::new();
+        hold(&message).unwrap().read_to_end(&mut read).unwrap();
+        assert_eq!(read, message);
+    }
 }
