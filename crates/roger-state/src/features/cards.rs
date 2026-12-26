@@ -222,7 +222,7 @@ impl AppState {
                     }
                 }
             }),
-            DeckCardKind::Review => Some(UiAction::MergeTask(card.task_id.clone())),
+            DeckCardKind::Review => self.review_primary_action(&card.task_id),
             DeckCardKind::Results => decision().and_then(|decision| {
                 if self.results_locked(decision) {
                     return None;
@@ -249,6 +249,7 @@ impl AppState {
         let card = self.selected_deck_card()?;
         match card.kind {
             DeckCardKind::Permission | DeckCardKind::Approval => None,
+            DeckCardKind::Review => self.review_secondary_action(&card.task_id),
             _ => Some(UiAction::DismissDeckCard(card.id)),
         }
     }

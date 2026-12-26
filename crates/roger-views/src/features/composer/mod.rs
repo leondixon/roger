@@ -1,9 +1,3 @@
-//! The message composer shared by the launcher, cards and the inspector: a text field with `/`
-//! and `@` menus, the attach and send buttons, and the chips for what is attached.
-//!
-//! [`composer`] is the whole thing. The parts are public for layouts that arrange them their own
-//! way, as the launcher does.
-
 mod menus;
 mod tray;
 
@@ -24,25 +18,20 @@ use roger_state::fields::files_target;
 use roger_state::logic::plan::inline_quote::inline_quote_ranges;
 use std::ops::RangeInclusive;
 
-/// What the round button does while there is nothing to send.
 pub struct Stop<'a> {
     pub label: &'a str,
     pub action: UiAction,
 }
 
 pub struct Composer<'a> {
-    /// The text field's test id. `composer_field(draft)` keeps its text in `field_text(id)`.
     pub field: &'a str,
-    /// Where attached files and references are kept.
     pub draft: &'a str,
     pub value: &'a str,
     pub placeholder: &'a str,
     pub lines: RangeInclusive<usize>,
     pub submit: UiAction,
-    /// Names the send button, as in "Start background thread".
     pub send_label: &'a str,
     pub stop: Option<Stop<'a>>,
-    /// Typing goes here when no other field has focus.
     pub catch_all: bool,
 }
 
@@ -55,7 +44,6 @@ impl Composer<'_> {
         !self.value.trim().is_empty() || self.extras(ctx).is_some_and(|e| *e != Default::default())
     }
 
-    /// Whether every attached file has finished uploading.
     fn files_ready(&self, ctx: &RenderCtx<'_>) -> bool {
         self.extras(ctx).is_none_or(|extras| {
             let mut files = extras.attachments.iter();
@@ -111,7 +99,6 @@ pub fn field(ctx: &RenderCtx<'_>, props: &Composer<'_>) -> Element {
         .child(editor)
 }
 
-/// A square button holding one icon.
 pub(crate) fn icon_button(
     ctx: &RenderCtx<'_>,
     test_id: &str,
@@ -164,7 +151,6 @@ pub fn attach_button(ctx: &RenderCtx<'_>, props: &Composer<'_>) -> Element {
     .with_tooltip("Attach files or images")
 }
 
-/// Send, or stop while there is nothing to send and a reply is running.
 pub fn send(ctx: &RenderCtx<'_>, props: &Composer<'_>) -> Element {
     let tokens = ctx.tokens;
     let has_content = props.has_content(ctx);
@@ -206,7 +192,6 @@ fn prefix<'a>(props: &Composer<'a>) -> &'a str {
     props.field.strip_suffix("-input").unwrap_or(props.field)
 }
 
-/// The id of the surface [`composer`] draws, which takes dropped and pasted files.
 pub fn surface_id(props: &Composer<'_>) -> String {
     if props.draft == LAUNCHER_DRAFT {
         format!("{}-pill", prefix(props))
@@ -215,7 +200,6 @@ pub fn surface_id(props: &Composer<'_>) -> String {
     }
 }
 
-/// The pill with its chips, field and buttons, and the menus that float over it.
 pub fn composer(ctx: &RenderCtx<'_>, props: &Composer<'_>) -> Element {
     let tokens = ctx.tokens;
     let surface = surface_id(props);

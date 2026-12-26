@@ -1,10 +1,11 @@
 use crate::features::widgets::{banner, loading, small_button};
 use crate::main_view::RenderCtx;
-use roger_core::{Role, TerminalAction};
-use roger_kit::{ButtonVariant, Tone};
-use roger_layout::{Dim, Element, LayoutStyle};
+use roger_core::{FontWeight, IconKind, Role, TerminalAction};
+use roger_kit::{label, mono_line, ButtonVariant, Tone};
+use roger_layout::{Align, Dim, Element, LayoutStyle};
 use roger_protocol::RunCommand;
 use roger_state::features::terminal::terminal_screen_id;
+use roger_state::logic::threads::task_run_helpers::{RunStatus, RunTone};
 
 pub fn view(ctx: &RenderCtx<'_>, terminal_id: &str) -> Element {
     let state = ctx.state;
@@ -65,4 +66,44 @@ pub fn view(ctx: &RenderCtx<'_>, terminal_id: &str) -> Element {
             .with_focusable(true)
             .with_focused(focused),
     )
+}
+
+pub fn folder_pill(ctx: &RenderCtx<'_>, test_id: &str, short: &str, full: &str) -> Element {
+    let tokens = ctx.tokens;
+    Element::row(Role::Badge)
+        .with_test_id(test_id)
+        .with_label(short)
+        .with_value(full)
+        .with_tooltip(full)
+        .with_style(LayoutStyle::row().shrink(0.0).gap(5.0).align(Align::Center))
+        .child(Element::icon(IconKind::Folder, tokens.text_muted, 11.0))
+        .child(mono_line(short, tokens.size_xs, tokens.text_muted))
+}
+
+pub fn status_pill(ctx: &RenderCtx<'_>, test_id: &str, status: &RunStatus) -> Element {
+    let tone = match status.tone {
+        RunTone::Running => Tone::Accent,
+        RunTone::Success => Tone::Success,
+        RunTone::Error => Tone::Danger,
+        RunTone::Idle => Tone::Muted,
+    };
+    let (background, _, foreground) = tone.colors(ctx.tokens);
+    Element::row(Role::Badge)
+        .with_test_id(test_id)
+        .with_label(status.label.to_string())
+        .with_style(
+            LayoutStyle::row()
+                .shrink(0.0)
+                .px(8.0)
+                .py(2.0)
+                .align(Align::Center),
+        )
+        .with_background(background)
+        .with_radius(999.0)
+        .child(label(
+            status.label.to_string(),
+            ctx.tokens.size_xs,
+            FontWeight::Medium,
+            foreground,
+        ))
 }

@@ -1,10 +1,10 @@
 use crate::features::widgets::{icon_button, small_button};
 use crate::main_view::RenderCtx;
-use roger_core::{
+use roger_core::{ScrollAxis, 
     Edges, FontWeight, IconKind, InspectorAction, InspectorTab, ResolvedTokens, Role, UiAction,
     UiCommand,
 };
-use roger_kit::{badge, label, menu, ButtonVariant, MenuItem, Tone};
+use roger_kit::{scroll_area, scroll_axis, badge, label, menu, ButtonVariant, MenuItem, Tone};
 use roger_layout::{Align, Dim, Element, LayoutStyle, Placement};
 use roger_protocol::{OrchTask, OrchTaskStatus, StatusRefTone};
 use roger_state::logic::plan::deck_cards::TicketPrefixes;
@@ -177,8 +177,9 @@ pub fn switcher_menu(ctx: &RenderCtx<'_>, current: &OrchTask) -> Option<Element>
 fn tabs(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
     let tokens = ctx.tokens;
     let state = ctx.state;
-    let mut list = Element::row(Role::TabList)
-        .with_test_id("inspector-tabs")
+    let area = scroll_area(ctx.ui, "inspector-tabs", tokens);
+    let mut list = scroll_axis(area, ScrollAxis::Horizontal)
+        .with_role(Role::TabList)
         .with_label("Thread views and artifacts")
         .with_style(
             LayoutStyle::row()
@@ -186,6 +187,7 @@ fn tabs(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
                 .shrink(1.0)
                 .min_w(0.0)
                 .gap(4.0)
+                .padding(Edges::xy(0.0, 5.0))
                 .align(Align::Center)
                 .clip(),
         )

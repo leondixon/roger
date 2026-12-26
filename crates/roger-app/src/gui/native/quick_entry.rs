@@ -1,4 +1,7 @@
 use super::*;
+use roger_state::features::shell::QuickMessage;
+
+const QUICK_SEND_WAIT: Duration = Duration::from_secs(30);
 
 /// What the quick-entry window asks for instead of acting on its own state.
 pub(in crate::gui) fn quick_entry_request(
@@ -6,10 +9,9 @@ pub(in crate::gui) fn quick_entry_request(
     state: &AppState,
 ) -> Option<NativeRequest> {
     match action {
-        UiAction::SubmitActiveInput | UiAction::SubmitComposer => {
-            Some(NativeRequest::SubmitQuickEntry(state.composer_text.clone()))
+        UiAction::CloseOverlay if !state.features.shell.quick.picking => {
+            Some(NativeRequest::HideQuickEntry)
         }
-        UiAction::CloseOverlay => Some(NativeRequest::HideQuickEntry),
         _ => None,
     }
 }
@@ -30,10 +32,9 @@ impl NativeApp {
             .map_or(&self.template.state, |main| &main.state)
             .clone();
         let session = self.session(id)?;
-        let draft = std::mem::take(&mut session.state.composer_text);
-        session.state = source;
+        let previous = std::mem::replace(&mut session.state, source);
         session.state.view_mode = ViewMode::QuickEntry;
-        session.state.composer_text = draft;
+        session.state.keep_quick_entry(previous);
         session.state.active_input = TextInputTarget::Launcher;
         session.state.native = Default::default();
         session.state.clear_toast();
@@ -110,18 +111,85 @@ impl NativeApp {
     pub(super) fn submit_quick_entry(
         &mut self,
         event_loop: &ActiveEventLoop,
-        text: &str,
+        message: QuickMessage,
     ) -> Result<()> {
-        if text.trim().is_empty() {
+        if let Err(error) = validate_quick_entry_text(&message.text) {
+            return self.finish_quick_send(event_loop, Err(format!("Not sent: {error:#}")));
+        }
+        if self.main.is_none() {
+            self.open_main_window(event_loop);
+        }
+        let until = Instant::now() + QUICK_SEND_WAIT;
+        self.quick_submits.push_back((message, until));
+        Ok(())
+    }
+
+    pub(super) fn deliver_quick_entry(&mut self, event_loop: &ActiveEventLoop) -> Result<()> {
+        let sending = self
+            .quick
+            .and_then(|id| self.sessions.get(&id))
+            .is_some_and(|quick| quick.state.features.shell.quick.sending);
+        if !sending {
             return Ok(());
         }
-        let text = validate_quick_entry_text(text)?.to_string();
-        if let Some(id) = self.quick {
-            self.session(id)?.state.composer_text.clear();
+        let mut main = self.main.and_then(|id| self.sessions.get_mut(&id));
+        if let Some(main) = main.as_mut().filter(|main| main.is_ready_for_messages()) {
+            for (message, _) in self.quick_submits.drain(..) {
+                main.send_quick_entry(message);
+            }
         }
-        self.hide_quick_entry(false)?;
-        self.focus_main_window(event_loop);
-        self.quick_submits.push_back(text);
+        let result = main
+            .as_mut()
+            .and_then(|main| main.state.take_quick_outcome())
+            .or_else(|| {
+                let closed = "Not sent: the Roger window was closed";
+                let Some((_, until)) = self.quick_submits.front() else {
+                    let waiting = main.is_some_and(|main| main.state.awaits_quick_send());
+                    return (!waiting).then(|| Err(closed.to_string()));
+                };
+                let reason = if main.is_none() {
+                    closed
+                } else if Instant::now() > *until {
+                    "Not sent: Roger hasn't loaded yet"
+                } else {
+                    return None;
+                };
+                self.quick_submits.clear();
+                Some(Err(reason.to_string()))
+            });
+        match result {
+            Some(result) => self.finish_quick_send(event_loop, result),
+            None => Ok(()),
+        }
+    }
+
+    fn finish_quick_send(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        result: Result<(), String>,
+    ) -> Result<()> {
+        let Some(id) = self.quick else {
+            return Ok(());
+        };
+        let visible = self.quick_visibility.is_visible();
+        let error = result.clone().err();
+        let quick = self.session(id)?;
+        quick.state.finish_quick_send(result);
+        quick.mark_dirty();
+        match error {
+            None if visible => {
+                self.hide_quick_entry(false)?;
+                self.focus_main_window(event_loop);
+            }
+            Some(error) if !visible => {
+                if let Some(main) = self.main.and_then(|id| self.sessions.get_mut(&id)) {
+                    main.tell(NativeEvent::Failed(format!(
+                        "{error}. Your text is still in Quick Entry."
+                    )));
+                }
+            }
+            _ => {}
+        }
         Ok(())
     }
 }
@@ -131,15 +199,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_quick_entry_window_hands_its_text_over_and_keeps_its_own_state_out_of_it() {
-        let state = AppState {
-            composer_text: "fix the build".to_string(),
-            ..Default::default()
-        };
-        assert_eq!(
-            quick_entry_request(&UiAction::SubmitActiveInput, &state),
-            Some(NativeRequest::SubmitQuickEntry("fix the build".into()))
-        );
+    fn escape_hides_quick_entry_unless_its_list_is_open() {
+        let mut state = AppState::default();
         assert_eq!(
             quick_entry_request(&UiAction::CloseOverlay, &state),
             Some(NativeRequest::HideQuickEntry)
@@ -148,5 +209,7 @@ mod tests {
             quick_entry_request(&UiAction::TypeText("a".into()), &state),
             None
         );
+        state.features.shell.quick.picking = true;
+        assert_eq!(quick_entry_request(&UiAction::CloseOverlay, &state), None);
     }
 }

@@ -391,9 +391,12 @@ impl AppState {
                 self.enqueue(LinearCommand::Issue { id: code });
             }
         }
-        Some(BackendEffect::Ui(UiCommand::Focus {
-            id: LAUNCHER_FIELD.into(),
-        }))
+        // why: the popover has to close first, or closing it takes the focus back to the row.
+        self.pending_effects
+            .push(BackendEffect::Ui(UiCommand::Focus {
+                id: LAUNCHER_FIELD.into(),
+            }));
+        None
     }
 
     fn send_wave_request(&mut self, request: WaveRequest) -> Option<BackendEffect> {
@@ -806,13 +809,7 @@ mod tests {
     #[test]
     fn start_attaches_the_issue_once_and_moves_to_the_launcher() {
         let mut state = live();
-        let effect = act(&mut state, LinearAction::Start("lin-1".into()));
-        assert_eq!(
-            effect,
-            Some(BackendEffect::Ui(UiCommand::Focus {
-                id: LAUNCHER_FIELD.into()
-            }))
-        );
+        assert_eq!(act(&mut state, LinearAction::Start("lin-1".into())), None);
         let context = |state: &AppState| {
             state.features.composer.extras[LAUNCHER_DRAFT]
                 .context
@@ -821,7 +818,14 @@ mod tests {
         assert_eq!(context(&state).len(), 1);
         assert_eq!(context(&state)[0].ref_id, "ACME-1");
         let effects = state.take_effects();
-        assert!(effects.contains(&close_popover(LINEAR_ISSUE_POPOVER)));
+        let requests: Vec<_> = effects
+            .iter()
+            .filter(|effect| matches!(effect, BackendEffect::Ui(_)))
+            .collect();
+        let focus = BackendEffect::Ui(UiCommand::Focus {
+            id: LAUNCHER_FIELD.into(),
+        });
+        assert_eq!(requests, [&close_popover(LINEAR_ISSUE_POPOVER), &focus]);
         assert_eq!(
             sent(&effects),
             [LinearCommand::Issue {
