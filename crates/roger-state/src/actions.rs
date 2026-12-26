@@ -265,7 +265,6 @@ impl AppState {
                 self.threads_dock_expanded = !self.threads_dock_expanded;
                 if !self.threads_dock_expanded {
                     self.perf_popover_open = false;
-                    self.slack_panel_open = false;
                 }
                 None
             }
