@@ -31,6 +31,9 @@ impl Shot {
             let frame = compute_frame(&root, size, &self.engine);
             let file = self.out.join(format!("{name}-{}.png", theme.label().to_lowercase()));
             self.gpu
+                .load_images(&frame.paint_list, &self.engine, size)
+                .expect("image load");
+            self.gpu
                 .render_png_file(
                     &frame.paint_list,
                     &self.engine,
@@ -100,6 +103,112 @@ fn scripts(tokens: &ResolvedTokens) -> Element {
     )))
 }
 
+const SAMPLE_SVG: &str = "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='320' height='180'>\
+<defs><linearGradient id='g' x2='1' y2='1'><stop stop-color='%235e6ad2'/><stop offset='1' stop-color='%2330a46c'/></linearGradient></defs>\
+<rect width='320' height='180' fill='url(%23g)'/><circle cx='90' cy='90' r='50' fill='white' opacity='.35'/>\
+<text x='150' y='98' font-size='26' font-family='sans-serif' fill='white'>SVG text</text></svg>";
+
+fn images(tokens: &ResolvedTokens) -> Element {
+    let boxed = |fit, w: f32, h: f32, r: f32| {
+        Element::image(SAMPLE_SVG, Size::new(320.0, 180.0), fit)
+            .with_style(LayoutStyle::default().w(w).h(h).shrink(0.0))
+            .with_background(tokens.bg_elevated)
+            .with_radius(r)
+    };
+    Element::row(Role::Region)
+        .with_style(LayoutStyle::row().gap(16.0))
+        .child(boxed(ObjectFit::Contain, 160.0, 160.0, 12.0))
+        .child(boxed(ObjectFit::Cover, 160.0, 160.0, 24.0))
+        .child(boxed(ObjectFit::Fill, 90.0, 160.0, 0.0))
+        .child(boxed(ObjectFit::Cover, 48.0, 48.0, 24.0))
+}
+
+fn chart(tokens: &ResolvedTokens) -> Element {
+    let p = Point::new;
+    let values = [30.0, 52.0, 41.0, 78.0, 64.0, 96.0, 88.0, 120.0];
+    let at = |i: usize| p(20.0 + i as f32 * 34.0, 150.0 - values[i]);
+    let mut line = VectorPath::default().move_to(at(0));
+    for i in 1..values.len() {
+        let (a, b) = (at(i - 1), at(i));
+        let mid = (a.x + b.x) * 0.5;
+        line = line.cubic_to(p(mid, a.y), p(mid, b.y), b);
+    }
+    let area = line.clone().line_to(p(258.0, 150.0)).line_to(p(20.0, 150.0)).close();
+    let mut commands = Vec::new();
+    for y in [30.0, 70.0, 110.0, 150.0] {
+        commands.push(PaintCommand::Path {
+            path: VectorPath::polyline([p(20.0, y), p(258.0, y)]).into(),
+            fill: None,
+            stroke: Some(Stroke {
+                dash: Some((3.0, 3.0)),
+                ..Stroke::new(1.0, tokens.border_subtle)
+            }),
+        });
+    }
+    commands.push(PaintCommand::Path {
+        path: area.into(),
+        fill: Some(tokens.accent_color.with_alpha(0.18)),
+        stroke: None,
+    });
+    commands.push(PaintCommand::Path {
+        path: line.into(),
+        fill: None,
+        stroke: Some(Stroke::new(2.0, tokens.accent_color)),
+    });
+    let star = (0..10).map(|i| {
+        let r = if i % 2 == 0 { 34.0 } else { 15.0 };
+        let a = i as f32 * std::f32::consts::PI / 5.0 - std::f32::consts::FRAC_PI_2;
+        p(330.0 + r * a.cos(), 80.0 + r * a.sin())
+    });
+    commands.push(PaintCommand::Path {
+        path: VectorPath::polyline(star).close().into(),
+        fill: Some(tokens.warning),
+        stroke: Some(Stroke::new(3.0, tokens.text_primary.with_alpha(0.5))),
+    });
+    Element::drawing(commands).with_style(LayoutStyle::default().w(400.0).h(170.0))
+}
+
+fn graph(tokens: &ResolvedTokens) -> Element {
+    let node = |id: &str, x: f32, y: f32| {
+        Element::row(Role::Button)
+            .with_test_id(id)
+            .with_style(
+                LayoutStyle::row()
+                    .absolute(Rect::new(x, y, 110.0, 34.0))
+                    .px(10.0)
+                    .align(roger_layout::Align::Center),
+            )
+            .with_background(tokens.bg_elevated)
+            .with_border(Border::new(1.0, tokens.border_subtle))
+            .with_radius(8.0)
+            .child(Element::text(
+                id,
+                TextStyle { color: tokens.text_primary, wrap: false, ..TextStyle::default() },
+            ))
+    };
+    let edge = |a: Point, b: Point| PaintCommand::Path {
+        path: VectorPath::default()
+            .move_to(a)
+            .cubic_to(Point::new(a.x + 40.0, a.y), Point::new(b.x - 40.0, b.y), b)
+            .into(),
+        fill: None,
+        stroke: Some(Stroke::new(1.5, tokens.text_muted)),
+    };
+    let edges = Element::drawing(vec![
+        edge(Point::new(130.0, 47.0), Point::new(210.0, 27.0)),
+        edge(Point::new(130.0, 47.0), Point::new(210.0, 97.0)),
+    ])
+    .with_style(LayoutStyle::default().absolute(Rect::new(0.0, 0.0, 400.0, 200.0)));
+    Element::container(Role::Canvas)
+        .with_style(LayoutStyle::default().w(520.0).h(150.0).clip())
+        .with_border(Border::new(1.0, tokens.border_subtle))
+        .with_transform(Transform::new(20.0, -10.0, 1.5))
+        .child(edges)
+        .child(node("plan", 20.0, 30.0))
+        .child(node("build", 210.0, 10.0))
+        .child(node("review 日本", 210.0, 80.0))
+}
+
 fn main() {
     let out = std::env::args().nth(1).expect("usage: content_gallery <out-dir>");
     let mut shot = Shot {
@@ -108,4 +217,11 @@ fn main() {
         gpu: OffscreenRenderer::new().expect("offscreen renderer"),
     };
     shot.save("text", Size::new(620.0, 330.0), scripts);
+    shot.save("images", Size::new(560.0, 210.0), images);
+    shot.save("paths", Size::new(570.0, 390.0), |t| {
+        Element::column(Role::Region)
+            .with_style(LayoutStyle::column().gap(16.0))
+            .child(chart(t))
+            .child(graph(t))
+    });
 }

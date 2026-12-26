@@ -710,6 +710,20 @@ pub enum PaintCommand {
         text: Arc<RichText>,
         select: Option<Selectable>,
     },
+    /// `source` is an opaque key; only the renderer's image resolver may turn it into bytes.
+    Image {
+        bounds: Rect,
+        source: String,
+        fit: ObjectFit,
+        radii: CornerRadii,
+    },
+    Path {
+        path: Arc<VectorPath>,
+        fill: Option<Color>,
+        stroke: Option<Stroke>,
+    },
+    PushTransform(Transform),
+    PopTransform,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

@@ -1,7 +1,7 @@
 use roger_core::{
     Border, Color, CornerRadii, CursorKind, Edges, FrameOutput, HitRegion, IconKind, NodeId,
-    OrbitSceneParams, PaintCommand, PaintList, PixelSpriteKind, Point, Rect, RichText, Role,
-    Selectable, SemanticNode, Shadow, Size, TextMeasurer, TextStyle, UiAction, UiTree,
+    ObjectFit, OrbitSceneParams, PaintCommand, PaintList, PixelSpriteKind, Point, Rect, RichText, Role,
+    Selectable, SemanticNode, Shadow, Size, TextMeasurer, TextStyle, Transform, UiAction, UiTree,
 };
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -339,6 +339,15 @@ pub enum ElementKind {
         text: Arc<RichText>,
         select: Option<Selectable>,
     },
+    Image {
+        source: String,
+        natural: Size,
+        fit: ObjectFit,
+    },
+    /// Paint commands in the element's own coordinates.
+    Drawing {
+        commands: Arc<Vec<PaintCommand>>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -359,6 +368,9 @@ pub struct Element {
     pub disabled: bool,
     pub checked: Option<bool>,
     pub cursor: CursorKind,
+    /// Pan and zoom applied to the children. Combine with `LayoutStyle::clip`.
+    #[serde(default)]
+    pub transform: Option<Transform>,
     pub kind: ElementKind,
     pub children: Vec<Element>,
 }
@@ -382,6 +394,7 @@ impl Element {
             disabled: false,
             checked: None,
             cursor: CursorKind::Default,
+            transform: None,
             kind: ElementKind::Box,
             children: Vec::new(),
         }
@@ -412,6 +425,30 @@ impl Element {
             select: None,
         };
         el
+    }
+
+    /// An image `natural` units large that shrinks to the space available, keeping its shape.
+    pub fn image(source: impl Into<String>, natural: Size, fit: ObjectFit) -> Self {
+        let mut el = Self::container(Role::Canvas);
+        el.kind = ElementKind::Image {
+            source: source.into(),
+            natural,
+            fit,
+        };
+        el
+    }
+
+    pub fn drawing(commands: Vec<PaintCommand>) -> Self {
+        let mut el = Self::container(Role::Canvas);
+        el.kind = ElementKind::Drawing {
+            commands: Arc::new(commands),
+        };
+        el
+    }
+
+    pub fn with_transform(mut self, transform: Transform) -> Self {
+        self.transform = Some(transform);
+        self
     }
 
     pub fn with_selectable(mut self, selectable: Selectable) -> Self {
@@ -584,6 +621,7 @@ impl Element {
 enum LeafMeasure<'a> {
     Text { text: &'a str, style: &'a TextStyle },
     Rich(&'a RichText),
+    Image(Size),
     Icon { size: f32 },
     PixelArt { size: f32 },
 }
@@ -756,13 +794,19 @@ fn build_taffy_tree<'a>(
             ElementKind::RichText { text, .. } => tree
                 .new_leaf_with_context(taffy_style, LeafMeasure::Rich(text))
                 .expect("taffy leaf allocation"),
+            ElementKind::Image { natural, .. } => tree
+                .new_leaf_with_context(taffy_style, LeafMeasure::Image(*natural))
+                .expect("taffy leaf allocation"),
             ElementKind::Icon { size, .. } => tree
                 .new_leaf_with_context(taffy_style, LeafMeasure::Icon { size: *size })
                 .expect("taffy leaf allocation"),
             ElementKind::PixelArt { size, .. } => tree
                 .new_leaf_with_context(taffy_style, LeafMeasure::PixelArt { size: *size })
                 .expect("taffy leaf allocation"),
-            ElementKind::Box | ElementKind::Orbit25 { .. } | ElementKind::RadialGlow { .. } => {
+            ElementKind::Box
+            | ElementKind::Drawing { .. }
+            | ElementKind::Orbit25 { .. }
+            | ElementKind::RadialGlow { .. } => {
                 tree.new_leaf(taffy_style).expect("taffy leaf allocation")
             }
         };
@@ -796,6 +840,7 @@ struct EmitContext<'a> {
     hit_regions: Vec<HitRegion>,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn walk_and_emit(
     tree: &taffy::TaffyTree<LeafMeasure<'_>>,
     element: &Element,
@@ -803,6 +848,7 @@ fn walk_and_emit(
     origin_x: f32,
     origin_y: f32,
     active_clip: Option<Rect>,
+    to_screen: Transform,
     ctx: &mut EmitContext<'_>,
 ) -> NodeId {
     let layout = tree
@@ -814,6 +860,7 @@ fn walk_and_emit(
         layout.size.width,
         layout.size.height,
     );
+    let screen_bounds = to_screen.apply_rect(bounds);
     let border_w = element.border.map_or(0.0, |b| b.width.max(0.0));
     let content_bounds = bounds.inset(Edges::new(
         element.style.padding.top + border_w,
@@ -832,7 +879,7 @@ fn walk_and_emit(
         role: element.role,
         label: element.label.clone(),
         value: element.value.clone(),
-        bounds,
+        bounds: screen_bounds,
         focused: element.focused,
         selected: element.selected,
         disabled: element.disabled,
@@ -843,8 +890,8 @@ fn walk_and_emit(
     let selectable = matches!(&element.kind, ElementKind::RichText { select: Some(_), .. });
     if element.action.is_some() || element.focusable || element.test_id.is_some() || selectable {
         let hit_bounds = match active_clip {
-            Some(clip) => bounds.intersect(clip),
-            None => bounds,
+            Some(clip) => screen_bounds.intersect(clip),
+            None => screen_bounds,
         };
         if hit_bounds.width > 0.0 && hit_bounds.height > 0.0 {
             ctx.hit_regions.push(HitRegion {
@@ -874,10 +921,16 @@ fn walk_and_emit(
 
     let child_clip = if element.style.overflow_clip {
         let clip_rect = match active_clip {
-            Some(existing) => existing.intersect(bounds),
-            None => bounds,
+            Some(existing) => existing.intersect(screen_bounds),
+            None => screen_bounds,
         };
-        ctx.paint_list.push(PaintCommand::PushClip { bounds: clip_rect });
+        ctx.paint_list.push(PaintCommand::PushClip {
+            bounds: if to_screen == Transform::IDENTITY {
+                clip_rect
+            } else {
+                bounds
+            },
+        });
         Some(clip_rect)
     } else {
         active_clip
@@ -898,6 +951,20 @@ fn walk_and_emit(
                 text: Arc::clone(text),
                 select: select.clone(),
             });
+        }
+        ElementKind::Image { source, fit, .. } => {
+            ctx.paint_list.push(PaintCommand::Image {
+                bounds: content_bounds,
+                source: source.clone(),
+                fit: *fit,
+                radii: element.radii,
+            });
+        }
+        ElementKind::Drawing { commands } => {
+            let place = Transform::new(content_bounds.x, content_bounds.y, 1.0);
+            ctx.paint_list.push(PaintCommand::PushTransform(place));
+            ctx.paint_list.commands.extend(commands.iter().cloned());
+            ctx.paint_list.push(PaintCommand::PopTransform);
         }
         ElementKind::Icon { icon, color, .. } => {
             ctx.paint_list.push(PaintCommand::Icon {
@@ -950,19 +1017,31 @@ fn walk_and_emit(
 
     let mut child_ids = Vec::with_capacity(element.children.len());
     if let ElementKind::RichText { text, .. } = &element.kind {
-        emit_span_actions(text, content_bounds, child_clip, ctx, &mut child_ids);
+        emit_span_actions(text, content_bounds, child_clip, to_screen, ctx, &mut child_ids);
     }
+    let (child_origin, child_to_screen) = match element.transform {
+        Some(t) => {
+            let place = Transform::new(bounds.x, bounds.y, 1.0).then(t);
+            ctx.paint_list.push(PaintCommand::PushTransform(place));
+            (Point::new(0.0, 0.0), to_screen.then(place))
+        }
+        None => (Point::new(bounds.x, bounds.y), to_screen),
+    };
     for (child_el, child_layout) in element.children.iter().zip(layout_node.children.iter()) {
         let child_id = walk_and_emit(
             tree,
             child_el,
             child_layout,
-            bounds.x,
-            bounds.y,
+            child_origin.x,
+            child_origin.y,
             child_clip,
+            child_to_screen,
             ctx,
         );
         child_ids.push(child_id);
+    }
+    if element.transform.is_some() {
+        ctx.paint_list.push(PaintCommand::PopTransform);
     }
 
     if element.style.overflow_clip {
@@ -977,6 +1056,7 @@ fn emit_span_actions(
     text: &RichText,
     bounds: Rect,
     clip: Option<Rect>,
+    to_screen: Transform,
     ctx: &mut EmitContext<'_>,
     child_ids: &mut Vec<NodeId>,
 ) {
@@ -992,7 +1072,14 @@ fn emit_span_actions(
             .boxes
             .iter()
             .filter(|b| b.span as usize == idx)
-            .map(|b| Rect::new(bounds.x + b.rect.x, bounds.y + b.rect.y, b.rect.width, b.rect.height))
+            .map(|b| {
+                to_screen.apply_rect(Rect::new(
+                    bounds.x + b.rect.x,
+                    bounds.y + b.rect.y,
+                    b.rect.width,
+                    b.rect.height,
+                ))
+            })
             .collect();
         let Some(first) = rects.first() else {
             continue;
@@ -1071,6 +1158,28 @@ pub fn compute_frame(root: &Element, viewport: Size, measurer: &dyn TextMeasurer
                             height: layout.height,
                         }
                     }
+                    Some(LeafMeasure::Image(natural)) => {
+                        let aspect = natural.width / natural.height.max(1.0);
+                        let room = match available.width {
+                            taffy::AvailableSpace::Definite(w) => w.max(0.0),
+                            taffy::AvailableSpace::MinContent => 0.0,
+                            taffy::AvailableSpace::MaxContent => f32::INFINITY,
+                        };
+                        match (known_dimensions.width, known_dimensions.height) {
+                            (Some(width), Some(height)) => taffy::Size { width, height },
+                            (None, Some(height)) => taffy::Size {
+                                width: height * aspect,
+                                height,
+                            },
+                            (width, None) => {
+                                let width = width.unwrap_or(natural.width.min(room));
+                                taffy::Size {
+                                    width,
+                                    height: width / aspect.max(f32::EPSILON),
+                                }
+                            }
+                        }
+                    }
                     Some(LeafMeasure::Icon { size } | LeafMeasure::PixelArt { size }) => {
                         taffy::Size {
                             width: *size,
@@ -1092,7 +1201,7 @@ pub fn compute_frame(root: &Element, viewport: Size, measurer: &dyn TextMeasurer
         hit_regions: Vec::new(),
     };
 
-    let root_id = walk_and_emit(&tree, root, &root_node, 0.0, 0.0, None, &mut ctx);
+    let root_id = walk_and_emit(&tree, root, &root_node, 0.0, 0.0, None, Transform::IDENTITY, &mut ctx);
 
     FrameOutput {
         paint_list: ctx.paint_list,
@@ -1508,5 +1617,39 @@ mod tests {
                 } if *bounds == Rect::new(32.0, 0.0, 20.0, 20.0)
             )
         }));
+    }
+
+    #[test]
+    fn transform_moves_hit_regions_with_the_painted_children() {
+        let node = Element::container(Role::Button)
+            .with_test_id("node")
+            .with_style(LayoutStyle::default().absolute(Rect::new(20.0, 10.0, 40.0, 20.0)));
+        let canvas = Element::container(Role::Canvas)
+            .with_style(LayoutStyle::default().absolute(Rect::new(100.0, 50.0, 200.0, 100.0)).clip())
+            .with_transform(Transform::new(5.0, 6.0, 2.0))
+            .child(node);
+        let root = Element::container(Role::Window)
+            .with_style(LayoutStyle::column().w(400.0).h(300.0))
+            .child(canvas);
+        let frame = compute_frame(&root, Size::new(400.0, 300.0), &ApproxTextMeasurer);
+        let hit = frame.hit_regions.iter().find(|h| h.test_id.as_deref() == Some("node")).unwrap();
+        assert_eq!(hit.bounds, Rect::new(145.0, 76.0, 80.0, 40.0));
+        assert!(frame.paint_list.commands.contains(&PaintCommand::PushTransform(
+            Transform::new(105.0, 56.0, 2.0)
+        )));
+    }
+
+    #[test]
+    fn images_shrink_to_fit_and_keep_their_shape() {
+        let image = Element::image("k", Size::new(400.0, 200.0), ObjectFit::Contain);
+        let root = Element::container(Role::Window)
+            .with_style(LayoutStyle::column().w(100.0).h(300.0).align(Align::Start))
+            .child(image);
+        let frame = compute_frame(&root, Size::new(100.0, 300.0), &ApproxTextMeasurer);
+        let bounds = frame.paint_list.commands.iter().find_map(|c| match c {
+            PaintCommand::Image { bounds, .. } => Some(*bounds),
+            _ => None,
+        });
+        assert_eq!(bounds, Some(Rect::new(0.0, 0.0, 100.0, 50.0)));
     }
 }

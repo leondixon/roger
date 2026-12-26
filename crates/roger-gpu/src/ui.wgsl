@@ -17,6 +17,12 @@ var backdrop_tex: texture_2d<f32>;
 @group(0) @binding(4)
 var color_glyphs: texture_2d<f32>;
 
+@group(1) @binding(0)
+var image_tex: texture_2d<f32>;
+
+@group(1) @binding(1)
+var image_sampler: sampler;
+
 struct QuadInput {
     @location(0) bounds: vec4<f32>,
     @location(1) clip_rect: vec4<f32>,
@@ -64,7 +70,25 @@ fn vs_main(
 
     let quad_origin = inst.bounds.xy - vec2<f32>(pad, pad);
     let quad_size = inst.bounds.zw + vec2<f32>(pad * 2.0, pad * 2.0);
-    let pos = quad_origin + corner * quad_size;
+    var pos = quad_origin + corner * quad_size;
+    var uv = mix(inst.uv_rect.xy, inst.uv_rect.zw, corner);
+
+    if kind > 8.5 {
+        pos = inst.corner_radii.xy;
+        uv.x = inst.border_color.z;
+        if vertex_index == 0u {
+            pos = inst.bounds.xy;
+            uv.x = inst.border_color.x;
+        } else if vertex_index == 1u {
+            pos = inst.bounds.zw;
+            uv.x = inst.border_color.y;
+        }
+    } else if kind > 7.5 {
+        let along = normalize(inst.bounds.zw - inst.bounds.xy) * (inst.params.x + 1.0);
+        let across = vec2<f32>(-along.y, along.x);
+        pos = mix(inst.bounds.xy - along, inst.bounds.zw + along, corner.x)
+            + across * (corner.y * 2.0 - 1.0);
+    }
 
     let vp = max(u_view.viewport.xy, vec2<f32>(1.0, 1.0));
     let ndc_x = (pos.x / vp.x) * 2.0 - 1.0;
@@ -79,7 +103,7 @@ fn vs_main(
     out.bg_color = inst.bg_color;
     out.border_color = inst.border_color;
     out.params = inst.params;
-    out.uv = mix(inst.uv_rect.xy, inst.uv_rect.zw, corner);
+    out.uv = uv;
     return out;
 }
 
@@ -127,6 +151,49 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     }
 
     let kind = in.params.z;
+
+    if kind > 8.5 {
+        return vec4<f32>(to_output_rgb(in.bg_color.rgb), in.bg_color.a * clamp(in.uv.x, 0.0, 1.0));
+    }
+
+    if kind > 7.5 {
+        let from_start = in.pos - in.bounds.xy;
+        let from_end = in.pos - in.bounds.zw;
+        let has_start = dot(in.corner_radii.xy, in.corner_radii.xy) > 0.0;
+        let has_end = dot(in.corner_radii.zw, in.corner_radii.zw) > 0.0;
+        if (has_start && dot(from_start, in.corner_radii.xy) < 0.0)
+            || (has_end && dot(from_end, in.corner_radii.zw) >= 0.0) {
+            discard;
+        }
+        let axis = in.bounds.zw - in.bounds.xy;
+        let len = max(length(axis), 0.0001);
+        let dir = axis / len;
+        let t = dot(from_start, dir);
+        let half_width = in.params.x;
+        var coverage = half_width + 0.5 - length(from_start - dir * clamp(t, 0.0, len));
+        if in.params.y > 0.5 {
+            coverage = half_width + 0.5 - abs(dot(from_start, vec2<f32>(-dir.y, dir.x)));
+            if !has_start {
+                coverage = min(coverage, t + 0.5);
+            }
+            if !has_end {
+                coverage = min(coverage, len - t + 0.5);
+            }
+        }
+        coverage = clamp(coverage, 0.0, min(1.0, half_width * 2.0));
+        return vec4<f32>(to_output_rgb(in.bg_color.rgb), in.bg_color.a * coverage);
+    }
+
+    if kind > 6.5 {
+        let image_half = in.bounds.zw * 0.5;
+        let edge = sd_rounded_box(in.pos - in.bounds.xy - image_half, image_half, in.corner_radii);
+        let texel = textureSampleLevel(image_tex, image_sampler, in.uv, in.params.x);
+        let image_a = texel.a * (1.0 - smoothstep(-0.5, 0.5, edge));
+        if image_a <= 0.001 {
+            discard;
+        }
+        return vec4<f32>(to_output_rgb(texel.rgb), image_a);
+    }
 
     if kind > 5.5 {
         let texel = textureSampleLevel(color_glyphs, glyph_sampler, in.uv, 0.0);

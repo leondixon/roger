@@ -1,16 +1,22 @@
 pub mod atlas;
 pub mod icons;
+pub mod image;
 pub mod offscreen;
 pub mod orbit25;
+mod path;
 pub mod sprites;
 
 pub use atlas::{CachedGlyph, GlyphAtlas, GlyphKey, ATLAS_SIZE};
+pub use image::{DataUriResolver, ImageResolver, ImageSizes, ImageStore};
 pub use offscreen::{encode_png, OffscreenRenderer};
 pub use wgpu;
 
 use anyhow::{Context, Result};
 use bytemuck::{Pod, Zeroable};
-use roger_core::{Color, GlyphRasterizer, PaintCommand, PaintList, Rect, RichText};
+use roger_core::{
+    Color, CornerRadii, GlyphRasterizer, ObjectFit, PaintCommand, PaintList, Point, Rect,
+    RichText, Transform,
+};
 use std::collections::HashMap;
 use std::mem::size_of;
 
@@ -130,6 +136,9 @@ pub struct UiRenderer {
     instance_buffer: wgpu::Buffer,
     instance_capacity: usize,
     atlas: GlyphAtlas,
+    images: ImageStore,
+    image_batches: Vec<(u32, wgpu::BindGroup)>,
+    transform_stack: Vec<Transform>,
     instances: Vec<QuadInstance>,
     clip_stack: Vec<[f32; 4]>,
     orbit_cache: orbit25::Orbit25Cache,
@@ -234,9 +243,10 @@ impl UiRenderer {
         );
         let backdrop_bake_bind_group = bind_group.clone();
 
+        let images = ImageStore::new(device);
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("roger_ui_pipeline_layout"),
-            bind_group_layouts: &[Some(&bind_group_layout)],
+            bind_group_layouts: &[Some(&bind_group_layout), Some(images.layout())],
             immediate_size: 0,
         });
 
@@ -263,6 +273,9 @@ impl UiRenderer {
             instance_buffer,
             instance_capacity: INITIAL_INSTANCE_CAPACITY,
             atlas,
+            images,
+            image_batches: Vec::new(),
+            transform_stack: Vec::new(),
             instances: Vec::with_capacity(INITIAL_INSTANCE_CAPACITY),
             clip_stack: Vec::with_capacity(16),
             orbit_cache: orbit25::Orbit25Cache::new(),
@@ -276,6 +289,10 @@ impl UiRenderer {
 
     pub fn atlas_mut(&mut self) -> &mut GlyphAtlas {
         &mut self.atlas
+    }
+
+    pub fn images_mut(&mut self) -> &mut ImageStore {
+        &mut self.images
     }
 
     pub fn last_instance_count(&self) -> usize {
@@ -320,13 +337,16 @@ impl UiRenderer {
             .iter()
             .any(|c| matches!(c, PaintCommand::Orbit25 { .. }));
 
+        let images_changed = self.images.poll(device, queue);
         let same_frame = !has_orbit
+            && !images_changed
             && self.last_width == w
             && self.last_height == h
             && self.last_scale_bits == scale_bits
             && self.last_paint_list.as_ref() == Some(paint_list);
 
         if !same_frame {
+            self.images.begin_frame();
             let evictions = self.atlas.evictions();
             self.build_instances(queue, phys_w, phys_h, scale, paint_list, rasterizer);
             if self.atlas.evictions() != evictions {
@@ -446,6 +466,7 @@ impl UiRenderer {
                     let pipeline = &self.pipelines[&target_format];
                     pass.set_pipeline(pipeline);
                     pass.set_bind_group(0, &self.backdrop_bake_bind_group, &[]);
+                    pass.set_bind_group(1, self.images.blank(), &[]);
                     pass.set_vertex_buffer(0, self.backdrop_instance_buffer.slice(..));
                     pass.draw(0..6, 0..backdrop_quad_count);
                 }
@@ -474,8 +495,15 @@ impl UiRenderer {
                 let pipeline = &self.pipelines[&target_format];
                 pass.set_pipeline(pipeline);
                 pass.set_bind_group(0, &self.bind_group, &[]);
+                pass.set_bind_group(1, self.images.blank(), &[]);
                 pass.set_vertex_buffer(0, self.instance_buffer.slice(..));
-                pass.draw(0..6, 0..self.instances.len() as u32);
+                let mut start = 0;
+                for (first, bind_group) in &self.image_batches {
+                    pass.draw(0..6, start..*first);
+                    pass.set_bind_group(1, bind_group, &[]);
+                    start = *first;
+                }
+                pass.draw(0..6, start..self.instances.len() as u32);
             }
         }
 
@@ -531,6 +559,39 @@ impl UiRenderer {
             cache: None,
         });
         self.pipelines.insert(target_format, pipeline);
+    }
+
+    fn emit_image(
+        &mut self,
+        clip: [f32; 4],
+        bounds: Rect,
+        scale: f32,
+        source: &str,
+        fit: ObjectFit,
+        radii: CornerRadii,
+    ) {
+        let Some(texture) = self.images.texture(source) else {
+            return;
+        };
+        if bounds.width <= 0.0 || bounds.height <= 0.0 {
+            return;
+        }
+        let (tw, th) = (texture.width as f32, texture.height as f32);
+        let (rect, uv_rect) = fit_image(bounds, tw / th, fit);
+        let shown = (rect.width * scale / (uv_rect[2] - uv_rect[0]))
+            .max(rect.height * scale / (uv_rect[3] - uv_rect[1]) * (tw / th));
+        let lod = (tw / shown).log2().max(0.0);
+        self.image_batches
+            .push((self.instances.len() as u32, texture.bind_group.clone()));
+        self.instances.push(QuadInstance {
+            bounds: rect.to_array().map(|v| v * scale),
+            clip_rect: clip,
+            corner_radii: [radii.tl, radii.tr, radii.br, radii.bl].map(|r| r * scale),
+            bg_color: [1.0; 4],
+            border_color: [0.0; 4],
+            params: [lod, 0.0, 7.0, 0.0],
+            uv_rect,
+        });
     }
 
     fn emit_rich_text(
@@ -613,10 +674,22 @@ impl UiRenderer {
         rasterizer: &dyn GlyphRasterizer,
     ) {
         self.instances.clear();
+        self.image_batches.clear();
+        self.transform_stack.clear();
         self.clip_stack.clear();
         self.clip_stack.push([0.0, 0.0, phys_w, phys_h]);
 
+        let root_scale = scale;
         for cmd in &paint_list.commands {
+            let transform = self.transform_stack.last().copied().unwrap_or_default();
+            let scale = root_scale * transform.scale;
+            let moved;
+            let cmd = if transform.x == 0.0 && transform.y == 0.0 {
+                cmd
+            } else {
+                moved = translated(cmd, transform.x / transform.scale, transform.y / transform.scale);
+                &moved
+            };
             let current_clip = *self.clip_stack.last().unwrap_or(&[0.0, 0.0, phys_w, phys_h]);
             match cmd {
                 PaintCommand::PushClip { bounds } => {
@@ -765,6 +838,31 @@ impl UiRenderer {
                 PaintCommand::RichText { bounds, text, .. } => {
                     self.emit_rich_text(queue, current_clip, *bounds, scale, text, rasterizer);
                 }
+                PaintCommand::Image {
+                    bounds,
+                    source,
+                    fit,
+                    radii,
+                } => {
+                    self.emit_image(current_clip, *bounds, scale, source, *fit, *radii);
+                }
+                PaintCommand::Path { path, fill, stroke } => {
+                    let to_px = Transform::new(0.0, 0.0, root_scale).then(transform);
+                    path::emit_path(
+                        &mut self.instances,
+                        current_clip,
+                        to_px,
+                        path,
+                        *fill,
+                        *stroke,
+                    );
+                }
+                PaintCommand::PushTransform(inner) => {
+                    self.transform_stack.push(transform.then(*inner));
+                }
+                PaintCommand::PopTransform => {
+                    self.transform_stack.pop();
+                }
                 PaintCommand::Icon {
                     bounds,
                     icon,
@@ -813,6 +911,63 @@ impl UiRenderer {
             }
         }
     }
+}
+
+fn fit_image(bounds: Rect, aspect: f32, fit: ObjectFit) -> (Rect, [f32; 4]) {
+    let box_aspect = bounds.width / bounds.height;
+    match fit {
+        ObjectFit::Fill => (bounds, [0.0, 0.0, 1.0, 1.0]),
+        ObjectFit::Contain => {
+            let (w, h) = if aspect > box_aspect {
+                (bounds.width, bounds.width / aspect)
+            } else {
+                (bounds.height * aspect, bounds.height)
+            };
+            let rect = Rect::new(
+                bounds.x + (bounds.width - w) * 0.5,
+                bounds.y + (bounds.height - h) * 0.5,
+                w,
+                h,
+            );
+            (rect, [0.0, 0.0, 1.0, 1.0])
+        }
+        ObjectFit::Cover => {
+            let (u, v) = if aspect > box_aspect {
+                (box_aspect / aspect, 1.0)
+            } else {
+                (1.0, aspect / box_aspect)
+            };
+            let (x, y) = ((1.0 - u) * 0.5, (1.0 - v) * 0.5);
+            (bounds, [x, y, x + u, y + v])
+        }
+    }
+}
+
+fn translated(cmd: &PaintCommand, dx: f32, dy: f32) -> PaintCommand {
+    let mut out = cmd.clone();
+    match &mut out {
+        PaintCommand::Rect { bounds, .. }
+        | PaintCommand::Text { bounds, .. }
+        | PaintCommand::Icon { bounds, .. }
+        | PaintCommand::PixelArt { bounds, .. }
+        | PaintCommand::Orbit25 { bounds, .. }
+        | PaintCommand::PushClip { bounds }
+        | PaintCommand::RichText { bounds, .. }
+        | PaintCommand::Image { bounds, .. } => {
+            bounds.x += dx;
+            bounds.y += dy;
+        }
+        PaintCommand::RadialGlow { bounds, center, .. } => {
+            bounds.x += dx;
+            bounds.y += dy;
+            *center = Point::new(center.x + dx, center.y + dy);
+        }
+        PaintCommand::PopClip
+        | PaintCommand::Path { .. }
+        | PaintCommand::PushTransform(_)
+        | PaintCommand::PopTransform => {}
+    }
+    out
 }
 
 fn glyph_quad(
@@ -937,9 +1092,11 @@ fn color_to_wgpu(color: Color, is_srgb: bool) -> wgpu::Color {
 mod tests {
     use super::*;
     use roger_core::{
-        Border, CornerRadii, FontKind, FontWeight, IconKind, PixelSpriteKind, Point,
-        PositionedGlyph, RasterizedGlyph, Shadow, Size, TextStyle,
+        Border, FontKind, FontWeight, IconKind, PixelSpriteKind, PositionedGlyph,
+        RasterizedGlyph, Shadow, Size, Stroke, TextStyle, VectorPath,
     };
+
+    use std::sync::Arc;
 
     struct TestBlockRasterizer;
 
@@ -1590,5 +1747,122 @@ mod tests {
             "render_gpu_only averaged {:.3}ms/frame at 2560x1640",
             avg_ms
         );
+    }
+
+    fn draw(offscreen: &mut OffscreenRenderer, commands: Vec<PaintCommand>, scale: f32) -> (u32, Vec<u8>) {
+        let list = PaintList { commands };
+        let size = Size::new(100.0, 100.0);
+        offscreen
+            .load_images(&list, &TestBlockRasterizer, size)
+            .expect("image load");
+        let (w, _, rgba) = offscreen
+            .render_rgba(&list, &TestBlockRasterizer, size, scale, Color::BLACK)
+            .expect("render");
+        (w, rgba)
+    }
+
+    #[test]
+    fn translucent_strokes_blend_once_at_joints() {
+        let mut offscreen = OffscreenRenderer::new().expect("Metal offscreen init");
+        let zigzag = VectorPath::polyline([
+            Point::new(10.0, 50.0),
+            Point::new(50.0, 50.0),
+            Point::new(50.0, 90.0),
+        ]);
+        let (w, rgba) = draw(
+            &mut offscreen,
+            vec![PaintCommand::Path {
+                path: Arc::new(zigzag),
+                fill: None,
+                stroke: Some(Stroke::new(12.0, Color::WHITE.with_alpha(0.5))),
+            }],
+            1.0,
+        );
+        for (x, y) in [(30, 50), (49, 50), (50, 51), (52, 48), (50, 70)] {
+            let px = pixel_at(&rgba, w, x, y)[0];
+            assert!((i32::from(px) - 128).abs() <= 2, "({x},{y}) = {px}");
+        }
+        assert_eq!(pixel_at(&rgba, w, 70, 50)[0], 0);
+    }
+
+    #[test]
+    fn fills_leave_holes_empty_and_follow_transforms_and_clips() {
+        let mut offscreen = OffscreenRenderer::new().expect("Metal offscreen init");
+        let ring = VectorPath::default()
+            .move_to(Point::new(0.0, 0.0))
+            .line_to(Point::new(20.0, 0.0))
+            .line_to(Point::new(20.0, 20.0))
+            .line_to(Point::new(0.0, 20.0))
+            .close()
+            .move_to(Point::new(5.0, 5.0))
+            .line_to(Point::new(5.0, 15.0))
+            .line_to(Point::new(15.0, 15.0))
+            .line_to(Point::new(15.0, 5.0))
+            .close();
+        let (w, rgba) = draw(
+            &mut offscreen,
+            vec![
+                PaintCommand::PushTransform(Transform::new(10.0, 10.0, 2.0)),
+                PaintCommand::PushClip { bounds: Rect::new(0.0, 0.0, 20.0, 16.0) },
+                PaintCommand::Path {
+                    path: Arc::new(ring),
+                    fill: Some(Color::WHITE),
+                    stroke: None,
+                },
+                PaintCommand::PopClip,
+                PaintCommand::PopTransform,
+            ],
+            1.0,
+        );
+        assert_eq!(pixel_at(&rgba, w, 14, 14)[0], 255);
+        assert_eq!(pixel_at(&rgba, w, 30, 30)[0], 0);
+        assert_eq!(pixel_at(&rgba, w, 14, 40)[0], 255);
+        assert_eq!(pixel_at(&rgba, w, 30, 46)[0], 0);
+        assert_eq!(pixel_at(&rgba, w, 60, 14)[0], 0);
+    }
+
+    #[test]
+    fn images_fit_round_and_keep_paint_order() {
+        const SVG: &str = "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='40' height='20'>\
+            <rect width='20' height='20' fill='red'/><rect x='20' width='20' height='20' fill='blue'/></svg>";
+        let mut offscreen = OffscreenRenderer::new().expect("Metal offscreen init");
+        let image = |bounds, fit, r| PaintCommand::Image {
+            bounds,
+            source: SVG.into(),
+            fit,
+            radii: CornerRadii::all(r),
+        };
+        let (w, rgba) = draw(
+            &mut offscreen,
+            vec![
+                image(Rect::new(0.0, 0.0, 40.0, 40.0), ObjectFit::Contain, 0.0),
+                image(Rect::new(50.0, 0.0, 20.0, 40.0), ObjectFit::Cover, 8.0),
+                PaintCommand::Rect {
+                    bounds: Rect::new(10.0, 15.0, 5.0, 5.0),
+                    radii: CornerRadii::zero(),
+                    fill: Color::WHITE,
+                    border: None,
+                    shadow: None,
+                },
+                image(Rect::new(0.0, 60.0, 40.0, 30.0), ObjectFit::Fill, 0.0),
+                PaintCommand::Image {
+                    bounds: Rect::new(60.0, 60.0, 30.0, 30.0),
+                    source: "/etc/passwd".into(),
+                    fit: ObjectFit::Fill,
+                    radii: CornerRadii::zero(),
+                },
+            ],
+            1.0,
+        );
+        assert_eq!(pixel_at(&rgba, w, 5, 5)[..3], [0, 0, 0]);
+        assert_eq!(pixel_at(&rgba, w, 5, 20)[..3], [255, 0, 0]);
+        assert_eq!(pixel_at(&rgba, w, 35, 20)[..3], [0, 0, 255]);
+        assert_eq!(pixel_at(&rgba, w, 12, 17)[..3], [255, 255, 255]);
+        assert_eq!(pixel_at(&rgba, w, 50, 0)[..3], [0, 0, 0]);
+        assert_eq!(pixel_at(&rgba, w, 53, 20)[..3], [255, 0, 0]);
+        assert_eq!(pixel_at(&rgba, w, 67, 20)[..3], [0, 0, 255]);
+        assert_eq!(pixel_at(&rgba, w, 5, 62)[..3], [255, 0, 0]);
+        assert_eq!(pixel_at(&rgba, w, 75, 75)[..3], [0, 0, 0]);
+        assert!(offscreen.images_mut().has_failed("/etc/passwd"));
     }
 }
