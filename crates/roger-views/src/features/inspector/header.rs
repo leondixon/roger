@@ -85,6 +85,7 @@ fn identity(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
             .align(Align::Center)
             .shrink(1.0)
             .min_w(0.0)
+            .max_w(340.0)
             .clip(),
     );
 
@@ -93,7 +94,7 @@ fn identity(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
         small_button(
             ctx,
             SWITCHER_ANCHOR,
-            clip_title(title),
+            title.as_str(),
             ButtonVariant::Ghost,
             None,
             UiAction::Ui(UiCommand::TogglePopover {
@@ -106,16 +107,17 @@ fn identity(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
         .child(Element::icon(IconKind::ChevronDown, tokens.text_muted, 12.0))
     } else {
         label(
-            clip_title(title),
+            title.as_str(),
             tokens.size_base,
             FontWeight::SemiBold,
             tokens.text_strong,
         )
         .with_test_id("inspector-title")
+        .ellipsis()
     };
     name.style.flex_shrink = 1.0;
     name.style.min_width = Dim::Px(0.0);
-    name.style = name.style.clip();
+    name.children = name.children.into_iter().map(Element::ellipsis).collect();
     row = row.child(name);
 
     if is_auto_fix_task(task) {
@@ -199,9 +201,9 @@ fn tabs(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
         .with_label("Thread views and artifacts")
         .with_style(
             LayoutStyle::row()
+                .w(0.0)
                 .grow(1.0)
-                .shrink(1.0)
-                .min_w(0.0)
+                .min_w(96.0)
                 .gap(4.0)
                 .padding(Edges::xy(0.0, 5.0))
                 .align(Align::Center)

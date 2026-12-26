@@ -466,6 +466,13 @@ fn a_document_keeps_its_side_chat_button_on_screen_in_a_narrow_window() {
             let right = node.bounds.x + node.bounds.width;
             assert!(right <= width, "{id} ends at {right} of {width}");
         }
+        let frame = harness.render_frame().expect("a frame");
+        let title = frame.ui_tree.find_by_test_id("inspector-thread-switcher");
+        let key = frame.ui_tree.find_by_test_id("inspector-ticket-key");
+        if let (Some(title), Some(key)) = (title, key) {
+            let end = title.bounds.x + title.bounds.width;
+            assert!(end <= key.bounds.x, "{:?} {:?}", title.bounds, key.bounds);
+        }
         shoot(&mut harness, &format!("artifact-header-{width}"));
     }
 }
