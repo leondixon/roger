@@ -962,6 +962,7 @@ impl AppState {
             // why: the toolkit runs these itself, and no part of the app moves things by dragging.
             UiAction::Ui(_) | UiAction::Drag(_) | UiAction::Drop { .. } => None,
             UiAction::Native(action) => Some(BackendEffect::Native(action)),
+            UiAction::KeyCaptured { .. } => None,
             UiAction::Custom(message) => {
                 self.set_info_toast(message);
                 None

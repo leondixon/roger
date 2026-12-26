@@ -4,7 +4,7 @@
 use crate::interact::EditorSpec;
 use roger_core::{
     Color, CornerRadii, EditorLine, EditorRegion, NodeId, PaintCommand, PaintList, Point, Rect,
-    Size, TextMeasurer, TextStyle,
+    Secrecy, Size, TextMeasurer, TextStyle,
 };
 use std::cell::RefCell;
 use unicode_segmentation::UnicodeSegmentation;
@@ -156,6 +156,42 @@ pub fn x_in_line(
     measurer.caret_offsets(run, style)[chars]
 }
 
+/// One dot for each character a reader would count.
+pub fn dots(text: &str) -> String {
+    "\u{2022}".repeat(text.graphemes(true).count())
+}
+
+/// The x of every character boundary in `run`, as drawn.
+pub fn drawn_offsets(
+    run: &str,
+    style: &TextStyle,
+    masked: bool,
+    measurer: &dyn TextMeasurer,
+) -> Vec<f32> {
+    if !masked {
+        return measurer.caret_offsets(run, style);
+    }
+    let shown = measurer.caret_offsets(&dots(run), style);
+    let mut offsets = vec![0.0];
+    for (i, grapheme) in run.graphemes(true).enumerate() {
+        offsets.extend(grapheme.chars().skip(1).map(|_| shown[i]));
+        offsets.push(shown[i + 1]);
+    }
+    offsets
+}
+
+/// The same field with every character replaced by a dot.
+fn masked_spec(spec: &EditorSpec) -> EditorSpec {
+    let at = |offset: usize| dots(&spec.text[..offset]).len();
+    EditorSpec {
+        text: dots(&spec.text),
+        spans: Vec::new(),
+        selection: (at(spec.selection.0), at(spec.selection.1)),
+        marked: spec.marked.map(|(from, to)| (at(from), at(to))),
+        ..spec.clone()
+    }
+}
+
 pub fn emit(
     spec: &EditorSpec,
     id: &str,
@@ -164,6 +200,14 @@ pub fn emit(
     measurer: &dyn TextMeasurer,
     paint: &mut PaintList,
 ) -> EditorRegion {
+    let masked = spec.secrecy == Secrecy::Masked;
+    let dotted;
+    let spec = if masked {
+        dotted = masked_spec(spec);
+        &dotted
+    } else {
+        spec
+    };
     let text = spec.text.as_str();
     let style = TextStyle {
         wrap: false,
@@ -324,6 +368,19 @@ pub fn emit(
         paint.commands.len() - 1
     });
 
+    let (lines, selection, display_text) = match spec.secrecy {
+        Secrecy::Private => (
+            vec![EditorLine {
+                start: 0,
+                end: 0,
+                wrapped: false,
+            }],
+            (0, 0),
+            String::new(),
+        ),
+        Secrecy::Open | Secrecy::Masked => (lines, spec.selection, spec.text.clone()),
+    };
+
     EditorRegion {
         id: id.to_string(),
         node,
@@ -333,13 +390,14 @@ pub fn emit(
         content,
         line_height: lh,
         lines,
-        selection: spec.selection,
-        display_text: spec.text.clone(),
+        selection,
+        display_text,
         style,
         multiline: spec.multiline,
         submit_key: spec.submit_key,
         on_submit: spec.on_submit.clone(),
         catch_all: spec.catch_all,
+        masked,
         caret,
         caret_command,
     }

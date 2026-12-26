@@ -1010,6 +1010,9 @@ fn walk_and_emit<'a>(
     let scroll = interact.and_then(|i| i.scroll.as_ref());
     if element.focusable && !element.disabled {
         if let Some(id) = &element.test_id {
+            if interact.is_some_and(|i| i.key_capture) {
+                ctx.interaction.key_captures.push(id.clone());
+            }
             ctx.interaction.stops.push(FocusStop {
                 id: id.clone(),
                 node: node_id,

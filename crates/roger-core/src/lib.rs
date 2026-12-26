@@ -16,7 +16,7 @@ pub use interaction::{
     Anchor, AnchorTo, DragEvent, DragPhase, Ease, EditorLine, EditorRegion, EscapeStop, FocusGroup,
     FocusStop, FrameInteraction, GestureRegion, Gestures, ImeEvent, LayerKind, LayerRegion,
     MotionTarget, NodeSpan, PointerButton, RowWindow, ScrollAxis, ScrollRegion, SubmitKey,
-    EditorSpan, UiCommand,
+    EditorSpan, Secrecy, UiCommand,
 };
 pub use native::{
     AppUpdateState, AppUpdateStatus, NativeAction, NativeEvent, PerfProcessUsage, PerfSample,
@@ -1161,6 +1161,12 @@ pub enum UiAction {
         delta_y: i32,
     },
     JumpChatToBottom,
+    /// A key pressed while an element that captures keys had focus.
+    KeyCaptured {
+        id: String,
+        key: KeyCode,
+        modifiers: Modifiers,
+    },
     InputChanged {
         id: String,
         text: String,

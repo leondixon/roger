@@ -1071,6 +1071,16 @@ impl Interaction {
         if key == KeyCode::Escape && self.cancel_drag() {
             return true;
         }
+        if key != KeyCode::Tab {
+            if let Some(id) = self.capturing(frame) {
+                self.queued.push(UiAction::KeyCaptured {
+                    id,
+                    key,
+                    modifiers: m,
+                });
+                return true;
+            }
+        }
         if self.completion_key(key, m, frame) {
             return true;
         }
@@ -1094,6 +1104,12 @@ impl Interaction {
         }
         let trapped = focus::trap(&frame.interaction).is_some() && !self.text_focused;
         self.stop_key(key, m, frame) || (trapped && !m.cmd && !matches!(key, KeyCode::Char(_)))
+    }
+
+    fn capturing(&self, frame: &FrameOutput) -> Option<String> {
+        let focused = self.focus.focused_test_id.as_deref()?;
+        let captures = &frame.interaction.key_captures;
+        captures.iter().find(|id| *id == focused).cloned()
     }
 
     fn tab(&mut self, forward: bool, frame: &FrameOutput) {
@@ -1277,6 +1293,7 @@ impl Interaction {
             EditCommand::Newline => state.insert("\n"),
             EditCommand::Submit => self.queued.extend(region.on_submit.clone()),
             EditCommand::SelectAll => state.select_all(),
+            EditCommand::Copy | EditCommand::Cut if region.masked => {}
             EditCommand::Copy | EditCommand::Cut => {
                 if !state.selection().is_empty() {
                     host.clipboard.write_text(state.selected_text());
