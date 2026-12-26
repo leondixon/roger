@@ -8,6 +8,7 @@ license.workspace = true
 roger-core.workspace = true
 roger-tokens.workspace = true
 roger-text.workspace = true
+roger-kit.workspace = true
 roger-gpu.workspace = true
 roger-state.workspace = true
 serde.workspace = true

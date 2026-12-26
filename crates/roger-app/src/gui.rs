@@ -1,10 +1,12 @@
 use crate::hot_loader::HotViewEngine;
+use crate::input::Input;
 use anyhow::Result;
 use roger_core::{
-    compute_orbit_scene, CanvasMode, Color, CursorKind, FocusState, FrameOutput, KeyCode,
-    PaintCommand, Point, Rect, Size, ThemeMode, UiAction, ViewMode,
+    compute_orbit_scene, CanvasMode, Color, CursorKind, FrameOutput, InputEvent, KeyCode, Modifiers,
+    PaintCommand, Point, PointerButton, Rect, Size, ThemeMode, UiAction, UiCommand, ViewMode,
 };
 use roger_gpu::{wgpu, GpuDevice, UiRenderer};
+use roger_kit::interaction::cursor_at;
 use roger_protocol::{
     AppSettings, GitDiffResponse, LinearAssignedIssue, OrchDecision, OrchDecisionChatMessage,
     OrchEvent, OrchStandaloneChat, OrchTask, OrchTaskStatus, ServerEvent, SlackThread,
@@ -12,9 +14,9 @@ use roger_protocol::{
 };
 use roger_shell::{
     configure_macos_window, hide_macos_application, layout_macos_traffic_lights,
-    macos_double_click_interval, map_cursor, map_winit_key, minimize_macos_window,
+    macos_double_click_interval, map_cursor, minimize_macos_window,
     perform_macos_titlebar_double_click, sync_macos_window_appearance, toggle_macos_fullscreen,
-    window_attributes, ClipboardBridge, WindowConfig, WindowRole,
+    window_attributes, A11yEvent, A11yWindowEvent, AccessKitBridge, WindowConfig, WindowRole,
 };
 use roger_state::{AppState, BackendClient, BackendEffect, ConnectionStatus, WakeCallback};
 use roger_text::FontEngine;
@@ -23,14 +25,20 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 use winit::application::ApplicationHandler;
-use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
+use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
-use winit::keyboard::ModifiersState;
 use winit::window::{Window, WindowId};
 
 #[derive(Debug)]
 pub enum AppUserEvent {
     Wake,
+    Accessibility(A11yEvent),
+}
+
+impl From<A11yEvent> for AppUserEvent {
+    fn from(event: A11yEvent) -> Self {
+        Self::Accessibility(event)
+    }
 }
 
 enum BackendAsyncResult {
@@ -89,6 +97,7 @@ struct WindowRenderState {
     surface_config: wgpu::SurfaceConfiguration,
     gpu: GpuDevice,
     renderer: UiRenderer,
+    accessibility: AccessKitBridge,
 }
 
 struct RogerAppHandler {
@@ -96,18 +105,15 @@ struct RogerAppHandler {
     tokens: TokenStore,
     fonts: FontEngine,
     views: HotViewEngine,
-    focus: FocusState,
+    input: Input,
     last_frame: FrameOutput,
     last_viewport: Size,
     last_cursor: CursorKind,
     layout_dirty: bool,
     redraw_needed: bool,
-    pointer_pos: Point,
-    modifiers: ModifiersState,
     titlebar_drag_origin: Option<Point>,
     last_titlebar_click: Option<(Instant, Point)>,
     last_dark_mode: bool,
-    clipboard: ClipboardBridge,
     started_at: Instant,
     orbit_time_sec: f32,
     last_anim_tick: Instant,
@@ -126,12 +132,14 @@ struct RogerAppHandler {
     backend_result_tx: mpsc::UnboundedSender<BackendAsyncResult>,
     backend_result_rx: mpsc::UnboundedReceiver<BackendAsyncResult>,
     wake: WakeCallback,
+    proxy: EventLoopProxy<AppUserEvent>,
 }
 
 impl RogerAppHandler {
     fn new(opts: GuiLaunchOptions, proxy: EventLoopProxy<AppUserEvent>) -> Self {
+        let wake_proxy = proxy.clone();
         let wake: WakeCallback = Arc::new(move || {
-            let _ = proxy.send_event(AppUserEvent::Wake);
+            let _ = wake_proxy.send_event(AppUserEvent::Wake);
         });
         let (backend_result_tx, backend_result_rx) = mpsc::unbounded_channel();
 
@@ -197,18 +205,15 @@ impl RogerAppHandler {
             tokens: opts.tokens,
             fonts: FontEngine::new(),
             views: opts.views,
-            focus: FocusState::default(),
+            input: Input::new(),
             last_frame: FrameOutput::default(),
             last_viewport: Size::new(0.0, 0.0),
             last_cursor: CursorKind::Default,
             layout_dirty: true,
             redraw_needed: true,
-            pointer_pos: Point::new(-1.0, -1.0),
-            modifiers: ModifiersState::empty(),
             titlebar_drag_origin: None,
             last_titlebar_click: None,
             last_dark_mode,
-            clipboard: ClipboardBridge::lazy(),
             started_at: Instant::now(),
             orbit_time_sec: 0.0,
             last_anim_tick: Instant::now(),
@@ -227,6 +232,7 @@ impl RogerAppHandler {
             backend_result_tx,
             backend_result_rx,
             wake,
+            proxy,
         }
     }
 
@@ -1032,6 +1038,8 @@ impl RogerAppHandler {
         }
 
         let hovering_bot = self
+            .input
+            .ui
             .focus
             .hovered_test_id
             .as_deref()
@@ -1059,6 +1067,98 @@ impl RogerAppHandler {
             }
         }
         false
+    }
+
+    /// Lays out the current state; false when the views failed.
+    fn layout_now(&mut self, time_sec: f32) -> bool {
+        // why: focus moving during layout can change the state, which then needs one more pass.
+        for _ in 0..3 {
+            let tokens = self.tokens.resolve(self.state.theme, self.state.accent);
+            self.input.ui.advance(self.input.now());
+            let (views, state, fonts, viewport) =
+                (&self.views, &self.state, &self.fonts, self.last_viewport);
+            let settled = self.input.ui.settle(&tokens, |ui| {
+                views.render_hot(state, &tokens, viewport, state.view_mode, time_sec, ui, fonts)
+            });
+            match settled {
+                Ok(frame) => self.last_frame = frame,
+                Err(err) => {
+                    tracing::error!("view render error: {err}");
+                    return false;
+                }
+            }
+            self.layout_dirty = false;
+            let quick_entry = self.state.view_mode == ViewMode::QuickEntry;
+            if quick_entry && self.input.ui.focus.focused_test_id.is_none() {
+                let id = "launcher-input".to_string();
+                self.input
+                    .ui
+                    .command(UiCommand::Focus { id }, &self.last_frame);
+                self.layout_dirty = true;
+            }
+            for action in self.input.ui.take_actions() {
+                self.dispatch_action(action);
+            }
+            if !self.layout_dirty {
+                break;
+            }
+        }
+        if self.is_animating() {
+            let _ = self.advance_orbit_in_place(time_sec);
+        }
+        self.sync_cursor();
+        if let Some(ws) = &mut self.window_state {
+            self.input.sync_ime(&ws.window, &self.last_frame);
+            ws.accessibility
+                .update(&self.last_frame, ws.window.scale_factor(), &self.fonts);
+        }
+        true
+    }
+
+    fn sync_cursor(&mut self) {
+        let cursor = cursor_at(&self.last_frame, self.input.pointer());
+        if cursor != self.last_cursor {
+            self.last_cursor = cursor;
+            if let Some(ws) = &self.window_state {
+                ws.window.set_cursor(map_cursor(cursor));
+            }
+        }
+    }
+
+    /// Gives an event to the toolkit; false when the application may use it instead.
+    fn send_input(&mut self, event: InputEvent) -> bool {
+        let moving = matches!(event, InputEvent::PointerMove(_) | InputEvent::Scroll { .. });
+        if self.layout_dirty && !moving && self.last_viewport.width > 0.0 {
+            // why: a click or key must act on what the previous one led to, even when both
+            // arrive before the next repaint.
+            self.layout_now(self.view_time());
+        }
+        let was_hovered = self.input.ui.focus.hovered_test_id.clone();
+        let response = self.input.handle(&event, &self.last_frame, &self.fonts);
+        for action in response.actions {
+            self.dispatch_action(action);
+        }
+        let plain = |id: Option<&str>| {
+            matches!(
+                id,
+                None | Some("orbit-ambient") | Some("orchestrator-stage") | Some("roger-window")
+            )
+        };
+        let hovered = self.input.ui.focus.hovered_test_id.as_deref();
+        let hover_shows =
+            response.hover_changed && !(plain(was_hovered.as_deref()) && plain(hovered));
+        if response.handled || hover_shows {
+            self.mark_dirty();
+        }
+        response.handled
+    }
+
+    fn view_time(&self) -> f32 {
+        if self.is_animating() {
+            self.orbit_time_sec
+        } else {
+            self.started_at.elapsed().as_secs_f32()
+        }
     }
 
     fn render_now(&mut self) {
@@ -1091,6 +1191,8 @@ impl RogerAppHandler {
         self.last_anim_tick = now;
         if animating {
             let hovering_bot = self
+                .input
+                .ui
                 .focus
                 .hovered_test_id
                 .as_deref()
@@ -1098,11 +1200,7 @@ impl RogerAppHandler {
             let flow = if hovering_bot { 0.15 } else { 1.0 };
             self.orbit_time_sec += dt * flow;
         }
-        let time_sec = if animating {
-            self.orbit_time_sec
-        } else {
-            self.started_at.elapsed().as_secs_f32()
-        };
+        let time_sec = self.view_time();
 
         if animating
             && !self.layout_dirty
@@ -1113,39 +1211,12 @@ impl RogerAppHandler {
         }
 
         if self.layout_dirty || self.last_frame.paint_list.commands.is_empty() {
-            match self.views.render_hot(
-                &self.state,
-                &tokens,
-                viewport,
-                self.state.view_mode,
-                time_sec,
-                &self.focus,
-                &self.fonts,
-            ) {
-                Ok(frame) => {
-                    self.last_frame = frame;
-                    self.layout_dirty = false;
-                    if animating {
-                        let _ = self.advance_orbit_in_place(time_sec);
-                    }
-                    if animating && self.pointer_pos.x >= 0.0 && self.pointer_pos.y >= 0.0 {
-                        let hit = self.last_frame.hit_test(self.pointer_pos);
-                        let next_hover = hit.and_then(|h| h.test_id.clone());
-                        let cursor = hit.map(|h| h.cursor).unwrap_or_default();
-                        if cursor != self.last_cursor {
-                            self.last_cursor = cursor;
-                            if let Some(ws) = &self.window_state {
-                                ws.window.set_cursor(map_cursor(cursor));
-                            }
-                        }
-                        self.focus.hovered_test_id = next_hover;
-                    }
-                }
-                Err(err) => {
-                    tracing::error!("view render error: {err}");
-                    return;
-                }
+            if !self.layout_now(time_sec) {
+                return;
             }
+        } else {
+            self.input.ui.advance(self.input.now());
+            self.input.ui.blink(&mut self.last_frame, &tokens);
         }
 
         let Some(ws) = &mut self.window_state else {
@@ -1194,6 +1265,20 @@ impl ApplicationHandler<AppUserEvent> for RogerAppHandler {
                     }
                 }
             }
+            AppUserEvent::Accessibility(event) => {
+                if let A11yWindowEvent::ActionRequested(request) = event.window_event {
+                    let command = self
+                        .window_state
+                        .as_ref()
+                        .and_then(|ws| ws.accessibility.command(request));
+                    if let Some(command) = command {
+                        for action in self.input.assist(command, &self.last_frame) {
+                            self.dispatch_action(action);
+                        }
+                    }
+                }
+                self.mark_dirty();
+            }
         }
     }
 
@@ -1207,7 +1292,8 @@ impl ApplicationHandler<AppUserEvent> for RogerAppHandler {
             WindowRole::Main => WindowConfig::main_default(dark_mode),
             WindowRole::QuickEntry => WindowConfig::quick_entry_default(dark_mode),
         };
-        let attrs = window_attributes(&config);
+        // why: the accessibility adapter must be attached before the window is shown.
+        let attrs = window_attributes(&config).with_visible(false);
         let window = match event_loop.create_window(attrs) {
             Ok(w) => Arc::new(w),
             Err(err) => {
@@ -1217,6 +1303,9 @@ impl ApplicationHandler<AppUserEvent> for RogerAppHandler {
             }
         };
         let _ = configure_macos_window(&window, &config);
+        let accessibility = AccessKitBridge::new(event_loop, &window, self.proxy.clone());
+        window.set_visible(true);
+        self.input.refresh_preferences();
         let instance = GpuDevice::create_instance();
         let surface = match instance.create_surface(Arc::clone(&window)) {
             Ok(s) => s,
@@ -1293,6 +1382,7 @@ impl ApplicationHandler<AppUserEvent> for RogerAppHandler {
             surface_config,
             gpu,
             renderer,
+            accessibility,
         });
         self.refresh_frame_interval();
         self.next_anim_frame = Instant::now() + self.frame_interval;
@@ -1304,9 +1394,19 @@ impl ApplicationHandler<AppUserEvent> for RogerAppHandler {
         _window_id: WindowId,
         event: WindowEvent,
     ) {
+        let mut scale = 1.0;
+        if let Some(ws) = &mut self.window_state {
+            scale = ws.window.scale_factor();
+            ws.accessibility.process_event(&ws.window, &event);
+        }
+        let input = self.input.translate(&event, scale);
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::Focused(_) => {
+                self.input.refresh_preferences();
+                if let Some(input) = input {
+                    self.send_input(input);
+                }
                 if let Some(ws) = &self.window_state {
                     layout_macos_traffic_lights(&ws.window);
                 }
@@ -1329,121 +1429,72 @@ impl ApplicationHandler<AppUserEvent> for RogerAppHandler {
                 self.refresh_frame_interval();
                 self.mark_dirty();
             }
-            WindowEvent::ModifiersChanged(m) => {
-                self.modifiers = m.state();
-            }
-            WindowEvent::CursorMoved { position, .. } => {
-                let scale = self
-                    .window_state
-                    .as_ref()
-                    .map(|ws| ws.window.scale_factor() as f32)
-                    .unwrap_or(1.0);
-                self.pointer_pos = Point::new(position.x as f32 / scale, position.y as f32 / scale);
+            WindowEvent::CursorMoved { .. } => {
+                let at = self.input.pointer();
                 if let Some(origin) = self.titlebar_drag_origin {
-                    let moved = (self.pointer_pos.x - origin.x).hypot(self.pointer_pos.y - origin.y);
-                    if moved >= 2.0 {
+                    if (at.x - origin.x).hypot(at.y - origin.y) >= 2.0 {
                         self.titlebar_drag_origin = None;
                         self.last_titlebar_click = None;
+                        self.input.ui.cancel_pointer();
                         if let Some(ws) = &self.window_state {
                             let _ = ws.window.drag_window();
                         }
                         return;
                     }
                 }
-                let hit = self.last_frame.hit_test(self.pointer_pos);
-                let next_hover = hit.and_then(|h| h.test_id.clone());
-                let cursor = hit.map(|h| h.cursor).unwrap_or_default();
-                if cursor != self.last_cursor {
-                    self.last_cursor = cursor;
-                    if let Some(ws) = &self.window_state {
-                        ws.window.set_cursor(map_cursor(cursor));
-                    }
-                }
-                if next_hover != self.focus.hovered_test_id {
-                    let prev_non_visual = matches!(
-                        self.focus.hovered_test_id.as_deref(),
-                        None | Some("orbit-ambient") | Some("orchestrator-stage") | Some("roger-window")
-                    );
-                    let next_non_visual = matches!(
-                        next_hover.as_deref(),
-                        None | Some("orbit-ambient") | Some("orchestrator-stage") | Some("roger-window")
-                    );
-                    self.focus.hovered_test_id = next_hover;
-                    if !(prev_non_visual && next_non_visual) {
-                        self.mark_dirty();
-                    }
-                }
+                self.send_input(InputEvent::PointerMove(at));
+                self.sync_cursor();
             }
-            WindowEvent::MouseWheel { delta, .. } => {
-                if self.state.decision_discuss_open {
-                    let dy = match delta {
-                        MouseScrollDelta::LineDelta(_, y) => (-y * 28.0).round() as i32,
-                        MouseScrollDelta::PixelDelta(pos) => (-pos.y).round() as i32,
-                    };
-                    if dy != 0 {
-                        self.dispatch_action(UiAction::ScrollChat { delta_y: dy });
-                        self.mark_dirty();
-                    }
-                }
-            }
-            WindowEvent::MouseInput {
-                state: ElementState::Released,
-                button: MouseButton::Left,
-                ..
-            } => {
+            WindowEvent::MouseInput { .. } => {
                 self.titlebar_drag_origin = None;
-            }
-            WindowEvent::MouseInput {
-                state: ElementState::Pressed,
-                button: MouseButton::Left,
-                ..
-            } => {
+                let Some(input) = input else {
+                    return;
+                };
+                let pressed = matches!(
+                    input,
+                    InputEvent::PointerDown {
+                        button: PointerButton::Primary,
+                        ..
+                    }
+                );
+                let handled = self.send_input(input);
+                if !pressed {
+                    return;
+                }
+                let at = self.input.pointer();
                 let in_titlebar_zone = self.state.view_mode == ViewMode::Main
-                    && self.pointer_pos.y >= 0.0
-                    && self.pointer_pos.y <= 44.0
-                    && self.pointer_pos.x >= 76.0
+                    && (0.0..=44.0).contains(&at.y)
+                    && at.x >= 76.0
                     && !self.state.settings_open
                     && !self.state.setup_open;
-                let hit = self.last_frame.hit_test(self.pointer_pos).cloned();
-                let has_action = hit.as_ref().is_some_and(|h| h.action.is_some());
-                if let Some(hit) = hit {
-                    if hit.focusable {
-                        self.focus.focused_test_id = hit.test_id.clone();
-                    }
-                    if let Some(action) = hit.action {
-                        self.titlebar_drag_origin = None;
-                        self.last_titlebar_click = None;
-                        self.dispatch_action(action);
-                        self.mark_dirty();
-                        return;
-                    }
-                }
-                if in_titlebar_zone && !has_action {
-                    let now = Instant::now();
-                    let threshold = macos_double_click_interval();
-                    if is_titlebar_double_click(
-                        self.last_titlebar_click,
-                        now,
-                        self.pointer_pos,
-                        threshold,
-                    ) {
-                        self.last_titlebar_click = None;
-                        self.titlebar_drag_origin = None;
-                        if let Some(ws) = &self.window_state {
-                            perform_macos_titlebar_double_click(&ws.window);
-                        }
-                    } else {
-                        self.last_titlebar_click = Some((now, self.pointer_pos));
-                        self.titlebar_drag_origin = Some(self.pointer_pos);
-                    }
-                } else {
-                    self.titlebar_drag_origin = None;
+                if handled || !in_titlebar_zone {
                     self.last_titlebar_click = None;
                     self.mark_dirty();
+                    return;
+                }
+                let now = Instant::now();
+                let threshold = macos_double_click_interval();
+                if is_titlebar_double_click(self.last_titlebar_click, now, at, threshold) {
+                    self.last_titlebar_click = None;
+                    self.input.ui.cancel_pointer();
+                    if let Some(ws) = &self.window_state {
+                        perform_macos_titlebar_double_click(&ws.window);
+                    }
+                } else {
+                    self.last_titlebar_click = Some((now, at));
+                    self.titlebar_drag_origin = Some(at);
                 }
             }
-            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
-                let (key, mods) = map_winit_key(&event.logical_key, self.modifiers);
+            WindowEvent::KeyboardInput { event: ref press, .. } if press.state.is_pressed() => {
+                let (key, mods) = match input {
+                    Some(InputEvent::KeyDown { key, modifiers }) => {
+                        if self.send_input(InputEvent::KeyDown { key, modifiers }) {
+                            return;
+                        }
+                        (Some(key), modifiers)
+                    }
+                    _ => (None, Modifiers::default()),
+                };
                 if mods.cmd {
                     match key {
                         Some(KeyCode::Char('q')) | Some(KeyCode::Char('Q')) => {
@@ -1468,7 +1519,7 @@ impl ApplicationHandler<AppUserEvent> for RogerAppHandler {
                         }
                         Some(KeyCode::Char('w')) | Some(KeyCode::Char('W')) => {
                             if self.has_dismissible_overlay() {
-                                self.focus.focused_test_id = None;
+                                self.input.ui.focus.focused_test_id = None;
                                 self.dispatch_action(UiAction::CloseOverlay);
                             } else {
                                 event_loop.exit();
@@ -1476,7 +1527,7 @@ impl ApplicationHandler<AppUserEvent> for RogerAppHandler {
                             }
                         }
                         Some(KeyCode::Char('v')) | Some(KeyCode::Char('V')) => {
-                            if let Ok(text) = self.clipboard.get_text() {
+                            if let Some(text) = self.input.clipboard_text() {
                                 if !text.is_empty() {
                                     self.dispatch_action(UiAction::TypeText(text));
                                 }
@@ -1509,24 +1560,20 @@ impl ApplicationHandler<AppUserEvent> for RogerAppHandler {
                         Some(KeyCode::Backspace) => {
                             self.dispatch_action(UiAction::BackspaceInput);
                         }
-                        Some(KeyCode::Left)
-                            if self.focus.focused_test_id.as_deref() != Some("launcher-input") =>
-                        {
+                        Some(KeyCode::Left) => {
                             self.dispatch_action(UiAction::PrevDeckCard);
                         }
-                        Some(KeyCode::Right)
-                            if self.focus.focused_test_id.as_deref() != Some("launcher-input") =>
-                        {
+                        Some(KeyCode::Right) => {
                             self.dispatch_action(UiAction::NextDeckCard);
                         }
                         Some(KeyCode::Escape) => {
-                            self.focus.focused_test_id = None;
+                            self.input.ui.focus.focused_test_id = None;
                             self.dispatch_action(UiAction::CloseOverlay);
                         }
                         _ => {
-                            if let Some(txt) = &event.text {
-                                if !txt.is_empty() && !txt.chars().all(|c| c.is_control()) {
-                                    self.dispatch_action(UiAction::TypeText(txt.to_string()));
+                            if let Some(InputEvent::TextInput(text)) = self.input.typed(&event) {
+                                if !self.send_input(InputEvent::TextInput(text.clone())) {
+                                    self.dispatch_action(UiAction::TypeText(text));
                                 }
                             }
                         }
@@ -1539,43 +1586,66 @@ impl ApplicationHandler<AppUserEvent> for RogerAppHandler {
                 self.check_hot_reload();
                 self.render_now();
             }
-            _ => {}
+            _ => {
+                if let Some(input) = input {
+                    self.send_input(input);
+                }
+            }
         }
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         let dirty = self.drain_live_events() || self.check_hot_reload();
-        if self.is_animating() {
-            let now = Instant::now();
-            if now >= self.next_anim_frame {
-                self.redraw_needed = true;
-                let next = self.next_anim_frame + self.frame_interval;
-                self.next_anim_frame = if next <= now {
-                    now + self.frame_interval
-                } else {
-                    next
-                };
-            }
-            if dirty || self.redraw_needed {
-                if let Some(ws) = &self.window_state {
-                    ws.window.request_redraw();
-                }
-            }
-            event_loop.set_control_flow(ControlFlow::WaitUntil(self.next_anim_frame));
-        } else {
-            if dirty || self.redraw_needed {
-                if let Some(ws) = &self.window_state {
-                    ws.window.request_redraw();
-                }
-            }
-            if self.views.is_dylib_loaded() {
-                event_loop.set_control_flow(ControlFlow::WaitUntil(
-                    Instant::now() + Duration::from_millis(750),
-                ));
+        let files = self
+            .window_state
+            .as_ref()
+            .and_then(|ws| self.input.poll_files(&ws.window));
+        if let Some(files) = files {
+            self.send_input(files);
+        }
+        let now = Instant::now();
+        let gliding = self.input.ui.is_animating();
+        if (self.is_animating() || gliding) && now >= self.next_anim_frame {
+            self.redraw_needed = true;
+            self.layout_dirty |= gliding;
+            let next = self.next_anim_frame + self.frame_interval;
+            self.next_anim_frame = if next <= now {
+                now + self.frame_interval
             } else {
-                event_loop.set_control_flow(ControlFlow::Wait);
+                next
+            };
+        }
+        let tooltip = self.input.ui.next_tooltip(&self.last_frame);
+        let blink = self.input.ui.next_blink(&self.last_frame);
+        let due = |at: Option<f64>| at.is_some_and(|at| at <= self.input.now());
+        self.layout_dirty |= due(tooltip);
+        self.redraw_needed |= due(tooltip) || due(blink);
+        if dirty || self.redraw_needed {
+            if let Some(ws) = &self.window_state {
+                ws.window.request_redraw();
             }
         }
+
+        let animation = (self.is_animating() || gliding).then_some(self.next_anim_frame);
+        let hot_reload = self
+            .views
+            .is_dylib_loaded()
+            .then(|| now + Duration::from_millis(750));
+        let file_poll = self
+            .input
+            .files_over()
+            .then(|| now + Duration::from_millis(50));
+        let wake = [tooltip, blink]
+            .into_iter()
+            .flatten()
+            .map(|at| self.input.instant(at))
+            .chain(animation)
+            .chain(hot_reload)
+            .chain(file_poll)
+            // why: anything already due has asked for a redraw; waiting for a past time would spin.
+            .filter(|at| *at > now)
+            .min();
+        event_loop.set_control_flow(wake.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
     }
 }
 

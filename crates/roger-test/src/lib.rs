@@ -1,9 +1,10 @@
 use anyhow::{anyhow, bail, Context, Result};
 use roger_core::{
-    AccentName, Color, FocusState, FrameOutput, Point, ResolvedTokens, Size, TextMeasurer,
-    ThemeMode, UiAction, ViewMode,
+    AccentName, Color, FocusState, FrameOutput, ImeEvent, InputEvent, KeyCode, Modifiers, Point,
+    PointerButton, ResolvedTokens, Size, TextMeasurer, ThemeMode, UiAction, UiCommand, ViewMode,
 };
 use roger_gpu::{encode_png, OffscreenRenderer};
+use roger_kit::{Host, Interaction, MemoryClipboard};
 use roger_state::{AppState, BackendEffect};
 use roger_text::FontEngine;
 use roger_tokens::TokenStore;
@@ -19,7 +20,7 @@ pub trait ViewRenderer {
         viewport: Size,
         mode: ViewMode,
         time_sec: f32,
-        focus: &FocusState,
+        ui: &Interaction,
         measurer: &dyn TextMeasurer,
     ) -> Result<FrameOutput>;
 }
@@ -40,7 +41,7 @@ where
         Size,
         ViewMode,
         f32,
-        &FocusState,
+        &Interaction,
         &dyn TextMeasurer,
     ) -> Result<FrameOutput>,
 {
@@ -51,10 +52,10 @@ where
         viewport: Size,
         mode: ViewMode,
         time_sec: f32,
-        focus: &FocusState,
+        ui: &Interaction,
         measurer: &dyn TextMeasurer,
     ) -> Result<FrameOutput> {
-        (self.0)(state, tokens, viewport, mode, time_sec, focus, measurer)
+        (self.0)(state, tokens, viewport, mode, time_sec, ui, measurer)
     }
 }
 
@@ -68,14 +69,47 @@ pub enum TestStep {
         x: f32,
         y: f32,
     },
+    DoubleClick {
+        test_id: String,
+    },
+    RightClick {
+        test_id: String,
+    },
     Hover {
         test_id: String,
+    },
+    Drag {
+        from: String,
+        to: String,
+    },
+    DropFiles {
+        test_id: String,
+        paths: Vec<String>,
+    },
+    /// Wheel over an element; positive `dy` moves down.
+    Scroll {
+        test_id: String,
+        #[serde(default)]
+        dx: f32,
+        #[serde(default)]
+        dy: f32,
     },
     TypeText {
         text: String,
     },
+    /// `Enter`, `cmd+a`, `shift+alt+Left`.
     PressKey {
         key: String,
+    },
+    /// Text an input method is composing, with the caret at its end.
+    ImePreedit {
+        text: String,
+    },
+    ImeCommit {
+        text: String,
+    },
+    Wait {
+        seconds: f64,
     },
     SetTheme {
         theme: ThemeMode,
@@ -107,6 +141,15 @@ pub enum TestStep {
         #[serde(default)]
         checked: Option<bool>,
     },
+    AssertAbsent {
+        test_id: String,
+    },
+    /// Which element has keyboard focus and, for a text field, which text is selected.
+    AssertFocus {
+        test_id: String,
+        #[serde(default)]
+        selected_text: Option<String>,
+    },
     Shot {
         path: String,
     },
@@ -135,7 +178,9 @@ pub struct TestHarness<R: ViewRenderer> {
     tokens: TokenStore,
     fonts: FontEngine,
     gpu: OffscreenRenderer,
-    focus: FocusState,
+    ui: Interaction,
+    clipboard: MemoryClipboard,
+    ui_time: f64,
     viewport: Size,
     scale_factor: f32,
     time_sec: f32,
@@ -146,12 +191,17 @@ impl<R: ViewRenderer> TestHarness<R> {
     pub fn new(state: AppState, tokens: TokenStore, renderer: R) -> Result<Self> {
         let fonts = FontEngine::new();
         let gpu = OffscreenRenderer::new().context("failed to initialize offscreen GPU renderer")?;
+        let mut ui = Interaction::default();
+        // why: a step's screenshot should show where an animation ends, not a frame of it.
+        ui.motion.reduced = true;
         Ok(Self {
             state,
             tokens,
             fonts,
             gpu,
-            focus: FocusState::default(),
+            ui,
+            clipboard: MemoryClipboard::default(),
+            ui_time: 1.0,
             viewport: Size::new(1280.0, 820.0),
             scale_factor: 2.0,
             time_sec: 1.2,
@@ -172,11 +222,19 @@ impl<R: ViewRenderer> TestHarness<R> {
     }
 
     pub fn focus(&self) -> &FocusState {
-        &self.focus
+        &self.ui.focus
     }
 
-    pub fn focus_mut(&mut self) -> &mut FocusState {
-        &mut self.focus
+    pub fn ui(&self) -> &Interaction {
+        &self.ui
+    }
+
+    pub fn ui_mut(&mut self) -> &mut Interaction {
+        &mut self.ui
+    }
+
+    pub fn clipboard_mut(&mut self) -> &mut MemoryClipboard {
+        &mut self.clipboard
     }
 
     pub fn renderer(&self) -> &R {
@@ -224,15 +282,62 @@ impl<R: ViewRenderer> TestHarness<R> {
 
     pub fn render_frame(&mut self) -> Result<FrameOutput> {
         let tokens = self.resolve_tokens();
-        self.renderer.render_frame(
-            &self.state,
-            &tokens,
-            self.viewport,
-            self.state.view_mode,
-            self.time_sec,
-            &self.focus,
-            &self.fonts,
-        )
+        self.ui.advance(self.ui_time);
+        let Self {
+            ui,
+            renderer,
+            state,
+            viewport,
+            time_sec,
+            fonts,
+            ..
+        } = self;
+        let frame = ui.settle(&tokens, |ui| {
+            renderer.render_frame(
+                state,
+                &tokens,
+                *viewport,
+                state.view_mode,
+                *time_sec,
+                ui,
+                fonts,
+            )
+        })?;
+        let actions = self.ui.take_actions();
+        if actions.is_empty() {
+            return Ok(frame);
+        }
+        self.apply(actions)?;
+        self.render_frame()
+    }
+
+    fn apply(&mut self, actions: Vec<UiAction>) -> Result<()> {
+        for action in actions {
+            let effect = self.state.apply_action(action);
+            if matches!(effect, Some(BackendEffect::ReloadTokens)) {
+                self.tokens
+                    .force_reload()
+                    .context("failed to reload tokens after UI action")?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Sends one event through the same path as the window and returns the actions it caused,
+    /// or `None` when nothing wanted it.
+    pub fn send(&mut self, event: InputEvent) -> Result<Option<Vec<UiAction>>> {
+        let frame = self.render_frame()?;
+        let response = self.ui.handle(
+            &event,
+            &mut Host {
+                frame: &frame,
+                measurer: &self.fonts,
+                clipboard: &mut self.clipboard,
+                now: self.ui_time,
+            },
+        );
+        self.apply(response.actions.clone())?;
+        Ok(response.handled.then_some(response.actions))
     }
 
     pub fn dump_tree(&mut self) -> Result<String> {
@@ -243,15 +348,7 @@ impl<R: ViewRenderer> TestHarness<R> {
     pub fn shot_png_bytes(&mut self) -> Result<Vec<u8>> {
         let tokens = self.resolve_tokens();
         let clear_color = self.clear_color_for(&tokens);
-        let frame = self.renderer.render_frame(
-            &self.state,
-            &tokens,
-            self.viewport,
-            self.state.view_mode,
-            self.time_sec,
-            &self.focus,
-            &self.fonts,
-        )?;
+        let frame = self.render_frame()?;
         self.gpu.render_png_bytes(
             &frame.paint_list,
             &self.fonts,
@@ -264,15 +361,7 @@ impl<R: ViewRenderer> TestHarness<R> {
     pub fn shot_png(&mut self, path: impl AsRef<Path>) -> Result<(u32, u32)> {
         let tokens = self.resolve_tokens();
         let clear_color = self.clear_color_for(&tokens);
-        let frame = self.renderer.render_frame(
-            &self.state,
-            &tokens,
-            self.viewport,
-            self.state.view_mode,
-            self.time_sec,
-            &self.focus,
-            &self.fonts,
-        )?;
+        let frame = self.render_frame()?;
         let (width, height, rgba) = self.gpu.render_rgba(
             &frame.paint_list,
             &self.fonts,
@@ -294,126 +383,180 @@ impl<R: ViewRenderer> TestHarness<R> {
         Ok((width, height))
     }
 
-    fn apply_hit(
-        &mut self,
-        focusable: bool,
-        test_id: Option<String>,
-        action: Option<UiAction>,
-    ) -> Result<Option<UiAction>> {
-        if focusable {
-            self.focus.focused_test_id = test_id;
+    /// A point where `test_id` is on top, after scrolling it into view.
+    fn point_on(&mut self, test_id: &str) -> Result<Point> {
+        let mut frame = self.render_frame()?;
+        if frame.ui_tree.find_by_test_id(test_id).is_none() {
+            bail!("no node found for test_id '{test_id}'");
         }
-        if let Some(ref act) = action {
-            let effect = self.state.apply_action(act.clone());
-            if matches!(effect, Some(BackendEffect::ReloadTokens)) {
-                self.tokens
-                    .force_reload()
-                    .context("failed to reload tokens after UI action")?;
-            }
-        }
-        Ok(action)
-    }
-
-    pub fn click_test_id(&mut self, test_id: &str) -> Result<Option<UiAction>> {
-        let frame = self.render_frame()?;
+        self.ui.command(
+            UiCommand::ScrollIntoView {
+                id: test_id.to_string(),
+            },
+            &frame,
+        );
+        frame = self.render_frame()?;
         let region = frame
             .hit_regions
             .iter()
             .rev()
             .find(|r| r.test_id.as_deref() == Some(test_id))
             .ok_or_else(|| anyhow!("no hit region found for test_id '{test_id}'"))?;
-        let focusable = region.focusable;
-        let region_test_id = region.test_id.clone();
-        let action = region.action.clone();
-        self.focus.hovered_test_id = region_test_id.clone();
-        self.apply_hit(focusable, region_test_id, action)
+        let b = region.bounds;
+        // why: the middle of an element may be covered by a child with its own click target.
+        let spots = [(0.5, 0.5), (0.1, 0.5), (0.9, 0.5), (0.5, 0.1), (0.5, 0.9), (0.02, 0.02)];
+        spots
+            .iter()
+            .map(|(x, y)| Point::new(b.x + b.width * x, b.y + b.height * y))
+            .find(|p| {
+                frame
+                    .hit_test(*p)
+                    .is_some_and(|h| h.test_id.as_deref() == Some(test_id))
+            })
+            .ok_or_else(|| {
+                let over = frame.hit_test(b.center()).and_then(|h| h.test_id.clone());
+                anyhow!("'{test_id}' is covered by {over:?}")
+            })
+    }
+
+    fn click_at(&mut self, point: Point) -> Result<Vec<UiAction>> {
+        self.send(InputEvent::PointerMove(point))?;
+        let down = self.send(InputEvent::PointerDown {
+            point,
+            button: PointerButton::Primary,
+            modifiers: Modifiers::default(),
+        })?;
+        let up = self.send(InputEvent::PointerUp {
+            point,
+            button: PointerButton::Primary,
+        })?;
+        Ok([down, up].into_iter().flatten().flatten().collect())
+    }
+
+    pub fn click_test_id(&mut self, test_id: &str) -> Result<Option<UiAction>> {
+        let point = self.point_on(test_id)?;
+        self.click_point(point)
     }
 
     pub fn click_point(&mut self, point: Point) -> Result<Option<UiAction>> {
-        let frame = self.render_frame()?;
-        let Some(region) = frame.hit_test(point) else {
-            return Ok(None);
-        };
-        let focusable = region.focusable;
-        let region_test_id = region.test_id.clone();
-        let action = region.action.clone();
-        self.apply_hit(focusable, region_test_id, action)
+        self.ui_time += 1.0;
+        Ok(self.click_at(point)?.pop())
     }
 
-    pub fn hover_test_id(&mut self, test_id: &str) -> Result<()> {
-        let frame = self.render_frame()?;
-        let exists = frame
-            .hit_regions
-            .iter()
-            .any(|r| r.test_id.as_deref() == Some(test_id))
-            || frame.ui_tree.find_by_test_id(test_id).is_some();
-        if !exists {
-            bail!("no node or hit region found for test_id '{test_id}'");
-        }
-        self.focus.hovered_test_id = Some(test_id.to_string());
+    pub fn double_click_test_id(&mut self, test_id: &str) -> Result<()> {
+        let point = self.point_on(test_id)?;
+        self.ui_time += 1.0;
+        self.click_at(point)?;
+        self.click_at(point)?;
         Ok(())
     }
 
-    pub fn type_text(&mut self, text: &str) {
-        self.state
-            .apply_action(UiAction::TypeText(text.to_string()));
+    pub fn right_click_test_id(&mut self, test_id: &str) -> Result<()> {
+        let point = self.point_on(test_id)?;
+        self.send(InputEvent::PointerMove(point))?;
+        self.send(InputEvent::PointerDown {
+            point,
+            button: PointerButton::Secondary,
+            modifiers: Modifiers::default(),
+        })?;
+        Ok(())
     }
 
-    pub fn press_key(&mut self, key: &str) -> Result<()> {
-        match key.trim().to_ascii_lowercase().as_str() {
-            "enter" | "return" => {
-                self.state.apply_action(UiAction::SubmitActiveInput);
-                Ok(())
-            }
-            "backspace" => {
-                self.state.apply_action(UiAction::BackspaceInput);
-                Ok(())
-            }
-            "left" | "arrowleft" => {
-                self.state.apply_action(UiAction::PrevDeckCard);
-                Ok(())
-            }
-            "right" | "arrowright" => {
-                self.state.apply_action(UiAction::NextDeckCard);
-                Ok(())
-            }
-            "escape" | "esc" => {
-                self.state.apply_action(UiAction::CloseOverlay);
-                if let Some(popped) = self.focus.pop_escape() {
-                    if self.focus.focused_test_id.as_deref() == Some(popped.as_str()) {
-                        self.focus.focused_test_id = None;
-                    }
-                } else {
-                    self.focus.focused_test_id = None;
-                }
-                Ok(())
-            }
-            "tab" => {
-                let frame = self.render_frame()?;
-                let mut focusable_ids: Vec<String> = Vec::new();
-                for region in &frame.hit_regions {
-                    if !region.focusable {
-                        continue;
-                    }
-                    if let Some(id) = &region.test_id {
-                        if !focusable_ids.iter().any(|existing| existing == id) {
-                            focusable_ids.push(id.clone());
-                        }
-                    }
-                }
-                if !focusable_ids.is_empty() {
-                    let next_idx = self
-                        .focus
-                        .focused_test_id
-                        .as_deref()
-                        .and_then(|cur| focusable_ids.iter().position(|id| id == cur))
-                        .map_or(0, |idx| (idx + 1) % focusable_ids.len());
-                    self.focus.focused_test_id = Some(focusable_ids[next_idx].clone());
-                }
-                Ok(())
-            }
-            other => bail!("unsupported key '{other}'"),
+    pub fn drag(&mut self, from: &str, to: &str) -> Result<()> {
+        let start = self.point_on(from)?;
+        self.ui_time += 1.0;
+        self.send(InputEvent::PointerMove(start))?;
+        self.send(InputEvent::PointerDown {
+            point: start,
+            button: PointerButton::Primary,
+            modifiers: Modifiers::default(),
+        })?;
+        let end = self
+            .render_frame()?
+            .ui_tree
+            .find_by_test_id(to)
+            .ok_or_else(|| anyhow!("no node found for test_id '{to}'"))?
+            .bounds
+            .center();
+        for t in [0.5, 1.0] {
+            self.send(InputEvent::PointerMove(Point::new(
+                start.x + (end.x - start.x) * t,
+                start.y + (end.y - start.y) * t,
+            )))?;
         }
+        self.send(InputEvent::PointerUp {
+            point: end,
+            button: PointerButton::Primary,
+        })?;
+        Ok(())
+    }
+
+    pub fn scroll(&mut self, test_id: &str, delta_x: f32, delta_y: f32) -> Result<()> {
+        let frame = self.render_frame()?;
+        let node = frame
+            .ui_tree
+            .find_by_test_id(test_id)
+            .ok_or_else(|| anyhow!("no node found for test_id '{test_id}'"))?;
+        self.ui_time += 1.0;
+        self.send(InputEvent::PointerMove(node.bounds.center()))?;
+        self.send(InputEvent::Scroll {
+            delta_x,
+            delta_y,
+            precise: true,
+        })?
+        .ok_or_else(|| anyhow!("nothing scrolls at '{test_id}'"))?;
+        Ok(())
+    }
+
+    pub fn hover_test_id(&mut self, test_id: &str) -> Result<()> {
+        let point = self.point_on(test_id)?;
+        self.send(InputEvent::PointerMove(point))?;
+        Ok(())
+    }
+
+    pub fn type_text(&mut self, text: &str) -> Result<()> {
+        if self.send(InputEvent::TextInput(text.to_string()))?.is_none() {
+            self.state
+                .apply_action(UiAction::TypeText(text.to_string()));
+        }
+        Ok(())
+    }
+
+    pub fn press_key(&mut self, chord: &str) -> Result<()> {
+        let (key, modifiers) = parse_chord(chord)?;
+        if self.send(InputEvent::KeyDown { key, modifiers })?.is_some()
+            || modifiers != Modifiers::default()
+        {
+            return Ok(());
+        }
+        // What the window does with keys the toolkit leaves alone.
+        let action = match key {
+            KeyCode::Enter => UiAction::SubmitActiveInput,
+            KeyCode::Backspace => UiAction::BackspaceInput,
+            KeyCode::Left => UiAction::PrevDeckCard,
+            KeyCode::Right => UiAction::NextDeckCard,
+            KeyCode::Escape => {
+                self.ui.focus.focused_test_id = None;
+                UiAction::CloseOverlay
+            }
+            _ => return Ok(()),
+        };
+        self.apply(vec![action])
+    }
+
+    fn assert_focus(&mut self, test_id: &str, selected_text: Option<&str>) -> Result<()> {
+        self.render_frame()?;
+        let focused = self.ui.focus.focused_test_id.as_deref();
+        if focused != Some(test_id) {
+            bail!("assert_focus failed: expected '{test_id}', got {focused:?}");
+        }
+        if let Some(expected) = selected_text {
+            let actual = self.ui.editors.get(test_id).map(|e| e.selected_text());
+            if actual != Some(expected) {
+                bail!("assert_focus failed for '{test_id}': selected {actual:?}, not {expected:?}");
+            }
+        }
+        Ok(())
     }
 
     fn assert_node(
@@ -489,8 +632,47 @@ impl<R: ViewRenderer> TestHarness<R> {
                     self.hover_test_id(test_id)
                         .with_context(|| format!("step {index} (hover '{test_id}') failed"))?;
                 }
+                TestStep::DoubleClick { test_id } => {
+                    self.double_click_test_id(test_id)
+                        .with_context(|| format!("step {index} (double_click '{test_id}') failed"))?;
+                }
+                TestStep::RightClick { test_id } => {
+                    self.right_click_test_id(test_id)
+                        .with_context(|| format!("step {index} (right_click '{test_id}') failed"))?;
+                }
+                TestStep::Drag { from, to } => {
+                    self.drag(from, to)
+                        .with_context(|| format!("step {index} (drag '{from}' '{to}') failed"))?;
+                }
+                TestStep::DropFiles { test_id, paths } => {
+                    let point = self
+                        .point_on(test_id)
+                        .with_context(|| format!("step {index} (drop_files '{test_id}') failed"))?;
+                    self.send(InputEvent::FilesHover { point })?;
+                    self.send(InputEvent::FilesDrop {
+                        point,
+                        paths: paths.clone(),
+                    })?;
+                }
+                TestStep::Scroll { test_id, dx, dy } => {
+                    self.scroll(test_id, *dx, *dy)
+                        .with_context(|| format!("step {index} (scroll '{test_id}') failed"))?;
+                }
+                TestStep::ImePreedit { text } => {
+                    self.send(InputEvent::Ime(ImeEvent::Preedit {
+                        text: text.clone(),
+                        cursor: Some((text.len(), text.len())),
+                    }))?;
+                }
+                TestStep::ImeCommit { text } => {
+                    self.send(InputEvent::Ime(ImeEvent::Commit(text.clone())))?;
+                }
+                TestStep::Wait { seconds } => {
+                    self.ui_time += *seconds;
+                }
                 TestStep::TypeText { text } => {
-                    self.type_text(text);
+                    self.type_text(text)
+                        .with_context(|| format!("step {index} (type_text) failed"))?;
                 }
                 TestStep::PressKey { key } => {
                     self.press_key(key)
@@ -551,6 +733,20 @@ impl<R: ViewRenderer> TestHarness<R> {
                     .with_context(|| format!("step {index} (assert_node '{test_id}') failed"))?;
                     assertions_passed += 1;
                 }
+                TestStep::AssertAbsent { test_id } => {
+                    if self.render_frame()?.ui_tree.find_by_test_id(test_id).is_some() {
+                        bail!("step {index} (assert_absent '{test_id}') failed: it is on screen");
+                    }
+                    assertions_passed += 1;
+                }
+                TestStep::AssertFocus {
+                    test_id,
+                    selected_text,
+                } => {
+                    self.assert_focus(test_id, selected_text.as_deref())
+                        .with_context(|| format!("step {index} (assert_focus '{test_id}') failed"))?;
+                    assertions_passed += 1;
+                }
                 TestStep::Shot { path } => {
                     self.shot_png(path)
                         .with_context(|| format!("step {index} (shot '{path}') failed"))?;
@@ -589,11 +785,47 @@ impl<R: ViewRenderer> TestHarness<R> {
     }
 }
 
+fn parse_chord(chord: &str) -> Result<(KeyCode, Modifiers)> {
+    let mut parts: Vec<&str> = chord.trim().split('+').collect();
+    let name = parts.pop().unwrap_or_default();
+    let mut modifiers = Modifiers::default();
+    for part in parts {
+        match part.to_ascii_lowercase().as_str() {
+            "cmd" => modifiers.cmd = true,
+            "ctrl" => modifiers.ctrl = true,
+            "alt" => modifiers.alt = true,
+            "shift" => modifiers.shift = true,
+            other => bail!("unknown modifier '{other}' in '{chord}'"),
+        }
+    }
+    let key = match name.to_ascii_lowercase().as_str() {
+        "enter" | "return" => KeyCode::Enter,
+        "backspace" => KeyCode::Backspace,
+        "delete" => KeyCode::Delete,
+        "left" | "arrowleft" => KeyCode::Left,
+        "right" | "arrowright" => KeyCode::Right,
+        "up" | "arrowup" => KeyCode::Up,
+        "down" | "arrowdown" => KeyCode::Down,
+        "home" => KeyCode::Home,
+        "end" => KeyCode::End,
+        "pageup" => KeyCode::PageUp,
+        "pagedown" => KeyCode::PageDown,
+        "escape" | "esc" => KeyCode::Escape,
+        "tab" => KeyCode::Tab,
+        "space" => KeyCode::Char(' '),
+        other => match (other.chars().next(), other.chars().nth(1)) {
+            (Some(c), None) => KeyCode::Char(c),
+            _ => bail!("unsupported key '{name}'"),
+        },
+    };
+    Ok((key, modifiers))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use roger_core::{
-        Border, CornerRadii, CursorKind, HitRegion, NodeId, PaintCommand, PaintList, Rect, Role,
+        Border, CornerRadii, CursorKind, FocusStop, FrameInteraction, HitRegion, NodeId, PaintCommand, PaintList, Rect, Role,
         SemanticNode, TextStyle, UiTree,
     };
     use std::path::PathBuf;
@@ -618,7 +850,7 @@ mod tests {
              viewport: Size,
              mode: ViewMode,
              time_sec: f32,
-             focus: &FocusState,
+             ui: &Interaction,
              measurer: &dyn TextMeasurer| {
                 let mut paint_list = PaintList::default();
                 let root_bounds = Rect::new(0.0, 0.0, viewport.width, viewport.height);
@@ -663,7 +895,7 @@ mod tests {
                 });
 
                 let input_bounds = Rect::new(24.0, 80.0, 360.0, 44.0);
-                let input_focused = focus.focused_test_id.as_deref() == Some("composer-input");
+                let input_focused = ui.focus.focused_test_id.as_deref() == Some("composer-input");
                 paint_list.push(PaintCommand::Rect {
                     bounds: input_bounds,
                     radii: CornerRadii::all(tokens.radius_md),
@@ -744,7 +976,7 @@ mod tests {
                             label: btn_label.to_string(),
                             value: None,
                             bounds: btn_bounds,
-                            focused: focus.focused_test_id.as_deref() == Some("autonomous-btn"),
+                            focused: ui.focus.focused_test_id.as_deref() == Some("autonomous-btn"),
                             selected: false,
                             disabled: false,
                             checked: Some(state.autonomous_mode),
@@ -819,11 +1051,27 @@ mod tests {
                     },
                 ];
 
+                let stops = hit_regions
+                    .iter()
+                    .map(|h: &HitRegion| FocusStop {
+                        id: h.test_id.clone().unwrap_or_default(),
+                        node: h.node_id,
+                        role: ui_tree.get(h.node_id).map_or(Role::Region, |n| n.role),
+                        bounds: h.bounds,
+                        clip: None,
+                        radii: CornerRadii::zero(),
+                        action: h.action.clone(),
+                    })
+                    .collect();
+
                 Ok(FrameOutput {
                     paint_list,
                     ui_tree,
                     hit_regions,
-                    ..FrameOutput::default()
+                    interaction: FrameInteraction {
+                        stops,
+                        ..FrameInteraction::default()
+                    },
                 })
             },
         )
@@ -893,7 +1141,7 @@ mod tests {
             .iter()
             .any(|msg| msg == "Build Roger GPU"));
         assert!(harness.state().composer_text.is_empty());
-        assert_eq!(harness.focus().hovered_test_id.as_deref(), Some("composer-input"));
+        assert_eq!(harness.focus().hovered_test_id.as_deref(), Some("autonomous-btn"));
         assert!(harness.focus().focused_test_id.is_none());
 
         let png_bytes = std::fs::read(&shot_path).expect("screenshot PNG must exist");

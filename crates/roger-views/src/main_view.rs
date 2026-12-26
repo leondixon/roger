@@ -7,7 +7,8 @@ use roger_core::{
 };
 use roger_kit::{
     autonomy_toggle, badge, button_with_kbd, divider, flat_radio_option, hstack, kbd_chip, label,
-    markdown_view, paragraph, send_button, spacer, text_input, ButtonVariant, Tone,
+    markdown_view, paragraph, send_button, spacer, text_input, ButtonVariant, Interaction,
+    Tone,
 };
 use roger_layout::{AbsoluteInset, Align, Dim, Element, Justify, LayoutStyle};
 use roger_protocol::{
@@ -20,6 +21,7 @@ pub struct RenderCtx<'a> {
     pub tokens: &'a ResolvedTokens,
     pub viewport: Size,
     pub time_sec: f32,
+    pub ui: &'a Interaction,
     pub focused_test_id: Option<&'a str>,
     pub hovered_test_id: Option<&'a str>,
     pub hot_reload_generation: u64,
