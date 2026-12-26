@@ -3,6 +3,7 @@ use crate::logic::review::review_card::{
 };
 use crate::logic::threads::subthreads::parent_of;
 use crate::logic::threads::thread_blocking::is_thread_blocked;
+use crate::features::cards::OnSuccess;
 use crate::{AppState, BackendEffect};
 use roger_core::ResultsAction;
 use roger_protocol::{DecisionCommand, OrchTask, OrchTaskStatus};
@@ -449,6 +450,16 @@ impl AppState {
 
     pub(crate) fn dismiss_deck_card(&mut self, card_id: String) -> Option<BackendEffect> {
         let card = self.deck_cards().into_iter().find(|c| c.id == card_id)?;
+        let waiting = self.decisions.iter().any(|d| {
+            d.task_id == card.task_id
+                && d.status == "pending"
+                && Some(&d.id) != card.decision_id.as_ref()
+        });
+        let notice = match card.kind {
+            DeckCardKind::Plan if !waiting => "Plan dismissed — thread closed",
+            DeckCardKind::Decision if !waiting => "Decision dismissed — thread cancelled",
+            _ => "Card dismissed",
+        };
         let mut effect = None;
         match (card.kind, card.decision_id) {
             (DeckCardKind::Blocked, _) => self.blocked_card_task_id = None,
@@ -470,10 +481,12 @@ impl AppState {
             (_, Some(decision_id)) => {
                 if self.connection.is_demo() {
                     self.dismissed_deck_keys.push(card.task_id.clone());
+                    self.set_info_toast(notice);
                 } else {
-                    effect = self.request(DecisionCommand::Dismiss {
+                    let command = DecisionCommand::Dismiss {
                         decision_id: decision_id.clone(),
-                    });
+                    };
+                    effect = self.request_then(command, OnSuccess::notice(notice.to_string()));
                     effect.as_ref()?;
                 }
                 let decision = self.decisions.iter_mut().find(|d| d.id == decision_id);
@@ -487,19 +500,13 @@ impl AppState {
                 self.set_info_toast("Answer the request to close this card");
                 return None;
             }
-            _ => self.acknowledge_task(&card.task_id),
+            _ => {
+                self.acknowledge_task(&card.task_id);
+                self.set_info_toast(notice);
+            }
         }
         self.plan_step = 0;
         self.close_card_menus();
-        let waiting = self
-            .decisions
-            .iter()
-            .any(|d| d.task_id == card.task_id && d.status == "pending");
-        self.set_info_toast(match card.kind {
-            DeckCardKind::Plan if !waiting => "Plan dismissed — thread closed",
-            DeckCardKind::Decision if !waiting => "Decision dismissed — thread cancelled",
-            _ => "Card dismissed",
-        });
         self.sync_task_to_selected_deck();
         effect
     }

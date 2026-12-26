@@ -1,4 +1,4 @@
-use crate::features::cards::{decision_draft_key, DecisionDraft};
+use crate::features::cards::{decision_draft_key, DecisionDraft, OnSuccess};
 use crate::features::chats::UNSAVED_PREFIX;
 use crate::logic::plan::plan_card::{
     is_plan_decision, plan_questions, PlanAction, PLAN_OTHER_OPTION_ID,
@@ -283,13 +283,21 @@ impl AppState {
             }
         };
         let answer = body.answer.clone().unwrap_or_default();
+        let headline = answer.lines().next().unwrap_or_default().to_string();
+        let notice = match (is_plan_decision(&decision), approve) {
+            (true, true) => "Plan approved — starting build".to_string(),
+            (true, false) => "Revision requested — updating plan read-only".to_string(),
+            (false, _) => format!("Decision sent: {headline}"),
+        };
         let effect = if self.connection.is_demo() {
+            self.set_success_toast(notice);
             None
         } else {
-            let effect = self.request(DecisionCommand::Resolve {
+            let command = DecisionCommand::Resolve {
                 decision_id: decision_id.to_string(),
                 body,
-            });
+            };
+            let effect = self.request_then(command, OnSuccess::notice(notice));
             effect.as_ref()?;
             effect
         };
@@ -301,7 +309,6 @@ impl AppState {
             known.outcome = Some(if approve { "approved" } else { "revise" }.to_string());
             known.resolved_at = Some(now);
         }
-        let headline = answer.lines().next().unwrap_or_default().to_string();
         let activity = if approve {
             format!("Resuming with: {headline}")
         } else {
@@ -330,11 +337,6 @@ impl AppState {
         if self.connection.is_demo() {
             self.clear_decision_draft(decision_id);
         }
-        self.set_success_toast(match (is_plan_decision(&decision), approve) {
-            (true, true) => "Plan approved — starting build".to_string(),
-            (true, false) => "Revision requested — updating plan read-only".to_string(),
-            (false, _) => format!("Decision sent: {headline}"),
-        });
         self.plan_step = 0;
         self.sync_task_to_selected_deck();
         effect

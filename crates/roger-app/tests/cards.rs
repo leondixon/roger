@@ -2,7 +2,7 @@ use roger_core::{CanvasMode, ResolvedTokens, Size, TextMeasurer, UiAction, ViewM
 use roger_kit::Interaction;
 use roger_protocol::*;
 use roger_state::features::cards::approval_field;
-use roger_state::{AppState, ConnectionStatus, DEFAULT_BACKEND_URL};
+use roger_state::{ApiError, AppState, BackendEffect, ConnectionStatus, DEFAULT_BACKEND_URL};
 use roger_test::{FnViewRenderer, TestHarness, ViewRenderer};
 use roger_tokens::TokenStore;
 use serde_json::{json, Value};
@@ -321,14 +321,50 @@ fn three_question_plan(state: &mut AppState) {
     }];
 }
 
+fn dismiss_plan(app: &mut TestHarness<impl ViewRenderer>) -> ApiCommand {
+    run(app, json!([{ "op": "click", "test_id": "deck-dismiss" }]));
+    app.take_effects()
+        .into_iter()
+        .find_map(|effect| match effect {
+            BackendEffect::Api(command) if matches!(*command, ApiCommand::Decision(_)) => {
+                Some(*command)
+            }
+            _ => None,
+        })
+        .unwrap()
+}
+
+fn notices(app: &TestHarness<impl ViewRenderer>) -> Vec<&str> {
+    let toasts = &app.state().features.shell.toasts;
+    toasts.iter().map(|toast| toast.message.as_str()).collect()
+}
+
 #[test]
 fn dismissing_a_plan_says_that_the_thread_is_closed() {
     let mut state = live();
     three_question_plan(&mut state);
+    let mut dismissed = state.decisions[0].clone();
+    dismissed.status = "dismissed".into();
     let mut app = harness(state);
-    run(&mut app, json!([{ "op": "click", "test_id": "deck-dismiss" }]));
-    let toasts = &app.state().features.shell.toasts;
-    assert_eq!(toasts[0].message, "Plan dismissed — thread closed");
+    let command = dismiss_plan(&mut app);
+    assert!(notices(&app).is_empty());
+
+    let reply = DecisionReply::Dismiss(Box::new(dismissed));
+    app.state_mut()
+        .apply_response(&command, ApiResponse::Decision(reply));
+    assert_eq!(notices(&app), ["Plan dismissed — thread closed"]);
+}
+
+#[test]
+fn a_refused_dismissal_is_not_announced_as_done() {
+    let mut state = live();
+    three_question_plan(&mut state);
+    let mut app = harness(state);
+    let command = dismiss_plan(&mut app);
+
+    app.state_mut()
+        .apply_failure(&command, &ApiError::local("database is locked"));
+    assert_eq!(notices(&app), ["Couldn't dismiss the card: database is locked"]);
 }
 
 #[test]
