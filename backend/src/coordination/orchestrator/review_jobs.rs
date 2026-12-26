@@ -187,6 +187,7 @@ mod tests {
                 work_key: None,
                 allow_duplicate_work_key: false,
                 parent_task_id: None,
+                requested_node_id: None,
             },
         )
         .unwrap();

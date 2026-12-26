@@ -120,6 +120,7 @@ async fn create_agent(
                 available,
                 resolved_command: resolved.map(|p| p.to_string_lossy().to_string()),
             };
+            state.workers.on_hub_config_changed(state.clone());
             (StatusCode::CREATED, Json(view)).into_response()
         }
         Err(e) => err_resp(StatusCode::BAD_REQUEST, e),
@@ -167,6 +168,7 @@ async fn update_agent(
                 available,
                 resolved_command: resolved.map(|p| p.to_string_lossy().to_string()),
             };
+            state.workers.on_hub_config_changed(state.clone());
             Json(view).into_response()
         }
         Err(e) => err_resp(StatusCode::BAD_REQUEST, e),
@@ -175,7 +177,10 @@ async fn update_agent(
 
 async fn delete_agent(State(state): State<AppState>, Path(id): Path<String>) -> Response {
     match state.agents.delete(&id) {
-        Ok(true) => Json(json!({ "deleted": true })).into_response(),
+        Ok(true) => {
+            state.workers.on_hub_config_changed(state.clone());
+            Json(json!({ "deleted": true })).into_response()
+        }
         Ok(false) => err_resp(StatusCode::NOT_FOUND, "Agent not found".into()),
         Err(e) => err_resp(StatusCode::BAD_REQUEST, e),
     }
@@ -262,6 +267,7 @@ async fn patch_settings(
             state
                 .events
                 .publish(crate::http::ws::ServerEvent::SettingsUpdated(s.clone()));
+            state.workers.on_hub_config_changed(state.clone());
             Json(s).into_response()
         }
         Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),

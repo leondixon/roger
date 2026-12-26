@@ -5,6 +5,7 @@ pub mod integrations;
 pub mod projects;
 pub mod settings;
 pub mod system;
+pub mod workers;
 pub mod workspace;
 pub mod ws;
 
@@ -79,6 +80,7 @@ pub struct AppState {
     pub auto_fix: AutoFix,
     pub sandboxes: SandboxManager,
     pub compute: Arc<crate::runtime::compute_monitor::ComputeMonitor>,
+    pub workers: Arc<crate::coordination::orchestrator::nodes::WorkerNodeManager>,
     pub data_dir: PathBuf,
     pub port: u16,
 }
@@ -136,6 +138,7 @@ impl AppState {
             auto_fix: AutoFix::default(),
             sandboxes: SandboxManager::new(),
             compute: Arc::new(crate::runtime::compute_monitor::ComputeMonitor::new()),
+            workers: Arc::new(crate::coordination::orchestrator::nodes::WorkerNodeManager::new()),
             data_dir,
             port,
         }
@@ -147,6 +150,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/ws", get(ws::ws_handler))
         .merge(settings::router())
         .merge(system::router())
+        .merge(workers::router())
         .merge(chats::router())
         .merge(projects::router())
         .merge(workspace::router())

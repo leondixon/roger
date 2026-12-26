@@ -447,6 +447,8 @@ pub struct SendTaskMessageBody {
     pub content: String,
     #[serde(default)]
     pub attachments: Vec<Attachment>,
+    #[serde(default)]
+    pub requested_node_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -476,6 +478,8 @@ pub struct SpawnFollowupTaskBody {
     pub model: Option<String>,
     #[serde(default)]
     pub attachments: Vec<Attachment>,
+    #[serde(default)]
+    pub requested_node_id: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -984,6 +988,18 @@ pub async fn cancel_task_impl(state: &AppState, id: &str) -> Result<Option<super
         .acp_manager
         .terminate_chat_processes(id, leftovers)
         .await;
+    if let (Some(node_id), Some(project_id), Some(branch)) = (
+        task.node_id.clone(),
+        task.project_id.clone(),
+        task.branch.clone(),
+    ) {
+        let workers = state.workers.clone();
+        tokio::spawn(async move {
+            let _ = workers
+                .cleanup_remote_worktree(&node_id, &project_id, &branch)
+                .await;
+        });
+    }
     Ok(updated)
 }
 
@@ -1241,8 +1257,18 @@ async fn api_send_task_message(
         Ok(None) => return err_resp(StatusCode::NOT_FOUND, "Task not found"),
         Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
     };
-    if let Some(refusal) = blockers::refusal(&task) {
-        return err_resp(StatusCode::CONFLICT, refusal);
+    if let Some(ref refusal) = blockers::refusal(&task) {
+        return err_resp(StatusCode::CONFLICT, refusal.clone());
+    }
+    if let Some(ref req_node) = body.requested_node_id {
+        let _ = store::update_task(
+            &state.db,
+            &id,
+            UpdateOrchTaskParams {
+                requested_node_id: Some(Some(req_node.clone())),
+                ..Default::default()
+            },
+        );
     }
     match send_or_queue_task_message(state, id, content, body.attachments).await {
         Ok((task, _queued)) => Json(task).into_response(),
@@ -1713,6 +1739,7 @@ async fn api_spawn_followup_task(
             work_key,
             allow_duplicate_work_key: false,
             parent_task_id: None,
+            requested_node_id: body.requested_node_id.clone(),
         },
     ) {
         Ok(t) => t,
@@ -1847,6 +1874,32 @@ pub(super) fn resolve_task_primary_repo_dir(state: &AppState, task: &super::type
 }
 
 pub async fn capture_task_git_diff(state: &AppState, task: &super::types::OrchTask) -> GitDiffResponse {
+    if let Some(node_id) = task
+        .node_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let base_hint = resolve_task_base_branch_hint(state, task);
+        return match state
+            .workers
+            .fetch_remote_diff(node_id, &task.id, base_hint)
+            .await
+        {
+            Ok(diff) => diff,
+            Err(err) => GitDiffResponse {
+                available: false,
+                repo_root: None,
+                branch: task.branch.clone(),
+                files: Vec::new(),
+                raw_diff: String::new(),
+                truncated: false,
+                summary: String::new(),
+                error: Some(err),
+                commits_ahead: 0,
+            },
+        };
+    }
     if let Some(wt) = task
         .worktree_path
         .as_deref()
@@ -2117,6 +2170,18 @@ async fn finalize_merged_task(
         );
     }
     spawn_background_repo_reindex(state, updated.project_id.as_deref());
+    if let (Some(node_id), Some(project_id), Some(branch)) = (
+        task.node_id.clone(),
+        task.project_id.clone(),
+        task.branch.clone(),
+    ) {
+        let workers = state.workers.clone();
+        tokio::spawn(async move {
+            let _ = workers
+                .cleanup_remote_worktree(&node_id, &project_id, &branch)
+                .await;
+        });
+    }
     blockers::settle(state, &updated.id);
     updated
 }
@@ -2718,16 +2783,20 @@ async fn run_queued_merge_inner(state: &AppState, task_id: &str) -> Option<Confl
         return None;
     }
 
-    let Some(wt_path_str) = task
+    let wt_path_str = match task
         .worktree_path
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string)
-    else {
-        drop(merge_guard);
-        let _ = cancel_queued_merge_impl(state, &task.id).await;
-        return None;
+    {
+        Some(path) => path,
+        None if task.node_id.as_deref().is_some_and(|n| !n.trim().is_empty()) => String::new(),
+        None => {
+            drop(merge_guard);
+            let _ = cancel_queued_merge_impl(state, &task.id).await;
+            return None;
+        }
     };
     let Some(wt_branch) = task
         .branch
@@ -2791,10 +2860,19 @@ async fn run_queued_merge_inner(state: &AppState, task_id: &str) -> Option<Confl
 
     let auto_push_to_origin = resolve_task_auto_push_on_merge(state, &task);
     media_snapshot::refresh(&state.db, &task.id);
+    let merge_wt_path = match prepare_merge_worktree(state, &task, &repo_dir, &wt_path_str, &wt_branch).await {
+        Ok(p) => p,
+        Err(msg) => {
+            state.orchestrator.release_active_merge(&task.id).await;
+            drop(merge_guard);
+            clear_queued_merge_and_emit_blocked(state, &task, msg, None).await;
+            return None;
+        }
+    };
     let merge_res = git_diff::merge_worktree_to_base_with_options(
         &repo_dir,
         &state.db.worktrees_dir,
-        FsPath::new(&wt_path_str),
+        &merge_wt_path,
         &wt_branch,
         base_hint.as_deref(),
         &task.title,
@@ -3377,17 +3455,21 @@ async fn api_merge_task(
         .into_response();
     }
 
-    let Some(wt_path_str) = task
+    let wt_path_str = match task
         .worktree_path
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string)
-    else {
-        return err_resp(
-            StatusCode::BAD_REQUEST,
-            "Task does not have an active worktree to merge",
-        );
+    {
+        Some(path) => path,
+        None if task.node_id.as_deref().is_some_and(|n| !n.trim().is_empty()) => String::new(),
+        None => {
+            return err_resp(
+                StatusCode::BAD_REQUEST,
+                "Task does not have an active worktree to merge",
+            );
+        }
     };
     let Some(wt_branch) = task
         .branch
@@ -3762,10 +3844,30 @@ async fn merge_now(
             .stop_task_run(&bg_state, &bg_id, None)
             .await;
         media_snapshot::refresh(&bg_state.db, &task_merging.id);
+        let wt_str = wt_path.to_string_lossy().to_string();
+        let merge_wt_path = match prepare_merge_worktree(
+            &bg_state,
+            &task_merging,
+            &repo_dir,
+            &wt_str,
+            &wt_branch,
+        )
+        .await
+        {
+            Ok(p) => p,
+            Err(msg) => {
+                clear_queued_merge_and_emit_blocked(&bg_state, &task_merging, msg.clone(), None)
+                    .await;
+                bg_state.orchestrator.release_active_merge(&bg_id).await;
+                drop(merge_guard);
+                let _ = done_tx.send(Err(MergeWorktreeError::Internal(msg)));
+                return;
+            }
+        };
         let merge_res = git_diff::merge_worktree_to_base_with_options(
             &repo_dir,
             &bg_state.db.worktrees_dir,
-            &wt_path,
+            &merge_wt_path,
             &wt_branch,
             base_hint.as_deref(),
             &task_merging.title,
@@ -4405,6 +4507,18 @@ async fn delete_thread(state: &AppState, task: &OrchTask) -> Result<bool, String
     artifact_side_chat::stop_task_side_chats(state, id).await;
 
     let mut cleaned_worktree = false;
+    if let (Some(node_id), Some(project_id), Some(branch)) = (
+        task.node_id.clone(),
+        task.project_id.clone(),
+        task.branch.clone(),
+    ) {
+        let workers = state.workers.clone();
+        tokio::spawn(async move {
+            let _ = workers
+                .cleanup_remote_worktree(&node_id, &project_id, &branch)
+                .await;
+        });
+    }
     if let Some(wt_path_str) = task
         .worktree_path
         .as_deref()
@@ -4456,6 +4570,64 @@ async fn api_task_diff(State(state): State<AppState>, Path(id): Path<String>) ->
     Json(diff).into_response()
 }
 
+async fn prepare_merge_worktree(
+    state: &AppState,
+    task: &OrchTask,
+    repo_dir: &FsPath,
+    wt_path_str: &str,
+    wt_branch: &str,
+) -> Result<PathBuf, String> {
+    if task.node_id.as_deref().is_some_and(|n| !n.trim().is_empty()) {
+        let pid = task
+            .project_id
+            .as_deref()
+            .ok_or_else(|| "Remote task has no project".to_string())?;
+        let project = state
+            .db
+            .get_project(pid)?
+            .ok_or_else(|| format!("Project '{pid}' not found"))?;
+        state
+            .workers
+            .export_remote_branch_to_hub(state, task, &project)
+            .await?;
+        if !wt_path_str.is_empty() && FsPath::new(wt_path_str).is_dir() {
+            return Ok(PathBuf::from(wt_path_str));
+        }
+        let tmp_wt = state
+            .db
+            .worktrees_dir
+            .join(format!("remote-merge-{}", task.id));
+        if tmp_wt.exists() {
+            let _ = git_diff::remove_git_worktree(
+                repo_dir,
+                &state.db.worktrees_dir,
+                &tmp_wt,
+                None,
+            )
+            .await;
+            let _ = std::fs::remove_dir_all(&tmp_wt);
+        }
+        let out = tokio::process::Command::new("git")
+            .arg("-C")
+            .arg(repo_dir)
+            .args([
+                "worktree",
+                "add",
+                tmp_wt.to_str().unwrap_or(""),
+                wt_branch,
+            ])
+            .output()
+            .await
+            .map_err(|e| format!("Failed to materialize remote merge worktree: {e}"))?;
+        if !out.status.success() {
+            let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            return Err(format!("Failed to materialize remote merge worktree: {stderr}"));
+        }
+        return Ok(tmp_wt);
+    }
+    Ok(PathBuf::from(wt_path_str))
+}
+
 async fn api_task_file(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -4466,6 +4638,48 @@ async fn api_task_file(
         Ok(None) => return err_resp(StatusCode::NOT_FOUND, "Task not found"),
         Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
     };
+    if let Some(node_id) = task
+        .node_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let trimmed = q.path.trim();
+        if trimmed.is_empty() || trimmed.contains('\0') {
+            return err_resp(StatusCode::BAD_REQUEST, "invalid path");
+        }
+        if FsPath::new(trimmed)
+            .components()
+            .any(|c| matches!(c, Component::ParentDir))
+        {
+            return err_resp(
+                StatusCode::FORBIDDEN,
+                "Path traversal outside task workspace is not allowed",
+            );
+        }
+        return match state
+            .workers
+            .fetch_remote_file(node_id, &task.id, trimmed.to_string())
+            .await
+        {
+            Ok(content) => {
+                let truncated = content.len() > MAX_FILE_READ_BYTES;
+                let final_content = if truncated {
+                    content.chars().take(MAX_FILE_READ_BYTES).collect()
+                } else {
+                    content
+                };
+                Json(SafeReadFileResponse {
+                    path: trimmed.to_string(),
+                    display_path: trimmed.to_string(),
+                    content: final_content,
+                    truncated,
+                })
+                .into_response()
+            }
+            Err(e) => err_resp(StatusCode::BAD_GATEWAY, e),
+        };
+    }
     let settings = state.db.get_settings().unwrap_or_default();
     let workspace = resolve_task_workspace(&state, &task, &settings);
     match read_safe_workspace_text(&workspace, &q.path) {

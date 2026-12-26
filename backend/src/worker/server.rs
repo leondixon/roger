@@ -1,0 +1,1205 @@
+use crate::db::{Database, PersistedAcpSession};
+use crate::http::ws::{EventHub, ServerEvent};
+use crate::mcp::registry::McpRegistry;
+use crate::models::{ChatMessage, PermissionDecisionReq, Project};
+use crate::runtime::acp_manager::{
+    AcpSessionManager, AcpStreamEvent, AcpTurnRequest, SessionTokenStore,
+};
+use crate::runtime::agent_registry::AgentRegistry;
+use crate::runtime::compute_monitor::ComputeMonitor;
+use crate::runtime::providers;
+use crate::worker::config_sync;
+use crate::worker::git_sync;
+use crate::worker::mcp_proxy::{ProxiedHttpResponse, WorkerMcpProxy};
+use crate::worker::protocol::{
+    HubToWorkerFrame, RemoteTurnDispatch, WorkerAgentCapability, WorkerCapabilities,
+    WorkerConfigSyncBundle, WorkerHeartbeat, WorkerNodeStatus, WorkerProbeResponse,
+    WorkerSeedOriginReq, WorkerTelemetry, WorkerToHubFrame, WORKER_PROTOCOL_VERSION,
+};
+use crate::workspace::git_diff::capture_worktree_diff;
+use axum::{
+    body::Bytes,
+    extract::{
+        ws::{Message, WebSocket, WebSocketUpgrade},
+        DefaultBodyLimit, Path as AxumPath, Query, State,
+    },
+    http::{header, HeaderValue, Method, Request, StatusCode},
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+    Json, Router,
+};
+use chrono::Utc;
+use futures_util::{SinkExt, StreamExt};
+use serde::Deserialize;
+use serde_json::json;
+use std::collections::HashMap;
+use std::net::{IpAddr, SocketAddr};
+use std::path::PathBuf;
+use std::sync::{Arc, RwLock};
+use std::time::{Duration, Instant};
+use tokio::sync::{mpsc, oneshot, Mutex};
+
+const MAX_BUNDLE_BODY_BYTES: usize = 256 * 1024 * 1024;
+const HEARTBEAT_INTERVAL_SECS: u64 = 3;
+const DELTA_FLUSH_MS: u64 = 200;
+const AGENT_CAPS_CACHE_TTL_SECS: u64 = 60;
+
+#[derive(Debug, Clone)]
+pub struct WorkerServerConfig {
+    pub node_id: String,
+    pub worker_name: String,
+    pub bind_ip: IpAddr,
+    pub port: u16,
+    pub data_dir: PathBuf,
+    pub token: String,
+    pub max_concurrent_tasks: u32,
+    pub max_heavy_commands: u32,
+    pub register_mock_agent: bool,
+}
+
+#[derive(Clone)]
+pub struct WorkerServerState {
+    pub node_id: String,
+    pub worker_token: Arc<String>,
+    pub data_dir: PathBuf,
+    pub max_concurrent_tasks: u32,
+    pub max_heavy_commands: u32,
+    pub db: Database,
+    pub agents: AgentRegistry,
+    pub mcp: McpRegistry,
+    pub acp_manager: AcpSessionManager,
+    pub session_tokens: SessionTokenStore,
+    pub events: EventHub,
+    pub compute: Arc<ComputeMonitor>,
+    pub mcp_proxy: WorkerMcpProxy,
+    pub proxy_port: u16,
+    active_tasks: Arc<Mutex<HashMap<String, oneshot::Sender<()>>>>,
+    task_worktrees: Arc<Mutex<HashMap<String, (String, String, String, PathBuf)>>>,
+    ws_outbound: Arc<RwLock<Option<mpsc::UnboundedSender<WorkerToHubFrame>>>>,
+    cached_agent_caps: Arc<Mutex<Option<(Instant, Vec<WorkerAgentCapability>)>>>,
+}
+
+impl WorkerServerState {
+    pub async fn new(cfg: WorkerServerConfig) -> Result<(Self, tokio::task::JoinHandle<()>), String> {
+        let db = Database::open(&cfg.data_dir)?;
+        let agents = AgentRegistry::open(&cfg.data_dir)?;
+        if cfg.register_mock_agent {
+            register_mock_agent(&agents)?;
+        }
+        let mcp = McpRegistry::open(&cfg.data_dir)?;
+        let session_tokens = SessionTokenStore::new();
+        let events = EventHub::new();
+        let compute = Arc::new(ComputeMonitor::new());
+        let mcp_proxy = WorkerMcpProxy::new(session_tokens.clone());
+        let (proxy_port, proxy_handle) = mcp_proxy.spawn().await?;
+        let acp_manager = AcpSessionManager::new(
+            db.clone(),
+            agents.clone(),
+            mcp.clone(),
+            session_tokens.clone(),
+            events.clone(),
+            proxy_port,
+        );
+
+        let state = Self {
+            node_id: cfg.node_id,
+            worker_token: Arc::new(cfg.token),
+            data_dir: cfg.data_dir,
+            max_concurrent_tasks: cfg.max_concurrent_tasks.max(1),
+            max_heavy_commands: cfg.max_heavy_commands.max(1),
+            db,
+            agents,
+            mcp,
+            acp_manager,
+            session_tokens,
+            events,
+            compute,
+            mcp_proxy,
+            proxy_port,
+            active_tasks: Arc::new(Mutex::new(HashMap::new())),
+            task_worktrees: Arc::new(Mutex::new(HashMap::new())),
+            ws_outbound: Arc::new(RwLock::new(None)),
+            cached_agent_caps: Arc::new(Mutex::new(None)),
+        };
+        Ok((state, proxy_handle))
+    }
+
+    fn hostname() -> String {
+        std::env::var("HOSTNAME")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(sysinfo::System::host_name)
+            .unwrap_or_else(|| "roger-worker".to_string())
+    }
+
+    async fn invalidate_agent_caps_cache(&self) {
+        *self.cached_agent_caps.lock().await = None;
+    }
+
+    async fn resolve_agent_capabilities(
+        &self,
+        settings: &crate::models::AppSettings,
+        force_refresh: bool,
+    ) -> Vec<WorkerAgentCapability> {
+        if !force_refresh {
+            let guard = self.cached_agent_caps.lock().await;
+            if let Some((captured_at, caps)) = guard.as_ref() {
+                if captured_at.elapsed() < Duration::from_secs(AGENT_CAPS_CACHE_TTL_SECS) {
+                    return caps.clone();
+                }
+            }
+        }
+        let checks = providers::check_all_integrations(settings).await;
+        let mut agent_caps = vec![
+            WorkerAgentCapability {
+                id: "agy".to_string(),
+                available: checks.antigravity.available,
+                version: checks.antigravity.version,
+                logged_in: checks.antigravity.available,
+            },
+            WorkerAgentCapability {
+                id: "claude".to_string(),
+                available: checks.claude_code.available,
+                version: checks.claude_code.version,
+                logged_in: checks.claude_code.available,
+            },
+        ];
+        if let Some(mock) = self.agents.get("mock") {
+            let resolved = AgentRegistry::resolve_command(&mock, settings);
+            let available = mock.enabled && resolved.is_some();
+            agent_caps.push(WorkerAgentCapability {
+                id: "mock".to_string(),
+                available,
+                version: available.then(|| "test".to_string()),
+                logged_in: available,
+            });
+        }
+        *self.cached_agent_caps.lock().await = Some((Instant::now(), agent_caps.clone()));
+        agent_caps
+    }
+
+    async fn collect_capabilities_and_telemetry(
+        &self,
+        force_refresh_agents: bool,
+    ) -> (WorkerCapabilities, WorkerTelemetry, Option<String>, Option<String>) {
+        let settings = self.db.get_settings().unwrap_or_default();
+        let (active_slots, active_task_ids) = {
+            let guard = self.active_tasks.lock().await;
+            let mut ids: Vec<String> = guard.keys().cloned().collect();
+            ids.sort();
+            (ids.len(), ids)
+        };
+        let snap = self
+            .compute
+            .sample_once(&settings, active_slots, 0, 0)
+            .await;
+
+        let agent_caps = self
+            .resolve_agent_capabilities(&settings, force_refresh_agents)
+            .await;
+
+        let cached_project_ids = git_sync::list_cached_project_ids(&self.data_dir);
+        let hostname = Self::hostname();
+        let capabilities = WorkerCapabilities {
+            agents: agent_caps,
+            max_concurrent_tasks: self.max_concurrent_tasks,
+            max_heavy_commands: self.max_heavy_commands,
+            cached_project_ids,
+            supports_browser_capture: false,
+            worker_version: Some(env!("CARGO_PKG_VERSION").to_string()),
+            hostname: Some(hostname),
+            os: Some(std::env::consts::OS.to_string()),
+            arch: Some(std::env::consts::ARCH.to_string()),
+        };
+
+        let mut throttled_metrics = Vec::new();
+        if snap.throttled {
+            if let Some(reason) = snap.throttle_reason {
+                throttled_metrics.push(reason);
+            }
+        }
+        let cpu_cores = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(1);
+
+        let telemetry = WorkerTelemetry {
+            cpu_pct: snap.cpu_pct,
+            gpu_pct: snap.gpu_pct,
+            ram_pct: snap.ram_pct,
+            ram_total_gb: snap.ram_total_gb,
+            cpu_cores,
+            throttled_metrics,
+            active_slots,
+            max_slots: self.max_concurrent_tasks,
+            active_task_ids,
+        };
+
+        let marker = config_sync::load_synced_marker(&self.data_dir);
+        let (synced_hash, synced_at) = match marker {
+            Some(m) => (Some(m.config_hash), Some(m.synced_at)),
+            None => (None, None),
+        };
+        (capabilities, telemetry, synced_hash, synced_at)
+    }
+
+    async fn build_heartbeat(&self) -> WorkerHeartbeat {
+        let (capabilities, telemetry, synced_config_hash, synced_config_at) =
+            self.collect_capabilities_and_telemetry(false).await;
+        let status = if telemetry.throttled_metrics.is_empty() {
+            WorkerNodeStatus::Online
+        } else {
+            WorkerNodeStatus::Degraded
+        };
+        WorkerHeartbeat {
+            node_id: self.node_id.clone(),
+            worker_version: env!("CARGO_PKG_VERSION").to_string(),
+            protocol_version: WORKER_PROTOCOL_VERSION,
+            hostname: Self::hostname(),
+            os: std::env::consts::OS.to_string(),
+            arch: std::env::consts::ARCH.to_string(),
+            status,
+            capabilities,
+            telemetry,
+            synced_config_hash,
+            synced_config_at,
+            timestamp: Utc::now().to_rfc3339(),
+        }
+    }
+}
+
+fn register_mock_agent(agents: &AgentRegistry) -> Result<(), String> {
+    if agents.get("mock").is_some() {
+        return Ok(());
+    }
+    let mut env = HashMap::new();
+    env.insert("MOCK_ACP_FAST".to_string(), "1".to_string());
+    agents.upsert(crate::models::UpsertAgentReq {
+        id: "mock".to_string(),
+        name: "Mock ACP Agent".to_string(),
+        description: "Test ACP agent".to_string(),
+        transport: "acp".to_string(),
+        command: "roger-mock-acp".to_string(),
+        args: vec![],
+        env,
+        default_model: "mock-default".to_string(),
+        enabled: true,
+    })?;
+    Ok(())
+}
+
+async fn worker_auth_middleware(
+    State(state): State<WorkerServerState>,
+    req: Request<axum::body::Body>,
+    next: Next,
+) -> Response {
+    if req.method() == Method::GET && req.uri().path() == "/worker/health" {
+        return next.run(req).await;
+    }
+    let auth_header = req
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok());
+    if let Some(bearer) = crate::extract_bearer(auth_header) {
+        if crate::constant_time_eq(bearer.as_bytes(), state.worker_token.as_bytes()) {
+            return next.run(req).await;
+        }
+    }
+    (
+        StatusCode::UNAUTHORIZED,
+        Json(json!({ "error": "Unauthorized" })),
+    )
+        .into_response()
+}
+
+pub fn build_worker_router(state: WorkerServerState) -> Router {
+    Router::new()
+        .route("/worker/health", get(health_handler))
+        .route("/worker/probe", get(probe_handler))
+        .route("/worker/session", get(session_ws_handler))
+        .route("/worker/repos/{project_id}/refs", get(repo_refs_handler))
+        .route(
+            "/worker/repos/{project_id}/seed-origin",
+            post(repo_seed_origin_handler),
+        )
+        .route(
+            "/worker/repos/{project_id}/bundle",
+            post(repo_bundle_handler).layer(DefaultBodyLimit::max(MAX_BUNDLE_BODY_BYTES)),
+        )
+        .route(
+            "/worker/tasks/{task_id}/export-bundle",
+            post(export_bundle_handler),
+        )
+        .route("/worker/config/sync", post(config_sync_handler))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            worker_auth_middleware,
+        ))
+        .with_state(state)
+}
+
+async fn health_handler(State(state): State<WorkerServerState>) -> impl IntoResponse {
+    Json(json!({
+        "ok": true,
+        "node_id": state.node_id,
+        "protocol_version": WORKER_PROTOCOL_VERSION,
+        "worker_version": env!("CARGO_PKG_VERSION"),
+    }))
+}
+
+async fn probe_handler(State(state): State<WorkerServerState>) -> impl IntoResponse {
+    let (capabilities, telemetry, synced_config_hash, synced_config_at) =
+        state.collect_capabilities_and_telemetry(true).await;
+    Json(WorkerProbeResponse {
+        ok: true,
+        node_id: state.node_id.clone(),
+        worker_version: env!("CARGO_PKG_VERSION").to_string(),
+        protocol_version: WORKER_PROTOCOL_VERSION,
+        hostname: WorkerServerState::hostname(),
+        os: std::env::consts::OS.to_string(),
+        arch: std::env::consts::ARCH.to_string(),
+        capabilities,
+        telemetry,
+        synced_config_hash,
+        synced_config_at,
+    })
+}
+
+async fn repo_refs_handler(
+    State(state): State<WorkerServerState>,
+    AxumPath(project_id): AxumPath<String>,
+) -> Response {
+    match git_sync::list_project_refs(&state.data_dir, &project_id).await {
+        Ok(resp) => Json(resp).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
+    }
+}
+
+async fn repo_seed_origin_handler(
+    State(state): State<WorkerServerState>,
+    AxumPath(project_id): AxumPath<String>,
+    Json(req): Json<WorkerSeedOriginReq>,
+) -> Response {
+    match git_sync::seed_from_origin(&state.data_dir, &project_id, req).await {
+        Ok(resp) => Json(resp).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
+    }
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct BundleUploadQuery {
+    base_branch: Option<String>,
+    base_sha: Option<String>,
+}
+
+async fn repo_bundle_handler(
+    State(state): State<WorkerServerState>,
+    AxumPath(project_id): AxumPath<String>,
+    Query(q): Query<BundleUploadQuery>,
+    body: Bytes,
+) -> Response {
+    match git_sync::apply_bundle(
+        &state.data_dir,
+        &project_id,
+        &body,
+        q.base_branch.as_deref(),
+        q.base_sha.as_deref(),
+    )
+    .await
+    {
+        Ok(resp) => Json(resp).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
+    }
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct ExportBundleReq {
+    project_id: Option<String>,
+    repo_slug: Option<String>,
+    branch: Option<String>,
+    base_sha: Option<String>,
+}
+
+async fn export_bundle_handler(
+    State(state): State<WorkerServerState>,
+    AxumPath(task_id): AxumPath<String>,
+    body: Bytes,
+) -> Response {
+    let req: ExportBundleReq = if body.is_empty() {
+        ExportBundleReq::default()
+    } else {
+        match serde_json::from_slice(&body) {
+            Ok(parsed) => parsed,
+            Err(e) => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "error": format!("Invalid export request JSON: {e}") })),
+                )
+                    .into_response();
+            }
+        }
+    };
+
+    let known = state.task_worktrees.lock().await.get(&task_id).cloned();
+    let outcome_res = match (req.project_id, req.repo_slug, req.branch, known) {
+        (Some(p), Some(r), Some(b), _) => {
+            git_sync::export_task_bundle(&state.data_dir, &p, &r, &b, req.base_sha.as_deref())
+                .await
+        }
+        (p, Some(r), b, Some((kp, _, kb, _))) => {
+            let proj = p.unwrap_or(kp);
+            let br = b.unwrap_or(kb);
+            git_sync::export_task_bundle(&state.data_dir, &proj, &r, &br, req.base_sha.as_deref())
+                .await
+        }
+        (p, None, b, Some((kp, kr, kb, _))) => {
+            let proj = p.unwrap_or(kp);
+            let br = b.unwrap_or(kb);
+            git_sync::export_task_bundle(&state.data_dir, &proj, &kr, &br, req.base_sha.as_deref())
+                .await
+        }
+        (Some(p), None, Some(b), None) => {
+            match git_sync::find_worktree_for_branch(&state.data_dir, &p, &b).await {
+                Some(wt_path) => {
+                    git_sync::export_task_bundle_at_path(
+                        &state.data_dir,
+                        &p,
+                        &wt_path,
+                        &b,
+                        req.base_sha.as_deref(),
+                    )
+                    .await
+                }
+                None => Err(format!("Unknown task worktree for '{task_id}'")),
+            }
+        }
+        _ => Err(format!("Unknown task worktree for '{task_id}'")),
+    };
+
+    match outcome_res {
+        Ok(outcome) => {
+            let mut resp = if !outcome.has_changes && outcome.bundle_bytes.is_empty() {
+                StatusCode::NO_CONTENT.into_response()
+            } else {
+                let mut r = (StatusCode::OK, outcome.bundle_bytes).into_response();
+                r.headers_mut().insert(
+                    header::CONTENT_TYPE,
+                    HeaderValue::from_static("application/octet-stream"),
+                );
+                r
+            };
+            let headers = resp.headers_mut();
+            if let Ok(sha_val) = HeaderValue::from_str(&outcome.head_sha) {
+                headers.insert("x-roger-head-sha", sha_val);
+            }
+            headers.insert(
+                "x-roger-has-changes",
+                HeaderValue::from_static(if outcome.has_changes { "true" } else { "false" }),
+            );
+            resp
+        }
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
+    }
+}
+
+async fn config_sync_handler(
+    State(state): State<WorkerServerState>,
+    Json(bundle): Json<WorkerConfigSyncBundle>,
+) -> Response {
+    match config_sync::apply_config_bundle(
+        &state.db,
+        &state.mcp,
+        &state.agents,
+        &state.data_dir,
+        &bundle,
+    ) {
+        Ok(res) => {
+            state.invalidate_agent_caps_cache().await;
+            Json(res).into_response()
+        }
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
+    }
+}
+
+async fn session_ws_handler(
+    ws: WebSocketUpgrade,
+    State(state): State<WorkerServerState>,
+) -> impl IntoResponse {
+    ws.on_upgrade(move |socket| handle_worker_session(socket, state))
+}
+
+async fn handle_worker_session(socket: WebSocket, state: WorkerServerState) {
+    let (mut sender, mut receiver) = socket.split();
+    let (tx, mut rx) = mpsc::unbounded_channel::<WorkerToHubFrame>();
+
+    {
+        if let Ok(mut guard) = state.ws_outbound.write() {
+            *guard = Some(tx.clone());
+        }
+    }
+    state.mcp_proxy.set_outbound(Some(tx.clone()));
+
+    let writer = tokio::spawn(async move {
+        while let Some(frame) = rx.recv().await {
+            if let Ok(text) = serde_json::to_string(&frame) {
+                if sender.send(Message::Text(text.into())).await.is_err() {
+                    break;
+                }
+            }
+        }
+    });
+
+    let hb_state = state.clone();
+    let hb_tx = tx.clone();
+    let heartbeat = tokio::spawn(async move {
+        loop {
+            let hb = hb_state.build_heartbeat().await;
+            if hb_tx.send(WorkerToHubFrame::WorkerHeartbeat(hb)).is_err() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_secs(HEARTBEAT_INTERVAL_SECS)).await;
+        }
+    });
+
+    let mut ev_rx = state.events.subscribe();
+    let perm_tx = tx.clone();
+    let perm_forwarder = tokio::spawn(async move {
+        loop {
+            match ev_rx.recv().await {
+                Ok(ServerEvent::PermissionRequested(ev)) => {
+                    let frame = WorkerToHubFrame::TaskPermissionRequested {
+                        task_id: ev.chat_id.clone(),
+                        request_id: ev.id.clone(),
+                        event: ev,
+                    };
+                    if perm_tx.send(frame).is_err() {
+                        break;
+                    }
+                }
+                Ok(_) => {}
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+            }
+        }
+    });
+
+    while let Some(Ok(msg)) = receiver.next().await {
+        match msg {
+            Message::Text(text) => {
+                if let Ok(frame) = serde_json::from_str::<HubToWorkerFrame>(&text) {
+                    handle_hub_frame(state.clone(), tx.clone(), frame).await;
+                }
+            }
+            Message::Close(_) => break,
+            _ => {}
+        }
+    }
+
+    heartbeat.abort();
+    perm_forwarder.abort();
+    writer.abort();
+    drop(tx);
+
+    if let Ok(mut guard) = state.ws_outbound.write() {
+        if guard.as_ref().is_some_and(|cur| cur.is_closed()) {
+            *guard = None;
+        }
+    }
+    state.mcp_proxy.clear_outbound_if_closed();
+    state.mcp_proxy.fail_all_pending().await;
+}
+
+async fn handle_hub_frame(
+    state: WorkerServerState,
+    tx: mpsc::UnboundedSender<WorkerToHubFrame>,
+    frame: HubToWorkerFrame,
+) {
+    match frame {
+        HubToWorkerFrame::TaskStartTurn { dispatch, .. } => {
+            tokio::spawn(run_remote_turn(state, tx, dispatch));
+        }
+        HubToWorkerFrame::TaskCancel { task_id, .. } => {
+            let cancel_tx = state.active_tasks.lock().await.remove(&task_id);
+            if let Some(cancel) = cancel_tx {
+                let _ = cancel.send(());
+            }
+        }
+        HubToWorkerFrame::TaskPermissionRespond {
+            request_id,
+            option_id,
+            ..
+        } => {
+            let outcome = if option_id.trim().is_empty() {
+                "cancelled".to_string()
+            } else {
+                "selected".to_string()
+            };
+            let opt = (!option_id.trim().is_empty()).then_some(option_id);
+            let _ = state
+                .acp_manager
+                .resolve_permission(&request_id, PermissionDecisionReq { outcome, option_id: opt })
+                .await;
+        }
+        HubToWorkerFrame::TaskDiffRequest {
+            req_id,
+            task_id,
+            base_branch,
+        } => {
+            let wt = state
+                .task_worktrees
+                .lock()
+                .await
+                .get(&task_id)
+                .map(|(_, _, _, p)| p.clone());
+            let frame = match wt {
+                Some(path) => {
+                    let diff = capture_worktree_diff(&path, base_branch.as_deref()).await;
+                    WorkerToHubFrame::TaskDiffResponse {
+                        req_id,
+                        diff: Some(diff),
+                        error: None,
+                    }
+                }
+                None => WorkerToHubFrame::TaskDiffResponse {
+                    req_id,
+                    diff: None,
+                    error: Some(format!("No worktree found for task '{task_id}'")),
+                },
+            };
+            let _ = tx.send(frame);
+        }
+        HubToWorkerFrame::TaskFileRequest {
+            req_id,
+            task_id,
+            rel_path,
+        } => {
+            let wt = state
+                .task_worktrees
+                .lock()
+                .await
+                .get(&task_id)
+                .map(|(_, _, _, p)| p.clone());
+            let frame = match wt {
+                Some(path) => match git_sync::read_worktree_file(&path, &rel_path) {
+                    Ok(content) => WorkerToHubFrame::TaskFileResponse {
+                        req_id,
+                        content: Some(content),
+                        error: None,
+                    },
+                    Err(e) => WorkerToHubFrame::TaskFileResponse {
+                        req_id,
+                        content: None,
+                        error: Some(e),
+                    },
+                },
+                None => WorkerToHubFrame::TaskFileResponse {
+                    req_id,
+                    content: None,
+                    error: Some(format!("No worktree found for task '{task_id}'")),
+                },
+            };
+            let _ = tx.send(frame);
+        }
+        HubToWorkerFrame::WorktreeCleanup {
+            req_id,
+            project_id,
+            branch,
+        } => {
+            let res = git_sync::cleanup_worktree(&state.data_dir, &project_id, &branch).await;
+            if res.is_ok() {
+                let removed_ids: Vec<String> = {
+                    let mut map = state.task_worktrees.lock().await;
+                    let ids: Vec<String> = map
+                        .iter()
+                        .filter(|(_, (p, _, b, _))| p == &project_id && b == &branch)
+                        .map(|(id, _)| id.clone())
+                        .collect();
+                    for id in &ids {
+                        map.remove(id);
+                    }
+                    ids
+                };
+                for id in removed_ids {
+                    state.mcp_proxy.clear_task_token(&id);
+                    state.session_tokens.revoke_for_chat(&id);
+                }
+            }
+            let frame = match res {
+                Ok(()) => WorkerToHubFrame::WorktreeCleanupResponse {
+                    req_id,
+                    ok: true,
+                    error: None,
+                },
+                Err(e) => WorkerToHubFrame::WorktreeCleanupResponse {
+                    req_id,
+                    ok: false,
+                    error: Some(e),
+                },
+            };
+            let _ = tx.send(frame);
+        }
+        HubToWorkerFrame::ConfigSync { req_id, bundle } => {
+            let frame = match config_sync::apply_config_bundle(
+                &state.db,
+                &state.mcp,
+                &state.agents,
+                &state.data_dir,
+                &bundle,
+            ) {
+                Ok(result) => {
+                    state.invalidate_agent_caps_cache().await;
+                    WorkerToHubFrame::ConfigSyncResponse {
+                        req_id,
+                        result: Some(result),
+                        error: None,
+                    }
+                }
+                Err(e) => WorkerToHubFrame::ConfigSyncResponse {
+                    req_id,
+                    result: None,
+                    error: Some(e),
+                },
+            };
+            let _ = tx.send(frame);
+        }
+        HubToWorkerFrame::McpHttpResponse {
+            req_id,
+            status,
+            headers,
+            body,
+        } => {
+            state
+                .mcp_proxy
+                .resolve_response(
+                    &req_id,
+                    ProxiedHttpResponse {
+                        status,
+                        headers,
+                        body,
+                    },
+                )
+                .await;
+        }
+    }
+}
+
+async fn run_remote_turn(
+    state: WorkerServerState,
+    tx: mpsc::UnboundedSender<WorkerToHubFrame>,
+    dispatch: RemoteTurnDispatch,
+) {
+    let task_id = dispatch.task_id.clone();
+    let run_id = dispatch.run_id.clone();
+    let branch = if dispatch.use_worktree {
+        dispatch.branch.clone()
+    } else {
+        dispatch.base_branch.clone()
+    };
+
+    state
+        .mcp_proxy
+        .register_task_token(&task_id, &dispatch.session_token);
+
+    let wt_path = match git_sync::ensure_task_worktree(
+        &state.data_dir,
+        &dispatch.project_id,
+        &dispatch.repo_slug,
+        &branch,
+        &dispatch.base_sha,
+    )
+    .await
+    {
+        Ok(p) => p,
+        Err(e) => {
+            let _ = tx.send(WorkerToHubFrame::TaskTurnFinished {
+                task_id,
+                run_id,
+                outcome: "failed".to_string(),
+                acp_session_id: dispatch.acp_session_id,
+                head_sha: None,
+                dirty: false,
+                error: Some(e),
+            });
+            return;
+        }
+    };
+
+    state.task_worktrees.lock().await.insert(
+        task_id.clone(),
+        (
+            dispatch.project_id.clone(),
+            dispatch.repo_slug.clone(),
+            branch.clone(),
+            wt_path.clone(),
+        ),
+    );
+
+    let cwd_str = wt_path.to_string_lossy().to_string();
+    if let Some(sid) = dispatch
+        .acp_session_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let existing = state
+            .db
+            .get_acp_session(&task_id, &dispatch.agent_id, &cwd_str)
+            .ok()
+            .flatten();
+        if existing.is_none() {
+            let _ = state.db.upsert_acp_session(&PersistedAcpSession {
+                chat_id: task_id.clone(),
+                agent_id: dispatch.agent_id.clone(),
+                cwd: cwd_str.clone(),
+                session_id: sid.to_string(),
+                sent_message_ids: Vec::new(),
+                model: dispatch.model.clone().unwrap_or_default(),
+                last_context_size: None,
+            });
+        }
+    }
+
+    let settings = state.db.get_settings().unwrap_or_default();
+    let now = Utc::now().to_rfc3339();
+    let project = Project {
+        id: dispatch.project_id.clone(),
+        name: dispatch.repo_slug.clone(),
+        description: String::new(),
+        path: cwd_str.clone(),
+        color: "#6b7280".to_string(),
+        ticket_prefix: String::new(),
+        default_branch: Some(dispatch.base_branch.clone()),
+        default_use_worktree: dispatch.use_worktree,
+        auto_push_on_merge: false,
+        linear_team_keys: Vec::new(),
+        linear_project_ids: Vec::new(),
+        run_commands: Vec::new(),
+        default_node_id: None,
+        created_at: now.clone(),
+        updated_at: now.clone(),
+    };
+    let history = vec![ChatMessage {
+        id: run_id.clone(),
+        chat_id: task_id.clone(),
+        role: "user".to_string(),
+        content: dispatch.prompt.clone(),
+        model: dispatch.model.clone(),
+        attachments: Vec::new(),
+        thoughts: Vec::new(),
+        tool_calls: Vec::new(),
+        plan: Vec::new(),
+        context_items: Vec::new(),
+        hidden: false,
+        created_at: now,
+    }];
+    let req = AcpTurnRequest {
+        chat_id: task_id.clone(),
+        agent_id: dispatch.agent_id.clone(),
+        model: dispatch.model.clone(),
+        project: Some(project),
+        workspace_override: Some(wt_path.clone()),
+        branch: Some(branch.clone()),
+        history,
+        context_block: dispatch.context_block.clone(),
+        settings,
+        attachments_dir: state.data_dir.join("attachments"),
+    };
+
+    let (cancel_tx, cancel_rx) = oneshot::channel();
+    state
+        .active_tasks
+        .lock()
+        .await
+        .insert(task_id.clone(), cancel_tx);
+
+    let (ev_tx, mut ev_rx) = mpsc::channel::<AcpStreamEvent>(128);
+    let fwd_tx = tx.clone();
+    let fwd_task_id = task_id.clone();
+    let fwd_run_id = run_id.clone();
+    let forwarder = tokio::spawn(async move {
+        let mut delta_buf = String::new();
+        let mut last_flush = Instant::now();
+        let flush_interval = Duration::from_millis(DELTA_FLUSH_MS);
+        let mut last_error: Option<String> = None;
+
+        let mut ticker = tokio::time::interval(flush_interval);
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
+        loop {
+            tokio::select! {
+                maybe_ev = ev_rx.recv() => {
+                    match maybe_ev {
+                        Some(AcpStreamEvent::Delta(chunk)) => {
+                            delta_buf.push_str(&chunk);
+                            if last_flush.elapsed() >= flush_interval {
+                                let out = std::mem::take(&mut delta_buf);
+                                last_flush = Instant::now();
+                                let _ = fwd_tx.send(WorkerToHubFrame::TaskProgress {
+                                    task_id: fwd_task_id.clone(),
+                                    run_id: fwd_run_id.clone(),
+                                    delta: Some(out),
+                                    thought: None,
+                                    tool_call: None,
+                                    files_changed: false,
+                                });
+                            }
+                        }
+                        Some(AcpStreamEvent::Thought(thought)) => {
+                            let pending_delta = (!delta_buf.is_empty()).then(|| {
+                                last_flush = Instant::now();
+                                std::mem::take(&mut delta_buf)
+                            });
+                            let _ = fwd_tx.send(WorkerToHubFrame::TaskProgress {
+                                task_id: fwd_task_id.clone(),
+                                run_id: fwd_run_id.clone(),
+                                delta: pending_delta,
+                                thought: Some(thought),
+                                tool_call: None,
+                                files_changed: false,
+                            });
+                        }
+                        Some(AcpStreamEvent::ToolCall(tc)) => {
+                            let files_changed = matches!(
+                                tc.kind.as_str(),
+                                "edit" | "write" | "delete" | "execute"
+                            );
+                            let pending_delta = (!delta_buf.is_empty()).then(|| {
+                                last_flush = Instant::now();
+                                std::mem::take(&mut delta_buf)
+                            });
+                            let _ = fwd_tx.send(WorkerToHubFrame::TaskProgress {
+                                task_id: fwd_task_id.clone(),
+                                run_id: fwd_run_id.clone(),
+                                delta: pending_delta,
+                                thought: None,
+                                tool_call: Some(tc),
+                                files_changed,
+                            });
+                        }
+                        Some(AcpStreamEvent::Error(e)) => {
+                            last_error = Some(e);
+                        }
+                        Some(AcpStreamEvent::Plan(_)) | Some(AcpStreamEvent::Usage(_)) => {}
+                        None => break,
+                    }
+                }
+                _ = ticker.tick() => {
+                    if !delta_buf.is_empty() {
+                        let out = std::mem::take(&mut delta_buf);
+                        last_flush = Instant::now();
+                        let _ = fwd_tx.send(WorkerToHubFrame::TaskProgress {
+                            task_id: fwd_task_id.clone(),
+                            run_id: fwd_run_id.clone(),
+                            delta: Some(out),
+                            thought: None,
+                            tool_call: None,
+                            files_changed: false,
+                        });
+                    }
+                }
+            }
+        }
+
+        if !delta_buf.is_empty() {
+            let _ = fwd_tx.send(WorkerToHubFrame::TaskProgress {
+                task_id: fwd_task_id,
+                run_id: fwd_run_id,
+                delta: Some(delta_buf),
+                thought: None,
+                tool_call: None,
+                files_changed: false,
+            });
+        }
+        last_error
+    });
+
+    let turn_res = state.acp_manager.stream_turn(req, ev_tx, cancel_rx).await;
+    let stream_err = forwarder.await.ok().flatten();
+    state.active_tasks.lock().await.remove(&task_id);
+
+    let (head_sha, dirty) = git_sync::worktree_head_and_dirty(&wt_path).await;
+    let acp_session_id = state
+        .db
+        .get_acp_session(&task_id, &dispatch.agent_id, &cwd_str)
+        .ok()
+        .flatten()
+        .map(|s| s.session_id)
+        .or(dispatch.acp_session_id);
+
+    let (outcome, error) = match turn_res {
+        Ok(()) => ("completed".to_string(), stream_err),
+        Err(e) if e.to_ascii_lowercase().contains("cancel") => ("cancelled".to_string(), Some(e)),
+        Err(e) => ("failed".to_string(), Some(e)),
+    };
+
+    let _ = tx.send(WorkerToHubFrame::TaskTurnFinished {
+        task_id,
+        run_id,
+        outcome,
+        acp_session_id,
+        head_sha,
+        dirty,
+        error,
+    });
+}
+
+async fn worker_shutdown_signal() {
+    #[cfg(unix)]
+    let terminate = async {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut sig) => {
+                sig.recv().await;
+            }
+            Err(_) => {
+                std::future::pending::<()>().await;
+            }
+        }
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+
+    tokio::select! {
+        _ = tokio::signal::ctrl_c() => {}
+        _ = terminate => {}
+    }
+}
+
+pub async fn serve_worker(cfg: WorkerServerConfig) -> Result<(), String> {
+    let bind_addr = SocketAddr::from((cfg.bind_ip, cfg.port));
+    let worker_name = cfg.worker_name.clone();
+    let (state, proxy_handle) = WorkerServerState::new(cfg).await?;
+    let proxy_port = state.proxy_port;
+    let app = build_worker_router(state);
+    let listener = tokio::net::TcpListener::bind(bind_addr)
+        .await
+        .map_err(|e| format!("Failed to bind worker on {bind_addr}: {e}"))?;
+    println!("roger-worker '{worker_name}' listening on http://{bind_addr} (mcp-proxy :{proxy_port})");
+    let res = axum::serve(listener, app)
+        .with_graceful_shutdown(worker_shutdown_signal())
+        .await
+        .map_err(|e| format!("Worker server error: {e}"));
+    proxy_handle.abort();
+    res
+}
+
+#[allow(dead_code)]
+pub async fn spawn_worker_server_for_test(
+    data_dir: PathBuf,
+    token: String,
+    register_mock_agent: bool,
+) -> Result<(SocketAddr, tokio::task::JoinHandle<()>), String> {
+    let cfg = WorkerServerConfig {
+        node_id: "wkr_test".to_string(),
+        worker_name: "Test Worker".to_string(),
+        bind_ip: IpAddr::from([127, 0, 0, 1]),
+        port: 0,
+        data_dir,
+        token,
+        max_concurrent_tasks: 2,
+        max_heavy_commands: 2,
+        register_mock_agent,
+    };
+    let (state, proxy_handle) = WorkerServerState::new(cfg).await?;
+    let app = build_worker_router(state);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .map_err(|e| format!("bind test worker: {e}"))?;
+    let addr = listener
+        .local_addr()
+        .map_err(|e| format!("test worker addr: {e}"))?;
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+        proxy_handle.abort();
+    });
+    Ok((addr, handle))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::worker::protocol::{WorkerConfigSyncBundle, WorkerSyncedSettings};
+    use std::collections::BTreeMap;
+
+    #[tokio::test]
+    async fn health_probe_auth_and_config_sync_endpoints() {
+        let dir = std::env::temp_dir().join(format!("roger-worker-srv-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let token = "rgw_test_secret_token".to_string();
+        let (addr, handle) = spawn_worker_server_for_test(dir.clone(), token.clone(), false)
+            .await
+            .unwrap();
+        let client = reqwest::Client::new();
+        let base = format!("http://{addr}");
+
+        let health = client.get(format!("{base}/worker/health")).send().await.unwrap();
+        assert_eq!(health.status(), StatusCode::OK);
+        let h_json: serde_json::Value = health.json().await.unwrap();
+        assert_eq!(h_json["ok"], true);
+        assert_eq!(h_json["node_id"], "wkr_test");
+
+        let unauth = client.get(format!("{base}/worker/probe")).send().await.unwrap();
+        assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+
+        let wrong = client
+            .get(format!("{base}/worker/probe"))
+            .bearer_auth("wrong")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(wrong.status(), StatusCode::UNAUTHORIZED);
+
+        let probe = client
+            .get(format!("{base}/worker/probe"))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(probe.status(), StatusCode::OK);
+        let p: WorkerProbeResponse = probe.json().await.unwrap();
+        assert!(p.ok);
+        assert_eq!(p.node_id, "wkr_test");
+        assert_eq!(p.protocol_version, WORKER_PROTOCOL_VERSION);
+        assert_eq!(p.synced_config_hash, None);
+
+        let refs = client
+            .get(format!("{base}/worker/repos/proj1/refs"))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(refs.status(), StatusCode::OK);
+        let refs_json: crate::worker::protocol::WorkerRefsResponse = refs.json().await.unwrap();
+        assert!(!refs_json.has_repo);
+
+        let bundle = WorkerConfigSyncBundle {
+            config_hash: "deadbeef".to_string(),
+            synced_at: "2026-12-26T00:00:00Z".to_string(),
+            mcp_servers: vec![],
+            mcp_secrets: BTreeMap::new(),
+            agents: vec![],
+            settings: WorkerSyncedSettings::from_app_settings(&crate::models::AppSettings::default()),
+        };
+        let sync = client
+            .post(format!("{base}/worker/config/sync"))
+            .bearer_auth(&token)
+            .json(&bundle)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(sync.status(), StatusCode::OK);
+
+        let probe2: WorkerProbeResponse = client
+            .get(format!("{base}/worker/probe"))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(probe2.synced_config_hash.as_deref(), Some("deadbeef"));
+
+        handle.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

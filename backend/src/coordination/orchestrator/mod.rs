@@ -10,6 +10,7 @@ pub mod fallback;
 pub mod linear_blockers;
 pub mod loop_runner;
 pub mod media_snapshot;
+pub mod nodes;
 pub mod plan_change_summary;
 pub mod plan_explainer;
 pub mod plan_replies;
@@ -496,6 +497,7 @@ mod tests {
                 linear_project_ids: None,
                 ticket_prefix: None,
                 run_commands: None,
+                default_node_id: None,
             })
             .unwrap();
 
@@ -1065,6 +1067,10 @@ mod tests {
             loop_state: None,
             created_at: "2026-01-01T00:00:00Z".into(),
             updated_at: "2026-01-01T00:00:00Z".into(),
+            node_id: None,
+            requested_node_id: None,
+            remote_branch_sha: None,
+            node_name: None,
         };
         let ctx = super::runner::build_worker_context_block(&task);
         assert!(!ctx.contains("Orchestrator (Opus) Build"));
@@ -1296,6 +1302,7 @@ mod tests {
                 linear_project_ids: None,
                 ticket_prefix: None,
                 run_commands: None,
+                default_node_id: None,
             })
             .unwrap();
 
@@ -1508,6 +1515,7 @@ mod tests {
                 linear_project_ids: None,
                 ticket_prefix: None,
                 run_commands: None,
+                default_node_id: None,
             })
             .unwrap();
 
@@ -1926,6 +1934,7 @@ mod tests {
                 linear_project_ids: None,
                 ticket_prefix: None,
                 run_commands: None,
+                default_node_id: None,
             })
             .unwrap();
 
@@ -2090,6 +2099,7 @@ mod tests {
                 linear_project_ids: None,
                 ticket_prefix: None,
                 run_commands: None,
+                default_node_id: None,
             })
             .unwrap();
         let non_git_task = store::create_task(
@@ -2227,6 +2237,10 @@ mod tests {
             loop_state: None,
             created_at: "2026-12-20T00:00:00Z".into(),
             updated_at: "2026-12-20T00:00:00Z".into(),
+            node_id: None,
+            requested_node_id: None,
+            remote_branch_sha: None,
+            node_name: None,
         };
 
         let raw = r#"```json
@@ -2328,6 +2342,10 @@ mod tests {
             loop_state: None,
             created_at: "2026-12-20T00:00:00Z".into(),
             updated_at: "2026-12-20T00:00:00Z".into(),
+            node_id: None,
+            requested_node_id: None,
+            remote_branch_sha: None,
+            node_name: None,
         };
 
         let make_tc = |id: &str, kind: &str, title: &str| crate::models::ToolCallRecord {
@@ -2732,6 +2750,7 @@ mod tests {
                 linear_project_ids: None,
                 ticket_prefix: None,
                 run_commands: None,
+                default_node_id: None,
             })
             .unwrap();
 
@@ -2890,6 +2909,7 @@ mod tests {
                 linear_project_ids: None,
                 ticket_prefix: None,
                 run_commands: None,
+                default_node_id: None,
             })
             .unwrap();
 
@@ -3946,6 +3966,7 @@ mod tests {
                 linear_project_ids: None,
                 ticket_prefix: None,
                 run_commands: None,
+                default_node_id: None,
             })
             .unwrap();
 
@@ -4428,6 +4449,7 @@ mod tests {
                 linear_project_ids: None,
                 ticket_prefix: None,
                 run_commands: None,
+                default_node_id: None,
             })
             .unwrap();
         assert!(proj.default_use_worktree);
@@ -4626,6 +4648,7 @@ mod tests {
                 linear_project_ids: None,
                 ticket_prefix: None,
                 run_commands: None,
+                default_node_id: None,
             })
             .unwrap()
     }
@@ -5001,6 +5024,7 @@ mod tests {
                 linear_project_ids: None,
                 ticket_prefix: None,
                 run_commands: None,
+                default_node_id: None,
             })
             .unwrap();
         let new_search = |title: &str| {
@@ -5778,6 +5802,7 @@ mod tests {
                 linear_project_ids: None,
                 ticket_prefix: None,
                 run_commands: None,
+                default_node_id: None,
             })
             .unwrap();
 
@@ -5989,6 +6014,7 @@ mod tests {
                 linear_project_ids: None,
                 ticket_prefix: None,
                 run_commands: None,
+                default_node_id: None,
             })
             .unwrap();
 
@@ -6201,6 +6227,7 @@ mod tests {
                 linear_project_ids: None,
                 ticket_prefix: None,
                 run_commands: None,
+                default_node_id: None,
             })
             .unwrap();
 
@@ -7085,6 +7112,7 @@ mod tests {
                 linear_project_ids: None,
                 ticket_prefix: None,
                 run_commands: None,
+                default_node_id: None,
             })
             .unwrap();
         assert!(proj1.auto_push_on_merge);
@@ -7151,6 +7179,7 @@ mod tests {
                 linear_project_ids: None,
                 ticket_prefix: None,
                 run_commands: None,
+                default_node_id: None,
             })
             .unwrap();
         let t3 = create_completed_wt_task(
@@ -7209,6 +7238,7 @@ mod tests {
                 linear_project_ids: None,
                 ticket_prefix: None,
                 run_commands: None,
+                default_node_id: None,
             })
             .unwrap();
         let t4 = create_completed_wt_task(
@@ -7326,6 +7356,7 @@ mod tests {
                 linear_project_ids: None,
                 ticket_prefix: None,
                 run_commands: None,
+                default_node_id: None,
             })
             .unwrap();
         let t5 = create_completed_wt_task(
@@ -7362,6 +7393,7 @@ mod tests {
                 linear_project_ids: None,
                 ticket_prefix: None,
                 run_commands: None,
+                default_node_id: None,
             })
             .unwrap();
         let t6 = create_completed_wt_task(
@@ -7511,6 +7543,7 @@ mod tests {
                 linear_project_ids: None,
                 ticket_prefix: None,
                 run_commands: None,
+                default_node_id: None,
             })
             .unwrap();
         store::create_task(
@@ -7877,6 +7910,7 @@ mod tests {
                 linear_project_ids: None,
                 ticket_prefix: None,
                 run_commands: None,
+                default_node_id: None,
             })
             .unwrap();
 
@@ -8166,6 +8200,7 @@ mod tests {
                             linear_project_ids: None,
                             ticket_prefix: None,
                             run_commands: None,
+                            default_node_id: None,
             })
             .unwrap();
 
@@ -8460,6 +8495,10 @@ mod tests {
             loop_state: None,
             created_at: String::new(),
             updated_at: String::new(),
+            node_id: None,
+            requested_node_id: None,
+            remote_branch_sha: None,
+            node_name: None,
         };
         let decision = OrchDecision {
             id: "odec_1".into(),
@@ -9510,6 +9549,7 @@ mod tests {
                 linear_project_ids: None,
                 ticket_prefix: None,
                 run_commands: None,
+                default_node_id: None,
             })
             .unwrap();
         let task = store::create_task(

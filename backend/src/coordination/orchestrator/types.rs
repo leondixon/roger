@@ -353,6 +353,14 @@ pub struct OrchTask {
     pub loop_config: Option<OrchLoopConfig>,
     #[serde(default)]
     pub loop_state: Option<OrchLoopState>,
+    #[serde(default)]
+    pub node_id: Option<String>,
+    #[serde(default)]
+    pub requested_node_id: Option<String>,
+    #[serde(default)]
+    pub remote_branch_sha: Option<String>,
+    #[serde(default)]
+    pub node_name: Option<String>,
     pub created_at: String,
     pub updated_at: String,
 }

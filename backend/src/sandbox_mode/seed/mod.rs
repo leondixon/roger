@@ -123,6 +123,7 @@ async fn fill(state: &AppState) -> Result<(), String> {
         linear_project_ids: None,
         ticket_prefix: None,
         run_commands: None,
+        default_node_id: None,
     })?;
     threads::create(state, &project.id, &repo_dir).await
 }

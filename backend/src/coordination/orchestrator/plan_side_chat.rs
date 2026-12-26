@@ -2260,6 +2260,10 @@ mod tests {
             loop_state: None,
             created_at: "2026-01-01T00:00:00Z".into(),
             updated_at: "2026-01-01T00:00:00Z".into(),
+            node_id: None,
+            requested_node_id: None,
+            remote_branch_sha: None,
+            node_name: None,
         };
         let decision = OrchDecision {
             id: "odec_sc".into(),

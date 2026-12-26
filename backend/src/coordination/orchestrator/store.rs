@@ -550,6 +550,9 @@ pub fn init_orchestrator_tables(conn: &Connection) -> Result<(), String> {
         "compute_paused_at",
         "loop_config_json",
         "loop_state_json",
+        "node_id",
+        "requested_node_id",
+        "remote_branch_sha",
     ] {
         if !task_cols.iter().any(|c| c == column) {
             conn.execute(&format!("ALTER TABLE orch_tasks ADD COLUMN {column} TEXT"), [])
@@ -761,6 +764,10 @@ fn row_to_task(r: &Row<'_>) -> rusqlite::Result<OrchTask> {
         ),
         loop_config: loop_config_json.and_then(|raw| serde_json::from_str(&raw).ok()),
         loop_state: loop_state_json.and_then(|raw| serde_json::from_str(&raw).ok()),
+        node_id: r.get(46)?,
+        requested_node_id: r.get(47)?,
+        remote_branch_sha: r.get(48)?,
+        node_name: r.get(49)?,
     })
 }
 
@@ -936,6 +943,7 @@ pub struct CreateOrchTaskParams {
     pub work_key: Option<String>,
     pub allow_duplicate_work_key: bool,
     pub parent_task_id: Option<String>,
+    pub requested_node_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -983,6 +991,9 @@ pub struct UpdateOrchTaskParams {
     pub autonomy_mode: Option<AutonomyMode>,
     pub loop_config: Option<Option<OrchLoopConfig>>,
     pub loop_state: Option<Option<OrchLoopState>>,
+    pub node_id: Option<Option<String>>,
+    pub requested_node_id: Option<Option<String>>,
+    pub remote_branch_sha: Option<Option<String>>,
     pub preserve_updated_at: bool,
 }
 
@@ -1095,7 +1106,11 @@ const TASK_COLS: &str = concat!("id, title, goal, status, project_id, branch, ba
     autonomy_mode,
     run_targets_json,
     loop_config_json,
-    loop_state_json");
+    loop_state_json,
+    node_id,
+    requested_node_id,
+    remote_branch_sha,
+    (SELECT w.name FROM worker_nodes w WHERE w.id = orch_tasks.node_id LIMIT 1)");
 
 /// An item stays held until its thread is merged, accepted, cancelled, or deleted.
 const ACTIVE_ASSIGNMENT: &str = "work_key IS NOT NULL AND status != 'cancelled' AND merged_at IS NULL AND acknowledged_at IS NULL";
@@ -1493,6 +1508,7 @@ pub fn create_task(db: &Database, p: CreateOrchTaskParams) -> Result<OrchTask, S
     let model_tier = opt_trimmed(p.model_tier.as_deref()).map(|s| cap_text(&s, 64));
     let work_key = opt_trimmed(p.work_key.as_deref());
     let parent_task_id = opt_trimmed(p.parent_task_id.as_deref());
+    let requested_node_id = opt_trimmed(p.requested_node_id.as_deref());
     let id = format!("otask_{}", Uuid::new_v4());
     let now = now_rfc3339();
     let primary =
@@ -1506,8 +1522,8 @@ pub fn create_task(db: &Database, p: CreateOrchTaskParams) -> Result<OrchTask, S
             }
         }
         conn.execute(
-            "INSERT INTO orch_tasks (id, title, goal, status, project_id, branch, base_branch, worktree_path, agent_id, model, task_class, model_tier, latest_summary, current_activity, error, suggested_actions_json, created_at, updated_at, work_key, parent_task_id, preferred_agent_id, preferred_model)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, '', NULL, NULL, '[]', ?13, ?13, ?14, ?15, ?16, ?17)",
+            "INSERT INTO orch_tasks (id, title, goal, status, project_id, branch, base_branch, worktree_path, agent_id, model, task_class, model_tier, latest_summary, current_activity, error, suggested_actions_json, created_at, updated_at, work_key, parent_task_id, preferred_agent_id, preferred_model, requested_node_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, '', NULL, NULL, '[]', ?13, ?13, ?14, ?15, ?16, ?17, ?18)",
             params![
                 id,
                 title,
@@ -1525,7 +1541,8 @@ pub fn create_task(db: &Database, p: CreateOrchTaskParams) -> Result<OrchTask, S
                 work_key,
                 parent_task_id,
                 preferred_agent_id,
-                preferred_model
+                preferred_model,
+                requested_node_id
             ],
         )
         .map_err(|e| e.to_string())?;
@@ -1733,6 +1750,15 @@ pub fn update_task(
     if let Some(loop_state) = patch.loop_state {
         task.loop_state = loop_state;
     }
+    if let Some(node_id) = patch.node_id {
+        task.node_id = opt_trimmed(node_id.as_deref());
+    }
+    if let Some(requested_node_id) = patch.requested_node_id {
+        task.requested_node_id = opt_trimmed(requested_node_id.as_deref());
+    }
+    if let Some(remote_branch_sha) = patch.remote_branch_sha {
+        task.remote_branch_sha = opt_trimmed(remote_branch_sha.as_deref());
+    }
     if matches!(
         task.status,
         OrchTaskStatus::Cancelled | OrchTaskStatus::Completed | OrchTaskStatus::Running | OrchTaskStatus::Failed
@@ -1754,7 +1780,7 @@ pub fn update_task(
     db.with_conn(|conn| {
         conn.execute(
             "UPDATE orch_tasks
-             SET status = ?1, agent_id = ?2, model = ?3, task_class = ?4, model_tier = ?5, latest_summary = ?6, current_activity = ?7, error = ?8, branch = ?9, base_branch = ?10, worktree_path = ?11, suggested_actions_json = ?12, merge_queued = ?13, merge_queued_strategy = ?14, merge_in_progress = ?15, merged_at = ?16, acknowledged_at = ?17, merge_push_error = ?18, updated_at = ?19, pre_merge_status = COALESCE(?21, pre_merge_status), auto_resumed_at = ?22, auto_resume_count = ?23, merge_blocker_json = ?24, conflict_resolution_json = ?25, preferred_agent_id = ?26, preferred_model = ?27, queued_start = CASE WHEN ?1 = 'cancelled' THEN NULL ELSE queued_start END, compute_paused_at = ?28, autonomy_mode = ?29, run_targets_json = ?30, loop_config_json = ?31, loop_state_json = ?32
+             SET status = ?1, agent_id = ?2, model = ?3, task_class = ?4, model_tier = ?5, latest_summary = ?6, current_activity = ?7, error = ?8, branch = ?9, base_branch = ?10, worktree_path = ?11, suggested_actions_json = ?12, merge_queued = ?13, merge_queued_strategy = ?14, merge_in_progress = ?15, merged_at = ?16, acknowledged_at = ?17, merge_push_error = ?18, updated_at = ?19, pre_merge_status = COALESCE(?21, pre_merge_status), auto_resumed_at = ?22, auto_resume_count = ?23, merge_blocker_json = ?24, conflict_resolution_json = ?25, preferred_agent_id = ?26, preferred_model = ?27, queued_start = CASE WHEN ?1 = 'cancelled' THEN NULL ELSE queued_start END, compute_paused_at = ?28, autonomy_mode = ?29, run_targets_json = ?30, loop_config_json = ?31, loop_state_json = ?32, node_id = ?33, requested_node_id = ?34, remote_branch_sha = ?35
              WHERE id = ?20",
             params![
                 task.status.as_str(),
@@ -1788,7 +1814,10 @@ pub fn update_task(
                 task.autonomy_mode.as_str(),
                 run_targets_json,
                 loop_config_json,
-                loop_state_json
+                loop_state_json,
+                task.node_id,
+                task.requested_node_id,
+                task.remote_branch_sha
             ],
         )
         .map_err(|e| e.to_string())?;

@@ -702,6 +702,7 @@ mod tests {
                 linear_project_ids: None,
                 ticket_prefix: None,
                 run_commands: None,
+                default_node_id: None,
             })
             .unwrap();
         let task = store::create_task(
@@ -785,6 +786,7 @@ mod tests {
                 linear_project_ids: None,
                 ticket_prefix: None,
                 run_commands: None,
+                default_node_id: None,
             })
             .unwrap();
         let task = store::create_task(

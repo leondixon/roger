@@ -1801,6 +1801,7 @@ async fn test_acp_keeps_session_after_transient_error() {
             linear_project_ids: None,
             ticket_prefix: None,
             run_commands: None,
+            default_node_id: None,
         })
         .unwrap();
 
@@ -2475,6 +2476,7 @@ async fn test_universal_file_viewer_endpoints_e2e() {
             linear_project_ids: None,
             ticket_prefix: None,
             run_commands: None,
+            default_node_id: None,
         })
         .unwrap();
     let chat = state
@@ -2912,6 +2914,7 @@ async fn test_update_project_validates_only_a_changed_folder_path() {
             linear_project_ids: None,
             ticket_prefix: None,
             run_commands: None,
+            default_node_id: None,
         })
         .unwrap();
     let url = format!("{base}/api/projects/{}", proj.id);

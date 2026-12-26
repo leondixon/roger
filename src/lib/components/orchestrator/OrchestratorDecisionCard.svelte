@@ -15,6 +15,7 @@
     MessageSquare,
     Pencil,
     Save,
+    Server,
     X
   } from 'lucide-svelte';
   import { api } from '../../api';
@@ -1431,6 +1432,13 @@
         <span class="meta-item mono">
           <GitBranch size={11} aria-hidden="true" />
           {task.branch}
+        </span>
+      {/if}
+      {#if task?.node_name}
+        <span class="meta-sep" aria-hidden="true">·</span>
+        <span class="meta-item" title={`Runs on ${task.node_name}`}>
+          <Server size={11} aria-hidden="true" />
+          {task.node_name}
         </span>
       {/if}
       {#if task?.model}

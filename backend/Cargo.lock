@@ -1465,6 +1465,7 @@ dependencies = [
  "sysinfo",
  "tokio",
  "tokio-stream",
+ "tokio-tungstenite",
  "tower-http",
  "uuid",
 ]

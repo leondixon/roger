@@ -383,7 +383,8 @@ pub fn orchestrator_tools() -> Vec<ToolDef> {
                         "items": { "type": "string" },
                         "description": "Ids of open threads to wait for. The new thread stays on hold, without a worktree, and starts by itself once every one of them is merged, closed, cancelled or discarded."
                     },
-                    "block_note": { "type": "string", "description": "What the user said about waiting; passed to the thread when it starts." }
+                    "block_note": { "type": "string", "description": "What the user said about waiting; passed to the thread when it starts." },
+                    "requested_node_id": { "type": "string", "description": "Optional execution node target: 'auto', 'local', or a paired worker node id ('node_...')." }
                 },
                 "required": ["title"],
                 "additionalProperties": false
@@ -2389,6 +2390,25 @@ async fn execute_tool(
                 Err(e) => return ToolOutput::err(e),
             };
 
+            let requested_node_id = args
+                .get("requested_node_id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .or_else(|| state.workers.take_pending_launcher_node());
+            let targets_remote_node = {
+                let effective = requested_node_id.as_deref().or_else(|| {
+                    loaded_project
+                        .as_ref()
+                        .and_then(|p| p.default_node_id.as_deref())
+                });
+                matches!(
+                    effective.map(str::trim),
+                    Some(raw) if !raw.is_empty() && !raw.eq_ignore_ascii_case("auto") && !raw.eq_ignore_ascii_case("local")
+                )
+            };
+
             let repo_default_worktree = match loaded_project {
                 Some(ref proj) => {
                     proj.default_use_worktree
@@ -2421,7 +2441,7 @@ async fn execute_tool(
                     })
                     .or(git_diff::current_git_branch(&repo_path).await);
                 // Created when the thread starts, so it includes what its blockers merge.
-                if has_blockers && repo_default_worktree {
+                if (has_blockers && repo_default_worktree) || targets_remote_node {
                     base_branch = resolved_base;
                     branch = None;
                 } else {
@@ -2468,6 +2488,7 @@ async fn execute_tool(
                     work_key,
                     allow_duplicate_work_key: false,
                     parent_task_id: None,
+                    requested_node_id,
                 },
             ) {
                 Ok(t) => t,

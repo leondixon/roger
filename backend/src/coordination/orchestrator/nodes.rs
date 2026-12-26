@@ -1,0 +1,2622 @@
+use super::store::{self, UpdateOrchTaskParams};
+use super::ticket_manager;
+use super::types::{OrchEvent, OrchTask, OrchTaskStatus};
+use crate::http::ws::ServerEvent;
+use crate::http::{AppState, AuthContext};
+use crate::mcp::server::orchestrator::OrchestratorMcpQuery;
+use crate::models::{GitDiffResponse, Project, ToolCallRecord};
+use crate::runtime::acp_manager::AcpStreamEvent;
+use crate::worker::protocol::{
+    compute_config_hash, normalize_tailscale_url, HubToWorkerFrame, RemoteTurnDispatch,
+    StagedMediaFile, WorkerConfigSyncBundle, WorkerConfigSyncResult, WorkerHeartbeat,
+    WorkerNodeRecord, WorkerNodeStatus, WorkerNodeView, WorkerPairReq, WorkerProbeResponse,
+    WorkerRefsResponse, WorkerSeedOriginReq, WorkerSyncedSettings, WorkerToHubFrame,
+};
+use crate::workspace::git_diff;
+use axum::body::{to_bytes, Bytes};
+use axum::extract::{Extension, Query, State};
+use axum::http::StatusCode;
+use base64::Engine;
+use chrono::Utc;
+use futures_util::{SinkExt, StreamExt};
+use serde_json::Value;
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tokio::process::Command;
+use tokio::sync::{mpsc, oneshot, watch, Mutex};
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::http::HeaderValue;
+use tokio_tungstenite::tungstenite::Message;
+use uuid::Uuid;
+
+const SUPERVISOR_INTERVAL: Duration = Duration::from_secs(3);
+const HEARTBEAT_STALE_TIMEOUT: Duration = Duration::from_secs(15);
+const RPC_TIMEOUT: Duration = Duration::from_secs(30);
+const RECONNECT_MIN_BACKOFF: Duration = Duration::from_secs(2);
+const RECONNECT_MAX_BACKOFF: Duration = Duration::from_secs(30);
+const MAX_TUNNELED_MCP_BODY_BYTES: usize = 16 * 1024 * 1024;
+const WORKER_OFFLINE_ERR_PREFIX: &str = "WORKER_OFFLINE:";
+const WORKER_SECRET_PREFIX: &str = "worker/";
+const MCP_SECRET_PREFIX: &str = "mcp/";
+const B64_STANDARD: base64::engine::GeneralPurpose = base64::engine::general_purpose::STANDARD;
+
+pub fn is_worker_offline_error(err: &str) -> bool {
+    err.starts_with(WORKER_OFFLINE_ERR_PREFIX)
+}
+
+pub fn worker_token_secret_key(node_id: &str) -> String {
+    format!("{WORKER_SECRET_PREFIX}{node_id}/token")
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NodePlacement {
+    Local,
+    Remote(String),
+    WaitForNode { node_id: String, reason: String },
+}
+
+pub enum RemoteTurnEvent {
+    Delta(String),
+    Thought(String),
+    ToolCall(ToolCallRecord),
+    FilesChanged,
+    Finished {
+        outcome: String,
+        acp_session_id: Option<String>,
+        head_sha: Option<String>,
+        dirty: bool,
+        error: Option<String>,
+    },
+    Disconnected(String),
+}
+
+enum PendingRpc {
+    Diff(oneshot::Sender<Result<GitDiffResponse, String>>),
+    File(oneshot::Sender<Result<String, String>>),
+    Cleanup(oneshot::Sender<Result<(), String>>),
+    ConfigSync(oneshot::Sender<Result<WorkerConfigSyncResult, String>>),
+}
+
+struct ActiveRemoteRun {
+    node_id: String,
+    run_id: String,
+    progress_tx: mpsc::Sender<RemoteTurnEvent>,
+}
+
+struct LiveConnection {
+    tx: mpsc::UnboundedSender<HubToWorkerFrame>,
+    last_heartbeat_at: Instant,
+    stop_tx: watch::Sender<bool>,
+}
+
+struct RemotePermissionEntry {
+    node_id: String,
+    task_id: String,
+}
+
+pub struct WorkerNodeManager {
+    connections: Arc<Mutex<HashMap<String, LiveConnection>>>,
+    pending_rpcs: Arc<Mutex<HashMap<String, PendingRpc>>>,
+    active_runs: Arc<Mutex<HashMap<String, ActiveRemoteRun>>>,
+    remote_permissions: Arc<Mutex<HashMap<String, RemotePermissionEntry>>>,
+    pending_launcher_node: Arc<std::sync::Mutex<Option<String>>>,
+    http: reqwest::Client,
+    supervisor_started: Arc<AtomicBool>,
+}
+
+impl Default for WorkerNodeManager {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl WorkerNodeManager {
+    pub fn new() -> Self {
+        let http = reqwest::Client::builder()
+            .timeout(Duration::from_secs(60))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
+        Self {
+            connections: Arc::new(Mutex::new(HashMap::new())),
+            pending_rpcs: Arc::new(Mutex::new(HashMap::new())),
+            active_runs: Arc::new(Mutex::new(HashMap::new())),
+            remote_permissions: Arc::new(Mutex::new(HashMap::new())),
+            pending_launcher_node: Arc::new(std::sync::Mutex::new(None)),
+            http,
+            supervisor_started: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    pub fn set_pending_launcher_node(&self, node_id: Option<String>) {
+        if let Ok(mut guard) = self.pending_launcher_node.lock() {
+            *guard = node_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+        }
+    }
+
+    pub fn take_pending_launcher_node(&self) -> Option<String> {
+        self.pending_launcher_node
+            .lock()
+            .ok()
+            .and_then(|mut guard| guard.take())
+    }
+
+    pub fn on_hub_config_changed(self: &Arc<Self>, state: AppState) {
+        self.publish_views(&state);
+        let manager = self.clone();
+        tokio::spawn(async move {
+            let nodes = state.db.list_worker_nodes().unwrap_or_default();
+            for node in nodes {
+                if node.enabled
+                    && node.auto_sync_configs
+                    && matches!(node.status, WorkerNodeStatus::Online | WorkerNodeStatus::Degraded)
+                {
+                    let _ = manager.sync_config_to_node(&state, &node.id, true).await;
+                }
+            }
+        });
+    }
+
+    pub fn spawn_supervisor(self: &Arc<Self>, state: AppState) {
+        if self
+            .supervisor_started
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return;
+        }
+        let manager = self.clone();
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(SUPERVISOR_INTERVAL);
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                interval.tick().await;
+                manager.reconcile_connections(&state).await;
+                manager.check_stale_heartbeats(&state).await;
+            }
+        });
+    }
+
+    async fn reconcile_connections(self: &Arc<Self>, state: &AppState) {
+        let nodes = match state.db.list_worker_nodes() {
+            Ok(list) => list,
+            Err(_) => return,
+        };
+        let enabled_ids: std::collections::HashSet<String> = nodes
+            .iter()
+            .filter(|n| n.enabled)
+            .map(|n| n.id.clone())
+            .collect();
+
+        let to_disconnect: Vec<String> = {
+            let guard = self.connections.lock().await;
+            guard
+                .keys()
+                .filter(|id| !enabled_ids.contains(*id))
+                .cloned()
+                .collect()
+        };
+        for id in to_disconnect {
+            self.disconnect_node(&id).await;
+        }
+
+        for node in nodes {
+            if node.enabled {
+                self.ensure_connection(state.clone(), node.id).await;
+            }
+        }
+    }
+
+    pub async fn ensure_connection(self: &Arc<Self>, state: AppState, node_id: String) {
+        let already_running = {
+            let guard = self.connections.lock().await;
+            guard.contains_key(&node_id)
+        };
+        if already_running {
+            return;
+        }
+        let (stop_tx, stop_rx) = watch::channel(false);
+        let (frame_tx, _frame_rx) = mpsc::unbounded_channel();
+        {
+            let mut guard = self.connections.lock().await;
+            if guard.contains_key(&node_id) {
+                return;
+            }
+            guard.insert(
+                node_id.clone(),
+                LiveConnection {
+                    tx: frame_tx,
+                    last_heartbeat_at: Instant::now(),
+                    stop_tx,
+                },
+            );
+        }
+
+        let manager = self.clone();
+        tokio::spawn(async move {
+            manager.connection_loop(state, node_id, stop_rx).await;
+        });
+    }
+
+    pub async fn disconnect_node(&self, node_id: &str) {
+        let removed = {
+            let mut guard = self.connections.lock().await;
+            guard.remove(node_id)
+        };
+        if let Some(conn) = removed {
+            let _ = conn.stop_tx.send(true);
+        }
+    }
+
+    async fn connection_loop(
+        self: Arc<Self>,
+        state: AppState,
+        node_id: String,
+        mut stop_rx: watch::Receiver<bool>,
+    ) {
+        let mut backoff = RECONNECT_MIN_BACKOFF;
+        loop {
+            if *stop_rx.borrow() {
+                break;
+            }
+            let Ok(Some(node)) = state.db.get_worker_node(&node_id) else {
+                break;
+            };
+            if !node.enabled {
+                break;
+            }
+            let token = match state.mcp.secrets().get(&node.token_secret_key) {
+                Ok(Some(t)) if !t.trim().is_empty() => t,
+                Ok(_) => {
+                    let _ = state.db.update_worker_node_runtime(
+                        &node_id,
+                        WorkerNodeStatus::Offline,
+                        None,
+                        None,
+                        None,
+                        None,
+                        None,
+                        Some(Some("Missing worker pairing token")),
+                    );
+                    self.publish_views(&state);
+                    break;
+                }
+                Err(err) => {
+                    let _ = state.db.update_worker_node_runtime(
+                        &node_id,
+                        WorkerNodeStatus::Offline,
+                        None,
+                        None,
+                        None,
+                        None,
+                        None,
+                        Some(Some(&err)),
+                    );
+                    self.publish_views(&state);
+                    tokio::select! {
+                        _ = tokio::time::sleep(backoff) => {}
+                        _ = stop_rx.changed() => break,
+                    }
+                    backoff = (backoff * 2).min(RECONNECT_MAX_BACKOFF);
+                    continue;
+                }
+            };
+
+            let ws_url = match http_to_ws_session_url(&node.tailscale_url) {
+                Ok(u) => u,
+                Err(err) => {
+                    let _ = state.db.update_worker_node_runtime(
+                        &node_id,
+                        WorkerNodeStatus::Offline,
+                        None,
+                        None,
+                        None,
+                        None,
+                        None,
+                        Some(Some(&err)),
+                    );
+                    self.publish_views(&state);
+                    break;
+                }
+            };
+
+            let mut req = match ws_url.into_client_request() {
+                Ok(r) => r,
+                Err(err) => {
+                    let msg = format!("Invalid worker WS request: {err}");
+                    let _ = state.db.update_worker_node_runtime(
+                        &node_id,
+                        WorkerNodeStatus::Offline,
+                        None,
+                        None,
+                        None,
+                        None,
+                        None,
+                        Some(Some(&msg)),
+                    );
+                    self.publish_views(&state);
+                    break;
+                }
+            };
+            let auth_header = match HeaderValue::from_str(&format!("Bearer {token}")) {
+                Ok(v) => v,
+                Err(err) => {
+                    let msg = format!("Invalid bearer header: {err}");
+                    let _ = state.db.update_worker_node_runtime(
+                        &node_id,
+                        WorkerNodeStatus::Offline,
+                        None,
+                        None,
+                        None,
+                        None,
+                        None,
+                        Some(Some(&msg)),
+                    );
+                    self.publish_views(&state);
+                    break;
+                }
+            };
+            req.headers_mut().insert("authorization", auth_header);
+
+            let connect_res = tokio::select! {
+                res = tokio_tungstenite::connect_async(req) => res,
+                _ = stop_rx.changed() => break,
+            };
+
+            let (ws_stream, _) = match connect_res {
+                Ok(pair) => {
+                    backoff = RECONNECT_MIN_BACKOFF;
+                    pair
+                }
+                Err(err) => {
+                    let msg = format!("Worker WS connect failed: {err}");
+                    self.mark_node_offline(&state, &node_id, &msg).await;
+                    tokio::select! {
+                        _ = tokio::time::sleep(backoff) => {}
+                        _ = stop_rx.changed() => break,
+                    }
+                    backoff = (backoff * 2).min(RECONNECT_MAX_BACKOFF);
+                    continue;
+                }
+            };
+
+            let (mut ws_sink, mut ws_source) = ws_stream.split();
+            let (frame_tx, mut frame_rx) = mpsc::unbounded_channel::<HubToWorkerFrame>();
+            {
+                let mut guard = self.connections.lock().await;
+                if let Some(entry) = guard.get_mut(&node_id) {
+                    entry.tx = frame_tx;
+                    entry.last_heartbeat_at = Instant::now();
+                } else {
+                    break;
+                }
+            }
+
+            let writer_task = tokio::spawn(async move {
+                while let Some(frame) = frame_rx.recv().await {
+                    let Ok(text) = serde_json::to_string(&frame) else {
+                        continue;
+                    };
+                    if ws_sink.send(Message::Text(text.into())).await.is_err() {
+                        break;
+                    }
+                }
+                let _ = ws_sink.close().await;
+            });
+
+            if node.auto_sync_configs {
+                let hub_hash = Self::hub_config_hash(&state);
+                if node.synced_config_hash.as_deref() != Some(hub_hash.as_str()) {
+                    let mgr = self.clone();
+                    let st = state.clone();
+                    let nid = node_id.clone();
+                    tokio::spawn(async move {
+                        let _ = mgr.sync_config_to_node(&st, &nid, true).await;
+                    });
+                }
+            }
+
+            let disconnect_reason = loop {
+                tokio::select! {
+                    _ = stop_rx.changed() => break None,
+                    incoming = ws_source.next() => {
+                        match incoming {
+                            Some(Ok(Message::Text(text))) => {
+                                if let Ok(frame) = serde_json::from_str::<WorkerToHubFrame>(&text) {
+                                    self.handle_worker_frame(&state, &node_id, frame).await;
+                                }
+                            }
+                            Some(Ok(Message::Ping(_))) | Some(Ok(Message::Pong(_))) => {}
+                            Some(Ok(Message::Close(reason))) => {
+                                let msg = reason
+                                    .map(|r| r.reason.to_string())
+                                    .filter(|s| !s.is_empty())
+                                    .unwrap_or_else(|| "Worker closed connection".to_string());
+                                break Some(msg);
+                            }
+                            Some(Ok(_)) => {}
+                            Some(Err(err)) => break Some(format!("Worker WS error: {err}")),
+                            None => break Some("Worker disconnected".to_string()),
+                        }
+                    }
+                }
+            };
+
+            writer_task.abort();
+            if *stop_rx.borrow() {
+                break;
+            }
+            if let Some(reason) = disconnect_reason {
+                self.mark_node_offline(&state, &node_id, &reason).await;
+            }
+            tokio::select! {
+                _ = tokio::time::sleep(backoff) => {}
+                _ = stop_rx.changed() => break,
+            }
+            backoff = (backoff * 2).min(RECONNECT_MAX_BACKOFF);
+        }
+
+        let mut guard = self.connections.lock().await;
+        guard.remove(&node_id);
+    }
+
+    async fn check_stale_heartbeats(self: &Arc<Self>, state: &AppState) {
+        let stale_ids: Vec<String> = {
+            let guard = self.connections.lock().await;
+            let now = Instant::now();
+            guard
+                .iter()
+                .filter(|(_, conn)| now.saturating_duration_since(conn.last_heartbeat_at) > HEARTBEAT_STALE_TIMEOUT)
+                .map(|(id, _)| id.clone())
+                .collect()
+        };
+        for node_id in stale_ids {
+            self.mark_node_offline(state, &node_id, "Worker heartbeat timed out")
+                .await;
+            self.disconnect_node(&node_id).await;
+        }
+    }
+
+    async fn mark_node_offline(&self, state: &AppState, node_id: &str, reason: &str) {
+        let _ = state.db.update_worker_node_runtime(
+            node_id,
+            WorkerNodeStatus::Offline,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(Some(reason)),
+        );
+        self.publish_views(state);
+
+        let affected_runs: Vec<mpsc::Sender<RemoteTurnEvent>> = {
+            let mut guard = self.active_runs.lock().await;
+            let keys: Vec<String> = guard
+                .iter()
+                .filter(|(_, run)| run.node_id == node_id)
+                .map(|(tid, _)| tid.clone())
+                .collect();
+            let mut senders = Vec::with_capacity(keys.len());
+            for key in keys {
+                if let Some(run) = guard.remove(&key) {
+                    senders.push(run.progress_tx);
+                }
+            }
+            senders
+        };
+        for tx in affected_runs {
+            let _ = tx.send(RemoteTurnEvent::Disconnected(reason.to_string())).await;
+        }
+
+        if let Ok(tasks) = store::list_tasks(&state.db, Some(OrchTaskStatus::Running), None, None) {
+            for task in tasks {
+                if task.node_id.as_deref() == Some(node_id) {
+                    if !state.orchestrator.is_task_active(&task.id).await {
+                        let _ = store::set_queue_reason(&state.db, &task.id, Some("Worker offline"));
+                        if let Ok(Some(updated)) = store::update_task(
+                            &state.db,
+                            &task.id,
+                            UpdateOrchTaskParams {
+                                status: Some(OrchTaskStatus::Queued),
+                                current_activity: Some(None),
+                                ..Default::default()
+                            },
+                        ) {
+                            state
+                                .orchestrator
+                                .publish_event(state, OrchEvent::TaskUpdated { task: updated });
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    async fn handle_worker_frame(
+        self: &Arc<Self>,
+        state: &AppState,
+        node_id: &str,
+        frame: WorkerToHubFrame,
+    ) {
+        match frame {
+            WorkerToHubFrame::WorkerHeartbeat(hb) => {
+                self.handle_heartbeat(state, node_id, hb).await;
+            }
+            WorkerToHubFrame::TaskProgress {
+                task_id,
+                run_id,
+                delta,
+                thought,
+                tool_call,
+                files_changed,
+            } => {
+                let tx = {
+                    let guard = self.active_runs.lock().await;
+                    guard
+                        .get(&task_id)
+                        .filter(|r| r.run_id == run_id)
+                        .map(|r| r.progress_tx.clone())
+                };
+                if let Some(tx) = tx {
+                    if let Some(d) = delta {
+                        let _ = tx.send(RemoteTurnEvent::Delta(d)).await;
+                    }
+                    if let Some(t) = thought {
+                        let _ = tx.send(RemoteTurnEvent::Thought(t)).await;
+                    }
+                    if let Some(tc) = tool_call {
+                        let _ = tx.send(RemoteTurnEvent::ToolCall(tc)).await;
+                    }
+                    if files_changed {
+                        let _ = tx.send(RemoteTurnEvent::FilesChanged).await;
+                    }
+                }
+            }
+            WorkerToHubFrame::TaskPermissionRequested {
+                task_id,
+                request_id,
+                event,
+            } => {
+                self.remote_permissions.lock().await.insert(
+                    request_id.clone(),
+                    RemotePermissionEntry {
+                        node_id: node_id.to_string(),
+                        task_id,
+                    },
+                );
+                let event_options = event.options.clone();
+                let rx = state.acp_manager.hold_demo_permission(event).await;
+                let manager = self.clone();
+                let req_id_clone = request_id.clone();
+                let nid = node_id.to_string();
+                tokio::spawn(async move {
+                    if let Ok(decision) = rx.await {
+                        let option_id = if decision.outcome == "cancelled" {
+                            String::new()
+                        } else {
+                            decision.option_id.unwrap_or_default()
+                        };
+                        let allow_always = event_options
+                            .iter()
+                            .any(|o| o.option_id == option_id && o.kind == "allow_always");
+                        let _ = manager
+                            .resolve_remote_permission(&req_id_clone, option_id, allow_always)
+                            .await;
+                    } else {
+                        manager.remote_permissions.lock().await.remove(&req_id_clone);
+                        let _ = manager
+                            .send_frame(
+                                &nid,
+                                HubToWorkerFrame::TaskPermissionRespond {
+                                    request_id: req_id_clone,
+                                    option_id: String::new(),
+                                    allow_always: false,
+                                },
+                            )
+                            .await;
+                    }
+                });
+            }
+            WorkerToHubFrame::TaskTurnFinished {
+                task_id,
+                run_id,
+                outcome,
+                acp_session_id,
+                head_sha,
+                dirty,
+                error,
+            } => {
+                let tx = {
+                    let mut guard = self.active_runs.lock().await;
+                    if guard.get(&task_id).is_some_and(|r| r.run_id == run_id) {
+                        guard.remove(&task_id).map(|r| r.progress_tx)
+                    } else {
+                        None
+                    }
+                };
+                if let Some(tx) = tx {
+                    let _ = tx
+                        .send(RemoteTurnEvent::Finished {
+                            outcome,
+                            acp_session_id,
+                            head_sha,
+                            dirty,
+                            error,
+                        })
+                        .await;
+                }
+            }
+            WorkerToHubFrame::TaskDiffResponse { req_id, diff, error } => {
+                if let Some(PendingRpc::Diff(tx)) = self.pending_rpcs.lock().await.remove(&req_id) {
+                    let res = match (diff, error) {
+                        (Some(d), _) => Ok(d),
+                        (None, Some(e)) => Err(e),
+                        (None, None) => Err("Empty diff response from worker".to_string()),
+                    };
+                    let _ = tx.send(res);
+                }
+            }
+            WorkerToHubFrame::TaskFileResponse {
+                req_id,
+                content,
+                error,
+            } => {
+                if let Some(PendingRpc::File(tx)) = self.pending_rpcs.lock().await.remove(&req_id) {
+                    let res = match (content, error) {
+                        (Some(c), _) => Ok(c),
+                        (None, Some(e)) => Err(e),
+                        (None, None) => Err("Empty file response from worker".to_string()),
+                    };
+                    let _ = tx.send(res);
+                }
+            }
+            WorkerToHubFrame::WorktreeCleanupResponse { req_id, ok, error } => {
+                if let Some(PendingRpc::Cleanup(tx)) = self.pending_rpcs.lock().await.remove(&req_id)
+                {
+                    let res = if ok {
+                        Ok(())
+                    } else {
+                        Err(error.unwrap_or_else(|| "Remote worktree cleanup failed".to_string()))
+                    };
+                    let _ = tx.send(res);
+                }
+            }
+            WorkerToHubFrame::ConfigSyncResponse {
+                req_id,
+                result,
+                error,
+            } => {
+                if let Some(PendingRpc::ConfigSync(tx)) =
+                    self.pending_rpcs.lock().await.remove(&req_id)
+                {
+                    let res = match (result, error) {
+                        (Some(r), _) => Ok(r),
+                        (None, Some(e)) => Err(e),
+                        (None, None) => Err("Empty config sync response from worker".to_string()),
+                    };
+                    let _ = tx.send(res);
+                }
+            }
+            WorkerToHubFrame::McpHttpRequest {
+                req_id,
+                method,
+                path_and_query,
+                bearer_token,
+                body,
+                staged_files,
+            } => {
+                let manager = self.clone();
+                let st = state.clone();
+                let nid = node_id.to_string();
+                tokio::spawn(async move {
+                    manager
+                        .handle_tunneled_mcp_request(
+                            st,
+                            nid,
+                            req_id,
+                            method,
+                            path_and_query,
+                            bearer_token,
+                            body,
+                            staged_files,
+                        )
+                        .await;
+                });
+            }
+        }
+    }
+
+    async fn handle_heartbeat(self: &Arc<Self>, state: &AppState, node_id: &str, hb: WorkerHeartbeat) {
+        {
+            let mut guard = self.connections.lock().await;
+            if let Some(conn) = guard.get_mut(node_id) {
+                conn.last_heartbeat_at = Instant::now();
+            }
+        }
+
+        let prev = state.db.get_worker_node(node_id).ok().flatten();
+        let prev_free_slots = prev.as_ref().map(|n| available_slots(n)).unwrap_or(0);
+        let effective_status = match prev.as_ref().map(|n| n.status) {
+            Some(WorkerNodeStatus::Draining) if hb.status != WorkerNodeStatus::Offline => {
+                WorkerNodeStatus::Draining
+            }
+            _ => hb.status,
+        };
+        let now = Utc::now().to_rfc3339();
+        let updated = state.db.update_worker_node_runtime(
+            node_id,
+            effective_status,
+            Some(&hb.capabilities),
+            Some(&hb.telemetry),
+            hb.synced_config_hash.as_deref().map(Some),
+            hb.synced_config_at.as_deref().map(Some),
+            Some(&now),
+            Some(None),
+        );
+        self.publish_views(state);
+
+        if let Ok(Some(rec)) = updated {
+            let new_free_slots = available_slots(&rec);
+            if rec.enabled
+                && rec.status == WorkerNodeStatus::Online
+                && rec.telemetry.throttled_metrics.is_empty()
+                && new_free_slots > 0
+                && (prev_free_slots == 0
+                    || prev.as_ref().is_some_and(|p| p.status == WorkerNodeStatus::Offline))
+            {
+                let st = state.clone();
+                tokio::spawn(async move {
+                    ticket_manager::release_next_compute_queued(&st).await;
+                    ticket_manager::release_next_cap_queued(&st).await;
+                });
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn handle_tunneled_mcp_request(
+        &self,
+        state: AppState,
+        node_id: String,
+        req_id: String,
+        method: String,
+        path_and_query: String,
+        bearer_token: String,
+        body: String,
+        staged_files: Vec<StagedMediaFile>,
+    ) {
+        let rewritten_body = if staged_files.is_empty() {
+            body
+        } else {
+            let mut replacements = HashMap::new();
+            for file in staged_files {
+                let sanitized = sanitize_staged_filename(&file.filename);
+                let dest = state
+                    .db
+                    .artifact_media_dir
+                    .join(format!("worker-{}-{sanitized}", Uuid::new_v4()));
+                if let Ok(bytes) = B64_STANDARD.decode(file.content_b64.trim()) {
+                    if std::fs::write(&dest, bytes).is_ok() {
+                        replacements.insert(file.worker_path, dest.to_string_lossy().to_string());
+                    }
+                }
+            }
+            rewrite_json_paths(&body, &replacements)
+        };
+
+        let Some(token_info) = state.session_tokens.lookup(&bearer_token) else {
+            let _ = self
+                .send_frame(
+                    &node_id,
+                    HubToWorkerFrame::McpHttpResponse {
+                        req_id,
+                        status: StatusCode::UNAUTHORIZED.as_u16(),
+                        headers: json_content_type_headers(),
+                        body: serde_json::json!({ "error": "Unauthorized: invalid session token" })
+                            .to_string(),
+                    },
+                )
+                .await;
+            return;
+        };
+
+        let (path, query) = match path_and_query.split_once('?') {
+            Some((p, q)) => (p, q),
+            None => (path_and_query.as_str(), ""),
+        };
+        let is_external_relay = path.starts_with("/mcp/external/");
+        if !is_external_relay && !method.eq_ignore_ascii_case("POST") {
+            let _ = self
+                .send_frame(
+                    &node_id,
+                    HubToWorkerFrame::McpHttpResponse {
+                        req_id,
+                        status: StatusCode::METHOD_NOT_ALLOWED.as_u16(),
+                        headers: json_content_type_headers(),
+                        body: serde_json::json!({ "error": "Method not allowed" }).to_string(),
+                    },
+                )
+                .await;
+            return;
+        }
+
+        let auth = AuthContext::AgentSession(token_info);
+        let resp = match path {
+            "/mcp/orchestrator" => {
+                let role = parse_query_param(query, "role");
+                crate::mcp::server::orchestrator::handle_orchestrator_mcp(
+                    State(state.clone()),
+                    Some(Extension(auth)),
+                    Query(OrchestratorMcpQuery { role }),
+                    Bytes::from(rewritten_body),
+                )
+                .await
+            }
+            "/mcp/integrations" => {
+                crate::mcp::server::integrations::handle_integrations_mcp(
+                    State(state.clone()),
+                    Some(Extension(auth)),
+                    Bytes::from(rewritten_body),
+                )
+                .await
+            }
+            other if other.starts_with("/mcp/external/") => {
+                let ext_id = other.trim_start_matches("/mcp/external/").to_string();
+                let http_method = axum::http::Method::from_bytes(method.as_bytes())
+                    .unwrap_or(axum::http::Method::POST);
+                let mut req_headers = axum::http::HeaderMap::new();
+                req_headers.insert(
+                    axum::http::header::CONTENT_TYPE,
+                    axum::http::HeaderValue::from_static("application/json"),
+                );
+                crate::mcp::relay::relay(
+                    State(state.clone()),
+                    axum::extract::Path(ext_id),
+                    http_method,
+                    Some(Extension(auth)),
+                    req_headers,
+                    Bytes::from(rewritten_body),
+                )
+                .await
+            }
+            _ => {
+                let _ = self
+                    .send_frame(
+                        &node_id,
+                        HubToWorkerFrame::McpHttpResponse {
+                            req_id,
+                            status: StatusCode::NOT_FOUND.as_u16(),
+                            headers: json_content_type_headers(),
+                            body: serde_json::json!({ "error": format!("Unknown MCP path: {path}") })
+                                .to_string(),
+                        },
+                    )
+                    .await;
+                return;
+            }
+        };
+
+        let status = resp.status().as_u16();
+        let mut headers = HashMap::new();
+        for (name, val) in resp.headers() {
+            if let Ok(v) = val.to_str() {
+                headers.insert(name.as_str().to_ascii_lowercase(), v.to_string());
+            }
+        }
+        let body_bytes = to_bytes(resp.into_body(), MAX_TUNNELED_MCP_BODY_BYTES)
+            .await
+            .unwrap_or_default();
+        let body_text = String::from_utf8_lossy(&body_bytes).to_string();
+        let _ = self
+            .send_frame(
+                &node_id,
+                HubToWorkerFrame::McpHttpResponse {
+                    req_id,
+                    status,
+                    headers,
+                    body: body_text,
+                },
+            )
+            .await;
+    }
+
+    async fn send_frame(&self, node_id: &str, frame: HubToWorkerFrame) -> Result<(), String> {
+        let tx = {
+            let guard = self.connections.lock().await;
+            guard.get(node_id).map(|c| c.tx.clone())
+        };
+        let Some(tx) = tx else {
+            return Err("Worker is not connected".to_string());
+        };
+        tx.send(frame)
+            .map_err(|_| "Worker connection channel closed".to_string())
+    }
+
+    pub fn build_hub_config_bundle(
+        state: &AppState,
+        include_mcp_secrets: bool,
+    ) -> Result<WorkerConfigSyncBundle, String> {
+        let mcp_servers = state.mcp.list();
+        let mcp_secrets = if include_mcp_secrets {
+            state.mcp.secrets().export_prefix(MCP_SECRET_PREFIX)?
+        } else {
+            BTreeMap::new()
+        };
+        let agents = state.agents.list();
+        let app_settings = state.db.get_settings().unwrap_or_default();
+        let settings = WorkerSyncedSettings::from_app_settings(&app_settings);
+        let config_hash = compute_config_hash(&mcp_servers, &mcp_secrets, &agents, &settings);
+        Ok(WorkerConfigSyncBundle {
+            config_hash,
+            synced_at: Utc::now().to_rfc3339(),
+            mcp_servers,
+            mcp_secrets,
+            agents,
+            settings,
+        })
+    }
+
+    pub fn hub_config_hash(state: &AppState) -> String {
+        Self::build_hub_config_bundle(state, true)
+            .map(|b| b.config_hash)
+            .unwrap_or_default()
+    }
+
+    pub fn list_views(&self, state: &AppState) -> Result<Vec<WorkerNodeView>, String> {
+        let hub_hash = Self::hub_config_hash(state);
+        let hub_hash_opt = (!hub_hash.is_empty()).then_some(hub_hash);
+        let records = state.db.list_worker_nodes()?;
+        Ok(records
+            .into_iter()
+            .map(|r| WorkerNodeView::from_record(r, hub_hash_opt.clone()))
+            .collect())
+    }
+
+    pub fn publish_views(&self, state: &AppState) {
+        if let Ok(views) = self.list_views(state) {
+            state.events.publish(ServerEvent::WorkersUpdated(views));
+        }
+    }
+
+    pub async fn probe_node(
+        &self,
+        base_url: &str,
+        token: &str,
+    ) -> Result<WorkerProbeResponse, String> {
+        let url = format!("{}/worker/probe", base_url.trim_end_matches('/'));
+        let resp = self
+            .http
+            .get(&url)
+            .bearer_auth(token)
+            .send()
+            .await
+            .map_err(|e| format!("Failed to reach worker probe endpoint: {e}"))?;
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let text = resp.text().await.unwrap_or_default();
+            return Err(format!("Worker probe failed ({status}): {text}"));
+        }
+        resp.json::<WorkerProbeResponse>()
+            .await
+            .map_err(|e| format!("Invalid worker probe response: {e}"))
+    }
+
+    pub async fn pair_node(
+        self: &Arc<Self>,
+        state: &AppState,
+        req: WorkerPairReq,
+    ) -> Result<WorkerNodeView, String> {
+        let name = req.name.trim().to_string();
+        if name.is_empty() {
+            return Err("Worker name is required".to_string());
+        }
+        let token = req.pairing_token.trim().to_string();
+        if token.is_empty() {
+            return Err("Pairing token is required".to_string());
+        }
+        let normalized_url = normalize_tailscale_url(&req.tailscale_url)?;
+        let probe = self.probe_node(&normalized_url, &token).await?;
+
+        let node_id = format!("node_{}", Uuid::new_v4().simple());
+        let secret_key = worker_token_secret_key(&node_id);
+        state.mcp.secrets().set(&secret_key, &token)?;
+
+        let now = Utc::now().to_rfc3339();
+        let rec = WorkerNodeRecord {
+            id: node_id.clone(),
+            name,
+            tailscale_url: normalized_url,
+            token_secret_key: secret_key.clone(),
+            enabled: true,
+            auto_sync_configs: req.auto_sync_configs,
+            routing_priority: req.routing_priority.unwrap_or(100),
+            max_slots_override: req.max_slots_override.map(|v| v.clamp(1, 32)),
+            status: WorkerNodeStatus::Online,
+            capabilities: probe.capabilities,
+            telemetry: probe.telemetry,
+            synced_config_hash: probe.synced_config_hash,
+            synced_config_at: probe.synced_config_at,
+            last_seen_at: Some(now.clone()),
+            last_error: None,
+            created_at: now.clone(),
+            updated_at: now,
+        };
+        if let Err(err) = state.db.insert_worker_node(&rec) {
+            let _ = state.mcp.secrets().remove(&secret_key);
+            return Err(err);
+        }
+
+        if req.auto_sync_configs {
+            let _ = self.sync_config_to_node(state, &node_id, true).await;
+        }
+        self.ensure_connection(state.clone(), node_id.clone()).await;
+        self.publish_views(state);
+
+        let updated = state
+            .db
+            .get_worker_node(&node_id)?
+            .unwrap_or(rec);
+        let hub_hash = Self::hub_config_hash(state);
+        Ok(WorkerNodeView::from_record(
+            updated,
+            (!hub_hash.is_empty()).then_some(hub_hash),
+        ))
+    }
+
+    pub async fn test_node(&self, state: &AppState, node_id: &str) -> Result<WorkerNodeView, String> {
+        let node = state
+            .db
+            .get_worker_node(node_id)?
+            .ok_or_else(|| format!("Worker '{node_id}' not found"))?;
+        let token = self.load_node_token(state, &node)?;
+        match self.probe_node(&node.tailscale_url, &token).await {
+            Ok(probe) => {
+                let now = Utc::now().to_rfc3339();
+                let next_status = if node.status == WorkerNodeStatus::Draining {
+                    WorkerNodeStatus::Draining
+                } else {
+                    WorkerNodeStatus::Online
+                };
+                let updated = state
+                    .db
+                    .update_worker_node_runtime(
+                        node_id,
+                        next_status,
+                        Some(&probe.capabilities),
+                        Some(&probe.telemetry),
+                        probe.synced_config_hash.as_deref().map(Some),
+                        probe.synced_config_at.as_deref().map(Some),
+                        Some(&now),
+                        Some(None),
+                    )?
+                    .unwrap_or(node);
+                self.publish_views(state);
+                let hub_hash = Self::hub_config_hash(state);
+                Ok(WorkerNodeView::from_record(
+                    updated,
+                    (!hub_hash.is_empty()).then_some(hub_hash),
+                ))
+            }
+            Err(err) => {
+                let _ = state.db.update_worker_node_runtime(
+                    node_id,
+                    WorkerNodeStatus::Offline,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    Some(Some(&err)),
+                );
+                self.publish_views(state);
+                Err(err)
+            }
+        }
+    }
+
+    pub async fn delete_node(&self, state: &AppState, node_id: &str) -> Result<bool, String> {
+        self.disconnect_node(node_id).await;
+        let removed = state.db.delete_worker_node(node_id)?;
+        if let Some(rec) = removed {
+            let _ = state.mcp.secrets().remove(&rec.token_secret_key);
+            self.publish_views(state);
+            Ok(true)
+        } else {
+            Ok(false)
+        }
+    }
+
+    pub async fn toggle_drain(&self, state: &AppState, node_id: &str) -> Result<WorkerNodeView, String> {
+        let node = state
+            .db
+            .get_worker_node(node_id)?
+            .ok_or_else(|| format!("Worker '{node_id}' not found"))?;
+        let next = if node.status == WorkerNodeStatus::Draining {
+            if self.connections.lock().await.contains_key(node_id) {
+                WorkerNodeStatus::Online
+            } else {
+                WorkerNodeStatus::Offline
+            }
+        } else {
+            WorkerNodeStatus::Draining
+        };
+        let updated = state
+            .db
+            .update_worker_node_runtime(node_id, next, None, None, None, None, None, None)?
+            .unwrap_or(node);
+        self.publish_views(state);
+        let hub_hash = Self::hub_config_hash(state);
+        Ok(WorkerNodeView::from_record(
+            updated,
+            (!hub_hash.is_empty()).then_some(hub_hash),
+        ))
+    }
+
+    pub async fn update_node_token(
+        &self,
+        state: &AppState,
+        node_id: &str,
+        token: &str,
+    ) -> Result<(), String> {
+        let node = state
+            .db
+            .get_worker_node(node_id)?
+            .ok_or_else(|| format!("Worker '{node_id}' not found"))?;
+        let trimmed = token.trim();
+        if trimmed.is_empty() {
+            return Err("Pairing token cannot be empty".to_string());
+        }
+        state.mcp.secrets().set(&node.token_secret_key, trimmed)?;
+        Ok(())
+    }
+
+    pub async fn sync_config_to_node(
+        &self,
+        state: &AppState,
+        node_id: &str,
+        include_mcp_secrets: bool,
+    ) -> Result<WorkerConfigSyncResult, String> {
+        let node = state
+            .db
+            .get_worker_node(node_id)?
+            .ok_or_else(|| format!("Worker '{node_id}' not found"))?;
+        let bundle = Self::build_hub_config_bundle(state, include_mcp_secrets)?;
+        let ws_result = self.sync_config_via_ws(node_id, bundle.clone()).await;
+        let result = match ws_result {
+            Ok(res) => res,
+            Err(_) => {
+                let token = self.load_node_token(state, &node)?;
+                let url = format!(
+                    "{}/worker/config/sync",
+                    node.tailscale_url.trim_end_matches('/')
+                );
+                let resp = self
+                    .http
+                    .post(&url)
+                    .bearer_auth(&token)
+                    .json(&bundle)
+                    .send()
+                    .await
+                    .map_err(|e| format!("Failed to sync config to worker: {e}"))?;
+                if !resp.status().is_success() {
+                    let status = resp.status();
+                    let body = resp.text().await.unwrap_or_default();
+                    return Err(format!("Worker config sync failed ({status}): {body}"));
+                }
+                resp.json::<WorkerConfigSyncResult>()
+                    .await
+                    .map_err(|e| format!("Invalid config sync response: {e}"))?
+            }
+        };
+
+        let _ = state.db.update_worker_node_runtime(
+            node_id,
+            node.status,
+            None,
+            None,
+            Some(Some(&result.config_hash)),
+            Some(Some(&result.synced_at)),
+            None,
+            Some(None),
+        );
+        self.publish_views(state);
+        Ok(result)
+    }
+
+    async fn sync_config_via_ws(
+        &self,
+        node_id: &str,
+        bundle: WorkerConfigSyncBundle,
+    ) -> Result<WorkerConfigSyncResult, String> {
+        let req_id = Uuid::new_v4().to_string();
+        let (tx, rx) = oneshot::channel();
+        self.pending_rpcs
+            .lock()
+            .await
+            .insert(req_id.clone(), PendingRpc::ConfigSync(tx));
+        if let Err(err) = self
+            .send_frame(
+                node_id,
+                HubToWorkerFrame::ConfigSync {
+                    req_id: req_id.clone(),
+                    bundle,
+                },
+            )
+            .await
+        {
+            self.pending_rpcs.lock().await.remove(&req_id);
+            return Err(err);
+        }
+        match tokio::time::timeout(RPC_TIMEOUT, rx).await {
+            Ok(Ok(res)) => res,
+            Ok(Err(_)) => Err("Config sync RPC channel dropped".to_string()),
+            Err(_) => {
+                self.pending_rpcs.lock().await.remove(&req_id);
+                Err("Config sync RPC timed out".to_string())
+            }
+        }
+    }
+
+    pub async fn sync_config_to_all_enabled(
+        &self,
+        state: &AppState,
+        include_mcp_secrets: bool,
+    ) -> Vec<(String, Result<WorkerConfigSyncResult, String>)> {
+        let nodes = state.db.list_worker_nodes().unwrap_or_default();
+        let mut results = Vec::new();
+        for node in nodes {
+            if !node.enabled {
+                continue;
+            }
+            let res = self
+                .sync_config_to_node(state, &node.id, include_mcp_secrets)
+                .await;
+            results.push((node.id, res));
+        }
+        results
+    }
+
+    pub fn select_node_for_task(
+        state: &AppState,
+        task: &OrchTask,
+        project: Option<&Project>,
+        local_admission_err: Option<&str>,
+    ) -> NodePlacement {
+        let nodes = state.db.list_worker_nodes().unwrap_or_default();
+        select_node_from_list(&nodes, task, project, local_admission_err)
+    }
+
+    pub async fn sync_project_to_worker(
+        &self,
+        state: &AppState,
+        node_id: &str,
+        project: &Project,
+        base_branch: &str,
+    ) -> Result<String, String> {
+        let node = state
+            .db
+            .get_worker_node(node_id)?
+            .ok_or_else(|| format!("Worker '{node_id}' not found"))?;
+        let token = self.load_node_token(state, &node)?;
+        let repo_dir = Path::new(project.path.trim());
+        if !repo_dir.is_dir() {
+            return Err(format!("Project folder not found: {}", repo_dir.display()));
+        }
+
+        let base_sha = resolve_local_base_sha(repo_dir, base_branch).await?;
+        let refs_url = format!(
+            "{}/worker/repos/{}/refs",
+            node.tailscale_url.trim_end_matches('/'),
+            project.id
+        );
+        let mut refs: WorkerRefsResponse = self
+            .http
+            .get(&refs_url)
+            .bearer_auth(&token)
+            .send()
+            .await
+            .map_err(|e| format!("Failed to fetch worker repo refs: {e}"))?
+            .error_for_status()
+            .map_err(|e| format!("Worker repo refs returned error: {e}"))?
+            .json()
+            .await
+            .map_err(|e| format!("Invalid worker repo refs JSON: {e}"))?;
+
+        if !refs.has_repo {
+            if let Ok(origin_url) = run_git_capture(repo_dir, &["remote", "get-url", "origin"]).await
+            {
+                let seed_url = format!(
+                    "{}/worker/repos/{}/seed-origin",
+                    node.tailscale_url.trim_end_matches('/'),
+                    project.id
+                );
+                let seed_req = WorkerSeedOriginReq {
+                    origin_url: origin_url.trim().to_string(),
+                    branch: Some(base_branch.to_string()),
+                };
+                if let Ok(resp) = self
+                    .http
+                    .post(&seed_url)
+                    .bearer_auth(&token)
+                    .json(&seed_req)
+                    .send()
+                    .await
+                {
+                    if resp.status().is_success() {
+                        if let Ok(seeded) = resp.json::<WorkerRefsResponse>().await {
+                            refs = seeded;
+                        }
+                    }
+                }
+            }
+        }
+
+        let already_has_sha = refs.refs.values().any(|s| s == &base_sha);
+        if !already_has_sha {
+            let bundle_path = std::env::temp_dir().join(format!(
+                "roger-sync-{}-{}.bundle",
+                project.id,
+                Uuid::new_v4().simple()
+            ));
+            let known_sha = find_common_known_sha(repo_dir, &refs.refs).await;
+            let bundle_res = create_git_bundle(
+                repo_dir,
+                &bundle_path,
+                base_branch,
+                known_sha.as_deref(),
+            )
+            .await;
+            if let Err(err) = bundle_res {
+                let _ = std::fs::remove_file(&bundle_path);
+                return Err(err);
+            }
+            let bytes = std::fs::read(&bundle_path).map_err(|e| {
+                let _ = std::fs::remove_file(&bundle_path);
+                format!("Failed to read git bundle: {e}")
+            })?;
+            let _ = std::fs::remove_file(&bundle_path);
+
+            let bundle_url = format!(
+                "{}/worker/repos/{}/bundle",
+                node.tailscale_url.trim_end_matches('/'),
+                project.id
+            );
+            let resp = self
+                .http
+                .post(&bundle_url)
+                .bearer_auth(&token)
+                .query(&[("base_branch", base_branch), ("base_sha", base_sha.as_str())])
+                .header("content-type", "application/octet-stream")
+                .body(bytes)
+                .send()
+                .await
+                .map_err(|e| format!("Failed to upload git bundle to worker: {e}"))?;
+            if !resp.status().is_success() {
+                let status = resp.status();
+                let body = resp.text().await.unwrap_or_default();
+                return Err(format!("Worker rejected git bundle ({status}): {body}"));
+            }
+        }
+
+        Ok(base_sha)
+    }
+
+    pub async fn export_remote_branch_to_hub(
+        &self,
+        state: &AppState,
+        task: &OrchTask,
+        project: &Project,
+    ) -> Result<bool, String> {
+        let node_id = task
+            .node_id
+            .as_deref()
+            .ok_or_else(|| "Task is not assigned to a remote worker".to_string())?;
+        let branch = task
+            .branch
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "Remote task has no branch name".to_string())?;
+        let node = state
+            .db
+            .get_worker_node(node_id)?
+            .ok_or_else(|| format!("Worker '{node_id}' not found"))?;
+        let token = self.load_node_token(state, &node)?;
+        let repo_dir = Path::new(project.path.trim());
+        if !repo_dir.is_dir() {
+            return Err(format!("Project folder not found: {}", repo_dir.display()));
+        }
+
+        let url = format!(
+            "{}/worker/tasks/{}/export-bundle",
+            node.tailscale_url.trim_end_matches('/'),
+            task.id
+        );
+        let payload = serde_json::json!({
+            "project_id": project.id,
+            "branch": branch,
+            "base_sha": task.remote_branch_sha,
+        });
+        let resp = self
+            .http
+            .post(&url)
+            .bearer_auth(&token)
+            .json(&payload)
+            .send()
+            .await
+            .map_err(|e| format!("Failed to export remote branch bundle: {e}"))?;
+        if resp.status() == reqwest::StatusCode::NO_CONTENT {
+            return Ok(false);
+        }
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let text = resp.text().await.unwrap_or_default();
+            return Err(format!("Worker export-bundle failed ({status}): {text}"));
+        }
+
+        let head_sha = resp
+            .headers()
+            .get("x-roger-head-sha")
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let has_changes = resp
+            .headers()
+            .get("x-roger-has-changes")
+            .and_then(|v| v.to_str().ok())
+            .map(|v| v.eq_ignore_ascii_case("true") || v == "1")
+            .unwrap_or(true);
+        let bytes = resp
+            .bytes()
+            .await
+            .map_err(|e| format!("Failed to read exported bundle bytes: {e}"))?;
+        if bytes.is_empty() {
+            return Ok(false);
+        }
+
+        let bundle_path = std::env::temp_dir().join(format!(
+            "roger-export-{}-{}.bundle",
+            task.id,
+            Uuid::new_v4().simple()
+        ));
+        std::fs::write(&bundle_path, &bytes)
+            .map_err(|e| format!("Failed to write temp bundle: {e}"))?;
+        let refspec = format!("refs/heads/{branch}:refs/heads/{branch}");
+        let fetch_res = run_git_capture(
+            repo_dir,
+            &["fetch", "--force", bundle_path.to_str().unwrap_or(""), &refspec],
+        )
+        .await;
+        let _ = std::fs::remove_file(&bundle_path);
+        fetch_res?;
+
+        if let Some(sha) = head_sha {
+            let _ = store::update_task(
+                &state.db,
+                &task.id,
+                UpdateOrchTaskParams {
+                    remote_branch_sha: Some(Some(sha)),
+                    ..Default::default()
+                },
+            );
+        }
+        Ok(has_changes)
+    }
+
+    pub async fn fetch_remote_diff(
+        &self,
+        node_id: &str,
+        task_id: &str,
+        base_branch: Option<String>,
+    ) -> Result<GitDiffResponse, String> {
+        let req_id = Uuid::new_v4().to_string();
+        let (tx, rx) = oneshot::channel();
+        self.pending_rpcs
+            .lock()
+            .await
+            .insert(req_id.clone(), PendingRpc::Diff(tx));
+        if let Err(err) = self
+            .send_frame(
+                node_id,
+                HubToWorkerFrame::TaskDiffRequest {
+                    req_id: req_id.clone(),
+                    task_id: task_id.to_string(),
+                    base_branch,
+                },
+            )
+            .await
+        {
+            self.pending_rpcs.lock().await.remove(&req_id);
+            return Err(err);
+        }
+        match tokio::time::timeout(RPC_TIMEOUT, rx).await {
+            Ok(Ok(res)) => res,
+            Ok(Err(_)) => Err("Remote diff RPC channel dropped".to_string()),
+            Err(_) => {
+                self.pending_rpcs.lock().await.remove(&req_id);
+                Err("Remote diff RPC timed out".to_string())
+            }
+        }
+    }
+
+    pub async fn fetch_remote_file(
+        &self,
+        node_id: &str,
+        task_id: &str,
+        rel_path: String,
+    ) -> Result<String, String> {
+        let req_id = Uuid::new_v4().to_string();
+        let (tx, rx) = oneshot::channel();
+        self.pending_rpcs
+            .lock()
+            .await
+            .insert(req_id.clone(), PendingRpc::File(tx));
+        if let Err(err) = self
+            .send_frame(
+                node_id,
+                HubToWorkerFrame::TaskFileRequest {
+                    req_id: req_id.clone(),
+                    task_id: task_id.to_string(),
+                    rel_path,
+                },
+            )
+            .await
+        {
+            self.pending_rpcs.lock().await.remove(&req_id);
+            return Err(err);
+        }
+        match tokio::time::timeout(RPC_TIMEOUT, rx).await {
+            Ok(Ok(res)) => res,
+            Ok(Err(_)) => Err("Remote file RPC channel dropped".to_string()),
+            Err(_) => {
+                self.pending_rpcs.lock().await.remove(&req_id);
+                Err("Remote file RPC timed out".to_string())
+            }
+        }
+    }
+
+    pub async fn cleanup_remote_worktree(
+        &self,
+        node_id: &str,
+        project_id: &str,
+        branch: &str,
+    ) -> Result<(), String> {
+        let req_id = Uuid::new_v4().to_string();
+        let (tx, rx) = oneshot::channel();
+        self.pending_rpcs
+            .lock()
+            .await
+            .insert(req_id.clone(), PendingRpc::Cleanup(tx));
+        if let Err(err) = self
+            .send_frame(
+                node_id,
+                HubToWorkerFrame::WorktreeCleanup {
+                    req_id: req_id.clone(),
+                    project_id: project_id.to_string(),
+                    branch: branch.to_string(),
+                },
+            )
+            .await
+        {
+            self.pending_rpcs.lock().await.remove(&req_id);
+            return Err(err);
+        }
+        match tokio::time::timeout(RPC_TIMEOUT, rx).await {
+            Ok(Ok(res)) => res,
+            Ok(Err(_)) => Err("Remote cleanup RPC channel dropped".to_string()),
+            Err(_) => {
+                self.pending_rpcs.lock().await.remove(&req_id);
+                Err("Remote cleanup RPC timed out".to_string())
+            }
+        }
+    }
+
+    pub async fn cancel_remote_turn(
+        &self,
+        node_id: &str,
+        task_id: &str,
+        run_id: &str,
+        reason: &str,
+    ) {
+        let _ = self
+            .send_frame(
+                node_id,
+                HubToWorkerFrame::TaskCancel {
+                    task_id: task_id.to_string(),
+                    run_id: run_id.to_string(),
+                    reason: reason.to_string(),
+                },
+            )
+            .await;
+    }
+
+    pub async fn resolve_remote_permission(
+        &self,
+        request_id: &str,
+        option_id: String,
+        allow_always: bool,
+    ) -> bool {
+        let Some(entry) = self.remote_permissions.lock().await.remove(request_id) else {
+            return false;
+        };
+        let _ = entry.task_id;
+        self.send_frame(
+            &entry.node_id,
+            HubToWorkerFrame::TaskPermissionRespond {
+                request_id: request_id.to_string(),
+                option_id,
+                allow_always,
+            },
+        )
+        .await
+        .is_ok()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn execute_remote_turn(
+        &self,
+        state: AppState,
+        task: OrchTask,
+        run_id: String,
+        node_id: String,
+        prompt: String,
+        context_block: String,
+        acp_tx: mpsc::Sender<AcpStreamEvent>,
+        mut cancel_rx: oneshot::Receiver<()>,
+    ) -> Result<(), String> {
+        let pid = task
+            .project_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "Remote execution requires a project on the task".to_string())?;
+        let project = state
+            .db
+            .get_project(pid)?
+            .ok_or_else(|| format!("Project '{pid}' not found"))?;
+        let repo_dir = PathBuf::from(project.path.trim());
+        let base_branch = task
+            .base_branch
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| {
+                project
+                    .default_branch
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+            })
+            .or(git_diff::current_git_branch(&repo_dir).await)
+            .unwrap_or_else(|| "main".to_string());
+
+        let branch = match task.branch.as_deref().map(str::trim) {
+            Some(b) if !b.is_empty() && git_diff::is_thread_branch(b) => b.to_string(),
+            _ => {
+                let slug = slugify_branch_hint(&task.title);
+                let short_id: String = task
+                    .id
+                    .chars()
+                    .filter(|c| c.is_ascii_alphanumeric())
+                    .take(8)
+                    .collect();
+                format!("roger/{slug}-{short_id}")
+            }
+        };
+
+        let base_sha = self
+            .sync_project_to_worker(&state, &node_id, &project, &base_branch)
+            .await?;
+
+        let _ = store::update_task(
+            &state.db,
+            &task.id,
+            UpdateOrchTaskParams {
+                node_id: Some(Some(node_id.clone())),
+                branch: Some(Some(branch.clone())),
+                base_branch: Some(Some(base_branch.clone())),
+                ..Default::default()
+            },
+        );
+
+        let minted = state
+            .session_tokens
+            .mint(&task.id, &task.agent_id, &project.path);
+        let acp_session_id = state
+            .db
+            .get_acp_session(&task.id, &task.agent_id, &project.path)
+            .ok()
+            .flatten()
+            .map(|s| s.session_id);
+
+        let (progress_tx, mut progress_rx) = mpsc::channel::<RemoteTurnEvent>(128);
+        self.active_runs.lock().await.insert(
+            task.id.clone(),
+            ActiveRemoteRun {
+                node_id: node_id.clone(),
+                run_id: run_id.clone(),
+                progress_tx,
+            },
+        );
+
+        let dispatch = RemoteTurnDispatch {
+            task_id: task.id.clone(),
+            run_id: run_id.clone(),
+            project_id: project.id.clone(),
+            repo_slug: slugify_branch_hint(&project.name),
+            branch,
+            base_branch,
+            base_sha: base_sha.clone(),
+            use_worktree: project.default_use_worktree,
+            agent_id: task.agent_id.clone(),
+            model: Some(task.model.clone()),
+            effort: None,
+            prompt,
+            context_block,
+            session_token: minted.token,
+            acp_session_id,
+            env_overrides: HashMap::new(),
+        };
+
+        let start_req_id = Uuid::new_v4().to_string();
+        if let Err(err) = self
+            .send_frame(
+                &node_id,
+                HubToWorkerFrame::TaskStartTurn {
+                    req_id: start_req_id,
+                    dispatch,
+                },
+            )
+            .await
+        {
+            self.active_runs.lock().await.remove(&task.id);
+            state.session_tokens.revoke_for_chat(&task.id);
+            return Err(format!("{WORKER_OFFLINE_ERR_PREFIX}{err}"));
+        }
+
+        let mut outcome_res = Ok(());
+        loop {
+            tokio::select! {
+                _ = &mut cancel_rx => {
+                    self.cancel_remote_turn(&node_id, &task.id, &run_id, "cancelled").await;
+                    break;
+                }
+                ev = progress_rx.recv() => {
+                    match ev {
+                        Some(RemoteTurnEvent::Delta(d)) => {
+                            let _ = acp_tx.send(AcpStreamEvent::Delta(d)).await;
+                        }
+                        Some(RemoteTurnEvent::Thought(t)) => {
+                            let _ = acp_tx.send(AcpStreamEvent::Thought(t)).await;
+                        }
+                        Some(RemoteTurnEvent::ToolCall(tc)) => {
+                            let _ = acp_tx.send(AcpStreamEvent::ToolCall(tc)).await;
+                        }
+                        Some(RemoteTurnEvent::FilesChanged) => {
+                            if let Ok(true) = store::mark_files_changed(&state.db, &task.id) {
+                                if let Ok(Some(updated)) = store::get_task(&state.db, &task.id) {
+                                    state.orchestrator.publish_event(&state, OrchEvent::TaskUpdated { task: updated });
+                                }
+                            }
+                        }
+                        Some(RemoteTurnEvent::Finished {
+                            outcome,
+                            acp_session_id,
+                            head_sha,
+                            dirty,
+                            error,
+                        }) => {
+                            if let Some(sid) = acp_session_id.filter(|s| !s.trim().is_empty()) {
+                                let _ = state.db.upsert_acp_session(&crate::db::PersistedAcpSession {
+                                    chat_id: task.id.clone(),
+                                    agent_id: task.agent_id.clone(),
+                                    cwd: project.path.clone(),
+                                    session_id: sid,
+                                    sent_message_ids: Vec::new(),
+                                    model: task.model.clone(),
+                                    last_context_size: None,
+                                });
+                            }
+                            if dirty || head_sha.as_deref().is_some_and(|s| !s.is_empty() && s != base_sha) {
+                                if let Ok(true) = store::mark_files_changed(&state.db, &task.id) {
+                                    if let Ok(Some(updated)) = store::get_task(&state.db, &task.id) {
+                                        state.orchestrator.publish_event(&state, OrchEvent::TaskUpdated { task: updated });
+                                    }
+                                }
+                            }
+                            if let Some(sha) = head_sha.filter(|s| !s.trim().is_empty()) {
+                                let _ = store::update_task(
+                                    &state.db,
+                                    &task.id,
+                                    UpdateOrchTaskParams {
+                                        remote_branch_sha: Some(Some(sha)),
+                                        ..Default::default()
+                                    },
+                                );
+                            }
+                            if let Some(err) = error {
+                                outcome_res = Err(err);
+                            } else if outcome.eq_ignore_ascii_case("error")
+                                || outcome.eq_ignore_ascii_case("failed")
+                            {
+                                outcome_res = Err("Remote worker turn failed".to_string());
+                            }
+                            break;
+                        }
+                        Some(RemoteTurnEvent::Disconnected(reason)) => {
+                            outcome_res = Err(format!("{WORKER_OFFLINE_ERR_PREFIX}{reason}"));
+                            break;
+                        }
+                        None => {
+                            outcome_res = Err(format!("{WORKER_OFFLINE_ERR_PREFIX}Worker turn channel closed"));
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        self.active_runs.lock().await.remove(&task.id);
+        state.session_tokens.revoke_for_chat(&task.id);
+        outcome_res
+    }
+
+    fn load_node_token(&self, state: &AppState, node: &WorkerNodeRecord) -> Result<String, String> {
+        state
+            .mcp
+            .secrets()
+            .get(&node.token_secret_key)?
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| format!("Missing pairing token for worker '{}'", node.name))
+    }
+}
+
+pub fn effective_max_slots(node: &WorkerNodeRecord) -> u32 {
+    if let Some(ov) = node.max_slots_override {
+        return ov.max(1);
+    }
+    if node.telemetry.max_slots > 0 {
+        return node.telemetry.max_slots;
+    }
+    node.capabilities.max_concurrent_tasks.max(1)
+}
+
+pub fn available_slots(node: &WorkerNodeRecord) -> usize {
+    let max = effective_max_slots(node) as usize;
+    max.saturating_sub(node.telemetry.active_slots)
+}
+
+pub fn rank_overflow_candidates(
+    nodes: &[WorkerNodeRecord],
+    agent_id: &str,
+    project_id: Option<&str>,
+) -> Vec<WorkerNodeRecord> {
+    let mut eligible: Vec<WorkerNodeRecord> = nodes
+        .iter()
+        .filter(|n| {
+            if !n.enabled || n.status != WorkerNodeStatus::Online {
+                return false;
+            }
+            if !n.telemetry.throttled_metrics.is_empty() {
+                return false;
+            }
+            let max_slots = effective_max_slots(n) as usize;
+            if n.telemetry.active_slots >= max_slots {
+                return false;
+            }
+            if !n.capabilities.agents.is_empty()
+                && !n
+                    .capabilities
+                    .agents
+                    .iter()
+                    .any(|a| a.id == agent_id && a.available)
+            {
+                return false;
+            }
+            true
+        })
+        .cloned()
+        .collect();
+
+    eligible.sort_by(|a, b| {
+        let a_cached = project_id
+            .is_some_and(|pid| a.capabilities.cached_project_ids.iter().any(|c| c == pid));
+        let b_cached = project_id
+            .is_some_and(|pid| b.capabilities.cached_project_ids.iter().any(|c| c == pid));
+        b_cached
+            .cmp(&a_cached)
+            .then_with(|| {
+                let a_ratio = a.telemetry.active_slots as f32 / effective_max_slots(a).max(1) as f32;
+                let b_ratio = b.telemetry.active_slots as f32 / effective_max_slots(b).max(1) as f32;
+                a_ratio
+                    .partial_cmp(&b_ratio)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+            .then_with(|| {
+                let a_load = a
+                    .telemetry
+                    .cpu_pct
+                    .max(a.telemetry.ram_pct)
+                    .max(a.telemetry.gpu_pct.unwrap_or(0.0));
+                let b_load = b
+                    .telemetry
+                    .cpu_pct
+                    .max(b.telemetry.ram_pct)
+                    .max(b.telemetry.gpu_pct.unwrap_or(0.0));
+                a_load
+                    .partial_cmp(&b_load)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+            .then_with(|| a.routing_priority.cmp(&b.routing_priority))
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    eligible
+}
+
+pub fn select_node_from_list(
+    nodes: &[WorkerNodeRecord],
+    task: &OrchTask,
+    project: Option<&Project>,
+    local_admission_err: Option<&str>,
+) -> NodePlacement {
+    let raw_target = task
+        .node_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            task.requested_node_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })
+        .or_else(|| {
+            project
+                .and_then(|p| p.default_node_id.as_deref())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or("auto");
+
+    if raw_target.eq_ignore_ascii_case("local") {
+        return NodePlacement::Local;
+    }
+
+    if raw_target.eq_ignore_ascii_case("auto") {
+        if local_admission_err.is_none() {
+            return NodePlacement::Local;
+        }
+        return match rank_overflow_candidates(nodes, &task.agent_id, task.project_id.as_deref())
+            .into_iter()
+            .next()
+        {
+            Some(node) => NodePlacement::Remote(node.id),
+            None => NodePlacement::Local,
+        };
+    }
+
+    let target_id = raw_target.to_string();
+    let Some(node) = nodes.iter().find(|n| n.id == target_id) else {
+        return NodePlacement::WaitForNode {
+            node_id: target_id,
+            reason: "Waiting for worker (missing)".to_string(),
+        };
+    };
+    if !node.enabled {
+        return NodePlacement::WaitForNode {
+            node_id: node.id.clone(),
+            reason: format!("Waiting for {} (disabled)", node.name),
+        };
+    }
+    if node.status == WorkerNodeStatus::Offline {
+        return NodePlacement::WaitForNode {
+            node_id: node.id.clone(),
+            reason: format!("Waiting for {}", node.name),
+        };
+    }
+    if node.status == WorkerNodeStatus::Draining && task.node_id.as_deref() != Some(&node.id) {
+        return NodePlacement::WaitForNode {
+            node_id: node.id.clone(),
+            reason: format!("Waiting for {} (draining)", node.name),
+        };
+    }
+    if !node.telemetry.throttled_metrics.is_empty() {
+        return NodePlacement::WaitForNode {
+            node_id: node.id.clone(),
+            reason: format!("Waiting for {} (throttled)", node.name),
+        };
+    }
+    let max_slots = effective_max_slots(node) as usize;
+    if node.telemetry.active_slots >= max_slots {
+        return NodePlacement::WaitForNode {
+            node_id: node.id.clone(),
+            reason: format!(
+                "Waiting for {} ({}/{} slots)",
+                node.name, node.telemetry.active_slots, max_slots
+            ),
+        };
+    }
+    NodePlacement::Remote(node.id.clone())
+}
+
+fn http_to_ws_session_url(http_url: &str) -> Result<String, String> {
+    let mut parsed = reqwest::Url::parse(http_url)
+        .map_err(|e| format!("Invalid worker URL '{http_url}': {e}"))?;
+    let ws_scheme = match parsed.scheme() {
+        "https" => "wss",
+        "http" => "ws",
+        other => return Err(format!("Unsupported worker URL scheme: {other}")),
+    };
+    parsed
+        .set_scheme(ws_scheme)
+        .map_err(|_| "Failed to switch worker URL scheme to WebSocket".to_string())?;
+    parsed.set_path("/worker/session");
+    parsed.set_query(None);
+    Ok(parsed.to_string())
+}
+
+fn json_content_type_headers() -> HashMap<String, String> {
+    let mut headers = HashMap::new();
+    headers.insert("content-type".to_string(), "application/json".to_string());
+    headers
+}
+
+fn parse_query_param(query: &str, key: &str) -> Option<String> {
+    for pair in query.split('&') {
+        if let Some((k, v)) = pair.split_once('=') {
+            if k == key {
+                return Some(v.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn sanitize_staged_filename(raw: &str) -> String {
+    let base = raw.rsplit(['/', '\\']).next().unwrap_or("media.bin");
+    let cleaned: String = base
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let trimmed = cleaned.trim_matches('.').trim();
+    if trimmed.is_empty() {
+        "media.bin".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn rewrite_json_paths(body: &str, replacements: &HashMap<String, String>) -> String {
+    if replacements.is_empty() {
+        return body.to_string();
+    }
+    let Ok(mut value) = serde_json::from_str::<Value>(body) else {
+        let mut out = body.to_string();
+        for (from, to) in replacements {
+            out = out.replace(from, to);
+        }
+        return out;
+    };
+    replace_paths_in_value(&mut value, replacements);
+    serde_json::to_string(&value).unwrap_or_else(|_| body.to_string())
+}
+
+fn replace_paths_in_value(value: &mut Value, replacements: &HashMap<String, String>) {
+    match value {
+        Value::String(s) => {
+            if let Some(hub_path) = replacements.get(s.as_str()) {
+                *s = hub_path.clone();
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                replace_paths_in_value(item, replacements);
+            }
+        }
+        Value::Object(map) => {
+            for val in map.values_mut() {
+                replace_paths_in_value(val, replacements);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn slugify_branch_hint(raw: &str) -> String {
+    let mut out = String::new();
+    let mut last_dash = false;
+    for c in raw.chars() {
+        if c.is_ascii_alphanumeric() {
+            out.push(c.to_ascii_lowercase());
+            last_dash = false;
+        } else if !last_dash && !out.is_empty() {
+            out.push('-');
+            last_dash = true;
+        }
+        if out.len() >= 32 {
+            break;
+        }
+    }
+    let trimmed = out.trim_matches('-');
+    if trimmed.is_empty() {
+        "task".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+async fn run_git_capture(repo_dir: &Path, args: &[&str]) -> Result<String, String> {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(repo_dir)
+        .args(args)
+        .output()
+        .await
+        .map_err(|e| format!("git {:?} failed to start: {e}", args))?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(format!("git {:?} failed: {stderr}", args));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+async fn resolve_local_base_sha(repo_dir: &Path, base_branch: &str) -> Result<String, String> {
+    let spec = format!("{base_branch}^{{commit}}");
+    if let Ok(sha) = run_git_capture(repo_dir, &["rev-parse", "--verify", &spec]).await {
+        if !sha.is_empty() {
+            return Ok(sha);
+        }
+    }
+    run_git_capture(repo_dir, &["rev-parse", "HEAD"]).await
+}
+
+async fn find_common_known_sha(
+    repo_dir: &Path,
+    worker_refs: &BTreeMap<String, String>,
+) -> Option<String> {
+    for sha in worker_refs.values() {
+        if sha.trim().is_empty() {
+            continue;
+        }
+        if run_git_capture(repo_dir, &["cat-file", "-e", &format!("{sha}^{{commit}}")])
+            .await
+            .is_ok()
+        {
+            return Some(sha.clone());
+        }
+    }
+    None
+}
+
+async fn create_git_bundle(
+    repo_dir: &Path,
+    bundle_path: &Path,
+    base_branch: &str,
+    known_sha: Option<&str>,
+) -> Result<(), String> {
+    let bundle_str = bundle_path
+        .to_str()
+        .ok_or_else(|| "Invalid temp bundle path".to_string())?;
+    let trimmed = base_branch.trim();
+    let ref_name = if trimmed.is_empty() {
+        "HEAD".to_string()
+    } else if trimmed.starts_with("refs/") {
+        trimmed.to_string()
+    } else {
+        let candidate = format!("refs/heads/{trimmed}");
+        if run_git_capture(repo_dir, &["rev-parse", "--verify", &candidate])
+            .await
+            .is_ok()
+        {
+            candidate
+        } else {
+            "HEAD".to_string()
+        }
+    };
+    if let Some(known) = known_sha {
+        let range = format!("{known}..{ref_name}");
+        if run_git_capture(repo_dir, &["bundle", "create", bundle_str, &range])
+            .await
+            .is_ok()
+        {
+            return Ok(());
+        }
+    }
+    run_git_capture(repo_dir, &["bundle", "create", bundle_str, &ref_name]).await?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::Database;
+    use crate::runtime::agent_registry::AgentRegistry;
+    use crate::worker::protocol::{WorkerAgentCapability, WorkerCapabilities, WorkerTelemetry};
+
+    fn make_node(
+        id: &str,
+        name: &str,
+        status: WorkerNodeStatus,
+        active_slots: usize,
+        max_slots: u32,
+        cpu_pct: f32,
+        ram_pct: f32,
+        priority: i32,
+        cached_projects: Vec<&str>,
+        agents: Vec<&str>,
+    ) -> WorkerNodeRecord {
+        WorkerNodeRecord {
+            id: id.to_string(),
+            name: name.to_string(),
+            tailscale_url: format!("http://100.64.0.10:47822"),
+            token_secret_key: worker_token_secret_key(id),
+            enabled: true,
+            auto_sync_configs: true,
+            routing_priority: priority,
+            max_slots_override: None,
+            status,
+            capabilities: WorkerCapabilities {
+                agents: agents
+                    .into_iter()
+                    .map(|a| WorkerAgentCapability {
+                        id: a.to_string(),
+                        available: true,
+                        version: None,
+                        logged_in: true,
+                    })
+                    .collect(),
+                max_concurrent_tasks: max_slots,
+                max_heavy_commands: 2,
+                cached_project_ids: cached_projects.into_iter().map(str::to_string).collect(),
+                supports_browser_capture: false,
+                worker_version: Some("0.1.0".to_string()),
+                hostname: Some(name.to_string()),
+                os: Some("macos".to_string()),
+                arch: Some("arm64".to_string()),
+            },
+            telemetry: WorkerTelemetry {
+                cpu_pct,
+                gpu_pct: None,
+                ram_pct,
+                ram_total_gb: 32.0,
+                cpu_cores: 10,
+                throttled_metrics: Vec::new(),
+                active_slots,
+                max_slots,
+                active_task_ids: Vec::new(),
+            },
+            synced_config_hash: None,
+            synced_config_at: None,
+            last_seen_at: None,
+            last_error: None,
+            created_at: "2026-01-01T00:00:00Z".to_string(),
+            updated_at: "2026-01-01T00:00:00Z".to_string(),
+        }
+    }
+
+    #[test]
+    fn overflow_ranking_prefers_cache_then_slot_ratio_then_load_then_priority() {
+        let nodes = vec![
+            make_node("n_prio", "Priority", WorkerNodeStatus::Online, 0, 4, 10.0, 20.0, 1, vec![], vec!["claude"]),
+            make_node("n_cached_busy", "CachedBusy", WorkerNodeStatus::Online, 3, 4, 80.0, 80.0, 50, vec!["proj_1"], vec!["claude"]),
+            make_node("n_cached_free", "CachedFree", WorkerNodeStatus::Online, 1, 4, 60.0, 60.0, 50, vec!["proj_1"], vec!["claude"]),
+            make_node("n_offline", "Offline", WorkerNodeStatus::Offline, 0, 4, 0.0, 0.0, 0, vec!["proj_1"], vec!["claude"]),
+            make_node("n_draining", "Draining", WorkerNodeStatus::Draining, 0, 4, 0.0, 0.0, 0, vec!["proj_1"], vec!["claude"]),
+            make_node("n_full", "Full", WorkerNodeStatus::Online, 4, 4, 10.0, 10.0, 0, vec!["proj_1"], vec!["claude"]),
+            make_node("n_wrong_agent", "WrongAgent", WorkerNodeStatus::Online, 0, 4, 10.0, 10.0, 0, vec!["proj_1"], vec!["codex"]),
+        ];
+        let ranked = rank_overflow_candidates(&nodes, "claude", Some("proj_1"));
+        let ids: Vec<&str> = ranked.iter().map(|n| n.id.as_str()).collect();
+        assert_eq!(ids, vec!["n_cached_free", "n_cached_busy", "n_prio"]);
+
+        let load_tie = vec![
+            make_node("n_heavy", "Heavy", WorkerNodeStatus::Online, 1, 4, 70.0, 30.0, 1, vec![], vec![]),
+            make_node("n_light", "Light", WorkerNodeStatus::Online, 1, 4, 20.0, 25.0, 99, vec![], vec![]),
+        ];
+        let ranked_load = rank_overflow_candidates(&load_tie, "claude", None);
+        assert_eq!(ranked_load[0].id, "n_light");
+
+        let prio_tie = vec![
+            make_node("n_p2", "P2", WorkerNodeStatus::Online, 1, 4, 30.0, 30.0, 20, vec![], vec![]),
+            make_node("n_p1", "P1", WorkerNodeStatus::Online, 1, 4, 30.0, 30.0, 5, vec![], vec![]),
+        ];
+        let ranked_prio = rank_overflow_candidates(&prio_tie, "claude", None);
+        assert_eq!(ranked_prio[0].id, "n_p1");
+    }
+
+    #[test]
+    fn select_node_honors_sticky_requested_default_and_local_first() {
+        let nodes = vec![
+            make_node("n1", "Mini", WorkerNodeStatus::Online, 0, 2, 10.0, 20.0, 10, vec![], vec!["claude"]),
+            make_node("n2", "Studio", WorkerNodeStatus::Offline, 0, 4, 0.0, 0.0, 10, vec![], vec!["claude"]),
+        ];
+        let mut task = OrchTask {
+            ticket_number: 1,
+            blocked_by: Vec::new(),
+            block_note: None,
+            changed_code: false,
+            id: "otask_1".into(),
+            title: "T".into(),
+            goal: "G".into(),
+            status: OrchTaskStatus::Queued,
+            project_id: None,
+            branch: None,
+            base_branch: None,
+            worktree_path: None,
+            agent_id: "claude".into(),
+            model: "sonnet".into(),
+            task_class: Some("build".into()),
+            model_tier: Some("main".into()),
+            preferred_agent_id: None,
+            preferred_model: None,
+            latest_summary: String::new(),
+            current_activity: None,
+            error: None,
+            suggested_actions: Vec::new(),
+            run_targets: Vec::new(),
+            work_key: None,
+            work_stage: "build".into(),
+            merge_queued: false,
+            merge_queued_strategy: None,
+            merge_in_progress: false,
+            merged_at: None,
+            acknowledged_at: None,
+            merge_push_error: None,
+            auto_resumed_at: None,
+            auto_resume_count: 0,
+            merge_blocker: None,
+            conflict_resolution: None,
+            queue_reason: None,
+            compute_paused_at: None,
+            parent_task_id: None,
+            unfinished_subthreads: 0,
+            waits_held: false,
+            queued_messages: Vec::new(),
+            autonomy_mode: crate::coordination::orchestrator::types::AutonomyMode::Off,
+            loop_config: None,
+            loop_state: None,
+            node_id: None,
+            requested_node_id: None,
+            remote_branch_sha: None,
+            node_name: None,
+            created_at: "2026-01-01T00:00:00Z".into(),
+            updated_at: "2026-01-01T00:00:00Z".into(),
+        };
+
+        assert_eq!(select_node_from_list(&nodes, &task, None, None), NodePlacement::Local);
+        assert_eq!(
+            select_node_from_list(&nodes, &task, None, Some("cap")),
+            NodePlacement::Remote("n1".into())
+        );
+
+        task.requested_node_id = Some("local".into());
+        assert_eq!(
+            select_node_from_list(&nodes, &task, None, Some("cap")),
+            NodePlacement::Local
+        );
+
+        task.requested_node_id = Some("n2".into());
+        match select_node_from_list(&nodes, &task, None, None) {
+            NodePlacement::WaitForNode { node_id, reason } => {
+                assert_eq!(node_id, "n2");
+                assert!(reason.contains("Studio"));
+            }
+            other => panic!("expected WaitForNode, got {other:?}"),
+        }
+
+        task.node_id = Some("n1".into());
+        assert_eq!(
+            select_node_from_list(&nodes, &task, None, None),
+            NodePlacement::Remote("n1".into())
+        );
+    }
+
+    #[test]
+    fn config_bundle_hashing_and_view_redaction() {
+        let tmp = std::env::temp_dir().join(format!("roger-nodes-test-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let db = Database::open(&tmp).unwrap();
+        let agents = AgentRegistry::open(&tmp).unwrap();
+        let state = AppState::new_with_data_dir(db, agents, tmp.clone(), 0);
+
+        let b1 = WorkerNodeManager::build_hub_config_bundle(&state, false).unwrap();
+        let b2 = WorkerNodeManager::build_hub_config_bundle(&state, false).unwrap();
+        assert_eq!(b1.config_hash, b2.config_hash);
+        assert_eq!(b1.config_hash.len(), 64);
+
+        let rec = make_node("node_1", "Mini", WorkerNodeStatus::Online, 0, 2, 10.0, 20.0, 10, vec![], vec![]);
+        let mut rec_with_hash = rec.clone();
+        rec_with_hash.synced_config_hash = Some(b1.config_hash.clone());
+        let view = WorkerNodeView::from_record(rec_with_hash, Some(b1.config_hash.clone()));
+        assert!(view.config_in_sync);
+        let serialized = serde_json::to_string(&view).unwrap();
+        assert!(!serialized.contains("token_secret_key"));
+        assert!(!serialized.contains(&rec.token_secret_key));
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn end_to_end_hub_worker_pair_config_sync_and_git_roundtrip() {
+        let base = std::env::temp_dir().join(format!("roger-e2e-dist-{}", Uuid::new_v4()));
+        let hub_dir = base.join("hub");
+        let worker_dir = base.join("worker");
+        let repo_dir = base.join("repo");
+        std::fs::create_dir_all(&hub_dir).unwrap();
+        std::fs::create_dir_all(&worker_dir).unwrap();
+        std::fs::create_dir_all(&repo_dir).unwrap();
+
+        let run_git = |cwd: &Path, args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .args(args)
+                .current_dir(cwd)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "git {:?} failed: {}",
+                args,
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        run_git(&repo_dir, &["init", "-b", "main"]);
+        run_git(&repo_dir, &["config", "user.email", "test@roger.local"]);
+        run_git(&repo_dir, &["config", "user.name", "Test User"]);
+        std::fs::write(repo_dir.join("README.md"), "hello hub\n").unwrap();
+        run_git(&repo_dir, &["add", "."]);
+        run_git(&repo_dir, &["commit", "-m", "init"]);
+
+        let token = "rgw_test_e2e_secret_token_123456".to_string();
+        let (worker_addr, worker_handle) =
+            crate::worker::server::spawn_worker_server_for_test(worker_dir.clone(), token.clone(), false)
+                .await
+                .unwrap();
+
+        let hub_db = Database::open(&hub_dir).unwrap();
+        let hub_agents = AgentRegistry::open(&hub_dir).unwrap();
+        let state = AppState::new_with_data_dir(hub_db, hub_agents, hub_dir.clone(), 0);
+
+        state
+            .mcp
+            .upsert(crate::mcp::registry::UpsertMcpServerReq {
+                id: "local-notes".to_string(),
+                name: "Local Notes".to_string(),
+                description: "Test MCP".to_string(),
+                transport: "stdio".to_string(),
+                command: "echo".to_string(),
+                args: vec!["ok".to_string()],
+                env: HashMap::from([("NOTES_API_KEY".to_string(), "super-secret-42".to_string())]),
+                url: String::new(),
+                headers: HashMap::new(),
+                enabled: true,
+                agents: Vec::new(),
+                repos: Vec::new(),
+                oauth: false,
+            })
+            .unwrap();
+
+        let paired = state
+            .workers
+            .pair_node(
+                &state,
+                WorkerPairReq {
+                    name: "Mac Mini Test".to_string(),
+                    tailscale_url: format!("http://{worker_addr}"),
+                    pairing_token: token.clone(),
+                    auto_sync_configs: true,
+                    routing_priority: Some(50),
+                    max_slots_override: Some(4),
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(paired.name, "Mac Mini Test");
+        assert!(paired.config_in_sync);
+
+        let worker_mcp = crate::mcp::registry::McpRegistry::open(&worker_dir).unwrap();
+        assert!(worker_mcp.get("local-notes").is_some());
+        assert_eq!(
+            worker_mcp
+                .secrets()
+                .get("mcp/local-notes/env/NOTES_API_KEY")
+                .unwrap()
+                .as_deref(),
+            Some("super-secret-42")
+        );
+
+        let project = state
+            .db
+            .create_project(crate::models::CreateProjectReq {
+                name: "Demo".to_string(),
+                description: String::new(),
+                path: Some(repo_dir.to_string_lossy().to_string()),
+                color: "#1884fc".to_string(),
+                default_use_worktree: Some(true),
+                auto_push_on_merge: Some(false),
+                linear_team_keys: None,
+                linear_project_ids: None,
+                ticket_prefix: Some("DEM".to_string()),
+                run_commands: None,
+                default_node_id: Some(paired.id.clone()),
+            })
+            .unwrap();
+
+        let base_sha = state
+            .workers
+            .sync_project_to_worker(&state, &paired.id, &project, "main")
+            .await
+            .unwrap();
+        assert!(!base_sha.is_empty());
+
+        let wt_path = crate::worker::git_sync::ensure_task_worktree(
+            &worker_dir,
+            &project.id,
+            "demo",
+            "roger/remote-feature",
+            &base_sha,
+        )
+        .await
+        .unwrap();
+        std::fs::write(wt_path.join("remote.txt"), "built on mac mini\n").unwrap();
+
+        let task = store::create_task(
+            &state.db,
+            store::CreateOrchTaskParams {
+                title: "Remote feature".to_string(),
+                goal: "Test remote sync".to_string(),
+                project_id: Some(project.id.clone()),
+                branch: Some("roger/remote-feature".to_string()),
+                base_branch: Some("main".to_string()),
+                worktree_path: None,
+                agent_id: "claude".to_string(),
+                model: "sonnet-high".to_string(),
+                task_class: None,
+                model_tier: None,
+                work_key: None,
+                allow_duplicate_work_key: true,
+                parent_task_id: None,
+                requested_node_id: Some(paired.id.clone()),
+            },
+        )
+        .unwrap();
+        let task = store::update_task(
+            &state.db,
+            &task.id,
+            UpdateOrchTaskParams {
+                node_id: Some(Some(paired.id.clone())),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .unwrap();
+
+        let exported = state
+            .workers
+            .export_remote_branch_to_hub(&state, &task, &project)
+            .await
+            .unwrap();
+        assert!(exported);
+        let hub_branch_file = run_git(&repo_dir, &["show", "roger/remote-feature:remote.txt"]);
+        assert_eq!(hub_branch_file, "built on mac mini");
+
+        worker_handle.abort();
+        let _ = std::fs::remove_dir_all(&base);
+    }
+}

@@ -108,7 +108,12 @@ import type {
   DevBackendStatus,
   AppUpdateStatus,
   SetupStatus,
-  UpsertAgentRequest
+  UpsertAgentRequest,
+  WorkerNodeView,
+  PairWorkerRequest,
+  UpdateWorkerRequest,
+  SyncWorkerConfigResponse,
+  SyncAllWorkersResponse
 } from '../types';
 import {
   providerFromAgentId,
@@ -140,6 +145,7 @@ interface LauncherPrompt {
   attachments: Attachment[];
   contextItems: AttachedContextItem[];
   turnId: string | null;
+  requestedNodeId?: string | null;
 }
 
 export interface Toast {
@@ -266,6 +272,7 @@ class AppStore {
 
   // ACP agents, MCP servers, streaming, permissions & approvals
   agents = $state<AgentStatusView[]>([]);
+  workers = $state<WorkerNodeView[]>([]);
   mcpServers = $state<McpServerConfig[]>([]);
   discoveredMcpServers = $state<DiscoveredMcpServer[]>([]);
   mcpDiscoverLoading = $state(false);
@@ -324,6 +331,7 @@ class AppStore {
   launcherRequest = $state<LauncherRequest | null>(null);
   /** The project chosen in the launcher; null lets Roger pick. */
   launcherProjectId = $state<string | null>(null);
+  launcherNodeId = $state<string | null>(null);
 
   private electronListenersBound = false;
   /** Guards against a refreshPermissions() racing a ws-triggered auto-approval into a duplicate POST. */
@@ -604,6 +612,7 @@ class AppStore {
     void this.refreshPermissions();
     void this.refreshApprovals();
     void this.loadProviderLimits();
+    void this.refreshWorkers();
     void computeStore.refresh();
     slackThreadsStore.resyncAfterReconnect();
     await orchestratorStore.refresh();
@@ -808,6 +817,10 @@ class AppStore {
         computeStore.handleWsSnapshot(event.payload);
         break;
       }
+      case 'workers:updated': {
+        this.workers = event.payload;
+        break;
+      }
       case 'repo_index:updated': {
         orchestratorStore.upsertRepoIndex(event.payload);
         break;
@@ -869,6 +882,7 @@ class AppStore {
         void this.refreshProviderModels(false);
         void this.refreshAllUsage(false);
         void this.loadProviderLimits();
+        void this.refreshWorkers();
         void computeStore.refresh();
       } catch (e: any) {
         this.initError = e?.message || 'Failed to connect to Roger backend';
@@ -1069,7 +1083,8 @@ class AppStore {
     attachments: Attachment[] = [],
     contextItems: AttachedContextItem[] = [],
     autonomous = false,
-    loopConfig?: OrchLoopConfig | null
+    loopConfig?: OrchLoopConfig | null,
+    requestedNodeId?: string | null
   ): Promise<void> {
     const threads = contextItems.filter((c) => c.kind === 'thread');
     if (threads.length === 0) orchestratorStore.beginDispatch();
@@ -1096,7 +1111,8 @@ class AppStore {
         contextItems,
         turnId,
         autonomous,
-        loopConfig
+        loopConfig,
+        requestedNodeId
       );
       if (sent) return;
       problem = 'Orchestrator is still initializing — try again';
@@ -1138,7 +1154,8 @@ class AppStore {
     contextItems: AttachedContextItem[] = [],
     turnId: string | null = null,
     autonomous = false,
-    loopConfig?: OrchLoopConfig | null
+    loopConfig?: OrchLoopConfig | null,
+    requestedNodeId?: string | null
   ): Promise<boolean> {
     const trimmed = text.trim();
     if (!trimmed && attachments.length === 0 && contextItems.length === 0) return false;
@@ -1157,7 +1174,8 @@ class AppStore {
       draft: text,
       attachments,
       contextItems,
-      turnId
+      turnId,
+      requestedNodeId: requestedNodeId ?? null
     });
     return true;
   }
@@ -1264,7 +1282,8 @@ class AppStore {
           model: chat.model,
           agent_id: chat.agent_id,
           attachments: prompt.attachments,
-          context_items: prompt.contextItems
+          context_items: prompt.contextItems,
+          ...(prompt.requestedNodeId ? { requested_node_id: prompt.requestedNodeId } : {})
         },
         {
           onUserMessage: (msg) => {
@@ -1647,6 +1666,67 @@ class AppStore {
   async deleteAgent(id: string) {
     await api.deleteAgent(id);
     this.agents = this.agents.filter((a) => a.id !== id);
+  }
+
+  private upsertWorker(node: WorkerNodeView) {
+    const idx = this.workers.findIndex((w) => w.id === node.id);
+    if (idx >= 0) {
+      this.workers = [...this.workers.slice(0, idx), node, ...this.workers.slice(idx + 1)];
+    } else {
+      this.workers = [...this.workers, node];
+    }
+  }
+
+  async refreshWorkers() {
+    try {
+      this.workers = await api.listWorkers();
+    } catch {
+      return;
+    }
+  }
+
+  async pairWorker(req: PairWorkerRequest): Promise<WorkerNodeView> {
+    const node = await api.pairWorker(req);
+    this.upsertWorker(node);
+    return node;
+  }
+
+  async updateWorker(id: string, req: UpdateWorkerRequest): Promise<WorkerNodeView> {
+    const node = await api.updateWorker(id, req);
+    this.upsertWorker(node);
+    return node;
+  }
+
+  async deleteWorker(id: string) {
+    await api.deleteWorker(id);
+    this.workers = this.workers.filter((w) => w.id !== id);
+    if (this.launcherNodeId === id) {
+      this.launcherNodeId = null;
+    }
+  }
+
+  async drainWorker(id: string): Promise<WorkerNodeView> {
+    const node = await api.drainWorker(id);
+    this.upsertWorker(node);
+    return node;
+  }
+
+  async testWorker(id: string): Promise<WorkerNodeView> {
+    const node = await api.testWorker(id);
+    this.upsertWorker(node);
+    return node;
+  }
+
+  async syncWorkerConfig(id: string, includeMcpSecrets = true): Promise<SyncWorkerConfigResponse> {
+    const res = await api.syncWorkerConfig(id, { include_mcp_secrets: includeMcpSecrets });
+    this.upsertWorker(res.node);
+    return res;
+  }
+
+  async syncAllWorkersConfig(includeMcpSecrets = true): Promise<SyncAllWorkersResponse> {
+    const res = await api.syncAllWorkersConfig({ include_mcp_secrets: includeMcpSecrets });
+    this.workers = res.workers;
+    return res;
   }
 
   // MCP Servers Registry

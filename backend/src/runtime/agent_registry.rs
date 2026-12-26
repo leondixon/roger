@@ -220,6 +220,19 @@ impl AgentRegistry {
             .unwrap_or_else(|_| default_agents())
     }
 
+    pub fn replace_all_from_sync(&self, incoming: Vec<AgentConfig>) -> Result<usize, String> {
+        if self.locked {
+            return Err(LOCKED_AGENTS.to_string());
+        }
+        let count = incoming.len();
+        {
+            let mut guard = self.agents.write().map_err(|e| e.to_string())?;
+            *guard = incoming;
+        }
+        self.persist()?;
+        Ok(count)
+    }
+
     pub fn list_with_status(&self, settings: &AppSettings) -> Vec<AgentStatusView> {
         self.list()
             .into_iter()

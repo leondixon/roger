@@ -97,6 +97,8 @@ pub enum ServerEvent {
     SlackThreadUpdated(crate::coordination::orchestrator::slack_threads::SlackThread),
     #[serde(rename = "system:compute_updated")]
     ComputeStatsUpdated(ComputeSnapshot),
+    #[serde(rename = "workers:updated")]
+    WorkersUpdated(Vec<crate::worker::protocol::WorkerNodeView>),
     #[serde(rename = "orchestrator:event")]
     OrchestratorEvent(crate::coordination::orchestrator::OrchEvent),
 }
