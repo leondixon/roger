@@ -9,6 +9,7 @@ pub mod composer;
 pub mod diff;
 pub mod dock;
 pub mod documents;
+pub mod files;
 pub mod guide;
 pub mod inspector;
 pub mod linear;
@@ -46,6 +47,7 @@ pub struct FeatureState {
     pub terminal: terminal::TerminalState,
     pub dock: dock::DockState,
     pub scripts: scripts::ScriptsState,
+    pub files: files::FilesState,
 }
 
 impl FeatureState {
@@ -90,6 +92,7 @@ impl AppState {
             FeatureAction::Documents(action) => self.apply_documents(action),
             FeatureAction::Terminal(action) => self.apply_terminal(action),
             FeatureAction::Scripts(action) => self.apply_scripts(action),
+            FeatureAction::Files(action) => self.apply_files(action),
         }
     }
 }

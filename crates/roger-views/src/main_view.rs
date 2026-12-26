@@ -54,7 +54,7 @@ pub fn build_main_view(ctx: &RenderCtx<'_>) -> Element {
         .children(crate::features::shell::connection_banners(ctx))
         .child(build_workspace_frame(ctx));
 
-    if ctx.state.inspector_task_id.is_some() {
+    if ctx.state.inspector_open() {
         root = root.child(crate::features::inspector::build(ctx));
     }
 
@@ -898,7 +898,7 @@ fn build_orbit_interactive_layer(
         || ctx.state.theme == ThemeMode::Light;
     let any_overlay_open = ctx.state.settings_open
         || ctx.state.setup_open
-        || ctx.state.inspector_task_id.is_some()
+        || ctx.state.inspector_open()
         || ctx.state.repos_popover_open
         || ctx.state.repo_popover_open
         || ctx.state.action_in_repo_menu_open

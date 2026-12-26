@@ -6,6 +6,7 @@ mod composer;
 mod diff;
 mod dock;
 mod documents;
+mod files;
 mod guide;
 mod inspector;
 mod linear;
@@ -24,6 +25,7 @@ pub use composer::ComposerAction;
 pub use diff::DiffAction;
 pub use dock::DockAction;
 pub use documents::DocumentsAction;
+pub use files::{FileBackdrop, FileCopy, FilesAction};
 pub use guide::GuideAction;
 pub use inspector::InspectorAction;
 pub use linear::{LinearAction, LinearFacet, WaveSection};
@@ -57,6 +59,7 @@ pub enum FeatureAction {
     Documents(DocumentsAction),
     Terminal(TerminalAction),
     Scripts(ScriptsAction),
+    Files(FilesAction),
 }
 
 macro_rules! feature_actions {
@@ -87,4 +90,5 @@ feature_actions! {
     Documents(DocumentsAction),
     Terminal(TerminalAction),
     Scripts(ScriptsAction),
+    Files(FilesAction),
 }

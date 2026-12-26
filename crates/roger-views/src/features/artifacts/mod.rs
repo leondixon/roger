@@ -1,5 +1,7 @@
 pub mod design;
 pub mod document;
+pub mod files;
+pub mod lines;
 pub mod media;
 pub mod script;
 
