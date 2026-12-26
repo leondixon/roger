@@ -2,6 +2,7 @@ use super::attachments::attachments;
 use super::comments::quoted;
 use super::editing::action;
 use super::markdown;
+use crate::features::chats::interrupted;
 use crate::features::composer::{composer, Composer, Stop};
 use crate::features::widgets::{banner, icon_button, small_button, text_line, wrapped};
 use crate::main_view::RenderCtx;
@@ -422,7 +423,7 @@ fn messages(
     let target = StreamTarget::ArtifactSideChat {
         chat_id: chat.id.clone(),
     };
-    let live = ctx.state.features.chats.live_reply(&target);
+    let live = ctx.state.shown_reply(&target);
     let mut list = scroll_area(ctx.ui, "artifact-chat-messages", tokens);
     list.style.flex_grow = 1.0;
     list.style.gap = 10.0;
@@ -466,19 +467,26 @@ fn messages(
             let key = format!("artifact-chat-live:{}", chat.id);
             list = list.child(markdown(ctx, task, key, &live.text));
         }
-        let tool = live.tool_calls.last().map(|call| call.title.trim());
-        let thought = live.thoughts.last().map(|thought| thought.trim());
-        let status = tool
-            .filter(|title| !title.is_empty())
-            .or_else(|| thought.filter(|thought| !thought.is_empty()))
-            .map_or_else(
-                || "Thinking…".to_string(),
-                |text| text.chars().take(100).collect(),
+        if live.interrupted {
+            let mut notice = interrupted(ctx);
+            notice.style.flex_grow = 0.0;
+            notice.style.flex_shrink = 0.0;
+            list = list.child(notice);
+        } else {
+            let tool = live.tool_calls.last().map(|call| call.title.trim());
+            let thought = live.thoughts.last().map(|thought| thought.trim());
+            let status = tool
+                .filter(|title| !title.is_empty())
+                .or_else(|| thought.filter(|thought| !thought.is_empty()))
+                .map_or_else(
+                    || "Thinking…".to_string(),
+                    |text| text.chars().take(100).collect(),
+                );
+            list = list.child(
+                text_line(status, tokens.size_xs, tokens.text_muted)
+                    .with_test_id("artifact-chat-status"),
             );
-        list = list.child(
-            text_line(status, tokens.size_xs, tokens.text_muted)
-                .with_test_id("artifact-chat-status"),
-        );
+        }
     }
     for edit in edits.unlinked {
         list = list.child(receipt(ctx, artifact, chat, edit));

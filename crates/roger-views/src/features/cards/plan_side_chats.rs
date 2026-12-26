@@ -194,7 +194,7 @@ fn conversation(ctx: &RenderCtx<'_>, chat: &OrchPlanSideChat) -> Element {
             id: format!("plan-side:{}", chat.id),
             kind: Kind::Chat,
             entries,
-            live: chats.live_reply(&target),
+            live: ctx.state.shown_reply(&target),
             error: chats.reply_error(&target),
             empty,
             below: Some(&below),

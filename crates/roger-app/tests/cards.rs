@@ -1,4 +1,4 @@
-use roger_core::{CanvasMode, ResolvedTokens, Size, TextMeasurer, UiAction, ViewMode};
+use roger_core::{CanvasMode, CardsAction, ResolvedTokens, Size, TextMeasurer, UiAction, ViewMode};
 use roger_kit::Interaction;
 use roger_protocol::*;
 use roger_state::features::cards::approval_field;
@@ -836,4 +836,43 @@ fn a_tall_launcher_draft_scrolls_and_leaves_the_chat_card_footer_clear() {
     }
     assert!(heights[1].0 > heights[0].0);
     assert_eq!(heights[1], heights[2], "{heights:?}");
+}
+
+#[test]
+fn a_cut_off_plan_side_chat_reply_stays_on_screen() {
+    let mut state = live();
+    three_question_plan(&mut state);
+    state.features.chats.plan_side_chats = vec![OrchPlanSideChat {
+        id: "side_1".into(),
+        decision_id: "odec_3".into(),
+        task_id: "otask_3".into(),
+        title: "Refunds".into(),
+        status: "open".into(),
+        ..Default::default()
+    }];
+    let target = StreamTarget::PlanSideChat {
+        chat_id: "side_1".into(),
+    };
+    state
+        .features
+        .chats
+        .drafts
+        .insert(target.key(), "And refunds?".into());
+    state.apply_action(
+        CardsAction::SendSideChat {
+            decision_id: "odec_3".into(),
+            chat_id: "side_1".into(),
+        }
+        .into(),
+    );
+    state.apply_stream_event(&target, StreamEvent::Delta("Refunds would".into()));
+    state.apply_stream_end(&target, Err(ApiError::local("lost")));
+    let mut app = harness(state);
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "plan-side-tab-side_1" },
+            { "op": "assert_node", "test_id": "chat-interrupted" }
+        ]),
+    );
 }
