@@ -188,6 +188,20 @@ fn a_script_is_shown_and_copied_but_never_runs_by_itself() {
 }
 
 #[test]
+fn script_lines_can_be_selected_and_copied() {
+    let mut app = harness(live(false));
+    run(
+        &mut app,
+        json!([
+            { "op": "drag", "from": "script-line-1", "to": "script-line-3" },
+            { "op": "press_key", "key": "cmd+c" }
+        ]),
+    );
+    let copied = app.clipboard_mut().text.clone().unwrap_or_default();
+    assert!(copied.contains("# say hello\nset -euo pipefail"), "{copied:?}");
+}
+
+#[test]
 fn run_stop_and_rerun_act_on_this_script() {
     let mut app = harness(live(false));
     running(&mut app);

@@ -326,7 +326,10 @@ fn source(
         |index| code_line(ctx, artifact, index, lines[index].trim_end_matches('\r')),
     );
     list.style.flex_grow = 1.0;
-    parts.push(list.with_label(format!("Shell script: {}", artifact.title)));
+    parts.push(
+        list.with_label(format!("Shell script: {}", artifact.title))
+            .selection_region(format!("script:{}", artifact.id)),
+    );
     parts
 }
 
@@ -380,6 +383,7 @@ fn code_line(ctx: &RenderCtx<'_>, artifact: &OrchArtifact, index: usize, line: &
     code.style.flex_grow = 1.0;
     code.style.min_width = roger_layout::Dim::Px(0.0);
     Element::row(Role::ListItem)
+        .with_test_id(format!("script-line-{}", index + 1))
         .with_label(line)
         .with_style(
             LayoutStyle::row()
