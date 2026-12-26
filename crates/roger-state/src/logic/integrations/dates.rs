@@ -10,6 +10,7 @@ pub struct CivilTime {
     pub minute: u32,
     pub second: u32,
     pub millis: u32,
+    /// why: 0 is Sunday.
     pub weekday: usize,
 }
 
