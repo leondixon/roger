@@ -381,7 +381,15 @@ fn modified(path: &Path) -> Result<SystemTime> {
 }
 
 async fn cargo_build(root: &Path, home: &Path, package: &str, args: &[&str]) -> Result<()> {
-    let mut child = Command::new("cargo")
+    let mut command = Command::new("cargo");
+    // why: `cargo run` sets these for this app, and build scripts that watch them would run again.
+    for (name, _) in std::env::vars_os() {
+        let text = name.to_string_lossy();
+        if text.starts_with("CARGO_PKG_") || text.starts_with("CARGO_MANIFEST_") {
+            command.env_remove(name);
+        }
+    }
+    let mut child = command
         .args(["build", "-p", package])
         .args(args)
         .current_dir(root)
