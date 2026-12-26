@@ -1,6 +1,6 @@
 use crate::Rect;
 use serde::{Deserialize, Serialize};
-use std::f32::consts::TAU;
+use std::f32::consts::{PI, TAU};
 
 pub const ORBIT_TILT: f32 = 0.62;
 pub const ORBIT_EDGE: f32 = 1.13;
@@ -61,6 +61,8 @@ pub struct OrbitSceneParams {
     pub is_quiet_light: bool,
     #[serde(default)]
     pub planet_count: usize,
+    #[serde(default)]
+    pub is_still: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -193,6 +195,7 @@ pub fn compute_orbit_scene(
     time_sec: f32,
     params: &OrbitSceneParams,
 ) -> OrbitSceneGeom {
+    let time_sec = if params.is_still { 0.0 } else { time_sec };
     let mut stage = compute_orbit_stage(bounds, params.side_inset);
     if params.is_quiet_light {
         let half_w = (bounds.width * 0.5 - effective_dock_inset(params.side_inset) - 14.0)
@@ -324,8 +327,13 @@ pub fn compute_orbit_scene(
                 let crew_i = orbit_seen[p_idx];
                 orbit_seen[p_idx] += 1;
                 let total_crew = orbit_totals[p_idx].max(1);
-                let lap_offset = (crew_i as f32 / total_crew as f32) * TAU;
-                let lap = time_sec * 0.52 + host.base_angle * 2.0 + lap_offset;
+                // why: a still robot on the far side would stay hidden behind its planet.
+                let lap = if params.is_still {
+                    (crew_i as f32 + 0.5) / (total_crew as f32 + 0.5) * PI
+                } else {
+                    let lap_offset = (crew_i as f32 / total_crew as f32) * TAU;
+                    time_sec * 0.52 + host.base_angle * 2.0 + lap_offset
+                };
                 let (bx, by, bs, bd) = lap_point_for(
                     host.x,
                     host.y,
@@ -439,6 +447,37 @@ mod tests {
         let p4 = scene.planets[4];
         assert!(p4.focused);
         assert!(p4.y + p4.radius_px + 26.0 <= bounds.y + bounds.height - 92.0 + 0.01);
+    }
+
+    #[test]
+    fn a_still_orbit_keeps_every_circling_robot_in_front_whatever_the_time() {
+        let bounds = Rect::new(0.0, 0.0, 1268.0, 770.0);
+        let params = OrbitSceneParams {
+            bots: (0..4)
+                .map(|i| OrbitBotInput {
+                    bot_idx: i,
+                    planet_idx: 0,
+                    pose: OrbitPose::Orbit,
+                    sign: None,
+                    hovered: false,
+                    selected: false,
+                })
+                .collect(),
+            is_still: true,
+            ..OrbitSceneParams::default()
+        };
+        let places = |time| {
+            let scene = compute_orbit_scene(bounds, time, &params);
+            let planet = scene.planets[0].y;
+            assert!(scene.bots.iter().all(|bot| bot.y > planet - 20.0));
+            assert!(scene.bots.iter().all(|bot| bot.lap_angle.sin() > 0.0));
+            scene
+                .bots
+                .iter()
+                .map(|bot| (bot.x, bot.y))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(places(0.0), places(7.3));
     }
 
     #[test]
