@@ -63,7 +63,7 @@ Unit tests alone do not prove visual layout or live interaction. Whenever the ch
      cargo run -p roger-app -- test script steps.json  # click, type and assert
      cargo run -p roger-app -- test shot proof.png     # screenshot
      ```
-     Cover the changed states (default, selected, edge cases). `AGENTS.md` shows the script format. The harness draws the views only, so it cannot prove backend requests, window shortcuts, native menus or dialogs, or web pages and video: cover those with tests, or list them as gaps.
+     Cover the changed states (default, selected, edge cases). `AGENTS.md` shows the script format, and how to run the same steps through the whole app with `--headless --stdin-steps` when the change is in input handling. Neither way shows native menus or dialogs, or web pages and video: cover those with tests, or list them as gaps.
    - For **performance claims**: `cargo run --release -p roger-app -- --demo --bench`.
    - For **API / MCP / backend changes**: start a throwaway backend, invoke the real MCP tool or HTTP/WS endpoint and capture the actual response payload and status code.
      ```bash
