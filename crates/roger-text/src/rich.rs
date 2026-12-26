@@ -6,7 +6,7 @@
 use crate::faces;
 use crate::font::{hash_text, FontEngine, MAX_TEXT_CACHE_ENTRIES};
 use roger_core::{
-    FaceGlyph, FontKind, Rect, RichCluster, RichGlyph, RichLayout, RichLine, RichText, SpanBox,
+    FaceGlyph, FontKind, FontWeight, Rect, RichCluster, RichGlyph, RichLayout, RichLine, RichText, SpanBox,
     TextAlign, TextSpan,
 };
 use std::collections::HashMap;
@@ -213,10 +213,15 @@ impl FontEngine {
                     shape_run(text, base, r, idx, span.size, out);
                 }
                 let ch = cluster.chars().next().unwrap_or(' ');
+                // why: bold is synthesised wider, which would break the columns of mono text.
+                let weight = match span.font {
+                    FontKind::Mono => FontWeight::Regular,
+                    FontKind::Sans => span.weight,
+                };
                 let advance = if ch == '\n' || ch == '\r' {
                     0.0
                 } else {
-                    self.measure_char_step(ch, prev, span.font, span.weight, span.size, 1.0)
+                    self.measure_char_step(ch, prev, span.font, weight, span.size, 1.0)
                 };
                 let glyph_start = out.glyphs.len();
                 if !ch.is_whitespace() && !ch.is_control() {
@@ -331,7 +336,8 @@ impl FontEngine {
                 });
                 x += c.advance;
             }
-            let start = clusters.first().map_or(0, |c| c.range.start);
+            let line_start = layout.lines.last().map_or(0, |l| l.range.end);
+            let start = clusters.first().map_or(line_start, |c| c.range.start);
             let end = clusters.last().map_or(start, |c| c.range.end);
             layout.lines.push(RichLine {
                 range: start..end,
@@ -612,5 +618,22 @@ mod tests {
         assert_eq!(offsets.len(), "ok 日本 🎉".chars().count() + 1);
         assert!(offsets.windows(2).all(|w| w[0] <= w[1]));
         assert!(engine.shaped_caret_offsets("plain", &style).is_none());
+    }
+
+    #[test]
+    fn bold_mono_text_keeps_its_columns() {
+        let engine = FontEngine::new();
+        let style = TextStyle {
+            font: FontKind::Mono,
+            ..TextStyle::default()
+        };
+        let bold = TextSpan {
+            weight: FontWeight::Bold,
+            ..TextSpan::new("column 42", &style)
+        };
+        let regular = RichText::new(&style, vec![TextSpan::new("column 42", &style)]);
+        let bold = RichText::new(&style, vec![bold]);
+        let width = |t: &RichText| engine.layout_rich(t, None).lines[0].width;
+        assert_eq!(width(&regular), width(&bold));
     }
 }
