@@ -1199,66 +1199,6 @@
           ></textarea>
         </div>
 
-        <button
-          type="button"
-          class="auto-launch-chip"
-          class:active={autonomous}
-          aria-pressed={autonomous}
-          title={autonomous
-            ? 'Autonomous mode ON — new thread will auto-resolve plans and decisions with recommended defaults.'
-            : 'Enable Autonomous mode for this new thread'}
-          onclick={() => (autonomous = !autonomous)}
-        >
-          <Zap size={12} aria-hidden="true" />
-          <span>Autonomous</span>
-        </button>
-
-        <button
-          bind:this={loopChipEl}
-          type="button"
-          class="loop-launch-chip"
-          class:active={loopActive}
-          aria-expanded={loopPopoverOpen}
-          aria-haspopup="dialog"
-          title={loopActive && loopConfig
-            ? `Loop runner ON (${loopConfig.mode === 'shell_check' ? 'Shell check' : 'Self-check'}, up to ${loopConfig.max_iterations}×)`
-            : 'Configure Repeat-Until-Check loop runner'}
-          onclick={() => {
-            repoMenuOpen = false;
-            loopPopoverOpen = !loopPopoverOpen;
-          }}
-        >
-          <Repeat size={12} aria-hidden="true" />
-          <span>{loopActive && loopConfig ? `Loop · ${loopConfig.max_iterations}×` : 'Loop'}</span>
-        </button>
-
-        {#if store.projects.length > 0}
-          <button
-            bind:this={repoChipEl}
-            type="button"
-            class="repo-chip"
-            aria-expanded={repoMenuOpen}
-            aria-haspopup="menu"
-            title="Optional project hint for new threads"
-            onclick={() => {
-              loopPopoverOpen = false;
-              repoMenuOpen = !repoMenuOpen;
-            }}
-          >
-            {#if selectedProject}
-              <span
-                class="repo-dot"
-                style:background={selectedProject.color || 'var(--accent-color)'}
-                aria-hidden="true"
-              ></span>
-              <span>{selectedProject.name}</span>
-            {:else}
-              <Folder size={11} aria-hidden="true" />
-              <span>Auto</span>
-            {/if}
-          </button>
-        {/if}
-
         {#if isDispatching && !hasContent}
           <button
             type="button"
@@ -1291,6 +1231,68 @@
         tabindex="-1"
       />
     </form>
+
+    <div class="launcher-controls" role="group" aria-label="New thread options">
+      <button
+        type="button"
+        class="auto-launch-chip"
+        class:active={autonomous}
+        aria-pressed={autonomous}
+        title={autonomous
+          ? 'Autonomous mode ON — new thread will auto-resolve plans and decisions with recommended defaults.'
+          : 'Enable Autonomous mode for this new thread'}
+        onclick={() => (autonomous = !autonomous)}
+      >
+        <Zap size={11} aria-hidden="true" />
+        <span>Autonomous</span>
+      </button>
+
+      <button
+        bind:this={loopChipEl}
+        type="button"
+        class="loop-launch-chip"
+        class:active={loopActive}
+        aria-expanded={loopPopoverOpen}
+        aria-haspopup="dialog"
+        title={loopActive && loopConfig
+          ? `Loop runner ON (${loopConfig.mode === 'shell_check' ? 'Shell check' : 'Self-check'}, up to ${loopConfig.max_iterations}×)`
+          : 'Configure Repeat-Until-Check loop runner'}
+        onclick={() => {
+          repoMenuOpen = false;
+          loopPopoverOpen = !loopPopoverOpen;
+        }}
+      >
+        <Repeat size={11} aria-hidden="true" />
+        <span>{loopActive && loopConfig ? `Loop · ${loopConfig.max_iterations}×` : 'Loop'}</span>
+      </button>
+
+      {#if store.projects.length > 0}
+        <button
+          bind:this={repoChipEl}
+          type="button"
+          class="repo-chip"
+          aria-expanded={repoMenuOpen}
+          aria-haspopup="menu"
+          title="Optional project hint for new threads"
+          onclick={() => {
+            loopPopoverOpen = false;
+            repoMenuOpen = !repoMenuOpen;
+          }}
+        >
+          {#if selectedProject}
+            <span
+              class="repo-dot"
+              style:background={selectedProject.color || 'var(--accent-color)'}
+              aria-hidden="true"
+            ></span>
+            <span>{selectedProject.name}</span>
+          {:else}
+            <Folder size={11} aria-hidden="true" />
+            <span>Auto</span>
+          {/if}
+        </button>
+      {/if}
+    </div>
     </div>
   </div>
 </div>
@@ -1301,7 +1303,7 @@
     display: flex;
     flex-direction: column;
     align-items: center;
-    padding: 28px 20px 18px;
+    padding: 28px 20px 10px;
   }
 
   .launcher-dock.has-echo {
@@ -1524,42 +1526,27 @@
     display: none;
   }
 
-  .repo-chip {
-    display: inline-flex;
+  .launcher-controls {
+    display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    gap: 5px;
-    flex: 0 0 auto;
-    height: 28px;
-    padding: 0 10px;
-    border: 1px solid var(--border-subtle);
-    border-radius: 999px;
-    background: rgba(255, 255, 255, 0.03);
-    color: var(--text-secondary);
-    font: inherit;
-    font-size: var(--text-xs);
-    font-weight: 500;
-    cursor: pointer;
-    transition:
-      background-color var(--dur-fast) var(--ease-out),
-      color var(--dur-fast) var(--ease-out);
+    justify-content: center;
+    gap: 6px;
+    margin-top: 8px;
   }
 
-  .repo-chip:hover {
-    background: var(--bg-surface-hover);
-    color: var(--text-primary);
-  }
-
+  .repo-chip,
   .auto-launch-chip,
   .loop-launch-chip {
     display: inline-flex;
     align-items: center;
     gap: 5px;
     flex: 0 0 auto;
-    height: 28px;
-    padding: 0 10px;
+    height: 24px;
+    padding: 0 9px;
     border: 1px solid var(--border-subtle);
     border-radius: 999px;
-    background: rgba(255, 255, 255, 0.03);
+    background: transparent;
     color: var(--text-secondary);
     font: inherit;
     font-size: var(--text-xs);
@@ -1571,6 +1558,7 @@
       color var(--dur-fast) var(--ease-out);
   }
 
+  .repo-chip:hover,
   .auto-launch-chip:hover,
   .loop-launch-chip:hover {
     background: var(--bg-surface-hover);
@@ -1596,7 +1584,8 @@
 
   .loop-popover-anchor {
     position: absolute;
-    right: 42px;
+    left: 50%;
+    transform: translateX(-50%);
     bottom: calc(100% + 8px);
     z-index: 30;
   }
@@ -1614,7 +1603,8 @@
 
   .repo-popover {
     position: absolute;
-    right: 42px;
+    left: 50%;
+    transform: translateX(-50%);
     bottom: calc(100% + 8px);
     min-width: 210px;
     max-height: 240px;
