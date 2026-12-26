@@ -49,7 +49,9 @@ impl AppState {
             NativeEvent::Failed(message) => self.set_error_toast_no_autofix(message),
             NativeEvent::QuickEntry(status) => self.native.quick_entry = Some(status),
             NativeEvent::AppUpdate(status) => self.apply_app_update(status),
-            NativeEvent::PerfSample(sample) => self.native.perf_sample = Some(sample),
+            NativeEvent::PerfSample(sample) => {
+                self.features.dock.previous_sample = self.native.perf_sample.replace(sample);
+            }
             NativeEvent::WindowFocused(focused) => self.native.window_focused = focused,
             NativeEvent::Web(event) => self.apply_web_event(event),
         }
