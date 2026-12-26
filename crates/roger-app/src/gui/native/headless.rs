@@ -374,12 +374,17 @@ mod tests {
 
     #[test]
     fn nothing_that_shows_on_the_desktop_is_allowed() {
+        use roger_state::features::shell::QuickMessage;
+
         for request in [
             NativeRequest::Action(NativeAction::OpenExternal("https://example.com".into())),
             NativeRequest::Action(NativeAction::PickFiles),
             NativeRequest::ContextMenu,
             NativeRequest::ToggleQuickEntry,
-            NativeRequest::SubmitQuickEntry("text".into()),
+            NativeRequest::SubmitQuickEntry(QuickMessage {
+                text: "text".into(),
+                project: None,
+            }),
         ] {
             assert!(!is_allowed(&request), "{request:?}");
         }

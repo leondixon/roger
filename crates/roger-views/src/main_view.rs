@@ -15,8 +15,8 @@ use roger_protocol::{
     ArtifactCommand, OrchDecision, OrchTask,
 };
 use crate::features::cards::{
-    build_approval_card, build_permission_card, build_review_card, has_open_reply, plan_reply_pane,
-    plan_reply_strip,
+    build_approval_card, build_permission_card, build_review_card, plan_reply_pane,
+    plan_reply_strip, unmerged_bar,
 };
 use roger_state::logic::threads::assignments::{assigned_issue_key, thread_ticket_id};
 use roger_state::logic::plan::plan_card::{plan_questions, PLAN_OTHER_OPTION_ID};
@@ -364,13 +364,6 @@ fn build_workspace_frame(ctx: &RenderCtx<'_>) -> Element {
 
     frame = frame.children(crate::features::dock::readout(ctx));
 
-    if ctx.state.slack_panel_open {
-        frame = frame.child(crate::overlays::build_slack_panel(
-            ctx.state,
-            tokens,
-            ctx.hovered_test_id,
-        ));
-    }
 
     if ctx.state.repos_popover_open {
         frame = frame.child(crate::overlays::build_indexed_repos_popover(
@@ -1857,19 +1850,26 @@ fn build_plan_card(
         if let Some(strip) = plan_reply_strip(ctx, decision) {
             base = base.child(divider(tokens)).child(strip);
         }
-        if has_open_reply(ctx, decision) {
-            return plan_reply_pane(ctx, base, decision);
+        let (pane, replaced) = plan_reply_pane(ctx, base, decision);
+        if replaced {
+            return pane;
         }
+        base = pane;
     }
 
-    base.child(divider(tokens))
+    let base = base
+        .child(divider(tokens))
         .child(stepper)
         .child(divider(tokens))
         .child(body)
         .child(divider(tokens))
         .child(note_dock)
-        .child(divider(tokens))
-        .child(footer)
+        .child(divider(tokens));
+    let base = match decision.and_then(|decision| unmerged_bar(ctx, decision)) {
+        Some(bar) => base.child(bar),
+        None => base,
+    };
+    base.child(footer)
 }
 
 fn plan_step_tab(
@@ -3662,7 +3662,8 @@ fn build_bottom_left_controls(ctx: &RenderCtx<'_>) -> Element {
                 .gap(6.0),
         )
         .child(settings_btn)
-        .child(models_btn);
+        .child(models_btn)
+        .children(crate::features::shell::update_pills(ctx));
 
     if let Some(dev_update) =
         derive_dev_backend_update_display(Some(&ctx.state.dev_backend_status))

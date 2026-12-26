@@ -1,5 +1,6 @@
 pub mod approval;
 mod plan;
+mod side_chats;
 
 pub use approval::{approval_field, ApprovalDraft, ApprovalForm};
 
@@ -15,6 +16,7 @@ use crate::permissions::is_thread_chat;
 use crate::{AppState, BackendEffect, DeckCardKind};
 use roger_core::{CardsAction, PermissionTier, UiAction};
 use roger_protocol::{
+    StreamTarget,
     OrchDecision, OrchPlanReply, PermissionRequestEvent, PlanCommand, PlanReplyMessageBody,
     ResolveDecisionBody, TierChoice,
 };
@@ -70,6 +72,8 @@ pub struct CardsState {
     /// The reply open on each plan card.
     pub open_plan_reply: HashMap<String, String>,
     pub explainers_by_decision: HashMap<String, ExplainerStatus>,
+    pub(crate) listed_side_chats: HashSet<String>,
+    pub confirm_unmerged: Option<String>,
     pub explainers_by_task: HashMap<String, ExplainerStatus>,
     pub reply_cards: Vec<ReplyCard>,
 }
@@ -161,6 +165,7 @@ impl AppState {
                 reply_id,
             } => {
                 let open = &mut self.features.cards.open_plan_reply;
+                self.features.chats.active_plan_side_chat.remove(&decision_id);
                 match reply_id {
                     Some(reply_id) => open.insert(decision_id, reply_id),
                     None => open.remove(&decision_id),
@@ -170,6 +175,19 @@ impl AppState {
                 self.features.cards.plan_reply_drafts.insert(reply_id, text);
             }
             CardsAction::SendPlanReply(reply_id) => return self.send_plan_reply(reply_id),
+            CardsAction::ShowSideChat {
+                decision_id,
+                chat_id,
+            } => return self.show_side_chat(decision_id, chat_id),
+            CardsAction::SendSideChat {
+                decision_id,
+                chat_id,
+            } => return self.send_side_chat(decision_id, chat_id),
+            CardsAction::StopSideChat(chat_id) => {
+                return self.stop_stream(StreamTarget::PlanSideChat { chat_id })
+            }
+            CardsAction::MergeSideChats(decision_id) => self.merge_side_chats(&decision_id),
+            CardsAction::CancelUnmergedApprove => self.features.cards.confirm_unmerged = None,
         }
         None
     }

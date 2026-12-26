@@ -62,6 +62,17 @@ pub enum CardsAction {
     ApproveRequest(String),
     RejectRequest(String),
     SendBackSlackPost(String),
+    ShowSideChat {
+        decision_id: String,
+        chat_id: Option<String>,
+    },
+    SendSideChat {
+        decision_id: String,
+        chat_id: String,
+    },
+    StopSideChat(String),
+    MergeSideChats(String),
+    CancelUnmergedApprove,
     DismissReply(String),
     /// Builds an approved plan with another model. `None` keeps the thread's own.
     SetBuildModel {

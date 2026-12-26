@@ -144,6 +144,8 @@ pub struct Interaction {
     fresh_popover: Option<String>,
     /// Focus-taking layers on screen, with what had focus before each opened.
     returns: Vec<(String, Option<String>)>,
+    // why: a focus request made after closing one has to replace where it would return focus.
+    closed: Vec<String>,
     reveal: Option<String>,
     queued: Vec<UiAction>,
     wants_frame: bool,
@@ -460,6 +462,7 @@ impl Interaction {
                 None => self.focus.focused_test_id = None,
             }
         }
+        self.closed.clear();
         for layer in f.layers.iter().filter(|l| l.takes_focus) {
             if self.returns.iter().any(|(id, _)| *id == layer.id) {
                 continue;
@@ -691,6 +694,12 @@ impl Interaction {
             }
             UiCommand::ClosePopover { id } => self.close_popover(&id),
             UiCommand::Focus { id } => {
+                // why: a popover closed along with this request must not hand focus back over it.
+                for (layer, back) in &mut self.returns {
+                    if self.closed.contains(layer) {
+                        *back = Some(id.clone());
+                    }
+                }
                 self.set_focus(frame, &id);
                 self.reveal = Some(id);
             }
@@ -735,7 +744,8 @@ impl Interaction {
 
     fn close_popover(&mut self, id: &str) {
         if let Some(i) = self.popovers.open.iter().position(|(o, _)| o == id) {
-            self.popovers.open.truncate(i);
+            let closed = self.popovers.open.drain(i..);
+            self.closed.extend(closed.map(|(id, _)| id));
         }
     }
 

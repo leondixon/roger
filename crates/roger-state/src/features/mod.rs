@@ -12,6 +12,7 @@ pub mod documents;
 pub mod guide;
 pub mod inspector;
 pub mod linear;
+pub mod scripts;
 pub mod review;
 pub mod run_to_test;
 pub mod settings;
@@ -48,6 +49,7 @@ pub struct FeatureState {
     pub run_to_test: run_to_test::RunToTestState,
     pub terminal: terminal::TerminalState,
     pub dock: dock::DockState,
+    pub scripts: scripts::ScriptsState,
 }
 
 impl FeatureState {
@@ -93,6 +95,7 @@ impl AppState {
             FeatureAction::Review(action) => self.apply_review(action),
             FeatureAction::RunToTest(action) => self.apply_run_to_test(action),
             FeatureAction::Terminal(action) => self.apply_terminal(action),
+            FeatureAction::Scripts(action) => self.apply_scripts(action),
         }
     }
 }

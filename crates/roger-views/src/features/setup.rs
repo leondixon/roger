@@ -105,6 +105,10 @@ fn card(ctx: &RenderCtx<'_>, dismiss: Option<UiAction>) -> Element {
     let mut body = column(12.0).with_style(LayoutStyle::column().gap(12.0).p(18.0).shrink(0.0));
     body = body.children(check_error(&view));
     body = match (status, &choices) {
+        (None, _) if ctx.state.connection.is_demo() => body.child(view.status(
+            "Setup isn't available in the demo.",
+            tokens.text_secondary,
+        )),
         (None, _) => {
             let command = SettingsCommand::SetupStatus { refresh: true };
             if ctx.state.load_error(command).is_none() {
@@ -523,7 +527,7 @@ fn footer(view: &View<'_>, status: Option<&SetupStatus>, choosing: bool) -> Elem
             ));
     }
     let command = SettingsCommand::SetupStatus { refresh: true };
-    let recheck = if state.is_loading(command) {
+    let recheck = if state.connection.is_demo() || state.is_loading(command) {
         view.disabled_button("setup-recheck", "Re-check", ButtonVariant::Secondary)
     } else {
         view.button(

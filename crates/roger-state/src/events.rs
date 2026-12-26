@@ -103,6 +103,7 @@ impl AppState {
             }
         }
         self.reconcile_card_inputs();
+        self.close_offscreen_script();
         self.bump_rev();
     }
 

@@ -81,6 +81,11 @@ impl AppState {
         if matches!(event.kind, WebEventKind::Entered | WebEventKind::Left(_)) {
             return;
         }
+        if let WebEventKind::Message(json) = &event.kind {
+            if self.artifact_page_message(&event.surface_id, json) {
+                return;
+            }
+        }
         let surface = self.native.web.entry(event.surface_id).or_default();
         match event.kind {
             WebEventKind::Loaded => {
