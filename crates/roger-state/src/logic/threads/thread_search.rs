@@ -1,4 +1,4 @@
-use super::assignments::{internal_ticket_id, TicketPrefixes};
+use super::assignments::{lookup_ticket_id, TicketPrefixes};
 use super::time::parse_ms;
 use roger_protocol::OrchTask;
 use std::cmp::Reverse;
@@ -15,7 +15,7 @@ fn match_rank(
     let lower = |text: Option<&str>| text.unwrap_or_default().to_lowercase();
     let title = thread.title.to_lowercase();
     let key = lower(thread.work_key.as_deref());
-    let ticket = lower(internal_ticket_id(thread, prefixes).as_deref());
+    let ticket = lower(lookup_ticket_id(thread, prefixes).as_deref());
     let branch = lower(thread.branch.as_deref());
     let goal = thread.goal.to_lowercase();
     if key == phrase || ticket == phrase {

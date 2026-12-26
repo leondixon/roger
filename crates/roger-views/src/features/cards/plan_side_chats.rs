@@ -8,7 +8,7 @@ use roger_core::{Border, CardsAction, FontWeight, IconKind, Role, SidePlanView, 
 use roger_kit::{
     button, chip_toggle, divider, label, paragraph, scroll_area, spacer, ButtonVariant,
 };
-use roger_layout::{Align, Element, LayoutStyle};
+use roger_layout::{Align, Dim, Element, LayoutStyle};
 use roger_protocol::{
     OrchDecision, OrchPlanSideChat, PatchSideChatModelBody, PlanCommand, StreamTarget,
 };
@@ -17,7 +17,7 @@ use roger_state::logic::plan::plan_side_chats::{
     active_edit_count, resolve_effective_plan, side_chats_for_decision,
 };
 
-pub(super) fn shown_side_chat<'a>(
+pub(crate) fn shown_side_chat<'a>(
     ctx: &'a RenderCtx<'a>,
     decision_id: &str,
 ) -> Option<&'a OrchPlanSideChat> {
@@ -53,6 +53,8 @@ fn action_button(
         element
     }
 }
+
+const STACK_BELOW: f32 = 780.0;
 
 fn row(padding_y: f32) -> Element {
     Element::row(Role::Region).with_style(
@@ -160,7 +162,7 @@ fn conversation(ctx: &RenderCtx<'_>, chat: &OrchPlanSideChat) -> Element {
         .with_style(
             LayoutStyle::column()
                 .w_full()
-                .h(340.0)
+                .grow(1.0)
                 .shrink(1.0)
                 .min_h(0.0)
                 .clip(),
@@ -192,7 +194,7 @@ fn conversation(ctx: &RenderCtx<'_>, chat: &OrchPlanSideChat) -> Element {
             id: format!("plan-side:{}", chat.id),
             kind: Kind::Chat,
             entries,
-            live: chats.live_reply(&target),
+            live: ctx.state.shown_reply(&target),
             error: chats.reply_error(&target),
             empty,
             below: Some(&below),
@@ -384,7 +386,7 @@ fn draft_plan(ctx: &RenderCtx<'_>, chat: &OrchPlanSideChat, shown: SidePlanView)
         .with_style(
             LayoutStyle::column()
                 .w_full()
-                .h(340.0)
+                .grow(1.0)
                 .px(22.0)
                 .py(10.0)
                 .gap(12.0)
@@ -418,11 +420,7 @@ fn draft_plan(ctx: &RenderCtx<'_>, chat: &OrchPlanSideChat, shown: SidePlanView)
     body
 }
 
-pub(super) fn side_chat_pane(
-    ctx: &RenderCtx<'_>,
-    base: Element,
-    chat: &OrchPlanSideChat,
-) -> Element {
+fn side_chat_column(ctx: &RenderCtx<'_>, chat: &OrchPlanSideChat) -> Element {
     let shown = ctx.state.features.cards.side_plan.get(&chat.id);
     let shown = shown
         .copied()
@@ -432,13 +430,60 @@ pub(super) fn side_chat_pane(
         SidePlanView::Chat => conversation(ctx, chat),
         SidePlanView::Draft | SidePlanView::Base => draft_plan(ctx, chat, shown),
     };
-    base.child(divider(ctx.tokens))
+    Element::column(Role::Region)
+        .with_test_id("plan-split-side")
+        .with_label("Plan side chat")
+        .with_style(LayoutStyle::column().min_w(0.0).min_h(0.0).clip())
         .child(toolbar(ctx, chat, shown))
         .child(body)
         .child(divider(ctx.tokens))
         .child(composer(ctx, chat))
         .child(divider(ctx.tokens))
         .child(footer(ctx, chat))
+}
+
+pub fn beside_side_chat(
+    ctx: &RenderCtx<'_>,
+    mut card: Element,
+    above_plan: usize,
+    chat: &OrchPlanSideChat,
+    width: f32,
+) -> Element {
+    let stacked = width <= STACK_BELOW;
+    let plan = card.children.split_off(above_plan);
+    let mut main = Element::column(Role::Region)
+        .with_test_id("plan-split-main")
+        .with_label("Plan")
+        .with_style(
+            LayoutStyle::column()
+                .grow(1.0)
+                .min_w(0.0)
+                .min_h(0.0)
+                .clip(),
+        )
+        .children(plan);
+    let mut side = side_chat_column(ctx, chat);
+    let (mut split, rule) = if stacked {
+        main.style.height = Dim::Px(0.0);
+        side.style.height = Dim::Px(0.0);
+        side.style.flex_grow = 1.0;
+        let split = Element::column(Role::Region).with_style(LayoutStyle::column());
+        (split, divider(ctx.tokens))
+    } else {
+        side.style.width = Dim::Px((width * 0.38).clamp(350.0, 450.0));
+        side.style.flex_shrink = 0.0;
+        let rule = Element::container(Role::Separator)
+            .with_style(LayoutStyle::default().w(1.0).shrink(0.0))
+            .with_background(ctx.tokens.border_subtle);
+        let split = Element::row(Role::Region).with_style(LayoutStyle::row());
+        (split, rule)
+    };
+    split.style.width = Dim::Percent(100.0);
+    split.style.height = Dim::Px(ctx.viewport.height);
+    split.style.min_height = Dim::Px(0.0);
+    split.style.flex_shrink = 1.0;
+    card.child(divider(ctx.tokens))
+        .child(split.child(main).child(rule).child(side))
 }
 
 pub fn unmerged_bar(ctx: &RenderCtx<'_>, decision: &OrchDecision) -> Option<Element> {

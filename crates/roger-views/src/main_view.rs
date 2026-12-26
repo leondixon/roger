@@ -12,10 +12,11 @@ use roger_kit::{
 };
 use roger_layout::{AbsoluteInset, Align, Dim, Element, Justify, LayoutStyle};
 use roger_protocol::{
-    ArtifactCommand, OrchDecision, OrchTask,
+    ArtifactCommand, OrchDecision, OrchPlanSideChat, OrchTask,
 };
 use crate::features::chats::{decision_chat, discuss_button};
 use crate::features::cards::{
+    beside_side_chat, shown_side_chat,
     build_approval_card, build_blocked_card, build_card_strip, build_mcp_setup_card, hold_bar, hold_buttons, build_decision_artifact_stage,
     build_permission_card, build_plan_artifact_stage, build_reply_card, build_results_card,
     build_review_card, card_names, note_dock, plan_reply_pane, plan_reply_strip, unblocked_strip, under_parent,
@@ -988,6 +989,37 @@ fn build_card_deck_stage(ctx: &RenderCtx<'_>) -> Element {
         ctx.state.selected_deck_index.min(cards.len() - 1)
     };
     let active_card = cards.get(active_idx);
+    let (left_inset, right_inset, _) = deck_insets(ctx);
+    let split = active_card.and_then(|card| plan_side_chat(ctx, card)).is_some();
+    let max_width = deck_max_width(ctx, split);
+    let mut deck_shell_style = LayoutStyle::column()
+        .w_full()
+        .max_w(max_width)
+        .gap(10.0)
+        .min_h(0.0);
+    deck_shell_style.max_height = Dim::Percent(100.0);
+
+    let deck_shell = Element::column(Role::Region)
+        .with_style(deck_shell_style)
+        .child(build_deck_nav(ctx, &cards, active_idx))
+        .child(build_deck_card(ctx, active_card, active_idx, cards.len()))
+        .children(crate::features::shell::deck_toasts(ctx));
+
+    Element::column(Role::Region)
+        .with_style(
+            LayoutStyle::column()
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .padding(Edges::new(12.0, right_inset, 23.0, left_inset))
+                .align(Align::Center)
+                .justify(Justify::Center)
+                .clip(),
+        )
+        .child(deck_shell)
+}
+
+fn deck_insets(ctx: &RenderCtx<'_>) -> (f32, f32, f32) {
     let canvas_w = (ctx.viewport.width - 12.0).max(320.0);
     let dock_open = is_dock_expanded(ctx);
     let elevated_dock = ctx.state.threads_dock_view != ThreadsDockView::Recent;
@@ -1019,32 +1051,22 @@ fn build_card_deck_stage(ctx: &RenderCtx<'_>) -> Element {
     };
     let right_inset = mirror(right_clear, left_clear);
     let left_inset = mirror(left_clear, right_inset);
+    (left_inset, right_inset, canvas_w)
+}
 
-    let mut deck_shell_style = LayoutStyle::column()
-        .w_full()
-        .max_w(820.0)
-        .gap(10.0)
-        .min_h(0.0);
-    deck_shell_style.max_height = Dim::Percent(100.0);
+fn deck_max_width(ctx: &RenderCtx<'_>, split: bool) -> f32 {
+    if split {
+        (ctx.viewport.width * 0.95).min(1240.0)
+    } else {
+        820.0
+    }
+}
 
-    let deck_shell = Element::column(Role::Region)
-        .with_style(deck_shell_style)
-        .child(build_deck_nav(ctx, &cards, active_idx))
-        .child(build_deck_card(ctx, active_card, active_idx, cards.len()))
-        .children(crate::features::shell::deck_toasts(ctx));
-
-    Element::column(Role::Region)
-        .with_style(
-            LayoutStyle::column()
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .padding(Edges::new(12.0, right_inset, 114.0, left_inset))
-                .align(Align::Center)
-                .justify(Justify::Center)
-                .clip(),
-        )
-        .child(deck_shell)
+fn plan_side_chat<'a>(ctx: &'a RenderCtx<'a>, card: &DeckCard) -> Option<&'a OrchPlanSideChat> {
+    if card.kind != DeckCardKind::Plan {
+        return None;
+    }
+    shown_side_chat(ctx, card.decision_id.as_deref()?)
 }
 
 fn build_deck_tab_pill(
@@ -1677,6 +1699,7 @@ fn build_plan_card(
         .child(spacer())
         .children(hold_buttons(ctx, card, revise).unwrap_or_else(|| vec![primary_cta]));
 
+    let side = plan_side_chat(ctx, card);
     let mut base = base
         .child(build_card_head(ctx, card, active_idx, total))
         .children(card_relations(ctx, card));
@@ -1690,6 +1713,7 @@ fn build_plan_card(
         }
         base = pane;
     }
+    let above_plan = base.children.len();
 
     let artifacts = decision.and_then(|decision| {
         build_plan_artifact_stage(ctx, decision, &card.task_id, plan_step == 0)
@@ -1707,7 +1731,13 @@ fn build_plan_card(
         Some(bar) => base.child(bar),
         None => base,
     };
-    base.child(footer)
+    let base = base.child(footer);
+    let Some(chat) = side else {
+        return base;
+    };
+    let (left, right, canvas_w) = deck_insets(ctx);
+    let width = deck_max_width(ctx, true).min(canvas_w - left - right);
+    beside_side_chat(ctx, base, above_plan, chat, width)
 }
 
 fn plan_step_tab(
@@ -2875,7 +2905,12 @@ fn build_launcher_bar(ctx: &RenderCtx<'_>) -> Element {
     let max_left = (stage_w - right_reserved - pill_w).max(left_reserved);
     let pill_left = centered_left.clamp(left_reserved, max_left);
 
-    crate::features::composer::launcher::launcher(ctx, pill_left, pill_w)
+    let mut launcher = crate::features::composer::launcher::launcher(ctx, pill_left, pill_w);
+    if ctx.state.canvas_mode == CanvasMode::Cards && ctx.state.first_load().is_none() {
+        launcher.style.inset = None;
+        launcher.style.margin = Edges::new(0.0, 0.0, 14.0, pill_left);
+    }
+    launcher
 }
 
 fn build_inline_textbox(
