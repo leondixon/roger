@@ -423,3 +423,30 @@ fn the_design_canvas_loads_the_preview_and_pins_what_was_clicked() {
     assert!(beside.bounds.width > 300.0, "{beside:?}");
     shoot(&mut harness, "artifacts-design-edit");
 }
+
+#[test]
+fn queued_follow_ups_are_edited_removed_and_sent_from_the_tray() {
+    let mut state = seeded();
+    state.tasks[0].status = OrchTaskStatus::Paused;
+    state.tasks[0].queued_messages[0].attachments = vec![serde_json::from_value(json!({
+        "id": "a1", "original_name": "gauge.png", "mime": "image/png", "size": 4,
+        "url": "/api/attachments/a1", "path": "/tmp/gauge.png", "is_image": true,
+        "created_at": "2026-12-26T09:00:00Z"
+    }))
+    .unwrap()];
+    let mut harness = harness(state);
+    open(&mut harness, InspectorTab::Activity);
+    run(
+        &mut harness,
+        r#"[
+            {"op":"assert_node","test_id":"inspector-queued","label_contains":"Queued follow-up messages"},
+            {"op":"assert_node","test_id":"inspector-queued-send-now","label_contains":"Send now"},
+            {"op":"assert_node","test_id":"inspector-queued-image-a1","label_contains":"Preview gauge.png"},
+            {"op":"click","test_id":"inspector-queued-edit-q1"},
+            {"op":"assert_node","test_id":"inspector-queued-editor"},
+            {"op":"click","test_id":"inspector-queued-cancel"},
+            {"op":"assert_node","test_id":"inspector-queued-delete-q1","label_contains":"Cancel queued message"}
+        ]"#,
+    );
+    shoot(&mut harness, "inspector-queued");
+}
