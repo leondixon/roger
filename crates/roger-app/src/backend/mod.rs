@@ -4,24 +4,26 @@
 mod crash_reports;
 mod dev_reload;
 mod env;
+mod process;
 #[cfg(test)]
 mod tests;
 
 pub use env::{backend_binary_candidates, bundle_resources_dir, repo_root};
 
 use anyhow::{anyhow, bail, Context, Result};
-use crash_reports::{AppPanic, BackendLog, CrashReport, ProcessOutput};
-use dev_reload::DevProgress;
+use crash_reports::{AppPanic, BackendLog, CrashReport};
+use dev_reload::{Built, Change, DevBuild, DevProgress, SourceTimes};
 use env::augmented_path;
 use reqwest::StatusCode;
-use roger_core::{DevBackendState, DevBackendStatus};
+use process::{Handover, ReceivedHandover, Running};
+use roger_core::{DevBackendStatus, DevBuildTarget};
 use roger_state::{AppState, WakeCallback};
 use std::io::Read;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
-use tokio::process::{Child, ChildStdin, Command};
+use tokio::process::Command;
 use tokio::runtime::Runtime;
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
@@ -36,7 +38,7 @@ const RELOAD_GRACE: Duration = Duration::from_secs(3);
 const PREPARE_RELOAD_TIMEOUT: Duration = Duration::from_secs(12);
 /// Creating a fix thread also creates its worktree, which takes a while.
 const PANIC_REPORT_TIMEOUT: Duration = Duration::from_secs(10);
-const WATCH_INTERVAL: Duration = Duration::from_millis(500);
+const WATCH_INTERVAL: Duration = Duration::from_millis(250);
 
 #[derive(Debug, Clone)]
 pub struct BackendOptions {
@@ -55,6 +57,9 @@ pub enum BackendEvent {
         resumed_threads: Result<usize, String>,
         status: DevBackendStatus,
     },
+    ViewsBuilt,
+    /// The app is expected to end its event loop and call `BackendHandle::restart_app`.
+    RestartApp,
 }
 
 impl BackendEvent {
@@ -69,15 +74,17 @@ impl BackendEvent {
                 resumed_threads: Err(error),
                 status,
             } => state.apply_dev_backend_reload_result(false, Some(error), 0, Some(status)),
+            Self::ViewsBuilt | Self::RestartApp => return,
         }
         state.bump_rev();
     }
 }
 
 enum Message {
-    ReloadRequested,
-    Built(Result<()>),
-    FilesChanged(Vec<String>),
+    ReloadRequested(DevBuildTarget),
+    Built(DevBuildTarget, Result<Built>),
+    FilesChanged(Vec<Change>),
+    HandOver(std::sync::mpsc::Sender<Handover>),
     AppPanicked {
         panic: AppPanic,
         reported: std::sync::mpsc::Sender<()>,
@@ -97,14 +104,6 @@ enum Probe {
     TokenRejected,
 }
 
-struct Running {
-    child: Child,
-    /// The backend stops itself when this closes, which also covers this app crashing.
-    stdin: Option<ChildStdin>,
-    /// Only captured in dev mode.
-    output: Option<ProcessOutput>,
-}
-
 struct Supervisor {
     options: BackendOptions,
     url: String,
@@ -113,6 +112,8 @@ struct Supervisor {
     http: reqwest::Client,
     running: Option<Running>,
     dev: DevProgress,
+    /// Only in dev mode.
+    dev_build: Option<DevBuild>,
     log: BackendLog,
     is_up: bool,
     held_reports: Vec<HeldReport>,
@@ -124,7 +125,8 @@ struct Supervisor {
 pub struct BackendHandle {
     url: String,
     token: String,
-    dev: bool,
+    /// Only in dev mode.
+    views_dylib: Option<PathBuf>,
     messages: mpsc::UnboundedSender<Message>,
     events: std::sync::mpsc::Receiver<BackendEvent>,
     wake: Arc<OnceLock<WakeCallback>>,
@@ -136,13 +138,24 @@ pub struct BackendHandle {
 impl BackendHandle {
     /// Returns once the backend answers, or with the reason it could not be started.
     pub fn start(options: BackendOptions) -> Result<Self> {
+        let handover = match options.dev_root {
+            Some(_) => ReceivedHandover::from_env()?,
+            None => None,
+        };
         let runtime = Runtime::new().context("failed to start the backend supervisor")?;
         let url = format!("http://127.0.0.1:{}", options.port);
-        let token = match &options.token {
-            Some(token) => token.clone(),
-            None => random_token()?,
+        let token = match (&handover, &options.token) {
+            (Some(handover), _) => handover.token().to_string(),
+            (None, Some(token)) => token.clone(),
+            (None, None) => random_token()?,
         };
+        let home = std::env::var_os("HOME").map(PathBuf::from).context("HOME is not set")?;
         let dev_root = options.dev_root.clone();
+        let dev_build = match dev_root.clone() {
+            Some(root) => Some(DevBuild::of_running_app(root, home.clone())?),
+            None => None,
+        };
+        let views_dylib = dev_build.as_ref().map(|build| build.views_dylib.clone());
         let (messages, inbox) = mpsc::unbounded_channel();
         let (events, event_rx) = std::sync::mpsc::channel();
         let (quit, quit_rx) = watch::channel(false);
@@ -151,13 +164,14 @@ impl BackendHandle {
             options,
             url: url.clone(),
             token: token.clone(),
-            home: std::env::var_os("HOME").map(PathBuf::from).context("HOME is not set")?,
+            home,
             http: reqwest::Client::builder()
                 .no_proxy()
                 .build()
                 .context("failed to create the backend HTTP client")?,
             running: None,
-            dev: DevProgress::new(),
+            dev: DevProgress::default(),
+            dev_build,
             log: BackendLog::new(&token),
             is_up: true,
             held_reports: Vec::new(),
@@ -166,7 +180,10 @@ impl BackendHandle {
             wake: Arc::clone(&wake),
         };
         let started = runtime.block_on(async {
-            let started = supervisor.ensure().await;
+            let started = match handover {
+                Some(handover) => supervisor.take_over(handover).await,
+                None => supervisor.ensure().await,
+            };
             if started.is_err() {
                 supervisor.stop(QUIT_GRACE).await;
             }
@@ -174,15 +191,18 @@ impl BackendHandle {
         });
         started?;
         if let Some(root) = dev_root.clone() {
-            supervisor.publish(BackendEvent::DevStatus(supervisor.dev.status()));
-            runtime.spawn(watch_sources(root, messages.clone()));
+            supervisor.publish_dev_status();
+            if let Some(build) = &supervisor.dev_build {
+                let _ = messages.send(Message::FilesChanged(build.changes_since_build()));
+                runtime.spawn(watch_sources(root, build.sources.clone(), messages.clone()));
+            }
             report_app_panics(messages.clone());
         }
         let task = runtime.spawn(supervisor.run(inbox, quit_rx));
         Ok(Self {
             url,
             token,
-            dev: dev_root.is_some(),
+            views_dylib,
             messages,
             events: event_rx,
             wake,
@@ -201,7 +221,12 @@ impl BackendHandle {
     }
 
     pub fn is_dev(&self) -> bool {
-        self.dev
+        self.views_dylib.is_some()
+    }
+
+    /// Where new views appear. The file does not exist before the first change.
+    pub fn views_dylib(&self) -> Option<&Path> {
+        self.views_dylib.as_deref()
     }
 
     pub fn wake_with(&self, wake: WakeCallback) {
@@ -212,8 +237,18 @@ impl BackendHandle {
         self.events.try_recv().ok()
     }
 
-    pub fn reload_dev(&self) {
-        let _ = self.messages.send(Message::ReloadRequested);
+    /// Does what the button offers for this target: a build, or a restart into a finished one.
+    pub fn reload_dev(&self, target: DevBuildTarget) {
+        let _ = self.messages.send(Message::ReloadRequested(target));
+    }
+
+    /// Runs the newest build of this app in its place and gives it the backend, which keeps
+    /// running. Returns only when that failed.
+    pub fn restart_app(&self) -> Result<()> {
+        let (reply, handover) = std::sync::mpsc::channel();
+        let _ = self.messages.send(Message::HandOver(reply));
+        let handover = handover.recv().context("the backend supervisor is gone")?;
+        match handover.restart_app()? {}
     }
 }
 
@@ -223,6 +258,11 @@ impl Drop for BackendHandle {
         if let Some(task) = self.task.take() {
             if let Err(err) = self.runtime.block_on(task) {
                 eprintln!("[backend] supervisor failed: {err}");
+            }
+        }
+        if let Some(path) = self.views_dylib.as_ref().filter(|path| path.exists()) {
+            if let Err(err) = std::fs::remove_file(path) {
+                eprintln!("[dev-reload] could not remove {}: {err}", path.display());
             }
         }
     }
@@ -246,14 +286,36 @@ impl Supervisor {
         loop {
             tokio::select! {
                 message = inbox.recv() => match message {
-                    Some(Message::ReloadRequested) => self.start_build(),
-                    Some(Message::FilesChanged(names)) => {
-                        self.dev.files_changed(names);
-                        self.publish(BackendEvent::DevStatus(self.dev.status()));
+                    Some(Message::ReloadRequested(DevBuildTarget::App))
+                        if self.dev.can_restart_app() =>
+                    {
+                        self.dev.restarting_app();
+                        self.publish_dev_status();
+                        self.publish(BackendEvent::RestartApp);
                     }
-                    Some(Message::Built(built)) => {
+                    Some(Message::ReloadRequested(target)) => {
+                        self.dev.request_build(target);
+                        self.build_next();
+                    }
+                    Some(Message::FilesChanged(changes)) => {
+                        self.dev.files_changed(changes);
+                        self.build_next();
+                    }
+                    Some(Message::Built(DevBuildTarget::Backend, built)) => {
                         restarts = 0;
-                        self.finish_reload(built).await;
+                        self.finish_reload(built.map(drop)).await;
+                        self.build_next();
+                    }
+                    Some(Message::Built(target, built)) => {
+                        self.finish_build(target, built);
+                        self.build_next();
+                    }
+                    Some(Message::HandOver(reply)) => {
+                        let _ = reply.send(Handover {
+                            token: self.token.clone(),
+                            stale_backend_files: self.dev.stale_backend_files(),
+                            running: self.running.take(),
+                        });
                     }
                     Some(Message::AppPanicked { panic, reported }) => {
                         let report = self.log.panic_report(panic, self.is_stale());
@@ -262,7 +324,7 @@ impl Supervisor {
                     None => return,
                 },
                 status = exited(&mut self.running) => {
-                    let output = self.running.take().and_then(|running| running.output);
+                    let output = self.running.take().and_then(Running::into_output);
                     self.is_up = false;
                     match &status {
                         Ok(status) => eprintln!("[backend] exited unexpectedly ({status})"),
@@ -294,18 +356,36 @@ impl Supervisor {
         }
     }
 
+    async fn take_over(&mut self, handover: ReceivedHandover) -> Result<()> {
+        let handover = handover.accept(&self.log)?;
+        let stale = handover.stale_backend_files.into_iter();
+        self.dev
+            .files_changed(stale.map(|name| (DevBuildTarget::Backend, name)).collect());
+        self.running = handover.running;
+        if let Some(running) = &mut self.running {
+            if let Some(status) = running.try_wait().context("failed to check the backend")? {
+                eprintln!("[backend] exited while the app restarted ({status})");
+                self.running = None;
+            }
+        }
+        self.ensure().await
+    }
+
     async fn ensure(&mut self) -> Result<()> {
         match self.probe().await {
             Probe::Ready => return Ok(()),
             Probe::TokenRejected => return Err(self.token_rejected()),
             Probe::Down => {}
         }
-        self.running = Some(self.spawn()?);
+        // why: a backend taken over from the previous run may just be slow to answer.
+        if self.running.is_none() {
+            self.running = Some(self.spawn()?);
+        }
         let deadline = Instant::now() + START_TIMEOUT;
         let mut delays = POLL_DELAYS_MS.into_iter();
         while Instant::now() < deadline {
             if let Some(running) = &mut self.running {
-                if let Some(status) = running.child.try_wait().context("failed to check the backend")? {
+                if let Some(status) = running.try_wait().context("failed to check the backend")? {
                     bail!("the backend exited while starting ({status})");
                 }
             }
@@ -379,48 +459,55 @@ impl Supervisor {
                 .stderr(Stdio::piped()),
             None => command.env_remove("ROGER_DEV").env_remove("ROGER_DEV_ROOT"),
         };
-        let mut child = command
+        let child = command
             .spawn()
             .with_context(|| format!("failed to start {}", binary.display()))?;
-        let stdin = child.stdin.take();
-        let output = match self.options.dev_root {
-            Some(_) => Some(self.log.capture(&mut child)?),
-            None => None,
-        };
-        Ok(Running {
-            child,
-            stdin,
-            output,
-        })
+        Running::started(child, self.options.dev_root.as_ref().map(|_| &self.log))
     }
 
     async fn stop(&mut self, grace: Duration) {
-        let Some(mut running) = self.running.take() else {
+        let Some(running) = self.running.take() else {
             return;
         };
-        drop(running.stdin.take());
-        if tokio::time::timeout(grace, running.child.wait()).await.is_err() {
-            if let Err(err) = running.child.kill().await {
-                eprintln!("[backend] could not be stopped: {err}");
-            }
+        if let Err(err) = running.stop(grace).await {
+            eprintln!("[backend] could not be stopped: {err}");
         }
     }
 
-    fn start_build(&mut self) {
-        let Some(root) = self.options.dev_root.clone() else {
-            return;
-        };
-        if self.dev.is_building() {
-            return;
+    fn build_next(&mut self) {
+        if let Some(build) = &self.dev_build {
+            if let Some(target) = self.dev.next_build() {
+                let build = build.clone();
+                let messages = self.messages.clone();
+                tokio::spawn(async move {
+                    let built = build.build(target).await;
+                    let _ = messages.send(Message::Built(target, built));
+                });
+            }
         }
-        self.dev.building();
-        self.publish(BackendEvent::DevStatus(self.dev.status()));
-        let messages = self.messages.clone();
-        let home = self.home.clone();
-        tokio::spawn(async move {
-            let built = dev_reload::build_backend(&root, &home).await;
-            let _ = messages.send(Message::Built(built));
-        });
+        self.publish_dev_status();
+    }
+
+    fn finish_build(&mut self, target: DevBuildTarget, built: Result<Built>) {
+        match built {
+            Ok(Built::Views) => {
+                self.dev.views_built();
+                self.publish(BackendEvent::ViewsBuilt);
+            }
+            Ok(Built::ViewsNeedNewApp(changes)) => {
+                self.dev.views_built();
+                self.dev.files_changed(changes);
+            }
+            Ok(Built::AppIsCurrent(sources)) => {
+                self.dev.app_is_current();
+                if let Some(build) = &mut self.dev_build {
+                    build.sources = sources;
+                }
+            }
+            Ok(Built::App) => self.dev.app_built(),
+            Ok(Built::Backend) => self.dev.backend_reloaded(),
+            Err(err) => self.dev.failed(target, format!("{err:#}")),
+        }
     }
 
     async fn finish_reload(&mut self, built: Result<()>) {
@@ -430,8 +517,8 @@ impl Supervisor {
         };
         let resumed_threads = reloaded.map_err(|err| format!("{err:#}"));
         match &resumed_threads {
-            Ok(_) => self.dev.reloaded(),
-            Err(error) => self.dev.failed(error.clone()),
+            Ok(_) => self.dev.backend_reloaded(),
+            Err(error) => self.dev.failed(DevBuildTarget::Backend, error.clone()),
         }
         self.publish(BackendEvent::DevReload {
             resumed_threads,
@@ -443,8 +530,8 @@ impl Supervisor {
         if self.running.is_none() && self.probe().await != Probe::Down {
             bail!("the running backend was not started by this app, so restart it yourself");
         }
-        self.dev.reloading();
-        self.publish(BackendEvent::DevStatus(self.dev.status()));
+        self.dev.reloading_backend();
+        self.publish_dev_status();
         let paused = self.prepare_reload().await.unwrap_or_else(|err| {
             eprintln!("[dev-reload] could not pause running threads: {err:#}");
             0
@@ -473,7 +560,7 @@ impl Supervisor {
     }
 
     fn is_stale(&self) -> bool {
-        self.dev.status().state == DevBackendState::Stale
+        self.dev.is_backend_stale()
     }
 
     fn report(&mut self, report: CrashReport, reported: Option<std::sync::mpsc::Sender<()>>) {
@@ -507,6 +594,10 @@ impl Supervisor {
         }
     }
 
+    fn publish_dev_status(&self) {
+        self.publish(BackendEvent::DevStatus(self.dev.status()));
+    }
+
     fn publish(&self, event: BackendEvent) {
         let _ = self.events.send(event);
         if let Some(wake) = self.wake.get() {
@@ -535,26 +626,33 @@ async fn exited(running: &mut Option<Running>) -> std::io::Result<ExitStatus> {
     let Some(running) = running else {
         return std::future::pending().await;
     };
-    running.child.wait().await
+    running.wait().await
 }
 
-async fn watch_sources(root: PathBuf, messages: mpsc::UnboundedSender<Message>) {
-    let mut seen = None;
+/// Reports edits once a whole pass found no further one, so a burst of saves starts one build.
+async fn watch_sources(
+    root: PathBuf,
+    mut seen: SourceTimes,
+    messages: mpsc::UnboundedSender<Message>,
+) {
+    let mut unreported = Vec::new();
     loop {
+        tokio::time::sleep(WATCH_INTERVAL).await;
         let scan_root = root.clone();
         let Ok(now) =
             tokio::task::spawn_blocking(move || dev_reload::source_times(&scan_root)).await
         else {
             return;
         };
-        if let Some(before) = seen.replace(now) {
-            let after = seen.as_ref().expect("just replaced");
-            let names = dev_reload::changed_names(&before, after);
-            if !names.is_empty() && messages.send(Message::FilesChanged(names)).is_err() {
-                return;
-            }
+        let changes = dev_reload::changes_between(&root, &seen, &now);
+        seen = now;
+        if !changes.is_empty() {
+            unreported.extend(changes);
+        } else if !unreported.is_empty()
+            && messages.send(Message::FilesChanged(std::mem::take(&mut unreported))).is_err()
+        {
+            return;
         }
-        tokio::time::sleep(WATCH_INTERVAL).await;
     }
 }
 

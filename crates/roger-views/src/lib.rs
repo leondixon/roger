@@ -974,7 +974,7 @@ mod tests {
                 state: roger_core::DevBackendState::Error,
                 changed_files: vec!["src/creator/video/mod.rs".to_string()],
                 error: Some(build_err.to_string()),
-                last_reloaded_at: None,
+                ..Default::default()
             }),
         );
         let err_frame = render_view(&state, &tokens, viewport, ViewMode::Main, 0.0, None, None, 1, &engine);

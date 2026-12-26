@@ -42,7 +42,32 @@ Inside a Roger thread (`ROGER_SESSION_TOKEN` is set) the app shows demo data unl
 scripts/dev.sh
 ```
 
-This sets `ROGER_DEV=1`. The app watches the backend's source and shows a button that rebuilds and reloads the backend when it changes. It also reports backend crashes and panics in the app to the backend's auto-fix, which starts a thread to fix them. Nothing is reported outside dev mode.
+This one command builds and runs the app and its backend with `ROGER_DEV=1`. The app then watches the source and, after you save a file, does the following:
+
+| What changed | What happens |
+| --- | --- |
+| `roger-views` | The views are rebuilt and swapped into the running app. |
+| `tokens/default.toml` | The running app reads it again. |
+| `roger-backend` | A "Backend update" button appears. It rebuilds and swaps the backend, which pauses running threads and then continues them. |
+| Any other crate | The app is rebuilt, and then a "Restart app" button appears. The backend and its threads keep running during the restart. |
+| `Cargo.toml` or `Cargo.lock` of the workspace | Both of the last two. |
+
+Once another crate has changed, edits to views also need the restart, because new views may no longer fit the running app. A failed build shows the compiler error in the same button and leaves everything running. The watcher only runs when the app starts its own backend, so not with `--demo`, `--live` or `--backend-url`.
+
+Dev mode also reports backend crashes and panics in the app to the backend's auto-fix, which starts a thread to fix them. Nothing is reported outside dev mode.
+
+### Without a window
+
+`--headless` (or `ROGER_HEADLESS=1`) runs the whole app, with its backend and hot reload, but shows no window, Dock icon, dialog or notification, never takes the focus, and leaves the clipboard alone. `scripts/dev.sh --headless` works too. Inside an agent session (`CLAUDECODE`, `ROGER_SESSION_TOKEN` and similar variables) this is the default, and `--show` opens a window anyway.
+
+With `--stdin-steps` it reads test steps from stdin, one JSON object a line, and quits at the end of the input. A step waits up to a minute for what it names to appear:
+
+```bash
+printf '%s\n' \
+  '{"op":"click","test_id":"open-settings-btn"}' \
+  '{"op":"shot","path":"/tmp/settings.png"}' \
+  '{"op":"dump_tree"}' | cargo run -p roger-app -- --demo --headless --stdin-steps
+```
 
 Sandboxes ("Try it live") inject `crates/roger-backend/src/coordination/sandbox/client.js`, which is committed. After changing `crates/roger-backend/sandbox-client`, rebuild it with `scripts/build-sandbox-client.sh` (needs [bun](https://bun.sh)).
 

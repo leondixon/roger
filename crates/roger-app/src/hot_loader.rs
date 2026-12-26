@@ -11,6 +11,14 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::SystemTime;
 
+pub const VIEWS_DYLIB_NAME: &str = if cfg!(target_os = "macos") {
+    "libroger_views.dylib"
+} else if cfg!(target_os = "windows") {
+    "roger_views.dll"
+} else {
+    "libroger_views.so"
+};
+
 type AbiVersionFn = unsafe extern "C" fn() -> u32;
 type RenderJsonFn = unsafe extern "C" fn(*const u8, usize, *mut usize) -> *mut u8;
 type FreeBufFn = unsafe extern "C" fn(*mut u8, usize);
@@ -269,13 +277,7 @@ fn load_dylib_copy(source: &Path, generation: u64) -> Result<LoadedDylib> {
 }
 
 fn default_dylib_candidate() -> Option<PathBuf> {
-    let lib_name = if cfg!(target_os = "macos") {
-        "libroger_views.dylib"
-    } else if cfg!(target_os = "windows") {
-        "roger_views.dll"
-    } else {
-        "libroger_views.so"
-    };
+    let lib_name = VIEWS_DYLIB_NAME;
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
             let sibling = dir.join(lib_name);

@@ -1,0 +1,382 @@
+//! Runs the app without showing anything: no window, no Dock icon, no focus, no dialogs.
+
+use super::*;
+use crate::gui::Offscreen;
+use anyhow::{bail, Context};
+use roger_core::{ImeEvent, KeyCode, Modifiers};
+use roger_test::{assert_node, parse_chord, point_on, TestStep};
+use serde_json::json;
+use std::io::Read;
+use winit::dpi::PhysicalPosition;
+use winit::event::{DeviceId, ElementState, MouseButton};
+
+const STEP_TIMEOUT: Duration = Duration::from_secs(60);
+
+pub struct HeadlessOptions {
+    pub viewport: Size,
+    pub scale: f32,
+    /// Reads test steps from stdin, one JSON object a line, and quits when it ends.
+    pub reads_steps: bool,
+}
+
+/// Steps wait for the node they name, because a live app changes on its own.
+pub(super) struct PendingStep {
+    step: TestStep,
+    since: Instant,
+    until: Instant,
+}
+
+pub(super) fn is_allowed(request: &NativeRequest) -> bool {
+    matches!(
+        request,
+        NativeRequest::Action(NativeAction::WatchPerf(_) | NativeAction::CopyText(_))
+            | NativeRequest::Notify(_)
+            | NativeRequest::HideQuickEntry
+            | NativeRequest::Close
+    )
+}
+
+/// Reads bytes singly so that nothing is lost in a buffer when dev mode restarts the app.
+fn read_line(mut from: impl Read) -> std::io::Result<Option<String>> {
+    let mut line = Vec::new();
+    let mut byte = [0];
+    while from.read(&mut byte)? == 1 {
+        if byte[0] == b'\n' {
+            return Ok(Some(String::from_utf8_lossy(&line).into_owned()));
+        }
+        line.push(byte[0]);
+    }
+    Ok((!line.is_empty()).then(|| String::from_utf8_lossy(&line).into_owned()))
+}
+
+pub(super) fn read_steps(proxy: EventLoopProxy<AppUserEvent>) -> std::sync::mpsc::Sender<()> {
+    let (next, wanted) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        use std::os::fd::AsFd;
+        let stdin = std::io::stdin()
+            .as_fd()
+            .try_clone_to_owned()
+            .map(std::fs::File::from);
+        let mut stdin = match stdin {
+            Ok(stdin) => stdin,
+            Err(error) => {
+                send(&proxy, NativeAppEvent::Step(Err(error.into())));
+                return;
+            }
+        };
+        while wanted.recv().is_ok() {
+            let step = read_line(&mut stdin)
+                .context("failed to read a step from stdin")
+                .and_then(|line| {
+                    line.map(|line| {
+                        serde_json::from_str(&line)
+                            .with_context(|| format!("invalid step '{line}'"))
+                    })
+                    .transpose()
+                });
+            send(&proxy, NativeAppEvent::Step(step));
+        }
+    });
+    next
+}
+
+impl NativeApp {
+    pub(super) fn step_received(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        step: Result<Option<TestStep>>,
+    ) {
+        match step {
+            Ok(Some(step)) => {
+                let since = Instant::now();
+                let extra = match step {
+                    TestStep::Wait { seconds } => Duration::try_from_secs_f64(seconds),
+                    _ => Ok(Duration::ZERO),
+                };
+                self.step = Some(PendingStep {
+                    step,
+                    since,
+                    until: since + STEP_TIMEOUT + extra.unwrap_or_default(),
+                });
+            }
+            Ok(None) => event_loop.exit(),
+            Err(error) => {
+                self.failure = Some(error);
+                event_loop.exit();
+            }
+        }
+    }
+
+    pub(super) fn run_step(&mut self, event_loop: &ActiveEventLoop) {
+        if self.is_restarting {
+            return;
+        }
+        let Some(PendingStep { step, since, until }) = self.step.take() else {
+            return;
+        };
+        let result = self
+            .main
+            .and_then(|id| self.sessions.get_mut(&id))
+            .context("no window is open")
+            .and_then(|session| session.run_step(event_loop, &step, since));
+        match result {
+            Ok(output) => {
+                println!("{}", json!({ "step": step, "output": output }));
+                self.ask_for_step();
+            }
+            Err(_) if Instant::now() < until => {
+                self.step = Some(PendingStep { step, since, until });
+            }
+            Err(error) => {
+                self.failure = Some(error.context(format!("step failed: {}", json!(step))));
+                event_loop.exit();
+            }
+        }
+    }
+
+    pub(super) fn ask_for_step(&self) {
+        if let Some(next) = &self.next_step {
+            // why: the reader is gone only after it reported why, and that ends the app.
+            let _ = next.send(());
+        }
+    }
+}
+
+impl RogerAppHandler {
+    fn run_step(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        step: &TestStep,
+        since: Instant,
+    ) -> Result<Option<String>> {
+        // why: a step must see what the one before it changed.
+        self.render_now();
+        match step {
+            TestStep::Click { test_id } => {
+                let at = self.point_on(test_id)?;
+                self.click(event_loop, at, MouseButton::Left);
+            }
+            TestStep::ClickPoint { x, y } => {
+                self.click(event_loop, Point::new(*x, *y), MouseButton::Left);
+            }
+            TestStep::DoubleClick { test_id } => {
+                let at = self.point_on(test_id)?;
+                self.click(event_loop, at, MouseButton::Left);
+                self.click(event_loop, at, MouseButton::Left);
+            }
+            TestStep::RightClick { test_id } => {
+                let at = self.point_on(test_id)?;
+                self.click(event_loop, at, MouseButton::Right);
+            }
+            TestStep::Hover { test_id } => {
+                let at = self.point_on(test_id)?;
+                self.move_pointer(event_loop, at);
+            }
+            TestStep::Drag { from, to } => {
+                let (start, end) = (self.point_on(from)?, self.center_of(to)?);
+                self.move_pointer(event_loop, start);
+                self.press(event_loop, ElementState::Pressed, MouseButton::Left);
+                let halfway = Point::new((start.x + end.x) / 2.0, (start.y + end.y) / 2.0);
+                self.move_pointer(event_loop, halfway);
+                self.move_pointer(event_loop, end);
+                self.press(event_loop, ElementState::Released, MouseButton::Left);
+            }
+            TestStep::DropFiles { test_id, paths } => {
+                let point = self.point_on(test_id)?;
+                self.send_files(InputEvent::FilesHover { point });
+                self.send_files(InputEvent::FilesDrop {
+                    point,
+                    paths: paths.clone(),
+                });
+            }
+            TestStep::Scroll { test_id, dx, dy } => {
+                let at = self.center_of(test_id)?;
+                self.move_pointer(event_loop, at);
+                self.send_input(InputEvent::Scroll {
+                    delta_x: *dx,
+                    delta_y: *dy,
+                    precise: true,
+                });
+            }
+            TestStep::TypeText { text } => {
+                if !self.send_input(InputEvent::TextInput(text.clone())) {
+                    self.act(UiAction::TypeText(text.clone()));
+                }
+            }
+            TestStep::PressKey { key } => self.press_key(key)?,
+            TestStep::ImePreedit { text } => {
+                self.send_input(InputEvent::Ime(ImeEvent::Preedit {
+                    text: text.clone(),
+                    cursor: Some((text.len(), text.len())),
+                }));
+            }
+            TestStep::ImeCommit { text } => {
+                self.send_input(InputEvent::Ime(ImeEvent::Commit(text.clone())));
+            }
+            TestStep::Wait { seconds } => {
+                if since.elapsed().as_secs_f64() < *seconds {
+                    bail!("still waiting");
+                }
+            }
+            TestStep::SetTheme { theme } => self.act(UiAction::SetTheme(*theme)),
+            TestStep::SetAccent { accent } => self.act(UiAction::SetAccent(*accent)),
+            TestStep::SetViewMode { mode } => {
+                self.state.view_mode = *mode;
+                self.mark_dirty();
+            }
+            TestStep::ReloadTokens => self.act(UiAction::ReloadTokens),
+            TestStep::AssertNode { .. } => assert_node(&self.last_frame.ui_tree, step)?,
+            TestStep::AssertAbsent { test_id } => {
+                if self.last_frame.ui_tree.find_by_test_id(test_id).is_some() {
+                    bail!("'{test_id}' is on screen");
+                }
+            }
+            TestStep::AssertFocus {
+                test_id,
+                selected_text,
+            } => self.assert_focus(test_id, selected_text.as_deref())?,
+            TestStep::Shot { path } => self.save_shot(Path::new(path))?,
+            TestStep::DumpTree => return Ok(Some(self.last_frame.ui_tree.format_indented())),
+            TestStep::SetTime { .. } | TestStep::RecordFrames { .. } => {
+                bail!("a running app keeps its own time; use `roger-app test script` for this step")
+            }
+        }
+        Ok(None)
+    }
+
+    fn point_on(&mut self, test_id: &str) -> Result<Point> {
+        self.center_of(test_id)?;
+        let id = test_id.to_string();
+        self.input
+            .ui
+            .command(UiCommand::ScrollIntoView { id }, &self.last_frame);
+        self.mark_dirty();
+        self.render_now();
+        point_on(&self.last_frame, test_id)
+    }
+
+    fn center_of(&self, test_id: &str) -> Result<Point> {
+        let node = self.last_frame.ui_tree.find_by_test_id(test_id);
+        let node = node.with_context(|| format!("no node found for test_id '{test_id}'"))?;
+        Ok(node.bounds.center())
+    }
+
+    fn press_key(&mut self, chord: &str) -> Result<()> {
+        let (key, modifiers) = parse_chord(chord)?;
+        if self.send_input(InputEvent::KeyDown { key, modifiers }) {
+            return Ok(());
+        }
+        if modifiers != Modifiers::default() {
+            bail!("no element used '{chord}', and window shortcuts need a real key press");
+        }
+        let action = match key {
+            KeyCode::Enter => UiAction::SubmitActiveInput,
+            KeyCode::Backspace => UiAction::BackspaceInput,
+            KeyCode::Left => UiAction::PrevDeckCard,
+            KeyCode::Right => UiAction::NextDeckCard,
+            KeyCode::Escape => {
+                self.input.ui.focus.focused_test_id = None;
+                UiAction::CloseOverlay
+            }
+            _ => return Ok(()),
+        };
+        self.act(action);
+        Ok(())
+    }
+
+    fn assert_focus(&self, test_id: &str, selected_text: Option<&str>) -> Result<()> {
+        let focused = self.input.ui.focus.focused_test_id.as_deref();
+        if focused != Some(test_id) {
+            bail!("expected the focus on '{test_id}', got {focused:?}");
+        }
+        let selected = self.input.ui.editors.get(test_id).map(|e| e.selected_text());
+        if selected_text.is_some() && selected != selected_text {
+            bail!("'{test_id}' has {selected:?} selected, not {selected_text:?}");
+        }
+        Ok(())
+    }
+
+    fn move_pointer(&mut self, event_loop: &ActiveEventLoop, to: Point) {
+        self.window_event(
+            event_loop,
+            WindowId::dummy(),
+            WindowEvent::CursorMoved {
+                device_id: DeviceId::dummy(),
+                position: PhysicalPosition::new(f64::from(to.x), f64::from(to.y)),
+            },
+        );
+    }
+
+    fn press(&mut self, event_loop: &ActiveEventLoop, state: ElementState, button: MouseButton) {
+        self.window_event(
+            event_loop,
+            WindowId::dummy(),
+            WindowEvent::MouseInput {
+                device_id: DeviceId::dummy(),
+                state,
+                button,
+            },
+        );
+    }
+
+    fn click(&mut self, event_loop: &ActiveEventLoop, at: Point, button: MouseButton) {
+        self.move_pointer(event_loop, at);
+        self.press(event_loop, ElementState::Pressed, button);
+        self.press(event_loop, ElementState::Released, button);
+    }
+
+    fn save_shot(&mut self, path: &Path) -> Result<()> {
+        let offscreen = self.offscreen.as_mut().context("only a headless app takes shots")?;
+        let tokens = self.tokens.resolve(self.state.theme, self.state.accent);
+        let clear = match self.state.view_mode {
+            ViewMode::QuickEntry => Color::TRANSPARENT,
+            ViewMode::Main => tokens.bg_sidebar,
+        };
+        let png = offscreen.renderer.render_png_bytes(
+            &self.last_frame.paint_list,
+            &self.fonts,
+            self.last_viewport,
+            offscreen.scale,
+            clear,
+        )?;
+        std::fs::write(path, png).with_context(|| format!("failed to write {}", path.display()))
+    }
+}
+
+impl Offscreen {
+    pub(super) fn new(options: &HeadlessOptions) -> Result<Self> {
+        Ok(Self {
+            viewport: options.viewport,
+            scale: options.scale,
+            renderer: OffscreenRenderer::new()?,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_one_line_at_a_time_and_leaves_the_rest() {
+        let mut input = "first\nsecond".as_bytes();
+        assert_eq!(read_line(&mut input).unwrap().as_deref(), Some("first"));
+        assert_eq!(input, b"second");
+        assert_eq!(read_line(&mut input).unwrap().as_deref(), Some("second"));
+        assert_eq!(read_line(&mut input).unwrap(), None);
+    }
+
+    #[test]
+    fn nothing_that_shows_on_the_desktop_is_allowed() {
+        for request in [
+            NativeRequest::Action(NativeAction::OpenExternal("https://example.com".into())),
+            NativeRequest::Action(NativeAction::PickFiles),
+            NativeRequest::ContextMenu,
+            NativeRequest::ToggleQuickEntry,
+            NativeRequest::SubmitQuickEntry("text".into()),
+        ] {
+            assert!(!is_allowed(&request), "{request:?}");
+        }
+        assert!(is_allowed(&NativeRequest::Close));
+    }
+}
