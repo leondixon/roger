@@ -337,7 +337,7 @@ impl AppState {
     pub(crate) fn load_review_card(&mut self) {
         let shown = self
             .selected_deck_card()
-            .filter(|card| card.kind == DeckCardKind::Review)
+            .filter(|card| matches!(card.kind, DeckCardKind::Review | DeckCardKind::Audit))
             .map(|card| card.task_id);
         if self.features.review.shown != shown {
             let left = std::mem::replace(&mut self.features.review.shown, shown.clone());
