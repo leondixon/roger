@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 pub(crate) struct OnSuccess {
     notice: String,
     clear_decision_draft: Option<String>,
+    clear_field: Option<String>,
 }
 
 impl OnSuccess {
@@ -13,7 +14,13 @@ impl OnSuccess {
         Self {
             notice,
             clear_decision_draft: None,
+            clear_field: None,
         }
+    }
+
+    pub(crate) fn clearing_field(mut self, field: String) -> Self {
+        self.clear_field = Some(field);
+        self
     }
 
     pub(crate) fn clearing(mut self, decision_id: String) -> Self {
@@ -45,6 +52,10 @@ impl AppState {
         };
         if let Some(decision_id) = then.clear_decision_draft {
             self.clear_decision_draft(&decision_id);
+        }
+        if let Some(field) = then.clear_field {
+            let effect = self.apply_input(&field, String::new());
+            self.pending_effects.extend(effect);
         }
         self.set_success_toast(then.notice);
     }
