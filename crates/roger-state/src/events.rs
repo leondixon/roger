@@ -291,7 +291,9 @@ impl AppState {
                 if by_roger {
                     self.attach_artifact_to_reply(&artifact.id);
                 }
+                let id = artifact.id.clone();
                 self.receive_artifact(artifact);
+                self.document_changed(&id);
             }
             OrchEvent::ArtifactUpdated {
                 artifact, by_roger, ..

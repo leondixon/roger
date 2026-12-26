@@ -1,3 +1,6 @@
+mod document;
+pub use document::{CommentFilter, DocMode, DocumentAction};
+
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -7,4 +10,5 @@ pub enum ArtifactsAction {
     Save(String),
     Discard(String),
     SetRail(bool),
+    Document(DocumentAction),
 }

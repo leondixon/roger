@@ -101,6 +101,7 @@ impl AppState {
             TaskReply::Send(task) => {
                 if let TaskCommand::Send { body, .. } = command {
                     self.resolve_pending_decisions_for_new_turn(&task.id, Some(&body.content));
+                    self.document_message_sent(&body.content);
                 }
                 self.unacknowledge_task(&task.id);
                 self.receive_task(*task);
@@ -247,6 +248,7 @@ impl AppState {
 
     fn apply_artifact_reply(&mut self, command: &ArtifactCommand, reply: ArtifactReply) {
         use ArtifactCommand as C;
+        self.document_reply(command, &reply);
         match (command, reply) {
             (_, ArtifactReply::Get(artifact)) => self.receive_artifact(*artifact),
             (C::Content { artifact_id }, ArtifactReply::Content(content)) => {
@@ -325,7 +327,7 @@ impl AppState {
             }
             (_, ArtifactReply::SendSideChatToThread(reply)) => {
                 self.upsert_artifact_side_chat(reply.side_chat);
-                self.set_success_toast("Sent to the thread");
+                self.set_success_toast("Sent side chat summary to thread");
             }
             (command, _) => {
                 debug_assert!(false, "mismatched reply to {}", command.request().key());
@@ -336,7 +338,9 @@ impl AppState {
     fn artifact_saved(&mut self, artifact: OrchArtifact, sync_error: Option<String>) {
         self.features.artifacts.contents.remove(&artifact.id);
         self.features.artifacts.revisions.remove(&artifact.id);
+        let id = artifact.id.clone();
         self.receive_artifact(artifact);
+        self.document_changed(&id);
         if let Some(error) = sync_error.filter(|error| !error.trim().is_empty()) {
             self.set_warning_toast(format!("Saved here, but not to the file: {error}"));
         }
@@ -402,6 +406,7 @@ impl AppState {
                 self.apply_task_diff(task_id.clone(), *diff);
             }
             (ReviewCommand::ReadFile { task_id, path }, ReviewReply::ReadFile(file)) => {
+                self.document_file_read(task_id, path, &file);
                 let open = self.features.inspector.open_file.as_mut();
                 if let Some(open) = open.filter(|o| o.task_id == *task_id && o.path == *path) {
                     open.file = Some(*file);
@@ -746,6 +751,9 @@ impl AppState {
     /// Handles failures that need more than a notice. Returns whether nothing else is needed.
     pub(crate) fn failure_handled(&mut self, command: &ApiCommand, error: &ApiError) -> bool {
         self.settle_slack_delivery(&command.key(), Some(&error.message));
+        if self.document_command_failed(command, error) {
+            return true;
+        }
         match command {
             ApiCommand::Settings(SettingsCommand::ReportError { .. }) => {
                 self.error_report_failed(error);
