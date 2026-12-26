@@ -1,10 +1,13 @@
 pub mod orbit;
+pub mod web;
+
 pub use orbit::{
     compute_orbit_scene, compute_orbit_stage, default_demo_bots, lap_point_for, OrbitBotGeom,
     OrbitBotInput, OrbitPlanetGeom, OrbitPose, OrbitSceneGeom, OrbitSceneParams, OrbitSign,
     OrbitStageGeom, FIRST_ANGLE, INNER_RING, ORBIT_EDGE, ORBIT_TILT, PLANET_NAMES, PLANET_PIXEL,
     PLANET_RADII, PLANET_RINGED, PLANET_TOP_GEAR, ROGER_PIXEL, BOT_PIXEL,
 };
+pub use web::{occluders_after, WebAuth, WebContent, WebEvent, WebEventKind, WebSurface};
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -1072,6 +1075,8 @@ pub struct FrameOutput {
     pub paint_list: PaintList,
     pub ui_tree: UiTree,
     pub hit_regions: Vec<HitRegion>,
+    #[serde(default)]
+    pub web_surfaces: Vec<WebSurface>,
 }
 
 impl FrameOutput {
