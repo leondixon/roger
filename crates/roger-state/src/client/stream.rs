@@ -2,8 +2,7 @@ use super::{ApiError, BackendClient};
 use roger_protocol::{SseParser, StreamCommand, StreamEvent};
 
 impl BackendClient {
-    /// Sends a message and reports each part of the reply until it ends. Dropping the future
-    /// closes the connection.
+    /// why: dropping the future closes the connection.
     pub async fn stream(
         &self,
         command: &StreamCommand,

@@ -9,7 +9,7 @@ pub enum ApprovalScope {
     Always,
 }
 
-/// A standing answer to one exact action in one project.
+/// why: a standing answer covers one exact action in one project only.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ApprovalRule {
@@ -33,8 +33,7 @@ fn has_word(text: &str, words: &[&str]) -> bool {
         .any(|word| words.contains(&word))
 }
 
-/// ACP option kinds are `allow_once | allow_always | reject_once | reject_always`. An option whose
-/// id or name mentions "session" is the session tier even when its kind is `allow_always`.
+/// why: an option naming "session" is the session tier even when its ACP kind is `allow_always`.
 pub fn classify_permission_option(option: &PermissionOption) -> PermissionTier {
     let kind = option.kind.trim().to_lowercase();
     let text = format!("{} {}", option.option_id, option.name).to_lowercase();
@@ -64,7 +63,6 @@ pub fn option_for_tier(
         .find(|option| classify_permission_option(option) == tier)
 }
 
-/// The option that answers a request covered by a rule.
 // why: allow-once comes first because the backend treats an `allow_always` answer as a blanket
 // allow for the whole agent session, which is broader than the rule the user saved.
 pub fn pick_rule_option(options: &[PermissionOption]) -> Option<&PermissionOption> {
@@ -77,8 +75,7 @@ pub fn pick_rule_option(options: &[PermissionOption]) -> Option<&PermissionOptio
     .find_map(|tier| option_for_tier(options, tier))
 }
 
-/// Rules match on tool kind and exact title, such as `execute:run npm test`, so "Always allow"
-/// never widens to every command of that kind.
+/// why: matching kind and exact title keeps "Always allow" from widening to every such command.
 pub fn approval_tool_key(request: &PermissionRequestEvent) -> String {
     let kind = if request.kind.is_empty() {
         "tool".to_string()
@@ -103,7 +100,7 @@ pub fn find_approval_rule<'a>(
     rules.iter().find(|rule| rule.covers(project_id, tool_key))
 }
 
-/// Adds a rule in place of any other for the same project and action.
+/// why: replaces any other rule for the same project and action.
 pub fn upsert_approval_rule(rules: &mut Vec<ApprovalRule>, rule: ApprovalRule) {
     rules.retain(|existing| !existing.covers(&rule.project_id, &rule.tool_key));
     rules.push(rule);

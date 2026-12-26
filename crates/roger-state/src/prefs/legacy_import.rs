@@ -1,6 +1,4 @@
-//! Copies the Electron app's preferences out of Chromium's localStorage, a LevelDB database under
-//! `Local Storage/leveldb`. The original is only ever read, through a temporary copy, because the
-//! old app may be running and holding its lock.
+//! why: the old app may be running and holding its lock, so its database is only read from a copy.
 
 use super::{LegacyImport, UiPrefs};
 use crate::approvals::{upsert_approval_rule, ApprovalRule, ApprovalScope};
@@ -30,7 +28,7 @@ const SETUP_SEEN: &str = "setup.seen";
 pub struct ImportOutcome {
     pub prefs: UiPrefs,
     pub message: Option<String>,
-    /// Something was damaged and left behind.
+    /// why: something was damaged and had to be left behind.
     pub incomplete: bool,
 }
 
@@ -267,7 +265,7 @@ fn copy_database(source: &Path, target: &Path) -> Result<()> {
     bail!("the old app kept changing its settings while they were being copied")
 }
 
-/// Each file with its size, or no size for logs, which grow while the app runs.
+/// why: logs get no size, as they grow while the app runs.
 fn database_files(dir: &Path) -> Result<Vec<(String, Option<u64>)>> {
     let mut files = Vec::new();
     let entries = std::fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))?;
@@ -288,7 +286,6 @@ fn database_files(dir: &Path) -> Result<Vec<(String, Option<u64>)>> {
     Ok(files)
 }
 
-/// Fails on a damaged log.
 // why: the database library stops at the first bad record without saying so. Everything after it
 // would be missing, including the removal of a rule.
 fn verify_logs(dir: &Path) -> Result<()> {
@@ -374,7 +371,7 @@ impl LocalStorage {
             .transpose()
     }
 
-    /// The installed app and a development copy kept separate preferences in one database.
+    /// why: the installed app and a development copy kept separate preferences in one database.
     // why: only the copy used last counts. Adding the other's would bring back rules its owner
     // had already revoked.
     fn latest_origin(&mut self) -> Result<Option<&'static str>> {
@@ -403,7 +400,7 @@ fn guarded<T>(work: impl FnOnce() -> T) -> Result<T> {
 const UTF_16: u8 = 0;
 const LATIN_1: u8 = 1;
 
-/// Chromium stores a string as one encoding byte and then its characters.
+/// why: Chromium stores a string as one encoding byte and then its characters.
 fn decode_text(raw: &[u8]) -> Result<String> {
     match raw.split_first() {
         Some((&LATIN_1, text)) => Ok(text.iter().map(|byte| char::from(*byte)).collect()),
@@ -422,7 +419,7 @@ fn decode_text(raw: &[u8]) -> Result<String> {
     }
 }
 
-/// Field 1 of Chromium's `LocalStorageOriginMetaData` message.
+/// why: field 1 of Chromium's `LocalStorageOriginMetaData` message.
 fn last_modified(meta: &[u8]) -> Option<u64> {
     const VARINT_FIELD_1: u8 = 0x08;
     let (&tag, rest) = meta.split_first()?;

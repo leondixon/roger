@@ -1,15 +1,4 @@
-//! Which text and which draft each toolkit field and drop target belongs to.
-//!
-//! A text field reports its id with every edit, so the id says where the text is kept:
-//!
-//! | id | text |
-//! | --- | --- |
-//! | `launcher-input` | the launcher |
-//! | `discuss-input`, `inspector-input`, `search-input`, `settings-search` | that part of the app |
-//! | `decision-custom-input`, `…-note-input` | the card on screen |
-//! | [`note_field`], [`plan_reply_field`], [`artifact_field`], [`chat_field`] | that item's draft |
-//!
-//! Any other id keeps its text in [`AppState::field_text`] until [`ShellAction::ClearField`](roger_core::ShellAction).
+//! why: a field's id decides where its text is kept; unknown ids go to [`AppState::field_text`].
 
 use crate::features::composer::LAUNCHER_DRAFT;
 use crate::features::shell::PROJECT_FIELD;
@@ -45,8 +34,6 @@ pub fn slack_reply_field(slack_id: &str) -> String {
     format!("{SLACK_REPLY}{slack_id}")
 }
 
-/// The test id for an element that takes files for this draft: a thread id, `decision:<id>` or a
-/// `StreamTarget::key`.
 pub fn files_target(draft: &str) -> String {
     format!("{FILES}{draft}")
 }
@@ -135,7 +122,6 @@ impl AppState {
         self.attach_files(draft, paths);
     }
 
-    /// Names the conversation in the discussion pane, for its draft and its scroll position.
     pub fn discussion_key(&self) -> Option<String> {
         let target = match self.discussed() {
             Some((decision_id, question_id)) => StreamTarget::DecisionChat {
@@ -149,7 +135,6 @@ impl AppState {
         Some(target.key())
     }
 
-    /// The draft that takes files while typing goes to a field without its own drop target.
     pub fn typed_draft(&self) -> Option<String> {
         match self.active_input {
             TextInputTarget::Launcher => Some(LAUNCHER_DRAFT.to_string()),

@@ -15,7 +15,7 @@ use serde_json::json;
 use std::collections::HashMap;
 
 const MODEL_HAIKU: &str = "Claude Haiku 5.5 (Medium)";
-/// 2026-12-26T00:50:00Z
+/// why: this is 2026-12-26T00:50:00Z.
 const DEMO_NOW_MS: i64 = 1_798_246_200_000;
 const PROJECT_NAME: &str = "Pixel Fruit Shop";
 

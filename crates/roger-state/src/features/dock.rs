@@ -99,7 +99,6 @@ impl DockThreads<'_> {
     }
 }
 
-/// What each thread waits for. A thread with several cards is listed under its first.
 fn thread_steps(cards: &[DeckCard]) -> HashMap<&str, ThreadStep> {
     let mut steps = HashMap::new();
     for card in cards {

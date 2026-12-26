@@ -1,4 +1,4 @@
-//! What the user relies on when an answer, a permission or a rule leaves the app.
+//! why: guards what the user relies on when an answer, a permission or a rule leaves the app.
 
 use super::*;
 use crate::approvals::{ApprovalRule, ApprovalScope};
@@ -69,7 +69,6 @@ fn answer(state: &mut AppState, id: &str, tier: PermissionTier) -> Option<Backen
     )
 }
 
-/// The request and option each queued permission answer names.
 fn answers(effects: impl IntoIterator<Item = BackendEffect>) -> Vec<(String, Option<String>)> {
     effects
         .into_iter()
@@ -106,8 +105,6 @@ fn with_rule(rule: ApprovalRule) -> AppState {
     state.load_prefs(prefs, true);
     state
 }
-
-// --- Permissions ---
 
 #[test]
 fn each_choice_about_a_thread_answers_the_request_and_never_accepts_the_thread() {
@@ -282,8 +279,6 @@ fn an_approval_request_is_answered_and_is_never_listed_as_a_rule() {
     ));
 }
 
-// --- Decisions ---
-
 fn question(id: &str) -> OrchDecisionQuestion {
     OrchDecisionQuestion {
         id: id.into(),
@@ -396,8 +391,6 @@ fn a_note_belongs_to_the_decision_it_was_written_on() {
     assert!(body.answer.unwrap().contains("for the first"));
 }
 
-// --- Side chats ---
-
 #[test]
 fn a_live_discussion_shows_only_what_the_backend_said() {
     let mut state = with_decisions(vec![decision("d1", "decision", vec![])]);
@@ -412,8 +405,6 @@ fn a_live_discussion_shows_only_what_the_backend_said() {
         .iter()
         .all(|(role, _)| role == "user"));
 }
-
-// --- Autonomy ---
 
 #[test]
 fn the_autonomy_switch_changes_the_thread_it_belongs_to() {
@@ -455,8 +446,6 @@ fn an_autonomous_message_says_so() {
     assert_eq!(body.content, "[Autonomous mode: full]\nShip it");
 }
 
-// --- Notices and look ---
-
 #[test]
 fn a_notice_goes_away_by_itself_or_when_dismissed() {
     let mut state = live();
@@ -487,8 +476,6 @@ fn following_the_system_is_not_the_same_as_dark() {
     state.set_system_theme(ThemeMode::Light);
     assert_eq!(state.theme, ThemeMode::Dark);
 }
-
-// --- Failures ---
 
 #[test]
 fn parts_that_could_not_load_keep_what_was_known_and_are_reported_once() {

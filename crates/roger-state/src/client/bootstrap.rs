@@ -16,8 +16,7 @@ fn unix_timestamp_string() -> String {
 }
 
 impl BackendClient {
-    /// Loads everything the first screen needs. The orchestrator is required; each other part
-    /// that fails is named in `failures`, so callers keep what they already had for it.
+    /// why: a failed optional part is named in `failures`, so callers keep what they had for it.
     pub async fn fetch_bootstrap(&self) -> Result<StateSnapshotBundle, ApiError> {
         let snapshot: ApiCommand = TaskCommand::Snapshot {}.into();
         let secondary: Vec<ApiCommand> = vec![
