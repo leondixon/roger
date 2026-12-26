@@ -654,6 +654,12 @@ const CREW_BOT_NAMES: [&str; 8] = [
     "Pip", "Milo", "Nova", "Chip", "Bramble", "Kiko", "Tally", "Sora",
 ];
 
+fn reply_card(cards: &[DeckCard]) -> Option<usize> {
+    cards
+        .iter()
+        .position(|card| card.kind == DeckCardKind::Reply)
+}
+
 fn build_orbit_scene_data(
     ctx: &RenderCtx<'_>,
     is_card_open: bool,
@@ -754,6 +760,7 @@ fn build_orbit_scene_data(
         planet_count,
         is_still: ctx.ui.motion.reduced,
         turn: ctx.state.features.canvas.orbit_turn,
+        has_reply: reply_card(&cards).is_some(),
     };
     (params, meta, planet_counts)
 }
@@ -892,6 +899,25 @@ fn build_orbit_interactive_layer(
         }
     }
 
+    if let Some(index) = reply_card(&ctx.state.deck_cards()).filter(|_| params.has_reply) {
+        let size = (16.0 * roger_core::orbit::ROGER_PIXEL * scene.stage.unit).max(28.0);
+        let (x, y) = (scene.stage.center_x, scene.stage.center_y);
+        let roger = Element::container(Role::Button)
+            .with_test_id("orbit-roger")
+            .with_label("Roger replied. Open the reply")
+            .with_action(CardsAction::OpenDeckCard(index).into())
+            .draggable(ORBIT_TURN)
+            .with_focusable(true)
+            .with_cursor(CursorKind::Pointer)
+            .with_style(LayoutStyle::default().absolute(Rect::new(
+                x - size * 0.5,
+                y - size * 0.5,
+                size,
+                size,
+            )));
+        layer = layer.child(roger);
+    }
+
     let mut hovered_tooltip: Option<Element> = None;
 
     for b in &scene.bots {
@@ -906,6 +932,7 @@ fn build_orbit_interactive_layer(
         let bot_hit = Element::container(Role::Button)
             .with_test_id(bot_tid)
             .draggable(ORBIT_TURN)
+            .on_shift_click(roger_core::DockAction::Attach(meta.task_id.clone()).into())
             .with_label(format!(
                 "{}, {}, {}",
                 meta.bot_name, meta.title, meta.status_label

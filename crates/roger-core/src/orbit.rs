@@ -65,6 +65,8 @@ pub struct OrbitSceneParams {
     pub is_still: bool,
     #[serde(default)]
     pub turn: f32,
+    #[serde(default)]
+    pub has_reply: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
