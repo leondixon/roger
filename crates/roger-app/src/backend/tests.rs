@@ -378,7 +378,7 @@ fn restarting_the_app_keeps_its_backend_and_still_stops_it_at_the_end() {
 fn manual_real_backend_survives_a_kill_and_a_dev_reload() {
     std::env::var_os("ROGER_DATA_DIR").expect("set ROGER_DATA_DIR to an empty folder");
     let scratch = Scratch::new("real");
-    let root = repo_root().canonicalize().unwrap();
+    let root = repo_root(&std::env::current_exe().unwrap()).unwrap();
     let real = root.join("target/debug/roger-backend");
     let binary = scratch.script(&format!("exec '{}'", real.display()));
     let port = free_port();

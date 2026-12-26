@@ -165,9 +165,11 @@ fn parse_size(raw: Option<&str>, mode: ViewMode) -> Result<Size> {
     })
 }
 
-fn default_tokens_path(resources: Option<&Path>) -> PathBuf {
+fn default_tokens_path(exe: &Path, resources: Option<&Path>) -> PathBuf {
     resources
-        .map_or_else(backend::repo_root, Path::to_path_buf)
+        .map(Path::to_path_buf)
+        .or_else(|| backend::repo_root(exe))
+        .unwrap_or_default()
         .join("tokens/default.toml")
 }
 
@@ -329,8 +331,7 @@ fn supervised_backend_options(
     };
     let dev_root = (env_dev.as_deref() == Some("1") && backend::bundle_resources_dir(exe).is_none())
         .then(|| {
-            backend::repo_root()
-                .canonicalize()
+            backend::repo_root(exe)
                 .context("ROGER_DEV needs the checkout this app was built from")
         })
         .transpose()?;
@@ -670,7 +671,7 @@ fn main() -> Result<()> {
     let tokens_path = cli
         .tokens_path
         .clone()
-        .unwrap_or_else(|| default_tokens_path(resources.as_deref()));
+        .unwrap_or_else(|| default_tokens_path(&exe, resources.as_deref()));
     let (static_views, is_bundled) = (cli.static_views, resources.is_some());
     let finds_dylib = cli.hot_dylib || cli.dylib_path.is_some();
     let dylib_path = cli.dylib_path.clone();
@@ -928,9 +929,9 @@ mod tests {
 
     #[test]
     fn a_bundle_reads_the_tokens_it_ships_with() {
-        assert!(default_tokens_path(None).is_file());
+        assert!(default_tokens_path(&std::env::current_exe().unwrap(), None).is_file());
         assert_eq!(
-            default_tokens_path(Some(Path::new("/Applications/Roger.app/Contents/Resources"))),
+            default_tokens_path(Path::new("/"), Some(Path::new("/Applications/Roger.app/Contents/Resources"))),
             Path::new("/Applications/Roger.app/Contents/Resources/tokens/default.toml")
         );
     }
