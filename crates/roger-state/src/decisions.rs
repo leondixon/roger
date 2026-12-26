@@ -170,6 +170,7 @@ impl AppState {
     /// Fills the input fields for the card, question and thread now on screen.
     pub(crate) fn reconcile_card_inputs(&mut self) {
         self.keep_viewed_card();
+        self.load_plan_document();
         let current = self.current_card_inputs();
         if self.card_inputs_for.is_some() && self.card_inputs_for == current {
             self.store_card_inputs();

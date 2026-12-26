@@ -13,7 +13,7 @@ use roger_kit::{
 };
 use roger_layout::{AbsoluteInset, Align, Dim, Element, Justify, LayerSpec, LayoutStyle};
 use roger_protocol::{
-    OrchDecision, OrchTask, OrchTaskStatus, NO_REPO_PROJECT_ID,
+    ArtifactCommand, OrchDecision, OrchTask, OrchTaskStatus, NO_REPO_PROJECT_ID,
 };
 use crate::features::cards::{build_approval_card, build_permission_card};
 use roger_state::logic::threads::assignments::{assigned_issue_key, thread_ticket_id};
@@ -1793,7 +1793,7 @@ fn build_plan_card(
             tokens,
         ));
 
-    let artifact_count = ctx.state.artifacts_for_task(&card.task_id).len().max(1);
+    let artifact_count = ctx.state.artifacts_for_task(&card.task_id).len();
     let next_label = if plan_step + 1 == approve_step {
         "Review & Approve"
     } else if plan_step == 0 {
@@ -1863,8 +1863,8 @@ fn build_plan_card(
             tokens,
         ));
     }
-    footer = footer
-        .child(button_with_kbd(
+    if artifact_count > 0 {
+        footer = footer.child(button_with_kbd(
             "plan-artifacts",
             format!("Artifacts ({artifact_count})"),
             ButtonVariant::Ghost,
@@ -1878,7 +1878,9 @@ fn build_plan_card(
             ctx.is_hovered("plan-artifacts"),
             ctx.is_focused("plan-artifacts"),
             tokens,
-        ))
+        ));
+    }
+    footer = footer
         .child(spacer())
         .child(primary_cta);
 
@@ -2073,23 +2075,12 @@ fn build_plan_step_doc(ctx: &RenderCtx<'_>, card: &DeckCard) -> Element {
         .child(ticket_top)
         .child(ticket_desc);
 
-    let spec_content = card
-        .decision_id
-        .as_deref()
-        .and_then(|dec_id| {
-            ctx.state
-                .artifacts_for_decision(dec_id)
-                .into_iter()
-                .find(|a| a.kind == "spec" && a.content.is_some())
-                .and_then(|a| a.content.as_deref())
-        })
-        .or_else(|| {
-            ctx.state
-                .artifacts_for_task(&card.task_id)
-                .into_iter()
-                .find(|a| a.kind == "spec" && a.content.is_some())
-                .and_then(|a| a.content.as_deref())
-        });
+    let decision_id = card.decision_id.as_deref().unwrap_or_default();
+    let spec = ctx.state.plan_artifact(decision_id, &card.task_id);
+    let spec_content = spec.and_then(|artifact| ctx.state.artifact_text(&artifact.id));
+    let spec_request = spec.map(|artifact| ArtifactCommand::Content {
+        artifact_id: artifact.id.clone(),
+    });
 
     let mut body = scroll_area(ctx.ui, "plan-document", tokens)
         .with_label("Plan")
@@ -2244,6 +2235,15 @@ fn build_plan_step_doc(ctx: &RenderCtx<'_>, card: &DeckCard) -> Element {
                 .with_style(LayoutStyle::column().w_full().shrink(0.0))
                 .child(MarkdownView::new("plan-spec").view(md, tokens)),
         );
+    } else if let Some(error) = spec_request
+        .clone()
+        .and_then(|request| ctx.state.load_error(request))
+    {
+        body = body.child(paragraph(error, 12.0, tokens.danger, 1.45));
+    } else if spec_request.is_some_and(|request| ctx.state.is_loading(request)) {
+        body = body.child(paragraph("Loading the plan…", 12.0, tokens.text_muted, 1.45));
+    } else if !ctx.state.connection.is_demo() {
+        body = body.child(paragraph(&card.summary, 13.5, tokens.text_primary, 1.45));
     }
 
     body
