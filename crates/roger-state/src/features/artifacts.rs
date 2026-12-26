@@ -120,6 +120,8 @@ impl AppState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::client::ApiError;
+    use roger_protocol::ApiCommand;
     use roger_core::{InspectorAction, InspectorTab, UiAction};
     use serde_json::json;
 
@@ -185,5 +187,21 @@ mod tests {
         assert!(state.features.artifacts.rail);
         state.apply_action(UiAction::from(ArtifactsAction::SetRail(false)));
         assert!(!state.features.artifacts.rail);
+    }
+
+    #[test]
+    fn a_missing_image_is_said_in_place_and_other_files_still_report() {
+        let mut state = state();
+        state.artifacts = vec![
+            artifact("shot", "a", "image", "2026-01-01"),
+            artifact("notes", "a", "plan", "2026-01-01"),
+        ];
+        let gone = |id: &str| {
+            ApiCommand::from(ArtifactCommand::Content {
+                artifact_id: id.into(),
+            })
+        };
+        assert!(state.failure_handled(&gone("shot"), &ApiError::local("gone")));
+        assert!(!state.failure_handled(&gone("notes"), &ApiError::local("gone")));
     }
 }

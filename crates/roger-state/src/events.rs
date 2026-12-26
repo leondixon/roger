@@ -104,6 +104,7 @@ impl AppState {
         }
         self.reconcile_card_inputs();
         self.close_offscreen_script();
+        self.sync_impact();
         self.bump_rev();
     }
 
@@ -508,6 +509,10 @@ impl AppState {
         features.inspector.runs.remove(task_id);
         features.inspector.summaries.remove(task_id);
         features.guide.guides.remove(task_id);
+        let file = features.inspector.open_file.as_ref();
+        if file.is_some_and(|file| file.task_id.as_deref() == Some(task_id)) {
+            features.inspector.open_file = None;
+        }
         if self.inspector_task_id.as_deref() == Some(task_id) {
             self.inspector_task_id = None;
         }

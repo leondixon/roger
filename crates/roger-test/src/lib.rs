@@ -5,7 +5,8 @@ use roger_core::{
     UiAction, UiCommand, UiTree, ViewMode,
 };
 use roger_gpu::{encode_png, OffscreenRenderer};
-use roger_state::features::shell::Loaded;
+use roger_state::features::shell::{KeyContext, Loaded};
+use roger_state::logic::integrations::shortcuts::KeyPress;
 use roger_kit::{Clipboard, Host, Interaction, MemoryClipboard};
 use roger_state::{AppState, BackendEffect};
 use roger_text::FontEngine;
@@ -476,10 +477,10 @@ impl<R: ViewRenderer> TestHarness<R> {
         }
         self.apply(response.actions.clone(), &frame)?;
         let focus = &self.ui.focus;
-        let holds = self.state.toast_holds([
+        let holds = self.state.hover_actions(
             focus.hovered_test_id.as_deref(),
             focus.focused_test_id.as_deref(),
-        ]);
+        );
         self.apply(holds, &frame)?;
         Ok(response.handled.then_some(response.actions))
     }
@@ -652,6 +653,11 @@ impl<R: ViewRenderer> TestHarness<R> {
 
     pub fn press_key(&mut self, chord: &str) -> Result<()> {
         let (key, modifiers) = parse_chord(chord)?;
+        let frame = self.render_frame()?;
+        let focused = self.ui.focus.focused_test_id.as_deref();
+        if let Some(action) = shortcut_action(&self.state, &frame, focused, key, modifiers) {
+            return self.apply(vec![action], &frame);
+        }
         if self.send(InputEvent::KeyDown { key, modifiers })?.is_some()
             || modifiers != Modifiers::default()
         {
@@ -661,8 +667,6 @@ impl<R: ViewRenderer> TestHarness<R> {
         let action = match key {
             KeyCode::Enter => UiAction::SubmitActiveInput,
             KeyCode::Backspace => UiAction::BackspaceInput,
-            KeyCode::Left => UiAction::PrevDeckCard,
-            KeyCode::Right => UiAction::NextDeckCard,
             KeyCode::Escape => {
                 self.ui.focus.focused_test_id = None;
                 UiAction::CloseOverlay
@@ -846,6 +850,41 @@ impl<R: ViewRenderer> TestHarness<R> {
             ScriptJson::Steps(steps) | ScriptJson::Wrapped { steps } => steps,
         };
         self.run_script(&steps)
+    }
+}
+
+pub fn shortcut_action(
+    state: &AppState,
+    frame: &FrameOutput,
+    focused: Option<&str>,
+    key: KeyCode,
+    modifiers: Modifiers,
+) -> Option<UiAction> {
+    let (code, text) = web_key(key);
+    let press = KeyPress {
+        code: &code,
+        key: &text,
+        meta: modifiers.cmd,
+        ctrl: modifiers.ctrl,
+        alt: modifiers.alt,
+        shift: modifiers.shift,
+    };
+    state.key_action(&press, KeyContext::new(frame, focused))
+}
+
+fn web_key(key: KeyCode) -> (String, String) {
+    let named = |name: &str| (name.to_string(), String::new());
+    match key {
+        KeyCode::Left => named("ArrowLeft"),
+        KeyCode::Right => named("ArrowRight"),
+        KeyCode::Up => named("ArrowUp"),
+        KeyCode::Down => named("ArrowDown"),
+        KeyCode::Char(c) if c.is_ascii_alphabetic() => {
+            (format!("Key{}", c.to_ascii_uppercase()), c.to_string())
+        }
+        KeyCode::Char(c) if c.is_ascii_digit() => (format!("Digit{c}"), c.to_string()),
+        KeyCode::Char(c) => (String::new(), c.to_string()),
+        other => named(&format!("{other:?}")),
     }
 }
 

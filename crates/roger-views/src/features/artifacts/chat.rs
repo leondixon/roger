@@ -1,6 +1,6 @@
 use super::comments::quoted;
 use super::editing::action;
-use super::files::attachments;
+use super::attachments::attachments;
 use super::markdown;
 use crate::features::composer::{composer, Composer, Stop};
 use crate::features::widgets::{banner, icon_button, small_button, text_line, wrapped};
@@ -59,7 +59,6 @@ pub fn toggle(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Element {
     .with_checked(Some(shown))
 }
 
-/// Which text is on screen while a side chat holds edits that are not applied yet.
 pub fn branch_bar(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Option<Element> {
     let tokens = ctx.tokens;
     let chat = ctx.state.shown_side_chat(&artifact.id)?;

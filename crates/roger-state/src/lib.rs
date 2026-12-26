@@ -201,10 +201,6 @@ fn default_mcp_add_mode() -> String {
     "form".to_string()
 }
 
-fn default_impact_zoom_pct() -> u16 {
-    105
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppState {
     pub connection: ConnectionStatus,
@@ -357,8 +353,6 @@ pub struct AppState {
     pub guide_unranked_open: bool,
     #[serde(default)]
     pub guide_skip_open: bool,
-    #[serde(default = "default_impact_zoom_pct")]
-    pub impact_zoom_pct: u16,
     #[serde(default)]
     pub card_autonomy_overrides: HashMap<String, bool>,
     #[serde(default = "default_true")]
@@ -543,7 +537,6 @@ impl Default for AppState {
             collapsed_diff_files: Vec::new(),
             guide_unranked_open: false,
             guide_skip_open: false,
-            impact_zoom_pct: default_impact_zoom_pct(),
             card_autonomy_overrides: HashMap::new(),
             perf_show_cpu: true,
             perf_show_gpu: true,
@@ -735,14 +728,10 @@ impl AppState {
         if pid == NO_REPO_PROJECT_ID {
             return Some("No repo".to_string());
         }
-        if let Some(proj) = self
-            .projects
+        self.projects
             .iter()
             .find(|p| p.id == pid || p.name.eq_ignore_ascii_case(pid))
-        {
-            return Some(proj.name.clone());
-        }
-        Some(pid.to_string())
+            .map(|proj| proj.name.clone())
     }
 
     /// Formats a compact source thread badge label matching Roger's `formatSourceThreadRef`.

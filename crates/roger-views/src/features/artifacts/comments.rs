@@ -1,5 +1,5 @@
 use super::editing::{action, mode};
-use super::files::attachments;
+use super::attachments::attachments;
 use crate::features::composer::{attach_button, surface_id, tray, Composer};
 use crate::features::widgets::{icon_button, small_button, text_line, wrapped};
 use crate::main_view::RenderCtx;

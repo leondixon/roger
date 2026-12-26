@@ -570,6 +570,8 @@ pub enum IconKind {
     Orbit,
     Database,
     Lock,
+    Eye,
+    EyeOff,
     Clock,
     Linear,
     CircleDot,
@@ -814,6 +816,8 @@ pub enum Role {
     MenuItem,
     Tooltip,
     WebPage,
+    Status,
+    CheckBox,
 }
 
 impl Role {
@@ -841,6 +845,8 @@ impl Role {
             Self::MenuItem => "menuitem",
             Self::Tooltip => "tooltip",
             Self::WebPage => "webpage",
+            Self::Status => "status",
+            Self::CheckBox => "checkbox",
         }
     }
 }
@@ -1085,7 +1091,6 @@ pub enum UiAction {
     ToggleDiffFile(String),
     ToggleGuideUnranked,
     ToggleGuideSkip,
-    SetImpactZoom(i32),
     ToggleCardAutonomy(String),
     DenyPermission {
         task_id: String,

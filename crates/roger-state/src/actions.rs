@@ -3,7 +3,7 @@
 use crate::features::shell::{ToastAction, LIGHTBOX_IMAGE};
 use crate::logic::plan::plan_card::PlanAction;
 use crate::side_chat::next_standalone_chat_after_discard;
-use crate::{default_impact_zoom_pct, AppState, BackendEffect};
+use crate::{AppState, BackendEffect};
 use roger_core::*;
 use roger_protocol::*;
 use serde_json::json;
@@ -13,7 +13,9 @@ impl AppState {
         self.store_card_inputs();
         let effect = self.apply_action_inner(action);
         self.reconcile_card_inputs();
+        self.sync_file_filter();
         self.close_offscreen_script();
+        self.sync_impact();
         self.record_location();
         self.sync_workspace_trust();
         self.bump_rev();
@@ -423,17 +425,6 @@ impl AppState {
                 self.guide_skip_open = !self.guide_skip_open;
                 None
             }
-            UiAction::SetImpactZoom(delta) => {
-                if delta == 0 {
-                    self.impact_zoom_pct = default_impact_zoom_pct();
-                } else if delta.abs() <= 40 {
-                    let next = (i32::from(self.impact_zoom_pct) + delta).clamp(50, 200);
-                    self.impact_zoom_pct = next as u16;
-                } else {
-                    self.impact_zoom_pct = delta.clamp(50, 200) as u16;
-                }
-                None
-            }
             UiAction::ToggleCardAutonomy(task_id) => self.toggle_autonomy(task_id),
             UiAction::DenyPermission { task_id, .. } => {
                 let Some(request) = self.permission_for_task(&task_id) else {
@@ -540,6 +531,7 @@ impl AppState {
                 None
             }
             UiAction::OpenInspector { task_id, tab } => {
+                self.features.inspector.open_file = None;
                 self.inspector_switcher_open = false;
                 self.slack_panel_open = false;
                 self.linear_pane_open = false;
@@ -568,12 +560,14 @@ impl AppState {
             }
             UiAction::CloseInspector => {
                 self.inspector_task_id = None;
+                self.features.inspector.open_file = None;
                 self.inspector_switcher_open = false;
                 self.action_in_repo_menu_open = false;
                 self.active_input = TextInputTarget::Launcher;
                 None
             }
             UiAction::SelectInspectorTab(tab) => {
+                self.features.inspector.open_file = None;
                 let is_repoless = self
                     .inspector_task_id
                     .as_deref()
@@ -606,6 +600,9 @@ impl AppState {
                 self.decision_discuss_open = !self.decision_discuss_open;
                 self.archived_chats_popover_open = false;
                 self.side_chat_model_picker_open = false;
+                if !self.decision_discuss_open {
+                    self.features.chats.discussion = Default::default();
+                }
                 if !self.decision_discuss_open && self.active_input == TextInputTarget::Discuss {
                     self.active_input = TextInputTarget::Launcher;
                 } else if self.decision_discuss_open {
@@ -777,6 +774,7 @@ impl AppState {
                         self.perf_popover_open = false;
                     self.repos_popover_open = false;
                     self.repo_popover_open = false;
+                    self.features.inspector.open_file = None;
                     self.inspector_task_id = Some(task_id);
                     self.inspector_tab = InspectorTab::Activity;
                     self.inspector_dialogue_expanded = false;
@@ -785,7 +783,8 @@ impl AppState {
                 None
             }
             UiAction::CloseOverlay => {
-                if self.inspector_switcher_open {
+                if self.close_shell_layer() {
+                } else if self.inspector_switcher_open {
                     self.inspector_switcher_open = false;
                 } else if self.settings_open {
                     self.settings_open = false;
@@ -793,7 +792,8 @@ impl AppState {
                 } else if self.setup_open {
                     self.setup_open = false;
                     self.active_input = TextInputTarget::Launcher;
-                } else if self.inspector_task_id.is_some() {
+                } else if self.inspector_open() {
+                    self.features.inspector.open_file = None;
                     self.inspector_task_id = None;
                     self.active_input = TextInputTarget::Launcher;
                 } else if self.linear_pane_open {
@@ -815,8 +815,10 @@ impl AppState {
                 } else if self.archived_chats_popover_open {
                     self.archived_chats_popover_open = false;
                 } else if self.decision_discuss_open {
-                    self.decision_discuss_open = false;
-                    self.active_input = TextInputTarget::Launcher;
+                    if !self.close_discussion_layer() {
+                        self.decision_discuss_open = false;
+                        self.active_input = TextInputTarget::Launcher;
+                    }
                 } else if self.threads_dock_view != ThreadsDockView::Recent {
                     self.threads_dock_view = ThreadsDockView::Recent;
                 } else if self.orbit_focused_planet.is_some() {

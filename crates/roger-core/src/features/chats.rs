@@ -17,6 +17,39 @@ pub enum ChatsAction {
     StartThread {
         chat_id: String,
     },
+    SendDiscussion {
+        decision_id: String,
+        question_id: Option<String>,
+    },
+    UseStarter {
+        target: StreamTarget,
+        text: String,
+    },
+    ToggleDiscussionContext {
+        decision_id: String,
+        question_id: Option<String>,
+    },
+    AskClearDiscussion {
+        decision_id: String,
+        question_id: Option<String>,
+    },
+    CancelClearDiscussion,
+    ClearDiscussion {
+        decision_id: String,
+        question_id: Option<String>,
+    },
+    EditOutcome {
+        decision_id: String,
+        question_id: Option<String>,
+        message_id: String,
+    },
+    CancelOutcomeEdit,
+    ApplyOutcome {
+        decision_id: String,
+        question_id: Option<String>,
+        message_id: String,
+        apply: OutcomeApply,
+    },
     SelectPlanSideChat {
         decision_id: String,
         chat_id: Option<String>,
@@ -25,4 +58,11 @@ pub enum ChatsAction {
         artifact_id: String,
         chat_id: Option<String>,
     },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum OutcomeApply {
+    Smart,
+    Custom,
+    Note,
 }

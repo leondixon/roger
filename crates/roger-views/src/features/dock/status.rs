@@ -772,12 +772,23 @@ fn compute_panel(
             .child(label(sub, 9.5, FontWeight::Regular, tokens.text_muted));
     }
     if !ctx.state.workers.is_empty() {
-        panel = panel.child(label(
-            "Workers",
-            11.0,
-            FontWeight::SemiBold,
-            tokens.text_primary,
-        ));
+        panel = panel.child(
+            Element::row(Role::Region)
+                .with_style(LayoutStyle::row().w_full().align(Align::Center))
+                .child(label(
+                    "Workers",
+                    11.0,
+                    FontWeight::SemiBold,
+                    tokens.text_primary,
+                ))
+                .child(spacer())
+                .child(link_button(
+                    ctx,
+                    "dock-manage-workers",
+                    "Manage".to_string(),
+                    UiAction::OpenSettings(SettingsSection::Workers),
+                )),
+        );
         for worker in &ctx.state.workers {
             let color = match worker.status {
                 WorkerNodeStatus::Online => tokens.success,
@@ -873,13 +884,16 @@ fn compute_panel(
             )
             .with_disabled(!caps),
         )
-        .child(switch_row(
-            ctx,
-            "dock-autopilot",
-            "Auto-pilot",
-            state.perf_auto_pilot,
-            toggle("perf_auto_pilot"),
-        ));
+        .child(
+            switch_row(
+                ctx,
+                "dock-autopilot",
+                "Auto-pilot",
+                state.perf_auto_pilot,
+                toggle("perf_auto_pilot"),
+            )
+            .with_tooltip(crate::features::linear::AUTOPILOT_HINT),
+        );
     let footnote = match compute {
         None => "Waiting for telemetry",
         Some(c) if c.caps_enabled => "Caps active",

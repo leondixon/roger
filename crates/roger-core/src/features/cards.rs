@@ -77,9 +77,19 @@ pub enum CardsAction {
     MergeSideChats(String),
     CancelUnmergedApprove,
     OpenDeckCard(usize),
+    TogglePlanChanges(String),
+    TogglePlanCompare(String),
+    TogglePlanSummary(String),
+    SelectPlanSection {
+        decision_id: String,
+        section_id: String,
+    },
+    TogglePlanSections(String),
+    SubmitNote,
     DismissReply(String),
     SendReply(String),
     ContinueReplyInChat(String),
+    UpdatePlan(String),
     /// Builds an approved plan with another model. `None` keeps the thread's own.
     SetBuildModel {
         decision_id: String,

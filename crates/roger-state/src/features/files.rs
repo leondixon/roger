@@ -1,0 +1,299 @@
+use crate::features::inspector::OpenFile;
+use crate::logic::integrations::file_target::{find_artifact_for_path, is_image_path};
+use crate::logic::integrations::file_viewer::{
+    parse_csv_table, parse_json_for_viewer, CsvTable, JsonView, MAX_TABLE_ROWS,
+};
+use crate::{AppState, BackendEffect};
+use roger_core::{FileBackdrop, FileCopy, FilesAction, InspectorAction, NativeAction, UiCommand};
+use roger_protocol::{ApiCommand, ChatCommand, FileViewerContent, ReviewCommand};
+use serde::{Deserialize, Serialize};
+use std::cmp::Ordering;
+
+pub const CSV_FILTER_FIELD: &str = "file-csv-filter";
+pub const FILE_LINES: &str = "file-lines";
+const WIDTH_SAMPLE_ROWS: usize = 200;
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FilesState {
+    pub content: Option<FileViewerContent>,
+    pub unavailable: Option<String>,
+    pub table: Option<CsvTable>,
+    pub column_widths: Vec<f32>,
+    pub shown_rows: Vec<usize>,
+    pub filter: String,
+    pub sort: Option<(usize, bool)>,
+    pub json: Option<JsonView>,
+    pub backdrop: FileBackdrop,
+    pub reloads: u32,
+}
+
+impl AppState {
+    pub(crate) fn apply_files(&mut self, action: FilesAction) -> Option<BackendEffect> {
+        match action {
+            FilesAction::Retry => return self.read_linked_file(),
+            FilesAction::Copy(what) => return self.copy_from_file(what),
+            FilesAction::SortColumn(column) => {
+                let files = &mut self.features.files;
+                files.sort = match files.sort {
+                    Some((sorted, false)) if sorted == column => Some((column, true)),
+                    Some((sorted, true)) if sorted == column => None,
+                    _ => Some((column, false)),
+                };
+                self.order_rows();
+            }
+            FilesAction::ResetSort => {
+                self.features.files.sort = None;
+                self.order_rows();
+            }
+            FilesAction::SetBackdrop(backdrop) => self.features.files.backdrop = backdrop,
+            FilesAction::ReloadPreview => self.features.files.reloads += 1,
+        }
+        None
+    }
+
+    pub fn inspector_open(&self) -> bool {
+        self.inspector_task_id.is_some() || self.features.inspector.open_file.is_some()
+    }
+
+    pub(crate) fn open_linked_file(
+        &mut self,
+        task_id: Option<String>,
+        path: String,
+        line: Option<u32>,
+        line_end: Option<u32>,
+    ) -> Option<BackendEffect> {
+        let published = find_artifact_for_path(&self.artifacts, &path, task_id.as_deref());
+        if let Some(id) = published.map(|artifact| artifact.id.clone()) {
+            return self.apply_inspector(InspectorAction::ShowArtifact(id));
+        }
+        self.features.files = FilesState::default();
+        self.features.shell.fields.remove(CSV_FILTER_FIELD);
+        self.inspector_task_id.clone_from(&task_id);
+        self.features.inspector.open_file = Some(OpenFile {
+            task_id,
+            path,
+            line,
+            line_end,
+            file: None,
+        });
+        self.read_linked_file()
+    }
+
+    fn read_linked_file(&mut self) -> Option<BackendEffect> {
+        let open = self.features.inspector.open_file.as_ref()?;
+        let path = open.path.clone();
+        match open.task_id.clone() {
+            // why: the picture is fetched by its address, so there is nothing to read first.
+            Some(_) if is_image_path(&path) => None,
+            Some(task_id) => self.request(ReviewCommand::ReadFile { task_id, path }),
+            None => {
+                let Some(chat_id) = self.chat.as_ref().map(|chat| chat.id.clone()) else {
+                    self.features.files.unavailable = Some("Roger isn’t ready yet.".into());
+                    return None;
+                };
+                self.features.files.unavailable = None;
+                self.request(ChatCommand::ReadFile { chat_id, path })
+            }
+        }
+    }
+
+    pub(crate) fn file_read_failed(&self, command: &ApiCommand) -> bool {
+        let open = self.features.inspector.open_file.as_ref();
+        open.is_some_and(|open| match command {
+            ApiCommand::Review(ReviewCommand::ReadFile { task_id, path }) => {
+                open.task_id.as_ref() == Some(task_id) && open.path == *path
+            }
+            ApiCommand::Chat(ChatCommand::ReadFile { path, .. }) => {
+                open.task_id.is_none() && open.path == *path
+            }
+            _ => false,
+        })
+    }
+
+    pub(crate) fn chat_file_read(&mut self, path: &str, file: FileViewerContent) {
+        let open = self.features.inspector.open_file.as_ref();
+        if !open.is_some_and(|open| open.task_id.is_none() && open.path == path) {
+            return;
+        }
+        let line = open.and_then(|open| open.line);
+        let content = file.content.as_deref().unwrap_or_default();
+        let extension = file.extension.as_deref();
+        match file.viewer_kind.as_str() {
+            "csv" if line.is_none() => {
+                let tabs = extension.is_some_and(|e| e.eq_ignore_ascii_case("tsv"));
+                let table = parse_csv_table(content, if tabs { '\t' } else { ',' }, MAX_TABLE_ROWS);
+                self.features.files.column_widths = column_widths(&table);
+                self.features.files.table = Some(table);
+                self.order_rows();
+            }
+            "json" if line.is_none() => {
+                self.features.files.json = Some(parse_json_for_viewer(content, extension));
+            }
+            _ => {}
+        }
+        self.features.files.content = Some(file);
+        self.reveal_line();
+    }
+
+    pub(crate) fn reveal_line(&mut self) {
+        let open = self.features.inspector.open_file.as_ref();
+        if let Some(line) = open.and_then(|open| open.line) {
+            self.pending_effects
+                .push(BackendEffect::Ui(UiCommand::ScrollToRow {
+                    id: FILE_LINES.into(),
+                    row: line.saturating_sub(1) as usize,
+                }));
+        }
+    }
+
+    pub(crate) fn sync_file_filter(&mut self) {
+        if self.features.files.table.is_none() {
+            return;
+        }
+        let typed = self.field_text(CSV_FILTER_FIELD).trim();
+        if typed != self.features.files.filter {
+            self.features.files.filter = typed.to_string();
+            self.order_rows();
+        }
+    }
+
+    fn order_rows(&mut self) {
+        let files = &mut self.features.files;
+        let Some(table) = &files.table else {
+            return;
+        };
+        let query = files.filter.to_lowercase();
+        let mut shown: Vec<usize> = (0..table.rows.len())
+            .filter(|&row| {
+                query.is_empty()
+                    || table.rows[row]
+                        .iter()
+                        .any(|cell| cell.to_lowercase().contains(&query))
+            })
+            .collect();
+        if let Some((column, descending)) = files.sort {
+            let cell = |row: usize| table.rows[row].get(column).map_or("", |cell| cell.trim());
+            shown.sort_by(|&a, &b| {
+                let order = compare_cells(cell(a), cell(b));
+                if descending {
+                    order.reverse()
+                } else {
+                    order
+                }
+            });
+        }
+        files.shown_rows = shown;
+    }
+
+    fn copy_from_file(&mut self, what: FileCopy) -> Option<BackendEffect> {
+        let json = self.features.files.json.as_ref();
+        let (key, text) = match what {
+            FileCopy::Content => {
+                let thread = self.features.inspector.open_file.as_ref();
+                let thread = thread.and_then(|open| open.file.as_ref()?.content.as_ref());
+                let chat = self.features.files.content.as_ref();
+                let text = thread.or_else(|| chat?.content.as_ref())?;
+                ("file-content".to_string(), text.clone())
+            }
+            FileCopy::FormattedJson => match json? {
+                JsonView::Document { formatted, .. } => {
+                    ("file-formatted".to_string(), formatted.clone())
+                }
+                JsonView::Lines { .. } => return None,
+            },
+            FileCopy::Record(line) => match json? {
+                JsonView::Lines { records, .. } => {
+                    let record = records.iter().find(|record| record.line == line)?;
+                    (format!("file-record-{line}"), record.formatted.clone())
+                }
+                JsonView::Document { .. } => return None,
+            },
+        };
+        self.mark_copied(key);
+        Some(BackendEffect::Native(NativeAction::CopyText(text)))
+    }
+}
+
+pub fn is_markdown_path(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    [".md", ".markdown", ".mdx"]
+        .iter()
+        .any(|extension| lower.ends_with(extension))
+}
+
+fn column_widths(table: &CsvTable) -> Vec<f32> {
+    (0..table.headers.len())
+        .map(|column| {
+            let cells = table.rows.iter().take(WIDTH_SAMPLE_ROWS);
+            let longest = cells
+                .filter_map(|row| row.get(column))
+                .map(|cell| cell.chars().count())
+                .chain([table.headers[column].chars().count() + 2])
+                .max()
+                .unwrap_or_default();
+            longest.clamp(6, 40) as f32 * 7.5 + 16.0
+        })
+        .collect()
+}
+
+fn compare_cells(a: &str, b: &str) -> Ordering {
+    let number = |text: &str| text.parse::<f64>().ok().filter(|n| n.is_finite());
+    if let (Some(a), Some(b)) = (number(a), number(b)) {
+        return a.total_cmp(&b);
+    }
+    let (a, b) = (a.to_lowercase(), b.to_lowercase());
+    let (mut a, mut b) = (a.chars().peekable(), b.chars().peekable());
+    let digits = |chars: &mut std::iter::Peekable<std::str::Chars<'_>>| {
+        let mut run = String::new();
+        while let Some(digit) = chars.next_if(char::is_ascii_digit) {
+            run.push(digit);
+        }
+        let trimmed = run.trim_start_matches('0');
+        (trimmed.len(), trimmed.to_string())
+    };
+    loop {
+        let order = match (a.peek(), b.peek()) {
+            (Some(x), Some(y)) if x.is_ascii_digit() && y.is_ascii_digit() => {
+                digits(&mut a).cmp(&digits(&mut b))
+            }
+            (Some(_), Some(_)) => a.next().cmp(&b.next()),
+            (x, y) => return x.is_some().cmp(&y.is_some()),
+        };
+        if order != Ordering::Equal {
+            return order;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cells_sort_by_number_then_by_natural_text() {
+        let mut cells = vec!["row 10", "Row 2", "-3", "12", "2.5", ""];
+        cells.sort_by(|a, b| compare_cells(a, b));
+        assert_eq!(cells, ["", "-3", "2.5", "12", "Row 2", "row 10"]);
+    }
+
+    #[test]
+    fn a_closed_file_of_rogers_can_be_returned_to() {
+        let mut state = AppState::empty_live(crate::DEFAULT_BACKEND_URL, false);
+        state.apply_action(
+            InspectorAction::OpenFile {
+                task_id: None,
+                path: "notes.txt".into(),
+                line: None,
+                line_end: None,
+            }
+            .into(),
+        );
+        assert!(state.inspector_open());
+        state.apply_action(roger_core::UiAction::CloseOverlay);
+        assert!(!state.inspector_open());
+        state.now_ms += 1_000;
+        state.navigate(crate::logic::threads::navigation_history::NavDirection::Forward);
+        assert!(state.inspector_open());
+    }
+}

@@ -7,6 +7,7 @@ use crate::logic::review::followup::{build_followup_requests, FollowupDraft};
 use crate::logic::review::outcome::{format_review_outcome, OutcomeLimits, ReviewOutcome};
 use crate::logic::review::review_card::{
     has_pending_merge_push_error, has_untracked_code_changes, is_read_only_review_card,
+    should_show_diff_pills,
     DiffProbe, DiffSizeStats, ReviewCardDiffState,
 };
 use crate::logic::threads::assignments::{assignment_key, find_assignment_holder};
@@ -68,6 +69,8 @@ pub struct Spawning {
 pub struct ReviewCard {
     busy: Option<(ReviewBusy, ApiCommand)>,
     spawning: Option<Spawning>,
+    // why: the backend says the thread is gone before it answers the delete.
+    deleting_title: Option<String>,
     pub confirming_close: bool,
     pub fixing_manually: bool,
     pub show_all_files: bool,
@@ -84,6 +87,7 @@ impl ReviewCard {
         *self = Self {
             busy: self.busy.take(),
             spawning: self.spawning.take(),
+            deleting_title: self.deleting_title.take(),
             ..Self::default()
         };
     }
@@ -127,6 +131,11 @@ pub struct ReviewFacts {
 }
 
 impl ReviewFacts {
+    pub fn shows_diff_pills(&self) -> bool {
+        let state = self.diff_state.unwrap_or(ReviewCardDiffState::NotApplicable);
+        should_show_diff_pills(self.has_repo, self.read_only, state)
+    }
+
     pub fn can_close_unmerged(&self) -> bool {
         !self.read_only && !self.no_diff && !self.checking && !self.push_failed && self.worktree
     }
@@ -377,6 +386,9 @@ impl AppState {
             self.enqueue(ReviewCommand::Diff {
                 task_id: task_id.clone(),
             });
+        }
+        if facts.shows_diff_pills() {
+            self.load_guide_count(&task_id, &key);
         }
         if self.run_eligible(task, &facts) {
             self.load_run_targets(&task_id, &key);
@@ -655,12 +667,13 @@ impl AppState {
         if !self.review_card(task_id)?.confirming_close {
             return None;
         }
-        self.task_by_id(task_id)?;
+        let title = title_of(self.task_by_id(task_id)?);
         if self.connection.is_demo() {
             self.remove_task(task_id);
             self.sync_task_to_selected_deck();
             return None;
         }
+        self.card_mut(task_id).deleting_title = Some(title);
         let command = TaskCommand::Delete {
             task_id: task_id.to_string(),
         };
@@ -816,9 +829,8 @@ impl AppState {
             }
             (TaskCommand::Delete { task_id }, TaskReply::Delete(_)) => {
                 if self.take_busy(task_id, command).is_some() {
-                    let title = self.task_by_id(task_id).map(|task| task.title.clone());
-                    let title = title.unwrap_or_else(|| task_id.clone());
-                    self.features.review.cards.remove(task_id);
+                    let card = self.features.review.cards.remove(task_id);
+                    let title = card.and_then(|card| card.deleting_title).unwrap_or_default();
                     self.set_info_toast(format!("Deleted “{title}” and its branch"));
                 }
             }

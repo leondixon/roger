@@ -10,7 +10,7 @@ use roger_kit::{
 };
 use roger_layout::{Align, Element, Justify, LayoutStyle};
 use roger_protocol::{OrchTask, SlackCommand, SlackThread, SlackThreadMessage};
-use roger_state::features::slack::SLACK_WATCH_FIELD;
+use roger_state::features::slack::{slack_fits_beside, SLACK_WATCH_FIELD};
 use roger_state::fields::slack_reply_field;
 use roger_state::logic::integrations::slack_threads::{
     find_new_slack_messages, format_slack_day, format_slack_time, is_thread_for_task,
@@ -38,7 +38,7 @@ fn pill(ctx: &RenderCtx<'_>) -> Element {
     let mut button = Element::row(Role::Button)
         .with_test_id("slack-pill")
         .with_label(name)
-        .with_action(UiAction::ToggleSlackPanel)
+        .with_action(set_open(ctx, true))
         .with_focusable(true)
         .with_cursor(CursorKind::Pointer)
         .with_tooltip("Show Slack")
@@ -133,7 +133,7 @@ fn collapse_button(ctx: &RenderCtx<'_>) -> Element {
         "Collapse Slack",
         IconKind::ChevronDown,
         24.0,
-        UiAction::ToggleSlackPanel,
+        set_open(ctx, false),
     )
     .with_tooltip("Collapse Slack")
 }
@@ -675,6 +675,14 @@ fn thread_view(ctx: &RenderCtx<'_>, thread: &SlackThread, mut panel: Element) ->
         .work_key
         .as_deref()
         .map_or_else(|| kind.to_string(), |key| format!("{kind} · {key}"));
+    let said = &ctx.state.features.slack.announcement;
+    if !said.is_empty() {
+        panel = panel.child(
+            Element::row(Role::Status)
+                .with_test_id("slack-announcement")
+                .with_label(said.clone()),
+        );
+    }
     let mut head = header()
         .child(icon_button(
             ctx,
@@ -758,7 +766,7 @@ fn panel(ctx: &RenderCtx<'_>) -> Element {
         .with_background(tokens.bg_surface)
         .with_border(Border::new(1.0, tokens.border_subtle))
         .with_radius(tokens.radius_lg)
-        .on_escape(UiAction::ToggleSlackPanel);
+        .on_escape(set_open(ctx, false));
     let open = ctx.state.features.slack.open.as_deref();
     match open.and_then(|id| ctx.state.slack_thread(id)) {
         Some(thread) => thread_view(ctx, thread, panel),
@@ -766,15 +774,27 @@ fn panel(ctx: &RenderCtx<'_>) -> Element {
     }
 }
 
+fn beside(ctx: &RenderCtx<'_>) -> bool {
+    slack_fits_beside(ctx.viewport.width, ctx.viewport.height)
+}
+
+fn set_open(ctx: &RenderCtx<'_>, open: bool) -> UiAction {
+    if beside(ctx) {
+        SlackAction::SetPaneCollapsed(!open).into()
+    } else {
+        UiAction::ToggleSlackPanel
+    }
+}
+
 pub fn is_open(ctx: &RenderCtx<'_>) -> bool {
-    ctx.state.slack_panel_open && ctx.state.slack_configured()
+    ctx.state.slack_panel_shown(beside(ctx)) && ctx.state.slack_configured()
 }
 
 pub fn section(ctx: &RenderCtx<'_>) -> Option<Element> {
     if !ctx.state.slack_configured() {
         return None;
     }
-    if ctx.state.slack_panel_open {
+    if is_open(ctx) {
         return Some(panel(ctx));
     }
     Some(pill(ctx))

@@ -12,6 +12,8 @@ use roger_state::features::linear::{wave_groups, WaveCard};
 // why: the launcher stays usable under the card.
 const ABOVE_LAUNCHER: f32 = 112.0;
 const MAX_WIDTH: f32 = 820.0;
+pub const AUTOPILOT_HINT: &str =
+    "Automatically pull and queue ready Linear tickets as compute slots open up.";
 
 pub(super) fn overlay(ctx: &RenderCtx<'_>) -> Element {
     Element::column(Role::Region)
@@ -87,7 +89,8 @@ fn head(ctx: &RenderCtx<'_>, wave: &WaveCard) -> Element {
     let autopilot = state.perf_auto_pilot;
     let switch = Element::row(Role::Switch)
         .with_test_id("ticket-wave-autopilot")
-        .with_label("Auto-pilot")
+        .with_label("Ticket Manager Auto-pilot")
+        .with_tooltip(AUTOPILOT_HINT)
         .with_checked(Some(autopilot))
         .with_action(UiAction::ToggleSettingBool("perf_auto_pilot".into()))
         .with_focusable(true)

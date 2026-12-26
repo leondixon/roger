@@ -61,6 +61,7 @@ impl AppState {
         self.request_succeeded(&key);
         self.clamp_deck_selection();
         self.reconcile_card_inputs();
+        self.sync_impact();
         self.bump_rev();
     }
 
@@ -177,6 +178,7 @@ impl AppState {
                 } = command
                 {
                     self.receive_decision_chat(decision_id, question_id.as_deref(), Vec::new());
+                    self.discussion_cleared(decision_id, question_id.as_deref());
                 }
             }
         }
@@ -367,7 +369,11 @@ impl AppState {
                 self.edit_prefs(|prefs| prefs.reply_cards = None);
                 self.set_success_toast("Started a new conversation");
             }
-            ChatReply::ReadFile(file) => self.features.chats.open_file = Some(*file),
+            ChatReply::ReadFile(file) => {
+                if let ChatCommand::ReadFile { path, .. } = command {
+                    self.chat_file_read(path, *file);
+                }
+            }
             ChatReply::Permissions(requests) => self.sync_all_permissions(*requests),
             ChatReply::RespondPermission(_) => {
                 if let ChatCommand::RespondPermission { id, .. } = command {
@@ -408,12 +414,15 @@ impl AppState {
             (ReviewCommand::ReadFile { task_id, path }, ReviewReply::ReadFile(file)) => {
                 self.document_file_read(task_id, path, &file);
                 let open = self.features.inspector.open_file.as_mut();
-                if let Some(open) = open.filter(|o| o.task_id == *task_id && o.path == *path) {
+                let open = open.filter(|o| o.task_id.as_ref() == Some(task_id) && o.path == *path);
+                if let Some(open) = open {
                     open.file = Some(*file);
+                    self.reveal_line();
                 }
             }
             (ReviewCommand::Guide { task_id }, ReviewReply::Guide(guide))
             | (ReviewCommand::GenerateGuide { task_id }, ReviewReply::GenerateGuide(guide)) => {
+                self.count_guide(task_id, &guide);
                 self.guide_loaded(task_id, *guide);
             }
             (command, _) => {
@@ -738,11 +747,20 @@ impl AppState {
                 return true;
             }
         }
+        if let ApiCommand::Review(ReviewCommand::Guide { task_id }) = command {
+            if self.inspector_task_id.as_deref() != Some(task_id.as_str()) {
+                return true;
+            }
+        }
+        if self.explainer_failed(command, error) {
+            return true;
+        }
         if self.run_failed(command, error) {
             return true;
         }
         if self.settings_failure(command, &error.message)
             || self.document_command_failed(command, error)
+            || self.file_read_failed(command)
         {
             return true;
         }
@@ -762,6 +780,12 @@ impl AppState {
                 // why: the canvas shows the failure itself, and best-effort calls have none to show.
                 self.sandbox_failed(run, error);
                 true
+            }
+            // why: the image's own view says it cannot be shown.
+            ApiCommand::Artifact(ArtifactCommand::Content { artifact_id }) => {
+                self.artifacts
+                    .iter()
+                    .any(|artifact| artifact.id == *artifact_id && artifact.kind == "image")
             }
             ApiCommand::Artifact(ArtifactCommand::RunInTerminal { artifact_id, .. }) => {
                 self.script_failed(artifact_id, &error.message);
@@ -809,6 +833,15 @@ impl AppState {
             }
             ApiCommand::Settings(SettingsCommand::Patch { .. }) => {
                 self.setup_save_failed();
+                false
+            }
+            ApiCommand::Decision(DecisionCommand::ClearChat { .. }) => {
+                self.features.chats.discussion.clearing = false;
+                false
+            }
+            ApiCommand::Decision(DecisionCommand::Chat { decision_id, .. }) => {
+                // why: the discussion stops loading and can still be written in.
+                self.decision_chats.entry(decision_id.clone()).or_default();
                 false
             }
             ApiCommand::Linear(LinearCommand::Assigned { .. }) => {

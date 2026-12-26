@@ -4,7 +4,7 @@ use roger_core::{
     UiAction,
 };
 use roger_kit::{button_with_kbd, divider, hstack, label, paragraph, spacer, ButtonVariant};
-use roger_layout::{Align, Element, LayoutStyle};
+use roger_layout::{Align, Element, Justify, LayoutStyle};
 use roger_protocol::OrchTaskStatus;
 use roger_state::features::review::{ReviewBusy, CLOSE_CANCEL_ID};
 use roger_state::logic::review::followup::no_diff_followup_button;
@@ -206,7 +206,18 @@ fn blocker_recovery(card: &Card) -> Option<Element> {
             )
             .icon(IconKind::X),
         );
-        top = top.child(dismiss.with_label("Dismiss merge recovery options"));
+        // why: a focus ring adds a border, and a wider button rewraps the detail under the click.
+        let fixed = LayoutStyle::row()
+            .w(36.0)
+            .h(28.0)
+            .align(Align::Center)
+            .justify(Justify::Center)
+            .shrink(0.0);
+        top = top.child(
+            dismiss
+                .with_style(fixed)
+                .with_label("Dismiss merge recovery options"),
+        );
     }
     let mut bar = bar(card, danger, "review-blocker")
         .with_label(view.title.clone())

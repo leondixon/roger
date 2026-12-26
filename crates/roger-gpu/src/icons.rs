@@ -567,6 +567,25 @@ pub fn emit_icon(
             push_segment(out, clip_rect, cx - rx, oy + s * 0.24, cx - rx, oy + s * 0.76, stroke, col);
             push_segment(out, clip_rect, cx + rx, oy + s * 0.24, cx + rx, oy + s * 0.76, stroke, col);
         }
+        IconKind::Eye | IconKind::EyeOff => {
+            let cx = ox + s * 0.50;
+            let cy = oy + s * 0.50;
+            push_ellipse_arc(out, clip_rect, cx, cy, s * 0.42, s * 0.26, 0.0, TAU, stroke, col);
+            let pupil = s * 0.22;
+            push_outline_rect(
+                out,
+                clip_rect,
+                [cx - pupil * 0.5, cy - pupil * 0.5, pupil, pupil],
+                [pupil * 0.5; 4],
+                stroke,
+                col,
+            );
+            if icon == IconKind::EyeOff {
+                let (x0, y0) = (ox + s * 0.14, oy + s * 0.14);
+                let (x1, y1) = (ox + s * 0.86, oy + s * 0.86);
+                push_segment(out, clip_rect, x0, y0, x1, y1, stroke, col);
+            }
+        }
         IconKind::Lock => {
             push_outline_rect(
                 out,

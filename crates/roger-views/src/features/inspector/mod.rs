@@ -1,10 +1,11 @@
 mod activity;
 mod followup;
 mod header;
-pub(crate) mod run;
+mod impact;
+mod run;
 pub mod terminal;
 
-use crate::inspector_view as legacy;
+use crate::features::artifacts::files;
 use crate::main_view::RenderCtx;
 use roger_core::{InspectorTab, Role, UiAction};
 use roger_layout::{AbsoluteInset, Element, Justify, LayoutStyle};
@@ -17,10 +18,12 @@ pub fn build(ctx: &RenderCtx<'_>) -> Element {
         .inspector_task_id
         .as_deref()
         .and_then(|id| state.task_by_id(id));
-    let name = task.map_or_else(
-        || "Thread inspector".to_string(),
-        |task| format!("Thread inspector: {}", task.title),
-    );
+    let file = state.features.inspector.open_file.as_ref();
+    let name = match (task, file) {
+        (Some(task), _) => format!("Thread inspector: {}", task.title),
+        (None, Some(file)) => file.path.clone(),
+        (None, None) => "Thread inspector".to_string(),
+    };
 
     let mut root = Element::column(Role::Dialog)
         .with_test_id("thread-inspector")
@@ -36,6 +39,9 @@ pub fn build(ctx: &RenderCtx<'_>) -> Element {
         .child(roger_kit::divider(tokens));
 
     let Some(task) = task else {
+        if let Some(file) = file {
+            return root.child(files::build(ctx, None, file));
+        }
         return root.child(crate::features::widgets::empty_state(
             ctx,
             "inspector-empty",
@@ -48,7 +54,7 @@ pub fn build(ctx: &RenderCtx<'_>) -> Element {
     root = root
         .children(activity::failure_banner(ctx, task))
         .child(body(ctx, task));
-    if state.inspector_tab != InspectorTab::Run {
+    if state.inspector_tab != InspectorTab::Run || file.is_some() {
         root = root.child(followup::build(ctx, task));
     }
 
@@ -75,8 +81,9 @@ pub fn build(ctx: &RenderCtx<'_>) -> Element {
 
 fn body(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
     let state = ctx.state;
-    let tokens = ctx.tokens;
-    let (hovered, focused) = (ctx.hovered_test_id, ctx.focused_test_id);
+    if let Some(file) = &state.features.inspector.open_file {
+        return files::build(ctx, Some(task), file);
+    }
     match state.inspector_tab {
         InspectorTab::Activity => activity::build(ctx, task),
         InspectorTab::Diff => crate::features::diff::build(ctx, task),
@@ -94,6 +101,6 @@ fn body(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
                 .children(crate::features::artifacts::rail(ctx, task));
             shown.child(crate::features::artifacts::build(ctx, task))
         }
-        _ => legacy::build_center_body(state, Some(task), tokens, hovered, focused),
+        InspectorTab::Impact => impact::build(ctx, task),
     }
 }

@@ -4,9 +4,10 @@ use serde::{Deserialize, Serialize};
 pub enum InspectorAction {
     Reload(String),
     OpenFile {
-        task_id: String,
+        task_id: Option<String>,
         path: String,
         line: Option<u32>,
+        line_end: Option<u32>,
     },
     CloseFile,
     LoadRun(String),

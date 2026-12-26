@@ -22,10 +22,10 @@ impl AppState {
     fn nav_modal(&self) -> Option<(ModalTarget, bool)> {
         if let Some(file) = &self.features.inspector.open_file {
             let target = FileTarget {
-                task_id: Some(file.task_id.clone()),
+                task_id: file.task_id.clone(),
                 path: file.path.clone(),
                 line_start: file.line,
-                line_end: None,
+                line_end: file.line_end,
             };
             return Some((ModalTarget::File(target), false));
         }
@@ -111,7 +111,7 @@ impl AppState {
                 ModalTarget::File(file) => file
                     .task_id
                     .as_deref()
-                    .is_some_and(|id| self.task_by_id(id).is_some()),
+                    .is_none_or(|id| self.task_by_id(id).is_some()),
             },
             NavEntry::Drawer { .. } => false,
             NavEntry::Deck { card_key } => {
@@ -144,9 +144,10 @@ impl AppState {
         let (task_id, tab) = match modal_target {
             ModalTarget::File(file) => {
                 return self.apply_inspector(InspectorAction::OpenFile {
-                    task_id: file.task_id?,
+                    task_id: file.task_id,
                     path: file.path,
                     line: file.line_start,
+                    line_end: file.line_end,
                 });
             }
             ModalTarget::Artifact { artifact_id } => {

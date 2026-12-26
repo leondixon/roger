@@ -61,6 +61,7 @@ impl AppState {
             self.check_first_run();
             self.notice_restart_resume();
         }
+        self.sync_impact();
     }
 
     fn report_missing(&mut self, failures: &[LoadFailure]) {

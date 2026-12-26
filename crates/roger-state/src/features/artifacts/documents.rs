@@ -134,9 +134,28 @@ pub fn quote_input_id(artifact_id: &str) -> String {
     format!("ann-quote-{artifact_id}")
 }
 
-/// The heading a passage of rendered markdown sits under.
+fn without_link_targets(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some((before, after)) = rest.split_once("](") {
+        let Some((_, tail)) = after.split_once(')') else {
+            break;
+        };
+        match before.rsplit_once('[') {
+            Some((lead, name)) => {
+                out.push_str(lead.strip_suffix('!').unwrap_or(lead));
+                out.push_str(name);
+            }
+            None => out.push_str(before),
+        }
+        rest = tail;
+    }
+    out.push_str(rest);
+    out
+}
+
 fn nearest_heading(source: &str, passage: &str) -> Option<String> {
-    let plain = |text: &str| text.replace(['*', '`', '_', '~'], "");
+    let plain = |text: &str| without_link_targets(text).replace(['*', '`', '_', '~'], "");
     let wanted = plain(passage.trim().lines().next()?.trim());
     let mut heading = None;
     let mut in_code = false;

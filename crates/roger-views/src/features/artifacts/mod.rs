@@ -1,3 +1,4 @@
+pub mod attachments;
 pub mod chat;
 pub mod comments;
 pub mod design;
@@ -6,6 +7,7 @@ pub mod document;
 pub mod editing;
 pub mod export;
 pub mod files;
+pub mod lines;
 pub mod media;
 pub mod revisions;
 pub mod selection;
@@ -38,9 +40,11 @@ pub fn header_actions(ctx: &RenderCtx<'_>, task: &OrchTask) -> Vec<Element> {
     if let Some(path) = artifact.path.as_deref().filter(|_| artifact.kind != "url") {
         let name = path.rsplit('/').next().unwrap_or(path).to_string();
         actions.push(
-            text_line(name, tokens.size_xs, tokens.text_muted)
+            Element::row(Role::Region)
+                .with_style(LayoutStyle::row().max_w(140.0).clip())
                 .with_test_id("artifact-path")
-                .with_tooltip(path.to_string()),
+                .with_tooltip(path.to_string())
+                .child(text_line(name, tokens.size_xs, tokens.text_muted)),
         );
     }
     actions.extend(script::header_actions(ctx, task, artifact));
