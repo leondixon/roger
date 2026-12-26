@@ -27,7 +27,7 @@ pub use artifacts::{
 };
 pub use canvas::CanvasAction;
 pub use cards::{ApprovalField, CardsAction, PermissionTier, ResultsAction};
-pub use chats::ChatsAction;
+pub use chats::{ChatsAction, OutcomeApply};
 pub use composer::ComposerAction;
 pub use diff::DiffAction;
 pub use dock::DockAction;
