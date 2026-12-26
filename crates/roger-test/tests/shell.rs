@@ -1,8 +1,10 @@
 use roger_core::{
-    FrameOutput, ResolvedTokens, ShellAction, Size, TextMeasurer, ThemeMode, UiAction, ViewMode,
+    ComposerAction, FrameOutput, ResolvedTokens, ShellAction, Size, TextMeasurer, ThemeMode,
+    UiAction, ViewMode,
 };
 use roger_kit::Interaction;
 use roger_protocol::Attachment;
+use roger_state::features::shell::KeyContext;
 use roger_state::AppState;
 use roger_test::{FnViewRenderer, TestHarness};
 use roger_tokens::TokenStore;
@@ -232,4 +234,79 @@ fn a_dropped_connection_shows_the_reconnecting_strip_after_a_moment() {
         r#"[{"op":"assert_node","test_id":"connection-reconnecting","label_contains":"Reconnecting to backend"}]"#,
     );
     shoot(&mut harness, "reconnecting");
+}
+
+#[test]
+fn the_palette_is_driven_from_the_keyboard() {
+    let mut state = live();
+    state.projects = vec![roger_protocol::Project {
+        id: "p1".into(),
+        name: "atlas".into(),
+        ticket_prefix: "AT".into(),
+        color: "#3b82f6".into(),
+        path: "/work/atlas".into(),
+        ..Default::default()
+    }];
+    state.tasks = vec![roger_protocol::OrchTask {
+        id: "a".into(),
+        title: "Retry the upload".into(),
+        project_id: Some("p1".into()),
+        branch: Some("roger/retry-upload".into()),
+        latest_summary: "Added a backoff to the upload and a test for it".into(),
+        ..Default::default()
+    }];
+    let mut harness = harness(state);
+    run(
+        &mut harness,
+        r#"[
+            {"op":"press_key","key":"cmd+k"},
+            {"op":"assert_focus","test_id":"search-input"},
+            {"op":"assert_node","test_id":"search-hit-0","label_contains":"Retry the upload"}
+        ]"#,
+    );
+    shoot(&mut harness, "search-recent");
+    run(
+        &mut harness,
+        r#"[
+            {"op":"type_text","text":"upload"},
+            {"op":"assert_node","test_id":"search-tab-threads","label_contains":"Threads"},
+            {"op":"assert_node","test_id":"search-hit-0","label_contains":"Retry the upload"}
+        ]"#,
+    );
+    shoot(&mut harness, "search-query");
+    run(
+        &mut harness,
+        r#"[
+            {"op":"press_key","key":"tab"},
+            {"op":"press_key","key":"tab"},
+            {"op":"assert_node","test_id":"search-empty","label_contains":"No matching commands"}
+        ]"#,
+    );
+    shoot(&mut harness, "search-empty");
+    run(
+        &mut harness,
+        r#"[
+            {"op":"press_key","key":"escape"},
+            {"op":"wait","seconds":0.5},
+            {"op":"assert_absent","test_id":"search-card"},
+            {"op":"press_key","key":"cmd+k"},
+            {"op":"press_key","key":"down"},
+            {"op":"press_key","key":"down"},
+            {"op":"press_key","key":"up"},
+            {"op":"press_key","key":"up"},
+            {"op":"press_key","key":"enter"}
+        ]"#,
+    );
+    assert_eq!(harness.state().inspector_task_id.as_deref(), Some("a"));
+}
+
+#[test]
+fn the_attach_key_asks_for_the_focused_composers_draft() {
+    let frame = harness(AppState::demo()).render_frame().unwrap();
+    let context = KeyContext::new(&frame, Some("launcher-input"));
+    let pick = ComposerAction::PickFiles {
+        draft: "launcher".into(),
+    };
+    assert_eq!(context.attach, Some(pick.into()));
+    assert_eq!(KeyContext::new(&frame, Some("search-input")).attach, None);
 }

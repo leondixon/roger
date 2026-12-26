@@ -51,7 +51,8 @@ impl AppState {
         let changed = self.expire_toasts(elapsed)
             | self.expire_copied(elapsed)
             | self.announce_restart_resume()
-            | self.reconnect_notice_appears(elapsed);
+            | self.reconnect_notice_appears(elapsed)
+            | self.refresh_search();
         if self.connection.is_connected() {
             self.poll();
         }
