@@ -983,6 +983,7 @@ pub struct UpdateOrchTaskParams {
     pub autonomy_mode: Option<AutonomyMode>,
     pub loop_config: Option<Option<OrchLoopConfig>>,
     pub loop_state: Option<Option<OrchLoopState>>,
+    pub preserve_updated_at: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -1738,7 +1739,9 @@ pub fn update_task(
     ) {
         task.compute_paused_at = None;
     }
-    task.updated_at = now_rfc3339();
+    if !patch.preserve_updated_at {
+        task.updated_at = now_rfc3339();
+    }
     let suggested_actions_json =
         serde_json::to_string(&task.suggested_actions).map_err(|e| e.to_string())?;
     let run_targets_json =

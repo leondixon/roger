@@ -2045,6 +2045,7 @@ async fn finalize_merged_task(
     task: &OrchTask,
     merge_res: MergeWorktreeResult,
     emit_merge_completed: bool,
+    preserve_updated_at: bool,
 ) -> OrchTask {
     state.orchestrator.clear_queued_merge_state(&task.id).await;
     stop_thread_processes(state, &task.id).await;
@@ -2080,6 +2081,7 @@ async fn finalize_merged_task(
             merged_at: Some(Some(now)),
             acknowledged_at: Some(acknowledged_at.clone()),
             merge_push_error: Some(push_error.clone()),
+            preserve_updated_at,
             ..Default::default()
         },
     )
@@ -2164,6 +2166,7 @@ pub async fn reconcile_interrupted_merges(state: AppState) -> usize {
                     UpdateOrchTaskParams {
                         merge_in_progress: Some(false),
                         current_activity: Some(None),
+                        preserve_updated_at: task.status == OrchTaskStatus::Completed,
                         ..Default::default()
                     },
                 );
@@ -2227,6 +2230,8 @@ pub async fn reconcile_interrupted_merges(state: AppState) -> usize {
                     &fresh.id,
                     UpdateOrchTaskParams {
                         merge_in_progress: Some(false),
+                        preserve_updated_at: fresh.merged_at.is_some()
+                            || fresh.status == OrchTaskStatus::Completed,
                         ..Default::default()
                     },
                 );
@@ -2325,7 +2330,9 @@ pub async fn reconcile_interrupted_merges(state: AppState) -> usize {
             };
             state.orchestrator.release_active_merge(&fresh.id).await;
             drop(merge_guard);
-            finalize_merged_task(&state, &fresh, res, false).await;
+            let preserve_updated_at =
+                !fresh.merge_in_progress && fresh.status == OrchTaskStatus::Completed;
+            finalize_merged_task(&state, &fresh, res, false, preserve_updated_at).await;
             reconciled += 1;
         } else if fresh.merge_in_progress {
             // If `merge_in_progress` was set and the worktree directory was already removed
@@ -2362,7 +2369,7 @@ pub async fn reconcile_interrupted_merges(state: AppState) -> usize {
                 };
                 state.orchestrator.release_active_merge(&fresh.id).await;
                 drop(merge_guard);
-                finalize_merged_task(&state, &fresh, res, false).await;
+                finalize_merged_task(&state, &fresh, res, false, false).await;
                 reconciled += 1;
             } else {
                 // Backend stopped before git merge landed — reset flag so the user can safely retry.
@@ -2372,6 +2379,7 @@ pub async fn reconcile_interrupted_merges(state: AppState) -> usize {
                     UpdateOrchTaskParams {
                         merge_in_progress: Some(false),
                         current_activity: Some(None),
+                        preserve_updated_at: fresh.status == OrchTaskStatus::Completed,
                         ..Default::default()
                     },
                 )
@@ -2802,7 +2810,7 @@ async fn run_queued_merge_inner(state: &AppState, task_id: &str) -> Option<Confl
         Ok(res) => {
             state.orchestrator.release_active_merge(&task.id).await;
             drop(merge_guard);
-            finalize_merged_task(state, &task, res, true).await;
+            finalize_merged_task(state, &task, res, true, false).await;
         }
         Err(MergeWorktreeError::Conflict { message, blocker }) => {
             state.orchestrator.release_active_merge(&task.id).await;
@@ -3773,7 +3781,8 @@ async fn merge_now(
             Ok(res) => {
                 bg_state.orchestrator.release_active_merge(&bg_id).await;
                 drop(merge_guard);
-                let updated = finalize_merged_task(&bg_state, &task_merging, res.clone(), true).await;
+                let updated =
+                    finalize_merged_task(&bg_state, &task_merging, res.clone(), true, false).await;
                 let _ = done_tx.send(Ok((updated, res)));
             }
             Err(err) => {
