@@ -259,7 +259,6 @@ impl AppState {
             self.ensure_default_option(decision);
         }
 
-        self.refresh_linear_summary();
         self.clamp_deck_selection();
         let selected_valid = self
             .selected_task_id

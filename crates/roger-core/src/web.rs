@@ -24,6 +24,23 @@ pub enum WebContent {
         title: String,
         auth: WebAuth,
     },
+    Diagram {
+        source: String,
+        title: String,
+        dark: bool,
+        colors: DiagramColors,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct DiagramColors {
+    pub background: String,
+    pub surface: String,
+    pub border: String,
+    pub text: String,
+    pub muted: String,
+    pub accent: String,
+    pub danger: String,
 }
 
 /// Native web content placed over a rectangle of the frame.

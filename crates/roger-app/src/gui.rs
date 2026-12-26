@@ -552,7 +552,6 @@ impl RogerAppHandler {
             || self.state.setup_open
             || self.state.inspector_task_id.is_some()
             || self.state.linear_pane_open
-            || self.state.linear_filter_menu_open
             || self.state.perf_popover_open
             || self.state.slack_panel_open
             || self.state.repo_popover_open
@@ -646,7 +645,7 @@ impl RogerAppHandler {
             self.input.ui.advance(self.input.now());
             let (views, state, fonts, viewport) =
                 (&self.views, &self.state, &self.fonts, self.last_viewport);
-            let settled = self.input.ui.settle(&tokens, |ui| {
+            let settled = self.input.ui.settle_with_text(&tokens, fonts, |ui| {
                 views.render_hot(state, &tokens, viewport, state.view_mode, time_sec, ui, fonts)
             });
             match settled {
@@ -665,7 +664,11 @@ impl RogerAppHandler {
                     .command(UiCommand::Focus { id }, &self.last_frame);
                 self.layout_dirty = true;
             }
-            for action in self.input.ui.take_actions() {
+            let focused = self.input.ui.focus.focused_test_id.as_deref();
+            let terminals = self
+                .state
+                .terminal_sync(&self.last_frame, focused, &self.fonts);
+            for action in self.input.ui.take_actions().into_iter().chain(terminals) {
                 self.dispatch_action(action);
             }
             if !self.layout_dirty {
@@ -722,8 +725,20 @@ impl RogerAppHandler {
             // arrive before the next repaint.
             self.layout_now(self.view_time());
         }
+        let route = self.input.terminal_route(&self.state, &event, &self.last_frame);
+        if let Some(route) = route.as_ref().filter(|route| !route.toolkit) {
+            for action in route.actions.clone() {
+                self.dispatch_action(action);
+            }
+            self.mark_dirty();
+            return route.handled;
+        }
         let was_hovered = self.input.ui.focus.hovered_test_id.clone();
-        let response = self.input.handle(&event, &self.last_frame, &self.fonts);
+        let mut response = self.input.handle(&event, &self.last_frame, &self.fonts);
+        if let Some(route) = route {
+            response.actions.extend(route.actions);
+            response.handled |= route.handled;
+        }
         self.report_clipboard_problem();
         for action in response.actions {
             self.dispatch_action(action);
@@ -745,7 +760,16 @@ impl RogerAppHandler {
         let hovered = self.input.ui.focus.hovered_test_id.as_deref();
         let hover_shows =
             response.hover_changed && !(plain(was_hovered.as_deref()) && plain(hovered));
-        if response.handled || hover_shows {
+        if response.repaint && !self.layout_dirty && !hover_shows {
+            let tokens = self.tokens.resolve(self.state.theme, self.state.accent);
+            self.input
+                .ui
+                .repaint_selection(&mut self.last_frame, &tokens, &self.fonts);
+            self.redraw_needed = true;
+            if let Some(ws) = &self.window_state {
+                ws.window.request_redraw();
+            }
+        } else if response.handled || hover_shows {
             self.mark_dirty();
         }
         self.sync_page_focus();

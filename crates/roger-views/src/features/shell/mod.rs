@@ -1,10 +1,12 @@
 mod connection;
 mod lightbox;
+mod project_modal;
 mod search;
 mod toasts;
 
 pub use connection::{banners_height, connection_banners, first_load};
 pub use lightbox::lightbox;
+pub use project_modal::project_modal;
 pub use search::search_palette;
 pub use toasts::toast_stack;
 

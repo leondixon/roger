@@ -65,30 +65,47 @@ pub struct SelectionMap {
     blocks: Vec<MapBlock>,
 }
 
+pub struct BlockText<'a> {
+    pub key: &'a str,
+    pub text: &'a str,
+    pub brk: BlockBreak,
+    pub origin: Point,
+}
+
 /// Highlight quads waiting to be placed under the text they belong to.
 pub struct Highlight {
     quads: Vec<(usize, PaintCommand)>,
 }
 
 impl Highlight {
-    /// `paint` must be the list the map was built from.
-    pub fn insert_into(self, paint: &mut PaintList) {
+    pub fn insert_into(self, paint: &mut PaintList) -> Vec<usize> {
+        let mut inserted = Vec::with_capacity(self.quads.len());
         if self.quads.is_empty() {
-            return;
+            return inserted;
         }
         let mut quads = self.quads.into_iter().peekable();
         let commands = std::mem::take(&mut paint.commands);
         for (i, command) in commands.into_iter().enumerate() {
             while let Some((_, quad)) = quads.next_if(|(at, _)| *at == i) {
+                inserted.push(paint.commands.len());
                 paint.commands.push(quad);
             }
             paint.commands.push(command);
         }
+        inserted
     }
 }
 
 impl SelectionMap {
     pub fn new(paint: &PaintList, measurer: &dyn TextMeasurer, scope: &str) -> Self {
+        Self::collect(paint, measurer, |_, key| key.starts_with(scope))
+    }
+
+    pub fn collect(
+        paint: &PaintList,
+        measurer: &dyn TextMeasurer,
+        wanted: impl Fn(usize, &str) -> bool,
+    ) -> Self {
         let mut blocks = Vec::new();
         let mut transforms = vec![Transform::IDENTITY];
         let mut clips: Vec<Rect> = Vec::new();
@@ -110,7 +127,7 @@ impl SelectionMap {
                     bounds,
                     text,
                     select: Some(select),
-                } if select.key.starts_with(scope) => {
+                } if wanted(command, &select.key) => {
                     let screen = transform.apply_rect(*bounds);
                     blocks.push(MapBlock {
                         command,
@@ -184,6 +201,61 @@ impl SelectionMap {
     pub fn block_at(&self, point: &TextPoint) -> Option<TextSelection> {
         let block = &self.blocks[self.index_of(point)?];
         Some(block.select_range(0..block.plain.len()))
+    }
+
+    pub fn line_at(&self, point: &TextPoint) -> Option<TextSelection> {
+        let block = &self.blocks[self.index_of(point)?];
+        let line = block
+            .layout
+            .lines
+            .iter()
+            .take_while(|line| line.range.start <= point.offset)
+            .last()?;
+        let end = line.range.end.min(block.plain.len());
+        let text = block.plain[line.range.start..end].trim_end_matches(['\n', '\r']);
+        Some(block.select_range(line.range.start..line.range.start + text.len()))
+    }
+
+    pub fn blocks(&self) -> impl Iterator<Item = BlockText<'_>> {
+        self.blocks.iter().map(|block| BlockText {
+            key: &block.select.key,
+            text: &block.plain,
+            brk: block.select.brk,
+            origin: Point::new(
+                block.transform.apply_rect(block.bounds).x,
+                block.transform.apply_rect(block.bounds).y,
+            ),
+        })
+    }
+
+    pub fn highlight_each(
+        &self,
+        color: Color,
+        span: impl Fn(&str) -> Option<Range<usize>>,
+    ) -> (Highlight, Vec<Rect>) {
+        let mut quads = Vec::new();
+        let mut visible = Vec::new();
+        for block in &self.blocks {
+            let Some(range) = span(&block.select.key) else {
+                continue;
+            };
+            let range = block.boundary(range.start)..block.boundary(range.end);
+            for bounds in block.local_rects(&range) {
+                let on_screen = block.transform.apply_rect(bounds).intersect(block.visible);
+                if on_screen.width > 0.0 && on_screen.height > 0.0 {
+                    visible.push(on_screen);
+                }
+                let quad = PaintCommand::Rect {
+                    bounds,
+                    radii: CornerRadii::zero(),
+                    fill: color,
+                    border: None,
+                    shadow: None,
+                };
+                quads.push((block.command, quad));
+            }
+        }
+        (Highlight { quads }, visible)
     }
 
     pub fn all(&self) -> Option<TextSelection> {
