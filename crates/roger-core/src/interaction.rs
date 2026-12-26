@@ -68,6 +68,7 @@ pub enum UiCommand {
         text: String,
         range: Option<(usize, usize)>,
     },
+    ClearSelection,
     /// Hides the completion list for the word being typed in this editor.
     DismissTrigger {
         id: String,
@@ -321,6 +322,23 @@ pub struct FrameInteraction {
     pub gestures: Vec<GestureRegion>,
     pub motions: Vec<MotionTarget>,
     pub key_captures: Vec<String>,
+    #[serde(default)]
+    pub texts: Vec<TextNode>,
+    #[serde(default)]
+    pub text_regions: Vec<TextRegion>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TextNode {
+    pub span: NodeSpan,
+    pub key: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TextRegion {
+    pub id: String,
+    pub span: NodeSpan,
+    pub commands: (usize, usize),
 }
 
 impl FrameInteraction {
