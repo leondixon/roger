@@ -10,7 +10,6 @@ use roger_protocol::{Attachment, ToolCallRecord};
 use roger_state::features::chats::LiveReply;
 use roger_state::logic::plan::decision_chat::streaming_body;
 use roger_state::logic::integrations::linear_mentions::{tokenize_composer_text, RichSegmentKind};
-use roger_state::logic::threads::status_ref_text::strip_status_refs;
 
 const SIDE: f32 = 18.0;
 const GAP: f32 = 14.0;
@@ -191,7 +190,7 @@ fn message(
         column = column.child(lookups(ctx, entry.tool_calls.len()));
     }
     if !entry.content.is_empty() {
-        column = column.child(markdown(ctx, &key, &strip_status_refs(entry.content), false));
+        column = column.child(markdown(ctx, &key, entry.content, false));
     }
     if !entry.attachments.is_empty() {
         column = column.child(attachments(ctx, entry.attachments));
@@ -215,7 +214,7 @@ fn streaming(ctx: &RenderCtx<'_>, props: &Transcript<'_>, reply: &LiveReply) -> 
     if props.kind == Kind::Decision && !reply.tool_calls.is_empty() {
         column = column.child(lookups(ctx, reply.tool_calls.len()));
     }
-    column.child(markdown(ctx, &key, &strip_status_refs(shown_text(props.kind, reply)), true))
+    column.child(markdown(ctx, &key, shown_text(props.kind, reply), true))
 }
 
 fn markdown(ctx: &RenderCtx<'_>, key: &str, text: &str, streaming: bool) -> Element {
@@ -230,7 +229,9 @@ fn markdown(ctx: &RenderCtx<'_>, key: &str, text: &str, streaming: bool) -> Elem
             .into(),
         )
     };
+    let marks = crate::features::status_chips::status_marks(ctx);
     let markdown = MarkdownView {
+        statuses: Some(&marks),
         events: Some(&events),
         state: Some(&view),
         size: ctx.tokens.size_sm,

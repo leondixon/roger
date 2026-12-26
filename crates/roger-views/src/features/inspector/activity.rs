@@ -568,7 +568,9 @@ fn message_row(ctx: &RenderCtx<'_>, task: &OrchTask, message: &OrchTaskMessage) 
                 .into(),
             )
         };
+        let marks = crate::features::status_chips::status_marks(ctx);
         let markdown = MarkdownView {
+            statuses: Some(&marks),
             events: Some(&events),
             state: Some(&view),
             size: tokens.size_sm,

@@ -6,6 +6,7 @@ mod run;
 pub mod terminal;
 
 use crate::features::artifacts::files;
+use crate::features::status_chips::relations_strip;
 use crate::main_view::RenderCtx;
 use roger_core::{InspectorTab, Role, UiAction};
 use roger_layout::{AbsoluteInset, Element, Justify, LayoutStyle};
@@ -36,6 +37,7 @@ pub fn build(ctx: &RenderCtx<'_>) -> Element {
         .with_background(tokens.bg_chat)
         .on_escape(UiAction::CloseInspector)
         .child(header::build(ctx, task))
+        .children(task.and_then(|task| relations_strip(ctx, task, true)))
         .child(roger_kit::divider(tokens));
 
     let Some(task) = task else {

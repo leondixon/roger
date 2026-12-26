@@ -351,11 +351,13 @@ impl Interaction {
             {
                 node.focused = true;
             }
+            let role = frame.interaction.stop(&id).map(|s| s.role);
+            if let Some(role) = role {
+                // why: focus can be asked for before the field is first drawn.
+                self.text_focused = role == Role::TextBox;
+            }
             // why: a menu highlights the focused item itself.
-            let in_menu = frame
-                .interaction
-                .stop(&id)
-                .is_some_and(|s| s.role == Role::MenuItem);
+            let in_menu = role == Some(Role::MenuItem);
             if self.shows_ring() && !in_menu {
                 focus::paint_ring(&mut frame, &id, tokens);
             }

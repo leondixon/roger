@@ -107,6 +107,9 @@ impl AppState {
                 issue.url.clone(),
             ))),
             None => {
+                if let Some(url) = self.reference_url(reference) {
+                    return Some(BackendEffect::Native(NativeAction::OpenExternal(url)));
+                }
                 self.set_warning_toast(format!("{reference} isn't among your Linear issues"));
                 None
             }

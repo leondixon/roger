@@ -33,7 +33,7 @@ pub fn elements(ctx: &RenderCtx<'_>) -> Vec<Element> {
     elements
 }
 
-fn status_icon(status: Option<TicketStatus>) -> IconKind {
+pub(crate) fn status_icon(status: Option<TicketStatus>) -> IconKind {
     match status {
         Some(TicketStatus::InProgress) => IconKind::CircleDot,
         Some(TicketStatus::InReview) => IconKind::TicketInReview,

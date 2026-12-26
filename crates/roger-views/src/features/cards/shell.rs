@@ -208,7 +208,9 @@ pub(super) fn markdown(
             .into(),
         )
     };
+    let marks = crate::features::status_chips::status_marks(ctx);
     let mut markdown = MarkdownView::new(key);
+    markdown.statuses = Some(&marks);
     markdown.size = 13.0;
     markdown.line_height = 1.5;
     markdown.events = Some(&events);
