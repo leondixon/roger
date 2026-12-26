@@ -42,7 +42,7 @@ Inside a Roger thread (`ROGER_SESSION_TOKEN` is set) the app shows demo data unl
 scripts/dev.sh
 ```
 
-This sets `ROGER_DEV=1`. The app watches the backend's source and shows a button that rebuilds and reloads the backend when it changes. It also turns on the backend's auto-fix endpoint.
+This sets `ROGER_DEV=1`. The app watches the backend's source and shows a button that rebuilds and reloads the backend when it changes. It also reports backend crashes and panics in the app to the backend's auto-fix, which starts a thread to fix them. Nothing is reported outside dev mode.
 
 Sandboxes ("Try it live") inject `crates/roger-backend/src/coordination/sandbox/client.js`, which is committed. After changing `crates/roger-backend/sandbox-client`, rebuild it with `scripts/build-sandbox-client.sh` (needs [bun](https://bun.sh)).
 
@@ -52,7 +52,16 @@ Sandboxes ("Try it live") inject `crates/roger-backend/src/coordination/sandbox/
 scripts/bundle-macos.sh
 ```
 
-This builds `release/Roger.app` with both programs, the design tokens and the icon, and signs it ad hoc. Its settings are in `packaging/Info.plist`.
+This empties `release/` and builds into it, on an Apple silicon Mac:
+
+| File | What it is |
+| --- | --- |
+| `Roger.app` | Both programs, the design tokens and the icon, signed ad hoc |
+| `Roger-<version>-arm64.dmg` | The first install |
+| `Roger-<version>-arm64-mac.zip` | What the updater downloads |
+| `latest-mac.yml` | What the updater reads to find the zip and check it |
+
+Nothing is uploaded. To release, attach the last three to a GitHub release tagged `v<version>` in the repository named in `packaging/app-update.yml`. The other bundle settings are in `packaging/Info.plist`.
 
 ## Verification & Benchmarks
 

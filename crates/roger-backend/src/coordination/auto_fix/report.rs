@@ -27,6 +27,7 @@ pub enum Source {
     Alert,
     BackendCrash,
     WindowCrash,
+    AppPanic,
 }
 
 impl Source {
@@ -41,6 +42,7 @@ impl Source {
             Self::Alert => "alert",
             Self::BackendCrash => "backend_crash",
             Self::WindowCrash => "window_crash",
+            Self::AppPanic => "app_panic",
         }
     }
 }

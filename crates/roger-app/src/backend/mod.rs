@@ -1,6 +1,7 @@
 //! Starts, watches and stops the backend process this app runs against. A backend that was
 //! already running is used as it is and never stopped.
 
+mod crash_reports;
 mod dev_reload;
 mod env;
 #[cfg(test)]
@@ -9,10 +10,11 @@ mod tests;
 pub use env::{backend_binary_candidates, bundle_resources_dir, repo_root};
 
 use anyhow::{anyhow, bail, Context, Result};
+use crash_reports::{AppPanic, BackendLog, CrashReport, ProcessOutput};
 use dev_reload::DevProgress;
 use env::augmented_path;
 use reqwest::StatusCode;
-use roger_core::DevBackendStatus;
+use roger_core::{DevBackendState, DevBackendStatus};
 use roger_state::{AppState, WakeCallback};
 use std::io::Read;
 use std::path::PathBuf;
@@ -32,6 +34,8 @@ const POLL_DELAYS_MS: [u64; 6] = [20, 30, 40, 50, 75, 100];
 const QUIT_GRACE: Duration = Duration::from_secs(2);
 const RELOAD_GRACE: Duration = Duration::from_secs(3);
 const PREPARE_RELOAD_TIMEOUT: Duration = Duration::from_secs(12);
+/// Creating a fix thread also creates its worktree, which takes a while.
+const PANIC_REPORT_TIMEOUT: Duration = Duration::from_secs(10);
 const WATCH_INTERVAL: Duration = Duration::from_millis(500);
 
 #[derive(Debug, Clone)]
@@ -74,6 +78,16 @@ enum Message {
     ReloadRequested,
     Built(Result<()>),
     FilesChanged(Vec<String>),
+    AppPanicked {
+        panic: AppPanic,
+        reported: std::sync::mpsc::Sender<()>,
+    },
+}
+
+struct HeldReport {
+    report: CrashReport,
+    /// Dropped once the report was sent.
+    reported: Option<std::sync::mpsc::Sender<()>>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -87,6 +101,8 @@ struct Running {
     child: Child,
     /// The backend stops itself when this closes, which also covers this app crashing.
     stdin: Option<ChildStdin>,
+    /// Only captured in dev mode.
+    output: Option<ProcessOutput>,
 }
 
 struct Supervisor {
@@ -97,6 +113,9 @@ struct Supervisor {
     http: reqwest::Client,
     running: Option<Running>,
     dev: DevProgress,
+    log: BackendLog,
+    is_up: bool,
+    held_reports: Vec<HeldReport>,
     messages: mpsc::UnboundedSender<Message>,
     events: std::sync::mpsc::Sender<BackendEvent>,
     wake: Arc<OnceLock<WakeCallback>>,
@@ -139,6 +158,9 @@ impl BackendHandle {
                 .context("failed to create the backend HTTP client")?,
             running: None,
             dev: DevProgress::new(),
+            log: BackendLog::new(&token),
+            is_up: true,
+            held_reports: Vec::new(),
             messages: messages.clone(),
             events,
             wake: Arc::clone(&wake),
@@ -154,6 +176,7 @@ impl BackendHandle {
         if let Some(root) = dev_root.clone() {
             supervisor.publish(BackendEvent::DevStatus(supervisor.dev.status()));
             runtime.spawn(watch_sources(root, messages.clone()));
+            report_app_panics(messages.clone());
         }
         let task = runtime.spawn(supervisor.run(inbox, quit_rx));
         Ok(Self {
@@ -232,20 +255,39 @@ impl Supervisor {
                         restarts = 0;
                         self.finish_reload(built).await;
                     }
+                    Some(Message::AppPanicked { panic, reported }) => {
+                        let report = self.log.panic_report(panic, self.is_stale());
+                        self.report(report, Some(reported));
+                    }
                     None => return,
                 },
                 status = exited(&mut self.running) => {
-                    self.running = None;
-                    eprintln!("[backend] exited unexpectedly ({status})");
+                    let output = self.running.take().and_then(|running| running.output);
+                    self.is_up = false;
+                    match &status {
+                        Ok(status) => eprintln!("[backend] exited unexpectedly ({status})"),
+                        Err(err) => eprintln!("[backend] could not be watched: {err}"),
+                    }
+                    if let Some(output) = output {
+                        let report = output
+                            .crash_report(&self.log, &status, self.is_stale())
+                            .await;
+                        self.report(report, None);
+                    }
                     if restarts == MAX_RESTARTS {
                         eprintln!("[backend] exceeded max restarts ({MAX_RESTARTS}); not restarting");
+                        self.warn_about_held_reports();
                         continue;
                     }
                     restarts += 1;
                     eprintln!("[backend] restarting (attempt {restarts}/{MAX_RESTARTS})");
                     tokio::time::sleep(RESTART_DELAY).await;
-                    if let Err(err) = self.ensure().await {
-                        eprintln!("[backend] restart failed: {err:#}");
+                    match self.ensure().await {
+                        Ok(()) => self.backend_up(),
+                        Err(err) => {
+                            eprintln!("[backend] restart failed: {err:#}");
+                            self.warn_about_held_reports();
+                        }
                     }
                 }
             }
@@ -330,14 +372,26 @@ impl Supervisor {
             .stdin(Stdio::piped())
             .kill_on_drop(true);
         match &self.options.dev_root {
-            Some(root) => command.env("ROGER_DEV", "1").env("ROGER_DEV_ROOT", root),
+            Some(root) => command
+                .env("ROGER_DEV", "1")
+                .env("ROGER_DEV_ROOT", root)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped()),
             None => command.env_remove("ROGER_DEV").env_remove("ROGER_DEV_ROOT"),
         };
         let mut child = command
             .spawn()
             .with_context(|| format!("failed to start {}", binary.display()))?;
         let stdin = child.stdin.take();
-        Ok(Running { child, stdin })
+        let output = match self.options.dev_root {
+            Some(_) => Some(self.log.capture(&mut child)?),
+            None => None,
+        };
+        Ok(Running {
+            child,
+            stdin,
+            output,
+        })
     }
 
     async fn stop(&mut self, grace: Duration) {
@@ -395,8 +449,10 @@ impl Supervisor {
             eprintln!("[dev-reload] could not pause running threads: {err:#}");
             0
         });
+        self.is_up = false;
         self.stop(RELOAD_GRACE).await;
         self.ensure().await?;
+        self.backend_up();
         Ok(paused)
     }
 
@@ -416,6 +472,41 @@ impl Supervisor {
             .map_or(0, Vec::len))
     }
 
+    fn is_stale(&self) -> bool {
+        self.dev.status().state == DevBackendState::Stale
+    }
+
+    fn report(&mut self, report: CrashReport, reported: Option<std::sync::mpsc::Sender<()>>) {
+        self.held_reports.push(HeldReport { report, reported });
+        if self.is_up {
+            self.send_held_reports();
+        }
+    }
+
+    fn backend_up(&mut self) {
+        self.is_up = true;
+        self.send_held_reports();
+    }
+
+    fn send_held_reports(&mut self) {
+        for HeldReport { report, reported } in self.held_reports.drain(..) {
+            let sent = report.post(self.http.clone(), self.url.clone(), self.token.clone());
+            tokio::spawn(async move {
+                sent.await;
+                drop(reported);
+            });
+        }
+    }
+
+    fn warn_about_held_reports(&self) {
+        if !self.held_reports.is_empty() {
+            eprintln!(
+                "[dev-errors] {} report(s) wait for the backend to come back",
+                self.held_reports.len()
+            );
+        }
+    }
+
     fn publish(&self, event: BackendEvent) {
         let _ = self.events.send(event);
         if let Some(wake) = self.wake.get() {
@@ -424,12 +515,27 @@ impl Supervisor {
     }
 }
 
-async fn exited(running: &mut Option<Running>) -> String {
+/// Adds to the current panic hook. After the supervisor stops, reports go nowhere.
+fn report_app_panics(messages: mpsc::UnboundedSender<Message>) {
+    let main_thread = std::thread::current().id();
+    let print_panic = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        print_panic(info);
+        let (reported, wait) = std::sync::mpsc::channel();
+        let panic = AppPanic::capture(info);
+        let _ = messages.send(Message::AppPanicked { panic, reported });
+        // why: a panic on the main thread ends the app, and with it the backend that takes the report.
+        if std::thread::current().id() == main_thread {
+            let _ = wait.recv_timeout(PANIC_REPORT_TIMEOUT);
+        }
+    }));
+}
+
+async fn exited(running: &mut Option<Running>) -> std::io::Result<ExitStatus> {
     let Some(running) = running else {
         return std::future::pending().await;
     };
-    let status: std::io::Result<ExitStatus> = running.child.wait().await;
-    status.map_or_else(|err| err.to_string(), |status| status.to_string())
+    running.child.wait().await
 }
 
 async fn watch_sources(root: PathBuf, messages: mpsc::UnboundedSender<Message>) {
