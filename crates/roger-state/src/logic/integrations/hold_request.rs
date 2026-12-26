@@ -1,8 +1,9 @@
 use crate::logic::threads::thread_blocking::{block_candidates, is_thread_blocked, suggest_block};
 use roger_protocol::OrchTask;
+use serde::{Deserialize, Serialize};
 
 /// Turns a card note such as "wait for the orbit mocks" into an offer to hold that card.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HoldRequest {
     added: Vec<String>,
     removed: Vec<String>,

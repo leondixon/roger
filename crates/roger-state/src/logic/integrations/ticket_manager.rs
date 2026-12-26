@@ -1,4 +1,5 @@
 use roger_protocol::{LinearIssueScope, TicketWaveResponse};
+use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WaveRequest {
@@ -8,7 +9,7 @@ pub struct WaveRequest {
 }
 
 /// The ticket wave card. Each `WaveRequest` is for the caller to send, then hand to `finish_refresh`.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct TicketManager {
     pub wave: Option<TicketWaveResponse>,
     pub is_loading: bool,

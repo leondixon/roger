@@ -1,11 +1,12 @@
 use roger_protocol::{AttachedContextItem, Attachment};
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 /// The input a new request to Roger is typed in.
 pub const LAUNCHER_DRAFT_KEY: &str = "__orch_launcher__";
 
 /// A file in an input. It has no `attachment` until its upload finishes.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ComposerAttachment {
     pub key: String,
     pub name: String,
@@ -85,7 +86,7 @@ fn is_same_context(a: &AttachedContextItem, b: &AttachedContextItem) -> bool {
 }
 
 /// Context attached to each input, by draft key. Inputs with nothing attached have no entry.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct DraftContexts(BTreeMap<String, Vec<AttachedContextItem>>);
 
 impl DraftContexts {
@@ -153,7 +154,7 @@ impl DraftContexts {
 }
 
 /// Files in each input, by draft key. Inputs without files have no entry.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct DraftAttachments(BTreeMap<String, Vec<ComposerAttachment>>);
 
 impl DraftAttachments {

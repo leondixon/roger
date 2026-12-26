@@ -1,9 +1,10 @@
 use super::dates::parse_iso_ms;
 use super::text::ends_with_ignore_case;
 use roger_protocol::OrchArtifact;
+use serde::{Deserialize, Serialize};
 
 /// A workspace file opened read-only in the inspector.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileTarget {
     /// Thread whose folder the path is read from; `None` reads from Roger's own chat.
     pub task_id: Option<String>,
