@@ -308,6 +308,11 @@ fn actions(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
         row = row.children(crate::features::diff::header_actions(ctx, task));
     }
 
+    row = row.children(crate::features::artifacts::rail_toggle(ctx, task));
+    if state.inspector_tab == InspectorTab::Artifacts {
+        row = row.children(crate::features::artifacts::header_actions(ctx, task));
+    }
+
     if state.can_action_in_repo(task) {
         row = row.child(small_button(
             ctx,

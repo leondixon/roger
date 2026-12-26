@@ -1,8 +1,8 @@
-use crate::{AppState, BackendEffect};
+use crate::{UiAction, AppState, BackendEffect};
 use base64::Engine;
 use roger_core::{ArtifactsAction, InspectorAction, InspectorTab};
 use roger_protocol::{
-    ArtifactCommand, ClientWsMessage, MergeStrategy, MergeTaskBody, OrchActivitySummary,
+    ClientWsMessage, MergeStrategy, MergeTaskBody, OrchActivitySummary,
     OrchQueuedMessage, OrchTask, ReviewCommand, RunCommand, TaskCommand, TaskFileResponse,
     TaskRunTargetsResponse, TaskTestRun, ToolCallRecord, UpdateQueuedMessageBody,
 };
@@ -163,11 +163,7 @@ impl AppState {
                 task_id,
                 message_id,
             }),
-            InspectorAction::ShowArtifact(artifact_id) => {
-                self.inspector_tab = InspectorTab::Artifacts;
-                self.features.inspector.open_file = None;
-                self.apply_artifacts(ArtifactsAction::Open(artifact_id))
-            }
+            InspectorAction::ShowArtifact(artifact_id) => self.show_artifact(artifact_id),
             InspectorAction::SendQueuedNow(task_id) => {
                 self.request(TaskCommand::DrainQueued { task_id })
             }
@@ -216,6 +212,32 @@ impl AppState {
             .then_some(BackendEffect::Socket(message))
     }
 
+    fn show_artifact(&mut self, artifact_id: String) -> Option<BackendEffect> {
+        let found = self.artifacts.iter().find(|a| a.id == artifact_id);
+        let (task_id, kind) = found.map(|a| (a.task_id.clone(), a.kind.clone()))?;
+        let tab = match kind.as_str() {
+            "diff" => InspectorTab::Diff,
+            "review_guide" => InspectorTab::ReviewGuide,
+            _ => InspectorTab::Artifacts,
+        };
+        self.features.inspector.open_file = None;
+        if tab == InspectorTab::Artifacts {
+            self.features.artifacts.open = Some(artifact_id.clone());
+        }
+        let shown = self.inspector_task_id.as_deref() == Some(&task_id);
+        let navigate = if shown {
+            UiAction::SelectInspectorTab(tab)
+        } else {
+            UiAction::OpenInspector { task_id, tab }
+        };
+        let effect = self.apply_action_inner(navigate);
+        self.pending_effects.extend(effect);
+        if tab != InspectorTab::Artifacts {
+            return None;
+        }
+        self.apply_artifacts(ArtifactsAction::Open(artifact_id))
+    }
+
     /// Reads a thread again. Its summary, diff and guide are read only when they are on screen.
     pub(crate) fn reload_task(&mut self, task_id: &str) {
         let task_id = task_id.to_string();
@@ -252,12 +274,11 @@ impl AppState {
                     .for_each(|effect| self.pending_effects.push(effect));
             }
             InspectorTab::Artifacts => {
-                let first = self
-                    .artifacts_for_task(&task_id)
-                    .first()
-                    .map(|a| a.id.clone());
-                if let Some(artifact_id) = first.filter(|id| self.artifact_text(id).is_none()) {
-                    self.enqueue(ArtifactCommand::Content { artifact_id });
+                let shown = self.effective_artifact(&task_id).map(|a| a.id.clone());
+                if let Some(id) = shown.filter(|id| self.features.artifacts.open.as_ref() != Some(id))
+                {
+                    let effect = self.apply_artifacts(ArtifactsAction::Open(id));
+                    self.pending_effects.extend(effect);
                 }
             }
             _ => {}

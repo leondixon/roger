@@ -6,4 +6,5 @@ pub enum ArtifactsAction {
     Edit { artifact_id: String, text: String },
     Save(String),
     Discard(String),
+    SetRail(bool),
 }
