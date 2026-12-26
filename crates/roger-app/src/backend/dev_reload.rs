@@ -1,5 +1,7 @@
 use super::env::augmented_path;
+use crate::hot_loader::VIEWS_DYLIB_NAME;
 use anyhow::{bail, Context, Result};
+use roger_core::DevBuildTarget::{self, App, Backend, Views};
 use roger_core::{DevBackendState, DevBackendStatus};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -8,21 +10,24 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 
-const BACKEND_CRATE: &str = "crates/roger-backend";
+const WORKSPACE_FILES: [&str; 2] = ["Cargo.toml", "Cargo.lock"];
+// why: the app exchanges types of every other crate with the views, so a dylib built from changed
+// ones may not fit the running app.
+const VIEWS_CRATE: &str = "roger-views";
 const MAX_LISTED_FILES: usize = 8;
 const MAX_ERROR_CHARS: usize = 240;
 
 pub type SourceTimes = BTreeMap<PathBuf, SystemTime>;
+pub type Change = (DevBuildTarget, String);
 
 pub fn source_times(root: &Path) -> SourceTimes {
-    let backend = root.join(BACKEND_CRATE);
     let mut times = SourceTimes::new();
-    let mut pending = vec![
-        root.join("Cargo.toml"),
-        root.join("Cargo.lock"),
-        backend.join("Cargo.toml"),
-        backend.join("src"),
-    ];
+    let mut pending: Vec<PathBuf> = WORKSPACE_FILES.iter().map(|name| root.join(name)).collect();
+    if let Ok(crates) = std::fs::read_dir(root.join("crates")) {
+        for dir in crates.flatten().map(|entry| entry.path()) {
+            pending.extend([dir.join("Cargo.toml"), dir.join("src")]);
+        }
+    }
     while let Some(path) = pending.pop() {
         // why: an editor can replace a file between listing and reading it; the next pass sees it.
         let Ok(meta) = std::fs::metadata(&path) else {
@@ -42,105 +47,360 @@ pub fn source_times(root: &Path) -> SourceTimes {
 }
 
 fn is_source_file(path: &Path) -> bool {
-    path.extension().is_some_and(|ext| ext == "rs")
-        || path.ends_with("Cargo.toml")
-        || path.ends_with("Cargo.lock")
+    path.extension().is_some_and(|ext| ext == "rs" || ext == "wgsl")
+        || WORKSPACE_FILES.iter().any(|name| path.ends_with(name))
 }
 
-pub fn changed_names(before: &SourceTimes, after: &SourceTimes) -> Vec<String> {
+fn targets_of(root: &Path, path: &Path) -> &'static [DevBuildTarget] {
+    let Ok(in_crates) = path.strip_prefix(root.join("crates")) else {
+        return &[Backend, App];
+    };
+    match in_crates.iter().next().and_then(|name| name.to_str()) {
+        Some("roger-backend") => &[Backend],
+        Some(VIEWS_CRATE) => &[Views],
+        _ => &[App],
+    }
+}
+
+fn changes_of<'a>(root: &Path, paths: impl Iterator<Item = &'a PathBuf>) -> Vec<Change> {
+    let mut changes = Vec::new();
+    for path in paths {
+        let Some(name) = path.file_name() else {
+            continue;
+        };
+        let name = name.to_string_lossy();
+        changes.extend(targets_of(root, path).iter().map(|target| (*target, name.to_string())));
+    }
+    changes
+}
+
+pub fn changes_between(root: &Path, before: &SourceTimes, after: &SourceTimes) -> Vec<Change> {
     let edited = after
         .iter()
         .filter(|(path, time)| before.get(*path) != Some(*time))
         .map(|(path, _)| path);
     let removed = before.keys().filter(|path| !after.contains_key(*path));
-    edited
-        .chain(removed)
-        .filter_map(|path| Some(path.file_name()?.to_string_lossy().into_owned()))
-        .collect()
+    changes_of(root, edited.chain(removed))
 }
 
-#[derive(Debug)]
-pub struct DevProgress {
-    status: DevBackendStatus,
+#[derive(Debug, Default)]
+struct Part {
     changed: Vec<String>,
-    changed_during_build: bool,
+    in_build: Vec<String>,
+    wants_build: bool,
+    error: Option<String>,
+}
+
+impl Part {
+    fn add(&mut self, name: String) {
+        self.error = None;
+        if !self.changed.contains(&name) {
+            self.changed.push(name);
+        }
+    }
+
+    fn start(&mut self) {
+        self.wants_build = false;
+        self.error = None;
+        self.in_build = std::mem::take(&mut self.changed);
+    }
+
+    fn failed(&mut self, error: String) {
+        let newer = std::mem::replace(&mut self.changed, std::mem::take(&mut self.in_build));
+        // why: an edit made during the build is already waiting for the next one.
+        let is_outdated = !newer.is_empty();
+        for name in newer {
+            self.add(name);
+        }
+        if !is_outdated {
+            self.error = Some(error);
+        }
+    }
+
+    fn files(&self) -> Vec<String> {
+        let mut files = self.in_build.clone();
+        files.extend(self.changed.iter().filter(|name| !self.in_build.contains(name)).cloned());
+        files
+    }
+}
+
+/// Decides what to build next, and what the button in the app says about it.
+#[derive(Debug, Default)]
+pub struct DevProgress {
+    backend: Part,
+    views: Part,
+    app: Part,
+    busy: Option<(DevBuildTarget, DevBackendState)>,
+    /// The running app is older than the sources its views share types with.
+    is_app_outdated: bool,
+    restart_files: Option<Vec<String>>,
+    last_reloaded_at: Option<u64>,
 }
 
 impl DevProgress {
-    pub fn new() -> Self {
-        Self {
-            status: DevBackendStatus {
-                enabled: true,
-                ..Default::default()
-            },
-            changed: Vec::new(),
-            changed_during_build: false,
+    fn part(&mut self, target: DevBuildTarget) -> &mut Part {
+        match target {
+            Backend => &mut self.backend,
+            Views => &mut self.views,
+            App => &mut self.app,
         }
     }
 
     pub fn status(&self) -> DevBackendStatus {
-        self.status.clone()
+        let error = |part: &Part| part.error.is_some();
+        let (target, state) = match self.busy {
+            Some(busy) => busy,
+            None if error(&self.app) => (App, DevBackendState::Error),
+            None if error(&self.views) => (Views, DevBackendState::Error),
+            None if self.restart_files.is_some() => (App, DevBackendState::Stale),
+            None if error(&self.backend) => (Backend, DevBackendState::Error),
+            None if self.is_backend_stale() => (Backend, DevBackendState::Stale),
+            None => (Backend, DevBackendState::Clean),
+        };
+        let part = match target {
+            Backend => &self.backend,
+            Views => &self.views,
+            App => &self.app,
+        };
+        let files = match &self.restart_files {
+            Some(files) if (target, state) == (App, DevBackendState::Stale) => files.clone(),
+            _ => part.files(),
+        };
+        DevBackendStatus {
+            enabled: true,
+            target,
+            state,
+            changed_files: files.into_iter().take(MAX_LISTED_FILES).collect(),
+            error: part.error.clone(),
+            last_reloaded_at: self.last_reloaded_at,
+        }
     }
 
-    pub fn is_building(&self) -> bool {
-        self.status.state == DevBackendState::Building
+    pub fn is_backend_stale(&self) -> bool {
+        !self.backend.changed.is_empty()
     }
 
-    pub fn files_changed(&mut self, names: Vec<String>) {
-        for name in names {
-            if !self.changed.contains(&name) {
-                self.changed.push(name);
+    pub fn stale_backend_files(&self) -> Vec<String> {
+        self.backend.files()
+    }
+
+    pub fn files_changed(&mut self, changes: Vec<Change>) {
+        for (target, name) in changes {
+            self.is_app_outdated |= target == App;
+            let part = self.part(target);
+            part.add(name);
+            // why: swapping the backend interrupts running threads, so that build waits for a click.
+            part.wants_build |= target != Backend;
+        }
+    }
+
+    pub fn request_build(&mut self, target: DevBuildTarget) {
+        self.part(target).wants_build = true;
+    }
+
+    pub fn can_restart_app(&self) -> bool {
+        let status = self.status();
+        (status.target, status.state) == (App, DevBackendState::Stale)
+    }
+
+    /// Marks the build as running. Nothing is due while another one is, or during a restart.
+    pub fn next_build(&mut self) -> Option<DevBuildTarget> {
+        if self.busy.is_some() {
+            return None;
+        }
+        let target = if self.backend.wants_build {
+            Backend
+        } else if self.app.wants_build || (self.is_app_outdated && self.views.wants_build) {
+            // why: the app links the views too, and a dylib that no longer fits must not be loaded.
+            for name in std::mem::take(&mut self.views).files() {
+                self.app.add(name);
             }
-        }
-        if self.is_building() {
-            self.changed_during_build = true;
+            App
+        } else if self.views.wants_build {
+            Views
         } else {
-            self.mark_stale();
-        }
+            return None;
+        };
+        self.part(target).start();
+        self.busy = Some((target, DevBackendState::Building));
+        Some(target)
     }
 
-    pub fn building(&mut self) {
-        self.changed_during_build = false;
-        self.status.state = DevBackendState::Building;
-        self.status.error = None;
+    pub fn reloading_backend(&mut self) {
+        self.busy = Some((Backend, DevBackendState::Reloading));
     }
 
-    pub fn reloading(&mut self) {
-        self.status.state = DevBackendState::Reloading;
+    pub fn restarting_app(&mut self) {
+        self.busy = Some((App, DevBackendState::Reloading));
     }
 
-    pub fn failed(&mut self, error: String) {
-        self.status.state = DevBackendState::Error;
-        self.status.error = Some(error);
+    pub fn failed(&mut self, target: DevBuildTarget, error: String) {
+        self.busy = None;
+        self.part(target).failed(error);
     }
 
-    pub fn reloaded(&mut self) {
-        self.status.last_reloaded_at = SystemTime::now()
+    pub fn backend_reloaded(&mut self) {
+        self.finish(Backend);
+        self.last_reloaded_at = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .ok()
             .map(|d| d.as_secs());
-        if self.changed_during_build {
-            self.mark_stale();
-        } else {
-            self.changed.clear();
-            self.status.changed_files.clear();
-            self.status.state = DevBackendState::Clean;
-            self.status.error = None;
+    }
+
+    pub fn views_built(&mut self) {
+        self.finish(Views);
+    }
+
+    pub fn app_built(&mut self) {
+        let files = self.finish(App);
+        let restart = self.restart_files.get_or_insert_default();
+        for name in files {
+            if !restart.contains(&name) {
+                restart.push(name);
+            }
         }
     }
 
-    fn mark_stale(&mut self) {
-        self.status.state = DevBackendState::Stale;
-        self.status.error = None;
-        self.status.changed_files = self.changed.iter().take(MAX_LISTED_FILES).cloned().collect();
+    /// The build found that the running app is already made from these sources.
+    pub fn app_is_current(&mut self) {
+        self.finish(App);
+        self.is_app_outdated = self.app.wants_build;
+    }
+
+    fn finish(&mut self, target: DevBuildTarget) -> Vec<String> {
+        self.busy = None;
+        std::mem::take(&mut self.part(target).in_build)
     }
 }
 
-pub async fn build_backend(root: &Path, home: &Path) -> Result<()> {
-    let mut child = Command::new("cargo")
-        .args(["build", "-p", "roger-backend"])
+pub enum Built {
+    Backend,
+    Views,
+    /// The app's own sources changed too, so the dylib was not given to the running app.
+    ViewsNeedNewApp(Vec<Change>),
+    App,
+    AppIsCurrent(SourceTimes),
+}
+
+/// The checkout, and the build of it that is running.
+#[derive(Clone)]
+pub struct DevBuild {
+    root: PathBuf,
+    home: PathBuf,
+    exe: PathBuf,
+    exe_built_at: SystemTime,
+    /// The sources that the running app was built from.
+    pub sources: SourceTimes,
+    /// Where the running app looks for new views.
+    pub views_dylib: PathBuf,
+}
+
+impl DevBuild {
+    pub fn of_running_app(root: PathBuf, home: PathBuf) -> Result<Self> {
+        let exe = std::env::current_exe().context("failed to locate the running app")?;
+        // why: cargo writes its own output file even when the result does not fit the running app.
+        let views_dylib = std::env::temp_dir().join(format!(
+            "roger_views_dev_{}_{VIEWS_DYLIB_NAME}",
+            std::process::id()
+        ));
+        if views_dylib.exists() {
+            std::fs::remove_file(&views_dylib)
+                .with_context(|| format!("failed to remove {}", views_dylib.display()))?;
+        }
+        Ok(Self {
+            exe_built_at: modified(&exe)?,
+            sources: source_times(&root),
+            root,
+            home,
+            exe,
+            views_dylib,
+        })
+    }
+
+    /// Edits made after the build and before the app was watching.
+    pub fn changes_since_build(&self) -> Vec<Change> {
+        let newer = self.sources.iter().filter(|(path, time)| {
+            // why: cargo compares manifests by content, so a newer one alone means nothing.
+            path.extension().is_some_and(|ext| ext == "rs") && **time > self.exe_built_at
+        });
+        let mut changes = changes_of(&self.root, newer.map(|(path, _)| path));
+        changes.retain(|(target, _)| *target != Backend);
+        changes
+    }
+
+    pub async fn build(&self, target: DevBuildTarget) -> Result<Built> {
+        match target {
+            Backend => {
+                cargo_build(&self.root, &self.home, "roger-backend", &[]).await?;
+                Ok(Built::Backend)
+            }
+            Views => self.build_views().await,
+            App => {
+                let sources = source_times(&self.root);
+                self.build_beside_app("roger-app").await?;
+                Ok(if modified(&self.exe)? == self.exe_built_at {
+                    Built::AppIsCurrent(sources)
+                } else {
+                    Built::App
+                })
+            }
+        }
+    }
+
+    async fn build_views(&self) -> Result<Built> {
+        self.build_beside_app("roger-views").await?;
+        let mut changes = changes_between(&self.root, &self.sources, &source_times(&self.root));
+        changes.retain(|(target, _)| *target == App);
+        if !changes.is_empty() {
+            return Ok(Built::ViewsNeedNewApp(changes));
+        }
+        let built = self.exe.with_file_name(VIEWS_DYLIB_NAME);
+        let partial = self.views_dylib.with_extension("partial");
+        std::fs::copy(&built, &partial)
+            .and_then(|_| std::fs::rename(&partial, &self.views_dylib))
+            .with_context(|| format!("failed to hand over {}", built.display()))?;
+        Ok(Built::Views)
+    }
+
+    async fn build_beside_app(&self, package: &str) -> Result<()> {
+        let profile_dir = self.exe.parent().context("the app has no folder")?;
+        let target_dir = profile_dir.parent().context("the app is not in a target folder")?;
+        let target_dir = target_dir.to_str().context("the target folder is not UTF-8")?;
+        let mut args = vec!["--target-dir", target_dir];
+        if profile_dir.ends_with("release") {
+            args.push("--release");
+        }
+        cargo_build(&self.root, &self.home, package, &args).await
+    }
+}
+
+fn modified(path: &Path) -> Result<SystemTime> {
+    std::fs::metadata(path)
+        .and_then(|meta| meta.modified())
+        .with_context(|| format!("failed to read {}", path.display()))
+}
+
+async fn cargo_build(root: &Path, home: &Path, package: &str, args: &[&str]) -> Result<()> {
+    let path = augmented_path(home, std::env::var_os("PATH"));
+    // why: a bare name together with a changed PATH makes the standard library fork, and macOS can
+    // kill a child forked from a process with this many threads before it runs cargo.
+    let cargo = std::env::split_paths(&path)
+        .map(|dir| dir.join("cargo"))
+        .find(|cargo| cargo.is_file())
+        .context("cargo was not found")?;
+    let mut command = Command::new(cargo);
+    // why: `cargo run` sets these for this app, and build scripts that watch them would run again.
+    for (name, _) in std::env::vars_os() {
+        let text = name.to_string_lossy();
+        if text.starts_with("CARGO_PKG_") || text.starts_with("CARGO_MANIFEST_") {
+            command.env_remove(name);
+        }
+    }
+    let mut child = command
+        .args(["build", "-p", package])
+        .args(args)
         .current_dir(root)
-        .env("PATH", augmented_path(home, std::env::var_os("PATH")))
+        .env("PATH", path)
         .stdin(Stdio::null())
         .stderr(Stdio::piped())
         .kill_on_drop(true)
@@ -155,74 +415,168 @@ pub async fn build_backend(root: &Path, home: &Path) -> Result<()> {
     }
     let status = child.wait().await.context("failed to wait for cargo")?;
     if !status.success() {
-        bail!(cargo_error_summary(&output));
+        bail!(cargo_error_summary(&output).unwrap_or_else(|| format!("cargo stopped with {status}")));
     }
     Ok(())
 }
 
-fn cargo_error_summary(lines: &[String]) -> String {
-    let mut lines = lines.iter().map(|l| l.trim()).filter(|l| !l.is_empty());
+/// The first error and where it is.
+fn cargo_error_summary(lines: &[String]) -> Option<String> {
+    let lines: Vec<&str> = lines.iter().map(|l| l.trim()).filter(|l| !l.is_empty()).collect();
     let first_error = lines
-        .clone()
-        .find(|l| l.starts_with("error:") || l.starts_with("error["));
-    first_error
-        .or_else(|| lines.next_back())
-        .unwrap_or("cargo build failed")
-        .chars()
-        .take(MAX_ERROR_CHARS)
-        .collect()
+        .iter()
+        .position(|l| l.starts_with("error:") || l.starts_with("error["));
+    let summary = match first_error {
+        Some(at) => match lines.get(at + 1).and_then(|l| l.strip_prefix("--> ")) {
+            Some(place) => format!("{} ({place})", lines[at]),
+            None => lines[at].to_string(),
+        },
+        None => lines.last()?.to_string(),
+    };
+    Some(summary.chars().take(MAX_ERROR_CHARS).collect())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn notices_edited_added_and_removed_backend_sources_only() {
-        let root = std::env::temp_dir().join(format!("roger_app_watch_{}", std::process::id()));
-        let src = root.join(BACKEND_CRATE).join("src");
-        std::fs::create_dir_all(src.join("http")).unwrap();
-        std::fs::write(root.join("Cargo.lock"), "").unwrap();
-        std::fs::write(src.join("main.rs"), "").unwrap();
-        std::fs::write(src.join("gone.rs"), "").unwrap();
-        let before = source_times(&root);
-        assert_eq!(before.len(), 3);
-        assert!(changed_names(&before, &source_times(&root)).is_empty());
-
-        std::fs::write(src.join("http/new.rs"), "").unwrap();
-        std::fs::write(src.join("notes.md"), "").unwrap();
-        std::fs::remove_file(src.join("gone.rs")).unwrap();
-        std::fs::File::options()
-            .write(true)
-            .open(src.join("main.rs"))
-            .unwrap()
-            .set_modified(UNIX_EPOCH)
-            .unwrap();
-        let mut names = changed_names(&before, &source_times(&root));
-        std::fs::remove_dir_all(&root).unwrap();
-        names.sort();
-        assert_eq!(names, ["gone.rs", "main.rs", "new.rs"]);
+    fn write(path: &Path) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "").unwrap();
     }
 
     #[test]
-    fn edits_during_a_build_leave_the_new_backend_stale() {
-        let mut dev = DevProgress::new();
-        dev.files_changed(vec!["a.rs".into(), "a.rs".into()]);
-        assert_eq!(dev.status().state, DevBackendState::Stale);
+    fn sorts_changed_sources_by_what_they_are_built_into() {
+        let root = std::env::temp_dir().join(format!("roger_app_watch_{}", std::process::id()));
+        let crates = root.join("crates");
+        write(&root.join("Cargo.lock"));
+        write(&crates.join("roger-backend/src/main.rs"));
+        write(&crates.join("roger-backend/src/gone.rs"));
+        write(&crates.join("roger-views/src/view.rs"));
+        let before = source_times(&root);
+        assert_eq!(before.len(), 4);
+        assert!(changes_between(&root, &before, &source_times(&root)).is_empty());
+
+        write(&crates.join("roger-backend/src/http/new.rs"));
+        write(&crates.join("roger-backend/src/notes.md"));
+        write(&crates.join("roger-state/src/state.rs"));
+        write(&crates.join("roger-gpu/src/ui.wgsl"));
+        std::fs::remove_file(crates.join("roger-backend/src/gone.rs")).unwrap();
+        for edited in ["Cargo.lock", "crates/roger-views/src/view.rs"] {
+            std::fs::File::options()
+                .write(true)
+                .open(root.join(edited))
+                .unwrap()
+                .set_modified(UNIX_EPOCH)
+                .unwrap();
+        }
+        let mut changes = changes_between(&root, &before, &source_times(&root));
+        std::fs::remove_dir_all(&root).unwrap();
+        changes.sort_by(|a, b| a.1.cmp(&b.1).then((a.0 == App).cmp(&(b.0 == App))));
+        let expected = [
+            (Backend, "Cargo.lock"),
+            (App, "Cargo.lock"),
+            (Backend, "gone.rs"),
+            (Backend, "new.rs"),
+            (App, "state.rs"),
+            (App, "ui.wgsl"),
+            (Views, "view.rs"),
+        ];
+        assert_eq!(changes, expected.map(|(target, name)| (target, name.to_string())));
+    }
+
+    fn edit(dev: &mut DevProgress, target: DevBuildTarget, name: &str) {
+        dev.files_changed(vec![(target, name.to_string())]);
+    }
+
+    fn shown(dev: &DevProgress) -> (DevBuildTarget, DevBackendState) {
+        let status = dev.status();
+        (status.target, status.state)
+    }
+
+    #[test]
+    fn the_backend_is_built_on_request_and_stays_stale_after_edits_during_the_build() {
+        let mut dev = DevProgress::default();
+        edit(&mut dev, Backend, "a.rs");
+        edit(&mut dev, Backend, "a.rs");
+        assert_eq!(dev.next_build(), None);
+        assert_eq!(shown(&dev), (Backend, DevBackendState::Stale));
         assert_eq!(dev.status().changed_files, ["a.rs"]);
 
-        dev.building();
-        dev.files_changed(vec!["b.rs".into()]);
-        assert_eq!(dev.status().state, DevBackendState::Building);
-        dev.reloading();
-        dev.reloaded();
-        assert_eq!(dev.status().state, DevBackendState::Stale);
-        assert_eq!(dev.status().changed_files, ["a.rs", "b.rs"]);
+        dev.request_build(Backend);
+        assert_eq!(dev.next_build(), Some(Backend));
+        edit(&mut dev, Backend, "b.rs");
+        assert_eq!(shown(&dev), (Backend, DevBackendState::Building));
+        dev.reloading_backend();
+        dev.backend_reloaded();
+        assert_eq!(dev.next_build(), None);
+        assert_eq!(shown(&dev), (Backend, DevBackendState::Stale));
+        assert_eq!(dev.status().changed_files, ["b.rs"]);
 
-        dev.building();
-        dev.reloaded();
-        assert_eq!(dev.status().state, DevBackendState::Clean);
-        assert!(dev.status().changed_files.is_empty());
+        dev.request_build(Backend);
+        dev.next_build();
+        dev.backend_reloaded();
+        assert_eq!(shown(&dev), (Backend, DevBackendState::Clean));
+    }
+
+    #[test]
+    fn views_are_built_one_at_a_time_and_again_after_edits_during_the_build() {
+        let mut dev = DevProgress::default();
+        edit(&mut dev, Views, "a.rs");
+        assert_eq!(dev.next_build(), Some(Views));
+        edit(&mut dev, Views, "a.rs");
+        assert_eq!(dev.next_build(), None);
+        dev.failed(Views, "half an edit".into());
+        assert_eq!(dev.status().error, None);
+        assert_eq!(dev.next_build(), Some(Views));
+        dev.failed(Views, "error: no".into());
+        assert_eq!(dev.next_build(), None);
+        assert_eq!(shown(&dev), (Views, DevBackendState::Error));
+        assert_eq!(dev.status().error.as_deref(), Some("error: no"));
+
+        dev.request_build(Views);
+        assert_eq!(dev.next_build(), Some(Views));
+        dev.views_built();
+        assert_eq!(shown(&dev), (Backend, DevBackendState::Clean));
+    }
+
+    #[test]
+    fn views_are_only_built_into_the_app_once_the_running_one_is_outdated() {
+        let mut dev = DevProgress::default();
+        edit(&mut dev, Backend, "backend.rs");
+        edit(&mut dev, Views, "view.rs");
+        edit(&mut dev, App, "state.rs");
+        assert_eq!(dev.next_build(), Some(App));
+        assert_eq!(dev.status().changed_files, ["state.rs", "view.rs"]);
+        dev.app_built();
+        assert_eq!(dev.next_build(), None);
+        assert!(dev.can_restart_app());
+
+        edit(&mut dev, Views, "other.rs");
+        assert_eq!(dev.next_build(), Some(App));
+        assert!(!dev.can_restart_app());
+        dev.failed(App, "error: no".into());
+        assert_eq!(shown(&dev), (App, DevBackendState::Error));
+        edit(&mut dev, Views, "other.rs");
+        assert_eq!(dev.next_build(), Some(App));
+        dev.app_built();
+        assert_eq!(dev.status().changed_files, ["state.rs", "view.rs", "other.rs"]);
+
+        dev.restarting_app();
+        edit(&mut dev, Views, "late.rs");
+        assert_eq!(dev.next_build(), None);
+        assert_eq!(dev.stale_backend_files(), ["backend.rs"]);
+    }
+
+    #[test]
+    fn a_build_that_changes_nothing_needs_no_restart() {
+        let mut dev = DevProgress::default();
+        edit(&mut dev, App, "state.rs");
+        dev.next_build();
+        dev.app_is_current();
+        assert_eq!(shown(&dev), (Backend, DevBackendState::Clean));
+        edit(&mut dev, Views, "view.rs");
+        assert_eq!(dev.next_build(), Some(Views));
     }
 
     #[test]
@@ -230,11 +584,15 @@ mod tests {
         let lines = |raw: &str| raw.lines().map(str::to_string).collect::<Vec<_>>();
         assert_eq!(
             cargo_error_summary(&lines(
-                "warning: unused\nerror[E0425]: cannot find value `x`\nerror: could not compile"
-            )),
-            "error[E0425]: cannot find value `x`"
+                "warning: unused\nerror[E0425]: cannot find value `x`\n  --> src/a.rs:1:2\nerror: could not compile"
+            ))
+            .as_deref(),
+            Some("error[E0425]: cannot find value `x` (src/a.rs:1:2)")
         );
-        assert_eq!(cargo_error_summary(&lines("linker died\n\n")), "linker died");
-        assert_eq!(cargo_error_summary(&[]), "cargo build failed");
+        assert_eq!(
+            cargo_error_summary(&lines("linker died\n\n")).as_deref(),
+            Some("linker died")
+        );
+        assert_eq!(cargo_error_summary(&[]), None);
     }
 }

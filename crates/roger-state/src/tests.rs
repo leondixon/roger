@@ -1,5 +1,5 @@
 use super::*;
-use roger_core::DevBackendState;
+use roger_core::{DevBackendState, DevBuildTarget};
 use roger_protocol::*;
 use serde_json::json;
 
@@ -1097,14 +1097,14 @@ fn reload_dev_backend_failure_sets_error_toast_with_autofix_disabled() {
         state: DevBackendState::Error,
         changed_files: vec!["src/creator/video/mod.rs".to_string()],
         error: Some(build_error.to_string()),
-        last_reloaded_at: None,
+        ..Default::default()
     };
     state.dev_backend_status = DevBackendStatus {
         enabled: true,
         state: DevBackendState::Stale,
         changed_files: vec!["src/creator/video/mod.rs".to_string()],
         error: None,
-        last_reloaded_at: None,
+        ..Default::default()
     };
 
     let eff = state.apply_action(UiAction::ReloadDevBackend);
@@ -1129,6 +1129,11 @@ fn reload_dev_backend_failure_sets_error_toast_with_autofix_disabled() {
     state.apply_dev_backend_reload_result(false, None, 0, None);
     assert_eq!(state.status_toast.as_deref(), Some("Backend build failed"));
     assert!(!state.should_auto_fix_toast());
+
+    state.dev_backend_status.target = DevBuildTarget::App;
+    state.dev_backend_status.state = DevBackendState::Stale;
+    assert!(state.apply_action(UiAction::ReloadDevBackend).is_some());
+    assert_eq!(state.dev_backend_status.state, DevBackendState::Reloading);
 
     // Success toast formats resumed thread count.
     state.apply_dev_backend_reload_result(

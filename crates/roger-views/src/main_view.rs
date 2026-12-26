@@ -436,11 +436,10 @@ fn build_orbit_toolbar(ctx: &RenderCtx<'_>) -> Element {
     let tokens = ctx.tokens;
     let active_workers = ctx.state.active_worker_count();
     let is_quiet_light = is_quiet_light_orbit(ctx);
-    let repo_count = orbit_planet_count(ctx.state);
-    let repos_label = if repo_count == 1 {
-        "Indexed · 1 repo".to_string()
-    } else {
-        format!("Indexed · {repo_count} repos")
+    let repos_label = match ctx.state.projects.len() {
+        0 => "No repos".to_string(),
+        1 => "Indexed · 1 repo".to_string(),
+        count => format!("Indexed · {count} repos"),
     };
 
     let pill_bg = if is_quiet_light {
@@ -829,6 +828,7 @@ struct OrbitBotMeta {
     status_label: &'static str,
 }
 
+const MAX_DEV_ERROR_CHARS: usize = 90;
 const CREW_BOT_NAMES: [&str; 8] = [
     "Pip", "Milo", "Nova", "Chip", "Bramble", "Kiko", "Tally", "Sora",
 ];
@@ -943,7 +943,6 @@ fn build_orbit_interactive_layer(
         stage_bounds,
         ctx.time_sec,
         params,
-        ctx.state.active_worker_count(),
     );
 
     let light_canvas = ctx.state.canvas_style == CanvasStyle::Orbit25Light
@@ -5629,6 +5628,17 @@ fn build_dev_backend_pill(
             FontWeight::Medium,
             tokens.text_primary,
         ));
+
+    if let Some(error) = &display.error {
+        // why: beside the other buttons, a pill this long would cover the composer.
+        pill.style = pill.style.pos_absolute(AbsoluteInset::bl(72.0, 0.0));
+        pill = pill.child(label(
+            truncate_chars(error, MAX_DEV_ERROR_CHARS),
+            11.5,
+            FontWeight::Regular,
+            tokens.text_secondary,
+        ));
+    }
 
     if let Some(tail) = tail_icon {
         pill = pill.child(Element::icon(tail, tail_color, 13.0));
