@@ -8,6 +8,7 @@ pub mod reply;
 pub mod results;
 mod plan;
 pub mod plan_document;
+pub mod plan_edit;
 mod settle;
 mod side_chats;
 pub mod ticket;
@@ -94,6 +95,7 @@ pub struct CardsState {
     pub(crate) listed_side_chats: HashSet<String>,
     pub confirm_unmerged: Option<String>,
     pub side_plan: HashMap<String, SidePlanView>,
+    pub plan_edit: Option<plan_edit::PlanEdit>,
     pub no_summary_model: bool,
     pub(crate) read_tickets: HashSet<String>,
     pub(crate) ticket_open: HashMap<String, bool>,
@@ -239,6 +241,9 @@ impl AppState {
                 section_id,
             } => self.select_plan_section(&decision_id, section_id),
             CardsAction::TogglePlanSections(decision_id) => self.toggle_plan_sections(&decision_id),
+            CardsAction::EditPlan(decision_id) => return self.edit_plan(&decision_id),
+            CardsAction::TogglePlanPreview => self.toggle_plan_preview(),
+            CardsAction::CancelPlanEdit => return self.cancel_plan_edit(),
             CardsAction::ShowSidePlan { chat_id, view } => {
                 self.features.cards.side_plan.insert(chat_id, view);
             }

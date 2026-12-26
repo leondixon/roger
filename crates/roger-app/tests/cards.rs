@@ -1,4 +1,7 @@
-use roger_core::{PaintCommand, CanvasMode, CardsAction, ResolvedTokens, Size, TextMeasurer, UiAction, ViewMode};
+use roger_core::{
+    ArtifactsAction, CanvasMode, CardsAction, DocumentAction, PaintCommand, ResolvedTokens, Size,
+    TextMeasurer, UiAction, ViewMode,
+};
 use roger_kit::Interaction;
 use roger_protocol::*;
 use roger_state::features::cards::approval_field;
@@ -908,4 +911,168 @@ fn a_passage_quoted_in_an_open_reply_is_highlighted_in_the_plan() {
         .collect();
     assert_eq!(marked, "once, at the end of the sale");
     shots(&mut app, "plan-quote");
+}
+
+fn planning() -> AppState {
+    let mut state = live();
+    three_question_plan(&mut state);
+    state.artifacts = vec![OrchArtifact {
+        id: "spec".into(),
+        task_id: "otask_3".into(),
+        decision_id: Some("odec_3".into()),
+        kind: "spec".into(),
+        title: "Plan".into(),
+        version: 1,
+        content: Some("## Totals\n\nSales only.".into()),
+        ..Default::default()
+    }];
+    state.apply_action(UiAction::SetCanvasMode(CanvasMode::Cards));
+    state
+}
+
+fn act(state: &mut AppState, action: impl Into<UiAction>) -> Vec<ApiCommand> {
+    let mut effects: Vec<BackendEffect> = state.apply_action(action.into()).into_iter().collect();
+    effects.extend(state.take_effects());
+    effects
+        .into_iter()
+        .flat_map(|effect| match effect {
+            BackendEffect::Api(command) => vec![*command],
+            BackendEffect::Batch(commands) => commands,
+            _ => Vec::new(),
+        })
+        .filter(|command| command.request().mutating)
+        .collect()
+}
+
+fn typed(state: &mut AppState, text: &str) {
+    act(
+        state,
+        ArtifactsAction::Edit {
+            artifact_id: "spec".into(),
+            text: text.into(),
+        },
+    );
+}
+
+fn approve() -> UiAction {
+    UiAction::ApproveDecision {
+        decision_id: "odec_3".into(),
+    }
+}
+
+#[test]
+fn the_plan_is_edited_in_the_card_with_a_live_preview_and_cancelled() {
+    let mut app = harness(planning());
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "plan-edit" },
+            { "op": "assert_node", "test_id": "plan-editor" },
+            { "op": "assert_absent", "test_id": "plan-edit" },
+            { "op": "click", "test_id": "artifact:spec" },
+            { "op": "press_key", "key": "cmd+a" },
+            { "op": "type_text", "text": "Refunds round too." },
+            { "op": "click", "test_id": "plan-edit-preview-toggle" },
+            { "op": "assert_node", "test_id": "artifact-split" },
+            { "op": "assert_node", "test_id": "artifact-edit-state", "label_contains": "Unsaved" }
+        ]),
+    );
+    assert!(app.state().is_artifact_dirty("spec"));
+    assert!(app.state().artifact_save_shortcut().is_some());
+    shots(&mut app, "plan-edit");
+    run(
+        &mut app,
+        json!([
+            { "op": "set_theme", "theme": "Dark" },
+            { "op": "click", "test_id": "plan-edit-cancel" },
+            { "op": "assert_absent", "test_id": "plan-editor" },
+            { "op": "click", "test_id": "plan-edit" },
+            { "op": "click", "test_id": "artifact:spec" },
+            { "op": "press_key", "key": "Escape" },
+            { "op": "assert_absent", "test_id": "plan-editor" }
+        ]),
+    );
+    assert!(!app.state().is_artifact_dirty("spec"));
+}
+
+#[test]
+fn approving_with_unsaved_plan_text_is_held_and_shows_the_editor() {
+    let mut state = planning();
+    typed(&mut state, "## Totals\n\nRefunds too.");
+    state.plan_step = 4;
+    assert_eq!(act(&mut state, approve()), vec![]);
+    assert_eq!(state.plan_step, 0);
+    assert_eq!(
+        state.features.shell.toasts.last().unwrap().message,
+        "Save or cancel your plan edits before approving"
+    );
+    let mut app = harness(state);
+    run(
+        &mut app,
+        json!([{ "op": "assert_node", "test_id": "plan-editor" }]),
+    );
+}
+
+#[test]
+fn saving_the_plan_from_the_card_closes_the_editor() {
+    let mut state = planning();
+    act(&mut state, CardsAction::EditPlan("odec_3".into()));
+    typed(&mut state, "## Totals\n\nRefunds too.");
+    let sent = act(&mut state, ArtifactsAction::Save("spec".into()));
+    let [command @ ApiCommand::Artifact(ArtifactCommand::Update { .. })] = sent.as_slice() else {
+        panic!("{sent:?}");
+    };
+    assert!(state.features.cards.plan_edit.is_some());
+    let mut artifact = state.artifacts[0].clone();
+    artifact.version = 2;
+    artifact.content = Some("## Totals\n\nRefunds too.".into());
+    state.apply_response(
+        command,
+        ApiResponse::Artifact(ArtifactReply::Update(Box::new(UpdateArtifactResponse {
+            artifact,
+            file_synced: false,
+            file_sync_error: None,
+        }))),
+    );
+    assert!(state.features.cards.plan_edit.is_none());
+    assert!(!state.is_artifact_dirty("spec"));
+}
+
+#[test]
+fn a_plan_revised_under_unsaved_text_is_only_overwritten_on_request() {
+    let mut state = planning();
+    act(&mut state, CardsAction::EditPlan("odec_3".into()));
+    typed(&mut state, "## Totals\n\nMine.");
+    state.artifacts[0].version = 2;
+    state.artifacts[0].content = Some("## Totals\n\nTheirs.".into());
+    assert_eq!(
+        act(&mut state, ArtifactsAction::Save("spec".into())),
+        vec![]
+    );
+    let mut app = harness(state.clone());
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "artifact-conflict" },
+            { "op": "assert_node", "test_id": "artifact-overwrite" },
+            { "op": "click", "test_id": "artifact-discard-edits" },
+            { "op": "assert_absent", "test_id": "artifact-conflict" },
+            { "op": "assert_node", "test_id": "plan-editor" }
+        ]),
+    );
+    assert_eq!(
+        app.state().document_text("spec"),
+        Some("## Totals\n\nTheirs.")
+    );
+    let sent = act(
+        &mut state,
+        ArtifactsAction::Document(DocumentAction::Overwrite("spec".into())),
+    );
+    assert!(
+        matches!(
+            sent.as_slice(),
+            [ApiCommand::Artifact(ArtifactCommand::Update { .. })]
+        ),
+        "{sent:?}"
+    );
 }

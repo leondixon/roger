@@ -263,6 +263,9 @@ impl AppState {
         }) {
             return None;
         }
+        if approve && self.hold_for_plan_edit(decision_id) {
+            return None;
+        }
         if approve && self.hold_for_unmerged_edits(decision_id) {
             return None;
         }
