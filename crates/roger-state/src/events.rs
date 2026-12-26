@@ -450,11 +450,12 @@ impl AppState {
     }
 
     pub(crate) fn receive_task(&mut self, task: OrchTask) {
+        let home = task_home(&task);
+        self.note_orbit_change(&task, home);
         if self.connection.is_demo() {
             upsert_by_id(&mut self.tasks, task, |task| &task.id);
             return;
         }
-        let home = task_home(&task);
         for (list, place) in [
             (&mut self.tasks, TaskHome::Active),
             (&mut self.history_tasks, TaskHome::Finished),

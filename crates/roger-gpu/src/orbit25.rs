@@ -897,6 +897,16 @@ fn emit_orbit25_inner(
     }
 
     if !is_card_open {
+        for spark in &scene.sparks {
+            let [r, g, b] = spark.rgb;
+            items.push(DepthItem::TrailDot {
+                depth: 0.04,
+                x: spark.x * scale,
+                y: spark.y * scale,
+                size: spark.size * scale,
+                color: rgb8(r, g, b).with_alpha(spark.alpha * card_dim),
+            });
+        }
         for bot in &scene.bots {
             emit_bot_items(
                 items,
@@ -947,7 +957,8 @@ fn emit_orbit25_inner(
                 let eyes_closed = (time_sec * 0.9).sin() > 0.992;
                 let size = (16.0 * ROGER_PIXEL * unit).round().max(16.0);
                 let ox = (cx - size * 0.5).round();
-                let oy = (cy - size * 0.5).round();
+                let dip = (f32::from(scene_params.nod) / 1000.0 * std::f32::consts::TAU).sin();
+                let oy = (cy - size * 0.5 + dip.abs() * 5.0 * unit).round();
                 sprites::emit_roger_grid(out, clip, ox, oy, size, eyes_closed, true, card_dim);
                 if scene_params.has_reply {
                     emit_reply_sign(out, clip, cx + 36.0 * unit, cy - 40.0 * unit, 2.5 * unit);

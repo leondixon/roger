@@ -302,6 +302,10 @@ impl<R: ViewRenderer> TestHarness<R> {
         std::mem::take(&mut self.effects)
     }
 
+    pub fn allow_motion(&mut self) {
+        self.ui.motion.reduced = false;
+    }
+
     pub fn state_mut(&mut self) -> &mut AppState {
         &mut self.state
     }
