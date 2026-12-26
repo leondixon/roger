@@ -101,7 +101,7 @@ impl DockThreads<'_> {
                 let step = match card.kind {
                     DeckCardKind::Plan => ThreadStep::Plan,
                     DeckCardKind::Decision => ThreadStep::Decision,
-                    DeckCardKind::Permission => ThreadStep::Approval,
+                    DeckCardKind::Permission | DeckCardKind::Approval => ThreadStep::Approval,
                     DeckCardKind::Review | DeckCardKind::Audit => ThreadStep::Review,
                     DeckCardKind::Blocked => return None,
                 };
