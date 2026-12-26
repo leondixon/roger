@@ -18,6 +18,7 @@ pub fn router() -> Router<AppState> {
         )
         .route("/api/workers/{id}/drain", post(api_drain_worker))
         .route("/api/workers/{id}/test", post(api_test_worker))
+        .route("/api/workers/{id}/update", post(api_update_worker))
         .route("/api/workers/{id}/sync-config", post(api_sync_worker_config))
 }
 
@@ -91,6 +92,14 @@ async fn api_drain_worker(State(state): State<AppState>, Path(id): Path<String>)
 
 async fn api_test_worker(State(state): State<AppState>, Path(id): Path<String>) -> Response {
     match state.workers.test_node(&state, &id).await {
+        Ok(view) => Json(view).into_response(),
+        Err(e) if e.contains("not found") => err_resp(StatusCode::NOT_FOUND, e),
+        Err(e) => err_resp(StatusCode::BAD_GATEWAY, e),
+    }
+}
+
+async fn api_update_worker(State(state): State<AppState>, Path(id): Path<String>) -> Response {
+    match state.workers.update_node(&state, &id).await {
         Ok(view) => Json(view).into_response(),
         Err(e) if e.contains("not found") => err_resp(StatusCode::NOT_FOUND, e),
         Err(e) => err_resp(StatusCode::BAD_GATEWAY, e),

@@ -141,6 +141,8 @@ mkdir -p ~/.local/bin && cp target/release/roger-backend ~/.local/bin/
 
 The last command installs a login service and prints a URL and a pairing token. Paste both into Settings → Workers. Pairing also copies your MCP servers and their keys to that Mac, unless you untick it.
 
+After that Roger keeps the worker up to date: when this Mac runs a newer build, it sends that build over once no thread is running there, and the worker restarts with it. Turn off "Keep up to date" on the worker to do it by hand with "Update Roger".
+
 ## Environment variables
 
 | Variable | Purpose |

@@ -71,6 +71,8 @@ pub struct WorkerCapabilities {
     pub os: Option<String>,
     #[serde(default)]
     pub arch: Option<String>,
+    #[serde(default)]
+    pub build_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
@@ -150,6 +152,7 @@ pub struct WorkerNodeView {
     pub synced_config_at: Option<String>,
     pub hub_config_hash: Option<String>,
     pub config_in_sync: bool,
+    pub update_available: bool,
     pub last_seen_at: Option<String>,
     pub last_error: Option<String>,
     pub created_at: String,
@@ -165,6 +168,11 @@ impl WorkerNodeView {
             (Some(worker_hash), Some(hub_hash)) => !hub_hash.is_empty() && worker_hash == hub_hash,
             _ => false,
         };
+        let update_available = super::self_update::is_outdated(
+            rec.capabilities.build_id.as_deref(),
+            rec.capabilities.os.as_deref(),
+            rec.capabilities.arch.as_deref(),
+        );
         Self {
             id: rec.id,
             name: rec.name,
@@ -180,6 +188,7 @@ impl WorkerNodeView {
             synced_config_at: rec.synced_config_at,
             hub_config_hash,
             config_in_sync,
+            update_available,
             last_seen_at: rec.last_seen_at,
             last_error: rec.last_error,
             created_at: rec.created_at,

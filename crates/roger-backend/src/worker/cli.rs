@@ -367,6 +367,7 @@ fn cmd_serve(args: &[String]) -> Result<(), String> {
         max_concurrent_tasks,
         max_heavy_commands,
         register_mock_agent: false,
+        update_target: Some(crate::worker::self_update::UpdateTarget::this_program()?),
     };
 
     tokio::runtime::Builder::new_multi_thread()

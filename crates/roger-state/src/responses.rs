@@ -716,6 +716,7 @@ impl AppState {
             }
             WorkerReply::Update(worker)
             | WorkerReply::Drain(worker)
+            | WorkerReply::Upgrade(worker)
             | WorkerReply::Test(worker) => {
                 upsert_by_id(&mut self.workers, *worker, |worker| &worker.id);
             }

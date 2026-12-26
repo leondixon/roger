@@ -12,6 +12,7 @@ use crate::worker::protocol::{
     WorkerNodeRecord, WorkerNodeStatus, WorkerNodeView, WorkerPairReq, WorkerProbeResponse,
     WorkerRefsResponse, WorkerSeedOriginReq, WorkerSyncedSettings, WorkerToHubFrame,
 };
+use crate::worker::self_update;
 use crate::workspace::git_diff;
 use axum::body::{to_bytes, Bytes};
 use axum::extract::{Extension, Query, State};
@@ -35,6 +36,7 @@ use uuid::Uuid;
 const SUPERVISOR_INTERVAL: Duration = Duration::from_secs(3);
 const HEARTBEAT_STALE_TIMEOUT: Duration = Duration::from_secs(15);
 const RPC_TIMEOUT: Duration = Duration::from_secs(30);
+const UPDATE_TIMEOUT: Duration = Duration::from_secs(600);
 const RECONNECT_MIN_BACKOFF: Duration = Duration::from_secs(2);
 const RECONNECT_MAX_BACKOFF: Duration = Duration::from_secs(30);
 const MAX_TUNNELED_MCP_BODY_BYTES: usize = 16 * 1024 * 1024;
@@ -105,6 +107,7 @@ pub struct WorkerNodeManager {
     pending_launcher_node: Arc<std::sync::Mutex<Option<String>>>,
     http: reqwest::Client,
     supervisor_started: Arc<AtomicBool>,
+    offered_builds: Arc<Mutex<HashMap<String, String>>>,
 }
 
 impl Default for WorkerNodeManager {
@@ -127,6 +130,7 @@ impl WorkerNodeManager {
             pending_launcher_node: Arc::new(std::sync::Mutex::new(None)),
             http,
             supervisor_started: Arc::new(AtomicBool::new(false)),
+            offered_builds: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -763,6 +767,7 @@ impl WorkerNodeManager {
         self.publish_views(state);
 
         if let Ok(Some(rec)) = updated {
+            self.update_when_idle(state, &rec).await;
             let new_free_slots = available_slots(&rec);
             if rec.enabled
                 && rec.status == WorkerNodeStatus::Online
@@ -1119,6 +1124,101 @@ impl WorkerNodeManager {
                 Err(err)
             }
         }
+    }
+
+    async fn update_when_idle(self: &Arc<Self>, state: &AppState, node: &WorkerNodeRecord) {
+        let caps = &node.capabilities;
+        let outdated = self_update::is_outdated(
+            caps.build_id.as_deref(),
+            caps.os.as_deref(),
+            caps.arch.as_deref(),
+        );
+        if !outdated || !node.auto_sync_configs || self.is_busy(node).await {
+            return;
+        }
+        let Some(build) = self_update::build_id() else {
+            return;
+        };
+        // why: a build that fails to install would otherwise be sent again on every heartbeat.
+        let offered = self
+            .offered_builds
+            .lock()
+            .await
+            .insert(node.id.clone(), build.to_string());
+        if offered.as_deref() == Some(build) {
+            return;
+        }
+        let (manager, state, node_id) = (self.clone(), state.clone(), node.id.clone());
+        tokio::spawn(async move {
+            if let Err(e) = manager.update_node(&state, &node_id).await {
+                eprintln!("[worker] could not update {node_id}: {e}");
+            }
+        });
+    }
+
+    async fn is_busy(&self, node: &WorkerNodeRecord) -> bool {
+        node.telemetry.active_slots > 0
+            || self
+                .active_runs
+                .lock()
+                .await
+                .values()
+                .any(|run| run.node_id == node.id)
+    }
+
+    pub async fn update_node(
+        &self,
+        state: &AppState,
+        node_id: &str,
+    ) -> Result<WorkerNodeView, String> {
+        let (bytes, build) = tokio::task::spawn_blocking(self_update::read_own_build)
+            .await
+            .map_err(|e| format!("Reading this build failed: {e}"))??;
+        self.send_build(state, node_id, bytes, &build).await
+    }
+
+    async fn send_build(
+        &self,
+        state: &AppState,
+        node_id: &str,
+        bytes: Vec<u8>,
+        build: &str,
+    ) -> Result<WorkerNodeView, String> {
+        let node = state
+            .db
+            .get_worker_node(node_id)?
+            .ok_or_else(|| format!("Worker '{node_id}' not found"))?;
+        if self.is_busy(&node).await {
+            return Err(format!(
+                "A thread is running on {}. Update it when the thread stops.",
+                node.name
+            ));
+        }
+        let token = self.load_node_token(state, &node)?;
+        let url = format!("{}/worker/update", node.tailscale_url.trim_end_matches('/'));
+        let resp = self
+            .http
+            .post(&url)
+            .timeout(UPDATE_TIMEOUT)
+            .bearer_auth(&token)
+            .header(self_update::BUILD_HEADER, build)
+            .body(bytes)
+            .send()
+            .await
+            .map_err(|e| format!("Could not send the update to {}: {e}", node.name))?;
+        if !resp.status().is_success() {
+            let body = resp.text().await.unwrap_or_default();
+            let reason = serde_json::from_str::<Value>(&body)
+                .ok()
+                .and_then(|v| v["error"].as_str().map(str::to_string))
+                .unwrap_or(body);
+            return Err(format!("{} did not update: {reason}", node.name));
+        }
+        let hub_hash = Self::hub_config_hash(state);
+        Ok(WorkerNodeView::from_record(
+            node,
+            (!hub_hash.is_empty()).then_some(hub_hash),
+        ))
     }
 
     pub async fn delete_node(&self, state: &AppState, node_id: &str) -> Result<bool, String> {
@@ -2272,6 +2372,7 @@ mod tests {
             max_slots_override: None,
             status,
             capabilities: WorkerCapabilities {
+                build_id: None,
                 agents: agents
                     .into_iter()
                     .map(|a| WorkerAgentCapability {
@@ -2451,6 +2552,88 @@ mod tests {
         assert!(!serialized.contains(&rec.token_secret_key));
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn the_hub_sends_its_build_to_an_idle_worker_and_the_worker_restarts() {
+        let base = std::env::temp_dir().join(format!("roger-update-{}", Uuid::new_v4()));
+        let (hub_dir, worker_dir) = (base.join("hub"), base.join("worker"));
+        std::fs::create_dir_all(&hub_dir).unwrap();
+        std::fs::create_dir_all(&worker_dir).unwrap();
+        let exe = base.join("roger-backend");
+        std::fs::write(&exe, "old").unwrap();
+        let restarted = Arc::new(AtomicBool::new(false));
+        let flag = restarted.clone();
+        let target = self_update::UpdateTarget {
+            exe: exe.clone(),
+            restart: Arc::new(move || flag.store(true, Ordering::SeqCst)),
+        };
+        let token = "rgw_test_update_token_1234567890".to_string();
+        let (addr, worker) = crate::worker::server::spawn_updatable_worker_for_test(
+            worker_dir,
+            token.clone(),
+            false,
+            Some(target),
+        )
+        .await
+        .unwrap();
+        let state = AppState::new_with_data_dir(
+            Database::open(&hub_dir).unwrap(),
+            AgentRegistry::open(&hub_dir).unwrap(),
+            hub_dir.clone(),
+            0,
+        );
+        let node = state
+            .workers
+            .pair_node(
+                &state,
+                WorkerPairReq {
+                    name: "Mini".into(),
+                    tailscale_url: format!("http://{addr}"),
+                    pairing_token: token,
+                    auto_sync_configs: false,
+                    routing_priority: None,
+                    max_slots_override: None,
+                },
+            )
+            .await
+            .unwrap();
+        assert!(!node.update_available);
+
+        let build = b"#!/bin/sh\nexit 0\n".to_vec();
+        let id = self_update::fingerprint(&build);
+        let (progress_tx, _progress) = mpsc::channel(1);
+        state.workers.active_runs.lock().await.insert(
+            "otask_busy".into(),
+            ActiveRemoteRun {
+                node_id: node.id.clone(),
+                run_id: "run".into(),
+                progress_tx,
+            },
+        );
+        let busy = state
+            .workers
+            .send_build(&state, &node.id, build.clone(), &id)
+            .await;
+        assert!(busy.unwrap_err().contains("A thread is running on Mini"));
+        assert_eq!(std::fs::read_to_string(&exe).unwrap(), "old");
+
+        state.workers.active_runs.lock().await.clear();
+        state
+            .workers
+            .send_build(&state, &node.id, build.clone(), &id)
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read(&exe).unwrap(), build);
+        for _ in 0..100 {
+            if restarted.load(Ordering::SeqCst) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(restarted.load(Ordering::SeqCst));
+        worker.abort();
+        let _ = std::fs::remove_dir_all(base);
     }
 
     #[tokio::test]

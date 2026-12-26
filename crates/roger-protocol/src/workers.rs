@@ -98,6 +98,8 @@ pub struct WorkerNodeView {
     #[serde(default)]
     pub config_in_sync: bool,
     #[serde(default)]
+    pub update_available: bool,
+    #[serde(default)]
     pub last_seen_at: Option<String>,
     #[serde(default)]
     pub last_error: Option<String>,

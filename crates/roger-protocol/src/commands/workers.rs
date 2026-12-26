@@ -10,6 +10,7 @@ api_commands! { WorkerCommand, WorkerReply;
     write Delete { id: String } Delete route!("/api/workers/{}", id) => Ack, "remove the worker";
     write Drain { id: String } Post route!("/api/workers/{}/drain", id) => WorkerNodeView, "drain the worker";
     write Test { id: String } Post route!("/api/workers/{}/test", id) => WorkerNodeView, "test the worker";
+    write Upgrade { id: String } Post route!("/api/workers/{}/update", id) => WorkerNodeView, "update the worker";
     write SyncConfig { id: String, include_mcp_secrets: bool } Post route!("/api/workers/{}/sync-config", id), json_body(&json!({ "include_mcp_secrets": include_mcp_secrets })) => SyncWorkerResponse, "sync the worker";
     write SyncAll { include_mcp_secrets: bool } Post "/api/workers/sync-all", json_body(&json!({ "include_mcp_secrets": include_mcp_secrets })) => SyncAllWorkersResponse, "sync the workers";
 }

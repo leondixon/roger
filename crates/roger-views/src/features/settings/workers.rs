@@ -144,11 +144,14 @@ fn worker(view: &View<'_>, worker: &WorkerNodeView) -> Element {
     } else {
         ("Out of date", Tone::Warning)
     };
-    let title = row(7.0)
+    let mut title = row(7.0)
         .child(Element::icon(IconKind::Cpu, view.tokens.text_secondary, 14.0))
         .child(view.title(&worker.name))
         .child(view.badge(status_label(worker.status), tone))
         .child(view.badge(sync_label, sync_tone));
+    if worker.update_available {
+        title = title.child(view.badge("Older Roger", Tone::Warning));
+    }
 
     let draining = worker.status == WorkerNodeStatus::Draining || !worker.enabled;
     let toggle = if draining {
@@ -174,7 +177,17 @@ fn worker(view: &View<'_>, worker: &WorkerNodeView) -> Element {
             WorkerCommand::Drain { id: id.clone() },
         )
     };
-    let mut actions = row(6.0)
+    let mut actions = row(6.0);
+    if worker.update_available {
+        actions = actions.child(busy_button(
+            view,
+            &format!("worker-upgrade-{id}"),
+            "Update Roger",
+            IconKind::Refresh,
+            WorkerCommand::Upgrade { id: id.clone() },
+        ));
+    }
+    actions = actions
         .child(busy_button(
             view,
             &format!("worker-sync-{id}"),
@@ -272,7 +285,7 @@ fn worker(view: &View<'_>, worker: &WorkerNodeView) -> Element {
         );
     }
 
-    let auto_sync = "Auto-sync MCP & configs";
+    let auto_sync = "Keep up to date";
     let update = WorkerCommand::Update {
         id: id.clone(),
         body: PatchWorkerReq {
@@ -284,7 +297,7 @@ fn worker(view: &View<'_>, worker: &WorkerNodeView) -> Element {
     card.child(
         row(16.0)
             .child(fill(2.0).child(view.title(auto_sync)).child(view.detail(
-                "Push updated MCP servers and agent config automatically when hub settings change.",
+                "Send this Mac's Roger build, MCP servers and agent config automatically. A new build waits until no thread is running there.",
             )))
             .child(view.switch(&switch, auto_sync, worker.auto_sync_configs, run(update))),
     )

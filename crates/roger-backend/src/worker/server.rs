@@ -29,6 +29,7 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
+use crate::worker::self_update::{self, UpdateTarget};
 use chrono::Utc;
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
@@ -45,7 +46,7 @@ const HEARTBEAT_INTERVAL_SECS: u64 = 3;
 const DELTA_FLUSH_MS: u64 = 200;
 const AGENT_CAPS_CACHE_TTL_SECS: u64 = 60;
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct WorkerServerConfig {
     pub node_id: String,
     pub worker_name: String,
@@ -56,6 +57,7 @@ pub struct WorkerServerConfig {
     pub max_concurrent_tasks: u32,
     pub max_heavy_commands: u32,
     pub register_mock_agent: bool,
+    pub update_target: Option<UpdateTarget>,
 }
 
 #[derive(Clone)]
@@ -74,6 +76,7 @@ pub struct WorkerServerState {
     pub compute: Arc<ComputeMonitor>,
     pub mcp_proxy: WorkerMcpProxy,
     pub proxy_port: u16,
+    update_target: Option<UpdateTarget>,
     active_tasks: Arc<Mutex<HashMap<String, oneshot::Sender<()>>>>,
     task_worktrees: Arc<Mutex<HashMap<String, (String, String, String, PathBuf)>>>,
     ws_outbound: Arc<RwLock<Option<mpsc::UnboundedSender<WorkerToHubFrame>>>>,
@@ -117,6 +120,7 @@ impl WorkerServerState {
             compute,
             mcp_proxy,
             proxy_port,
+            update_target: cfg.update_target,
             active_tasks: Arc::new(Mutex::new(HashMap::new())),
             task_worktrees: Arc::new(Mutex::new(HashMap::new())),
             ws_outbound: Arc::new(RwLock::new(None)),
@@ -211,6 +215,7 @@ impl WorkerServerState {
             hostname: Some(hostname),
             os: Some(std::env::consts::OS.to_string()),
             arch: Some(std::env::consts::ARCH.to_string()),
+            build_id: self_update::build_id().map(str::to_string),
         };
 
         let mut throttled_metrics = Vec::new();
@@ -331,6 +336,10 @@ pub fn build_worker_router(state: WorkerServerState) -> Router {
             post(export_bundle_handler),
         )
         .route("/worker/config/sync", post(config_sync_handler))
+        .route(
+            "/worker/update",
+            post(update_handler).layer(DefaultBodyLimit::max(self_update::MAX_BUILD_BYTES)),
+        )
         .layer(middleware::from_fn_with_state(
             state.clone(),
             worker_auth_middleware,
@@ -363,6 +372,48 @@ async fn probe_handler(State(state): State<WorkerServerState>) -> impl IntoRespo
         synced_config_hash,
         synced_config_at,
     })
+}
+
+async fn update_handler(
+    State(state): State<WorkerServerState>,
+    headers: axum::http::HeaderMap,
+    body: Bytes,
+) -> Response {
+    let refuse = |status: StatusCode, error: String| {
+        (status, Json(json!({ "error": error }))).into_response()
+    };
+    let Some(target) = state.update_target.clone() else {
+        return refuse(
+            StatusCode::NOT_IMPLEMENTED,
+            "This worker cannot update itself.".into(),
+        );
+    };
+    if !state.active_tasks.lock().await.is_empty() {
+        return refuse(
+            StatusCode::CONFLICT,
+            "A thread is running on this worker.".into(),
+        );
+    }
+    let build = headers
+        .get(self_update::BUILD_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default();
+    if let Err(e) = self_update::install(&target.exe, &body, build).await {
+        return refuse(StatusCode::BAD_REQUEST, e);
+    }
+    let active_tasks = state.active_tasks.clone();
+    tokio::spawn(async move {
+        // why: the reply has to leave first, and a thread may have started during the upload.
+        loop {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            let running = active_tasks.lock().await;
+            if running.is_empty() {
+                (target.restart)();
+                return;
+            }
+        }
+    });
+    Json(json!({ "ok": true })).into_response()
 }
 
 async fn repo_refs_handler(
@@ -1093,6 +1144,16 @@ pub async fn spawn_worker_server_for_test(
     token: String,
     register_mock_agent: bool,
 ) -> Result<(SocketAddr, tokio::task::JoinHandle<()>), String> {
+    spawn_updatable_worker_for_test(data_dir, token, register_mock_agent, None).await
+}
+
+#[allow(dead_code)]
+pub async fn spawn_updatable_worker_for_test(
+    data_dir: PathBuf,
+    token: String,
+    register_mock_agent: bool,
+    update_target: Option<UpdateTarget>,
+) -> Result<(SocketAddr, tokio::task::JoinHandle<()>), String> {
     let cfg = WorkerServerConfig {
         node_id: "wkr_test".to_string(),
         worker_name: "Test Worker".to_string(),
@@ -1103,6 +1164,7 @@ pub async fn spawn_worker_server_for_test(
         max_concurrent_tasks: 2,
         max_heavy_commands: 2,
         register_mock_agent,
+        update_target,
     };
     let (state, proxy_handle) = WorkerServerState::new(cfg).await?;
     let app = build_worker_router(state);

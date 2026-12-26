@@ -435,3 +435,24 @@ fn the_demo_says_setup_is_unavailable_instead_of_checking_forever() {
     assert!(!tree.contains("Checking this Mac"), "{tree}");
     shots(&mut app, "setup-demo");
 }
+
+#[test]
+fn a_worker_on_an_older_build_offers_the_update() {
+    let mut state = seeded();
+    open_at(&mut state, SettingsSection::Workers);
+    let mut app = harness(state.clone());
+    run(
+        &mut app,
+        json!([{ "op": "assert_absent", "test_id": "worker-upgrade-studio" }]),
+    );
+
+    state.workers[0].update_available = true;
+    let mut app = harness(state);
+    run(
+        &mut app,
+        json!([{ "op": "click", "test_id": "worker-upgrade-studio" }]),
+    );
+    assert!(app.state().is_loading(WorkerCommand::Upgrade {
+        id: "studio".into()
+    }));
+}
