@@ -1,6 +1,6 @@
 use super::*;
 use crate::ConnectionStatus;
-use roger_core::{ArtifactsAction, UiAction, UiCommand};
+use roger_core::{ArtifactsAction, InspectorTab, UiAction, UiCommand};
 use roger_protocol::{
     ApiResponse, Attachment, OrchArtifactRevision, ReviewReply, StreamEvent, TaskReply,
     UpdateArtifactResponse,
@@ -140,6 +140,36 @@ fn a_changed_file_is_reported_and_not_written() {
     let overwrite = apply(&mut state, DocumentAction::Overwrite("doc".into()));
     assert_eq!(command(overwrite), update_of("new text"));
     assert_eq!(state.document_conflict("doc"), None);
+}
+
+#[test]
+fn the_files_version_can_be_taken_instead() {
+    let mut state = live("spec", Some("/work/notes.md"));
+    edit(&mut state, "new text");
+    save(&mut state);
+    disk_says(&mut state, Some("someone else wrote this"), false);
+    apply(&mut state, DocumentAction::UseFile("doc".into()));
+    assert_eq!(state.document_text("doc"), Some("someone else wrote this"));
+    assert_eq!(state.document_conflict("doc"), None);
+}
+
+#[test]
+fn the_save_shortcut_saves_only_unsaved_edits_on_screen() {
+    let mut state = live("spec", None);
+    state.tasks = vec![serde_json::from_value(serde_json::json!({
+        "id": "t1", "title": "t", "project_id": "p"
+    }))
+    .unwrap()];
+    state.apply_action(UiAction::OpenInspector {
+        task_id: "t1".into(),
+        tab: InspectorTab::Artifacts,
+    });
+    assert_eq!(state.artifact_save_shortcut(), None);
+    edit(&mut state, "mine");
+    assert_eq!(
+        state.artifact_save_shortcut(),
+        Some(ArtifactsAction::Save("doc".into()).into())
+    );
 }
 
 #[test]

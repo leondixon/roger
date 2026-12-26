@@ -1,7 +1,7 @@
-use super::{markdown, text};
+use super::{editing, markdown, text};
 use crate::features::widgets::banner;
 use crate::main_view::RenderCtx;
-use roger_core::{Edges, Role};
+use roger_core::{DocMode, Edges, Role};
 use roger_kit::{scroll_area, Tone};
 use roger_layout::{Align, Element, LayoutStyle};
 use roger_protocol::{OrchArtifact, OrchTask};
@@ -32,13 +32,7 @@ pub fn build(ctx: &RenderCtx<'_>, task: &OrchTask, artifact: &OrchArtifact) -> E
     let mut column = Element::column(Role::Region)
         .with_test_id("artifact-editor")
         .with_label(artifact.title.clone())
-        .with_style(
-            LayoutStyle::column()
-                .grow(1.0)
-                .w_full()
-                .min_h(0.0)
-                .clip(),
-        )
+        .with_style(LayoutStyle::column().grow(1.0).w_full().min_h(0.0).clip())
         .with_background(ctx.tokens.bg_chat);
     if ctx.state.is_artifact_truncated(&artifact.id) {
         let notice = banner(
@@ -51,7 +45,19 @@ pub fn build(ctx: &RenderCtx<'_>, task: &OrchTask, artifact: &OrchArtifact) -> E
         );
         column = column.child(inset(notice));
     }
-    column.child(reading(ctx, task, artifact, source))
+    column = column
+        .child(editing::toolbar(ctx, artifact, Vec::new(), Vec::new()))
+        .children(editing::conflict(ctx, artifact));
+    let shown = ctx.state.document_text(&artifact.id).unwrap_or(source);
+    let body = match editing::mode(ctx, artifact) {
+        DocMode::Read => reading(ctx, task, artifact, shown),
+        DocMode::Source => editing::source(ctx, artifact, shown),
+        DocMode::Split => {
+            let preview = reading(ctx, task, artifact, shown);
+            editing::split(ctx, artifact, shown, preview)
+        }
+    };
+    column.child(body)
 }
 
 fn inset(child: Element) -> Element {
@@ -65,12 +71,7 @@ fn inset(child: Element) -> Element {
         .child(child)
 }
 
-fn reading(
-    ctx: &RenderCtx<'_>,
-    task: &OrchTask,
-    artifact: &OrchArtifact,
-    source: &str,
-) -> Element {
+fn reading(ctx: &RenderCtx<'_>, task: &OrchTask, artifact: &OrchArtifact, source: &str) -> Element {
     let key = format!("orch-art-{}", artifact.id);
     let page = Element::column(Role::Region)
         .with_style(

@@ -26,6 +26,7 @@ pub enum DocumentAction {
     },
     Overwrite(String),
     KeepEditing(String),
+    UseFile(String),
     Copy(String),
     SaveToDisk(String),
     OpenExternally(String),

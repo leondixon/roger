@@ -9,7 +9,9 @@ use crate::logic::threads::artifact_save::{
 };
 use crate::logic::threads::design_canvas::{annotation_files, annotations_prompt};
 use crate::{AppState, BackendEffect};
-use roger_core::{CommentFilter, DocMode, DocumentAction, NativeAction};
+use roger_core::{
+    ArtifactsAction, CommentFilter, DocMode, DocumentAction, InspectorTab, NativeAction, UiAction,
+};
 use roger_protocol::{
     artifact_download_path, ApiCommand, ArtifactCommand, ArtifactReply, CreateAnnotationBody,
     CreateArtifactSideChatBody, OrchArtifact, OrchArtifactAnnotation, OrchArtifactSideChat,
@@ -716,6 +718,18 @@ impl AppState {
                 documents.conflicts.remove(&artifact_id);
                 None
             }
+            D::UseFile(artifact_id) => {
+                let artifacts = &mut self.features.artifacts;
+                let documents = &mut artifacts.documents;
+                if let Some(Conflict::FileChanged(disk)) = documents.conflicts.remove(&artifact_id)
+                {
+                    if let Some(base) = documents.bases.get_mut(&artifact_id) {
+                        base.text = disk.clone();
+                    }
+                    artifacts.drafts.insert(artifact_id, disk);
+                }
+                None
+            }
             D::Copy(artifact_id) => {
                 let text = self.document_text(&artifact_id)?.to_string();
                 self.set_success_toast("Copied");
@@ -995,6 +1009,16 @@ impl AppState {
                 None
             }
         }
+    }
+
+    pub fn artifact_save_shortcut(&self) -> Option<UiAction> {
+        if self.inspector_tab != InspectorTab::Artifacts {
+            return None;
+        }
+        let task_id = self.inspector_task_id.as_deref()?;
+        let artifact = self.effective_artifact(task_id)?;
+        self.is_artifact_dirty(&artifact.id)
+            .then(|| ArtifactsAction::Save(artifact.id.clone()).into())
     }
 
     pub fn artifact_disk_path(&self, artifact_id: &str) -> Option<&str> {

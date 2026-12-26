@@ -1,5 +1,6 @@
 pub mod design;
 pub mod document;
+pub mod editing;
 pub mod media;
 pub mod script;
 
