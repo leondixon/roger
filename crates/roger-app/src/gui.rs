@@ -226,7 +226,9 @@ impl RogerAppHandler {
 
     fn is_animating(&self) -> bool {
         orbit_moves(
-            self.state.view_mode == ViewMode::Main && self.state.canvas_mode == CanvasMode::Orbit25,
+            self.state.view_mode == ViewMode::Main
+                && self.state.canvas_mode == CanvasMode::Orbit25
+                && !self.state.prefs.plain_view,
             self.input.ui.motion.reduced,
             self.window_focused && !self.window_occluded,
         )

@@ -310,3 +310,43 @@ fn the_attach_key_asks_for_the_focused_composers_draft() {
     assert_eq!(context.attach, Some(pick.into()));
     assert_eq!(KeyContext::new(&frame, Some("search-input")).attach, None);
 }
+
+#[test]
+fn plain_hides_the_orbit_on_the_view_it_is_on_and_brings_it_back() {
+    let mut harness = harness(live());
+    run(
+        &mut harness,
+        r#"[
+            {"op":"assert_node","test_id":"orbit-ambient"},
+            {"op":"click","test_id":"orbit-plain-btn"},
+            {"op":"assert_absent","test_id":"orbit-ambient"},
+            {"op":"assert_node","test_id":"orbit-plain-btn"}
+        ]"#,
+    );
+    let state = harness.state();
+    assert!(state.prefs.plain_view);
+    assert_eq!(state.canvas_mode, roger_core::CanvasMode::Orbit25);
+    shoot(&mut harness, "orbit-plain");
+
+    dispatch(
+        &mut harness,
+        UiAction::SetCanvasMode(roger_core::CanvasMode::Cards),
+    );
+    run(
+        &mut harness,
+        r#"[{"op":"assert_absent","test_id":"orbit-ambient"}]"#,
+    );
+
+    dispatch(
+        &mut harness,
+        UiAction::SetCanvasMode(roger_core::CanvasMode::Orbit25),
+    );
+    run(
+        &mut harness,
+        r#"[
+            {"op":"click","test_id":"orbit-plain-btn"},
+            {"op":"assert_node","test_id":"orbit-ambient"}
+        ]"#,
+    );
+    assert!(!harness.state().prefs.plain_view);
+}
