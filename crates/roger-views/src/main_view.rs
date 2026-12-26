@@ -395,8 +395,7 @@ fn build_orbit_toolbar(ctx: &RenderCtx<'_>) -> Element {
     let tokens = ctx.tokens;
     let active_workers = ctx.state.active_worker_count();
     let is_quiet_light = is_quiet_light_orbit(ctx);
-    let repos_label = match ctx.state.projects.len() {
-        0 => "No repos".to_string(),
+    let repos_label = match ctx.state.repo_indexes.len() {
         1 => "Indexed · 1 repo".to_string(),
         count => format!("Indexed · {count} repos"),
     };

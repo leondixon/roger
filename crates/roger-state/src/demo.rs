@@ -6,7 +6,7 @@ use roger_core::{AccentName, CanvasMode, CanvasStyle, TaskFilter, ThemeMode, Vie
 use roger_protocol::{
     AutonomyMode, Chat, OrchArtifact, OrchDecision, OrchDecisionOption, OrchDecisionQuestion,
     OrchSuggestedAction, OrchTask, OrchTaskBlocker, OrchTaskStatus, PermissionOption,
-    PermissionRequestEvent,
+    PermissionRequestEvent, Project, ProjectRepoIndex, RepoDomainNode,
 };
 use serde_json::json;
 use std::collections::HashMap;
@@ -735,6 +735,8 @@ pub fn build_demo_state() -> AppState {
         accent: AccentName::Indigo,
         view_mode: ViewMode::Main,
         chat: Some(chat),
+        projects: vec![demo_project()],
+        repo_indexes: vec![demo_repo_index()],
         tasks,
         decisions: vec![decision_fruit_4, decision_plan_fruit_5],
         artifacts,
@@ -773,6 +775,33 @@ pub fn build_demo_state() -> AppState {
         },
         pending_permissions: vec![demo_permission()],
         ..AppState::default()
+    }
+}
+
+fn demo_project() -> Project {
+    Project {
+        id: PROJECT_NAME.to_string(),
+        name: PROJECT_NAME.to_string(),
+        ticket_prefix: "PFS".to_string(),
+        color: "#e5484d".to_string(),
+        ..Default::default()
+    }
+}
+
+fn demo_repo_index() -> ProjectRepoIndex {
+    let domains = ["Basket", "Catalogue", "Checkout", "Sprites", "Tests"]
+        .map(|label| RepoDomainNode {
+            id: label.to_lowercase(),
+            label: label.to_string(),
+            ..Default::default()
+        })
+        .to_vec();
+    ProjectRepoIndex {
+        project_id: PROJECT_NAME.to_string(),
+        repo_name: PROJECT_NAME.to_string(),
+        total_files: 42,
+        domains,
+        ..Default::default()
     }
 }
 
