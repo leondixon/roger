@@ -10,12 +10,9 @@ pub enum NotificationTarget {
 pub struct NotificationCard<'a> {
     pub card: DeckCardRef<'a>,
     pub decision_id: Option<&'a str>,
-    /// Chat whose permission or approval request this card shows.
     pub request_chat_id: Option<&'a str>,
 }
 
-/// What a clicked notification should show: the request that raised it, then the thread's Card,
-/// then the thread itself. None means there is nothing left to open.
 pub fn resolve_notification_target(
     chat_id: &str,
     cards: &[NotificationCard],

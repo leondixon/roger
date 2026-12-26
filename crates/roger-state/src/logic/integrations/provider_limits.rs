@@ -47,7 +47,6 @@ pub fn active_limit_reason(status: &ProviderLimitsStatus) -> Option<&'static str
     limited_provider(status).map(|provider| limit_phrase(status, provider))
 }
 
-/// `4:00 PM`, or `Thu 4:00 PM` when the reset is on another day in the user's time zone.
 pub fn format_limit_reset(
     resets_at: Option<&str>,
     now_ms: i64,

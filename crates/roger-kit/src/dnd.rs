@@ -1,27 +1,11 @@
-//! Dragging. Every drag captures the pointer, so it keeps going outside the element and ends
-//! once, with `End` or (on Escape) `Cancel`.
-//!
-//! ```ignore
-//! // Follow the pointer: panning, resizing, sliders. Reports `UiAction::Drag(DragEvent)`.
-//! canvas.with_test_id("orbit").draggable("")
-//!
-//! // Drag and drop: sends `UiAction::Drop { target, payload }`.
-//! row.draggable(format!("task:{}", task.id))
-//! let over = ctx.ui.drag.is_over("composer");
-//! composer.with_test_id("composer").accepts_drop("task:").accepts_files()
-//! root.children(drag_preview(ctx.ui, |payload| thread_chip(payload)))
-//! ```
-//!
-//! Files from the OS arrive as `UiAction::DropFiles { target, paths }` and set `is_over` too. They
-//! go to the target under the pointer, or else to the one around the focused field. Files pasted
-//! into a field inside such a target arrive the same way.
+//! why: a drag captures the pointer, so it carries on outside the element and ends exactly once.
 
 use crate::Interaction;
 use roger_core::{Anchor, LayerKind, Point};
 use roger_layout::{Element, LayerSpec, Placement};
 use serde::{Deserialize, Serialize};
 
-/// Movement before a press becomes a drag, so a shaky click stays a click.
+/// why: without a threshold a shaky click would become a drag.
 pub(crate) const DRAG_THRESHOLD: f32 = 4.0;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -54,7 +38,6 @@ impl DragState {
     }
 }
 
-/// What follows the pointer during a drag with a payload.
 pub fn drag_preview(ui: &Interaction, preview: impl FnOnce(&str) -> Element) -> Option<Element> {
     let at = ui.pointer()?;
     let payload = ui.drag.payload()?;

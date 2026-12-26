@@ -1,7 +1,4 @@
-//! Inline tokenizer: literal spans, links and emphasis.
-//!
-//! Anything that must survive later passes untouched is swapped for a slot marker delimited by
-//! Unicode noncharacters, which are stripped from the input first so content cannot forge one.
+//! why: slot markers are noncharacters, stripped from the input first so content cannot forge one.
 
 use super::links::{
     external_domain, has_control_chars, is_artifact_target, is_citation_label, is_http,
@@ -51,7 +48,6 @@ impl Slots {
         self.hold('C', SlotNode::Inline(Inline::Code(code.clone())), code)
     }
 
-    /// Splits a leading slot marker off `text`.
     fn take<'s, 't>(&'s self, text: &'t str) -> Option<(&'s Slot, &'t str)> {
         let body = text.strip_prefix(SLOT_OPEN)?;
         let (marker, rest) = body.split_once(SLOT_CLOSE)?;
@@ -171,7 +167,6 @@ const NAMED_ENTITIES: [(&str, char); 29] = [
     ("check", '✓'),
 ];
 
-/// Decodes an entity at the start of `text`, returning its length in bytes.
 fn decode_entity(text: &str) -> Option<(char, usize)> {
     let end = text.bytes().take(11).position(|b| b == b';')?;
     let name = text.get(1..end)?;
@@ -195,7 +190,6 @@ fn decode_entity(text: &str) -> Option<(char, usize)> {
     Some((ch, end + 1))
 }
 
-/// A code span may wrap onto the next line, but never past a blank line or into another block.
 fn crosses_block(body: &str) -> bool {
     static RE: LazyLock<Regex> = LazyLock::new(|| {
         regex(r"\n[ \t]*(?:\n|$|[-*+][ \t]|[0-9]{1,9}[.)][ \t]|>|#{1,6}[ \t]|\||\x{FDD0}B)")
@@ -203,7 +197,6 @@ fn crosses_block(body: &str) -> bool {
     body.contains('\n') && RE.is_match(body).unwrap_or(true)
 }
 
-/// Headings and table rows end with their line.
 fn in_single_line_block(input: &str, at: usize) -> bool {
     let line = input[..at].rsplit('\n').next().unwrap_or_default();
     let trimmed = line.trim_start_matches([' ', '\t']);
@@ -367,7 +360,6 @@ fn normalize_code(body: &str) -> String {
     }
 }
 
-/// Replaces code spans, backslash escapes and HTML entities with slots.
 pub(super) fn protect_literals(input: &str, slots: &mut Slots) -> String {
     let runs = backtick_runs(input);
     let mut by_len: HashMap<usize, (Vec<usize>, usize)> = HashMap::new();
@@ -462,8 +454,6 @@ fn match_pairs(text: &str, open: u8, close: u8, single_line: bool) -> HashMap<us
     pairs
 }
 
-/// Replaces `[label](dest "title")`, or `![alt](src)` when `images`. `render` returns `None` to
-/// leave a rejected link as literal text.
 fn replace_links(
     text: &str,
     images: bool,
@@ -501,7 +491,7 @@ fn replace_links(
                         (dest, end + 1)
                     })
                 };
-                // Links cannot nest, so an outer bracket pair around another link stays literal.
+                // why: links cannot nest, so brackets around another link stay literal.
                 let usable = images || (!label.trim().is_empty() && !label.contains("]("));
                 replaced = target
                     .filter(|(dest, _)| usable && !dest.is_empty())
@@ -550,7 +540,6 @@ struct Delimiter {
     space_before: bool,
     space_after: bool,
     closes: Vec<Tag>,
-    /// Innermost first.
     opens: Vec<Tag>,
 }
 
@@ -568,7 +557,6 @@ impl Token<'_> {
     }
 }
 
-/// Length of a `__name__` identifier starting at `at`, or 0 when it reads as bold.
 fn dunder_length(text: &str, at: usize) -> usize {
     static DUNDER_RE: LazyLock<Regex> =
         LazyLock::new(|| regex(r"^__[A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)*__"));
@@ -595,7 +583,6 @@ fn is_word_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '_'
 }
 
-/// Asterisks that belong to globs, wildcards and arithmetic rather than emphasis.
 fn is_literal_asterisk(text: &str, at: usize, length: usize) -> bool {
     let before = char_before(text, at).unwrap_or(' ');
     let rest = &text[at + length..];
@@ -648,8 +635,7 @@ fn read_delimiter(text: &str, at: usize, ch: char, length: usize) -> Option<Deli
             can_close &= !after.is_alphanumeric();
         }
         _ if is_literal_asterisk(text, at, length) => return None,
-        // Looser than CommonMark for `**` (`**Note:**text` is common in replies), stricter for
-        // `*` (`a*b*c`).
+        // why: looser than CommonMark for `**` (`**Note:**text`), stricter for `*` (`a*b*c`).
         _ if length == 1 => {
             can_open &= !is_word_char(before) && !",;:!?)]}|".contains(after);
             can_close &= !is_word_char(after) && !"([{".contains(before);
@@ -676,7 +662,7 @@ fn can_pair(opener: &Delimiter, closer: &Delimiter) -> bool {
     if opener.ch == '~' {
         return true;
     }
-    // CommonMark's "multiple of 3" rule, which keeps `**a*b**` style runs from pairing wrongly.
+    // why: CommonMark's "multiple of 3" rule keeps `**a*b**` style runs from pairing wrongly.
     let ambiguous = opener.can_close || closer.can_open;
     !(ambiguous
         && (opener.length + closer.length).is_multiple_of(3)
@@ -685,8 +671,7 @@ fn can_pair(opener: &Delimiter, closer: &Delimiter) -> bool {
 
 const MAX_LOOSE_BOLD: usize = 64;
 
-/// Pairs leftover `**` with a stray inner space (`**Note: **text`), as long as doing so cannot
-/// overlap emphasis that is already paired.
+/// why: a loose `**Note: **text` is paired only where it cannot overlap emphasis already paired.
 fn pair_loose_bold(tokens: &mut [Token], spans: &[(usize, usize)]) {
     let loose: Vec<usize> = tokens
         .iter()
@@ -735,7 +720,6 @@ fn pair_loose_bold(tokens: &mut [Token], spans: &[(usize, usize)]) {
     }
 }
 
-/// Resolves `*`, `_` and `~~` runs with CommonMark's delimiter-stack algorithm.
 fn pair_delimiters(text: &str) -> Vec<Token<'_>> {
     let mut tokens = Vec::new();
     let mut cursor = 0;
@@ -763,7 +747,7 @@ fn pair_delimiters(text: &str) -> Vec<Token<'_>> {
 
     let mut openers: Vec<usize> = Vec::new();
     let mut spans = Vec::new();
-    // Position below which a given closer shape is known to have no opener; keeps this linear.
+    // why: below this a closer shape is known to have no opener, which keeps the pass linear.
     let mut search_floor: HashMap<(char, bool, usize), usize> = HashMap::new();
     for idx in 0..tokens.len() {
         let (before, rest) = tokens.split_at_mut(idx);
@@ -839,7 +823,6 @@ fn drop_emphasis(text: &str) -> String {
     out
 }
 
-/// Reduces slotted inline Markdown to the text a reader would see.
 pub(super) fn plain_inline_text(text: &str, slots: &Slots) -> String {
     let keep_label = |label: &str, _: &str| Some(label.to_string());
     let text = replace_links(text, true, keep_label);
@@ -921,7 +904,7 @@ impl LinkBuilder<'_, '_> {
         static ACTION_RE: LazyLock<Regex> =
             LazyLock::new(|| regex(r"^(?:roger|clankers)-action:([a-z-]+):(.+)$"));
 
-        // Restored before validation so an escaped scheme cannot slip through.
+        // why: restored before validation so an escaped scheme cannot slip through.
         let href = self.slots.restore_text(dest);
         let href = href.trim();
         if href.is_empty() {
@@ -1038,7 +1021,7 @@ pub(super) fn format_inline(text: &str, slots: &mut Slots, opts: &MdOptions) -> 
         links.slots.resolve(url, false, &mut content);
         links.hold(LinkTarget::Url(href), content, url)
     });
-    // URLs are already slots by now.
+    // why: URLs are already slots by now.
     out = replace_bare_md_paths(&out, |path| {
         parse_markdown_path_ref(path)
             .map(|link| links.file(link, vec![Inline::Text(path.to_string())], path))
@@ -1077,7 +1060,7 @@ pub(super) fn format_inline(text: &str, slots: &mut Slots, opts: &MdOptions) -> 
     render_emphasis(&out, slots, true)
 }
 
-/// `\|` is how a table cell spells a literal pipe, even inside inline code.
+/// why: `\|` is how a table cell spells a literal pipe, even inside inline code.
 pub(super) fn format_table_cell(cell: &str, slots: &mut Slots, opts: &MdOptions) -> Vec<Inline> {
     static CODE_SLOT_RE: LazyLock<Regex> =
         LazyLock::new(|| regex(r"\x{FDD0}C[0-9]+\x{FDD1}"));

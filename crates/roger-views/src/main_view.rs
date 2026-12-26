@@ -19,7 +19,7 @@ use crate::features::cards::{
     build_approval_card, build_blocked_card, build_card_strip, build_decision_artifact_stage,
     build_permission_card, build_plan_artifact_stage, build_reply_card, build_results_card,
     build_review_card, card_names, note_dock, plan_reply_pane, plan_reply_strip, unblocked_strip,
-    unmerged_bar, CardNames, plan_sections,
+    unmerged_bar, CardNames, plan_sections, ticket_context,
 };
 use roger_state::logic::threads::assignments::{assigned_issue_key, thread_ticket_id};
 use roger_state::logic::plan::plan_card::{plan_questions, PLAN_OTHER_OPTION_ID};
@@ -727,7 +727,7 @@ fn build_orbit_scene_data(
             DeckCardKind::Decision => Some(OrbitSign::Decision),
             DeckCardKind::Permission | DeckCardKind::Approval => Some(OrbitSign::Permission),
             DeckCardKind::Review | DeckCardKind::Audit => Some(OrbitSign::Review),
-            DeckCardKind::Blocked | DeckCardKind::Reply => None,
+            DeckCardKind::Blocked | DeckCardKind::Chat | DeckCardKind::Reply => None,
             DeckCardKind::Results => Some(OrbitSign::Review),
         });
         let pose = if task.status.is_active() {
@@ -1305,6 +1305,7 @@ fn build_deck_card(
         .with_shadow(shadow);
 
     let mut shown = match card.kind {
+        DeckCardKind::Chat => crate::features::chats::standalone_card(ctx, base),
         DeckCardKind::Results => build_results_card(ctx, base, card, active_idx, total),
         DeckCardKind::Reply => build_reply_card(ctx, base, card, active_idx, total),
         DeckCardKind::Plan => build_plan_card(ctx, base, card, active_idx, total),
@@ -1934,8 +1935,12 @@ fn build_plan_step_doc(ctx: &RenderCtx<'_>, card: &DeckCard) -> Element {
                 .clip(),
         )
         .child(title_row);
-    if issue.is_some() || ctx.state.connection.is_demo() {
+    if ctx.state.connection.is_demo() {
         body = body.child(linear_box);
+    } else if let Some(context) =
+        issue.and_then(|key| ticket_context(ctx, card.decision_id.as_deref()?, key))
+    {
+        body = body.child(context);
     }
 
     if card.task_id == "otask_fruit_5" {
@@ -3526,7 +3531,7 @@ pub(crate) fn card_dot_color(kind: DeckCardKind, tokens: &ResolvedTokens) -> Col
         DeckCardKind::Review => tokens.accent_text,
         DeckCardKind::Audit => tokens.accent_text,
         DeckCardKind::Blocked => tokens.text_muted,
-        DeckCardKind::Results => tokens.accent_text,
+        DeckCardKind::Results | DeckCardKind::Chat => tokens.accent_text,
         DeckCardKind::Reply => tokens.warning,
     }
 }

@@ -38,8 +38,7 @@ pub(super) fn short_layer_label(layer: &str) -> String {
     .to_string()
 }
 
-/// Orders domains by layer, then how connected and large they are. Ignores activity, so layouts stay
-/// put while agents work.
+/// why: ignores activity, so layouts stay put while agents work.
 pub(super) struct StructuralOrder<'a> {
     degrees: HashMap<&'a str, usize>,
 }

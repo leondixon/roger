@@ -9,7 +9,6 @@ pub enum ToastVariant {
 pub struct ToastNotice {
     pub message: String,
     pub variant: ToastVariant,
-    /// None keeps the toast's usual duration.
     pub duration_ms: Option<u64>,
 }
 

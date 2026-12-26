@@ -1,5 +1,3 @@
-//! System notifications that lead back to a chat when they are clicked.
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Notification {
     pub title: String,
@@ -27,14 +25,13 @@ mod macos {
         UNNotificationResponse, UNUserNotificationCenter, UNUserNotificationCenterDelegate,
     };
 
-    /// Shows notifications for as long as it lives, and reports clicks on them.
     pub struct Notifier {
         center: Retained<UNUserNotificationCenter>,
         _delegate: Retained<ClickDelegate>,
     }
 
     impl Notifier {
-        /// `on_click` receives the chat of the notification, and may run on any thread.
+        /// why: `on_click` may run on any thread.
         pub fn new(on_click: impl Fn(Option<String>) + Send + Sync + 'static) -> Result<Self> {
             // why: the notification center throws an exception, which ends the process, when the
             // program does not run from an app bundle.
@@ -50,7 +47,7 @@ mod macos {
             })
         }
 
-        /// macOS asks the user for permission the first time.
+        /// why: macOS asks the user for permission the first time.
         pub fn show(&self, notification: &Notification) {
             let content = UNMutableNotificationContent::new();
             content.setTitle(&NSString::from_str(&notification.title));

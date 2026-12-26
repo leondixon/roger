@@ -10,7 +10,7 @@ pub struct CivilTime {
     pub minute: u32,
     pub second: u32,
     pub millis: u32,
-    /// Sunday is 0.
+    /// why: 0 is Sunday.
     pub weekday: usize,
 }
 
@@ -75,7 +75,7 @@ fn parse_offset_minutes(text: &str) -> Option<i64> {
     rest.is_empty().then_some(sign * (hours * 60 + minutes))
 }
 
-/// Parses the RFC 3339 timestamps the backend sends; a missing offset is read as UTC.
+/// why: the backend's timestamps may lack an offset, which then means UTC.
 pub fn parse_iso_ms(raw: &str) -> Option<i64> {
     let (year, rest) = digits(raw.trim(), 4)?;
     let (month, rest) = digits(rest.strip_prefix('-')?, 2)?;

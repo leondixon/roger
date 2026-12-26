@@ -10,7 +10,6 @@ pub struct QuestionAnswer {
     pub answer: String,
 }
 
-/// Text after an option's number or letter: `[1] `, `(B) `, `2. ` or `c) `.
 fn strip_option_index(text: &str) -> Option<&str> {
     let bracket = text.chars().next().filter(|c| matches!(c, '[' | '('));
     let index = &text[bracket.map_or(0, char::len_utf8)..];
@@ -78,7 +77,6 @@ fn clean_answer(text: &str) -> &str {
     }
 }
 
-/// Reads a `1. Question` / indented answer reply back into its items, or `None` for other text.
 pub fn parse_formatted_question_answers(content: &str) -> Option<Vec<QuestionAnswer>> {
     let content = normalize_newlines(content);
     let items: Vec<QuestionAnswer> = paragraphs(trim(&content))

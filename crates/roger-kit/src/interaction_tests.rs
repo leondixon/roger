@@ -1152,7 +1152,6 @@ fn focus_ring_shows_for_the_keyboard_only() {
     );
 }
 
-/// A page between two buttons in a scrolling list, with something of every kind that can cover it.
 fn page_view(app: &App, ui: &Interaction, tokens: &ResolvedTokens) -> Element {
     let page = WebContent::Html {
         html: String::new(),

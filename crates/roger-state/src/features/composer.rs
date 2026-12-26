@@ -11,8 +11,8 @@ use crate::logic::threads::thread_context::{build_reply_card_followup_prompt, Pe
 use crate::{AppState, BackendEffect};
 use roger_core::{AnchorTo, ComposerAction, LinearAction, NativeAction, UiAction, UiCommand};
 use roger_protocol::{
-    AttachedContextItem, Attachment, ChatCommand, CreateStandaloneChatBody, LinearCommand,
-    LinearIssue, LoopMode, OrchLoopConfig, OrchStandaloneChatStatus, SendChatMessageBody,
+    AttachedContextItem, Attachment, ChatCommand, LinearCommand,
+    LinearIssue, LoopMode, OrchLoopConfig, SendChatMessageBody,
     StreamCommand, StreamTarget, NO_REPO_PROJECT_ID,
 };
 use serde::{Deserialize, Serialize};
@@ -644,24 +644,18 @@ impl AppState {
 
 
     fn toggle_chat(&mut self) -> Option<BackendEffect> {
-        if self.features.chats.standalone_open {
-            self.features.chats.standalone_open = false;
+        if self.chat_card_shown() {
+            self.close_chat_card();
             return None;
         }
-        let open = self
-            .standalone_chats
-            .iter()
-            .find(|chat| chat.status == OrchStandaloneChatStatus::Open);
-        if let Some(chat_id) = open.map(|chat| chat.id.clone()) {
-            self.features.chats.standalone_open = true;
-            return self.apply_action_inner(UiAction::SelectStandaloneChat(chat_id));
+        if let Some(chat_id) = self.active_standalone_chat().map(|chat| chat.id.clone()) {
+            self.apply_action_inner(UiAction::SelectStandaloneChat(chat_id));
+            self.show_chat_card();
+            return None;
         }
-        self.request(ChatCommand::CreateStandalone {
-            body: CreateStandaloneChatBody {
-                project_id: self.launcher_project_id(),
-                ..Default::default()
-            },
-        })
+        let effect = self.new_standalone_chat()?;
+        self.show_chat_card();
+        Some(effect)
     }
 
     fn edit_loop(&mut self) -> BackendEffect {

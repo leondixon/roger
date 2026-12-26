@@ -15,7 +15,6 @@ pub enum SynapseState {
     Firing,
 }
 
-/// A link between two domains, oriented the way agents move when a thread is crossing it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DomainEdge<C> {
     pub id: String,
@@ -29,7 +28,7 @@ pub struct DomainEdge<C> {
     pub activity: Option<SynapseKind>,
     pub overlap_risk: bool,
     pub task_ids: Vec<String>,
-    /// Drawn only while a thread moves between domains that have no static edge.
+    /// why: a transient link stands in for the static edge the two domains lack.
     pub transient: bool,
 }
 
@@ -95,8 +94,6 @@ fn edge_activity(a: &DomainView, b: &DomainView) -> EdgeActivity {
     }
 }
 
-/// Builds static edges plus transient ones for live flows without a static edge. `curve` gets
-/// indices into `views`.
 pub(super) fn connect<C>(
     id_prefix: &str,
     views: &[Arc<DomainView>],

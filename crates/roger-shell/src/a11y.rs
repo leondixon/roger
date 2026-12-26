@@ -1,13 +1,4 @@
-//! The accessibility tree, built from the same frame that is painted.
-//!
-//! Elements get their role, label and state from the frame's `UiTree`; focusable elements can be
-//! focused and pressed, and text fields expose their lines, caret and selection. Node ids are
-//! derived from test ids, so a screen reader keeps its place when the frame is rebuilt.
-//!
-//! ```ignore
-//! bridge.update(&frame, scale, &fonts);
-//! if let Some(command) = bridge.command(request) { /* A11yCommand::Press("send") */ }
-//! ```
+//! why: node ids come from test ids, so a screen reader keeps its place when the frame is rebuilt.
 
 use accesskit::{
     Action, ActionData, ActionRequest, Affine, Live, Node, NodeId, Rect, Role as AkRole, TextDirection,
@@ -47,7 +38,6 @@ pub fn map_role(role: Role) -> AkRole {
     }
 }
 
-/// What assistive technology asked for, in terms of test ids and byte offsets.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum A11yCommand {
     Focus(String),
@@ -68,10 +58,8 @@ pub enum A11yCommand {
     },
 }
 
-/// One visual line of a text field.
 struct Run {
     editor: String,
-    /// Byte offset of every character, and of the end.
     offsets: Vec<usize>,
 }
 
@@ -105,7 +93,7 @@ impl A11yTree {
                 parents.insert(child.0, (node.id.0, i));
             }
         }
-        // Parents come first in the tree, so a parent's id is always known already.
+        // why: parents come first in the tree, so a parent's id is always known already.
         let mut ids: HashMap<u64, NodeId> = HashMap::new();
         let mut taken = HashSet::new();
         for node in &tree.nodes {
@@ -377,7 +365,7 @@ pub struct AccessKitBridge {
 }
 
 impl AccessKitBridge {
-    /// The window must not have been shown yet.
+    /// why: the window must not have been shown yet.
     pub fn new<T: From<accesskit_winit::Event> + Send + 'static>(
         event_loop: &winit::event_loop::ActiveEventLoop,
         window: &winit::window::Window,
@@ -397,7 +385,7 @@ impl AccessKitBridge {
         self.adapter.process_event(window, event);
     }
 
-    /// Costs nothing until assistive technology is running.
+    /// why: costs nothing until assistive technology is running.
     pub fn update(&mut self, frame: &FrameOutput, scale: f64, measurer: &dyn TextMeasurer) {
         let last = &mut self.last;
         self.adapter.update_if_active(|| {

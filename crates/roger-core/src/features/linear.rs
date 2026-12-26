@@ -32,7 +32,6 @@ pub enum LinearAction {
         items: Vec<TicketBatchSpawnItem>,
         serialize_related: bool,
     },
-    /// The issues and threads on screen, whose statuses are kept fresh.
     WatchStatuses(Vec<String>),
 }
 

@@ -16,7 +16,6 @@ pub struct QuadCurve {
 }
 
 impl QuadCurve {
-    /// Point halfway along the curve, where its label sits.
     pub fn midpoint(&self) -> Point {
         Point::new(
             0.25 * self.start.x + 0.5 * self.control.x + 0.25 * self.end.x,
@@ -42,7 +41,7 @@ pub(super) struct CardLink {
     pub to_side: CardSide,
 }
 
-/// Curve between two cards. Side ports are preferred whenever the columns differ.
+/// why: side ports are preferred whenever the columns differ.
 pub(super) fn link_cards(from: Rect, to: Rect) -> CardLink {
     let center = |r: Rect| Point::new(r.x + r.width / 2.0, r.y + r.height / 2.0);
     let (a, b) = (center(from), center(to));

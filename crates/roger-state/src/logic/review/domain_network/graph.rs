@@ -25,18 +25,15 @@ pub enum LabelAlign {
     Center,
 }
 
-/// Submodule that orbits its domain hub.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Satellite {
     pub id: String,
     pub label: String,
     pub path: String,
     pub file_count: usize,
-    /// Added by a live thread and not in the index yet.
     pub emerging: bool,
     pub center: Point,
     pub radius: f32,
-    /// Radians from the hub, clockwise from the right.
     pub angle: f32,
     pub label_align: LabelAlign,
     pub spoke_start: Point,
@@ -48,9 +45,7 @@ pub struct GraphHub {
     pub view: Arc<DomainView>,
     pub center: Point,
     pub radius: f32,
-    /// Zero when the domain has no submodules.
     pub orbit_radius: f32,
-    /// Space reserved around the hub for its satellites and label.
     pub cluster_radius: f32,
     pub satellites: Vec<Satellite>,
 }
@@ -74,7 +69,6 @@ impl GraphHub {
     }
 }
 
-/// Its label sits at `curve.midpoint()`.
 pub type GraphEdge = DomainEdge<QuadCurve>;
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -91,7 +85,6 @@ fn point(x: f64, y: f64) -> Point {
     Point::new(x as f32, y as f32)
 }
 
-/// Curve between two hubs that bends around any third hub near the straight line.
 fn link_hubs(from: usize, to: usize, hubs: &[GraphHub], center: Point) -> QuadCurve {
     let at = |hub: &GraphHub| (f64::from(hub.center.x), f64::from(hub.center.y));
     let (a, b) = (&hubs[from], &hubs[to]);
@@ -211,7 +204,6 @@ fn circumference(ring: &[&mut Draft], gap: f64) -> f64 {
     ring.iter().map(|hub| hub.cluster_radius * 2.0 + gap).sum()
 }
 
-/// Spreads hubs along an ellipse, each with an arc in proportion to its size.
 fn place_on_ring(
     ring: &mut [&mut Draft],
     gap: f64,
@@ -229,7 +221,6 @@ fn place_on_ring(
     }
 }
 
-/// Splits off the most connected hubs, which sit inside the outer ring. Both keep their order.
 fn split_rings(drafts: &mut [Draft]) -> (Vec<&mut Draft>, Vec<&mut Draft>) {
     let inner_count = match drafts.len() {
         0..=9 => 1,
@@ -291,7 +282,6 @@ fn place_two_rings(drafts: &mut [Draft], gap: f64, ring_gap: f64) {
     });
 }
 
-/// Pushes overlapping clusters apart until none touch.
 fn relax(drafts: &mut [Draft], clearance: f64) {
     for _ in 0..RELAX_PASSES {
         let mut moved = false;
@@ -546,8 +536,7 @@ fn connect_hubs(
     })
 }
 
-/// Lays one repo out as a constellation: a hub per domain with its submodules in orbit. Hub
-/// positions depend only on the index, never on activity.
+/// why: hub positions depend only on the index, so they do not move while agents work.
 pub fn layout_graph(
     domains: &[Arc<DomainView>],
     edges: &[RepoDomainEdge],
@@ -571,7 +560,6 @@ pub fn layout_graph(
     }
 }
 
-/// Lays every frame out on one canvas, with a zone per app or repo when there are several.
 pub fn layout_graph_canvas(frames: &[RepoFrame], bridges: &[RepoBridge]) -> GraphLayout {
     if frames.is_empty() {
         return GraphLayout {

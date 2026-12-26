@@ -4,7 +4,6 @@ use std::ops::Range;
 
 pub const INLINE_QUOTE_MAX_CHARS: usize = 60;
 
-/// Compact `“...”` form of highlighted text, cut at a word boundary. Empty for blank text.
 pub fn format_inline_quote(text: &str, max_len: usize) -> String {
     let normalized = collapse_and_trim(&text.replace(['“', '”'], "\""));
     if normalized.is_empty() {
@@ -31,7 +30,6 @@ pub fn format_inline_quote(text: &str, max_len: usize) -> String {
     format!("“{cut}…”")
 }
 
-/// Byte ranges of the `“...”` tokens in a draft.
 pub fn inline_quote_ranges(draft: &str) -> impl Iterator<Item = Range<usize>> + '_ {
     let mut from = 0;
     std::iter::from_fn(move || loop {
@@ -46,7 +44,6 @@ pub fn inline_quote_ranges(draft: &str) -> impl Iterator<Item = Range<usize>> + 
     })
 }
 
-/// Whether a note says anything beyond the passages it quotes.
 pub fn has_note_commentary(note: &str) -> bool {
     let mut from = 0;
     for quote in inline_quote_ranges(note) {
@@ -58,7 +55,6 @@ pub fn has_note_commentary(note: &str) -> bool {
     !trim(&note[from..]).is_empty()
 }
 
-/// Result of an edit to a composer draft. `cursor` is a byte offset into `text`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QuoteEdit {
     pub text: String,
@@ -73,8 +69,6 @@ fn floor_boundary(text: &str, at: usize) -> usize {
     at
 }
 
-/// Deletes a whole quote token on Backspace when the caret is inside it, right after it, or after
-/// its trailing space. `None` leaves the key to the input. `selection` is in bytes.
 pub fn delete_inline_quote_on_backspace(draft: &str, selection: Range<usize>) -> Option<QuoteEdit> {
     if selection.start != selection.end || selection.start == 0 {
         return None;
@@ -97,8 +91,6 @@ pub fn delete_inline_quote_on_backspace(draft: &str, selection: Range<usize>) ->
     })
 }
 
-/// Puts a quote token at the selection (byte offsets; the end when `None`) with the caret after a
-/// trailing space. `None` when the quoted text is blank.
 pub fn insert_inline_quote(
     draft: &str,
     quoted: &str,
@@ -135,8 +127,6 @@ pub enum PopoverPlacement {
 pub const SELECTION_POPOVER_GAP: f32 = 8.0;
 pub const SELECTION_POPOVER_PADDING: f32 = 8.0;
 
-/// Clamped position, relative to `container`, of a selection toolbar: above the selection when it
-/// fits, else below.
 pub fn selection_popover_position(
     selection: Rect,
     container: Rect,

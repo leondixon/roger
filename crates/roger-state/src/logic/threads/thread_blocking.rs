@@ -4,10 +4,10 @@ use roger_protocol::{OrchTask, OrchTaskBlocker, OrchTaskStatus};
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
-/// Failed threads stay pickable for a while because they are often resumed.
+/// why: failed threads stay pickable for a while because they are often resumed.
 const FAILED_CANDIDATE_WINDOW_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 
-/// The backend adds how each blocker ended to the thread's next turn, so this only asks for the update.
+/// why: the backend adds how each blocker ended to the next turn, so this only asks for the update.
 pub const UPDATE_PLAN_REQUEST: &str =
     "Update this plan with the results of the threads it waited for.";
 
@@ -21,7 +21,6 @@ pub fn is_thread_blocked(task: &OrchTask) -> bool {
     waiting_blockers(task).next().is_some()
 }
 
-/// Every blocker has ended, and the thread has not started a turn since.
 pub fn is_thread_unblocked(task: &OrchTask) -> bool {
     !task.blocked_by.is_empty() && !is_thread_blocked(task)
 }
@@ -81,7 +80,6 @@ fn join_names(names: &[String]) -> String {
     }
 }
 
-/// Say how the blockers ended, e.g. "Orbit mock A was merged. 5 threads were deleted."
 pub fn format_blocker_outcomes(blockers: &[OrchTaskBlocker]) -> String {
     let mut sentences = Vec::new();
     for (outcome, ending) in [
@@ -115,7 +113,6 @@ pub fn format_blocker_outcomes(blockers: &[OrchTaskBlocker]) -> String {
     sentences.join(" ")
 }
 
-/// Follow open waits from `task_id`; true when they lead to `target_id`.
 fn waits_for<'a>(
     task_id: &'a str,
     target_id: &str,
@@ -137,7 +134,6 @@ fn is_set(value: &Option<String>) -> bool {
     value.as_deref().is_some_and(|text| !text.is_empty())
 }
 
-/// Threads that `self_id` could wait for, newest first.
 pub fn block_candidates<'a>(
     tasks: impl IntoIterator<Item = &'a OrchTask>,
     self_id: &str,
@@ -210,7 +206,7 @@ const NEGATIONS: &[&str] = &[
     "shouldnt",
 ];
 const MAX_CHARS_AFTER_NEGATION: usize = 24;
-/// "add a wait for" is about something in the work, not about this card.
+/// why: "add a wait for" is about something in the work, not about this card.
 const NOUN_USES: &[&str] = &["a", "an", "the", "add", "adds", "adding", "no"];
 const ENDED_WORDS: &[&str] = &[
     "done",
@@ -293,7 +289,7 @@ const PRONOUN_TAILS: &[&str] = &[
 ];
 const THREAD_WORDS: &[&str] = &["thread", "threads", "card", "cards", "task", "tasks"];
 
-/// Text as characters, so that offsets stay valid whatever the user typed.
+/// why: offsets are in chars, so they stay valid whatever the user typed.
 struct Scan<'a>(&'a [char]);
 
 impl Scan<'_> {
@@ -388,7 +384,6 @@ fn is_noun_use(sentence: &Scan) -> bool {
     end < sentence.0.len() && sentence.ends_with_word(end, NOUN_USES)
 }
 
-/// True when the words before a phrase make it about this card.
 fn is_about_this_card(sentence: &Scan, joining_words: &[&str]) -> bool {
     let end = sentence.trimmed_len();
     if end == 0 || ",;:".contains(sentence.0[end - 1]) {
@@ -525,7 +520,7 @@ fn is_pronoun_object(subject: &str) -> bool {
         && words.all(|word| is_one_of(word, PRONOUN_TAILS))
 }
 
-/// Quoted plan text can hold these phrases too, but only the user's own words are a request.
+/// why: quoted plan text can hold these phrases too, but only the user's own words are a request.
 fn hide_quotes(text: &[char]) -> Vec<char> {
     let mut own = text.to_vec();
     let mut index = 0;
@@ -547,13 +542,10 @@ fn hide_quotes(text: &[char]) -> Vec<char> {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BlockRequest {
-    /// The words that name what to wait for.
     pub subject: String,
-    /// The subject came from earlier words because the phrase only said "them".
     pub from_context: bool,
 }
 
-/// Find a request to hold this card for other threads, such as "wait for the orbit mocks".
 pub fn find_block_request(text: &str) -> Option<BlockRequest> {
     let chars: Vec<char> = text.chars().collect();
     let hidden = hide_quotes(&chars);
@@ -716,14 +708,12 @@ fn is_number(token: &str) -> bool {
     token.bytes().all(|b| b.is_ascii_digit())
 }
 
-/// A lone letter or a number, such as the "B" in "mocks A and B".
 fn is_label(token: &str) -> bool {
     let mut chars = token.chars();
     let is_letter = chars.next().is_some_and(char::is_alphabetic) && chars.next().is_none();
     is_letter || is_number(token)
 }
 
-/// Threads whose titles the request names, in candidate order.
 pub fn match_threads<'a>(request: &BlockRequest, candidates: &[&'a OrchTask]) -> Vec<&'a OrchTask> {
     let ids = task_ids_in(&request.subject);
     if !ids.is_empty() {
@@ -804,8 +794,6 @@ pub struct BlockSuggestion<'a> {
     pub matches: Vec<&'a OrchTask>,
 }
 
-/// Threads to offer when a card note asks to wait. None when the note asks for nothing, or names
-/// something that is neither an open thread nor called one, like "depends on the theme".
 pub fn suggest_block<'a>(text: &str, candidates: &[&'a OrchTask]) -> Option<BlockSuggestion<'a>> {
     let request = find_block_request(text)?;
     let matches = match_threads(&request, candidates);

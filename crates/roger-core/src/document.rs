@@ -1,5 +1,3 @@
-//! Rendered Markdown: what a reader can do in it, and what they changed in its view.
-
 use crate::UiTree;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -13,7 +11,6 @@ pub enum MdEvent {
         line_end: Option<u32>,
     },
     ShowAnchor(String),
-    /// A `roger-action:` link.
     RunAction {
         name: String,
         arg: String,
@@ -35,18 +32,16 @@ pub enum MdEvent {
     },
 }
 
-/// What the reader changed in a rendered document, keyed by block.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct MdViewState {
     pub expanded: BTreeSet<String>,
     pub slides: BTreeMap<String, usize>,
     pub scroll: BTreeMap<String, f32>,
-    /// Block whose copy button shows a confirmation; clear it after a moment.
+    /// why: the view state has no timer, so its owner clears this after a moment.
     pub copied: Option<String>,
 }
 
 impl MdViewState {
-    /// Handles events that only change the view. Returns whether anything changed.
     pub fn apply(&mut self, event: &MdEvent) -> bool {
         match event {
             MdEvent::ToggleBlock(block) => {
@@ -63,7 +58,6 @@ impl MdViewState {
         true
     }
 
-    /// Scrolls the code block or table `key` sideways, within the bounds of the last frame.
     pub fn scroll_x(&mut self, key: &str, dx: f32, frame: &UiTree) {
         let width = |part: &str| {
             frame
