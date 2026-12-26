@@ -323,7 +323,7 @@ fn saved<'a>(
 fn messages(ctx: &RenderCtx<'_>, pane: &Pane<'_>) -> Element {
     let chats = &ctx.state.features.chats;
     let saved: Vec<&OrchDecisionChatMessage> = saved(ctx, pane).collect();
-    let live = chats.live_reply(&pane.target);
+    let live = ctx.state.shown_reply(&pane.target);
     let loaded = ctx.state.connection.is_demo()
         || ctx.state.decision_chats.contains_key(pane.decision_id);
     let entries = saved.iter().map(|message| {

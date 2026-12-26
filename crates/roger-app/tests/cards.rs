@@ -2,7 +2,7 @@ use roger_core::{CanvasMode, ResolvedTokens, Size, TextMeasurer, UiAction, ViewM
 use roger_kit::Interaction;
 use roger_protocol::*;
 use roger_state::features::cards::approval_field;
-use roger_state::{AppState, ConnectionStatus, DEFAULT_BACKEND_URL};
+use roger_state::{ApiError, AppState, BackendEffect, ConnectionStatus, DEFAULT_BACKEND_URL};
 use roger_test::{FnViewRenderer, TestHarness, ViewRenderer};
 use roger_tokens::TokenStore;
 use serde_json::{json, Value};
@@ -321,14 +321,50 @@ fn three_question_plan(state: &mut AppState) {
     }];
 }
 
+fn dismiss_plan(app: &mut TestHarness<impl ViewRenderer>) -> ApiCommand {
+    run(app, json!([{ "op": "click", "test_id": "deck-dismiss" }]));
+    app.take_effects()
+        .into_iter()
+        .find_map(|effect| match effect {
+            BackendEffect::Api(command) if matches!(*command, ApiCommand::Decision(_)) => {
+                Some(*command)
+            }
+            _ => None,
+        })
+        .unwrap()
+}
+
+fn notices(app: &TestHarness<impl ViewRenderer>) -> Vec<&str> {
+    let toasts = &app.state().features.shell.toasts;
+    toasts.iter().map(|toast| toast.message.as_str()).collect()
+}
+
 #[test]
 fn dismissing_a_plan_says_that_the_thread_is_closed() {
     let mut state = live();
     three_question_plan(&mut state);
+    let mut dismissed = state.decisions[0].clone();
+    dismissed.status = "dismissed".into();
     let mut app = harness(state);
-    run(&mut app, json!([{ "op": "click", "test_id": "deck-dismiss" }]));
-    let toasts = &app.state().features.shell.toasts;
-    assert_eq!(toasts[0].message, "Plan dismissed — thread closed");
+    let command = dismiss_plan(&mut app);
+    assert!(notices(&app).is_empty());
+
+    let reply = DecisionReply::Dismiss(Box::new(dismissed));
+    app.state_mut()
+        .apply_response(&command, ApiResponse::Decision(reply));
+    assert_eq!(notices(&app), ["Plan dismissed — thread closed"]);
+}
+
+#[test]
+fn a_refused_dismissal_is_not_announced_as_done() {
+    let mut state = live();
+    three_question_plan(&mut state);
+    let mut app = harness(state);
+    let command = dismiss_plan(&mut app);
+
+    app.state_mut()
+        .apply_failure(&command, &ApiError::local("database is locked"));
+    assert_eq!(notices(&app), ["Couldn't dismiss the card: database is locked"]);
 }
 
 #[test]
@@ -431,7 +467,7 @@ fn a_plan_reply_can_be_answered_applied_and_dismissed() {
         json!([
             { "op": "click", "test_id": "plan-reply:reply_1" },
             { "op": "type_text", "text": "Also for exchanges" },
-            { "op": "click", "test_id": "plan-reply-send" }
+            { "op": "click", "test_id": "plan-reply:reply_1-send" }
         ]),
     );
     let send = PlanCommand::SendReplyMessage {
@@ -489,22 +525,63 @@ fn a_plan_side_chat_is_read_answered_and_merged() {
             }],
             ..Default::default()
         }],
+        draft_spec_markdown: Some("## Totals\n\nSales and refunds.".into()),
         ..Default::default()
     }];
+    state.artifacts = vec![OrchArtifact {
+        id: "spec".into(),
+        task_id: "otask_3".into(),
+        decision_id: Some("odec_3".into()),
+        kind: "spec".into(),
+        content: Some("## Totals\n\nSales only.".into()),
+        ..Default::default()
+    }];
+    state.apply_action(UiAction::SetCanvasMode(CanvasMode::Cards));
     let mut app = harness(state);
     run(
         &mut app,
-        json!([{ "op": "click", "test_id": "plan-side-tab-side_1" }]),
+        json!([
+            { "op": "click", "test_id": "plan-side-tab-side_1" },
+            { "op": "assert_node", "test_id": "plan-side:side_1", "label_contains": "Messages" },
+            { "op": "assert_node", "test_id": "plan-side-undo-e1" }
+        ]),
     );
     shots(&mut app, "plan-side-chat");
+    run(
+        &mut app,
+        json!([
+            { "op": "set_theme", "theme": "Dark" },
+            { "op": "click", "test_id": "plan-side-view-draft" },
+            { "op": "assert_node", "test_id": "plan-side-draft", "label_contains": "Branch preview" },
+            { "op": "click", "test_id": "plan-side-view-base" },
+            { "op": "assert_node", "test_id": "plan-side-draft", "label_contains": "Base plan" }
+        ]),
+    );
+    shots(&mut app, "plan-side-base");
+    run(
+        &mut app,
+        json!([
+            { "op": "set_theme", "theme": "Dark" },
+            { "op": "click", "test_id": "plan-side-view-chat" },
+            { "op": "click", "test_id": "plan-side-model-button" },
+            { "op": "click", "test_id": "plan-side-model-" }
+        ]),
+    );
+    assert!(app.state().is_loading(PlanCommand::SetSideChatModel {
+        decision_id: "odec_3".into(),
+        chat_id: "side_1".into(),
+        body: PatchSideChatModelBody {
+            model_override: None
+        },
+    }));
     run(
         &mut app,
         json!([
             { "op": "assert_node", "test_id": "plan-side-merge" },
             { "op": "click", "test_id": "chat:plan:side_1" },
             { "op": "type_text", "text": "And exchanges?" },
-            { "op": "click", "test_id": "plan-side-send" },
-            { "op": "assert_node", "test_id": "plan-side-stop" },
+            { "op": "click", "test_id": "chat:plan:side_1-send" },
+            { "op": "assert_node", "test_id": "chat:plan:side_1-stop" },
             { "op": "click", "test_id": "plan-reply-home" },
             { "op": "assert_node", "test_id": "decision-next-step" },
             { "op": "click", "test_id": "plan-step-4" },
@@ -565,6 +642,7 @@ fn a_decision_note_is_typed_into_an_editor_and_sent_with_enter() {
     run(
         &mut app,
         json!([
+            { "op": "assert_node", "test_id": "note:odec_3-attach", "label_contains": "Attach files or images" },
             { "op": "click", "test_id": "note:odec_3" },
             { "op": "type_text", "text": "Keep pennies" },
             { "op": "press_key", "key": "Enter" }
@@ -602,13 +680,18 @@ fn a_revised_plan_is_compared_with_the_version_last_reviewed() {
             "## Totals\n\nRound each line.\n\n## Coins\n\nPennies count.",
         ),
     ];
+    state.decisions[0].questions[0].section_heading = Some("Refunds".into());
     state.apply_action(UiAction::SetCanvasMode(CanvasMode::Cards));
     let mut app = harness(state);
     run(
         &mut app,
         json!([
             { "op": "assert_node", "test_id": "plan-section-0", "label_contains": "Totals" },
-            { "op": "assert_node", "test_id": "plan-section-1", "label_contains": "Refunds" },
+            { "op": "assert_node", "test_id": "plan-section-1", "label_contains": "Refunds · 2D" },
+            { "op": "click", "test_id": "plan-section-next" },
+            { "op": "assert_node", "test_id": "plan-decision-0", "label_contains": "Decision 1" },
+            { "op": "click", "test_id": "plan-section-previous" },
+            { "op": "assert_absent", "test_id": "plan-decision-0" },
             { "op": "click", "test_id": "plan-show-changes" },
             { "op": "assert_node", "test_id": "plan-section-1", "label_contains": "Coins" }
         ]),

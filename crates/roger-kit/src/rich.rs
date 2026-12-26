@@ -20,6 +20,13 @@ pub type EventAction<'a> = &'a dyn Fn(MdEvent) -> Option<UiAction>;
 pub type ImageSize<'a> = &'a dyn Fn(&str) -> Option<Size>;
 pub type DiagramHost<'a> = &'a dyn Fn(&str) -> Option<Element>;
 
+pub struct StatusMark {
+    pub text: String,
+    pub tone: Color,
+}
+
+pub type StatusMarks<'a> = &'a dyn Fn(&str, &str) -> Option<StatusMark>;
+
 pub struct MarkdownView<'a> {
     /// why: block keys derive from it, so it must be unique within the window.
     pub key: &'a str,
@@ -31,6 +38,7 @@ pub struct MarkdownView<'a> {
     pub image_size: Option<ImageSize<'a>>,
     pub mermaid: Option<DiagramHost<'a>>,
     pub state: Option<&'a MdViewState>,
+    pub statuses: Option<StatusMarks<'a>>,
 }
 
 impl<'a> MarkdownView<'a> {
@@ -45,6 +53,7 @@ impl<'a> MarkdownView<'a> {
             image_size: None,
             mermaid: None,
             state: None,
+            statuses: None,
         }
     }
 
@@ -536,6 +545,22 @@ impl Builder<'_, '_> {
                         href: Some(href),
                         ..style.clone()
                     };
+                    let mark = match (target, self.view.statuses) {
+                        (LinkTarget::Status(reference), Some(marks)) => {
+                            marks(reference, &plain_text(content))
+                        }
+                        _ => None,
+                    };
+                    if let Some(mark) = mark {
+                        span.text = mark.text;
+                        span.size = style.size * 0.94;
+                        span.weight = FontWeight::Medium;
+                        span.color = tokens.text_primary;
+                        let border = mark.tone.with_alpha(0.55);
+                        span.chip = chip(mark.tone.with_alpha(0.14), Some(border), 6.0, 6.0);
+                        push(out, span);
+                        continue;
+                    }
                     match target {
                         LinkTarget::Url(_) => span.underline = true,
                         LinkTarget::Anchor(_)

@@ -4,6 +4,7 @@ use crate::logic::review::review_card::{
 };
 use crate::logic::threads::subthreads::parent_of;
 use crate::logic::threads::thread_blocking::is_thread_blocked;
+use crate::features::cards::OnSuccess;
 use crate::{AppState, BackendEffect};
 use roger_core::{McpCardAction, ResultsAction};
 use roger_protocol::{DecisionCommand, OrchTask, OrchTaskStatus};
@@ -48,12 +49,12 @@ impl DeckCardKind {
         match self {
             Self::Chat => 0,
             Self::Reply => 1,
-            Self::McpSetup => 1,
-            Self::Results | Self::Plan | Self::Decision => 2,
-            Self::Permission => 3,
-            Self::Approval => 4,
-            Self::Review | Self::Audit => 5,
-            Self::Blocked => 6,
+            Self::McpSetup => 2,
+            Self::Results | Self::Plan | Self::Decision => 3,
+            Self::Permission => 4,
+            Self::Approval => 5,
+            Self::Review | Self::Audit => 6,
+            Self::Blocked => 7,
         }
     }
 }
@@ -77,6 +78,13 @@ pub struct DeckCard {
     pub subtitle: String,
     pub summary: String,
     pub ask: Option<DeckAsk>,
+}
+
+impl DeckCard {
+    pub fn task_ids(&self) -> impl Iterator<Item = &str> {
+        let asked = self.ask.iter().flat_map(|ask| &ask.waiting);
+        std::iter::once(self.task_id.as_str()).chain(asked.map(|(task_id, _)| task_id.as_str()))
+    }
 }
 
 impl AppState {
@@ -475,18 +483,26 @@ impl AppState {
 
     pub(crate) fn dismiss_deck_card(&mut self, card_id: String) -> Option<BackendEffect> {
         let card = self.deck_cards().into_iter().find(|c| c.id == card_id)?;
+        let waiting = self.decisions.iter().any(|d| {
+            d.task_id == card.task_id
+                && d.status == "pending"
+                && Some(&d.id) != card.decision_id.as_ref()
+        });
+        let notice = match card.kind {
+            DeckCardKind::Plan if !waiting => "Plan dismissed — thread closed",
+            DeckCardKind::Decision if !waiting => "Decision dismissed — thread cancelled",
+            _ => "Card dismissed",
+        };
         let mut effect = None;
         match (card.kind, card.decision_id) {
             (DeckCardKind::Blocked, _) => self.blocked_card_task_id = None,
+            (DeckCardKind::McpSetup, _) => {
+                return self
+                    .apply_mcp_card(card.id.strip_prefix("mcp_setup:")?, McpCardAction::Dismiss);
+            }
             (DeckCardKind::Chat, _) => {
                 self.close_chat_card();
                 return None;
-            }
-            (DeckCardKind::McpSetup, _) => {
-                return self.apply_mcp_card(
-                    card.id.strip_prefix("mcp_setup:")?,
-                    McpCardAction::Dismiss,
-                );
             }
             (DeckCardKind::Reply, _) => {
                 self.dismiss_reply_card(card.id.strip_prefix("reply:")?);
@@ -502,10 +518,12 @@ impl AppState {
             (_, Some(decision_id)) => {
                 if self.connection.is_demo() {
                     self.dismissed_deck_keys.push(card.task_id.clone());
+                    self.set_info_toast(notice);
                 } else {
-                    effect = self.request(DecisionCommand::Dismiss {
+                    let command = DecisionCommand::Dismiss {
                         decision_id: decision_id.clone(),
-                    });
+                    };
+                    effect = self.request_then(command, OnSuccess::notice(notice.to_string()));
                     effect.as_ref()?;
                 }
                 let decision = self.decisions.iter_mut().find(|d| d.id == decision_id);
@@ -519,19 +537,13 @@ impl AppState {
                 self.set_info_toast("Answer the request to close this card");
                 return None;
             }
-            _ => self.acknowledge_task(&card.task_id),
+            _ => {
+                self.acknowledge_task(&card.task_id);
+                self.set_info_toast(notice);
+            }
         }
         self.plan_step = 0;
         self.close_card_menus();
-        let waiting = self
-            .decisions
-            .iter()
-            .any(|d| d.task_id == card.task_id && d.status == "pending");
-        self.set_info_toast(match card.kind {
-            DeckCardKind::Plan if !waiting => "Plan dismissed — thread closed",
-            DeckCardKind::Decision if !waiting => "Decision dismissed — thread cancelled",
-            _ => "Card dismissed",
-        });
         self.sync_task_to_selected_deck();
         effect
     }

@@ -8,7 +8,7 @@ impl AppState {
             .cards
             .plan_reply_queue
             .get(reply_id)
-            .map(String::as_str)
+            .map(|(text, _)| text.as_str())
     }
 
     pub fn plan_artifact(&self, decision_id: &str, task_id: &str) -> Option<&OrchArtifact> {

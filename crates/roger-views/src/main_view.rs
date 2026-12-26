@@ -823,15 +823,30 @@ fn build_orbit_interactive_layer(
             } else {
                 Color::from_rgba8(0x9a, 0xa0, 0xa9, 0xff)
             };
+            // why: stands in for Svelte's text-shadow halo, so robots never show through the name.
+            let halo = if light_canvas {
+                Color::from_rgba8(0xff, 0xff, 0xff, 0xdc)
+            } else {
+                Color::from_rgba8(0x0f, 0x10, 0x13, 0xdc)
+            };
             let pill = Element::row(Role::Region)
                 .with_style(
                     LayoutStyle::row()
-                        .px(2.0)
+                        .px(6.0)
                         .py(2.0)
                         .align(Align::Center)
                         .gap(5.0)
                         .shrink(0.0),
                 )
+                .with_background(halo)
+                .with_radius(999.0)
+                .with_shadow(Shadow {
+                    offset_x: 0.0,
+                    offset_y: 0.0,
+                    blur: 6.0,
+                    spread: 0.0,
+                    color: halo,
+                })
                 .child(label(name, 11.0, FontWeight::SemiBold, name_color))
                 .child(Element::text(
                     format!("{count}"),
@@ -1487,6 +1502,11 @@ fn build_card_head(
         .child(right)
 }
 
+fn card_relations(ctx: &RenderCtx<'_>, card: &DeckCard) -> Option<Element> {
+    let task = ctx.state.task_by_id(&card.task_id)?;
+    crate::features::status_chips::relations_strip(ctx, task, false)
+}
+
 fn build_plan_card(
     ctx: &RenderCtx<'_>,
     base: Element,
@@ -1654,7 +1674,9 @@ fn build_plan_card(
         .child(spacer())
         .children(hold_buttons(ctx, card, revise).unwrap_or_else(|| vec![primary_cta]));
 
-    let mut base = base.child(build_card_head(ctx, card, active_idx, total));
+    let mut base = base
+        .child(build_card_head(ctx, card, active_idx, total))
+        .children(card_relations(ctx, card));
     if let Some(decision) = decision {
         if let Some(strip) = plan_reply_strip(ctx, decision) {
             base = base.child(divider(tokens)).child(strip);
@@ -2045,9 +2067,11 @@ fn build_plan_step_doc(ctx: &RenderCtx<'_>, card: &DeckCard) -> Element {
             .map(|decision| decision.summary.as_str())
             .filter(|summary| !summary.trim().is_empty())
             .unwrap_or(card.summary.as_str());
+        let marks = crate::features::status_chips::status_marks(ctx);
         let markdown = MarkdownView {
             size: 13.5,
             line_height: 1.45,
+            statuses: Some(&marks),
             ..MarkdownView::new("plan-summary")
         };
         body = body.child(
@@ -2512,9 +2536,11 @@ fn build_decision_card(
         .filter(|s| !s.is_empty())
         .unwrap_or(card.summary.as_str());
     if !summary_src.trim().is_empty() {
+        let marks = crate::features::status_chips::status_marks(ctx);
         let summary = MarkdownView {
             size: 13.5,
             line_height: 1.45,
+            statuses: Some(&marks),
             ..MarkdownView::new("decision-summary")
         };
         top_body = top_body.child(summary.view(summary_src, tokens));
@@ -2579,6 +2605,7 @@ fn build_decision_card(
     let footer = footer.children(hold_buttons(ctx, card, send).unwrap_or_else(|| vec![primary]));
 
     base.child(build_card_head(ctx, card, active_idx, total))
+        .children(card_relations(ctx, card))
         .child(divider(tokens))
         .child(top_body)
         .children(decision.and_then(|decision| build_decision_artifact_stage(ctx, decision)))

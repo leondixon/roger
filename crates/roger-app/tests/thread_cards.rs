@@ -677,3 +677,30 @@ fn a_server_is_shared_with_what_is_ticked_and_removed_only_after_asking() {
     );
     assert_eq!(sent(&mut app), [McpCommand::Remove { id: "s1".into() }]);
 }
+
+#[test]
+fn a_search_and_a_failed_connection_say_what_happened() {
+    let mut state = connecting(McpSetupStep::Lookup);
+    setup_of(&mut state).candidates.clear();
+    setup_of(&mut state).selected = None;
+    let mut app = harness(state);
+    shots(&mut app, "mcp-lookup");
+    assert!(app.dump_tree().unwrap().contains("Looking for Orchard CRM"));
+
+    let mut state = connecting(McpSetupStep::Address);
+    setup_of(&mut state).candidates.clear();
+    setup_of(&mut state).selected = None;
+    setup_of(&mut state).lookup_error = Some("The registry did not answer.".into());
+    let mut app = harness(state);
+    shots(&mut app, "mcp-lookup-failed");
+
+    let mut state = connecting(McpSetupStep::Connect);
+    setup_of(&mut state).test = Some(McpSetupTest::Failed {
+        error: McpConnectError {
+            kind: McpConnectErrorKind::Refused,
+            message: "403 Forbidden".into(),
+        },
+    });
+    let mut app = harness(state);
+    shots(&mut app, "mcp-connect-failed");
+}

@@ -17,7 +17,7 @@ use roger_protocol::{
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 mod discussion;
 use crate::logic::plan::decision_chat::DecisionChatReply;
@@ -38,6 +38,8 @@ pub struct LiveReply {
     pub plan: Vec<PlanEntry>,
     pub usage: Option<ContextWindowUsage>,
     pub started_at_ms: i64,
+    /// why: the connection dropped, so this is all of the reply that will arrive.
+    pub interrupted: bool,
     error: Option<String>,
     /// why: the socket's copy of a reply this app started is ignored.
     local: bool,
@@ -51,6 +53,9 @@ pub struct ChatsState {
     pub(crate) live: HashMap<String, LiveReply>,
     // why: the reply that failed is gone, but its conversation still has to say why.
     errors: HashMap<String, String>,
+    interrupted: HashMap<String, LiveReply>,
+    // why: these errors stop being true once the backend is back.
+    lost: HashSet<String>,
     pub discussion: Discussion,
     pub proposals: HashMap<String, DecisionChatReply>,
     pub drafts: HashMap<String, String>,
@@ -73,6 +78,12 @@ impl ChatsState {
         let key = target.key();
         let live = self.live.get(&key).and_then(|reply| reply.error.as_deref());
         live.or_else(|| self.errors.get(&key).map(String::as_str))
+    }
+
+    pub(crate) fn forget_lost_errors(&mut self) {
+        for key in self.lost.drain() {
+            self.errors.remove(&key);
+        }
     }
 
     pub(crate) fn is_local(&self, target: &StreamTarget) -> bool {
@@ -102,6 +113,46 @@ fn set_or_clear(map: &mut HashMap<String, String>, key: String, value: Option<St
 }
 
 impl AppState {
+    /// why: the reply being written, or what was kept of one that was cut off.
+    pub fn shown_reply(&self, target: &StreamTarget) -> Option<&LiveReply> {
+        let chats = &self.features.chats;
+        chats.live_reply(target).or_else(|| {
+            let kept = chats.interrupted.get(&target.key())?;
+            (!self.has_saved_reply(target)).then_some(kept)
+        })
+    }
+
+    fn has_saved_reply(&self, target: &StreamTarget) -> bool {
+        let chats = &self.features.chats;
+        let role = match target {
+            StreamTarget::Orchestrator { .. } => None,
+            StreamTarget::DecisionChat { decision_id, .. } => self
+                .decision_chats
+                .get(decision_id)
+                .and_then(|messages| messages.last())
+                .map(|message| message.role.as_str()),
+            StreamTarget::PlanSideChat { chat_id } => chats
+                .plan_side_chats
+                .iter()
+                .find(|chat| chat.id == *chat_id)
+                .and_then(|chat| chat.messages.last())
+                .map(|message| message.role.as_str()),
+            StreamTarget::ArtifactSideChat { chat_id } => chats
+                .artifact_side_chats
+                .iter()
+                .find(|chat| chat.id == *chat_id)
+                .and_then(|chat| chat.messages.last())
+                .map(|message| message.role.as_str()),
+            StreamTarget::StandaloneChat { chat_id } => self
+                .standalone_chats
+                .iter()
+                .find(|chat| chat.id == *chat_id)
+                .and_then(|chat| chat.messages.last())
+                .map(|message| message.role.as_str()),
+        };
+        role.is_some_and(|role| role != "user")
+    }
+
     pub(crate) fn apply_chats(&mut self, action: ChatsAction) -> Option<BackendEffect> {
         let chats = &mut self.features.chats;
         match action {
@@ -205,6 +256,8 @@ impl AppState {
         }
         self.features.chats.drafts.remove(&target.key());
         self.features.chats.errors.remove(&target.key());
+        self.features.chats.interrupted.remove(&target.key());
+        self.features.chats.lost.remove(&target.key());
         let reply = LiveReply {
             prompt: Some(command.content().to_string()),
             started_at_ms: self.now_ms,
@@ -271,12 +324,13 @@ impl AppState {
 
     pub fn apply_stream_end(&mut self, target: &StreamTarget, result: Result<(), ApiError>) {
         self.bump_rev();
-        let Some(reply) = self.features.chats.live.remove(&target.key()) else {
+        let Some(mut reply) = self.features.chats.live.remove(&target.key()) else {
             return;
         };
         let lost_connection = result.is_err();
         let error = reply
             .error
+            .take()
             .or_else(|| result.err().map(|error| error.message))
             .filter(|_| !reply.stopped);
         if let StreamTarget::Orchestrator { chat_id } = target {
@@ -291,6 +345,18 @@ impl AppState {
             return;
         };
         self.features.chats.errors.insert(target.key(), error.clone());
+        if lost_connection {
+            self.features.chats.lost.insert(target.key());
+            if !reply.text.is_empty() {
+                let kept = LiveReply {
+                    prompt: None,
+                    interrupted: true,
+                    local: false,
+                    ..reply.clone()
+                };
+                self.features.chats.interrupted.insert(target.key(), kept);
+            }
+        }
         match reply.prompt {
             Some(prompt) => {
                 self.drop_unsaved_message(target);
@@ -569,6 +635,53 @@ mod tests {
 
         assert!(send(&mut state, "again").is_some());
         assert_eq!(state.features.chats.reply_error(&target), None);
+    }
+
+    #[test]
+    fn a_cut_off_reply_stays_and_its_error_goes_when_the_backend_returns() {
+        let mut state = connected();
+        let target = StreamTarget::StandaloneChat {
+            chat_id: "c1".into(),
+        };
+        assert!(send(&mut state, "why?").is_some());
+        state.apply_stream_event(&target, StreamEvent::Delta("Because the".into()));
+        state.apply_stream_end(&target, Err(ApiError::local("lost")));
+        let kept = state.shown_reply(&target).expect("the partial reply");
+        assert!(kept.interrupted);
+        assert_eq!(kept.text, "Because the");
+        assert!(state.features.chats.live_reply(&target).is_none());
+        assert_eq!(state.features.chats.reply_error(&target), Some("lost"));
+
+        state.set_connection(ConnectionStatus::Reconnecting { attempt: 1 });
+        assert_eq!(state.features.chats.reply_error(&target), Some("lost"));
+        state.set_connection(ConnectionStatus::Connected);
+        assert_eq!(state.features.chats.reply_error(&target), None);
+        assert!(state.shown_reply(&target).is_some());
+
+        assert!(send(&mut state, "again").is_some());
+        assert!(!state.shown_reply(&target).unwrap().interrupted);
+    }
+
+    #[test]
+    fn a_saved_reply_replaces_what_was_kept_of_it() {
+        let mut state = connected();
+        let target = StreamTarget::StandaloneChat {
+            chat_id: "c1".into(),
+        };
+        let chat = |role: &str| {
+            serde_json::from_value(serde_json::json!({
+                "id": "c1",
+                "messages": [{"id": "m1", "role": role, "content": "x"}],
+            }))
+            .unwrap()
+        };
+        state.standalone_chats = vec![chat("user")];
+        assert!(send(&mut state, "why?").is_some());
+        state.apply_stream_event(&target, StreamEvent::Delta("Because".into()));
+        state.apply_stream_end(&target, Err(ApiError::local("lost")));
+        assert!(state.shown_reply(&target).is_some());
+        state.standalone_chats = vec![chat("assistant")];
+        assert!(state.shown_reply(&target).is_none());
     }
 
     #[test]

@@ -193,3 +193,14 @@ fn a_long_chat_lays_out_only_the_end_of_it() {
     let region = &frame.interaction.text_regions[frame.interaction.text_regions.len() - 1];
     assert_eq!(region.id, "chat:one");
 }
+
+#[test]
+fn a_cut_off_reply_is_marked_and_no_longer_looks_busy() {
+    let entries = [("m1", true, "why?".to_string())];
+    let live = json!({"text": "Because the", "interrupted": true});
+    let frame = render(Kind::Chat, &entries, Some(live));
+    let tree = labels(&frame);
+    assert!(frame.ui_tree.find_by_test_id("chat-interrupted").is_some(), "{tree}");
+    assert!(frame.ui_tree.find_by_test_id("chat:one-live").is_some(), "{tree}");
+    assert!(frame.ui_tree.find_by_test_id("chat-working").is_none(), "{tree}");
+}

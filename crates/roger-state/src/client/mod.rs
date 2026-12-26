@@ -128,7 +128,7 @@ impl BackendClient {
         let raw = read_json(&request.key(), self.prepare(&request)?).await?;
         command
             .decode(raw)
-            .map_err(|error| ApiError::local(format!("{}: {error}", request.key())))
+            .map_err(|error| ApiError::unreadable(&request.key(), error))
     }
 
     pub async fn health(&self) -> Result<HealthResponse, ApiError> {
@@ -138,7 +138,7 @@ impl BackendClient {
             .get(self.endpoint("/api/health"))
             .timeout(HEALTH_TIMEOUT);
         serde_json::from_value(read_json(key, builder).await?)
-            .map_err(|error| ApiError::local(format!("{key}: {error}")))
+            .map_err(|error| ApiError::unreadable(key, error))
     }
 
     pub async fn upload_attachment(
@@ -163,16 +163,23 @@ impl BackendClient {
             .body(bytes);
         let key = "POST /api/attachments/raw";
         serde_json::from_value(read_json(key, builder).await?)
-            .map_err(|error| ApiError::local(format!("{key}: {error}")))
+            .map_err(|error| ApiError::unreadable(key, error))
     }
 
     pub async fn fetch_media(&self, url: &str) -> Result<Vec<u8>, ApiError> {
-        let failed =
-            |error: reqwest::Error| ApiError::transport("load media", &error.without_url());
         let target = self.resolve_media_url(url);
+        let owned = self.owns_url(&target);
+        let failed = |error: reqwest::Error| {
+            let error = error.without_url();
+            if owned {
+                ApiError::transport("load media", &error)
+            } else {
+                ApiError::media_host(&error)
+            }
+        };
         // why: this client's default headers carry the backend token, which no other host may
         // see.
-        let http = if self.owns_url(&target) {
+        let http = if owned {
             self.http.clone()
         } else {
             reqwest::Client::builder()
@@ -201,5 +208,5 @@ async fn read_json(key: &str, builder: reqwest::RequestBuilder) -> Result<Value,
     if body.trim().is_empty() {
         return Ok(Value::Null);
     }
-    serde_json::from_str(&body).map_err(|error| ApiError::local(format!("{key}: {error}")))
+    serde_json::from_str(&body).map_err(|error| ApiError::unreadable(key, error))
 }

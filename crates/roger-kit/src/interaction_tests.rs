@@ -1156,6 +1156,29 @@ fn focus_ring_shows_for_the_keyboard_only() {
     );
 }
 
+fn late_field_view(app: &App, ui: &Interaction, tokens: &ResolvedTokens) -> Element {
+    let page = root().child(btn("open"));
+    if !app.modal {
+        return page;
+    }
+    page.child(
+        text_field(ui, "text", FieldProps::default(), tokens).with_style(LayoutStyle::default()),
+    )
+}
+
+#[test]
+fn a_field_focused_before_it_is_drawn_counts_as_typed_into() {
+    let mut d = Driver::new(App::default(), late_field_view);
+    d.click("open");
+    d.ui.command(UiCommand::Focus { id: "text".into() }, &d.frame);
+    d.app.modal = true;
+    d.wait(0.1);
+    assert_eq!(d.focused(), Some("text"));
+    d.edit(EditCommand::Submit);
+    d.wait(0.1);
+    assert!(!d.ui.shows_ring());
+}
+
 fn page_view(app: &App, ui: &Interaction, tokens: &ResolvedTokens) -> Element {
     let page = WebContent::Html {
         html: String::new(),

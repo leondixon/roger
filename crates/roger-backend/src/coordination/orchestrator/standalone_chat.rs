@@ -360,6 +360,15 @@ async fn build_standalone_context_block(
     sections.join("\n")
 }
 
+/// why: the app quit or pressed Stop, so what was written is kept and says it is partial. The note
+/// leads because a partial reply may end inside an open code block.
+pub(super) fn cut_off(reply: &str) -> String {
+    match reply.trim() {
+        "" => String::new(),
+        partial => format!("_This reply was interrupted before it finished._\n\n{partial}"),
+    }
+}
+
 async fn emit_sse(tx: &mpsc::Sender<Result<Event, Infallible>>, event_name: &str, data: String) {
     let _ = tx
         .send(Ok(Event::default().event(event_name).data(data)))
@@ -721,7 +730,7 @@ pub(super) async fn api_stream_side_chat(
 
         let join_res = turn_handle.await;
         if client_cancelled {
-            return;
+            accumulated = cut_off(&accumulated);
         }
 
         if stream_err.is_none() {
@@ -823,6 +832,8 @@ mod tests {
         std::fs::create_dir_all(&tmp).unwrap();
         let db = Database::open(&tmp).unwrap();
         let agents = AgentRegistry::open(&tmp).unwrap();
+        // why: an unregistered "mock" agent falls back to the real `agy` CLI.
+        agents.register_fast_mock();
         let state = AppState::new_with_data_dir(db, agents, tmp.clone(), 0);
         let app = build_router(state.clone());
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1110,6 +1121,55 @@ mod tests {
             .unwrap();
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
 
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn a_reply_cut_off_by_the_client_is_saved_as_interrupted() {
+        let (base, state, tmp) = spawn_test_server().await;
+        let client = reqwest::Client::new();
+        let created: Value = client
+            .post(format!("{base}/api/orchestrator/side-chats"))
+            .json(&json!({ "model_override": "mock::mock-default" }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let chat_id = created["side_chat"]["id"].as_str().unwrap().to_string();
+
+        let mut response = client
+            .post(format!("{base}/api/orchestrator/side-chats/{chat_id}/stream"))
+            .json(&json!({ "content": "waitcancel" }))
+            .send()
+            .await
+            .unwrap();
+        let mut seen = String::new();
+        while !seen.contains("Partial output before cancel") {
+            let chunk = tokio::time::timeout(Duration::from_secs(30), response.chunk())
+                .await
+                .expect("the partial reply arrives")
+                .unwrap()
+                .unwrap_or_else(|| panic!("the stream closed after {seen}"));
+            seen.push_str(&String::from_utf8_lossy(&chunk));
+        }
+        drop(response);
+
+        let mut saved = None;
+        for _ in 0..500 {
+            let messages = store::list_standalone_chat_messages(&state.db, &chat_id).unwrap();
+            saved = messages.into_iter().find(|message| message.role == "assistant");
+            if saved.is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(
+            saved.expect("the partial reply is saved").content,
+            "_This reply was interrupted before it finished._\n\nPartial output before cancel"
+        );
+        assert!(!ACTIVE_STREAMS.lock().await.contains_key(&chat_id));
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

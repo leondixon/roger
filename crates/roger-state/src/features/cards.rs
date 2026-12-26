@@ -1,4 +1,6 @@
 pub mod approval;
+#[cfg(test)]
+mod attach_tests;
 mod blocked;
 pub mod hold;
 pub mod mcp;
@@ -14,6 +16,7 @@ pub use approval::{approval_field, ApprovalDraft, ApprovalForm};
 pub use results::ResultsState;
 pub(crate) use settle::OnSuccess;
 
+use crate::fields::plan_reply_field;
 use crate::approvals::ApprovalRule;
 use crate::decisions::PlanStage;
 use crate::logic::plan::plan_card::{
@@ -25,8 +28,11 @@ use crate::logic::threads::thread_context::ReplyCard;
 use crate::permissions::is_thread_chat;
 use crate::logic::integrations::hold_request::HoldRequest;
 use crate::{AppState, BackendEffect, DeckCardKind};
-use roger_core::{CanvasMode, CardsAction, HoldAction, PermissionTier, ResultsAction, UiAction};
+use roger_core::{
+    CanvasMode, CardsAction, HoldAction, PermissionTier, ResultsAction, SidePlanView, UiAction,
+};
 use roger_protocol::{
+    Attachment,
     StreamTarget,
     OrchDecision, OrchPlanReply, PermissionRequestEvent, PlanCommand, PlanReplyMessageBody,
     ResolveDecisionBody, TierChoice,
@@ -82,11 +88,13 @@ pub struct CardsState {
     pub plan_replies: Vec<OrchPlanReply>,
     pub plan_reply_progress: HashMap<String, ReplyProgress>,
     pub plan_reply_drafts: HashMap<String, String>,
-    pub(crate) plan_reply_queue: HashMap<String, String>,
+    pub(crate) plan_reply_queue: HashMap<String, (String, Vec<Attachment>)>,
     pub open_plan_reply: HashMap<String, String>,
     pub explainers_by_decision: HashMap<String, ExplainerStatus>,
     pub(crate) listed_side_chats: HashSet<String>,
     pub confirm_unmerged: Option<String>,
+    pub side_plan: HashMap<String, SidePlanView>,
+    pub no_summary_model: bool,
     pub(crate) read_tickets: HashSet<String>,
     pub(crate) ticket_open: HashMap<String, bool>,
     #[serde(skip)]
@@ -231,6 +239,13 @@ impl AppState {
                 section_id,
             } => self.select_plan_section(&decision_id, section_id),
             CardsAction::TogglePlanSections(decision_id) => self.toggle_plan_sections(&decision_id),
+            CardsAction::ShowSidePlan { chat_id, view } => {
+                self.features.cards.side_plan.insert(chat_id, view);
+            }
+            CardsAction::ViewInPlan {
+                decision_id,
+                heading,
+            } => self.view_in_plan(&decision_id, heading.as_deref()),
             CardsAction::ToggleTicketContext(decision_id) => {
                 self.toggle_ticket_context(&decision_id)
             }
@@ -298,8 +313,8 @@ impl AppState {
             DeckCardKind::Permission
             | DeckCardKind::Approval
             | DeckCardKind::Blocked
-            | DeckCardKind::Chat
             | DeckCardKind::McpSetup
+            | DeckCardKind::Chat
             | DeckCardKind::Reply => None,
         }
     }
@@ -397,7 +412,12 @@ impl AppState {
             if let Some(index) = self.unanswered_question(&decision.id) {
                 return Err(format!("Answer question {} first", index + 1));
             }
-        } else if note.is_empty() && custom.is_empty() {
+        } else if note.is_empty()
+            && custom.is_empty()
+            && self
+                .ready_attachments(&decision_draft_key(&decision.id))
+                .is_empty()
+        {
             return Err("Add a note saying what to change, then send".to_string());
         }
 
@@ -477,26 +497,35 @@ impl AppState {
         if self.block_if_read_only("sending the plan reply") {
             return None;
         }
-        let cards = &mut self.features.cards;
-        let text = cards.plan_reply_drafts.get(&reply_id)?.trim().to_string();
-        if text.is_empty() {
+        let draft = plan_reply_field(&reply_id);
+        let attachments = self.ready_attachments(&draft);
+        let typed = self.features.cards.plan_reply_drafts.get(&reply_id);
+        let text = typed.map_or("", |text| text.trim()).to_string();
+        if text.is_empty() && attachments.is_empty() {
             return None;
         }
+        if let Some(blocker) = self.attachments_blocker(&draft) {
+            self.set_info_toast(blocker);
+            return None;
+        }
+        let cards = &mut self.features.cards;
         let reply = cards.plan_replies.iter().find(|r| r.id == reply_id)?;
         if reply.working {
             cards.plan_reply_drafts.remove(&reply_id);
-            let queued = cards.plan_reply_queue.entry(reply_id).or_default();
-            if !queued.is_empty() {
+            let (queued, files) = cards.plan_reply_queue.entry(reply_id).or_default();
+            if !queued.is_empty() && !text.is_empty() {
                 queued.push_str("\n\n");
             }
             queued.push_str(&text);
+            files.extend(attachments);
+            self.features.composer.extras.remove(&draft);
             return None;
         }
         self.request(PlanCommand::SendReplyMessage {
             reply_id,
             body: PlanReplyMessageBody {
                 content: text,
-                ..Default::default()
+                attachments,
             },
         })
     }
@@ -527,13 +556,13 @@ impl AppState {
                 };
             }
         } else if !working {
-            if let Some(content) = cards.plan_reply_queue.remove(&id) {
+            if let Some((content, attachments)) = cards.plan_reply_queue.remove(&id) {
                 cards.plan_reply_drafts.insert(id.clone(), content.clone());
                 self.enqueue(PlanCommand::SendReplyMessage {
                     reply_id: id,
                     body: PlanReplyMessageBody {
                         content,
-                        ..Default::default()
+                        attachments,
                     },
                 });
             }

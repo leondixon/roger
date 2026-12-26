@@ -6,8 +6,8 @@ pub use status::readout;
 
 use crate::main_view::RenderCtx;
 use roger_core::{
-    Border, Color, ComposerAction, CursorKind, DockAction, FontWeight, IconKind, ResolvedTokens,
-    Role, Shadow, ThreadsDockView, UiAction,
+    Border, Color, ComposerAction, CursorKind, DockAction, Edges, FontWeight, IconKind,
+    ResolvedTokens, Role, Shadow, ThreadsDockView, UiAction,
 };
 use roger_kit::{divider, label, scroll_area, spacer};
 use roger_layout::{AbsoluteInset, Align, Element, Justify, LayoutStyle};
@@ -202,6 +202,10 @@ fn body(dock: &Dock<'_, '_>) -> Element {
             LayoutStyle::column()
                 .w_full()
                 .gap(6.0)
+                .padding(Edges {
+                    right: 8.0,
+                    ..Edges::default()
+                })
                 .shrink(1.0)
                 .min_h(0.0)
                 .clip(),

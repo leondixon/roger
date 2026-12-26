@@ -108,9 +108,7 @@ impl BackendClient {
                     }
                     Err(error) => {
                         if attempt == 0
-                            && !report(LinkEvent::Status(ConnectionStatus::Offline(
-                                error.to_string(),
-                            )))
+                            && !report(LinkEvent::Status(offline(&error)))
                         {
                             return;
                         }
@@ -124,6 +122,13 @@ impl BackendClient {
             }
         })
     }
+}
+
+fn offline(error: &tokio_tungstenite::tungstenite::Error) -> ConnectionStatus {
+    tracing::warn!(detail = %super::error::chain(error), "could not open the live connection");
+    ConnectionStatus::Offline(
+        "Roger's backend isn't responding. Check Roger is running, then retry.".into(),
+    )
 }
 
 async fn pump<S>(

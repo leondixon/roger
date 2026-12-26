@@ -548,3 +548,18 @@ fn slack_threads_are_watched_read_and_answered() {
     );
     shots(&mut app, "slack-collapsed");
 }
+
+#[test]
+fn the_section_counts_sit_clear_of_the_scrollbar() {
+    let mut app = harness(loaded());
+    let nodes = app.render_frame().unwrap().ui_tree.nodes;
+    let right_of = |id: &str| {
+        nodes
+            .iter()
+            .find(|node| node.test_id.as_deref() == Some(id))
+            .unwrap_or_else(|| panic!("{id} is on screen"))
+            .bounds
+            .right()
+    };
+    assert!(right_of("dock-section-working") <= right_of("threads-list") - 8.0);
+}
