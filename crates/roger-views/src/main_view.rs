@@ -8,7 +8,7 @@ use roger_core::{
 };
 use roger_kit::{
     autonomy_toggle, button_with_kbd, composer_spans, divider, flat_radio_option, hstack,
-    kbd_chip, label, paragraph, rich::MarkdownView, send_button, spacer, text_field, tooltip_layer,
+    kbd_chip, label, paragraph, rich::MarkdownView, scroll_area, send_button, spacer, text_field, tooltip_layer,
     ButtonVariant, FieldProps, Interaction,
 };
 use roger_layout::{AbsoluteInset, Align, Dim, Element, Justify, LayoutStyle};
@@ -16,7 +16,7 @@ use roger_protocol::{
     OrchDecision, OrchTask, OrchTaskStatus, NO_REPO_PROJECT_ID,
 };
 use crate::features::cards::{build_approval_card, build_permission_card};
-use roger_state::logic::threads::assignments::thread_ticket_id;
+use roger_state::logic::threads::assignments::{assigned_issue_key, thread_ticket_id};
 use roger_state::logic::plan::plan_card::{plan_questions, PLAN_OTHER_OPTION_ID};
 use roger_state::{AppState, ConnectionStatus, DeckCard, DeckCardKind, PlanStage};
 
@@ -1974,50 +1974,6 @@ fn build_plan_step_doc(ctx: &RenderCtx<'_>, card: &DeckCard) -> Element {
         .child(spacer())
         .child(
             Element::row(Role::Button)
-                .with_test_id("plan-edit-btn")
-                .with_label("Edit Plan")
-                .with_action(UiAction::OpenInspector {
-                    task_id: card.task_id.clone(),
-                    tab: InspectorTab::Artifacts,
-                })
-                .with_focusable(true)
-                .with_cursor(CursorKind::Pointer)
-                .with_style(
-                    LayoutStyle::row()
-                        .align(Align::Center)
-                        .gap(4.0)
-                        .px(4.0)
-                        .py(2.0)
-                        .shrink(0.0),
-                )
-                .with_radius(4.0)
-                .with_background(if ctx.is_hovered("plan-edit-btn") {
-                    tokens.bg_surface_hover
-                } else {
-                    Color::TRANSPARENT
-                })
-                .child(Element::icon(
-                    IconKind::Edit,
-                    if ctx.is_hovered("plan-edit-btn") {
-                        tokens.text_primary
-                    } else {
-                        tokens.text_muted
-                    },
-                    11.0,
-                ))
-                .child(label(
-                    "Edit Plan",
-                    11.0,
-                    FontWeight::Medium,
-                    if ctx.is_hovered("plan-edit-btn") {
-                        tokens.text_primary
-                    } else {
-                        tokens.text_muted
-                    },
-                )),
-        )
-        .child(
-            Element::row(Role::Button)
                 .with_test_id("plan-full-screen")
                 .with_label("Full screen")
                 .with_action(UiAction::OpenInspector {
@@ -2061,36 +2017,23 @@ fn build_plan_step_doc(ctx: &RenderCtx<'_>, card: &DeckCard) -> Element {
                 )),
         );
 
-    let backlog_pill = Element::row(Role::Badge)
-        .with_label("Backlog")
-        .with_style(
-            LayoutStyle::row()
-                .padding(Edges::xy(5.0, 1.0))
-                .gap(4.0)
-                .align(Align::Center)
-                .shrink(0.0),
-        )
-        .with_border(Border::new(1.0, tokens.border_subtle))
-        .with_radius(4.0)
-        .child(Element::icon(IconKind::TicketBacklog, tokens.text_muted, 12.0))
-        .child(label("Backlog", 10.5, FontWeight::Regular, tokens.text_muted));
+    let issue = ctx
+        .state
+        .task_by_id(&card.task_id)
+        .and_then(assigned_issue_key);
 
     let ticket_top = Element::row(Role::Region)
         .with_style(LayoutStyle::row().w_full().align(Align::Center).gap(7.0))
-        .child(Element::icon(IconKind::ChevronDown, tokens.text_muted, 11.0))
         .child(label(ticket, 11.0, FontWeight::SemiBold, tokens.accent_text))
-        .child(backlog_pill)
         .child(label(
             ticket_title,
             12.0,
             FontWeight::Medium,
             tokens.text_primary,
-        ))
-        .child(spacer())
-        .child(Element::icon(IconKind::ExternalLink, tokens.text_muted, 11.0));
+        ));
 
     let ticket_desc = Element::row(Role::Region)
-        .with_style(LayoutStyle::row().w_full().padding(Edges::new(0.0, 0.0, 0.0, 18.0)))
+        .with_style(LayoutStyle::row().w_full())
         .child(paragraph(
             &card.summary,
             12.0,
@@ -2134,7 +2077,8 @@ fn build_plan_step_doc(ctx: &RenderCtx<'_>, card: &DeckCard) -> Element {
                 .and_then(|a| a.content.as_deref())
         });
 
-    let mut body = Element::column(Role::Region)
+    let mut body = scroll_area(ctx.ui, "plan-document", tokens)
+        .with_label("Plan")
         .with_style(
             LayoutStyle::column()
                 .w_full()
@@ -2144,8 +2088,10 @@ fn build_plan_step_doc(ctx: &RenderCtx<'_>, card: &DeckCard) -> Element {
                 .min_h(0.0)
                 .clip(),
         )
-        .child(title_row)
-        .child(linear_box);
+        .child(title_row);
+    if issue.is_some() || ctx.state.connection.is_demo() {
+        body = body.child(linear_box);
+    }
 
     if card.task_id == "otask_fruit_5" {
         let active_underline = Element::container(Role::Region)
@@ -2281,7 +2227,7 @@ fn build_plan_step_doc(ctx: &RenderCtx<'_>, card: &DeckCard) -> Element {
     } else if let Some(md) = spec_content {
         body = body.child(
             Element::column(Role::Region)
-                .with_style(LayoutStyle::column().w_full().shrink(1.0).min_h(0.0).clip())
+                .with_style(LayoutStyle::column().w_full().shrink(0.0))
                 .child(MarkdownView::new("plan-spec").view(md, tokens)),
         );
     }
