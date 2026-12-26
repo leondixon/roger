@@ -15,7 +15,7 @@ pub use document::{MdEvent, MdViewState};
 pub use interaction::{
     Anchor, AnchorTo, DragEvent, DragPhase, Ease, EditorLine, EditorRegion, EscapeStop, FocusGroup,
     FocusStop, FrameInteraction, GestureRegion, Gestures, ImeEvent, LayerKind, LayerRegion,
-    MotionTarget, NodeSpan, PointerButton, RowWindow, ScrollAxis, ScrollRegion, SubmitKey,
+    MotionTarget, NodeSpan, PointerButton, PressGuard, RowWindow, ScrollAxis, ScrollRegion, SubmitKey,
     EditorSpan, Secrecy, TextNode, TextRegion, UiCommand,
 };
 pub use native::{

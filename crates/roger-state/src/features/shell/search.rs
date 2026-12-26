@@ -571,6 +571,7 @@ mod tests {
         let typing = KeyContext {
             editing: true,
             in_launcher: false,
+            held: false,
             attach: None,
             passage: Vec::new(),
         };
@@ -637,6 +638,7 @@ mod tests {
         let focused = KeyContext {
             editing: true,
             in_launcher: true,
+            held: false,
             attach: Some(attach.clone()),
             passage: Vec::new(),
         };

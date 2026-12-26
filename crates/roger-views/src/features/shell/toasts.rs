@@ -1,6 +1,6 @@
 use super::icon_button;
 use crate::main_view::RenderCtx;
-use roger_core::{Anchor, IconKind, Role, Shadow, ShellAction, ToastVariant, UiAction};
+use roger_core::{Anchor, CanvasMode, IconKind, Role, Shadow, ShellAction, ToastVariant, UiAction};
 use roger_kit::{button, paragraph, ButtonVariant};
 use roger_layout::{Align, Element, Justify, LayerSpec, LayoutStyle, Placement, Side};
 use roger_state::features::shell::{toast_test_id, Toast};
@@ -8,7 +8,49 @@ use roger_state::features::shell::{toast_test_id, Toast};
 const ANCHORED_WIDTH: f32 = 440.0;
 const CORNER_WIDTH: f32 = 380.0;
 
+/// why: above a deck card a floating toast would cover the card's footer buttons, so the deck lays
+/// it out under the card instead.
+pub fn deck_toasts(ctx: &RenderCtx<'_>) -> Option<Element> {
+    let (stack, anchored) = stack(ctx)?;
+    (anchored && ctx.state.canvas_mode == CanvasMode::Cards).then(|| {
+        Element::row(Role::Region)
+            .with_style(LayoutStyle::row().w_full().justify(Justify::Center).shrink(0.0))
+            .child(stack)
+    })
+}
+
 pub fn toast_stack(ctx: &RenderCtx<'_>) -> Option<Element> {
+    let (stack, anchored) = stack(ctx)?;
+    if anchored && ctx.state.canvas_mode == CanvasMode::Cards {
+        return None;
+    }
+    if anchored {
+        let mut layer = LayerSpec::overlay();
+        // why: the whole launcher, so a toast never covers what it shows above its field.
+        layer.anchor = Some(Anchor::Node("launcher".to_string()));
+        layer.placement = Placement {
+            side: Side::Top,
+            align: Align::Center,
+            offset: 10.0,
+        };
+        return Some(stack.with_layer(layer));
+    }
+    Some(
+        Element::column(Role::Region)
+            .with_style(
+                LayoutStyle::column()
+                    .w(ctx.viewport.width)
+                    .h(ctx.viewport.height)
+                    .padding(roger_core::Edges::new(0.0, 16.0, 96.0, 0.0))
+                    .align(Align::End)
+                    .justify(Justify::End),
+            )
+            .with_layer(LayerSpec::overlay())
+            .child(stack),
+    )
+}
+
+fn stack(ctx: &RenderCtx<'_>) -> Option<(Element, bool)> {
     let state = ctx.state;
     let toasts = &state.features.shell.toasts;
     if toasts.is_empty() {
@@ -52,31 +94,7 @@ pub fn toast_stack(ctx: &RenderCtx<'_>) -> Option<Element> {
         .with_style(LayoutStyle::column().w(width).gap(8.0).align(align))
         .children(region(false))
         .children(region(true));
-
-    if anchored {
-        let mut layer = LayerSpec::overlay();
-        // why: the whole launcher, so a toast never covers what it shows above its field.
-        layer.anchor = Some(Anchor::Node("launcher".to_string()));
-        layer.placement = Placement {
-            side: Side::Top,
-            align: Align::Center,
-            offset: 10.0,
-        };
-        return Some(stack.with_layer(layer));
-    }
-    Some(
-        Element::column(Role::Region)
-            .with_style(
-                LayoutStyle::column()
-                    .w(ctx.viewport.width)
-                    .h(ctx.viewport.height)
-                    .padding(roger_core::Edges::new(0.0, 16.0, 96.0, 0.0))
-                    .align(Align::End)
-                    .justify(Justify::End),
-            )
-            .with_layer(LayerSpec::overlay())
-            .child(stack),
-    )
+    Some((stack, anchored))
 }
 
 fn card(ctx: &RenderCtx<'_>, toast: &Toast, width: f32) -> Element {

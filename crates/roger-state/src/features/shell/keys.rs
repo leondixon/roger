@@ -10,6 +10,7 @@ use super::LIGHTBOX_ZOOM_STEP;
 pub struct KeyContext {
     pub editing: bool,
     pub in_launcher: bool,
+    pub held: bool,
     pub attach: Option<UiAction>,
     pub passage: Vec<(&'static str, UiAction)>,
 }
@@ -25,6 +26,7 @@ impl KeyContext {
         Self {
             editing: focused.is_some_and(|id| frame.interaction.editor(id).is_some()),
             in_launcher: focused == Some("launcher-input"),
+            held: false,
             passage: PASSAGE_KEYS
                 .iter()
                 .filter_map(|(code, button)| {
@@ -139,7 +141,8 @@ impl AppState {
         if covered {
             return None;
         }
-        if press.meta && !press.alt && !press.shift && !press.ctrl && !context.in_launcher {
+        let plain_cmd = press.meta && !press.alt && !press.shift && !press.ctrl;
+        if plain_cmd && !context.in_launcher && !context.held {
             match (press.code, press.key) {
                 ("Digit1", _) | (_, "1") => return self.card_primary_action(),
                 ("Digit2", _) | (_, "2") => return self.card_secondary_action(),
