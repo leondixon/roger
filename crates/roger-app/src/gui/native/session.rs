@@ -1,4 +1,6 @@
 use super::*;
+use roger_state::clock::now_ms;
+use roger_state::features::shell::{QuickMessage, RestartState};
 use roger_state::fields::files_target;
 
 impl RogerAppHandler {
@@ -192,13 +194,20 @@ impl RogerAppHandler {
         self.live_client.is_none() || self.state.chat.is_some()
     }
 
-    pub(super) fn submit_quick_entry(&mut self, text: String) {
-        let draft = std::mem::replace(&mut self.state.composer_text, text);
-        self.act(UiAction::SubmitComposer);
-        // why: a refused message stays in the composer, where the user can send it again.
-        if self.state.composer_text.is_empty() {
-            self.state.composer_text = draft;
+    pub(super) fn restore_screen(&mut self, restart: &RestartState) {
+        self.state.tick(now_ms());
+        self.state.restore_screen(restart);
+        self.run_waiting_effects();
+        self.mark_dirty();
+    }
+
+    pub(super) fn send_quick_entry(&mut self, message: QuickMessage) {
+        self.state.tick(now_ms());
+        if let Some(effect) = self.state.send_quick_entry(message) {
+            self.perform(effect);
         }
+        self.run_waiting_effects();
+        self.mark_dirty();
     }
 }
 

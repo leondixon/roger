@@ -8,6 +8,7 @@ mod actions;
 mod headless;
 mod menu;
 mod quick_entry;
+mod restart;
 mod session;
 mod updates;
 
@@ -49,6 +50,7 @@ use roger_shell::{
     focus_macos_application, hide_macos_application, place_quick_entry_window, set_macos_dock_icon,
     toggle_macos_fullscreen, DockClicks,
 };
+use roger_state::features::shell::QuickMessage;
 use roger_state::{AppState, BackendClient, ChatNotification};
 use roger_test::TestStep;
 use roger_tokens::TokenStore;
@@ -90,7 +92,7 @@ pub(super) enum NativeRequest {
     ToggleQuickEntry,
     HideQuickEntry,
     ContextMenu,
-    SubmitQuickEntry(String),
+    SubmitQuickEntry(QuickMessage),
     SavePrefs,
     Close,
 }
@@ -145,7 +147,7 @@ struct NativeApp {
     quick: Option<SessionId>,
     quick_visibility: QuickEntryVisibility,
     quick_shortcut: Option<QuickEntryShortcut>,
-    quick_submits: VecDeque<String>,
+    quick_submits: VecDeque<(QuickMessage, Instant)>,
     notification_target: Option<(String, Instant)>,
     notifier: Option<Notifier>,
     updater: Updater,
@@ -157,6 +159,7 @@ struct NativeApp {
     runtime: Runtime,
     /// The backend is then kept for the next run of the app.
     is_restarting: bool,
+    restart: restart::Restart,
     step: Option<PendingStep>,
     next_step: Option<std::sync::mpsc::Sender<()>>,
     failure: Option<anyhow::Error>,
@@ -179,8 +182,9 @@ pub(super) fn run(opts: GuiLaunchOptions, native: NativeOptions) -> Result<()> {
     if let Some(failure) = app.failure {
         return Err(failure);
     }
+    let carried = app.restart.carried_out.take();
     match app.backend {
-        Some(backend) => backend.restart_app(),
+        Some(backend) => backend.restart_app(carried),
         None => Ok(()),
     }
 }
@@ -209,6 +213,7 @@ impl NativeApp {
                 fps_override: opts.fps_override,
             },
             backend: opts.backend.clone(),
+            restart: restart::Restart::from_backend(opts.backend.as_deref()),
             first: Some(opts),
             native,
             sessions: BTreeMap::new(),
@@ -451,11 +456,6 @@ impl NativeApp {
         let Some(main) = self.main.and_then(|id| self.sessions.get_mut(&id)) else {
             return;
         };
-        if main.is_ready_for_messages() {
-            for text in self.quick_submits.drain(..) {
-                main.submit_quick_entry(text);
-            }
-        }
         if let Some((chat_id, until)) = &self.notification_target {
             match main.state.notification_target(chat_id) {
                 Some(action) => {
@@ -506,6 +506,11 @@ impl NativeApp {
             }
         }
         self.deliver_waiting();
+        self.restore_screens();
+        let delivered = self.deliver_quick_entry(event_loop);
+        if let Some(id) = self.quick {
+            self.report(id, delivered);
+        }
         loop {
             let requests: Vec<(SessionId, NativeRequest)> = self
                 .sessions
@@ -560,7 +565,9 @@ impl NativeApp {
             NativeRequest::ToggleQuickEntry => self.toggle_quick_entry(event_loop),
             NativeRequest::ContextMenu => self.open_context_menu(id),
             NativeRequest::HideQuickEntry => self.hide_quick_entry(true),
-            NativeRequest::SubmitQuickEntry(text) => self.submit_quick_entry(event_loop, &text),
+            NativeRequest::SubmitQuickEntry(message) => {
+                self.submit_quick_entry(event_loop, message)
+            }
             NativeRequest::SavePrefs => self.save_prefs(id),
             NativeRequest::Close => self.close(event_loop, id),
         }
@@ -861,6 +868,7 @@ impl ApplicationHandler<AppUserEvent> for NativeApp {
         let started = self.start();
         let id = self.open_main_window(event_loop);
         self.report(id, started);
+        self.restore_unsent(event_loop, id);
     }
 
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: AppUserEvent) {
@@ -951,6 +959,7 @@ impl ApplicationHandler<AppUserEvent> for NativeApp {
             self.save_window_at,
             self.quick_visibility.idle_deadline(),
             self.perf_watcher.map(|(_, due)| due),
+            self.quick_submits.front().map(|(_, until)| *until),
         ];
         for deadline in own_deadlines.into_iter().flatten() {
             next = sooner(next, ControlFlow::WaitUntil(deadline));
@@ -969,6 +978,9 @@ impl ApplicationHandler<AppUserEvent> for NativeApp {
             if let Err(error) = self.save_window_state(id) {
                 tracing::warn!("{error:#}");
             }
+        }
+        if self.is_restarting {
+            self.carry_over();
         }
         self.sessions.clear();
         if !self.is_restarting {

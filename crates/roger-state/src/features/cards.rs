@@ -1,7 +1,13 @@
 pub mod approval;
+pub mod reply;
+pub mod results;
 mod plan;
+mod settle;
+mod side_chats;
 
 pub use approval::{approval_field, ApprovalDraft, ApprovalForm};
+pub use results::ResultsState;
+pub(crate) use settle::OnSuccess;
 
 use crate::approvals::ApprovalRule;
 use crate::decisions::PlanStage;
@@ -13,8 +19,9 @@ use crate::logic::plan::plan_replies::merge_plan_reply;
 use crate::logic::threads::thread_context::ReplyCard;
 use crate::permissions::is_thread_chat;
 use crate::{AppState, BackendEffect, DeckCardKind};
-use roger_core::{CardsAction, PermissionTier, UiAction};
+use roger_core::{CanvasMode, CardsAction, PermissionTier, ResultsAction, UiAction};
 use roger_protocol::{
+    StreamTarget,
     OrchDecision, OrchPlanReply, PermissionRequestEvent, PlanCommand, PlanReplyMessageBody,
     ResolveDecisionBody, TierChoice,
 };
@@ -70,8 +77,12 @@ pub struct CardsState {
     /// The reply open on each plan card.
     pub open_plan_reply: HashMap<String, String>,
     pub explainers_by_decision: HashMap<String, ExplainerStatus>,
+    pub(crate) listed_side_chats: HashSet<String>,
+    pub confirm_unmerged: Option<String>,
     pub explainers_by_task: HashMap<String, ExplainerStatus>,
     pub reply_cards: Vec<ReplyCard>,
+    pub results: ResultsState,
+    pub(crate) on_success: HashMap<String, OnSuccess>,
 }
 
 impl AppState {
@@ -152,6 +163,10 @@ impl AppState {
                 return self.send_back_slack_post(&approval_id)
             }
             CardsAction::DismissReply(card_id) => self.dismiss_reply_card(&card_id),
+            CardsAction::SendReply(card_id) => return self.send_card_reply(&card_id),
+            CardsAction::ContinueReplyInChat(card_id) => {
+                return self.continue_reply_in_chat(&card_id)
+            }
             CardsAction::SetBuildModel {
                 decision_id,
                 choice,
@@ -161,6 +176,7 @@ impl AppState {
                 reply_id,
             } => {
                 let open = &mut self.features.cards.open_plan_reply;
+                self.features.chats.active_plan_side_chat.remove(&decision_id);
                 match reply_id {
                     Some(reply_id) => open.insert(decision_id, reply_id),
                     None => open.remove(&decision_id),
@@ -170,10 +186,27 @@ impl AppState {
                 self.features.cards.plan_reply_drafts.insert(reply_id, text);
             }
             CardsAction::SendPlanReply(reply_id) => return self.send_plan_reply(reply_id),
+            CardsAction::Results(action) => return self.apply_results(action),
+            CardsAction::ShowSideChat {
+                decision_id,
+                chat_id,
+            } => return self.show_plan_side_chat(decision_id, chat_id),
+            CardsAction::SendSideChat {
+                decision_id,
+                chat_id,
+            } => return self.send_plan_side_chat(decision_id, chat_id),
+            CardsAction::StopSideChat(chat_id) => {
+                return self.stop_stream(StreamTarget::PlanSideChat { chat_id })
+            }
+            CardsAction::MergeSideChats(decision_id) => self.merge_plan_side_chats(&decision_id),
+            CardsAction::OpenDeckCard(index) => {
+                self.apply_action_inner(UiAction::SelectDeckIndex(index));
+                return self.apply_action_inner(UiAction::SetCanvasMode(CanvasMode::Cards));
+            }
+            CardsAction::CancelUnmergedApprove => self.features.cards.confirm_unmerged = None,
         }
         None
     }
-
 
     pub(crate) fn keep_viewed_card(&mut self) {
         let cards = self.deck_cards();
@@ -189,7 +222,6 @@ impl AppState {
             .get(self.selected_deck_index)
             .map(|card| (card.id.clone(), self.selected_deck_index));
     }
-
 
     pub fn card_primary_action(&self) -> Option<UiAction> {
         let card = self.selected_deck_card()?;
@@ -212,12 +244,26 @@ impl AppState {
                     }
                 }
             }),
-            DeckCardKind::Review => Some(UiAction::MergeTask(card.task_id.clone())),
+            DeckCardKind::Review => self.review_primary_action(&card.task_id),
+            DeckCardKind::Results => decision().and_then(|decision| {
+                if self.results_locked(decision) {
+                    return None;
+                }
+                let picked = self.picked_results(decision);
+                (!picked.is_empty()).then(|| {
+                    CardsAction::Results(ResultsAction::Continue {
+                        decision_id: decision.id.clone(),
+                        picked_ids: picked.iter().map(|sub| sub.id.clone()).collect(),
+                    })
+                    .into()
+                })
+            }),
             // why: a request for access is only ever answered on its own card.
             DeckCardKind::Permission
             | DeckCardKind::Approval
             | DeckCardKind::Audit
-            | DeckCardKind::Blocked => None,
+            | DeckCardKind::Blocked
+            | DeckCardKind::Reply => None,
         }
     }
 
@@ -225,6 +271,7 @@ impl AppState {
         let card = self.selected_deck_card()?;
         match card.kind {
             DeckCardKind::Permission | DeckCardKind::Approval => None,
+            DeckCardKind::Review => self.review_secondary_action(&card.task_id),
             _ => Some(UiAction::DismissDeckCard(card.id)),
         }
     }

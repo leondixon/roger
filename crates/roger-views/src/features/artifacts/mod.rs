@@ -1,8 +1,16 @@
+pub mod attachments;
+pub mod chat;
+pub mod comments;
 pub mod design;
+pub mod diagram;
 pub mod document;
+pub mod editing;
+pub mod export;
 pub mod files;
 pub mod lines;
 pub mod media;
+pub mod revisions;
+pub mod selection;
 pub mod script;
 
 use crate::features::widgets::{empty_state, icon_button, loading, small_button, text_line};
@@ -109,14 +117,16 @@ pub fn rail(ctx: &RenderCtx<'_>, task: &OrchTask) -> Option<Element> {
             IconKind::ChevronLeft,
             ArtifactsAction::SetRail(false).into(),
         ));
-    let mut list = virtual_list(
-        ctx.ui,
-        RAIL_LIST,
-        groups.len(),
-        56.0,
-        tokens,
-        |index| rail_item(ctx, &groups[index], index, selected),
-    );
+    let mut list = virtual_list(ctx.ui, RAIL_LIST, groups.len(), 68.0, tokens, |index| {
+        Element::column(Role::Region)
+            .with_style(
+                LayoutStyle::column()
+                    .w_full()
+                    .shrink(0.0)
+                    .padding(Edges::new(0.0, 0.0, 4.0, 0.0)),
+            )
+            .child(rail_item(ctx, &groups[index], index, selected))
+    });
     list.style.flex_grow = 1.0;
     list.style.padding = Edges::all(6.0);
     Some(
@@ -283,7 +293,7 @@ fn by_kind(ctx: &RenderCtx<'_>, task: &OrchTask, artifact: &OrchArtifact) -> Ele
     } else if artifact.kind == "url" {
         media::link(ctx, task, artifact)
     } else if is_design_kind(&artifact.kind) {
-        design::build(ctx, task, artifact)
+        design::build(ctx, artifact)
     } else if is_shell_script_artifact(artifact, ctx.state.artifact_text(&artifact.id)) {
         script::build(ctx, task, artifact)
     } else {
@@ -344,6 +354,9 @@ fn version_tabs(
 }
 
 pub fn text<'a>(ctx: &RenderCtx<'a>, artifact: &'a OrchArtifact) -> Result<&'a str, Box<Element>> {
+    if let Some(draft) = ctx.state.side_chat_draft(&artifact.id) {
+        return Ok(draft);
+    }
     if let Some(text) = ctx.state.artifact_text(&artifact.id) {
         return Ok(text);
     }

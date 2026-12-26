@@ -12,15 +12,19 @@ mod guide;
 mod inspector;
 mod linear;
 mod scripts;
+mod review;
+mod run_to_test;
 mod settings;
 mod setup;
 mod shell;
 mod slack;
 mod terminal;
 
-pub use artifacts::{ArtifactsAction, CommentFilter, DocMode, DocumentAction};
+pub use artifacts::{
+    ArtifactsAction, CommentFilter, DesignViewport, DocMode, DocumentAction, SandboxStep,
+};
 pub use canvas::CanvasAction;
-pub use cards::{ApprovalField, CardsAction, PermissionTier};
+pub use cards::{ApprovalField, CardsAction, PermissionTier, ResultsAction};
 pub use chats::ChatsAction;
 pub use composer::ComposerAction;
 pub use diff::DiffAction;
@@ -32,6 +36,8 @@ pub use guide::GuideAction;
 pub use inspector::InspectorAction;
 pub use linear::{LinearAction, LinearFacet, WaveSection};
 pub use scripts::ScriptsAction;
+pub use review::{MergeChoice, ReviewAction};
+pub use run_to_test::RunToTestAction;
 pub use settings::{FallbackProfile, RecordTarget, SettingsAction, TierPick};
 pub use setup::SetupAction;
 pub use shell::{ProjectFormAction, ShellAction};
@@ -59,6 +65,8 @@ pub enum FeatureAction {
     Settings(SettingsAction),
     Setup(SetupAction),
     Documents(DocumentsAction),
+    Review(ReviewAction),
+    RunToTest(RunToTestAction),
     Terminal(TerminalAction),
     Scripts(ScriptsAction),
     Files(FilesAction),
@@ -91,6 +99,8 @@ feature_actions! {
     Settings(SettingsAction),
     Setup(SetupAction),
     Documents(DocumentsAction),
+    Review(ReviewAction),
+    RunToTest(RunToTestAction),
     Terminal(TerminalAction),
     Scripts(ScriptsAction),
     Files(FilesAction),

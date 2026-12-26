@@ -1,6 +1,6 @@
 use super::*;
 use crate::ConnectionStatus;
-use roger_core::{ArtifactsAction, UiAction, UiCommand};
+use roger_core::{ArtifactsAction, InspectorTab, UiAction, UiCommand};
 use roger_protocol::{
     ApiResponse, Attachment, OrchArtifactRevision, ReviewReply, StreamEvent, TaskReply,
     UpdateArtifactResponse,
@@ -140,6 +140,36 @@ fn a_changed_file_is_reported_and_not_written() {
     let overwrite = apply(&mut state, DocumentAction::Overwrite("doc".into()));
     assert_eq!(command(overwrite), update_of("new text"));
     assert_eq!(state.document_conflict("doc"), None);
+}
+
+#[test]
+fn the_files_version_can_be_taken_instead() {
+    let mut state = live("spec", Some("/work/notes.md"));
+    edit(&mut state, "new text");
+    save(&mut state);
+    disk_says(&mut state, Some("someone else wrote this"), false);
+    apply(&mut state, DocumentAction::UseFile("doc".into()));
+    assert_eq!(state.document_text("doc"), Some("someone else wrote this"));
+    assert_eq!(state.document_conflict("doc"), None);
+}
+
+#[test]
+fn the_save_shortcut_saves_only_unsaved_edits_on_screen() {
+    let mut state = live("spec", None);
+    state.tasks = vec![serde_json::from_value(serde_json::json!({
+        "id": "t1", "title": "t", "project_id": "p"
+    }))
+    .unwrap()];
+    state.apply_action(UiAction::OpenInspector {
+        task_id: "t1".into(),
+        tab: InspectorTab::Artifacts,
+    });
+    assert_eq!(state.artifact_save_shortcut(), None);
+    edit(&mut state, "mine");
+    assert_eq!(
+        state.artifact_save_shortcut(),
+        Some(ArtifactsAction::Save("doc".into()).into())
+    );
 }
 
 #[test]
@@ -287,13 +317,10 @@ fn a_new_comment_carries_the_quoted_passage() {
             heading: Some("Notes".into()),
         },
     );
-    let field = note_input_id("doc");
-    state
-        .features
-        .shell
-        .fields
-        .insert(field, "why then?".into());
-    let effect = apply(&mut state, DocumentAction::AddComment("doc".into()));
+    let fields = &mut state.features.shell.fields;
+    fields.insert(note_input_id("doc"), "a note in progress".into());
+    fields.insert(quote_input_id("doc"), "why then?".into());
+    let effect = apply(&mut state, DocumentAction::AddQuoteComment("doc".into()));
     let ApiCommand::Artifact(ArtifactCommand::CreateAnnotation { body, .. }) = command(effect)
     else {
         panic!("expected a new comment");
@@ -301,7 +328,30 @@ fn a_new_comment_carries_the_quoted_passage() {
     assert_eq!(body.body, "why then?");
     assert_eq!(body.quote.as_deref(), Some("Ship on Monday."));
     assert_eq!(body.heading.as_deref(), Some("Notes"));
-    assert_eq!(state.field_text(&note_input_id("doc")), "");
+    assert_eq!(state.field_text(&quote_input_id("doc")), "");
+    assert_eq!(
+        state.field_text(&note_input_id("doc")),
+        "a note in progress"
+    );
+}
+
+#[test]
+fn a_picked_passage_is_filed_under_the_heading_above_it() {
+    let spec = "# Plan\n\n## Launch\n\n```sh\n# not a heading\n```\n\nShip on **Monday**.\n";
+    let mut state = live("spec", None);
+    state.artifacts[0].content = Some(spec.into());
+    apply(
+        &mut state,
+        DocumentAction::QuoteSelection {
+            artifact_id: "doc".into(),
+            quote: "Ship on Monday.".into(),
+            heading: None,
+        },
+    );
+    let quote = state.features.artifacts.documents.quote.as_ref();
+    assert_eq!(quote.unwrap().heading.as_deref(), Some("Launch"));
+    apply(&mut state, DocumentAction::CancelQuote);
+    assert!(state.features.artifacts.documents.quote.is_none());
 }
 
 #[test]
@@ -587,4 +637,14 @@ fn mermaid_prose_is_read_as_a_document() {
     ));
     assert!(!is_markdown_document("grph TD\n  A-->B"));
     assert!(is_markdown_document("graphs explained\n\n## Why"));
+}
+
+#[test]
+fn a_recording_filed_as_a_link_still_has_its_file_looked_up() {
+    let mut state = live("url", Some("/srv/orchard/walkthrough.mp4"));
+    apply(&mut state, DocumentAction::Load("doc".into()));
+    let content = ApiCommand::Artifact(ArtifactCommand::Content {
+        artifact_id: "doc".into(),
+    });
+    assert!(queued(&mut state).contains(&content));
 }

@@ -14,10 +14,14 @@ use roger_layout::{AbsoluteInset, Align, Element, Justify, LayoutStyle};
 use roger_protocol::{ChatCommand, OrchTaskStatus};
 use roger_state::features::dock::DockThreads;
 use roger_state::logic::threads::assignments::TicketPrefixes;
-use roger_state::logic::threads::threads_hud::{compute_threads_dock_layout, ThreadDockSection};
+use roger_state::logic::threads::threads_hud::{
+    compute_slack_panel_layout, compute_threads_dock_layout, compute_threads_dock_max_height,
+    SlackDockState, ThreadDockSection, SLACK_PANEL_GAP, SLACK_PANEL_TOP, SLACK_PANEL_WIDTH,
+    SLACK_PILL_HEIGHT,
+};
 
-// why: the viewport includes the titlebar, and the dock stays clear of the toolbar under it.
-const TOP_CLEARANCE: f32 = 124.0;
+// why: the viewport includes the titlebar above the canvas the dock is placed in.
+const TITLEBAR: f32 = 44.0;
 const EDGE: f32 = 16.0;
 const ABOVE_LAUNCHER: f32 = 112.0;
 
@@ -355,10 +359,18 @@ pub fn dock(ctx: &RenderCtx<'_>) -> Element {
         prefixes: ctx.state.ticket_prefixes(),
         width,
     };
-    let height = (ctx.viewport.height - bottom - TOP_CLEARANCE).max(160.0);
+    let slack_open = crate::features::slack::is_open(ctx);
+    let slack_state = match (slack_open, ctx.state.slack_configured()) {
+        (true, _) => SlackDockState::Panel,
+        (false, true) => SlackDockState::Pill,
+        (false, false) => SlackDockState::None,
+    };
+    let canvas_height = ctx.viewport.height - TITLEBAR;
+    let height = compute_threads_dock_max_height(canvas_height, lifted, slack_state);
     let mut card = Element::column(Role::Region).with_style(
         LayoutStyle::column()
-            .w_full()
+            .w(width)
+            .max_h(height)
             .gap(6.0)
             .shrink(1.0)
             .min_h(0.0)
@@ -379,20 +391,45 @@ pub fn dock(ctx: &RenderCtx<'_>) -> Element {
         .child(header(&dock))
         .child(body(&dock))
         .children(footer(&dock));
-    Element::column(Role::Region)
+    let sidebar = Element::column(Role::Region)
         .with_test_id("threads-sidebar")
-        .with_label("Background threads")
+        .with_label("Background threads");
+    // why: an open Slack panel takes whatever height the dock leaves under the top bar.
+    let inset = AbsoluteInset::new(
+        slack_open.then_some(SLACK_PANEL_TOP),
+        Some(EDGE),
+        Some(bottom),
+        None,
+    );
+    let outer = if slack_open {
+        width.max(SLACK_PANEL_WIDTH)
+    } else {
+        width
+    };
+    sidebar
         .with_style(
             LayoutStyle::column()
-                .pos_absolute(AbsoluteInset::br(bottom, EDGE))
-                .w(width)
-                .max_h(height)
-                .gap(6.0)
-                .clip(),
+                .pos_absolute(inset)
+                .w(outer)
+                .gap(if slack_open { SLACK_PANEL_GAP } else { 6.0 })
+                .align(Align::End)
+                .justify(Justify::End),
         )
-        .children(crate::features::slack::pill(ctx))
+        .children(crate::features::slack::section(ctx))
         .child(card)
         .children(dialogs::overlays(&dock))
+}
+
+fn launcher_clearance(ctx: &RenderCtx<'_>, bottom: f32) -> Element {
+    let pill_top = bottom + SLACK_PILL_HEIGHT;
+    let layout = compute_slack_panel_layout(
+        ctx.viewport.width,
+        ctx.viewport.height - TITLEBAR,
+        pill_top,
+        ABOVE_LAUNCHER - SLACK_PANEL_GAP,
+    );
+    let height = (layout.bottom - pill_top - SLACK_PANEL_GAP).max(0.0);
+    Element::container(Role::Region).with_style(LayoutStyle::default().w(1.0).h(height).shrink(0.0))
 }
 
 pub fn collapsed(ctx: &RenderCtx<'_>) -> Element {
@@ -497,15 +534,24 @@ pub fn collapsed(ctx: &RenderCtx<'_>) -> Element {
     } else {
         EDGE
     };
+    let slack_open = crate::features::slack::is_open(ctx);
+    let inset = AbsoluteInset::new(
+        slack_open.then_some(SLACK_PANEL_TOP),
+        Some(EDGE),
+        Some(bottom),
+        None,
+    );
     Element::column(Role::Region)
         .with_test_id("threads-dock-collapsed")
         .with_label("Collapsed threads dock")
         .with_style(
             LayoutStyle::column()
-                .pos_absolute(AbsoluteInset::br(bottom, EDGE))
+                .pos_absolute(inset)
+                .justify(Justify::End)
                 .align(Align::End)
                 .gap(8.0),
         )
-        .children(crate::features::slack::pill(ctx))
+        .children(crate::features::slack::section(ctx))
+        .children(slack_open.then(|| launcher_clearance(ctx, bottom)))
         .child(pill)
 }

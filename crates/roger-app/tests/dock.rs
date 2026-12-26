@@ -1,0 +1,537 @@
+use roger_core::{ResolvedTokens, Size, TextMeasurer, ThemeMode, UiAction, ViewMode};
+use roger_kit::Interaction;
+use roger_protocol::*;
+use roger_state::client::ApiError;
+use roger_state::{AppState, BackendEffect, ConnectionStatus, DEFAULT_BACKEND_URL};
+use roger_test::{FnViewRenderer, TestHarness, ViewRenderer};
+use roger_tokens::TokenStore;
+use serde_json::{json, Value};
+
+const NOW_MS: i64 = 1_800_000_000_000;
+const RECENT: &str = "2027-01-15T07:50:00Z";
+
+fn renderer() -> impl ViewRenderer {
+    FnViewRenderer::new(
+        |state: &AppState,
+         tokens: &ResolvedTokens,
+         viewport: Size,
+         mode: ViewMode,
+         time: f32,
+         ui: &Interaction,
+         fonts: &dyn TextMeasurer| {
+            Ok(roger_views::render_view_with(
+                state, tokens, viewport, mode, time, ui, 1, fonts,
+            ))
+        },
+    )
+}
+
+fn thread(id: &str, title: &str, status: OrchTaskStatus) -> OrchTask {
+    OrchTask {
+        id: id.into(),
+        title: title.into(),
+        goal: title.into(),
+        status,
+        project_id: Some("p1".into()),
+        model: "claude-sonnet".into(),
+        created_at: RECENT.into(),
+        updated_at: RECENT.into(),
+        ..Default::default()
+    }
+}
+
+fn threads() -> Vec<OrchTask> {
+    let mut waiting = thread(
+        "t2",
+        "Add pagination to the orders list",
+        OrchTaskStatus::Queued,
+    );
+    waiting.queue_reason = Some("Waiting for a free slot".into());
+    let mut held = thread("t5", "Ship the new receipts", OrchTaskStatus::Queued);
+    held.blocked_by = vec![OrchTaskBlocker {
+        task_id: "t1".into(),
+        title: "Retry failed uploads".into(),
+        ..Default::default()
+    }];
+    let mut failed = thread("t4", "Document the webhooks", OrchTaskStatus::Failed);
+    failed.error = Some("The push was rejected.".into());
+    let mut child = thread("c1", "Cover the retry with a test", OrchTaskStatus::Running);
+    child.parent_task_id = Some("t1".into());
+    vec![
+        thread("t1", "Retry failed uploads", OrchTaskStatus::Running),
+        child,
+        waiting,
+        thread("t3", "Rotate the signing keys", OrchTaskStatus::Paused),
+        failed,
+        held,
+    ]
+}
+
+fn live() -> AppState {
+    let mut state = AppState::empty_live(DEFAULT_BACKEND_URL, false);
+    state.connection = ConnectionStatus::Connected;
+    state.now_ms = NOW_MS;
+    state.projects = vec![Project {
+        id: "p1".into(),
+        name: "Orchard".into(),
+        ticket_prefix: "ORC".into(),
+        ..Default::default()
+    }];
+    state
+}
+
+fn loaded() -> AppState {
+    let mut state = live();
+    let (failed, active) = threads()
+        .into_iter()
+        .partition(|task| task.status == OrchTaskStatus::Failed);
+    state.tasks = active;
+    state.failed_tasks = failed;
+    state
+}
+
+fn harness(state: AppState) -> TestHarness<impl ViewRenderer> {
+    let mut app = TestHarness::new(state, TokenStore::embedded(), renderer()).unwrap();
+    app.set_viewport(Size::new(1440.0, 900.0));
+    app
+}
+
+fn run(app: &mut TestHarness<impl ViewRenderer>, steps: Value) {
+    app.run_script_json(&steps.to_string()).unwrap();
+}
+
+// why: the light orbit shows the dock the other way round, so both change before the next frame.
+fn show(app: &mut TestHarness<impl ViewRenderer>, theme: ThemeMode) {
+    let state = app.state_mut();
+    state.apply_action(UiAction::SetTheme(theme));
+    state.threads_dock_expanded ^= true;
+    state.take_effects();
+}
+
+fn shots(app: &mut TestHarness<impl ViewRenderer>, name: &str) {
+    let Ok(folder) = std::env::var("ROGER_SHOTS") else {
+        return;
+    };
+    let path = |theme: &str| format!("{folder}/{name}-{theme}.png");
+    run(app, json!([{ "op": "shot", "path": path("dark") }]));
+    show(app, ThemeMode::Light);
+    run(app, json!([{ "op": "shot", "path": path("light") }]));
+    show(app, ThemeMode::Dark);
+}
+
+fn requests(app: &mut TestHarness<impl ViewRenderer>) -> Vec<ApiCommand> {
+    app.take_effects()
+        .into_iter()
+        .filter_map(|effect| match effect {
+            BackendEffect::Api(command) => Some(*command),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn every_row_action_asks_for_exactly_that_thread() {
+    let mut app = harness(loaded());
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "task-row-t1", "label_contains": "Retry failed uploads" },
+            { "op": "assert_node", "test_id": "task-row-t5" },
+            { "op": "hover", "test_id": "task-row-t2" }
+        ]),
+    );
+    shots(&mut app, "dock-rows");
+    requests(&mut app);
+
+    run(
+        &mut app,
+        json!([{ "op": "click", "test_id": "task-start-t2" }]),
+    );
+    let start = TaskCommand::StartNow {
+        task_id: "t2".into(),
+    };
+    assert_eq!(requests(&mut app), [start.into()]);
+
+    run(
+        &mut app,
+        json!([
+            { "op": "hover", "test_id": "task-row-t3" },
+            { "op": "click", "test_id": "task-resume-t3" }
+        ]),
+    );
+    let resume = TaskCommand::Resume {
+        task_id: "t3".into(),
+        prompt: None,
+    };
+    assert_eq!(requests(&mut app), [resume.into()]);
+
+    run(
+        &mut app,
+        json!([{ "op": "right_click", "test_id": "task-row-t1" }]),
+    );
+    shots(&mut app, "dock-menu");
+    run(
+        &mut app,
+        json!([{ "op": "click", "test_id": "menu-cancel" }]),
+    );
+    let cancel = TaskCommand::Cancel {
+        task_id: "t1".into(),
+    };
+    assert_eq!(requests(&mut app), [cancel.into()]);
+
+    run(
+        &mut app,
+        json!([
+            { "op": "right_click", "test_id": "task-row-t2" },
+            { "op": "click", "test_id": "menu-block" },
+            { "op": "click", "test_id": "block-pick-t3" }
+        ]),
+    );
+    shots(&mut app, "dock-picker");
+    run(
+        &mut app,
+        json!([{ "op": "click", "test_id": "dock-block-confirm" }]),
+    );
+    let block = TaskCommand::Block {
+        task_id: "t2".into(),
+        body: BlockTaskBody {
+            blocker_task_ids: vec!["t3".into()],
+            note: None,
+        },
+    };
+    assert_eq!(requests(&mut app), [block.into()]);
+}
+
+#[test]
+fn a_wrong_model_is_flagged_from_the_menu() {
+    let mut app = harness(loaded());
+    requests(&mut app);
+    run(
+        &mut app,
+        json!([
+            { "op": "right_click", "test_id": "task-row-t1" },
+            { "op": "click", "test_id": "menu-flag" },
+            { "op": "wait", "seconds": 1 },
+            { "op": "click", "test_id": "dock-flag-tier-modeling_3d" },
+            { "op": "wait", "seconds": 1 }
+        ]),
+    );
+    shots(&mut app, "dock-flag");
+    run(
+        &mut app,
+        json!([{ "op": "click", "test_id": "dock-flag-submit" }]),
+    );
+    let sent = requests(&mut app);
+    let [ApiCommand::Task(TaskCommand::SubmitRoutingFeedback { task_id, body })] = &sent[..] else {
+        panic!("not one feedback request: {sent:?}");
+    };
+    assert_eq!(task_id, "t1");
+    assert_eq!(body.expected_tier.as_deref(), Some("modeling_3d"));
+    assert_eq!(body.switch_active_thread, Some(false));
+}
+
+#[test]
+fn failed_and_history_lists_open_and_an_ended_thread_is_dismissed() {
+    let mut app = harness(loaded());
+    requests(&mut app);
+    run(
+        &mut app,
+        json!([{ "op": "click", "test_id": "dock-view-failed" }]),
+    );
+    shots(&mut app, "dock-failed");
+    run(
+        &mut app,
+        json!([
+            { "op": "hover", "test_id": "task-row-t4" },
+            { "op": "click", "test_id": "task-dismiss-t4" },
+            { "op": "assert_absent", "test_id": "task-row-t4" }
+        ]),
+    );
+    shots(&mut app, "dock-failed-empty");
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "dock-view-recent" },
+            { "op": "click", "test_id": "dock-collapse-btn" },
+            { "op": "assert_absent", "test_id": "threads-sidebar" }
+        ]),
+    );
+    shots(&mut app, "dock-collapsed");
+}
+
+fn with_usage_and_load() -> AppState {
+    let mut state = loaded();
+    let bucket = |id: &str, left: f64| AntigravityQuotaBucket {
+        id: id.into(),
+        name: format!("{id} limit"),
+        window: id.into(),
+        remaining_pct: left,
+        remaining_fraction: left / 100.0,
+        used_pct: 100.0 - left,
+        reset_time: Some("2027-01-15T11:00:00Z".into()),
+        ..Default::default()
+    };
+    state.features.settings.claude_usage = Some(AntigravityUsageResponse {
+        available: true,
+        fetched_at: RECENT.into(),
+        groups: vec![AntigravityQuotaGroup {
+            name: "Claude".into(),
+            buckets: vec![bucket("5h", 72.0), bucket("weekly", 8.0)],
+            ..Default::default()
+        }],
+        ..Default::default()
+    });
+    let available = IntegrationCheck {
+        available: true,
+        ..Default::default()
+    };
+    state.features.settings.integrations = Some(IntegrationsStatusResponse {
+        claude_code: available.clone(),
+        antigravity: available,
+    });
+    state.compute = Some(ComputeSnapshot {
+        cpu_pct: 93.0,
+        gpu_pct: Some(41.0),
+        gpu_memory_used_mb: Some(2048),
+        ram_pct: 77.0,
+        ram_used_gb: 24.6,
+        ram_total_gb: 32.0,
+        active_tasks: 2,
+        queued_tasks: 3,
+        auto_paused_tasks: 1,
+        max_cpu_pct: 90,
+        max_gpu_pct: 85,
+        max_ram_pct: 85,
+        max_concurrent_tasks: 4,
+        caps_enabled: true,
+        throttled: true,
+        throttle_reason: Some("CPU over its cap".into()),
+        ..Default::default()
+    });
+    state.workers = vec![WorkerNodeView {
+        id: "w1".into(),
+        name: "studio".into(),
+        status: WorkerNodeStatus::Online,
+        telemetry: WorkerTelemetry {
+            active_slots: 1,
+            max_slots: 3,
+            cpu_pct: 35.0,
+            ram_pct: 50.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    }];
+    state
+}
+
+#[test]
+fn usage_and_load_are_shown_and_can_be_changed() {
+    let mut app = harness(with_usage_and_load());
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "dock-usage-chip-claude", "label_contains": "72% left" },
+            { "op": "assert_node", "test_id": "dock-compute-strip", "label_contains": "CPU over its cap" },
+            { "op": "assert_node", "test_id": "dock-workers-pill", "label_contains": "1 online" },
+            { "op": "click", "test_id": "dock-usage-chip-claude" },
+            { "op": "wait", "seconds": 1 }
+        ]),
+    );
+    shots(&mut app, "dock-usage");
+    requests(&mut app);
+    run(
+        &mut app,
+        json!([{ "op": "click", "test_id": "dock-usage-refresh-claude" }]),
+    );
+    let refresh = SettingsCommand::ClaudeUsage { refresh: true };
+    assert_eq!(requests(&mut app), [refresh.into()]);
+
+    run(
+        &mut app,
+        json!([
+            { "op": "press_key", "key": "Escape" },
+            { "op": "click", "test_id": "dock-compute-strip" },
+            { "op": "wait", "seconds": 1 }
+        ]),
+    );
+    shots(&mut app, "dock-compute");
+    run(
+        &mut app,
+        json!([{ "op": "click", "test_id": "dock-pause-queue" }]),
+    );
+    let sent = requests(&mut app);
+    let [ApiCommand::Settings(SettingsCommand::Patch { patch })] = &sent[..] else {
+        panic!("not one settings change: {sent:?}");
+    };
+    assert_eq!(patch["compute_queue_paused"], true);
+}
+
+#[test]
+fn a_dock_with_nothing_yet_says_so() {
+    let mut app = harness(live());
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "dock-compute-strip", "label_contains": "Sampling" },
+            { "op": "assert_absent", "test_id": "slack-pill" }
+        ]),
+    );
+    shots(&mut app, "dock-empty");
+}
+
+fn conversation_thread() -> SlackThread {
+    SlackThread {
+        id: "s1".into(),
+        channel_label: "support".into(),
+        channel_kind: SlackConversationKind::Channel,
+        work_key: Some("ORC-7".into()),
+        subject: "Uploads fail on large files".into(),
+        permalink: Some("https://orchard.slack.com/archives/C1/p1".into()),
+        last_reply_at: Some(RECENT.into()),
+        updated_at: RECENT.into(),
+        unread_count: 1,
+        ..Default::default()
+    }
+}
+
+fn connected_to_slack() -> AppState {
+    let mut state = loaded();
+    state.features.settings.external = Some(ExternalIntegrationsStatus {
+        slack: SlackStatus {
+            configured: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    state
+}
+
+fn slack_reply(app: &mut TestHarness<impl ViewRenderer>, to: SlackCommand, reply: SlackReply) {
+    app.state_mut()
+        .apply_response(&ApiCommand::Slack(to), ApiResponse::Slack(reply));
+}
+
+fn slack_error(app: &mut TestHarness<impl ViewRenderer>, to: SlackCommand, message: &str) {
+    let command = ApiCommand::Slack(to);
+    let error = ApiError::local(message);
+    app.state_mut().apply_failure(&command, &error);
+}
+
+#[test]
+fn slack_threads_are_watched_read_and_answered() {
+    let mut app = harness(connected_to_slack());
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "slack-pill" },
+            { "op": "assert_node", "test_id": "slack-panel" }
+        ]),
+    );
+    shots(&mut app, "slack-loading");
+    slack_error(
+        &mut app,
+        SlackCommand::Threads {},
+        "Slack is not answering.",
+    );
+    run(
+        &mut app,
+        json!([{ "op": "assert_node", "test_id": "slack-list-retry" }]),
+    );
+    shots(&mut app, "slack-error");
+    slack_reply(
+        &mut app,
+        SlackCommand::Threads {},
+        SlackReply::Threads(Box::default()),
+    );
+    shots(&mut app, "slack-empty");
+
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "slack-panel-add" },
+            { "op": "click", "test_id": "slack-watch" },
+            { "op": "type_text", "text": "https://orchard.slack.com/archives/C1/p1" }
+        ]),
+    );
+    requests(&mut app);
+    run(
+        &mut app,
+        json!([{ "op": "click", "test_id": "slack-watch-submit" }]),
+    );
+    let watch = SlackCommand::Watch {
+        url: "https://orchard.slack.com/archives/C1/p1".into(),
+    };
+    assert_eq!(requests(&mut app), [watch.clone().into()]);
+    slack_error(&mut app, watch.clone(), "That link is not a thread.");
+    shots(&mut app, "slack-watch-error");
+
+    let thread = conversation_thread();
+    slack_reply(
+        &mut app,
+        watch,
+        SlackReply::Watch(Box::new(SlackThreadResponse {
+            thread: thread.clone(),
+        })),
+    );
+    let messages = SlackThreadMessage {
+        message: SlackMessage {
+            ts: "1799999000.000100".into(),
+            author: "Ada".into(),
+            text: "A 2 GB file stops at 40% and never retries.".into(),
+            ..Default::default()
+        },
+        has_files: true,
+        ..Default::default()
+    };
+    slack_reply(
+        &mut app,
+        SlackCommand::Messages { id: "s1".into() },
+        SlackReply::Messages(Box::new(SlackConversationResponse {
+            thread,
+            messages: vec![messages],
+        })),
+    );
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "slack-tick-1799999000.000100" },
+            { "op": "click", "test_id": "slack-reply:s1" },
+            { "op": "type_text", "text": "Looking now" }
+        ]),
+    );
+    shots(&mut app, "slack-thread");
+    requests(&mut app);
+    run(&mut app, json!([{ "op": "press_key", "key": "Enter" }]));
+    let reply = SlackCommand::Reply {
+        id: "s1".into(),
+        text: "Looking now".into(),
+    };
+    assert_eq!(requests(&mut app), [reply.clone().into()]);
+    slack_error(&mut app, reply, "Slack refused the message.");
+    shots(&mut app, "slack-send-error");
+
+    run(
+        &mut app,
+        json!([{ "op": "click", "test_id": "slack-unwatch" }]),
+    );
+    let unwatch = SlackCommand::Unwatch { id: "s1".into() };
+    assert_eq!(requests(&mut app), [unwatch.into()]);
+
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "slack-back" },
+            { "op": "assert_node", "test_id": "slack-row-s1" }
+        ]),
+    );
+    shots(&mut app, "slack-list");
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "dock-collapse-btn" },
+            { "op": "assert_node", "test_id": "slack-panel" },
+            { "op": "assert_node", "test_id": "dock-expand-btn" }
+        ]),
+    );
+    shots(&mut app, "slack-collapsed");
+}

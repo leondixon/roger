@@ -1,3 +1,5 @@
+use crate::features::artifacts::design;
+use crate::logic::threads::design_canvas::is_design_kind;
 use crate::client::ApiError;
 use crate::features::artifacts::ArtifactsState;
 use crate::logic::plan::artifact_side_chats::{
@@ -8,8 +10,11 @@ use crate::logic::threads::artifact_save::{
     artifact_save_filename, artifact_save_source, can_open_artifact_file, normalize_local_file_path,
 };
 use crate::logic::threads::design_canvas::{annotation_files, annotations_prompt};
+use crate::logic::threads::video::is_video_artifact;
 use crate::{AppState, BackendEffect};
-use roger_core::{CommentFilter, DocMode, DocumentAction, NativeAction};
+use roger_core::{
+    ArtifactsAction, CommentFilter, DocMode, DocumentAction, InspectorTab, NativeAction, UiAction,
+};
 use roger_protocol::{
     artifact_download_path, ApiCommand, ArtifactCommand, ArtifactReply, CreateAnnotationBody,
     CreateArtifactSideChatBody, OrchArtifact, OrchArtifactAnnotation, OrchArtifactSideChat,
@@ -49,7 +54,8 @@ pub struct Comparison {
     pub artifact_id: String,
     pub version: i64,
     pub by_user: bool,
-    pub previous: String,
+    pub previous_lines: Vec<String>,
+    pub current_lines: Vec<String>,
     pub diff: Option<PlanDiff>,
 }
 
@@ -76,6 +82,7 @@ pub struct DocumentState {
     pub comment_filter: CommentFilter,
     pub quote: Option<PassageQuote>,
     pub editing_comment: Option<String>,
+    adding_comment: Option<String>,
     sent_comments: Option<SentComments>,
     side_chat: HashMap<String, String>,
     pub quotes: HashMap<String, Vec<OrchSideChatQuote>>,
@@ -118,6 +125,35 @@ pub fn note_input_id(artifact_id: &str) -> String {
 }
 
 pub const COMMENT_EDIT_FIELD: &str = "ann-edit";
+
+pub fn quote_draft_key(artifact_id: &str) -> String {
+    format!("ann-quote:{artifact_id}")
+}
+
+pub fn quote_input_id(artifact_id: &str) -> String {
+    format!("ann-quote-{artifact_id}")
+}
+
+fn nearest_heading(source: &str, passage: &str) -> Option<String> {
+    let plain = |text: &str| text.replace(['*', '`', '_', '~'], "");
+    let wanted = plain(passage.trim().lines().next()?.trim());
+    let mut heading = None;
+    let mut in_code = false;
+    for line in source.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("```") {
+            in_code = !in_code;
+        }
+        let title = trimmed.trim_start_matches('#');
+        if !in_code && title.len() < trimmed.len() && title.starts_with(' ') {
+            heading = Some(plain(title.trim()));
+        }
+        if plain(line).contains(&wanted) {
+            return heading;
+        }
+    }
+    None
+}
 
 fn same_text(a: &str, b: &str) -> bool {
     let tidy = |text: &str| text.replace("\r\n", "\n").trim_end().to_string();
@@ -219,7 +255,7 @@ pub fn is_markdown_document(source: &str) -> bool {
 }
 
 fn file_path(artifact: &OrchArtifact) -> Option<String> {
-    if artifact.kind == "url" {
+    if artifact.kind == "url" && !is_video_artifact(artifact) {
         return None;
     }
     let path = artifact.path.as_deref()?;
@@ -276,11 +312,16 @@ impl AppState {
             let diff = self.is_markdown_artifact(artifact_id).then(|| {
                 diff_plan_documents(revision.content.as_deref(), current, Some(&artifact.title))
             });
+            let lines = |text: &str| match diff {
+                Some(_) => Vec::new(),
+                None => text.split('\n').map(str::to_string).collect(),
+            };
             Some(Comparison {
                 artifact_id: artifact_id.to_string(),
                 version,
                 by_user: revision.author == "user",
-                previous: revision.content.clone().unwrap_or_default(),
+                previous_lines: lines(revision.content.as_deref().unwrap_or_default()),
+                current_lines: lines(current),
                 diff,
             })
         });
@@ -303,6 +344,17 @@ impl AppState {
         let version = self.artifact(artifact_id)?.version;
         (self.is_artifact_dirty(artifact_id) && version != base.version)
             .then_some(Conflict::NewVersion(version))
+    }
+
+    pub fn is_adding_comment(&self, artifact_id: &str) -> bool {
+        let adding = &self.features.artifacts.documents.adding_comment;
+        adding.as_deref() == Some(artifact_id)
+    }
+
+    pub fn is_sending_comments(&self, artifact_id: &str) -> bool {
+        let sent = &self.features.artifacts.documents.sent_comments;
+        sent.as_ref()
+            .is_some_and(|sent| sent.artifact_id == artifact_id)
     }
 
     pub fn comments_of(&self, artifact_id: &str) -> &[OrchArtifactAnnotation] {
@@ -471,7 +523,11 @@ impl AppState {
             artifact_id: artifact_id.to_string(),
             body: UpdateArtifactBody {
                 content: Some(content),
-                summary: Some(format!("Edited {kind}")),
+                summary: Some(if is_design_kind(&kind) {
+                    design::SAVE_SUMMARY.into()
+                } else {
+                    format!("Edited {kind}")
+                }),
                 sync_to_file: Some(true),
                 ..Default::default()
             },
@@ -558,7 +614,18 @@ impl AppState {
                 false
             }
             A::Artifact(ArtifactCommand::CreateAnnotation { artifact_id, body }) => {
-                let field = note_input_id(artifact_id);
+                self.features.artifacts.documents.adding_comment = None;
+                let field = match &body.quote {
+                    Some(quote) => {
+                        self.features.artifacts.documents.quote = Some(PassageQuote {
+                            artifact_id: artifact_id.clone(),
+                            quote: quote.clone(),
+                            heading: body.heading.clone(),
+                        });
+                        quote_input_id(artifact_id)
+                    }
+                    None => note_input_id(artifact_id),
+                };
                 let fields = &mut self.features.shell.fields;
                 if fields.get(&field).is_none_or(|text| text.trim().is_empty()) {
                     fields.insert(field, body.body.clone());
@@ -585,7 +652,7 @@ impl AppState {
 
     pub(crate) fn document_reply(&mut self, command: &ArtifactCommand, reply: &ArtifactReply) {
         match (command, reply) {
-            (ArtifactCommand::Update { artifact_id, .. }, ArtifactReply::Update(reply)) => {
+            (ArtifactCommand::Update { artifact_id, body }, ArtifactReply::Update(reply)) => {
                 let documents = &mut self.features.artifacts.documents;
                 documents.saving = None;
                 let saved = &self.features.artifacts.drafts.get(artifact_id);
@@ -602,7 +669,12 @@ impl AppState {
                 } else {
                     ""
                 };
-                self.set_success_toast(format!("Saved v{version}{synced}"));
+                let design = body.summary.as_deref() == Some(design::SAVE_SUMMARY);
+                self.set_success_toast(if design && !reply.file_synced {
+                    format!("Saved design revision v{version}")
+                } else {
+                    format!("Saved v{version}{synced}")
+                });
             }
             (_, ArtifactReply::RestoreRevision(_)) => {
                 let documents = &mut self.features.artifacts.documents;
@@ -611,6 +683,7 @@ impl AppState {
             }
             (_, ArtifactReply::CreateAnnotation(annotation)) => {
                 let documents = &mut self.features.artifacts.documents;
+                documents.adding_comment = None;
                 documents.selected_comment = Some(annotation.id.clone());
                 documents
                     .comments_toggled
@@ -716,6 +789,18 @@ impl AppState {
                 documents.conflicts.remove(&artifact_id);
                 None
             }
+            D::UseFile(artifact_id) => {
+                let artifacts = &mut self.features.artifacts;
+                let documents = &mut artifacts.documents;
+                if let Some(Conflict::FileChanged(disk)) = documents.conflicts.remove(&artifact_id)
+                {
+                    if let Some(base) = documents.bases.get_mut(&artifact_id) {
+                        base.text = disk.clone();
+                    }
+                    artifacts.drafts.insert(artifact_id, disk);
+                }
+                None
+            }
             D::Copy(artifact_id) => {
                 let text = self.document_text(&artifact_id)?.to_string();
                 self.set_success_toast("Copied");
@@ -791,24 +876,33 @@ impl AppState {
                 self.features.artifacts.documents.comment_filter = filter;
                 None
             }
-            D::AddComment(artifact_id) => self.add_comment(artifact_id),
+            D::AddComment(artifact_id) => self.add_comment(artifact_id, None),
+            D::AddQuoteComment(artifact_id) => {
+                let documents = &self.features.artifacts.documents;
+                let quote = documents.quote.clone();
+                let quote = quote.filter(|quote| quote.artifact_id == artifact_id)?;
+                self.add_comment(artifact_id, Some(quote))
+            }
             D::QuoteSelection {
                 artifact_id,
                 quote,
                 heading,
             } => {
-                let documents = &mut self.features.artifacts.documents;
-                documents.side_chat.remove(&artifact_id);
-                documents.comments_toggled.insert(artifact_id.clone(), true);
-                documents.quote = Some(PassageQuote {
+                let heading = heading.or_else(|| self.heading_above(&artifact_id, &quote));
+                let id = quote_input_id(&artifact_id);
+                self.features.artifacts.documents.quote = Some(PassageQuote {
                     artifact_id,
                     quote,
                     heading,
                 });
-                None
+                Some(BackendEffect::Ui(roger_core::UiCommand::Focus { id }))
             }
             D::CancelQuote => {
-                self.features.artifacts.documents.quote = None;
+                if let Some(quote) = self.features.artifacts.documents.quote.take() {
+                    let id = quote.artifact_id;
+                    self.features.shell.fields.remove(&quote_input_id(&id));
+                    self.features.composer.extras.remove(&quote_draft_key(&id));
+                }
                 None
             }
             D::EditComment(annotation_id) => {
@@ -888,7 +982,7 @@ impl AppState {
                     .map(|chat| chat.id.clone());
                 match target {
                     Some(chat_id) => {
-                        self.show_side_chat(artifact_id, chat_id);
+                        self.show_artifact_chat(artifact_id, chat_id);
                         None
                     }
                     None => self.create_side_chat(artifact_id, None),
@@ -906,7 +1000,7 @@ impl AppState {
                 artifact_id,
                 chat_id,
             } => {
-                self.show_side_chat(artifact_id, chat_id);
+                self.show_artifact_chat(artifact_id, chat_id);
                 None
             }
             D::NewSideChat(artifact_id) => self.create_side_chat(artifact_id, None),
@@ -914,7 +1008,12 @@ impl AppState {
                 artifact_id,
                 text,
                 heading,
-            } => self.discuss_passage(artifact_id, text, heading),
+            } => {
+                let heading = heading.or_else(|| self.heading_above(&artifact_id, &text));
+                self.pending_effects
+                    .push(BackendEffect::Ui(roger_core::UiCommand::ClearSelection));
+                self.discuss_passage(artifact_id, text, heading)
+            }
             D::RemoveQuote { chat_id, quote_id } => {
                 if let Some(quotes) = self.features.artifacts.documents.quotes.get_mut(&chat_id) {
                     quotes.retain(|quote| quote.id != quote_id);
@@ -931,7 +1030,7 @@ impl AppState {
             D::SendSideChat {
                 artifact_id,
                 chat_id,
-            } => self.send_side_chat(artifact_id, chat_id),
+            } => self.send_artifact_chat(artifact_id, chat_id),
             D::ApplySideChat {
                 artifact_id,
                 chat_id,
@@ -997,6 +1096,16 @@ impl AppState {
         }
     }
 
+    pub fn artifact_save_shortcut(&self) -> Option<UiAction> {
+        if self.inspector_tab != InspectorTab::Artifacts {
+            return None;
+        }
+        let task_id = self.inspector_task_id.as_deref()?;
+        let artifact = self.effective_artifact(task_id)?;
+        self.is_artifact_dirty(&artifact.id)
+            .then(|| ArtifactsAction::Save(artifact.id.clone()).into())
+    }
+
     pub fn artifact_disk_path(&self, artifact_id: &str) -> Option<&str> {
         let content = self.features.artifacts.contents.get(artifact_id)?;
         content.disk_path.as_deref()
@@ -1007,9 +1116,19 @@ impl AppState {
         self.features.shell.fields.remove(COMMENT_EDIT_FIELD);
     }
 
-    fn add_comment(&mut self, artifact_id: String) -> Option<BackendEffect> {
-        let field = note_input_id(&artifact_id);
-        let draft = note_draft_key(&artifact_id);
+    fn heading_above(&self, artifact_id: &str, passage: &str) -> Option<String> {
+        nearest_heading(self.document_text(artifact_id)?, passage)
+    }
+
+    fn add_comment(
+        &mut self,
+        artifact_id: String,
+        quoted: Option<PassageQuote>,
+    ) -> Option<BackendEffect> {
+        let (field, draft) = match quoted {
+            Some(_) => (quote_input_id(&artifact_id), quote_draft_key(&artifact_id)),
+            None => (note_input_id(&artifact_id), note_draft_key(&artifact_id)),
+        };
         let body = self.field_text(&field).trim().to_string();
         if let Some(blocker) = self.attachments_blocker(&draft) {
             self.set_warning_toast(blocker);
@@ -1019,13 +1138,11 @@ impl AppState {
         if body.is_empty() && attachments.is_empty() {
             return None;
         }
-        let quoted = self
-            .features
-            .artifacts
-            .documents
-            .quote
-            .clone()
-            .filter(|quote| quote.artifact_id == artifact_id);
+        if self.is_adding_comment(&artifact_id) {
+            return None;
+        }
+        let owner = artifact_id.clone();
+        let from_quote = quoted.is_some();
         let effect = self.request(ArtifactCommand::CreateAnnotation {
             artifact_id,
             body: CreateAnnotationBody {
@@ -1041,7 +1158,10 @@ impl AppState {
             self.features.shell.fields.remove(&field);
             self.features.composer.extras.remove(&draft);
             let documents = &mut self.features.artifacts.documents;
-            documents.quote = None;
+            documents.adding_comment = Some(owner);
+            if from_quote {
+                documents.quote = None;
+            }
             if documents.comment_filter != CommentFilter::All {
                 documents.comment_filter = CommentFilter::Open;
             }
@@ -1084,7 +1204,7 @@ impl AppState {
         effect
     }
 
-    fn show_side_chat(&mut self, artifact_id: String, chat_id: String) {
+    fn show_artifact_chat(&mut self, artifact_id: String, chat_id: String) {
         let documents = &mut self.features.artifacts.documents;
         documents.view_base = false;
         documents.quote = None;
@@ -1150,14 +1270,14 @@ impl AppState {
             Some(chat_id) => {
                 let quotes = &mut self.features.artifacts.documents.quotes;
                 add_side_chat_quotes(quotes.entry(chat_id.clone()).or_default(), [quote]);
-                self.show_side_chat(artifact_id, chat_id);
+                self.show_artifact_chat(artifact_id, chat_id);
                 None
             }
             None => self.create_side_chat(artifact_id, Some(quote)),
         }
     }
 
-    fn send_side_chat(&mut self, artifact_id: String, chat_id: String) -> Option<BackendEffect> {
+    fn send_artifact_chat(&mut self, artifact_id: String, chat_id: String) -> Option<BackendEffect> {
         let target = side_chat_target(&chat_id);
         let key = target.key();
         let chats = &self.features.chats;

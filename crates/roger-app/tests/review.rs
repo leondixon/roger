@@ -1,0 +1,969 @@
+use roger_core::{
+    CanvasMode, InspectorTab, NativeAction, ResolvedTokens, ReviewAction, RunToTestAction, Size,
+    TextMeasurer, UiAction, ViewMode,
+};
+use roger_kit::Interaction;
+use roger_protocol::*;
+use roger_state::{AppState, ApiError, BackendEffect, ConnectionStatus, DEFAULT_BACKEND_URL};
+use roger_test::{FnViewRenderer, TestHarness, ViewRenderer};
+use roger_tokens::TokenStore;
+use serde_json::{json, Value};
+
+type Sent = (String, Option<Value>);
+
+fn renderer() -> impl ViewRenderer {
+    FnViewRenderer::new(
+        |state: &AppState,
+         tokens: &ResolvedTokens,
+         viewport: Size,
+         mode: ViewMode,
+         time: f32,
+         ui: &Interaction,
+         fonts: &dyn TextMeasurer| {
+            Ok(roger_views::render_view_with(
+                state, tokens, viewport, mode, time, ui, 1, fonts,
+            ))
+        },
+    )
+}
+
+fn live() -> AppState {
+    let mut state = AppState::empty_live(DEFAULT_BACKEND_URL, false);
+    state.connection = ConnectionStatus::Connected;
+    state.projects = vec![Project {
+        id: "p1".into(),
+        name: "Orchard".into(),
+        ticket_prefix: "ORC".into(),
+        default_use_worktree: true,
+        ..Default::default()
+    }];
+    state.chat = Some(Chat {
+        id: "chat_main".into(),
+        project_id: Some("p1".into()),
+        ..Default::default()
+    });
+    state
+}
+
+fn task() -> OrchTask {
+    OrchTask {
+        id: "t1".into(),
+        project_id: Some("p1".into()),
+        ticket_number: 7,
+        title: "Round till totals".into(),
+        status: OrchTaskStatus::Completed,
+        changed_code: true,
+        branch: Some("roger/till-rounding".into()),
+        worktree_path: Some("/tmp/orchard/till".into()),
+        base_branch: Some("main".into()),
+        latest_summary: "Totals are rounded **once**, at the end of the sale.\n\n- `round_total` keeps two places\n- Refunds use the same path".into(),
+        ..Default::default()
+    }
+}
+
+fn changes() -> Value {
+    json!({
+        "available": true,
+        "files": [
+            { "path": "src/till/round.rs", "status": "M", "additions": 14, "deletions": 3 },
+            { "path": "src/till/refund.rs", "status": "M", "additions": 4, "deletions": 1 }
+        ]
+    })
+}
+
+fn no_changes() -> Value {
+    json!({ "available": true, "files": [] })
+}
+
+fn settle(state: &mut AppState, first: Option<BackendEffect>, diff: &Value) {
+    let mut effects: Vec<BackendEffect> = first.into_iter().chain(state.take_effects()).collect();
+    while let Some(effect) = effects.pop() {
+        let commands = match effect {
+            BackendEffect::Api(command) => vec![*command],
+            BackendEffect::Batch(commands) => commands,
+            _ => Vec::new(),
+        };
+        for command in commands {
+            let request = command.request();
+            if request.path.ends_with("/diff") {
+                let reply = command.decode(diff.clone()).unwrap();
+                state.apply_response(&command, reply);
+            } else if request.path.ends_with("/merge-check") {
+                let task = state.task_by_id("t1").unwrap();
+                let reply = command.decode(json!({ "task": task })).unwrap();
+                state.apply_response(&command, reply);
+            }
+        }
+        effects.extend(state.take_effects());
+    }
+}
+
+fn showing_in(mut state: AppState, task: OrchTask, diff: Value) -> AppState {
+    state.tasks = vec![task];
+    let first = state.apply_action(UiAction::SetCanvasMode(CanvasMode::Cards));
+    settle(&mut state, first, &diff);
+    state
+}
+
+fn showing(task: OrchTask, diff: Value) -> AppState {
+    showing_in(live(), task, diff)
+}
+
+fn harness(state: AppState) -> TestHarness<impl ViewRenderer> {
+    TestHarness::new(state, TokenStore::embedded(), renderer()).unwrap()
+}
+
+fn run(app: &mut TestHarness<impl ViewRenderer>, steps: Value) {
+    app.run_script_json(&steps.to_string()).unwrap();
+}
+
+fn shots(app: &mut TestHarness<impl ViewRenderer>, name: &str) {
+    let Ok(folder) = std::env::var("ROGER_SHOTS") else {
+        return;
+    };
+    for theme in ["Dark", "Light"] {
+        let path = format!("{folder}/{name}-{}.png", theme.to_lowercase());
+        run(
+            app,
+            json!([{ "op": "set_theme", "theme": theme }, { "op": "shot", "path": path }]),
+        );
+    }
+}
+
+fn commands(effects: Vec<BackendEffect>) -> Vec<Sent> {
+    effects
+        .into_iter()
+        .flat_map(|effect| match effect {
+            BackendEffect::Api(command) => vec![*command],
+            BackendEffect::Batch(commands) => commands,
+            _ => Vec::new(),
+        })
+        .filter(|command| command.request().mutating)
+        .map(|command| (command.key(), command.request().body))
+        .collect()
+}
+
+fn apply(state: &mut AppState, action: UiAction) -> Vec<BackendEffect> {
+    let mut effects: Vec<BackendEffect> = state.apply_action(action).into_iter().collect();
+    effects.extend(state.take_effects());
+    effects
+}
+
+fn click(app: &mut TestHarness<impl ViewRenderer>, id: &str) -> Vec<BackendEffect> {
+    let mut replay = app.state().clone();
+    match app.click_test_id(id).unwrap() {
+        Some(action) => apply(&mut replay, action),
+        None => Vec::new(),
+    }
+}
+
+fn press(app: &mut TestHarness<impl ViewRenderer>, id: &str) -> Vec<Sent> {
+    commands(click(app, id))
+}
+
+fn pressed_on(state: &AppState, id: &str) -> Vec<Sent> {
+    press(&mut harness(state.clone()), id)
+}
+
+fn post(path: &str, body: Option<Value>) -> Vec<Sent> {
+    vec![(format!("POST /api/orchestrator/tasks/t1/{path}"), body)]
+}
+
+fn blocked(task_state: AppState, blocker: Value) -> AppState {
+    let mut state = task_state;
+    let effect = state.apply_action(
+        ReviewAction::Merge {
+            task_id: "t1".into(),
+            choice: roger_core::MergeChoice::Default,
+        }
+        .into(),
+    );
+    let Some(BackendEffect::Api(command)) = effect else {
+        panic!("merging sends a command");
+    };
+    state.apply_failure(
+        &command,
+        &ApiError {
+            message: "Merge paused".into(),
+            status: Some(409),
+            data: json!({ "blocker": blocker }),
+        },
+    );
+    settle(&mut state, None, &changes());
+    state
+}
+
+#[test]
+fn merge_sends_a_plain_merge_for_the_thread_on_the_card() {
+    let mut app = harness(showing(task(), changes()));
+    shots(&mut app, "review-ready");
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "task-merge-t1", "label_contains": "Merge to main" },
+            { "op": "assert_node", "test_id": "review-title", "label_contains": "Round till totals" },
+            { "op": "assert_node", "test_id": "review-status", "label_contains": "+18 · -4 · 2 files" },
+            { "op": "assert_absent", "test_id": "review-ship-now" }
+        ]),
+    );
+    assert_eq!(press(&mut app, "task-merge-t1"), post("merge", None));
+    shots(&mut app, "review-merging");
+    run(
+        &mut app,
+        json!([{ "op": "assert_node", "test_id": "task-merge-t1", "label_contains": "Merging…" }]),
+    );
+    assert_eq!(press(&mut app, "task-merge-t1"), vec![]);
+    assert_eq!(press(&mut app, "deck-dismiss"), vec![]);
+}
+
+#[test]
+fn a_finished_merge_clears_the_card_and_says_so_once() {
+    let mut state = showing(task(), changes());
+    let effects = apply(&mut state, UiAction::MergeTask("t1".into()));
+    let BackendEffect::Api(command) = &effects[0] else {
+        panic!("merging sends a command");
+    };
+    let mut merged = task();
+    merged.merged_at = Some("2026-01-05T10:00:00Z".into());
+    let reply = command
+        .decode(json!({ "task": merged, "merge": { "base_branch": "main", "merged": true } }))
+        .unwrap();
+    state.apply_response(command, reply);
+    assert!(state.deck_cards().is_empty());
+    assert_eq!(state.features.shell.toasts.len(), 1);
+}
+
+#[test]
+fn ship_now_merges_while_the_checks_still_run() {
+    let mut testing = task();
+    testing.status = OrchTaskStatus::Testing;
+    let state = showing(testing, changes());
+    let mut app = harness(state.clone());
+    shots(&mut app, "review-testing");
+    assert_eq!(
+        press(&mut app, "review-ship-now"),
+        post("merge", Some(json!({ "ship_now": true })))
+    );
+    assert_eq!(pressed_on(&state, "task-merge-t1"), post("merge", None));
+}
+
+#[test]
+fn a_dirty_checkout_is_only_touched_the_way_the_button_says() {
+    let state = blocked(
+        showing(task(), changes()),
+        json!({
+            "code": "dirty_primary",
+            "summary": "Primary checkout has uncommitted changes",
+            "primary_branch": "main",
+            "base_branch": "main",
+            "files": [
+                { "path": "README.md", "status": "M" },
+                { "path": "a.txt", "status": "??" },
+                { "path": "b.txt", "status": "??" },
+                { "path": "c.txt", "status": "??" },
+                { "path": "d.txt", "status": "??" },
+                { "path": "e.txt", "status": "??" }
+            ],
+            "suggested_strategies": ["stash_and_merge", "commit_wip_and_merge"]
+        }),
+    );
+    let mut app = harness(state.clone());
+    shots(&mut app, "review-blocked-dirty");
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "review-blocker", "label_contains": "Uncommitted changes on main" },
+            { "op": "assert_node", "test_id": "review-more-files", "label_contains": "+1 more" },
+            { "op": "click", "test_id": "review-more-files" },
+            { "op": "assert_absent", "test_id": "review-more-files" },
+            { "op": "assert_absent", "test_id": "review-resolve-merge" }
+        ]),
+    );
+    let strategy = |name: &str| post("merge", Some(json!({ "strategy": name })));
+    assert_eq!(
+        pressed_on(&state, "review-stash-merge"),
+        strategy("stash_and_merge")
+    );
+    assert_eq!(
+        pressed_on(&state, "review-commit-wip"),
+        strategy("commit_wip_and_merge")
+    );
+    assert_eq!(
+        pressed_on(&state, "review-retry-merge"),
+        post("merge", None)
+    );
+    let cancel = vec![("DELETE /api/orchestrator/tasks/t1/merge".to_string(), None)];
+    assert_eq!(pressed_on(&state, "review-cancel-blocker"), cancel);
+    assert_eq!(pressed_on(&state, "review-dismiss-blocker"), cancel);
+}
+
+#[test]
+fn conflicts_go_to_the_agent_or_are_fixed_by_hand() {
+    let state = blocked(
+        showing(task(), changes()),
+        json!({
+            "code": "merge_conflict",
+            "summary": "Conflicts",
+            "base_branch": "main",
+            "files": [{ "path": "src/till/round.rs", "status": "UU" }]
+        }),
+    );
+    let resolve = |after: &str| {
+        post(
+            "merge",
+            Some(json!({
+                "strategy": "rebase_in_thread",
+                "after_resolve": after,
+                "conflict_files": ["src/till/round.rs"]
+            })),
+        )
+    };
+    let mut app = harness(state.clone());
+    shots(&mut app, "review-blocked-conflicts");
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_absent", "test_id": "task-merge-t1" },
+            { "op": "assert_absent", "test_id": "review-cancel-blocker" }
+        ]),
+    );
+    assert_eq!(pressed_on(&state, "review-resolve-merge"), resolve("merge"));
+    assert_eq!(pressed_on(&state, "review-resolve-review"), resolve("review"));
+
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "review-fix-manually" },
+            { "op": "assert_node", "test_id": "review-worktree-path", "label_contains": "/tmp/orchard/till" }
+        ]),
+    );
+    shots(&mut app, "review-blocked-by-hand");
+    let manual = app.state().clone();
+    assert_eq!(
+        pressed_on(&manual, "review-check-again"),
+        post("merge-check", Some(json!({ "recheck": true })))
+    );
+    let copied = click(&mut harness(manual.clone()), "review-copy-path");
+    assert!(copied.iter().any(|effect| matches!(
+        effect,
+        BackendEffect::Native(NativeAction::CopyText(path)) if path == "/tmp/orchard/till"
+    )));
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "review-fix-back" },
+            { "op": "assert_node", "test_id": "review-resolve-merge" }
+        ]),
+    );
+}
+
+#[test]
+fn a_missing_worktree_can_only_be_dismissed() {
+    let state = blocked(
+        showing(task(), changes()),
+        json!({ "code": "worktree_missing", "summary": "The worktree was removed" }),
+    );
+    let mut app = harness(state);
+    shots(&mut app, "review-blocked-missing");
+    run(
+        &mut app,
+        json!([{ "op": "assert_absent", "test_id": "review-retry-merge" }]),
+    );
+    assert_eq!(
+        press(&mut app, "review-dismiss-missing"),
+        post("accept", None)
+    );
+}
+
+#[test]
+fn a_failed_push_is_retried_or_left_for_later() {
+    let mut failed = task();
+    failed.merge_push_error = Some("! [rejected] main -> main (fetch first)".into());
+    let state = showing(failed, changes());
+    let mut app = harness(state.clone());
+    shots(&mut app, "review-push-failed");
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "review-kind", "label_contains": "Push failed" },
+            { "op": "assert_node", "test_id": "review-push-recovery", "value_contains": "fetch first" }
+        ]),
+    );
+    let retry = post("merge", Some(json!({ "strategy": "retry_push" })));
+    assert_eq!(pressed_on(&state, "review-bar-retry-push"), retry);
+    assert_eq!(pressed_on(&state, "review-retry-push"), retry);
+    let dismiss = post("accept", None);
+    assert_eq!(pressed_on(&state, "review-bar-dismiss-push"), dismiss);
+    assert_eq!(pressed_on(&state, "deck-dismiss"), dismiss);
+}
+
+#[test]
+fn closing_without_merging_asks_first() {
+    let state = showing(task(), changes());
+    let mut app = harness(state);
+    run(
+        &mut app,
+        json!([{ "op": "assert_absent", "test_id": "review-close-confirm" }]),
+    );
+    assert_eq!(press(&mut app, "deck-dismiss"), vec![]);
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "review-close-confirm", "value_contains": "Nothing is merged into main" },
+            { "op": "assert_focus", "test_id": "review-close-cancel" },
+            { "op": "press_key", "key": "Escape" },
+            { "op": "assert_absent", "test_id": "review-close-confirm" },
+            { "op": "click", "test_id": "deck-dismiss" },
+            { "op": "click", "test_id": "review-close-cancel" },
+            { "op": "assert_absent", "test_id": "review-close-confirm" },
+            { "op": "click", "test_id": "deck-dismiss" }
+        ]),
+    );
+    shots(&mut app, "review-close-confirm");
+    let asking = app.state().clone();
+    assert_eq!(
+        pressed_on(&asking, "review-close-keep"),
+        post("accept", Some(json!({ "close_unmerged": true })))
+    );
+    assert_eq!(
+        pressed_on(&asking, "review-close-delete"),
+        vec![("DELETE /api/orchestrator/tasks/t1".to_string(), None)]
+    );
+}
+
+#[test]
+fn nothing_is_deleted_or_closed_unasked() {
+    let mut state = showing(task(), changes());
+    for action in [
+        ReviewAction::Delete("t1".into()),
+        ReviewAction::CloseUnmerged("t1".into()),
+    ] {
+        assert_eq!(commands(apply(&mut state, action.into())), vec![]);
+    }
+}
+
+#[test]
+fn a_thread_that_changed_nothing_is_accepted_or_followed_up() {
+    let state = showing(task(), no_changes());
+    let mut app = harness(state.clone());
+    shots(&mut app, "review-no-changes");
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "review-accept", "label_contains": "Accept" },
+            { "op": "assert_node", "test_id": "review-followup", "label_contains": "Follow up" },
+            { "op": "assert_absent", "test_id": "deck-dismiss" },
+            { "op": "click", "test_id": "review-followup" },
+            { "op": "assert_focus", "test_id": "composer:review:t1" },
+            { "op": "type_text", "text": "Try it with a refund" },
+            { "op": "assert_node", "test_id": "review-followup", "label_contains": "Send follow-up" }
+        ]),
+    );
+    assert_eq!(pressed_on(&state, "review-accept"), post("accept", None));
+    let sent = press(&mut app, "review-followup");
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].0, "POST /api/orchestrator/tasks/t1/send");
+    assert_eq!(sent[0].1.as_ref().unwrap()["content"], "Try it with a refund");
+}
+
+#[test]
+fn a_thread_without_a_worktree_is_approved_not_merged() {
+    let mut untracked = task();
+    untracked.worktree_path = None;
+    untracked.branch = None;
+    let mut app = harness(showing(untracked, changes()));
+    shots(&mut app, "review-untracked");
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "review-status", "label_contains": "merging by hand" },
+            { "op": "assert_node", "test_id": "review-approve", "label_contains": "Approve & Done" },
+            { "op": "assert_absent", "test_id": "task-merge-t1" }
+        ]),
+    );
+    assert_eq!(press(&mut app, "review-approve"), post("accept", None));
+}
+
+#[test]
+fn a_failed_follow_up_keeps_the_text_on_the_card() {
+    let mut app = harness(showing(task(), changes()));
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "composer:review:t1" },
+            { "op": "type_text", "text": "Round half up" }
+        ]),
+    );
+    let effects = click(&mut app, "composer:review:t1-send");
+    let BackendEffect::Api(command) = &effects[0] else {
+        panic!("sending sends a command");
+    };
+    let mut state = app.state().clone();
+    state.apply_failure(command, &ApiError::local("the thread is busy"));
+    assert_eq!(state.field_text("composer:review:t1"), "Round half up");
+    assert!(state.features.inspector.drafts.values().all(String::is_empty));
+}
+
+fn audited() -> AppState {
+    let mut audit = task();
+    audit.changed_code = true;
+    audit.title = "Audit: till rounding".into();
+    audit.suggested_actions = vec![
+        OrchSuggestedAction {
+            id: "a1".into(),
+            label: "Plan the refund fix".into(),
+            description: Some("Refunds round twice".into()),
+            prompt: "Round refunds once.".into(),
+            kind: "plan".into(),
+            ..Default::default()
+        },
+        OrchSuggestedAction {
+            id: "a2".into(),
+            label: "Run the till tests".into(),
+            prompt: "Run the till tests.".into(),
+            kind: "run".into(),
+            ..Default::default()
+        },
+    ];
+    showing(audit, no_changes())
+}
+
+#[test]
+fn picked_work_starts_as_its_own_threads_and_then_closes_the_card() {
+    let mut app = harness(audited());
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "review-kind", "label_contains": "Research" },
+            { "op": "click", "test_id": "audit-select-all" },
+            { "op": "assert_node", "test_id": "audit-selection-hint", "label_contains": "2 of 2 selected" },
+            { "op": "assert_node", "test_id": "audit-start-thread", "label_contains": "Start 2 threads" }
+        ]),
+    );
+    shots(&mut app, "review-read-only");
+    let mut state = app.state().clone();
+    let effects = apply(&mut state, ReviewAction::StartThreads("t1".into()).into());
+    let [BackendEffect::Batch(started)] = effects.as_slice() else {
+        panic!("both threads are asked for at once: {effects:?}");
+    };
+    let titles: Vec<Value> = started
+        .iter()
+        .map(|command| command.request().body.unwrap()["title"].clone())
+        .collect();
+    assert_eq!(titles, [json!("Plan the refund fix"), json!("Run the till tests")]);
+    let click = press(&mut app, "audit-start-thread");
+    assert_eq!(click.len(), 2);
+    assert!(click
+        .iter()
+        .all(|(key, _)| key == "POST /api/orchestrator/tasks/t1/spawn-followup"));
+
+    for command in started {
+        let reply = command
+            .decode(json!({ "id": "t2", "title": "Started" }))
+            .unwrap();
+        state.apply_response(command, reply);
+    }
+    assert_eq!(commands(state.take_effects()), post("accept", None));
+}
+
+#[test]
+fn a_thread_that_did_not_start_keeps_the_card_and_says_why() {
+    let mut state = audited();
+    apply(
+        &mut state,
+        ReviewAction::ToggleSuggestion {
+            task_id: "t1".into(),
+            action_id: "a1".into(),
+        }
+        .into(),
+    );
+    let effects = apply(&mut state, ReviewAction::StartThreads("t1".into()).into());
+    let [BackendEffect::Batch(started)] = effects.as_slice() else {
+        panic!("the thread is asked for: {effects:?}");
+    };
+    state.apply_failure(&started[0], &ApiError::local("no worker is free"));
+    assert_eq!(commands(state.take_effects()), vec![]);
+    let mut app = harness(state);
+    shots(&mut app, "review-start-failed");
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "audit-action-a1", "checked": true },
+            { "op": "assert_node", "test_id": "audit-start-thread", "label_contains": "Start Plan Thread" }
+        ]),
+    );
+}
+
+#[test]
+fn done_closes_a_read_only_card_and_a_repo_can_be_picked() {
+    let state = audited();
+    assert_eq!(pressed_on(&state, "deck-dismiss"), post("accept", None));
+    let mut app = harness(state);
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "audit-target-repo-chip" },
+            { "op": "click", "test_id": "audit-target-repo-opt-none" },
+            { "op": "assert_node", "test_id": "audit-target-repo-chip", "label_contains": "No repo (Research)" }
+        ]),
+    );
+}
+
+#[test]
+fn a_touched_domain_opens_the_diff() {
+    let mut state = live();
+    state.repo_indexes = vec![ProjectRepoIndex {
+        project_id: "p1".into(),
+        domains: vec![RepoDomainNode {
+            id: "till".into(),
+            label: "Till".into(),
+            layer: "core".into(),
+            summary: "Sales and refunds".into(),
+            globs: vec!["src/till/**".into()],
+            ..Default::default()
+        }],
+        ..Default::default()
+    }];
+    let mut app = harness(showing_in(state, task(), changes()));
+    shots(&mut app, "review-domains");
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "review-domain-till", "label_contains": "Till" },
+            { "op": "click", "test_id": "review-domain-till" }
+        ]),
+    );
+    assert_eq!(app.state().inspector_task_id.as_deref(), Some("t1"));
+    assert_eq!(app.state().inspector_tab, InspectorTab::Diff);
+}
+
+#[test]
+fn read_only_mode_sends_nothing() {
+    let mut state = live();
+    state.read_only = true;
+    let mut app = harness(showing_in(state, task(), changes()));
+    assert_eq!(press(&mut app, "task-merge-t1"), vec![]);
+}
+
+#[test]
+fn the_card_says_when_the_changes_are_loading_or_could_not_be_read() {
+    let mut state = live();
+    state.tasks = vec![task()];
+    let effects = apply(&mut state, UiAction::SetCanvasMode(CanvasMode::Cards));
+    let mut app = harness(state.clone());
+    shots(&mut app, "review-loading");
+    run(
+        &mut app,
+        json!([{ "op": "assert_node", "test_id": "task-merge-t1", "label_contains": "Merge to main" }]),
+    );
+    assert_eq!(press(&mut app, "task-merge-t1"), vec![]);
+    run(
+        &mut app,
+        json!([{ "op": "assert_node", "test_id": "task-merge-t1", "label_contains": "Merging…" }]),
+    );
+    let waiting = app.state().clone();
+
+    let diff = effects
+        .into_iter()
+        .find_map(|effect| match effect {
+            BackendEffect::Api(command) if command.request().path.ends_with("/diff") => {
+                Some(command)
+            }
+            _ => None,
+        })
+        .expect("the card reads the changes");
+    let mut read = waiting.clone();
+    let reply = diff.decode(changes()).unwrap();
+    read.apply_response(&diff, reply);
+    assert_eq!(commands(read.take_effects()).last(), post("merge", None).last());
+
+    let mut failed = state;
+    failed.apply_failure(&diff, &ApiError::local("git is locked"));
+    assert_eq!(failed.status_toast, None);
+    let mut app = harness(failed);
+    shots(&mut app, "review-diff-failed");
+    run(
+        &mut app,
+        json!([{ "op": "assert_node", "test_id": "task-merge-t1", "label_contains": "Merge to main" }]),
+    );
+}
+
+fn command_to(state: &mut AppState, command: impl Into<ApiCommand>, reply: Value) {
+    let command = command.into();
+    let reply = command.decode(reply).unwrap();
+    state.apply_response(&command, reply);
+}
+
+fn target(id: &str, command: &str, trusted: bool) -> Value {
+    json!({ "id": id, "label": id, "command": command, "source": "project", "trusted": trusted })
+}
+
+fn with_targets(targets: Value, active_run: Value) -> AppState {
+    let mut state = showing(task(), changes());
+    command_to(
+        &mut state,
+        RunCommand::Targets {
+            task_id: "t1".into(),
+        },
+        json!({ "task_id": "t1", "targets": targets, "active_run": active_run }),
+    );
+    state.take_effects();
+    state
+}
+
+fn test_run(status: &str, exit_code: Value) -> Value {
+    json!({
+        "id": "run1", "task_id": "t1", "terminal_id": "term1", "target_id": "dev",
+        "label": "dev", "command": "pnpm dev", "cwd": "/tmp/orchard/till", "source": "project",
+        "status": status, "exit_code": exit_code, "detected_url": "http://localhost:4321/"
+    })
+}
+
+fn started_body(command: &str, remember: bool) -> Value {
+    json!({
+        "target_id": "dev", "command": command, "label": "dev", "source": "project",
+        "remember_for_project": remember
+    })
+}
+
+fn start_failure(state: &mut AppState) {
+    let start = RunCommand::Start {
+        task_id: "t1".into(),
+        body: StartTaskTestRunBody::default(),
+    };
+    state.apply_failure(&start.into(), &ApiError::local("port 4321 is taken"));
+}
+
+#[test]
+fn a_card_with_a_repo_reads_its_run_commands() {
+    let mut state = live();
+    state.tasks = vec![task()];
+    let effects = apply(&mut state, UiAction::SetCanvasMode(CanvasMode::Cards));
+    let asked = effects
+        .into_iter()
+        .flat_map(|effect| match effect {
+            BackendEffect::Api(command) => vec![*command],
+            BackendEffect::Batch(commands) => commands,
+            _ => Vec::new(),
+        })
+        .any(|command| command.key() == "GET /api/orchestrator/tasks/t1/run-targets");
+    assert!(asked);
+}
+
+#[test]
+fn a_trusted_run_command_starts_at_once() {
+    let state = with_targets(json!([target("dev", "pnpm dev", true)]), Value::Null);
+    let mut app = harness(state.clone());
+    shots(&mut app, "review-run-ready");
+    assert_eq!(
+        pressed_on(&state, "card-run-test"),
+        post("run-test", Some(started_body("pnpm dev", false)))
+    );
+}
+
+#[test]
+fn an_untrusted_run_command_is_shown_before_it_runs() {
+    let mut state = with_targets(json!([target("dev", "pnpm dev", false)]), Value::Null);
+    let mut app = harness(state.clone());
+    let chosen = click(&mut app, "card-run-test");
+    assert!(commands(chosen).is_empty());
+
+    let choose = RunToTestAction::Choose {
+        task_id: "t1".into(),
+        target_id: "dev".into(),
+    };
+    assert!(apply(&mut state, choose.into()).is_empty());
+    let mut app = harness(state.clone());
+    shots(&mut app, "review-run-confirm");
+    let field = "run-command:t1";
+    run(
+        &mut app,
+        json!([{ "op": "assert_node", "test_id": field, "value_contains": "pnpm dev" }]),
+    );
+    assert_eq!(
+        press(&mut app, "card-run-now"),
+        post("run-test", Some(started_body("pnpm dev", false)))
+    );
+
+    apply(
+        &mut state,
+        UiAction::InputChanged {
+            id: field.into(),
+            text: "  pnpm dev --host  ".into(),
+        },
+    );
+    let remember = RunToTestAction::ToggleRemember("t1".into());
+    apply(&mut state, remember.into());
+    assert_eq!(
+        pressed_on(&state, "card-run-now"),
+        post("run-test", Some(started_body("pnpm dev --host", true)))
+    );
+
+    let cancelled = {
+        let mut state = state.clone();
+        let mut app = harness(state.clone());
+        let sent = click(&mut app, "card-run-cancel");
+        assert!(sent.is_empty(), "cancel must send nothing: {sent:?}");
+        apply(&mut state, RunToTestAction::Cancel("t1".into()).into());
+        state
+    };
+    run(
+        &mut harness(cancelled),
+        json!([{ "op": "assert_absent", "test_id": "card-run-confirm" }]),
+    );
+
+    apply(
+        &mut state,
+        UiAction::InputChanged {
+            id: field.into(),
+            text: "   ".into(),
+        },
+    );
+    let confirm = RunToTestAction::Confirm("t1".into());
+    assert!(commands(apply(&mut state, confirm.into())).is_empty());
+}
+
+#[test]
+fn a_run_that_cannot_start_says_why_and_can_be_retried() {
+    let mut state = with_targets(json!([target("dev", "pnpm dev", true)]), Value::Null);
+    let choose = RunToTestAction::Choose {
+        task_id: "t1".into(),
+        target_id: "dev".into(),
+    };
+    apply(&mut state, choose.into());
+    start_failure(&mut state);
+    assert_eq!(state.status_toast, None);
+    let mut app = harness(state.clone());
+    shots(&mut app, "review-run-failed");
+    run(
+        &mut app,
+        json!([{ "op": "assert_node", "test_id": "card-run-error", "value_contains": "port 4321 is taken" }]),
+    );
+    assert_eq!(
+        pressed_on(&state, "card-run-retry"),
+        post("run-test", Some(started_body("pnpm dev", false)))
+    );
+    let dismiss = RunToTestAction::DismissError("t1".into());
+    assert!(pressed_on(&state, "card-run-error-dismiss").is_empty());
+    apply(&mut state, dismiss.into());
+    run(
+        &mut harness(state),
+        json!([{ "op": "assert_absent", "test_id": "card-run-error" }]),
+    );
+}
+
+#[test]
+fn a_running_command_shows_its_logs_and_can_be_restarted_or_stopped() {
+    let state = with_targets(
+        json!([target("dev", "pnpm dev", true)]),
+        test_run("running", Value::Null),
+    );
+    let mut app = harness(state.clone());
+    shots(&mut app, "review-run-running");
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "card-run-status", "label_contains": "Running" },
+            { "op": "assert_absent", "test_id": "card-run-dismiss" }
+        ]),
+    );
+    let logs = harness(state.clone()).click_test_id("card-run-logs").unwrap();
+    assert_eq!(
+        logs,
+        Some(UiAction::OpenInspector {
+            task_id: "t1".into(),
+            tab: InspectorTab::Run
+        })
+    );
+    assert_eq!(
+        pressed_on(&state, "card-run-restart"),
+        post(
+            "run-test",
+            Some(json!({
+                "target_id": "dev", "command": "pnpm dev", "label": "dev",
+                "url": "http://localhost:4321/", "source": "project",
+                "remember_for_project": false
+            }))
+        )
+    );
+    assert_eq!(
+        pressed_on(&state, "card-run-stop"),
+        vec![(
+            "DELETE /api/orchestrator/tasks/t1/run-test/run1".to_string(),
+            None
+        )]
+    );
+    let url = harness(state).click_test_id("card-run-url").unwrap();
+    assert_eq!(
+        url,
+        Some(UiAction::Native(NativeAction::OpenExternal(
+            "http://localhost:4321/".into()
+        )))
+    );
+}
+
+#[test]
+fn a_finished_command_can_be_dismissed() {
+    let mut state = with_targets(
+        json!([target("dev", "pnpm dev", true)]),
+        test_run("running", Value::Null),
+    );
+    let session = state.features.terminal.sessions.get_mut("term1").unwrap();
+    session.exited = true;
+    session.exit_code = Some(1);
+    let mut app = harness(state.clone());
+    shots(&mut app, "review-run-exited");
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "card-run-status", "label_contains": "Exited 1" },
+            { "op": "assert_absent", "test_id": "card-run-stop" }
+        ]),
+    );
+    assert_eq!(
+        pressed_on(&state, "card-run-dismiss"),
+        vec![(
+            "DELETE /api/orchestrator/tasks/t1/run-test/run1".to_string(),
+            None
+        )]
+    );
+    apply(&mut state, RunToTestAction::Dismiss("t1".into()).into());
+    let stop = RunCommand::Stop {
+        task_id: "t1".into(),
+        run_id: Some("run1".into()),
+    };
+    state.apply_failure(&stop.into(), &ApiError::local("already gone"));
+    assert_eq!(state.status_toast, None);
+    run(
+        &mut harness(state),
+        json!([{ "op": "assert_absent", "test_id": "card-run-strip" }]),
+    );
+}
+
+#[test]
+fn each_of_several_run_commands_can_be_chosen() {
+    let state = with_targets(
+        json!([
+            target("dev", "pnpm dev", true),
+            target("e2e", "pnpm e2e", true)
+        ]),
+        Value::Null,
+    );
+    let mut app = harness(state);
+    app.click_test_id("card-run-choose").unwrap();
+    shots(&mut app, "review-run-menu");
+    run(
+        &mut app,
+        json!([{ "op": "assert_node", "test_id": "card-run-target-e2e", "label_contains": "e2e" }]),
+    );
+    assert_eq!(
+        press(&mut app, "card-run-target-e2e"),
+        post(
+            "run-test",
+            Some(json!({
+                "target_id": "e2e", "command": "pnpm e2e", "label": "e2e", "source": "project",
+                "remember_for_project": false
+            }))
+        )
+    );
+}

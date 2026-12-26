@@ -451,3 +451,96 @@ fn a_plan_reply_can_be_answered_applied_and_dismissed() {
         reply_id: "reply_1".into()
     }));
 }
+
+#[test]
+fn a_plan_side_chat_is_read_answered_and_merged() {
+    let mut state = live();
+    three_question_plan(&mut state);
+    state.features.chats.plan_side_chats = vec![OrchPlanSideChat {
+        id: "side_1".into(),
+        decision_id: "odec_3".into(),
+        task_id: "otask_3".into(),
+        title: "Refunds".into(),
+        highlight_text: "Round at the end of the sale".into(),
+        status: "open".into(),
+        messages: vec![OrchDecisionChatMessage {
+            id: "s1".into(),
+            role: "assistant".into(),
+            content: "Refunds would follow the sale.".into(),
+            ..Default::default()
+        }],
+        edits: vec![OrchPlanSideChatEdit {
+            id: "e1".into(),
+            summary: "Round refunds".into(),
+            spec_edits: vec![OrchPlanEdit {
+                section_heading: Some("Totals".into()),
+                before: "Sales only.".into(),
+                after: "Sales and refunds.".into(),
+            }],
+            ..Default::default()
+        }],
+        ..Default::default()
+    }];
+    let mut app = harness(state);
+    run(
+        &mut app,
+        json!([{ "op": "click", "test_id": "plan-side-tab-side_1" }]),
+    );
+    shots(&mut app, "plan-side-chat");
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "plan-side-merge" },
+            { "op": "click", "test_id": "chat:plan:side_1" },
+            { "op": "type_text", "text": "And exchanges?" },
+            { "op": "click", "test_id": "plan-side-send" },
+            { "op": "assert_node", "test_id": "plan-side-stop" },
+            { "op": "click", "test_id": "plan-reply-home" },
+            { "op": "assert_node", "test_id": "decision-next-step" },
+            { "op": "click", "test_id": "plan-step-4" },
+            { "op": "click", "test_id": "decision-approve" },
+            { "op": "assert_node", "test_id": "plan-unmerged-merge" }
+        ]),
+    );
+    shots(&mut app, "plan-unmerged");
+    assert_eq!(app.state().decisions[0].status, "pending");
+    run(
+        &mut app,
+        json!([{ "op": "click", "test_id": "plan-unmerged-approve" }]),
+    );
+    assert_eq!(app.state().decisions[0].status, "resolved");
+}
+
+#[test]
+fn a_put_away_card_is_opened_from_the_strip() {
+    let mut state = live();
+    three_question_plan(&mut state);
+    let mut second = state.tasks[0].clone();
+    second.id = "otask_4".into();
+    second.ticket_number = 4;
+    second.title = "Print the daily summary".into();
+    let mut decision = state.decisions[0].clone();
+    decision.id = "odec_4".into();
+    decision.task_id = "otask_4".into();
+    state.tasks.push(second);
+    state.decisions.push(decision);
+    state.apply_action(UiAction::SetCanvasMode(CanvasMode::Orbit25));
+    let mut app = harness(state);
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "orbit-card-strip", "label_contains": "Cards waiting for you" },
+            { "op": "assert_node", "test_id": "orbit-card-0", "label_contains": "Open ORC-3: Round till totals — Plan" }
+        ]),
+    );
+    shots(&mut app, "card-strip");
+    run(
+        &mut app,
+        json!([
+            { "op": "set_theme", "theme": "Dark" },
+            { "op": "click", "test_id": "orbit-card-1" }
+        ]),
+    );
+    assert_eq!(app.state().canvas_mode, CanvasMode::Cards);
+    assert_eq!(app.state().selected_deck_index, 1);
+}
