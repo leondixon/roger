@@ -8,6 +8,7 @@ import {
   isWriterThread,
   openSubthreads,
   pickResultArtifact,
+  planLabel,
   shortSubthreadNames,
   subthreadStateLabel,
   summaryLine
@@ -150,6 +151,12 @@ describe('names', () => {
     expect(continueLabel(['A. Solar', 'C. Table'])).toBe('Continue with A and C');
     expect(continueLabel(['A. x', 'B. x', 'C. x'])).toBe('Continue with 3 picked');
     expect(continueLabel(['Solar system'])).toBe('Continue with Solar system');
+
+    expect(planLabel([])).toBe('Draft plan');
+    expect(planLabel(['A. Solar'])).toBe('Plan with A');
+    expect(planLabel(['A. Solar', 'C. Table'])).toBe('Plan with A and C');
+    expect(planLabel(['A. x', 'B. x', 'C. x'])).toBe('Plan with 3 picked');
+    expect(planLabel(['Solar system'])).toBe('Plan with Solar system');
   });
 });
 

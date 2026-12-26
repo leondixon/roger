@@ -146,6 +146,13 @@ export function continueLabel(names: readonly string[]): string {
   return `Continue with ${names.length} picked`;
 }
 
+export function planLabel(names: readonly string[]): string {
+  if (names.length === 0) return 'Draft plan';
+  if (names.length === 1) return `Plan with ${buttonName(names[0])}`;
+  if (names.length === 2) return `Plan with ${names.map(buttonName).join(' and ')}`;
+  return `Plan with ${names.length} picked`;
+}
+
 export function pickResultArtifact(newestFirst: readonly OrchArtifact[]): OrchArtifact | null {
   return newestFirst.find((a) => isPage(a) || isPicture(a)) ?? newestFirst[0] ?? null;
 }

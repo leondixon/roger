@@ -78,6 +78,7 @@ import type {
   OrchPlanReply,
   OrchPlanSideChat,
   OrchPlanSideChatEdit,
+  OrchResultsContinueMode,
   OrchRoutingFeedback,
   OrchSideChatQuote,
   OrchTask,
@@ -1128,7 +1129,12 @@ export const api = {
     }),
   continueWithResults: (
     id: string,
-    body: { picked_ids: string[]; note: string; attachments: Attachment[] }
+    body: {
+      picked_ids: string[];
+      note: string;
+      attachments: Attachment[];
+      mode?: OrchResultsContinueMode;
+    }
   ) =>
     req<OrchDecision>(`/api/orchestrator/decisions/${encodeURIComponent(id)}/continue`, {
       method: 'POST',

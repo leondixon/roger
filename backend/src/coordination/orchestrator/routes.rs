@@ -423,11 +423,14 @@ pub struct ResolveDecisionBody {
 
 #[derive(Debug, Deserialize)]
 pub struct ContinueResultsBody {
+    #[serde(default)]
     pub picked_ids: Vec<String>,
     #[serde(default)]
     pub note: String,
     #[serde(default)]
     pub attachments: Vec<Attachment>,
+    #[serde(default)]
+    pub mode: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -6694,6 +6697,9 @@ pub(super) async fn resolve_decision_locked(
     // override (e.g. `gemini-pro-orchestrator-neon`) and persist it on the task so all
     // remaining build turns and follow-ups continue on the switched model.
     if is_plan && !is_plan_revise {
+        subthreads::close_open_subthreads_for_transition(state, &resolved.task_id)
+            .await
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
         if let Some(requested_model) = model.map(str::trim).filter(|s| !s.is_empty()) {
             if let Some(ref t) = task {
                 if t.status != OrchTaskStatus::Cancelled {
@@ -6871,7 +6877,15 @@ async fn api_continue_results(
     Json(body): Json<ContinueResultsBody>,
 ) -> Response {
     let handle = tokio::spawn(async move {
-        subthreads::continue_with(&state, &id, &body.picked_ids, &body.note, body.attachments).await
+        subthreads::continue_with(
+            &state,
+            &id,
+            &body.picked_ids,
+            &body.note,
+            body.attachments,
+            body.mode.as_deref(),
+        )
+        .await
     });
     match handle.await {
         Ok(Ok(decision)) => Json(decision).into_response(),
