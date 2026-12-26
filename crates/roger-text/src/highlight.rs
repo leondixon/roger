@@ -1,14 +1,4 @@
-//! Syntax highlighting for code blocks and diffs, for the languages the Svelte app registers.
-//!
-//! A table-driven lexer rather than full grammars: it colours a whole block in microseconds, so
-//! it can run on the frame thread and streaming code never flashes from plain to coloured.
-//!
-//! ```
-//! use roger_text::highlight::{highlight, Language, TokenKind};
-//! let lines = highlight("let n = 1; // one", Language::from_fence("rs").unwrap());
-//! assert_eq!(lines[0][0].kind, TokenKind::Keyword);
-//! assert_eq!(&"let n = 1; // one"[lines[0][2].range.clone()], "// one");
-//! ```
+//! why: a table-driven lexer suits the frame thread, so streaming code never flashes plain.
 
 mod langs;
 
@@ -26,9 +16,7 @@ pub enum TokenKind {
     Comment,
     Function,
     Type,
-    /// Properties, variables and keys.
     Attribute,
-    /// Tags, annotations and preprocessor lines.
     Meta,
     Inserted,
     Deleted,
@@ -37,7 +25,6 @@ pub enum TokenKind {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Token {
-    /// Byte range within its line.
     pub range: Range<usize>,
     pub kind: TokenKind,
 }
@@ -68,7 +55,6 @@ impl Language {
         langs::SPECS.iter().find(|s| s.name == name).map(Self)
     }
 
-    /// Language of a fence tag such as `ts`, `rust` or `c++`.
     pub fn from_fence(tag: &str) -> Option<Self> {
         let tag = tag.to_lowercase();
         let name = match tag.as_str() {
@@ -114,7 +100,6 @@ struct Cache {
 
 static CACHE: LazyLock<Mutex<Cache>> = LazyLock::new(Mutex::default);
 
-/// Tokens for each line of `code`, cached per block.
 pub fn highlight(code: &str, language: Language) -> Arc<Vec<LineTokens>> {
     let key = (language.0.name, code.to_string());
     let mut cache = CACHE.lock();
@@ -130,7 +115,6 @@ pub fn highlight(code: &str, language: Language) -> Arc<Vec<LineTokens>> {
     lines
 }
 
-/// Tokens for one line out of context, as in a diff hunk.
 pub fn highlight_line(line: &str, language: Language) -> LineTokens {
     let trimmed = line.trim_start();
     let continues_comment = trimmed.starts_with("*/")
@@ -300,7 +284,6 @@ impl<'s> Lexer<'s> {
         line
     }
 
-    /// Length of the string literal at the cursor, or `None` when there is none.
     fn string_len(&self, spec: &Spec) -> Option<usize> {
         let rest = self.rest();
         let rule = spec.strings.iter().find(|r| rest.starts_with(r.open))?;
@@ -312,7 +295,7 @@ impl<'s> Lexer<'s> {
             }
             let c = tail.chars().next()?;
             if c == '\n' && !rule.multiline {
-                // An apostrophe in prose or a Rust lifetime rather than a string.
+                // why: an apostrophe in prose or a Rust lifetime, not a string.
                 return (rule.open != "'").then_some(at);
             }
             at += c.len_utf8();
@@ -323,7 +306,6 @@ impl<'s> Lexer<'s> {
         (rule.open != "'").then_some(rest.len())
     }
 
-    /// Length of a `/pattern/flags` literal, or `None` where a slash means division.
     fn regex_len(&self) -> Option<usize> {
         let before = self.src[..self.at].trim_end();
         let starts_value = before.is_empty()
@@ -717,7 +699,6 @@ impl<'s> Lexer<'s> {
             .map_or(line.len().max(first), |i| i + first);
     }
 
-    /// One line of `key: value` or `key = value`.
     fn keyed_line(&mut self, spec: &'static Spec) {
         if self.at_line_start() {
             let line = self.line_rest();
