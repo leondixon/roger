@@ -6,6 +6,7 @@ pub mod macos;
 pub mod menu;
 pub mod notifications;
 pub mod opener;
+pub mod perf;
 pub mod quick_entry;
 pub mod shortcut;
 pub mod url_policy;
