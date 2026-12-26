@@ -572,6 +572,7 @@ mod tests {
             editing: true,
             in_launcher: false,
             attach: None,
+            passage: Vec::new(),
         };
         assert_eq!(state.key_action(&left, typing), None);
         assert_eq!(
@@ -637,6 +638,7 @@ mod tests {
             editing: true,
             in_launcher: true,
             attach: Some(attach.clone()),
+            passage: Vec::new(),
         };
         assert_eq!(state.key_action(&command("KeyU", "u"), focused), Some(attach));
         assert_eq!(state.key_action(&command("KeyU", "u"), nothing.clone()), None);

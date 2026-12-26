@@ -26,6 +26,10 @@ pub fn artifact_field(artifact_id: &str) -> String {
     format!("{ARTIFACT}{artifact_id}")
 }
 
+pub fn standalone_tab(chat_id: &str) -> String {
+    format!("standalone-tab-{chat_id}")
+}
+
 pub fn chat_field(target: &StreamTarget) -> String {
     format!("{CHAT}{}", target.key())
 }
@@ -42,6 +46,34 @@ impl AppState {
     pub fn field_text(&self, id: &str) -> &str {
         let fields = &self.features.shell.fields;
         fields.get(id).map_or("", String::as_str)
+    }
+
+    pub(crate) fn field_value(&self, id: &str) -> &str {
+        match id {
+            "launcher-input" => &self.composer_text,
+            "discuss-input" => &self.discuss_input_text,
+            "inspector-input" => &self.inspector_input_text,
+            _ if id.ends_with("-note-input") => {
+                if self.card_note_text.is_empty() {
+                    &self.plan_note
+                } else {
+                    &self.card_note_text
+                }
+            }
+            _ => {
+                if let Some(decision_id) = id.strip_prefix(NOTE) {
+                    self.decision_note(decision_id)
+                } else if let Some(reply_id) = id.strip_prefix(PLAN_REPLY) {
+                    let drafts = &self.features.cards.plan_reply_drafts;
+                    drafts.get(reply_id).map_or("", String::as_str)
+                } else if let Some(target) = id.strip_prefix(CHAT) {
+                    let drafts = &self.features.chats.drafts;
+                    drafts.get(target).map_or("", String::as_str)
+                } else {
+                    self.field_text(id)
+                }
+            }
+        }
     }
 
     pub(crate) fn apply_input(&mut self, id: &str, text: String) -> Option<BackendEffect> {
