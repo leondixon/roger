@@ -1,10 +1,12 @@
-use roger_core::{CanvasMode, ResolvedTokens, Size, TextMeasurer, UiAction, ViewMode};
+use roger_core::{
+    CanvasMode, ResolvedTokens, ReviewAction, Size, TextMeasurer, UiAction, ViewMode,
+};
 use roger_kit::Interaction;
 use roger_protocol::*;
 use roger_state::features::cards::reply::reply_field;
 use roger_state::features::review::review_field;
 use roger_state::logic::threads::thread_context::{ReplyCard, ReplyTurnEntry};
-use roger_state::{AppState, ConnectionStatus, DEFAULT_BACKEND_URL};
+use roger_state::{AppState, ConnectionStatus, DeckCardKind, DEFAULT_BACKEND_URL};
 use roger_test::{FnViewRenderer, TestHarness, ViewRenderer};
 use roger_tokens::TokenStore;
 use serde_json::{json, Value};
@@ -386,4 +388,93 @@ fn a_review_card_can_be_held_from_its_follow_up() {
         task_id: "otask_till".into(),
         body: BlockTaskBody::default(),
     }));
+}
+
+#[test]
+fn a_read_only_thread_gets_the_review_card_with_done_on_command_two() {
+    let mut state = live();
+    state.tasks = vec![OrchTask {
+        latest_summary: "Both libraries support passkeys; only one handles recovery.".into(),
+        suggested_actions: vec![OrchSuggestedAction {
+            id: "a1".into(),
+            label: "Adopt the library with recovery".into(),
+            ..Default::default()
+        }],
+        ..thread(
+            "otask_logins",
+            "Compare login libraries",
+            OrchTaskStatus::Completed,
+        )
+    }];
+    assert_eq!(
+        state.selected_deck_card().map(|card| card.kind),
+        Some(DeckCardKind::Audit)
+    );
+    assert_eq!(
+        state.card_primary_action(),
+        Some(ReviewAction::StartThreads("otask_logins".into()).into())
+    );
+    assert_eq!(
+        state.card_secondary_action(),
+        Some(ReviewAction::Done("otask_logins".into()).into())
+    );
+    let mut app = harness(state);
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "deck-dismiss", "label_contains": "Done" },
+            { "op": "assert_node", "test_id": "audit-followup", "label_contains": "Ask follow-up" }
+        ]),
+    );
+    shots(&mut app, "research");
+    run(
+        &mut app,
+        json!([{ "op": "click", "test_id": "deck-dismiss" }]),
+    );
+    assert!(app.state().is_loading(TaskCommand::Accept {
+        task_id: "otask_logins".into(),
+        body: None,
+    }));
+}
+
+#[test]
+fn a_question_from_a_sub_thread_is_shown_under_its_parent() {
+    let mut state = live();
+    let sub = |id: &str, title: &str, ticket_number| OrchTask {
+        parent_task_id: Some("otask_logins".into()),
+        ticket_number,
+        ..thread(id, title, OrchTaskStatus::NeedsDecision)
+    };
+    state.tasks = vec![
+        thread(
+            "otask_logins",
+            "Compare login libraries",
+            OrchTaskStatus::Running,
+        ),
+        sub("otask_sessions", "A: Sessions", 8),
+        sub("otask_oauth", "B: OAuth", 9),
+    ];
+    state.decisions = ["sessions", "oauth"]
+        .into_iter()
+        .map(|task| OrchDecision {
+            id: format!("d-{task}"),
+            task_id: format!("otask_{task}"),
+            kind: "decision".into(),
+            title: format!("Which {task} store should it use?"),
+            status: "pending".into(),
+            created_at: format!("2026-12-26T09:00:00Z-{task}"),
+            ..Default::default()
+        })
+        .collect();
+    let mut app = harness(state);
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "ask-from", "label_contains": "needs you · 1 of 2" },
+            { "op": "assert_node", "test_id": "ask-from", "label_contains": "Compare login libraries" },
+            { "op": "assert_node", "test_id": "deck-tab-0", "label_contains": "ORC-7" },
+            { "op": "assert_absent", "test_id": "deck-tab-1" }
+        ]),
+    );
+    shots(&mut app, "sub-thread-ask");
 }

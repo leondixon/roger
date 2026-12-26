@@ -7,7 +7,7 @@ pub const PREFS_FILE: &str = "ui-prefs.json";
 
 pub struct OpenedPrefs {
     pub prefs: UiPrefs,
-    /// Shown to the user. The preferences are usable either way.
+    /// why: shown to the user; the preferences are usable either way.
     pub notice: Option<Notice>,
 }
 
@@ -16,7 +16,7 @@ pub enum Notice {
     Error(String),
 }
 
-/// This app's saved preferences, if there are any. Nothing is copied or written.
+/// why: only reads: nothing is copied or written.
 pub fn read_prefs(data_dir: &Path) -> Result<Option<UiPrefs>> {
     let path = data_dir.join(PREFS_FILE);
     match std::fs::read(&path) {
@@ -28,8 +28,7 @@ pub fn read_prefs(data_dir: &Path) -> Result<Option<UiPrefs>> {
     }
 }
 
-/// Loads this app's preferences, first copying the Electron app's when that has not been done.
-/// Fails only when saved preferences exist but cannot be read, so they are never overwritten.
+/// why: fails only when saved preferences cannot be read, so they are never overwritten.
 pub fn open_prefs(data_dir: &Path) -> Result<OpenedPrefs> {
     let mut prefs = read_prefs(data_dir)?.unwrap_or_default();
     if prefs.legacy_import.is_some() {
@@ -58,7 +57,7 @@ pub fn open_prefs(data_dir: &Path) -> Result<OpenedPrefs> {
     Ok(OpenedPrefs { prefs, notice })
 }
 
-/// Replaces the file in one step, so a crash leaves either the old preferences or the new ones.
+/// why: replaces the file in one step, so a crash leaves either the old or the new preferences.
 pub fn save_prefs(data_dir: &Path, prefs: &UiPrefs) -> Result<()> {
     let path = data_dir.join(PREFS_FILE);
     let staged = data_dir.join(format!("{PREFS_FILE}.{}.tmp", std::process::id()));

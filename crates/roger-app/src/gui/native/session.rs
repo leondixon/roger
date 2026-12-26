@@ -29,7 +29,6 @@ impl RogerAppHandler {
         self.sync_page_focus();
     }
 
-    /// Makes the keyboard follow the toolkit's focus, into a page or back to the canvas.
     pub(in crate::gui) fn sync_page_focus(&mut self) {
         let Some(web) = &self.web else {
             return;
@@ -138,7 +137,7 @@ impl RogerAppHandler {
         self.mark_dirty();
     }
 
-    /// Pastes into a field that is not a toolkit editor yet, whose text only grows at the end.
+    /// why: a field that is not a toolkit editor yet only grows at the end.
     pub(in crate::gui) fn paste_into_plain_field(&mut self, is_plain: bool) {
         if let Some(draft) = self.plain_field_draft().filter(|_| !is_plain) {
             let paths = self.input.clipboard_files();
@@ -181,7 +180,6 @@ impl RogerAppHandler {
         }
     }
 
-    /// The Edit menu's view of this window.
     pub(super) fn edit_state(&self) -> Option<EditState> {
         let focused = self.input.ui.focus.focused_test_id.as_deref();
         self.state
@@ -189,7 +187,7 @@ impl RogerAppHandler {
             .or_else(|| self.input.ui.edit_state(&self.last_frame))
     }
 
-    /// Whether a message can be sent to Roger yet, rather than lost while the app still loads.
+    /// why: a message sent while the app still loads would be lost.
     pub(super) fn is_ready_for_messages(&self) -> bool {
         self.live_client.is_none() || self.state.chat.is_some()
     }

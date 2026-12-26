@@ -193,9 +193,9 @@ fn is_headless(cli: &Cli, env: impl Fn(&str) -> Option<String>) -> bool {
 enum LaunchMode {
     Demo,
     Snapshot,
-    /// Connects to a backend someone else runs.
+    /// why: someone else runs this backend.
     Attach,
-    /// Connects to this app's own backend, starting it when it is not running yet.
+    /// why: this app's own backend, which it starts when it is not running yet.
     Supervised,
 }
 

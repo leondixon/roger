@@ -19,7 +19,6 @@ use std::collections::{HashMap, HashSet};
 pub struct ArtifactsState {
     pub open: Option<String>,
     pub contents: HashMap<String, ArtifactContentResponse>,
-    /// Unsaved edits.
     pub drafts: HashMap<String, String>,
     pub revisions: HashMap<String, Vec<OrchArtifactRevision>>,
     pub annotations: HashMap<String, Vec<OrchArtifactAnnotation>>,

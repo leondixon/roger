@@ -9,3 +9,6 @@ roger-core.workspace = true
 taffy.workspace = true
 serde.workspace = true
 unicode-segmentation.workspace = true
+
+[dev-dependencies]
+roger-text.workspace = true

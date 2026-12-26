@@ -36,7 +36,6 @@ pub struct UpdateDialog {
     pub on_confirm: Option<NativeAction>,
 }
 
-/// What the user sees after choosing "Check for Updates…" in the menu.
 pub fn dialog(status: &AppUpdateStatus) -> Option<UpdateDialog> {
     let latest = status.latest_version.as_deref().unwrap_or_default();
     let current = &status.current_version;

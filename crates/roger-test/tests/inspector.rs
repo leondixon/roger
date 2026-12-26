@@ -466,6 +466,13 @@ fn a_document_keeps_its_side_chat_button_on_screen_in_a_narrow_window() {
             let right = node.bounds.x + node.bounds.width;
             assert!(right <= width, "{id} ends at {right} of {width}");
         }
+        let frame = harness.render_frame().expect("a frame");
+        let title = frame.ui_tree.find_by_test_id("inspector-thread-switcher");
+        let key = frame.ui_tree.find_by_test_id("inspector-ticket-key");
+        if let (Some(title), Some(key)) = (title, key) {
+            let end = title.bounds.x + title.bounds.width;
+            assert!(end <= key.bounds.x, "{:?} {:?}", title.bounds, key.bounds);
+        }
         shoot(&mut harness, &format!("artifact-header-{width}"));
     }
 }
@@ -517,4 +524,93 @@ fn an_at_mention_shows_the_highlighted_issue_beside_the_list() {
         ]"#,
     );
     shoot(&mut harness, "mention-preview");
+}
+
+fn long_plan() -> AppState {
+    let mut state = seeded();
+    let filler: String = (1..=60).map(|i| format!("Paragraph {i}.\n\n")).collect();
+    state.artifacts[0].content = Some(format!("# Cache\n\n{filler}Ten minutes per city.\n"));
+    state
+}
+
+fn scrolled_down(harness: &mut Harness) -> bool {
+    let frame = harness.render_frame().expect("a frame");
+    let regions = &frame.interaction.scrolls;
+    regions
+        .iter()
+        .any(|region| region.id == "artifact-read-plan" && region.offset.y > 200.0)
+}
+
+#[test]
+fn view_in_artifact_scrolls_from_the_side_chat_to_its_passage() {
+    let mut state = long_plan();
+    let chat = serde_json::from_value(json!({
+        "id": "c1", "artifact_id": "plan", "task_id": "t1", "status": "open",
+        "anchor_kind": "text",
+        "anchor": {
+            "id": "a1", "kind": "text", "label": "Passage", "text": "Ten minutes per city."
+        },
+        "created_at": "2026-12-26T09:00:00Z", "updated_at": "2026-12-26T09:00:00Z"
+    }))
+    .expect("a side chat");
+    state.features.chats.artifact_side_chats = vec![chat];
+    let mut harness = harness(state);
+    open(&mut harness, InspectorTab::Activity);
+    run(
+        &mut harness,
+        r#"[{"op":"click","test_id":"inspector-artifact-tab-plan"}]"#,
+    );
+    let toggle = roger_core::DocumentAction::ToggleSideChat("plan".into());
+    let show = roger_core::ArtifactsAction::Document(toggle);
+    harness.state_mut().apply_action(show.into());
+    assert!(!scrolled_down(&mut harness), "starts at the top");
+    run(
+        &mut harness,
+        r#"[{"op":"click","test_id":"artifact-chat-view"}]"#,
+    );
+    assert!(scrolled_down(&mut harness), "scrolled to the passage");
+    shoot(&mut harness, "artifact-side-chat-view");
+}
+
+#[test]
+fn picking_a_comment_scrolls_the_document_to_its_passage() {
+    let mut state = long_plan();
+    let comment = serde_json::from_value(json!({
+        "id": "c1", "artifact_id": "plan", "task_id": "t1", "kind": "comment",
+        "status": "open", "body": "Why ten?", "quote": "Ten minutes per city.",
+        "created_at": "2026-12-26T09:00:00Z", "updated_at": "2026-12-26T09:00:00Z"
+    }))
+    .unwrap();
+    let annotations = &mut state.features.artifacts.annotations;
+    annotations.insert("plan".into(), vec![comment]);
+    let mut harness = harness(state);
+    open(&mut harness, InspectorTab::Activity);
+    run(
+        &mut harness,
+        r#"[{"op":"click","test_id":"inspector-artifact-tab-plan"}]"#,
+    );
+    assert!(!scrolled_down(&mut harness), "starts at the top");
+    run(
+        &mut harness,
+        r#"[{"op":"click","test_id":"comment-c1"}]"#,
+    );
+    assert!(scrolled_down(&mut harness), "scrolled to the passage");
+    shoot(&mut harness, "artifact-passage");
+}
+
+#[test]
+fn a_thread_preview_waits_for_the_pointer_to_rest_and_carries_badges() {
+    let mut state = seeded();
+    state.apply_action(roger_core::DockAction::Attach("t2".into()).into());
+    let mut harness = harness(state);
+    run(
+        &mut harness,
+        r#"[
+            {"op":"hover","test_id":"context-thread:t2"},
+            {"op":"assert_absent","test_id":"context-thread:t2-preview"},
+            {"op":"wait","seconds":0.2},
+            {"op":"assert_node","test_id":"context-thread:t2-preview","label_contains":"Second thread"}
+        ]"#,
+    );
+    shoot(&mut harness, "thread-preview");
 }

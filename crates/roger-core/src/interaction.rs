@@ -54,6 +54,10 @@ pub enum UiCommand {
         id: String,
         row: usize,
     },
+    ScrollToText {
+        region: String,
+        texts: Vec<String>,
+    },
     InsertText {
         id: String,
         text: String,
