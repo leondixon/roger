@@ -87,7 +87,7 @@ fn live() -> AppState {
     let mut archived = chat("z", "Naming the release branch", 2);
     archived.status = OrchStandaloneChatStatus::Archived;
     archived.messages = vec![message("m9", "user", "What should we call it?")];
-    state.standalone_chats = vec![first, chat("b", "Retry limits", 1), archived];
+    state.standalone_chats = vec![first, chat("b", "Retry limits for the nightly import job", 1), archived];
     state.active_standalone_chat_id = Some("a".into());
     state
 }

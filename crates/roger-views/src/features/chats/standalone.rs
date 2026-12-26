@@ -20,7 +20,6 @@ use roger_state::logic::integrations::models::{
 use roger_state::logic::plan::standalone_chats::STANDALONE_CHAT_STARTERS;
 use roger_state::logic::threads::status_ref_text::strip_status_refs;
 
-const TAB_TITLE_CHARS: usize = 22;
 const ARCHIVED_BUTTON: &str = "standalone-archived";
 const MODEL_BUTTON: &str = "standalone-model";
 const MODEL_MENU: &str = "standalone-model-menu";
@@ -90,7 +89,7 @@ fn topbar(ctx: &RenderCtx<'_>, chat: &OrchStandaloneChat, replying: bool) -> Ele
         let mut button = small_button(
             ctx,
             &standalone_tab(&tab.id),
-            tab_text(&title),
+            title.clone(),
             if selected {
                 ButtonVariant::Secondary
             } else {
@@ -106,6 +105,8 @@ fn topbar(ctx: &RenderCtx<'_>, chat: &OrchStandaloneChat, replying: bool) -> Ele
         .with_role(Role::Tab)
         .with_selected(selected)
         .with_tooltip(title);
+        button.style.max_width = Dim::Px(156.0);
+        let mut button = shortened(button);
         button.style.flex_shrink = 0.0;
         tabs = tabs.child(button);
     }
@@ -171,12 +172,11 @@ fn topbar(ctx: &RenderCtx<'_>, chat: &OrchStandaloneChat, replying: bool) -> Ele
     )
 }
 
-// why: the toolkit has no ellipsis.
-fn tab_text(title: &str) -> String {
-    match title.char_indices().nth(TAB_TITLE_CHARS) {
-        Some((end, _)) => format!("{}…", title[..end].trim_end()),
-        None => title.to_string(),
-    }
+fn shortened(mut button: Element) -> Element {
+    button.style.min_width = Dim::Px(0.0);
+    button.style.flex_shrink = 1.0;
+    button.children = button.children.into_iter().map(Element::ellipsis).collect();
+    button
 }
 
 fn archived_list(ctx: &RenderCtx<'_>, archived: &[&OrchStandaloneChat]) -> Element {
@@ -196,12 +196,15 @@ fn archived_list(ctx: &RenderCtx<'_>, archived: &[&OrchStandaloneChat]) -> Eleme
                     .min_w(0.0)
                     .gap(1.0),
             )
-            .child(label(
-                title.clone(),
-                tokens.size_xs,
-                FontWeight::Medium,
-                tokens.text_primary,
-            ))
+            .child(
+                label(
+                    title.clone(),
+                    tokens.size_xs,
+                    FontWeight::Medium,
+                    tokens.text_primary,
+                )
+                .ellipsis(),
+            )
             .child(text_line(
                 format!("{count} {noun}"),
                 tokens.size_2xs,
@@ -269,10 +272,7 @@ fn context_strip(ctx: &RenderCtx<'_>, chat: &OrchStandaloneChat) -> Option<Eleme
         .with_label(name.clone())
         .with_tooltip(name);
         chip.style.max_width = Dim::Px(220.0);
-        chip.style.min_width = Dim::Px(0.0);
-        chip.style.flex_shrink = 1.0;
-        chip.style.overflow_clip = true;
-        chip
+        shortened(chip)
     };
     let project = chat
         .project_id
