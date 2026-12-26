@@ -2518,6 +2518,7 @@ pub fn build_decision_discuss_pane(
 
     let composer_box = Element::row(Role::TextBox)
         .with_test_id("discuss-composer")
+        .accepts_files()
         .with_label(placeholder)
         .with_value(state.discuss_input_text.clone())
         .with_style(

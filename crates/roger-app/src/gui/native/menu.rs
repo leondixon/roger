@@ -1,8 +1,10 @@
 use roger_core::{HitRegion, NativeAction, SettingsSection, SetupStep, UiAction};
+use roger_kit::editor::EditCommand;
+use roger_kit::EditState;
 use roger_shell::menu::{ContextTarget, MenuCommand};
 
-/// The commands the app carries out. Editing commands that are missing here still work in web pages
-/// and dialogs, where macOS performs them.
+/// The commands the app carries out. The editing commands follow the focused text field, see
+/// [`can_edit`]. In web pages and dialogs macOS performs them.
 pub const APP_COMMANDS: &[MenuCommand] = &[
     MenuCommand::CheckForUpdates,
     MenuCommand::Setup,
@@ -11,8 +13,14 @@ pub const APP_COMMANDS: &[MenuCommand] = &[
     MenuCommand::NewRequest,
     MenuCommand::NewWindow,
     MenuCommand::Close,
+    MenuCommand::Undo,
+    MenuCommand::Redo,
+    MenuCommand::Cut,
+    MenuCommand::Copy,
     MenuCommand::Paste,
     MenuCommand::PasteAndMatchStyle,
+    MenuCommand::Delete,
+    MenuCommand::SelectAll,
     MenuCommand::ToggleThreads,
     MenuCommand::Reload,
     MenuCommand::ActualSize,
@@ -33,12 +41,44 @@ pub fn ui_actions(command: MenuCommand) -> Option<Vec<UiAction>> {
     })
 }
 
-pub fn context_target(hit: Option<&HitRegion>) -> ContextTarget {
+pub fn edit_command(command: MenuCommand) -> Option<EditCommand> {
+    Some(match command {
+        MenuCommand::Undo => EditCommand::Undo,
+        MenuCommand::Redo => EditCommand::Redo,
+        MenuCommand::Cut => EditCommand::Cut,
+        MenuCommand::Copy => EditCommand::Copy,
+        MenuCommand::Paste => EditCommand::Paste,
+        MenuCommand::PasteAndMatchStyle => EditCommand::PasteText,
+        MenuCommand::Delete => EditCommand::DeleteSelection,
+        MenuCommand::SelectAll => EditCommand::SelectAll,
+        _ => return None,
+    })
+}
+
+/// Whether an editing command would do something in the focused field. `None` for commands that do
+/// not depend on it: pasting without a focused field goes where typing goes.
+pub fn can_edit(command: MenuCommand, state: Option<EditState>) -> Option<bool> {
+    let state = state.unwrap_or_default();
+    match command {
+        MenuCommand::Undo => Some(state.can_undo),
+        MenuCommand::Redo => Some(state.can_redo),
+        MenuCommand::Cut | MenuCommand::Copy | MenuCommand::Delete => Some(state.has_selection),
+        MenuCommand::SelectAll => Some(state.has_text),
+        _ => None,
+    }
+}
+
+/// `editor` is the state of the focused field, which a right click on a field makes the clicked one.
+pub fn context_target(hit: Option<&HitRegion>, editor: Option<EditState>) -> ContextTarget {
     match hit.and_then(|region| region.action.as_ref()) {
         Some(UiAction::FocusInput(_) | UiAction::FocusComposer) => ContextTarget {
             is_editable: true,
+            can_undo: editor.is_some_and(|e| e.can_undo),
+            can_redo: editor.is_some_and(|e| e.can_redo),
+            has_selection: editor.is_some_and(|e| e.has_selection),
+            can_select_all: editor.is_some_and(|e| e.has_text),
             can_paste: true,
-            ..Default::default()
+            link: None,
         },
         Some(UiAction::Native(NativeAction::OpenExternal(url))) => ContextTarget {
             link: Some(url.clone()),
@@ -67,13 +107,48 @@ mod tests {
 
     #[test]
     fn a_right_click_offers_paste_in_inputs_and_link_items_on_links() {
-        let menu_for = |action| context_menu(&context_target(Some(&region(action)))).len();
+        let menu_for = |action| context_menu(&context_target(Some(&region(action)), None)).len();
         assert_eq!(menu_for(UiAction::FocusInput(TextInputTarget::Launcher)), 9);
         let link = |url: &str| UiAction::Native(NativeAction::OpenExternal(url.into()));
         assert_eq!(menu_for(link("https://a.b")), 2);
         assert_eq!(menu_for(link("file:///etc/passwd")), 0);
         assert_eq!(menu_for(UiAction::CloseOverlay), 0);
-        assert!(context_menu(&context_target(None)).is_empty());
+        assert!(context_menu(&context_target(None, None)).is_empty());
+    }
+
+    #[test]
+    fn editing_commands_follow_the_focused_field() {
+        let editing = [
+            MenuCommand::Undo,
+            MenuCommand::Redo,
+            MenuCommand::Cut,
+            MenuCommand::Copy,
+            MenuCommand::Paste,
+            MenuCommand::PasteAndMatchStyle,
+            MenuCommand::Delete,
+            MenuCommand::SelectAll,
+        ];
+        let enabled = |state| {
+            editing
+                .into_iter()
+                .filter(|c| can_edit(*c, state).unwrap_or(APP_COMMANDS.contains(c)))
+                .collect::<Vec<_>>()
+        };
+        assert!(editing.iter().all(|c| edit_command(*c).is_some()));
+        let paste = [MenuCommand::Paste, MenuCommand::PasteAndMatchStyle];
+        assert_eq!(enabled(None), paste);
+        let typed = EditState {
+            can_undo: true,
+            has_text: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            enabled(Some(typed)),
+            [&[MenuCommand::Undo], &paste[..], &[MenuCommand::SelectAll]].concat()
+        );
+        let field = region(UiAction::FocusComposer);
+        let target = context_target(Some(&field), Some(typed));
+        assert!(target.can_undo && target.can_select_all && !target.has_selection);
     }
 
     #[test]

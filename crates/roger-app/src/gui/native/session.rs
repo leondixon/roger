@@ -50,34 +50,74 @@ impl RogerAppHandler {
         self.mark_dirty();
     }
 
-    pub(super) fn paste(&mut self, is_plain: bool) -> Result<()> {
-        match read_paste()? {
-            Paste::Files(paths) if !is_plain => self.tell_picked(&paths),
-            Paste::Image(png) if !is_plain => {
-                let file = store_pasted_image(&png)?;
-                self.tell(NativeEvent::FilesPicked(vec![file]));
-            }
-            Paste::Text(text) => self.insert_text(text),
-            Paste::Files(_) | Paste::Image(_) => {
-                if let Some(text) = self.input.clipboard_text() {
-                    self.insert_text(text);
-                }
-            }
-            Paste::Empty => {}
+    pub(super) fn edit(&mut self, command: EditCommand) {
+        if self.layout_dirty {
+            self.layout_now(self.view_time());
         }
-        Ok(())
+        let response = self.input.edit(command, &self.last_frame, &self.fonts);
+        self.report_clipboard_problem();
+        for action in response.actions {
+            self.dispatch_action(action);
+        }
+        if !response.handled {
+            match command {
+                EditCommand::Paste => self.paste_into_plain_field(false),
+                EditCommand::PasteText => self.paste_into_plain_field(true),
+                _ => {}
+            }
+        }
+        self.mark_dirty();
     }
 
-    fn insert_text(&mut self, text: String) {
-        if !self.send_input(InputEvent::TextInput(text.clone())) {
+    /// Pastes into a field that is not a toolkit editor yet, whose text only grows at the end.
+    pub(in crate::gui) fn paste_into_plain_field(&mut self, is_plain: bool) {
+        if !is_plain && self.plain_field_takes_files() {
+            let files = self.input.clipboard_files();
+            self.report_clipboard_problem();
+            if !files.is_empty() {
+                self.attach_files(&files);
+                return;
+            }
+        }
+        if let Some(text) = self.input.clipboard_text().filter(|text| !text.is_empty()) {
             self.act(UiAction::TypeText(text));
         }
     }
 
-    pub(super) fn tell_picked(&mut self, paths: &[PathBuf]) {
-        for event in picked_events(paths) {
+    pub(in crate::gui) fn send_files(&mut self, event: InputEvent) {
+        let handled = self.send_input(event.clone());
+        if let InputEvent::FilesDrop { paths, .. } = event {
+            if !handled && self.plain_field_takes_files() {
+                self.attach_files(&paths);
+            }
+        }
+    }
+
+    fn plain_field_takes_files(&self) -> bool {
+        matches!(
+            self.state.active_input,
+            TextInputTarget::Inspector | TextInputTarget::Discuss
+        ) && !self.state.settings_open
+            && !self.state.setup_open
+    }
+
+    pub(in crate::gui) fn attach_files(&mut self, paths: &[String]) {
+        let paths: Vec<PathBuf> = paths.iter().map(PathBuf::from).collect();
+        for event in picked_events(&paths) {
             self.tell(event);
         }
+    }
+
+    pub(in crate::gui) fn report_clipboard_problem(&mut self) {
+        if let Some(problem) = self.input.take_clipboard_problem() {
+            tracing::warn!("{problem:#}");
+            self.tell(NativeEvent::Failed(format!("{problem:#}")));
+        }
+    }
+
+    /// The Edit menu's view of this window.
+    pub(super) fn edit_state(&self) -> Option<EditState> {
+        self.input.ui.edit_state(&self.last_frame)
     }
 
     /// Whether a message can be sent to Roger yet, rather than lost while the app still loads.

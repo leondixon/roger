@@ -17,7 +17,7 @@ pub use controls::{
 };
 pub use dnd::drag_preview;
 pub use editor::{composer_spans, text_field, FieldProps};
-pub use interaction::{Clipboard, Host, Interaction, MemoryClipboard, Response};
+pub use interaction::{Clipboard, EditState, Host, Interaction, MemoryClipboard, Response};
 pub use modal::{discard_bar, guard_close, modal};
 pub use popover::{completions, menu, popover, tooltip_layer, MenuItem};
 pub use primitives::{

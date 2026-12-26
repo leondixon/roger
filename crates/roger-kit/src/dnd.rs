@@ -12,7 +12,9 @@
 //! root.children(drag_preview(ctx.ui, |payload| thread_chip(payload)))
 //! ```
 //!
-//! Files from the OS arrive as `UiAction::DropFiles { target, paths }` and set `is_over` too.
+//! Files from the OS arrive as `UiAction::DropFiles { target, paths }` and set `is_over` too. They
+//! go to the target under the pointer, or else to the one around the focused field. Files pasted
+//! into a field inside such a target arrive the same way.
 
 use crate::Interaction;
 use roger_core::{Anchor, LayerKind, Point};

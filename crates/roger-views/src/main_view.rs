@@ -6181,10 +6181,11 @@ fn build_launcher_bar(ctx: &RenderCtx<'_>) -> Element {
         .with_action(UiAction::Ui(UiCommand::Focus {
             id: "launcher-input".into(),
         }))
+        .accepts_files()
         .with_background(tokens.bg_composer)
         .with_border(Border::new(
             1.0,
-            if composer_focused {
+            if composer_focused || ctx.ui.drag.is_over("launcher-pill") {
                 tokens.accent_border
             } else {
                 tokens.border_medium

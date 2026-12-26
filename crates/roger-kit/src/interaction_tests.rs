@@ -98,6 +98,21 @@ impl Driver {
         r.handled
     }
 
+    fn edit(&mut self, command: EditCommand) -> bool {
+        let r = self.ui.edit(
+            command,
+            &mut Host {
+                frame: &self.frame,
+                measurer: &ApproxTextMeasurer,
+                clipboard: &mut self.clipboard,
+                now: self.now,
+            },
+        );
+        self.apply(r.actions);
+        self.wait(0.01);
+        r.handled
+    }
+
     fn key(&mut self, key: KeyCode) -> bool {
         self.chord(key, Modifiers::default())
     }
@@ -261,7 +276,7 @@ fn selects_copies_cuts_pastes_and_undoes() {
     d.text("one two");
     d.cmd('a');
     d.cmd('c');
-    assert_eq!(d.clipboard.0.as_deref(), Some("one two"));
+    assert_eq!(d.clipboard.text.as_deref(), Some("one two"));
     d.key(KeyCode::Right);
     d.cmd('v');
     assert_eq!(d.app.text, "one twoone two");
@@ -272,6 +287,114 @@ fn selects_copies_cuts_pastes_and_undoes() {
     assert_eq!(d.app.text, "");
     d.cmd('z');
     assert_eq!(d.app.text, "one two");
+}
+
+#[test]
+fn the_edit_menu_acts_on_the_focused_field() {
+    let mut d = Driver::new(App::default(), field_view);
+    let state = |d: &Driver| {
+        d.ui.edit_state(&d.frame)
+            .map(|s| (s.can_undo, s.can_redo, s.has_selection, s.has_text))
+    };
+    assert_eq!(state(&d), None);
+    assert!(!d.edit(EditCommand::SelectAll), "nothing to act on");
+    d.text("one two");
+    assert_eq!(state(&d), Some((true, false, false, true)));
+    assert!(d.edit(EditCommand::DeleteSelection));
+    assert_eq!(d.app.text, "one two");
+    d.edit(EditCommand::SelectAll);
+    assert_eq!(state(&d), Some((true, false, true, true)));
+    d.edit(EditCommand::Copy);
+    d.edit(EditCommand::DeleteSelection);
+    assert_eq!(d.app.text, "");
+    d.edit(EditCommand::Undo);
+    assert_eq!(d.app.text, "one two");
+    assert_eq!(state(&d).map(|s| s.1), Some(true));
+    d.edit(EditCommand::Redo);
+    d.edit(EditCommand::Paste);
+    assert_eq!(d.app.text, "one two");
+
+    d.send(InputEvent::Ime(ImeEvent::Preedit {
+        text: "に".into(),
+        cursor: None,
+    }));
+    assert_eq!(state(&d), None, "the input method owns the field");
+    assert!(d.edit(EditCommand::Paste));
+    assert_eq!(d.app.text, "one two");
+}
+
+#[test]
+fn pasting_goes_where_typing_goes() {
+    let mut d = Driver::new(App::default(), field_view);
+    d.clipboard.text = Some("pasted".into());
+    d.click("before");
+    assert!(d.cmd('v'));
+    assert_eq!((d.focused(), d.app.text.as_str()), (Some("text"), "pasted"));
+    d.click("note");
+    d.edit(EditCommand::PasteText);
+    assert_eq!(d.ui.editors.text("note"), "pasted");
+}
+
+fn attachment_view(app: &App, ui: &Interaction, tokens: &ResolvedTokens) -> Element {
+    Element::column(Role::Region)
+        .with_test_id("composer")
+        .accepts_files()
+        .child(field_view(app, ui, tokens))
+}
+
+#[test]
+fn files_go_to_the_target_around_the_focused_field() {
+    let paths = vec!["/tmp/a.png".to_string()];
+    let attached = UiAction::DropFiles {
+        target: "composer".into(),
+        paths: paths.clone(),
+    };
+    let files = MemoryClipboard {
+        text: Some("a.png".into()),
+        files: paths.clone(),
+    };
+
+    let mut d = Driver::new(App::default(), attachment_view);
+    d.clipboard = files.clone();
+    d.click("note");
+    d.cmd('v');
+    assert_eq!(d.app.log.last(), Some(&attached));
+    assert_eq!(d.ui.editors.text("note"), "");
+    d.edit(EditCommand::PasteText);
+    assert_eq!(d.ui.editors.text("note"), "a.png");
+
+    d.app.log.clear();
+    let drop = InputEvent::FilesDrop {
+        point: Point::new(390.0, 290.0),
+        paths,
+    };
+    d.send(drop.clone());
+    assert_eq!(d.app.log, [attached]);
+
+    let mut d = Driver::new(App::default(), field_view);
+    d.clipboard = files;
+    d.click("note");
+    assert!(!d.send(drop), "nothing here takes files");
+    d.cmd('v');
+    assert_eq!(d.ui.editors.text("note"), "a.png");
+}
+
+#[test]
+fn a_right_click_aims_the_context_menu_at_the_text() {
+    let mut d = Driver::new(App::default(), field_view);
+    d.text("one two");
+    d.edit(EditCommand::SelectAll);
+    let b = d.bounds("text");
+    let inside = Point::new(b.x + 4.0, b.center().y);
+    assert!(!d.down(inside, PointerButton::Secondary), "the menu is the host's");
+    assert_eq!(d.ui.editors.get("text").unwrap().selected_text(), "one two");
+    d.key(KeyCode::Right);
+    d.down(inside, PointerButton::Secondary);
+    let caret = d.ui.editors.get("text").unwrap().caret();
+    assert!(caret < 2, "{caret}");
+    d.click("before");
+    d.down(d.bounds("note").center(), PointerButton::Secondary);
+    assert_eq!(d.focused(), Some("note"));
 }
 
 #[test]

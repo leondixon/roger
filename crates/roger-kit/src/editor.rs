@@ -59,10 +59,13 @@ pub enum EditCommand {
     Delete(Motion),
     Newline,
     Submit,
+    DeleteSelection,
     SelectAll,
     Copy,
     Cut,
+    /// Files and pictures when the field takes them, otherwise text.
     Paste,
+    PasteText,
     Undo,
     Redo,
     /// Ctrl+K and Ctrl+Y, which use their own buffer and not the clipboard.
@@ -223,6 +226,14 @@ impl EditorState {
 
     pub fn is_composing(&self) -> bool {
         self.preedit.is_some()
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
     }
 
     fn floor_grapheme(&self, offset: usize) -> usize {

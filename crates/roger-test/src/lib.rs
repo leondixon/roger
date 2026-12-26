@@ -1,7 +1,7 @@
 use anyhow::{anyhow, bail, Context, Result};
 use roger_core::{
-    AccentName, Color, FocusState, FrameOutput, ImeEvent, InputEvent, KeyCode, Modifiers, Point,
-    PointerButton, ResolvedTokens, Size, TextMeasurer, ThemeMode, UiAction, UiCommand, ViewMode,
+    AccentName, Color, FocusState, FrameOutput, ImeEvent, InputEvent, KeyCode, Modifiers,
+    NativeEvent, PickedFile, Point, PointerButton, ResolvedTokens, Size, TextMeasurer, ThemeMode, UiAction, UiCommand, ViewMode,
 };
 use roger_gpu::{encode_png, OffscreenRenderer};
 use roger_kit::{Host, Interaction, MemoryClipboard};
@@ -313,11 +313,18 @@ impl<R: ViewRenderer> TestHarness<R> {
 
     fn apply(&mut self, actions: Vec<UiAction>) -> Result<()> {
         for action in actions {
-            let effect = self.state.apply_action(action);
-            if matches!(effect, Some(BackendEffect::ReloadTokens)) {
-                self.tokens
+            match self.state.apply_action(action) {
+                Some(BackendEffect::ReloadTokens) => self
+                    .tokens
                     .force_reload()
-                    .context("failed to reload tokens after UI action")?;
+                    .context("failed to reload tokens after UI action")
+                    .map(|_| ())?,
+                Some(BackendEffect::AttachFiles(paths)) => {
+                    let files = paths.iter().map(|path| picked_file(path)).collect();
+                    self.state
+                        .apply_native_event(NativeEvent::FilesPicked(files));
+                }
+                _ => {}
             }
         }
         Ok(())
@@ -782,6 +789,17 @@ impl<R: ViewRenderer> TestHarness<R> {
             ScriptJson::Steps(steps) | ScriptJson::Wrapped { steps } => steps,
         };
         self.run_script(&steps)
+    }
+}
+
+/// Stands in for the shell, which reads the file. Scripts may name files that do not exist.
+fn picked_file(path: &str) -> PickedFile {
+    PickedFile {
+        path: path.to_string(),
+        name: path.rsplit('/').next().unwrap_or(path).to_string(),
+        mime: String::new(),
+        size: 0,
+        is_image: false,
     }
 }
 

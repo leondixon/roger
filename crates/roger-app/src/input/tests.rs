@@ -114,6 +114,44 @@ fn settings_scroll_trap_focus_and_give_it_back() {
     assert_eq!(app.focus().focused_test_id, Some(before));
 }
 
+#[test]
+fn dropped_and_pasted_files_wait_as_attachments_and_text_goes_to_the_field() {
+    let mut app = app(|_| {});
+    let names = |app: &TestHarness<HotViewEngine>| {
+        let files = &app.state().native.pending_attachments;
+        files.iter().map(|f| f.name.clone()).collect::<Vec<_>>()
+    };
+    app.run_script_json(
+        &json!([
+            { "op": "drop_files", "test_id": "launcher-pill", "paths": ["/tmp/a.png"] },
+            { "op": "drop_files", "test_id": "active-deck-card", "paths": ["/tmp/b.png"] },
+        ])
+        .to_string(),
+    )
+    .unwrap();
+    assert_eq!(names(&app), ["a.png", "b.png"]);
+
+    app.clipboard_mut().text = Some("c.png".into());
+    app.clipboard_mut().files = vec!["/tmp/c.png".into()];
+    app.press_key("cmd+v").unwrap();
+    assert_eq!(names(&app), ["a.png", "b.png", "c.png"]);
+    assert_eq!(app.state().composer_text, "");
+    app.clipboard_mut().files.clear();
+    app.press_key("cmd+v").unwrap();
+    assert_eq!(app.state().composer_text, "c.png");
+    assert_eq!(names(&app).len(), 3);
+
+    app.state_mut().apply_action(UiAction::OpenSettings(
+        roger_core::SettingsSection::Providers,
+    ));
+    let drop = roger_core::InputEvent::FilesDrop {
+        point: roger_core::Point::new(400.0, 300.0),
+        paths: vec!["/tmp/d.png".into()],
+    };
+    assert_eq!(app.send(drop).unwrap(), None);
+    assert_eq!(names(&app).len(), 3, "a dialog covers the composer");
+}
+
 fn long_chat(state: &mut AppState) {
     let decision = state
         .deck_cards()

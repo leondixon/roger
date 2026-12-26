@@ -14,7 +14,10 @@ use roger_core::{
     FrameOutput, ImeEvent, InputEvent, Point, PointerButton, Rect, TextMeasurer, UiAction,
     UiCommand,
 };
+use roger_kit::editor::EditCommand;
 use roger_kit::{Clipboard, Host, Interaction, Response};
+use roger_shell::clipboard::{read_paste, Paste};
+use roger_shell::files::store_pasted_image;
 use roger_shell::{
     map_modifiers, map_winit_key, prefers_reduced_motion, A11yCommand, ClipboardBridge,
 };
@@ -27,16 +30,36 @@ use winit::window::Window;
 /// Distance of one notch of a mouse wheel.
 const WHEEL_NOTCH: f32 = 40.0;
 
-struct SystemClipboard(ClipboardBridge);
+struct SystemClipboard {
+    text: ClipboardBridge,
+    problem: Option<anyhow::Error>,
+}
 
 impl Clipboard for SystemClipboard {
     fn read_text(&mut self) -> Option<String> {
-        self.0.get_text().ok()
+        self.text.get_text().ok()
+    }
+
+    fn read_files(&mut self) -> Vec<String> {
+        let paths = read_paste().and_then(|paste| {
+            Ok(match paste {
+                Paste::Files(paths) => paths
+                    .iter()
+                    .map(|path| path.to_string_lossy().into_owned())
+                    .collect(),
+                Paste::Image(png) => vec![store_pasted_image(&png)?.path],
+                Paste::Text(_) | Paste::Empty => Vec::new(),
+            })
+        });
+        paths.unwrap_or_else(|error| {
+            self.problem = Some(error);
+            Vec::new()
+        })
     }
 
     fn write_text(&mut self, text: &str) {
-        if let Err(err) = self.0.set_text(text) {
-            tracing::warn!("copy failed: {err}");
+        if let Err(error) = self.text.set_text(text) {
+            self.problem = Some(error);
         }
     }
 }
@@ -59,7 +82,10 @@ impl Input {
     pub fn new() -> Self {
         Self {
             ui: Interaction::default(),
-            clipboard: SystemClipboard(ClipboardBridge::lazy()),
+            clipboard: SystemClipboard {
+                text: ClipboardBridge::lazy(),
+                problem: None,
+            },
             started_at: Instant::now(),
             pointer: Point::new(-1.0, -1.0),
             modifiers: ModifiersState::empty(),
@@ -92,8 +118,17 @@ impl Input {
         self.clipboard.read_text()
     }
 
+    pub fn clipboard_files(&mut self) -> Vec<String> {
+        self.clipboard.read_files()
+    }
+
+    /// Why the last copy or paste failed.
+    pub fn take_clipboard_problem(&mut self) -> Option<anyhow::Error> {
+        self.clipboard.problem.take()
+    }
+
     pub fn copy_text(&mut self, text: &str) -> Result<()> {
-        self.clipboard.0.set_text(text)
+        self.clipboard.text.set_text(text)
     }
 
     pub fn refresh_preferences(&mut self) {
@@ -235,6 +270,24 @@ impl Input {
         let now = self.now();
         self.ui.handle(
             event,
+            &mut Host {
+                frame,
+                measurer,
+                clipboard: &mut self.clipboard,
+                now,
+            },
+        )
+    }
+
+    pub fn edit(
+        &mut self,
+        command: EditCommand,
+        frame: &FrameOutput,
+        measurer: &dyn TextMeasurer,
+    ) -> Response {
+        let now = self.now();
+        self.ui.edit(
+            command,
             &mut Host {
                 frame,
                 measurer,

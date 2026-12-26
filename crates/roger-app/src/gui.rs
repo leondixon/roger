@@ -568,6 +568,7 @@ impl RogerAppHandler {
                     self.state.bump_rev();
                     self.native_requests.push(NativeRequest::ToggleQuickEntry);
                 }
+                BackendEffect::AttachFiles(paths) => self.attach_files(&paths),
                 BackendEffect::Native(action) => {
                     self.native_requests.push(NativeRequest::Action(action));
                 }
@@ -1196,6 +1197,7 @@ impl RogerAppHandler {
         }
         let was_hovered = self.input.ui.focus.hovered_test_id.clone();
         let response = self.input.handle(&event, &self.last_frame, &self.fonts);
+        self.report_clipboard_problem();
         for action in response.actions {
             self.dispatch_action(action);
         }
@@ -1536,7 +1538,18 @@ impl ApplicationHandler<AppUserEvent> for RogerAppHandler {
                         ..
                     }
                 );
+                let opens_menu = matches!(
+                    input,
+                    InputEvent::PointerDown {
+                        button: PointerButton::Secondary,
+                        ..
+                    }
+                );
                 let handled = self.send_input(input);
+                if opens_menu && !handled {
+                    self.native_requests.push(NativeRequest::ContextMenu);
+                    self.mark_dirty();
+                }
                 if !pressed {
                     return;
                 }
@@ -1606,11 +1619,7 @@ impl ApplicationHandler<AppUserEvent> for RogerAppHandler {
                             }
                         }
                         Some(KeyCode::Char('v')) | Some(KeyCode::Char('V')) => {
-                            if let Some(text) = self.input.clipboard_text() {
-                                if !text.is_empty() {
-                                    self.dispatch_action(UiAction::TypeText(text));
-                                }
-                            }
+                            self.paste_into_plain_field(false);
                         }
                         Some(KeyCode::Char('r')) | Some(KeyCode::Char('R')) => {
                             self.dispatch_action(UiAction::ReloadTokens);
@@ -1680,7 +1689,7 @@ impl ApplicationHandler<AppUserEvent> for RogerAppHandler {
             .as_ref()
             .and_then(|ws| self.input.poll_files(&ws.window, self.zoom));
         if let Some(files) = files {
-            self.send_input(files);
+            self.send_files(files);
         }
         let now = Instant::now();
         let gliding = self.input.ui.is_animating();

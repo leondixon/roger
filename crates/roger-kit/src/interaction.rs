@@ -36,19 +36,32 @@ const MAX_PASSES: usize = 5;
 
 pub trait Clipboard {
     fn read_text(&mut self) -> Option<String>;
+    /// Paths of copied files, or of a copied picture stored as a file. Asked for only when the
+    /// focused element accepts files, and then preferred over text.
+    fn read_files(&mut self) -> Vec<String>;
     fn write_text(&mut self, text: &str);
 }
 
 #[derive(Debug, Clone, Default)]
-pub struct MemoryClipboard(pub Option<String>);
+pub struct MemoryClipboard {
+    pub text: Option<String>,
+    pub files: Vec<String>,
+}
 
 impl Clipboard for MemoryClipboard {
     fn read_text(&mut self) -> Option<String> {
-        self.0.clone()
+        self.text.clone()
+    }
+
+    fn read_files(&mut self) -> Vec<String> {
+        self.files.clone()
     }
 
     fn write_text(&mut self, text: &str) {
-        self.0 = Some(text.to_string());
+        *self = Self {
+            text: Some(text.to_string()),
+            files: Vec::new(),
+        };
     }
 }
 
@@ -65,6 +78,15 @@ pub struct Response {
     /// The event was used and the frame needs redrawing. When false the application may use it.
     pub handled: bool,
     pub hover_changed: bool,
+}
+
+/// What an Edit menu can do with the focused text field.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct EditState {
+    pub can_undo: bool,
+    pub can_redo: bool,
+    pub has_selection: bool,
+    pub has_text: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -180,6 +202,18 @@ impl Interaction {
             .as_deref()
             .and_then(|id| self.editors.get(id))
             .is_some_and(EditorState::is_composing)
+    }
+
+    /// `None` while no text field has focus, or the input method is composing in it.
+    pub fn edit_state(&self, frame: &FrameOutput) -> Option<EditState> {
+        let region = self.focused_editor(frame)?;
+        let state = self.editors.get(&region.id)?;
+        (!state.is_composing()).then(|| EditState {
+            can_undo: state.can_undo(),
+            can_redo: state.can_redo(),
+            has_selection: !state.selection().is_empty(),
+            has_text: !state.text().is_empty(),
+        })
     }
 
     /// Moves time forward: animations, gliding scrolls, tooltips.
@@ -507,12 +541,15 @@ impl Interaction {
             InputEvent::TextInput(text) => self.text_input(text, host.frame),
             InputEvent::Ime(event) => self.ime(event, host.frame),
             InputEvent::FilesHover { point } => {
-                self.drag.over = file_target(host.frame, *point);
+                self.drag.over = file_target(host.frame, *point)
+                    .or_else(|| self.focused_file_target(host.frame));
                 self.drag.over.is_some()
             }
             InputEvent::FilesDrop { point, paths } => {
                 self.drag.over = None;
-                match file_target(host.frame, *point) {
+                let target = file_target(host.frame, *point)
+                    .or_else(|| self.focused_file_target(host.frame));
+                match target {
                     Some(target) => {
                         self.queued.push(UiAction::DropFiles {
                             target,
@@ -540,6 +577,25 @@ impl Interaction {
             actions: self.take_actions(),
             handled,
             hover_changed: hovered != self.focus.hovered_test_id,
+        }
+    }
+
+    /// Runs a command from a menu on the focused text field. Pasting without one goes where
+    /// typing would.
+    pub fn edit(&mut self, command: EditCommand, host: &mut Host<'_>) -> Response {
+        self.now = host.now;
+        let handled = if self.is_composing() {
+            true
+        } else if let Some(region) = self.focused_editor(host.frame) {
+            self.edit_field(command, region, host)
+        } else {
+            matches!(command, EditCommand::Paste | EditCommand::PasteText)
+                && self.paste(command, host)
+        };
+        Response {
+            actions: self.take_actions(),
+            handled,
+            hover_changed: false,
         }
     }
 
@@ -791,6 +847,8 @@ impl Interaction {
             let found = action.is_some();
             if let Some(action) = action {
                 self.run(action, frame);
+            } else if let Some(id) = hit.and_then(|h| h.test_id.as_deref()) {
+                self.aim_at_text(id, p, host);
             }
             return found || dismissed;
         }
@@ -861,6 +919,20 @@ impl Interaction {
             double,
         });
         wanted || dismissed
+    }
+
+    /// Prepares a text field for its context menu, which acts on the selection under the pointer.
+    fn aim_at_text(&mut self, id: &str, p: Point, host: &Host<'_>) {
+        if host.frame.interaction.editor(id).is_none() {
+            return;
+        }
+        self.set_focus(host.frame, id);
+        let selection = self.editors.entry(id).selection();
+        self.point_in_editor(id, p, 1, None, host);
+        let state = self.editors.entry(id);
+        if selection.contains(&state.caret()) {
+            state.select(selection.start, selection.end);
+        }
     }
 
     fn pointer_up(&mut self, p: Point, frame: &FrameOutput) -> bool {
@@ -1020,9 +1092,14 @@ impl Interaction {
         }
         if let Some(region) = self.focused_editor(frame) {
             return match command_for_key(key, m, region) {
-                Some(command) => self.edit(command, region, host),
+                Some(command) => self.edit_field(command, region, host),
                 None => false,
             };
+        }
+        if m == (Modifiers { cmd: true, ..Modifiers::default() })
+            && matches!(key, KeyCode::Char('v' | 'V'))
+        {
+            return self.paste(EditCommand::Paste, host);
         }
         let trapped = focus::trap(&frame.interaction).is_some() && !self.text_focused;
         self.stop_key(key, m, frame) || (trapped && !m.cmd && !matches!(key, KeyCode::Char(_)))
@@ -1140,7 +1217,12 @@ impl Interaction {
         true
     }
 
-    fn edit(&mut self, command: EditCommand, region: &EditorRegion, host: &mut Host<'_>) -> bool {
+    fn edit_field(
+        &mut self,
+        command: EditCommand,
+        region: &EditorRegion,
+        host: &mut Host<'_>,
+    ) -> bool {
         let id = region.id.as_str();
         self.keyboard = true;
         self.touch(id);
@@ -1150,6 +1232,7 @@ impl Interaction {
         match command {
             EditCommand::Move { motion, extend } => state.move_caret(motion, extend, &geo),
             EditCommand::Delete(motion) => state.delete(motion, &geo),
+            EditCommand::DeleteSelection => state.insert(""),
             EditCommand::Newline => state.insert("\n"),
             EditCommand::Submit => self.queued.extend(region.on_submit.clone()),
             EditCommand::SelectAll => state.select_all(),
@@ -1161,12 +1244,7 @@ impl Interaction {
                     }
                 }
             }
-            EditCommand::Paste => {
-                let Some(pasted) = host.clipboard.read_text() else {
-                    return false;
-                };
-                state.insert(&clean(&pasted, region.multiline));
-            }
+            EditCommand::Paste | EditCommand::PasteText => return self.paste(command, host),
             EditCommand::Undo => {
                 state.undo();
             }
@@ -1183,18 +1261,67 @@ impl Interaction {
         true
     }
 
+    fn paste(&mut self, command: EditCommand, host: &mut Host<'_>) -> bool {
+        let frame = host.frame;
+        let f = &frame.interaction;
+        if let Some(target) = self
+            .focused_file_target(frame)
+            .filter(|_| command == EditCommand::Paste)
+        {
+            let paths = host.clipboard.read_files();
+            if !paths.is_empty() {
+                self.queued.push(UiAction::DropFiles { target, paths });
+                return true;
+            }
+        }
+        let is_plain_box = self
+            .focus
+            .focused_test_id
+            .as_deref()
+            .and_then(|id| f.stop(id))
+            .is_some_and(|s| s.role == Role::TextBox && f.editor(&s.id).is_none());
+        if is_plain_box {
+            return false;
+        }
+        let Some(id) = self.typing_target(frame) else {
+            return focus::trap(f).is_some();
+        };
+        if let Some(text) = host.clipboard.read_text().filter(|text| !text.is_empty()) {
+            let multiline = f.editor(&id).is_some_and(|e| e.multiline);
+            self.editors.entry(&id).insert(&clean(&text, multiline));
+            self.edited(&id);
+        }
+        true
+    }
+
+    /// The element that takes files for the focused one, or for the field typing would go to.
+    fn focused_file_target(&self, frame: &FrameOutput) -> Option<String> {
+        let f = &frame.interaction;
+        let node = match self.focus.focused_test_id.as_deref() {
+            Some(id) if f.stop(id).is_some_and(|s| s.role == Role::TextBox) => f.stop(id)?.node,
+            _ => self.catch_all(frame)?.node,
+        };
+        f.gestures
+            .iter()
+            .rev()
+            .find(|g| g.span.contains(node) && g.gestures.accepts_files)
+            .map(|g| g.id.clone())
+    }
+
+    fn catch_all<'f>(&self, frame: &'f FrameOutput) -> Option<&'f EditorRegion> {
+        let f = &frame.interaction;
+        let trap = focus::trap(f);
+        f.editors
+            .iter()
+            .find(|e| e.catch_all && trap.is_none_or(|t| focus::within(f, t, e.node)))
+    }
+
     /// The field typing should go to, moving focus to the catch-all field when none has it.
     fn typing_target(&mut self, frame: &FrameOutput) -> Option<String> {
         if let Some(region) = self.focused_editor(frame) {
             return Some(region.id.clone());
         }
-        let f = &frame.interaction;
-        let trap = focus::trap(f);
-        let id = f
-            .editors
-            .iter()
-            .find(|e| e.catch_all && trap.is_none_or(|t| focus::within(f, t, e.node)))
-            .map(|e| e.id.clone())?;
+        let id = self.catch_all(frame)?.id.clone();
         self.set_focus(frame, &id);
         Some(id)
     }
