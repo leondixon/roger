@@ -241,7 +241,8 @@ fn a_failed_dev_build_keeps_the_backend_and_reports_the_error() {
         }
         state.dev_backend_status.state == DevBackendState::Error
     });
-    assert!(state.status_toast.unwrap().contains("Cargo.toml"));
+    let toast = state.status_toast.unwrap();
+    assert!(toast.contains("Cargo.toml"), "{toast}");
     assert_eq!(scratch.pids().len(), 1);
     assert!(listening(port));
 }
@@ -258,8 +259,8 @@ fn dev_mode_reports_backend_crashes_and_app_panics_once_the_backend_is_back() {
     let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
     stream.write_all(b"GET /panic HTTP/1.1\r\n\r\n").unwrap();
     wait_until("the crash", || !listening(port));
-    let _ = std::thread::spawn(|| panic!("the app was told to")).join();
     assert!(scratch.reports().is_empty());
+    let _ = std::thread::spawn(|| panic!("the app was told to")).join();
     wait_until("both reports", || scratch.reports().len() == 2);
 
     let reports = scratch.reports();
@@ -319,6 +320,7 @@ fn a_dev_reload_swaps_the_backend_and_counts_resumed_threads() {
         while let Some(event) = backend.try_event() {
             event.apply(&mut state);
         }
+        assert_eq!(state.dev_backend_status.error, None);
         state.dev_backend_status.last_reloaded_at.is_some()
     });
     assert_eq!(

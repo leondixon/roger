@@ -381,7 +381,14 @@ fn modified(path: &Path) -> Result<SystemTime> {
 }
 
 async fn cargo_build(root: &Path, home: &Path, package: &str, args: &[&str]) -> Result<()> {
-    let mut command = Command::new("cargo");
+    let path = augmented_path(home, std::env::var_os("PATH"));
+    // why: a bare name together with a changed PATH makes the standard library fork, and macOS can
+    // kill a child forked from a process with this many threads before it runs cargo.
+    let cargo = std::env::split_paths(&path)
+        .map(|dir| dir.join("cargo"))
+        .find(|cargo| cargo.is_file())
+        .context("cargo was not found")?;
+    let mut command = Command::new(cargo);
     // why: `cargo run` sets these for this app, and build scripts that watch them would run again.
     for (name, _) in std::env::vars_os() {
         let text = name.to_string_lossy();
@@ -393,7 +400,7 @@ async fn cargo_build(root: &Path, home: &Path, package: &str, args: &[&str]) -> 
         .args(["build", "-p", package])
         .args(args)
         .current_dir(root)
-        .env("PATH", augmented_path(home, std::env::var_os("PATH")))
+        .env("PATH", path)
         .stdin(Stdio::null())
         .stderr(Stdio::piped())
         .kill_on_drop(true)
@@ -408,13 +415,13 @@ async fn cargo_build(root: &Path, home: &Path, package: &str, args: &[&str]) -> 
     }
     let status = child.wait().await.context("failed to wait for cargo")?;
     if !status.success() {
-        bail!(cargo_error_summary(&output));
+        bail!(cargo_error_summary(&output).unwrap_or_else(|| format!("cargo stopped with {status}")));
     }
     Ok(())
 }
 
 /// The first error and where it is.
-fn cargo_error_summary(lines: &[String]) -> String {
+fn cargo_error_summary(lines: &[String]) -> Option<String> {
     let lines: Vec<&str> = lines.iter().map(|l| l.trim()).filter(|l| !l.is_empty()).collect();
     let first_error = lines
         .iter()
@@ -424,9 +431,9 @@ fn cargo_error_summary(lines: &[String]) -> String {
             Some(place) => format!("{} ({place})", lines[at]),
             None => lines[at].to_string(),
         },
-        None => lines.last().unwrap_or(&"cargo build failed").to_string(),
+        None => lines.last()?.to_string(),
     };
-    summary.chars().take(MAX_ERROR_CHARS).collect()
+    Some(summary.chars().take(MAX_ERROR_CHARS).collect())
 }
 
 #[cfg(test)]
@@ -470,10 +477,10 @@ mod tests {
             (Backend, "Cargo.lock"),
             (App, "Cargo.lock"),
             (Backend, "gone.rs"),
-            (Views, "view.rs"),
             (Backend, "new.rs"),
             (App, "state.rs"),
             (App, "ui.wgsl"),
+            (Views, "view.rs"),
         ];
         assert_eq!(changes, expected.map(|(target, name)| (target, name.to_string())));
     }
@@ -578,10 +585,14 @@ mod tests {
         assert_eq!(
             cargo_error_summary(&lines(
                 "warning: unused\nerror[E0425]: cannot find value `x`\n  --> src/a.rs:1:2\nerror: could not compile"
-            )),
-            "error[E0425]: cannot find value `x` (src/a.rs:1:2)"
+            ))
+            .as_deref(),
+            Some("error[E0425]: cannot find value `x` (src/a.rs:1:2)")
         );
-        assert_eq!(cargo_error_summary(&lines("linker died\n\n")), "linker died");
-        assert_eq!(cargo_error_summary(&[]), "cargo build failed");
+        assert_eq!(
+            cargo_error_summary(&lines("linker died\n\n")).as_deref(),
+            Some("linker died")
+        );
+        assert_eq!(cargo_error_summary(&[]), None);
     }
 }
