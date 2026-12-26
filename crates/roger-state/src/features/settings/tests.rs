@@ -1,9 +1,9 @@
 use super::*;
-use crate::logic::integrations::engine_setup::{build_tier_picker, TierId};
+use crate::logic::integrations::engine_setup::{build_tier_picker, saved_tier_choices, TierId};
 use crate::{ApiError, ConnectionStatus};
 use roger_core::{
-    KeyCode, Modifiers, NativeAction, SettingsAction as S, SetupAction, SetupStep, TierPick,
-    UiCommand,
+    AppUpdateState, AppUpdateStatus, KeyCode, Modifiers, NativeAction, NativeEvent,
+    SettingsAction as S, SetupAction, SetupStep, TierPick, UiCommand,
 };
 use roger_protocol::{
     AgentStatusView, ApiCommand, ApiResponse, AppSettings, McpReply, McpServerConfig, McpSignInUrl,
@@ -771,4 +771,137 @@ fn a_preset_is_saved_under_its_name_and_updated_in_place() {
     };
     assert_eq!(patch["model_presets"][0]["id"], id);
     assert!(patch["model_presets"][0]["main"]["model"].is_string());
+}
+
+#[test]
+fn a_number_is_saved_once_it_settles_and_clamped_when_closing() {
+    let mut state = opened(SettingsSection::Providers);
+    state.tick(1_000);
+    state.take_effects();
+    typed(&mut state, field::CPU_CAP, "75");
+    let patch = ApiCommand::from(SettingsCommand::Patch {
+        patch: json!({ "compute_max_cpu_pct": 75 }),
+    });
+    let mut sent = Vec::new();
+    for at in [2_000, 3_000, 4_000] {
+        state.tick(at);
+        sent.extend(commands(state.take_effects()));
+    }
+    assert_eq!(sent.iter().filter(|c| **c == patch).count(), 1);
+
+    let mut state = opened(SettingsSection::Providers);
+    typed(&mut state, field::MAX_THREADS, "900");
+    let max = NUMBERS
+        .iter()
+        .find(|number| number.field == field::MAX_THREADS)
+        .unwrap()
+        .max;
+    let sent = commands(act(&mut state, UiAction::CloseSettings));
+    assert!(sent.contains(&ApiCommand::from(SettingsCommand::Patch {
+        patch: json!({ "compute_max_concurrent_tasks": max }),
+    })));
+}
+
+#[test]
+fn a_provider_model_and_effort_are_saved_for_that_agent_only() {
+    let mut state = opened(SettingsSection::Providers);
+    let current = state.provider_model("claude");
+    let other = current
+        .families
+        .iter()
+        .enumerate()
+        .find(|(at, _)| Some(*at) != current.family)
+        .map(|(_, family)| family.key.clone())
+        .unwrap();
+    let command = only(act(
+        &mut state,
+        S::PickModelFamily {
+            agent: "claude".into(),
+            family: other,
+        },
+    ));
+    let ApiCommand::Settings(SettingsCommand::Patch { patch }) = &command else {
+        panic!("{command:?}");
+    };
+    assert_eq!(patch.as_object().unwrap().len(), 1, "{patch}");
+    assert!(patch["claude_model"].is_string(), "{patch}");
+}
+
+#[test]
+fn a_preset_sets_every_tier_and_a_fallback_reset_empties_only_its_profile() {
+    let mut state = setting_up();
+    state.apply_action(UiAction::CloseSetup);
+    state.apply_action(UiAction::OpenSettings(SettingsSection::Providers));
+    state.take_effects();
+    let saved = saved_tier_choices(state.settings.as_ref().unwrap());
+    let preset = state.model_presets(&saved.chat, &saved.modeling_3d)[0].clone();
+    let command = only(act(&mut state, S::ApplyPreset(preset.id)));
+    let ApiCommand::Settings(SettingsCommand::Patch { patch }) = &command else {
+        panic!("{command:?}");
+    };
+    for tier in ["dispatcher", "main", "build", "sub", "chat", "modeling_3d"] {
+        assert!(
+            patch[format!("orchestration_{tier}_model")].is_string(),
+            "{patch}"
+        );
+    }
+
+    let command = only(act(
+        &mut state,
+        S::ResetFallback(FallbackProfile::ClaudeLimit),
+    ));
+    let ApiCommand::Settings(SettingsCommand::Patch { patch }) = &command else {
+        panic!("{command:?}");
+    };
+    let key = fallback_key(FallbackProfile::ClaudeLimit).unwrap();
+    assert_eq!(*patch, json!({ key: {} }));
+    assert!(commands(act(&mut state, S::ResetFallback(FallbackProfile::All))).is_empty());
+}
+
+#[test]
+fn refreshing_says_so_only_when_the_person_asked() {
+    let mut state = opened(SettingsSection::Integrations);
+    let command = ApiCommand::from(SettingsCommand::ExternalStatus {});
+    let reply = || ApiResponse::Settings(SettingsReply::ExternalStatus(Box::default()));
+    state.apply_response(&command, reply());
+    assert_eq!(state.status_toast, None);
+
+    assert_eq!(only(act(&mut state, S::RefreshIntegrations)), command);
+    state.apply_response(&command, reply());
+    assert_eq!(
+        state.status_toast.as_deref(),
+        Some("Integration status refreshed")
+    );
+
+    let effects = act(&mut state, S::RefreshMcp);
+    assert!(keys_of(effects).iter().any(|key| key.contains("mcp")));
+}
+
+#[test]
+fn checking_for_an_update_asks_the_system_and_reports_the_answer() {
+    let mut state = opened(SettingsSection::General);
+    let effects = act(&mut state, S::CheckForUpdate);
+    assert!(effects.contains(&BackendEffect::Native(NativeAction::CheckForUpdate)));
+    state.apply_native_event(NativeEvent::AppUpdate(AppUpdateStatus {
+        enabled: true,
+        state: AppUpdateState::UpToDate,
+        current_version: "1.2.3".into(),
+        ..Default::default()
+    }));
+    assert_eq!(
+        state.status_toast.as_deref(),
+        Some("Roger 1.2.3 is up to date")
+    );
+}
+
+#[test]
+fn setup_moves_between_its_steps_and_hands_over_to_settings() {
+    let mut state = setting_up();
+    act(&mut state, SetupAction::ChooseModels);
+    act(&mut state, SetupAction::ShowEngines);
+    assert_eq!(state.setup_step, SetupStep::Engines);
+    let effects = act(&mut state, SetupAction::ShowFallbackSettings);
+    assert!(!state.setup_open && state.settings_open);
+    assert_eq!(state.settings_section, SettingsSection::Providers);
+    assert!(!effects.is_empty());
 }
