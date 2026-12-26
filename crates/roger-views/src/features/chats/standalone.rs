@@ -375,7 +375,7 @@ fn messages(ctx: &RenderCtx<'_>, chat: &OrchStandaloneChat, target: &StreamTarge
             id: passage_region(&chat.id),
             kind: Kind::Chat,
             entries,
-            live: chats.live_reply(target),
+            live: ctx.state.shown_reply(target),
             error: chats.reply_error(target),
             empty: intro(ctx, chat),
             below: None,
