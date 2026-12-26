@@ -74,6 +74,21 @@ pub(super) fn is_waiting(db: &Database, parent_id: &str) -> Result<bool, String>
         .any(|w| w.released_at.is_none()))
 }
 
+pub fn has_pending_non_results_decision(db: &Database, task_id: &str) -> Result<bool, String> {
+    Ok(store::list_decisions(db, Some(task_id))?
+        .iter()
+        .any(|d| d.status == "pending" && d.kind != "results"))
+}
+
+pub fn has_transitioned_from_results(db: &Database, task_id: &str) -> Result<bool, String> {
+    Ok(store::list_decisions(db, Some(task_id))?
+        .iter()
+        .any(|d| {
+            (d.kind == "results" && d.status != "pending")
+                || (d.kind != "results" && d.status == "resolved")
+        }))
+}
+
 fn publish_task(state: &AppState, task: OrchTask) {
     state
         .orchestrator
@@ -421,8 +436,14 @@ pub async fn rest_parent(
     id: &str,
     error: Option<&str>,
 ) -> Result<Option<OrchTask>, String> {
-    let waiting = is_waiting(&state.db, id)?;
     let mut card = store::pending_results(&state.db, id)?;
+    if has_pending_non_results_decision(&state.db, id)? {
+        if let Some(stale) = card.take() {
+            dismiss(state, &stale).await?;
+        }
+        return Ok(None);
+    }
+    let waiting = is_waiting(&state.db, id)?;
     let subs = open_subthreads(&state.db, id)?;
     if waiting {
         if let Some(stale) = card.take() {
@@ -555,10 +576,9 @@ pub async fn check(state: &AppState, parent_id: &str) -> Result<(), String> {
     {
         return Ok(());
     }
-    let has_question = store::list_decisions(&state.db, Some(parent_id))?
-        .iter()
-        .any(|d| d.status == "pending" && d.kind != "results");
-    if has_question || has_remaining_pending_gates(state, parent_id).await {
+    if has_pending_non_results_decision(&state.db, parent_id)?
+        || has_remaining_pending_gates(state, parent_id).await
+    {
         return Ok(());
     }
     if build_teams::has_writers(&open_subthreads(&state.db, parent_id)?) {
@@ -739,8 +759,10 @@ pub fn context_block(db: &Database, task: &OrchTask) -> Result<Option<String>, S
     }
     let next = if is_waiting(db, &task.id)? {
         "Some are still working. You are resumed when all have finished, so do not wait for them inside your turn and do not call `task_complete`."
+    } else if has_transitioned_from_results(db, &task.id)? {
+        "You can ask sub-threads for changes with `task_send_subthread` (then end your turn), show updated results with `task_request_decision` (`kind: \"results\"`), or move forward directly into a Plan Card (`task_request_decision` with `kind: \"plan\"`), a Decision Card (`kind: \"decision\"`), or finish with `task_complete`."
     } else {
-        "Their results are on one card where the user picks what to continue with. To ask one for changes use `task_send_subthread`, then end your turn. To change what the card says, call `task_request_decision` with `kind: \"results\"` again. Do not call `task_complete` before the user has picked."
+        "Their results are on one card where the user picks what to continue with. To ask one for changes use `task_send_subthread`, then end your turn. To change what the card says, call `task_request_decision` with `kind: \"results\"` again, or transition to `kind: \"plan\"` / `kind: \"decision\"` if the user asked to move into planning or a decision. Do not call `task_complete` before the user has picked."
     };
     Ok(Some(format!(
         "### Your Sub-threads\n{}\n\n{next}",
@@ -764,11 +786,7 @@ pub async fn show_results(state: &AppState, parent_id: &str) -> Result<OrchTask,
     if state.orchestrator.is_task_active(parent_id).await {
         return Err(conflict("The thread is still working. Try again when it stops."));
     }
-    let asks = store::list_decisions(&state.db, Some(parent_id))
-        .map_err(internal)?
-        .iter()
-        .any(|d| d.status == "pending" && d.kind != "results");
-    if asks {
+    if has_pending_non_results_decision(&state.db, parent_id).map_err(internal)? {
         return Err(conflict("Answer this thread's question first"));
     }
     let subs = open_subthreads(&state.db, parent_id).map_err(internal)?;
@@ -789,13 +807,49 @@ pub async fn show_results(state: &AppState, parent_id: &str) -> Result<OrchTask,
         .ok_or_else(|| (StatusCode::NOT_FOUND, "Task not found".to_string()))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ContinueMode {
+    Build,
+    Plan,
+}
+
 pub async fn continue_with(
     state: &AppState,
     decision_id: &str,
     picked_ids: &[String],
     note: &str,
     attachments: Vec<Attachment>,
+    mode: Option<&str>,
 ) -> Result<OrchDecision, ApiError> {
+    Box::pin(continue_with_inner(
+        state,
+        decision_id,
+        picked_ids,
+        note,
+        attachments,
+        mode,
+    ))
+    .await
+}
+
+async fn continue_with_inner(
+    state: &AppState,
+    decision_id: &str,
+    picked_ids: &[String],
+    note: &str,
+    attachments: Vec<Attachment>,
+    mode: Option<&str>,
+) -> Result<OrchDecision, ApiError> {
+    let mode = match mode.map(str::trim) {
+        None | Some("") | Some("build") => ContinueMode::Build,
+        Some("plan") => ContinueMode::Plan,
+        Some(other) => {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                format!("Invalid continue mode '{other}': expected 'build' or 'plan'"),
+            ));
+        }
+    };
     let lock = state.orchestrator.plan_reply_lock_for(decision_id).await;
     let _guard = lock.lock().await;
     let decision = store::get_decision(&state.db, decision_id)
@@ -813,7 +867,7 @@ pub async fn continue_with(
     let parent_id = decision.task_id.as_str();
     refuse_if_blocked(state, parent_id)?;
     let subs = open_subthreads(&state.db, parent_id).map_err(internal)?;
-    if picked_ids.is_empty() {
+    if mode == ContinueMode::Build && picked_ids.is_empty() {
         return Err((StatusCode::BAD_REQUEST, "Pick at least one result".to_string()));
     }
     let mut picked: Vec<OrchTask> = Vec::new();
@@ -846,20 +900,43 @@ pub async fn continue_with(
         .map_err(conflict)?
         .unwrap_or(parent);
 
-    // why: The claim keeps turns and merges out of the parent's worktree meanwhile.
-    if !state.orchestrator.try_claim_active_merge(parent_id).await {
-        return Err(conflict("The thread is merging. Try again when it finishes."));
-    }
-    let merged = bring_in(state, &parent, &picked, false).await;
-    state.orchestrator.release_active_merge(parent_id).await;
+    let merged = if picked.is_empty() {
+        Vec::new()
+    } else {
+        // why: The claim keeps turns and merges out of the parent's worktree meanwhile.
+        if !state.orchestrator.try_claim_active_merge(parent_id).await {
+            return Err(conflict("The thread is merging. Try again when it finishes."));
+        }
+        let merged = bring_in(state, &parent, &picked, false).await;
+        state.orchestrator.release_active_merge(parent_id).await;
+        merged
+    };
 
     let titles: Vec<&str> = picked.iter().map(|t| t.title.as_str()).collect();
     let note = note.trim();
-    let answer = match note {
-        "" => format!("Continue with {}", titles.join(", ")),
-        note => format!("Continue with {}: {note}", titles.join(", ")),
+    let answer = match mode {
+        ContinueMode::Build => match note {
+            "" => format!("Continue with {}", titles.join(", ")),
+            note => format!("Continue with {}: {note}", titles.join(", ")),
+        },
+        ContinueMode::Plan => {
+            let base = if titles.is_empty() {
+                "Plan from results".to_string()
+            } else {
+                format!("Plan with {}", titles.join(", "))
+            };
+            match note {
+                "" => base,
+                note => format!("{base}: {note}"),
+            }
+        }
     };
-    let prompt = continue_prompt(&state.db, &picked, &merged, note).map_err(internal)?;
+    let prompt = match mode {
+        ContinueMode::Build => continue_prompt(&state.db, &picked, &merged, note).map_err(internal)?,
+        ContinueMode::Plan => {
+            continue_plan_prompt(&state.db, &subs, &picked, &merged, note).map_err(internal)?
+        }
+    };
     let resolved = store::resolve_decision(&state.db, decision_id, "resolved", Some(&answer))
         .map_err(internal)?
         .ok_or_else(|| (StatusCode::NOT_FOUND, "Decision not found".to_string()))?;
@@ -967,13 +1044,41 @@ fn continue_prompt(
     Ok(lines.join("\n"))
 }
 
-/// why: Feedback on a results card supersedes that round's card so the parent returns to
-/// Working (and later waits on sub-threads as Working) until fresh results are presented.
-pub(super) async fn resolve_pending_results_for_change_request(
+fn continue_plan_prompt(
+    db: &Database,
+    subs: &[OrchTask],
+    picked: &[OrchTask],
+    notes: &[String],
+    user_note: &str,
+) -> Result<String, String> {
+    let mut lines = if picked.is_empty() {
+        vec![
+            "The user looked at the sub-thread results and wants to move into planning based on them:"
+                .to_string(),
+            describe_all(db, subs)?,
+        ]
+    } else {
+        let mut l = vec!["The user looked at the results and wants to plan starting from:".to_string()];
+        for (sub, note) in picked.iter().zip(notes) {
+            l.push(format!("- **{}** (task_id: `{}`): {note}", sub.title, sub.id));
+            for artifact in store::list_artifacts(db, Some(&sub.id))? {
+                l.push(format!("  Artifact: {} “{}”", artifact.kind, artifact.title));
+            }
+        }
+        l
+    };
+    if !user_note.is_empty() {
+        lines.push(format!("\nThe user's note:\n{user_note}"));
+    }
+    lines.push("\nAll sub-threads are closed now. Stay read-only (do NOT edit repository files yet). Use `task_get_subthread` to read any artifacts from the closed sub-threads. Draft a concise Plan (`spec` artifact) and call `task_request_decision` with `kind: \"plan\"` (put any open questions in `questions[]`).".to_string());
+    Ok(lines.join("\n"))
+}
+
+async fn resolve_pending_results_card(
     state: &AppState,
     task_id: &str,
     task_title: &str,
-    feedback: &str,
+    answer: &str,
 ) -> Result<Option<OrchDecision>, String> {
     let Some(card) = store::pending_results(&state.db, task_id)? else {
         return Ok(None);
@@ -987,7 +1092,7 @@ pub(super) async fn resolve_pending_results_for_change_request(
         return Ok(None);
     }
     store::set_decision_outcome(&state.db, &card.id, "revise")?;
-    let answer = feedback.trim();
+    let answer = answer.trim();
     let Some(resolved) = store::resolve_decision(
         &state.db,
         &card.id,
@@ -1007,6 +1112,54 @@ pub(super) async fn resolve_pending_results_for_change_request(
         },
     );
     Ok(Some(resolved))
+}
+
+/// why: Feedback on a results card supersedes that round's card so the parent returns to
+/// Working (and later waits on sub-threads as Working) until fresh results are presented.
+pub(super) async fn resolve_pending_results_for_change_request(
+    state: &AppState,
+    task_id: &str,
+    task_title: &str,
+    feedback: &str,
+) -> Result<Option<OrchDecision>, String> {
+    resolve_pending_results_card(state, task_id, task_title, feedback).await
+}
+
+pub async fn resolve_pending_results_for_transition(
+    state: &AppState,
+    task_id: &str,
+    task_title: &str,
+    next_kind: &str,
+) -> Result<Option<OrchDecision>, String> {
+    let answer = format!("Superseded by {next_kind} card");
+    Box::pin(resolve_pending_results_card(
+        state,
+        task_id,
+        task_title,
+        &answer,
+    ))
+    .await
+}
+
+pub async fn close_open_subthreads_for_transition(
+    state: &AppState,
+    parent_id: &str,
+) -> Result<(), String> {
+    Box::pin(async move {
+        let Some(parent) = store::get_task(&state.db, parent_id)? else {
+            return Ok(());
+        };
+        let subs = open_subthreads(&state.db, parent_id)?;
+        if subs.is_empty() || build_teams::has_writers(&subs) {
+            return Ok(());
+        }
+        resolve_pending_results_for_transition(state, parent_id, &parent.title, "transition")
+            .await?;
+        waits::remove_waits(&state.db, parent_id, None, Finished)?;
+        mark_closed(&state.db, &subs, true)?;
+        close_subthreads(state, &parent, subs).await
+    })
+    .await
 }
 
 async fn dismiss(state: &AppState, decision: &OrchDecision) -> Result<(), String> {

@@ -880,7 +880,8 @@ pub async fn handle_orchestrator_mcp(
     handle_mcp_http(server_name, &tools, body, move |name, args| {
         let state = state.clone();
         let auth = auth.clone();
-        async move { execute_tool(&state, &auth, role, &name, args).await }
+        // why: Boxing prevents handle_mcp_http/handle_single_message from stacking copies of execute_tool's large debug future.
+        Box::pin(async move { execute_tool(&state, &auth, role, &name, args).await })
     })
     .await
 }
@@ -2006,6 +2007,10 @@ fn published_artifact_output(state: &AppState, artifact: &OrchArtifact, args: &V
 }
 
 async fn execute_decision_request(state: &AppState, task_id: &str, args: &Value) -> ToolOutput {
+    Box::pin(execute_decision_request_inner(state, task_id, args)).await
+}
+
+async fn execute_decision_request_inner(state: &AppState, task_id: &str, args: &Value) -> ToolOutput {
     let task = match store::get_task(&state.db, task_id) {
         Ok(Some(t)) => t,
         Ok(None) => return ToolOutput::err(format!("Task '{task_id}' not found")),
@@ -2093,6 +2098,20 @@ async fn execute_decision_request(state: &AppState, task_id: &str, args: &Value)
         Err(e) => return ToolOutput::err(e),
     };
 
+    if let Err(e) = subthreads::resolve_pending_results_for_transition(
+        state,
+        &task.id,
+        &task.title,
+        &decision.kind,
+    )
+    .await
+    {
+        eprintln!(
+            "[orchestrator] failed to resolve pending results card for {}: {e}",
+            task.id
+        );
+    }
+
     let fresh_task = store::get_task(&state.db, &task.id)
         .ok()
         .flatten()
@@ -2121,6 +2140,13 @@ async fn execute_decision_request(state: &AppState, task_id: &str, args: &Value)
                 Ok(None) => return ToolOutput::err(format!("Decision '{}' not found", decision.id)),
                 Err(e) => return ToolOutput::err(e),
             };
+        if action == Some("approve") {
+            if let Err(e) =
+                subthreads::close_open_subthreads_for_transition(state, &fresh_task.id).await
+            {
+                return ToolOutput::err(e);
+            }
+        }
         state.orchestrator.publish_event(
             state,
             OrchEvent::DecisionResolved {
@@ -2907,8 +2933,21 @@ async fn execute_tool(
             }
             match subthreads::open_subthreads(&state.db, &task.id) {
                 Ok(open) if open.is_empty() => {}
-                Ok(_) => {
-                    return ToolOutput::err("The user has not picked from your sub-threads' results yet. Show them with `task_request_decision` (`kind: \"results\"`), then end your turn.");
+                Ok(open) => {
+                    let can_transition = !build_teams::has_writers(&open)
+                        && matches!(
+                            subthreads::has_transitioned_from_results(&state.db, &task.id),
+                            Ok(true)
+                        );
+                    if can_transition {
+                        if let Err(e) =
+                            subthreads::close_open_subthreads_for_transition(state, &task.id).await
+                        {
+                            return ToolOutput::err(e);
+                        }
+                    } else {
+                        return ToolOutput::err("The user has not picked from your sub-threads' results yet. Show them with `task_request_decision` (`kind: \"results\"`), then end your turn.");
+                    }
                 }
                 Err(e) => return ToolOutput::err(e),
             }

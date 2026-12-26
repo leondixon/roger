@@ -841,3 +841,451 @@ async fn feedback_on_a_results_card_clears_it_and_moves_the_parent_back_to_worki
     })
     .await;
 }
+
+#[tokio::test]
+async fn requesting_plan_or_decision_supersedes_pending_results_card_and_rest_parent_keeps_it() {
+    within_deadline(async {
+        let f = fixture().await;
+        let (parent, _subs) = f.round(&["A", "B"]).await;
+        f.release("A");
+        f.release("B");
+        let results_card = f.card_shown(&parent.id).await;
+
+        let mut events = f.state.orchestrator.subscribe();
+        let out = f
+            .tool(
+                "task-worker",
+                "task_request_decision",
+                json!({
+                    "task_id": parent.id,
+                    "kind": "plan",
+                    "title": "Build Plan",
+                    "summary": "Implement based on B",
+                    "artifacts": [{ "kind": "spec", "title": "Plan", "content": "# Plan\nShip B." }],
+                }),
+            )
+            .await
+            .unwrap();
+        let plan_id = out["decision"]["id"].as_str().unwrap().to_string();
+
+        let old_results = store::get_decision(&f.state.db, &results_card.id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(old_results.status, "resolved");
+        assert_eq!(old_results.outcome.as_deref(), Some("revise"));
+        assert_eq!(old_results.answer.as_deref(), Some("Superseded by plan card"));
+
+        let mut order: Vec<&str> = Vec::new();
+        while let Ok(event) = events.try_recv() {
+            match event {
+                OrchEvent::DecisionResolved { decision, .. } if decision.id == results_card.id => {
+                    order.push("resolved_results");
+                }
+                OrchEvent::DecisionRequested { decision, .. } if decision.id == plan_id => {
+                    order.push("requested_plan");
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(order, vec!["resolved_results", "requested_plan"]);
+
+        let pending: Vec<_> = store::list_decisions(&f.state.db, Some(&parent.id))
+            .unwrap()
+            .into_iter()
+            .filter(|d| d.status == "pending")
+            .collect();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].id, plan_id);
+        assert_eq!(pending[0].kind, "plan");
+        assert!(f.card(&parent.id).is_none());
+
+        let rested = super::subthreads::rest_parent(&f.state, &parent.id, None)
+            .await
+            .unwrap();
+        assert!(rested.is_none());
+        assert!(f.card(&parent.id).is_none());
+        assert_eq!(
+            store::get_decision(&f.state.db, &plan_id).unwrap().unwrap().status,
+            "pending"
+        );
+
+        let (parent2, _subs2) = f.round(&["X", "Y"]).await;
+        f.release("X");
+        f.release("Y");
+        let results2 = f.card_shown(&parent2.id).await;
+
+        let mut events2 = f.state.orchestrator.subscribe();
+        let out2 = f
+            .tool(
+                "task-worker",
+                "task_request_decision",
+                json!({
+                    "task_id": parent2.id,
+                    "kind": "decision",
+                    "question": "Which API style?",
+                    "options": [{ "id": "rest", "label": "REST" }],
+                }),
+            )
+            .await
+            .unwrap();
+        let dec_id = out2["decision"]["id"].as_str().unwrap().to_string();
+
+        let old_results2 = store::get_decision(&f.state.db, &results2.id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(old_results2.status, "resolved");
+        assert_eq!(old_results2.outcome.as_deref(), Some("revise"));
+        assert_eq!(
+            old_results2.answer.as_deref(),
+            Some("Superseded by decision card")
+        );
+
+        let mut order2: Vec<&str> = Vec::new();
+        while let Ok(event) = events2.try_recv() {
+            match event {
+                OrchEvent::DecisionResolved { decision, .. } if decision.id == results2.id => {
+                    order2.push("resolved_results");
+                }
+                OrchEvent::DecisionRequested { decision, .. } if decision.id == dec_id => {
+                    order2.push("requested_decision");
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(order2, vec!["resolved_results", "requested_decision"]);
+
+        let rested2 = super::subthreads::rest_parent(&f.state, &parent2.id, None)
+            .await
+            .unwrap();
+        assert!(rested2.is_none());
+        assert!(f.card(&parent2.id).is_none());
+        assert_eq!(
+            store::get_decision(&f.state.db, &dec_id).unwrap().unwrap().status,
+            "pending"
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn approving_plan_after_results_closes_subthreads_and_settles_on_task_complete() {
+    within_deadline(async {
+        let f = fixture().await;
+        let (parent, subs) = f.round(&["A", "B"]).await;
+        f.release("A");
+        f.release("B");
+        f.card_shown(&parent.id).await;
+
+        let out = f
+            .tool(
+                "task-worker",
+                "task_request_decision",
+                json!({
+                    "task_id": parent.id,
+                    "kind": "plan",
+                    "title": "Build Plan",
+                    "summary": "Implement the chosen direction",
+                    "artifacts": [{ "kind": "spec", "title": "Plan", "content": "# Plan\nImplement." }],
+                }),
+            )
+            .await
+            .unwrap();
+        let plan_id = out["decision"]["id"].as_str().unwrap().to_string();
+
+        let (status, body) = f
+            .post(
+                &format!("/api/orchestrator/decisions/{plan_id}/resolve"),
+                Some(json!({
+                    "action": "approve",
+                    "answer": format!("holdturn={}\nApproved", f.release_path("plan-build").display()),
+                })),
+            )
+            .await;
+        assert_eq!(status, 200, "{body}");
+
+        assert!(super::subthreads::open_subthreads(&f.state.db, &parent.id)
+            .unwrap()
+            .is_empty());
+        for sub in &subs {
+            let closed = f.get(&sub.id);
+            assert_eq!(closed.status, OrchTaskStatus::Completed);
+            assert!(closed.acknowledged_at.is_some());
+        }
+
+        commit_file(&f.worktree(&parent.id), "impl.txt", "done\n");
+        let done = f
+            .tool(
+                "task-worker",
+                "task_complete",
+                json!({ "task_id": parent.id, "summary": "Built from approved plan" }),
+            )
+            .await;
+        assert!(done.is_ok(), "{done:?}");
+        f.release("plan-build");
+
+        let settled = f
+            .wait_for(&parent.id, "parent to reach ReadyToShip", |t| {
+                t.status == OrchTaskStatus::ReadyToShip
+            })
+            .await;
+        assert_eq!(settled.unfinished_subthreads, 0);
+        assert!(f.card(&parent.id).is_none());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn task_complete_is_allowed_after_results_feedback_but_refused_before_any_transition() {
+    within_deadline(async {
+        let f = fixture().await;
+        let (parent, subs) = f.round(&["A"]).await;
+        f.release("A");
+        f.card_shown(&parent.id).await;
+
+        let premature = f
+            .tool(
+                "task-worker",
+                "task_complete",
+                json!({ "task_id": parent.id, "summary": "Early finish" }),
+            )
+            .await
+            .unwrap_err();
+        assert!(premature.contains("has not picked"), "{premature}");
+
+        let (status, body) = f
+            .post(
+                &format!("/api/orchestrator/tasks/{}/send", parent.id),
+                Some(json!({
+                    "content": format!(
+                        "holdturn={}\nJust wrap up with a summary",
+                        f.release_path("feedback-complete").display()
+                    )
+                })),
+            )
+            .await;
+        assert_eq!(status, 200, "{body}");
+
+        let ctx = super::subthreads::context_block(&f.state.db, &f.get(&parent.id))
+            .unwrap()
+            .unwrap();
+        assert!(ctx.contains("task_complete"), "{ctx}");
+        assert!(ctx.contains("kind: \"plan\""), "{ctx}");
+
+        let completed = f
+            .tool(
+                "task-worker",
+                "task_complete",
+                json!({ "task_id": parent.id, "summary": "Wrapped up after results feedback" }),
+            )
+            .await;
+        assert!(completed.is_ok(), "{completed:?}");
+        assert!(super::subthreads::open_subthreads(&f.state.db, &parent.id)
+            .unwrap()
+            .is_empty());
+        assert!(f.get(&subs[0].id).acknowledged_at.is_some());
+
+        f.release("feedback-complete");
+        let settled = f
+            .wait_for(&parent.id, "parent to complete", |t| {
+                t.status == OrchTaskStatus::Completed
+            })
+            .await;
+        assert_eq!(settled.unfinished_subthreads, 0);
+        assert!(f.card(&parent.id).is_none());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn continue_results_with_plan_mode_supports_picked_and_empty_picks_and_rejects_invalid_mode() {
+    within_deadline(async {
+        let f = fixture().await;
+        let (parent, subs) = f.round(&["A", "B"]).await;
+        commit_file(&f.worktree(&subs[1].id), "b.txt", "from B\n");
+        f.release("A");
+        f.release("B");
+        let card = f.card_shown(&parent.id).await;
+
+        let continue_url = format!("/api/orchestrator/decisions/{}/continue", card.id);
+        let (bad_status, bad_body) = f
+            .post(
+                &continue_url,
+                Some(json!({ "picked_ids": [subs[1].id], "mode": "bogus" })),
+            )
+            .await;
+        assert_eq!(bad_status, 400, "{bad_body}");
+        assert!(
+            bad_body["error"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("Invalid continue mode"),
+            "{bad_body}"
+        );
+
+        let (status, body) = f
+            .post(
+                &continue_url,
+                Some(json!({
+                    "picked_ids": [subs[1].id],
+                    "mode": "plan",
+                    "note": format!(
+                        "holdturn={}\nPlan the rollout",
+                        f.release_path("plan-with-pick").display()
+                    ),
+                })),
+            )
+            .await;
+        assert_eq!(status, 200, "{body}");
+        assert!(
+            body["answer"]
+                .as_str()
+                .unwrap_or_default()
+                .starts_with("Plan with B:"),
+            "{body}"
+        );
+        assert!(f.worktree(&parent.id).join("b.txt").exists());
+        assert!(super::subthreads::open_subthreads(&f.state.db, &parent.id)
+            .unwrap()
+            .is_empty());
+
+        let plan_prompt = store::list_task_messages(&f.state.db, &parent.id)
+            .unwrap()
+            .into_iter()
+            .rev()
+            .find(|m| m.role == "user")
+            .unwrap()
+            .content;
+        assert!(plan_prompt.contains("Stay read-only"), "{plan_prompt}");
+        assert!(plan_prompt.contains("task_get_subthread"), "{plan_prompt}");
+        assert!(plan_prompt.contains("kind: \"plan\""), "{plan_prompt}");
+
+        let plan_out = f
+            .tool(
+                "task-worker",
+                "task_request_decision",
+                json!({
+                    "task_id": parent.id,
+                    "kind": "plan",
+                    "title": "Rollout Plan",
+                    "summary": "Roll out B",
+                    "artifacts": [{ "kind": "spec", "title": "Rollout", "content": "# Plan\nShip B." }],
+                }),
+            )
+            .await
+            .unwrap();
+        let plan_id = plan_out["decision"]["id"].as_str().unwrap().to_string();
+        f.release("plan-with-pick");
+        f.wait_for(&parent.id, "parent waiting on plan card", |t| {
+            t.status == OrchTaskStatus::NeedsDecision
+        })
+        .await;
+
+        let (approve_status, approve_body) = f
+            .post(
+                &format!("/api/orchestrator/decisions/{plan_id}/resolve"),
+                Some(json!({
+                    "action": "approve",
+                    "answer": format!("holdturn={}\nGo", f.release_path("build-after-plan").display()),
+                })),
+            )
+            .await;
+        assert_eq!(approve_status, 200, "{approve_body}");
+        f.tool(
+            "task-worker",
+            "task_complete",
+            json!({ "task_id": parent.id, "summary": "Completed from plan" }),
+        )
+        .await
+        .unwrap();
+        f.release("build-after-plan");
+        f.wait_for(&parent.id, "parent to reach ReadyToShip", |t| {
+            t.status == OrchTaskStatus::ReadyToShip
+        })
+        .await;
+
+        let (parent2, _subs2) = f.round(&["P", "Q"]).await;
+        f.release("P");
+        f.release("Q");
+        let card2 = f.card_shown(&parent2.id).await;
+
+        let (status2, body2) = f
+            .post(
+                &format!("/api/orchestrator/decisions/{}/continue", card2.id),
+                Some(json!({
+                    "picked_ids": [],
+                    "mode": "plan",
+                    "note": format!(
+                        "holdturn={}\nSynthesize both",
+                        f.release_path("plan-empty-picks").display()
+                    ),
+                })),
+            )
+            .await;
+        assert_eq!(status2, 200, "{body2}");
+        assert!(
+            body2["answer"]
+                .as_str()
+                .unwrap_or_default()
+                .starts_with("Plan from results:"),
+            "{body2}"
+        );
+        assert!(super::subthreads::open_subthreads(&f.state.db, &parent2.id)
+            .unwrap()
+            .is_empty());
+
+        let plan_prompt2 = store::list_task_messages(&f.state.db, &parent2.id)
+            .unwrap()
+            .into_iter()
+            .rev()
+            .find(|m| m.role == "user")
+            .unwrap()
+            .content;
+        assert!(plan_prompt2.contains("Stay read-only"), "{plan_prompt2}");
+        assert!(plan_prompt2.contains("kind: \"plan\""), "{plan_prompt2}");
+
+        let plan_out2 = f
+            .tool(
+                "task-worker",
+                "task_request_decision",
+                json!({
+                    "task_id": parent2.id,
+                    "kind": "plan",
+                    "title": "Synthesized Plan",
+                    "summary": "Combine P and Q",
+                    "artifacts": [{ "kind": "spec", "title": "Spec", "content": "# Plan\nCombine." }],
+                }),
+            )
+            .await
+            .unwrap();
+        let plan_id2 = plan_out2["decision"]["id"].as_str().unwrap().to_string();
+        f.release("plan-empty-picks");
+        f.wait_for(&parent2.id, "parent2 waiting on plan card", |t| {
+            t.status == OrchTaskStatus::NeedsDecision
+        })
+        .await;
+
+        let (approve_status2, approve_body2) = f
+            .post(
+                &format!("/api/orchestrator/decisions/{plan_id2}/resolve"),
+                Some(json!({
+                    "action": "approve",
+                    "answer": format!("holdturn={}\nGo", f.release_path("build-after-plan2").display()),
+                })),
+            )
+            .await;
+        assert_eq!(approve_status2, 200, "{approve_body2}");
+        f.tool(
+            "task-worker",
+            "task_complete",
+            json!({ "task_id": parent2.id, "summary": "Completed synthesized plan" }),
+        )
+        .await
+        .unwrap();
+        f.release("build-after-plan2");
+        f.wait_for(&parent2.id, "parent2 to complete", |t| {
+            t.status == OrchTaskStatus::Completed
+        })
+        .await;
+    })
+    .await;
+}

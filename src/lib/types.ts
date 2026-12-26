@@ -283,6 +283,8 @@ export interface OrchDecisionQuestion {
 
 export type OrchDecisionKind = 'decision' | 'plan' | 'results';
 
+export type OrchResultsContinueMode = 'build' | 'plan';
+
 export type OrchDecisionAction = 'approve' | 'revise';
 
 export type OrchDecisionStatus = 'pending' | 'resolved' | 'dismissed';

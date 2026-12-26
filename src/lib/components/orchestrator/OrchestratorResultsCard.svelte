@@ -4,7 +4,7 @@
 
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
-  import { ArrowLeft, Columns2, Maximize2 } from 'lucide-svelte';
+  import { ArrowLeft, Columns2, FileText, Maximize2 } from 'lucide-svelte';
   import { api } from '../../api';
   import { formatCompactTaskModelLabel } from '../../models';
   import { listThreadFiles } from '../../orchestratorArtifacts';
@@ -16,6 +16,7 @@
     isPicture,
     openSubthreads,
     pickResultArtifact,
+    planLabel,
     shortSubthreadNames,
     subthreadState,
     summaryLine
@@ -53,7 +54,7 @@
     onCompareWideChange
   }: Props = $props();
 
-  type Action = 'continue' | 'note' | 'close' | 'delete';
+  type Action = 'continue' | 'plan' | 'note' | 'close' | 'delete';
 
   // why: The deck moves on to another card as soon as this one is settled, taking the props with it.
   const decisionId = untrack(() => decision.id);
@@ -147,6 +148,29 @@
       store.showToast(`${label.replace('Continue', 'Continuing')}. All results are in History.`, {
         variant: 'success'
       });
+    });
+  }
+
+  async function planWith(chosen: OrchTask[]) {
+    if (locked || subs.length === 0) return;
+    const payload = inputRef?.getPayload();
+    if (payload?.uploading) return;
+    const label = planLabel(chosen.map((s) => names[s.id]));
+    await run('plan', 'Failed to start planning', async () => {
+      await orchestratorStore.continueWithResults(
+        decisionId,
+        chosen.map((s) => s.id),
+        payload?.text ?? note.trim(),
+        payload?.attachments ?? [],
+        'plan'
+      );
+      drafts.delete(decisionId);
+      inputRef?.clearExtras();
+      const toast =
+        chosen.length > 0
+          ? `${label.replace('Plan', 'Planning')}. All results are in History.`
+          : 'Drafting a plan from these results. All results are in History.';
+      store.showToast(toast, { variant: 'success' });
     });
   }
 
@@ -428,7 +452,7 @@
       draftKey={`results:${decision.id}`}
       bind:value={note}
       ariaLabel={`Note on ${decision.title || task.title}`}
-      placeholder="Add a note, ask for a change, or ask for more versions"
+      placeholder="Add a note, ask for a plan or change, or ask for more versions"
       sendLabel="Send note"
       disabled={locked}
       busy={busyAction === 'note'}
@@ -481,6 +505,16 @@
               : 'Tick two to compare'}
           </Button>
         {/if}
+        <Button
+          size="sm"
+          loading={busyAction === 'plan'}
+          disabled={locked || subs.length === 0}
+          title="Draft a Plan Card from the selected results before building"
+          onclick={() => void planWith(picked)}
+        >
+          <FileText size={12} aria-hidden="true" />
+          {pair ? 'Plan with both' : planLabel(picked.map((s) => names[s.id]))}
+        </Button>
         <Button
           size="sm"
           variant="primary"

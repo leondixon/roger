@@ -79,6 +79,7 @@ import type {
   OrchPlanReply,
   OrchPlanSideChat,
   OrchPlanSideChatEdit,
+  OrchResultsContinueMode,
   OrchRoutingFeedback,
   OrchSideChatQuote,
   OrchTask,
@@ -410,6 +411,7 @@ class OrchestratorStore {
   dispatchSeq = $state(0);
 
   private replyCardsChatId: string | null = null;
+  private recentlySupersededResultsCard: { taskId: string; at: number } | null = null;
   /** Events seen per setup, so a slower request never overwrites newer state. */
   private mcpSetupEvents = new Map<string, number>();
   /** The launcher turn that opened a setup card: its reply must not take the card's place. */
@@ -576,11 +578,15 @@ class OrchestratorStore {
     for (const setup of this.mcpSetups) {
       cards.push({ key: `mcp_setup:${setup.id}`, kind: 'mcp_setup', task: null, setup });
     }
+    const tasksWithActiveNonResultsDecision = new Set(
+      this.pendingDecisions.filter((d) => d.kind !== 'results').map((d) => d.task_id)
+    );
     for (const decision of this.pendingDecisions) {
       if (isThreadBlocked(this.taskById[decision.task_id])) continue;
       const key = decisionCardKey(decision.id);
       const task = this.taskById[decision.task_id] ?? null;
       if (decision.kind === 'results') {
+        if (tasksWithActiveNonResultsDecision.has(decision.task_id)) continue;
         if (task) cards.push({ key, kind: 'results', task, decision });
       } else {
         pushAsk({ key, kind: 'decision', task, decision });
@@ -975,6 +981,7 @@ class OrchestratorStore {
       this.planSectionJump = null;
       this.selectedTaskId = null;
       this.activeCardKey = null;
+      this.recentlySupersededResultsCard = null;
       this.blockedCardTaskId = null;
       this.modalTarget = null;
       this.diffFilter = null;
@@ -1495,14 +1502,24 @@ class OrchestratorStore {
     id: string,
     pickedIds: string[],
     note: string,
-    attachments: Attachment[]
+    attachments: Attachment[] = [],
+    mode: OrchResultsContinueMode = 'build'
   ): Promise<OrchDecision> {
     const updated = await api.continueWithResults(id, {
       picked_ids: pickedIds,
       note,
-      attachments
+      attachments,
+      ...(mode !== 'build' ? { mode } : {})
     });
     this.decisions = upsertById(this.decisions, updated);
+    const task = this.taskById[updated.task_id];
+    if (task?.status === 'needs_decision') {
+      this.tasks = upsertById(this.tasks, {
+        ...task,
+        status: 'running',
+        current_activity: 'Starting…'
+      });
+    }
     return updated;
   }
 
@@ -1586,6 +1603,25 @@ class OrchestratorStore {
       this.blockedCardTaskId = null;
     }
     return updated;
+  }
+
+  private wasViewingResultsForTask(taskId: string): boolean {
+    if (
+      this.activeCardKey !== null &&
+      this.decisions.some(
+        (d) =>
+          d.task_id === taskId &&
+          d.kind === 'results' &&
+          decisionCardKey(d.id) === this.activeCardKey
+      )
+    ) {
+      return true;
+    }
+    return (
+      this.recentlySupersededResultsCard !== null &&
+      this.recentlySupersededResultsCard.taskId === taskId &&
+      Date.now() - this.recentlySupersededResultsCard.at < 5_000
+    );
   }
 
   private resolvePendingResultsForTask(taskId: string, answer: string | null) {
@@ -2861,6 +2897,15 @@ class OrchestratorStore {
         break;
       }
       case 'task_updated': {
+        const transitioningToReview =
+          (ev.task.status === 'completed' || ev.task.status === 'ready_to_ship') &&
+          !ev.task.acknowledged_at;
+        const switchToReview = transitioningToReview
+          ? this.wasViewingResultsForTask(ev.task.id)
+          : false;
+        if (transitioningToReview) {
+          this.resolvePendingResultsForTask(ev.task.id, null);
+        }
         this.tasks = upsertById(this.tasks, ev.task);
         if (isTaskClosedOrMerging(ev.task)) {
           this.acknowledgeTask(ev.task.id);
@@ -2882,6 +2927,10 @@ class OrchestratorStore {
         ) {
           const { [ev.task.id]: _done, ...rest } = this.liveActivity;
           this.liveActivity = rest;
+        }
+        if (switchToReview) {
+          this.activeCardKey = `review:${ev.task.id}`;
+          this.recentlySupersededResultsCard = null;
         }
         break;
       }
@@ -2946,6 +2995,8 @@ class OrchestratorStore {
         break;
       }
       case 'task_completed': {
+        const switchToReview = this.wasViewingResultsForTask(ev.task_id);
+        this.resolvePendingResultsForTask(ev.task_id, null);
         for (const art of ev.artifacts ?? []) {
           this.artifacts = upsertById(this.artifacts, art);
         }
@@ -2963,6 +3014,10 @@ class OrchestratorStore {
         }
         const { [ev.task_id]: _done, ...rest } = this.liveActivity;
         this.liveActivity = rest;
+        if (switchToReview) {
+          this.activeCardKey = `review:${ev.task_id}`;
+          this.recentlySupersededResultsCard = null;
+        }
         if (
           this.modalTarget?.kind === 'activity' &&
           this.modalTarget.taskId === ev.task_id
@@ -3017,6 +3072,13 @@ class OrchestratorStore {
         break;
       }
       case 'decision_requested': {
+        const isNonResults = ev.decision.kind !== 'results';
+        const switchToNewCard = isNonResults
+          ? this.wasViewingResultsForTask(ev.decision.task_id)
+          : false;
+        if (isNonResults) {
+          this.resolvePendingResultsForTask(ev.decision.task_id, null);
+        }
         this.decisions = upsertById(this.decisions, ev.decision, true);
         this.carryPlanDraft(ev.decision);
         const linked = ev.artifacts ?? [];
@@ -3037,6 +3099,10 @@ class OrchestratorStore {
             current_activity: null
           });
         }
+        if (switchToNewCard) {
+          this.activeCardKey = decisionCardKey(ev.decision.id);
+          this.recentlySupersededResultsCard = null;
+        }
         break;
       }
       case 'decision_updated': {
@@ -3044,6 +3110,16 @@ class OrchestratorStore {
         break;
       }
       case 'decision_resolved': {
+        if (
+          ev.decision.kind === 'results' &&
+          ev.decision.status === 'resolved' &&
+          this.activeCardKey === decisionCardKey(ev.decision.id)
+        ) {
+          this.recentlySupersededResultsCard = {
+            taskId: ev.decision.task_id,
+            at: Date.now()
+          };
+        }
         this.decisions = upsertById(this.decisions, ev.decision);
         this.stopPlanSideChatsForDecision(ev.decision.id);
         const currentExplainer = this.explainerStatusByDecision[ev.decision.id];
