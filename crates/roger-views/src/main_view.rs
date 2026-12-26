@@ -1002,7 +1002,12 @@ fn build_card_deck_stage(ctx: &RenderCtx<'_>) -> Element {
     let deck_shell = Element::column(Role::Region)
         .with_style(deck_shell_style)
         .child(build_deck_nav(ctx, &cards, active_idx))
-        .child(build_deck_card(ctx, active_card, active_idx, cards.len()))
+        .child({
+            let mut card = build_deck_card(ctx, active_card, active_idx, cards.len());
+            let thread = active_card.map_or("", |card| card.task_id.as_str());
+            crate::features::status_chips::chip_references(ctx, thread, &mut card, false);
+            card
+        })
         .children(crate::features::shell::deck_toasts(ctx));
 
     Element::column(Role::Region)

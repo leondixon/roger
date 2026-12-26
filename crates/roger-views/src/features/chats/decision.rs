@@ -214,7 +214,7 @@ fn context(ctx: &RenderCtx<'_>, pane: &Pane<'_>) -> Element {
     } else {
         "Show options"
     };
-    let prompt = strip_status_refs(pane.scope.prompt);
+    let prompt = pane.scope.prompt;
     let chevron = if expanded {
         IconKind::ChevronDown
     } else {
@@ -239,7 +239,7 @@ fn context(ctx: &RenderCtx<'_>, pane: &Pane<'_>) -> Element {
             Element::row(Role::Region)
                 .with_style(LayoutStyle::row().grow(1.0).min_w(0.0))
                 .child(text_line(
-                    prompt.into_owned(),
+                    prompt.to_string(),
                     tokens.size_sm,
                     tokens.text_primary,
                 )),
@@ -286,7 +286,7 @@ fn options(ctx: &RenderCtx<'_>, pane: &Pane<'_>) -> Element {
         line
     };
     let listed = pane.scope.options.iter().enumerate().map(|(index, option)| {
-        let text = strip_status_refs(&option.label).into_owned();
+        let text = option.label.clone();
         line(index + 1, text, option.recommended, &option.id)
     });
     let other = pane.scope.allow_custom.then(|| {
@@ -452,7 +452,7 @@ fn proposal(
         .child(head);
     if !summary.is_empty() {
         card = card.child(wrapped(
-            strip_status_refs(summary).into_owned(),
+            summary.to_string(),
             tokens.size_sm,
             tokens.text_primary,
         ));
