@@ -15,9 +15,9 @@ use roger_protocol::{
     ArtifactCommand, OrchDecision, OrchTask,
 };
 use crate::features::cards::{
-    build_approval_card, build_card_strip, build_permission_card, build_reply_card,
-    build_results_card, build_review_card, card_names, note_dock, plan_reply_pane,
-    plan_reply_strip, unmerged_bar, CardNames,
+    build_approval_card, build_card_strip, build_decision_artifact_stage, build_permission_card,
+    build_plan_artifact_stage, build_reply_card, build_results_card, build_review_card,
+    card_names, note_dock, plan_reply_pane, plan_reply_strip, unmerged_bar, CardNames,
 };
 use roger_state::logic::threads::assignments::{assigned_issue_key, thread_ticket_id};
 use roger_state::logic::plan::plan_card::{plan_questions, PLAN_OTHER_OPTION_ID};
@@ -1728,11 +1728,15 @@ fn build_plan_card(
         base = pane;
     }
 
+    let artifacts = decision.and_then(|decision| {
+        build_plan_artifact_stage(ctx, decision, &card.task_id, plan_step == 0)
+    });
     let base = base
         .child(divider(tokens))
         .child(stepper)
         .child(divider(tokens))
         .child(body)
+        .children(artifacts)
         .child(divider(tokens))
         .child(note_dock)
         .child(divider(tokens));
@@ -2651,6 +2655,7 @@ fn build_decision_card(
     base.child(build_card_head(ctx, card, active_idx, total))
         .child(divider(tokens))
         .child(top_body)
+        .children(decision.and_then(|decision| build_decision_artifact_stage(ctx, decision)))
         .child(radio_list)
         .child(dec_note_dock)
         .child(divider(tokens))
