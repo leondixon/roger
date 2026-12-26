@@ -432,6 +432,25 @@ fn closing_without_merging_asks_first() {
 }
 
 #[test]
+fn a_deleted_thread_is_named_by_its_title_though_it_is_gone() {
+    let mut state = showing(task(), changes());
+    apply(&mut state, ReviewAction::AskClose("t1".into()).into());
+    let effects = apply(&mut state, ReviewAction::Delete("t1".into()).into());
+    let BackendEffect::Api(command) = &effects[0] else {
+        panic!("deleting sends a command");
+    };
+    let reply = command.decode(json!({ "id": "t1", "ok": true })).unwrap();
+    state.apply_orch_event(
+        serde_json::from_value(json!({ "kind": "task_deleted", "task_id": "t1" })).unwrap(),
+    );
+    state.apply_response(command, reply);
+    assert_eq!(
+        state.features.shell.toasts[0].message,
+        "Deleted “Round till totals” and its branch"
+    );
+}
+
+#[test]
 fn nothing_is_deleted_or_closed_unasked() {
     let mut state = showing(task(), changes());
     for action in [
