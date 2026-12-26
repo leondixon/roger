@@ -1,3 +1,4 @@
+use crate::backend::repo_root;
 use anyhow::{anyhow, Context, Result};
 use libloading::Library;
 use roger_core::{
@@ -278,27 +279,14 @@ fn load_dylib_copy(source: &Path, generation: u64) -> Result<LoadedDylib> {
 
 fn default_dylib_candidate() -> Option<PathBuf> {
     let lib_name = VIEWS_DYLIB_NAME;
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            let sibling = dir.join(lib_name);
-            if sibling.exists() {
-                return Some(sibling);
-            }
-            if let Some(parent) = dir.parent() {
-                let up = parent.join(lib_name);
-                if up.exists() {
-                    return Some(up);
-                }
-            }
-        }
-    }
-    let dev_debug = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target/debug")
-        .join(lib_name);
-    if dev_debug.exists() {
-        return Some(dev_debug);
-    }
-    None
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?;
+    let debug = repo_root(&exe).map(|root| root.join("target/debug"));
+    [Some(dir.to_path_buf()), dir.parent().map(Path::to_path_buf), debug]
+        .into_iter()
+        .flatten()
+        .map(|dir| dir.join(lib_name))
+        .find(|dylib| dylib.exists())
 }
 
 #[cfg(test)]

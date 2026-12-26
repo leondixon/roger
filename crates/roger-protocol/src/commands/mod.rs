@@ -146,6 +146,7 @@ macro_rules! api_commands {
 mod artifacts;
 mod chats;
 mod decisions;
+mod file_paths;
 mod linear;
 mod mcp;
 mod plans;
@@ -161,6 +162,7 @@ mod workers;
 pub use artifacts::*;
 pub use chats::*;
 pub use decisions::*;
+pub use file_paths::*;
 pub use linear::*;
 pub use mcp::*;
 pub use plans::*;
