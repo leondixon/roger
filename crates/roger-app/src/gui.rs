@@ -335,7 +335,9 @@ impl RogerAppHandler {
                 }
                 BackendAsyncResult::StandaloneChatUpdated(chat) => {
                     self.state
-                        .apply_orch_event(OrchEvent::StandaloneChatUpdated { chat });
+                        .apply_orch_event(OrchEvent::StandaloneChatUpdated {
+                            side_chat: Box::new(chat),
+                        });
                 }
                 BackendAsyncResult::DecisionResolved(decision) => {
                     self.state.apply_orch_event(OrchEvent::DecisionResolved {

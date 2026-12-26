@@ -112,6 +112,7 @@ pub const NO_REPO_PROJECT_ID: &str = "__no_repo__";
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct OrchSuggestedAction {
+    #[serde(default)]
     pub id: String,
     pub label: String,
     #[serde(default)]
@@ -393,6 +394,8 @@ pub struct OrchStandaloneChat {
     #[serde(default)]
     pub model_override: Option<String>,
     #[serde(default)]
+    pub context_items: Vec<Value>,
+    #[serde(default)]
     pub position: i64,
     #[serde(default)]
     pub created_at: String,
@@ -400,6 +403,41 @@ pub struct OrchStandaloneChat {
     pub updated_at: String,
     #[serde(default)]
     pub messages: Vec<OrchStandaloneChatMessage>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct OrchActivityStep {
+    #[serde(default)]
+    pub phase: String,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
+    pub status: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct OrchActivitySummary {
+    pub task_id: String,
+    #[serde(default)]
+    pub headline: String,
+    #[serde(default)]
+    pub current_focus: Option<String>,
+    #[serde(default)]
+    pub steps: Vec<OrchActivityStep>,
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub cached: bool,
+    #[serde(default)]
+    pub fingerprint: String,
+    #[serde(default)]
+    pub message_count: usize,
+    #[serde(default)]
+    pub tool_call_count: usize,
+    #[serde(default)]
+    pub updated_at: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -1105,6 +1143,8 @@ pub enum OrchEvent {
         #[serde(default)]
         activity: String,
         #[serde(default)]
+        tool_call: Option<Value>,
+        #[serde(default)]
         delta_preview: Option<String>,
     },
     TaskTurnFinished {
@@ -1113,6 +1153,8 @@ pub enum OrchEvent {
         title: String,
         #[serde(default)]
         summary: String,
+        #[serde(default)]
+        assistant_message: String,
     },
     TaskCompleted {
         task_id: String,
@@ -1175,17 +1217,33 @@ pub enum OrchEvent {
     },
     PermissionRequested {
         #[serde(default)]
+        task_id: String,
+        #[serde(default)]
+        task_title: String,
+        #[serde(default)]
         permission: Option<PermissionRequestEvent>,
     },
     PermissionResolved {
         #[serde(default)]
-        id: String,
+        task_id: String,
+        #[serde(default, alias = "id")]
+        permission_id: String,
+        #[serde(default)]
+        outcome: String,
     },
     ApprovalRequested {
+        #[serde(default)]
+        task_id: String,
+        #[serde(default)]
+        task_title: String,
         #[serde(default)]
         approval: Option<ApprovalRequestRecord>,
     },
     ApprovalResolved {
+        #[serde(default)]
+        task_id: String,
+        #[serde(default)]
+        approval: Option<ApprovalRequestRecord>,
         #[serde(default)]
         id: String,
     },
@@ -1193,25 +1251,73 @@ pub enum OrchEvent {
         task_id: String,
         #[serde(default)]
         title: String,
+        #[serde(default)]
+        merge: Option<Value>,
     },
     TaskMergeBlocked {
         task_id: String,
         #[serde(default)]
         title: String,
+        #[serde(default, alias = "reason")]
+        error: String,
         #[serde(default)]
-        reason: String,
+        blocker: Option<Value>,
     },
     TaskActivitySummaryUpdated {
+        summary: OrchActivitySummary,
+    },
+    PlanReplyUpdated {
+        #[serde(default)]
+        reply: Value,
+    },
+    PlanReplyProgress {
         task_id: String,
         #[serde(default)]
-        summary: String,
+        decision_id: String,
+        #[serde(default)]
+        reply_id: String,
+        #[serde(default)]
+        activity: Option<String>,
+        #[serde(default)]
+        preview: String,
+    },
+    PlanSideChatUpdated {
+        #[serde(default)]
+        side_chat: Value,
+    },
+    ArtifactSideChatUpdated {
+        #[serde(default)]
+        side_chat: Value,
     },
     StandaloneChatUpdated {
-        chat: OrchStandaloneChat,
+        #[serde(alias = "chat")]
+        side_chat: Box<OrchStandaloneChat>,
+    },
+    PlanExplainerStatus {
+        task_id: String,
+        #[serde(default)]
+        decision_id: String,
+        #[serde(default)]
+        scope: Option<String>,
+        #[serde(default)]
+        status: String,
+        #[serde(default)]
+        reason: Option<String>,
+        #[serde(default)]
+        artifact_id: Option<String>,
+    },
+    McpSetupUpdated {
+        #[serde(flatten)]
+        update: Value,
     },
     WakeupStatus {
         #[serde(default)]
         text: String,
+    },
+    TaskTestRunUpdated {
+        task_id: String,
+        #[serde(default)]
+        run: Option<Value>,
     },
     #[serde(other)]
     Unknown,
@@ -1673,5 +1779,157 @@ mod tests {
             vec!["otask_src_1", "otask_src_2"]
         );
         assert!(parsed_task.is_repoless());
+    }
+
+    #[test]
+    fn parses_live_roger_orch_event_wire_payloads() {
+        // StandaloneChatUpdated uses `side_chat` on the wire (and keeps `chat` alias).
+        let sc_raw = r#"{
+            "type": "orchestrator:event",
+            "payload": {
+                "kind": "standalone_chat_updated",
+                "side_chat": {
+                    "id": "sc_live_1",
+                    "scope": "standalone",
+                    "title": "Parity check",
+                    "status": "archived",
+                    "model_override": "claude::sonnet-high",
+                    "context_items": [{"kind": "file", "path": "README.md"}],
+                    "position": 1
+                }
+            }
+        }"#;
+        match serde_json::from_str::<ServerEvent>(sc_raw).unwrap() {
+            ServerEvent::OrchestratorEvent(OrchEvent::StandaloneChatUpdated { side_chat }) => {
+                assert_eq!(side_chat.id, "sc_live_1");
+                assert_eq!(side_chat.status, OrchStandaloneChatStatus::Archived);
+                assert_eq!(side_chat.context_items.len(), 1);
+            }
+            other => panic!("unexpected: {:?}", other),
+        }
+
+        // TaskActivitySummaryUpdated wraps OrchActivitySummary under `summary`.
+        let summary_raw = r#"{
+            "type": "orchestrator:event",
+            "payload": {
+                "kind": "task_activity_summary_updated",
+                "summary": {
+                    "task_id": "otask_99",
+                    "headline": "Porting protocol types",
+                    "current_focus": "Fixing WS serde parity",
+                    "steps": [{"phase": "Protocol", "summary": "Updated enum", "status": "done"}],
+                    "source": "helium",
+                    "model": "gemini-helium-medium",
+                    "cached": false,
+                    "fingerprint": "fp_1",
+                    "message_count": 4,
+                    "tool_call_count": 7,
+                    "updated_at": "2026-12-26T15:00:00Z"
+                }
+            }
+        }"#;
+        match serde_json::from_str::<ServerEvent>(summary_raw).unwrap() {
+            ServerEvent::OrchestratorEvent(OrchEvent::TaskActivitySummaryUpdated { summary }) => {
+                assert_eq!(summary.task_id, "otask_99");
+                assert_eq!(summary.headline, "Porting protocol types");
+                assert_eq!(
+                    summary.current_focus.as_deref(),
+                    Some("Fixing WS serde parity")
+                );
+                assert_eq!(summary.steps.len(), 1);
+            }
+            other => panic!("unexpected: {:?}", other),
+        }
+
+        // PermissionResolved uses `permission_id` + `task_id` + `outcome`.
+        let perm_raw = r#"{
+            "type": "orchestrator:event",
+            "payload": {
+                "kind": "permission_resolved",
+                "task_id": "otask_99",
+                "permission_id": "perm_77",
+                "outcome": "allow_once"
+            }
+        }"#;
+        match serde_json::from_str::<ServerEvent>(perm_raw).unwrap() {
+            ServerEvent::OrchestratorEvent(OrchEvent::PermissionResolved {
+                task_id,
+                permission_id,
+                outcome,
+            }) => {
+                assert_eq!(task_id, "otask_99");
+                assert_eq!(permission_id, "perm_77");
+                assert_eq!(outcome, "allow_once");
+            }
+            other => panic!("unexpected: {:?}", other),
+        }
+
+        // ApprovalResolved wraps `approval: ApprovalRequestRecord`.
+        let appr_raw = r#"{
+            "type": "orchestrator:event",
+            "payload": {
+                "kind": "approval_resolved",
+                "task_id": "otask_99",
+                "approval": {
+                    "id": "appr_88",
+                    "status": "approved",
+                    "summary": "Push branch"
+                }
+            }
+        }"#;
+        match serde_json::from_str::<ServerEvent>(appr_raw).unwrap() {
+            ServerEvent::OrchestratorEvent(OrchEvent::ApprovalResolved {
+                task_id,
+                approval,
+                ..
+            }) => {
+                assert_eq!(task_id, "otask_99");
+                assert_eq!(approval.unwrap().id, "appr_88");
+            }
+            other => panic!("unexpected: {:?}", other),
+        }
+
+        // TaskMergeBlocked sends `error` + `blocker`.
+        let merge_raw = r#"{
+            "type": "orchestrator:event",
+            "payload": {
+                "kind": "task_merge_blocked",
+                "task_id": "otask_99",
+                "title": "Port changes",
+                "error": "Uncommitted changes on main",
+                "blocker": {"code": "dirty_primary", "summary": "Working tree dirty"}
+            }
+        }"#;
+        match serde_json::from_str::<ServerEvent>(merge_raw).unwrap() {
+            ServerEvent::OrchestratorEvent(OrchEvent::TaskMergeBlocked {
+                task_id,
+                title,
+                error,
+                blocker,
+            }) => {
+                assert_eq!(task_id, "otask_99");
+                assert_eq!(title, "Port changes");
+                assert_eq!(error, "Uncommitted changes on main");
+                assert!(blocker.is_some());
+            }
+            other => panic!("unexpected: {:?}", other),
+        }
+
+        // New OrchEvent variants parse without falling back to Unknown.
+        for raw in [
+            r#"{"type":"orchestrator:event","payload":{"kind":"plan_reply_updated","reply":{"id":"r1"}}}"#,
+            r#"{"type":"orchestrator:event","payload":{"kind":"plan_reply_progress","task_id":"t1","decision_id":"d1","reply_id":"r1","activity":"Thinking","preview":"..."}}"#,
+            r#"{"type":"orchestrator:event","payload":{"kind":"plan_side_chat_updated","side_chat":{"id":"psc1"}}}"#,
+            r#"{"type":"orchestrator:event","payload":{"kind":"artifact_side_chat_updated","side_chat":{"id":"asc1"}}}"#,
+            r#"{"type":"orchestrator:event","payload":{"kind":"plan_explainer_status","task_id":"t1","decision_id":"d1","scope":"review","status":"ready","artifact_id":"a1"}}"#,
+            r#"{"type":"orchestrator:event","payload":{"kind":"mcp_setup_updated","setup_id":"ms1","status":"ready"}}"#,
+            r#"{"type":"orchestrator:event","payload":{"kind":"task_test_run_updated","task_id":"t1","run":{"id":"run1","status":"running"}}}"#,
+        ] {
+            let ev: ServerEvent = serde_json::from_str(raw).unwrap();
+            assert!(
+                !matches!(ev, ServerEvent::OrchestratorEvent(OrchEvent::Unknown)),
+                "event fell back to Unknown: {raw}"
+            );
+        }
     }
 }

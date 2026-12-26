@@ -3738,6 +3738,7 @@ impl AppState {
                 task_id,
                 activity,
                 delta_preview,
+                ..
             } => {
                 let text = if !activity.is_empty() {
                     activity
@@ -3755,6 +3756,7 @@ impl AppState {
                 task_id,
                 title,
                 summary,
+                ..
             } => {
                 self.live_activity.remove(&task_id);
                 if let Some(task) = self.tasks.iter_mut().find(|t| t.id == task_id) {
@@ -3863,23 +3865,32 @@ impl AppState {
             | OrchEvent::ArtifactUpdated { artifact, .. } => {
                 upsert_artifact(&mut self.artifacts, artifact);
             }
-            OrchEvent::PermissionRequested { permission } => {
+            OrchEvent::PermissionRequested { permission, .. } => {
                 if let Some(req) = permission {
                     upsert_permission(&mut self.pending_permissions, req);
                 }
             }
-            OrchEvent::PermissionResolved { id } => {
-                self.pending_permissions.retain(|p| p.id != id);
+            OrchEvent::PermissionResolved { permission_id, .. } => {
+                if !permission_id.is_empty() {
+                    self.pending_permissions.retain(|p| p.id != permission_id);
+                }
             }
-            OrchEvent::ApprovalRequested { approval } => {
+            OrchEvent::ApprovalRequested { approval, .. } => {
                 if let Some(rec) = approval {
                     upsert_approval(&mut self.pending_approvals, rec);
                 }
             }
-            OrchEvent::ApprovalResolved { id } => {
-                self.pending_approvals.retain(|a| a.id != id);
+            OrchEvent::ApprovalResolved { approval, id, .. } => {
+                let resolved_id = approval
+                    .as_ref()
+                    .map(|a| a.id.as_str())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(id.as_str());
+                if !resolved_id.is_empty() {
+                    self.pending_approvals.retain(|a| a.id != resolved_id);
+                }
             }
-            OrchEvent::TaskMergeCompleted { task_id, title } => {
+            OrchEvent::TaskMergeCompleted { task_id, title, .. } => {
                 self.live_activity.remove(&task_id);
                 if let Some(task) = self.tasks.iter_mut().find(|t| t.id == task_id) {
                     task.status = OrchTaskStatus::Completed;
@@ -3894,31 +3905,61 @@ impl AppState {
             OrchEvent::TaskMergeBlocked {
                 task_id,
                 title,
-                reason,
+                error,
+                blocker,
             } => {
                 if let Some(task) = self.tasks.iter_mut().find(|t| t.id == task_id) {
                     task.merge_in_progress = false;
                 }
                 let label = if !title.is_empty() { title } else { task_id };
-                self.set_warning_toast(format!("Merge blocked ({label}): {reason}"));
+                let detail = if !error.trim().is_empty() {
+                    error
+                } else {
+                    blocker
+                        .as_ref()
+                        .and_then(|b| b.get("summary"))
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string()
+                };
+                if detail.is_empty() {
+                    self.set_warning_toast(format!("Merge blocked ({label})"));
+                } else {
+                    self.set_warning_toast(format!("Merge blocked ({label}): {detail}"));
+                }
             }
-            OrchEvent::TaskActivitySummaryUpdated { task_id, summary } => {
-                if !summary.is_empty() {
-                    self.live_activity.insert(task_id.clone(), summary.clone());
-                    if let Some(task) = self.tasks.iter_mut().find(|t| t.id == task_id) {
-                        task.current_activity = Some(summary);
+            OrchEvent::TaskActivitySummaryUpdated { summary } => {
+                let text = summary
+                    .current_focus
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| summary.headline.trim())
+                    .to_string();
+                if !text.is_empty() {
+                    self.live_activity
+                        .insert(summary.task_id.clone(), text.clone());
+                    if let Some(task) = self.tasks.iter_mut().find(|t| t.id == summary.task_id) {
+                        task.current_activity = Some(text);
                     }
                 }
             }
-            OrchEvent::StandaloneChatUpdated { chat } => {
-                self.upsert_standalone_chat(chat);
+            OrchEvent::StandaloneChatUpdated { side_chat } => {
+                self.upsert_standalone_chat(*side_chat);
             }
             OrchEvent::WakeupStatus { text } => {
                 if !text.is_empty() {
-                    self.status_toast = Some(text);
+                    self.set_info_toast(text);
                 }
             }
-            OrchEvent::Unknown => {}
+            OrchEvent::PlanReplyUpdated { .. }
+            | OrchEvent::PlanReplyProgress { .. }
+            | OrchEvent::PlanSideChatUpdated { .. }
+            | OrchEvent::ArtifactSideChatUpdated { .. }
+            | OrchEvent::PlanExplainerStatus { .. }
+            | OrchEvent::McpSetupUpdated { .. }
+            | OrchEvent::TaskTestRunUpdated { .. }
+            | OrchEvent::Unknown => {}
         }
         self.refresh_linear_summary();
         self.bump_rev();
@@ -4213,6 +4254,7 @@ mod tests {
         state.apply_server_event(ServerEvent::OrchestratorEvent(OrchEvent::TaskProgress {
             task_id: "otask_300".to_string(),
             activity: "Compiling shaders".to_string(),
+            tool_call: None,
             delta_preview: None,
         }));
         assert_eq!(
@@ -5050,5 +5092,63 @@ mod tests {
         assert_eq!(state.status_toast_variant, ToastVariant::Info);
         assert!(state.status_toast_auto_fix);
         assert!(!state.should_auto_fix_toast());
+    }
+
+    #[test]
+    fn live_ws_orch_events_mutate_state_using_roger_wire_shapes() {
+        let mut state = AppState::empty_live(DEFAULT_BACKEND_URL, false);
+        state.tasks.push(OrchTask {
+            id: "otask_ws_1".to_string(),
+            title: "Wire parity".to_string(),
+            status: OrchTaskStatus::Running,
+            merge_in_progress: true,
+            ..OrchTask::default()
+        });
+        state.pending_permissions.push(PermissionRequestEvent {
+            id: "perm_live".to_string(),
+            title: "Run tests".to_string(),
+            ..PermissionRequestEvent::default()
+        });
+        state.pending_approvals.push(ApprovalRequestRecord {
+            id: "appr_live".to_string(),
+            summary: "Push tag".to_string(),
+            ..ApprovalRequestRecord::default()
+        });
+
+        let events = [
+            r#"{"type":"orchestrator:event","payload":{"kind":"standalone_chat_updated","side_chat":{"id":"sc_ws","scope":"standalone","title":"Side thread","status":"open","position":0}}}"#,
+            r#"{"type":"orchestrator:event","payload":{"kind":"task_activity_summary_updated","summary":{"task_id":"otask_ws_1","headline":"Checking parity","current_focus":"Auditing WS events","source":"helium","fingerprint":"f1","message_count":2,"tool_call_count":3,"updated_at":"2026-12-26T15:00:00Z"}}}"#,
+            r#"{"type":"orchestrator:event","payload":{"kind":"permission_resolved","task_id":"otask_ws_1","permission_id":"perm_live","outcome":"allow_once"}}"#,
+            r#"{"type":"orchestrator:event","payload":{"kind":"approval_resolved","task_id":"otask_ws_1","approval":{"id":"appr_live","status":"approved","summary":"Push tag"}}}"#,
+            r#"{"type":"orchestrator:event","payload":{"kind":"task_merge_blocked","task_id":"otask_ws_1","title":"Wire parity","error":"Dirty main branch","blocker":{"code":"dirty_primary","summary":"Dirty"}}}"#,
+        ];
+
+        for raw in events {
+            let ev: ServerEvent = serde_json::from_str(raw).unwrap();
+            state.apply_server_event(ev);
+        }
+
+        assert_eq!(state.standalone_chats.len(), 1);
+        assert_eq!(state.standalone_chats[0].id, "sc_ws");
+        assert_eq!(
+            state.live_activity.get("otask_ws_1").map(String::as_str),
+            Some("Auditing WS events")
+        );
+        assert_eq!(
+            state
+                .task_by_id("otask_ws_1")
+                .unwrap()
+                .current_activity
+                .as_deref(),
+            Some("Auditing WS events")
+        );
+        assert!(state.pending_permissions.is_empty());
+        assert!(state.pending_approvals.is_empty());
+        assert!(!state.task_by_id("otask_ws_1").unwrap().merge_in_progress);
+        assert_eq!(
+            state.status_toast.as_deref(),
+            Some("Merge blocked (Wire parity): Dirty main branch")
+        );
+        assert_eq!(state.status_toast_variant, ToastVariant::Warning);
     }
 }
