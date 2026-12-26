@@ -908,13 +908,13 @@ impl AppState {
                 let comments = self.comments_of(&artifact_id);
                 let comment = comments.iter().find(|c| c.id == annotation_id)?;
                 let (quote, heading) = (comment.quote.clone()?, comment.heading.clone());
-                return self.show_passage(artifact_id, quote, heading);
+                self.show_passage(artifact_id, quote, heading)
             }
             D::ShowPassage {
                 artifact_id,
                 text,
                 heading,
-            } => return self.show_passage(artifact_id, text, heading),
+            } => self.show_passage(artifact_id, text, heading),
             D::FilterComments(filter) => {
                 self.features.artifacts.documents.comment_filter = filter;
                 None
