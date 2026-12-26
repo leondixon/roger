@@ -206,6 +206,7 @@ pub fn pick_preferred_artifact<'a>(artifacts: &[&'a OrchArtifact]) -> Option<&'a
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CurateOptions<'a> {
     pub task_artifacts: &'a [OrchArtifact],
+    pub task_id: Option<&'a str>,
     /// Artifacts attached to a decision request, if any.
     pub decision_artifacts: &'a [OrchArtifact],
     /// Set when curating for a Decision Card.
@@ -217,6 +218,7 @@ impl Default for CurateOptions<'_> {
     fn default() -> Self {
         Self {
             task_artifacts: &[],
+            task_id: None,
             decision_artifacts: &[],
             decision_id: None,
             max_items: DEFAULT_MAX_CARD_ARTIFACTS,
@@ -247,12 +249,12 @@ pub struct CuratedCardArtifacts<'a> {
 /// so options meant to be compared stay together. Otherwise the newest turn's artifacts are shown,
 /// one per kind, so superseded drafts don't clutter the tabs.
 pub fn curate_card_artifacts<'a>(options: &CurateOptions<'a>) -> CuratedCardArtifacts<'a> {
-    let all = sort_artifacts_newest_first(
+    let owned = options.task_artifacts.iter().filter(|artifact| {
         options
-            .decision_artifacts
-            .iter()
-            .chain(options.task_artifacts),
-    );
+            .task_id
+            .is_none_or(|task_id| artifact.task_id == task_id)
+    });
+    let all = sort_artifacts_newest_first(options.decision_artifacts.iter().chain(owned));
     let Some(newest) = all.first() else {
         return CuratedCardArtifacts::default();
     };

@@ -3,7 +3,7 @@
 use crate::features::shell::LIGHTBOX_IMAGE;
 use crate::logic::plan::plan_card::PlanAction;
 use crate::side_chat::next_standalone_chat_after_discard;
-use crate::{default_impact_zoom_pct, AppState, BackendEffect};
+use crate::{AppState, BackendEffect};
 use roger_core::*;
 use roger_protocol::*;
 use serde_json::json;
@@ -15,6 +15,7 @@ impl AppState {
         self.reconcile_card_inputs();
         self.sync_file_filter();
         self.close_offscreen_script();
+        self.sync_impact();
         self.record_location();
         self.sync_workspace_trust();
         self.bump_rev();
@@ -424,17 +425,6 @@ impl AppState {
                 self.guide_skip_open = !self.guide_skip_open;
                 None
             }
-            UiAction::SetImpactZoom(delta) => {
-                if delta == 0 {
-                    self.impact_zoom_pct = default_impact_zoom_pct();
-                } else if delta.abs() <= 40 {
-                    let next = (i32::from(self.impact_zoom_pct) + delta).clamp(50, 200);
-                    self.impact_zoom_pct = next as u16;
-                } else {
-                    self.impact_zoom_pct = delta.clamp(50, 200) as u16;
-                }
-                None
-            }
             UiAction::ToggleCardAutonomy(task_id) => self.toggle_autonomy(task_id),
             UiAction::DenyPermission { task_id, .. } => {
                 let Some(request) = self.permission_for_task(&task_id) else {
@@ -790,7 +780,8 @@ impl AppState {
                 None
             }
             UiAction::CloseOverlay => {
-                if self.inspector_switcher_open {
+                if self.close_shell_layer() {
+                } else if self.inspector_switcher_open {
                     self.inspector_switcher_open = false;
                 } else if self.settings_open {
                     self.settings_open = false;

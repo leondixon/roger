@@ -1,8 +1,8 @@
 use crate::features::widgets::{icon_button, small_button};
 use crate::main_view::RenderCtx;
-use roger_core::{ScrollAxis, 
-    Edges, FontWeight, IconKind, InspectorAction, InspectorTab, ResolvedTokens, Role, UiAction,
-    UiCommand,
+use roger_core::{
+    DiffAction, Edges, FontWeight, IconKind, InspectorAction, InspectorTab, ResolvedTokens, Role,
+    ScrollAxis, UiAction, UiCommand,
 };
 use roger_kit::{scroll_area, scroll_axis, badge, label, menu, ButtonVariant, MenuItem, Tone};
 use roger_layout::{Align, Dim, Element, LayoutStyle, Placement};
@@ -84,7 +84,8 @@ fn identity(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
             .gap(6.0)
             .align(Align::Center)
             .shrink(1.0)
-            .min_w(0.0),
+            .min_w(0.0)
+            .clip(),
     );
 
     let switchable = state.tasks.len() > 1;
@@ -114,6 +115,7 @@ fn identity(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
     };
     name.style.flex_shrink = 1.0;
     name.style.min_width = Dim::Px(0.0);
+    name.style = name.style.clip();
     row = row.child(name);
 
     if is_auto_fix_task(task) {
@@ -327,6 +329,16 @@ fn actions(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
                 IconKind::Refresh,
                 InspectorAction::RefreshActivity(task.id.clone()).into(),
             ));
+    }
+
+    if tab == Some(InspectorTab::Impact) {
+        row = row.child(icon_button(
+            ctx,
+            "inspector-refresh-impact",
+            "Refresh change impact",
+            IconKind::Refresh,
+            DiffAction::Refresh(task.id.clone()).into(),
+        ));
     }
 
     if tab == Some(InspectorTab::Diff) {

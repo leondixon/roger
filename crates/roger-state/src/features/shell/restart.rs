@@ -98,7 +98,7 @@ impl AppState {
             standalone_chat: self.active_standalone_chat_id.clone(),
             linear: self.linear_pane_open,
             slack: self.slack_panel_open,
-            search: shell.search.clone(),
+            search: shell.search.as_ref().map(|search| search.query.clone()),
             typing_in: self.active_input,
         };
         RestartState { text, screen }
@@ -174,7 +174,10 @@ impl AppState {
         }
         self.linear_pane_open = screen.linear;
         self.slack_panel_open = screen.slack;
-        self.features.shell.search = screen.search;
+        if let Some(query) = screen.search {
+            self.open_search();
+            self.set_search_query(query);
+        }
         self.active_input = screen.typing_in;
         self.drain_queue();
         self.bump_rev();

@@ -1,7 +1,9 @@
 pub mod approval;
+mod blocked;
 pub mod reply;
 pub mod results;
 mod plan;
+pub mod plan_document;
 mod settle;
 mod side_chats;
 
@@ -79,6 +81,10 @@ pub struct CardsState {
     pub explainers_by_decision: HashMap<String, ExplainerStatus>,
     pub(crate) listed_side_chats: HashSet<String>,
     pub confirm_unmerged: Option<String>,
+    #[serde(skip)]
+    pub plan_view: Option<plan_document::PlanDocumentView>,
+    #[serde(skip)]
+    pub(crate) plan_reading: HashMap<String, plan_document::PlanReading>,
     pub explainers_by_task: HashMap<String, ExplainerStatus>,
     pub reply_cards: Vec<ReplyCard>,
     pub results: ResultsState,
@@ -167,6 +173,7 @@ impl AppState {
             CardsAction::ContinueReplyInChat(card_id) => {
                 return self.continue_reply_in_chat(&card_id)
             }
+            CardsAction::UpdatePlan(decision_id) => return self.update_plan(&decision_id),
             CardsAction::SetBuildModel {
                 decision_id,
                 choice,
@@ -199,10 +206,21 @@ impl AppState {
                 return self.stop_stream(StreamTarget::PlanSideChat { chat_id })
             }
             CardsAction::MergeSideChats(decision_id) => self.merge_plan_side_chats(&decision_id),
+            CardsAction::SubmitNote => return self.submit_card_note(),
             CardsAction::OpenDeckCard(index) => {
                 self.apply_action_inner(UiAction::SelectDeckIndex(index));
                 return self.apply_action_inner(UiAction::SetCanvasMode(CanvasMode::Cards));
             }
+            CardsAction::TogglePlanChanges(decision_id) => self.toggle_plan_changes(&decision_id),
+            CardsAction::TogglePlanCompare(decision_id) => self.toggle_plan_compare(&decision_id),
+            CardsAction::TogglePlanSummary(decision_id) => {
+                return self.toggle_plan_summary(&decision_id)
+            }
+            CardsAction::SelectPlanSection {
+                decision_id,
+                section_id,
+            } => self.select_plan_section(&decision_id, section_id),
+            CardsAction::TogglePlanSections(decision_id) => self.toggle_plan_sections(&decision_id),
             CardsAction::CancelUnmergedApprove => self.features.cards.confirm_unmerged = None,
         }
         None
@@ -340,10 +358,18 @@ impl AppState {
         &self,
         decision: &OrchDecision,
         action: PlanAction,
+        extra: Option<&str>,
     ) -> Result<ResolveDecisionBody, String> {
         let answers = self.answers(&decision.id);
         let draft = self.decision_draft(&decision.id);
-        let note = draft.map_or("", |draft| draft.note.trim());
+        let typed = draft.map_or("", |draft| draft.note.trim());
+        let note = [Some(typed), extra]
+            .into_iter()
+            .flatten()
+            .filter(|text| !text.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        let note = note.as_str();
         let single = answers.get(&decision.id);
         let option = single
             .filter(|answer| !answer.is_custom())

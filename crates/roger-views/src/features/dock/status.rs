@@ -873,13 +873,16 @@ fn compute_panel(
             )
             .with_disabled(!caps),
         )
-        .child(switch_row(
-            ctx,
-            "dock-autopilot",
-            "Auto-pilot",
-            state.perf_auto_pilot,
-            toggle("perf_auto_pilot"),
-        ));
+        .child(
+            switch_row(
+                ctx,
+                "dock-autopilot",
+                "Auto-pilot",
+                state.perf_auto_pilot,
+                toggle("perf_auto_pilot"),
+            )
+            .with_tooltip(crate::features::linear::AUTOPILOT_HINT),
+        );
     let footnote = match compute {
         None => "Waiting for telemetry",
         Some(c) if c.caps_enabled => "Caps active",

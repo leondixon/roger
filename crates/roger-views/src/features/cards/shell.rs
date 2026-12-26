@@ -11,6 +11,17 @@ pub(super) fn head(
     kind: &str,
     ink: Color,
     details: Vec<Element>,
+    position: (usize, usize),
+) -> Element {
+    head_with_controls(ctx, kind, ink, details, None, position)
+}
+
+pub(super) fn head_with_controls(
+    ctx: &RenderCtx<'_>,
+    kind: &str,
+    ink: Color,
+    details: Vec<Element>,
+    controls: Option<Element>,
     (index, total): (usize, usize),
 ) -> Element {
     let tokens = ctx.tokens;
@@ -36,7 +47,7 @@ pub(super) fn head(
     for detail in details {
         left = left.child(detail);
     }
-    Element::row(Role::Region)
+    let mut head = Element::row(Role::Region)
         .with_style(
             LayoutStyle::row()
                 .w_full()
@@ -46,13 +57,16 @@ pub(super) fn head(
                 .shrink(0.0),
         )
         .child(left)
-        .child(spacer())
-        .child(label(
-            format!("{} / {total}", index + 1),
-            11.0,
-            FontWeight::Regular,
-            tokens.text_muted,
-        ))
+        .child(spacer());
+    if let Some(controls) = controls {
+        head = head.child(controls);
+    }
+    head.child(label(
+        format!("{} / {total}", index + 1),
+        11.0,
+        FontWeight::Regular,
+        tokens.text_muted,
+    ))
 }
 
 pub(super) fn body(ctx: &RenderCtx<'_>, id: &str) -> Element {

@@ -78,7 +78,6 @@ fn pill(ctx: &RenderCtx<'_>, test_id: &str, text: String, dot: roger_core::Color
     }
 }
 
-/// The cards waiting while the deck is put away; a quiet canvas counts them in one pill.
 pub(crate) fn build_card_strip(ctx: &RenderCtx<'_>, cards: &[DeckCard], quiet: bool) -> Element {
     let tokens = ctx.tokens;
     let strip = scroll_area(ctx.ui, "orbit-card-strip", tokens);

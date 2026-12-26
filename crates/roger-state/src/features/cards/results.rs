@@ -616,13 +616,12 @@ mod tests {
     #[test]
     fn a_plan_in_another_repository_names_the_ticked_results() {
         let mut state = live();
-        let effect = act(
-            &mut state,
-            ResultsAction::PlanInRepo {
-                decision_id: "d1".into(),
-                project_id: "web".into(),
-            },
-        );
+        let plan = || ResultsAction::PlanInRepo {
+            decision_id: "d1".into(),
+            project_id: "web".into(),
+        };
+        let effect = act(&mut state, plan());
+        assert!(act(&mut state, plan()).is_none(), "pressed twice");
         let ApiCommand::Task(TaskCommand::SpawnFollowup { task_id, body }) = sent(effect) else {
             panic!("not a follow-up");
         };
