@@ -56,7 +56,8 @@ pub fn toast_stack(ctx: &RenderCtx<'_>) -> Option<Element> {
 
     if anchored {
         let mut layer = LayerSpec::overlay();
-        layer.anchor = Some(Anchor::Node("launcher-pill".to_string()));
+        // why: the whole launcher, so a toast never covers what it shows above its field.
+        layer.anchor = Some(Anchor::Node("launcher".to_string()));
         layer.placement = Placement {
             side: Side::Top,
             align: Align::Center,

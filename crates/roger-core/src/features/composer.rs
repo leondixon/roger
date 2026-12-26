@@ -36,16 +36,13 @@ pub enum ComposerAction {
         draft: String,
         key: String,
     },
-    /// Replaces the `@` word in `field` with the issue's code and attaches the issue.
     Mention {
         field: String,
         draft: String,
         range: (usize, usize),
         issue_id: String,
     },
-    /// Opens or closes the chat that stands apart from any thread.
     ToggleChat,
-    /// Opens or closes the loop settings.
     EditLoop,
     LoopMode(LoopMode),
     LoopStep(i32),

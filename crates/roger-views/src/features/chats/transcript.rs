@@ -1,0 +1,455 @@
+use crate::main_view::RenderCtx;
+use roger_core::{
+    BlockBreak, Border, DocumentsAction, Edges, FontKind, FontWeight, IconKind, MdEvent,
+    NativeAction, ObjectFit, Role, Selectable, ShellAction, Size, TextAlign, TextSpan, TextStyle,
+    UiAction,
+};
+use roger_kit::{label, rich::MarkdownView, scroll_area, stick_to_end, virtual_list};
+use roger_layout::{Align, Dim, Element, Justify, LayoutStyle};
+use roger_protocol::{Attachment, ToolCallRecord};
+use roger_state::features::chats::LiveReply;
+use roger_state::logic::integrations::linear_mentions::{tokenize_composer_text, RichSegmentKind};
+use roger_state::logic::threads::status_ref_text::strip_status_refs;
+
+const SIDE: f32 = 18.0;
+const GAP: f32 = 14.0;
+const THUMBNAIL: Size = Size::new(160.0, 120.0);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Chat,
+    Decision,
+}
+
+pub struct Entry<'a> {
+    pub id: &'a str,
+    pub user: bool,
+    pub content: &'a str,
+    pub attachments: &'a [Attachment],
+    pub tool_calls: &'a [ToolCallRecord],
+}
+
+pub struct Transcript<'a> {
+    pub id: String,
+    pub kind: Kind,
+    pub entries: Vec<Entry<'a>>,
+    pub live: Option<&'a LiveReply>,
+    pub error: Option<&'a str>,
+    pub empty: Element,
+    pub below: Option<&'a dyn Fn(usize) -> Option<Element>>,
+}
+
+#[derive(Clone, Copy)]
+enum Row<'a> {
+    Entry(usize),
+    Prompt(&'a str),
+    Streaming(&'a LiveReply),
+    Working(&'a LiveReply),
+    Error(&'a str),
+}
+
+pub fn transcript(ctx: &RenderCtx<'_>, props: Transcript<'_>) -> Element {
+    let mut rows: Vec<Row<'_>> = (0..props.entries.len()).map(Row::Entry).collect();
+    if let Some(reply) = props.live {
+        rows.extend(reply.prompt.as_deref().map(Row::Prompt));
+        if !reply.text.is_empty() {
+            rows.push(Row::Streaming(reply));
+        }
+        if reply.text.is_empty() || props.kind == Kind::Chat {
+            rows.push(Row::Working(reply));
+        }
+    }
+    let is_empty = rows.is_empty();
+    let error = props
+        .error
+        .filter(|_| props.live.is_none() || props.kind == Kind::Chat);
+    rows.extend(error.map(Row::Error));
+
+    if is_empty {
+        let mut area = scroll_area(ctx.ui, &props.id, ctx.tokens)
+            .with_style(
+                LayoutStyle::column()
+                    .grow(1.0)
+                    .min_h(0.0)
+                    .justify(Justify::Center)
+                    .padding(Edges::xy(SIDE, GAP))
+                    .gap(GAP),
+            )
+            .child(props.empty);
+        if let Some(error) = error {
+            area = area.child(error_row(ctx, error));
+        }
+        return area;
+    }
+
+    let pin = match props.live {
+        Some(reply) if reply.prompt.is_some() => format!("sending:{}", reply.started_at_ms),
+        _ => props
+            .entries
+            .iter()
+            .rev()
+            .find(|e| e.user)
+            .map_or_else(String::new, |e| e.id.to_string()),
+    };
+    let count = rows.len();
+    let mut list = virtual_list(ctx.ui, &props.id, count, 96.0, ctx.tokens, |index| {
+        let (user, content) = match rows[index] {
+            Row::Entry(at) => {
+                let entry = &props.entries[at];
+                let below = props.below.and_then(|below| below(at));
+                (entry.user, message(ctx, &props, entry, below))
+            }
+            Row::Prompt(text) => (true, prompt(ctx, &props, text)),
+            Row::Streaming(reply) => (false, streaming(ctx, &props, reply)),
+            Row::Working(reply) => (false, working(ctx, reply)),
+            Row::Error(error) => (false, error_row(ctx, error)),
+        };
+        let top = if index == 0 { GAP } else { GAP * 0.5 };
+        let bottom = if index + 1 == count { GAP } else { GAP * 0.5 };
+        Element::row(Role::ListItem)
+            .with_style(
+                LayoutStyle::row()
+                    .w_full()
+                    .shrink(0.0)
+                    .justify(if user {
+                        Justify::End
+                    } else {
+                        Justify::Start
+                    })
+                    .padding(Edges::new(top, SIDE, bottom, SIDE)),
+            )
+            .child(content)
+    });
+    list.style.flex_grow = 1.0;
+    list.style.min_height = Dim::Px(0.0);
+    let region = props.id.clone();
+    stick_to_end(list, ctx.ui, pin)
+        .with_label("Messages")
+        .selection_region(region)
+}
+
+fn user_column(kind: Kind, label: &str) -> Element {
+    let mut style = LayoutStyle::column()
+        .min_w(0.0)
+        .shrink(1.0)
+        .gap(6.0)
+        .align(Align::End);
+    style.max_width = Dim::Percent(if kind == Kind::Chat { 85.0 } else { 80.0 });
+    Element::column(Role::Region)
+        .with_label(label)
+        .with_style(style)
+}
+
+fn reply_column(label: &str) -> Element {
+    Element::column(Role::Region)
+        .with_label(label)
+        .with_style(
+            LayoutStyle::column()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(8.0)
+                .align(Align::Stretch),
+        )
+}
+
+fn message(
+    ctx: &RenderCtx<'_>,
+    props: &Transcript<'_>,
+    entry: &Entry<'_>,
+    below: Option<Element>,
+) -> Element {
+    let key = format!("{}-msg-{}", props.id, entry.id);
+    if entry.user {
+        let name = match props.kind {
+            Kind::Chat => "Your message",
+            Kind::Decision => "Your question",
+        };
+        let mut column = user_column(props.kind, name).with_test_id(key.clone());
+        if !entry.attachments.is_empty() {
+            column = column.child(attachments(ctx, entry.attachments));
+        }
+        if !entry.content.is_empty() {
+            column = column.child(bubble(ctx, &key, entry.content));
+        }
+        return column;
+    }
+    let name = match props.kind {
+        Kind::Chat => "Side chat reply",
+        Kind::Decision => "Assistant response",
+    };
+    let mut column = reply_column(name).with_test_id(key.clone());
+    if props.kind == Kind::Decision && !entry.tool_calls.is_empty() {
+        column = column.child(lookups(ctx, entry.tool_calls.len()));
+    }
+    if !entry.content.is_empty() {
+        column = column.child(markdown(ctx, &key, &strip_status_refs(entry.content), false));
+    }
+    if !entry.attachments.is_empty() {
+        column = column.child(attachments(ctx, entry.attachments));
+    }
+    if let Some(below) = below {
+        column = column.child(below);
+    }
+    column
+}
+
+fn prompt(ctx: &RenderCtx<'_>, props: &Transcript<'_>, text: &str) -> Element {
+    let key = format!("{}-pending", props.id);
+    user_column(props.kind, "Your message")
+        .with_test_id(key.clone())
+        .child(bubble(ctx, &key, text))
+}
+
+fn streaming(ctx: &RenderCtx<'_>, props: &Transcript<'_>, reply: &LiveReply) -> Element {
+    let key = format!("{}-live", props.id);
+    let mut column = reply_column("Streaming reply").with_test_id(key.clone());
+    if props.kind == Kind::Decision && !reply.tool_calls.is_empty() {
+        column = column.child(lookups(ctx, reply.tool_calls.len()));
+    }
+    column.child(markdown(ctx, &key, &strip_status_refs(&reply.text), true))
+}
+
+fn markdown(ctx: &RenderCtx<'_>, key: &str, text: &str, streaming: bool) -> Element {
+    let view = ctx.state.features.documents.view(key);
+    let events = |event: MdEvent| {
+        Some(
+            DocumentsAction::Event {
+                document: key.to_string(),
+                task_id: None,
+                event,
+            }
+            .into(),
+        )
+    };
+    let markdown = MarkdownView {
+        events: Some(&events),
+        state: Some(&view),
+        size: ctx.tokens.size_sm,
+        line_height: 1.58,
+        ..MarkdownView::new(key)
+    };
+    if streaming {
+        markdown.streaming(text, ctx.tokens)
+    } else {
+        markdown.view(text, ctx.tokens)
+    }
+}
+
+fn bubble(ctx: &RenderCtx<'_>, key: &str, text: &str) -> Element {
+    let tokens = ctx.tokens;
+    let style = TextStyle {
+        font: FontKind::Sans,
+        size: tokens.size_sm,
+        weight: FontWeight::Regular,
+        line_height: 1.48,
+        color: tokens.text_strong,
+        align: TextAlign::Left,
+        wrap: true,
+    };
+    let plain = TextSpan::new("", &style);
+    let spans = tokenize_composer_text(text, &ctx.state.features.chats.skills, &[])
+        .into_iter()
+        .map(|segment| {
+            let span = TextSpan {
+                text: segment.text.to_string(),
+                ..plain.clone()
+            };
+            match segment.kind {
+                RichSegmentKind::Plain | RichSegmentKind::Linear(_) => span,
+                RichSegmentKind::Skill(_) => TextSpan {
+                    color: tokens.accent_text,
+                    weight: FontWeight::Medium,
+                    ..span
+                },
+                RichSegmentKind::Quote(_) => TextSpan {
+                    color: tokens.text_secondary,
+                    chip: Some(roger_core::SpanChip {
+                        fill: tokens.bg_surface_hover,
+                        border: None,
+                        radius: 5.0,
+                        pad_x: 4.0,
+                    }),
+                    ..span
+                },
+                RichSegmentKind::Link(url) => TextSpan {
+                    color: tokens.accent_text,
+                    underline: true,
+                    action: Some(UiAction::Native(NativeAction::OpenExternal(url.clone()))),
+                    href: Some(url),
+                    ..span
+                },
+            }
+        })
+        .collect();
+    let words = Element::rich_text(roger_core::RichText::new(&style, spans))
+        .with_style(LayoutStyle::default().min_w(0.0))
+        .with_selectable(Selectable {
+            key: key.to_string(),
+            brk: BlockBreak::Paragraph,
+            ..Selectable::default()
+        });
+    Element::column(Role::Region)
+        .with_style(
+            LayoutStyle::column()
+                .min_w(0.0)
+                .padding(Edges::xy(13.0, 9.0)),
+        )
+        .with_background(tokens.bg_surface)
+        .with_border(Border::new(1.0, tokens.border_subtle))
+        .with_radius(tokens.radius_md)
+        .child(words)
+}
+
+fn size_label(bytes: u64) -> String {
+    const KB: f64 = 1024.0;
+    match bytes as f64 {
+        b if b < KB => format!("{bytes} B"),
+        b if b < KB * KB => format!("{:.1} KB", b / KB),
+        b => format!("{:.1} MB", b / (KB * KB)),
+    }
+}
+
+fn attachments(ctx: &RenderCtx<'_>, all: &[Attachment]) -> Element {
+    let tokens = ctx.tokens;
+    let chips = all.iter().map(|attachment| {
+        let id = format!("attachment-{}", attachment.id);
+        if attachment.is_image {
+            let mut style = LayoutStyle::default().shrink(0.0);
+            style.width = Dim::Px(THUMBNAIL.width);
+            style.height = Dim::Px(THUMBNAIL.height);
+            return Element::image(attachment.url.clone(), THUMBNAIL, ObjectFit::Cover)
+                .with_test_id(id)
+                .with_role(Role::Button)
+                .with_label(format!("Preview {}", attachment.original_name))
+                .with_style(style)
+                .with_radius(10.0)
+                .with_focusable(true)
+                .with_action(
+                    ShellAction::OpenLightbox {
+                        images: vec![attachment.clone()],
+                        index: 0,
+                    }
+                    .into(),
+                );
+        }
+        let size = size_label(attachment.size);
+        Element::row(Role::Button)
+            .with_test_id(id)
+            .with_label(format!("Save {} ({size})", attachment.original_name))
+            .with_style(
+                LayoutStyle::row()
+                    .gap(6.0)
+                    .align(Align::Center)
+                    .padding(Edges::xy(10.0, 6.0)),
+            )
+            .with_background(tokens.bg_surface)
+            .with_radius(8.0)
+            .with_focusable(true)
+            .with_action(UiAction::Native(NativeAction::SaveAttachment {
+                url: attachment.url.clone(),
+                filename: Some(attachment.original_name.clone()),
+            }))
+            .child(Element::icon(IconKind::Paperclip, tokens.text_primary, 13.0))
+            .child(label(
+                attachment.original_name.clone(),
+                tokens.size_xs,
+                FontWeight::Regular,
+                tokens.text_primary,
+            ))
+            .child(label(
+                size,
+                tokens.size_2xs,
+                FontWeight::Regular,
+                tokens.text_muted,
+            ))
+    });
+    let mut style = LayoutStyle::row().gap(6.0);
+    style.grid_columns = if all.len() > 1 { 2 } else { 0 };
+    Element::row(Role::Region)
+        .with_style(style)
+        .children(chips)
+}
+
+fn lookups(ctx: &RenderCtx<'_>, count: usize) -> Element {
+    let tokens = ctx.tokens;
+    let text = if count == 1 {
+        "Checked 1 repo lookup".to_string()
+    } else {
+        format!("Checked {count} repo lookups")
+    };
+    let pill = Element::row(Role::Region)
+        .with_label(text.clone())
+        .with_style(
+            LayoutStyle::row()
+                .gap(5.0)
+                .align(Align::Center)
+                .padding(Edges::xy(8.0, 2.0)),
+        )
+        .with_border(Border::new(1.0, tokens.border_subtle))
+        .with_radius(tokens.radius_pill)
+        .child(Element::icon(IconKind::FileText, tokens.text_muted, 11.0))
+        .child(label(
+            text,
+            tokens.size_2xs,
+            FontWeight::Regular,
+            tokens.text_muted,
+        ));
+    Element::row(Role::Region).child(pill)
+}
+
+fn working(ctx: &RenderCtx<'_>, reply: &LiveReply) -> Element {
+    let tokens = ctx.tokens;
+    let tool = reply.tool_calls.last().map(|call| call.title.trim());
+    let thought = reply.thoughts.last().map(|thought| thought.trim());
+    let text = tool
+        .filter(|title| !title.is_empty())
+        .or(thought.filter(|thought| !thought.is_empty()))
+        .map_or("Thinking…".to_string(), |text| {
+            text.chars().take(100).collect()
+        });
+    Element::row(Role::Region)
+        .with_test_id("chat-working")
+        .with_label(text.clone())
+        .with_style(
+            LayoutStyle::row()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(8.0)
+                .align(Align::Center)
+                .padding(Edges::xy(0.0, 4.0)),
+        )
+        .child(Element::icon(IconKind::Refresh, tokens.text_secondary, 12.0))
+        .child(label(
+            text,
+            tokens.size_xs,
+            FontWeight::Regular,
+            tokens.text_secondary,
+        ))
+}
+
+fn error_row(ctx: &RenderCtx<'_>, error: &str) -> Element {
+    let tokens = ctx.tokens;
+    let (background, border, _) = roger_kit::Tone::Danger.colors(tokens);
+    Element::column(Role::Alert)
+        .with_test_id("chat-error")
+        .with_label(error)
+        .with_style(
+            LayoutStyle::column()
+                .w_full()
+                .shrink(0.0)
+                .padding(Edges::xy(12.0, 8.0)),
+        )
+        .with_background(background)
+        .with_border(Border::new(1.0, border))
+        .with_radius(tokens.radius_md)
+        .child(roger_kit::paragraph(
+            error,
+            tokens.size_xs,
+            tokens.text_primary,
+            1.45,
+        ))
+}
+
+#[cfg(test)]
+#[path = "transcript_tests.rs"]
+mod tests;

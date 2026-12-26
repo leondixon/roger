@@ -224,7 +224,9 @@ fn quick_entry_wraps_and_submits() {
         .to_string(),
     )
     .unwrap();
-    assert!(app.state().composer_text.is_empty());
+    let message = app.state_mut().take_quick_submission().unwrap();
+    assert_eq!(message.text, "first\nsecond");
+    assert_eq!(app.state().composer_text, "first\nsecond");
 }
 
 #[test]
