@@ -163,6 +163,7 @@ fn status_pill(text: &str, tone: Tone, use_check: bool, tokens: &ResolvedTokens)
 fn engine_row(
     name: &str,
     status_text: &str,
+    tone: Tone,
     description: &str,
     check_test_id: &str,
     check_message: &str,
@@ -175,7 +176,7 @@ fn engine_row(
         .child(
             hstack(8.0)
                 .child(label(name, 13.5, FontWeight::SemiBold, tokens.text_strong))
-                .child(status_pill(status_text, Tone::Success, false, tokens)),
+                .child(status_pill(status_text, tone, false, tokens)),
         )
         .child(paragraph(description, 12.0, tokens.text_secondary, 1.35));
 
@@ -290,6 +291,78 @@ fn build_engines_body(
         14.0
     };
 
+    let is_demo = state.connection.is_demo();
+    let (claude_status, claude_tone, claude_desc) = if !is_demo && !state.agents.is_empty() {
+        match state.agents.iter().find(|a| {
+            a.id.to_ascii_lowercase().contains("claude")
+                || a.name.to_ascii_lowercase().contains("claude")
+        }) {
+            Some(a) => {
+                let (st, tone) = if !a.enabled {
+                    ("Disabled", Tone::Muted)
+                } else if a.available {
+                    ("Connected", Tone::Success)
+                } else {
+                    ("Not found", Tone::Warning)
+                };
+                let desc = a
+                    .resolved_command
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .map(|cmd| format!("CLI: {cmd}"))
+                    .unwrap_or_else(|| "Uses your Claude subscription.".to_string());
+                (st, tone, desc)
+            }
+            None => (
+                "Not detected",
+                Tone::Muted,
+                "Uses your Claude subscription.".to_string(),
+            ),
+        }
+    } else {
+        (
+            "Connected",
+            Tone::Success,
+            "Uses your Claude subscription.".to_string(),
+        )
+    };
+
+    let (agy_status, agy_tone, agy_desc) = if !is_demo && !state.agents.is_empty() {
+        match state.agents.iter().find(|a| {
+            a.id.to_ascii_lowercase().contains("antigravity")
+                || a.id.to_ascii_lowercase().contains("agy")
+                || a.name.to_ascii_lowercase().contains("antigravity")
+        }) {
+            Some(a) => {
+                let (st, tone) = if !a.enabled {
+                    ("Disabled", Tone::Muted)
+                } else if a.available {
+                    ("Connected", Tone::Success)
+                } else {
+                    ("Not found", Tone::Warning)
+                };
+                let desc = a
+                    .resolved_command
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .map(|cmd| format!("CLI: {cmd}"))
+                    .unwrap_or_else(|| "Uses your Google Antigravity CLI.".to_string());
+                (st, tone, desc)
+            }
+            None => (
+                "Not detected",
+                Tone::Muted,
+                "Uses your Google Antigravity CLI.".to_string(),
+            ),
+        }
+    } else {
+        (
+            "Connected",
+            Tone::Success,
+            "Uses your Google Antigravity CLI.".to_string(),
+        )
+    };
+
     let mut body = Element::column(Role::Region)
         .with_style(
             LayoutStyle::column()
@@ -300,10 +373,11 @@ fn build_engines_body(
         )
         .child(engine_row(
             "Claude Code",
-            "Connected",
-            "Uses your Claude subscription.",
+            claude_status,
+            claude_tone,
+            &claude_desc,
             "setup-check-claude",
-            "Claude Code: Connected",
+            &format!("Claude Code: {claude_status}"),
             tokens,
             hovered_test_id,
             focused_test_id,
@@ -311,10 +385,11 @@ fn build_engines_body(
         .child(divider(tokens))
         .child(engine_row(
             "Antigravity",
-            "Connected",
-            "Uses your Google Antigravity CLI.",
+            agy_status,
+            agy_tone,
+            &agy_desc,
             "setup-check-antigravity",
-            "Antigravity: Connected",
+            &format!("Antigravity: {agy_status}"),
             tokens,
             hovered_test_id,
             focused_test_id,
@@ -682,6 +757,29 @@ fn build_models_body(
     hovered_test_id: Option<&str>,
     focused_test_id: Option<&str>,
 ) -> Element {
+    let is_demo = state.connection.is_demo();
+    let engines_note = if !is_demo && !state.agents.is_empty() {
+        let available_names: Vec<&str> = state
+            .agents
+            .iter()
+            .filter(|a| a.available && a.enabled)
+            .map(|a| {
+                if a.name.is_empty() {
+                    a.id.as_str()
+                } else {
+                    a.name.as_str()
+                }
+            })
+            .collect();
+        if available_names.is_empty() {
+            "No connected AI engines detected yet.".to_string()
+        } else {
+            format!("Showing models from {}.", available_names.join(" & "))
+        }
+    } else {
+        "Showing models from Claude Code & Antigravity.".to_string()
+    };
+
     let top_note = Element::row(Role::Region)
         .with_style(
             LayoutStyle::row()
@@ -695,7 +793,7 @@ fn build_models_body(
         .with_border(Border::new(1.0, tokens.border_subtle))
         .with_radius(8.0)
         .child(label(
-            "Showing models from Claude Code & Antigravity.",
+            engines_note,
             12.0,
             FontWeight::Regular,
             tokens.text_secondary,
@@ -787,9 +885,28 @@ fn build_models_body(
     {
         let tier_key = format!("tier-{idx}");
         let model_key = format!("setup-model-{idx}");
+        let configured_live_model = if !is_demo {
+            state.settings.as_ref().and_then(|s| {
+                let raw = match idx {
+                    0 => s.orchestration_dispatcher_model.as_str(),
+                    1 => s.orchestration_main_model.as_str(),
+                    2 => s.orchestration_build_model.as_str(),
+                    3 => s.orchestration_sub_model.as_str(),
+                    4 => s.orchestration_chat_model.as_str(),
+                    _ => s.antigravity_model.as_str(),
+                };
+                if raw.trim().is_empty() {
+                    None
+                } else {
+                    Some(raw)
+                }
+            })
+        } else {
+            None
+        };
         let active_model = match state.provider_model_idx.get(&model_key).copied() {
             Some(sel) => model_choices[sel % model_choices.len()],
-            None => default_model,
+            None => configured_live_model.unwrap_or(default_model),
         };
         let active_effort = state
             .setup_effort_overrides

@@ -8,7 +8,10 @@ use roger_core::{
     AccentName, CanvasMode, Color, FocusState, PaintCommand, Size, ThemeMode, UiAction, ViewMode,
 };
 use roger_gpu::OffscreenRenderer;
-use roger_state::{AppState, BackendClient, ConnectionStatus, DEFAULT_BACKEND_URL};
+use roger_protocol::StateSnapshotBundle;
+use roger_state::{
+    discover_runtime_manifest, AppState, BackendClient, ConnectionStatus, DEFAULT_BACKEND_URL,
+};
 use roger_test::TestHarness;
 use roger_text::FontEngine;
 use roger_tokens::TokenStore;
@@ -25,10 +28,28 @@ struct Cli {
     live: bool,
 
     #[arg(long)]
+    read_only: bool,
+
+    #[arg(long)]
+    writable: bool,
+
+    #[arg(long)]
     backend_url: Option<String>,
 
     #[arg(long)]
+    port: Option<u16>,
+
+    #[arg(long)]
     token: Option<String>,
+
+    #[arg(long)]
+    token_file: Option<PathBuf>,
+
+    #[arg(long)]
+    runtime_manifest: Option<PathBuf>,
+
+    #[arg(long)]
+    snapshot: Option<PathBuf>,
 
     #[arg(long)]
     tokens_path: Option<PathBuf>,
@@ -82,6 +103,18 @@ enum Command {
         #[command(subcommand)]
         action: TestCommand,
     },
+    Snapshot {
+        #[command(subcommand)]
+        action: SnapshotCommand,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum SnapshotCommand {
+    Export {
+        #[arg(long)]
+        out: PathBuf,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -115,41 +148,146 @@ fn default_tokens_path() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tokens/default.toml")
 }
 
-fn build_initial_state(cli: &Cli) -> Result<(AppState, Option<BackendClient>)> {
+fn env_non_empty(key: &str) -> Option<String> {
+    std::env::var(key)
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+}
+
+fn resolve_connection(cli: &Cli) -> Result<(String, Option<String>)> {
+    resolve_connection_with_env(
+        cli,
+        env_non_empty("ROGER_BACKEND_URL"),
+        env_non_empty("ROGER_PORT"),
+        env_non_empty("ROGER_AUTH_TOKEN"),
+    )
+}
+
+fn resolve_connection_with_env(
+    cli: &Cli,
+    env_backend_url: Option<String>,
+    env_port: Option<String>,
+    env_token: Option<String>,
+) -> Result<(String, Option<String>)> {
+    let manifest = discover_runtime_manifest(cli.runtime_manifest.as_deref());
+
     let backend_url = cli
         .backend_url
-        .clone()
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .or_else(|| cli.port.map(|p| format!("http://127.0.0.1:{p}")))
+        .or(env_backend_url)
+        .or_else(|| env_port.map(|p| format!("http://127.0.0.1:{p}")))
         .or_else(|| {
-            std::env::var("ROGER_PORT")
-                .ok()
-                .map(|p| format!("http://127.0.0.1:{p}"))
+            manifest.as_ref().and_then(|m| {
+                let u = m.url.trim();
+                if !u.is_empty() {
+                    Some(u.to_string())
+                } else if m.port > 0 {
+                    Some(format!("http://127.0.0.1:{}", m.port))
+                } else {
+                    None
+                }
+            })
         })
         .unwrap_or_else(|| DEFAULT_BACKEND_URL.to_string());
-    let auth_token = cli
-        .token
-        .clone()
-        .or_else(|| std::env::var("ROGER_AUTH_TOKEN").ok());
 
-    let use_live = cli.live && !cli.demo;
-    let mut state = if use_live {
-        let client = BackendClient::new(backend_url.clone(), auth_token.clone());
-        let rt = tokio::runtime::Runtime::new()?;
-        let mut live_state = AppState {
-            backend_url: backend_url.clone(),
-            ..Default::default()
-        };
-        match rt.block_on(client.fetch_orchestrator()) {
-            Ok(snapshot) => {
-                live_state.apply_snapshot(snapshot);
-                live_state.connection = ConnectionStatus::Connected;
-            }
-            Err(err) => {
-                live_state.connection = ConnectionStatus::Offline(err.to_string());
+    let token_from_cli = cli
+        .token
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+
+    let auth_token = if token_from_cli.is_some() {
+        token_from_cli
+    } else if let Some(path) = &cli.token_file {
+        let raw = std::fs::read_to_string(path)
+            .with_context(|| format!("failed to read --token-file {}", path.display()))?;
+        let trimmed = raw.trim().to_string();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed)
+        }
+    } else {
+        env_token.or_else(|| {
+            manifest
+                .and_then(|m| m.token)
+                .map(|t| t.trim().to_string())
+                .filter(|t| !t.is_empty())
+        })
+    };
+
+    Ok((backend_url, auth_token))
+}
+
+fn export_snapshot(cli: &Cli, out: &PathBuf) -> Result<()> {
+    let (backend_url, auth_token) = resolve_connection(cli)?;
+    let client = BackendClient::new(backend_url, auth_token).with_read_only(true);
+    let rt = tokio::runtime::Runtime::new()?;
+    let bundle = rt.block_on(client.fetch_bootstrap())?;
+    let sanitized = bundle.sanitized();
+    if let Some(parent) = out.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)
+                .with_context(|| format!("failed to create directory {}", parent.display()))?;
+        }
+    }
+    let json = serde_json::to_string_pretty(&sanitized)?;
+    std::fs::write(out, json)
+        .with_context(|| format!("failed to write snapshot {}", out.display()))?;
+    println!(
+        "exported snapshot to {} (projects={}, tasks={}, decisions={}, artifacts={})",
+        out.display(),
+        sanitized.projects.len(),
+        sanitized.orchestrator.tasks.len(),
+        sanitized.orchestrator.decisions.len(),
+        sanitized.orchestrator.artifacts.len(),
+    );
+    Ok(())
+}
+
+fn build_initial_state(cli: &Cli) -> Result<(AppState, Option<BackendClient>)> {
+    let (mut state, live_client) = if let Some(snapshot_path) = &cli.snapshot {
+        let raw = std::fs::read_to_string(snapshot_path)
+            .with_context(|| format!("failed to read snapshot {}", snapshot_path.display()))?;
+        let bundle: StateSnapshotBundle = serde_json::from_str(&raw)
+            .with_context(|| format!("failed to parse snapshot {}", snapshot_path.display()))?;
+        let source_label = snapshot_path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| snapshot_path.display().to_string());
+        (AppState::from_snapshot_bundle(bundle, source_label), None)
+    } else if cli.live && !cli.demo {
+        let read_only = cli.read_only || !cli.writable;
+        let (backend_url, auth_token) = resolve_connection(cli)?;
+        let client = BackendClient::new(backend_url.clone(), auth_token).with_read_only(read_only);
+        let mut live_state = AppState::empty_live(backend_url, read_only);
+        // why: GUI launch owns the single Tokio runtime and runs async bootstrap immediately; headless bench/test modes hydrate synchronously here.
+        let needs_sync_hydrate = cli.bench || cli.command.is_some();
+        if needs_sync_hydrate {
+            let rt = tokio::runtime::Runtime::new()?;
+            match rt.block_on(client.fetch_bootstrap()) {
+                Ok(bundle) => {
+                    live_state.apply_bootstrap(bundle);
+                    live_state.connection = ConnectionStatus::Connected;
+                }
+                Err(err) => {
+                    live_state.connection = ConnectionStatus::Offline(err.to_string());
+                }
             }
         }
-        live_state
+        (live_state, Some(client))
     } else {
-        AppState::demo()
+        let mut demo_state = AppState::demo();
+        if cli.read_only {
+            demo_state.read_only = true;
+        }
+        (demo_state, None)
     };
 
     if cli.light {
@@ -168,12 +306,6 @@ fn build_initial_state(cli: &Cli) -> Result<(AppState, Option<BackendClient>)> {
     if cli.orbit {
         state.canvas_mode = CanvasMode::Orbit25;
     }
-
-    let live_client = if use_live {
-        Some(BackendClient::new(backend_url, auth_token))
-    } else {
-        None
-    };
 
     Ok((state, live_client))
 }
@@ -355,6 +487,12 @@ fn main() -> Result<()> {
         .try_init();
 
     let cli = Cli::parse_from(normalize_cli_args());
+    if let Some(Command::Snapshot { action }) = &cli.command {
+        match action {
+            SnapshotCommand::Export { out } => return export_snapshot(&cli, out),
+        }
+    }
+
     let (state, live_client) = build_initial_state(&cli)?;
     let tokens_path = cli.tokens_path.clone().unwrap_or_else(default_tokens_path);
     let tokens = TokenStore::from_path_or_default(tokens_path);
@@ -406,11 +544,13 @@ fn main() -> Result<()> {
             .and_then(|v| v.trim().parse::<f32>().ok())
     });
 
+    let read_only = state.read_only;
     gui::run_gui(gui::GuiLaunchOptions {
         state,
         tokens,
         views,
         live_client,
+        read_only,
         fps_override,
     })
 }
@@ -418,6 +558,7 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use roger_protocol::{OrchTask, OrchTaskStatus, OrchestratorSnapshot, Project};
 
     #[test]
     fn parses_viewport_size_and_defaults() {
@@ -425,6 +566,192 @@ mod tests {
         assert_eq!(s, Size::new(1024.0, 768.0));
         let qe = parse_size(None, ViewMode::QuickEntry).unwrap();
         assert_eq!(qe, Size::new(600.0, 172.0));
+    }
+
+    #[test]
+    fn parses_live_snapshot_and_export_cli_flags() {
+        let live_ro = Cli::parse_from(["roger-app", "--live", "--port", "48123"]);
+        assert!(live_ro.live);
+        assert!(!live_ro.read_only);
+        assert!(!live_ro.writable);
+        assert_eq!(live_ro.port, Some(48123));
+        let (live_state, live_client) = build_initial_state(&live_ro).unwrap();
+        assert!(live_state.read_only);
+        assert_eq!(live_state.backend_url, "http://127.0.0.1:48123");
+        assert_eq!(live_state.connection, ConnectionStatus::Connecting);
+        let client = live_client.expect("live client constructed");
+        assert!(client.is_read_only());
+        assert_eq!(client.base_url(), "http://127.0.0.1:48123");
+
+        let live_rw = Cli::parse_from(["roger-app", "--live", "--writable", "--port", "48124"]);
+        let (rw_state, rw_client) = build_initial_state(&live_rw).unwrap();
+        assert!(!rw_state.read_only);
+        assert!(!rw_client.unwrap().is_read_only());
+
+        let forced_ro = Cli::parse_from([
+            "roger-app",
+            "--live",
+            "--writable",
+            "--read-only",
+            "--port",
+            "48125",
+        ]);
+        let (forced_state, forced_client) = build_initial_state(&forced_ro).unwrap();
+        assert!(forced_state.read_only);
+        assert!(forced_client.unwrap().is_read_only());
+
+        let snap_cli = Cli::parse_from(["roger-app", "--snapshot", "/tmp/sample-snap.json"]);
+        assert_eq!(
+            snap_cli.snapshot.as_deref(),
+            Some(std::path::Path::new("/tmp/sample-snap.json"))
+        );
+
+        let export_cli = Cli::parse_from([
+            "roger-app",
+            "--port",
+            "49001",
+            "snapshot",
+            "export",
+            "--out",
+            "/tmp/exported.json",
+        ]);
+        assert_eq!(export_cli.port, Some(49001));
+        match export_cli.command {
+            Some(Command::Snapshot {
+                action: SnapshotCommand::Export { out },
+            }) => assert_eq!(out, PathBuf::from("/tmp/exported.json")),
+            other => panic!("expected Snapshot::Export, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn offline_snapshot_hydrates_state_from_bundle_file() {
+        let mut bundle = StateSnapshotBundle {
+            source_url: Some("http://127.0.0.1:47821".to_string()),
+            projects: vec![Project {
+                id: "proj_1".to_string(),
+                name: "Roger Rust".to_string(),
+                path: "/tmp/roger-rust".to_string(),
+                ..Default::default()
+            }],
+            orchestrator: OrchestratorSnapshot {
+                tasks: vec![OrchTask {
+                    id: "task_snap_1".to_string(),
+                    ticket_number: 42,
+                    title: "Verify snapshot hydration".to_string(),
+                    status: OrchTaskStatus::Running,
+                    project_id: Some("proj_1".to_string()),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        bundle.captured_at = "unix:1700000000".to_string();
+
+        let temp_path = std::env::temp_dir().join(format!(
+            "roger_app_snapshot_test_{}.json",
+            std::process::id()
+        ));
+        std::fs::write(&temp_path, serde_json::to_string_pretty(&bundle).unwrap()).unwrap();
+
+        let cli = Cli::parse_from([
+            "roger-app",
+            "--snapshot",
+            temp_path.to_str().unwrap(),
+        ]);
+        let (state, live_client) = build_initial_state(&cli).unwrap();
+        let _ = std::fs::remove_file(&temp_path);
+
+        assert!(live_client.is_none());
+        assert!(state.read_only);
+        assert!(state.connection.is_snapshot());
+        assert_eq!(state.projects.len(), 1);
+        assert_eq!(state.projects[0].name, "Roger Rust");
+        assert_eq!(state.tasks.len(), 1);
+        assert_eq!(state.tasks[0].id, "task_snap_1");
+        assert_eq!(state.tasks[0].ticket_number, 42);
+    }
+
+    #[test]
+    fn resolve_connection_respects_cli_token_file_and_runtime_manifest_precedence() {
+        let pid = std::process::id();
+        let manifest_path = std::env::temp_dir().join(format!("roger_app_manifest_{pid}.json"));
+        let token_path = std::env::temp_dir().join(format!("roger_app_token_{pid}.txt"));
+
+        std::fs::write(
+            &manifest_path,
+            r#"{"url":"http://127.0.0.1:47999","port":47999,"token":"manifest-secret"}"#,
+        )
+        .unwrap();
+        std::fs::write(&token_path, "  file-secret \n").unwrap();
+
+        let from_manifest = Cli::parse_from([
+            "roger-app",
+            "--live",
+            "--runtime-manifest",
+            manifest_path.to_str().unwrap(),
+        ]);
+        let (url, token) = resolve_connection_with_env(&from_manifest, None, None, None).unwrap();
+        assert_eq!(url, "http://127.0.0.1:47999");
+        assert_eq!(token.as_deref(), Some("manifest-secret"));
+
+        let (url, token) = resolve_connection_with_env(
+            &from_manifest,
+            None,
+            Some("48000".to_string()),
+            Some("env-secret".to_string()),
+        )
+        .unwrap();
+        assert_eq!(url, "http://127.0.0.1:48000");
+        assert_eq!(token.as_deref(), Some("env-secret"));
+
+        let from_port_and_token_file = Cli::parse_from([
+            "roger-app",
+            "--live",
+            "--port",
+            "48001",
+            "--token-file",
+            token_path.to_str().unwrap(),
+            "--runtime-manifest",
+            manifest_path.to_str().unwrap(),
+        ]);
+        let (url, token) = resolve_connection_with_env(
+            &from_port_and_token_file,
+            Some("http://127.0.0.1:48999".to_string()),
+            Some("48000".to_string()),
+            Some("env-secret".to_string()),
+        )
+        .unwrap();
+        assert_eq!(url, "http://127.0.0.1:48001");
+        assert_eq!(token.as_deref(), Some("file-secret"));
+
+        let from_explicit_url_and_token = Cli::parse_from([
+            "roger-app",
+            "--live",
+            "--backend-url",
+            "http://127.0.0.1:48002",
+            "--port",
+            "48001",
+            "--token",
+            "cli-secret",
+            "--token-file",
+            token_path.to_str().unwrap(),
+            "--runtime-manifest",
+            manifest_path.to_str().unwrap(),
+        ]);
+        let (url, token) = resolve_connection_with_env(
+            &from_explicit_url_and_token,
+            Some("http://127.0.0.1:48999".to_string()),
+            Some("48000".to_string()),
+            Some("env-secret".to_string()),
+        )
+        .unwrap();
+        assert_eq!(url, "http://127.0.0.1:48002");
+        assert_eq!(token.as_deref(), Some("cli-secret"));
+
+        let _ = std::fs::remove_file(&manifest_path);
+        let _ = std::fs::remove_file(&token_path);
     }
 
     #[test]

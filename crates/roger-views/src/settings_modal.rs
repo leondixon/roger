@@ -1148,23 +1148,40 @@ fn build_approvals_section(
             1.35,
         ));
 
-    let demo_rules = [
-        (
-            "npm-test-pfs",
-            "Allow npm test in Pixel Fruit Shop",
-            "Pixel Fruit Shop · Always allow",
-        ),
-        (
-            "git-status-workspace",
-            "Allow git status across workspace",
-            "All projects · Always allow",
-        ),
-    ];
-
-    let active_rules: Vec<(&str, &str, &str)> = demo_rules
-        .into_iter()
-        .filter(|(id, _, _)| !state.revoked_approvals.iter().any(|revoked| revoked == id))
-        .collect();
+    let active_rules: Vec<(String, String, String)> = if state.connection.is_demo() {
+        let demo_rules = [
+            (
+                "npm-test-pfs",
+                "Allow npm test in Pixel Fruit Shop",
+                "Pixel Fruit Shop · Always allow",
+            ),
+            (
+                "git-status-workspace",
+                "Allow git status across workspace",
+                "All projects · Always allow",
+            ),
+        ];
+        demo_rules
+            .into_iter()
+            .filter(|(id, _, _)| !state.revoked_approvals.iter().any(|revoked| revoked == id))
+            .map(|(id, t, s)| (id.to_string(), t.to_string(), s.to_string()))
+            .collect()
+    } else {
+        state
+            .pending_approvals
+            .iter()
+            .filter(|a| !state.revoked_approvals.iter().any(|revoked| revoked == &a.id))
+            .map(|a| {
+                let title = if a.summary.is_empty() {
+                    a.action.clone()
+                } else {
+                    a.summary.clone()
+                };
+                let subtitle = format!("{} · {}", a.source, a.status);
+                (a.id.clone(), title, subtitle)
+            })
+            .collect()
+    };
 
     let saved_body = if active_rules.is_empty() {
         let shield_badge = Element::row(Role::Region)
@@ -1230,12 +1247,12 @@ fn build_approvals_section(
                 None,
                 None,
                 None,
-                UiAction::RevokeApproval(id.to_string()),
+                UiAction::RevokeApproval(id),
                 hovered_test_id == Some(revoke_tid.as_str()),
                 focused_test_id == Some(revoke_tid.as_str()),
                 tokens,
             );
-            card = card.child(setting_row(title, subtitle, revoke_btn, tokens));
+            card = card.child(setting_row(&title, &subtitle, revoke_btn, tokens));
         }
         card
     };
@@ -1493,9 +1510,120 @@ fn build_agents_section(
                 )),
         );
 
+    let mut agents_list = Element::column(Role::List)
+        .with_label("Configured coding agents")
+        .with_style(LayoutStyle::column().w_full().gap(6.0).shrink(0.0));
+
+    if !state.connection.is_demo() && !state.agents.is_empty() {
+        for agent in state.agents.iter().take(5) {
+            let id_badge = Element::row(Role::Badge)
+                .with_label(agent.id.clone())
+                .with_style(
+                    LayoutStyle::row()
+                        .px(6.0)
+                        .py(1.0)
+                        .align(Align::Center)
+                        .shrink(0.0),
+                )
+                .with_background(tokens.bg_composer)
+                .with_border(Border::new(1.0, tokens.border_subtle))
+                .with_radius(4.0)
+                .child(mono_line(&agent.id, 10.5, tokens.text_muted));
+
+            let transport_text = if agent.transport.is_empty() {
+                "cli"
+            } else {
+                agent.transport.as_str()
+            };
+            let transport_badge = Element::row(Role::Badge)
+                .with_label(transport_text)
+                .with_style(
+                    LayoutStyle::row()
+                        .px(5.0)
+                        .py(1.0)
+                        .align(Align::Center)
+                        .shrink(0.0),
+                )
+                .with_background(tokens.bg_composer)
+                .with_border(Border::new(1.0, tokens.border_subtle))
+                .with_radius(4.0)
+                .child(mono_line(transport_text, 10.5, tokens.text_muted));
+
+            let status_pill = if !agent.enabled {
+                dot_status_pill("Disabled", Tone::Muted, tokens)
+            } else if agent.available {
+                dot_status_pill("Connected", Tone::Success, tokens)
+            } else {
+                dot_status_pill("Unavailable", Tone::Warning, tokens)
+            };
+
+            let cmd_text = agent
+                .resolved_command
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&agent.command);
+            let mut footer_row = hstack(6.0)
+                .child(transport_badge)
+                .child(mono_line(cmd_text, 11.0, tokens.text_muted));
+            if !agent.default_model.is_empty() {
+                footer_row = footer_row
+                    .child(label("·", 10.5, FontWeight::Regular, tokens.text_muted))
+                    .child(mono_line(&agent.default_model, 10.5, tokens.text_secondary));
+            }
+
+            let mut card = compact_surface_card(tokens, 11.0, 5.0)
+                .with_test_id(format!("agent-card-{}", agent.id))
+                .child(
+                    Element::row(Role::Region)
+                        .with_style(
+                            LayoutStyle::row()
+                                .w_full()
+                                .gap(7.0)
+                                .align(Align::Center)
+                                .shrink(0.0),
+                        )
+                        .child(Element::icon(IconKind::Cpu, tokens.text_primary, 14.0))
+                        .child(label(
+                            if agent.name.is_empty() {
+                                agent.id.as_str()
+                            } else {
+                                agent.name.as_str()
+                            },
+                            12.5,
+                            FontWeight::SemiBold,
+                            tokens.text_strong,
+                        ))
+                        .child(id_badge)
+                        .child(status_pill)
+                        .child(spacer()),
+                );
+            if !agent.description.is_empty() {
+                card = card.child(label(
+                    &agent.description,
+                    11.5,
+                    FontWeight::Regular,
+                    tokens.text_secondary,
+                ));
+            }
+            card = card.child(footer_row);
+            agents_list = agents_list.child(card);
+        }
+    } else if !state.connection.is_demo() {
+        agents_list = agents_list.child(
+            compact_surface_card(tokens, 11.0, 4.0).child(label(
+                "No coding agents reported by backend yet.",
+                11.5,
+                FontWeight::Regular,
+                tokens.text_muted,
+            )),
+        );
+    } else {
+        agents_list = agents_list.child(agent_card);
+    }
+
     base.child(header)
         .child(coding_heading)
-        .child(agent_card)
+        .child(agents_list)
         .child(add_card)
 }
 
@@ -1817,10 +1945,79 @@ fn build_mcp_section(
         .child(tabs)
         .child(add_body);
 
+    let configured_block = if !state.connection.is_demo() && !state.mcp_servers.is_empty() {
+        let mut srv_list = Element::column(Role::List)
+            .with_test_id("mcp-servers-list")
+            .with_label("Configured MCP servers")
+            .with_style(LayoutStyle::column().w_full().gap(6.0).shrink(0.0));
+        for srv in state.mcp_servers.iter().take(5) {
+            let transport_text = if srv.transport.is_empty() {
+                "stdio"
+            } else {
+                srv.transport.as_str()
+            };
+            let endpoint = if !srv.url.is_empty() {
+                srv.url.as_str()
+            } else {
+                srv.command.as_str()
+            };
+            let status_pill = if srv.enabled {
+                dot_status_pill("Enabled", Tone::Success, tokens)
+            } else {
+                dot_status_pill("Disabled", Tone::Muted, tokens)
+            };
+            let transport_badge = Element::row(Role::Badge)
+                .with_label(transport_text)
+                .with_style(
+                    LayoutStyle::row()
+                        .px(5.0)
+                        .py(1.0)
+                        .align(Align::Center)
+                        .shrink(0.0),
+                )
+                .with_background(tokens.bg_composer)
+                .with_border(Border::new(1.0, tokens.border_subtle))
+                .with_radius(4.0)
+                .child(mono_line(transport_text, 10.0, tokens.text_muted));
+
+            let row = compact_surface_card(tokens, 9.0, 3.0)
+                .with_test_id(format!("mcp-server-{}", srv.id))
+                .child(
+                    Element::row(Role::Region)
+                        .with_style(
+                            LayoutStyle::row()
+                                .w_full()
+                                .gap(7.0)
+                                .align(Align::Center)
+                                .shrink(0.0),
+                        )
+                        .child(Element::icon(IconKind::Database, tokens.text_primary, 13.0))
+                        .child(label(
+                            if srv.name.is_empty() {
+                                srv.id.as_str()
+                            } else {
+                                srv.name.as_str()
+                            },
+                            12.0,
+                            FontWeight::SemiBold,
+                            tokens.text_strong,
+                        ))
+                        .child(transport_badge)
+                        .child(spacer())
+                        .child(status_pill),
+                )
+                .child(mono_line(endpoint, 10.5, tokens.text_muted));
+            srv_list = srv_list.child(row);
+        }
+        srv_list
+    } else {
+        empty_configured
+    };
+
     base.child(header)
         .child(signin_block)
         .child(configured_heading)
-        .child(empty_configured)
+        .child(configured_block)
         .child(quick_setup)
         .child(add_card)
 }
@@ -1850,27 +2047,114 @@ fn build_providers_section(
         tokens,
     );
 
+    let is_demo = state.connection.is_demo();
     let agy_models = ["Gemini 4 Neon", "Gemini 3 Pro", "Gemini 3 Flash"];
     let agy_perms = ["Default", "Plan first", "Auto-approve safe"];
     let claude_models = ["Claude Haiku 5.5", "Claude Sonnet 5.5", "Claude Opus 5.5"];
     let claude_efforts = ["Medium", "High", "Low"];
 
-    let agy_model = agy_models
-        [state.provider_model_idx.get("antigravity-model").copied().unwrap_or(0) % agy_models.len()];
+    let agy_model_live = if !is_demo && !state.provider_model_idx.contains_key("antigravity-model")
+    {
+        state
+            .settings
+            .as_ref()
+            .map(|s| s.antigravity_model.as_str())
+            .filter(|s| !s.is_empty())
+    } else {
+        None
+    };
+    let agy_model = agy_model_live.unwrap_or(
+        agy_models[state
+            .provider_model_idx
+            .get("antigravity-model")
+            .copied()
+            .unwrap_or(0)
+            % agy_models.len()],
+    );
     let agy_perm = agy_perms[state
         .provider_model_idx
         .get("antigravity-permission")
         .copied()
         .unwrap_or(0)
         % agy_perms.len()];
-    let claude_model = claude_models
-        [state.provider_model_idx.get("claude-model").copied().unwrap_or(0) % claude_models.len()];
+    let claude_model_live = if !is_demo && !state.provider_model_idx.contains_key("claude-model") {
+        state
+            .settings
+            .as_ref()
+            .map(|s| s.claude_model.as_str())
+            .filter(|s| !s.is_empty())
+    } else {
+        None
+    };
+    let claude_model = claude_model_live.unwrap_or(
+        claude_models[state
+            .provider_model_idx
+            .get("claude-model")
+            .copied()
+            .unwrap_or(0)
+            % claude_models.len()],
+    );
     let claude_effort = claude_efforts[state
         .provider_model_idx
         .get("claude-effort")
         .copied()
         .unwrap_or(0)
         % claude_efforts.len()];
+
+    let (agy_cli_text, agy_cli_is_val) = if !is_demo {
+        match state
+            .settings
+            .as_ref()
+            .map(|s| s.antigravity_cli_path.as_str())
+            .filter(|s| !s.is_empty())
+        {
+            Some(path) => (path, true),
+            None => ("agy", false),
+        }
+    } else {
+        ("agy", false)
+    };
+    let (claude_cli_text, claude_cli_is_val) = if !is_demo {
+        match state
+            .settings
+            .as_ref()
+            .map(|s| s.claude_cli_path.as_str())
+            .filter(|s| !s.is_empty())
+        {
+            Some(path) => (path, true),
+            None => ("claude", false),
+        }
+    } else {
+        ("claude", false)
+    };
+
+    let (agy_status_label, agy_status_tone) = if !is_demo && !state.agents.is_empty() {
+        match state.agents.iter().find(|a| {
+            a.id.to_ascii_lowercase().contains("antigravity")
+                || a.id.to_ascii_lowercase().contains("agy")
+                || a.name.to_ascii_lowercase().contains("antigravity")
+        }) {
+            Some(a) if a.available && a.enabled => ("Connected", Tone::Success),
+            Some(a) if !a.enabled => ("Disabled", Tone::Muted),
+            Some(_) => ("Unavailable", Tone::Warning),
+            None => ("Connected", Tone::Success),
+        }
+    } else {
+        ("Connected", Tone::Success)
+    };
+    let (claude_status_label, claude_status_tone) = if !is_demo && !state.agents.is_empty() {
+        match state.agents.iter().find(|a| {
+            a.id.to_ascii_lowercase().contains("claude")
+                || a.name.to_ascii_lowercase().contains("claude")
+        }) {
+            Some(a) if a.available && a.enabled => ("Connected", Tone::Success),
+            Some(a) if !a.enabled => ("Disabled", Tone::Muted),
+            Some(_) => ("Unavailable", Tone::Warning),
+            None => ("Connected", Tone::Success),
+        }
+    } else {
+        ("Connected", Tone::Success)
+    };
 
     let agy_card = compact_surface_card(tokens, 11.0, 6.0)
         .child(
@@ -1889,7 +2173,7 @@ fn build_providers_section(
                     FontWeight::SemiBold,
                     tokens.text_strong,
                 ))
-                .child(dot_status_pill("Connected", Tone::Success, tokens))
+                .child(dot_status_pill(agy_status_label, agy_status_tone, tokens))
                 .child(spacer())
                 .child(button_with_kbd(
                     "provider-check-antigravity",
@@ -1908,7 +2192,7 @@ fn build_providers_section(
         .child(compact_setting_row(
             "CLI path",
             "Leave empty to use agy from your PATH.",
-            dark_input_box("agy", false, Some(200.0), 26.0, tokens),
+            dark_input_box(agy_cli_text, agy_cli_is_val, Some(200.0), 26.0, tokens),
             tokens,
         ))
         .child(divider(tokens))
@@ -1963,7 +2247,11 @@ fn build_providers_section(
                     FontWeight::SemiBold,
                     tokens.text_strong,
                 ))
-                .child(dot_status_pill("Connected", Tone::Success, tokens))
+                .child(dot_status_pill(
+                    claude_status_label,
+                    claude_status_tone,
+                    tokens,
+                ))
                 .child(spacer())
                 .child(button_with_kbd(
                     "provider-check-claude",
@@ -1982,7 +2270,7 @@ fn build_providers_section(
         .child(compact_setting_row(
             "CLI path",
             "Leave empty to use claude from your PATH.",
-            dark_input_box("claude", false, Some(200.0), 26.0, tokens),
+            dark_input_box(claude_cli_text, claude_cli_is_val, Some(200.0), 26.0, tokens),
             tokens,
         ))
         .child(divider(tokens))
@@ -2062,7 +2350,40 @@ fn build_providers_section(
         tokens.text_muted
     };
 
-    let orch_strip = compact_surface_card(tokens, 10.0, 7.0)
+    let cap_summary_text = if !is_demo {
+        let max_cpu = state
+            .settings
+            .as_ref()
+            .map(|s| s.compute_max_cpu_pct)
+            .filter(|&v| v > 0)
+            .or_else(|| state.compute.as_ref().map(|c| c.max_cpu_pct).filter(|&v| v > 0))
+            .unwrap_or(80);
+        let max_ram = state
+            .settings
+            .as_ref()
+            .map(|s| s.compute_max_ram_pct)
+            .filter(|&v| v > 0)
+            .or_else(|| state.compute.as_ref().map(|c| c.max_ram_pct).filter(|&v| v > 0))
+            .unwrap_or(85);
+        let max_tasks = state
+            .settings
+            .as_ref()
+            .map(|s| s.compute_max_concurrent_tasks)
+            .filter(|&v| v > 0)
+            .or_else(|| {
+                state
+                    .compute
+                    .as_ref()
+                    .map(|c| c.max_concurrent_tasks)
+                    .filter(|&v| v > 0)
+            })
+            .unwrap_or(4);
+        format!("CPU {max_cpu}% · RAM {max_ram}% · Max {max_tasks} threads")
+    } else {
+        "CPU 80% · RAM 85% · Max 4 threads".to_string()
+    };
+
+    let mut orch_strip = compact_surface_card(tokens, 10.0, 7.0)
         .child(
             Element::row(Role::Region)
                 .with_style(
@@ -2111,7 +2432,7 @@ fn build_providers_section(
                     tokens.text_primary,
                 ))
                 .child(label(
-                    "CPU 80% · RAM 85% · Max 4 threads",
+                    cap_summary_text,
                     11.0,
                     FontWeight::Regular,
                     cap_summary_color,
@@ -2126,6 +2447,42 @@ fn build_providers_section(
                     tokens,
                 )),
         );
+
+    if !is_demo && !state.workers.is_empty() {
+        let worker_names: String = state
+            .workers
+            .iter()
+            .take(4)
+            .map(|w| {
+                let sync_tag = if w.config_in_sync { "synced" } else { "drift" };
+                format!("{} ({sync_tag})", w.name)
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        orch_strip = orch_strip.child(divider(tokens)).child(
+            Element::row(Role::Region)
+                .with_test_id("providers-workers-row")
+                .with_style(
+                    LayoutStyle::row()
+                        .w_full()
+                        .gap(8.0)
+                        .align(Align::Center)
+                        .shrink(0.0),
+                )
+                .child(label(
+                    format!("Worker Nodes ({})", state.workers.len()),
+                    12.0,
+                    FontWeight::Medium,
+                    tokens.text_primary,
+                ))
+                .child(label(
+                    worker_names,
+                    11.0,
+                    FontWeight::Regular,
+                    tokens.text_secondary,
+                )),
+        );
+    }
 
     base.child(header)
         .child(agy_card)
@@ -2222,6 +2579,47 @@ fn build_integrations_section(
         tokens,
     );
 
+    let is_demo = state.connection.is_demo();
+    let linear_configured = is_demo
+        || state
+            .settings
+            .as_ref()
+            .is_some_and(|s| !s.linear_api_key.is_empty());
+    let slack_configured = is_demo
+        || state
+            .settings
+            .as_ref()
+            .is_some_and(|s| !s.slack_bot_token.is_empty() || !s.slack_user_token.is_empty());
+
+    let (linear_masked, linear_revealed) = if is_demo {
+        ("••••••••••••••", "lin_api_demo_9f8e7d6c5b4a")
+    } else if !linear_configured {
+        ("Not configured", "Not configured")
+    } else if state.read_only
+        || state
+            .settings
+            .as_ref()
+            .is_some_and(|s| s.linear_api_key == "[REDACTED]")
+    {
+        ("••••••••••••••", "Configured (redacted)")
+    } else {
+        ("••••••••••••••", "Configured (stored locally)")
+    };
+
+    let (slack_masked, slack_revealed) = if is_demo {
+        ("••••••••••••••", "xoxp-demo-482190-fruitshop")
+    } else if !slack_configured {
+        ("Not configured", "Not configured")
+    } else if state.read_only
+        || state.settings.as_ref().is_some_and(|s| {
+            s.slack_bot_token == "[REDACTED]" || s.slack_user_token == "[REDACTED]"
+        })
+    {
+        ("••••••••••••••", "Configured (redacted)")
+    } else {
+        ("••••••••••••••", "Configured (stored locally)")
+    };
+
     let credentials_card = surface_card(tokens, 6.0)
         .child(
             hstack(7.0)
@@ -2243,8 +2641,8 @@ fn build_integrations_section(
             "Linear API key",
             "Lets agents search, comment on, and update issues (approval gated).",
             masked_credential_control(
-                "••••••••••••••",
-                "lin_api_demo_9f8e7d6c5b4a",
+                linear_masked,
+                linear_revealed,
                 state.reveal_linear_key,
                 "integrations-toggle-linear-key",
                 if state.reveal_linear_key {
@@ -2264,8 +2662,8 @@ fn build_integrations_section(
             "Slack user token",
             "Lets agents read your channels and DMs, and post as you (approval gated).",
             masked_credential_control(
-                "••••••••••••••",
-                "xoxp-demo-482190-fruitshop",
+                slack_masked,
+                slack_revealed,
                 state.reveal_slack_token,
                 "integrations-toggle-slack-token",
                 if state.reveal_slack_token {
@@ -2346,14 +2744,24 @@ fn build_integrations_section(
             IconKind::Linear,
             "Linear",
             "Issue search, detail lookup, comments, and updates.",
-            check_status_pill("Configured", Tone::Success, tokens),
+            if linear_configured {
+                check_status_pill("Configured", Tone::Success, tokens)
+            } else {
+                dot_status_pill("Not configured", Tone::Muted, tokens)
+            },
         ))
         .child(divider(tokens))
         .child(status_row(
             IconKind::MessageSquare,
             "Slack",
             "Channels and DMs, history and threads, and posting.",
-            check_status_pill("Connected as robin · Pixel Fruit", Tone::Success, tokens),
+            if is_demo {
+                check_status_pill("Connected as robin · Pixel Fruit", Tone::Success, tokens)
+            } else if slack_configured {
+                check_status_pill("Connected", Tone::Success, tokens)
+            } else {
+                dot_status_pill("Not configured", Tone::Muted, tokens)
+            },
         ))
         .child(divider(tokens))
         .child(status_row(

@@ -1,12 +1,20 @@
 use crate::ConnectionStatus;
 use anyhow::{anyhow, Context, Result};
 use futures_util::{SinkExt, StreamExt};
-use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderValue};
+use reqwest::header::{HeaderMap, HeaderValue, AUTHORIZATION};
 use roger_protocol::{
-    HealthResponse, OrchDecision, OrchestratorSnapshot, ResolveDecisionBody, SendMessageBody,
-    ServerEvent,
+    AgentStatusView, AppSettings, ApprovalDecisionReq, AutonomyMode, ComputeSnapshot,
+    GitDiffResponse, HealthResponse, LinearAssignedIssue, LinearAssignedIssuesResponse,
+    McpServerConfig, OrchDecision, OrchDecisionChatMessage, OrchTask, OrchestratorSnapshot,
+    PermissionDecisionReq, Project, ProjectRepoIndex, ResolveDecisionBody,
+    RuntimeDiscoveryManifest, SendDecisionChatBody, SendMessageBody, ServerEvent,
+    SetTaskAutonomyBody, SlackThread, StateSnapshotBundle, TaskDetailResponse, UnblockTaskBody,
+    WorkerNodeView, WorkersResponse, SNAPSHOT_BUNDLE_SCHEMA_VERSION,
 };
-use std::time::Duration;
+use serde_json::Value;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::task::JoinHandle;
 use tokio_tungstenite::tungstenite::Message;
@@ -18,15 +26,64 @@ const BACKOFF_BASE_MS: f64 = 1000.0;
 const BACKOFF_FACTOR: f64 = 1.6;
 const BACKOFF_CAP_MS: u64 = 10_000;
 
+pub type WakeCallback = Arc<dyn Fn() + Send + Sync>;
+
 pub fn reconnect_backoff_ms(attempt: u32) -> u64 {
     let scaled = BACKOFF_BASE_MS * BACKOFF_FACTOR.powi(attempt.min(30) as i32);
     (scaled.round() as u64).min(BACKOFF_CAP_MS)
+}
+
+/// Default location of Roger's `runtime.json` discovery file.
+pub fn default_runtime_manifest_path() -> Option<PathBuf> {
+    if let Some(explicit) = std::env::var_os("ROGER_RUNTIME_MANIFEST") {
+        let p = PathBuf::from(explicit);
+        if !p.as_os_str().is_empty() {
+            return Some(p);
+        }
+    }
+    if let Some(data_dir) = std::env::var_os("ROGER_DATA_DIR") {
+        let p = PathBuf::from(data_dir);
+        if !p.as_os_str().is_empty() {
+            return Some(p.join("runtime.json"));
+        }
+    }
+    let home = std::env::var_os("HOME").map(PathBuf::from)?;
+    #[cfg(target_os = "macos")]
+    {
+        Some(home.join("Library/Application Support/Clankers/runtime.json"))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Some(home.join(".local/share/Clankers/runtime.json"))
+    }
+}
+
+/// Reads and parses a `runtime.json` discovery manifest if present.
+pub fn discover_runtime_manifest(explicit_path: Option<&Path>) -> Option<RuntimeDiscoveryManifest> {
+    let path = explicit_path
+        .map(PathBuf::from)
+        .or_else(default_runtime_manifest_path)?;
+    let raw = std::fs::read_to_string(path).ok()?;
+    let manifest: RuntimeDiscoveryManifest = serde_json::from_str(&raw).ok()?;
+    if manifest.url.trim().is_empty() && manifest.port == 0 {
+        return None;
+    }
+    Some(manifest)
+}
+
+fn unix_timestamp_string() -> String {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    format!("unix:{secs}")
 }
 
 #[derive(Debug, Clone)]
 pub struct BackendClient {
     base_url: String,
     auth_token: Option<String>,
+    read_only: bool,
     http: reqwest::Client,
 }
 
@@ -71,8 +128,18 @@ impl BackendClient {
         Self {
             base_url: normalized_base,
             auth_token: normalized_token,
+            read_only: false,
             http,
         }
+    }
+
+    pub fn with_read_only(mut self, read_only: bool) -> Self {
+        self.read_only = read_only;
+        self
+    }
+
+    pub fn is_read_only(&self) -> bool {
+        self.read_only
     }
 
     pub fn base_url(&self) -> &str {
@@ -81,6 +148,15 @@ impl BackendClient {
 
     pub fn auth_token(&self) -> Option<&str> {
         self.auth_token.as_deref()
+    }
+
+    fn ensure_writable(&self, action: &str) -> Result<()> {
+        if self.read_only {
+            return Err(anyhow!(
+                "read-only mode blocked '{action}' — launch with --writable to mutate live state"
+            ));
+        }
+        Ok(())
     }
 
     pub fn ws_url(&self) -> String {
@@ -116,8 +192,8 @@ impl BackendClient {
         format!("{}{}", self.base_url, path)
     }
 
-    pub async fn health(&self) -> Result<HealthResponse> {
-        let url = self.endpoint("/api/health");
+    async fn get_json<T: serde::de::DeserializeOwned>(&self, path: &str, label: &str) -> Result<T> {
+        let url = self.endpoint(path);
         let resp = self
             .http
             .get(&url)
@@ -127,29 +203,134 @@ impl BackendClient {
         let status = resp.status();
         if !status.is_success() {
             let body = resp.text().await.unwrap_or_default();
-            return Err(anyhow!("health check failed ({status}): {body}"));
+            return Err(anyhow!("{label} failed ({status}): {body}"));
         }
-        resp.json::<HealthResponse>()
+        resp.json::<T>()
             .await
-            .context("decoding health response")
+            .with_context(|| format!("decoding {label}"))
+    }
+
+    pub async fn health(&self) -> Result<HealthResponse> {
+        self.get_json("/api/health", "health check").await
     }
 
     pub async fn fetch_orchestrator(&self) -> Result<OrchestratorSnapshot> {
-        let url = self.endpoint("/api/orchestrator");
-        let resp = self
-            .http
-            .get(&url)
-            .send()
+        self.get_json("/api/orchestrator", "fetch orchestrator")
             .await
-            .with_context(|| format!("GET {url}"))?;
-        let status = resp.status();
-        if !status.is_success() {
-            let body = resp.text().await.unwrap_or_default();
-            return Err(anyhow!("fetch orchestrator failed ({status}): {body}"));
-        }
-        resp.json::<OrchestratorSnapshot>()
+    }
+
+    pub async fn fetch_projects(&self) -> Result<Vec<Project>> {
+        self.get_json("/api/projects", "fetch projects").await
+    }
+
+    pub async fn fetch_repo_indexes(&self) -> Result<Vec<ProjectRepoIndex>> {
+        self.get_json("/api/projects/repo-indexes", "fetch repo indexes")
             .await
-            .context("decoding orchestrator snapshot")
+    }
+
+    pub async fn fetch_settings(&self) -> Result<AppSettings> {
+        self.get_json("/api/settings", "fetch settings").await
+    }
+
+    pub async fn fetch_compute(&self) -> Result<ComputeSnapshot> {
+        self.get_json("/api/system/compute", "fetch compute").await
+    }
+
+    pub async fn fetch_workers(&self) -> Result<Vec<WorkerNodeView>> {
+        let resp: WorkersResponse = self.get_json("/api/workers", "fetch workers").await?;
+        Ok(resp.workers)
+    }
+
+    pub async fn fetch_agents(&self) -> Result<Vec<AgentStatusView>> {
+        self.get_json("/api/agents", "fetch agents").await
+    }
+
+    pub async fn fetch_mcp_servers(&self) -> Result<Vec<McpServerConfig>> {
+        self.get_json("/api/mcp", "fetch mcp servers").await
+    }
+
+    pub async fn fetch_linear_issues(&self) -> Result<Vec<LinearAssignedIssue>> {
+        let resp: LinearAssignedIssuesResponse = self
+            .get_json("/api/integrations/linear/assigned", "fetch linear issues")
+            .await?;
+        Ok(resp.issues)
+    }
+
+    pub async fn fetch_slack_threads(&self) -> Result<Vec<SlackThread>> {
+        self.get_json("/api/orchestrator/slack-threads", "fetch slack threads")
+            .await
+    }
+
+    pub async fn fetch_task_detail(&self, task_id: &str) -> Result<TaskDetailResponse> {
+        self.get_json(
+            &format!("/api/orchestrator/tasks/{task_id}"),
+            "fetch task detail",
+        )
+        .await
+    }
+
+    pub async fn fetch_task_diff(&self, task_id: &str) -> Result<GitDiffResponse> {
+        self.get_json(
+            &format!("/api/orchestrator/tasks/{task_id}/diff"),
+            "fetch task diff",
+        )
+        .await
+    }
+
+    pub async fn fetch_decision_chat(
+        &self,
+        decision_id: &str,
+    ) -> Result<Vec<OrchDecisionChatMessage>> {
+        self.get_json(
+            &format!("/api/orchestrator/decisions/{decision_id}/chat"),
+            "fetch decision chat",
+        )
+        .await
+    }
+
+    /// Parallel fan-out across core Roger state endpoints.
+    /// `/api/orchestrator` is required; secondary subsystems degrade gracefully if unavailable.
+    pub async fn fetch_bootstrap(&self) -> Result<StateSnapshotBundle> {
+        let (
+            orch_res,
+            projects_res,
+            indexes_res,
+            settings_res,
+            compute_res,
+            workers_res,
+            agents_res,
+            mcp_res,
+            slack_res,
+        ) = tokio::join!(
+            self.fetch_orchestrator(),
+            self.fetch_projects(),
+            self.fetch_repo_indexes(),
+            self.fetch_settings(),
+            self.fetch_compute(),
+            self.fetch_workers(),
+            self.fetch_agents(),
+            self.fetch_mcp_servers(),
+            self.fetch_slack_threads(),
+        );
+
+        let orchestrator = orch_res?;
+        Ok(StateSnapshotBundle {
+            schema_version: SNAPSHOT_BUNDLE_SCHEMA_VERSION,
+            captured_at: unix_timestamp_string(),
+            source_url: Some(self.base_url.clone()),
+            orchestrator,
+            projects: projects_res.unwrap_or_default(),
+            repo_indexes: indexes_res.unwrap_or_default(),
+            settings: settings_res.ok(),
+            compute: compute_res.ok(),
+            workers: workers_res.unwrap_or_default(),
+            agents: agents_res.unwrap_or_default(),
+            mcp_servers: mcp_res.unwrap_or_default(),
+            linear_issues: Vec::new(),
+            slack_threads: slack_res.unwrap_or_default(),
+            task_diffs: Default::default(),
+            task_messages: Default::default(),
+        })
     }
 
     pub async fn resolve_decision(
@@ -157,6 +338,7 @@ impl BackendClient {
         decision_id: &str,
         body: &ResolveDecisionBody,
     ) -> Result<OrchDecision> {
+        self.ensure_writable("resolve_decision")?;
         let url = self.endpoint(&format!(
             "/api/orchestrator/decisions/{decision_id}/resolve"
         ));
@@ -178,6 +360,7 @@ impl BackendClient {
     }
 
     pub async fn send_chat_message(&self, chat_id: &str, content: &str) -> Result<()> {
+        self.ensure_writable("send_chat_message")?;
         let url = self.endpoint(&format!("/api/chats/{chat_id}/messages"));
         let payload = SendMessageBody {
             content: content.to_string(),
@@ -198,6 +381,7 @@ impl BackendClient {
     }
 
     pub async fn merge_task(&self, task_id: &str) -> Result<()> {
+        self.ensure_writable("merge_task")?;
         let url = self.endpoint(&format!("/api/orchestrator/tasks/{task_id}/merge"));
         let resp = self
             .http
@@ -214,6 +398,7 @@ impl BackendClient {
     }
 
     pub async fn accept_task(&self, task_id: &str) -> Result<()> {
+        self.ensure_writable("accept_task")?;
         let url = self.endpoint(&format!("/api/orchestrator/tasks/{task_id}/accept"));
         let resp = self
             .http
@@ -229,11 +414,211 @@ impl BackendClient {
         Ok(())
     }
 
+    pub async fn cancel_task(&self, task_id: &str) -> Result<OrchTask> {
+        self.ensure_writable("cancel_task")?;
+        let url = self.endpoint(&format!("/api/orchestrator/tasks/{task_id}/cancel"));
+        let resp = self
+            .http
+            .post(&url)
+            .send()
+            .await
+            .with_context(|| format!("POST {url}"))?;
+        let status = resp.status();
+        if !status.is_success() {
+            let text = resp.text().await.unwrap_or_default();
+            return Err(anyhow!("cancel task failed ({status}): {text}"));
+        }
+        resp.json::<OrchTask>()
+            .await
+            .context("decoding cancelled task")
+    }
+
+    pub async fn stop_task(&self, task_id: &str) -> Result<OrchTask> {
+        self.ensure_writable("stop_task")?;
+        let url = self.endpoint(&format!("/api/orchestrator/tasks/{task_id}/stop"));
+        let resp = self
+            .http
+            .post(&url)
+            .send()
+            .await
+            .with_context(|| format!("POST {url}"))?;
+        let status = resp.status();
+        if !status.is_success() {
+            let text = resp.text().await.unwrap_or_default();
+            return Err(anyhow!("stop task failed ({status}): {text}"));
+        }
+        resp.json::<OrchTask>()
+            .await
+            .context("decoding stopped task")
+    }
+
+    pub async fn unblock_task(&self, task_id: &str) -> Result<OrchTask> {
+        self.ensure_writable("unblock_task")?;
+        let url = self.endpoint(&format!("/api/orchestrator/tasks/{task_id}/unblock"));
+        let resp = self
+            .http
+            .post(&url)
+            .json(&UnblockTaskBody::default())
+            .send()
+            .await
+            .with_context(|| format!("POST {url}"))?;
+        let status = resp.status();
+        if !status.is_success() {
+            let text = resp.text().await.unwrap_or_default();
+            return Err(anyhow!("unblock task failed ({status}): {text}"));
+        }
+        resp.json::<OrchTask>()
+            .await
+            .context("decoding unblocked task")
+    }
+
+    pub async fn send_task_message(&self, task_id: &str, content: &str) -> Result<OrchTask> {
+        self.ensure_writable("send_task_message")?;
+        let url = self.endpoint(&format!("/api/orchestrator/tasks/{task_id}/send"));
+        let payload = SendMessageBody {
+            content: content.to_string(),
+        };
+        let resp = self
+            .http
+            .post(&url)
+            .json(&payload)
+            .send()
+            .await
+            .with_context(|| format!("POST {url}"))?;
+        let status = resp.status();
+        if !status.is_success() {
+            let text = resp.text().await.unwrap_or_default();
+            return Err(anyhow!("send task message failed ({status}): {text}"));
+        }
+        resp.json::<OrchTask>()
+            .await
+            .context("decoding task after message send")
+    }
+
+    pub async fn set_task_autonomy(
+        &self,
+        task_id: &str,
+        autonomy_mode: AutonomyMode,
+    ) -> Result<()> {
+        self.ensure_writable("set_task_autonomy")?;
+        let url = self.endpoint(&format!("/api/orchestrator/tasks/{task_id}/autonomy"));
+        let resp = self
+            .http
+            .post(&url)
+            .json(&SetTaskAutonomyBody { autonomy_mode })
+            .send()
+            .await
+            .with_context(|| format!("POST {url}"))?;
+        let status = resp.status();
+        if !status.is_success() {
+            let text = resp.text().await.unwrap_or_default();
+            return Err(anyhow!("set task autonomy failed ({status}): {text}"));
+        }
+        Ok(())
+    }
+
+    pub async fn respond_permission(
+        &self,
+        permission_id: &str,
+        body: &PermissionDecisionReq,
+    ) -> Result<()> {
+        self.ensure_writable("respond_permission")?;
+        let url = self.endpoint(&format!("/api/permissions/{permission_id}/respond"));
+        let resp = self
+            .http
+            .post(&url)
+            .json(body)
+            .send()
+            .await
+            .with_context(|| format!("POST {url}"))?;
+        let status = resp.status();
+        if !status.is_success() {
+            let text = resp.text().await.unwrap_or_default();
+            return Err(anyhow!("respond permission failed ({status}): {text}"));
+        }
+        Ok(())
+    }
+
+    pub async fn respond_approval(
+        &self,
+        approval_id: &str,
+        body: &ApprovalDecisionReq,
+    ) -> Result<()> {
+        self.ensure_writable("respond_approval")?;
+        let url = self.endpoint(&format!("/api/approvals/{approval_id}/respond"));
+        let resp = self
+            .http
+            .post(&url)
+            .json(body)
+            .send()
+            .await
+            .with_context(|| format!("POST {url}"))?;
+        let status = resp.status();
+        if !status.is_success() {
+            let text = resp.text().await.unwrap_or_default();
+            return Err(anyhow!("respond approval failed ({status}): {text}"));
+        }
+        Ok(())
+    }
+
+    pub async fn send_decision_chat(&self, decision_id: &str, content: &str) -> Result<()> {
+        self.ensure_writable("send_decision_chat")?;
+        let url = self.endpoint(&format!("/api/orchestrator/decisions/{decision_id}/chat"));
+        let payload = SendDecisionChatBody {
+            content: content.to_string(),
+            question_id: None,
+        };
+        let resp = self
+            .http
+            .post(&url)
+            .json(&payload)
+            .send()
+            .await
+            .with_context(|| format!("POST {url}"))?;
+        let status = resp.status();
+        if !status.is_success() {
+            let text = resp.text().await.unwrap_or_default();
+            return Err(anyhow!("send decision chat failed ({status}): {text}"));
+        }
+        Ok(())
+    }
+
+    pub async fn patch_settings(&self, patch: &Value) -> Result<AppSettings> {
+        self.ensure_writable("patch_settings")?;
+        let url = self.endpoint("/api/settings");
+        let resp = self
+            .http
+            .patch(&url)
+            .json(patch)
+            .send()
+            .await
+            .with_context(|| format!("PATCH {url}"))?;
+        let status = resp.status();
+        if !status.is_success() {
+            let text = resp.text().await.unwrap_or_default();
+            return Err(anyhow!("patch settings failed ({status}): {text}"));
+        }
+        resp.json::<AppSettings>()
+            .await
+            .context("decoding patched settings")
+    }
+
     pub fn spawn_ws_stream(
         &self,
         event_tx: UnboundedSender<ServerEvent>,
         status_tx: UnboundedSender<ConnectionStatus>,
     ) -> JoinHandle<()> {
+        self.spawn_ws_stream_with_resync(event_tx, status_tx, None, None)
+    }
+
+    pub fn spawn_ws_stream_with_resync(
+        &self,
+        event_tx: UnboundedSender<ServerEvent>,
+        status_tx: UnboundedSender<ConnectionStatus>,
+        resync_tx: Option<UnboundedSender<StateSnapshotBundle>>,
+        wake: Option<WakeCallback>,
+    ) -> JoinHandle<()> {
+        let client = self.clone();
         let ws_url = self.ws_url();
         tokio::spawn(async move {
             let mut attempt: u32 = 0;
@@ -249,10 +634,32 @@ impl BackendClient {
                     ConnectionStatus::Reconnecting { attempt }
                 };
                 let _ = status_tx.send(next_status);
+                if let Some(ref w) = wake {
+                    w();
+                }
 
                 match tokio_tungstenite::connect_async(&ws_url).await {
                     Ok((ws_stream, _)) => {
                         let _ = status_tx.send(ConnectionStatus::Connected);
+                        if let Some(ref w) = wake {
+                            w();
+                        }
+
+                        if attempt > 0 {
+                            if let Some(ref rtx) = resync_tx {
+                                let resync_client = client.clone();
+                                let rtx_clone = rtx.clone();
+                                let wake_clone = wake.clone();
+                                tokio::spawn(async move {
+                                    if let Ok(bundle) = resync_client.fetch_bootstrap().await {
+                                        let _ = rtx_clone.send(bundle);
+                                        if let Some(ref w) = wake_clone {
+                                            w();
+                                        }
+                                    }
+                                });
+                            }
+                        }
 
                         let (mut write, mut read) = ws_stream.split();
                         let mut heartbeat = tokio::time::interval(HEARTBEAT_INTERVAL);
@@ -277,6 +684,9 @@ impl BackendClient {
                                                 if event_tx.send(event).is_err() {
                                                     return;
                                                 }
+                                                if let Some(ref w) = wake {
+                                                    w();
+                                                }
                                             }
                                         }
                                         Some(Ok(Message::Ping(payload))) => {
@@ -298,6 +708,9 @@ impl BackendClient {
                     Err(err) => {
                         if attempt == 0 {
                             let _ = status_tx.send(ConnectionStatus::Offline(err.to_string()));
+                            if let Some(ref w) = wake {
+                                w();
+                            }
                         }
                         attempt = attempt.saturating_add(1);
                     }

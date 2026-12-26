@@ -3,7 +3,6 @@ use roger_core::{
     FontWeight, IconKind, InspectorTab, OrbitBotInput, OrbitPose, OrbitSceneParams, OrbitSign,
     PerfDisplayStyle, PixelSpriteKind, Rect, ResolvedTokens, Role, SettingsSection, SetupStep,
     Shadow, Size, TextAlign, TextInputTarget, TextStyle, ThemeMode, ThreadsDockView, UiAction,
-    PLANET_NAMES,
 };
 use roger_kit::{
     autonomy_toggle, badge, button_with_kbd, divider, flat_radio_option, hstack, kbd_chip, label,
@@ -11,7 +10,7 @@ use roger_kit::{
 };
 use roger_layout::{AbsoluteInset, Align, Dim, Element, Justify, LayoutStyle};
 use roger_protocol::{OrchDecision, OrchDecisionOption, OrchTask, OrchTaskStatus};
-use roger_state::{AppState, DeckCard, DeckCardKind};
+use roger_state::{AppState, ConnectionStatus, DeckCard, DeckCardKind};
 
 pub struct RenderCtx<'a> {
     pub state: &'a AppState,
@@ -87,6 +86,79 @@ pub fn build_main_view(ctx: &RenderCtx<'_>) -> Element {
 
 fn build_titlebar(ctx: &RenderCtx<'_>) -> Element {
     let tokens = ctx.tokens;
+    let mode_text = ctx.state.connection.mode_badge(ctx.state.read_only);
+    let (badge_bg, badge_border, badge_fg, badge_dot) = match &ctx.state.connection {
+        ConnectionStatus::Demo => (
+            tokens.bg_surface,
+            tokens.border_subtle,
+            tokens.text_muted,
+            tokens.text_muted,
+        ),
+        ConnectionStatus::Snapshot(_) => (
+            tokens.accent_soft,
+            tokens.accent_border,
+            tokens.accent_text,
+            tokens.accent_text,
+        ),
+        ConnectionStatus::Connected if ctx.state.read_only => (
+            tokens.warning.with_alpha(0.14),
+            tokens.warning.with_alpha(0.45),
+            tokens.warning,
+            tokens.warning,
+        ),
+        ConnectionStatus::Connected => (
+            tokens.success.with_alpha(0.14),
+            tokens.success.with_alpha(0.45),
+            tokens.success,
+            tokens.success,
+        ),
+        ConnectionStatus::Connecting | ConnectionStatus::Reconnecting { .. } => (
+            tokens.warning.with_alpha(0.14),
+            tokens.warning.with_alpha(0.45),
+            tokens.warning,
+            tokens.warning,
+        ),
+        ConnectionStatus::Offline(_) => (
+            tokens.danger.with_alpha(0.14),
+            tokens.danger.with_alpha(0.45),
+            tokens.danger,
+            tokens.danger,
+        ),
+    };
+
+    let brand = Element::row(Role::Region)
+        .with_style(LayoutStyle::row().align(Align::Center).gap(7.0).shrink(0.0))
+        .child(Element::pixel_art(PixelSpriteKind::RogerAppIcon, 20.0))
+        .child(label("Roger", 13.5, FontWeight::Bold, tokens.text_strong));
+
+    let mode_badge = Element::row(Role::Badge)
+        .with_test_id("connection-mode-badge")
+        .with_label(format!("Connection mode: {mode_text}"))
+        .with_style(
+            LayoutStyle::row()
+                .h(20.0)
+                .px(8.0)
+                .gap(5.0)
+                .align(Align::Center)
+                .justify(Justify::Center)
+                .shrink(0.0),
+        )
+        .with_background(badge_bg)
+        .with_border(Border::new(1.0, badge_border))
+        .with_radius(999.0)
+        .child(dot_el(badge_dot, 5.5))
+        .child(Element::text(
+            mode_text,
+            TextStyle {
+                font: FontKind::Mono,
+                size: 10.0,
+                weight: FontWeight::SemiBold,
+                line_height: 1.2,
+                color: badge_fg,
+                align: TextAlign::Center,
+                wrap: false,
+            },
+        ));
 
     Element::row(Role::Region)
         .with_test_id("titlebar")
@@ -97,13 +169,14 @@ fn build_titlebar(ctx: &RenderCtx<'_>) -> Element {
                 .h(44.0)
                 .padding(Edges::new(0.0, 12.0, 0.0, 88.0))
                 .align(Align::Center)
+                .justify(Justify::SpaceBetween)
                 .gap(7.0)
                 .shrink(0.0)
                 .clip(),
         )
         .with_background(tokens.bg_sidebar)
-        .child(Element::pixel_art(PixelSpriteKind::RogerAppIcon, 20.0))
-        .child(label("Roger", 13.5, FontWeight::Bold, tokens.text_strong))
+        .child(brand)
+        .child(mode_badge)
 }
 
 fn is_quiet_light_orbit(ctx: &RenderCtx<'_>) -> bool {
@@ -120,6 +193,9 @@ fn is_dock_expanded(ctx: &RenderCtx<'_>) -> bool {
 }
 
 fn orbit_planet_count(state: &AppState) -> usize {
+    if !state.connection.is_demo() || !state.projects.is_empty() {
+        return state.planet_names().len().clamp(1, 5);
+    }
     let mut unique_projects: Vec<&str> = Vec::new();
     for task in &state.tasks {
         if let Some(proj) = task.project_id.as_deref().filter(|s| !s.is_empty()) {
@@ -415,6 +491,17 @@ fn build_orbit_toolbar(ctx: &RenderCtx<'_>) -> Element {
         .child(Element::icon(IconKind::Grid, tokens.text_muted, 11.0))
         .child(label("Board", 11.0, FontWeight::Medium, tokens.text_muted));
 
+    let graph_action = ctx
+        .state
+        .selected_task_id
+        .clone()
+        .or_else(|| ctx.state.tasks.first().map(|t| t.id.clone()))
+        .map(|task_id| UiAction::OpenInspector {
+            task_id,
+            tab: InspectorTab::Impact,
+        })
+        .unwrap_or_else(|| UiAction::ShowToast("No active thread to inspect".to_string()));
+
     let seg_graph = Element::row(Role::Button)
         .with_test_id("orbit-mode-graph")
         .with_label("Graph")
@@ -432,10 +519,7 @@ fn build_orbit_toolbar(ctx: &RenderCtx<'_>) -> Element {
             Color::TRANSPARENT
         })
         .with_radius(6.0)
-        .with_action(UiAction::OpenInspector {
-            task_id: "otask_fruit_1".to_string(),
-            tab: InspectorTab::Impact,
-        })
+        .with_action(graph_action)
         .with_focusable(true)
         .with_cursor(CursorKind::Pointer)
         .child(Element::icon(IconKind::Share, tokens.text_muted, 11.0))
@@ -774,14 +858,9 @@ fn build_orbit_scene_data(
         let planet_idx = if planet_count == 1 {
             0
         } else {
-            match task.id.as_str() {
-                "otask_fruit_4" | "otask_fruit_3" => 0,
-                "otask_pfs_9" | "otask_fruit_1" | "otask_pfs_5" => 1,
-                "otask_fruit_2" => 2,
-                "otask_pfs_10" => 3,
-                "otask_fruit_5" | "otask_pfs_8" => 4,
-                _ => idx % 5,
-            }
+            ctx.state
+                .project_index_for_task(task)
+                .min(planet_count.saturating_sub(1))
         };
         planet_counts[planet_idx] += 1;
 
@@ -869,11 +948,16 @@ fn build_orbit_interactive_layer(
     let mut layer = Element::container(Role::Region)
         .with_style(LayoutStyle::default().pos_absolute(AbsoluteInset::fill()));
 
+    let planet_names = ctx.state.planet_names();
+
     for (i, p) in scene.planets.iter().enumerate().take(visible_planets) {
         let hit_size = (p.radius_px * 2.0 + 10.0).max(36.0);
         let hx = (p.x - hit_size * 0.5).clamp(4.0, (stage_bounds.width - hit_size - 4.0).max(4.0));
         let hy = (p.y - hit_size * 0.5).clamp(4.0, (stage_bounds.height - hit_size - 4.0).max(4.0));
-        let name = PLANET_NAMES[i % PLANET_NAMES.len()];
+        let name = planet_names
+            .get(i)
+            .map(String::as_str)
+            .unwrap_or("Workspace");
         let count = planet_counts[i];
         let thread_word = if count == 1 { "thread" } else { "threads" };
         let planet_tid = format!("orbit-planet-{i}");
@@ -1349,8 +1433,9 @@ fn build_card_head(
         .map(|t| t.model.as_str())
         .filter(|s| !s.is_empty())
         .unwrap_or("Claude Haiku 5.5 (Medium)");
-    let project = task
-        .and_then(|t| t.project_id.as_deref())
+    let project = ctx
+        .state
+        .project_name_for(task.and_then(|t| t.project_id.as_deref()))
         .filter(|s| !s.is_empty());
 
     if card.kind == DeckCardKind::Permission {
@@ -1376,7 +1461,7 @@ fn build_card_head(
             ))
             .child(label(ticket, 11.0, FontWeight::Regular, tokens.text_muted));
 
-        if let Some(proj) = project {
+        if let Some(proj) = project.as_deref() {
             left = left.child(label(proj, 11.0, FontWeight::Regular, tokens.text_muted));
         }
         left = left.child(label(model, 11.0, FontWeight::Regular, tokens.text_muted));
@@ -1462,7 +1547,7 @@ fn build_card_head(
             FontWeight::Medium,
             tokens.text_strong,
         ));
-        if let Some(proj) = project {
+        if let Some(proj) = project.as_deref() {
             line1 = line1.child(label(proj, 11.0, FontWeight::Regular, tokens.text_muted));
         }
     }
@@ -2834,24 +2919,84 @@ fn build_permission_card(
     total: usize,
 ) -> Element {
     let tokens = ctx.tokens;
-    let agent_name = ctx
-        .state
-        .task_by_id(&card.task_id)
-        .map(|t| t.agent_id.as_str())
+    let task = ctx.state.task_by_id(&card.task_id);
+    let perm = ctx.state.permission_for_task(&card.task_id);
+
+    let agent_name = perm
+        .map(|p| p.agent_id.as_str())
         .filter(|s| !s.is_empty())
+        .or_else(|| task.map(|t| t.agent_id.as_str()).filter(|s| !s.is_empty()))
         .unwrap_or("claude");
 
-    let command_title = card
-        .summary
-        .strip_prefix("Permission request:")
-        .map(str::trim)
+    let perm_kind = perm
+        .map(|p| p.kind.as_str())
         .filter(|s| !s.is_empty())
-        .unwrap_or("Run npm test")
-        .replace('`', "");
+        .unwrap_or("execute");
+
+    let command_title = perm
+        .map(|p| p.title.as_str())
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            card.summary
+                .strip_prefix("Permission request:")
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Run command")
+                .replace('`', "")
+        });
+
+    let allow_once_label = perm
+        .and_then(|p| {
+            p.options
+                .iter()
+                .find(|o| o.kind.contains("allow_once"))
+                .or_else(|| p.options.first())
+                .map(|o| o.name.as_str())
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or("Allow once");
+    let allow_session_label = perm
+        .and_then(|p| {
+            p.options
+                .iter()
+                .find(|o| o.kind.contains("session"))
+                .map(|o| o.name.as_str())
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or("Allow for this session");
+    let always_label = perm
+        .and_then(|p| {
+            p.options
+                .iter()
+                .find(|o| o.kind.contains("allow_always") || o.kind.contains("always"))
+                .map(|o| o.name.as_str())
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or("Always allow");
+    let deny_label = perm
+        .and_then(|p| {
+            p.options
+                .iter()
+                .find(|o| o.kind.contains("reject") || o.kind.contains("deny"))
+                .map(|o| o.name.as_str())
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or("Deny");
+
+    let project_name = ctx
+        .state
+        .project_name_for(task.and_then(|t| t.project_id.as_deref()))
+        .filter(|s| !s.is_empty());
+    let footnote = if let Some(proj) = project_name {
+        format!("Always allow saves a rule for {proj}.")
+    } else {
+        "No project is set here, so Always allow only lasts for this session.".to_string()
+    };
 
     let pills_row = Element::row(Role::Region)
         .with_style(LayoutStyle::row().align(Align::Center).gap(6.0).shrink(0.0))
-        .child(badge("execute", Tone::Muted, tokens))
+        .child(badge(perm_kind, Tone::Muted, tokens))
         .child(badge(agent_name, Tone::Muted, tokens));
 
     let actions_row = Element::row(Role::Region)
@@ -2865,7 +3010,7 @@ fn build_permission_card(
         )
         .child(button_with_kbd(
             "perm-allow-once",
-            "Allow once",
+            allow_once_label,
             ButtonVariant::Primary,
             Some(IconKind::Check),
             None,
@@ -2877,7 +3022,7 @@ fn build_permission_card(
         ))
         .child(button_with_kbd(
             "perm-allow-session",
-            "Allow for this session",
+            allow_session_label,
             ButtonVariant::Ghost,
             Some(IconKind::Clock),
             None,
@@ -2889,7 +3034,7 @@ fn build_permission_card(
         ))
         .child(button_with_kbd(
             "perm-always",
-            "Always allow",
+            always_label,
             ButtonVariant::Ghost,
             Some(IconKind::Refresh),
             None,
@@ -2901,7 +3046,7 @@ fn build_permission_card(
         ))
         .child(button_with_kbd(
             "perm-deny",
-            "Deny",
+            deny_label,
             ButtonVariant::Ghost,
             Some(IconKind::X),
             None,
@@ -2940,12 +3085,7 @@ fn build_permission_card(
             .with_role(Role::Heading),
         )
         .child(actions_row)
-        .child(paragraph(
-            "No project is set here, so Always allow only lasts for this session.",
-            11.5,
-            tokens.text_muted,
-            1.4,
-        ));
+        .child(paragraph(footnote, 11.5, tokens.text_muted, 1.4));
 
     base.child(build_card_head(ctx, card, active_idx, total))
         .child(divider(tokens))
@@ -2960,72 +3100,167 @@ fn build_review_card(
     total: usize,
 ) -> Element {
     let tokens = ctx.tokens;
-    let is_fruit_2 = card.task_id == "otask_fruit_2";
+    let is_demo = ctx.state.connection.is_demo();
+    let task = ctx.state.task_by_id(&card.task_id);
+    let is_fruit_2 = is_demo && card.task_id == "otask_fruit_2";
 
     let fruit_1_merged = ctx
         .state
         .history_tasks
         .iter()
         .any(|t| t.id == "otask_fruit_1");
-    let (rel_verb, rel_key, rel_status, diff_add, diff_del, file_count) = if is_fruit_2 {
-        if fruit_1_merged {
-            ("Unblocked by", "FRUIT-1", "Merged", "+18", "-0", "2 files")
+
+    let relation_info: Option<(String, String, String)> = if is_demo {
+        if is_fruit_2 {
+            if fruit_1_merged {
+                Some((
+                    "Unblocked by".to_string(),
+                    "FRUIT-1".to_string(),
+                    "Merged".to_string(),
+                ))
+            } else {
+                Some((
+                    "Blocked by".to_string(),
+                    "FRUIT-1".to_string(),
+                    "In review".to_string(),
+                ))
+            }
         } else {
-            ("Blocked by", "FRUIT-1", "In review", "+18", "-0", "2 files")
+            Some((
+                "Blocks".to_string(),
+                "FRUIT-2".to_string(),
+                "In review".to_string(),
+            ))
+        }
+    } else if let Some(blocker) = task.and_then(|t| t.blocked_by.first()) {
+        let target = ctx.state.task_by_id(&blocker.task_id);
+        let key = target
+            .and_then(|t| t.work_key.clone().filter(|s| !s.is_empty()))
+            .or_else(|| target.map(|t| format!("ROGER-{}", t.ticket_number)))
+            .unwrap_or_else(|| {
+                if !blocker.title.is_empty() {
+                    blocker.title.clone()
+                } else {
+                    blocker.task_id.clone()
+                }
+            });
+        let status = if blocker.resolved_at.is_some() {
+            "Merged".to_string()
+        } else {
+            target
+                .map(|t| t.status.label().to_string())
+                .unwrap_or_else(|| "Blocked".to_string())
+        };
+        let verb = if blocker.resolved_at.is_some() {
+            "Unblocked by"
+        } else {
+            "Blocked by"
+        };
+        Some((verb.to_string(), key, status))
+    } else if let Some(parent_id) = task.and_then(|t| t.parent_task_id.as_deref()) {
+        let target = ctx.state.task_by_id(parent_id);
+        let key = target
+            .and_then(|t| t.work_key.clone().filter(|s| !s.is_empty()))
+            .or_else(|| target.map(|t| format!("ROGER-{}", t.ticket_number)))
+            .unwrap_or_else(|| parent_id.to_string());
+        let status = target
+            .map(|t| t.status.label().to_string())
+            .unwrap_or_else(|| "Parent".to_string());
+        Some(("Subthread of".to_string(), key, status))
+    } else {
+        None
+    };
+
+    let (diff_stats, file_count): (Option<(String, String)>, String) = if is_demo {
+        if is_fruit_2 {
+            (Some(("+18".to_string(), "-0".to_string())), "2 files".to_string())
+        } else {
+            (Some(("+33".to_string(), "-7".to_string())), "2 files".to_string())
+        }
+    } else if let Some(diff) = ctx.state.task_diffs.get(&card.task_id) {
+        if diff.available {
+            let add: usize = diff.files.iter().map(|f| f.additions).sum();
+            let del: usize = diff.files.iter().map(|f| f.deletions).sum();
+            let fc = if diff.files.len() == 1 {
+                "1 file".to_string()
+            } else {
+                format!("{} files", diff.files.len())
+            };
+            (Some((format!("+{add}"), format!("-{del}"))), fc)
+        } else {
+            (None, "Changed files".to_string())
         }
     } else {
-        ("Blocks", "FRUIT-2", "In review", "+33", "-7", "2 files")
+        (None, "Diff loading…".to_string())
     };
 
-    let relation_pill = Element::row(Role::Region)
-        .with_style(
-            LayoutStyle::row()
-                .padding(Edges::xy(7.0, 2.0))
-                .gap(5.0)
-                .align(Align::Center)
-                .shrink(0.0),
-        )
-        .with_border(Border::new(1.0, tokens.border_subtle))
-        .with_radius(6.0)
-        .child(Element::icon(IconKind::TicketInReview, tokens.accent_text, 12.0))
-        .child(label(rel_key, 11.0, FontWeight::SemiBold, tokens.text_primary))
-        .child(label(
-            rel_status,
-            10.5,
-            FontWeight::Regular,
-            if rel_status == "Merged" {
-                tokens.success
-            } else {
-                tokens.text_muted
-            },
-        ));
+    let relations_strip = relation_info.map(|(rel_verb, rel_key, rel_status)| {
+        let relation_pill = Element::row(Role::Region)
+            .with_style(
+                LayoutStyle::row()
+                    .padding(Edges::xy(7.0, 2.0))
+                    .gap(5.0)
+                    .align(Align::Center)
+                    .shrink(0.0),
+            )
+            .with_border(Border::new(1.0, tokens.border_subtle))
+            .with_radius(6.0)
+            .child(Element::icon(IconKind::TicketInReview, tokens.accent_text, 12.0))
+            .child(label(rel_key, 11.0, FontWeight::SemiBold, tokens.text_primary))
+            .child(label(
+                rel_status.clone(),
+                10.5,
+                FontWeight::Regular,
+                if rel_status == "Merged" {
+                    tokens.success
+                } else {
+                    tokens.text_muted
+                },
+            ));
 
-    let relations_strip = Element::row(Role::Region)
-        .with_style(
-            LayoutStyle::row()
-                .w_full()
-                .padding(Edges::xy(22.0, 8.0))
-                .align(Align::Center)
-                .gap(8.0)
-                .shrink(0.0),
-        )
-        .child(label(rel_verb, 11.0, FontWeight::Regular, tokens.text_muted))
-        .child(relation_pill);
-
-    let domain_pills = if is_fruit_2 {
         Element::row(Role::Region)
-            .with_style(LayoutStyle::row().align(Align::Center).gap(6.0).shrink(0.0))
-            .child(domain_pill("Root Config", "2", tokens.success, tokens))
-    } else {
-        Element::row(Role::Region)
-            .with_style(LayoutStyle::row().align(Align::Center).gap(6.0).shrink(0.0))
-            .child(domain_pill("Core Source", "1", tokens.spark, tokens))
-            .child(domain_pill("Test Suite", "1", tokens.danger, tokens))
-    };
+            .with_style(
+                LayoutStyle::row()
+                    .w_full()
+                    .padding(Edges::xy(22.0, 8.0))
+                    .align(Align::Center)
+                    .gap(8.0)
+                    .shrink(0.0),
+            )
+            .child(label(rel_verb, 11.0, FontWeight::Regular, tokens.text_muted))
+            .child(relation_pill)
+    });
 
-    let summary = ctx
+    let domain_pills: Option<Element> = if is_demo {
+        Some(if is_fruit_2 {
+            Element::row(Role::Region)
+                .with_style(LayoutStyle::row().align(Align::Center).gap(6.0).shrink(0.0))
+                .child(domain_pill("Root Config", "2", tokens.success, tokens))
+        } else {
+            Element::row(Role::Region)
+                .with_style(LayoutStyle::row().align(Align::Center).gap(6.0).shrink(0.0))
+                .child(domain_pill("Core Source", "1", tokens.spark, tokens))
+                .child(domain_pill("Test Suite", "1", tokens.danger, tokens))
+        })
+    } else if let Some(repo_idx) = ctx
         .state
-        .task_by_id(&card.task_id)
+        .repo_index_for_project(task.and_then(|t| t.project_id.as_deref()))
+        .filter(|r| !r.domains.is_empty())
+    {
+        let palette = [tokens.spark, tokens.accent_text, tokens.success, tokens.merged];
+        let mut row = Element::row(Role::Region)
+            .with_style(LayoutStyle::row().align(Align::Center).gap(6.0).shrink(0.0));
+        for (i, d) in repo_idx.domains.iter().take(4).enumerate() {
+            let color = palette[i % palette.len()];
+            let count_str = d.file_count.to_string();
+            row = row.child(domain_pill(&d.label, &count_str, color, tokens));
+        }
+        Some(row)
+    } else {
+        None
+    };
+
+    let summary = task
         .map(|t| t.latest_summary.as_str())
         .filter(|s| !s.is_empty())
         .unwrap_or(card.summary.as_str());
@@ -3095,6 +3330,10 @@ fn build_review_card(
         row
     };
 
+    let diff_extra = diff_stats
+        .as_ref()
+        .map(|(a, d)| (a.as_str(), d.as_str()));
+
     let action_pills = Element::row(Role::Region)
         .with_style(LayoutStyle::row().w_full().align(Align::Center).gap(8.0).shrink(0.0))
         .child(review_pill(
@@ -3112,7 +3351,7 @@ fn build_review_card(
             IconKind::GitCompare,
             12.0,
             true,
-            Some((diff_add, diff_del)),
+            diff_extra,
             UiAction::OpenInspector {
                 task_id: card.task_id.clone(),
                 tab: InspectorTab::Diff,
@@ -3167,8 +3406,11 @@ fn build_review_card(
                 },
             )
             .with_role(Role::Heading),
-        )
-        .child(domain_pills);
+        );
+
+    if let Some(pills) = domain_pills {
+        body = body.child(pills);
+    }
 
     if !summary.is_empty() {
         let mut summary_col = Element::column(Role::Region)
@@ -3227,6 +3469,36 @@ fn build_review_card(
         tokens,
     );
 
+    let project_label = ctx
+        .state
+        .project_name_for(task.and_then(|t| t.project_id.as_deref()))
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            if is_demo {
+                Some("Pixel Fruit Shop".to_string())
+            } else {
+                None
+            }
+        });
+
+    let mut meta_row = Element::row(Role::Region)
+        .with_style(LayoutStyle::row().w_full().align(Align::Center).gap(6.0))
+        .child(label("Ready to ship", 11.0, FontWeight::Medium, tokens.warning));
+    if let Some(proj) = project_label {
+        meta_row = meta_row
+            .child(label("·", 11.0, FontWeight::Regular, tokens.text_muted))
+            .child(label(proj, 11.0, FontWeight::Regular, tokens.text_muted));
+    }
+    if let Some((add, del)) = &diff_stats {
+        meta_row = meta_row
+            .child(label("·", 11.0, FontWeight::Regular, tokens.text_muted))
+            .child(label(add, 11.0, FontWeight::Medium, tokens.success))
+            .child(label(del, 11.0, FontWeight::Medium, tokens.danger));
+    }
+    meta_row = meta_row
+        .child(label("·", 11.0, FontWeight::Regular, tokens.text_muted))
+        .child(label(file_count, 11.0, FontWeight::Regular, tokens.text_muted));
+
     let followup_dock = Element::column(Role::Region)
         .with_style(
             LayoutStyle::column()
@@ -3250,18 +3522,7 @@ fn build_review_card(
                     tokens,
                 )),
         )
-        .child(
-            Element::row(Role::Region)
-                .with_style(LayoutStyle::row().w_full().align(Align::Center).gap(6.0))
-                .child(label("Ready to ship", 11.0, FontWeight::Medium, tokens.warning))
-                .child(label("·", 11.0, FontWeight::Regular, tokens.text_muted))
-                .child(label("Pixel Fruit Shop", 11.0, FontWeight::Regular, tokens.text_muted))
-                .child(label("·", 11.0, FontWeight::Regular, tokens.text_muted))
-                .child(label(diff_add, 11.0, FontWeight::Medium, tokens.success))
-                .child(label(diff_del, 11.0, FontWeight::Medium, tokens.danger))
-                .child(label("·", 11.0, FontWeight::Regular, tokens.text_muted))
-                .child(label(file_count, 11.0, FontWeight::Regular, tokens.text_muted)),
-        );
+        .child(meta_row);
 
     let merge_id = format!("task-merge-{}", card.task_id);
     let footer = Element::row(Role::Region)
@@ -3314,11 +3575,13 @@ fn build_review_card(
             tokens,
         ));
 
-    base.child(build_card_head(ctx, card, active_idx, total))
-        .child(divider(tokens))
-        .child(relations_strip)
-        .child(divider(tokens))
-        .child(body)
+    let mut out = base
+        .child(build_card_head(ctx, card, active_idx, total))
+        .child(divider(tokens));
+    if let Some(strip) = relations_strip {
+        out = out.child(strip).child(divider(tokens));
+    }
+    out.child(body)
         .child(divider(tokens))
         .child(followup_dock)
         .child(divider(tokens))
@@ -3333,12 +3596,24 @@ fn build_audit_card(
     total: usize,
 ) -> Element {
     let tokens = ctx.tokens;
+    let is_demo = ctx.state.connection.is_demo();
     let task = ctx.state.task_by_id(&card.task_id);
     let ticket = short_ticket_label(ctx.state, card);
     let model = task
         .map(|t| t.model.as_str())
         .filter(|s| !s.is_empty())
         .unwrap_or("Claude Haiku 5.5 (Medium)");
+    let project_name = ctx
+        .state
+        .project_name_for(task.and_then(|t| t.project_id.as_deref()))
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| {
+            if is_demo {
+                "Pixel Fruit Shop".to_string()
+            } else {
+                "Workspace".to_string()
+            }
+        });
 
     let head = Element::row(Role::Region)
         .with_style(
@@ -3360,7 +3635,7 @@ fn build_audit_card(
                 )
                 .child(label("Read-only", 11.0, FontWeight::Regular, tokens.text_muted))
                 .child(label(ticket, 11.0, FontWeight::Medium, tokens.text_muted))
-                .child(label("Pixel Fruit Shop", 11.0, FontWeight::Regular, tokens.text_muted))
+                .child(label(project_name.clone(), 11.0, FontWeight::Regular, tokens.text_muted))
                 .child(label(model, 11.0, FontWeight::Regular, tokens.text_muted))
                 .child(Element::icon(IconKind::Flag, tokens.text_muted, 10.0)),
         )
@@ -3392,10 +3667,21 @@ fn build_audit_card(
                 )),
         );
 
+    let artifact_title = ctx
+        .state
+        .artifacts_for_task(&card.task_id)
+        .first()
+        .map(|a| a.title.as_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(if is_demo {
+            "Stock check"
+        } else {
+            "View artifacts"
+        });
     let artifact_pill_hovered = ctx.is_hovered("audit-artifact-pill");
     let artifact_pill = Element::row(Role::Button)
         .with_test_id("audit-artifact-pill")
-        .with_label("Stock check")
+        .with_label(artifact_title)
         .with_action(UiAction::OpenInspector {
             task_id: card.task_id.clone(),
             tab: InspectorTab::Artifacts,
@@ -3418,7 +3704,7 @@ fn build_audit_card(
         .with_border(Border::new(1.0, tokens.border_subtle))
         .with_radius(6.0)
         .child(Element::icon(IconKind::Layers, tokens.text_secondary, 12.0))
-        .child(label("Stock check", 11.5, FontWeight::Medium, tokens.text_primary))
+        .child(label(artifact_title, 11.5, FontWeight::Medium, tokens.text_primary))
         .child(Element::icon(IconKind::ArrowUpRight, tokens.text_muted, 11.0));
 
     let body = Element::column(Role::Region)
@@ -3558,12 +3844,8 @@ fn build_audit_card(
         }
     }
 
-    let artifact_count = ctx.state.artifacts_for_task(&card.task_id).len().max(1);
-    let project_name = task
-        .and_then(|t| t.project_id.as_deref())
-        .filter(|s| !s.is_empty())
-        .unwrap_or("Pixel Fruit Shop");
-    let artifact_label = if artifact_count == 1 {
+    let artifact_count = ctx.state.artifacts_for_task(&card.task_id).len();
+    let artifact_label = if artifact_count == 1 || (artifact_count == 0 && is_demo) {
         "1 artifact".to_string()
     } else {
         format!("{artifact_count} artifacts")
@@ -4778,6 +5060,7 @@ fn build_collapsed_dock_bar(ctx: &RenderCtx<'_>) -> Element {
 
 fn build_failed_threads_list(ctx: &RenderCtx<'_>) -> Element {
     let tokens = ctx.tokens;
+    let is_demo = ctx.state.connection.is_demo();
     let mut list = Element::column(Role::List)
         .with_test_id("threads-list")
         .with_label("Failed threads")
@@ -4790,6 +5073,18 @@ fn build_failed_threads_list(ctx: &RenderCtx<'_>) -> Element {
                 .gap(4.0)
                 .clip(),
         );
+    if ctx.state.failed_tasks.is_empty() {
+        return list.child(
+            Element::row(Role::Region)
+                .with_style(LayoutStyle::row().w_full().padding(Edges::xy(8.0, 12.0)))
+                .child(label(
+                    "No failed or cancelled threads",
+                    11.0,
+                    FontWeight::Regular,
+                    tokens.text_muted,
+                )),
+        );
+    }
     for task in &ctx.state.failed_tasks {
         let tid = format!("task-row-{}", task.id);
         let hovered = ctx.is_hovered(&tid);
@@ -4805,11 +5100,25 @@ fn build_failed_threads_list(ctx: &RenderCtx<'_>) -> Element {
             tokens.text_muted
         };
         let status_word = if is_failed { "Failed" } else { "Cancelled" };
-        let proj = task.project_id.as_deref().unwrap_or("Pixel Fruit Shop");
-        let subtitle = if let Some(err) = task.error.as_deref().filter(|s| !s.is_empty()) {
-            format!("{status_word} · {proj} · {}", truncate_chars(err, 26))
-        } else {
-            format!("{status_word} · {proj}")
+        let proj = ctx
+            .state
+            .project_name_for(task.project_id.as_deref())
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                if is_demo {
+                    Some("Pixel Fruit Shop".to_string())
+                } else {
+                    None
+                }
+            });
+        let subtitle = match (
+            proj.as_deref(),
+            task.error.as_deref().filter(|s| !s.is_empty()),
+        ) {
+            (Some(p), Some(err)) => format!("{status_word} · {p} · {}", truncate_chars(err, 26)),
+            (Some(p), None) => format!("{status_word} · {p}"),
+            (None, Some(err)) => format!("{status_word} · {}", truncate_chars(err, 28)),
+            (None, None) => status_word.to_string(),
         };
         let raw_age = task
             .acknowledged_at
@@ -4862,6 +5171,7 @@ fn build_failed_threads_list(ctx: &RenderCtx<'_>) -> Element {
 
 fn build_history_threads_list(ctx: &RenderCtx<'_>) -> Element {
     let tokens = ctx.tokens;
+    let is_demo = ctx.state.connection.is_demo();
     let mut list = Element::column(Role::List)
         .with_test_id("threads-list")
         .with_label("Thread history")
@@ -4874,6 +5184,18 @@ fn build_history_threads_list(ctx: &RenderCtx<'_>) -> Element {
                 .gap(4.0)
                 .clip(),
         );
+    if ctx.state.history_tasks.is_empty() {
+        return list.child(
+            Element::row(Role::Region)
+                .with_style(LayoutStyle::row().w_full().padding(Edges::xy(8.0, 12.0)))
+                .child(label(
+                    "No completed threads yet",
+                    11.0,
+                    FontWeight::Regular,
+                    tokens.text_muted,
+                )),
+        );
+    }
     for task in &ctx.state.history_tasks {
         let tid = format!("task-row-{}", task.id);
         let hovered = ctx.is_hovered(&tid);
@@ -4882,8 +5204,21 @@ fn build_history_threads_list(ctx: &RenderCtx<'_>) -> Element {
             .clone()
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| format!("ROGER-{}", task.ticket_number));
-        let proj = task.project_id.as_deref().unwrap_or("Pixel Fruit Shop");
-        let subtitle = format!("Merged · {proj}");
+        let proj = ctx
+            .state
+            .project_name_for(task.project_id.as_deref())
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                if is_demo {
+                    Some("Pixel Fruit Shop".to_string())
+                } else {
+                    None
+                }
+            });
+        let subtitle = match proj {
+            Some(p) => format!("Merged · {p}"),
+            None => "Merged".to_string(),
+        };
         let age = task
             .merged_at
             .as_deref()
@@ -4992,6 +5327,19 @@ fn build_grouped_threads_list(ctx: &RenderCtx<'_>) -> Element {
                 .clip(),
         );
 
+    if ctx.state.tasks.is_empty() {
+        return list.child(
+            Element::row(Role::Region)
+                .with_style(LayoutStyle::row().w_full().padding(Edges::xy(8.0, 12.0)))
+                .child(label(
+                    "No active threads",
+                    11.0,
+                    FontWeight::Regular,
+                    tokens.text_muted,
+                )),
+        );
+    }
+
     for (group_kind, heading_text, dot_color) in groups {
         let matching: Vec<(usize, &OrchTask)> = ctx
             .state
@@ -5094,7 +5442,13 @@ fn build_thread_row(ctx: &RenderCtx<'_>, task: &OrchTask, bot_index: u8) -> Elem
             .unwrap_or("blocker");
         format!("Waiting for {blocker}")
     } else if task.status.is_active() {
-        format!("Building · {}", task.model)
+        if task.model.is_empty() {
+            "Building".to_string()
+        } else {
+            format!("Building · {}", task.model)
+        }
+    } else if task.model.is_empty() {
+        task.status.label().to_string()
     } else {
         format!("{} · {}", task.status.label(), task.model)
     };
