@@ -393,7 +393,6 @@ impl Interaction {
         }
     }
 
-    /// Whether something that acts for the user was replaced too recently to be pressed.
     pub fn is_settling(&self, now: f64) -> bool {
         self.guards.keys().any(|id| self.settles(id, now))
     }
