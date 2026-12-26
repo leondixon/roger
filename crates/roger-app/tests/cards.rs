@@ -540,8 +540,36 @@ fn a_plan_side_chat_is_read_answered_and_merged() {
     let mut app = harness(state);
     run(
         &mut app,
+        json!([{ "op": "click", "test_id": "plan-side-tab-side_1" }]),
+    );
+    for (width, side_by_side) in [(1680.0, true), (1100.0, false)] {
+        app.set_viewport(Size::new(width, 1000.0));
+        shots(&mut app, &format!("plan-split-{side_by_side}"));
+        let card = bounds(&mut app, "active-deck-card");
+        let plan = bounds(&mut app, "plan-split-main");
+        let side = bounds(&mut app, "plan-split-side");
+        if side_by_side {
+            assert!(plan.x + plan.width <= side.x, "{plan:?} {side:?}");
+            assert_eq!(plan.y, side.y);
+        } else {
+            assert!(plan.y + plan.height <= side.y, "{plan:?} {side:?}");
+        }
+        assert!(side.height > 200.0, "{side:?}");
+        for part in [plan, side] {
+            assert!(part.y + part.height <= card.y + card.height, "{part:?} {card:?}");
+        }
+        run(
+            &mut app,
+            json!([
+                { "op": "assert_node", "test_id": "decision-next-step" },
+                { "op": "assert_node", "test_id": "chat:plan:side_1" }
+            ]),
+        );
+    }
+    app.set_viewport(Size::new(1280.0, 820.0));
+    run(
+        &mut app,
         json!([
-            { "op": "click", "test_id": "plan-side-tab-side_1" },
             { "op": "assert_node", "test_id": "plan-side:side_1", "label_contains": "Messages" },
             { "op": "assert_node", "test_id": "plan-side-undo-e1" }
         ]),
