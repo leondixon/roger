@@ -15,6 +15,7 @@ impl AppState {
         self.reconcile_card_inputs();
         self.close_offscreen_script();
         self.record_location();
+        self.sync_workspace_trust();
         self.bump_rev();
         effect
     }
@@ -238,6 +239,11 @@ impl AppState {
                 None
             }
             UiAction::SubmitComposer => {
+                // why: quick entry has no connection; the main window sends and reports back.
+                if self.view_mode == ViewMode::QuickEntry {
+                    self.begin_quick_send();
+                    return None;
+                }
                 if self.holds_back_secret() {
                     return None;
                 }

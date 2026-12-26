@@ -4168,7 +4168,8 @@ fn build_bottom_left_controls(ctx: &RenderCtx<'_>) -> Element {
                 .gap(6.0),
         )
         .child(settings_btn)
-        .child(models_btn);
+        .child(models_btn)
+        .children(crate::features::shell::update_pills(ctx));
 
     if let Some(dev_update) =
         derive_dev_backend_update_display(Some(&ctx.state.dev_backend_status))
