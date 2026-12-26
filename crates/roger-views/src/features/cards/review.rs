@@ -667,7 +667,7 @@ impl Card<'_, '_> {
         } else {
             SuggestedActionKind::of(action).label()
         };
-        let name = strip_status_refs(&action.label).into_owned();
+        let name = action.label.clone();
 
         let mut copy = Element::column(Role::Region)
             .with_style(LayoutStyle::column().grow(1.0).min_w(0.0).gap(3.0))
@@ -694,7 +694,6 @@ impl Card<'_, '_> {
                 .child(paragraph(note, 11.5, tokens.text_muted, 1.4))
                 .child(hstack(0.0).child(open.with_label(format!("Open thread {title}"))));
         } else if let Some(text) = action.description.as_deref().filter(|d| !d.is_empty()) {
-            let text = strip_status_refs(text).into_owned();
             copy = copy.child(paragraph(text, 11.5, tokens.text_muted, 1.4));
         }
         let error = self.state.and_then(|c| c.start_errors.get(&action.id));

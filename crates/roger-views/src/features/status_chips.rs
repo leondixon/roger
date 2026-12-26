@@ -2,14 +2,18 @@ use crate::features::composer::hover_preview;
 use crate::features::linear::{status_color, status_icon};
 use crate::main_view::RenderCtx;
 use roger_core::{
-    Border, Color, CursorKind, Edges, FontWeight, InspectorTab, NativeAction, ResolvedTokens, Role,
-    UiAction,
+    Border, Color, CursorKind, DocumentsAction, Edges, FontWeight, InspectorTab, MdEvent,
+    NativeAction, ResolvedTokens, RichText, Role, SpanChip, TextSpan, TextStyle, UiAction,
 };
-use roger_kit::rich::{hovered_reference, StatusMark};
+use std::sync::Arc;
+use roger_kit::rich::{hovered_reference, reference_hover, StatusMark};
 use roger_kit::{divider, focus_ringed, hstack, label};
-use roger_layout::{Align, Element, LayoutStyle};
+use roger_layout::{Align, Element, ElementKind, LayoutStyle};
 use roger_protocol::{OrchTask, StatusRefTone};
 use roger_state::features::status_chips::ReferenceChip;
+use roger_state::logic::integrations::linear_issue_links::{
+    split_issue_keys, split_status_refs, StatusSegment, TextSegment,
+};
 use roger_state::logic::integrations::linear_relations::BlockingIssue;
 use roger_state::logic::threads::assignments::assigned_issue_key;
 use roger_state::logic::threads::status_ref_text::is_thread_ref;
@@ -190,6 +194,103 @@ pub(crate) fn relations_strip(
             .child(divider(tokens))
             .child(row),
     )
+}
+
+fn may_refer(text: &str) -> bool {
+    ["](status:", "](artifact:", "otask_"]
+        .iter()
+        .any(|mark| text.contains(mark))
+}
+
+fn reference_span(
+    ctx: &RenderCtx<'_>,
+    thread: &str,
+    segment: StatusSegment,
+    base: &TextStyle,
+    inert: bool,
+) -> TextSpan {
+    let tokens = ctx.tokens;
+    let event = |event| {
+        UiAction::from(DocumentsAction::Event {
+            document: format!("card-text:{thread}"),
+            task_id: Some(thread.to_string()),
+            event,
+        })
+    };
+    let mut span = TextSpan::new(segment.text.as_str(), base);
+    if let Some(reference) = segment.status_ref {
+        if let Some(mark) = status_marks(ctx)(&reference, &segment.text) {
+            span.text = mark.text;
+            span.color = tokens.text_primary;
+            span.chip = Some(SpanChip {
+                fill: mark.tone.with_alpha(0.14),
+                border: Some(Border::new(1.0, mark.tone.with_alpha(0.55))),
+                radius: 6.0,
+                pad_x: 6.0,
+            });
+            if !inert {
+                span.hover = Some(reference_hover(&reference));
+                span.action = Some(event(MdEvent::OpenStatus(reference)));
+            }
+        }
+    } else if let Some(artifact) = segment.artifact.filter(|_| !inert) {
+        span.color = tokens.accent_text;
+        span.action = Some(event(MdEvent::OpenArtifact(artifact)));
+    }
+    span
+}
+
+fn issue_link_span(segment: TextSegment, base: &TextStyle, ink: Color) -> TextSpan {
+    let mut span = TextSpan::new(segment.text, base);
+    if let Some(url) = segment.href {
+        span.color = ink;
+        span.action = Some(UiAction::Native(NativeAction::OpenExternal(url.clone())));
+        span.href = Some(url);
+    }
+    span
+}
+
+pub(crate) fn chip_references(
+    ctx: &RenderCtx<'_>,
+    thread: &str,
+    element: &mut Element,
+    inert: bool,
+) {
+    let inert = inert || element.action.is_some();
+    if let ElementKind::Text { text, style } = &element.kind {
+        let workspace = ctx.state.features.linear.workspace.as_ref();
+        let spans: Option<Vec<TextSpan>> = if may_refer(text) {
+            let segments = split_status_refs(text, workspace);
+            let spans = segments
+                .into_iter()
+                .map(|segment| reference_span(ctx, thread, segment, style, inert));
+            Some(spans.collect())
+        } else if element.role == Role::Heading && workspace.is_some() {
+            let segments = split_issue_keys(text, workspace);
+            let linked = segments.iter().any(|segment| segment.href.is_some());
+            let spans = segments
+                .into_iter()
+                .map(|segment| issue_link_span(segment, style, ctx.tokens.accent_text));
+            linked.then(|| spans.collect())
+        } else {
+            None
+        };
+        if let Some(spans) = spans {
+            element.kind = ElementKind::RichText {
+                text: Arc::new(RichText::new(style, spans)),
+                select: None,
+            };
+        }
+    }
+    if may_refer(&element.label) {
+        element.label = split_status_refs(&element.label, None)
+            .into_iter()
+            .map(|segment| segment.text)
+            .collect();
+    }
+    for child in &mut element.children {
+        chip_references(ctx, thread, child, inert);
+    }
 }
 
 pub(crate) fn inline_preview(ctx: &RenderCtx<'_>) -> Option<Element> {
