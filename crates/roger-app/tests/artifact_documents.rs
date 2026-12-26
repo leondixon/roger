@@ -1,6 +1,7 @@
 use roger_core::{
     ArtifactsAction, CommentFilter, DocumentAction, InputEvent, InspectorTab, Modifiers,
     NativeAction, Point, PointerButton, ResolvedTokens, Size, TextMeasurer, UiAction, ViewMode,
+    WebContent,
 };
 use roger_kit::Interaction;
 use roger_protocol::*;
@@ -615,4 +616,37 @@ fn a_linked_picture_can_be_opened_in_the_browser() {
             "https://orchard.example/plan.png".into()
         )))
     );
+}
+
+const FLOW: &str = "flowchart LR\n  Desk --> Till\n  Till --> Receipt\n";
+
+#[test]
+fn a_diagram_fills_the_reading_view_with_its_source_in_an_isolated_page() {
+    let mut app = harness(live(artifact("mermaid", FLOW)));
+    shots(&mut app, "diagram");
+    run(
+        &mut app,
+        json!([{ "op": "assert_node", "test_id": "artifact-mode-read", "label_contains": "Diagram" }]),
+    );
+    let frame = app.render_frame().unwrap();
+    let surface = frame
+        .web_surfaces
+        .iter()
+        .find(|surface| surface.id == "artifact-diagram-brief")
+        .expect("the diagram has a page");
+    assert!(surface.bounds.width > 600.0 && surface.bounds.height > 400.0);
+    let WebContent::Diagram { source, colors, .. } = &surface.content else {
+        panic!("not a diagram page");
+    };
+    assert_eq!(source, FLOW);
+    assert!(colors.background.starts_with('#') && colors.background.len() == 9);
+    click(&mut app, "artifact-mode-split");
+    shots(&mut app, "diagram-split");
+    let frame = app.render_frame().unwrap();
+    let preview = frame
+        .web_surfaces
+        .iter()
+        .find(|surface| surface.id == "artifact-diagram-brief")
+        .expect("the preview has a page");
+    assert!(preview.bounds.width > 200.0 && preview.bounds.height > 200.0);
 }

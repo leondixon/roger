@@ -1,6 +1,7 @@
 pub mod chat;
 pub mod comments;
 pub mod design;
+pub mod diagram;
 pub mod document;
 pub mod editing;
 pub mod export;

@@ -1,4 +1,4 @@
-use super::{chat, comments, editing, export, markdown, revisions, selection, text};
+use super::{chat, comments, diagram, editing, export, markdown, revisions, selection, text};
 use crate::features::widgets::banner;
 use crate::main_view::RenderCtx;
 use roger_core::{DocMode, Edges, Role};
@@ -98,6 +98,9 @@ fn inset(child: Element) -> Element {
 }
 
 fn reading(ctx: &RenderCtx<'_>, task: &OrchTask, artifact: &OrchArtifact, source: &str) -> Element {
+    if ctx.state.is_diagram_artifact(&artifact.id) {
+        return diagram::view(ctx, artifact, source);
+    }
     let key = format!("orch-art-{}", artifact.id);
     let page = Element::column(Role::Region)
         .with_style(
