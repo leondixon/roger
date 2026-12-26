@@ -1,7 +1,7 @@
 use anyhow::{anyhow, bail, Context, Result};
 use roger_core::{
     AccentName, Color, FocusState, FrameOutput, Point, ResolvedTokens, Size, TextMeasurer,
-    ThemeMode, UiAction, ViewMode,
+    ThemeMode, UiAction, UiTree, ViewMode,
 };
 use roger_gpu::{encode_png, OffscreenRenderer};
 use roger_state::{AppState, BackendEffect};
@@ -128,6 +128,62 @@ pub struct TestRunSummary {
 enum ScriptJson {
     Steps(Vec<TestStep>),
     Wrapped { steps: Vec<TestStep> },
+}
+
+/// Checks a `TestStep::AssertNode` against a rendered tree. Other steps assert nothing.
+pub fn assert_node(tree: &UiTree, step: &TestStep) -> Result<()> {
+    let TestStep::AssertNode {
+        test_id,
+        label_contains,
+        value_contains,
+        selected,
+        checked,
+    } = step
+    else {
+        return Ok(());
+    };
+    let node = tree.find_by_test_id(test_id).ok_or_else(|| {
+        anyhow!(
+            "assert_node failed: test_id '{test_id}' not found in UI tree:\n{}",
+            tree.format_indented()
+        )
+    })?;
+    if let Some(expected) = label_contains {
+        if !node.label.contains(expected) {
+            bail!(
+                "assert_node failed for '{test_id}': label {:?} does not contain {:?}",
+                node.label,
+                expected
+            );
+        }
+    }
+    if let Some(expected) = value_contains {
+        let actual = node.value.as_deref().unwrap_or("");
+        if !actual.contains(expected) {
+            bail!(
+                "assert_node failed for '{test_id}': value {:?} does not contain {:?}",
+                node.value,
+                expected
+            );
+        }
+    }
+    if let Some(expected) = selected {
+        if node.selected != *expected {
+            bail!(
+                "assert_node failed for '{test_id}': expected selected={expected}, got {}",
+                node.selected
+            );
+        }
+    }
+    if let Some(expected) = checked {
+        if node.checked != Some(*expected) {
+            bail!(
+                "assert_node failed for '{test_id}': expected checked={expected:?}, got {:?}",
+                node.checked
+            );
+        }
+    }
+    Ok(())
 }
 
 pub struct TestHarness<R: ViewRenderer> {
@@ -416,59 +472,6 @@ impl<R: ViewRenderer> TestHarness<R> {
         }
     }
 
-    fn assert_node(
-        &mut self,
-        test_id: &str,
-        label_contains: Option<&str>,
-        value_contains: Option<&str>,
-        selected: Option<bool>,
-        checked: Option<bool>,
-    ) -> Result<()> {
-        let frame = self.render_frame()?;
-        let node = frame.ui_tree.find_by_test_id(test_id).ok_or_else(|| {
-            anyhow!(
-                "assert_node failed: test_id '{test_id}' not found in UI tree:\n{}",
-                frame.ui_tree.format_indented()
-            )
-        })?;
-        if let Some(expected) = label_contains {
-            if !node.label.contains(expected) {
-                bail!(
-                    "assert_node failed for '{test_id}': label {:?} does not contain {:?}",
-                    node.label,
-                    expected
-                );
-            }
-        }
-        if let Some(expected) = value_contains {
-            let actual = node.value.as_deref().unwrap_or("");
-            if !actual.contains(expected) {
-                bail!(
-                    "assert_node failed for '{test_id}': value {:?} does not contain {:?}",
-                    node.value,
-                    expected
-                );
-            }
-        }
-        if let Some(expected) = selected {
-            if node.selected != expected {
-                bail!(
-                    "assert_node failed for '{test_id}': expected selected={expected}, got {}",
-                    node.selected
-                );
-            }
-        }
-        if let Some(expected) = checked {
-            if node.checked != Some(expected) {
-                bail!(
-                    "assert_node failed for '{test_id}': expected checked={expected:?}, got {:?}",
-                    node.checked
-                );
-            }
-        }
-        Ok(())
-    }
-
     pub fn run_script(&mut self, steps: &[TestStep]) -> Result<TestRunSummary> {
         let mut steps_executed = 0usize;
         let mut assertions_passed = 0usize;
@@ -534,21 +537,9 @@ impl<R: ViewRenderer> TestHarness<R> {
                         .force_reload()
                         .with_context(|| format!("step {index} (reload_tokens) failed"))?;
                 }
-                TestStep::AssertNode {
-                    test_id,
-                    label_contains,
-                    value_contains,
-                    selected,
-                    checked,
-                } => {
-                    self.assert_node(
-                        test_id,
-                        label_contains.as_deref(),
-                        value_contains.as_deref(),
-                        *selected,
-                        *checked,
-                    )
-                    .with_context(|| format!("step {index} (assert_node '{test_id}') failed"))?;
+                TestStep::AssertNode { test_id, .. } => {
+                    assert_node(&self.render_frame()?.ui_tree, step)
+                        .with_context(|| format!("step {index} (assert_node '{test_id}') failed"))?;
                     assertions_passed += 1;
                 }
                 TestStep::Shot { path } => {
