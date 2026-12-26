@@ -17,6 +17,7 @@ roger-views.workspace = true
 libloading.workspace = true
 clap.workspace = true
 tokio.workspace = true
+reqwest.workspace = true
 winit.workspace = true
 serde_json.workspace = true
 anyhow.workspace = true
