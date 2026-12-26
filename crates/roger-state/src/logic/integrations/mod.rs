@@ -1,8 +1,13 @@
 pub mod build_team;
+pub mod clipboard_paste;
 pub mod colors;
+pub mod composer_attachments;
 pub mod dates;
 pub mod engine_setup;
 pub mod escape_stack;
+pub mod file_target;
+pub mod file_viewer;
+pub mod hold_request;
 pub mod legacy_names;
 pub mod linear_issue_links;
 pub mod linear_mentions;
@@ -21,6 +26,7 @@ pub mod slack;
 pub mod slack_mrkdwn;
 pub mod slack_threads;
 pub mod slash_skills;
+pub mod ticket_manager;
 pub mod tool_steps;
 
 mod text;
