@@ -84,6 +84,9 @@ impl AppState {
     }
 
     fn apply_item_input(&mut self, id: &str, text: String) -> Option<BackendEffect> {
+        if self.type_in_mcp_field(id, text.clone()) {
+            return None;
+        }
         if let Some(field) = id.strip_prefix(PROJECT_FIELD) {
             self.type_in_project_form(field, text);
             return None;

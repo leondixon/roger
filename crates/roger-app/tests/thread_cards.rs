@@ -3,10 +3,11 @@ use roger_core::{
 };
 use roger_kit::Interaction;
 use roger_protocol::*;
+use roger_state::features::cards::mcp::mcp_value_field;
 use roger_state::features::cards::reply::reply_field;
 use roger_state::features::review::review_field;
 use roger_state::logic::threads::thread_context::{ReplyCard, ReplyTurnEntry};
-use roger_state::{AppState, ConnectionStatus, DeckCardKind, DEFAULT_BACKEND_URL};
+use roger_state::{AppState, BackendEffect, ConnectionStatus, DeckCardKind, DEFAULT_BACKEND_URL};
 use roger_test::{FnViewRenderer, TestHarness, ViewRenderer};
 use roger_tokens::TokenStore;
 use serde_json::{json, Value};
@@ -477,4 +478,161 @@ fn a_question_from_a_sub_thread_is_shown_under_its_parent() {
         ]),
     );
     shots(&mut app, "sub-thread-ask");
+}
+
+const API_KEY: &str = "orchard-test-key-0123456789";
+
+fn connecting(step: McpSetupStep) -> AppState {
+    let mut state = live();
+    state.features.settings.mcp_setups = vec![McpSetup {
+        id: "s1".into(),
+        step,
+        query: "Orchard CRM".into(),
+        request_text: Some("connect the orchard CRM".into()),
+        selected: Some("c1".into()),
+        candidates: vec![McpSetupCandidate {
+            id: "c1".into(),
+            name: "Orchard CRM".into(),
+            transport: "http".into(),
+            url: "https://mcp.orchard.test/mcp".into(),
+            target: "https://mcp.orchard.test/mcp".into(),
+            inputs: vec![McpSetupInput {
+                name: "Authorization".into(),
+                secret: true,
+                required: true,
+                ..Default::default()
+            }],
+            ..Default::default()
+        }],
+        ..Default::default()
+    }];
+    state
+}
+
+fn setup_of(state: &mut AppState) -> &mut McpSetup {
+    &mut state.features.settings.mcp_setups[0]
+}
+
+fn sent(app: &mut TestHarness<impl ViewRenderer>) -> Vec<McpCommand> {
+    app.take_effects()
+        .into_iter()
+        .filter_map(|effect| match effect {
+            BackendEffect::Api(command) => match *command {
+                ApiCommand::Mcp(command) => Some(command),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn an_address_is_allowed_exactly_as_it_is_shown() {
+    let mut app = harness(connecting(McpSetupStep::Address));
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "mcp-target", "label_contains": "https://mcp.orchard.test/mcp" },
+            { "op": "assert_node", "test_id": "mcp-primary", "label_contains": "Allow this address" }
+        ]),
+    );
+    shots(&mut app, "mcp-address");
+    sent(&mut app);
+    run(
+        &mut app,
+        json!([{ "op": "click", "test_id": "mcp-primary" }]),
+    );
+    assert_eq!(
+        sent(&mut app),
+        [McpCommand::Approve {
+            id: "s1".into(),
+            target: "https://mcp.orchard.test/mcp".into(),
+        }]
+    );
+}
+
+#[test]
+fn a_typed_api_key_is_masked_and_sent_once() {
+    let mut state = connecting(McpSetupStep::Connect);
+    setup_of(&mut state).auth = Some(McpAuthNeed::Key);
+    let mut app = harness(state);
+    let field = mcp_value_field("s1", "Authorization");
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": field },
+            { "op": "type_text", "text": API_KEY }
+        ]),
+    );
+    assert!(!app.dump_tree().unwrap().contains(API_KEY));
+    assert!(!format!("{:?}", app.state().features).contains(API_KEY));
+    shots(&mut app, "mcp-key");
+    sent(&mut app);
+    run(
+        &mut app,
+        json!([{ "op": "click", "test_id": "mcp-primary" }]),
+    );
+    let [McpCommand::ConnectValues { id, values }] = &sent(&mut app)[..] else {
+        panic!("the key was not sent");
+    };
+    assert_eq!(id, "s1");
+    assert_eq!(
+        values.get("Authorization").map(String::as_str),
+        Some(API_KEY)
+    );
+    assert!(!app.dump_tree().unwrap().contains(API_KEY));
+    assert_eq!(app.state().mcp_typed("s1", "Authorization"), "");
+}
+
+#[test]
+fn a_server_is_shared_with_what_is_ticked_and_removed_only_after_asking() {
+    let mut state = connecting(McpSetupStep::Access);
+    setup_of(&mut state).test = Some(McpSetupTest::Passed {
+        tools: vec![McpToolInfo {
+            name: "find_grower".into(),
+            ..Default::default()
+        }],
+    });
+    state.projects[0].path = "/code/orchard".into();
+    let mut app = harness(state);
+    run(
+        &mut app,
+        json!([{ "op": "click", "test_id": "mcp-repo-/code/orchard" }]),
+    );
+    shots(&mut app, "mcp-access");
+    sent(&mut app);
+    run(
+        &mut app,
+        json!([{ "op": "click", "test_id": "mcp-primary" }]),
+    );
+    assert!(matches!(
+        &sent(&mut app)[..],
+        [McpCommand::Finish { id, body }]
+            if id == "s1" && body.repos == ["/code/orchard"]
+    ));
+
+    let mut state = connecting(McpSetupStep::Manage);
+    setup_of(&mut state).mode = McpSetupMode::Edit;
+    setup_of(&mut state).server = Some(McpSavedServer {
+        name: "Orchard CRM".into(),
+        transport: "http".into(),
+        target: "https://mcp.orchard.test/mcp".into(),
+        auth: "key".into(),
+        added_at: Some("2026-03-04T10:00:00Z".into()),
+        ..Default::default()
+    });
+    let mut app = harness(state);
+    shots(&mut app, "mcp-manage");
+    sent(&mut app);
+    run(
+        &mut app,
+        json!([{ "op": "click", "test_id": "mcp-remove" }]),
+    );
+    assert!(sent(&mut app).is_empty());
+    shots(&mut app, "mcp-remove");
+    run(
+        &mut app,
+        json!([{ "op": "click", "test_id": "mcp-remove-confirm" }]),
+    );
+    assert_eq!(sent(&mut app), [McpCommand::Remove { id: "s1".into() }]);
 }

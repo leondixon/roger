@@ -112,7 +112,9 @@ fn thread_steps(cards: &[DeckCard]) -> HashMap<&str, ThreadStep> {
                 DeckCardKind::Decision | DeckCardKind::Results => ThreadStep::Decision,
                 DeckCardKind::Permission | DeckCardKind::Approval => ThreadStep::Approval,
                 DeckCardKind::Review | DeckCardKind::Audit => ThreadStep::Review,
-                DeckCardKind::Blocked | DeckCardKind::Reply => continue,
+                DeckCardKind::Blocked | DeckCardKind::Reply | DeckCardKind::McpSetup => {
+                    continue
+                }
             };
             steps.entry(task_id).or_insert(step);
         }

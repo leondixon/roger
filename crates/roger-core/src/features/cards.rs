@@ -2,8 +2,10 @@ use roger_protocol::{SlackChannel, TierChoice};
 use serde::{Deserialize, Serialize};
 
 mod hold;
+mod mcp;
 mod results;
 pub use hold::HoldAction;
+pub use mcp::{McpCardAction, McpEditing};
 pub use results::ResultsAction;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -84,6 +86,10 @@ pub enum CardsAction {
     SendReply(String),
     ContinueReplyInChat(String),
     Hold(HoldAction),
+    Mcp {
+        setup_id: String,
+        action: McpCardAction,
+    },
     UpdatePlan(String),
     /// Builds an approved plan with another model. `None` keeps the thread's own.
     SetBuildModel {

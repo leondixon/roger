@@ -15,7 +15,7 @@ use roger_protocol::{
     ArtifactCommand, OrchDecision, OrchTask,
 };
 use crate::features::cards::{
-    build_approval_card, build_blocked_card, build_card_strip, hold_bar, hold_buttons, build_decision_artifact_stage,
+    build_approval_card, build_blocked_card, build_card_strip, build_mcp_setup_card, hold_bar, hold_buttons, build_decision_artifact_stage,
     build_permission_card, build_plan_artifact_stage, build_reply_card, build_results_card,
     build_review_card, card_names, note_dock, under_parent, plan_reply_pane, plan_reply_strip, unblocked_strip,
     unmerged_bar, CardNames,
@@ -725,7 +725,7 @@ fn build_orbit_scene_data(
             DeckCardKind::Decision => Some(OrbitSign::Decision),
             DeckCardKind::Permission | DeckCardKind::Approval => Some(OrbitSign::Permission),
             DeckCardKind::Review | DeckCardKind::Audit => Some(OrbitSign::Review),
-            DeckCardKind::Blocked | DeckCardKind::Reply => None,
+            DeckCardKind::Blocked | DeckCardKind::Reply | DeckCardKind::McpSetup => None,
             DeckCardKind::Results => Some(OrbitSign::Review),
         });
         let pose = if task.status.is_active() {
@@ -1305,6 +1305,7 @@ fn build_deck_card(
     let mut shown = match card.kind {
         DeckCardKind::Results => build_results_card(ctx, base, card, active_idx, total),
         DeckCardKind::Reply => build_reply_card(ctx, base, card, active_idx, total),
+        DeckCardKind::McpSetup => build_mcp_setup_card(ctx, base, card, active_idx, total),
         DeckCardKind::Plan => build_plan_card(ctx, base, card, active_idx, total),
         DeckCardKind::Decision => build_decision_card(ctx, base, card, active_idx, total),
         DeckCardKind::Permission => build_permission_card(ctx, base, card, active_idx, total),
@@ -3012,6 +3013,7 @@ pub(crate) fn card_dot_color(kind: DeckCardKind, tokens: &ResolvedTokens) -> Col
         DeckCardKind::Blocked => tokens.text_muted,
         DeckCardKind::Results => tokens.accent_text,
         DeckCardKind::Reply => tokens.warning,
+        DeckCardKind::McpSetup => tokens.accent_text,
     }
 }
 

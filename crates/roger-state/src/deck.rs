@@ -1,12 +1,13 @@
 //! The cards waiting for the user, and which one is shown.
 
+use crate::logic::integrations::mcp_setup::setup_name;
 use crate::logic::review::review_card::{
     has_pending_merge_push_error, is_reviewable_status, is_task_closed_or_merging,
 };
 use crate::logic::threads::subthreads::parent_of;
 use crate::logic::threads::thread_blocking::is_thread_blocked;
 use crate::{AppState, BackendEffect};
-use roger_core::ResultsAction;
+use roger_core::{McpCardAction, ResultsAction};
 use roger_protocol::{DecisionCommand, OrchTask, OrchTaskStatus};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -14,6 +15,7 @@ use std::collections::{HashMap, HashSet};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum DeckCardKind {
     Reply,
+    McpSetup,
     Results,
     Plan,
     Decision,
@@ -28,6 +30,7 @@ impl DeckCardKind {
     pub fn label(self) -> &'static str {
         match self {
             Self::Reply => "Reply",
+            Self::McpSetup => "MCP setup",
             Self::Results => "Results",
             Self::Plan => "Plan",
             Self::Decision => "Decision",
@@ -42,6 +45,7 @@ impl DeckCardKind {
     fn sort_rank(self) -> u8 {
         match self {
             Self::Reply => 0,
+            Self::McpSetup => 1,
             Self::Results | Self::Plan | Self::Decision => 2,
             Self::Permission => 3,
             Self::Approval => 4,
@@ -322,6 +326,28 @@ impl AppState {
             ));
         }
 
+        for (at, setup) in (0_i64..).zip(&self.features.settings.mcp_setups) {
+            let card_id = format!("mcp_setup:{}", setup.id);
+            let card = DeckCard {
+                id: card_id.clone(),
+                kind: DeckCardKind::McpSetup,
+                task_id: String::new(),
+                ticket_number: 0,
+                decision_id: None,
+                title: setup_name(setup).to_string(),
+                subtitle: DeckCardKind::McpSetup.label().to_string(),
+                summary: String::new(),
+                ask: None,
+            };
+            entries.push((
+                DeckCardKind::McpSetup.sort_rank(),
+                at,
+                String::new(),
+                card_id,
+                card,
+            ));
+        }
+
         entries.sort_by(|a, b| {
             a.0.cmp(&b.0)
                 .then_with(|| a.1.cmp(&b.1))
@@ -433,6 +459,12 @@ impl AppState {
         let mut effect = None;
         match (card.kind, card.decision_id) {
             (DeckCardKind::Blocked, _) => self.blocked_card_task_id = None,
+            (DeckCardKind::McpSetup, _) => {
+                return self.apply_mcp_card(
+                    card.id.strip_prefix("mcp_setup:")?,
+                    McpCardAction::Dismiss,
+                );
+            }
             (DeckCardKind::Reply, _) => {
                 self.dismiss_reply_card(card.id.strip_prefix("reply:")?);
                 return None;

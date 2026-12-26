@@ -1,6 +1,7 @@
 pub mod approval;
 mod blocked;
 pub mod hold;
+pub mod mcp;
 pub mod reply;
 pub mod results;
 mod plan;
@@ -63,6 +64,8 @@ impl ExplainerStatus {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CardsState {
+    #[serde(skip)]
+    pub mcp: mcp::McpCards,
     #[serde(skip)]
     pub(crate) holds: HashMap<String, HoldRequest>,
     pub drafts: HashMap<String, DecisionDraft>,
@@ -173,6 +176,7 @@ impl AppState {
                 return self.continue_reply_in_chat(&card_id)
             }
             CardsAction::Hold(action) => return self.apply_hold(action),
+            CardsAction::Mcp { setup_id, action } => return self.apply_mcp_card(&setup_id, action),
             CardsAction::UpdatePlan(decision_id) => return self.update_plan(&decision_id),
             CardsAction::SetBuildModel {
                 decision_id,
@@ -275,6 +279,7 @@ impl AppState {
             DeckCardKind::Permission
             | DeckCardKind::Approval
             | DeckCardKind::Blocked
+            | DeckCardKind::McpSetup
             | DeckCardKind::Reply => None,
         }
     }
