@@ -4,6 +4,7 @@ use roger_core::{
     Border, Color, CursorKind, Edges, FontWeight, InspectorTab, NativeAction, ResolvedTokens, Role,
     UiAction,
 };
+use roger_kit::rich::StatusMark;
 use roger_kit::{divider, focus_ringed, hstack, label};
 use roger_layout::{Align, Element, LayoutStyle};
 use roger_protocol::{OrchTask, StatusRefTone};
@@ -181,4 +182,17 @@ pub(crate) fn relations_strip(
             .child(divider(tokens))
             .child(row),
     )
+}
+
+pub(crate) fn status_marks<'a>(
+    ctx: &'a RenderCtx<'_>,
+) -> impl Fn(&str, &str) -> Option<StatusMark> + 'a {
+    |reference, written| {
+        let chip = ctx.state.reference_chip(reference, written);
+        let status = chip.status.as_deref()?;
+        Some(StatusMark {
+            text: format!("{} · {status}", chip.name),
+            tone: tone_color(&chip, ctx.tokens),
+        })
+    }
 }

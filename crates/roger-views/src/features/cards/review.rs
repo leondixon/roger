@@ -4,11 +4,11 @@ mod run;
 use crate::features::cards::artifacts::{build_artifact_stage, ArtifactStage, DiffPills};
 use crate::features::cards::model_flag;
 use crate::features::composer::{composer, Composer};
-use crate::features::status_chips::relations_strip;
+use crate::features::status_chips::{relations_strip, status_marks};
 use crate::features::widgets;
 use crate::main_view::RenderCtx;
 use decide::{close_confirm, footer, recovery};
-use roger_core::{CardsAction, HoldAction, 
+use roger_core::{MdEvent, CardsAction, HoldAction, 
     AnchorTo, ArtifactStageAction, Border, Color, CursorKind, DocumentsAction, Edges, FontKind,
     FontWeight, IconKind, InspectorAction, InspectorTab, ReviewAction, Role, SpanChip, TextAlign,
     TextSpan, TextStyle, UiAction, UiCommand,
@@ -22,6 +22,7 @@ use roger_protocol::{OrchSuggestedAction, OrchTask, OrchTaskStatus};
 use roger_state::features::review::{
     review_draft, review_field, ReviewBusy, ReviewCard, ReviewFacts,
 };
+use roger_state::features::status_chips::reference_segments;
 use roger_state::logic::review::followup::{
     read_only_primary_action, CardBusy, PrimaryAction, ReadOnlyCard, SuggestedActionKind,
 };
@@ -518,10 +519,15 @@ impl Card<'_, '_> {
             align: TextAlign::Left,
             wrap: true,
         };
-        let spans = runs
-            .iter()
-            .map(|run| {
-                let mut span = TextSpan::new(strip_status_refs(&run.text).into_owned(), &base);
+        let marks = status_marks(self.ctx);
+        let pieces = runs.iter().flat_map(|run| {
+            reference_segments(&run.text)
+                .into_iter()
+                .map(move |segment| (run, segment))
+        });
+        let spans = pieces
+            .map(|(run, (text, reference))| {
+                let mut span = TextSpan::new(strip_status_refs(text).into_owned(), &base);
                 if run.bold {
                     span.weight = FontWeight::SemiBold;
                 }
@@ -534,6 +540,26 @@ impl Card<'_, '_> {
                         radius: 4.0,
                         pad_x: 3.0,
                     });
+                }
+                let mark =
+                    reference.and_then(|reference| Some((reference, marks(reference, text)?)));
+                if let Some((reference, mark)) = mark {
+                    span.text = mark.text;
+                    span.color = tokens.text_primary;
+                    span.chip = Some(SpanChip {
+                        fill: mark.tone.with_alpha(0.14),
+                        border: Some(Border::new(1.0, mark.tone.with_alpha(0.55))),
+                        radius: 6.0,
+                        pad_x: 6.0,
+                    });
+                    span.action = Some(
+                        DocumentsAction::Event {
+                            document: format!("review-outcome:{}", self.task.id),
+                            task_id: Some(self.id()),
+                            event: MdEvent::OpenStatus(reference.to_string()),
+                        }
+                        .into(),
+                    );
                 }
                 span
             })
@@ -556,7 +582,9 @@ impl Card<'_, '_> {
                 .into(),
             )
         };
+        let marks = status_marks(ctx);
         let mut markdown = MarkdownView::new(&key);
+        markdown.statuses = Some(&marks);
         markdown.events = Some(&events);
         markdown.state = Some(&view);
         markdown.view(source, ctx.tokens)

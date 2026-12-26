@@ -2048,9 +2048,11 @@ fn build_plan_step_doc(ctx: &RenderCtx<'_>, card: &DeckCard) -> Element {
             .map(|decision| decision.summary.as_str())
             .filter(|summary| !summary.trim().is_empty())
             .unwrap_or(card.summary.as_str());
+        let marks = crate::features::status_chips::status_marks(ctx);
         let markdown = MarkdownView {
             size: 13.5,
             line_height: 1.45,
+            statuses: Some(&marks),
             ..MarkdownView::new("plan-summary")
         };
         body = body.child(
@@ -2515,9 +2517,11 @@ fn build_decision_card(
         .filter(|s| !s.is_empty())
         .unwrap_or(card.summary.as_str());
     if !summary_src.trim().is_empty() {
+        let marks = crate::features::status_chips::status_marks(ctx);
         let summary = MarkdownView {
             size: 13.5,
             line_height: 1.45,
+            statuses: Some(&marks),
             ..MarkdownView::new("decision-summary")
         };
         top_body = top_body.child(summary.view(summary_src, tokens));

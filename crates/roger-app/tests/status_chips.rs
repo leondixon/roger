@@ -127,3 +127,29 @@ fn a_card_shows_what_blocks_its_ticket() {
     );
     shot(&mut app, "relations");
 }
+
+#[test]
+fn a_thread_named_in_a_plan_reads_as_a_chip_with_its_title_and_status() {
+    let mut app = harness(planning());
+    let tree = app
+        .run_script_json(r#"[{ "op": "dump_tree" }]"#)
+        .unwrap()
+        .final_tree;
+    shot(&mut app, "inline-chip");
+    assert!(tree.contains("Price the basket · "), "{tree}");
+}
+
+#[test]
+fn a_thread_named_in_a_result_reads_as_the_same_chip_on_the_review_card() {
+    let mut state = planning();
+    state.decisions = Vec::new();
+    state.tasks[0].status = OrchTaskStatus::Completed;
+    state.tasks[0].latest_summary = "Follows [the basket work](status:otask_2).".into();
+    let mut app = harness(state);
+    let tree = app
+        .run_script_json(r#"[{ "op": "dump_tree" }]"#)
+        .unwrap()
+        .final_tree;
+    shot(&mut app, "review-chip");
+    assert!(tree.contains("Price the basket · "), "{tree}");
+}
