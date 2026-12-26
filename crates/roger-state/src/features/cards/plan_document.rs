@@ -35,7 +35,6 @@ impl PlanDocumentView {
         self.changes.len()
     }
 
-    /// The decisions about one section, as their place in the plan and their prompt.
     pub fn decisions_in(&self, section_id: &str) -> &[(usize, String)] {
         self.anchored.get(section_id).map_or(&[], Vec::as_slice)
     }
