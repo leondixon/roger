@@ -76,6 +76,7 @@ pub enum CardsAction {
     StopSideChat(String),
     MergeSideChats(String),
     CancelUnmergedApprove,
+    OpenDeckCard(usize),
     DismissReply(String),
     SendReply(String),
     ContinueReplyInChat(String),

@@ -1,5 +1,5 @@
 use super::{disabled, line, section, Card};
-use crate::features::inspector::run::{folder_pill, status_pill};
+use crate::features::inspector::terminal::{folder_pill, status_pill};
 use crate::features::widgets::{banner, icon_button};
 use roger_core::{
     AnchorTo, Border, FontWeight, IconKind, InspectorTab, NativeAction, Role, RunToTestAction,

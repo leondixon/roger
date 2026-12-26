@@ -37,7 +37,7 @@ pub fn toolbar(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Option<Element> 
         return None;
     }
     let text = selected.text.trim();
-    if text.chars().nth(SHORTEST - 1).is_none() {
+    if text.chars().count() < SHORTEST {
         return None;
     }
     let text: String = text.chars().take(LONGEST).collect();

@@ -19,7 +19,7 @@ use crate::logic::plan::plan_replies::merge_plan_reply;
 use crate::logic::threads::thread_context::ReplyCard;
 use crate::permissions::is_thread_chat;
 use crate::{AppState, BackendEffect, DeckCardKind};
-use roger_core::{CardsAction, PermissionTier, ResultsAction, UiAction};
+use roger_core::{CanvasMode, CardsAction, PermissionTier, ResultsAction, UiAction};
 use roger_protocol::{
     StreamTarget,
     OrchDecision, OrchPlanReply, PermissionRequestEvent, PlanCommand, PlanReplyMessageBody,
@@ -190,15 +190,19 @@ impl AppState {
             CardsAction::ShowSideChat {
                 decision_id,
                 chat_id,
-            } => return self.show_side_chat(decision_id, chat_id),
+            } => return self.show_plan_side_chat(decision_id, chat_id),
             CardsAction::SendSideChat {
                 decision_id,
                 chat_id,
-            } => return self.send_side_chat(decision_id, chat_id),
+            } => return self.send_plan_side_chat(decision_id, chat_id),
             CardsAction::StopSideChat(chat_id) => {
                 return self.stop_stream(StreamTarget::PlanSideChat { chat_id })
             }
-            CardsAction::MergeSideChats(decision_id) => self.merge_side_chats(&decision_id),
+            CardsAction::MergeSideChats(decision_id) => self.merge_plan_side_chats(&decision_id),
+            CardsAction::OpenDeckCard(index) => {
+                self.apply_action_inner(UiAction::SelectDeckIndex(index));
+                return self.apply_action_inner(UiAction::SetCanvasMode(CanvasMode::Cards));
+            }
             CardsAction::CancelUnmergedApprove => self.features.cards.confirm_unmerged = None,
         }
         None
