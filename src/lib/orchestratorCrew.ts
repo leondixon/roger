@@ -722,7 +722,7 @@ export function computeOrbitLayout(taskIds: readonly string[]): OrbitSlotLayout[
         ring: 'inner',
         radius,
         startAngle: -35 + idx * step,
-        durationSec: useTwoRings ? 108 : 100,
+        durationSec: useTwoRings ? 220 : 200,
         clockwise: true
       };
     }
@@ -733,7 +733,7 @@ export function computeOrbitLayout(taskIds: readonly string[]): OrbitSlotLayout[
       ring: 'outer',
       radius: OUTER_RADIUS_DUAL,
       startAngle: 25 + outerIdx * step,
-      durationSec: 152,
+      durationSec: 300,
       clockwise: false
     };
   });
