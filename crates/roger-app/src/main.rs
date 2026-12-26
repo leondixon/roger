@@ -18,6 +18,7 @@ use roger_test::TestHarness;
 use roger_text::FontEngine;
 use roger_tokens::TokenStore;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::Instant;
 
 const DEFAULT_BACKEND_PORT: u16 = 47821;
@@ -634,16 +635,22 @@ fn main() -> Result<()> {
         .tokens_path
         .clone()
         .unwrap_or_else(|| default_tokens_path(resources.as_deref()));
-    let tokens = TokenStore::from_path_or_default(tokens_path);
-    let views = if cli.static_views {
-        HotViewEngine::static_only()
-    } else if cli.hot_dylib || cli.dylib_path.is_some() {
-        HotViewEngine::auto_discover(cli.dylib_path.clone())
-    } else if resources.is_some() {
-        HotViewEngine::static_only()
-    } else {
-        HotViewEngine::zero_copy_with_hot_watch(None)
+    let (static_views, is_bundled) = (cli.static_views, resources.is_some());
+    let finds_dylib = cli.hot_dylib || cli.dylib_path.is_some();
+    let dylib_path = cli.dylib_path.clone();
+    let open_views = move || {
+        let views = if static_views {
+            HotViewEngine::static_only()
+        } else if finds_dylib {
+            HotViewEngine::auto_discover(dylib_path.clone())
+        } else if is_bundled {
+            HotViewEngine::static_only()
+        } else {
+            HotViewEngine::zero_copy_with_hot_watch(None)
+        };
+        (TokenStore::from_path_or_default(tokens_path.clone()), views)
     };
+    let (tokens, views) = open_views();
     let viewport = parse_size(cli.size.as_deref(), state.view_mode)?;
 
     if cli.bench {
@@ -686,15 +693,25 @@ fn main() -> Result<()> {
     });
 
     let read_only = state.read_only;
-    gui::run_gui(gui::GuiLaunchOptions {
-        state,
-        tokens,
-        views,
-        live_client,
-        backend,
-        read_only,
-        fps_override,
-    })
+    // why: a demo must not read or change the settings of the real app.
+    let data_dir = matches!(mode, LaunchMode::Attach | LaunchMode::Supervised)
+        .then(roger_shell::files::user_data_dir)
+        .transpose()?;
+    gui::run_gui(
+        gui::GuiLaunchOptions {
+            state,
+            tokens,
+            views,
+            live_client,
+            backend: backend.map(Rc::new),
+            read_only,
+            fps_override,
+        },
+        gui::NativeOptions {
+            data_dir,
+            open_views: Box::new(open_views),
+        },
+    )
 }
 
 #[cfg(test)]

@@ -48,7 +48,7 @@ pub struct BackendOptions {
     pub dev_root: Option<PathBuf>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum BackendEvent {
     DevStatus(DevBackendStatus),
     DevReload {
