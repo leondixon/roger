@@ -486,13 +486,14 @@ impl AppState {
         match reply {
             ProjectReply::List(projects) => self.projects = *projects,
             ProjectReply::Create(project) => {
-                self.set_success_toast(format!("Added {}", project.name));
+                self.set_success_toast(format!("Added repo \"{}\"", project.name));
                 self.selected_project = Some(project.id.clone());
-                self.features.shell.project_editor = None;
+                self.close_project_form();
                 upsert_by_id(&mut self.projects, *project, |project| &project.id);
             }
             ProjectReply::Update(project) => {
-                self.features.shell.project_editor = None;
+                self.set_success_toast(format!("Updated repo \"{}\"", project.name));
+                self.close_project_form();
                 upsert_by_id(&mut self.projects, *project, |project| &project.id);
             }
             ProjectReply::Delete(_) => {
@@ -503,7 +504,8 @@ impl AppState {
                     if self.selected_project.as_deref() == Some(project_id) {
                         self.selected_project = None;
                     }
-                    self.features.shell.project_editor = None;
+                    self.set_success_toast("Repo removed");
+                    self.close_project_form();
                 }
             }
             ProjectReply::RepoIndexes(reply) | ProjectReply::ReindexAll(reply) => {
@@ -770,6 +772,10 @@ impl AppState {
             }
             ApiCommand::Chat(ChatCommand::CreateStandalone { .. }) => {
                 self.features.chats.opening_reply.take().is_some()
+            }
+            ApiCommand::Project(ProjectCommand::Delete { .. }) => {
+                self.features.shell.project_form.confirming_remove = false;
+                false
             }
             ApiCommand::Task(TaskCommand::Merge { task_id, .. }) => {
                 let blocker = error.merge_blocker();

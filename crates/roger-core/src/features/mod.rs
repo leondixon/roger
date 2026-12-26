@@ -27,7 +27,7 @@ pub use inspector::InspectorAction;
 pub use linear::{LinearAction, LinearFacet};
 pub use settings::SettingsAction;
 pub use setup::SetupAction;
-pub use shell::ShellAction;
+pub use shell::{ProjectFormAction, ShellAction};
 pub use slack::{SlackAction, SlackAddTarget};
 
 use serde::{Deserialize, Serialize};

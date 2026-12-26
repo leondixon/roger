@@ -8,11 +8,14 @@ use crate::{AppState, BackendEffect};
 
 mod history;
 mod lightbox;
+mod project_form;
 mod reporter;
 pub use lightbox::{Lightbox, Loaded, LIGHTBOX_IMAGE, LIGHTBOX_ZOOM_STEP};
-use roger_core::{
-    InspectorTab, NativeAction, SetupStep, ShellAction, ToastVariant, UiAction,
+pub use project_form::{
+    run_field, ProjectForm, ProjectValues, RunCommandDraft, RunPart, MAX_RUN_COMMANDS,
+    PROJECT_DESCRIPTION, PROJECT_FIELD, PROJECT_NAME, PROJECT_PATH, PROJECT_PREFIX, PROJECT_TEAMS,
 };
+use roger_core::{InspectorTab, NativeAction, SetupStep, ShellAction, ToastVariant, UiAction};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap};
 
@@ -52,6 +55,7 @@ pub struct ShellState {
     pub search: Option<String>,
     /// `Some(None)` adds a repository.
     pub project_editor: Option<Option<String>>,
+    pub project_form: ProjectForm,
     pub lightbox: Option<Lightbox>,
     /// Text of fields that belong to no other part, by field id.
     pub(crate) fields: HashMap<String, String>,
@@ -81,8 +85,9 @@ impl AppState {
             ShellAction::SearchInput(text) => self.features.shell.search = Some(text),
             ShellAction::NavigateBack => return self.navigate(NavDirection::Back),
             ShellAction::NavigateForward => return self.navigate(NavDirection::Forward),
-            ShellAction::OpenProjectEditor(id) => self.features.shell.project_editor = Some(id),
-            ShellAction::CloseProjectEditor => self.features.shell.project_editor = None,
+            ShellAction::OpenProjectEditor(id) => self.open_project_form(id),
+            ShellAction::CloseProjectEditor => self.close_project_form(),
+            ShellAction::Project(action) => return self.apply_project_form(action),
             ShellAction::OpenLightbox { images, index } => {
                 if let Some(lightbox) = Lightbox::new(images, index) {
                     self.features.shell.lightbox = Some(lightbox);
@@ -263,5 +268,4 @@ impl AppState {
         self.set_info_toast(message);
         true
     }
-
 }

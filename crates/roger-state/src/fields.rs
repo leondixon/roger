@@ -12,6 +12,7 @@
 //! Any other id keeps its text in [`AppState::field_text`] until [`ShellAction::ClearField`](roger_core::ShellAction).
 
 use crate::features::composer::LAUNCHER_DRAFT;
+use crate::features::shell::PROJECT_FIELD;
 use crate::{AppState, BackendEffect};
 use roger_core::{ArtifactsAction, CardsAction, TextInputTarget, UiAction};
 use roger_protocol::StreamTarget;
@@ -72,6 +73,10 @@ impl AppState {
     }
 
     fn apply_item_input(&mut self, id: &str, text: String) -> Option<BackendEffect> {
+        if let Some(field) = id.strip_prefix(PROJECT_FIELD) {
+            self.type_in_project_form(field, text);
+            return None;
+        }
         if let Some(decision_id) = id.strip_prefix(NOTE) {
             return self.apply_cards(CardsAction::SetNote {
                 decision_id: decision_id.to_string(),

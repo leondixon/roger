@@ -1,7 +1,9 @@
 mod lightbox;
+mod project_modal;
 mod toasts;
 
 pub use lightbox::lightbox;
+pub use project_modal::project_modal;
 pub use toasts::toast_stack;
 
 use crate::main_view::RenderCtx;

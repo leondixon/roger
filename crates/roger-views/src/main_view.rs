@@ -70,6 +70,7 @@ pub fn build_main_view(ctx: &RenderCtx<'_>) -> Element {
     }
 
     root = root.children(crate::settings_modal::build_settings_modal(ctx));
+    root = root.children(crate::features::shell::project_modal(ctx));
     root = root.children(crate::features::shell::lightbox(ctx));
 
     root = root.children(crate::features::shell::toast_stack(ctx));

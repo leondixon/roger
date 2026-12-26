@@ -44,7 +44,10 @@ impl AppState {
                 let draft = picking.unwrap_or_else(|| LAUNCHER_DRAFT.to_string());
                 self.attach_files(draft, files.into_iter().map(|f| f.path.into()).collect());
             }
-            NativeEvent::DirectoryPicked(path) => self.native.picked_directory = Some(path),
+            NativeEvent::DirectoryPicked(path) => {
+                self.pick_project_folder(&path);
+                self.native.picked_directory = Some(path);
+            }
             NativeEvent::Info(message) => self.set_success_toast(message),
             NativeEvent::Failed(message) => self.set_error_toast_no_autofix(message),
             NativeEvent::Saved { path } => self.announce_saved(path),
