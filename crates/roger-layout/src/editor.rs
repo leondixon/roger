@@ -335,6 +335,7 @@ pub fn emit(
         lines,
         selection: spec.selection,
         display_text: spec.text.clone(),
+        secret: spec.secret,
         style,
         multiline: spec.multiline,
         submit_key: spec.submit_key,

@@ -192,6 +192,7 @@ pub struct EditorRegion {
     pub lines: Vec<EditorLine>,
     /// What is on screen, including text still being composed.
     pub display_text: String,
+    pub secret: bool,
     /// Fixed and moving end, as byte offsets into `display_text`.
     pub selection: (usize, usize),
     pub style: TextStyle,

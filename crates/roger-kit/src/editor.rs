@@ -651,11 +651,16 @@ impl<'a> Geometry<'a> {
             wrap: true,
             ..region.style.clone()
         };
+        let text = if region.secret {
+            mask(text)
+        } else {
+            text.to_string()
+        };
         Self {
             region,
             measurer,
-            text: text.to_string(),
-            lines: wrap_lines(text, &style, width, measurer),
+            lines: wrap_lines(&text, &style, width, measurer),
+            text,
         }
     }
 
@@ -733,6 +738,7 @@ pub struct FieldProps<'a> {
     pub spans: Vec<EditorSpan>,
     /// Typing goes here when no other field has focus.
     pub catch_all: bool,
+    pub secret: bool,
 }
 
 impl Default for FieldProps<'_> {
@@ -746,6 +752,7 @@ impl Default for FieldProps<'_> {
             on_submit: None,
             spans: Vec::new(),
             catch_all: false,
+            secret: false,
         }
     }
 }
@@ -766,6 +773,7 @@ pub fn text_field(
         }
     };
     let (text, selection, marked) = state.display();
+    let text = if props.secret { mask(&text) } else { text };
     // why: spans were computed on the committed text and would be shifted by composed text.
     let spans = if marked.is_none() {
         props.spans
@@ -800,9 +808,14 @@ pub fn text_field(
             submit_key: props.submit_key,
             on_submit: props.on_submit,
             catch_all: props.catch_all,
+            secret: props.secret,
         },
     )
     .with_style(LayoutStyle::default().grow(1.0).min_w(0.0))
+}
+
+fn mask(text: &str) -> String {
+    "*".repeat(text.len())
 }
 
 /// Colours for `/skill` and `@issue` in composers.
@@ -842,6 +855,7 @@ mod tests {
             submit_key: SubmitKey::Enter,
             on_submit: None,
             catch_all: false,
+            secret: false,
             caret: Rect::default(),
             caret_command: None,
         }

@@ -94,6 +94,7 @@ pub struct EditorSpec {
     pub submit_key: SubmitKey,
     pub on_submit: Option<UiAction>,
     pub catch_all: bool,
+    pub secret: bool,
 }
 
 impl Element {

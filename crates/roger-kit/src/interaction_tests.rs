@@ -1301,3 +1301,34 @@ fn windows_do_not_share_focus_text_or_layers() {
     a.send(InputEvent::WindowFocus(false));
     assert!(!a.ui.window_active() && b.ui.window_active());
 }
+
+fn secret_view(app: &App, ui: &Interaction, tokens: &ResolvedTokens) -> Element {
+    root().child(text_field(
+        ui,
+        "text",
+        FieldProps {
+            value: Some(&app.text),
+            secret: true,
+            ..FieldProps::default()
+        },
+        tokens,
+    ))
+}
+
+#[test]
+fn a_secret_field_stays_masked_and_off_the_clipboard() {
+    let mut d = Driver::new(App::default(), secret_view);
+    d.click("text");
+    d.text("sk-live 42");
+    assert_eq!(d.app.text, "sk-live 42");
+    let tree = d.frame.ui_tree.format_indented();
+    assert!(!tree.contains("sk-live"), "{tree}");
+    let region = d.frame.interaction.editor("text").unwrap();
+    assert!(region.secret);
+    assert_eq!(region.display_text, "**********");
+    d.cmd('a');
+    d.cmd('c');
+    d.cmd('x');
+    assert_eq!(d.clipboard.text, None);
+    assert_eq!(d.app.text, "sk-live 42");
+}

@@ -1278,7 +1278,7 @@ impl Interaction {
             EditCommand::Submit => self.queued.extend(region.on_submit.clone()),
             EditCommand::SelectAll => state.select_all(),
             EditCommand::Copy | EditCommand::Cut => {
-                if !state.selection().is_empty() {
+                if !region.secret && !state.selection().is_empty() {
                     host.clipboard.write_text(state.selected_text());
                     if command == EditCommand::Cut {
                         state.insert("");
