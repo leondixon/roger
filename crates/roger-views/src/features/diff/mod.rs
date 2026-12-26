@@ -120,7 +120,10 @@ pub fn build(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
     if !wrap {
         list = roger_kit::scroll_axis(list, ScrollAxis::Both);
     }
-    body = body.child(list.with_label("Changed files"));
+    body = body.child(
+        list.with_label("Changed files")
+            .selection_region(DIFF_LIST),
+    );
     body.children(jump_menu(ctx, task, &doc))
 }
 

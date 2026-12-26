@@ -30,8 +30,6 @@ pub enum ArtifactsAction {
     SetAnnotate(bool),
     SetVariant(String),
     SetLiveEdit(bool),
-    SaveDesign,
-    DiscardDesign,
     CopyHtml,
     DropPin,
     CancelPin,
