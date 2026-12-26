@@ -254,6 +254,33 @@ fn tabs_switch_open_and_close() {
 }
 
 #[test]
+fn many_tabs_keep_their_width_and_the_selected_one_stays_in_view() {
+    let mut state = live();
+    for position in 3..10 {
+        let id = format!("c{position}");
+        state
+            .standalone_chats
+            .push(chat(&id, "A question about the receipts", position));
+    }
+    let mut harness = harness(state);
+    dispatch(&mut harness, ChatsAction::SetStandaloneOpen(true));
+    dispatch(&mut harness, UiAction::SelectStandaloneChat("c9".into()));
+    // why: a click is what hands the state's own requests to the toolkit.
+    click(&mut harness, "standalone-starter-0");
+    frame(&mut harness);
+
+    let shown = frame(&mut harness);
+    let bounds = |id: &str| shown.ui_tree.find_by_test_id(id).expect(id).bounds;
+    let (list, last) = (bounds("standalone-tabs"), bounds("standalone-tab-c9"));
+    assert!(last.width > 100.0, "{last:?}");
+    assert!(
+        last.x >= list.x && last.right() <= list.right() + 0.5,
+        "{last:?} in {list:?}"
+    );
+    shoot(&mut harness, "chat-many-tabs");
+}
+
+#[test]
 fn escape_closes_the_chat() {
     let mut harness = opened();
     click(&mut harness, FIELD);
