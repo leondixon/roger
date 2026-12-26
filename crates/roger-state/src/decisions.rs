@@ -417,7 +417,7 @@ impl AppState {
     // --- Discussion ---
 
     /// The decision card on screen and the question being discussed, if it has several.
-    pub(crate) fn discussed(&self) -> Option<(String, Option<String>)> {
+    pub fn discussed(&self) -> Option<(String, Option<String>)> {
         let decision_id = self.selected_deck_card()?.decision_id?;
         let decision = self.decision_by_id(&decision_id)?;
         let question = self.current_question_id(decision);
@@ -450,6 +450,7 @@ impl AppState {
     }
 
     pub(crate) fn show_decision_chat(&mut self, decision_id: &str) {
+        self.read_proposals(decision_id);
         let Some((shown, question_id)) = self.discussed() else {
             return;
         };

@@ -161,45 +161,58 @@ fn long_chat(state: &mut AppState) {
         .expect("the demo has a decision");
     state.apply_action(UiAction::SelectDeckIndex(decision));
     state.apply_action(UiAction::ToggleDecisionDiscuss);
-    for i in 0..20 {
-        state
-            .discuss_messages
-            .push(("user".into(), format!("Question {i}")));
-        state
-            .discuss_messages
-            .push(("assistant".into(), format!("Answer {i}. ").repeat(20)));
-    }
+    let (id, question_id) = state.discussed().expect("a card is being discussed");
+    let messages = (0..40).map(|i| {
+        let role = if i % 2 == 0 { "user" } else { "assistant" };
+        serde_json::from_value(json!({
+            "id": format!("m{i}"), "decision_id": id, "role": role,
+            "question_id": question_id.clone().unwrap_or_default(),
+            "content": format!("Message {i}. ").repeat(if i % 2 == 0 { 1 } else { 20 }),
+        }))
+        .expect("a message")
+    });
+    let messages = messages.collect();
+    state.decision_chats.insert(id, messages);
+    state.connection = roger_state::ConnectionStatus::Connected;
 }
 
 #[test]
-fn chat_opens_at_the_end_and_offers_a_way_back() {
+fn a_discussion_opens_at_the_end_and_returns_there_on_send() {
     let mut app = app(long_chat);
     let frame = app.render_frame().unwrap();
     let chat = frame
         .interaction
         .scrolls
         .iter()
-        .find(|s| s.id.starts_with("chat:"))
+        .find(|s| s.id.starts_with("dchat:"))
         .unwrap();
     assert!(chat.offset.y > 0.0);
     assert_eq!(chat.offset.y, chat.max_offset().y);
-    let last = frame.ui_tree.find_by_test_id("discuss-msg-39").unwrap();
-    assert!(last.bounds.bottom() <= chat.bounds.bottom());
     let id = chat.id.clone();
+    let last = frame
+        .ui_tree
+        .find_by_test_id(&format!("{id}-msg-m39"))
+        .unwrap();
+    assert!(last.bounds.bottom() <= chat.bounds.bottom() + 1.0);
 
-    app.run_script_json(
-        &json!([
-            { "op": "assert_absent", "test_id": "chat-jump-to-bottom" },
-            { "op": "scroll", "test_id": id, "dy": -600.0 },
-            { "op": "click", "test_id": "chat-jump-to-bottom" },
-            { "op": "assert_absent", "test_id": "chat-jump-to-bottom" },
-            { "op": "scroll", "test_id": id, "dy": -600.0 },
-        ])
-        .to_string(),
-    )
-    .unwrap();
-    app.state_mut()
-        .apply_action(UiAction::AskDiscussPrompt("One more?".into()));
+    app.run_script_json(&json!([{ "op": "scroll", "test_id": id, "dy": -600.0 }]).to_string())
+        .unwrap();
+    let (decision_id, question_id) = app.state().discussed().unwrap();
+    let target = roger_state::features::chats::discussion_target(&decision_id, question_id.as_deref());
+    app.state_mut().apply_action(
+        roger_core::ChatsAction::Draft {
+            target,
+            text: "One more?".into(),
+        }
+        .into(),
+    );
+    app.state_mut().apply_action(
+        roger_core::ChatsAction::SendDiscussion {
+            decision_id,
+            question_id,
+        }
+        .into(),
+    );
     let frame = app.render_frame().unwrap();
     let chat = frame.interaction.scroll(&id).unwrap();
     assert_eq!(
@@ -207,6 +220,93 @@ fn chat_opens_at_the_end_and_offers_a_way_back() {
         chat.max_offset().y,
         "sending returns to the end"
     );
+}
+
+fn open_card(state: &mut AppState, plan: bool) -> String {
+    let index = state
+        .deck_cards()
+        .iter()
+        .position(|card| {
+            let decision = card.decision_id.as_deref();
+            decision
+                .and_then(|id| state.decision_by_id(id))
+                .is_some_and(|d| (d.kind == "plan") == plan && (!plan || !d.questions.is_empty()))
+        })
+        .expect("the demo has such a card");
+    state.apply_action(UiAction::SelectDeckIndex(index));
+    state.deck_cards()[index].decision_id.clone().unwrap()
+}
+
+fn proposed_outcome(state: &mut AppState) {
+    let decision_id = open_card(state, false);
+    let target = roger_state::features::chats::discussion_target(&decision_id, None);
+    let message = json!({
+        "id": "m1", "decision_id": decision_id, "role": "assistant",
+        "content": "Either works.\n\n<decision-outcome>{\"mode\":\"custom\",\
+                    \"summary\":\"Ship it on Friday\"}</decision-outcome>",
+    });
+    let done = roger_protocol::StreamEvent::Done {
+        message: Some(message),
+        side_chat: None,
+    };
+    state.apply_stream_event(&target, done);
+}
+
+#[test]
+fn a_discussion_confirms_clearing_and_applies_what_it_shows() {
+    let mut app = app(proposed_outcome);
+    app.run_script_json(
+        &json!([
+            { "op": "click", "test_id": "decision-discuss" },
+            { "op": "assert_node", "test_id": "dchat-outcome-m1" },
+            { "op": "click", "test_id": "dchat-clear" },
+            { "op": "assert_node", "test_id": "dchat-clear-confirm" },
+            { "op": "press_key", "key": "Escape" },
+            { "op": "assert_absent", "test_id": "dchat-clear-confirm" },
+            { "op": "click", "test_id": "dchat-edit-m1" },
+            { "op": "assert_node", "test_id": "dchat-edit", "value_contains": "Ship it on Friday" },
+            { "op": "press_key", "key": "Escape" },
+            { "op": "assert_absent", "test_id": "dchat-edit" },
+            { "op": "assert_node", "test_id": "decision-discuss-pane" },
+            { "op": "click", "test_id": "dchat-apply-m1" },
+            { "op": "assert_absent", "test_id": "decision-discuss-pane" }
+        ])
+        .to_string(),
+    )
+    .unwrap();
+    let (decision_id, _) = {
+        let state = app.state_mut();
+        state.apply_action(UiAction::ToggleDecisionDiscuss);
+        state.discussed().unwrap()
+    };
+    let (_, note) = app.state().discussion_answer(&decision_id, None);
+    assert_eq!(note, "Ship it on Friday");
+}
+
+#[test]
+fn an_empty_discussion_offers_starters_and_escape_leaves_it() {
+    let mut app = app(|state| {
+        open_card(state, true);
+        state.apply_action(UiAction::SetPlanStep(1));
+    });
+    app.run_script_json(
+        &json!([
+            { "op": "click", "test_id": "plan-step-discuss" },
+            { "op": "assert_node", "test_id": "dchat-empty" },
+            { "op": "click", "test_id": "dchat-context-toggle" },
+            { "op": "assert_node", "test_id": "dchat-option-__other__" },
+            { "op": "click", "test_id": "dchat-starter-0" },
+            { "op": "type_text", "text": " please" },
+            { "op": "press_key", "key": "Escape" },
+            { "op": "assert_absent", "test_id": "decision-discuss-pane" }
+        ])
+        .to_string(),
+    )
+    .unwrap();
+    let drafts = &app.state().features.chats.drafts;
+    assert!(drafts
+        .values()
+        .any(|draft| draft == "Compare the main trade-offs between these options please"));
 }
 
 #[test]

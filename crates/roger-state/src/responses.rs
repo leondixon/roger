@@ -186,6 +186,7 @@ impl AppState {
                 } = command
                 {
                     self.receive_decision_chat(decision_id, question_id.as_deref(), Vec::new());
+                    self.discussion_cleared(decision_id, question_id.as_deref());
                 }
             }
         }
@@ -785,6 +786,15 @@ impl AppState {
             }
             ApiCommand::Settings(SettingsCommand::Patch { .. }) => {
                 self.setup_save_failed();
+                false
+            }
+            ApiCommand::Decision(DecisionCommand::ClearChat { .. }) => {
+                self.features.chats.discussion.clearing = false;
+                false
+            }
+            ApiCommand::Decision(DecisionCommand::Chat { decision_id, .. }) => {
+                // why: the discussion stops loading and can still be written in.
+                self.decision_chats.entry(decision_id.clone()).or_default();
                 false
             }
             ApiCommand::Linear(LinearCommand::Assigned { .. }) => {
