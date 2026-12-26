@@ -770,6 +770,12 @@ impl AppState {
                 self.sandbox_failed(run, error);
                 true
             }
+            // why: the image's own view says it cannot be shown.
+            ApiCommand::Artifact(ArtifactCommand::Content { artifact_id }) => {
+                self.artifacts
+                    .iter()
+                    .any(|artifact| artifact.id == *artifact_id && artifact.kind == "image")
+            }
             ApiCommand::Artifact(ArtifactCommand::RunInTerminal { artifact_id, .. }) => {
                 self.script_failed(artifact_id, &error.message);
                 true
