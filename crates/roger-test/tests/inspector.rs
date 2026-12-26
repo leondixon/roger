@@ -469,3 +469,30 @@ fn a_document_keeps_its_side_chat_button_on_screen_in_a_narrow_window() {
         shoot(&mut harness, &format!("artifact-header-{width}"));
     }
 }
+
+#[test]
+fn slack_sits_open_on_a_wide_window_and_stays_collapsed_once_closed() {
+    let mut state = seeded();
+    state.settings = Some(roger_protocol::AppSettings {
+        slack_bot_token: "set".into(),
+        ..Default::default()
+    });
+    let mut harness = harness(state);
+    harness.set_viewport(Size::new(1440.0, 900.0));
+    run(
+        &mut harness,
+        r#"[
+            {"op":"assert_node","test_id":"slack-panel"},
+            {"op":"click","test_id":"slack-panel-close"},
+            {"op":"assert_absent","test_id":"slack-panel"},
+            {"op":"assert_node","test_id":"slack-pill"}
+        ]"#,
+    );
+    assert!(harness.state().prefs.slack_pane_collapsed);
+    harness.set_viewport(Size::new(1280.0, 820.0));
+    run(
+        &mut harness,
+        r#"[{"op":"click","test_id":"slack-pill"},{"op":"assert_node","test_id":"slack-panel"}]"#,
+    );
+    assert!(harness.state().prefs.slack_pane_collapsed);
+}
