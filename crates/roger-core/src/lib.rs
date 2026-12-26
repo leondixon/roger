@@ -708,7 +708,7 @@ pub enum PaintCommand {
     RichText {
         bounds: Rect,
         text: Arc<RichText>,
-        select: Option<Selectable>,
+        select: Option<Arc<Selectable>>,
     },
     /// `source` is an opaque key; only the renderer's image resolver may turn it into bytes.
     Image {

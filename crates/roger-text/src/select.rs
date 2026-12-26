@@ -51,7 +51,7 @@ impl TextSelection {
 
 struct MapBlock {
     command: usize,
-    select: Selectable,
+    select: Arc<Selectable>,
     text: Arc<RichText>,
     plain: String,
     layout: Arc<RichLayout>,
@@ -114,7 +114,7 @@ impl SelectionMap {
                     let screen = transform.apply_rect(*bounds);
                     blocks.push(MapBlock {
                         command,
-                        select: select.clone(),
+                        select: Arc::clone(select),
                         text: Arc::clone(text),
                         plain: text.plain_text(),
                         layout: measurer.layout_rich(text, Some(bounds.width)),

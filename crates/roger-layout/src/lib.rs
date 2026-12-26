@@ -349,7 +349,7 @@ pub enum ElementKind {
     },
     RichText {
         text: Arc<RichText>,
-        select: Option<Selectable>,
+        select: Option<Arc<Selectable>>,
     },
     Image {
         source: String,
@@ -483,7 +483,7 @@ impl Element {
 
     pub fn with_selectable(mut self, selectable: Selectable) -> Self {
         if let ElementKind::RichText { select, .. } = &mut self.kind {
-            *select = Some(selectable);
+            *select = Some(Arc::new(selectable));
             self.cursor = CursorKind::Text;
         }
         self

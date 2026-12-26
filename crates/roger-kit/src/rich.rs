@@ -801,6 +801,7 @@ impl Builder<'_, '_> {
                         ..
                     } = &mut el.kind
                     {
+                        let select = std::sync::Arc::make_mut(select);
                         select.brk = match (r, c) {
                             (0, 0) => brk,
                             (_, 0) => BlockBreak::Line,
