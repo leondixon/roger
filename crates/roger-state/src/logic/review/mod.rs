@@ -1,4 +1,5 @@
 pub mod change_guide;
+pub mod change_impact;
 pub mod diff;
 pub mod domain_network;
 pub mod followup;
