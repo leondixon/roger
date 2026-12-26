@@ -7,9 +7,7 @@ use roger_state::features::cards::mcp::mcp_value_field;
 use roger_state::features::cards::reply::reply_field;
 use roger_state::features::review::review_field;
 use roger_state::logic::threads::thread_context::{ReplyCard, ReplyTurnEntry};
-use roger_state::{
-    AppState, BackendEffect, ConnectionStatus, DeckCardKind, DEFAULT_BACKEND_URL,
-};
+use roger_state::{AppState, BackendEffect, ConnectionStatus, DeckCardKind, DEFAULT_BACKEND_URL};
 use roger_test::{FnViewRenderer, TestHarness, ViewRenderer};
 use roger_tokens::TokenStore;
 use serde_json::{json, Value};
@@ -678,4 +676,31 @@ fn a_server_is_shared_with_what_is_ticked_and_removed_only_after_asking() {
         json!([{ "op": "click", "test_id": "mcp-remove-confirm" }]),
     );
     assert_eq!(sent(&mut app), [McpCommand::Remove { id: "s1".into() }]);
+}
+
+#[test]
+fn a_search_and_a_failed_connection_say_what_happened() {
+    let mut state = connecting(McpSetupStep::Lookup);
+    setup_of(&mut state).candidates.clear();
+    setup_of(&mut state).selected = None;
+    let mut app = harness(state);
+    shots(&mut app, "mcp-lookup");
+    assert!(app.dump_tree().unwrap().contains("Looking for Orchard CRM"));
+
+    let mut state = connecting(McpSetupStep::Address);
+    setup_of(&mut state).candidates.clear();
+    setup_of(&mut state).selected = None;
+    setup_of(&mut state).lookup_error = Some("The registry did not answer.".into());
+    let mut app = harness(state);
+    shots(&mut app, "mcp-lookup-failed");
+
+    let mut state = connecting(McpSetupStep::Connect);
+    setup_of(&mut state).test = Some(McpSetupTest::Failed {
+        error: McpConnectError {
+            kind: McpConnectErrorKind::Refused,
+            message: "403 Forbidden".into(),
+        },
+    });
+    let mut app = harness(state);
+    shots(&mut app, "mcp-connect-failed");
 }
