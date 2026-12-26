@@ -115,6 +115,8 @@ struct RogerAppHandler {
     is_quick_entry: bool,
     native_requests: Vec<NativeRequest>,
     web: Option<WebHost>,
+    page_to_enter: Option<String>,
+    page_with_keyboard: Option<String>,
     zoom: f32,
     proxy: EventLoopProxy<AppUserEvent>,
     state: AppState,
@@ -227,6 +229,8 @@ impl RogerAppHandler {
             is_quick_entry: false,
             native_requests: Vec::new(),
             web: None,
+            page_to_enter: None,
+            page_with_keyboard: None,
             zoom: 1.0,
             proxy,
             state,
@@ -1213,6 +1217,7 @@ impl RogerAppHandler {
         if response.handled || hover_shows {
             self.mark_dirty();
         }
+        self.sync_page_focus();
         response.handled
     }
 

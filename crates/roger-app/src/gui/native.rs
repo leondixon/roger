@@ -18,7 +18,8 @@ use crate::hot_loader::HotViewEngine;
 use anyhow::{Context, Result};
 use menu::{can_edit, context_target, edit_command, ui_actions, APP_COMMANDS};
 use roger_core::{
-    AppUpdateStatus, InputEvent, NativeAction, NativeEvent, Point, Rect, TextInputTarget, UiAction, ViewMode,
+    AppUpdateStatus, InputEvent, NativeAction, NativeEvent, Point, Rect, TextInputTarget, UiAction,
+    UiCommand, ViewMode, WebEvent, WebEventKind,
 };
 use roger_gpu::wgpu;
 use roger_kit::editor::EditCommand;
@@ -533,6 +534,9 @@ impl NativeApp {
             for action in actions {
                 session.act(action);
             }
+            if command == MenuCommand::NewRequest {
+                session.focus_field("launcher-input");
+            }
             return Ok(());
         }
         let session = self.session(target)?;
@@ -635,8 +639,17 @@ impl NativeApp {
         match event {
             NativeAppEvent::Session(id, event) => {
                 // why: a page or a dialog may still answer after its window was closed.
-                if let Some(session) = self.sessions.get_mut(&id) {
-                    session.tell(event);
+                let Some(session) = self.sessions.get_mut(&id) else {
+                    return Ok(());
+                };
+                match event {
+                    NativeEvent::Web(
+                        event @ WebEvent {
+                            kind: WebEventKind::Entered | WebEventKind::Left(_),
+                            ..
+                        },
+                    ) => session.page_focus_changed(event),
+                    event => session.tell(event),
                 }
             }
             NativeAppEvent::Menu(command) => self.menu_command(event_loop, command)?,

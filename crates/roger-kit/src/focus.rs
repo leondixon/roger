@@ -9,6 +9,9 @@
 //! let open = UiAction::Ui(UiCommand::Focus { id: "reply".into() });
 //! ```
 //!
+//! A web page is one stop. Focus on it gives the page the keyboard; Tab past the page's last element
+//! goes on to the next stop, and an Escape the page doesn't use comes back to the page's element.
+//!
 //! Escape goes to the topmost layer, then to the last `on_escape` element on screen, then to the
 //! application.
 

@@ -18,6 +18,49 @@ impl RogerAppHandler {
         if let Some(web) = &mut self.web {
             web.sync(surfaces, self.last_viewport, self.zoom);
         }
+        self.sync_page_focus();
+    }
+
+    pub(super) fn enter_page(&mut self, surface_id: String) {
+        self.page_to_enter = Some(surface_id);
+        self.sync_page_focus();
+    }
+
+    /// Makes the keyboard follow the toolkit's focus, into a page or back to the canvas.
+    pub(in crate::gui) fn sync_page_focus(&mut self) {
+        let Some(web) = &self.web else {
+            return;
+        };
+        let focused = self.input.ui.focused_page(&self.last_frame);
+        if self.page_to_enter.as_deref() != focused {
+            self.page_to_enter = None;
+        }
+        // why: a page that is still loading or scrolled away gets the keyboard once it shows.
+        if self.page_to_enter.as_deref().is_some_and(|id| web.enter(id)) {
+            self.page_to_enter = None;
+        }
+        if self.page_with_keyboard.is_some() && self.page_with_keyboard.as_deref() != focused {
+            web.leave();
+        }
+    }
+
+    pub(super) fn page_focus_changed(&mut self, event: WebEvent) {
+        let WebEvent { surface_id, kind } = event;
+        let input = match kind {
+            WebEventKind::Left(exit) => {
+                self.page_with_keyboard = None;
+                InputEvent::PageLeft { surface_id, exit }
+            }
+            _ => {
+                // why: the keyboard may have moved on since the page reported this.
+                if self.web.as_ref().and_then(WebHost::entered) != Some(surface_id.as_str()) {
+                    return;
+                }
+                self.page_with_keyboard = Some(surface_id.clone());
+                InputEvent::PageEntered { surface_id }
+            }
+        };
+        self.send_input(input);
     }
 
     pub(super) fn window(&self) -> Option<&Window> {
@@ -36,6 +79,22 @@ impl RogerAppHandler {
     pub(super) fn act(&mut self, action: UiAction) {
         self.dispatch_action(action);
         self.mark_dirty();
+    }
+
+    pub(super) fn focus_field(&mut self, id: &str) {
+        self.layout_now(self.view_time());
+        if self.last_frame.interaction.stop(id).is_none() {
+            return;
+        }
+        let id = id.to_string();
+        self.input
+            .ui
+            .command(UiCommand::Focus { id }, &self.last_frame);
+        for action in self.input.ui.take_actions() {
+            self.dispatch_action(action);
+        }
+        self.mark_dirty();
+        self.sync_page_focus();
     }
 
     pub(super) fn set_zoom(&mut self, zoom: f32) {

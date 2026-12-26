@@ -72,6 +72,10 @@ impl NativeApp {
                 self.perf_watcher = is_on.then(|| (id, Instant::now()));
                 Ok(())
             }
+            NativeAction::EnterPage { surface_id } => {
+                self.session(id)?.enter_page(surface_id);
+                Ok(())
+            }
             NativeAction::PostWebMessage { surface_id, json } => self
                 .session(id)?
                 .web

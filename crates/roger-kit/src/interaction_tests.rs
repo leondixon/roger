@@ -3,7 +3,7 @@ use crate::{
     completions, discard_bar, drag_preview, guard_close, menu, modal, popover, scroll_area,
     stick_to_end, text_field, tooltip_layer, virtual_list, FieldProps, MenuItem,
 };
-use roger_core::{ApproxTextMeasurer, Color, Rect, Size};
+use roger_core::{ApproxTextMeasurer, Color, Rect, Size, WebContent};
 use roger_layout::{compute_frame, Element, LayoutStyle, Placement};
 use std::convert::Infallible;
 
@@ -1110,4 +1110,194 @@ fn focus_ring_shows_for_the_keyboard_only() {
             .unwrap()
             .focused
     );
+}
+
+/// A page between two buttons in a scrolling list, with something of every kind that can cover it.
+fn page_view(app: &App, ui: &Interaction, tokens: &ResolvedTokens) -> Element {
+    let page = WebContent::Html {
+        html: String::new(),
+    };
+    let list = scroll_area(ui, "list", tokens)
+        .with_style(LayoutStyle::column().h(200.0).clip())
+        .child(btn("above").with_tooltip("A tip that hangs over the page"))
+        .child(
+            Element::web("page", page).with_style(LayoutStyle::column().h(150.0).shrink(0.0)),
+        )
+        .child(
+            btn("open").with_action(UiAction::Ui(UiCommand::OpenPopover {
+                id: "menu".into(),
+                anchor: AnchorTo::Node("above".into()),
+            })),
+        )
+        .children((0..10).map(|i| btn(&format!("row-{i}"))));
+    root()
+        .child(list)
+        .children(menu(
+            ui,
+            "menu",
+            Placement::default(),
+            vec![MenuItem::new("rename", "Rename", custom("rename"))],
+            tokens,
+        ))
+        .children(modal(
+            ui,
+            "dialog",
+            app.modal,
+            Some(custom("close-modal")),
+            || btn("inside"),
+        ))
+        .children(tooltip_layer(ui, tokens))
+}
+
+fn visible_area(d: &Driver) -> f32 {
+    let regions = d.frame.web_surfaces[0].visible_regions(WINDOW);
+    regions.iter().map(|r| r.width * r.height).sum()
+}
+
+const ENTER_PAGE: fn(&UiAction) -> bool =
+    |a| matches!(a, UiAction::Native(NativeAction::EnterPage { surface_id }) if surface_id == "page");
+
+#[test]
+fn layers_cut_holes_into_a_web_page_and_a_modal_hides_it() {
+    let mut d = Driver::new(App::default(), page_view);
+    let whole = visible_area(&d);
+    assert!(whole > 0.0);
+    let covered_by = |d: &Driver, id: &str| {
+        let over = d.bounds(id).intersect(d.bounds("page"));
+        assert!(over.width > 0.0 && over.height > 0.0, "{id} misses the page");
+        let regions = d.frame.web_surfaces[0].visible_regions(WINDOW);
+        assert!(regions
+            .iter()
+            .all(|r| r.intersect(over).width <= 0.0 || r.intersect(over).height <= 0.0));
+        assert!(visible_area(d) > 0.0);
+    };
+
+    d.send(InputEvent::PointerMove(d.bounds("above").center()));
+    d.wait(1.0);
+    d.wait(0.2);
+    covered_by(&d, "tooltip");
+    d.click("open");
+    d.wait(0.2);
+    covered_by(&d, "menu");
+    d.key(KeyCode::Escape);
+    assert_eq!(visible_area(&d), whole);
+
+    d.app.modal = true;
+    d.wait(0.05);
+    d.wait(0.5);
+    assert_eq!(visible_area(&d), 0.0);
+    d.key(KeyCode::Escape);
+    d.wait(0.05);
+    d.wait(0.5);
+    d.wait(0.05);
+    assert_eq!(visible_area(&d), whole);
+}
+
+#[test]
+fn a_web_page_scrolls_and_clips_with_its_list_and_survives_leaving_it() {
+    let mut d = Driver::new(App::default(), page_view);
+    d.send(InputEvent::PointerMove(Point::new(50.0, 190.0)));
+    let page = |d: &Driver| d.frame.web_surfaces[0].clone();
+    let (before, list) = (page(&d), d.bounds("list"));
+    d.wheel(60.0);
+    let moved = page(&d);
+    assert_eq!(moved.bounds.y, before.bounds.y - 60.0);
+    assert_eq!(moved.visible_rect(WINDOW).y, list.y);
+    assert_eq!(moved.visible_rect(WINDOW).height, 150.0 - 36.0);
+    let thumb = d.frame.interaction.scroll("list").unwrap().thumb_v.unwrap();
+    assert!(moved.occluders.contains(&thumb.intersect(moved.visible_rect(WINDOW))));
+    d.wheel(120.0);
+    assert!(page(&d).visible_regions(WINDOW).is_empty());
+}
+
+#[test]
+fn the_keyboard_enters_a_web_page_and_comes_back() {
+    let mut d = Driver::new(App::default(), page_view);
+    let left = |exit| InputEvent::PageLeft {
+        surface_id: "page".into(),
+        exit,
+    };
+    let entered = InputEvent::PageEntered {
+        surface_id: "page".into(),
+    };
+    let asked = |d: &mut Driver| {
+        let asked = d.app.log.iter().any(ENTER_PAGE);
+        d.app.log.clear();
+        asked
+    };
+    d.click("above");
+    assert!(!asked(&mut d));
+    d.key(KeyCode::Tab);
+    assert!(asked(&mut d));
+    assert_eq!(d.ui.focused_page(&d.frame), Some("page"));
+    d.send(entered.clone());
+    d.send(left(PageExit::Next));
+    assert_eq!(d.focused(), Some("open"));
+    d.shift(KeyCode::Tab);
+    assert!(asked(&mut d));
+    d.send(left(PageExit::Previous));
+    assert_eq!(d.focused(), Some("above"));
+
+    d.send(entered.clone());
+    assert_eq!(d.focused(), Some("page"), "a click entered the page");
+    assert!(!d.ui.shows_ring());
+    d.app.log.clear();
+    d.send(left(PageExit::Escape));
+    assert_eq!(d.focused(), Some("page"));
+    assert!(d.ui.shows_ring());
+    assert!(!asked(&mut d), "the keyboard stays on the canvas");
+    assert!(d.key(KeyCode::Enter));
+    assert!(asked(&mut d), "Enter goes back in");
+
+    d.click("above");
+    assert!(!d.send(left(PageExit::Next)), "focus has already moved on");
+    assert_eq!(d.focused(), Some("above"));
+}
+
+#[test]
+fn entering_a_web_page_closes_menus_and_a_dialog_gives_the_keyboard_back() {
+    let mut d = Driver::new(App::default(), page_view);
+    let entered = InputEvent::PageEntered {
+        surface_id: "page".into(),
+    };
+    d.click("open");
+    assert!(d.shows("menu"));
+    d.send(entered.clone());
+    assert!(!d.shows("menu"));
+    assert_eq!(d.focused(), Some("page"));
+
+    d.app.modal = true;
+    d.wait(0.05);
+    assert_eq!(d.focused(), Some("inside"));
+    assert_eq!(d.ui.focused_page(&d.frame), None);
+    d.app.log.clear();
+    d.key(KeyCode::Escape);
+    d.wait(0.5);
+    d.wait(0.05);
+    assert_eq!(d.focused(), Some("page"));
+    assert!(d.app.log.iter().any(ENTER_PAGE));
+}
+
+#[test]
+fn escape_leaves_one_layer_at_a_time_before_the_window_gets_it() {
+    let mut d = Driver::new(App::default(), completion_view);
+    d.text("do /pl");
+    assert!(d.key(KeyCode::Escape));
+    assert!(!d.shows("skills"));
+    assert!(!d.key(KeyCode::Escape), "the window may close now");
+}
+
+#[test]
+fn windows_do_not_share_focus_text_or_layers() {
+    let mut a = Driver::new(App::default(), page_view);
+    let mut b = Driver::new(App::default(), page_view);
+    a.click("open");
+    a.key(KeyCode::Down);
+    b.wait(0.1);
+    assert!(a.shows("menu") && !b.shows("menu"));
+    assert_eq!(b.focused(), None);
+    assert!(!b.key(KeyCode::Escape));
+    assert!(a.shows("menu"));
+    a.send(InputEvent::WindowFocus(false));
+    assert!(!a.ui.window_active() && b.ui.window_active());
 }

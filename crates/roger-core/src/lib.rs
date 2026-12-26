@@ -19,7 +19,7 @@ pub use orbit::{
     OrbitStageGeom, FIRST_ANGLE, INNER_RING, ORBIT_EDGE, ORBIT_TILT, PLANET_NAMES, PLANET_PIXEL,
     PLANET_RADII, PLANET_RINGED, PLANET_TOP_GEAR, ROGER_PIXEL, BOT_PIXEL,
 };
-pub use web::{occluders_after, WebAuth, WebContent, WebEvent, WebEventKind, WebSurface};
+pub use web::{occluders_after, PageExit, WebAuth, WebContent, WebEvent, WebEventKind, WebSurface};
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -735,6 +735,7 @@ pub enum Role {
     Menu,
     MenuItem,
     Tooltip,
+    WebPage,
 }
 
 impl Role {
@@ -761,6 +762,7 @@ impl Role {
             Self::Menu => "menu",
             Self::MenuItem => "menuitem",
             Self::Tooltip => "tooltip",
+            Self::WebPage => "webpage",
         }
     }
 }
@@ -1205,6 +1207,14 @@ pub enum InputEvent {
         paths: Vec<String>,
     },
     FilesLeave,
+    /// The keyboard moved into a web page, by a click or because its element got focus.
+    PageEntered {
+        surface_id: String,
+    },
+    PageLeft {
+        surface_id: String,
+        exit: PageExit,
+    },
     WindowFocus(bool),
     Resize(Size),
 }

@@ -33,6 +33,12 @@
 //! (a popover, a dialog, a scrim) is therefore cut out of the page, and clicks there reach the
 //! canvas. An element's own children are painted beneath the page and show until it loads.
 //!
+//! # Keyboard
+//!
+//! AppKit's first responder is either the canvas or one page. [`WebHost::enter`] moves it, and
+//! [`WebEventKind::Entered`] and [`WebEventKind::Left`] report every move, also those by a click, by
+//! Tab past the last element of the page, or by an Escape that the page did not use.
+//!
 //! # Messages
 //!
 //! Pages written for an `<iframe>` work unchanged: `parent.postMessage(value, '*')` arrives as
@@ -54,6 +60,8 @@
 //! [`WebSurface`]: roger_core::WebSurface
 //! [`WebContent::Html`]: roger_core::WebContent::Html
 //! [`WebAuth::Backend`]: roger_core::WebAuth::Backend
+//! [`WebEventKind::Entered`]: roger_core::WebEventKind::Entered
+//! [`WebEventKind::Left`]: roger_core::WebEventKind::Left
 //! [`WebEventKind::Message`]: roger_core::WebEventKind::Message
 
 mod media;

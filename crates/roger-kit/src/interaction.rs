@@ -19,8 +19,8 @@ use crate::motion::Motions;
 use crate::popover::{Popovers, TOOLTIP_DELAY};
 use crate::scroll::Scrolls;
 use roger_core::{
-    Anchor, AnchorTo, CursorKind, DragEvent, DragPhase, EditorRegion, FocusState, FrameOutput,
-    HitRegion, ImeEvent, InputEvent, KeyCode, LayerKind, Modifiers, NodeId, PaintCommand, Point,
+    Anchor, AnchorTo, CursorKind, DragEvent, DragPhase, EditorRegion, FocusState, FocusStop, FrameOutput,
+    HitRegion, ImeEvent, InputEvent, KeyCode, LayerKind, Modifiers, NativeAction, NodeId, PageExit, PaintCommand, Point,
     PointerButton, ResolvedTokens, Role, TextMeasurer, UiAction, UiCommand,
 };
 use serde::{Deserialize, Serialize};
@@ -441,12 +441,12 @@ impl Interaction {
         self.leave_editor();
         self.focus.focused_test_id = Some(id.to_string());
         self.touch(id);
-        let field = frame
-            .interaction
-            .stop(id)
-            .filter(|s| s.role == Role::TextBox);
-        self.text_focused = field.is_some();
-        self.queued.extend(field.and_then(|s| s.action.clone()));
+        let stop = frame.interaction.stop(id);
+        self.text_focused = stop.is_some_and(|s| s.role == Role::TextBox);
+        // why: the state has to know which field is typed into, and the shell which page.
+        let runs_on_focus = |s: &&FocusStop| matches!(s.role, Role::TextBox | Role::WebPage);
+        self.queued
+            .extend(stop.filter(runs_on_focus).and_then(|s| s.action.clone()));
     }
 
     /// Forgets a press the window system took over, for example to move the window.
@@ -563,6 +563,10 @@ impl Interaction {
             InputEvent::FilesLeave => {
                 self.drag.over = None;
                 true
+            }
+            InputEvent::PageEntered { surface_id } => self.page_entered(surface_id, host.frame),
+            InputEvent::PageLeft { surface_id, exit } => {
+                self.page_left(surface_id, *exit, host.frame)
             }
             InputEvent::WindowFocus(active) => {
                 self.window_inactive = !active;
@@ -1074,20 +1078,7 @@ impl Interaction {
             return self.escape(frame);
         }
         if key == KeyCode::Tab && !m.cmd && !m.ctrl && !m.alt {
-            self.keyboard = true;
-            let stops = focus::stops(&frame.interaction);
-            let next = focus::step(&stops, self.focus.focused_test_id.as_deref(), !m.shift)
-                .map(|s| s.id.clone());
-            if let Some(id) = next {
-                self.set_focus(frame, &id);
-                if self.editors.get(&id).is_some_and(|e| {
-                    frame.interaction.editor(&id).is_some_and(|r| !r.multiline)
-                        && !e.text().is_empty()
-                }) {
-                    self.editors.entry(&id).select_all();
-                }
-                self.reveal = Some(id);
-            }
+            self.tab(!m.shift, frame);
             return true;
         }
         if let Some(region) = self.focused_editor(frame) {
@@ -1103,6 +1094,56 @@ impl Interaction {
         }
         let trapped = focus::trap(&frame.interaction).is_some() && !self.text_focused;
         self.stop_key(key, m, frame) || (trapped && !m.cmd && !matches!(key, KeyCode::Char(_)))
+    }
+
+    fn tab(&mut self, forward: bool, frame: &FrameOutput) {
+        self.keyboard = true;
+        let stops = focus::stops(&frame.interaction);
+        let next = focus::step(&stops, self.focus.focused_test_id.as_deref(), forward)
+            .map(|s| s.id.clone());
+        if let Some(id) = next {
+            self.set_focus(frame, &id);
+            if self.editors.get(&id).is_some_and(|e| {
+                frame.interaction.editor(&id).is_some_and(|r| !r.multiline) && !e.text().is_empty()
+            }) {
+                self.editors.entry(&id).select_all();
+            }
+            self.reveal = Some(id);
+        }
+    }
+
+    /// The web page whose element has focus, by its surface id.
+    pub fn focused_page<'f>(&self, frame: &'f FrameOutput) -> Option<&'f str> {
+        page_of(frame.interaction.stop(self.focus.focused_test_id.as_deref()?)?)
+    }
+
+    fn page_entered(&mut self, surface: &str, frame: &FrameOutput) -> bool {
+        let f = &frame.interaction;
+        let Some(stop) = f.stops.iter().find(|s| page_of(s) == Some(surface)) else {
+            return false;
+        };
+        // why: the click that entered the page never reached the canvas.
+        let hit = frame.hit_regions.iter().find(|h| h.node_id == stop.node);
+        self.dismiss_outside(hit, frame);
+        if !self.is_focused(&stop.id) {
+            self.keyboard = false;
+            self.set_focus(frame, &stop.id);
+        }
+        true
+    }
+
+    fn page_left(&mut self, surface: &str, exit: PageExit, frame: &FrameOutput) -> bool {
+        // why: focus has already moved on when the application took the keyboard back.
+        if self.focused_page(frame) != Some(surface) {
+            return false;
+        }
+        match exit {
+            PageExit::Next => self.tab(true, frame),
+            PageExit::Previous => self.tab(false, frame),
+            PageExit::Escape => self.keyboard = true,
+            PageExit::Other => return false,
+        }
+        true
     }
 
     fn escape(&mut self, frame: &FrameOutput) -> bool {
@@ -1411,6 +1452,13 @@ fn clean(text: &str, multiline: bool) -> String {
         text
     } else {
         text.replace('\n', " ")
+    }
+}
+
+fn page_of(stop: &FocusStop) -> Option<&str> {
+    match &stop.action {
+        Some(UiAction::Native(NativeAction::EnterPage { surface_id })) => Some(surface_id),
+        _ => None,
     }
 }
 

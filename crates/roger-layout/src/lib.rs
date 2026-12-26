@@ -8,7 +8,7 @@ pub use interact::{EditorSpec, Effects, Interact, LayerSpec, ScrollSpec};
 use roger_core::{
     occluders_after, Anchor, Border, Color, CornerRadii, CursorKind, Edges, EscapeStop, FocusGroup,
     FocusStop, FrameInteraction, FrameOutput, GestureRegion, HitRegion, IconKind, LayerKind,
-    LayerRegion, NodeId, NodeSpan, OrbitSceneParams, PaintCommand, PaintList, PixelSpriteKind,
+    LayerRegion, NativeAction, NodeId, NodeSpan, OrbitSceneParams, PaintCommand, PaintList, PixelSpriteKind,
     Point, Rect, Role, RowWindow, ScrollRegion, SemanticNode, Shadow, Size, TextMeasurer,
     TextStyle, UiAction, UiTree, WebContent, WebSurface,
 };
@@ -476,13 +476,17 @@ impl Element {
         el
     }
 
-    /// Native web content that fills this element. See `roger_shell::web`.
+    /// Native web content that fills this element. See `roger_shell::web`. It takes part in Tab
+    /// navigation, and focus on it gives the page the keyboard.
     pub fn web(id: impl Into<String>, content: WebContent) -> Self {
-        let mut el = Self::container(Role::Region);
-        el.kind = ElementKind::Web {
-            id: id.into(),
-            content,
-        };
+        let id = id.into();
+        let mut el = Self::container(Role::WebPage)
+            .with_test_id(id.clone())
+            .with_focusable(true)
+            .with_action(UiAction::Native(NativeAction::EnterPage {
+                surface_id: id.clone(),
+            }));
+        el.kind = ElementKind::Web { id, content };
         el
     }
 

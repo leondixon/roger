@@ -227,6 +227,23 @@ fn quick_entry_wraps_and_submits() {
 }
 
 #[test]
+fn quick_entry_keeps_an_escape_that_belongs_to_the_input_method() {
+    let mut app = app(|s| s.view_mode = roger_core::ViewMode::QuickEntry);
+    let escape = || roger_core::InputEvent::KeyDown {
+        key: roger_core::KeyCode::Escape,
+        modifiers: Default::default(),
+    };
+    app.type_text("draft").unwrap();
+    app.run_script_json(r#"[{ "op": "ime_preedit", "text": "にほん" }]"#)
+        .unwrap();
+    assert!(app.send(escape()).unwrap().is_some());
+    app.run_script_json(r#"[{ "op": "ime_preedit", "text": "" }]"#)
+        .unwrap();
+    assert_eq!(app.send(escape()).unwrap(), None, "this one hides the window");
+    assert_eq!(app.state().composer_text, "draft");
+}
+
+#[test]
 fn a_screen_at_rest_is_laid_out_once_and_its_state_survives_a_hot_reload() {
     let mut app = app(long_chat);
     app.click_test_id("launcher-input").unwrap();

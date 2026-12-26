@@ -41,6 +41,7 @@ pub fn map_role(role: Role) -> AkRole {
         Role::Menu => AkRole::Menu,
         Role::MenuItem => AkRole::MenuItem,
         Role::Tooltip => AkRole::Tooltip,
+        Role::WebPage => AkRole::WebView,
     }
 }
 

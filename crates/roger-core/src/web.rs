@@ -166,6 +166,21 @@ pub enum WebEventKind {
     Failed(String),
     /// JSON the page sent with `parent.postMessage`. It is untrusted.
     Message(String),
+    /// The page has the keyboard now.
+    Entered,
+    Left(PageExit),
+}
+
+/// How the keyboard left a page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PageExit {
+    /// Tab on the last element of the page.
+    Next,
+    /// Shift+Tab on the first one.
+    Previous,
+    /// Escape, when the page had no use for it.
+    Escape,
+    Other,
 }
 
 #[cfg(test)]
