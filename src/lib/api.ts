@@ -83,6 +83,7 @@ import type {
   OrchSideChatQuote,
   OrchStandaloneChat,
   OrchStandaloneChatMessage,
+  OrchStandaloneChatStatus,
   OrchTask,
   OrchTaskAcceptResponse,
   OrchTaskDetailResponse,
@@ -1578,7 +1579,12 @@ export const api = {
     }),
   updateOrchestratorStandaloneChat: (
     chatId: string,
-    body: { title?: string; project_id?: string | null; model_override?: string | null }
+    body: {
+      title?: string;
+      project_id?: string | null;
+      model_override?: string | null;
+      status?: OrchStandaloneChatStatus;
+    }
   ) =>
     req<{ side_chat: OrchStandaloneChat }>(
       `/api/orchestrator/side-chats/${encodeURIComponent(chatId)}`,

@@ -707,3 +707,151 @@ export function formatCompactTaskModelLabel(
   const brand = getModelBrand(`${fullLabel} ${id}`);
   return { label: fullLabel, fullLabel, brand };
 }
+
+export interface SideChatModelOption {
+  value: string;
+  label: string;
+  subtitle?: string;
+  group: 'presets' | 'claude' | 'gemini' | 'other';
+  groupLabel: string;
+  brand: ModelBrand;
+}
+
+export function buildSideChatModelOptions(params: {
+  families: ModelFamily[];
+  taskModelLabel: string;
+  fastModelLabel: string;
+  hasFastModel: boolean;
+  currentValue: string;
+  providerModels?: IntegrationsModelsResponse | null;
+}): SideChatModelOption[] {
+  const {
+    families,
+    taskModelLabel,
+    fastModelLabel,
+    hasFastModel,
+    currentValue,
+    providerModels = null
+  } = params;
+  const options: SideChatModelOption[] = [];
+  const seen = new Set<string>();
+
+  const add = (opt: SideChatModelOption) => {
+    const key = opt.value.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    options.push(opt);
+  };
+
+  add({
+    value: '',
+    label: 'Default',
+    subtitle: taskModelLabel || undefined,
+    group: 'presets',
+    groupLabel: 'Presets',
+    brand: getModelBrand(taskModelLabel)
+  });
+
+  if (hasFastModel || currentValue.toLowerCase() === 'fast') {
+    add({
+      value: 'fast',
+      label: 'Fast',
+      subtitle: fastModelLabel || undefined,
+      group: 'presets',
+      groupLabel: 'Presets',
+      brand: getModelBrand(fastModelLabel)
+    });
+  }
+
+  for (const fam of families) {
+    const agentId = fam.agentId || 'agy';
+    const brand = getModelBrand(`${fam.label} ${fam.key} ${fam.fallbackModelId}`);
+    const group: SideChatModelOption['group'] =
+      brand === 'claude' ? 'claude' : brand === 'gemini' ? 'gemini' : 'other';
+    const groupLabel =
+      group === 'claude' ? 'Claude' : group === 'gemini' ? 'Gemini' : 'Other models';
+
+    if (fam.supportedEfforts.length > 0) {
+      for (const variant of fam.supportedEfforts) {
+        add({
+          value: `${agentId}::${variant.modelId}`,
+          label: `${fam.label} (${variant.label})`,
+          group,
+          groupLabel,
+          brand
+        });
+      }
+    } else {
+      add({
+        value: `${agentId}::${fam.fallbackModelId}`,
+        label: fam.label,
+        group,
+        groupLabel,
+        brand
+      });
+    }
+  }
+
+  const trimmed = currentValue.trim();
+  if (trimmed && !seen.has(trimmed.toLowerCase())) {
+    const sep = trimmed.indexOf('::');
+    const modelPart = sep >= 0 ? trimmed.slice(sep + 2).trim() : trimmed;
+    const formatted = formatTaskModelLabel(modelPart, providerModels) || trimmed;
+    add({
+      value: trimmed,
+      label: formatted,
+      group: 'other',
+      groupLabel: 'Other models',
+      brand: getModelBrand(`${formatted} ${modelPart}`)
+    });
+  }
+
+  return options;
+}
+
+export function resolveSideChatModelDisplay(params: {
+  modelValue: string;
+  options: readonly SideChatModelOption[];
+  taskModelLabel: string;
+  fastModelLabel: string;
+  providerModels?: IntegrationsModelsResponse | null;
+}): { label: string; tag: string | null; brand: ModelBrand; title: string } {
+  const { modelValue, options, taskModelLabel, fastModelLabel, providerModels = null } = params;
+  const trimmed = modelValue.trim();
+  if (!trimmed) {
+    const label = taskModelLabel || 'Default';
+    return {
+      label,
+      tag: taskModelLabel && taskModelLabel !== 'Default' ? 'Default' : null,
+      brand: getModelBrand(taskModelLabel),
+      title: `Model: Default (${label})`
+    };
+  }
+  if (trimmed.toLowerCase() === 'fast') {
+    const label = fastModelLabel || 'Fast';
+    return {
+      label,
+      tag: fastModelLabel && fastModelLabel !== 'Fast' && fastModelLabel !== 'Sub model' ? 'Fast' : null,
+      brand: getModelBrand(fastModelLabel),
+      title: `Model: Fast (${label})`
+    };
+  }
+  const match = options.find((opt) => opt.value.toLowerCase() === trimmed.toLowerCase());
+  if (match) {
+    return {
+      label: match.label,
+      tag: null,
+      brand: match.brand,
+      title: `Model: ${match.label}`
+    };
+  }
+  const sep = trimmed.indexOf('::');
+  const modelPart = sep >= 0 ? trimmed.slice(sep + 2).trim() : trimmed;
+  const fallbackLabel = formatTaskModelLabel(modelPart, providerModels) || trimmed;
+  return {
+    label: fallbackLabel,
+    tag: null,
+    brand: getModelBrand(`${fallbackLabel} ${modelPart}`),
+    title: `Model: ${fallbackLabel}`
+  };
+}

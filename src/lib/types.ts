@@ -460,7 +460,7 @@ export interface OrchArtifactSideChat {
   messages: OrchArtifactSideChatMessage[];
 }
 
-export type OrchStandaloneChatStatus = 'open' | 'discarded';
+export type OrchStandaloneChatStatus = 'open' | 'archived' | 'discarded';
 
 export interface OrchStandaloneChatMessage {
   id: string;

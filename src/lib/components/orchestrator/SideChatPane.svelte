@@ -15,6 +15,7 @@
   import UserMessageBubble from '../message/UserMessageBubble.svelte';
   import { Button, IconButton, Spinner } from '../ui';
   import OrchestratorFollowupInput from './OrchestratorFollowupInput.svelte';
+  import SideChatModelPicker from './SideChatModelPicker.svelte';
 
   export interface SideChatTabItem {
     id: string;
@@ -50,6 +51,7 @@
     newTabLabel?: string;
     closeLabel?: string;
     onClose: () => void;
+    topbarActions?: Snippet;
     modelValue: string;
     modelDisabled: boolean;
     taskModelLabel: string;
@@ -99,6 +101,7 @@
     newTabLabel = 'New side chat tab',
     closeLabel = 'Close side chat',
     onClose,
+    topbarActions,
     modelValue,
     modelDisabled,
     taskModelLabel,
@@ -143,14 +146,6 @@
   let followupInputRef = $state<ReturnType<typeof OrchestratorFollowupInput> | undefined>();
   let tabsEl = $state<HTMLDivElement | null>(null);
 
-  const modelTitle = $derived(
-    `Model: ${
-      modelValue === 'fast'
-        ? `Fast (${fastModelLabel})`
-        : `Task default (${taskModelLabel})`
-    }`
-  );
-
   let lastScrollTabId: string | null = null;
   let lastUserMessageId: string | null = null;
 
@@ -160,7 +155,6 @@
     }
     return null;
   }
-
   function stickParams(): StickToBottomParams {
     return { key: activeTabId, contentEl: messagesInnerEl };
   }
@@ -237,11 +231,6 @@
       return [quote.selector, quote.html_snippet].filter(Boolean).join(' · ') || quote.label;
     }
     return quote.text ?? quote.label;
-  }
-
-  function handleSelectModel(e: Event) {
-    const target = e.currentTarget as HTMLSelectElement;
-    onModelChange(target.value || null);
   }
 
   export function focus() {
@@ -344,17 +333,9 @@
     </div>
 
     <div class="sc-controls">
-      <select
-        class="sc-model-select"
-        aria-label="Side chat model"
-        title={modelTitle}
-        value={modelValue}
-        disabled={modelDisabled}
-        onchange={handleSelectModel}
-      >
-        <option value="">Default</option>
-        <option value="fast">Fast</option>
-      </select>
+      {#if topbarActions}
+        {@render topbarActions()}
+      {/if}
 
       <IconButton
         size="sm"
@@ -492,6 +473,15 @@
         {onExtrasChange}
         {onSubmit}
       />
+      <div class="sc-composer-meta">
+        <SideChatModelPicker
+          {modelValue}
+          disabled={modelDisabled}
+          {taskModelLabel}
+          {fastModelLabel}
+          onSelect={onModelChange}
+        />
+      </div>
     </div>
   {/if}
 
@@ -606,38 +596,10 @@
     flex: 0 0 auto;
     display: flex;
     align-items: center;
-    gap: 6px;
-  }
-
-  .sc-model-select {
-    height: 26px;
-    padding: 0 8px;
-    border: 1px solid var(--border-subtle);
-    border-radius: var(--radius-sm);
-    background: transparent;
-    color: var(--text-secondary);
-    font: inherit;
-    font-size: var(--text-xs);
-    cursor: pointer;
-    transition:
-      background-color var(--dur-fast) var(--ease-out),
-      border-color var(--dur-fast) var(--ease-out),
-      color var(--dur-fast) var(--ease-out);
-  }
-
-  .sc-model-select:hover:not(:disabled) {
-    background: var(--bg-surface-hover);
-    border-color: var(--border-medium);
-    color: var(--text-strong);
-  }
-
-  .sc-model-select:disabled {
-    opacity: 0.5;
-    cursor: default;
+    gap: 4px;
   }
 
   .sc-tab:focus-visible,
-  .sc-model-select:focus-visible,
   .sc-starter-chip:focus-visible {
     outline: 2px solid var(--focus-ring);
     outline-offset: -2px;
@@ -851,8 +813,16 @@
 
   .sc-composer {
     flex: 0 0 auto;
-    padding: 10px 18px 12px;
+    padding: 10px 18px 8px;
     border-top: 1px solid var(--border-subtle);
+  }
+
+  .sc-composer-meta {
+    display: flex;
+    align-items: center;
+    justify-content: flex-start;
+    margin-top: 6px;
+    margin-left: -4px;
   }
 
   .sc-footer {

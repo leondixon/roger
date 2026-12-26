@@ -24,7 +24,19 @@ function truncateText(text: string, maxLen: number): string {
 export function openStandaloneChats(
   chats: readonly OrchStandaloneChat[]
 ): OrchStandaloneChat[] {
-  return chats.filter((chat) => chat.status !== 'discarded').sort(compareStandaloneChats);
+  return chats.filter((chat) => chat.status === 'open').sort(compareStandaloneChats);
+}
+
+export function archivedStandaloneChats(
+  chats: readonly OrchStandaloneChat[]
+): OrchStandaloneChat[] {
+  return chats
+    .filter((chat) => chat.status === 'archived')
+    .sort((a, b) => {
+      const byUpdated = b.updated_at.localeCompare(a.updated_at);
+      if (byUpdated !== 0) return byUpdated;
+      return b.created_at.localeCompare(a.created_at);
+    });
 }
 
 export function upsertStandaloneChat(

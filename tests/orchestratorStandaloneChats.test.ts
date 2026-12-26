@@ -1,6 +1,12 @@
 import { describe, expect, test } from 'bun:test';
 import {
+  buildSideChatModelOptions,
+  resolveSideChatModelDisplay,
+  type ModelFamily
+} from '../src/lib/models';
+import {
   STANDALONE_CHAT_STARTERS,
+  archivedStandaloneChats,
   buildStandaloneChatHandoffPrompt,
   deriveStandaloneChatTitle,
   nextStandaloneChatAfterDiscard,
@@ -49,13 +55,28 @@ describe('STANDALONE_CHAT_STARTERS', () => {
 });
 
 describe('openStandaloneChats', () => {
-  test('filters discarded chats and sorts by position then created_at', () => {
+  test('filters archived and discarded chats and sorts by position then created_at', () => {
     const a = makeChat({ id: 'a', position: 2, created_at: '2026-01-01T00:00:01Z' });
     const b = makeChat({ id: 'b', position: 1, created_at: '2026-01-01T00:00:05Z' });
     const c = makeChat({ id: 'c', position: 1, created_at: '2026-01-01T00:00:02Z' });
     const d = makeChat({ id: 'd', position: 0, status: 'discarded' });
+    const e = makeChat({ id: 'e', position: 0, status: 'archived' });
 
-    expect(openStandaloneChats([a, b, c, d]).map((x) => x.id)).toEqual(['c', 'b', 'a']);
+    expect(openStandaloneChats([a, b, c, d, e]).map((x) => x.id)).toEqual(['c', 'b', 'a']);
+  });
+});
+
+describe('archivedStandaloneChats', () => {
+  test('returns only archived chats sorted by updated_at descending', () => {
+    const open = makeChat({ id: 'open', status: 'open', updated_at: '2026-01-03T00:00:00Z' });
+    const oldArch = makeChat({ id: 'old', status: 'archived', updated_at: '2026-01-01T00:00:00Z' });
+    const newArch = makeChat({ id: 'new', status: 'archived', updated_at: '2026-01-02T00:00:00Z' });
+    const disc = makeChat({ id: 'disc', status: 'discarded', updated_at: '2026-01-04T00:00:00Z' });
+
+    expect(archivedStandaloneChats([open, oldArch, newArch, disc]).map((x) => x.id)).toEqual([
+      'new',
+      'old'
+    ]);
   });
 });
 
@@ -81,10 +102,11 @@ describe('nextStandaloneChatAfterDiscard', () => {
     const c1 = makeChat({ id: 'c1', position: 0 });
     const c2 = makeChat({ id: 'c2', position: 1 });
     const c3 = makeChat({ id: 'c3', position: 2, status: 'discarded' });
+    const c4 = makeChat({ id: 'c4', position: 3, status: 'archived' });
 
-    expect(nextStandaloneChatAfterDiscard([c1, c2, c3], 'c2')).toBe('c1');
-    expect(nextStandaloneChatAfterDiscard([c1, c2, c3], 'c1')).toBe('c2');
-    expect(nextStandaloneChatAfterDiscard([c1, c3], 'c1')).toBeNull();
+    expect(nextStandaloneChatAfterDiscard([c1, c2, c3, c4], 'c2')).toBe('c1');
+    expect(nextStandaloneChatAfterDiscard([c1, c2, c3, c4], 'c1')).toBe('c2');
+    expect(nextStandaloneChatAfterDiscard([c1, c3, c4], 'c1')).toBeNull();
   });
 });
 
@@ -148,5 +170,86 @@ describe('buildStandaloneChatHandoffPrompt', () => {
     expect(prompt.length).toBeLessThanOrEqual(2400);
     expect(prompt).toContain('Turn 11');
     expect(prompt).toContain('omitted');
+  });
+});
+
+describe('side chat model picker helpers', () => {
+  const sampleFamilies: ModelFamily[] = [
+    {
+      key: 'claude-sonnet-5-6',
+      label: 'Claude Sonnet 5.6',
+      agentId: 'claude',
+      isDefault: true,
+      variants: { medium: 'sonnet-medium', high: 'sonnet-high' },
+      supportedEfforts: [
+        { id: 'medium', label: 'Medium', modelId: 'sonnet-medium' },
+        { id: 'high', label: 'High', modelId: 'sonnet-high' }
+      ],
+      fallbackModelId: 'sonnet-high'
+    },
+    {
+      key: 'gemini-4-neon',
+      label: 'Gemini 4 Neon',
+      agentId: 'agy',
+      isDefault: false,
+      variants: {},
+      supportedEfforts: [],
+      fallbackModelId: 'neon'
+    }
+  ];
+
+  test('builds presets plus exact agent::model options grouped by provider', () => {
+    const options = buildSideChatModelOptions({
+      families: sampleFamilies,
+      taskModelLabel: 'Claude Sonnet 5.6 (High)',
+      fastModelLabel: 'Claude Haiku 5.5 (Low)',
+      hasFastModel: true,
+      currentValue: ''
+    });
+
+    expect(options.map((o) => o.value)).toEqual([
+      '',
+      'fast',
+      'claude::sonnet-medium',
+      'claude::sonnet-high',
+      'agy::neon'
+    ]);
+    expect(options[2].group).toBe('claude');
+    expect(options[4].group).toBe('gemini');
+  });
+
+  test('preserves unknown legacy model_override values and omits Fast when unconfigured', () => {
+    const options = buildSideChatModelOptions({
+      families: sampleFamilies,
+      taskModelLabel: 'Gemini 4 Neon',
+      fastModelLabel: 'Fast',
+      hasFastModel: false,
+      currentValue: 'custom-agent::my-model-high'
+    });
+
+    expect(options.some((o) => o.value === 'fast')).toBe(false);
+    expect(options.find((o) => o.value === 'custom-agent::my-model-high')?.label).toBe(
+      'My Model (High)'
+    );
+
+    const defDisplay = resolveSideChatModelDisplay({
+      modelValue: '',
+      options,
+      taskModelLabel: 'Gemini 4 Neon',
+      fastModelLabel: 'Fast'
+    });
+    expect(defDisplay.label).toBe('Gemini 4 Neon');
+    expect(defDisplay.tag).toBe('Default');
+    expect(defDisplay.brand).toBe('gemini');
+
+    const exactDisplay = resolveSideChatModelDisplay({
+      modelValue: 'claude::sonnet-high',
+      options,
+      taskModelLabel: 'Gemini 4 Neon',
+      fastModelLabel: 'Fast'
+    });
+    expect(exactDisplay.label).toBe('Claude Sonnet 5.6 (High)');
+    expect(exactDisplay.tag).toBeNull();
+    expect(exactDisplay.brand).toBe('claude');
   });
 });

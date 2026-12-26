@@ -37,6 +37,7 @@ import {
   upsertArtifactSideChat as mergeArtifactSideChatIntoList
 } from '../orchestratorArtifactSideChats';
 import {
+  archivedStandaloneChats as filterArchivedStandaloneChats,
   deriveStandaloneChatTitle,
   nextStandaloneChatAfterDiscard,
   openStandaloneChats as filterOpenStandaloneChats,
@@ -814,13 +815,19 @@ class OrchestratorStore {
           []
         );
         if (snap.standalone_chats !== undefined) {
-          this.standaloneChats = filterOpenStandaloneChats(snap.standalone_chats);
+          let merged: OrchStandaloneChat[] = [];
+          for (const chat of snap.standalone_chats) {
+            if (chat.status !== 'discarded') {
+              merged = mergeStandaloneChatIntoList(merged, chat);
+            }
+          }
+          this.standaloneChats = merged;
+          const open = this.openStandaloneChats;
           if (
             this.activeStandaloneChatId &&
-            !this.standaloneChats.some((c) => c.id === this.activeStandaloneChatId)
+            !open.some((c) => c.id === this.activeStandaloneChatId)
           ) {
-            this.activeStandaloneChatId =
-              this.standaloneChats[this.standaloneChats.length - 1]?.id ?? null;
+            this.activeStandaloneChatId = open[open.length - 1]?.id ?? null;
           }
         }
         for (const reply of this.planReplies) {
@@ -2916,6 +2923,10 @@ class OrchestratorStore {
     return filterOpenStandaloneChats(this.standaloneChats);
   }
 
+  get archivedStandaloneChats(): OrchStandaloneChat[] {
+    return filterArchivedStandaloneChats(this.standaloneChats);
+  }
+
   get activeStandaloneChat(): OrchStandaloneChat | null {
     const open = this.openStandaloneChats;
     if (open.length === 0) return null;
@@ -2975,7 +2986,7 @@ class OrchestratorStore {
     if (chat.status !== 'open') {
       this.stopStandaloneChatStream(chat.id);
     }
-    if (chat.status === 'discarded' && this.activeStandaloneChatId === chat.id) {
+    if (chat.status !== 'open' && this.activeStandaloneChatId === chat.id) {
       const nextId = nextStandaloneChatAfterDiscard(this.standaloneChats, chat.id);
       this.activeStandaloneChatId = nextId;
       if (!nextId) {
@@ -3187,6 +3198,22 @@ class OrchestratorStore {
         }
       }
     }
+  }
+
+  async archiveStandaloneChat(chatId: string): Promise<OrchStandaloneChat> {
+    this.stopStandaloneChatStream(chatId);
+    delete this.standaloneChatStreams[chatId];
+    delete this.standaloneChatDrafts[chatId];
+    const res = await api.updateOrchestratorStandaloneChat(chatId, { status: 'archived' });
+    this.upsertStandaloneChat(res.side_chat);
+    return res.side_chat;
+  }
+
+  async restoreStandaloneChat(chatId: string): Promise<OrchStandaloneChat> {
+    const res = await api.updateOrchestratorStandaloneChat(chatId, { status: 'open' });
+    this.upsertStandaloneChat(res.side_chat);
+    this.selectStandaloneChat(res.side_chat.id);
+    return res.side_chat;
   }
 
   async discardStandaloneChat(chatId: string): Promise<OrchStandaloneChat> {
