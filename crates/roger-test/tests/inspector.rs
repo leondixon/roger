@@ -496,3 +496,25 @@ fn slack_sits_open_on_a_wide_window_and_stays_collapsed_once_closed() {
     );
     assert!(harness.state().prefs.slack_pane_collapsed);
 }
+
+#[test]
+fn an_at_mention_shows_the_highlighted_issue_beside_the_list() {
+    let mut state = seeded();
+    state.linear_issues = vec![serde_json::from_value(json!({
+        "id": "lin-4", "identifier": "ACME-4", "title": "Show the air quality index",
+        "url": "https://linear.app/acme/issue/ACME-4",
+        "state": {"name": "Todo", "type": "unstarted"}
+    }))
+    .unwrap()];
+    let mut harness = harness(state);
+    open(&mut harness, InspectorTab::Activity);
+    run(
+        &mut harness,
+        r#"[
+            {"op":"click","test_id":"inspector-input"},
+            {"op":"type_text","text":"@"},
+            {"op":"assert_node","test_id":"inspector-input-mention-preview","label_contains":"Preview of ACME-4"}
+        ]"#,
+    );
+    shoot(&mut harness, "mention-preview");
+}

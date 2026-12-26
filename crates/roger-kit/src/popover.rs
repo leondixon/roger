@@ -39,6 +39,10 @@ impl Popovers {
         self.anchor(id).is_some()
     }
 
+    pub fn highlighted(&self) -> Option<&str> {
+        self.highlighted.as_deref()
+    }
+
     pub fn anchor(&self, id: &str) -> Option<&Anchor> {
         self.open.iter().find(|(o, _)| o == id).map(|(_, a)| a)
     }
