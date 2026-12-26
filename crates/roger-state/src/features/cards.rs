@@ -482,6 +482,23 @@ impl AppState {
             .remove(&decision_draft_key(decision_id));
     }
 
+    pub fn plan_highlight_quotes<'a>(&'a self, decision_id: &'a str) -> Vec<&'a str> {
+        let open = self
+            .plan_replies_for(decision_id)
+            .filter(|reply| reply.kind == "reply" && reply.status == "open")
+            .flat_map(|reply| reply.quotes.iter().map(|quote| quote.text.as_str()));
+        let chats = &self.features.chats;
+        let shown = chats.active_plan_side_chat.get(decision_id);
+        let side_chat = chats
+            .plan_side_chats
+            .iter()
+            .find(|chat| Some(&chat.id) == shown)
+            .map(|chat| chat.highlight_text.as_str());
+        open.chain(side_chat)
+            .filter(|quote| !quote.trim().is_empty())
+            .collect()
+    }
+
     pub fn plan_replies_for<'a>(
         &'a self,
         decision_id: &'a str,

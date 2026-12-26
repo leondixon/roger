@@ -1,6 +1,7 @@
 use super::plan_replies::markdown;
 use crate::main_view::RenderCtx;
 use roger_core::{Border, CardsAction, FontWeight, IconKind, Role, UiAction};
+use roger_kit::rich::highlight_text;
 use roger_kit::{button, chip_toggle, label, paragraph, spacer, ButtonVariant};
 use roger_layout::{Align, Element, LayoutStyle};
 use roger_protocol::{OrchPlanChangeSummary, PlanChangeKind};
@@ -496,5 +497,7 @@ pub(crate) fn plan_sections(
     if let Some(at) = position.filter(|_| sections.len() > 1 && !reading.all_sections) {
         body = body.child(pager(ctx, decision_id, &sections, at));
     }
+    let quotes = ctx.state.plan_highlight_quotes(decision_id);
+    highlight_text(&mut body, &quotes, ctx.tokens.warning.with_alpha(0.24));
     Some(body)
 }
