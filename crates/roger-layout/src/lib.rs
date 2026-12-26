@@ -138,6 +138,9 @@ pub struct LayoutStyle {
     pub absolute: Option<Rect>,
     pub inset: Option<AbsoluteInset>,
     pub overflow_clip: bool,
+    /// Lays children out in this many content-sized columns, row by row; 0 keeps flex layout.
+    #[serde(default)]
+    pub grid_columns: u16,
 }
 
 impl Default for LayoutStyle {
@@ -160,6 +163,7 @@ impl Default for LayoutStyle {
             absolute: None,
             inset: None,
             overflow_clip: false,
+            grid_columns: 0,
         }
     }
 }
@@ -175,6 +179,13 @@ impl LayoutStyle {
     pub fn column() -> Self {
         Self {
             direction: Direction::Column,
+            ..Self::default()
+        }
+    }
+
+    pub fn grid(columns: usize) -> Self {
+        Self {
+            grid_columns: columns.min(usize::from(u16::MAX)) as u16,
             ..Self::default()
         }
     }
@@ -730,8 +741,17 @@ fn to_taffy_style(style: &LayoutStyle, border: Option<Border>) -> taffy::Style {
         },
     };
 
+    let (display, grid_template_columns) = match style.grid_columns {
+        0 => (taffy::Display::Flex, Vec::new()),
+        n => (
+            taffy::Display::Grid,
+            vec![taffy::GridTemplateComponent::AUTO; usize::from(n)],
+        ),
+    };
+
     taffy::Style {
-        display: taffy::Display::Flex,
+        display,
+        grid_template_columns,
         position,
         inset,
         overflow,
@@ -764,6 +784,8 @@ fn to_taffy_style(style: &LayoutStyle, border: Option<Border>) -> taffy::Style {
             Align::Stretch => taffy::AlignItems::STRETCH,
         }),
         justify_content: Some(match style.justify_content {
+            // why: auto columns only share the spare width when the content is stretched.
+            Justify::Start if style.grid_columns > 0 => taffy::JustifyContent::STRETCH,
             Justify::Start => taffy::JustifyContent::FLEX_START,
             Justify::Center => taffy::JustifyContent::CENTER,
             Justify::End => taffy::JustifyContent::FLEX_END,
@@ -1651,5 +1673,20 @@ mod tests {
             _ => None,
         });
         assert_eq!(bounds, Some(Rect::new(0.0, 0.0, 100.0, 50.0)));
+    }
+
+    #[test]
+    fn grid_columns_align_across_rows_and_fill_the_width() {
+        let style = TextStyle::default();
+        let mut grid = Element::container(Role::Region).with_style(LayoutStyle::grid(2).w(400.0));
+        for (i, text) in ["a", "b", "a much longer cell", "c"].into_iter().enumerate() {
+            grid = grid.child(Element::text(text, style.clone()).with_test_id(format!("c{i}")));
+        }
+        let frame = compute_frame(&grid, Size::new(400.0, 200.0), &ApproxTextMeasurer);
+        let cell = |i: usize| frame.ui_tree.find_by_test_id(&format!("c{i}")).unwrap().bounds;
+        assert_eq!(cell(1).x, cell(3).x);
+        assert!(cell(2).y > cell(0).y);
+        assert!(cell(0).width > cell(1).width);
+        assert!((cell(3).x + cell(3).width - 400.0).abs() < 0.5);
     }
 }
