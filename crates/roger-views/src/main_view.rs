@@ -13,6 +13,7 @@ use roger_protocol::{
 };
 use crate::features::cards::{
     build_approval_card, build_permission_card, plan_reply_pane, plan_reply_strip,
+    unmerged_bar,
 };
 use roger_state::logic::threads::assignments::{assigned_issue_key, thread_ticket_id};
 use roger_state::logic::plan::plan_card::{plan_questions, PLAN_OTHER_OPTION_ID};
@@ -1868,20 +1869,26 @@ fn build_plan_card(
         if let Some(strip) = plan_reply_strip(ctx, decision) {
             base = base.child(divider(tokens)).child(strip);
         }
-        base = match plan_reply_pane(ctx, base, decision) {
-            Ok(pane) => return pane,
-            Err(base) => base,
-        };
+        let (pane, replaced) = plan_reply_pane(ctx, base, decision);
+        if replaced {
+            return pane;
+        }
+        base = pane;
     }
 
-    base.child(divider(tokens))
+    let base = base
+        .child(divider(tokens))
         .child(stepper)
         .child(divider(tokens))
         .child(body)
         .child(divider(tokens))
         .child(note_dock)
-        .child(divider(tokens))
-        .child(footer)
+        .child(divider(tokens));
+    let base = match decision.and_then(|decision| unmerged_bar(ctx, decision)) {
+        Some(bar) => base.child(bar),
+        None => base,
+    };
+    base.child(footer)
 }
 
 fn plan_step_tab(
