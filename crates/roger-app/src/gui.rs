@@ -512,21 +512,20 @@ impl RogerAppHandler {
             if let PaintCommand::Orbit25 {
                 bounds,
                 time_sec: ref mut cmd_time,
-                active_workers,
                 scene,
                 ..
             } = cmd
             {
                 *cmd_time = time_sec;
-                orbit_info = Some((*bounds, *active_workers, scene.clone()));
+                orbit_info = Some((*bounds, scene.clone()));
                 break;
             }
         }
-        let Some((bounds, active_workers, scene_params)) = orbit_info else {
+        let Some((bounds, scene_params)) = orbit_info else {
             return true;
         };
 
-        let orbit = compute_orbit_scene(bounds, time_sec, &scene_params, active_workers);
+        let orbit = compute_orbit_scene(bounds, time_sec, &scene_params);
         let stage_w = bounds.width;
         let stage_h = bounds.height;
         let visible_planets = if scene_params.planet_count == 0 {
