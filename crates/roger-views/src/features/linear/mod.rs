@@ -43,7 +43,7 @@ fn status_icon(status: Option<TicketStatus>) -> IconKind {
     }
 }
 
-fn status_color(status: Option<TicketStatus>, tokens: &ResolvedTokens) -> Color {
+pub(crate) fn status_color(status: Option<TicketStatus>, tokens: &ResolvedTokens) -> Color {
     match status {
         Some(TicketStatus::InProgress) => tokens.accent_text,
         Some(TicketStatus::InReview) => tokens.merged,
@@ -62,7 +62,7 @@ fn ellipsize(text: &str, max: usize) -> String {
     format!("{}…", kept.trim_end())
 }
 
-fn tag(text: impl Into<String>, ink: Color, background: Color) -> Element {
+pub(crate) fn tag(text: impl Into<String>, ink: Color, background: Color) -> Element {
     let text = text.into();
     Element::row(Role::Badge)
         .with_label(text.clone())
