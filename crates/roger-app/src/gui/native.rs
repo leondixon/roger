@@ -5,22 +5,26 @@
 //! a [`NativeEvent`].
 
 mod actions;
+mod headless;
 mod menu;
 mod quick_entry;
 mod session;
 mod updates;
 
+pub use headless::HeadlessOptions;
 pub(super) use quick_entry::quick_entry_request;
 
-use super::{AppUserEvent, GuiLaunchOptions, RogerAppHandler};
+use super::{AppUserEvent, GuiLaunchOptions, Offscreen, RogerAppHandler};
 use crate::backend::{BackendEvent, BackendHandle};
 use crate::hot_loader::HotViewEngine;
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
+use headless::PendingStep;
 use menu::{context_target, ui_actions, APP_COMMANDS};
 use roger_core::{
-    AppUpdateStatus, NativeAction, NativeEvent, Point, Rect, TextInputTarget, UiAction, ViewMode,
+    AppUpdateStatus, Color, NativeAction, NativeEvent, Point, Rect, Size, TextInputTarget,
+    UiAction, ViewMode,
 };
-use roger_gpu::wgpu;
+use roger_gpu::{wgpu, OffscreenRenderer};
 use roger_shell::clipboard::{read_paste, write_image, Paste};
 use roger_shell::dialogs::{
     pick_directory, pick_files, pick_save_path, show_message, MessageBox, SaveSuggestion,
@@ -43,6 +47,7 @@ use roger_shell::{
     toggle_macos_fullscreen, DockClicks,
 };
 use roger_state::{AppState, BackendClient, ChatNotification};
+use roger_test::TestStep;
 use roger_tokens::TokenStore;
 use session::picked_events;
 use std::collections::{BTreeMap, VecDeque};
@@ -59,6 +64,7 @@ use winit::window::{Window, WindowId};
 const SAVE_WINDOW_DELAY: Duration = Duration::from_millis(250);
 const PERF_INTERVAL: Duration = Duration::from_secs(1);
 const NOTIFICATION_TARGET_WAIT: Duration = Duration::from_secs(10);
+const STEP_RETRY: Duration = Duration::from_millis(50);
 const WINDOW_OFFSET: f64 = 24.0;
 const MAX_WINDOW_OFFSET: f64 = 120.0;
 const ZOOM_STEP: f32 = 1.095_445_1;
@@ -71,6 +77,7 @@ pub struct NativeOptions {
     /// Where settings files are kept. Without it nothing is stored and no global shortcut is set.
     pub data_dir: Option<PathBuf>,
     pub open_views: Box<dyn Fn() -> (TokenStore, HotViewEngine)>,
+    pub headless: Option<HeadlessOptions>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -95,6 +102,7 @@ pub(super) enum NativeAppEvent {
     AppUpdate(AppUpdateStatus),
     UpdateChecked(AppUpdateStatus),
     UpdateDialogAnswered(NativeAction),
+    Step(Result<Option<TestStep>>),
     ImageFetched(Vec<u8>),
     FileFetched {
         session: SessionId,
@@ -140,18 +148,28 @@ struct NativeApp {
     runtime: Runtime,
     /// The backend is then kept for the next run of the app.
     is_restarting: bool,
+    step: Option<PendingStep>,
+    next_step: Option<std::sync::mpsc::Sender<()>>,
+    failure: Option<anyhow::Error>,
 }
 
 pub(super) fn run(opts: GuiLaunchOptions, native: NativeOptions) -> Result<()> {
     let mut builder = EventLoop::<AppUserEvent>::with_user_event();
     #[cfg(target_os = "macos")]
     {
-        use winit::platform::macos::EventLoopBuilderExtMacOS;
+        use winit::platform::macos::{ActivationPolicy, EventLoopBuilderExtMacOS};
         builder.with_default_menu(false);
+        if native.headless.is_some() {
+            builder.with_activation_policy(ActivationPolicy::Prohibited);
+            builder.with_activate_ignoring_other_apps(false);
+        }
     }
     let event_loop = builder.build()?;
     let mut app = NativeApp::new(opts, native, event_loop.create_proxy())?;
     event_loop.run_app(&mut app)?;
+    if let Some(failure) = app.failure {
+        return Err(failure);
+    }
     match app.backend {
         Some(backend) => backend.restart_app(),
         None => Ok(()),
@@ -196,10 +214,20 @@ impl NativeApp {
             runtime: Runtime::new().context("failed to start the runtime for native work")?,
             proxy,
             is_restarting: false,
+            step: None,
+            next_step: None,
+            failure: None,
         })
     }
 
     fn start(&mut self) -> Result<()> {
+        if let Some(headless) = &self.native.headless {
+            if headless.reads_steps {
+                self.next_step = Some(headless::read_steps(self.proxy.clone()));
+                self.ask_for_step();
+            }
+            return Ok(());
+        }
         let options = AppMenuOptions {
             can_update: self.updater.status().enabled,
             is_dev: std::env::var("ROGER_DEV").is_ok_and(|v| v == "1"),
@@ -274,8 +302,20 @@ impl NativeApp {
             .native
             .data_dir
             .as_deref()
-            .filter(|_| is_main_view)
+            .filter(|_| is_main_view && self.native.headless.is_none())
             .map(|dir| WindowState::load(dir, &displays(event_loop)));
+        if let Some(headless) = &self.native.headless {
+            match Offscreen::new(headless) {
+                Ok(offscreen) => session.offscreen = Some(offscreen),
+                Err(error) => {
+                    self.failure = Some(error);
+                    event_loop.exit();
+                }
+            }
+            self.sessions.insert(id, session);
+            self.main = Some(id);
+            return id;
+        }
         session.open_window(event_loop, |attributes| match placement {
             Some(state) => {
                 let attributes =
@@ -333,7 +373,7 @@ impl NativeApp {
             self.main = next;
         }
         // why: on macOS an app without windows stays in the Dock, and the global shortcut works.
-        if self.main.is_none() && !cfg!(target_os = "macos") {
+        if self.main.is_none() && (!cfg!(target_os = "macos") || self.native.headless.is_some()) {
             event_loop.exit();
         }
         saved
@@ -479,6 +519,9 @@ impl NativeApp {
         id: SessionId,
         request: NativeRequest,
     ) -> Result<()> {
+        if self.native.headless.is_some() && !headless::is_allowed(&request) {
+            bail!("this needs a window, and Roger runs headless");
+        }
         match request {
             NativeRequest::Action(action) => self.perform_action(event_loop, id, action),
             NativeRequest::Notify(notification) => {
@@ -671,6 +714,7 @@ impl NativeApp {
                 let id = self.focus_main_window(event_loop);
                 self.perform_action(event_loop, id, action)?;
             }
+            NativeAppEvent::Step(step) => self.step_received(event_loop, step),
             NativeAppEvent::ImageFetched(bytes) => write_image(&bytes)?,
             NativeAppEvent::FileFetched {
                 session,
@@ -817,6 +861,9 @@ impl ApplicationHandler<AppUserEvent> for NativeApp {
         let mut next = ControlFlow::Wait;
         for session in self.sessions.values_mut() {
             session.about_to_wait(event_loop);
+            if session.offscreen.is_some() && session.redraw_needed {
+                session.render_now();
+            }
             next = sooner(next, event_loop.control_flow());
         }
         let own_deadlines = [
@@ -826,6 +873,10 @@ impl ApplicationHandler<AppUserEvent> for NativeApp {
         ];
         for deadline in own_deadlines.into_iter().flatten() {
             next = sooner(next, ControlFlow::WaitUntil(deadline));
+        }
+        self.run_step(event_loop);
+        if self.step.is_some() {
+            next = sooner(next, ControlFlow::WaitUntil(Instant::now() + STEP_RETRY));
         }
         event_loop.set_control_flow(next);
         self.settle(event_loop);

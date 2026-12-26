@@ -56,6 +56,19 @@ Once another crate has changed, edits to views also need the restart, because ne
 
 Dev mode also reports backend crashes and panics in the app to the backend's auto-fix, which starts a thread to fix them. Nothing is reported outside dev mode.
 
+### Without a window
+
+`--headless` (or `ROGER_HEADLESS=1`) runs the whole app, with its backend and hot reload, but shows no window, Dock icon, dialog or notification, never takes the focus, and leaves the clipboard alone. `scripts/dev.sh --headless` works too. Inside an agent session (`CLAUDECODE`, `ROGER_SESSION_TOKEN` and similar variables) this is the default, and `--show` opens a window anyway.
+
+With `--stdin-steps` it reads test steps from stdin, one JSON object a line, and quits at the end of the input. A step waits up to a minute for what it names to appear:
+
+```bash
+printf '%s\n' \
+  '{"op":"click","test_id":"open-settings-btn"}' \
+  '{"op":"shot","path":"/tmp/settings.png"}' \
+  '{"op":"dump_tree"}' | cargo run -p roger-app -- --demo --headless --stdin-steps
+```
+
 Sandboxes ("Try it live") inject `crates/roger-backend/src/coordination/sandbox/client.js`, which is committed. After changing `crates/roger-backend/sandbox-client`, rebuild it with `scripts/build-sandbox-client.sh` (needs [bun](https://bun.sh)).
 
 ## macOS app
