@@ -525,14 +525,55 @@ fn a_plan_side_chat_is_read_answered_and_merged() {
             }],
             ..Default::default()
         }],
+        draft_spec_markdown: Some("## Totals\n\nSales and refunds.".into()),
         ..Default::default()
     }];
+    state.artifacts = vec![OrchArtifact {
+        id: "spec".into(),
+        task_id: "otask_3".into(),
+        decision_id: Some("odec_3".into()),
+        kind: "spec".into(),
+        content: Some("## Totals\n\nSales only.".into()),
+        ..Default::default()
+    }];
+    state.apply_action(UiAction::SetCanvasMode(CanvasMode::Cards));
     let mut app = harness(state);
     run(
         &mut app,
-        json!([{ "op": "click", "test_id": "plan-side-tab-side_1" }]),
+        json!([
+            { "op": "click", "test_id": "plan-side-tab-side_1" },
+            { "op": "assert_node", "test_id": "plan-side:side_1", "label_contains": "Messages" },
+            { "op": "assert_node", "test_id": "plan-side-undo-e1" }
+        ]),
     );
     shots(&mut app, "plan-side-chat");
+    run(
+        &mut app,
+        json!([
+            { "op": "set_theme", "theme": "Dark" },
+            { "op": "click", "test_id": "plan-side-view-draft" },
+            { "op": "assert_node", "test_id": "plan-side-draft", "label_contains": "Branch preview" },
+            { "op": "click", "test_id": "plan-side-view-base" },
+            { "op": "assert_node", "test_id": "plan-side-draft", "label_contains": "Base plan" }
+        ]),
+    );
+    shots(&mut app, "plan-side-base");
+    run(
+        &mut app,
+        json!([
+            { "op": "set_theme", "theme": "Dark" },
+            { "op": "click", "test_id": "plan-side-view-chat" },
+            { "op": "click", "test_id": "plan-side-model-button" },
+            { "op": "click", "test_id": "plan-side-model-" }
+        ]),
+    );
+    assert!(app.state().is_loading(PlanCommand::SetSideChatModel {
+        decision_id: "odec_3".into(),
+        chat_id: "side_1".into(),
+        body: PatchSideChatModelBody {
+            model_override: None
+        },
+    }));
     run(
         &mut app,
         json!([
@@ -639,13 +680,18 @@ fn a_revised_plan_is_compared_with_the_version_last_reviewed() {
             "## Totals\n\nRound each line.\n\n## Coins\n\nPennies count.",
         ),
     ];
+    state.decisions[0].questions[0].section_heading = Some("Refunds".into());
     state.apply_action(UiAction::SetCanvasMode(CanvasMode::Cards));
     let mut app = harness(state);
     run(
         &mut app,
         json!([
             { "op": "assert_node", "test_id": "plan-section-0", "label_contains": "Totals" },
-            { "op": "assert_node", "test_id": "plan-section-1", "label_contains": "Refunds" },
+            { "op": "assert_node", "test_id": "plan-section-1", "label_contains": "Refunds · 2D" },
+            { "op": "click", "test_id": "plan-section-next" },
+            { "op": "assert_node", "test_id": "plan-decision-0", "label_contains": "Decision 1" },
+            { "op": "click", "test_id": "plan-section-previous" },
+            { "op": "assert_absent", "test_id": "plan-decision-0" },
             { "op": "click", "test_id": "plan-show-changes" },
             { "op": "assert_node", "test_id": "plan-section-1", "label_contains": "Coins" }
         ]),

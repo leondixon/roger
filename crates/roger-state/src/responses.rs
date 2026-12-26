@@ -863,6 +863,11 @@ impl AppState {
                 self.ticket_batch_failed(error);
                 false
             }
+            // why: the summary's own panel says why it is missing.
+            ApiCommand::Artifact(ArtifactCommand::SummarizeChanges { .. }) => {
+                self.features.cards.no_summary_model = error.code() == Some("no_model");
+                true
+            }
             // why: the open details say so themselves, and a plan goes without its ticket.
             ApiCommand::Linear(LinearCommand::Issue { id }) => {
                 let selected = self.features.linear.selected.as_deref();
