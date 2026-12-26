@@ -1,3 +1,4 @@
+mod artifact_stage;
 mod artifacts;
 mod canvas;
 mod cards;
@@ -18,6 +19,7 @@ mod shell;
 mod slack;
 mod terminal;
 
+pub use artifact_stage::ArtifactStageAction;
 pub use artifacts::{
     ArtifactsAction, CommentFilter, DesignViewport, DocMode, DocumentAction, SandboxStep,
 };
@@ -61,6 +63,7 @@ pub enum FeatureAction {
     Settings(SettingsAction),
     Setup(SetupAction),
     Documents(DocumentsAction),
+    ArtifactStage(ArtifactStageAction),
     Review(ReviewAction),
     RunToTest(RunToTestAction),
     Terminal(TerminalAction),
@@ -93,6 +96,7 @@ feature_actions! {
     Settings(SettingsAction),
     Setup(SetupAction),
     Documents(DocumentsAction),
+    ArtifactStage(ArtifactStageAction),
     Review(ReviewAction),
     RunToTest(RunToTestAction),
     Terminal(TerminalAction),

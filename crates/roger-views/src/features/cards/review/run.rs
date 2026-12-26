@@ -1,5 +1,5 @@
 use super::{disabled, line, section, Card};
-use crate::features::inspector::run::{folder_pill, status_pill};
+use crate::features::inspector::terminal::{folder_pill, status_pill};
 use crate::features::widgets::{banner, icon_button};
 use roger_core::{
     AnchorTo, Border, FontWeight, IconKind, InspectorTab, NativeAction, Role, RunToTestAction,
@@ -18,7 +18,7 @@ const MENU: &str = "card-run-menu";
 const CARET: &str = "card-run-choose";
 
 impl Card<'_, '_> {
-    pub(super) fn run_section(&self) -> Option<Element> {
+    pub(super) fn run_section(&self, has_other_pills: bool) -> Option<Element> {
         let state = self.ctx.state;
         if !state.run_eligible(self.task, &self.facts) {
             return None;
@@ -37,8 +37,23 @@ impl Card<'_, '_> {
         if starting || run.is_some() {
             return Some(self.run_strip(run.as_deref(), starting));
         }
+        if has_other_pills {
+            return None;
+        }
         let pill = self.run_pill()?;
         Some(section().child(pill.0).children(pill.1))
+    }
+
+    pub(super) fn leading_run_pill(&self) -> Option<(Element, Option<Element>)> {
+        let state = self.ctx.state;
+        let id = &self.task.id;
+        let card = state.run_card(id);
+        let busy = card.is_some_and(|card| card.confirming.is_some() || card.error.is_some());
+        let eligible = state.run_eligible(self.task, &self.facts);
+        if !eligible || busy || state.run_starting(id) || state.card_run(id).is_some() {
+            return None;
+        }
+        self.run_pill()
     }
 
     fn run_pill(&self) -> Option<(Element, Option<Element>)> {

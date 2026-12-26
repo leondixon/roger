@@ -1,7 +1,7 @@
 mod activity;
 mod followup;
 mod header;
-pub(crate) mod run;
+mod run;
 pub mod terminal;
 
 use crate::inspector_view as legacy;
