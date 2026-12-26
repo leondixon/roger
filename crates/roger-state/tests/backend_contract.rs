@@ -1,12 +1,4 @@
-//! Checks the wire models against JSON from the real backend.
-//!
-//! `recorded_answers_are_read_completely` runs on answers recorded from it. The other test talks
-//! to a running one, on throwaway data, and records them again when `ROGER_RECORD_WIRE` is `1`:
-//!
-//! ```sh
-//! cargo build -p roger-backend
-//! ROGER_RECORD_WIRE=1 cargo test -p roger-state --test backend_contract -- --ignored
-//! ```
+//! why: record anew with `ROGER_RECORD_WIRE=1` and `-- --ignored`, after building the backend.
 
 use futures_util::StreamExt;
 use roger_core::UiAction;
@@ -55,7 +47,6 @@ fn is_close(a: &serde_json::Number, b: &serde_json::Number) -> bool {
     (a - b).abs() <= a.abs() * f64::from(f32::EPSILON)
 }
 
-/// Every value in `sent` that `read` lost or changed.
 fn differences(sent: &Value, read: &Value, at: &str, found: &mut Vec<String>) {
     match (sent, read) {
         (Value::Object(sent), Value::Object(read)) => {
@@ -206,7 +197,6 @@ impl Backend {
     }
 }
 
-/// Runs what an action asked for, the way the app does.
 async fn act(state: &mut AppState, client: &BackendClient, action: impl Into<UiAction>) {
     let first = state.apply_action(action.into());
     let effects: Vec<_> = first.into_iter().chain(state.take_effects()).collect();
@@ -244,7 +234,7 @@ async fn next_event(
         .unwrap_or_else(|_| panic!("no event: {what}"));
 }
 
-/// Reads that need no other service and no agent.
+/// why: only reads that need no other service and no agent.
 fn reads(project_id: &str, chat_id: &str) -> Vec<ApiCommand> {
     vec![
         TaskCommand::Snapshot {}.into(),

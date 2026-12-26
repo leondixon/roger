@@ -2,15 +2,13 @@ use roger_core::{NativeAction, UiCommand};
 use roger_protocol::{ApiCommand, ClientWsMessage, StreamCommand, StreamTarget};
 use std::path::PathBuf;
 
-/// Work the state asks its owner to do. Results come back through `AppState::apply_response`,
-/// `apply_failure`, `apply_stream_event` and `apply_upload`.
+/// why: the state only asks; its owner does the work and reports through the `apply_*` methods.
 #[derive(Debug, Clone, PartialEq)]
 pub enum BackendEffect {
     Api(Box<ApiCommand>),
-    /// Runs one command after another.
+    /// why: the commands run one after another, not at once.
     Batch(Vec<ApiCommand>),
     Stream(Box<StreamCommand>),
-    /// Closes the connection of a reply this app started.
     StopStream(StreamTarget),
     Upload {
         draft: String,
@@ -20,14 +18,12 @@ pub enum BackendEffect {
     Socket(ClientWsMessage),
     SavePrefs,
     RefreshBootstrap,
-    /// Opens a new connection to the backend and loads everything again.
     Reconnect,
     ReloadTokens,
     ReloadViews,
     ReloadDevBackend,
     ToggleQuickEntry,
     Native(NativeAction),
-    /// A command for the toolkit, such as scrolling to an element.
     Ui(UiCommand),
 }
 

@@ -1,5 +1,3 @@
-//! What the user does to one thread.
-
 use crate::{AppState, BackendEffect};
 use roger_core::{CanvasMode, CanvasStyle, ThemeMode};
 use roger_protocol::*;
@@ -18,7 +16,6 @@ impl AppState {
         true
     }
 
-    /// Sends a message to a thread. `kind` names it in the notice.
     pub(crate) fn send_to_thread(
         &mut self,
         task_id: &str,
@@ -66,7 +63,6 @@ impl AppState {
         effect
     }
 
-    /// Gives the user back a message that could not be sent.
     pub(crate) fn return_thread_message(&mut self, task_id: &str, content: &str) {
         if let Some(notes) = self.task_notes.get_mut(task_id) {
             if let Some(index) = notes.iter().rposition(|note| note == content) {
@@ -226,9 +222,6 @@ impl AppState {
         effect
     }
 
-    // --- Look ---
-
-    /// Follows the look macOS is set to.
     pub fn set_system_theme(&mut self, mode: ThemeMode) {
         self.system_theme = mode;
         if self.theme_system && self.theme != mode {
@@ -254,7 +247,7 @@ impl AppState {
         }
     }
 
-    /// Saves a look that is already shown. In read-only mode it lasts until Roger closes.
+    /// why: in read-only mode the look lasts only until Roger closes.
     pub(crate) fn save_look(&mut self, patch: Value) -> Option<BackendEffect> {
         if self.read_only {
             return None;

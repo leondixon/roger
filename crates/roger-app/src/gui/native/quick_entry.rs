@@ -3,7 +3,7 @@ use roger_state::features::shell::QuickMessage;
 
 const QUICK_SEND_WAIT: Duration = Duration::from_secs(30);
 
-/// What the quick-entry window asks for instead of acting on its own state.
+/// why: the quick-entry window asks for these instead of acting on its own state.
 pub(in crate::gui) fn quick_entry_request(
     action: &UiAction,
     state: &AppState,

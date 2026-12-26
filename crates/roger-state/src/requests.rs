@@ -1,5 +1,3 @@
-//! Sends backend commands and keeps track of them until they are answered.
-
 use crate::client::ApiError;
 use crate::{AppState, BackendEffect};
 use roger_protocol::ApiCommand;
@@ -12,7 +10,6 @@ pub struct RequestStatus {
     pub error: Option<String>,
 }
 
-/// The state of each request, by `ApiCommand::key`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Requests(HashMap<String, RequestStatus>);
 
@@ -54,8 +51,7 @@ impl AppState {
         self.requests.error(&command.into())
     }
 
-    /// The effect that runs a command, or `None` when it must not run: in read-only mode, without
-    /// a backend, or when the same read is already on its way.
+    /// why: must not run in read-only mode, with no backend, or while the same read is on its way.
     pub(crate) fn request(&mut self, command: impl Into<ApiCommand>) -> Option<BackendEffect> {
         let command = command.into();
         let request = command.request();
@@ -73,7 +69,6 @@ impl AppState {
         Some(BackendEffect::Api(Box::new(command)))
     }
 
-    /// Runs commands one after another.
     pub(crate) fn request_batch(
         &mut self,
         commands: impl IntoIterator<Item = ApiCommand>,
@@ -88,7 +83,6 @@ impl AppState {
         (!commands.is_empty()).then_some(BackendEffect::Batch(commands))
     }
 
-    /// Runs a command alongside whatever effect the current action returns.
     pub(crate) fn enqueue(&mut self, command: impl Into<ApiCommand>) {
         if let Some(effect) = self.request(command) {
             self.pending_effects.push(effect);
@@ -99,8 +93,7 @@ impl AppState {
         std::mem::take(&mut self.pending_effects)
     }
 
-    /// Records a failed command. A change that failed is shown to the user and the state is read
-    /// again, because the action may already have shown its result.
+    /// why: a failed change may already be on screen, so the user is told and state is read again.
     pub fn apply_failure(&mut self, command: &ApiCommand, error: &ApiError) {
         let request = command.request();
         self.requests
@@ -125,8 +118,7 @@ trait Background {
 }
 
 impl Background for ApiCommand {
-    /// Whether the app repeats this read by itself. The error stays next to what it would have
-    /// loaded instead of raising a notice every time.
+    /// why: repeated reads keep their error in place rather than raising a notice every time.
     fn is_background(&self) -> bool {
         use roger_protocol::{
             LinearCommand as L, RunCommand as R, SettingsCommand as S, SlackCommand as K,

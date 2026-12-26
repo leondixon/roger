@@ -1,5 +1,3 @@
-//! What each `UiAction` does.
-
 use crate::features::shell::{ToastAction, LIGHTBOX_IMAGE};
 use crate::logic::plan::plan_card::PlanAction;
 use crate::side_chat::next_standalone_chat_after_discard;

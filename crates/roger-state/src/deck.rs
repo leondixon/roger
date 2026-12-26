@@ -1,5 +1,3 @@
-//! The cards waiting for the user, and which one is shown.
-
 use crate::logic::review::review_card::{
     has_pending_merge_push_error, is_reviewable_status, is_task_closed_or_merging,
 };
@@ -436,7 +434,6 @@ impl AppState {
         ids
     }
 
-    /// Shows a card again that the user had closed.
     pub(crate) fn restore_dismissed_task(&mut self, task_id: &str) {
         self.unacknowledge_task(task_id);
         let Some(index) = self.dismissed_deck_keys.iter().position(|k| k == task_id) else {

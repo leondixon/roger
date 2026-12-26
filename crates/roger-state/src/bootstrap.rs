@@ -75,7 +75,7 @@ impl AppState {
         self.set_error_toast_no_autofix(format!("Couldn't {}: {}{more}", first.label, first.error));
     }
 
-    /// Loads what the first screen can do without.
+    /// why: the first screen can do without these.
     fn load_the_rest(&mut self) {
         self.enqueue(ChatCommand::Permissions {});
         self.enqueue(ChatCommand::Approvals {});

@@ -6,13 +6,13 @@ use url::Url;
 pub struct ArtifactPreviewOptions {
     pub variant: Option<String>,
     pub nonce: Option<String>,
-    /// `interact` or `annotate`.
+    /// why: the backend takes `interact` or `annotate`.
     pub mode: Option<String>,
     pub version: Option<i64>,
     pub sandbox: Option<String>,
 }
 
-/// A token that opens one artifact, so previewed pages never see the backend's own token.
+/// why: opens one artifact only, so previewed pages never see the backend's own token.
 pub fn artifact_preview_token(token: &str, artifact_id: &str) -> String {
     let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, token.as_bytes());
     let message = format!("orchestrator-artifact-preview:{artifact_id}");
@@ -45,7 +45,7 @@ impl BackendClient {
         }
     }
 
-    /// Makes a media link loadable. The token is only added to links to this backend.
+    /// why: the token is only added to links to this backend.
     pub fn resolve_media_url(&self, url: &str) -> String {
         if url.starts_with("data:") {
             return url.to_string();

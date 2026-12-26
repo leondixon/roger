@@ -23,15 +23,12 @@ pub struct OpenFile {
 #[serde(default)]
 pub struct InspectorState {
     pub summaries: HashMap<String, OrchActivitySummary>,
-    /// Tool calls of each running turn.
     pub tool_calls: HashMap<String, Vec<ToolCallRecord>>,
-    /// The latest text of each running turn.
     pub previews: HashMap<String, String>,
     pub modified_files: HashMap<String, Vec<String>>,
     pub run_targets: HashMap<String, TaskRunTargetsResponse>,
     pub runs: HashMap<String, TaskTestRun>,
     pub open_file: Option<OpenFile>,
-    /// Unsent text for each thread.
     pub drafts: HashMap<String, String>,
     pub loop_output_open: bool,
     pub queued_edit: Option<String>,
@@ -208,7 +205,7 @@ impl AppState {
         self.apply_artifacts(ArtifactsAction::Open(artifact_id))
     }
 
-    /// Reads a thread again. Its summary, diff and guide are read only when they are on screen.
+    /// why: summary, diff and guide are only read while they are on screen.
     pub(crate) fn reload_task(&mut self, task_id: &str) {
         let task_id = task_id.to_string();
         self.enqueue(TaskCommand::Detail {

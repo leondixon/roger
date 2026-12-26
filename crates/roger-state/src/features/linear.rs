@@ -46,7 +46,6 @@ pub struct LinearState {
     pub statuses: StatusRefCache,
     watched: Vec<String>,
     pub wave: WaveCard,
-    /// What came of the last batch of tickets started together.
     pub last_batch: Option<TicketBatchSpawnResponse>,
 }
 
