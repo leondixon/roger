@@ -8,7 +8,7 @@ use roger_protocol::{
 };
 use roger_state::features::settings::{field, status_label};
 
-const INSTALL_SNIPPET: &str = "curl -fsSL https://github.com/leondixon/roger/releases/latest/download/install-worker.sh | sh\nroger-backend worker init --name \"Mac Mini\"";
+const INSTALL_SNIPPET: &str = "gh repo clone leondixon/roger-rust && cd roger-rust\ncargo build --release -p roger-backend\nmkdir -p ~/.local/bin && cp target/release/roger-backend ~/.local/bin/\n~/.local/bin/roger-backend worker init --name \"Mac Mini\"";
 
 fn pct(value: f32) -> String {
     if value.is_finite() {
