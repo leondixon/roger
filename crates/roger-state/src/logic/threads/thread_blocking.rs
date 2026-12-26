@@ -139,13 +139,14 @@ fn is_set(value: &Option<String>) -> bool {
 
 /// Threads that `self_id` could wait for, newest first.
 pub fn block_candidates<'a>(
-    tasks: &'a [OrchTask],
+    tasks: impl IntoIterator<Item = &'a OrchTask>,
     self_id: &str,
     acknowledged_ids: &[&str],
     now_ms: i64,
 ) -> Vec<&'a OrchTask> {
+    let tasks: Vec<&OrchTask> = tasks.into_iter().collect();
     let by_id: HashMap<&str, &OrchTask> =
-        tasks.iter().map(|task| (task.id.as_str(), task)).collect();
+        tasks.iter().map(|task| (task.id.as_str(), *task)).collect();
     let own = by_id.get(self_id).copied();
     if own.is_some_and(|task| is_set(&task.parent_task_id)) {
         return Vec::new();
@@ -176,7 +177,7 @@ pub fn block_candidates<'a>(
         }
     };
     let mut candidates: Vec<_> = tasks
-        .iter()
+        .into_iter()
         .filter(|task| {
             can_wait_for(task) && !waits_for(&task.id, self_id, &by_id, &mut HashSet::new())
         })
