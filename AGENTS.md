@@ -7,8 +7,8 @@
 ## Never open a window
 Work headless. **Never open a Roger window unless the user asks to see it.** It takes over their screen while they are doing something else. All of these open one:
 
-- `cargo run -p roger-app` without `test ...` or `--bench`, with or without `--demo`
-- `scripts/dev.sh`
+- `roger-app --show`, or `roger-app` without `--headless`, `test ...` or `--bench` outside an agent session
+- `scripts/dev.sh` without `--headless` outside an agent session
 - `release/Roger.app`, or any installed `Roger.app`
 - `cargo run -p roger-shell --example web_view`
 
@@ -47,6 +47,7 @@ Every call starts from fresh state, so put a whole interaction into one script:
 The operations are `click`, `click_point`, `hover`, `type_text`, `press_key` (`enter`, `backspace`, `left`, `right`, `escape`, `tab`), `set_theme`, `set_accent`, `set_view_mode`, `set_time`, `record_frames`, `reload_tokens`, `assert_node`, `shot` and `dump_tree`. `TestStep` in `crates/roger-test/src/lib.rs` lists their fields.
 
 - Target elements by the `id=` shown in the tree. Prefer the semantic tree over `x`/`y` pixel coordinates, here and when automating other apps.
+- To check behaviour against a backend, run the whole app with `--headless --stdin-steps` and your own `ROGER_DATA_DIR` and `ROGER_PORT`. See "Without a window" in the README.
 - The harness draws the views only. It does not run backend requests, window shortcuts, native menus or dialogs, or web pages and video. Cover those with Rust tests, and say what you could not check.
 
 ## Checks

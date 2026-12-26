@@ -470,10 +470,10 @@ mod tests {
             (Backend, "Cargo.lock"),
             (App, "Cargo.lock"),
             (Backend, "gone.rs"),
-            (Views, "view.rs"),
             (Backend, "new.rs"),
             (App, "state.rs"),
             (App, "ui.wgsl"),
+            (Views, "view.rs"),
         ];
         assert_eq!(changes, expected.map(|(target, name)| (target, name.to_string())));
     }
