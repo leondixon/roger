@@ -1,4 +1,5 @@
 mod effects;
+mod images;
 mod native;
 mod prefs;
 
@@ -43,6 +44,7 @@ const SYSTEM_CHECK_INTERVAL: Duration = Duration::from_secs(1);
 #[derive(Debug)]
 enum AppUserEvent {
     Wake,
+    ImageReady,
     Native(NativeAppEvent),
     Accessibility(A11yEvent),
 }
@@ -759,6 +761,10 @@ impl RogerAppHandler {
             self.input.ui.blink(&mut self.last_frame, &tokens);
         }
 
+        if self.measure_offscreen_lightbox() {
+            self.layout_now(time_sec);
+        }
+
         // why: nobody sees a headless frame, so its pixels are only drawn for a shot.
         self.redraw_needed &= self.offscreen.is_none();
         self.sync_web_surfaces();
@@ -800,6 +806,39 @@ impl RogerAppHandler {
         );
         ws.gpu.queue.present(output);
         self.redraw_needed = false;
+        let measured =
+            images::lightbox_measurement(&self.state, viewport, ws.renderer.images_mut());
+        if let Some(action) = measured {
+            self.dispatch_action(action);
+            self.mark_dirty();
+        }
+    }
+
+    /// A headless app draws no frames, so it loads the lightbox's image to learn its size.
+    fn measure_offscreen_lightbox(&mut self) -> bool {
+        let Some(offscreen) = &mut self.offscreen else {
+            return false;
+        };
+        if self.state.features.shell.lightbox.is_none() {
+            return false;
+        }
+        let renderer = &mut offscreen.renderer;
+        if let Err(error) =
+            renderer.load_images(&self.last_frame.paint_list, &self.fonts, self.last_viewport)
+        {
+            tracing::error!("failed to load images: {error:#}");
+            return false;
+        }
+        let measured = images::lightbox_measurement(
+            &self.state,
+            self.last_viewport,
+            renderer.images_mut(),
+        );
+        let Some(action) = measured else {
+            return false;
+        };
+        self.dispatch_action(action);
+        true
     }
 
     fn open_window(
@@ -898,7 +937,12 @@ impl RogerAppHandler {
         surface_config.alpha_mode = alpha_mode;
         surface_config.desired_maximum_frame_latency = 1;
         surface.configure(&gpu.device, &surface_config);
-        let renderer = UiRenderer::new(&gpu.device, &gpu.queue);
+        let mut renderer = UiRenderer::new(&gpu.device, &gpu.queue);
+        images::connect(renderer.images_mut(), self.live_client.as_ref());
+        let proxy = self.proxy.clone();
+        renderer.images_mut().set_waker(Arc::new(move || {
+            let _ = proxy.send_event(AppUserEvent::ImageReady);
+        }));
         self.layout_dirty = true;
         self.redraw_needed = true;
         window.request_redraw();
@@ -923,6 +967,11 @@ impl ApplicationHandler<AppUserEvent> for RogerAppHandler {
                     if let Some(ws) = &self.window_state {
                         ws.window.request_redraw();
                     }
+                }
+            }
+            AppUserEvent::ImageReady => {
+                if let Some(ws) = &self.window_state {
+                    ws.window.request_redraw();
                 }
             }
             AppUserEvent::Accessibility(event) => {
