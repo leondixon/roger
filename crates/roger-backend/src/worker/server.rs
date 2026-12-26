@@ -75,6 +75,7 @@ pub struct WorkerServerState {
     pub mcp_proxy: WorkerMcpProxy,
     pub proxy_port: u16,
     active_tasks: Arc<Mutex<HashMap<String, oneshot::Sender<()>>>>,
+    turn_locks: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>,
     task_worktrees: Arc<Mutex<HashMap<String, (String, String, String, PathBuf)>>>,
     ws_outbound: Arc<RwLock<Option<mpsc::UnboundedSender<WorkerToHubFrame>>>>,
     cached_agent_caps: Arc<Mutex<Option<(Instant, Vec<WorkerAgentCapability>)>>>,
@@ -118,6 +119,7 @@ impl WorkerServerState {
             mcp_proxy,
             proxy_port,
             active_tasks: Arc::new(Mutex::new(HashMap::new())),
+            turn_locks: Arc::new(Mutex::new(HashMap::new())),
             task_worktrees: Arc::new(Mutex::new(HashMap::new())),
             ws_outbound: Arc::new(RwLock::new(None)),
             cached_agent_caps: Arc::new(Mutex::new(None)),
@@ -790,6 +792,19 @@ async fn run_remote_turn(
 ) {
     let task_id = dispatch.task_id.clone();
     let run_id = dispatch.run_id.clone();
+    // why: a hub that lost the connection sends the turn again while the old one may still run,
+    // and two agents must never share a worktree.
+    let turn_lock = state
+        .turn_locks
+        .lock()
+        .await
+        .entry(task_id.clone())
+        .or_default()
+        .clone();
+    if let Some(cancel) = state.active_tasks.lock().await.remove(&task_id) {
+        let _ = cancel.send(());
+    }
+    let _one_turn = turn_lock.lock().await;
     let branch = if dispatch.use_worktree {
         dispatch.branch.clone()
     } else {

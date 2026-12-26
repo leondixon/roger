@@ -72,6 +72,8 @@ mod status_refs_tests;
 #[cfg(test)]
 mod subthreads_tests;
 #[cfg(test)]
+mod turbo_tests;
+#[cfg(test)]
 mod wakeups_tests;
 
 #[cfg(test)]

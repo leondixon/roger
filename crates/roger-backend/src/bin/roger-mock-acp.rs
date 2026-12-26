@@ -701,6 +701,14 @@ fn main() {
 
                 let mut extra_notes: Vec<String> = Vec::new();
 
+                // why: tests of branch merging need a turn that leaves a file behind (`writefile: <name>`).
+                for name in prompt_text.lines().filter_map(|l| l.strip_prefix("writefile: ")) {
+                    let path = std::path::Path::new(&current_cwd).join(name.trim());
+                    if let Err(e) = std::fs::write(&path, "written by the mock agent\n") {
+                        extra_notes.push(format!("write error: {e}"));
+                    }
+                }
+
                 // 3. Optional interactive permission handshake
                 let needs_perm = require_perm_env
                     || lower.contains("permission")

@@ -39,6 +39,7 @@ const RECONNECT_MIN_BACKOFF: Duration = Duration::from_secs(2);
 const RECONNECT_MAX_BACKOFF: Duration = Duration::from_secs(30);
 const MAX_TUNNELED_MCP_BODY_BYTES: usize = 16 * 1024 * 1024;
 const WORKER_OFFLINE_ERR_PREFIX: &str = "WORKER_OFFLINE:";
+const EXPORT_UNREACHABLE: &str = "Failed to export remote branch bundle";
 const WORKER_SECRET_PREFIX: &str = "worker/";
 const MCP_SECRET_PREFIX: &str = "mcp/";
 const B64_STANDARD: base64::engine::GeneralPurpose = base64::engine::general_purpose::STANDARD;
@@ -1434,6 +1435,13 @@ impl WorkerNodeManager {
             return Err(format!("Project folder not found: {}", repo_dir.display()));
         }
 
+        // why: the worker sends what comes after a commit this Mac already has.
+        let held = match run_git_capture(repo_dir, &["rev-parse", &format!("refs/heads/{branch}")])
+            .await
+        {
+            Ok(sha) => Some(sha.trim().to_string()),
+            Err(_) => None,
+        };
         let url = format!(
             "{}/worker/tasks/{}/export-bundle",
             node.tailscale_url.trim_end_matches('/'),
@@ -1442,7 +1450,7 @@ impl WorkerNodeManager {
         let payload = serde_json::json!({
             "project_id": project.id,
             "branch": branch,
-            "base_sha": task.remote_branch_sha,
+            "base_sha": held,
         });
         let resp = self
             .http
@@ -1451,7 +1459,7 @@ impl WorkerNodeManager {
             .json(&payload)
             .send()
             .await
-            .map_err(|e| format!("Failed to export remote branch bundle: {e}"))?;
+            .map_err(|e| format!("{EXPORT_UNREACHABLE}: {e}"))?;
         if resp.status() == reqwest::StatusCode::NO_CONTENT {
             return Ok(false);
         }
@@ -1489,12 +1497,7 @@ impl WorkerNodeManager {
         ));
         std::fs::write(&bundle_path, &bytes)
             .map_err(|e| format!("Failed to write temp bundle: {e}"))?;
-        let refspec = format!("refs/heads/{branch}:refs/heads/{branch}");
-        let fetch_res = run_git_capture(
-            repo_dir,
-            &["fetch", "--force", bundle_path.to_str().unwrap_or(""), &refspec],
-        )
-        .await;
+        let fetch_res = fetch_branch(repo_dir, task, branch, &bundle_path).await;
         let _ = std::fs::remove_file(&bundle_path);
         fetch_res?;
 
@@ -1785,6 +1788,7 @@ impl WorkerNodeManager {
         }
 
         let mut outcome_res = Ok(());
+        let mut worker_finished = false;
         loop {
             tokio::select! {
                 _ = &mut cancel_rx => {
@@ -1816,6 +1820,7 @@ impl WorkerNodeManager {
                             dirty,
                             error,
                         }) => {
+                            worker_finished = true;
                             if let Some(sid) = acp_session_id.filter(|s| !s.trim().is_empty()) {
                                 let _ = state.db.upsert_acp_session(&crate::db::PersistedAcpSession {
                                     chat_id: task.id.clone(),
@@ -1868,7 +1873,39 @@ impl WorkerNodeManager {
 
         self.active_runs.lock().await.remove(&task.id);
         state.session_tokens.revoke_for_chat(&task.id);
+        if worker_finished && project.default_use_worktree {
+            if let Err(e) = self.bring_branch_home(&state, &task.id, &project).await {
+                outcome_res = Err(e);
+            }
+        }
         outcome_res
+    }
+
+    /// why: merging, diffs and settling all read this Mac's copy of the branch.
+    async fn bring_branch_home(
+        &self,
+        state: &AppState,
+        task_id: &str,
+        project: &Project,
+    ) -> Result<(), String> {
+        let task = store::get_task(&state.db, task_id)?
+            .ok_or_else(|| format!("Task '{task_id}' not found"))?;
+        match self.export_remote_branch_to_hub(state, &task, project).await {
+            Ok(changed) => {
+                if changed && store::mark_files_changed(&state.db, task_id)? {
+                    if let Some(task) = store::get_task(&state.db, task_id)? {
+                        state
+                            .orchestrator
+                            .publish_event(state, OrchEvent::TaskUpdated { task });
+                    }
+                }
+                Ok(())
+            }
+            Err(e) if e.starts_with(EXPORT_UNREACHABLE) => {
+                Err(format!("{WORKER_OFFLINE_ERR_PREFIX}{e}"))
+            }
+            Err(e) => Err(format!("The worker's branch could not be brought back: {e}")),
+        }
     }
 
     fn load_node_token(&self, state: &AppState, node: &WorkerNodeRecord) -> Result<String, String> {
@@ -2159,6 +2196,31 @@ fn slugify_branch_hint(raw: &str) -> String {
     } else {
         trimmed.to_string()
     }
+}
+
+async fn fetch_branch(
+    repo_dir: &Path,
+    task: &OrchTask,
+    branch: &str,
+    bundle: &Path,
+) -> Result<(), String> {
+    let bundle = bundle.to_str().unwrap_or("");
+    let head = format!("refs/heads/{branch}");
+    let checked_out = match task.worktree_path.as_deref().map(Path::new) {
+        Some(dir) if dir.is_dir() => run_git_capture(dir, &["symbolic-ref", "HEAD"])
+            .await
+            .is_ok_and(|current| current.trim() == head)
+            .then_some(dir),
+        _ => None,
+    };
+    // why: git refuses to fetch into a checked out branch, and only a fast forward is safe there.
+    let Some(worktree) = checked_out else {
+        run_git_capture(repo_dir, &["fetch", "--force", bundle, &format!("{head}:{head}")]).await?;
+        return Ok(());
+    };
+    run_git_capture(worktree, &["fetch", bundle, &head]).await?;
+    run_git_capture(worktree, &["merge", "--ff-only", "FETCH_HEAD"]).await?;
+    Ok(())
 }
 
 async fn run_git_capture(repo_dir: &Path, args: &[&str]) -> Result<String, String> {
