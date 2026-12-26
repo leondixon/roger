@@ -1,7 +1,7 @@
 use crate::features::widgets::{icon_button, small_button};
 use crate::main_view::RenderCtx;
 use roger_core::{
-    Edges, FontWeight, IconKind, InspectorAction, InspectorTab, ResolvedTokens, Role, UiAction,
+    DiffAction, Edges, FontWeight, IconKind, InspectorAction, InspectorTab, ResolvedTokens, Role, UiAction,
     UiCommand,
 };
 use roger_kit::{badge, label, menu, ButtonVariant, MenuItem, Tone};
@@ -325,6 +325,16 @@ fn actions(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
                 IconKind::Refresh,
                 InspectorAction::RefreshActivity(task.id.clone()).into(),
             ));
+    }
+
+    if tab == Some(InspectorTab::Impact) {
+        row = row.child(icon_button(
+            ctx,
+            "inspector-refresh-impact",
+            "Refresh change impact",
+            IconKind::Refresh,
+            DiffAction::Refresh(task.id.clone()).into(),
+        ));
     }
 
     if tab == Some(InspectorTab::Diff) {

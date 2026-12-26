@@ -10,6 +10,7 @@ pub mod diff;
 pub mod dock;
 pub mod documents;
 pub mod files;
+pub mod impact;
 pub mod guide;
 pub mod inspector;
 pub mod linear;
@@ -48,6 +49,7 @@ pub struct FeatureState {
     pub dock: dock::DockState,
     pub scripts: scripts::ScriptsState,
     pub files: files::FilesState,
+    pub impact: impact::ImpactState,
 }
 
 impl FeatureState {
@@ -93,6 +95,7 @@ impl AppState {
             FeatureAction::Terminal(action) => self.apply_terminal(action),
             FeatureAction::Scripts(action) => self.apply_scripts(action),
             FeatureAction::Files(action) => self.apply_files(action),
+            FeatureAction::Impact(action) => self.apply_impact(action),
         }
     }
 }
