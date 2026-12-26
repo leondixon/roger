@@ -2,13 +2,14 @@ use crate::features::composer::{composer, Composer};
 use crate::features::widgets::{banner, empty_state, loading, small_button, text_line};
 use crate::main_view::RenderCtx;
 use roger_core::{
-    ArtifactsAction, Border, DesignViewport, Edges, FontWeight, Role, SandboxStep, SubmitKey, UiAction,
+    ArtifactsAction, Border, DesignViewport, DocumentAction, Edges, FontWeight, Role, SandboxStep, SubmitKey, UiAction,
     WebAuth, WebContent,
 };
 use roger_kit::{label, mono_line, text_field, ButtonVariant, FieldProps, Tone};
 use roger_layout::{Align, Dim, Element, Justify, LayoutStyle};
 use roger_protocol::OrchArtifact;
 use roger_state::features::artifacts::design::{design_surface, pin_draft, pin_field, DesignView};
+use roger_state::features::artifacts::documents::Conflict;
 use roger_state::fields::artifact_field;
 use roger_state::logic::threads::sandbox_session::{SandboxPhase, SandboxState};
 
@@ -25,6 +26,7 @@ pub fn build(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Element {
                 .clip(),
         )
         .child(toolbar(ctx, artifact, view))
+        .children(conflict(ctx, artifact))
         .children(sandbox_strip(ctx, artifact));
     let mut stage = Element::row(Role::Region).with_style(
         LayoutStyle::row()
@@ -162,14 +164,8 @@ fn toolbar(ctx: &RenderCtx<'_>, artifact: &OrchArtifact, view: Option<&DesignVie
         live_edit,
         ArtifactsAction::SetLiveEdit(!live_edit),
     ));
-    let dirty = ctx
-        .state
-        .features
-        .artifacts
-        .drafts
-        .get(&artifact.id)
-        .is_some_and(|draft| ctx.state.artifact_text(&artifact.id) != Some(draft.as_str()));
-    if live_edit && dirty {
+    let saving = ctx.state.features.artifacts.documents.is_saving(&artifact.id);
+    if live_edit && ctx.state.is_artifact_dirty(&artifact.id) {
         bar = bar
             .child(small_button(
                 ctx,
@@ -177,16 +173,19 @@ fn toolbar(ctx: &RenderCtx<'_>, artifact: &OrchArtifact, view: Option<&DesignVie
                 "Discard",
                 ButtonVariant::Ghost,
                 None,
-                ArtifactsAction::DiscardDesign.into(),
+                ArtifactsAction::Discard(artifact.id.clone()).into(),
             ))
-            .child(small_button(
-                ctx,
-                "design-save",
-                "Save",
-                ButtonVariant::Primary,
-                None,
-                ArtifactsAction::SaveDesign.into(),
-            ));
+            .child(
+                small_button(
+                    ctx,
+                    "design-save",
+                    if saving { "Saving…" } else { "Save" },
+                    ButtonVariant::Primary,
+                    None,
+                    ArtifactsAction::Save(artifact.id.clone()).into(),
+                )
+                .with_disabled(saving),
+            );
     }
     bar.child(
         small_button(
@@ -199,6 +198,38 @@ fn toolbar(ctx: &RenderCtx<'_>, artifact: &OrchArtifact, view: Option<&DesignVie
         )
         .with_tooltip("Copy HTML"),
     )
+}
+
+fn conflict(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Option<Element> {
+    let message = match ctx.state.document_conflict(&artifact.id)? {
+        Conflict::NewVersion(version) => {
+            format!("Version {version} was published while you were editing.")
+        }
+        Conflict::FileChanged(_) => "The file on disk changed since this version.".to_string(),
+        Conflict::Unverified(why) => format!("The file on disk could not be checked: {why}"),
+    };
+    let choice = |id: &str, text: &str, action: ArtifactsAction| {
+        small_button(ctx, id, text, ButtonVariant::Secondary, None, action.into())
+    };
+    Some(banner(
+        ctx,
+        "design-conflict",
+        Tone::Warning,
+        "Not saved",
+        &message,
+        vec![
+            choice(
+                "design-overwrite",
+                "Save anyway",
+                ArtifactsAction::Document(DocumentAction::Overwrite(artifact.id.clone())),
+            ),
+            choice(
+                "design-keep-editing",
+                "Keep editing",
+                ArtifactsAction::Document(DocumentAction::KeepEditing(artifact.id.clone())),
+            ),
+        ],
+    ))
 }
 
 fn sandbox<'a>(ctx: &RenderCtx<'a>, artifact: &OrchArtifact) -> Option<&'a SandboxState> {
@@ -320,20 +351,18 @@ fn editor(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Element {
         )
         .with_background(ctx.tokens.bg_surface)
         .with_border(Border::new(1.0, ctx.tokens.border_subtle));
-    let saved = match super::text(ctx, artifact) {
-        Ok(saved) => saved,
-        Err(state) => return pane.child(*state),
-    };
-    let draft = ctx.state.features.artifacts.drafts.get(&artifact.id);
+    if let Err(state) = super::text(ctx, artifact) {
+        return pane.child(*state);
+    }
     let field = text_field(
         ctx.ui,
         &artifact_field(&artifact.id),
         FieldProps {
-            value: Some(draft.map_or(saved, String::as_str)),
+            value: ctx.state.document_text(&artifact.id),
             size: ctx.tokens.size_sm,
             lines: 8..=40,
             submit_key: SubmitKey::CmdEnter,
-            on_submit: Some(ArtifactsAction::SaveDesign.into()),
+            on_submit: Some(ArtifactsAction::Save(artifact.id.clone()).into()),
             ..Default::default()
         },
         ctx.tokens,

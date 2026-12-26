@@ -1,6 +1,6 @@
 //! Puts what the backend answered into the state.
 
-use crate::features::artifacts::{design, sandbox::SandboxAnswer};
+use crate::features::artifacts::sandbox::SandboxAnswer;
 use crate::client::ApiError;
 use crate::events::upsert_by_id;
 use crate::{AppState, BackendEffect};
@@ -247,9 +247,6 @@ impl AppState {
                 contents.insert(artifact_id.clone(), *content);
             }
             (C::Update { artifact_id, body }, ArtifactReply::Update(reply)) => {
-                if body.summary.as_deref() == Some(design::SAVE_SUMMARY) {
-                    self.design_saved(reply.artifact.version, reply.file_synced);
-                }
                 let artifacts = &mut self.features.artifacts;
                 // why: text typed while the save was running is newer than what was saved.
                 if artifacts.drafts.get(artifact_id) == body.content.as_ref() {

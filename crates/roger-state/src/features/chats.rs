@@ -452,7 +452,9 @@ impl AppState {
             let active = &mut chats.active_artifact_side_chat;
             active.retain(|_, active_id| *active_id != chat.id);
         }
+        let artifact_id = chat.artifact_id.clone();
         upsert_by_id(&mut chats.artifact_side_chats, chat, |chat| &chat.id);
+        self.sync_design_content(&artifact_id);
     }
 
     /// A settled plan can no longer change, so replies still being written for it are stopped.

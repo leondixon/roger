@@ -31,7 +31,6 @@ pub fn build(ctx: &RenderCtx<'_>) -> Element {
                 .clip(),
         )
         .with_background(tokens.bg_chat)
-        .with_action(UiAction::NoOp)
         .on_escape(UiAction::CloseInspector)
         .child(header::build(ctx, task))
         .child(roger_kit::divider(tokens));
