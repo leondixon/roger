@@ -1380,3 +1380,22 @@ fn a_recorder_takes_every_key_but_tab() {
     d.key(KeyCode::Tab);
     assert_eq!(d.focused(), Some("next"));
 }
+
+#[test]
+fn shift_click_runs_the_shift_action_and_a_plain_click_the_usual_one() {
+    let view: View = |_, _, _| root().child(btn("row").on_shift_click(custom("attach")));
+    let mut d = Driver::new(App::default(), view);
+    d.click("row");
+    assert_eq!((d.fired("row"), d.fired("attach")), (1, 0));
+    let point = d.bounds("row").center();
+    d.send(InputEvent::PointerDown {
+        point,
+        button: PointerButton::Primary,
+        modifiers: Modifiers {
+            shift: true,
+            ..Default::default()
+        },
+    });
+    d.up(point);
+    assert_eq!((d.fired("row"), d.fired("attach")), (1, 1));
+}

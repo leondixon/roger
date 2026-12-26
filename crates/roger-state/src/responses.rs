@@ -64,6 +64,7 @@ impl AppState {
     }
 
     fn apply_task_reply(&mut self, command: &TaskCommand, reply: TaskReply) {
+        self.dock_task_replied(command, &reply);
         match reply {
             TaskReply::Snapshot(snapshot) => self.apply_snapshot(*snapshot),
             TaskReply::RepoActivity(activity) => {
@@ -373,8 +374,8 @@ impl AppState {
             }
             ChatReply::Approvals(approvals) => self.sync_all_approvals(*approvals),
             ChatReply::RespondApproval(_) => {
-                if let ChatCommand::RespondApproval { id, .. } = command {
-                    self.remove_approval(id);
+                if let ChatCommand::RespondApproval { id, body } = command {
+                    self.approval_answered(id, &body.decision);
                 }
             }
             ChatReply::ListStandalone(reply) => {
@@ -410,7 +411,7 @@ impl AppState {
             }
             (ReviewCommand::Guide { task_id }, ReviewReply::Guide(guide))
             | (ReviewCommand::GenerateGuide { task_id }, ReviewReply::GenerateGuide(guide)) => {
-                self.features.guide.guides.insert(task_id.clone(), *guide);
+                self.guide_loaded(task_id, *guide);
             }
             (command, _) => {
                 debug_assert!(false, "mismatched reply to {}", command.request().key());
@@ -563,9 +564,7 @@ impl AppState {
                 settings.update_outcomes = reply.outcomes;
                 settings.agent_updates = Some(reply.status);
             }
-            SettingsReply::ReportError(report) => {
-                tracing::info!(outcome = %report.outcome, "reported an error to the backend");
-            }
+            SettingsReply::ReportError(report) => self.error_report_answered(&report),
         }
     }
 
@@ -686,6 +685,7 @@ impl AppState {
                 }
             }
             LinearReply::Issue(reply) => {
+                self.resolve_linear_context(&reply.issue);
                 let issues = &mut self.features.linear.issues;
                 issues.insert(reply.issue.id.clone(), reply.issue);
             }
@@ -752,6 +752,10 @@ impl AppState {
             return true;
         }
         match command {
+            ApiCommand::Settings(SettingsCommand::ReportError { .. }) => {
+                self.error_report_failed(error);
+                true
+            }
             ApiCommand::Chat(ChatCommand::RespondPermission { id, .. }) => {
                 let Some(request) = self.features.cards.rule_answers.remove(id) else {
                     return false;

@@ -150,7 +150,7 @@ impl AppState {
         self.features.shell.fields.get(id).map(String::as_str)
     }
 
-    fn typed(&self, id: &str) -> String {
+    fn form_text(&self, id: &str) -> String {
         self.field_text(id).trim().to_string()
     }
 
@@ -177,9 +177,9 @@ impl AppState {
 
     pub(super) fn submit_agent(&mut self) -> Option<BackendEffect> {
         let (id, name, command) = (
-            self.typed(field::AGENT_ID),
-            self.typed(field::AGENT_NAME),
-            self.typed(field::AGENT_COMMAND),
+            self.form_text(field::AGENT_ID),
+            self.form_text(field::AGENT_NAME),
+            self.form_text(field::AGENT_COMMAND),
         );
         if id.is_empty() || name.is_empty() || command.is_empty() {
             self.features.settings.draft.agent_error =
@@ -191,11 +191,11 @@ impl AppState {
             id,
             name,
             command,
-            description: self.typed(field::AGENT_DESCRIPTION),
+            description: self.form_text(field::AGENT_DESCRIPTION),
             transport: "acp".to_string(),
             args: words(self.field_text(field::AGENT_ARGS)),
             env: HashMap::new(),
-            default_model: self.typed(field::AGENT_MODEL),
+            default_model: self.form_text(field::AGENT_MODEL),
             enabled: true,
         };
         self.request(SettingsCommand::CreateAgent { body })
@@ -259,7 +259,7 @@ impl AppState {
     }
 
     fn import_command(&self) -> Result<McpCommand, String> {
-        let raw = self.typed(field::MCP_JSON);
+        let raw = self.form_text(field::MCP_JSON);
         if raw.is_empty() {
             return Err("Paste an mcpServers JSON object first.".to_string());
         }
@@ -273,9 +273,9 @@ impl AppState {
             transport => transport,
         };
         let stdio = transport == "stdio";
-        let id = self.typed(field::MCP_ID);
-        let command = self.typed(field::MCP_COMMAND);
-        let url = self.typed(field::MCP_URL);
+        let id = self.form_text(field::MCP_ID);
+        let command = self.form_text(field::MCP_COMMAND);
+        let url = self.form_text(field::MCP_URL);
         if id.is_empty() {
             return Err("Server ID is required.".to_string());
         }
@@ -289,11 +289,11 @@ impl AppState {
             .editing
             .as_ref()
             .and_then(|editing| self.mcp_servers.iter().find(|s| s.id == *editing));
-        let name = self.typed(field::MCP_NAME);
+        let name = self.form_text(field::MCP_NAME);
         let body = UpsertMcpServerReq {
             name: if name.is_empty() { id.clone() } else { name },
             id,
-            description: self.typed(field::MCP_DESCRIPTION),
+            description: self.form_text(field::MCP_DESCRIPTION),
             transport: transport.to_string(),
             args: if stdio {
                 words(self.field_text(field::MCP_ARGS))
@@ -341,7 +341,7 @@ impl AppState {
     }
 
     pub(super) fn set_up_with_card(&mut self) -> Option<BackendEffect> {
-        let query = self.typed(field::MCP_CARD);
+        let query = self.form_text(field::MCP_CARD);
         let draft = &mut self.features.settings.draft;
         if query.is_empty() {
             draft.card_error = Some("Enter the name of the service first.".to_string());
@@ -361,9 +361,9 @@ impl AppState {
 
     pub(super) fn pair_worker(&mut self) -> Option<BackendEffect> {
         let (name, tailscale_url, pairing_token) = (
-            self.typed(field::WORKER_NAME),
-            self.typed(field::WORKER_URL),
-            self.typed(field::WORKER_TOKEN),
+            self.form_text(field::WORKER_NAME),
+            self.form_text(field::WORKER_URL),
+            self.form_text(field::WORKER_TOKEN),
         );
         if name.is_empty() || tailscale_url.is_empty() || pairing_token.is_empty() {
             self.features.settings.draft.pair_error =
@@ -395,7 +395,7 @@ impl AppState {
             .iter()
             .filter(|(id, _)| self.settings_field_changed(id))
             .map(|(id, key)| {
-                let patch = Map::from_iter([(key.to_string(), Value::from(self.typed(id)))]);
+                let patch = Map::from_iter([(key.to_string(), Value::from(self.form_text(id)))]);
                 SettingsCommand::Patch {
                     patch: Value::Object(patch),
                 }
@@ -442,7 +442,7 @@ impl AppState {
             if !self.features.shell.fields.contains_key(setting.field) {
                 continue;
             }
-            let typed = self.typed(setting.field).parse::<i64>().ok();
+            let typed = self.form_text(setting.field).parse::<i64>().ok();
             let value = typed.map_or(setting.default, |typed| {
                 let clamped = typed.clamp(i64::from(setting.min), i64::from(setting.max));
                 u32::try_from(clamped).unwrap_or(setting.default)
@@ -454,7 +454,7 @@ impl AppState {
     // why: a half-typed number is often out of range, so only a settled one is saved.
     pub(super) fn save_settled_numbers(&mut self) {
         for setting in &NUMBERS {
-            let text = self.typed(setting.field);
+            let text = self.form_text(setting.field);
             let value = text.parse::<u32>().ok();
             let Some(value) = value.filter(|v| (setting.min..=setting.max).contains(v)) else {
                 continue;
@@ -473,7 +473,7 @@ impl AppState {
     pub(super) fn save_cli_paths(&mut self) {
         for (id, key) in CLI_PATHS {
             if self.settings_field_changed(id) {
-                let patch = Map::from_iter([(key.to_string(), Value::from(self.typed(id)))]);
+                let patch = Map::from_iter([(key.to_string(), Value::from(self.form_text(id)))]);
                 let effect = self.patch_settings(Value::Object(patch));
                 self.pending_effects.extend(effect);
             }
@@ -486,7 +486,7 @@ impl AppState {
             if !self.settings_field_changed(id) {
                 continue;
             }
-            let text = self.typed(id);
+            let text = self.form_text(id);
             let settling = &mut self.features.settings.draft.settling_paths;
             if settling.insert(id.to_string(), text.clone()) == Some(text.clone()) {
                 settling.remove(id);

@@ -912,12 +912,17 @@ impl Interaction {
             }
         }
 
+        let shifted = modifiers
+            .shift
+            .then(|| gestures(|g| g.on_shift_click.is_some()))
+            .flatten()
+            .and_then(|g| g.gestures.on_shift_click.clone());
         let drag = gestures(|g| g.drag.is_some())
             .map(|g| (g.id.clone(), g.gestures.drag.clone().unwrap_or_default()));
         let wanted = hit.action.is_some() || hit.focusable || drag.is_some() || double.is_some();
         self.capture = Some(Capture::Press {
             id: hit.test_id.clone(),
-            action: hit.action.clone(),
+            action: shifted.or_else(|| hit.action.clone()),
             origin: p,
             drag,
             double,

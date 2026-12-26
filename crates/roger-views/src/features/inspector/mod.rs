@@ -1,0 +1,86 @@
+mod activity;
+mod followup;
+mod header;
+
+use crate::inspector_view as legacy;
+use crate::main_view::RenderCtx;
+use roger_core::{InspectorTab, Role, UiAction};
+use roger_layout::{AbsoluteInset, Element, Justify, LayoutStyle};
+use roger_protocol::OrchTask;
+
+pub fn build(ctx: &RenderCtx<'_>) -> Element {
+    let tokens = ctx.tokens;
+    let state = ctx.state;
+    let task = state
+        .inspector_task_id
+        .as_deref()
+        .and_then(|id| state.task_by_id(id));
+    let name = task.map_or_else(
+        || "Thread inspector".to_string(),
+        |task| format!("Thread inspector: {}", task.title),
+    );
+
+    let mut root = Element::column(Role::Dialog)
+        .with_test_id("thread-inspector")
+        .with_label(name)
+        .with_style(
+            LayoutStyle::column()
+                .pos_absolute(AbsoluteInset::fill())
+                .clip(),
+        )
+        .with_background(tokens.bg_chat)
+        .with_action(UiAction::NoOp)
+        .on_escape(UiAction::CloseInspector)
+        .child(header::build(ctx, task))
+        .child(roger_kit::divider(tokens));
+
+    let Some(task) = task else {
+        return root.child(crate::features::widgets::empty_state(
+            ctx,
+            "inspector-empty",
+            "Nothing to inspect yet",
+            "Specs, mockups, diagrams, screenshots, diffs, and thread activity appear here.",
+            Vec::new(),
+        ));
+    };
+
+    root = root
+        .children(activity::failure_banner(ctx, task))
+        .child(body(ctx, task))
+        .child(followup::build(ctx, task));
+
+    root = root.children(header::switcher_menu(ctx, task));
+
+    if state.action_in_repo_menu_open && state.can_action_in_repo(task) {
+        root = root.child(crate::overlays::build_action_in_repo_popover(
+            state,
+            &task.id,
+            tokens,
+            ctx.hovered_test_id,
+            AbsoluteInset {
+                left: None,
+                right: Some(14.0),
+                top: Some(50.0),
+                bottom: None,
+            },
+            Justify::End,
+        ));
+    }
+
+    root
+}
+
+fn body(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
+    let state = ctx.state;
+    let tokens = ctx.tokens;
+    let (hovered, focused) = (ctx.hovered_test_id, ctx.focused_test_id);
+    match state.inspector_tab {
+        InspectorTab::Activity => activity::build(ctx, task),
+        InspectorTab::Diff => crate::features::diff::build(ctx, task),
+        InspectorTab::ReviewGuide => crate::features::guide::build(ctx, task),
+        InspectorTab::Artifacts => {
+            legacy::build_artifacts_tab(state, Some(task), tokens, hovered, focused)
+        }
+        _ => legacy::build_center_body(state, Some(task), tokens, hovered, focused),
+    }
+}

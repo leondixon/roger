@@ -2,6 +2,7 @@
 
 use crate::hot_loader::HotViewEngine;
 use roger_core::{CanvasMode, UiAction};
+use roger_kit::Clipboard;
 use roger_state::AppState;
 use roger_test::TestHarness;
 use roger_tokens::TokenStore;
@@ -239,7 +240,11 @@ fn quick_entry_keeps_an_escape_that_belongs_to_the_input_method() {
     assert!(app.send(escape()).unwrap().is_some());
     app.run_script_json(r#"[{ "op": "ime_preedit", "text": "" }]"#)
         .unwrap();
-    assert_eq!(app.send(escape()).unwrap(), None, "this one hides the window");
+    assert_eq!(
+        app.send(escape()).unwrap(),
+        None,
+        "this one hides the window"
+    );
     assert_eq!(app.state().composer_text, "draft");
 }
 
@@ -270,4 +275,18 @@ fn a_screen_at_rest_is_laid_out_once_and_its_state_survives_a_hot_reload() {
     })
     .unwrap();
     assert_eq!(layouts, 1);
+}
+
+#[test]
+fn a_long_paste_is_offered_as_a_file() {
+    let mut input = super::Input::new();
+    input.use_own_clipboard();
+    let long = "one line of a log\n".repeat(200);
+    input.clipboard.write_text(&long);
+    let files = input.clipboard.read_files();
+    let path = std::path::Path::new(&files[0]);
+    assert_eq!(path.file_name().unwrap(), "pasted-text-201-lines.txt");
+    assert_eq!(std::fs::read_to_string(path).unwrap(), long);
+    input.clipboard.write_text("short");
+    assert!(input.clipboard.read_files().is_empty());
 }

@@ -1,5 +1,6 @@
 //! What each `UiAction` does.
 
+use crate::features::shell::LIGHTBOX_IMAGE;
 use crate::logic::plan::plan_card::PlanAction;
 use crate::side_chat::next_standalone_chat_after_discard;
 use crate::{default_impact_zoom_pct, AppState, BackendEffect};
@@ -41,6 +42,9 @@ impl AppState {
                 None
             }
             UiAction::TypeText(text) => {
+                if let Some(effect) = self.review_key(&text) {
+                    return effect;
+                }
                 match self.active_input {
                     TextInputTarget::Launcher => self.composer_text.push_str(&text),
                     TextInputTarget::CardNote => {
@@ -233,6 +237,9 @@ impl AppState {
                 None
             }
             UiAction::SubmitComposer => {
+                if self.holds_back_secret() {
+                    return None;
+                }
                 if self.connection.is_demo() {
                     self.dispatch_demo_thread();
                     return None;
@@ -574,6 +581,7 @@ impl AppState {
                 self.inspector_task_id = Some(task_id.clone());
                 self.inspector_tab = effective_tab;
                 self.inspector_dialogue_expanded = false;
+                self.want_guide();
                 self.reload_task(&task_id);
                 None
             }
@@ -604,6 +612,7 @@ impl AppState {
                 self.action_in_repo_menu_open = false;
                 self.active_input = TextInputTarget::Launcher;
                 if let Some(task_id) = self.inspector_task_id.clone() {
+                    self.want_guide();
                     self.load_inspector_tab(task_id);
                 }
                 None
@@ -977,7 +986,11 @@ impl AppState {
                 self.drop_files(&target, paths);
                 None
             }
-            // why: the toolkit runs these itself, and no part of the app moves things by dragging.
+            UiAction::Drag(event) if event.id == LIGHTBOX_IMAGE => {
+                self.features.shell.lightbox.as_mut()?.drag(&event);
+                None
+            }
+            // why: the toolkit runs these itself, and nothing else here moves things by dragging.
             UiAction::Ui(_) | UiAction::Drag(_) | UiAction::Drop { .. } => None,
             UiAction::Native(action) => Some(BackendEffect::Native(action)),
             UiAction::KeyCaptured { key, modifiers, .. } => {

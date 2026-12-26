@@ -274,15 +274,7 @@ fn an_approval_request_is_answered_and_is_never_listed_as_a_rule() {
     state.apply_action(UiAction::RevokeApproval("appr".into()));
     assert_eq!(state.waiting_approvals().count(), 1);
 
-    let effect = state.apply_action(
-        CardsAction::AnswerApproval {
-            approval_id: "appr".into(),
-            approve: true,
-            edited_payload: None,
-            reason: None,
-        }
-        .into(),
-    );
+    let effect = state.apply_action(CardsAction::ApproveRequest("appr".into()).into());
     assert!(matches!(
         effect,
         Some(BackendEffect::Api(command))

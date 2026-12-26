@@ -189,7 +189,6 @@ mod tests {
                 "plan-artifacts",
                 "decision-next-step",
                 "threads-sidebar",
-                "orbit-mode-toggle",
                 "threads-list",
                 "task-row-otask_fruit_5",
                 "linear-pill",
@@ -354,21 +353,19 @@ mod tests {
             1,
             &engine,
         );
-        for id in [
-            "perm-allow-once",
-            "perm-allow-session",
-            "perm-always",
-            "perm-deny",
-        ] {
+        for id in ["perm-allow-once", "perm-deny"] {
             let node = perm_frame.ui_tree.find_by_test_id(id).unwrap();
             assert_in_viewport(node.bounds, viewport, id);
+        }
+        for id in ["perm-allow-session", "perm-always"] {
+            assert!(perm_frame.ui_tree.find_by_test_id(id).is_none());
         }
         assert_eq!(
             perm_frame.action_for_test_id("perm-allow-once"),
             Some(&UiAction::from(CardsAction::AnswerPermission {
                 permission_id: "perm_pfs_9".to_string(),
                 tier: PermissionTier::Once,
-                option_id: None,
+                option_id: Some("allow_once".to_string()),
             }))
         );
 
@@ -577,7 +574,7 @@ mod tests {
             &engine,
         );
 
-        for id in ["active-deck-card", "status-toast", "launcher-pill"] {
+        for id in ["active-deck-card", "toast-stack", "launcher-pill"] {
             let node = frame
                 .ui_tree
                 .find_by_test_id(id)
@@ -780,8 +777,8 @@ mod tests {
             &engine,
         );
 
-        assert!(frame.ui_tree.find_by_test_id("thread-group-working").is_some());
-        assert!(frame.ui_tree.find_by_test_id("thread-group-plan").is_none());
+        assert!(frame.ui_tree.find_by_test_id("dock-section-working").is_some());
+        assert!(frame.ui_tree.find_by_test_id("dock-section-plan").is_none());
         assert!(state.deck_cards().is_empty());
     }
 
@@ -998,10 +995,14 @@ mod tests {
 
         let toast = err_frame
             .ui_tree
-            .find_by_test_id("status-toast")
-            .expect("missing status-toast");
-        assert_in_viewport(toast.bounds, viewport, "status-toast");
-        assert_eq!(toast.label, build_err);
+            .nodes
+            .iter()
+            .find(|node| {
+                let id = node.test_id.as_deref().unwrap_or_default();
+                id.starts_with("toast-") && id.ends_with("-message") && node.label == build_err
+            })
+            .expect("missing the build error toast");
+        assert_in_viewport(toast.bounds, viewport, "toast");
 
         // Building state disables the pill and removes click action.
         state.dev_backend_status.state = roger_core::DevBackendState::Building;

@@ -146,6 +146,11 @@ impl Element {
         self
     }
 
+    pub fn on_shift_click(mut self, action: UiAction) -> Self {
+        self.gestures_mut().on_shift_click = Some(action);
+        self
+    }
+
     pub fn draggable(mut self, payload: impl Into<String>) -> Self {
         self.gestures_mut().drag = Some(payload.into());
         self
