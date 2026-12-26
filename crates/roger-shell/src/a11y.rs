@@ -43,6 +43,7 @@ pub fn map_role(role: Role) -> AkRole {
         Role::Tooltip => AkRole::Tooltip,
         Role::WebPage => AkRole::WebView,
         Role::Status => AkRole::Status,
+        Role::CheckBox => AkRole::CheckBox,
     }
 }
 
