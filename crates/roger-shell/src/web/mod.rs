@@ -1,4 +1,7 @@
 //! why: a native page sits above the GPU canvas, so anything painted after it is cut out of it.
+//! why: pages are isolated: own in-memory storage, no sight of the token, no leaving the document.
+//! why: a page may post only JSON, up to 4M characters, from its top frame; it is untrusted.
+//! why: leaving an id out of one frame, or changing its content, discards that page's state.
 
 mod diagram;
 mod media;
