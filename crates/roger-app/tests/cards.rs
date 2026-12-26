@@ -564,3 +564,63 @@ fn a_decision_note_is_typed_into_an_editor_and_sent_with_enter() {
     assert_eq!(decision.status, "resolved");
     assert!(decision.answer.as_deref().is_some_and(|answer| answer.contains("Keep pennies")));
 }
+
+#[test]
+fn a_revised_plan_is_compared_with_the_version_last_reviewed() {
+    let mut state = live();
+    three_question_plan(&mut state);
+    let spec = |id: &str, decision: &str, at: &str, content: &str| OrchArtifact {
+        id: id.into(),
+        task_id: "otask_3".into(),
+        decision_id: Some(decision.into()),
+        kind: "spec".into(),
+        content: Some(content.into()),
+        created_at: at.into(),
+        ..Default::default()
+    };
+    state.artifacts = vec![
+        spec(
+            "a2",
+            "odec_3",
+            "2026-02-01T00:00:00Z",
+            "## Totals\n\nRound **once**, at the end of the sale.\n\n## Coins\n\nPennies count.\n\n## Refunds\n\nRefunds round the same way.",
+        ),
+        spec(
+            "a1",
+            "odec_2",
+            "2026-01-01T00:00:00Z",
+            "## Totals\n\nRound each line.\n\n## Coins\n\nPennies count.",
+        ),
+    ];
+    state.apply_action(UiAction::SetCanvasMode(CanvasMode::Cards));
+    let mut app = harness(state);
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "plan-section-0", "label_contains": "Totals" },
+            { "op": "assert_node", "test_id": "plan-section-1", "label_contains": "Refunds" },
+            { "op": "click", "test_id": "plan-show-changes" },
+            { "op": "assert_node", "test_id": "plan-section-1", "label_contains": "Coins" }
+        ]),
+    );
+    shots(&mut app, "plan-sections");
+    run(
+        &mut app,
+        json!([
+            { "op": "set_theme", "theme": "Dark" },
+            { "op": "click", "test_id": "plan-compare" },
+            { "op": "assert_node", "test_id": "plan-compare", "label_contains": "Hide comparison" }
+        ]),
+    );
+    shots(&mut app, "plan-compare");
+    run(
+        &mut app,
+        json!([
+            { "op": "set_theme", "theme": "Dark" },
+            { "op": "click", "test_id": "plan-ai-summary" }
+        ]),
+    );
+    shots(&mut app, "plan-summary");
+    let command = app.state().plan_summary_command().unwrap();
+    assert!(app.state().is_loading(command));
+}

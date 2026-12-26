@@ -17,7 +17,7 @@ use roger_protocol::{
 use crate::features::cards::{
     build_approval_card, build_card_strip, build_permission_card, build_reply_card,
     build_results_card, build_review_card, card_names, has_open_reply, plan_reply_pane,
-    plan_reply_strip, unmerged_bar, CardNames, note_dock,
+    plan_reply_strip, unmerged_bar, CardNames, note_dock, plan_sections,
 };
 use roger_state::logic::threads::assignments::{assigned_issue_key, thread_ticket_id};
 use roger_state::logic::plan::plan_card::{plan_questions, PLAN_OTHER_OPTION_ID};
@@ -2075,6 +2075,8 @@ fn build_plan_step_doc(ctx: &RenderCtx<'_>, card: &DeckCard) -> Element {
             .child(section_content)
             .child(divider(tokens))
             .child(pagination_row);
+    } else if let Some(sections) = plan_sections(ctx, decision_id, &card.task_id) {
+        body = body.child(sections);
     } else if let Some(md) = spec_content {
         body = body.child(
             Element::column(Role::Region)

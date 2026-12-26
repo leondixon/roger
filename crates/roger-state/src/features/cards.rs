@@ -2,6 +2,7 @@ pub mod approval;
 pub mod reply;
 pub mod results;
 mod plan;
+pub mod plan_document;
 mod settle;
 mod side_chats;
 
@@ -79,6 +80,10 @@ pub struct CardsState {
     pub explainers_by_decision: HashMap<String, ExplainerStatus>,
     pub(crate) listed_side_chats: HashSet<String>,
     pub confirm_unmerged: Option<String>,
+    #[serde(skip)]
+    pub plan_view: Option<plan_document::PlanDocumentView>,
+    #[serde(skip)]
+    pub(crate) plan_reading: HashMap<String, plan_document::PlanReading>,
     pub explainers_by_task: HashMap<String, ExplainerStatus>,
     pub reply_cards: Vec<ReplyCard>,
     pub results: ResultsState,
@@ -204,6 +209,16 @@ impl AppState {
                 self.apply_action_inner(UiAction::SelectDeckIndex(index));
                 return self.apply_action_inner(UiAction::SetCanvasMode(CanvasMode::Cards));
             }
+            CardsAction::TogglePlanChanges(decision_id) => self.toggle_plan_changes(&decision_id),
+            CardsAction::TogglePlanCompare(decision_id) => self.toggle_plan_compare(&decision_id),
+            CardsAction::TogglePlanSummary(decision_id) => {
+                return self.toggle_plan_summary(&decision_id)
+            }
+            CardsAction::SelectPlanSection {
+                decision_id,
+                section_id,
+            } => self.select_plan_section(&decision_id, section_id),
+            CardsAction::TogglePlanSections(decision_id) => self.toggle_plan_sections(&decision_id),
             CardsAction::CancelUnmergedApprove => self.features.cards.confirm_unmerged = None,
         }
         None
