@@ -1,5 +1,6 @@
 use roger_core::{
-    CanvasMode, ResolvedTokens, ReviewAction, Size, TextMeasurer, UiAction, ViewMode,
+    CanvasMode, InputEvent, Modifiers, Point, PointerButton, ResolvedTokens, ReviewAction, Size,
+    TextMeasurer, UiAction, ViewMode,
 };
 use roger_kit::Interaction;
 use roger_protocol::*;
@@ -8,7 +9,7 @@ use roger_state::features::cards::reply::reply_field;
 use roger_state::features::review::review_field;
 use roger_state::logic::threads::thread_context::{ReplyCard, ReplyTurnEntry};
 use roger_state::{AppState, BackendEffect, ConnectionStatus, DeckCardKind, DEFAULT_BACKEND_URL};
-use roger_test::{FnViewRenderer, TestHarness, ViewRenderer};
+use roger_test::{point_on, FnViewRenderer, TestHarness, ViewRenderer};
 use roger_tokens::TokenStore;
 use serde_json::{json, Value};
 
@@ -703,4 +704,74 @@ fn a_search_and_a_failed_connection_say_what_happened() {
     });
     let mut app = harness(state);
     shots(&mut app, "mcp-connect-failed");
+}
+
+fn two_to_merge() -> AppState {
+    let mut state = asking();
+    state.decisions.clear();
+    let mut first = state.tasks[0].clone();
+    first.status = OrchTaskStatus::ReadyToShip;
+    first.changed_code = true;
+    first.worktree_path = Some("/repo/.worktrees/till".into());
+    first.branch = Some("roger/till".into());
+    let mut second = first.clone();
+    second.id = "otask_second".into();
+    state.tasks = vec![first, second];
+    state
+}
+
+fn merges(app: &mut TestHarness<impl ViewRenderer>) -> Vec<String> {
+    app.take_effects()
+        .into_iter()
+        .filter_map(|effect| match effect {
+            BackendEffect::Api(command) => match *command {
+                ApiCommand::Task(TaskCommand::Merge { task_id, .. }) => Some(task_id),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_double_click_on_merge_does_not_merge_the_next_thread() {
+    let mut app = harness(two_to_merge());
+    fn next(app: &mut TestHarness<impl ViewRenderer>) {
+        app.state_mut().tasks.retain(|task| task.id == "otask_till");
+    }
+    run(
+        &mut app,
+        json!([{ "op": "click", "test_id": "task-merge-otask_second" }]),
+    );
+    assert_eq!(merges(&mut app), ["otask_second"]);
+    next(&mut app);
+
+    let merge = "task-merge-otask_till";
+    let point = point_on(&app.render_frame().unwrap(), merge).unwrap();
+    press(&mut app, point);
+    run(&mut app, json!([{ "op": "press_key", "key": "cmd+1" }]));
+    assert!(merges(&mut app).is_empty());
+
+    run(
+        &mut app,
+        json!([
+            { "op": "wait", "seconds": 0.6 },
+            { "op": "click", "test_id": merge }
+        ]),
+    );
+    assert_eq!(merges(&mut app), ["otask_till"]);
+}
+
+fn press(app: &mut TestHarness<impl ViewRenderer>, point: Point) {
+    app.send(InputEvent::PointerDown {
+        point,
+        button: PointerButton::Primary,
+        modifiers: Modifiers::default(),
+    })
+    .unwrap();
+    app.send(InputEvent::PointerUp {
+        point,
+        button: PointerButton::Primary,
+    })
+    .unwrap();
 }

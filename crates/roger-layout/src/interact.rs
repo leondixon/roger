@@ -63,6 +63,7 @@ pub struct Interact {
     pub effects: Option<Effects>,
     pub key_capture: bool,
     pub text_region: Option<String>,
+    pub press_guard: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -155,6 +156,13 @@ impl Element {
 
     pub fn selection_region(mut self, id: impl Into<String>) -> Self {
         self.interact_mut().text_region = Some(id.into());
+        self
+    }
+
+    /// why: what is pressed here acts for the user, so it must not inherit a press meant for
+    /// whatever `key` replaced.
+    pub fn guard_presses(mut self, key: impl Into<String>) -> Self {
+        self.interact_mut().press_guard = Some(key.into());
         self
     }
 

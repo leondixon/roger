@@ -543,7 +543,10 @@ impl RogerAppHandler {
         let code = format!("{code:?}");
         let modifiers = self.input.modifiers();
         let focused = self.input.ui.focus.focused_test_id.as_deref();
-        let context = KeyContext::new(&self.last_frame, focused);
+        let context = KeyContext {
+            held: press.repeat || self.input.ui.is_settling(self.input.now()),
+            ..KeyContext::new(&self.last_frame, focused)
+        };
         let press = KeyPress {
             code: &code,
             key: press.logical_key.to_text().unwrap_or_default(),

@@ -1243,6 +1243,7 @@ fn build_deck_card(
     let base = Element::column(Role::Region)
         .selection_region(crate::features::chats::card_passage_region(&card.id))
         .with_test_id("active-deck-card")
+        .guard_presses(card.id.clone())
         .with_label(card.title.clone())
         .with_style(LayoutStyle::column().w_full().shrink(1.0).min_h(0.0).clip())
         .with_background(tokens.bg_surface)

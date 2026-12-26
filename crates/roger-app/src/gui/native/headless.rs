@@ -264,8 +264,9 @@ impl RogerAppHandler {
     fn press_key(&mut self, chord: &str) -> Result<()> {
         let (key, modifiers) = parse_chord(chord)?;
         let focused = self.input.ui.focus.focused_test_id.as_deref();
+        let held = self.input.ui.is_settling(self.input.now());
         if let Some(action) =
-            shortcut_action(&self.state, &self.last_frame, focused, key, modifiers)
+            shortcut_action(&self.state, &self.last_frame, focused, key, modifiers, held)
         {
             self.act(action);
             return Ok(());
