@@ -20,7 +20,7 @@ use anyhow::{bail, Context, Result};
 use headless::PendingStep;
 use menu::{can_edit, context_target, edit_command, recorded_key, ui_actions, APP_COMMANDS};
 use roger_core::{
-    AppUpdateStatus, Color, InputEvent, NativeAction, NativeEvent, Point, Rect, Size,
+    AppUpdateStatus, Color, InputEvent, NativeAction, NativeEvent, Point, Rect, ShellAction, Size,
     TextInputTarget, UiAction, UiCommand, ViewMode, WebEvent, WebEventKind,
 };
 use roger_gpu::{wgpu, OffscreenRenderer};
@@ -45,7 +45,7 @@ use roger_shell::web::{WebBackend, WebHost};
 use roger_shell::window_state::WindowState;
 use roger_shell::{
     focus_macos_application, hide_macos_application, place_quick_entry_window, set_macos_dock_icon,
-    toggle_macos_fullscreen, DockClicks,
+    toggle_macos_fullscreen, DockClicks, Swipes,
 };
 use roger_state::features::shell::QuickMessage;
 use roger_state::{AppState, BackendClient, ChatNotification};
@@ -103,6 +103,7 @@ pub(super) enum NativeAppEvent {
     ContextMenuClosed,
     ToggleQuickEntry,
     DockClicked,
+    Swiped(ShellAction),
     OpenedAgain,
     NotificationClicked(Option<String>),
     AppUpdate(AppUpdateStatus),
@@ -151,6 +152,7 @@ struct NativeApp {
     updater: Updater,
     menu: Option<AppMenu>,
     dock_clicks: Option<DockClicks>,
+    swipes: Option<Swipes>,
     save_window_at: Option<Instant>,
     window_state: Option<WindowState>,
     perf_watcher: Option<(SessionId, Instant)>,
@@ -226,6 +228,7 @@ impl NativeApp {
             updater,
             menu: None,
             dock_clicks: None,
+            swipes: None,
             save_window_at: None,
             window_state: None,
             perf_watcher: None,
@@ -260,6 +263,7 @@ impl NativeApp {
         self.dock_clicks = Some(DockClicks::watch(
             self.signal(|| NativeAppEvent::DockClicked),
         )?);
+        self.swipes = Some(Swipes::watch(self.sender(NativeAppEvent::Swiped))?);
         let proxy = self.proxy.clone();
         match Notifier::new(move |chat| send(&proxy, NativeAppEvent::NotificationClicked(chat))) {
             Ok(notifier) => self.notifier = Some(notifier),
@@ -785,6 +789,13 @@ impl NativeApp {
                 self.focus_main_window(event_loop);
                 self.notification_target =
                     chat.map(|chat| (chat, Instant::now() + NOTIFICATION_TARGET_WAIT));
+            }
+            NativeAppEvent::Swiped(action) => {
+                if let Some(main) = self.main {
+                    let session = self.session(main)?;
+                    session.dispatch_action(action.into());
+                    session.mark_dirty();
+                }
             }
             NativeAppEvent::AppUpdate(status) => self.tell_all(&NativeEvent::AppUpdate(status)),
             NativeAppEvent::UpdateChecked(status) => {

@@ -166,6 +166,11 @@ impl Element {
         self
     }
 
+    pub fn zoom_on_wheel(mut self) -> Self {
+        self.gestures_mut().zooms = true;
+        self
+    }
+
     pub fn accepts_files(mut self) -> Self {
         self.gestures_mut().accepts_files = true;
         self

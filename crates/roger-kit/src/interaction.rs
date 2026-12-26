@@ -20,6 +20,7 @@ use std::ops::Range;
 const DOUBLE_CLICK_SECS: f64 = 0.5;
 const DOUBLE_CLICK_DISTANCE: f32 = 5.0;
 const SETTLE_SECS: f64 = 0.5;
+const WHEEL_ZOOM_RATE: f32 = 0.0025;
 const BLINK_SECS: f64 = 0.53;
 /// why: a pause this long starts a new wheel gesture, which may pick another container.
 const WHEEL_LATCH_SECS: f64 = 0.15;
@@ -675,7 +676,12 @@ impl Interaction {
                 delta_x,
                 delta_y,
                 precise,
-            } => self.scrolled(*delta_x, *delta_y, *precise, host.frame),
+                modifiers,
+            } => {
+                let zooming = modifiers.cmd || modifiers.ctrl;
+                (zooming && self.wheel_zoomed(*delta_y, host.frame))
+                    || self.scrolled(*delta_x, *delta_y, *precise, host.frame)
+            }
             InputEvent::KeyDown { key, modifiers } => self.key_down(*key, *modifiers, host),
             InputEvent::TextInput(text) => self.text_input(text, host.frame),
             InputEvent::Ime(event) => self.ime(event, host.frame),
@@ -1243,6 +1249,30 @@ impl Interaction {
             }
         }
         self.run(action, frame);
+    }
+
+    fn wheel_zoomed(&mut self, dy: f32, frame: &FrameOutput) -> bool {
+        let Some(pointer) = self.pointer else {
+            return false;
+        };
+        let zoomable = frame
+            .hit_test(pointer)
+            .and_then(|hit| frame.interaction.gesture_at(hit, |g| g.zooms))
+            .and_then(|region| {
+                let regions = &frame.hit_regions;
+                regions
+                    .iter()
+                    .find(|r| r.test_id.as_deref() == Some(&region.id))
+            });
+        let Some(zoomable) = zoomable else {
+            return false;
+        };
+        let center = zoomable.bounds.center();
+        self.queued.push(UiAction::WheelZoom {
+            factor: (-dy * WHEEL_ZOOM_RATE).exp(),
+            from_center: Point::new(pointer.x - center.x, pointer.y - center.y),
+        });
+        true
     }
 
     fn scrolled(&mut self, dx: f32, dy: f32, precise: bool, frame: &FrameOutput) -> bool {
