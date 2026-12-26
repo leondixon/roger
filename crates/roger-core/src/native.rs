@@ -45,6 +45,10 @@ pub enum NativeEvent {
     DirectoryPicked(String),
     Info(String),
     Failed(String),
+    /// A file was written where the user asked.
+    Saved {
+        path: String,
+    },
     QuickEntry(QuickEntryStatus),
     AppUpdate(AppUpdateStatus),
     PerfSample(PerfSample),

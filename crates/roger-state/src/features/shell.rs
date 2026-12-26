@@ -2,8 +2,10 @@ use crate::logic::threads::restart_resume::{
     format_restart_resume_toast, latest_restart_resume, RESUME_TOAST_SETTLE_MS,
 };
 use crate::{AppState, BackendEffect};
-use roger_core::{CanvasMode, InspectorTab, ShellAction, ToastVariant, UiAction};
-use roger_protocol::Attachment;
+
+mod lightbox;
+pub use lightbox::{Lightbox, Loaded, LIGHTBOX_IMAGE, LIGHTBOX_ZOOM_STEP};
+use roger_core::{CanvasMode, InspectorTab, NativeAction, ShellAction, ToastVariant, UiAction};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -38,12 +40,6 @@ pub struct Location {
     pub task_id: Option<String>,
     pub inspector: Option<(String, InspectorTab)>,
     pub artifact_id: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Lightbox {
-    pub images: Vec<Attachment>,
-    pub index: usize,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -104,12 +100,19 @@ impl AppState {
             ShellAction::OpenProjectEditor(id) => self.features.shell.project_editor = Some(id),
             ShellAction::CloseProjectEditor => self.features.shell.project_editor = None,
             ShellAction::OpenLightbox { images, index } => {
-                if !images.is_empty() {
-                    let index = index.min(images.len() - 1);
-                    self.features.shell.lightbox = Some(Lightbox { images, index });
+                if let Some(lightbox) = Lightbox::new(images, index) {
+                    self.features.shell.lightbox = Some(lightbox);
                 }
             }
             ShellAction::CloseLightbox => self.features.shell.lightbox = None,
+            action @ (ShellAction::LightboxStep(_)
+            | ShellAction::LightboxZoomBy(_)
+            | ShellAction::LightboxZoomScale(_)
+            | ShellAction::LightboxFit
+            | ShellAction::LightboxActualSize
+            | ShellAction::LightboxMeasured { .. }) => {
+                self.features.shell.lightbox.as_mut()?.apply(action);
+            }
             ShellAction::ClearField(id) => {
                 self.features.shell.fields.remove(&id);
             }
@@ -167,6 +170,19 @@ impl AppState {
         }
         self.show_newest_toast();
         self.bump_rev();
+    }
+
+    pub(crate) fn announce_saved(&mut self, path: String) {
+        let name = std::path::Path::new(&path).file_name();
+        let message = format!(
+            "Saved {}",
+            name.map_or(path.as_str().into(), std::ffi::OsStr::to_string_lossy)
+        );
+        let reveal = ToastAction {
+            label: "Show in Finder".into(),
+            action: Box::new(UiAction::Native(NativeAction::RevealInFinder(path))),
+        };
+        self.push_toast(message, ToastVariant::Success, false, Some(reveal));
     }
 
     fn remove_toast(&mut self, id: u64) {

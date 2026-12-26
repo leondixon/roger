@@ -5,6 +5,7 @@ use roger_core::{
     UiAction, UiCommand, UiTree, ViewMode,
 };
 use roger_gpu::{encode_png, OffscreenRenderer};
+use roger_state::features::shell::Loaded;
 use roger_kit::{Host, Interaction, MemoryClipboard};
 use roger_state::{AppState, BackendEffect};
 use roger_text::FontEngine;
@@ -385,12 +386,32 @@ impl<R: ViewRenderer> TestHarness<R> {
                 fonts,
             )
         })?;
-        let actions = self.ui.take_actions();
+        let mut actions = self.ui.take_actions();
+        if actions.is_empty() {
+            actions.extend(self.measure_lightbox(&frame)?);
+        }
         if actions.is_empty() {
             return Ok(frame);
         }
         self.apply(actions)?;
         self.render_frame()
+    }
+
+    /// What the window would report about the open image once it had loaded.
+    fn measure_lightbox(&mut self, frame: &FrameOutput) -> Result<Option<UiAction>> {
+        if self.state.features.shell.lightbox.is_none() {
+            return Ok(None);
+        }
+        self.gpu
+            .load_images(&frame.paint_list, &self.fonts, self.viewport)?;
+        let images = self.gpu.images_mut();
+        let sizes = images.sizes();
+        Ok(self
+            .state
+            .lightbox_measurement(self.viewport, |source| Loaded {
+                natural: sizes.get(source),
+                failed: images.has_failed(source),
+            }))
     }
 
     fn apply(&mut self, actions: Vec<UiAction>) -> Result<()> {
@@ -436,6 +457,8 @@ impl<R: ViewRenderer> TestHarness<R> {
         let tokens = self.resolve_tokens();
         let clear_color = self.clear_color_for(&tokens);
         let frame = self.render_frame()?;
+        self.gpu
+            .load_images(&frame.paint_list, &self.fonts, self.viewport)?;
         self.gpu.render_png_bytes(
             &frame.paint_list,
             &self.fonts,
@@ -449,6 +472,8 @@ impl<R: ViewRenderer> TestHarness<R> {
         let tokens = self.resolve_tokens();
         let clear_color = self.clear_color_for(&tokens);
         let frame = self.render_frame()?;
+        self.gpu
+            .load_images(&frame.paint_list, &self.fonts, self.viewport)?;
         let (width, height, rgba) = self.gpu.render_rgba(
             &frame.paint_list,
             &self.fonts,
