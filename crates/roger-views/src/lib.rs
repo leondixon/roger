@@ -631,4 +631,103 @@ mod tests {
         state.apply_action(UiAction::CloseOverlay);
         assert!(state.inspector_task_id.is_none());
     }
+
+    #[test]
+    fn renders_side_chat_model_picker_archived_popover_and_jump_pill() {
+        let mut state = AppState::demo();
+        state.apply_action(UiAction::SetCanvasMode(CanvasMode::Cards));
+        state.apply_action(UiAction::SelectDeckIndex(0));
+        state.decision_discuss_open = true;
+        state.standalone_chats = vec![
+            roger_protocol::OrchStandaloneChat {
+                id: "sc_open".to_string(),
+                title: "Open chat".to_string(),
+                status: roger_protocol::OrchStandaloneChatStatus::Open,
+                position: 0,
+                ..roger_protocol::OrchStandaloneChat::default()
+            },
+            roger_protocol::OrchStandaloneChat {
+                id: "sc_arch".to_string(),
+                title: "Old chat".to_string(),
+                status: roger_protocol::OrchStandaloneChatStatus::Archived,
+                position: 1,
+                ..roger_protocol::OrchStandaloneChat::default()
+            },
+        ];
+        state.active_standalone_chat_id = Some("sc_open".to_string());
+        state.archived_chats_popover_open = true;
+        state.side_chat_model_picker_open = true;
+        state.chat_scroll.show_jump_pill = true;
+
+        let tokens = resolve_embedded_tokens(ThemeMode::Dark, AccentName::Indigo);
+        let engine = FontEngine::new();
+        let viewport = Size::new(1280.0, 820.0);
+        let frame = render_view(
+            &state,
+            &tokens,
+            viewport,
+            ViewMode::Main,
+            0.0,
+            None,
+            None,
+            1,
+            &engine,
+        );
+
+        assert!(frame.ui_tree.find_by_test_id("side-chat-composer-meta").is_some());
+        assert!(frame.ui_tree.find_by_test_id("side-chat-model-trigger").is_some());
+        assert!(frame.ui_tree.find_by_test_id("side-chat-model-popover").is_some());
+        assert!(frame.ui_tree.find_by_test_id("side-chat-archived-btn").is_some());
+        assert!(frame.ui_tree.find_by_test_id("side-chat-archive-btn").is_some());
+        assert!(frame.ui_tree.find_by_test_id("archived-chats-popover").is_some());
+        assert!(frame.ui_tree.find_by_test_id("chat-jump-to-bottom").is_some());
+
+        let trigger = frame
+            .ui_tree
+            .find_by_test_id("side-chat-model-trigger")
+            .unwrap();
+        let composer = frame.ui_tree.find_by_test_id("discuss-composer").unwrap();
+        assert!(
+            trigger.bounds.y >= composer.bounds.bottom() - 1.0,
+            "model picker trigger should sit below composer"
+        );
+    }
+
+    #[test]
+    fn split_brain_running_task_renders_under_working_group() {
+        let mut state = AppState::empty_live("http://127.0.0.1:47821", false);
+        state.tasks = vec![roger_protocol::OrchTask {
+            id: "otask_split".to_string(),
+            ticket_number: 21,
+            title: "Split-brain plan".to_string(),
+            status: roger_protocol::OrchTaskStatus::Running,
+            work_stage: "plan".to_string(),
+            ..roger_protocol::OrchTask::default()
+        }];
+        state.decisions = vec![roger_protocol::OrchDecision {
+            id: "d_stale".to_string(),
+            task_id: "otask_split".to_string(),
+            kind: "plan".to_string(),
+            status: "pending".to_string(),
+            ..roger_protocol::OrchDecision::default()
+        }];
+
+        let tokens = resolve_embedded_tokens(ThemeMode::Dark, AccentName::Indigo);
+        let engine = FontEngine::new();
+        let frame = render_view(
+            &state,
+            &tokens,
+            Size::new(1280.0, 820.0),
+            ViewMode::Main,
+            0.0,
+            None,
+            None,
+            1,
+            &engine,
+        );
+
+        assert!(frame.ui_tree.find_by_test_id("thread-group-working").is_some());
+        assert!(frame.ui_tree.find_by_test_id("thread-group-plan").is_none());
+        assert!(state.deck_cards().is_empty());
+    }
 }

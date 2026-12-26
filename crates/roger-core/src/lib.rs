@@ -1032,6 +1032,20 @@ pub enum UiAction {
     CloseOverlay,
     MergeTask(String),
     AcceptTask(String),
+    ArchiveStandaloneChat(String),
+    RestoreStandaloneChat(String),
+    DiscardStandaloneChat(String),
+    SelectStandaloneChat(String),
+    ToggleArchivedChatsPopover,
+    ToggleSideChatModelPicker,
+    SetStandaloneChatModel {
+        chat_id: String,
+        model_override: Option<String>,
+    },
+    ScrollChat {
+        delta_y: i32,
+    },
+    JumpChatToBottom,
     Custom(String),
 }
 

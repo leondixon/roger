@@ -7,7 +7,8 @@ use roger_core::{
 use roger_gpu::{wgpu, GpuDevice, UiRenderer};
 use roger_protocol::{
     AppSettings, GitDiffResponse, LinearAssignedIssue, OrchDecision, OrchDecisionChatMessage,
-    OrchEvent, OrchTask, ServerEvent, SlackThread, StateSnapshotBundle, TaskDetailResponse,
+    OrchEvent, OrchStandaloneChat, OrchTask, OrchTaskStatus, ServerEvent, SlackThread,
+    StateSnapshotBundle, TaskDetailResponse,
 };
 use roger_shell::{
     configure_macos_window, hide_macos_application, layout_macos_traffic_lights,
@@ -22,7 +23,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 use winit::application::ApplicationHandler;
-use winit::event::{ElementState, MouseButton, WindowEvent};
+use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::ModifiersState;
 use winit::window::{Window, WindowId};
@@ -45,6 +46,13 @@ enum BackendAsyncResult {
     LinearIssues(Vec<LinearAssignedIssue>),
     SlackThreads(Vec<SlackThread>),
     TaskUpdated(OrchTask),
+    TaskMessageSent {
+        task_id: String,
+        task: OrchTask,
+        content: String,
+        was_waiting: bool,
+    },
+    StandaloneChatUpdated(OrchStandaloneChat),
     DecisionResolved(OrchDecision),
     SettingsUpdated(AppSettings),
     Toast(String),
@@ -303,6 +311,24 @@ impl RogerAppHandler {
                     self.state
                         .apply_orch_event(OrchEvent::TaskUpdated { task });
                 }
+                BackendAsyncResult::TaskMessageSent {
+                    task_id,
+                    task,
+                    content,
+                    was_waiting,
+                } => {
+                    let is_running = task.status == OrchTaskStatus::Running;
+                    self.state
+                        .apply_orch_event(OrchEvent::TaskUpdated { task });
+                    if was_waiting && is_running {
+                        self.state
+                            .resolve_pending_decisions_for_new_turn(&task_id, Some(&content));
+                    }
+                }
+                BackendAsyncResult::StandaloneChatUpdated(chat) => {
+                    self.state
+                        .apply_orch_event(OrchEvent::StandaloneChatUpdated { chat });
+                }
                 BackendAsyncResult::DecisionResolved(decision) => {
                     self.state.apply_orch_event(OrchEvent::DecisionResolved {
                         decision,
@@ -513,13 +539,24 @@ impl RogerAppHandler {
                 }
                 BackendEffect::SendTaskMessage { task_id, content } => {
                     if let (Some(rt), Some(client)) = (&self.runtime, &self.live_client) {
+                        let was_waiting = self.state.task_by_id(&task_id).is_some_and(|t| {
+                            matches!(
+                                t.status,
+                                OrchTaskStatus::NeedsDecision | OrchTaskStatus::NeedsApproval
+                            )
+                        });
                         let c = client.clone();
                         let tx = self.backend_result_tx.clone();
                         let wake = Arc::clone(&self.wake);
                         rt.spawn(async move {
                             match c.send_task_message(&task_id, &content).await {
                                 Ok(task) => {
-                                    let _ = tx.send(BackendAsyncResult::TaskUpdated(task));
+                                    let _ = tx.send(BackendAsyncResult::TaskMessageSent {
+                                        task_id,
+                                        task,
+                                        content,
+                                        was_waiting,
+                                    });
                                 }
                                 Err(e) => {
                                     let _ = tx.send(BackendAsyncResult::Toast(format!(
@@ -621,6 +658,48 @@ impl RogerAppHandler {
                             match c.patch_settings(&patch).await {
                                 Ok(settings) => {
                                     let _ = tx.send(BackendAsyncResult::SettingsUpdated(settings));
+                                }
+                                Err(e) => {
+                                    let _ = tx.send(BackendAsyncResult::Toast(format!(
+                                        "Backend error: {e}"
+                                    )));
+                                }
+                            }
+                            wake();
+                        });
+                    }
+                }
+                BackendEffect::PatchStandaloneChat { chat_id, body } => {
+                    if let (Some(rt), Some(client)) = (&self.runtime, &self.live_client) {
+                        let c = client.clone();
+                        let tx = self.backend_result_tx.clone();
+                        let wake = Arc::clone(&self.wake);
+                        rt.spawn(async move {
+                            match c.patch_standalone_chat(&chat_id, &body).await {
+                                Ok(chat) => {
+                                    let _ =
+                                        tx.send(BackendAsyncResult::StandaloneChatUpdated(chat));
+                                }
+                                Err(e) => {
+                                    let _ = tx.send(BackendAsyncResult::Toast(format!(
+                                        "Backend error: {e}"
+                                    )));
+                                }
+                            }
+                            wake();
+                        });
+                    }
+                }
+                BackendEffect::DiscardStandaloneChat { chat_id } => {
+                    if let (Some(rt), Some(client)) = (&self.runtime, &self.live_client) {
+                        let c = client.clone();
+                        let tx = self.backend_result_tx.clone();
+                        let wake = Arc::clone(&self.wake);
+                        rt.spawn(async move {
+                            match c.discard_standalone_chat(&chat_id).await {
+                                Ok(chat) => {
+                                    let _ =
+                                        tx.send(BackendAsyncResult::StandaloneChatUpdated(chat));
                                 }
                                 Err(e) => {
                                     let _ = tx.send(BackendAsyncResult::Toast(format!(
@@ -774,6 +853,8 @@ impl RogerAppHandler {
             || self.state.perf_popover_open
             || self.state.slack_panel_open
             || self.state.repo_popover_open
+            || self.state.archived_chats_popover_open
+            || self.state.side_chat_model_picker_open
     }
 
     fn advance_orbit_in_place(&mut self, time_sec: f32) -> bool {
@@ -1160,6 +1241,18 @@ impl ApplicationHandler<AppUserEvent> for RogerAppHandler {
                     );
                     self.focus.hovered_test_id = next_hover;
                     if !(prev_non_visual && next_non_visual) {
+                        self.mark_dirty();
+                    }
+                }
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                if self.state.decision_discuss_open {
+                    let dy = match delta {
+                        MouseScrollDelta::LineDelta(_, y) => (-y * 28.0).round() as i32,
+                        MouseScrollDelta::PixelDelta(pos) => (-pos.y).round() as i32,
+                    };
+                    if dy != 0 {
+                        self.dispatch_action(UiAction::ScrollChat { delta_y: dy });
                         self.mark_dirty();
                     }
                 }
