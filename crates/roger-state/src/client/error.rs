@@ -1,7 +1,7 @@
 use roger_protocol::MergeBlockerInfo;
 use serde_json::Value;
 
-/// Why a backend request failed. Displays as the backend's own explanation when it gave one.
+/// why: shown to the user, so it is the backend's own explanation when it gave one.
 #[derive(Debug, Clone, thiserror::Error)]
 #[error("{message}")]
 pub struct ApiError {
@@ -51,7 +51,6 @@ impl ApiError {
         serde_json::from_value(self.data.get("blocker")?.clone()).ok()
     }
 
-    /// Linear failures carry a machine-readable reason, such as `rate_limited`.
     pub fn code(&self) -> Option<&str> {
         self.data["code"].as_str()
     }

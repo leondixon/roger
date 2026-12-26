@@ -1,4 +1,4 @@
-//! The toolkit on the real screens, through the same event path as the window.
+//! why: drives the real screens through the same event path as the window.
 
 use crate::hot_loader::HotViewEngine;
 use roger_core::{CanvasMode, UiAction};

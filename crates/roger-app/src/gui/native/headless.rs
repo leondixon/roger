@@ -1,4 +1,4 @@
-//! Runs the app without showing anything: no window, no Dock icon, no focus, no dialogs.
+//! why: a headless run must show no window, Dock icon or dialog, and must not take focus.
 
 use super::*;
 use crate::gui::Offscreen;
@@ -15,11 +15,10 @@ const STEP_TIMEOUT: Duration = Duration::from_secs(60);
 pub struct HeadlessOptions {
     pub viewport: Size,
     pub scale: f32,
-    /// Reads test steps from stdin, one JSON object a line, and quits when it ends.
     pub reads_steps: bool,
 }
 
-/// Steps wait for the node they name, because a live app changes on its own.
+/// why: steps wait for the node they name, because a live app changes on its own.
 pub(super) struct PendingStep {
     step: TestStep,
     since: Instant,
@@ -37,7 +36,7 @@ pub(super) fn is_allowed(request: &NativeRequest) -> bool {
     )
 }
 
-/// Reads bytes singly so that nothing is lost in a buffer when dev mode restarts the app.
+/// why: reads single bytes so nothing is lost in a buffer when dev mode restarts the app.
 fn read_line(mut from: impl Read) -> std::io::Result<Option<String>> {
     let mut line = Vec::new();
     let mut byte = [0];

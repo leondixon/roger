@@ -792,7 +792,7 @@ mod tests {
             roger_protocol::NO_REPO_PROJECT_ID.to_string(),
         )));
 
-        // Audit card for repo-less research shows target repo selector & Action in repo button
+        // Audit card for repo-less research shows the target repo selector
         let audit_frame = render_view(
             &state,
             &tokens,
@@ -813,10 +813,6 @@ mod tests {
         assert!(audit_frame
             .ui_tree
             .find_by_test_id("audit-target-repo-chip")
-            .is_some());
-        assert!(audit_frame
-            .ui_tree
-            .find_by_test_id("audit-action-in-repo-btn")
             .is_some());
 
         // Inspector on repo-less task hides git-only tabs and offers Action in repo

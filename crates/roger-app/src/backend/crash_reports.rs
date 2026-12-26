@@ -1,4 +1,4 @@
-//! Dev-mode crash reports for the backend's auto-fix endpoint.
+//! why: dev-mode reports feed the backend's auto-fix endpoint.
 
 use regex::Regex;
 use serde_json::{json, Value};
@@ -114,7 +114,7 @@ impl LineSplitter {
     }
 }
 
-/// The last output of every backend this app ran, so a report also shows what led up to a crash.
+/// why: shared by every backend this app ran, so a report also shows what led up to a crash.
 #[derive(Clone)]
 pub struct BackendLog {
     ring: LineRing,
@@ -131,7 +131,7 @@ impl BackendLog {
         self.ring.lines()
     }
 
-    /// Still shows the output in this app's own terminal.
+    /// why: the output still has to show in this app's own terminal.
     pub fn capture(&self, stdout: ChildStdout, stderr: ChildStderr) -> ProcessOutput {
         let own = LineRing::new(&self.ring.secret, PANIC_SEARCH_LINES);
         let mut readers = JoinSet::new();
@@ -204,7 +204,7 @@ pub struct ProcessOutput {
 }
 
 impl ProcessOutput {
-    /// Taken before a restart, so the next backend can neither shift nor add to what is reported.
+    /// why: taken before a restart, so the next backend cannot shift or add to what is reported.
     pub async fn crash_report(
         mut self,
         log: &BackendLog,
@@ -290,7 +290,7 @@ impl AppPanic {
     }
 }
 
-/// Drops the frames of dependencies and of the panic machinery, which would fill the report.
+/// why: dependency and panic-machinery frames would fill the report.
 fn app_frames(backtrace: &str) -> String {
     let lines: Vec<&str> = backtrace.lines().collect();
     lines

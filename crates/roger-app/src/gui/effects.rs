@@ -1,5 +1,3 @@
-//! Carries out what the state asks of the backend, and brings the answers back to it.
-
 use roger_protocol::{
     ApiCommand, ApiResponse, Attachment, ClientWsMessage, StateSnapshotBundle, StreamCommand,
     StreamEvent, StreamTarget,
@@ -32,7 +30,6 @@ pub(super) enum Arrival {
     Answer(Answer),
 }
 
-/// One window's connection to the backend.
 pub(super) struct BackendLink {
     runtime: Runtime,
     client: BackendClient,
@@ -42,8 +39,7 @@ pub(super) struct BackendLink {
     socket: AbortHandle,
     answers_tx: UnboundedSender<Answer>,
     answers: UnboundedReceiver<Answer>,
-    /// The reply being read for each conversation. The number tells it from an earlier one that
-    /// was stopped, whose last parts may still arrive.
+    /// why: the number tells a reply from a stopped earlier one whose last parts may still arrive.
     streams: HashMap<StreamTarget, (u64, AbortHandle)>,
     last_stream: u64,
 }
@@ -69,7 +65,6 @@ impl BackendLink {
         Ok(opened)
     }
 
-    /// Skips the wait before the next attempt to reach the backend.
     fn reconnect(&mut self) {
         self.socket.abort();
         (self.link, self.outbound, self.socket) =

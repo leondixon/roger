@@ -7,7 +7,7 @@ use crate::AppState;
 use roger_core::{InspectorTab, ToastVariant, UiAction};
 use roger_protocol::*;
 
-/// A ready-to-ship thread's activity is a message for the user, so a finished turn keeps it.
+/// why: a ready-to-ship thread's activity is a message for the user, so a finished turn keeps it.
 fn finish_turn(task: &mut OrchTask) {
     if task.status != OrchTaskStatus::ReadyToShip {
         task.current_activity = None;
@@ -449,9 +449,6 @@ impl AppState {
         self.bump_rev();
     }
 
-    // --- Records ---
-
-    /// Files a thread under active, finished or ended, wherever it was before.
     pub(crate) fn receive_task(&mut self, task: OrchTask) {
         if self.connection.is_demo() {
             upsert_by_id(&mut self.tasks, task, |task| &task.id);
@@ -546,7 +543,6 @@ impl AppState {
         upsert_by_id(&mut self.repo_indexes, index, |index| &index.project_id);
     }
 
-    /// A merge stopped. The thread goes back to waiting for the user.
     pub(crate) fn block_merge(&mut self, task_id: &str, blocker: Option<MergeBlockerInfo>) {
         self.edit_task(task_id, |task| {
             if task.status == OrchTaskStatus::Shipping {
@@ -637,7 +633,6 @@ fn upsert_first(tasks: &mut Vec<OrchTask>, task: OrchTask) {
     }
 }
 
-/// Replaces the item with the same id, or adds it at the end.
 pub(crate) fn upsert_by_id<T>(list: &mut Vec<T>, item: T, id: impl Fn(&T) -> &String) {
     match list.iter().position(|known| id(known) == id(&item)) {
         Some(index) => list[index] = item,

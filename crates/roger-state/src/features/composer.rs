@@ -63,7 +63,6 @@ pub struct PendingAttachment {
     pub state: UploadState,
 }
 
-/// Files and references attached to a message being written.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DraftExtras {
@@ -83,12 +82,11 @@ impl DraftExtras {
     }
 }
 
-/// A launcher message on its way to Roger.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Outgoing {
     pub id: String,
     pub content: String,
-    /// What the user typed, given back when the message cannot be sent.
+    /// why: given back to the user when the message cannot be sent.
     pub draft: String,
     pub extras: DraftExtras,
     pub node_id: Option<String>,
@@ -98,7 +96,7 @@ pub struct Outgoing {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ComposerState {
-    /// By draft key: `launcher`, `decision:<id>`, a thread id or a chat's stream key.
+    /// why: draft keys are `launcher`, `decision:<id>`, a thread id or a chat's stream key.
     pub extras: HashMap<String, DraftExtras>,
     pub loop_config: Option<OrchLoopConfig>,
     pub node_id: Option<String>,
@@ -107,7 +105,6 @@ pub struct ComposerState {
     pub(crate) sending: Option<Outgoing>,
     pub failed: Option<Outgoing>,
     pub(crate) turns: Vec<PendingReplyTurn>,
-    /// One line on what Roger last did, shown by the launcher.
     pub echo: Option<String>,
     pub loop_draft: LoopDraft,
     pub secret_blocked: bool,
@@ -301,7 +298,6 @@ impl AppState {
         extras.map(DraftExtras::ready_files).unwrap_or_default()
     }
 
-    /// Why a draft's files keep it from being sent.
     pub(crate) fn attachments_blocker(&self, draft: &str) -> Option<&'static str> {
         let attachments = &self.features.composer.extras.get(draft)?.attachments;
         attachments.iter().find_map(|a| match a.state {
@@ -310,8 +306,6 @@ impl AppState {
             UploadState::Ready(_) => None,
         })
     }
-
-    // --- Launcher ---
 
     pub fn is_roger_replying(&self) -> bool {
         self.chat.as_ref().is_some_and(|chat| {
@@ -448,7 +442,7 @@ impl AppState {
         self.pending_effects.extend(effect);
     }
 
-    /// A launcher message's stream ended. Without `accepted` the backend never saved the message.
+    /// why: without `accepted` the backend never saved the message.
     pub(crate) fn finish_outgoing(&mut self, error: Option<String>, lost_connection: bool) {
         let Some(message) = self.features.composer.sending.take() else {
             return;
