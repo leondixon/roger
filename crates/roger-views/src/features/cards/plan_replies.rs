@@ -300,8 +300,24 @@ fn conversation(ctx: &RenderCtx<'_>, reply: &OrchPlanReply) -> Element {
             tokens.text_strong,
             1.35,
         ));
-    for quote in &reply.quotes {
+    for (index, quote) in reply.quotes.iter().enumerate() {
         let heading = quote.section_heading.as_deref().unwrap_or("Plan");
+        let view_id = format!("plan-reply-view-{index}");
+        let view = button(
+            &view_id,
+            "View in plan",
+            ButtonVariant::Ghost,
+            Some(IconKind::ArrowUpRight),
+            CardsAction::ViewInPlan {
+                decision_id: reply.decision_id.clone(),
+                heading: quote.section_heading.clone(),
+            }
+            .into(),
+            ctx.is_hovered(&view_id),
+            ctx.is_focused(&view_id),
+            tokens,
+        )
+        .with_label(format!("View {heading} in plan"));
         body = body.child(
             Element::column(Role::Region)
                 .with_style(LayoutStyle::column().w_full().px(10.0).gap(2.0).shrink(0.0))
@@ -311,7 +327,8 @@ fn conversation(ctx: &RenderCtx<'_>, reply: &OrchPlanReply) -> Element {
                     12.5,
                     tokens.text_secondary,
                     1.45,
-                )),
+                ))
+                .child(Element::row(Role::Region).child(view)),
         );
     }
     for message in &reply.messages {

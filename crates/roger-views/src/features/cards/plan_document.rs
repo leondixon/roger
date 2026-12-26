@@ -1,6 +1,6 @@
 use super::plan_replies::markdown;
 use crate::main_view::RenderCtx;
-use roger_core::{Border, CardsAction, FontWeight, Role, UiAction};
+use roger_core::{Border, CardsAction, FontWeight, IconKind, Role, UiAction};
 use roger_kit::{button, chip_toggle, label, paragraph, spacer, ButtonVariant};
 use roger_layout::{Align, Element, LayoutStyle};
 use roger_protocol::{OrchPlanChangeSummary, PlanChangeKind};
@@ -15,12 +15,23 @@ fn chip(
     active: bool,
     action: CardsAction,
 ) -> Element {
+    iconed_chip(ctx, test_id, text, active, None, action.into())
+}
+
+fn iconed_chip(
+    ctx: &RenderCtx<'_>,
+    test_id: &str,
+    text: &str,
+    active: bool,
+    icon: Option<IconKind>,
+    action: UiAction,
+) -> Element {
     chip_toggle(
         test_id,
         text,
         active,
-        None,
-        action.into(),
+        icon,
+        action,
         ctx.is_hovered(test_id),
         ctx.tokens,
     )
@@ -112,21 +123,40 @@ fn section_tabs(
     for (index, section) in sections.iter().enumerate() {
         let changed = revised && section.status != PlanSectionStatus::Unchanged;
         let name = section_name(section);
-        let text = if changed {
+        let mut text = if changed {
             format!("• {name}")
         } else {
             name.to_string()
         };
-        tabs = tabs.child(chip(
+        let asked = view.decisions_in(&section.id);
+        match asked {
+            [] => {}
+            [(at, _)] => text.push_str(&format!(" · D{}", at + 1)),
+            several => text.push_str(&format!(" · {}D", several.len())),
+        }
+        let replying = view.has_open_reply(&section.id);
+        let mut tab = iconed_chip(
             ctx,
             &format!("plan-section-{index}"),
             &text,
             !all && open == Some(section.id.as_str()),
-            CardsAction::SelectPlanSection {
-                decision_id: decision_id.to_string(),
-                section_id: section.id.clone(),
-            },
-        ));
+            replying.then_some(IconKind::MessageSquare),
+            select(decision_id, section),
+        );
+        let mut notes: Vec<String> = asked
+            .iter()
+            .map(|(at, prompt)| format!("Decision {}: {prompt}", at + 1))
+            .collect();
+        if replying {
+            notes.push("Has open reply".to_string());
+        }
+        if !notes.is_empty() {
+            let notes = notes.join(" · ");
+            tab = tab
+                .with_label(format!("{text}, {notes}"))
+                .with_tooltip(notes);
+        }
+        tabs = tabs.child(tab);
     }
     tabs.child(spacer()).child(chip(
         ctx,
@@ -135,6 +165,79 @@ fn section_tabs(
         all,
         CardsAction::TogglePlanSections(decision_id.to_string()),
     ))
+}
+
+fn select(decision_id: &str, section: &PlanDisplaySection) -> UiAction {
+    CardsAction::SelectPlanSection {
+        decision_id: decision_id.to_string(),
+        section_id: section.id.clone(),
+    }
+    .into()
+}
+
+fn decisions(ctx: &RenderCtx<'_>, view: &PlanDocumentView, section_id: &str) -> Vec<Element> {
+    view.decisions_in(section_id)
+        .iter()
+        .map(|(at, prompt)| {
+            let text = format!("Decision {}: {prompt}", at + 1);
+            row().child(iconed_chip(
+                ctx,
+                &format!("plan-decision-{at}"),
+                &text,
+                false,
+                Some(IconKind::ArrowUpRight),
+                UiAction::SetPlanStep(at + 1),
+            ))
+        })
+        .collect()
+}
+
+fn pager(
+    ctx: &RenderCtx<'_>,
+    decision_id: &str,
+    sections: &[&PlanDisplaySection],
+    at: usize,
+) -> Element {
+    let step = |test_id: &str, fallback: &str, lead: &str, to: Option<&&PlanDisplaySection>| {
+        let text = to.map_or_else(
+            || fallback.to_string(),
+            |section| format!("{lead}{}", section_name(section)),
+        );
+        let action = select(decision_id, to.copied().unwrap_or(sections[at]));
+        let button = button(
+            test_id,
+            &text,
+            ButtonVariant::Ghost,
+            None,
+            action,
+            ctx.is_hovered(test_id),
+            ctx.is_focused(test_id),
+            ctx.tokens,
+        );
+        if to.is_some() {
+            button
+        } else {
+            button.with_disabled(true).with_effects(0.5, 0.0, 0.0)
+        }
+    };
+    let before = at.checked_sub(1).and_then(|at| sections.get(at));
+    row()
+        .with_label("Plan section navigation")
+        .child(step("plan-section-previous", "Previous", "← ", before))
+        .child(spacer())
+        .child(label(
+            format!("{} / {}", at + 1, sections.len()),
+            11.5,
+            FontWeight::Medium,
+            ctx.tokens.text_muted,
+        ))
+        .child(spacer())
+        .child(step(
+            "plan-section-next",
+            "Next",
+            "Next: ",
+            sections.get(at + 1),
+        ))
 }
 
 fn section_name(section: &PlanDisplaySection) -> &str {
@@ -383,6 +486,10 @@ pub(crate) fn plan_sections(
                 }
             }
         });
+        body = body.children(decisions(ctx, view, &section.id));
+    }
+    if let Some(at) = position.filter(|_| sections.len() > 1 && !reading.all_sections) {
+        body = body.child(pager(ctx, decision_id, &sections, at));
     }
     Some(body)
 }

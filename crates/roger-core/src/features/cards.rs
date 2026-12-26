@@ -79,6 +79,10 @@ pub enum CardsAction {
     CancelUnmergedApprove,
     OpenDeckCard(usize),
     ToggleTicketContext(String),
+    ViewInPlan {
+        decision_id: String,
+        heading: Option<String>,
+    },
     TogglePlanChanges(String),
     TogglePlanCompare(String),
     TogglePlanSummary(String),

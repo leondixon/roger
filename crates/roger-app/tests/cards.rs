@@ -639,13 +639,18 @@ fn a_revised_plan_is_compared_with_the_version_last_reviewed() {
             "## Totals\n\nRound each line.\n\n## Coins\n\nPennies count.",
         ),
     ];
+    state.decisions[0].questions[0].section_heading = Some("Refunds".into());
     state.apply_action(UiAction::SetCanvasMode(CanvasMode::Cards));
     let mut app = harness(state);
     run(
         &mut app,
         json!([
             { "op": "assert_node", "test_id": "plan-section-0", "label_contains": "Totals" },
-            { "op": "assert_node", "test_id": "plan-section-1", "label_contains": "Refunds" },
+            { "op": "assert_node", "test_id": "plan-section-1", "label_contains": "Refunds · 2D" },
+            { "op": "click", "test_id": "plan-section-next" },
+            { "op": "assert_node", "test_id": "plan-decision-0", "label_contains": "Decision 1" },
+            { "op": "click", "test_id": "plan-section-previous" },
+            { "op": "assert_absent", "test_id": "plan-decision-0" },
             { "op": "click", "test_id": "plan-show-changes" },
             { "op": "assert_node", "test_id": "plan-section-1", "label_contains": "Coins" }
         ]),

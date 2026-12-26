@@ -235,6 +235,10 @@ impl AppState {
                 section_id,
             } => self.select_plan_section(&decision_id, section_id),
             CardsAction::TogglePlanSections(decision_id) => self.toggle_plan_sections(&decision_id),
+            CardsAction::ViewInPlan {
+                decision_id,
+                heading,
+            } => self.view_in_plan(&decision_id, heading.as_deref()),
             CardsAction::ToggleTicketContext(decision_id) => {
                 self.toggle_ticket_context(&decision_id)
             }
