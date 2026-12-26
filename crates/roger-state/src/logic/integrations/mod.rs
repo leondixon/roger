@@ -13,6 +13,9 @@ pub mod provider_limits;
 pub mod provider_usage;
 pub mod request_origin;
 pub mod shortcuts;
+pub mod slack;
+pub mod slack_mrkdwn;
+pub mod slack_threads;
 pub mod tool_steps;
 
 mod text;
