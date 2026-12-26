@@ -28,7 +28,7 @@ pub use inspector::InspectorAction;
 pub use linear::{LinearAction, LinearFacet};
 pub use settings::{FallbackProfile, RecordTarget, SettingsAction, TierPick};
 pub use setup::SetupAction;
-pub use shell::ShellAction;
+pub use shell::{ProjectFormAction, ShellAction};
 pub use slack::{SlackAction, SlackAddTarget};
 pub use terminal::TerminalAction;
 

@@ -6,7 +6,10 @@ use roger_core::{
     TextAlign, TextInputTarget, TextStyle, ThemeMode, ThreadsDockView, UiAction,
 };
 use roger_kit::{
-    autonomy_toggle, button_with_kbd, divider, flat_radio_option, hstack, kbd_chip, label, paragraph, rich::MarkdownView, scroll_area, send_button, spacer, tooltip_layer, ButtonVariant, Interaction, };
+    autonomy_toggle, button_with_kbd, divider, flat_radio_option, hstack, kbd_chip, label,
+    paragraph, rich::MarkdownView, scroll_area, send_button, spacer, tooltip_layer, ButtonVariant,
+    Interaction,
+};
 use roger_layout::{AbsoluteInset, Align, Dim, Element, Justify, LayoutStyle};
 use roger_protocol::{
     ArtifactCommand, OrchDecision, OrchTask,
@@ -57,6 +60,7 @@ pub fn build_main_view(ctx: &RenderCtx<'_>) -> Element {
 
     root = root.children(crate::features::setup::build_setup_modal(ctx));
     root = root.children(crate::features::settings::build_settings_modal(ctx));
+    root = root.children(crate::features::shell::project_modal(ctx));
     root = root.children(crate::features::shell::lightbox(ctx));
 
     root = root.children(crate::features::shell::toast_stack(ctx));
