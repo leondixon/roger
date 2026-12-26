@@ -158,7 +158,7 @@ struct SessionKey {
 }
 
 pub(crate) fn is_decision_chat_id(chat_id: &str) -> bool {
-    chat_id.starts_with("dchat_")
+    chat_id.starts_with("dchat_") || chat_id.starts_with("schat_")
 }
 
 pub(crate) const WAKEUP_SESSION_PREFIX: &str = "wakeup_";
@@ -3530,6 +3530,8 @@ mod tests {
     #[test]
     fn decision_chat_readonly_permission_guardrails() {
         assert!(is_decision_chat_id("dchat_odec_123__q1"));
+        assert!(is_decision_chat_id("schat_test"));
+        assert!(is_decision_chat_id("schat_oschat_123"));
         assert!(!is_decision_chat_id("otask_123"));
         assert!(!is_decision_chat_id("chat_123"));
 

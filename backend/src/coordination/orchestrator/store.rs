@@ -9,11 +9,12 @@ use super::types::{
     OrchDecisionQuestion, OrchEventRecord, OrchLoopConfig, OrchLoopState, OrchPlanChange,
     OrchPlanReply, OrchPlanReplyQuote,
     OrchPlanSideChat, OrchPlanSideChatEdit, OrchQueuedMessage, OrchRoutingFeedback,
-    OrchSideChatQuote, OrchSuggestedAction, OrchTask, OrchTaskMessage, OrchTaskStatus,
+    OrchSideChatQuote, OrchStandaloneChat, OrchStandaloneChatMessage, OrchSuggestedAction,
+    OrchTask, OrchTaskMessage, OrchTaskStatus,
 };
 use crate::coordination::work::extract_linear_keys;
 use crate::db::Database;
-use crate::models::{Attachment, ToolCallRecord};
+use crate::models::{AttachedContextItem, Attachment, ToolCallRecord};
 use crate::workspace::git_diff::MergeBlockerInfo;
 use chrono::{SecondsFormat, Utc};
 use rusqlite::{params, Connection, OptionalExtension, Row};
@@ -33,6 +34,7 @@ const MAX_ANNOTATION_BODY_CHARS: usize = 4_000;
 pub(crate) const PLAN_REPLY_ID_PREFIX: &str = "oprep_";
 pub(crate) const PLAN_SIDE_CHAT_ID_PREFIX: &str = "pschat_";
 pub(crate) const ARTIFACT_SIDE_CHAT_ID_PREFIX: &str = "aschat_";
+pub(crate) const STANDALONE_CHAT_ID_PREFIX: &str = "oschat_";
 
 pub(crate) fn now_rfc3339() -> String {
     Utc::now().to_rfc3339_opts(SecondsFormat::Micros, true)
@@ -290,6 +292,33 @@ pub fn init_orchestrator_tables(conn: &Connection) -> Result<(), String> {
 
         CREATE INDEX IF NOT EXISTS idx_orch_artifact_side_chat_messages_chat
             ON orch_artifact_side_chat_messages(chat_id, created_at ASC);
+
+        CREATE TABLE IF NOT EXISTS orch_standalone_chats (
+            id TEXT PRIMARY KEY,
+            project_id TEXT REFERENCES projects(id) ON DELETE SET NULL,
+            title TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'open',
+            model_override TEXT,
+            context_items_json TEXT NOT NULL DEFAULT '[]',
+            position INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS orch_standalone_chat_messages (
+            id TEXT PRIMARY KEY,
+            chat_id TEXT NOT NULL REFERENCES orch_standalone_chats(id) ON DELETE CASCADE,
+            role TEXT NOT NULL,
+            content TEXT NOT NULL DEFAULT '',
+            attachments_json TEXT NOT NULL DEFAULT '[]',
+            thoughts_json TEXT NOT NULL DEFAULT '[]',
+            tool_calls_json TEXT NOT NULL DEFAULT '[]',
+            artifact_ids_json TEXT NOT NULL DEFAULT '[]',
+            created_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_orch_standalone_chat_msgs
+            ON orch_standalone_chat_messages(chat_id, created_at);
 
         CREATE TABLE IF NOT EXISTS orch_events (
             id TEXT PRIMARY KEY,
@@ -2987,6 +3016,246 @@ pub fn list_artifact_side_chat_messages(
             .map_err(|e| e.to_string())?;
         let rows = stmt
             .query_map(params![chat_id], row_to_artifact_side_chat_message)
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string());
+        rows
+    })
+}
+
+const STANDALONE_CHAT_COLS: &str =
+    "id, project_id, title, status, model_override, context_items_json, position, created_at, updated_at";
+
+fn row_to_standalone_chat(r: &Row<'_>) -> rusqlite::Result<OrchStandaloneChat> {
+    let context_items_json: String = r.get(5)?;
+    Ok(OrchStandaloneChat {
+        id: r.get(0)?,
+        scope: "standalone".to_string(),
+        task_id: None,
+        decision_id: None,
+        artifact_id: None,
+        project_id: r.get(1)?,
+        title: r.get(2)?,
+        status: r.get(3)?,
+        model_override: r.get(4)?,
+        context_items: serde_json::from_str(&context_items_json).unwrap_or_default(),
+        position: r.get(6)?,
+        created_at: r.get(7)?,
+        updated_at: r.get(8)?,
+        messages: Vec::new(),
+    })
+}
+
+pub struct CreateOrchStandaloneChatParams<'a> {
+    pub project_id: Option<&'a str>,
+    pub title: &'a str,
+    pub model_override: Option<&'a str>,
+    pub context_items: &'a [AttachedContextItem],
+}
+
+pub fn create_standalone_chat(
+    db: &Database,
+    p: CreateOrchStandaloneChatParams<'_>,
+) -> Result<OrchStandaloneChat, String> {
+    let id = format!("{STANDALONE_CHAT_ID_PREFIX}{}", Uuid::new_v4());
+    let now = now_rfc3339();
+    let title = cap_text(p.title, 80);
+    let project_id = opt_trimmed(p.project_id);
+    let model_override = opt_trimmed(p.model_override).map(|m| cap_text(&m, 160));
+    let context_items_json =
+        serde_json::to_string(p.context_items).map_err(|e| e.to_string())?;
+    db.with_conn(|conn| {
+        conn.execute(
+            "INSERT INTO orch_standalone_chats (id, project_id, title, status, model_override, context_items_json, position, created_at, updated_at)
+             VALUES (?1, ?2, ?3, 'open', ?4, ?5,
+                     (SELECT COALESCE(MAX(position), -1) + 1 FROM orch_standalone_chats),
+                     ?6, ?6)",
+            params![id, project_id, title, model_override, context_items_json, now],
+        )
+        .map_err(|e| format!("insert standalone chat: {e}"))?;
+        Ok(())
+    })?;
+    get_standalone_chat(db, &id)?
+        .ok_or_else(|| "Failed to load created standalone chat".to_string())
+}
+
+pub fn get_standalone_chat(
+    db: &Database,
+    id: &str,
+) -> Result<Option<OrchStandaloneChat>, String> {
+    db.with_conn(|conn| {
+        conn.query_row(
+            &format!("SELECT {STANDALONE_CHAT_COLS} FROM orch_standalone_chats WHERE id = ?1"),
+            params![id],
+            row_to_standalone_chat,
+        )
+        .optional()
+        .map_err(|e| e.to_string())
+    })
+}
+
+pub fn list_standalone_chats(db: &Database) -> Result<Vec<OrchStandaloneChat>, String> {
+    db.with_conn(|conn| {
+        let mut stmt = conn
+            .prepare(&format!(
+                "SELECT {STANDALONE_CHAT_COLS} FROM orch_standalone_chats WHERE status != 'discarded' ORDER BY position ASC, created_at ASC"
+            ))
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], row_to_standalone_chat)
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string());
+        rows
+    })
+}
+
+pub fn update_standalone_chat(
+    db: &Database,
+    id: &str,
+    title: Option<&str>,
+    project_id: Option<Option<&str>>,
+    model_override: Option<Option<&str>>,
+) -> Result<Option<OrchStandaloneChat>, String> {
+    let Some(existing) = get_standalone_chat(db, id)? else {
+        return Ok(None);
+    };
+    let next_title = match title {
+        Some(t) => {
+            let trimmed = t.trim();
+            if trimmed.is_empty() {
+                existing.title
+            } else {
+                cap_text(trimmed, 80)
+            }
+        }
+        None => existing.title,
+    };
+    let next_project_id = match project_id {
+        Some(p) => opt_trimmed(p),
+        None => existing.project_id,
+    };
+    let next_model_override = match model_override {
+        Some(m) => opt_trimmed(m).map(|v| cap_text(&v, 160)),
+        None => existing.model_override,
+    };
+    let updated = db.with_conn(|conn| {
+        conn.execute(
+            "UPDATE orch_standalone_chats
+             SET title = ?2, project_id = ?3, model_override = ?4, updated_at = ?5
+             WHERE id = ?1",
+            params![id, next_title, next_project_id, next_model_override, now_rfc3339()],
+        )
+        .map_err(|e| format!("update standalone chat: {e}"))
+    })?;
+    if updated == 0 {
+        return Ok(None);
+    }
+    get_standalone_chat(db, id)
+}
+
+pub fn set_standalone_chat_status(
+    db: &Database,
+    id: &str,
+    status: &str,
+) -> Result<bool, String> {
+    db.with_conn(|conn| {
+        conn.execute(
+            "UPDATE orch_standalone_chats SET status = ?2, updated_at = ?3 WHERE id = ?1",
+            params![id, status, now_rfc3339()],
+        )
+        .map(|affected| affected > 0)
+        .map_err(|e| format!("set standalone chat status: {e}"))
+    })
+}
+
+fn row_to_standalone_chat_message(r: &Row<'_>) -> rusqlite::Result<OrchStandaloneChatMessage> {
+    let attachments_json: String = r.get(4)?;
+    let thoughts_json: String = r.get(5)?;
+    let tool_calls_json: String = r.get(6)?;
+    let artifact_ids_json: String = r.get(7)?;
+    Ok(OrchStandaloneChatMessage {
+        id: r.get(0)?,
+        chat_id: r.get(1)?,
+        role: r.get(2)?,
+        content: r.get(3)?,
+        attachments: serde_json::from_str(&attachments_json).unwrap_or_default(),
+        thoughts: serde_json::from_str(&thoughts_json).unwrap_or_default(),
+        tool_calls: serde_json::from_str(&tool_calls_json).unwrap_or_default(),
+        artifact_ids: serde_json::from_str(&artifact_ids_json).unwrap_or_default(),
+        created_at: r.get(8)?,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn add_standalone_chat_message(
+    db: &Database,
+    chat_id: &str,
+    role: &str,
+    content: &str,
+    attachments: &[Attachment],
+    thoughts: &[String],
+    tool_calls: &[ToolCallRecord],
+    artifact_ids: &[String],
+) -> Result<OrchStandaloneChatMessage, String> {
+    let id = format!("smsg_{}", Uuid::new_v4());
+    let now = now_rfc3339();
+    let content_capped = cap_text(content, 64_000);
+    let attachments_json = serde_json::to_string(attachments).map_err(|e| e.to_string())?;
+    let thoughts_json = serde_json::to_string(thoughts).map_err(|e| e.to_string())?;
+    let tool_calls_json = serde_json::to_string(tool_calls).map_err(|e| e.to_string())?;
+    let artifact_ids_json = serde_json::to_string(artifact_ids).map_err(|e| e.to_string())?;
+    db.with_conn(|conn| {
+        conn.execute(
+            "INSERT INTO orch_standalone_chat_messages (id, chat_id, role, content, attachments_json, thoughts_json, tool_calls_json, artifact_ids_json, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                id,
+                chat_id,
+                role,
+                content_capped,
+                attachments_json,
+                thoughts_json,
+                tool_calls_json,
+                artifact_ids_json,
+                now
+            ],
+        )
+        .map_err(|e| format!("insert standalone chat message: {e}"))?;
+        let _ = conn.execute(
+            "UPDATE orch_standalone_chats SET updated_at = ?2 WHERE id = ?1",
+            params![chat_id, now],
+        );
+        Ok(())
+    })?;
+    Ok(OrchStandaloneChatMessage {
+        id,
+        chat_id: chat_id.to_string(),
+        role: role.to_string(),
+        content: content_capped,
+        attachments: attachments.to_vec(),
+        thoughts: thoughts.to_vec(),
+        tool_calls: tool_calls.to_vec(),
+        artifact_ids: artifact_ids.to_vec(),
+        created_at: now,
+    })
+}
+
+pub fn list_standalone_chat_messages(
+    db: &Database,
+    chat_id: &str,
+) -> Result<Vec<OrchStandaloneChatMessage>, String> {
+    db.with_conn(|conn| {
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, chat_id, role, content, attachments_json, thoughts_json, tool_calls_json, artifact_ids_json, created_at
+                 FROM orch_standalone_chat_messages
+                 WHERE chat_id = ?1
+                 ORDER BY created_at ASC",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![chat_id], row_to_standalone_chat_message)
             .map_err(|e| e.to_string())?
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| e.to_string());

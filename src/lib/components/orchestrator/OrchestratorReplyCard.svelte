@@ -1,12 +1,13 @@
 <script lang="ts">
   import { untrack } from 'svelte';
-  import { ArrowUpRight, X } from 'lucide-svelte';
+  import { ArrowUpRight, MessageSquare, X } from 'lucide-svelte';
   import { deriveLiveStatusLabel } from '../../chatStreams';
   import { formatTaskModelLabel } from '../../models';
   import {
     buildReplyCardFollowupPrompt,
     extractThreadPreviewFromContextItem,
-    type OrchReplyCard
+    type OrchReplyCard,
+    type PendingLauncherReplyTurn
   } from '../../threadContext';
   import { store } from '../../stores/app.svelte';
   import { orchestratorStore } from '../../stores/orchestrator.svelte';
@@ -37,6 +38,7 @@
   let hasFollowupExtras = $state(false);
   let followupUploading = $state(false);
   let submitting = $state(false);
+  let promoting = $state(false);
   let bodyEl = $state<HTMLDivElement | null>(null);
   let followupInputRef = $state<ReturnType<typeof OrchestratorFollowupInput> | undefined>();
 
@@ -86,7 +88,7 @@
 
   const hasDraftContent = $derived(draft.trim().length > 0 || hasFollowupExtras);
   const busy = $derived(submitting || isWaitingReply);
-  const canSubmit = $derived(hasDraftContent && !busy && !followupUploading);
+  const canSubmit = $derived(hasDraftContent && !busy && !promoting && !followupUploading);
 
   let lastCardId: string | null = null;
   $effect(() => {
@@ -98,6 +100,7 @@
       hasFollowupExtras = false;
       followupUploading = false;
       submitting = false;
+      promoting = false;
     });
   });
 
@@ -118,6 +121,34 @@
 
   export function dismissSecondary() {
     orchestratorStore.dismissReplyCard(replyCard.id);
+  }
+
+  async function promoteToStandaloneChat() {
+    if (promoting || busy) return;
+    promoting = true;
+    try {
+      const turn: PendingLauncherReplyTurn = {
+        id: `promote:${replyCard.id}`,
+        userMessageId: null,
+        targetReplyCardId: null,
+        submittedAtMs: Date.now(),
+        promptText: replyCard.turns[0]?.promptText ?? '',
+        attachedThreads: replyCard.attachedThreads,
+        publishedArtifactIds: replyCard.turns.flatMap((t) => t.artifactIds ?? [])
+      };
+      const created = await orchestratorStore.seedStandaloneChatFromReply(
+        replyCard,
+        turn,
+        store.launcherProjectId
+      );
+      if (created) {
+        orchestratorStore.dismissReplyCard(replyCard.id);
+      } else {
+        store.showErrorToast('Could not open standalone chat', { autoFix: false });
+      }
+    } finally {
+      promoting = false;
+    }
   }
 
   function handleOpenThread(taskId: string) {
@@ -298,7 +329,17 @@
         <Button
           size="sm"
           variant="ghost"
-          disabled={submitting}
+          loading={promoting}
+          disabled={busy}
+          onclick={() => void promoteToStandaloneChat()}
+        >
+          <MessageSquare size={12} aria-hidden="true" />
+          Continue in Chat
+        </Button>
+        <Button
+          size="sm"
+          variant="ghost"
+          disabled={submitting || promoting}
           onclick={dismissSecondary}
         >
           <X size={12} aria-hidden="true" />

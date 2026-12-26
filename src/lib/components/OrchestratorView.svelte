@@ -86,6 +86,7 @@
     waitingBlockers
   } from '../threadBlocking';
   import { stripStatusRefs } from '../markdownInline';
+  import { buildStandaloneChatHandoffPrompt } from '../orchestratorStandaloneChats';
   import { describeThreadStatus } from '../threadStatus';
   import { computeSelectionPopoverPosition } from '../inlineQuote';
   import {
@@ -113,6 +114,7 @@
   import { ticketManagerStore } from '../stores/ticketManager.svelte';
   import type {
     LinearIssue,
+    OrchStandaloneChat,
     OrchTask,
     OrchTaskStatus,
     OrchestratorCanvasMode,
@@ -134,6 +136,7 @@
   import RobotSprite from './orchestrator/RobotSprite.svelte';
   import RogerOrbit25 from './orchestrator/RogerOrbit25.svelte';
   import SlackPanel from './orchestrator/SlackPanel.svelte';
+  import StandaloneChatPane from './orchestrator/StandaloneChatPane.svelte';
   import ThreadContextMenu, {
     type ThreadContextAction
   } from './orchestrator/ThreadContextMenu.svelte';
@@ -512,6 +515,9 @@
     return new Set(card ? [...deckCardTaskIds(card), deckCardThread(card)?.id] : []);
   });
   const replyCardKey = $derived(deckCards.find((c) => c.kind === 'reply')?.key ?? null);
+  const standaloneChats = $derived(orchestratorStore.openStandaloneChats);
+  const activeStandaloneChat = $derived(orchestratorStore.activeStandaloneChat);
+  const standaloneChatOpen = $derived(orchestratorStore.standaloneChatOpen);
   const orbitRepos = $derived(
     [...store.projects].sort((a, b) => a.created_at.localeCompare(b.created_at))
   );
@@ -963,6 +969,17 @@
   function attachThreadById(taskId: string) {
     const task = orchestratorStore.taskById[taskId];
     if (task) attachThreadToLauncher(task);
+  }
+
+  function handleStartThreadFromStandaloneChat(chat: OrchStandaloneChat) {
+    const prompt = buildStandaloneChatHandoffPrompt(chat);
+    orchestratorStore.closeStandaloneChat();
+    for (const item of chat.context_items) {
+      if (item.kind === 'thread' && item.ref_id) {
+        attachThreadById(item.ref_id);
+      }
+    }
+    store.requestLauncher({ projectId: chat.project_id, text: prompt });
   }
 
   function handleNetworkRepoFilterChange(nextFilter: RepoViewFilter) {
@@ -1644,7 +1661,11 @@
     onOpenThread={openThreadFromOrbit}
     onAttachThread={attachThreadById}
     onOpenReply={() => {
-      if (replyCardKey) jumpToThreadCard(replyCardKey);
+      if (replyCardKey) {
+        jumpToThreadCard(replyCardKey);
+      } else if (standaloneChats.length > 0) {
+        orchestratorStore.openStandaloneChat({ createIfEmpty: false });
+      }
     }}
     onFocusRepo={(id) => launcherRef?.setSelectedProjectId(id)}
   />
@@ -2535,6 +2556,42 @@
       {nowMs}
       onOpenSettings={openSlackSettings}
     />
+  {/if}
+
+  {#if standaloneChatOpen}
+    {#if canvasWidth > 0 && canvasWidth < 780}
+      <!-- svelte-ignore a11y_click_events_have_key_events -->
+      <!-- svelte-ignore a11y_no_static_element_interactions -->
+      <div
+        class="standalone-chat-scrim"
+        aria-hidden="true"
+        onclick={() => orchestratorStore.closeStandaloneChat()}
+      ></div>
+    {/if}
+    <aside
+      class="standalone-chat-dock"
+      class:overlay={canvasWidth > 0 && canvasWidth < 780}
+      aria-label="Standalone chat"
+    >
+      {#if activeStandaloneChat}
+        <StandaloneChatPane
+          tabs={standaloneChats}
+          sideChat={activeStandaloneChat}
+          onSelectTab={(chatId) => orchestratorStore.selectStandaloneChat(chatId)}
+          onNewTab={() =>
+            void orchestratorStore.createStandaloneChat({
+              project_id: store.launcherProjectId
+            })}
+          onClose={() => orchestratorStore.closeStandaloneChat()}
+          onOpenThread={openLogsModal}
+          onStartThread={handleStartThreadFromStandaloneChat}
+        />
+      {:else}
+        <div class="standalone-chat-loading">
+          <Spinner size={16} label="Opening chat" />
+        </div>
+      {/if}
+    </aside>
   {/if}
 
   <!-- Truly Full-Screen Expanded Artifact / Diff / Logs Viewer -->
@@ -3837,6 +3894,42 @@
     to {
       transform: rotate(360deg);
     }
+  }
+
+  .standalone-chat-scrim {
+    position: absolute;
+    inset: 0;
+    z-index: 31;
+    background: color-mix(in srgb, var(--bg-chat) 45%, transparent);
+  }
+
+  .standalone-chat-dock {
+    position: absolute;
+    top: 12px;
+    right: 12px;
+    bottom: 12px;
+    width: clamp(380px, 34vw, 460px);
+    z-index: 32;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    border: 1px solid var(--border-medium);
+    border-radius: var(--radius-lg);
+    background: var(--bg-elevated, var(--bg-surface));
+    box-shadow: var(--shadow-pop);
+  }
+
+  .standalone-chat-dock.overlay {
+    left: 12px;
+    right: 12px;
+    width: auto;
+  }
+
+  .standalone-chat-loading {
+    display: flex;
+    flex: 1;
+    align-items: center;
+    justify-content: center;
   }
 
   /* Truly Full-Screen Expanded Artifact / Diff / Logs Viewer */

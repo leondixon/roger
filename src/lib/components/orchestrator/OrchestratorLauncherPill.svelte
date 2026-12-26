@@ -2,6 +2,7 @@
   import { tick, untrack } from 'svelte';
   import {
     Folder,
+    MessageSquare,
     Paperclip,
     Pencil,
     Plus,
@@ -54,7 +55,7 @@
   import SlashCommandMenu from '../composer/SlashCommandMenu.svelte';
   import ToastStack from '../shell/ToastStack.svelte';
   import WorkspaceTrustBanner from '../WorkspaceTrustBanner.svelte';
-  import { Banner, IconButton } from '../ui';
+  import { Banner, IconButton, Spinner } from '../ui';
   import { isMac } from '../shell/platform';
   import { stripStatusRefs } from '../../markdownInline';
   import LoopConfigPopover from './LoopConfigPopover.svelte';
@@ -97,6 +98,7 @@
   let loopPopoverRef = $state<ReturnType<typeof LoopConfigPopover> | undefined>();
 
   const loopActive = $derived(Boolean(loopConfig && loopConfig.mode !== 'off'));
+  const openStandaloneCount = $derived(orchestratorStore.openStandaloneChats.length);
 
   let slashCursorPos = $state(0);
   let slashSelectedIndex = $state(0);
@@ -1235,6 +1237,33 @@
     <div class="launcher-controls" role="group" aria-label="New thread options">
       <button
         type="button"
+        class="chat-launch-chip"
+        class:active={orchestratorStore.standaloneChatOpen}
+        aria-pressed={orchestratorStore.standaloneChatOpen}
+        aria-haspopup="dialog"
+        title={orchestratorStore.standaloneChatOpen
+          ? 'Close standalone chat'
+          : 'Open standalone chat to ask questions'}
+        onclick={() => {
+          loopPopoverOpen = false;
+          repoMenuOpen = false;
+          orchestratorStore.toggleStandaloneChat({ projectId: selectedProjectId });
+        }}
+      >
+        {#if orchestratorStore.hasStreamingStandaloneChat}
+          <Spinner size={10} />
+        {:else}
+          <MessageSquare size={11} aria-hidden="true" />
+        {/if}
+        <span>Chat</span>
+        {#if openStandaloneCount > 0}
+          <span class="chat-chip-count">{openStandaloneCount}</span>
+        {/if}
+      </button>
+      <span class="controls-divider" aria-hidden="true"></span>
+
+      <button
+        type="button"
         class="auto-launch-chip"
         class:active={autonomous}
         aria-pressed={autonomous}
@@ -1535,6 +1564,7 @@
     margin-top: 8px;
   }
 
+  .chat-launch-chip,
   .repo-chip,
   .auto-launch-chip,
   .loop-launch-chip {
@@ -1558,6 +1588,7 @@
       color var(--dur-fast) var(--ease-out);
   }
 
+  .chat-launch-chip:hover,
   .repo-chip:hover,
   .auto-launch-chip:hover,
   .loop-launch-chip:hover {
@@ -1565,6 +1596,7 @@
     color: var(--text-primary);
   }
 
+  .chat-launch-chip.active,
   .auto-launch-chip.active,
   .loop-launch-chip.active {
     background: var(--accent-soft);
@@ -1572,7 +1604,36 @@
     color: var(--accent-text);
   }
 
+  .chat-chip-count {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 15px;
+    height: 15px;
+    padding: 0 4px;
+    border-radius: 999px;
+    background: var(--bg-surface-active);
+    color: var(--text-secondary);
+    font-size: var(--text-2xs);
+    font-weight: 600;
+    line-height: 1;
+  }
+
+  .chat-launch-chip.active .chat-chip-count {
+    background: var(--accent-soft);
+    color: var(--accent-text);
+  }
+
+  .controls-divider {
+    width: 1px;
+    height: 12px;
+    flex: 0 0 auto;
+    background: var(--border-subtle);
+    margin: 0 2px;
+  }
+
   .attach-btn:focus-visible,
+  .chat-launch-chip:focus-visible,
   .repo-chip:focus-visible,
   .auto-launch-chip:focus-visible,
   .loop-launch-chip:focus-visible,
