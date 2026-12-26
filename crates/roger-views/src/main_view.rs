@@ -15,8 +15,8 @@ use roger_protocol::{
     ArtifactCommand, OrchDecision, OrchTask,
 };
 use crate::features::cards::{
-    build_approval_card, build_permission_card, build_review_card, plan_reply_pane,
-    plan_reply_strip, unmerged_bar,
+    build_approval_card, build_permission_card, build_reply_card, build_results_card,
+    build_review_card, plan_reply_pane, plan_reply_strip, unmerged_bar,
 };
 use roger_state::logic::threads::assignments::{assigned_issue_key, thread_ticket_id};
 use roger_state::logic::plan::plan_card::{plan_questions, PLAN_OTHER_OPTION_ID};
@@ -808,7 +808,8 @@ fn build_orbit_scene_data(
             DeckCardKind::Decision => Some(OrbitSign::Decision),
             DeckCardKind::Permission | DeckCardKind::Approval => Some(OrbitSign::Permission),
             DeckCardKind::Review | DeckCardKind::Audit => Some(OrbitSign::Review),
-            DeckCardKind::Blocked => None,
+            DeckCardKind::Blocked | DeckCardKind::Reply => None,
+            DeckCardKind::Results => Some(OrbitSign::Review),
         });
         let pose = if task.status.is_active() {
             OrbitPose::Orbit
@@ -1394,6 +1395,8 @@ fn build_deck_card(
         .with_shadow(shadow);
 
     match card.kind {
+        DeckCardKind::Results => build_results_card(ctx, base, card, active_idx, total),
+        DeckCardKind::Reply => build_reply_card(ctx, base, card, active_idx, total),
         DeckCardKind::Plan => build_plan_card(ctx, base, card, active_idx, total),
         DeckCardKind::Decision => build_decision_card(ctx, base, card, active_idx, total),
         DeckCardKind::Permission => build_permission_card(ctx, base, card, active_idx, total),
@@ -3907,6 +3910,8 @@ fn card_dot_color(kind: DeckCardKind, tokens: &ResolvedTokens) -> Color {
         DeckCardKind::Review => tokens.accent_text,
         DeckCardKind::Audit => tokens.accent_text,
         DeckCardKind::Blocked => tokens.text_muted,
+        DeckCardKind::Results => tokens.accent_text,
+        DeckCardKind::Reply => tokens.warning,
     }
 }
 

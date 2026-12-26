@@ -105,6 +105,7 @@ impl AppState {
         let request = command.request();
         self.requests
             .finished(&request.key(), Some(error.message.clone()));
+        self.features.cards.on_success.remove(&request.key());
         self.bump_rev();
         if self.failure_handled(command, error) {
             return;

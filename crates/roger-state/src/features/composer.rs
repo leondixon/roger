@@ -373,25 +373,39 @@ impl AppState {
         let checking = extras.context.iter().any(|item| item.kind == "thread");
         let composer = &mut self.features.composer;
         composer.echo = Some(launch_echo(&draft, &extras, checking));
-        composer.last_id += 1;
         composer.loop_config = None;
-        composer.turns.push(PendingReplyTurn {
-            id: format!("turn-{}", composer.last_id),
+        let node_id = composer.node_id.take();
+        let turn = PendingReplyTurn {
             target_reply_card_id: card_id,
             submitted_at_ms: self.now_ms,
             prompt_text: draft.clone(),
             attached_threads: extras.context.clone(),
             ..Default::default()
-        });
+        };
+        self.autonomous_mode = false;
+        self.dispatch_turn(turn, content, draft, extras, node_id)
+    }
+
+    pub(crate) fn dispatch_turn(
+        &mut self,
+        mut turn: PendingReplyTurn,
+        content: String,
+        draft: String,
+        extras: DraftExtras,
+        node_id: Option<String>,
+    ) -> Option<BackendEffect> {
+        let composer = &mut self.features.composer;
+        composer.last_id += 1;
+        turn.id = format!("turn-{}", composer.last_id);
         let message = Outgoing {
-            id: format!("turn-{}", composer.last_id),
+            id: turn.id.clone(),
             content,
             draft,
             extras,
-            node_id: composer.node_id.take(),
+            node_id,
             accepted: false,
         };
-        self.autonomous_mode = false;
+        composer.turns.push(turn);
         self.send_or_queue(message)
     }
 
@@ -477,7 +491,19 @@ impl AppState {
     }
 
     fn return_to_launcher(&mut self, message: Outgoing, reason: &str) {
+        let card_id = self
+            .features
+            .composer
+            .turns
+            .iter()
+            .find(|turn| turn.id == message.id)
+            .and_then(|turn| turn.target_reply_card_id.clone());
         self.cancel_reply_turn(&message.id);
+        if let Some(card_id) = card_id {
+            self.return_to_reply_card(&card_id, message.draft, message.extras);
+            self.set_error_toast_no_autofix(format!("Not sent: {reason}"));
+            return;
+        }
         if self.composer_text.trim().is_empty() {
             self.composer_text = message.draft;
         } else {

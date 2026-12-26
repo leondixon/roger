@@ -58,6 +58,7 @@ impl AppState {
                 debug_assert!(false, "{} was answered by another group", command.key());
             }
         }
+        self.request_succeeded(&key);
         self.clamp_deck_selection();
         self.reconcile_card_inputs();
         self.bump_rev();
@@ -785,7 +786,11 @@ impl AppState {
                 true
             }
             ApiCommand::Chat(ChatCommand::CreateStandalone { .. }) => {
-                self.features.chats.opening_reply.take().is_some()
+                let opening = self.features.chats.opening_reply.take().is_some();
+                if opening {
+                    self.set_error_toast_no_autofix("Could not open standalone chat");
+                }
+                opening
             }
             ApiCommand::Mcp(command) => self.trust_failed(command, error),
             ApiCommand::Project(ProjectCommand::Delete { .. }) => {
