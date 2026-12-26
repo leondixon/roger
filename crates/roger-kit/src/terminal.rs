@@ -363,6 +363,7 @@ impl Terminal {
         Vec::new()
     }
 
+    /// why: a positive `dy` scrolls towards older output.
     pub fn wheel(&mut self, dy: f32, at: Point, mods: Modifiers) -> Vec<u8> {
         self.wheel += dy / self.cell.height;
         let lines = self.wheel.trunc();
