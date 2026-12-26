@@ -263,12 +263,10 @@ impl AppState {
     }
 
     pub(crate) fn remember_canvas(&mut self) {
-        let shows_graph = self.prefs.canvas_view.as_deref() == Some("graph");
         let view = match (self.canvas_mode, self.canvas_style) {
             (CanvasMode::Orbit25, CanvasStyle::Orbit25Light) => "orbit25light",
             (CanvasMode::Orbit25, _) => "orbit25",
             (CanvasMode::Cards, CanvasStyle::Classic) => "orbit",
-            (CanvasMode::Cards, _) if shows_graph => "graph",
             (CanvasMode::Cards, _) => "board",
         };
         let orbit = view.starts_with("orbit");
@@ -282,8 +280,8 @@ impl AppState {
 
     pub(crate) fn restore_canvas(&mut self) {
         let (mode, style) = match self.prefs.canvas_view.as_deref() {
-            Some("board" | "graph") => (CanvasMode::Cards, CanvasStyle::Network),
-            Some("orbit") => (CanvasMode::Cards, CanvasStyle::Classic),
+            // why: `graph` is what an imported preference may still say.
+            Some("board" | "graph" | "orbit") => (CanvasMode::Cards, CanvasStyle::Classic),
             Some("orbit25") => (CanvasMode::Orbit25, CanvasStyle::Orbit25),
             Some("orbit25light") => (CanvasMode::Orbit25, CanvasStyle::Orbit25Light),
             _ => return,
