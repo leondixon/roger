@@ -1,0 +1,933 @@
+use crate::features::widgets::{banner, loading, small_button, text_line, wrapped};
+use crate::main_view::RenderCtx;
+use roger_core::{
+    DocumentsAction, Edges, FontWeight, IconKind, InspectorAction, InspectorTab, MdEvent, Role,
+    SetupStep, UiAction,
+};
+use roger_kit::{badge, label, mono_line, rich::MarkdownView, virtual_list, ButtonVariant, Tone};
+use roger_layout::{Align, Dim, Element, Justify, LayoutStyle};
+use roger_protocol::{
+    LoopMode, LoopPhase, LoopStopReason, OrchActivityStep, OrchActivitySummary, OrchTask,
+    OrchTaskMessage, OrchTaskStatus, TaskCommand, ToolCallRecord,
+};
+use roger_state::logic::integrations::engine_setup::needs_setup;
+use roger_state::logic::threads::activity::{
+    format_activity_model_label, format_raw_log_toggle_label, is_waiting_task_status,
+};
+use roger_state::logic::threads::restart_resume::is_resumed_after_restart;
+use roger_state::logic::threads::status_ref_text::strip_status_refs;
+use roger_state::logic::threads::threads_hud::{
+    can_cancel_merge, describe_task_loop_badge, is_compute_paused_task,
+};
+
+const LIST: &str = "inspector-activity";
+const COLUMN: f32 = 760.0;
+
+pub fn failure_banner(ctx: &RenderCtx<'_>, task: &OrchTask) -> Option<Element> {
+    let error = task.error.as_deref().filter(|error| !error.is_empty())?;
+    if task.status != OrchTaskStatus::Failed {
+        return None;
+    }
+    let mut actions = Vec::new();
+    if needs_setup(error) {
+        actions.push(small_button(
+            ctx,
+            "inspector-open-setup",
+            "Open setup",
+            ButtonVariant::Primary,
+            None,
+            UiAction::OpenSetup(SetupStep::default()),
+        ));
+    }
+    Some(banner(
+        ctx,
+        "inspector-failure",
+        Tone::Danger,
+        "Thread failed",
+        &strip_status_refs(error),
+        actions,
+    ))
+}
+
+enum Row<'a> {
+    Parent(&'a OrchTask),
+    Autonomy,
+    Loop,
+    Merge,
+    Breakdown,
+    Headline(&'a OrchActivitySummary),
+    Focus(&'a str),
+    Step(usize, &'a OrchActivityStep),
+    Goal,
+    RawToggle,
+    Live,
+    DetailError(&'a str),
+    DetailLoading,
+    Message(&'a OrchTaskMessage),
+    NoSteps,
+}
+
+pub fn build(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
+    let state = ctx.state;
+    let tokens = ctx.tokens;
+    let rows = rows(ctx, task);
+    let mut list = virtual_list(ctx.ui, LIST, rows.len(), 56.0, tokens, |index| {
+        let row = row(ctx, task, &rows[index]);
+        Element::row(Role::ListItem)
+            .with_style(
+                LayoutStyle::row()
+                    .w_full()
+                    .shrink(0.0)
+                    .justify(Justify::Center)
+                    .padding(Edges::xy(16.0, 5.0)),
+            )
+            .child(
+                Element::column(Role::Region)
+                    .with_style(column_style())
+                    .child(row),
+            )
+    });
+    list.style.flex_grow = 1.0;
+    let summary = state.features.inspector.summaries.get(&task.id);
+    list.with_label("Activity")
+        .with_value(summary.map_or_else(String::new, |s| s.headline.clone()))
+}
+
+fn column_style() -> LayoutStyle {
+    let mut style = LayoutStyle::column().grow(1.0).min_w(0.0);
+    style.max_width = Dim::Px(COLUMN);
+    style
+}
+
+fn loop_config_shown(task: &OrchTask) -> bool {
+    task.loop_config
+        .as_ref()
+        .is_some_and(|config| config.mode != LoopMode::Off)
+}
+
+fn autonomy_banner_shown(task: &OrchTask, autonomous: bool) -> bool {
+    autonomous
+        && task.merged_at.is_none()
+        && !matches!(
+            task.status,
+            OrchTaskStatus::Cancelled | OrchTaskStatus::Completed
+        )
+}
+
+fn rows<'a>(ctx: &RenderCtx<'a>, task: &'a OrchTask) -> Vec<Row<'a>> {
+    let state = ctx.state;
+    let mut rows = Vec::new();
+    let parent = task
+        .parent_task_id
+        .as_deref()
+        .and_then(|id| state.task_by_id(id));
+    if let Some(parent) = parent {
+        rows.push(Row::Parent(parent));
+    }
+    if autonomy_banner_shown(task, state.is_autonomous(&task.id)) {
+        rows.push(Row::Autonomy);
+    }
+    if loop_config_shown(task) {
+        rows.push(Row::Loop);
+    }
+    if merge_notice(task).is_some() {
+        rows.push(Row::Merge);
+    }
+    rows.push(Row::Breakdown);
+    if let Some(summary) = state.features.inspector.summaries.get(&task.id) {
+        rows.push(Row::Headline(summary));
+        let focus = state
+            .live_activity
+            .get(&task.id)
+            .or(summary.current_focus.as_ref())
+            .filter(|focus| !focus.is_empty());
+        if let Some(focus) = focus {
+            rows.push(Row::Focus(focus));
+        }
+        rows.extend(
+            summary
+                .steps
+                .iter()
+                .enumerate()
+                .map(|(index, step)| Row::Step(index, step)),
+        );
+    }
+    if !task.goal.is_empty() {
+        rows.push(Row::Goal);
+    }
+    raw_log_rows(ctx, task, &mut rows);
+    rows
+}
+
+fn messages<'a>(ctx: &RenderCtx<'a>, task: &OrchTask) -> &'a [OrchTaskMessage] {
+    ctx.state
+        .task_messages
+        .get(&task.id)
+        .map_or(&[], Vec::as_slice)
+}
+
+fn raw_log_rows<'a>(ctx: &RenderCtx<'a>, task: &'a OrchTask, rows: &mut Vec<Row<'a>>) {
+    let state = ctx.state;
+    let command = TaskCommand::Detail {
+        task_id: task.id.clone(),
+    };
+    let error = state.load_error(command.clone());
+    let loading = state.is_loading(command);
+    let messages = messages(ctx, task);
+    rows.push(Row::RawToggle);
+    if !state.inspector_dialogue_expanded {
+        return;
+    }
+    let live = has_live_turn(ctx, task);
+    if live {
+        rows.push(Row::Live);
+    }
+    if let Some(error) = error {
+        rows.push(Row::DetailError(error));
+    }
+    if !messages.is_empty() {
+        rows.extend(messages.iter().map(Row::Message));
+    } else if loading {
+        rows.push(Row::DetailLoading);
+    } else if error.is_none() && !live {
+        rows.push(Row::NoSteps);
+    }
+}
+
+fn live_tools<'a>(ctx: &RenderCtx<'a>, task: &OrchTask) -> &'a [ToolCallRecord] {
+    ctx.state
+        .features
+        .inspector
+        .tool_calls
+        .get(&task.id)
+        .map_or(&[], Vec::as_slice)
+}
+
+fn has_live_turn(ctx: &RenderCtx<'_>, task: &OrchTask) -> bool {
+    ctx.state.live_activity.contains_key(&task.id)
+        || !live_tools(ctx, task).is_empty()
+        || ctx.state.features.inspector.previews.contains_key(&task.id)
+}
+
+fn row(ctx: &RenderCtx<'_>, task: &OrchTask, row: &Row<'_>) -> Element {
+    let tokens = ctx.tokens;
+    match row {
+        Row::Parent(parent) => Element::row(Role::Region)
+            .with_style(LayoutStyle::row().gap(6.0).align(Align::Center))
+            .child(text_line("Sub-thread of", tokens.size_sm, tokens.text_muted))
+            .child(small_button(
+                ctx,
+                "inspector-parent",
+                parent.title.clone(),
+                ButtonVariant::Ghost,
+                None,
+                UiAction::OpenInspector {
+                    task_id: parent.id.clone(),
+                    tab: InspectorTab::Activity,
+                },
+            )),
+        Row::Autonomy => banner(
+            ctx,
+            "inspector-autonomy-banner",
+            Tone::Accent,
+            "",
+            "Autonomous mode active — plans and decisions auto-resolve with recommended defaults.",
+            vec![small_button(
+                ctx,
+                "inspector-autonomy-off",
+                "Turn off",
+                ButtonVariant::Secondary,
+                None,
+                UiAction::ToggleCardAutonomy(task.id.clone()),
+            )],
+        ),
+        Row::Loop => loop_banner(ctx, task),
+        Row::Merge => merge_banner(ctx, task),
+        Row::Breakdown => breakdown_head(ctx, task),
+        Row::Headline(summary) => wrapped(
+            strip_status_refs(&summary.headline),
+            tokens.size_lg,
+            tokens.text_strong,
+        )
+        .with_role(Role::Heading)
+        .with_test_id("inspector-headline"),
+        Row::Focus(focus) => focus_strip(ctx, task, focus),
+        Row::Step(index, step) => milestone(ctx, *index, step),
+        Row::Goal => Element::column(Role::Region)
+            .with_test_id("inspector-goal")
+            .with_label("Goal")
+            .with_value(task.goal.clone())
+            .with_style(LayoutStyle::column().w_full().gap(4.0).p(10.0))
+            .with_background(tokens.bg_surface)
+            .with_radius(tokens.radius_md)
+            .child(label(
+                "Goal",
+                tokens.size_xs,
+                FontWeight::SemiBold,
+                tokens.text_muted,
+            ))
+            .child(wrapped(
+                strip_status_refs(&task.goal),
+                tokens.size_sm,
+                tokens.text_primary,
+            )),
+        Row::RawToggle => raw_toggle(ctx, task),
+        Row::Live => live_card(ctx, task),
+        Row::DetailError(error) => banner(
+            ctx,
+            "inspector-detail-error",
+            Tone::Danger,
+            "",
+            error,
+            vec![small_button(
+                ctx,
+                "inspector-detail-retry",
+                "Retry",
+                ButtonVariant::Secondary,
+                None,
+                InspectorAction::Reload(task.id.clone()).into(),
+            )],
+        ),
+        Row::DetailLoading => loading(ctx, "inspector-detail-loading", "Loading raw tool log"),
+        Row::Message(message) => message_row(ctx, task, message),
+        Row::NoSteps => text_line(
+            "No recorded steps for this thread yet.",
+            tokens.size_sm,
+            tokens.text_muted,
+        ),
+    }
+}
+
+fn breakdown_head(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
+    let state = ctx.state;
+    let tokens = ctx.tokens;
+    let summary = state.features.inspector.summaries.get(&task.id);
+    let commands = [false, true].map(|refresh| TaskCommand::ActivitySummary {
+        task_id: task.id.clone(),
+        refresh,
+    });
+    let loading_now = commands.iter().any(|c| state.is_loading(c.clone()));
+    let error = commands.iter().find_map(|c| state.load_error(c.clone()));
+
+    let mut head = Element::row(Role::Region)
+        .with_style(LayoutStyle::row().w_full().gap(8.0).align(Align::Center))
+        .child(label(
+            "What it’s been up to",
+            tokens.size_xs,
+            FontWeight::SemiBold,
+            tokens.text_muted,
+        ));
+    if let Some(summary) = summary {
+        let tone = if summary.source == "deterministic" {
+            Tone::Muted
+        } else {
+            Tone::Accent
+        };
+        head = head.child(
+            badge(format_activity_model_label(summary), tone, tokens)
+                .with_tooltip(if summary.cached {
+                    "Cached summary (click Refresh to regenerate)"
+                } else {
+                    "Freshly generated summary"
+                }),
+        );
+        if loading_now {
+            head = head.child(text_line("Updating…", tokens.size_xs, tokens.text_muted));
+        }
+    }
+    let mut column = Element::column(Role::Region)
+        .with_test_id("inspector-breakdown")
+        .with_label("Activity breakdown")
+        .with_style(LayoutStyle::column().w_full().gap(8.0))
+        .child(head);
+    if summary.is_none() {
+        if loading_now {
+            column = column.child(text_line(
+                "Summarizing thread dialogue with Helium…",
+                tokens.size_sm,
+                tokens.text_muted,
+            ));
+        } else if let Some(error) = error {
+            column = column.child(banner(
+                ctx,
+                "inspector-summary-error",
+                Tone::Danger,
+                "",
+                error,
+                vec![small_button(
+                    ctx,
+                    "inspector-summary-retry",
+                    "Retry",
+                    ButtonVariant::Secondary,
+                    None,
+                    InspectorAction::RefreshActivity(task.id.clone()).into(),
+                )],
+            ));
+        }
+    }
+    column
+}
+
+fn focus_strip(ctx: &RenderCtx<'_>, task: &OrchTask, focus: &str) -> Element {
+    let tokens = ctx.tokens;
+    let waiting = is_waiting_task_status(task.status);
+    let (name, tone) = if task.status == OrchTaskStatus::Paused {
+        ("Paused", Tone::Warning)
+    } else if waiting {
+        ("Waiting", Tone::Warning)
+    } else {
+        ("Right now", Tone::Accent)
+    };
+    let (background, _, foreground) = tone.colors(tokens);
+    let focus = strip_status_refs(focus);
+    Element::row(Role::Region)
+        .with_test_id("inspector-focus")
+        .with_label(name)
+        .with_value(focus.to_string())
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .gap(8.0)
+                .p(8.0)
+                .align(Align::Center),
+        )
+        .with_background(background)
+        .with_radius(tokens.radius_md)
+        .child(Element::icon(IconKind::Clock, foreground, 12.0))
+        .child(label(name, tokens.size_xs, FontWeight::SemiBold, foreground))
+        .child(flexible(wrapped(focus, tokens.size_sm, tokens.text_primary)))
+}
+
+pub fn flexible(mut element: Element) -> Element {
+    element.style.flex_grow = 1.0;
+    element.style.flex_shrink = 1.0;
+    element.style.min_width = Dim::Px(0.0);
+    element
+}
+
+fn milestone(ctx: &RenderCtx<'_>, index: usize, step: &OrchActivityStep) -> Element {
+    let tokens = ctx.tokens;
+    let (icon, tone, status) = match step.status.as_str() {
+        "done" => (IconKind::Check, Tone::Success, "done"),
+        "in_progress" => (IconKind::CircleDot, Tone::Accent, "in progress"),
+        "failed" => (IconKind::AlertTriangle, Tone::Danger, "failed"),
+        _ => (IconKind::Clock, Tone::Muted, "pending"),
+    };
+    let summary = strip_status_refs(&step.summary);
+    Element::row(Role::ListItem)
+        .with_test_id(format!("inspector-step-{index}"))
+        .with_label(format!("{}: {summary}", step.phase))
+        .with_value(status)
+        .with_style(LayoutStyle::row().w_full().gap(10.0).align(Align::Start))
+        .child(Element::icon(icon, tone.dot_color(tokens), 13.0))
+        .child(
+            Element::column(Role::Region)
+                .with_style(
+                    LayoutStyle::column()
+                        .grow(1.0)
+                        .shrink(1.0)
+                        .min_w(0.0)
+                        .gap(2.0),
+                )
+                .child(label(
+                    step.phase.clone(),
+                    tokens.size_xs,
+                    FontWeight::SemiBold,
+                    tokens.text_secondary,
+                ))
+                .child(wrapped(summary, tokens.size_sm, tokens.text_primary)),
+        )
+}
+
+fn raw_toggle(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
+    let state = ctx.state;
+    let tokens = ctx.tokens;
+    let messages = messages(ctx, task);
+    let recorded: usize = messages.iter().map(|m| m.tool_calls.len()).sum();
+    let tools = recorded + live_tools(ctx, task).len();
+    let expanded = state.inspector_dialogue_expanded;
+    let text = format_raw_log_toggle_label(expanded, tools, messages.len());
+    let icon = if expanded {
+        IconKind::ChevronDown
+    } else {
+        IconKind::ChevronRight
+    };
+    let mut row = Element::row(Role::Region)
+        .with_label("Raw tool calls and dialogue")
+        .with_style(LayoutStyle::row().w_full().gap(8.0).align(Align::Center))
+        .child(
+            small_button(
+                ctx,
+                "inspector-raw-toggle",
+                text,
+                ButtonVariant::Ghost,
+                Some(icon),
+                UiAction::ToggleInspectorDialogue,
+            )
+            .with_checked(Some(expanded)),
+        );
+    if !messages.is_empty() && tools > 0 {
+        let noun = if messages.len() == 1 {
+            "turn"
+        } else {
+            "turns"
+        };
+        row = row.child(text_line(
+            format!("{} {noun}", messages.len()),
+            tokens.size_xs,
+            tokens.text_muted,
+        ));
+    }
+    row
+}
+
+fn tool_row(ctx: &RenderCtx<'_>, call: &ToolCallRecord) -> Element {
+    let tokens = ctx.tokens;
+    Element::row(Role::ListItem)
+        .with_label(call.title.clone())
+        .with_value(call.status.clone())
+        .with_style(LayoutStyle::row().w_full().gap(8.0).align(Align::Center))
+        .child(Element::icon(IconKind::Terminal, tokens.text_muted, 12.0))
+        .child(flexible(mono_line(
+            call.title.clone(),
+            tokens.size_xs,
+            tokens.text_secondary,
+        )))
+        .child(badge(call.status.clone(), Tone::Muted, tokens))
+}
+
+fn live_card(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
+    let state = ctx.state;
+    let tokens = ctx.tokens;
+    let activity = state
+        .live_activity
+        .get(&task.id)
+        .map_or("Working…", String::as_str);
+    let mut card = Element::column(Role::Region)
+        .with_test_id("inspector-live")
+        .with_label("Live tool calls")
+        .with_value(activity)
+        .with_style(LayoutStyle::column().w_full().gap(4.0).p(10.0))
+        .with_background(tokens.bg_surface)
+        .with_radius(tokens.radius_md)
+        .child(label(
+            activity,
+            tokens.size_sm,
+            FontWeight::SemiBold,
+            tokens.text_strong,
+        ))
+        .children(live_tools(ctx, task).iter().map(|c| tool_row(ctx, c)));
+    if let Some(preview) = state.features.inspector.previews.get(&task.id) {
+        card = card.child(wrapped(
+            strip_status_refs(preview),
+            tokens.size_sm,
+            tokens.text_secondary,
+        ));
+    }
+    card
+}
+
+fn message_row(ctx: &RenderCtx<'_>, task: &OrchTask, message: &OrchTaskMessage) -> Element {
+    let tokens = ctx.tokens;
+    let worker = message.role == "assistant";
+    let who = if worker { "Thread worker" } else { "Prompt" };
+    let mut column = Element::column(Role::ListItem)
+        .with_test_id(format!("inspector-message-{}", message.id))
+        .with_label(who)
+        .with_style(LayoutStyle::column().w_full().gap(4.0).p(10.0))
+        .with_radius(tokens.radius_md)
+        .with_background(if worker {
+            tokens.bg_chat
+        } else {
+            tokens.bg_surface
+        })
+        .child(label(
+            who,
+            tokens.size_xs,
+            FontWeight::SemiBold,
+            tokens.text_muted,
+        ))
+        .children(message.tool_calls.iter().map(|c| tool_row(ctx, c)));
+    for attachment in &message.attachments {
+        column = column.child(text_line(
+            attachment.original_name.clone(),
+            tokens.size_xs,
+            tokens.text_secondary,
+        ));
+    }
+    if !message.content.is_empty() {
+        let key = format!("msg-{}", message.id);
+        let view = ctx.state.features.documents.view(&key);
+        let events = |event: MdEvent| {
+            Some(
+                DocumentsAction::Event {
+                    document: key.clone(),
+                    task_id: Some(task.id.clone()),
+                    event,
+                }
+                .into(),
+            )
+        };
+        let markdown = MarkdownView {
+            events: Some(&events),
+            state: Some(&view),
+            size: tokens.size_sm,
+            ..MarkdownView::new(&key)
+        };
+        column = column.child(markdown.view(&message.content, tokens));
+    }
+    column
+}
+
+fn stop_reason_text(reason: Option<LoopStopReason>) -> &'static str {
+    match reason {
+        Some(LoopStopReason::Passed) => "Loop passed",
+        Some(LoopStopReason::MaxIterations) => "Loop stopped · Max iterations reached",
+        Some(LoopStopReason::RepeatedFailure) => "Loop stopped · Repeated identical failure",
+        Some(LoopStopReason::CheckTimeout) => "Loop stopped · Check timed out",
+        Some(LoopStopReason::UserStopped) => "Loop stopped by user",
+        Some(LoopStopReason::Cancelled) => "Loop cancelled",
+        Some(LoopStopReason::TurnError) => "Loop stopped · Turn error",
+        _ => "Loop stopped",
+    }
+}
+
+fn check_duration(duration_ms: u64) -> String {
+    if duration_ms < 1000 {
+        format!("{duration_ms}ms")
+    } else {
+        format!("{:.1}s", duration_ms as f64 / 1000.0)
+    }
+}
+
+fn loop_banner(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
+    let tokens = ctx.tokens;
+    let Some(config) = task.loop_config.as_ref() else {
+        return Element::column(Role::Region);
+    };
+    let state = task.loop_state.as_ref();
+    let active = describe_task_loop_badge(task).is_some_and(|badge| badge.active);
+    let iteration = state.map_or(0, |s| s.iteration);
+    let after_pass = state.is_some_and(|s| s.stop_after_current);
+    let max = config.max_iterations;
+    let heading = if active {
+        let suffix = if state.is_some_and(|s| s.phase == LoopPhase::Checking) {
+            " · Checking…"
+        } else if after_pass {
+            " · Stopping after pass"
+        } else {
+            ""
+        };
+        format!(
+            "Loop active · Iteration {} of {max}{suffix}",
+            iteration.max(1)
+        )
+    } else {
+        let reason = stop_reason_text(state.and_then(|s| s.stop_reason));
+        if iteration > 0 {
+            format!("{reason} ({iteration}/{max})")
+        } else {
+            reason.to_string()
+        }
+    };
+    let (kind, detail) = if config.mode == LoopMode::ShellCheck {
+        ("Shell check", config.verify_command.as_deref())
+    } else {
+        ("Self-check", config.check_criteria.as_deref())
+    };
+    let meta = match detail.filter(|d| !d.is_empty()) {
+        Some(detail) => format!("{kind}: {detail}"),
+        None => kind.to_string(),
+    };
+    let tone = match state.and_then(|s| s.stop_reason) {
+        _ if active => Tone::Accent,
+        Some(LoopStopReason::Passed) => Tone::Success,
+        Some(LoopStopReason::UserStopped | LoopStopReason::Cancelled) | None => Tone::Neutral,
+        Some(_) => Tone::Warning,
+    };
+    let mut actions = Vec::new();
+    if active {
+        let stop = |graceful| {
+            InspectorAction::StopLoop {
+                task_id: task.id.clone(),
+                graceful,
+            }
+            .into()
+        };
+        actions.push(
+            small_button(
+                ctx,
+                "inspector-loop-stop-after",
+                "Stop after pass",
+                ButtonVariant::Secondary,
+                None,
+                stop(true),
+            )
+            .with_disabled(after_pass),
+        );
+        actions.push(small_button(
+            ctx,
+            "inspector-loop-stop",
+            "Stop loop",
+            ButtonVariant::Danger,
+            None,
+            stop(false),
+        ));
+    }
+    let mut column = Element::column(Role::Region)
+        .with_style(LayoutStyle::column().w_full().gap(6.0))
+        .child(banner(
+            ctx,
+            "inspector-loop",
+            tone,
+            &heading,
+            &meta,
+            actions,
+        ));
+    let Some(check) = state.and_then(|s| s.last_check.as_ref()) else {
+        return column;
+    };
+    let outcome = if check.passed {
+        "passed".to_string()
+    } else if check.timed_out {
+        "timed out".to_string()
+    } else {
+        match check.exit_code {
+            Some(code) => format!("exit {code}"),
+            None => "exit error".to_string(),
+        }
+    };
+    let open = ctx.state.features.inspector.loop_output_open;
+    let mut line = Element::row(Role::Region)
+        .with_style(LayoutStyle::row().w_full().gap(8.0).align(Align::Center))
+        .child(text_line(
+            format!(
+                "Last check (iter {}): {outcome} · {}",
+                check.iteration,
+                check_duration(check.duration_ms)
+            ),
+            tokens.size_xs,
+            tokens.text_secondary,
+        ));
+    if !check.output_tail.is_empty() {
+        line = line.child(
+            small_button(
+                ctx,
+                "inspector-loop-output-toggle",
+                if open { "Hide output" } else { "Show output" },
+                ButtonVariant::Ghost,
+                None,
+                InspectorAction::ToggleLoopOutput.into(),
+            )
+            .with_checked(Some(open)),
+        );
+    }
+    column = column.child(line);
+    if open && !check.output_tail.is_empty() {
+        column = column.child(
+            Element::column(Role::CodeBlock)
+                .with_test_id("inspector-loop-output")
+                .with_label("Check output")
+                .with_value(check.output_tail.clone())
+                .with_style(LayoutStyle::column().w_full().p(10.0))
+                .with_background(tokens.bg_surface)
+                .with_radius(tokens.radius_md)
+                .child(mono_line(
+                    check.output_tail.trim_end(),
+                    tokens.size_xs,
+                    tokens.text_primary,
+                )),
+        );
+    }
+    column
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Notice {
+    Merging,
+    Testing,
+    Shipping,
+    Conflicts,
+    Queued,
+    PushFailed,
+    Ready,
+    Parked,
+    Resumed,
+}
+
+fn merge_notice(task: &OrchTask) -> Option<Notice> {
+    let status = task.status;
+    Some(if task.merge_in_progress {
+        Notice::Merging
+    } else if status == OrchTaskStatus::Testing {
+        Notice::Testing
+    } else if status == OrchTaskStatus::Shipping {
+        Notice::Shipping
+    } else if task.conflict_resolution.is_some() && status == OrchTaskStatus::Running {
+        Notice::Conflicts
+    } else if task.merge_queued {
+        Notice::Queued
+    } else if task.merge_push_error.as_deref().is_some_and(|e| !e.is_empty()) {
+        Notice::PushFailed
+    } else if status == OrchTaskStatus::ReadyToShip
+        && task.current_activity.as_deref().is_some_and(|a| !a.is_empty())
+    {
+        Notice::Ready
+    } else if matches!(status, OrchTaskStatus::Paused | OrchTaskStatus::Queued) {
+        Notice::Parked
+    } else if is_resumed_after_restart(task) {
+        Notice::Resumed
+    } else {
+        return None;
+    })
+}
+
+fn merge_banner(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
+    let Some(notice) = merge_notice(task) else {
+        return Element::column(Role::Region);
+    };
+    let base = task
+        .base_branch
+        .as_deref()
+        .map(str::trim)
+        .filter(|b| !b.is_empty())
+        .unwrap_or("main");
+    let button = |id: &str, text: &str, variant, action: InspectorAction| {
+        small_button(ctx, id, text, variant, None, action.into())
+    };
+    let cancel = || {
+        button(
+            "inspector-cancel-merge",
+            "Cancel merge",
+            ButtonVariant::Secondary,
+            InspectorAction::CancelMerge(task.id.clone()),
+        )
+    };
+    let cancellable = can_cancel_merge(task);
+    let cancel_if_possible = || cancellable.then(cancel).into_iter().collect::<Vec<_>>();
+    let notice_of = |tone, title: &str, message: &str, actions| {
+        banner(ctx, "inspector-merge", tone, title, message, actions)
+    };
+    match notice {
+        Notice::Merging => notice_of(
+            Tone::Accent,
+            "Merging…",
+            &format!("Merging changes into {base} and cleaning up the worktree…"),
+            Vec::new(),
+        ),
+        Notice::Testing => {
+            let message = if cancellable {
+                format!("Ships into {base} when testing finishes.")
+            } else {
+                "Final checks are still running.".to_string()
+            };
+            let mut actions = Vec::new();
+            if task.worktree_path.is_some() {
+                actions.push(button(
+                    "inspector-ship-now",
+                    "Ship now",
+                    ButtonVariant::Primary,
+                    InspectorAction::ShipNow(task.id.clone()),
+                ));
+            }
+            actions.extend(cancel_if_possible());
+            notice_of(Tone::Accent, "Testing", &message, actions)
+        }
+        Notice::Shipping => notice_of(
+            Tone::Accent,
+            "Shipping",
+            &format!("Waiting to merge into {base}…"),
+            cancel_if_possible(),
+        ),
+        Notice::Conflicts => {
+            let message = if cancellable {
+                format!(
+                    "Merges into {base} once the conflicts are resolved and the checks pass."
+                )
+            } else {
+                "Comes back for your review when the conflicts are resolved.".to_string()
+            };
+            notice_of(
+                Tone::Accent,
+                "Resolving conflicts",
+                &message,
+                cancel_if_possible(),
+            )
+        }
+        Notice::Queued => notice_of(
+            Tone::Accent,
+            "Merge queued",
+            &format!(
+                "Ships into {base} after this thread finishes and its final checks end."
+            ),
+            vec![cancel()],
+        ),
+        Notice::PushFailed => notice_of(
+            Tone::Warning,
+            "Push to origin failed",
+            task.merge_push_error.as_deref().unwrap_or_default(),
+            vec![button(
+                "inspector-retry-push",
+                "Retry push",
+                ButtonVariant::Primary,
+                InspectorAction::RetryPush(task.id.clone()),
+            )],
+        ),
+        Notice::Ready => notice_of(
+            Tone::Warning,
+            "Ready to ship",
+            &strip_status_refs(task.current_activity.as_deref().unwrap_or_default()),
+            Vec::new(),
+        ),
+        Notice::Parked => parked_banner(ctx, task),
+        Notice::Resumed => notice_of(
+            Tone::Accent,
+            "Resumed after restart",
+            "Roger restarted while this thread was working, so it carried on by itself.",
+            Vec::new(),
+        ),
+    }
+}
+
+fn parked_banner(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
+    let compute_paused = is_compute_paused_task(task);
+    let queue_reason = task.queue_reason.as_deref().filter(|r| !r.is_empty());
+    let compute_queued =
+        !compute_paused && task.status == OrchTaskStatus::Queued && queue_reason.is_some();
+    let (title, action) = if compute_paused {
+        ("Paused for compute", "Resume now")
+    } else if compute_queued {
+        ("Queued for compute", "Start now")
+    } else if task.status == OrchTaskStatus::Paused {
+        ("Thread paused", "Resume thread")
+    } else {
+        ("Thread idle", "Resume thread")
+    };
+    let message = if compute_paused {
+        queue_reason.unwrap_or(
+            "Paused automatically while compute is above cap. Will resume once headroom returns.",
+        )
+    } else if let Some(reason) = queue_reason.filter(|_| compute_queued) {
+        reason
+    } else {
+        task.current_activity
+            .as_deref()
+            .filter(|a| !a.is_empty())
+            .unwrap_or("This thread is paused and not currently running.")
+    };
+    banner(
+        ctx,
+        "inspector-merge",
+        Tone::Warning,
+        title,
+        &strip_status_refs(message),
+        vec![small_button(
+            ctx,
+            "inspector-resume",
+            action,
+            ButtonVariant::Primary,
+            Some(IconKind::Play),
+            InspectorAction::Resume(task.id.clone()).into(),
+        )],
+    )
+}

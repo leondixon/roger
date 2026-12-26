@@ -20,4 +20,27 @@ pub enum InspectorAction {
         rows: u16,
     },
     CloseTerminal(String),
+    SendFollowUp(String),
+    Resume(String),
+    StopLoop {
+        task_id: String,
+        graceful: bool,
+    },
+    ToggleLoopOutput,
+    ShipNow(String),
+    CancelMerge(String),
+    RetryPush(String),
+    RefreshActivity(String),
+    EditQueued {
+        task_id: String,
+        message_id: String,
+    },
+    CancelQueuedEdit,
+    SaveQueuedEdit(String),
+    DeleteQueued {
+        task_id: String,
+        message_id: String,
+    },
+    SendQueuedNow(String),
+    ShowArtifact(String),
 }

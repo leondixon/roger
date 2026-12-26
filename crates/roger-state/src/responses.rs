@@ -63,6 +63,7 @@ impl AppState {
     }
 
     fn apply_task_reply(&mut self, command: &TaskCommand, reply: TaskReply) {
+        self.dock_task_replied(command, &reply);
         match reply {
             TaskReply::Snapshot(snapshot) => self.apply_snapshot(*snapshot),
             TaskReply::RepoActivity(activity) => {
@@ -409,7 +410,7 @@ impl AppState {
             }
             (ReviewCommand::Guide { task_id }, ReviewReply::Guide(guide))
             | (ReviewCommand::GenerateGuide { task_id }, ReviewReply::GenerateGuide(guide)) => {
-                self.features.guide.guides.insert(task_id.clone(), *guide);
+                self.guide_loaded(task_id, *guide);
             }
             (command, _) => {
                 debug_assert!(false, "mismatched reply to {}", command.request().key());

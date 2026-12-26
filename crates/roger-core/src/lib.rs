@@ -666,6 +666,7 @@ pub enum InspectorTab {
     Impact,
     ReviewGuide,
     Artifacts,
+    Run,
 }
 
 impl InspectorTab {
@@ -676,6 +677,7 @@ impl InspectorTab {
             Self::Impact => "Impact",
             Self::ReviewGuide => "Review guide",
             Self::Artifacts => "All artifacts",
+            Self::Run => "Run",
         }
     }
 }

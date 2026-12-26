@@ -7,6 +7,8 @@
 mod menus;
 mod tray;
 
+pub mod launcher;
+
 pub use menus::menus;
 pub use tray::tray;
 
@@ -17,7 +19,7 @@ use roger_core::{
 };
 use roger_kit::{composer_spans, send_button, text_field, FieldProps};
 use roger_layout::{Align, Element, Justify, LayoutStyle};
-use roger_state::features::composer::{DraftExtras, UploadState};
+use roger_state::features::composer::{DraftExtras, UploadState, LAUNCHER_DRAFT};
 use roger_state::fields::files_target;
 use roger_state::logic::plan::inline_quote::inline_quote_ranges;
 use std::ops::RangeInclusive;
@@ -95,7 +97,6 @@ pub fn field(ctx: &RenderCtx<'_>, props: &Composer<'_>) -> Element {
         },
         ctx.tokens,
     )
-    .accepts_files()
     .with_style(LayoutStyle::default().w_full());
     Element::column(Role::Region)
         .with_style(
@@ -154,7 +155,7 @@ pub fn attach_button(ctx: &RenderCtx<'_>, props: &Composer<'_>) -> Element {
     };
     icon_button(
         ctx,
-        &format!("{}-attach", props.field),
+        &format!("{}-attach", prefix(props)),
         "Attach files or images",
         IconKind::Paperclip,
         28.0,
@@ -168,7 +169,7 @@ pub fn send(ctx: &RenderCtx<'_>, props: &Composer<'_>) -> Element {
     let tokens = ctx.tokens;
     let has_content = props.has_content(ctx);
     if let Some(stop) = props.stop.as_ref().filter(|_| !has_content) {
-        let id = format!("{}-stop", props.field);
+        let id = format!("{}-stop", prefix(props));
         return icon_button(
             ctx,
             &id,
@@ -181,7 +182,7 @@ pub fn send(ctx: &RenderCtx<'_>, props: &Composer<'_>) -> Element {
         .with_background(tokens.bg_surface_active)
         .with_border(Border::new(1.0, tokens.border_medium));
     }
-    let id = format!("{}-send", props.field);
+    let id = format!("{}-send", prefix(props));
     let key = if ctx.state.send_with_cmd_enter {
         "⌘Enter"
     } else {
@@ -201,9 +202,17 @@ pub fn send(ctx: &RenderCtx<'_>, props: &Composer<'_>) -> Element {
     .with_tooltip(tooltip)
 }
 
-/// The id of the surface [`composer`] draws, which takes dropped files.
+fn prefix<'a>(props: &Composer<'a>) -> &'a str {
+    props.field.strip_suffix("-input").unwrap_or(props.field)
+}
+
+/// The id of the surface [`composer`] draws, which takes dropped and pasted files.
 pub fn surface_id(props: &Composer<'_>) -> String {
-    files_target(props.draft)
+    if props.draft == LAUNCHER_DRAFT {
+        format!("{}-pill", prefix(props))
+    } else {
+        files_target(props.draft)
+    }
 }
 
 /// The pill with its chips, field and buttons, and the menus that float over it.
