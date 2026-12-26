@@ -64,6 +64,7 @@
 //! [`WebEventKind::Left`]: roger_core::WebEventKind::Left
 //! [`WebEventKind::Message`]: roger_core::WebEventKind::Message
 
+mod diagram;
 mod media;
 
 #[cfg(target_os = "macos")]

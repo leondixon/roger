@@ -467,6 +467,7 @@ mod tests {
                     submit_key: SubmitKey::Enter,
                     on_submit: None,
                     catch_all: false,
+                    masked: false,
                     caret: roger_core::Rect::default(),
                     caret_command: None,
                 }],

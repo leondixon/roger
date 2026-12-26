@@ -188,3 +188,48 @@ fn toasts_stack_by_kind_pause_under_the_pointer_and_dismiss() {
     );
     assert_eq!(harness.state().features.shell.toasts.len(), 2);
 }
+
+#[test]
+fn a_backend_that_cannot_be_reached_says_why_and_offers_retry() {
+    let mut state = AppState::empty_live("http://127.0.0.1:0", false);
+    state.begin_load();
+    state.load_failed("error sending request: connection refused");
+    let mut harness = harness(state);
+    run(
+        &mut harness,
+        r#"[
+            {"op":"assert_node","test_id":"connection-error","label_contains":"Connection error: error sending request"},
+            {"op":"assert_node","test_id":"orchestrator-load-error","label_contains":"Couldn’t load Orchestrator"},
+            {"op":"assert_absent","test_id":"orbit-ambient"}
+        ]"#,
+    );
+    shoot(&mut harness, "load-error");
+    run(
+        &mut harness,
+        r#"[
+            {"op":"click","test_id":"orchestrator-retry"},
+            {"op":"assert_node","test_id":"orchestrator-loading","label_contains":"Loading Orchestrator"}
+        ]"#,
+    );
+    shoot(&mut harness, "loading");
+}
+
+#[test]
+fn a_dropped_connection_shows_the_reconnecting_strip_after_a_moment() {
+    let mut harness = harness(live());
+    let state = harness.state_mut();
+    state.tick(1_000_000);
+    state.apply_bootstrap(Default::default());
+    state.set_connection(roger_state::ConnectionStatus::Connected);
+    state.set_connection(roger_state::ConnectionStatus::Reconnecting { attempt: 1 });
+    run(
+        &mut harness,
+        r#"[{"op":"assert_absent","test_id":"connection-reconnecting"}]"#,
+    );
+    harness.state_mut().tick(1_002_000);
+    run(
+        &mut harness,
+        r#"[{"op":"assert_node","test_id":"connection-reconnecting","label_contains":"Reconnecting to backend"}]"#,
+    );
+    shoot(&mut harness, "reconnecting");
+}

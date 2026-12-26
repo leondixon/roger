@@ -143,7 +143,7 @@ pub fn tier_choices(mut pick: impl FnMut(TierId) -> TierChoice) -> TierChoices {
 }
 
 /// One value for each tier, in `TierId::ALL` order.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct PerTier<T>([T; 6]);
 
 impl<T> PerTier<T> {
@@ -160,7 +160,7 @@ impl<T> PerTier<T> {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct TierSelection {
     pub choice: TierChoice,
     /// Roger replaced the saved choice for this tier.

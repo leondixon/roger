@@ -4,8 +4,6 @@ pub mod inspector_view;
 pub mod main_view;
 pub mod overlays;
 pub mod quick_entry;
-pub mod settings_modal;
-pub mod setup_modal;
 
 pub use abi::{roger_views_abi_version, roger_views_free_buf, roger_views_render_json};
 
@@ -193,7 +191,7 @@ mod tests {
                 "threads-sidebar",
                 "threads-list",
                 "task-row-otask_fruit_5",
-                "linear-pill",
+                "linear-pane",
                 "bottom-left-controls",
                 "open-settings-btn",
                 "open-models-btn",

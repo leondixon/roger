@@ -1,37 +1,14 @@
-use crate::{AppState, BackendEffect};
-use base64::Engine;
+use crate::{AppState, BackendEffect, UiAction};
 use roger_core::{ArtifactsAction, InspectorAction, InspectorTab};
 use roger_protocol::{
-    ArtifactCommand, ClientWsMessage, MergeStrategy, MergeTaskBody, OrchActivitySummary,
+    ClientWsMessage, MergeStrategy, MergeTaskBody, OrchActivitySummary,
     OrchQueuedMessage, OrchTask, ReviewCommand, RunCommand, TaskCommand, TaskFileResponse,
     TaskRunTargetsResponse, TaskTestRun, ToolCallRecord, UpdateQueuedMessageBody,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-const MAX_TERMINAL_BYTES: usize = 256 * 1024;
 pub const QUEUED_EDIT_FIELD: &str = "queued-edit";
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Terminal {
-    pub output: Vec<u8>,
-    pub exited: bool,
-    pub exit_code: Option<i32>,
-}
-
-impl Terminal {
-    fn append(&mut self, bytes: &[u8]) {
-        self.output.extend_from_slice(bytes);
-        if self.output.len() > MAX_TERMINAL_BYTES {
-            // why: cutting at a line keeps escape codes whole. Halving keeps the copy rare.
-            let earliest = self.output.len() - MAX_TERMINAL_BYTES / 2;
-            let line = self.output[earliest..].iter().position(|b| *b == b'\n');
-            self.output
-                .drain(..earliest + line.map_or(0, |line| line + 1));
-        }
-    }
-}
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct OpenFile {
@@ -52,7 +29,6 @@ pub struct InspectorState {
     pub modified_files: HashMap<String, Vec<String>>,
     pub run_targets: HashMap<String, TaskRunTargetsResponse>,
     pub runs: HashMap<String, TaskTestRun>,
-    pub terminals: HashMap<String, Terminal>,
     pub open_file: Option<OpenFile>,
     /// Unsent text for each thread.
     pub drafts: HashMap<String, String>,
@@ -85,6 +61,7 @@ impl AppState {
                 None
             }
             InspectorAction::LoadRun(task_id) => {
+                self.autofocus_terminal();
                 self.enqueue(RunCommand::Targets {
                     task_id: task_id.clone(),
                 });
@@ -163,11 +140,7 @@ impl AppState {
                 task_id,
                 message_id,
             }),
-            InspectorAction::ShowArtifact(artifact_id) => {
-                self.inspector_tab = InspectorTab::Artifacts;
-                self.features.inspector.open_file = None;
-                self.apply_artifacts(ArtifactsAction::Open(artifact_id))
-            }
+            InspectorAction::ShowArtifact(artifact_id) => self.show_artifact(artifact_id),
             InspectorAction::SendQueuedNow(task_id) => {
                 self.request(TaskCommand::DrainQueued { task_id })
             }
@@ -216,6 +189,32 @@ impl AppState {
             .then_some(BackendEffect::Socket(message))
     }
 
+    fn show_artifact(&mut self, artifact_id: String) -> Option<BackendEffect> {
+        let found = self.artifacts.iter().find(|a| a.id == artifact_id);
+        let (task_id, kind) = found.map(|a| (a.task_id.clone(), a.kind.clone()))?;
+        let tab = match kind.as_str() {
+            "diff" => InspectorTab::Diff,
+            "review_guide" => InspectorTab::ReviewGuide,
+            _ => InspectorTab::Artifacts,
+        };
+        self.features.inspector.open_file = None;
+        if tab == InspectorTab::Artifacts {
+            self.features.artifacts.open = Some(artifact_id.clone());
+        }
+        let shown = self.inspector_task_id.as_deref() == Some(&task_id);
+        let navigate = if shown {
+            UiAction::SelectInspectorTab(tab)
+        } else {
+            UiAction::OpenInspector { task_id, tab }
+        };
+        let effect = self.apply_action_inner(navigate);
+        self.pending_effects.extend(effect);
+        if tab != InspectorTab::Artifacts {
+            return None;
+        }
+        self.apply_artifacts(ArtifactsAction::Open(artifact_id))
+    }
+
     /// Reads a thread again. Its summary, diff and guide are read only when they are on screen.
     pub(crate) fn reload_task(&mut self, task_id: &str) {
         let task_id = task_id.to_string();
@@ -252,12 +251,11 @@ impl AppState {
                     .for_each(|effect| self.pending_effects.push(effect));
             }
             InspectorTab::Artifacts => {
-                let first = self
-                    .artifacts_for_task(&task_id)
-                    .first()
-                    .map(|a| a.id.clone());
-                if let Some(artifact_id) = first.filter(|id| self.artifact_text(id).is_none()) {
-                    self.enqueue(ArtifactCommand::Content { artifact_id });
+                let shown = self.effective_artifact(&task_id).map(|a| a.id.clone());
+                if let Some(id) = shown.filter(|id| self.features.artifacts.open.as_ref() != Some(id))
+                {
+                    let effect = self.apply_artifacts(ArtifactsAction::Open(id));
+                    self.pending_effects.extend(effect);
                 }
             }
             _ => {}
@@ -271,27 +269,12 @@ impl AppState {
         inspector.previews.remove(task_id);
     }
 
-    pub(crate) fn receive_terminal_output(&mut self, id: String, data_b64: &str) {
-        match base64::engine::general_purpose::STANDARD.decode(data_b64) {
-            Ok(bytes) => {
-                let terminals = &mut self.features.inspector.terminals;
-                terminals.entry(id).or_default().append(&bytes);
-            }
-            Err(error) => tracing::warn!(%error, %id, "ignoring malformed terminal output"),
-        }
-    }
-
     pub(crate) fn receive_run(&mut self, task_id: String, run: Option<TaskTestRun>) {
         let Some(run) = run else {
             self.features.inspector.runs.remove(&task_id);
             return;
         };
-        let terminals = &self.features.inspector.terminals;
-        if !terminals.contains_key(&run.terminal_id) {
-            self.enqueue(RunCommand::TerminalBuffer {
-                id: run.terminal_id.clone(),
-            });
-        }
+        self.open_terminal(&run.terminal_id);
         self.features.inspector.runs.insert(task_id, run);
     }
 }
@@ -461,16 +444,5 @@ mod tests {
         assert_eq!(body.content, "second");
         assert_eq!(body.attachments.map(|a| a.len()), Some(1));
         assert_eq!(state.features.inspector.queued_edit, None);
-    }
-
-    #[test]
-    fn long_terminal_output_keeps_whole_recent_lines() {
-        let mut terminal = Terminal::default();
-        for index in 0..60_000 {
-            terminal.append(format!("line {index}\n").as_bytes());
-        }
-        assert!(terminal.output.len() <= MAX_TERMINAL_BYTES);
-        assert!(terminal.output.starts_with(b"line "));
-        assert!(terminal.output.ends_with(b"line 59999\n"));
     }
 }
