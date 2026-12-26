@@ -75,11 +75,13 @@ impl AppState {
             .into_iter()
             .chain(poll)
             .chain(self.copied_remaining_ms())
+            .chain(self.error_report_due_in())
             .min()
     }
 
     fn poll(&mut self) {
         self.poll_sandboxes();
+        self.poll_guide();
         self.poll_slack();
         self.poll_linear();
         self.poll_setup();

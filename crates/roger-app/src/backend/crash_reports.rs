@@ -127,6 +127,10 @@ impl BackendLog {
         }
     }
 
+    pub fn lines(&self) -> Vec<String> {
+        self.ring.lines()
+    }
+
     /// Still shows the output in this app's own terminal.
     pub fn capture(&self, stdout: ChildStdout, stderr: ChildStderr) -> ProcessOutput {
         let own = LineRing::new(&self.ring.secret, PANIC_SEARCH_LINES);

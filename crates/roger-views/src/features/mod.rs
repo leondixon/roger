@@ -1,2 +1,9 @@
 pub mod cards;
 pub mod composer;
+pub mod diff;
+pub mod dock;
+pub mod guide;
+pub mod inspector;
+pub mod shell;
+pub mod slack;
+pub mod widgets;

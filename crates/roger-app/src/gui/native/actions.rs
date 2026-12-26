@@ -14,7 +14,10 @@ impl NativeApp {
             NativeAction::CopyText(text) => self.session(id)?.input.copy_text(&text),
             NativeAction::CopyImage { url } => {
                 let (file, token) = self.backend_file(id, &url)?;
-                self.fetch(id, file, token, NativeAppEvent::ImageFetched);
+                self.fetch(id, file, token, move |bytes| NativeAppEvent::ImageFetched {
+                    session: id,
+                    bytes,
+                });
                 Ok(())
             }
             NativeAction::SaveAttachment { url, filename } => {
@@ -141,7 +144,9 @@ impl NativeApp {
                 return;
             };
             let event = match std::fs::write(&path, &bytes) {
-                Ok(()) => NativeEvent::Info(format!("Saved to {}", path.display())),
+                Ok(()) => NativeEvent::Saved {
+                    path: path.display().to_string(),
+                },
                 Err(error) => {
                     NativeEvent::Failed(format!("failed to save {}: {error}", path.display()))
                 }

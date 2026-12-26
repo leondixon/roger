@@ -1,0 +1,190 @@
+use roger_core::{
+    FrameOutput, ResolvedTokens, ShellAction, Size, TextMeasurer, ThemeMode, UiAction, ViewMode,
+};
+use roger_kit::Interaction;
+use roger_protocol::Attachment;
+use roger_state::AppState;
+use roger_test::{FnViewRenderer, TestHarness};
+use roger_tokens::TokenStore;
+
+type Render = fn(
+    &AppState,
+    &ResolvedTokens,
+    Size,
+    ViewMode,
+    f32,
+    &Interaction,
+    &dyn TextMeasurer,
+) -> anyhow::Result<FrameOutput>;
+type Harness = TestHarness<FnViewRenderer<Render>>;
+
+fn render(
+    state: &AppState,
+    tokens: &ResolvedTokens,
+    viewport: Size,
+    mode: ViewMode,
+    time: f32,
+    ui: &Interaction,
+    measurer: &dyn TextMeasurer,
+) -> anyhow::Result<FrameOutput> {
+    Ok(roger_views::render_view_with(
+        state, tokens, viewport, mode, time, ui, 1, measurer,
+    ))
+}
+
+fn harness(state: AppState) -> Harness {
+    let renderer = FnViewRenderer(render as Render);
+    let mut harness =
+        TestHarness::new(state, TokenStore::embedded(), renderer).expect("an offscreen renderer");
+    harness.set_viewport(Size::new(1280.0, 820.0));
+    harness
+}
+
+fn live() -> AppState {
+    let mut state = AppState::empty_live("http://127.0.0.1:0", false);
+    state.connection = roger_state::ConnectionStatus::Connected;
+    state
+}
+
+fn dispatch(harness: &mut Harness, action: impl Into<UiAction>) {
+    harness.state_mut().apply_action(action.into());
+}
+
+fn run(harness: &mut Harness, steps: &str) {
+    harness
+        .run_script_json(steps)
+        .unwrap_or_else(|error| panic!("{error:#}"));
+}
+
+fn shoot(harness: &mut Harness, name: &str) {
+    let Some(folder) = std::env::var_os("ROGER_SHOTS") else {
+        return;
+    };
+    for (theme, suffix) in [(ThemeMode::Light, "light"), (ThemeMode::Dark, "dark")] {
+        dispatch(harness, UiAction::SetTheme(theme));
+        let path = std::path::Path::new(&folder).join(format!("{name}-{suffix}.png"));
+        harness.shot_png(path).expect("a screenshot");
+    }
+}
+
+fn picture(name: &str, width: u32, height: u32) -> Attachment {
+    let url = format!(
+        "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='{width}' \
+         height='{height}'><rect width='100%25' height='100%25' fill='steelblue'/>\
+         <circle cx='50%25' cy='50%25' r='20%25' fill='white'/></svg>"
+    );
+    Attachment {
+        id: name.into(),
+        original_name: name.into(),
+        url,
+        is_image: true,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn the_lightbox_zooms_steps_through_the_gallery_and_closes() {
+    let mut harness = harness(live());
+    let images = vec![
+        picture("wide.svg", 2048, 1024),
+        picture("small.svg", 300, 200),
+    ];
+    dispatch(&mut harness, ShellAction::OpenLightbox { images, index: 0 });
+    run(
+        &mut harness,
+        r#"[
+            {"op":"assert_node","test_id":"lightbox-zoom","label_contains":"Zoom 51%"},
+            {"op":"click","test_id":"lightbox-actual"},
+            {"op":"assert_node","test_id":"lightbox-zoom","label_contains":"Zoom 100%"},
+            {"op":"click","test_id":"lightbox-reset"},
+            {"op":"click","test_id":"lightbox-zoom-in"},
+            {"op":"assert_node","test_id":"lightbox-zoom","label_contains":"Zoom 64%"}
+        ]"#,
+    );
+    shoot(&mut harness, "lightbox-zoomed");
+    run(
+        &mut harness,
+        r#"[
+            {"op":"click","test_id":"lightbox-next"},
+            {"op":"assert_node","test_id":"lightbox-zoom","label_contains":"Zoom 100%"},
+            {"op":"assert_node","test_id":"lightbox-image","label_contains":"small.svg"}
+        ]"#,
+    );
+    shoot(&mut harness, "lightbox-gallery");
+    run(
+        &mut harness,
+        r#"[
+            {"op":"click","test_id":"lightbox-close"},
+            {"op":"wait","seconds":0.5},
+            {"op":"assert_absent","test_id":"lightbox-image"}
+        ]"#,
+    );
+    assert!(harness.state().features.shell.lightbox.is_none());
+}
+
+#[test]
+fn an_image_that_cannot_load_says_so_and_escape_closes() {
+    let mut harness = harness(live());
+    let mut broken = picture("gone.png", 1, 1);
+    broken.url = "/api/attachments/gone.png".into();
+    let images = vec![broken];
+    dispatch(&mut harness, ShellAction::OpenLightbox { images, index: 0 });
+    run(
+        &mut harness,
+        r#"[{"op":"assert_node","test_id":"lightbox-failed","label_contains":""}]"#,
+    );
+    shoot(&mut harness, "lightbox-failed");
+    run(&mut harness, r#"[{"op":"press_key","key":"escape"}]"#);
+    assert!(harness.state().features.shell.lightbox.is_none());
+}
+
+#[test]
+fn toasts_stack_by_kind_pause_under_the_pointer_and_dismiss() {
+    let mut harness = harness(live());
+    let state = harness.state_mut();
+    state.set_success_toast("Saved the plan");
+    state.set_error_toast_no_autofix(
+        "The merge failed because the branch moved on while Roger was working",
+    );
+    state.set_warning_toast("Slack is not connected");
+    let ids: Vec<u64> = state.features.shell.toasts.iter().map(|t| t.id).collect();
+    let (notice, error) = (ids[0], ids[1]);
+    run(
+        &mut harness,
+        &format!(
+            r#"[
+                {{"op":"assert_node","test_id":"toast-notices","label_contains":"Notifications"}},
+                {{"op":"assert_node","test_id":"toast-errors","label_contains":"Error notifications"}},
+                {{"op":"assert_node","test_id":"toast-{error}","label_contains":"Error"}},
+                {{"op":"hover","test_id":"toast-{notice}-message"}}
+            ]"#
+        ),
+    );
+    let held = |harness: &Harness| {
+        harness
+            .state()
+            .features
+            .shell
+            .toasts
+            .iter()
+            .map(|toast| toast.held)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(held(&harness), [true, false, false]);
+    shoot(&mut harness, "toasts");
+    run(
+        &mut harness,
+        &format!(r#"[{{"op":"hover","test_id":"toast-{error}-message"}}]"#),
+    );
+    assert_eq!(held(&harness), [false, true, false]);
+    run(
+        &mut harness,
+        &format!(
+            r#"[
+                {{"op":"click","test_id":"toast-{error}-dismiss"}},
+                {{"op":"assert_absent","test_id":"toast-{error}"}}
+            ]"#
+        ),
+    );
+    assert_eq!(harness.state().features.shell.toasts.len(), 2);
+}
