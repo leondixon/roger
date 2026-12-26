@@ -3,7 +3,7 @@ use roger_core::{
     TextMeasurer, ThemeMode, UiAction, ViewMode,
 };
 use roger_kit::Interaction;
-use roger_protocol::{Attachment, OrchTask, OrchTaskStatus};
+use roger_protocol::{Attachment, OrchEvent, OrchTask, OrchTaskStatus, ServerEvent};
 use roger_state::features::shell::KeyContext;
 use roger_state::logic::threads::thread_context::ReplyCard;
 use roger_state::AppState;
@@ -458,4 +458,54 @@ fn a_waiting_reply_is_opened_by_clicking_roger() {
         UiAction::SetCanvasMode(roger_core::CanvasMode::Orbit25),
     );
     shoot(&mut harness, "orbit-reply");
+}
+
+fn centre_of(harness: &mut Harness, test_id: &str) -> Option<(f32, f32)> {
+    let drawn = harness.render_frame().expect("a frame");
+    let bounds = drawn.ui_tree.find_by_test_id(test_id)?.bounds;
+    Some((
+        bounds.x + bounds.width / 2.0,
+        bounds.y + bounds.height / 2.0,
+    ))
+}
+
+#[test]
+fn a_merged_thread_flies_home_and_stops_being_clickable() {
+    let mut state = live();
+    state.tasks = vec![running_thread()];
+    let mut harness = harness(state);
+    harness.allow_motion();
+    assert!(centre_of(&mut harness, "orbit-bot-otask_1").is_some());
+
+    let mut done = running_thread();
+    done.status = OrchTaskStatus::Completed;
+    done.merged_at = Some("2026-12-26T00:00:00Z".into());
+    harness
+        .state_mut()
+        .apply_server_event(ServerEvent::OrchestratorEvent(OrchEvent::TaskUpdated {
+            task: done,
+        }));
+    assert_eq!(centre_of(&mut harness, "orbit-bot-otask_1"), None);
+    run(&mut harness, r#"[{"op":"wait","seconds":0.7}]"#);
+    shoot(&mut harness, "orbit-merging");
+    assert_eq!(centre_of(&mut harness, "orbit-bot-otask_1"), None);
+}
+
+#[test]
+fn a_new_thread_is_built_above_roger_before_it_flies_to_its_planet() {
+    let mut harness = harness(live());
+    harness.allow_motion();
+    frame(&mut harness);
+    harness
+        .state_mut()
+        .apply_server_event(ServerEvent::OrchestratorEvent(OrchEvent::TaskCreated {
+            task: running_thread(),
+        }));
+    let built = centre_of(&mut harness, "orbit-bot-otask_1").expect("the robot");
+    run(&mut harness, r#"[{"op":"wait","seconds":0.6}]"#);
+    assert_eq!(centre_of(&mut harness, "orbit-bot-otask_1"), Some(built));
+    shoot(&mut harness, "orbit-forging");
+    run(&mut harness, r#"[{"op":"wait","seconds":3.0}]"#);
+    let landed = centre_of(&mut harness, "orbit-bot-otask_1").expect("the robot");
+    assert!((landed.0 - built.0).hypot(landed.1 - built.1) > 40.0);
 }

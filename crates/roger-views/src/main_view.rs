@@ -1,10 +1,11 @@
 use roger_core::{
     compute_orbit_scene, derive_dev_backend_update_display, Border, CanvasMode, CanvasStyle,
-    CardsAction, Color, CursorKind, DevBackendUpdateDisplay, Edges, FontKind, FontWeight, IconKind,
+    CardsAction, Color, CursorKind, DevBackendUpdateDisplay, Ease, Edges, FontKind, FontWeight, IconKind,
     InspectorTab, OrbitBotInput, OrbitPose, OrbitSceneParams, OrbitSign,
     PixelSpriteKind, Rect, ResolvedTokens, Role, SettingsSection, SetupStep, Shadow, Size,
     TextAlign, TextInputTarget, TextStyle, ThemeMode, ThreadsDockView, UiAction,
 };
+use roger_core::orbit::{OrbitBotEffect, ARRIVAL_MS, DEPARTURE_MS, NOD_MS};
 use roger_kit::{
     autonomy_toggle, button_with_kbd, divider, flat_radio_option, hstack, label,
     paragraph, rich::MarkdownView, scroll_area, spacer, tooltip_layer, ButtonVariant,
@@ -286,7 +287,7 @@ fn build_workspace_frame(ctx: &RenderCtx<'_>) -> Element {
                     Some(1.0),
                     Some(1.0),
                 )));
-                orbit_canvas = orbit_canvas
+                orbit_canvas = with_orbit_motions(ctx, orbit_canvas)
                     .draggable(ORBIT_TURN)
                     .with_cursor(CursorKind::Grab);
                 if ctx.state.orbit_focused_planet.is_some() {
@@ -656,6 +657,54 @@ fn reply_card(cards: &[DeckCard]) -> Option<usize> {
         .position(|card| card.kind == DeckCardKind::Reply)
 }
 
+fn effect_key(seq: u32) -> String {
+    format!("orbit-fx-{seq}")
+}
+
+fn orbit_progress(ctx: &RenderCtx<'_>, seq: u32) -> u16 {
+    (ctx.ui.motion.value(&effect_key(seq), 0.0) * 1000.0) as u16
+}
+
+fn with_orbit_motions(ctx: &RenderCtx<'_>, mut canvas: Element) -> Element {
+    let events = &ctx.state.features.canvas.orbit_events;
+    let timed = events
+        .arrived
+        .iter()
+        .map(|event| (event.seq, ARRIVAL_MS))
+        .chain(events.merged.iter().map(|event| (event.seq, DEPARTURE_MS)))
+        .chain(events.nod.map(|seq| (seq, NOD_MS)));
+    for (seq, ms) in timed {
+        canvas = canvas.with_motion(effect_key(seq), 0.0, 1.0, ms, Ease::Linear);
+    }
+    canvas
+}
+
+fn orbit_crew<'a>(ctx: &'a RenderCtx<'_>) -> Vec<(&'a OrchTask, OrbitBotEffect)> {
+    let events = &ctx.state.features.canvas.orbit_events;
+    let mut crew: Vec<_> = ctx
+        .state
+        .tasks
+        .iter()
+        .map(|task| {
+            let arriving = events.arrived.iter().find(|event| event.task_id == task.id);
+            let effect = arriving.map_or(OrbitBotEffect::None, |event| {
+                OrbitBotEffect::Arriving(orbit_progress(ctx, event.seq))
+            });
+            (task, effect)
+        })
+        .collect();
+    for event in &events.merged {
+        let progress = orbit_progress(ctx, event.seq);
+        let finished = ctx.state.history_tasks.iter();
+        let task = finished.into_iter().find(|task| task.id == event.task_id);
+        if let Some(task) = task.filter(|_| progress < 1000 && !ctx.ui.motion.reduced) {
+            let slot = event.slot.min(crew.len());
+            crew.insert(slot, (task, OrbitBotEffect::Leaving(progress)));
+        }
+    }
+    crew
+}
+
 fn build_orbit_scene_data(
     ctx: &RenderCtx<'_>,
     is_card_open: bool,
@@ -687,7 +736,8 @@ fn build_orbit_scene_data(
     let mut meta = Vec::with_capacity(ctx.state.tasks.len());
     let mut planet_counts = [0usize; 5];
 
-    for (idx, task) in ctx.state.tasks.iter().enumerate() {
+    for (idx, (task, effect)) in orbit_crew(ctx).into_iter().enumerate() {
+        let leaving = matches!(effect, OrbitBotEffect::Leaving(_));
         let card = cards.iter().find(|c| c.task_id == task.id);
         let sign = card.and_then(|c| match c.kind {
             DeckCardKind::Plan => Some(OrbitSign::Plan),
@@ -700,7 +750,7 @@ fn build_orbit_scene_data(
             | DeckCardKind::McpSetup => None,
             DeckCardKind::Results => Some(OrbitSign::Review),
         });
-        let pose = if task.status.is_active() {
+        let pose = if leaving || task.status.is_active() {
             OrbitPose::Orbit
         } else if matches!(
             sign,
@@ -717,7 +767,7 @@ fn build_orbit_scene_data(
                 .project_index_for_task(task)
                 .min(planet_count.saturating_sub(1))
         };
-        planet_counts[planet_idx] += 1;
+        planet_counts[planet_idx] += usize::from(!leaving);
 
         let hovered = hovered_bot_task == Some(task.id.as_str());
         let selected = !is_card_open
@@ -738,6 +788,10 @@ fn build_orbit_scene_data(
             sign,
             hovered,
             selected,
+            effect: match effect {
+                OrbitBotEffect::Arriving(_) if pose != OrbitPose::Orbit => OrbitBotEffect::None,
+                effect => effect,
+            },
         });
         meta.push(OrbitBotMeta {
             task_id: task.id.clone(),
@@ -763,6 +817,14 @@ fn build_orbit_scene_data(
         is_still: ctx.ui.motion.reduced,
         turn: ctx.state.features.canvas.orbit_turn,
         has_reply: reply_card(&cards).is_some(),
+        forging: ctx.state.is_roger_replying(),
+        nod: ctx
+            .state
+            .features
+            .canvas
+            .orbit_events
+            .nod
+            .map_or(0, |seq| orbit_progress(ctx, seq)),
     };
     (params, meta, planet_counts)
 }
@@ -923,7 +985,8 @@ fn build_orbit_interactive_layer(
     let mut hovered_tooltip: Option<Element> = None;
 
     for b in &scene.bots {
-        let Some(meta) = bot_meta.get(b.input_idx) else {
+        let flying_home = matches!(params.bots[b.input_idx].effect, OrbitBotEffect::Leaving(_));
+        let Some(meta) = bot_meta.get(b.input_idx).filter(|_| !flying_home) else {
             continue;
         };
         let bot_tid = format!("orbit-bot-{}", meta.task_id);

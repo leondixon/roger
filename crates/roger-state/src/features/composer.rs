@@ -358,6 +358,7 @@ impl AppState {
         }
         self.composer_text.clear();
         self.dispatched_messages.push(draft.clone());
+        self.nod_roger();
         let extras = self
             .features
             .composer

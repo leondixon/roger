@@ -35,6 +35,32 @@ pub enum OrbitSign {
     Review,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum OrbitBotEffect {
+    #[default]
+    None,
+    Arriving(u16),
+    Leaving(u16),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OrbitSpark {
+    pub x: f32,
+    pub y: f32,
+    pub size: f32,
+    pub rgb: [u8; 3],
+    pub alpha: f32,
+}
+
+pub const ARRIVAL_MS: u32 = 2750;
+pub const DEPARTURE_MS: u32 = 2200;
+pub const NOD_MS: u32 = 700;
+const FORGE_SHARE: f32 = 1.25 / 2.75;
+const FLY_HOME_SHARE: f32 = 1.5 / 2.2;
+const WELD: [[u8; 3]; 2] = [[0xff, 0xb8, 0x40], [0x5c, 0xcf, 0xff]];
+const BUILT: [[u8; 3]; 2] = [[0xff, 0xcf, 0x66], [0xff, 0xff, 0xff]];
+const HOME: [[u8; 3]; 2] = [[0xea, 0xd2, 0x92], [0xff, 0xff, 0xff]];
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OrbitBotInput {
     pub bot_idx: u8,
@@ -43,6 +69,8 @@ pub struct OrbitBotInput {
     pub sign: Option<OrbitSign>,
     pub hovered: bool,
     pub selected: bool,
+    #[serde(default)]
+    pub effect: OrbitBotEffect,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -67,6 +95,10 @@ pub struct OrbitSceneParams {
     pub turn: f32,
     #[serde(default)]
     pub has_reply: bool,
+    #[serde(default)]
+    pub forging: bool,
+    #[serde(default)]
+    pub nod: u16,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -129,6 +161,7 @@ pub struct OrbitSceneGeom {
     pub stage: OrbitStageGeom,
     pub planets: Vec<OrbitPlanetGeom>,
     pub bots: Vec<OrbitBotGeom>,
+    pub sparks: Vec<OrbitSpark>,
 }
 
 fn effective_dock_inset(side_inset: f32) -> f32 {
@@ -310,6 +343,7 @@ pub fn compute_orbit_scene(
     let mut orbit_seen = [0usize; 5];
     let mut pose_slots = [[0usize; 3]; 5];
     let mut bots = Vec::with_capacity(params.bots.len());
+    let mut sparks = Vec::new();
     let quiet_lap_scale = if params.is_quiet_light { 0.74 } else { 1.0 };
 
     for (input_idx, b) in params.bots.iter().enumerate() {
@@ -368,6 +402,22 @@ pub fn compute_orbit_scene(
             }
         };
 
+        let slot_at = BotPlace {
+            x,
+            y,
+            scale: b_scale,
+            depth: b_depth,
+        };
+        let Some(at) = apply_effect(b.effect, slot_at, &stage, time_sec, &mut sparks) else {
+            continue;
+        };
+        let BotPlace {
+            x,
+            y,
+            scale: b_scale,
+            depth: b_depth,
+        } = at;
+
         let pixel = (BOT_PIXEL * stage.unit * b_scale).max(1.0);
         let hit_size = (16.0 * pixel).max(32.0);
         bots.push(OrbitBotGeom {
@@ -397,10 +447,124 @@ pub fn compute_orbit_scene(
         });
     }
 
+    if params.forging && !params.is_still {
+        let above = stage.center_y - 50.0 * stage.unit;
+        weld(&mut sparks, stage.center_x, above, stage.unit, time_sec);
+    }
+
     OrbitSceneGeom {
         stage,
         planets,
         bots,
+        sparks,
+    }
+}
+
+#[derive(Clone, Copy)]
+struct BotPlace {
+    x: f32,
+    y: f32,
+    scale: f32,
+    depth: f32,
+}
+
+fn apply_effect(
+    effect: OrbitBotEffect,
+    slot: BotPlace,
+    stage: &OrbitStageGeom,
+    time_sec: f32,
+    sparks: &mut Vec<OrbitSpark>,
+) -> Option<BotPlace> {
+    let unit = stage.unit;
+    match effect {
+        OrbitBotEffect::None => Some(slot),
+        OrbitBotEffect::Arriving(permille) => {
+            let t = f32::from(permille.min(1000)) / 1000.0;
+            let bench = BotPlace {
+                x: stage.center_x,
+                y: stage.center_y - 62.0 * unit,
+                scale: 1.0,
+                depth: 0.03,
+            };
+            if t < FORGE_SHARE {
+                let built = t / FORGE_SHARE;
+                weld(sparks, bench.x, bench.y + 8.0 * unit, unit, time_sec);
+                return Some(BotPlace {
+                    scale: ((built * 6.0).ceil() / 6.0).max(0.2),
+                    ..bench
+                });
+            }
+            let flown = (t - FORGE_SHARE) / (1.0 - FORGE_SHARE);
+            burst(sparks, bench.x, bench.y, unit, flown * 2.0, BUILT);
+            Some(flight(bench, slot, flown, unit))
+        }
+        OrbitBotEffect::Leaving(permille) => {
+            let t = f32::from(permille.min(1000)) / 1000.0;
+            let roger = BotPlace {
+                x: stage.center_x,
+                y: stage.center_y,
+                scale: 0.7,
+                depth: 0.02,
+            };
+            if t < FLY_HOME_SHARE {
+                return Some(flight(slot, roger, t / FLY_HOME_SHARE, unit));
+            }
+            let age = (t - FLY_HOME_SHARE) / (1.0 - FLY_HOME_SHARE);
+            burst(sparks, roger.x, roger.y, unit, age, HOME);
+            None
+        }
+    }
+}
+
+fn flight(from: BotPlace, to: BotPlace, t: f32, unit: f32) -> BotPlace {
+    let k = if t < 0.5 {
+        4.0 * t * t * t
+    } else {
+        1.0 - (-2.0 * t + 2.0).powi(3) * 0.5
+    };
+    let mix = |a: f32, b: f32| a + (b - a) * k;
+    let lift = (PI * k).sin() * ((to.x - from.x).hypot(to.y - from.y) * 0.28).min(90.0 * unit);
+    BotPlace {
+        x: mix(from.x, to.x),
+        y: mix(from.y, to.y) - lift,
+        scale: mix(from.scale, to.scale),
+        depth: mix(from.depth, to.depth),
+    }
+}
+
+fn scatter(seed: f32) -> f32 {
+    (seed.sin() * 43758.547).rem_euclid(1.0)
+}
+
+fn weld(sparks: &mut Vec<OrbitSpark>, x: f32, y: f32, unit: f32, time_sec: f32) {
+    for i in 0..10_u8 {
+        let turn = time_sec * 2.2 + f32::from(i) / 10.0;
+        let age = turn.rem_euclid(1.0);
+        let angle = scatter(f32::from(i) * 12.9898 + turn.floor()) * TAU;
+        sparks.push(OrbitSpark {
+            x: x + angle.cos() * age * 22.0 * unit,
+            y: y + (angle.sin() * age * 12.0 + age * age * 14.0) * unit,
+            size: 2.0 * unit,
+            rgb: WELD[usize::from(i % 2)],
+            alpha: 1.0 - age,
+        });
+    }
+}
+
+fn burst(sparks: &mut Vec<OrbitSpark>, x: f32, y: f32, unit: f32, age: f32, rgb: [[u8; 3]; 2]) {
+    if age >= 1.0 {
+        return;
+    }
+    for i in 0..26_u8 {
+        let angle = scatter(f32::from(i) * 7.13) * TAU;
+        let reach = (18.0 + scatter(f32::from(i) * 3.71) * 44.0) * age;
+        sparks.push(OrbitSpark {
+            x: x + angle.cos() * reach * unit,
+            y: y + (angle.sin() * reach - 18.0 * age + 24.0 * age * age) * unit,
+            size: if i % 5 < 2 { 3.0 } else { 2.0 } * unit,
+            rgb: rgb[usize::from(i % 2)],
+            alpha: 1.0 - age,
+        });
     }
 }
 
@@ -465,6 +629,7 @@ mod tests {
                     sign: None,
                     hovered: false,
                     selected: false,
+                    effect: OrbitBotEffect::None,
                 })
                 .collect(),
             is_still: true,
@@ -485,6 +650,55 @@ mod tests {
     }
 
     #[test]
+    fn a_new_robot_is_built_above_roger_and_a_merged_one_flies_home() {
+        let bounds = Rect::new(0.0, 0.0, 1268.0, 770.0);
+        let scene = |effect| {
+            let params = OrbitSceneParams {
+                bots: vec![OrbitBotInput {
+                    bot_idx: 0,
+                    planet_idx: 0,
+                    pose: OrbitPose::Orbit,
+                    sign: None,
+                    hovered: false,
+                    selected: false,
+                    effect,
+                }],
+                ..OrbitSceneParams::default()
+            };
+            compute_orbit_scene(bounds, 1.0, &params)
+        };
+        let settled = scene(OrbitBotEffect::None);
+        assert!(settled.sparks.is_empty());
+
+        let building = scene(OrbitBotEffect::Arriving(100));
+        assert_eq!(building.bots[0].x, building.stage.center_x);
+        assert!(building.bots[0].y < building.stage.center_y);
+        assert!(!building.sparks.is_empty());
+
+        let landed = scene(OrbitBotEffect::Arriving(1000));
+        assert!((landed.bots[0].x - settled.bots[0].x).abs() < 0.01);
+        assert!(landed.sparks.is_empty());
+
+        assert_eq!(scene(OrbitBotEffect::Leaving(100)).bots.len(), 1);
+        let bursting = scene(OrbitBotEffect::Leaving(800));
+        assert!(bursting.bots.is_empty() && !bursting.sparks.is_empty());
+        let gone = scene(OrbitBotEffect::Leaving(1000));
+        assert!(gone.bots.is_empty() && gone.sparks.is_empty());
+
+        let mut dispatching = OrbitSceneParams {
+            forging: true,
+            ..OrbitSceneParams::default()
+        };
+        assert!(!compute_orbit_scene(bounds, 1.0, &dispatching)
+            .sparks
+            .is_empty());
+        dispatching.is_still = true;
+        assert!(compute_orbit_scene(bounds, 1.0, &dispatching)
+            .sparks
+            .is_empty());
+    }
+
+    #[test]
     fn single_planet_mode_routes_all_bots_to_planet_zero() {
         let bounds = Rect::new(0.0, 0.0, 1268.0, 770.0);
         let params = OrbitSceneParams {
@@ -496,6 +710,7 @@ mod tests {
                     sign: None,
                     hovered: false,
                     selected: false,
+                    effect: OrbitBotEffect::None,
                 })
                 .collect(),
             side_inset: 142.0,

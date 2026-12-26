@@ -15,6 +15,7 @@ impl AppState {
         self.sync_file_filter();
         self.close_offscreen_script();
         self.sync_impact();
+        self.forget_unseen_orbit_events();
         self.record_location();
         self.sync_workspace_trust();
         self.bump_rev();
