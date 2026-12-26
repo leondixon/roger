@@ -174,6 +174,7 @@ impl AppState {
         }
         self.linear_pane_open = screen.linear;
         self.slack_panel_open = screen.slack;
+        self.features.shell.search = None;
         if let Some(query) = screen.search {
             self.open_search();
             self.set_search_query(query);
