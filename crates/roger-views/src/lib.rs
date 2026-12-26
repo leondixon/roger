@@ -1042,6 +1042,6 @@ mod tests {
             _ => None,
         });
         assert_eq!(bots, Some(0));
-        assert!(format!("{:?}", frame.ui_tree).contains("No repos"));
+        assert!(format!("{:?}", frame.ui_tree).contains("Indexed · 0 repos"));
     }
 }
