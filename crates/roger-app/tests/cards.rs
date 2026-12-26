@@ -361,3 +361,93 @@ fn a_plan_sends_every_answer_with_its_note() {
         assert!(answer.contains(part), "{part} missing from {answer}");
     }
 }
+
+fn plan_reply(state: &mut AppState) {
+    three_question_plan(state);
+    state.features.cards.plan_replies = vec![OrchPlanReply {
+        id: "reply_1".into(),
+        decision_id: "odec_3".into(),
+        task_id: "otask_3".into(),
+        kind: "reply".into(),
+        title: "Round refunds too".into(),
+        status: "open".into(),
+        quotes: vec![OrchPlanQuote {
+            text: "Round at the end of the sale".into(),
+            section_heading: Some("Totals".into()),
+            ..Default::default()
+        }],
+        messages: vec![
+            OrchDecisionChatMessage {
+                id: "m1".into(),
+                role: "user".into(),
+                content: "Do refunds follow the same rule?".into(),
+                ..Default::default()
+            },
+            OrchDecisionChatMessage {
+                id: "m2".into(),
+                role: "assistant".into(),
+                content: "Not yet. I can add them to the **same** step.".into(),
+                ..Default::default()
+            },
+        ],
+        proposed_change: Some(OrchPlanChange {
+            summary: "Round refunds with sales".into(),
+            edits: vec![OrchPlanEdit {
+                section_heading: Some("Totals".into()),
+                before: "Round sale totals.".into(),
+                after: "Round sale and refund totals.".into(),
+            }],
+        }),
+        ..Default::default()
+    }];
+}
+
+#[test]
+fn a_plan_reply_can_be_answered_applied_and_dismissed() {
+    let mut state = live();
+    plan_reply(&mut state);
+    let mut app = harness(state);
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "plan-reply-tab-reply_1" },
+            { "op": "assert_node", "test_id": "plan-reply-status", "label_contains": "Applying this updates the plan." },
+            { "op": "assert_absent", "test_id": "decision-next-step" }
+        ]),
+    );
+    shots(&mut app, "plan-reply");
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "plan-reply:reply_1" },
+            { "op": "type_text", "text": "Also for exchanges" },
+            { "op": "click", "test_id": "plan-reply-send" }
+        ]),
+    );
+    let send = PlanCommand::SendReplyMessage {
+        reply_id: "reply_1".into(),
+        body: PlanReplyMessageBody {
+            content: "Also for exchanges".into(),
+            ..Default::default()
+        },
+    };
+    assert!(app.state().is_loading(send));
+    run(
+        &mut app,
+        json!([{ "op": "click", "test_id": "plan-reply-apply" }]),
+    );
+    assert!(app.state().is_loading(PlanCommand::ApplyReply {
+        reply_id: "reply_1".into()
+    }));
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "plan-reply-dismiss" },
+            { "op": "click", "test_id": "plan-reply-home" },
+            { "op": "assert_node", "test_id": "decision-next-step" }
+        ]),
+    );
+    assert!(app.state().is_loading(PlanCommand::DismissReply {
+        reply_id: "reply_1".into()
+    }));
+}

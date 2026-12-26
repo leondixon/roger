@@ -11,7 +11,9 @@ use roger_layout::{AbsoluteInset, Align, Dim, Element, Justify, LayoutStyle};
 use roger_protocol::{
     ArtifactCommand, OrchDecision, OrchTask,
 };
-use crate::features::cards::{build_approval_card, build_permission_card};
+use crate::features::cards::{
+    build_approval_card, build_permission_card, plan_reply_pane, plan_reply_strip,
+};
 use roger_state::logic::threads::assignments::{assigned_issue_key, thread_ticket_id};
 use roger_state::logic::plan::plan_card::{plan_questions, PLAN_OTHER_OPTION_ID};
 use roger_state::{AppState, ConnectionStatus, DeckCard, DeckCardKind, PlanStage};
@@ -1240,7 +1242,8 @@ fn build_deck_nav(ctx: &RenderCtx<'_>, cards: &[DeckCard], active_idx: usize) ->
     };
 
     let mut pills = Element::row(Role::TabList)
-        .with_label("Deck cards")
+        .with_label("Pending cards")
+        .arrow_navigation(true)
         .with_style(
             LayoutStyle::row()
                 .grow(1.0)
@@ -1253,15 +1256,28 @@ fn build_deck_nav(ctx: &RenderCtx<'_>, cards: &[DeckCard], active_idx: usize) ->
     for (idx, card) in cards.iter().enumerate() {
         let test_id = format!("deck-tab-{idx}");
         let ticket = short_ticket_label(ctx.state, card);
-        pills = pills.child(build_deck_tab_pill(
-            &test_id,
-            ticket,
-            card_dot_color(card.kind, tokens),
-            idx == active_idx,
-            UiAction::SelectDeckIndex(idx),
-            ctx.is_hovered(&test_id),
-            tokens,
-        ));
+        let kind = card.kind.label();
+        let (name, tooltip) = if ctx.state.task_by_id(&card.task_id).is_some() {
+            (
+                format!("Open {ticket} — {kind}"),
+                format!("{}\n{ticket} — {kind}", card.title),
+            )
+        } else {
+            (format!("Open {kind}: {}", card.title), card.title.clone())
+        };
+        pills = pills.child(
+            build_deck_tab_pill(
+                &test_id,
+                ticket,
+                card_dot_color(card.kind, tokens),
+                idx == active_idx,
+                UiAction::SelectDeckIndex(idx),
+                ctx.is_hovered(&test_id),
+                tokens,
+            )
+            .with_label(name)
+            .with_tooltip(tooltip),
+        );
     }
 
     let mut header = Element::row(Role::Region)
@@ -1316,7 +1332,7 @@ fn build_deck_nav(ctx: &RenderCtx<'_>, cards: &[DeckCard], active_idx: usize) ->
             ))
             .child(deck_arrow_button(
                 "deck-put-away",
-                "Put away cards",
+                "Put cards away",
                 IconKind::X,
                 UiAction::SetCanvasMode(CanvasMode::Orbit25),
                 ctx,
@@ -1847,8 +1863,18 @@ fn build_plan_card(
         .child(spacer())
         .child(primary_cta);
 
-    base.child(build_card_head(ctx, card, active_idx, total))
-        .child(divider(tokens))
+    let mut base = base.child(build_card_head(ctx, card, active_idx, total));
+    if let Some(decision) = decision {
+        if let Some(strip) = plan_reply_strip(ctx, decision) {
+            base = base.child(divider(tokens)).child(strip);
+        }
+        base = match plan_reply_pane(ctx, base, decision) {
+            Ok(pane) => return pane,
+            Err(base) => base,
+        };
+    }
+
+    base.child(divider(tokens))
         .child(stepper)
         .child(divider(tokens))
         .child(body)
@@ -4438,7 +4464,7 @@ fn card_dot_color(kind: DeckCardKind, tokens: &ResolvedTokens) -> Color {
         DeckCardKind::Decision => tokens.warning,
         DeckCardKind::Permission | DeckCardKind::Approval => tokens.danger,
         DeckCardKind::Review => tokens.accent_text,
-        DeckCardKind::Audit => tokens.warning,
+        DeckCardKind::Audit => tokens.accent_text,
         DeckCardKind::Blocked => tokens.text_muted,
     }
 }

@@ -2,6 +2,14 @@ use crate::{AppState, DeckCardKind};
 use roger_protocol::{ArtifactCommand, OrchArtifact};
 
 impl AppState {
+    pub fn queued_plan_reply(&self, reply_id: &str) -> Option<&str> {
+        self.features
+            .cards
+            .plan_reply_queue
+            .get(reply_id)
+            .map(String::as_str)
+    }
+
     pub fn plan_artifact(&self, decision_id: &str, task_id: &str) -> Option<&OrchArtifact> {
         let spec = |artifact: &&OrchArtifact| artifact.kind == "spec";
         let of_decision = self
