@@ -772,12 +772,23 @@ fn compute_panel(
             .child(label(sub, 9.5, FontWeight::Regular, tokens.text_muted));
     }
     if !ctx.state.workers.is_empty() {
-        panel = panel.child(label(
-            "Workers",
-            11.0,
-            FontWeight::SemiBold,
-            tokens.text_primary,
-        ));
+        panel = panel.child(
+            Element::row(Role::Region)
+                .with_style(LayoutStyle::row().w_full().align(Align::Center))
+                .child(label(
+                    "Workers",
+                    11.0,
+                    FontWeight::SemiBold,
+                    tokens.text_primary,
+                ))
+                .child(spacer())
+                .child(link_button(
+                    ctx,
+                    "dock-manage-workers",
+                    "Manage".to_string(),
+                    UiAction::OpenSettings(SettingsSection::Workers),
+                )),
+        );
         for worker in &ctx.state.workers {
             let color = match worker.status {
                 WorkerNodeStatus::Online => tokens.success,

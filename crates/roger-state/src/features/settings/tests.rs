@@ -905,3 +905,11 @@ fn setup_moves_between_its_steps_and_hands_over_to_settings() {
     assert_eq!(state.settings_section, SettingsSection::Providers);
     assert!(!effects.is_empty());
 }
+
+#[test]
+fn picking_a_suggested_model_only_fills_the_form_field() {
+    let mut state = live();
+    let pick = SettingsAction::PickAgentModel("claude-sonnet".into());
+    assert!(state.apply_action(pick.into()).is_none());
+    assert_eq!(state.settings_field(forms::field::AGENT_MODEL), "claude-sonnet");
+}

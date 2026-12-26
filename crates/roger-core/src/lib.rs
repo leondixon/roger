@@ -570,6 +570,8 @@ pub enum IconKind {
     Orbit,
     Database,
     Lock,
+    Eye,
+    EyeOff,
     Clock,
     Linear,
     CircleDot,
@@ -815,6 +817,7 @@ pub enum Role {
     Tooltip,
     WebPage,
     Status,
+    CheckBox,
 }
 
 impl Role {
@@ -843,6 +846,7 @@ impl Role {
             Self::Tooltip => "tooltip",
             Self::WebPage => "webpage",
             Self::Status => "status",
+            Self::CheckBox => "checkbox",
         }
     }
 }

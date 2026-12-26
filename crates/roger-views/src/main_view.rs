@@ -1031,7 +1031,7 @@ fn build_card_deck_stage(ctx: &RenderCtx<'_>) -> Element {
     let dock_open = is_dock_expanded(ctx);
     let elevated_dock = ctx.state.threads_dock_view != ThreadsDockView::Recent;
     let right_dock_w = if dock_open {
-        if elevated_dock || ctx.state.slack_panel_open {
+        if elevated_dock || crate::features::slack::is_open(ctx) {
             308.0
         } else {
             264.0

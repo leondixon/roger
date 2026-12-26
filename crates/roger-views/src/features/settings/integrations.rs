@@ -29,7 +29,7 @@ fn credential(view: &View<'_>, entry: &str, id: &str, placeholder: &str) -> Elem
         .child(view.icon_button(
             &format!("reveal-{entry}"),
             &format!("{verb} {}", info.label),
-            IconKind::Lock,
+            if shown { IconKind::EyeOff } else { IconKind::Eye },
             SettingsAction::ToggleReveal(id.to_string()),
         ));
     view.setting(entry, control)
