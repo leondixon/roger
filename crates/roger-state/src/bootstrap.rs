@@ -90,6 +90,7 @@ impl AppState {
         self.enqueue(SettingsCommand::AgentUpdates { refresh: false });
         self.enqueue(TaskCommand::RepoActivity {});
         self.enqueue(TaskCommand::ListRoutingFeedback {});
+        self.enqueue(SettingsCommand::ExternalStatus {});
         self.enqueue(RunCommand::ListSandboxes {});
         let linear = self.load_linear_issues();
         self.pending_effects.extend(linear);

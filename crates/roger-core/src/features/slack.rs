@@ -5,12 +5,23 @@ pub enum SlackAction {
     Open(String),
     Back,
     Retry(String),
-    Draft { id: String, text: String },
+    Draft {
+        id: String,
+        text: String,
+    },
     Send(String),
+    ToggleWatch,
     Watch(String),
     StopWatching(String),
-    ToggleTick { id: String, ts: String },
-    Add { id: String, target: SlackAddTarget },
+    ToggleTick {
+        id: String,
+        ts: String,
+    },
+    Add {
+        id: String,
+        target: SlackAddTarget,
+        done: String,
+    },
     SetPaneCollapsed(bool),
 }
 
