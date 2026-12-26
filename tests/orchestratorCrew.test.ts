@@ -111,7 +111,7 @@ describe('orchestratorCrew sprites', () => {
       { x: 1, y: 1, width: 4, height: 1 }
     ]);
   });
-  test('Roger centerpiece avatar shifted up by 1 cell matches electron/icon.png pixel-for-pixel', () => {
+  test('Roger centerpiece avatar matches electron/icon.png pixel-for-pixel', () => {
     const buf = readFileSync(resolve(import.meta.dir, '..', 'electron', 'icon.png'));
     let pos = 8;
     let width = 0;
@@ -165,12 +165,12 @@ describe('orchestratorCrew sprites', () => {
       Array<string>(16).fill(ROGER_APP_AVATAR_PALETTE.V)
     );
     expect(ROGER_APP_AVATAR_ROWS).toHaveLength(16);
-    for (let y = 1; y < 16; y++) {
+    for (let y = 0; y < 16; y++) {
       const row = ROGER_APP_AVATAR_ROWS[y];
       for (let x = 0; x < 16; x++) {
         const ch = row[x];
         if (ch === 'B' || ch === 'M' || ch === 'H' || ch === 'V') {
-          raster[y - 1][x] = ROGER_APP_AVATAR_PALETTE[ch];
+          raster[y][x] = ROGER_APP_AVATAR_PALETTE[ch];
         }
       }
     }
@@ -230,7 +230,7 @@ describe('resolveCrewIdentities', () => {
 
 describe('crew sprite viewBox', () => {
   test('centres Roger and every crew variant vertically in its round badge', () => {
-    expect(ROGER_BOT_DEF.viewBox).toBe('0 1 16 16');
+    expect(ROGER_BOT_DEF.viewBox).toBe('0 0 16 16');
     for (const def of Object.values(ROBOT_SPRITE_DEFS)) {
       const offsetY = Number(def.viewBox.split(' ')[1]);
       const rows = def.silhouetteRects.map((rect) => rect.y);
@@ -265,7 +265,7 @@ describe('robotFaces', () => {
     }
   });
 
-  test('animates Roger nod with body shifting +1 on ticks [1,2,4,5], fixed stand, and joy smile on steps 6..13', () => {
+  test('animates Roger nod with body shifting +1 on ticks [1,2,4,5], fixed antenna pip, and joy smile on steps 6..13', () => {
     const nodTicks = new Set([1, 2, 4, 5]);
     const joyCoords = new Set(ROGER_APP_AVATAR_JOY.map(([x, y]) => `${x},${y}`));
     const face = ROBOT_FACE_META.roger.faces[0];
@@ -274,15 +274,15 @@ describe('robotFaces', () => {
       expect(ROGER_NOD_STEPS[t]).toBe(nodTicks.has(t) ? 1 : 0);
       const rects = computeRobotFrameRects('roger', 'roger_that', t);
       const cells = rasterizeRects(rects);
-      const standRow = [...cells.entries()].filter(([, ink]) => ink === 'M').map(([k]) => Number(k.split(',')[1]));
-      expect(Math.max(...standRow)).toBe(14);
-      const standXs = [4, 5, 6, 7, 8, 9, 10, 11];
-      for (const x of standXs) {
-        expect(cells.get(`${x},14`)).toBe('M');
-      }
+      expect(cells.get('7,1')).toBe('H');
+      expect(cells.get('8,1')).toBe('H');
+      expect(cells.get('7,2')).toBe('H');
+      expect(cells.get('8,2')).toBe('H');
 
-      const bodyTop = Math.min(...rects.map((r) => r.y));
-      expect(bodyTop).toBe(nodTicks.has(t) ? 4 : 3);
+      const bodyTop = Math.min(
+        ...rects.filter((r) => r.y >= 4).map((r) => r.y)
+      );
+      expect(bodyTop).toBe(nodTicks.has(t) ? 5 : 4);
 
       if (t >= 6) {
         for (const [x, y] of ROGER_APP_AVATAR_JOY) {

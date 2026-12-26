@@ -53,7 +53,7 @@ const FLIGHT_SECONDS = 1.5;
 const FORGE_SECONDS = 1.25;
 const PLANET_PIXEL = 2.6;
 const BOT_PIXEL = 1.35;
-const ROGER_PIXEL = 5.4;
+const ROGER_PIXEL = 5.0;
 const ROGER_RADIUS = 46;
 const DIMMED = 0.68;
 const MAX_SPARKS = 400;
@@ -1123,8 +1123,7 @@ export class OrbitEngine {
       }
     }
     const key = `roger:${robotFrameKey('roger', rogerState, rogerTick, {
-      reducedMotion: this.isStill,
-      offsetY: -1
+      reducedMotion: this.isStill
     })}`;
     const roger = this.sprite(key, () => paintRoger(rogerState, rogerTick, this.isStill));
     this.stamp(roger, centerX, centerY + bob, ROGER_PIXEL * unit * (1 + this.flare * 0.06));

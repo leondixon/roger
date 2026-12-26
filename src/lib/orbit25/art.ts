@@ -111,7 +111,7 @@ export function paintRoger(
   const canvas = createCanvas(16, 16);
   const ctx = context(canvas);
   const inks = resolveRobotInks(ROGER_APP_AVATAR_PALETTE, state);
-  const rects = computeRobotFrameRects('roger', state, tick, { reducedMotion, offsetY: -1 });
+  const rects = computeRobotFrameRects('roger', state, tick, { reducedMotion });
   for (const rect of rects) {
     ctx.fillStyle = inks[rect.ink];
     ctx.fillRect(rect.x, rect.y, rect.width, rect.height);

@@ -17,20 +17,20 @@ const PALETTE = {
 
 const ROGER_ICON_ROWS = [
   '................',
+  '.......HH.......',
+  '.......HH.......',
   '................',
   '.....BBBBBB.....',
+  '....BBBBBBBB....',
   '...BBBBBBBBBB...',
-  '..BBMMMMMMMMBB..',
-  '..BMVVVVVVVVMB..',
-  '..BMVHHVVHHVMB..',
-  '..BMVHHVVHHVMB..',
-  '..BMVVVVVVVVMB..',
-  '..BBMMMMMMMMBB..',
+  '...BVVVVVVVVB...',
+  '.B.BVHHVVHHVB.B.',
+  '.B.BVHHVVHHVB.B.',
+  '.M.BVVVVVVVVB.M.',
   '...BBBBBBBBBB...',
-  '.....BBBBBB.....',
-  '................',
-  '....MMMMMMMM....',
-  '................',
+  '...BBBBBBBBBB...',
+  '....BBBBBBBB....',
+  '.....MMMMMM.....',
   '................'
 ];
 
