@@ -1,4 +1,5 @@
 mod decide;
+mod run;
 
 use crate::features::composer::{composer, Composer};
 use crate::features::widgets;
@@ -167,6 +168,7 @@ pub fn build_review_card(
     let mut body = scroll_area(ctx.ui, "review-body", ctx.tokens)
         .with_style(LayoutStyle::column().w_full().shrink(1.0).min_h(0.0).clip())
         .child(card.copy());
+    body = body.children(card.run_section());
     body = body.children(card.suggestions());
     body = body.children(card.warning());
     body = body.children(card.target_repo());

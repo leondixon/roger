@@ -10,6 +10,7 @@ mod guide;
 mod inspector;
 mod linear;
 mod review;
+mod run_to_test;
 mod settings;
 mod setup;
 mod shell;
@@ -28,6 +29,7 @@ pub use guide::GuideAction;
 pub use inspector::InspectorAction;
 pub use linear::{LinearAction, LinearFacet, WaveSection};
 pub use review::{MergeChoice, ReviewAction};
+pub use run_to_test::RunToTestAction;
 pub use settings::{FallbackProfile, RecordTarget, SettingsAction, TierPick};
 pub use setup::SetupAction;
 pub use shell::{ProjectFormAction, ShellAction};
@@ -56,6 +58,7 @@ pub enum FeatureAction {
     Setup(SetupAction),
     Documents(DocumentsAction),
     Review(ReviewAction),
+    RunToTest(RunToTestAction),
     Terminal(TerminalAction),
 }
 
@@ -86,5 +89,6 @@ feature_actions! {
     Setup(SetupAction),
     Documents(DocumentsAction),
     Review(ReviewAction),
+    RunToTest(RunToTestAction),
     Terminal(TerminalAction),
 }

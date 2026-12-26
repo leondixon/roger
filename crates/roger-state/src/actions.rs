@@ -723,7 +723,6 @@ impl AppState {
                 None
             }
             UiAction::StartBlockedThread(task_id) => self.start_blocked_thread(task_id),
-            UiAction::RunToTest(task_id) => self.run_to_test(task_id),
             UiAction::ToggleMcpAddTab(mode) => {
                 self.mcp_add_mode = mode;
                 None

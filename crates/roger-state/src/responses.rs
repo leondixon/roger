@@ -426,6 +426,7 @@ impl AppState {
                 }
             }
             RunReply::Start(reply) => {
+                self.run_started(&reply.run.task_id);
                 if let Some(project) = reply.saved_project {
                     upsert_by_id(&mut self.projects, project, |project| &project.id);
                 }
@@ -735,6 +736,9 @@ impl AppState {
             if self.review_failed(command, error) {
                 return true;
             }
+        }
+        if self.run_failed(command, error) {
+            return true;
         }
         if self.settings_failure(command, &error.message)
             || self.document_command_failed(command, error)

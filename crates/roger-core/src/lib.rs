@@ -1142,7 +1142,6 @@ pub enum UiAction {
     SelectAuditTargetProject(Option<String>),
     OpenBlockedCard(String),
     StartBlockedThread(String),
-    RunToTest(String),
     ToggleMcpAddTab(String),
     FocusOrbitPlanet(Option<usize>),
     OpenOrbitBot(String),
