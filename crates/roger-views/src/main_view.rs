@@ -2033,7 +2033,22 @@ fn build_plan_step_doc(ctx: &RenderCtx<'_>, card: &DeckCard) -> Element {
     } else if spec_request.is_some_and(|request| ctx.state.is_loading(request)) {
         body = body.child(paragraph("Loading the plan…", 12.0, tokens.text_muted, 1.45));
     } else if !ctx.state.connection.is_demo() {
-        body = body.child(paragraph(&card.summary, 13.5, tokens.text_primary, 1.45));
+        let summary = ctx
+            .state
+            .decision_by_id(decision_id)
+            .map(|decision| decision.summary.as_str())
+            .filter(|summary| !summary.trim().is_empty())
+            .unwrap_or(card.summary.as_str());
+        let markdown = MarkdownView {
+            size: 13.5,
+            line_height: 1.45,
+            ..MarkdownView::new("plan-summary")
+        };
+        body = body.child(
+            Element::column(Role::Region)
+                .with_style(LayoutStyle::column().w_full().shrink(0.0))
+                .child(markdown.view(summary, tokens)),
+        );
     }
 
     body

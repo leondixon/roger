@@ -658,3 +658,18 @@ fn a_plan_shows_the_linear_issue_it_is_for() {
     );
     shots(&mut app, "plan-ticket");
 }
+
+#[test]
+fn a_plan_without_a_spec_shows_its_summary_as_formatted_text() {
+    let mut state = live();
+    three_question_plan(&mut state);
+    state.decisions[0].summary = "Round **once**, in `round_total`.".into();
+    let mut app = harness(state);
+    let tree = app
+        .run_script_json(r#"[{ "op": "dump_tree" }]"#)
+        .unwrap()
+        .final_tree;
+    shots(&mut app, "plan-summary-markdown");
+    assert!(tree.contains("once") && tree.contains("round_total"), "{tree}");
+    assert!(!tree.contains("**") && !tree.contains('`'), "{tree}");
+}
