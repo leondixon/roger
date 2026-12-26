@@ -173,7 +173,11 @@ fn issue_preview_card(ctx: &RenderCtx<'_>, anchor: &str, item: &AttachedContextI
     };
     let lines = vec![
         label(
-            format!("{} · {}", issue.code, issue.status),
+            [issue.code, issue.status]
+                .into_iter()
+                .filter(|part| !part.is_empty())
+                .collect::<Vec<_>>()
+                .join(" · "),
             11.0,
             FontWeight::Medium,
             tokens.text_muted,
@@ -226,11 +230,24 @@ fn context_chip(ctx: &RenderCtx<'_>, draft: &str, item: &AttachedContextItem) ->
     } else if let Some(url) = item.url.clone() {
         body = opens(body, UiAction::Native(NativeAction::OpenExternal(url)));
     }
-    let hovered = ctx.ui.previews(&id);
+    match hover_preview(ctx, &id, item) {
+        Some(card) => body.child(card),
+        None => body,
+    }
+}
+
+pub fn hover_preview(
+    ctx: &RenderCtx<'_>,
+    anchor: &str,
+    item: &AttachedContextItem,
+) -> Option<Element> {
+    if !ctx.ui.previews(anchor) {
+        return None;
+    }
     match item.kind.as_str() {
-        "thread" if hovered => body.child(thread_preview(ctx, &id, item)),
-        "linear" if hovered => body.child(issue_preview_card(ctx, &id, item)),
-        _ => body,
+        "thread" => Some(thread_preview(ctx, anchor, item)),
+        "linear" => Some(issue_preview_card(ctx, anchor, item)),
+        _ => None,
     }
 }
 

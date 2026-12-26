@@ -3,14 +3,16 @@ use crate::features::composer::{composer, Composer, Stop};
 use crate::features::widgets::{icon_button, small_button, text_line, wrapped};
 use crate::main_view::RenderCtx;
 use roger_core::{
-    AnchorTo, ArtifactsAction, ChatsAction, FontWeight, IconKind, InspectorTab, Role, UiAction,
-    UiCommand,
+    AnchorTo, ArtifactsAction, ChatsAction, FontWeight, IconKind, InspectorTab, Role, ScrollAxis,
+    UiAction, UiCommand,
 };
-use roger_kit::{divider, label, menu, popover, spacer, ButtonVariant, MenuItem};
+use roger_kit::{
+    divider, label, menu, popover, scroll_area, scroll_axis, spacer, ButtonVariant, MenuItem,
+};
 use roger_layout::{Align, Dim, Element, LayoutStyle, Placement, Side};
 use roger_protocol::{OrchStandaloneChat, StreamTarget};
 use roger_state::features::chats::ARCHIVED_CHATS_POPOVER;
-use roger_state::fields::chat_field;
+use roger_state::fields::{chat_field, standalone_tab};
 use roger_state::logic::integrations::models::{
     build_side_chat_model_options, build_unified_model_families, format_task_model_label,
     resolve_side_chat_model_display, ModelOptionGroup,
@@ -65,7 +67,9 @@ fn row(height: f32) -> Element {
 
 fn topbar(ctx: &RenderCtx<'_>, chat: &OrchStandaloneChat, replying: bool) -> Element {
     let tokens = ctx.tokens;
-    let mut tabs = Element::row(Role::TabList)
+    let area = scroll_area(ctx.ui, "standalone-tabs", tokens);
+    let mut tabs = scroll_axis(area, ScrollAxis::Horizontal)
+        .with_role(Role::TabList)
         .with_label("Standalone chats")
         .with_style(
             LayoutStyle::row()
@@ -84,7 +88,7 @@ fn topbar(ctx: &RenderCtx<'_>, chat: &OrchStandaloneChat, replying: bool) -> Ele
         };
         let mut button = small_button(
             ctx,
-            &format!("standalone-tab-{}", tab.id),
+            &standalone_tab(&tab.id),
             title.clone(),
             if selected {
                 ButtonVariant::Secondary
@@ -102,7 +106,9 @@ fn topbar(ctx: &RenderCtx<'_>, chat: &OrchStandaloneChat, replying: bool) -> Ele
         .with_selected(selected)
         .with_tooltip(title);
         button.style.max_width = Dim::Px(156.0);
-        tabs = tabs.child(shortened(button));
+        button.style.flex_shrink = 0.0;
+        button.children = button.children.into_iter().map(Element::ellipsis).collect();
+        tabs = tabs.child(button);
     }
     let mut bar = row(40.0).child(tabs).child(icon_button(
         ctx,
@@ -175,7 +181,7 @@ fn shortened(mut button: Element) -> Element {
 
 fn archived_list(ctx: &RenderCtx<'_>, archived: &[&OrchStandaloneChat]) -> Element {
     let tokens = ctx.tokens;
-    let mut list = roger_kit::scroll_area(ctx.ui, "standalone-archived-rows", tokens)
+    let mut list = scroll_area(ctx.ui, "standalone-archived-rows", tokens)
         .with_style(LayoutStyle::column().w_full().gap(2.0).clip());
     list.style.max_height = Dim::Px(260.0);
     for chat in archived {
