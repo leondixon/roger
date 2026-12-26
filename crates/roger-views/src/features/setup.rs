@@ -299,7 +299,10 @@ fn engines(view: &View<'_>, status: &SetupStatus) -> Vec<Element> {
     let mut blocks = Vec::new();
     for engine in &status.engines {
         let id = format!("setup-engine-{}", engine.id);
-        let mut notes = vec![view.detail(&engine.detail)];
+        let mut notes = Vec::new();
+        if !engine.detail.is_empty() {
+            notes.push(view.detail(&engine.detail));
+        }
         if let Some(error) = engine.last_error.as_deref().filter(|e| !e.is_empty()) {
             notes.push(view.error(error));
         }
