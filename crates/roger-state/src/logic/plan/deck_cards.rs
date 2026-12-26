@@ -1,4 +1,5 @@
 use super::text::{is_space, non_empty, trim, trim_start};
+use crate::logic::threads::assignments::internal_ticket_id;
 use roger_protocol::{McpSetup, OrchDecision, OrchStandaloneChat, OrchTask};
 use std::collections::HashMap;
 
@@ -64,18 +65,6 @@ fn mcp_setup_name(setup: &McpSetup) -> &str {
 
 fn issue_key(task: &OrchTask) -> Option<&str> {
     non_empty(task.work_key.as_deref()).filter(|key| !key.contains('/'))
-}
-
-fn internal_ticket_id(task: &OrchTask, prefixes: &TicketPrefixes) -> Option<String> {
-    if task.ticket_number == 0 {
-        return None;
-    }
-    let prefix = task
-        .project_id
-        .as_ref()
-        .and_then(|id| non_empty(prefixes.get(id).map(String::as_str)))
-        .unwrap_or("R");
-    Some(format!("{prefix}-{}", task.ticket_number))
 }
 
 fn ticket_id(task: &OrchTask, prefixes: &TicketPrefixes) -> Option<String> {
