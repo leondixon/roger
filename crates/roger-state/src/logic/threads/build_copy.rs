@@ -4,7 +4,6 @@ use crate::logic::integrations::models::{
 };
 use roger_protocol::IntegrationsModelsResponse;
 
-/// How a build choice is explained, by where the text is shown.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BuildDescription {
     pub window: String,

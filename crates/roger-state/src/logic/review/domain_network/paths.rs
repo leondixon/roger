@@ -31,8 +31,6 @@ fn strip_line_number(path: &str) -> &str {
     }
 }
 
-/// Repo-relative POSIX path for a file reference, or `None` for URLs and paths outside the repo.
-/// Line suffixes such as `:42:10` and `#L10-L20` are dropped.
 pub fn normalize_repo_relative_path(
     raw: &str,
     repo_path: Option<&str>,
@@ -125,7 +123,6 @@ fn glob_specificity(pattern: &str) -> usize {
     segments * 100 + utf16_len(dir)
 }
 
-/// Most specific glob of `domain` that matches, with its score. The first wins a tie.
 pub(super) fn best_glob<'a>(domain: &'a RepoDomainNode, path: &str) -> Option<(usize, &'a str)> {
     let mut best: Option<(usize, &str)> = None;
     for glob in domain.globs.iter().filter(|glob| match_glob(glob, path)) {
@@ -158,7 +155,6 @@ pub(super) fn match_domain_index(domains: &[RepoDomainNode], path: &str) -> Opti
     best.map(|(_, index)| index)
 }
 
-/// Domain whose most specific glob covers a repo-relative path.
 pub fn match_path_to_domain<'a>(
     domains: &'a [RepoDomainNode],
     path: &str,
@@ -166,7 +162,6 @@ pub fn match_path_to_domain<'a>(
     match_domain_index(domains, path).map(|index| &domains[index])
 }
 
-/// Indexed project a task belongs to: its own project, else the repo its worktree sits under.
 pub fn resolve_task_repo<'a>(
     task: &OrchTask,
     indexes: &'a [ProjectRepoIndex],

@@ -10,7 +10,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
 
-/// Scope of messages about the whole decision rather than one of its questions.
 pub const ROOT_DECISION_CHAT_SCOPE: &str = "";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -40,7 +39,6 @@ const OUTCOME_SUMMARY_MAX: usize = 400;
 const OUTCOME_OPEN: &str = "<decision-outcome>";
 const OUTCOME_CLOSE: &str = "</decision-outcome>";
 
-/// Removes what `marker_len` matches at the start of each line.
 fn strip_line_markers(text: &str, marker_len: impl Fn(&str) -> usize) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
@@ -140,7 +138,6 @@ fn parse_outcome(inner: &str, options: &[OrchDecisionOption]) -> Option<Decision
     })
 }
 
-/// Text without its outcome tags, and the content of the last one.
 fn take_outcome_tags(text: &str) -> (String, Option<&str>) {
     let mut body = String::with_capacity(text.len());
     let mut last = None;
@@ -158,7 +155,6 @@ fn take_outcome_tags(text: &str) -> (String, Option<&str>) {
     (body, last)
 }
 
-/// Drops an outcome tag that is still streaming in, down to its first letter.
 fn cut_partial_outcome(body: &mut String) {
     let tag = OUTCOME_OPEN.trim_end_matches('>');
     let mut from = 0;
@@ -189,8 +185,7 @@ pub fn streaming_body(raw: &str) -> &str {
     cut.map_or(raw, |at| raw[..at].trim_end())
 }
 
-/// Splits an advisor reply into what to show and the outcome it proposes. Safe on a reply that is
-/// still streaming.
+/// why: has to be safe on a reply that is still streaming.
 pub fn parse_decision_chat_reply(raw: &str, options: &[OrchDecisionOption]) -> DecisionChatReply {
     let cleaned = strip_activity_markers(raw);
     let (mut body, inner) = take_outcome_tags(&cleaned);
@@ -265,7 +260,6 @@ fn option_update(option: &OrchDecisionOption, text: &str) -> AppliedDecisionUpda
     }
 }
 
-/// How applying an advisor reply changes the decision's answer.
 pub fn resolve_smart_apply_action(
     kind: ApplyKind,
     reply: &DecisionChatReply,

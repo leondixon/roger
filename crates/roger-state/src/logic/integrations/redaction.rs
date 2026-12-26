@@ -64,7 +64,6 @@ fn ends_url(c: char) -> bool {
     c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | '(' | ')')
 }
 
-/// Length of the `:line:column` that ends a stack frame's URL.
 fn position_len(text: &str) -> usize {
     let mut rest = text;
     for _ in 0..2 {
@@ -107,7 +106,7 @@ fn drop_query_strings(text: &str) -> String {
     out
 }
 
-/// Removes query strings, tokens and bearer values from text the app itself produced.
+/// why: only for text the app itself produced; backend output needs `redact_secrets`.
 pub fn redact(text: &str) -> String {
     let text = drop_query_strings(text);
     let text = redact_assignments(
@@ -146,7 +145,7 @@ fn drop_web_queries(text: &str) -> String {
     out
 }
 
-/// Stricter than `redact`, for backend output: also removes the given secrets and any `…token=`.
+/// why: backend output also loses the given secrets and any `…token=`.
 pub fn redact_secrets(text: &str, secrets: &[String]) -> String {
     let mut out = text.to_string();
     for secret in secrets.iter().filter(|secret| !secret.is_empty()) {

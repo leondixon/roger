@@ -10,7 +10,7 @@ pub(super) fn utf16_len(text: &str) -> usize {
     text.chars().map(char::len_utf16).sum()
 }
 
-/// Longest prefix of at most `max` UTF-16 units, never splitting a character.
+/// why: limits count UTF-16 units, and a character must not be split.
 pub(super) fn utf16_prefix(text: &str, max: usize) -> &str {
     let mut units = 0;
     for (index, c) in text.char_indices() {
@@ -31,7 +31,6 @@ pub(super) fn strip_prefix_ci<'a>(text: &'a str, prefix: &str) -> Option<&'a str
     starts_with_ci(text, prefix).then(|| &text[prefix.len()..])
 }
 
-/// True when `word` occurs in `text` with no word character on either side.
 pub(super) fn contains_word_ci(text: &str, word: &str) -> bool {
     text.char_indices().any(|(index, _)| {
         !text[..index].ends_with(is_word_char)
@@ -95,7 +94,6 @@ fn base_letters(c: char) -> Option<&'static str> {
     })
 }
 
-/// Latin letters without their accents; other characters stay as they are.
 pub(super) fn fold_accents(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
@@ -157,7 +155,7 @@ fn collate(a: &str, b: &str, numeric: bool) -> Ordering {
     accents.then_with(|| b.cmp(a))
 }
 
-/// Close to `a.localeCompare(b)` in an English locale.
+/// why: stands in for `a.localeCompare(b)` in an English locale, only closely.
 pub(super) fn locale_cmp(a: &str, b: &str) -> Ordering {
     collate(a, b, false)
 }

@@ -3,7 +3,6 @@ use crate::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-/// A reply the backend streams back over SSE.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum StreamCommand {
     Orchestrator {
@@ -30,7 +29,7 @@ pub enum StreamCommand {
     },
 }
 
-/// Which conversation a stream belongs to. At most one stream runs per target.
+/// why: at most one stream runs per target.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum StreamTarget {
     Orchestrator {
@@ -173,7 +172,6 @@ pub enum StreamEvent {
     ToolCall(Box<ToolCallRecord>),
     Plan(Vec<PlanEntry>),
     Usage(ContextWindowUsage),
-    /// An edit made while the reply is still running, with the side chat it belongs to.
     LiveEdit {
         side_chat: Value,
     },
@@ -193,7 +191,7 @@ impl StreamEvent {
         fn text(payload: &Value) -> String {
             payload["text"].as_str().unwrap_or_default().to_string()
         }
-        /// Side chats wrap a value in `{ "<key>": value }`; the main chat sends it bare.
+        /// why: side chats wrap a value in `{ "<key>": value }`; the main chat sends it bare.
         fn unwrap(mut payload: Value, key: &str) -> Value {
             match payload.get_mut(key) {
                 Some(inner) if inner.is_object() => inner.take(),
@@ -246,8 +244,7 @@ impl StreamEvent {
     }
 }
 
-/// Splits a server-sent event stream into events. Bytes may break anywhere, even inside a
-/// character.
+/// why: bytes may break anywhere, even inside a character.
 #[derive(Debug, Default)]
 pub struct SseParser {
     buffer: Vec<u8>,

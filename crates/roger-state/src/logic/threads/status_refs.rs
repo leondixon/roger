@@ -9,11 +9,7 @@ pub const STATUS_RETURN_MS: i64 = 5_000;
 pub const STATUS_EXPIRY_MS: i64 = 300_000;
 const BATCH_SIZE: usize = 50;
 
-/// Status answers from the backend. Linear issues are polled while something shows them; threads
-/// are live in the app state, so only ones it lacks are looked up here, once.
-///
-/// The owner calls `poll` from its timer, sends what `take_batches` returns once per frame, and
-/// passes each result to `apply_answer` or `apply_failure`.
+/// why: only threads the app state lacks are looked up, once; Linear issues are polled.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct StatusRefCache {
     items: BTreeMap<String, StatusRefItem>,
@@ -34,7 +30,6 @@ impl StatusRefCache {
         self.items.get(reference)
     }
 
-    /// When `poll` next has work, or None while nothing visible needs a refresh.
     pub fn refresh_due_at(&self) -> Option<i64> {
         self.refresh_due_at
     }
@@ -49,8 +44,7 @@ impl StatusRefCache {
         }
     }
 
-    /// Call when a thread leaves the app state, and only if it was still there: by a second
-    /// removal, a chip may already be asking how the thread ended.
+    /// why: call only if the thread was still there; a chip may already be asking how it ended.
     pub fn forget_thread(&mut self, id: &str) {
         self.failed_threads.remove(id);
         if self.asked_threads.remove(id) {
@@ -58,7 +52,6 @@ impl StatusRefCache {
         }
     }
 
-    /// Keeps a Linear issue fresh until a matching `unwatch`.
     pub fn watch(&mut self, key: &str, now_ms: i64) {
         *self.watchers.entry(key.to_owned()).or_default() += 1;
         if self.refresh_due_at.is_none() && !self.hidden {
@@ -100,7 +93,6 @@ impl StatusRefCache {
         }
     }
 
-    /// Call when the window gets focus.
     pub fn refresh_on_return(&mut self, now_ms: i64) {
         self.enqueue_watched(|cache, key| cache.is_stale(key, STATUS_RETURN_MS, now_ms));
     }
@@ -137,7 +129,6 @@ impl StatusRefCache {
                 && now_ms >= self.linear_paused_until)
     }
 
-    /// Everything asked for since the last call, as the requests to send now.
     pub fn take_batches(&mut self, now_ms: i64) -> Vec<Vec<String>> {
         let mut refs = std::mem::take(&mut self.queue);
         refs.retain(|reference| self.may_request(reference, now_ms));
@@ -235,7 +226,6 @@ mod tests {
         }
     }
 
-    /// Sends what the cache asks for and answers it at once.
     fn send(cache: &mut StatusRefCache, now: i64, backend: Backend) -> Vec<Vec<String>> {
         let batches = cache.take_batches(now);
         for refs in &batches {

@@ -116,13 +116,6 @@ impl AppState {
             ChatsAction::CreateStandalone(body) => {
                 return self.request(ChatCommand::CreateStandalone { body });
             }
-            ChatsAction::SetStandaloneOpen(true) => self.show_chat_card(),
-            ChatsAction::SetStandaloneOpen(false) => self.close_chat_card(),
-            ChatsAction::NewStandaloneTab => return self.new_standalone_chat(),
-            ChatsAction::SendStandalone { chat_id, starter } => {
-                return self.send_standalone(chat_id, starter);
-            }
-            ChatsAction::StartThread { chat_id } => return self.start_thread_from_chat(&chat_id),
             ChatsAction::SendDiscussion {
                 decision_id,
                 question_id,
@@ -157,6 +150,13 @@ impl AppState {
                 message_id,
                 apply,
             } => self.apply_outcome(&decision_id, question_id.as_deref(), &message_id, apply),
+            ChatsAction::SetStandaloneOpen(true) => self.show_chat_card(),
+            ChatsAction::SetStandaloneOpen(false) => self.close_chat_card(),
+            ChatsAction::NewStandaloneTab => return self.new_standalone_chat(),
+            ChatsAction::SendStandalone { chat_id, starter } => {
+                return self.send_standalone(chat_id, starter);
+            }
+            ChatsAction::StartThread { chat_id } => return self.start_thread_from_chat(&chat_id),
             ChatsAction::SelectPlanSideChat {
                 decision_id,
                 chat_id,

@@ -2,7 +2,6 @@ use roger_protocol::{LoopMode, OrchLoopConfig, Project, NO_REPO_PROJECT_ID};
 
 const NO_REPO_LINE: &str = "[Repo-less research: omit project_id]\n";
 
-/// The project selected in the launcher.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum LauncherProject<'a> {
     Unset,
@@ -10,7 +9,6 @@ pub enum LauncherProject<'a> {
     Project(&'a Project),
 }
 
-/// Tells Roger which project the launcher had selected.
 pub fn with_target_project(text: &str, project: LauncherProject) -> String {
     let project = match project {
         LauncherProject::Unset => return text.to_owned(),
@@ -49,7 +47,6 @@ fn target_project_len(prompt: &str) -> Option<usize> {
     })
 }
 
-/// The text as it was typed, for putting a prompt that could not be sent back in the launcher.
 pub fn without_target_project(prompt: &str) -> &str {
     let rest = match target_project_len(prompt) {
         Some(len) => {

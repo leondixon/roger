@@ -1,4 +1,4 @@
-//! Places a floating panel next to an anchor. Port of Roger's `src/lib/floating.ts`.
+//! why: a port of Roger's `src/lib/floating.ts`, whose placement this must match.
 
 use roger_core::{Rect, Size};
 use serde::{Deserialize, Serialize};
@@ -37,8 +37,6 @@ pub struct Placed {
     pub side: Side,
 }
 
-/// Flips to the other side when the panel doesn't fit and that side has more room, then keeps
-/// it inside the window.
 pub fn place(anchor: Rect, panel: Size, viewport: Size, want: Placement) -> Placed {
     let below = (viewport.height - anchor.bottom() - want.offset - EDGE_PADDING).max(0.0);
     let above = (anchor.y - want.offset - EDGE_PADDING).max(0.0);

@@ -1,31 +1,12 @@
-//! Keyboard focus. Tab visits every `with_focusable(true)` element that has a test id, in tree
-//! order, and scrolls it into view. A modal or menu keeps Tab inside itself and gives focus back
-//! when it closes. The ring shows only while the keyboard is in use.
-//!
-//! ```ignore
-//! let row = Element::row(Role::Button).with_test_id("run").with_action(run).with_focusable(true);
-//! let tabs = Element::row(Role::TabList).arrow_navigation(true).children(tabs);
-//! let pane = pane.on_escape(UiAction::CloseInspector); // innermost and topmost wins
-//! let open = UiAction::Ui(UiCommand::Focus { id: "reply".into() });
-//! ```
-//!
-//! A web page is one stop. Focus on it gives the page the keyboard; Tab past the page's last element
-//! goes on to the next stop, and an Escape the page doesn't use comes back to the page's element.
-//!
-//! Escape goes to the topmost layer, then to the last `on_escape` element on screen, then to the
-//! application.
-
 use roger_core::{
     Border, Color, CornerRadii, FocusStop, FrameInteraction, FrameOutput, LayerRegion, NodeId,
     PaintCommand, Rect, ResolvedTokens,
 };
 
-/// The topmost layer that keeps focus inside.
 pub(crate) fn trap(frame: &FrameInteraction) -> Option<&LayerRegion> {
     frame.layers.iter().rev().find(|l| l.takes_focus)
 }
 
-/// Whether `node` is in `layer` or in a layer opened from inside it.
 pub(crate) fn within(frame: &FrameInteraction, layer: &LayerRegion, node: NodeId) -> bool {
     if layer.span.contains(node) {
         return true;
@@ -51,7 +32,6 @@ pub(crate) fn stops(frame: &FrameInteraction) -> Vec<&FocusStop> {
     }
 }
 
-/// `step` past `current` in `stops`, wrapping at both ends.
 pub(crate) fn step<'a>(
     stops: &[&'a FocusStop],
     current: Option<&str>,

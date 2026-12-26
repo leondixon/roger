@@ -1,21 +1,20 @@
 use roger_protocol::{OrchSuggestedAction, OrchTask, OrchTaskStatus};
 use std::collections::HashMap;
 
-/// Ticket prefix of each project, by project id.
 pub type TicketPrefixes = HashMap<String, String>;
 
 fn is_set(value: &Option<String>) -> bool {
     value.as_deref().is_some_and(|text| !text.is_empty())
 }
 
-/// Threads Roger started to fix its own errors, marked only by their work key.
+/// why: auto-fix threads are marked only by their work key.
 pub fn is_auto_fix_task(task: &OrchTask) -> bool {
     task.work_key
         .as_deref()
         .is_some_and(|key| key.starts_with("autofix/"))
 }
 
-/// Mirrors the backend rule: an item is held until its thread is merged, accepted, or cancelled.
+/// why: mirrors the backend: an item is held until its thread is merged, accepted or cancelled.
 pub fn holds_assignment(task: &OrchTask) -> bool {
     is_set(&task.work_key)
         && task.status != OrchTaskStatus::Cancelled
@@ -23,7 +22,6 @@ pub fn holds_assignment(task: &OrchTask) -> bool {
         && !is_set(&task.acknowledged_at)
 }
 
-/// Next steps without a Linear issue are keyed by their source thread and action.
 pub fn assignment_key(source_task_id: &str, action: &OrchSuggestedAction) -> String {
     match &action.work_key {
         Some(key) => key.clone(),
@@ -37,7 +35,6 @@ pub fn find_assignment_holder<'a>(tasks: &'a [OrchTask], key: &str) -> Option<&'
         .find(|task| task.work_key.as_deref() == Some(key) && holds_assignment(task))
 }
 
-/// Issue key to show on a thread's cards, or None when it holds a next step with no issue.
 pub fn assigned_issue_key(task: &OrchTask) -> Option<&str> {
     task.work_key
         .as_deref()
@@ -88,7 +85,6 @@ fn title_without_id<'a>(task: &'a OrchTask, id: Option<&str>) -> &'a str {
         .unwrap_or(&task.title)
 }
 
-/// The title without a leading copy of the ticket ID that is shown beside it.
 pub fn thread_display_title<'a>(task: &'a OrchTask, prefixes: &TicketPrefixes) -> &'a str {
     title_without_id(task, thread_ticket_id(task, prefixes).as_deref())
 }

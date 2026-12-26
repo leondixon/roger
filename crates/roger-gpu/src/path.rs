@@ -1,8 +1,4 @@
-//! Antialiased vector paths.
-//!
-//! Strokes become one instance per flattened segment, shaded by distance to the segment.
-//! Neighbours split each joint along its bisector so translucent strokes never blend twice.
-//! Fills are tessellated by lyon and given a one pixel feathered edge.
+//! why: neighbours split each joint on its bisector, so translucent strokes never blend twice.
 
 use crate::QuadInstance;
 use lyon_tessellation::geom::{CubicBezierSegment, QuadraticBezierSegment};

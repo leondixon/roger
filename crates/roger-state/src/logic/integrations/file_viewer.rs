@@ -6,9 +6,7 @@ pub const MAX_JSONL_RECORDS: usize = 500;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CsvTable {
-    /// As many as the longest row, with missing names filled in.
     pub headers: Vec<String>,
-    /// Every row has as many cells as there are headers.
     pub rows: Vec<Vec<String>>,
     pub total_rows: usize,
     pub is_truncated: bool,
@@ -60,7 +58,6 @@ fn read_records(content: &str, delimiter: char) -> Vec<Vec<String>> {
     records
 }
 
-/// Reads CSV or TSV as RFC 4180 describes: quoted cells may hold delimiters, quotes and new lines.
 pub fn parse_csv_table(content: &str, delimiter: char, max_rows: usize) -> CsvTable {
     let content = content.strip_prefix('\u{feff}').unwrap_or(content);
     if content.trim().is_empty() {
@@ -95,7 +92,6 @@ pub fn parse_csv_table(content: &str, delimiter: char, max_rows: usize) -> CsvTa
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JsonlRecord {
-    /// Counted from 1.
     pub line: usize,
     pub raw: String,
     pub formatted: String,
@@ -158,7 +154,7 @@ fn strip_comments(input: &str) -> String {
     out
 }
 
-/// Works on the text of valid JSON, so keys stay in order and long numbers keep every digit.
+/// why: reindents rather than reserialising, so keys keep their order and numbers every digit.
 fn indent_json(source: &str) -> String {
     let mut out = String::with_capacity(source.len() * 2);
     let mut depth = 0;
