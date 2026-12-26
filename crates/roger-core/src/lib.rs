@@ -1,7 +1,9 @@
+pub mod features;
 pub mod native;
 pub mod orbit;
 pub mod web;
 
+pub use features::*;
 pub use native::{
     AppUpdateState, AppUpdateStatus, NativeAction, NativeEvent, PerfProcessUsage, PerfSample,
     PickedFile, QuickEntryStatus,
@@ -9,11 +11,12 @@ pub use native::{
 pub use orbit::{
     compute_orbit_scene, compute_orbit_stage, default_demo_bots, lap_point_for, OrbitBotGeom,
     OrbitBotInput, OrbitPlanetGeom, OrbitPose, OrbitSceneGeom, OrbitSceneParams, OrbitSign,
-    OrbitStageGeom, FIRST_ANGLE, INNER_RING, ORBIT_EDGE, ORBIT_TILT, PLANET_NAMES, PLANET_PIXEL,
-    PLANET_RADII, PLANET_RINGED, PLANET_TOP_GEAR, ROGER_PIXEL, BOT_PIXEL,
+    OrbitStageGeom, BOT_PIXEL, FIRST_ANGLE, INNER_RING, ORBIT_EDGE, ORBIT_TILT, PLANET_NAMES,
+    PLANET_PIXEL, PLANET_RADII, PLANET_RINGED, PLANET_TOP_GEAR, ROGER_PIXEL,
 };
 pub use web::{occluders_after, WebAuth, WebContent, WebEvent, WebEventKind, WebSurface};
 
+use roger_protocol::{ApiCommand, StreamCommand, StreamTarget};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -447,7 +450,13 @@ pub struct RasterizedGlyph {
 }
 
 pub trait GlyphRasterizer: Send + Sync {
-    fn layout_text(&self, text: &str, style: &TextStyle, bounds: Rect, scale_factor: f32) -> Vec<PositionedGlyph>;
+    fn layout_text(
+        &self,
+        text: &str,
+        style: &TextStyle,
+        bounds: Rect,
+        scale_factor: f32,
+    ) -> Vec<PositionedGlyph>;
     fn rasterize_glyph(
         &self,
         ch: char,
@@ -937,7 +946,7 @@ pub enum ViewMode {
     QuickEntry,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum UiAction {
     NoOp,
     SelectTask(String),
@@ -1063,7 +1072,19 @@ pub enum UiAction {
     },
     JumpChatToBottom,
     Native(NativeAction),
+    /// Runs any backend operation. The state keeps its result and reports a failure.
+    Run(Box<ApiCommand>),
+    /// Sends a message whose reply streams back.
+    Stream(Box<StreamCommand>),
+    StopStream(StreamTarget),
+    Feature(FeatureAction),
     Custom(String),
+}
+
+impl UiAction {
+    pub fn run(command: impl Into<ApiCommand>) -> Self {
+        Self::Run(Box::new(command.into()))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1282,7 +1303,10 @@ pub fn derive_dev_backend_update_display(
     if !s.enabled || s.state == DevBackendState::Clean {
         return None;
     }
-    let busy = matches!(s.state, DevBackendState::Building | DevBackendState::Reloading);
+    let busy = matches!(
+        s.state,
+        DevBackendState::Building | DevBackendState::Reloading
+    );
     let is_error = s.state == DevBackendState::Error;
     let files = if s.changed_files.is_empty() {
         "backend source".to_string()
@@ -1468,7 +1492,10 @@ mod tests {
         assert!(!with_error.busy);
         assert!(with_error.is_error);
         assert_eq!(with_error.label, "Backend build failed");
-        assert_eq!(with_error.tooltip, "cargo exited with code 101 — Click to retry");
+        assert_eq!(
+            with_error.tooltip,
+            "cargo exited with code 101 — Click to retry"
+        );
 
         let without_error = derive_dev_backend_update_display(Some(&DevBackendStatus {
             enabled: true,

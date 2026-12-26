@@ -1933,15 +1933,11 @@ pub fn build_decision_discuss_pane(
     let model = task
         .map(|t| t.model.as_str())
         .filter(|s| !s.is_empty())
-        .unwrap_or("Claude Haiku 5.5 (Medium)");
+        .unwrap_or_default();
     let task_id = active_card
         .map(|c| c.task_id.clone())
         .unwrap_or_default();
-    let card_auto = state
-        .card_autonomy_overrides
-        .get(&task_id)
-        .copied()
-        .unwrap_or(false);
+    let card_auto = state.is_autonomous(&task_id);
 
     let mut head_line1 = Element::row(Role::Region)
         .with_style(
@@ -2258,25 +2254,7 @@ pub fn build_decision_discuss_pane(
         .child(top_bar_left)
         .child(show_options_btn);
 
-    let active_decision_id = active_card.and_then(|c| c.decision_id.as_deref());
-    let combined_messages: Vec<(String, String)> = if state.connection.is_demo() {
-        state.discuss_messages.clone()
-    } else {
-        let mut msgs: Vec<(String, String)> = active_decision_id
-            .and_then(|did| state.decision_chats.get(did))
-            .map(|list| {
-                list.iter()
-                    .map(|m| (m.role.clone(), m.content.clone()))
-                    .collect()
-            })
-            .unwrap_or_default();
-        for (role, text) in &state.discuss_messages {
-            if !msgs.iter().any(|(r, t)| r == role && t == text) {
-                msgs.push((role.clone(), text.clone()));
-            }
-        }
-        msgs
-    };
+    let combined_messages = &state.discuss_messages;
 
     let body = if combined_messages.is_empty() {
         let heading = Element::text(

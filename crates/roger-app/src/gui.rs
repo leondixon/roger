@@ -1,21 +1,19 @@
+mod effects;
 mod native;
+mod prefs;
 
 pub use native::NativeOptions;
 
 use crate::backend::BackendHandle;
 use crate::hot_loader::HotViewEngine;
 use anyhow::Result;
+use effects::{Arrival, BackendLink};
 use native::{NativeAppEvent, NativeRequest, SessionId};
 use roger_core::{
     compute_orbit_scene, CanvasMode, Color, CursorKind, FocusState, FrameOutput, KeyCode,
     PaintCommand, Point, Rect, Size, ThemeMode, UiAction, ViewMode,
 };
 use roger_gpu::{wgpu, GpuDevice, UiRenderer};
-use roger_protocol::{
-    AppSettings, GitDiffResponse, LinearAssignedIssue, OrchDecision, OrchDecisionChatMessage,
-    OrchEvent, OrchStandaloneChat, OrchTask, OrchTaskStatus, ServerEvent, SlackThread,
-    StateSnapshotBundle, TaskDetailResponse,
-};
 use roger_shell::web::WebHost;
 use roger_shell::{
     configure_macos_window, hide_macos_application, layout_macos_traffic_lights,
@@ -23,49 +21,27 @@ use roger_shell::{
     perform_macos_titlebar_double_click, sync_macos_window_appearance, toggle_macos_fullscreen,
     window_attributes, ClipboardBridge, WindowConfig, WindowRole,
 };
-use roger_state::{AppState, BackendClient, BackendEffect, ConnectionStatus, WakeCallback};
+use roger_state::clock::now_ms;
+use roger_state::{
+    AppState, BackendClient, BackendEffect, ConnectionStatus, LinkEvent, WakeCallback,
+};
 use roger_text::FontEngine;
 use roger_tokens::TokenStore;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::sync::mpsc;
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy};
 use winit::keyboard::ModifiersState;
 use winit::window::{Window, WindowAttributes, WindowId};
 
+const SYSTEM_CHECK_INTERVAL: Duration = Duration::from_secs(1);
+
 #[derive(Debug)]
 enum AppUserEvent {
     Wake,
     Native(NativeAppEvent),
-}
-
-enum BackendAsyncResult {
-    TaskDiff {
-        task_id: String,
-        diff: GitDiffResponse,
-    },
-    TaskDetail(TaskDetailResponse),
-    DecisionChat {
-        decision_id: String,
-        messages: Vec<OrchDecisionChatMessage>,
-    },
-    LinearIssues(Vec<LinearAssignedIssue>),
-    SlackThreads(Vec<SlackThread>),
-    TaskUpdated(OrchTask),
-    TaskCreated(OrchTask),
-    TaskMessageSent {
-        task_id: String,
-        task: OrchTask,
-        content: String,
-        was_waiting: bool,
-    },
-    StandaloneChatUpdated(OrchStandaloneChat),
-    DecisionResolved(OrchDecision),
-    SettingsUpdated(AppSettings),
-    Toast(String),
 }
 
 pub struct GuiLaunchOptions {
@@ -91,6 +67,17 @@ pub fn frame_interval_for_refresh(
         return Duration::from_nanos(1_000_000_000_000u64 / u64::from(clamped));
     }
     Duration::from_nanos(16_666_667)
+}
+
+fn utc_offset_minutes(now_ms: i64) -> i32 {
+    let seconds: libc::time_t = now_ms / 1000;
+    // SAFETY: both pointers are to values that outlive the call, and a zeroed `tm` is valid.
+    let offset = unsafe {
+        let mut local: libc::tm = std::mem::zeroed();
+        libc::localtime_r(&seconds, &mut local);
+        local.tm_gmtoff
+    };
+    (offset / 60) as i32
 }
 
 struct WindowRenderState {
@@ -133,16 +120,10 @@ struct RogerAppHandler {
     last_orbit_planet_pos: Vec<(i32, i32)>,
     last_hot_check: Instant,
     window_state: Option<WindowRenderState>,
-    runtime: Option<tokio::runtime::Runtime>,
+    last_system_check: Option<Instant>,
     live_client: Option<BackendClient>,
+    link: Option<BackendLink>,
     backend: Option<Rc<BackendHandle>>,
-    ws_event_rx: Option<mpsc::UnboundedReceiver<ServerEvent>>,
-    ws_status_rx: Option<mpsc::UnboundedReceiver<ConnectionStatus>>,
-    resync_tx: Option<mpsc::UnboundedSender<StateSnapshotBundle>>,
-    resync_rx: Option<mpsc::UnboundedReceiver<StateSnapshotBundle>>,
-    backend_result_tx: mpsc::UnboundedSender<BackendAsyncResult>,
-    backend_result_rx: mpsc::UnboundedReceiver<BackendAsyncResult>,
-    wake: WakeCallback,
 }
 
 impl RogerAppHandler {
@@ -153,63 +134,19 @@ impl RogerAppHandler {
                 let _ = proxy.send_event(AppUserEvent::Wake);
             })
         };
-        let (backend_result_tx, backend_result_rx) = mpsc::unbounded_channel();
-
-        let mut runtime = None;
-        let mut ws_event_rx = None;
-        let mut ws_status_rx = None;
-        let mut resync_tx = None;
-        let mut resync_rx = None;
         let mut state = opts.state;
         state.read_only = opts.read_only;
         let live_client = opts
             .live_client
             .map(|client| client.with_read_only(opts.read_only));
-
-        if let Some(client) = &live_client {
-            if let Ok(rt) = tokio::runtime::Runtime::new() {
-                let (ev_tx, ev_rx) = mpsc::unbounded_channel();
-                let (st_tx, st_rx) = mpsc::unbounded_channel();
-                let (rs_tx, rs_rx) = mpsc::unbounded_channel();
-
-                {
-                    let _enter = rt.enter();
-                    let _handle = client.spawn_ws_stream_with_resync(
-                        ev_tx,
-                        st_tx.clone(),
-                        Some(rs_tx.clone()),
-                        Some(Arc::clone(&wake)),
-                    );
-                }
-
-                let boot_client = client.clone();
-                let boot_resync_tx = rs_tx.clone();
-                let boot_status_tx = st_tx;
-                let boot_result_tx = backend_result_tx.clone();
-                let boot_wake = Arc::clone(&wake);
-                rt.spawn(async move {
-                    match boot_client.fetch_bootstrap().await {
-                        Ok(bundle) => {
-                            let _ = boot_resync_tx.send(bundle);
-                        }
-                        Err(err) => {
-                            let msg = err.to_string();
-                            let _ = boot_status_tx.send(ConnectionStatus::Offline(msg.clone()));
-                            let _ = boot_result_tx.send(BackendAsyncResult::Toast(format!(
-                                "Backend error: {msg}"
-                            )));
-                        }
-                    }
-                    boot_wake();
-                });
-
-                ws_event_rx = Some(ev_rx);
-                ws_status_rx = Some(st_rx);
-                resync_tx = Some(rs_tx);
-                resync_rx = Some(rs_rx);
-                runtime = Some(rt);
-            }
-        }
+        let link = live_client.clone().and_then(|client| {
+            BackendLink::open(client, Arc::clone(&wake))
+                .inspect_err(|error| {
+                    state.connection = ConnectionStatus::Offline(error.to_string());
+                    state.set_error_toast_no_autofix(format!("Couldn't connect to Roger: {error}"));
+                })
+                .ok()
+        });
 
         if let Some(backend) = &opts.backend {
             backend.wake_with(Arc::clone(&wake));
@@ -248,16 +185,10 @@ impl RogerAppHandler {
             last_orbit_planet_pos: Vec::new(),
             last_hot_check: Instant::now(),
             window_state: None,
-            runtime,
+            last_system_check: None,
             live_client,
+            link,
             backend: opts.backend,
-            ws_event_rx,
-            ws_status_rx,
-            resync_tx,
-            resync_rx,
-            backend_result_tx,
-            backend_result_rx,
-            wake,
         }
     }
 
@@ -296,113 +227,77 @@ impl RogerAppHandler {
         self.backend.as_deref().filter(|backend| backend.is_dev())
     }
 
+    fn next_tick_in(&self) -> Option<Duration> {
+        // why: `drain_live_events` never moves this window's clock, so it would wake for nothing.
+        if self.is_quick_entry {
+            return None;
+        }
+        let wait_ms = self.state.next_tick_in()?;
+        Some(Duration::from_millis(wait_ms.max(0).unsigned_abs()))
+    }
+
     fn drain_live_events(&mut self) -> bool {
-        let mut dirty = false;
-        if let Some(rx) = &mut self.ws_event_rx {
-            while let Ok(ev) = rx.try_recv() {
-                if let Some(notification) = self.state.notification_for(&ev) {
-                    self.native_requests.push(NativeRequest::Notify(notification));
-                }
-                self.state.apply_server_event(ev);
-                dirty = true;
-            }
+        if self.is_quick_entry {
+            return false;
         }
-        if let Some(rx) = &mut self.ws_status_rx {
-            while let Ok(st) = rx.try_recv() {
-                self.state.connection = st;
-                self.state.bump_rev();
-                dirty = true;
+        let mut dirty = self.state.tick(now_ms());
+        while let Some(arrival) = self.link.as_mut().and_then(BackendLink::try_next) {
+            let event = match &arrival {
+                Arrival::Link(link) => match link.as_ref() {
+                    LinkEvent::Server(event) => Some(event),
+                    _ => None,
+                },
+                Arrival::Answer(_) => None,
+            };
+            if let Some(notification) = event.and_then(|event| self.state.notification_for(event)) {
+                self.native_requests
+                    .push(NativeRequest::Notify(notification));
             }
-        }
-        if let Some(rx) = &mut self.resync_rx {
-            while let Ok(bundle) = rx.try_recv() {
-                self.state.apply_bootstrap(bundle);
-                if matches!(
-                    self.state.connection,
-                    ConnectionStatus::Connecting | ConnectionStatus::Offline(_)
-                ) {
-                    self.state.connection = ConnectionStatus::Connected;
-                }
-                dirty = true;
-            }
-        }
-        while let Ok(result) = self.backend_result_rx.try_recv() {
-            match result {
-                BackendAsyncResult::TaskDiff { task_id, diff } => {
-                    self.state.apply_task_diff(task_id, diff);
-                }
-                BackendAsyncResult::TaskDetail(detail) => {
-                    self.state.apply_task_detail(detail);
-                }
-                BackendAsyncResult::DecisionChat {
-                    decision_id,
-                    messages,
-                } => {
-                    self.state.apply_decision_chat(decision_id, messages);
-                }
-                BackendAsyncResult::LinearIssues(issues) => {
-                    self.state.apply_linear_issues(issues);
-                }
-                BackendAsyncResult::SlackThreads(threads) => {
-                    self.state.apply_slack_threads(threads);
-                }
-                BackendAsyncResult::TaskUpdated(task) => {
-                    self.state
-                        .apply_orch_event(OrchEvent::TaskUpdated { task });
-                }
-                BackendAsyncResult::TaskCreated(task) => {
-                    let title = task.title.clone();
-                    self.state
-                        .apply_orch_event(OrchEvent::TaskCreated { task });
-                    self.state.status_toast = Some(format!("Started “{title}”"));
-                    self.state.bump_rev();
-                }
-                BackendAsyncResult::TaskMessageSent {
-                    task_id,
-                    task,
-                    content,
-                    was_waiting,
-                } => {
-                    let is_running = task.status == OrchTaskStatus::Running;
-                    self.state
-                        .apply_orch_event(OrchEvent::TaskUpdated { task });
-                    if was_waiting && is_running {
-                        self.state
-                            .resolve_pending_decisions_for_new_turn(&task_id, Some(&content));
-                    }
-                }
-                BackendAsyncResult::StandaloneChatUpdated(chat) => {
-                    self.state
-                        .apply_orch_event(OrchEvent::StandaloneChatUpdated {
-                            side_chat: Box::new(chat),
-                        });
-                }
-                BackendAsyncResult::DecisionResolved(decision) => {
-                    self.state.apply_orch_event(OrchEvent::DecisionResolved {
-                        decision,
-                        task_title: String::new(),
-                    });
-                }
-                BackendAsyncResult::SettingsUpdated(settings) => {
-                    self.state.apply_app_settings(settings);
-                }
-                BackendAsyncResult::Toast(message) => {
-                    if message.starts_with("Backend error:") {
-                        self.state.set_error_toast(message);
-                    } else {
-                        self.state.set_info_toast(message);
-                    }
-                    self.state.bump_rev();
-                }
+            if let Some(link) = &mut self.link {
+                link.apply(arrival, &mut self.state);
             }
             dirty = true;
         }
+        dirty |= self.run_waiting_effects();
         if dirty {
             self.sync_window_theme();
             self.layout_dirty = true;
             self.redraw_needed = true;
         }
         dirty
+    }
+
+    /// Follows the clock and the look of the system. The window's own look is fixed by the app, so
+    /// the window is not told when the system's changes.
+    fn sync_with_system(&mut self, event_loop: &ActiveEventLoop) {
+        if self
+            .last_system_check
+            .is_some_and(|last| last.elapsed() < SYSTEM_CHECK_INTERVAL)
+        {
+            return;
+        }
+        self.last_system_check = Some(Instant::now());
+        self.state.utc_offset_minutes = utc_offset_minutes(now_ms());
+        let theme = match event_loop.system_theme() {
+            Some(winit::window::Theme::Light) => ThemeMode::Light,
+            Some(winit::window::Theme::Dark) => ThemeMode::Dark,
+            None => return,
+        };
+        let before = self.state.theme;
+        self.state.set_system_theme(theme);
+        if self.state.theme != before {
+            self.sync_window_theme();
+            self.mark_dirty();
+        }
+    }
+
+    fn run_waiting_effects(&mut self) -> bool {
+        let effects = self.state.take_effects();
+        let has_effects = !effects.is_empty();
+        for effect in effects {
+            self.perform(effect);
+        }
+        has_effects
     }
 
     fn check_hot_reload(&mut self) -> bool {
@@ -472,65 +367,40 @@ impl RogerAppHandler {
                 return;
             }
         }
+        self.state.tick(now_ms());
         if let Some(effect) = self.state.apply_action(action) {
-            match effect {
-                BackendEffect::ReloadTokens => {
-                    match self.tokens.force_reload() {
-                        Ok(_) => {
-                            self.state.set_success_toast(format!(
-                                "Tokens reloaded (v{})",
-                                self.tokens.generation()
-                            ));
-                        }
-                        Err(err) => {
-                            self.state.set_error_toast_no_autofix(err.to_string());
-                        }
+            self.perform(effect);
+        }
+        self.run_waiting_effects();
+        self.sync_window_theme();
+        self.layout_dirty = true;
+        self.redraw_needed = true;
+    }
+
+    fn perform(&mut self, effect: BackendEffect) {
+        match effect {
+            BackendEffect::ReloadTokens => {
+                match self.tokens.force_reload() {
+                    Ok(_) => {
+                        self.state.set_success_toast(format!(
+                            "Tokens reloaded (v{})",
+                            self.tokens.generation()
+                        ));
                     }
-                    self.state.bump_rev();
-                }
-                BackendEffect::ReloadViews => {
-                    match self.views.force_reload() {
-                        Ok(_) => {
-                            let mut status = self.state.dev_backend_status.clone();
-                            if self.dev_backend().is_none()
-                                && (status.enabled
-                                    || status.state != roger_core::DevBackendState::Clean)
-                            {
-                                status.state = roger_core::DevBackendState::Clean;
-                                status.changed_files.clear();
-                                status.error = None;
-                                status.last_reloaded_at = std::time::SystemTime::now()
-                                    .duration_since(std::time::UNIX_EPOCH)
-                                    .ok()
-                                    .map(|d| d.as_secs());
-                                self.state.set_dev_backend_status(status);
-                            }
-                            self.state.set_success_toast(format!(
-                                "Views reloaded (v{})",
-                                self.views.generation()
-                            ));
-                        }
-                        Err(err) => {
-                            let msg = err.to_string();
-                            if self.dev_backend().is_none() {
-                                let mut status = self.state.dev_backend_status.clone();
-                                status.enabled = true;
-                                status.state = roger_core::DevBackendState::Error;
-                                status.error = Some(msg.clone());
-                                self.state.set_dev_backend_status(status);
-                            }
-                            self.state.set_error_toast_no_autofix(msg);
-                        }
+                    Err(err) => {
+                        self.state.set_error_toast_no_autofix(err.to_string());
                     }
-                    self.state.bump_rev();
                 }
-                BackendEffect::ReloadDevBackend if self.dev_backend().is_some() => {
-                    self.dev_backend().inspect(|backend| backend.reload_dev());
-                }
-                BackendEffect::ReloadDevBackend => {
-                    match self.views.force_reload() {
-                        Ok(_) => {
-                            let mut status = self.state.dev_backend_status.clone();
+                self.state.bump_rev();
+            }
+            BackendEffect::ReloadViews => {
+                match self.views.force_reload() {
+                    Ok(_) => {
+                        let mut status = self.state.dev_backend_status.clone();
+                        if self.dev_backend().is_none()
+                            && (status.enabled
+                                || status.state != roger_core::DevBackendState::Clean)
+                        {
                             status.state = roger_core::DevBackendState::Clean;
                             status.changed_files.clear();
                             status.error = None;
@@ -538,497 +408,79 @@ impl RogerAppHandler {
                                 .duration_since(std::time::UNIX_EPOCH)
                                 .ok()
                                 .map(|d| d.as_secs());
-                            self.state
-                                .apply_dev_backend_reload_result(true, None, 0, Some(status));
+                            self.state.set_dev_backend_status(status);
                         }
-                        Err(err) => {
-                            let msg = err.to_string();
+                        self.state.set_success_toast(format!(
+                            "Views reloaded (v{})",
+                            self.views.generation()
+                        ));
+                    }
+                    Err(err) => {
+                        let msg = err.to_string();
+                        if self.dev_backend().is_none() {
                             let mut status = self.state.dev_backend_status.clone();
                             status.enabled = true;
                             status.state = roger_core::DevBackendState::Error;
                             status.error = Some(msg.clone());
-                            self.state.apply_dev_backend_reload_result(
-                                false,
-                                Some(msg),
-                                0,
-                                Some(status),
-                            );
+                            self.state.set_dev_backend_status(status);
                         }
-                    }
-                    self.state.bump_rev();
-                }
-                BackendEffect::ToggleQuickEntry => {
-                    self.state.view_mode = match self.state.view_mode {
-                        ViewMode::Main => ViewMode::QuickEntry,
-                        ViewMode::QuickEntry => ViewMode::Main,
-                    };
-                    self.state.bump_rev();
-                    self.native_requests.push(NativeRequest::ToggleQuickEntry);
-                }
-                BackendEffect::Native(action) => {
-                    self.native_requests.push(NativeRequest::Action(action));
-                }
-                BackendEffect::ResolveDecision { decision_id, body } => {
-                    if let (Some(rt), Some(client)) = (&self.runtime, &self.live_client) {
-                        let c = client.clone();
-                        let tx = self.backend_result_tx.clone();
-                        let wake = Arc::clone(&self.wake);
-                        rt.spawn(async move {
-                            match c.resolve_decision(&decision_id, &body).await {
-                                Ok(decision) => {
-                                    let _ = tx.send(BackendAsyncResult::DecisionResolved(decision));
-                                }
-                                Err(e) => {
-                                    let _ = tx.send(BackendAsyncResult::Toast(format!(
-                                        "Backend error: {e}"
-                                    )));
-                                }
-                            }
-                            wake();
-                        });
+                        self.state.set_error_toast_no_autofix(msg);
                     }
                 }
-                BackendEffect::SendLauncherMessage { chat_id, content } => {
-                    if let (Some(rt), Some(client)) = (&self.runtime, &self.live_client) {
-                        if let Some(cid) = chat_id {
-                            let c = client.clone();
-                            let tx = self.backend_result_tx.clone();
-                            let wake = Arc::clone(&self.wake);
-                            rt.spawn(async move {
-                                if let Err(e) = c.send_chat_message(&cid, &content).await {
-                                    let _ = tx.send(BackendAsyncResult::Toast(format!(
-                                        "Backend error: {e}"
-                                    )));
-                                    wake();
-                                }
-                            });
-                        } else {
-                            self.state.status_toast =
-                                Some("Backend error: no active orchestrator chat".to_string());
-                            self.state.bump_rev();
-                        }
-                    }
-                }
-                BackendEffect::MergeTask { task_id } => {
-                    if let (Some(rt), Some(client)) = (&self.runtime, &self.live_client) {
-                        let c = client.clone();
-                        let tx = self.backend_result_tx.clone();
-                        let wake = Arc::clone(&self.wake);
-                        rt.spawn(async move {
-                            if let Err(e) = c.merge_task(&task_id).await {
-                                let _ = tx.send(BackendAsyncResult::Toast(format!(
-                                    "Backend error: {e}"
-                                )));
-                                wake();
-                            }
-                        });
-                    }
-                }
-                BackendEffect::AcceptTask { task_id } => {
-                    if let (Some(rt), Some(client)) = (&self.runtime, &self.live_client) {
-                        let c = client.clone();
-                        let tx = self.backend_result_tx.clone();
-                        let wake = Arc::clone(&self.wake);
-                        rt.spawn(async move {
-                            if let Err(e) = c.accept_task(&task_id).await {
-                                let _ = tx.send(BackendAsyncResult::Toast(format!(
-                                    "Backend error: {e}"
-                                )));
-                                wake();
-                            }
-                        });
-                    }
-                }
-                BackendEffect::CancelTask { task_id } => {
-                    if let (Some(rt), Some(client)) = (&self.runtime, &self.live_client) {
-                        let c = client.clone();
-                        let tx = self.backend_result_tx.clone();
-                        let wake = Arc::clone(&self.wake);
-                        rt.spawn(async move {
-                            match c.cancel_task(&task_id).await {
-                                Ok(task) => {
-                                    let _ = tx.send(BackendAsyncResult::TaskUpdated(task));
-                                }
-                                Err(e) => {
-                                    let _ = tx.send(BackendAsyncResult::Toast(format!(
-                                        "Backend error: {e}"
-                                    )));
-                                }
-                            }
-                            wake();
-                        });
-                    }
-                }
-                BackendEffect::StopTask { task_id } => {
-                    if let (Some(rt), Some(client)) = (&self.runtime, &self.live_client) {
-                        let c = client.clone();
-                        let tx = self.backend_result_tx.clone();
-                        let wake = Arc::clone(&self.wake);
-                        rt.spawn(async move {
-                            match c.stop_task(&task_id).await {
-                                Ok(task) => {
-                                    let _ = tx.send(BackendAsyncResult::TaskUpdated(task));
-                                }
-                                Err(e) => {
-                                    let _ = tx.send(BackendAsyncResult::Toast(format!(
-                                        "Backend error: {e}"
-                                    )));
-                                }
-                            }
-                            wake();
-                        });
-                    }
-                }
-                BackendEffect::UnblockTask { task_id } => {
-                    if let (Some(rt), Some(client)) = (&self.runtime, &self.live_client) {
-                        let c = client.clone();
-                        let tx = self.backend_result_tx.clone();
-                        let wake = Arc::clone(&self.wake);
-                        rt.spawn(async move {
-                            match c.unblock_task(&task_id).await {
-                                Ok(task) => {
-                                    let _ = tx.send(BackendAsyncResult::TaskUpdated(task));
-                                }
-                                Err(e) => {
-                                    let _ = tx.send(BackendAsyncResult::Toast(format!(
-                                        "Backend error: {e}"
-                                    )));
-                                }
-                            }
-                            wake();
-                        });
-                    }
-                }
-                BackendEffect::SendTaskMessage { task_id, content } => {
-                    if let (Some(rt), Some(client)) = (&self.runtime, &self.live_client) {
-                        let was_waiting = self.state.task_by_id(&task_id).is_some_and(|t| {
-                            matches!(
-                                t.status,
-                                OrchTaskStatus::NeedsDecision | OrchTaskStatus::NeedsApproval
-                            )
-                        });
-                        let c = client.clone();
-                        let tx = self.backend_result_tx.clone();
-                        let wake = Arc::clone(&self.wake);
-                        rt.spawn(async move {
-                            match c.send_task_message(&task_id, &content).await {
-                                Ok(task) => {
-                                    let _ = tx.send(BackendAsyncResult::TaskMessageSent {
-                                        task_id,
-                                        task,
-                                        content,
-                                        was_waiting,
-                                    });
-                                }
-                                Err(e) => {
-                                    let _ = tx.send(BackendAsyncResult::Toast(format!(
-                                        "Backend error: {e}"
-                                    )));
-                                }
-                            }
-                            wake();
-                        });
-                    }
-                }
-                BackendEffect::SetTaskAutonomy {
-                    task_id,
-                    autonomy_mode,
-                } => {
-                    if let (Some(rt), Some(client)) = (&self.runtime, &self.live_client) {
-                        let c = client.clone();
-                        let tx = self.backend_result_tx.clone();
-                        let wake = Arc::clone(&self.wake);
-                        rt.spawn(async move {
-                            if let Err(e) = c.set_task_autonomy(&task_id, autonomy_mode).await {
-                                let _ = tx.send(BackendAsyncResult::Toast(format!(
-                                    "Backend error: {e}"
-                                )));
-                                wake();
-                            }
-                        });
-                    }
-                }
-                BackendEffect::RespondPermission {
-                    permission_id,
-                    body,
-                } => {
-                    if let (Some(rt), Some(client)) = (&self.runtime, &self.live_client) {
-                        let c = client.clone();
-                        let tx = self.backend_result_tx.clone();
-                        let wake = Arc::clone(&self.wake);
-                        rt.spawn(async move {
-                            if let Err(e) = c.respond_permission(&permission_id, &body).await {
-                                let _ = tx.send(BackendAsyncResult::Toast(format!(
-                                    "Backend error: {e}"
-                                )));
-                                wake();
-                            }
-                        });
-                    }
-                }
-                BackendEffect::RespondApproval { approval_id, body } => {
-                    if let (Some(rt), Some(client)) = (&self.runtime, &self.live_client) {
-                        let c = client.clone();
-                        let tx = self.backend_result_tx.clone();
-                        let wake = Arc::clone(&self.wake);
-                        rt.spawn(async move {
-                            if let Err(e) = c.respond_approval(&approval_id, &body).await {
-                                let _ = tx.send(BackendAsyncResult::Toast(format!(
-                                    "Backend error: {e}"
-                                )));
-                                wake();
-                            }
-                        });
-                    }
-                }
-                BackendEffect::SendDecisionChat {
-                    decision_id,
-                    content,
-                } => {
-                    if let (Some(rt), Some(client)) = (&self.runtime, &self.live_client) {
-                        let c = client.clone();
-                        let tx = self.backend_result_tx.clone();
-                        let wake = Arc::clone(&self.wake);
-                        rt.spawn(async move {
-                            match c.send_decision_chat(&decision_id, &content).await {
-                                Ok(()) => {
-                                    if let Ok(messages) = c.fetch_decision_chat(&decision_id).await
-                                    {
-                                        let _ = tx.send(BackendAsyncResult::DecisionChat {
-                                            decision_id,
-                                            messages,
-                                        });
-                                        wake();
-                                    }
-                                }
-                                Err(e) => {
-                                    let _ = tx.send(BackendAsyncResult::Toast(format!(
-                                        "Backend error: {e}"
-                                    )));
-                                    wake();
-                                }
-                            }
-                        });
-                    }
-                }
-                BackendEffect::PatchSettings { patch } => {
-                    if let (Some(rt), Some(client)) = (&self.runtime, &self.live_client) {
-                        let c = client.clone();
-                        let tx = self.backend_result_tx.clone();
-                        let wake = Arc::clone(&self.wake);
-                        rt.spawn(async move {
-                            match c.patch_settings(&patch).await {
-                                Ok(settings) => {
-                                    let _ = tx.send(BackendAsyncResult::SettingsUpdated(settings));
-                                }
-                                Err(e) => {
-                                    let _ = tx.send(BackendAsyncResult::Toast(format!(
-                                        "Backend error: {e}"
-                                    )));
-                                }
-                            }
-                            wake();
-                        });
-                    }
-                }
-                BackendEffect::PatchStandaloneChat { chat_id, body } => {
-                    if let (Some(rt), Some(client)) = (&self.runtime, &self.live_client) {
-                        let c = client.clone();
-                        let tx = self.backend_result_tx.clone();
-                        let wake = Arc::clone(&self.wake);
-                        rt.spawn(async move {
-                            match c.patch_standalone_chat(&chat_id, &body).await {
-                                Ok(chat) => {
-                                    let _ =
-                                        tx.send(BackendAsyncResult::StandaloneChatUpdated(chat));
-                                }
-                                Err(e) => {
-                                    let _ = tx.send(BackendAsyncResult::Toast(format!(
-                                        "Backend error: {e}"
-                                    )));
-                                }
-                            }
-                            wake();
-                        });
-                    }
-                }
-                BackendEffect::DiscardStandaloneChat { chat_id } => {
-                    if let (Some(rt), Some(client)) = (&self.runtime, &self.live_client) {
-                        let c = client.clone();
-                        let tx = self.backend_result_tx.clone();
-                        let wake = Arc::clone(&self.wake);
-                        rt.spawn(async move {
-                            match c.discard_standalone_chat(&chat_id).await {
-                                Ok(chat) => {
-                                    let _ =
-                                        tx.send(BackendAsyncResult::StandaloneChatUpdated(chat));
-                                }
-                                Err(e) => {
-                                    let _ = tx.send(BackendAsyncResult::Toast(format!(
-                                        "Backend error: {e}"
-                                    )));
-                                }
-                            }
-                            wake();
-                        });
-                    }
-                }
-                BackendEffect::SpawnFollowupTasks {
-                    source_task_id,
-                    bodies,
-                } => {
-                    if let (Some(rt), Some(client)) = (&self.runtime, &self.live_client) {
-                        let c = client.clone();
-                        let tx = self.backend_result_tx.clone();
-                        let wake = Arc::clone(&self.wake);
-                        rt.spawn(async move {
-                            for body in bodies {
-                                match c.spawn_followup_task(&source_task_id, &body).await {
-                                    Ok(task) => {
-                                        let _ = tx.send(BackendAsyncResult::TaskCreated(task));
-                                    }
-                                    Err(e) => {
-                                        let _ = tx.send(BackendAsyncResult::Toast(format!(
-                                            "Failed to start thread: {e}"
-                                        )));
-                                    }
-                                }
-                                wake();
-                            }
-                        });
-                    }
-                }
-                BackendEffect::FetchTaskDetail { task_id } => {
-                    if let (Some(rt), Some(client)) = (&self.runtime, &self.live_client) {
-                        let c = client.clone();
-                        let tx = self.backend_result_tx.clone();
-                        let wake = Arc::clone(&self.wake);
-                        rt.spawn(async move {
-                            match c.fetch_task_detail(&task_id).await {
-                                Ok(detail) => {
-                                    let _ = tx.send(BackendAsyncResult::TaskDetail(detail));
-                                }
-                                Err(e) => {
-                                    let _ = tx.send(BackendAsyncResult::Toast(format!(
-                                        "Backend error: {e}"
-                                    )));
-                                }
-                            }
-                            wake();
-                        });
-                    }
-                }
-                BackendEffect::FetchTaskDiff { task_id } => {
-                    if let (Some(rt), Some(client)) = (&self.runtime, &self.live_client) {
-                        let c = client.clone();
-                        let tx = self.backend_result_tx.clone();
-                        let wake = Arc::clone(&self.wake);
-                        rt.spawn(async move {
-                            match c.fetch_task_diff(&task_id).await {
-                                Ok(diff) => {
-                                    let _ = tx.send(BackendAsyncResult::TaskDiff { task_id, diff });
-                                }
-                                Err(e) => {
-                                    let _ = tx.send(BackendAsyncResult::Toast(format!(
-                                        "Backend error: {e}"
-                                    )));
-                                }
-                            }
-                            wake();
-                        });
-                    }
-                }
-                BackendEffect::FetchDecisionChat { decision_id } => {
-                    if let (Some(rt), Some(client)) = (&self.runtime, &self.live_client) {
-                        let c = client.clone();
-                        let tx = self.backend_result_tx.clone();
-                        let wake = Arc::clone(&self.wake);
-                        rt.spawn(async move {
-                            match c.fetch_decision_chat(&decision_id).await {
-                                Ok(messages) => {
-                                    let _ = tx.send(BackendAsyncResult::DecisionChat {
-                                        decision_id,
-                                        messages,
-                                    });
-                                }
-                                Err(e) => {
-                                    let _ = tx.send(BackendAsyncResult::Toast(format!(
-                                        "Backend error: {e}"
-                                    )));
-                                }
-                            }
-                            wake();
-                        });
-                    }
-                }
-                BackendEffect::RefreshBootstrap => {
-                    if let (Some(rt), Some(client), Some(rtx)) =
-                        (&self.runtime, &self.live_client, &self.resync_tx)
-                    {
-                        let c = client.clone();
-                        let rtx = rtx.clone();
-                        let tx = self.backend_result_tx.clone();
-                        let wake = Arc::clone(&self.wake);
-                        rt.spawn(async move {
-                            match c.fetch_bootstrap().await {
-                                Ok(bundle) => {
-                                    let _ = rtx.send(bundle);
-                                }
-                                Err(e) => {
-                                    let _ = tx.send(BackendAsyncResult::Toast(format!(
-                                        "Backend error: {e}"
-                                    )));
-                                }
-                            }
-                            wake();
-                        });
-                    }
-                }
-                BackendEffect::RefreshLinearIssues => {
-                    if let (Some(rt), Some(client)) = (&self.runtime, &self.live_client) {
-                        let c = client.clone();
-                        let tx = self.backend_result_tx.clone();
-                        let wake = Arc::clone(&self.wake);
-                        rt.spawn(async move {
-                            match c.fetch_linear_issues().await {
-                                Ok(issues) => {
-                                    let _ = tx.send(BackendAsyncResult::LinearIssues(issues));
-                                }
-                                Err(e) => {
-                                    let _ = tx.send(BackendAsyncResult::Toast(format!(
-                                        "Backend error: {e}"
-                                    )));
-                                }
-                            }
-                            wake();
-                        });
-                    }
-                }
-                BackendEffect::RefreshSlackThreads => {
-                    if let (Some(rt), Some(client)) = (&self.runtime, &self.live_client) {
-                        let c = client.clone();
-                        let tx = self.backend_result_tx.clone();
-                        let wake = Arc::clone(&self.wake);
-                        rt.spawn(async move {
-                            match c.fetch_slack_threads().await {
-                                Ok(threads) => {
-                                    let _ = tx.send(BackendAsyncResult::SlackThreads(threads));
-                                }
-                                Err(e) => {
-                                    let _ = tx.send(BackendAsyncResult::Toast(format!(
-                                        "Backend error: {e}"
-                                    )));
-                                }
-                            }
-                            wake();
-                        });
-                    }
-                }
+                self.state.bump_rev();
             }
+            BackendEffect::ReloadDevBackend if self.dev_backend().is_some() => {
+                self.dev_backend().inspect(|backend| backend.reload_dev());
+            }
+            BackendEffect::ReloadDevBackend => {
+                match self.views.force_reload() {
+                    Ok(_) => {
+                        let mut status = self.state.dev_backend_status.clone();
+                        status.state = roger_core::DevBackendState::Clean;
+                        status.changed_files.clear();
+                        status.error = None;
+                        status.last_reloaded_at = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .ok()
+                            .map(|d| d.as_secs());
+                        self.state
+                            .apply_dev_backend_reload_result(true, None, 0, Some(status));
+                    }
+                    Err(err) => {
+                        let msg = err.to_string();
+                        let mut status = self.state.dev_backend_status.clone();
+                        status.enabled = true;
+                        status.state = roger_core::DevBackendState::Error;
+                        status.error = Some(msg.clone());
+                        self.state.apply_dev_backend_reload_result(
+                            false,
+                            Some(msg),
+                            0,
+                            Some(status),
+                        );
+                    }
+                }
+                self.state.bump_rev();
+            }
+            BackendEffect::ToggleQuickEntry => {
+                self.state.view_mode = match self.state.view_mode {
+                    ViewMode::Main => ViewMode::QuickEntry,
+                    ViewMode::QuickEntry => ViewMode::Main,
+                };
+                self.state.bump_rev();
+                self.native_requests.push(NativeRequest::ToggleQuickEntry);
+            }
+            BackendEffect::Native(action) => {
+                self.native_requests.push(NativeRequest::Action(action));
+            }
+            BackendEffect::SavePrefs => self.native_requests.push(NativeRequest::SavePrefs),
+            effect => match &mut self.link {
+                Some(link) => link.run(effect, &mut self.state),
+                None => self
+                    .state
+                    .set_error_toast_no_autofix("Not sent: Roger isn't connected to its backend"),
+            },
         }
-        self.sync_window_theme();
-        self.layout_dirty = true;
-        self.redraw_needed = true;
     }
 
     fn has_dismissible_overlay(&self) -> bool {
@@ -1621,6 +1073,7 @@ impl ApplicationHandler<AppUserEvent> for RogerAppHandler {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        self.sync_with_system(event_loop);
         let dirty = self.drain_live_events() || self.check_hot_reload();
         if self.is_animating() {
             let now = Instant::now();
@@ -1645,13 +1098,14 @@ impl ApplicationHandler<AppUserEvent> for RogerAppHandler {
                     ws.window.request_redraw();
                 }
             }
-            if self.views.is_dylib_loaded() {
-                event_loop.set_control_flow(ControlFlow::WaitUntil(
-                    Instant::now() + Duration::from_millis(750),
-                ));
-            } else {
-                event_loop.set_control_flow(ControlFlow::Wait);
-            }
+            let reload_check = self
+                .views
+                .is_dylib_loaded()
+                .then_some(Duration::from_millis(750));
+            let wake = reload_check.into_iter().chain(self.next_tick_in()).min();
+            event_loop.set_control_flow(wake.map_or(ControlFlow::Wait, |wait| {
+                ControlFlow::WaitUntil(Instant::now() + wait)
+            }));
         }
     }
 }

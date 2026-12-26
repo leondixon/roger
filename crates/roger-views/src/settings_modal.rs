@@ -8,6 +8,7 @@ use roger_kit::{
     ButtonVariant, Tone,
 };
 use roger_layout::{AbsoluteInset, Align, Element, Justify, LayoutStyle};
+use roger_state::approvals::ApprovalRule;
 use roger_state::AppState;
 
 pub fn build_settings_modal(
@@ -1126,6 +1127,40 @@ fn build_shortcuts_section(
     .child(builtin_card)
 }
 
+fn rule_rows(
+    rules: &[ApprovalRule],
+    hovered_test_id: Option<&str>,
+    focused_test_id: Option<&str>,
+    tokens: &ResolvedTokens,
+) -> Element {
+    let mut card = surface_card(tokens, 0.0);
+    for (idx, rule) in rules.iter().enumerate() {
+        if idx > 0 {
+            card = card.child(divider(tokens));
+        }
+        let revoke_tid = format!("approval-revoke-{}", rule.id);
+        let revoke_btn = button_with_kbd(
+            &revoke_tid,
+            "Revoke",
+            ButtonVariant::Secondary,
+            None,
+            None,
+            None,
+            UiAction::RevokeApproval(rule.id.clone()),
+            hovered_test_id == Some(revoke_tid.as_str()),
+            focused_test_id == Some(revoke_tid.as_str()),
+            tokens,
+        );
+        let project = if rule.project_name.is_empty() {
+            "No project"
+        } else {
+            &rule.project_name
+        };
+        card = card.child(setting_row(&rule.label, project, revoke_btn, tokens));
+    }
+    card
+}
+
 fn build_approvals_section(
     base: Element,
     state: &AppState,
@@ -1148,42 +1183,7 @@ fn build_approvals_section(
             1.35,
         ));
 
-    let active_rules: Vec<(String, String, String)> = if state.connection.is_demo() {
-        let demo_rules = [
-            (
-                "npm-test-pfs",
-                "Allow npm test in Pixel Fruit Shop",
-                "Pixel Fruit Shop · Always allow",
-            ),
-            (
-                "git-status-workspace",
-                "Allow git status across workspace",
-                "All projects · Always allow",
-            ),
-        ];
-        demo_rules
-            .into_iter()
-            .filter(|(id, _, _)| !state.revoked_approvals.iter().any(|revoked| revoked == id))
-            .map(|(id, t, s)| (id.to_string(), t.to_string(), s.to_string()))
-            .collect()
-    } else {
-        state
-            .pending_approvals
-            .iter()
-            .filter(|a| !state.revoked_approvals.iter().any(|revoked| revoked == &a.id))
-            .map(|a| {
-                let title = if a.summary.is_empty() {
-                    a.action.clone()
-                } else {
-                    a.summary.clone()
-                };
-                let subtitle = format!("{} · {}", a.source, a.status);
-                (a.id.clone(), title, subtitle)
-            })
-            .collect()
-    };
-
-    let saved_body = if active_rules.is_empty() {
+    let saved_body = if state.saved_approval_rules().is_empty() {
         let shield_badge = Element::row(Role::Region)
             .with_style(
                 LayoutStyle::row()
@@ -1234,27 +1234,25 @@ fn build_approvals_section(
                 .with_style(LayoutStyle::default().max_w(380.0)),
             )
     } else {
-        let mut card = surface_card(tokens, 0.0);
-        for (idx, (id, title, subtitle)) in active_rules.into_iter().enumerate() {
-            if idx > 0 {
-                card = card.child(divider(tokens));
-            }
-            let revoke_tid = format!("approval-revoke-{id}");
-            let revoke_btn = button_with_kbd(
-                &revoke_tid,
-                "Revoke",
-                ButtonVariant::Secondary,
-                None,
-                None,
-                None,
-                UiAction::RevokeApproval(id),
-                hovered_test_id == Some(revoke_tid.as_str()),
-                focused_test_id == Some(revoke_tid.as_str()),
-                tokens,
-            );
-            card = card.child(setting_row(&title, &subtitle, revoke_btn, tokens));
-        }
-        card
+        rule_rows(
+            state.saved_approval_rules(),
+            hovered_test_id,
+            focused_test_id,
+            tokens,
+        )
+    };
+
+    let session_rules = state.session_approval_rules();
+    let session_body = if session_rules.is_empty() {
+        paragraph(
+            "Nothing allowed for this session. Rules you add with Allow for this session appear here until Roger restarts.",
+            11.5,
+            tokens.text_muted,
+            1.4,
+        )
+        .with_style(LayoutStyle::default().margin(Edges::new(4.0, 0.0, 0.0, 0.0)))
+    } else {
+        rule_rows(session_rules, hovered_test_id, focused_test_id, tokens)
     };
 
     let session_block = vstack(4.0)
@@ -1271,15 +1269,7 @@ fn build_approvals_section(
             tokens.text_secondary,
             1.35,
         ))
-        .child(
-            paragraph(
-                "Nothing allowed for this session. Rules you add with Allow for this session appear here until Roger restarts.",
-                11.5,
-                tokens.text_muted,
-                1.4,
-            )
-            .with_style(LayoutStyle::default().margin(Edges::new(4.0, 0.0, 0.0, 0.0))),
-        );
+        .child(session_body);
 
     base.child(section_header(
         "Approvals",

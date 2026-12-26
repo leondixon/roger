@@ -1,14 +1,19 @@
+use crate::approvals::{ApprovalRule, ApprovalScope};
 use crate::client::DEFAULT_BACKEND_URL;
+use crate::prefs::UiPrefs;
 use crate::{AppState, ConnectionStatus};
 use roger_core::{AccentName, CanvasMode, CanvasStyle, TaskFilter, ThemeMode, ViewMode};
 use roger_protocol::{
     AutonomyMode, Chat, OrchArtifact, OrchDecision, OrchDecisionOption, OrchDecisionQuestion,
-    OrchSuggestedAction, OrchTask, OrchTaskBlocker, OrchTaskStatus,
+    OrchSuggestedAction, OrchTask, OrchTaskBlocker, OrchTaskStatus, PermissionOption,
+    PermissionRequestEvent,
 };
 use serde_json::json;
 use std::collections::HashMap;
 
 const MODEL_HAIKU: &str = "Claude Haiku 5.5 (Medium)";
+/// 2026-12-26T00:50:00Z
+const DEMO_NOW_MS: i64 = 1_798_246_200_000;
 const PROJECT_NAME: &str = "Pixel Fruit Shop";
 
 const PLAN_SPEC_GIFT_WRAPPING: &str = r#"## Basket
@@ -430,14 +435,6 @@ pub fn build_demo_state() -> AppState {
                 description: Some("Use sessionStorage.".to_string()),
                 recommended: false,
             },
-            OrchDecisionOption {
-                id: "opt_custom_storage".to_string(),
-                label: "Something else".to_string(),
-                description: Some(
-                    "Write custom direction below to resume this thread.".to_string(),
-                ),
-                recommended: false,
-            },
         ],
         questions: Vec::new(),
         status: "pending".to_string(),
@@ -458,12 +455,6 @@ pub fn build_demo_state() -> AppState {
             id: "opt_per_item".to_string(),
             label: "Free".to_string(),
             description: Some("A winter week offer.".to_string()),
-            recommended: false,
-        },
-        OrchDecisionOption {
-            id: "opt_custom_price".to_string(),
-            label: "Something else".to_string(),
-            description: Some("Write custom direction for this decision below.".to_string()),
             recommended: false,
         },
     ];
@@ -772,6 +763,49 @@ pub fn build_demo_state() -> AppState {
         claude_agent_enabled: true,
         history_tasks,
         failed_tasks,
+        now_ms: DEMO_NOW_MS,
+        prefs: UiPrefs {
+            approvals: vec![
+                demo_rule("npm-test-pfs", "npm test", PROJECT_NAME),
+                demo_rule("git-status-stock", "git status", "Stock Counter"),
+            ],
+            ..UiPrefs::default()
+        },
+        pending_permissions: vec![demo_permission()],
         ..AppState::default()
+    }
+}
+
+fn demo_rule(id: &str, command: &str, project: &str) -> ApprovalRule {
+    ApprovalRule {
+        id: id.to_string(),
+        project_id: project.to_string(),
+        project_name: project.to_string(),
+        tool_key: format!("execute:{command}"),
+        label: format!("Allow {command}"),
+        scope: ApprovalScope::Always,
+        created_at: "2026-12-24T09:00:00Z".to_string(),
+    }
+}
+
+fn demo_permission() -> PermissionRequestEvent {
+    let option = |id: &str, name: &str, kind: &str| PermissionOption {
+        option_id: id.to_string(),
+        name: name.to_string(),
+        kind: kind.to_string(),
+    };
+    PermissionRequestEvent {
+        id: "perm_pfs_9".to_string(),
+        chat_id: "otask_pfs_9".to_string(),
+        agent_id: "claude".to_string(),
+        title: "Run npm test".to_string(),
+        kind: "execute".to_string(),
+        options: vec![
+            option("allow_once", "Allow once", "allow_once"),
+            option("allow_session", "Allow for this session", "allow_always"),
+            option("allow_always", "Always allow", "allow_always"),
+            option("reject_once", "Deny", "reject_once"),
+        ],
+        ..Default::default()
     }
 }

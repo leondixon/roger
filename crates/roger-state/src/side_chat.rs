@@ -1,3 +1,4 @@
+use crate::logic::plan::standalone_chats;
 use roger_protocol::{AgentStatusView, OrchStandaloneChat, OrchStandaloneChatStatus};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -294,20 +295,12 @@ pub fn archived_standalone_chats(chats: &[OrchStandaloneChat]) -> Vec<&OrchStand
     archived
 }
 
+/// The chat to show once `chat_id` is closed.
 pub fn next_standalone_chat_after_discard(
     chats: &[OrchStandaloneChat],
     chat_id: &str,
 ) -> Option<String> {
-    let open = open_standalone_chats(chats);
-    let idx = open.iter().position(|c| c.id == chat_id)?;
-    if open.len() <= 1 {
-        return None;
-    }
-    if idx > 0 {
-        Some(open[idx - 1].id.clone())
-    } else {
-        Some(open[1].id.clone())
-    }
+    standalone_chats::next_standalone_chat_after_discard(chats, chat_id).map(str::to_string)
 }
 
 #[cfg(test)]

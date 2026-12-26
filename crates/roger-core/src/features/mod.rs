@@ -1,0 +1,78 @@
+mod artifacts;
+mod canvas;
+mod cards;
+mod chats;
+mod composer;
+mod diff;
+mod dock;
+mod guide;
+mod inspector;
+mod linear;
+mod settings;
+mod setup;
+mod shell;
+mod slack;
+
+pub use artifacts::ArtifactsAction;
+pub use canvas::CanvasAction;
+pub use cards::{CardsAction, PermissionTier};
+pub use chats::ChatsAction;
+pub use composer::ComposerAction;
+pub use diff::DiffAction;
+pub use dock::DockAction;
+pub use guide::GuideAction;
+pub use inspector::InspectorAction;
+pub use linear::{LinearAction, LinearFacet};
+pub use settings::SettingsAction;
+pub use setup::SetupAction;
+pub use shell::ShellAction;
+pub use slack::{SlackAction, SlackAddTarget};
+
+use serde::{Deserialize, Serialize};
+
+/// Actions grouped by the part of the app that owns them. Each group has its own state and reducer
+/// under `roger-state/src/features`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum FeatureAction {
+    Shell(ShellAction),
+    Canvas(CanvasAction),
+    Composer(ComposerAction),
+    Dock(DockAction),
+    Cards(CardsAction),
+    Chats(ChatsAction),
+    Inspector(InspectorAction),
+    Artifacts(ArtifactsAction),
+    Diff(DiffAction),
+    Guide(GuideAction),
+    Linear(LinearAction),
+    Slack(SlackAction),
+    Settings(SettingsAction),
+    Setup(SetupAction),
+}
+
+macro_rules! feature_actions {
+    ($($variant:ident($action:ident)),+ $(,)?) => {
+        $(impl From<$action> for crate::UiAction {
+            fn from(action: $action) -> Self {
+                Self::Feature(FeatureAction::$variant(action))
+            }
+        })+
+    };
+}
+
+feature_actions! {
+    Shell(ShellAction),
+    Canvas(CanvasAction),
+    Composer(ComposerAction),
+    Dock(DockAction),
+    Cards(CardsAction),
+    Chats(ChatsAction),
+    Inspector(InspectorAction),
+    Artifacts(ArtifactsAction),
+    Diff(DiffAction),
+    Guide(GuideAction),
+    Linear(LinearAction),
+    Slack(SlackAction),
+    Settings(SettingsAction),
+    Setup(SetupAction),
+}

@@ -128,7 +128,8 @@ impl AppState {
             }
             ServerEvent::PermissionRequested(request) => {
                 let is_known = self.pending_permissions.iter().any(|p| p.id == request.id);
-                (!is_known).then(|| self.chat_needs_input(&request.chat_id, &request.title))
+                (!is_known && !self.is_answered_by_rule(request))
+                    .then(|| self.chat_needs_input(&request.chat_id, &request.title))
             }
             ServerEvent::ApprovalRequested(request) if request.status == "pending" => {
                 let is_known = self.pending_approvals.iter().any(|a| a.id == request.id);

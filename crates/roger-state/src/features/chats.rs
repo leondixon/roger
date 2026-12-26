@@ -1,0 +1,461 @@
+use crate::client::ApiError;
+use crate::events::upsert_by_id;
+use crate::{AppState, BackendEffect};
+use roger_core::{ChatsAction, ComposerAction};
+use roger_protocol::{
+    ActiveStreamSnapshot, ArtifactCommand, BrowserScreenshot, ChatCommand, ChatMessage,
+    ContextWindowUsage, FileViewerContent, OrchArtifactSideChat, OrchPlanSideChat,
+    OrchStandaloneChat, PlanCommand, PlanEntry, SkillInfo, StreamCommand, StreamEvent,
+    StreamTarget, ToolCallRecord,
+};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::HashMap;
+
+const MAX_SCREENSHOTS: usize = 50;
+
+/// Marks a message shown before the backend has saved it.
+pub(crate) const UNSAVED_PREFIX: &str = "u_";
+
+/// A reply being written.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LiveReply {
+    /// The user's message, until the backend has saved it.
+    pub prompt: Option<String>,
+    pub text: String,
+    pub thoughts: Vec<String>,
+    pub tool_calls: Vec<ToolCallRecord>,
+    pub plan: Vec<PlanEntry>,
+    pub usage: Option<ContextWindowUsage>,
+    pub started_at_ms: i64,
+    error: Option<String>,
+    /// Whether this app started it, so the socket's copy of the same reply is ignored.
+    local: bool,
+    stopped: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ChatsState {
+    /// The conversation with Roger.
+    pub messages: Vec<ChatMessage>,
+    pub(crate) live: HashMap<String, LiveReply>,
+    /// Unsent text, by `StreamTarget::key`.
+    pub drafts: HashMap<String, String>,
+    pub plan_side_chats: Vec<OrchPlanSideChat>,
+    pub artifact_side_chats: Vec<OrchArtifactSideChat>,
+    pub active_plan_side_chat: HashMap<String, String>,
+    pub active_artifact_side_chat: HashMap<String, String>,
+    pub standalone_open: bool,
+    /// The reply card being turned into a chat.
+    pub(crate) opening_reply: Option<String>,
+    pub skills: Vec<SkillInfo>,
+    /// Newest last.
+    pub screenshots: Vec<BrowserScreenshot>,
+    /// A file opened from the conversation with Roger.
+    pub open_file: Option<FileViewerContent>,
+}
+
+impl ChatsState {
+    pub fn live_reply(&self, target: &StreamTarget) -> Option<&LiveReply> {
+        self.live.get(&target.key())
+    }
+
+    pub(crate) fn is_local(&self, target: &StreamTarget) -> bool {
+        self.live_reply(target).is_some_and(|reply| reply.local)
+    }
+}
+
+fn decode<T: DeserializeOwned>(value: Value, what: &str) -> Option<T> {
+    serde_json::from_value(value)
+        .inspect_err(|error| tracing::warn!(%error, "ignoring a malformed {what}"))
+        .ok()
+}
+
+fn upsert_tool_call(calls: &mut Vec<ToolCallRecord>, call: ToolCallRecord) {
+    upsert_by_id(calls, call, |call| &call.id);
+}
+
+fn orchestrator(chat_id: String) -> StreamTarget {
+    StreamTarget::Orchestrator { chat_id }
+}
+
+fn set_or_clear(map: &mut HashMap<String, String>, key: String, value: Option<String>) {
+    match value {
+        Some(value) => map.insert(key, value),
+        None => map.remove(&key),
+    };
+}
+
+impl AppState {
+    pub(crate) fn apply_chats(&mut self, action: ChatsAction) -> Option<BackendEffect> {
+        let chats = &mut self.features.chats;
+        match action {
+            ChatsAction::Draft { target, text } => {
+                chats.drafts.insert(target.key(), text);
+            }
+            ChatsAction::CreateStandalone(body) => {
+                return self.request(ChatCommand::CreateStandalone { body });
+            }
+            ChatsAction::SetStandaloneOpen(open) => chats.standalone_open = open,
+            ChatsAction::SelectPlanSideChat {
+                decision_id,
+                chat_id,
+            } => {
+                set_or_clear(
+                    &mut chats.active_plan_side_chat,
+                    decision_id.clone(),
+                    chat_id,
+                );
+                return self.request(PlanCommand::ListSideChats { decision_id });
+            }
+            ChatsAction::SelectArtifactSideChat {
+                artifact_id,
+                chat_id,
+            } => {
+                set_or_clear(
+                    &mut chats.active_artifact_side_chat,
+                    artifact_id.clone(),
+                    chat_id,
+                );
+                return self.request(ArtifactCommand::ListSideChats { artifact_id });
+            }
+        }
+        None
+    }
+
+    // --- Starting and stopping ---
+
+    pub(crate) fn start_stream(&mut self, command: StreamCommand) -> Option<BackendEffect> {
+        if self.block_if_read_only("sending the message") {
+            return None;
+        }
+        if !self.connection.is_live() {
+            self.set_info_toast("Connect to Roger to send messages");
+            return None;
+        }
+        let target = command.target();
+        if self.features.chats.live_reply(&target).is_some() {
+            self.set_warning_toast("Wait for the reply to finish, or stop it first");
+            return None;
+        }
+        self.features.chats.drafts.remove(&target.key());
+        let reply = LiveReply {
+            prompt: Some(command.content().to_string()),
+            started_at_ms: self.now_ms,
+            local: true,
+            ..Default::default()
+        };
+        self.features.chats.live.insert(target.key(), reply);
+        Some(BackendEffect::Stream(Box::new(command)))
+    }
+
+    pub(crate) fn stop_stream(&mut self, target: StreamTarget) -> Option<BackendEffect> {
+        if let StreamTarget::Orchestrator { .. } = target {
+            return self.apply_composer(ComposerAction::StopReply);
+        }
+        self.features
+            .chats
+            .is_local(&target)
+            .then_some(BackendEffect::StopStream(target))
+    }
+
+    // --- A reply this app started ---
+
+    pub fn apply_stream_event(&mut self, target: &StreamTarget, event: StreamEvent) {
+        self.bump_rev();
+        let key = target.key();
+        let mut reply = self.features.chats.live.get_mut(&key);
+        match event {
+            StreamEvent::UserMessage(message) => {
+                if let Some(reply) = &mut reply {
+                    reply.prompt = None;
+                }
+                self.store_message(target, message, true);
+            }
+            StreamEvent::Done { message, side_chat } => {
+                if let Some(side_chat) = side_chat {
+                    self.store_side_chat(target, side_chat);
+                } else if let Some(message) = message {
+                    self.store_message(target, message, false);
+                }
+            }
+            StreamEvent::LiveEdit { side_chat } => self.store_side_chat(target, side_chat),
+            StreamEvent::ChatUpdated(chat) => self.receive_chat(*chat),
+            StreamEvent::Unknown { name, .. } => {
+                tracing::debug!(%name, "ignoring an unknown reply event");
+            }
+            event => {
+                let Some(reply) = reply else {
+                    return;
+                };
+                match event {
+                    StreamEvent::Delta(text) => reply.text.push_str(&text),
+                    StreamEvent::Thought(text) => reply.thoughts.push(text),
+                    StreamEvent::ToolCall(call) => upsert_tool_call(&mut reply.tool_calls, *call),
+                    StreamEvent::Plan(entries) => reply.plan = entries,
+                    StreamEvent::Usage(usage) => reply.usage = Some(usage),
+                    StreamEvent::Error(error) => reply.error = Some(error),
+                    _ => {}
+                }
+            }
+        }
+        if let StreamTarget::DecisionChat { decision_id, .. } = target {
+            self.show_decision_chat(decision_id);
+        }
+    }
+
+    /// The connection that carried a reply closed, for any reason.
+    pub fn apply_stream_end(&mut self, target: &StreamTarget, result: Result<(), ApiError>) {
+        self.bump_rev();
+        let Some(reply) = self.features.chats.live.remove(&target.key()) else {
+            return;
+        };
+        let lost_connection = result.is_err();
+        let error = reply
+            .error
+            .or_else(|| result.err().map(|error| error.message))
+            .filter(|_| !reply.stopped);
+        if let StreamTarget::Orchestrator { chat_id } = target {
+            self.finish_outgoing(error, lost_connection);
+            self.enqueue(ChatCommand::Messages {
+                chat_id: chat_id.clone(),
+            });
+            self.drain_queue();
+            return;
+        }
+        let Some(error) = error else {
+            return;
+        };
+        match reply.prompt {
+            Some(prompt) => {
+                self.drop_unsaved_message(target);
+                self.features.chats.drafts.insert(target.key(), prompt);
+                self.set_error_toast_no_autofix(format!("Not sent: {error}"));
+            }
+            None => self.set_error_toast_no_autofix(format!("The reply stopped: {error}")),
+        }
+    }
+
+    pub fn apply_stream_stopped(&mut self, target: &StreamTarget) {
+        if let Some(reply) = self.features.chats.live.get_mut(&target.key()) {
+            reply.stopped = true;
+        }
+        self.apply_stream_end(target, Ok(()));
+    }
+
+    fn store_message(&mut self, target: &StreamTarget, message: Value, from_user: bool) {
+        match target {
+            StreamTarget::Orchestrator { .. } => {
+                let Some(message) = decode::<ChatMessage>(message, "chat message") else {
+                    return;
+                };
+                if from_user {
+                    if let Some(sending) = &mut self.features.composer.sending {
+                        sending.accepted = true;
+                        let turn_id = sending.id.clone();
+                        self.bind_reply_turn(&turn_id, &message.id);
+                    }
+                }
+                self.receive_message(message);
+            }
+            StreamTarget::DecisionChat { decision_id, .. } => {
+                if from_user {
+                    self.drop_unsaved_message(target);
+                }
+                if let Some(message) = decode(message, "discussion message") {
+                    let messages = self.decision_chats.entry(decision_id.clone()).or_default();
+                    upsert_by_id(messages, message, |message| &message.id);
+                    self.show_decision_chat(decision_id);
+                }
+            }
+            StreamTarget::PlanSideChat { chat_id } => {
+                let chats = &mut self.features.chats.plan_side_chats;
+                let chat = chats.iter_mut().find(|chat| chat.id == *chat_id);
+                if let (Some(chat), Some(message)) = (chat, decode(message, "side chat message")) {
+                    upsert_by_id(&mut chat.messages, message, |message| &message.id);
+                }
+            }
+            StreamTarget::ArtifactSideChat { chat_id } => {
+                let chats = &mut self.features.chats.artifact_side_chats;
+                let chat = chats.iter_mut().find(|chat| chat.id == *chat_id);
+                if let (Some(chat), Some(message)) = (chat, decode(message, "side chat message")) {
+                    upsert_by_id(&mut chat.messages, message, |message| &message.id);
+                }
+            }
+            StreamTarget::StandaloneChat { chat_id } => {
+                let chat = self.standalone_chats.iter_mut().find(|c| c.id == *chat_id);
+                if let (Some(chat), Some(message)) = (chat, decode(message, "chat message")) {
+                    if from_user {
+                        let messages = &mut chat.messages;
+                        messages.retain(|message| !message.id.starts_with(UNSAVED_PREFIX));
+                    }
+                    upsert_by_id(&mut chat.messages, message, |message| &message.id);
+                }
+            }
+        }
+    }
+
+    fn store_side_chat(&mut self, target: &StreamTarget, side_chat: Value) {
+        match target {
+            StreamTarget::PlanSideChat { .. } => {
+                if let Some(chat) = decode(side_chat, "plan side chat") {
+                    self.upsert_plan_side_chat(chat);
+                }
+            }
+            StreamTarget::ArtifactSideChat { .. } => {
+                if let Some(chat) = decode(side_chat, "artifact side chat") {
+                    self.upsert_artifact_side_chat(chat);
+                }
+            }
+            StreamTarget::StandaloneChat { .. } => {
+                if let Some(chat) = decode::<OrchStandaloneChat>(side_chat, "chat") {
+                    self.upsert_standalone_chat(chat);
+                }
+            }
+            StreamTarget::Orchestrator { .. } | StreamTarget::DecisionChat { .. } => {}
+        }
+    }
+
+    fn drop_unsaved_message(&mut self, target: &StreamTarget) {
+        if let StreamTarget::DecisionChat { decision_id, .. } = target {
+            if let Some(messages) = self.decision_chats.get_mut(decision_id) {
+                messages.retain(|message| !message.id.starts_with(UNSAVED_PREFIX));
+            }
+            self.show_decision_chat(decision_id);
+        }
+        if let StreamTarget::StandaloneChat { chat_id } = target {
+            if let Some(chat) = self.standalone_chats.iter_mut().find(|c| c.id == *chat_id) {
+                chat.messages
+                    .retain(|message| !message.id.starts_with(UNSAVED_PREFIX));
+            }
+        }
+    }
+
+    // --- Replies seen over the socket ---
+
+    /// The reply to add a socket event to. `None` when this app reads that reply directly.
+    pub(crate) fn socket_reply(&mut self, chat_id: String) -> Option<&mut LiveReply> {
+        let started_at_ms = self.now_ms;
+        let reply = self
+            .features
+            .chats
+            .live
+            .entry(orchestrator(chat_id).key())
+            .or_insert_with(|| LiveReply {
+                started_at_ms,
+                ..Default::default()
+            });
+        (!reply.local).then_some(reply)
+    }
+
+    pub(crate) fn add_socket_tool_call(&mut self, chat_id: String, call: ToolCallRecord) {
+        if let Some(reply) = self.socket_reply(chat_id) {
+            upsert_tool_call(&mut reply.tool_calls, call);
+        }
+    }
+
+    pub(crate) fn sync_active_streams(&mut self, snapshots: Vec<ActiveStreamSnapshot>) {
+        self.features.chats.live.retain(|_, reply| reply.local);
+        for snapshot in snapshots {
+            self.receive_stream_snapshot(snapshot);
+        }
+    }
+
+    pub(crate) fn receive_stream_snapshot(&mut self, snapshot: ActiveStreamSnapshot) {
+        if let Some(reply) = self.socket_reply(snapshot.chat_id) {
+            *reply = LiveReply {
+                text: snapshot.content,
+                thoughts: snapshot.thoughts,
+                tool_calls: snapshot.tool_calls,
+                plan: snapshot.plan,
+                usage: snapshot.context_usage,
+                started_at_ms: snapshot.started_at_ms,
+                ..Default::default()
+            };
+        }
+    }
+
+    pub(crate) fn finish_socket_reply(&mut self, chat_id: String, message: Option<ChatMessage>) {
+        let target = orchestrator(chat_id);
+        if self.features.chats.is_local(&target) {
+            return;
+        }
+        self.features.chats.live.remove(&target.key());
+        if let Some(message) = message {
+            self.receive_message(message);
+        }
+        self.settle_reply_turns(false);
+        self.drain_queue();
+    }
+
+    // --- Stored conversations ---
+
+    pub(crate) fn receive_message(&mut self, message: ChatMessage) {
+        if self.chat.as_ref().is_some_and(|c| c.id == message.chat_id) {
+            upsert_by_id(&mut self.features.chats.messages, message, |m| &m.id);
+        }
+    }
+
+    /// Replaces the conversation, keeping messages that arrived while it was loading.
+    pub(crate) fn receive_history(&mut self, chat_id: &str, mut loaded: Vec<ChatMessage>) {
+        if self.chat.as_ref().is_none_or(|chat| chat.id != chat_id) {
+            return;
+        }
+        let newest = loaded.last().map(|message| message.created_at.clone());
+        for message in std::mem::take(&mut self.features.chats.messages) {
+            let newer = newest
+                .as_ref()
+                .is_none_or(|newest| message.created_at > *newest);
+            if message.chat_id == chat_id && newer && loaded.iter().all(|m| m.id != message.id) {
+                loaded.push(message);
+            }
+        }
+        self.features.chats.messages = loaded;
+        self.settle_reply_turns(false);
+    }
+
+    pub(crate) fn upsert_plan_side_chat(&mut self, chat: OrchPlanSideChat) {
+        let chats = &mut self.features.chats;
+        if chat.status != "open" {
+            let active = &mut chats.active_plan_side_chat;
+            active.retain(|_, active_id| *active_id != chat.id);
+        }
+        upsert_by_id(&mut chats.plan_side_chats, chat, |chat| &chat.id);
+    }
+
+    pub(crate) fn upsert_artifact_side_chat(&mut self, chat: OrchArtifactSideChat) {
+        let chats = &mut self.features.chats;
+        if chat.status != "open" {
+            let active = &mut chats.active_artifact_side_chat;
+            active.retain(|_, active_id| *active_id != chat.id);
+        }
+        upsert_by_id(&mut chats.artifact_side_chats, chat, |chat| &chat.id);
+    }
+
+    /// A settled plan can no longer change, so replies still being written for it are stopped.
+    pub(crate) fn stop_plan_side_chats(&mut self, decision_id: &str) {
+        let chats = &self.features.chats;
+        let effects: Vec<BackendEffect> = chats
+            .plan_side_chats
+            .iter()
+            .filter(|chat| chat.decision_id == decision_id)
+            .map(|chat| StreamTarget::PlanSideChat {
+                chat_id: chat.id.clone(),
+            })
+            .filter(|target| chats.is_local(target))
+            .map(BackendEffect::StopStream)
+            .collect();
+        self.pending_effects.extend(effects);
+    }
+
+    pub(crate) fn receive_screenshot(&mut self, screenshot: BrowserScreenshot) {
+        let screenshots = &mut self.features.chats.screenshots;
+        screenshots.push(screenshot);
+        if screenshots.len() > MAX_SCREENSHOTS {
+            screenshots.remove(0);
+        }
+    }
+}

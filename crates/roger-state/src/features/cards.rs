@@ -1,0 +1,390 @@
+use crate::approvals::ApprovalRule;
+use crate::logic::plan::plan_card::{
+    build_initial_plan_answers, format_plan_submission, is_question_step_valid, plan_questions,
+    PlanAction, PlanAnswer, PlanAnswers, PlanSubmission, PLAN_OTHER_OPTION_ID,
+};
+use crate::logic::plan::plan_replies::merge_plan_reply;
+use crate::logic::threads::thread_context::ReplyCard;
+use crate::{AppState, BackendEffect};
+use roger_core::{CardsAction, PermissionTier};
+use roger_protocol::{
+    ApprovalDecisionReq, OrchDecision, OrchPlanReply, PermissionRequestEvent, PlanCommand,
+    PlanReplyMessageBody, ResolveDecisionBody, TierChoice,
+};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+
+/// What the user has written on one decision card. Never shared between cards.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DecisionDraft {
+    pub note: String,
+    /// By question id. A decision without questions keeps its answer under its own id.
+    pub answers: PlanAnswers,
+    pub build_model: Option<TierChoice>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ReplyProgress {
+    pub activity: Option<String>,
+    pub preview: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ExplainerStatus {
+    pub status: String,
+    pub reason: Option<String>,
+    pub artifact_id: Option<String>,
+}
+
+impl ExplainerStatus {
+    pub fn is_running(&self) -> bool {
+        matches!(self.status.as_str(), "queued" | "generating")
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CardsState {
+    pub drafts: HashMap<String, DecisionDraft>,
+    /// Which thread each permission or approval request came from.
+    pub(crate) request_threads: HashMap<String, String>,
+    /// Requests a rule is answering, kept so a failed answer can still reach the user.
+    pub(crate) rule_answers: HashMap<String, PermissionRequestEvent>,
+    pub(crate) session_rules: Vec<ApprovalRule>,
+    pub plan_replies: Vec<OrchPlanReply>,
+    pub plan_reply_progress: HashMap<String, ReplyProgress>,
+    pub plan_reply_drafts: HashMap<String, String>,
+    pub(crate) plan_reply_queue: HashMap<String, String>,
+    /// The reply open on each plan card.
+    pub open_plan_reply: HashMap<String, String>,
+    pub explainers_by_decision: HashMap<String, ExplainerStatus>,
+    pub explainers_by_task: HashMap<String, ExplainerStatus>,
+    pub reply_cards: Vec<ReplyCard>,
+}
+
+impl AppState {
+    pub(crate) fn apply_cards(&mut self, action: CardsAction) -> Option<BackendEffect> {
+        match action {
+            CardsAction::SetNote { decision_id, text } => {
+                self.draft_mut(&decision_id).note = text;
+            }
+            CardsAction::PickOption {
+                decision_id,
+                question_id,
+                option_id,
+            } => {
+                if question_id == decision_id {
+                    if let Some(option_id) = &option_id {
+                        self.selected_options
+                            .insert(decision_id.clone(), option_id.clone());
+                    }
+                }
+                self.answer_mut(&decision_id, question_id).option_id =
+                    option_id.unwrap_or_else(|| PLAN_OTHER_OPTION_ID.to_string());
+            }
+            CardsAction::SetAnswer {
+                decision_id,
+                question_id,
+                text,
+            } => {
+                let answer = self.answer_mut(&decision_id, question_id);
+                answer.option_id = PLAN_OTHER_OPTION_ID.to_string();
+                answer.custom_text = text;
+            }
+            CardsAction::SetAnswerNote {
+                decision_id,
+                question_id,
+                text,
+            } => self.answer_mut(&decision_id, question_id).note = text,
+            CardsAction::AnswerPermission {
+                permission_id,
+                tier,
+                option_id,
+            } => return self.answer_permission(&permission_id, tier, option_id.as_deref()),
+            CardsAction::AnswerApproval {
+                approval_id,
+                approve,
+                edited_payload,
+                reason,
+            } => {
+                let body = ApprovalDecisionReq {
+                    decision: if approve { "approve" } else { "reject" }.to_string(),
+                    edited_payload,
+                    reason: reason.filter(|reason| !reason.trim().is_empty()),
+                    ..Default::default()
+                };
+                return self.answer_approval(approval_id, body);
+            }
+            CardsAction::DismissReply(card_id) => self.dismiss_reply_card(&card_id),
+            CardsAction::SetBuildModel {
+                decision_id,
+                choice,
+            } => self.draft_mut(&decision_id).build_model = choice,
+            CardsAction::OpenPlanReply {
+                decision_id,
+                reply_id,
+            } => {
+                let open = &mut self.features.cards.open_plan_reply;
+                match reply_id {
+                    Some(reply_id) => open.insert(decision_id, reply_id),
+                    None => open.remove(&decision_id),
+                };
+            }
+            CardsAction::DraftPlanReply { reply_id, text } => {
+                self.features.cards.plan_reply_drafts.insert(reply_id, text);
+            }
+            CardsAction::SendPlanReply(reply_id) => return self.send_plan_reply(reply_id),
+        }
+        None
+    }
+
+    // --- Decisions ---
+
+    pub fn decision_draft(&self, decision_id: &str) -> Option<&DecisionDraft> {
+        self.features.cards.drafts.get(decision_id)
+    }
+
+    pub fn decision_note(&self, decision_id: &str) -> &str {
+        self.decision_draft(decision_id)
+            .map_or("", |draft| draft.note.as_str())
+    }
+
+    /// The answer to one question, starting from the option that is shown as chosen.
+    pub(crate) fn answer_mut(&mut self, decision_id: &str, question_id: String) -> &mut PlanAnswer {
+        let shown = self.answers(decision_id).remove(&question_id);
+        self.draft_mut(decision_id)
+            .answers
+            .entry(question_id)
+            .or_insert_with(|| shown.unwrap_or_default())
+    }
+
+    /// Every answer as the card shows it: what the user chose, or else the recommended option.
+    pub fn answers(&self, decision_id: &str) -> PlanAnswers {
+        let Some(decision) = self.decision_by_id(decision_id) else {
+            return PlanAnswers::new();
+        };
+        let questions = decision.questions.iter().collect::<Vec<_>>();
+        let mut answers = build_initial_plan_answers(&questions);
+        if questions.is_empty() {
+            if let Some(option_id) = self.selected_options.get(decision_id) {
+                answers.insert(
+                    decision_id.to_string(),
+                    PlanAnswer {
+                        option_id: option_id.clone(),
+                        ..Default::default()
+                    },
+                );
+            }
+        }
+        if let Some(draft) = self.decision_draft(decision_id) {
+            answers.extend(draft.answers.clone());
+        }
+        answers
+    }
+
+    /// The first question that still needs an answer.
+    pub fn unanswered_question(&self, decision_id: &str) -> Option<usize> {
+        let decision = self.decision_by_id(decision_id)?;
+        let answers = self.answers(decision_id);
+        decision
+            .questions
+            .iter()
+            .position(|question| !is_question_step_valid(question, answers.get(&question.id), &[]))
+    }
+
+    /// The answer to send for a decision, or what the user still has to do.
+    pub(crate) fn decision_answer(
+        &self,
+        decision: &OrchDecision,
+        action: PlanAction,
+    ) -> Result<ResolveDecisionBody, String> {
+        let answers = self.answers(&decision.id);
+        let draft = self.decision_draft(&decision.id);
+        let note = draft.map_or("", |draft| draft.note.trim());
+        let single = answers.get(&decision.id);
+        let option = single
+            .filter(|answer| !answer.is_custom())
+            .and_then(|answer| decision.options.iter().find(|o| o.id == answer.option_id));
+        let custom = single
+            .filter(|answer| answer.is_custom())
+            .map_or("", |answer| answer.custom_text.trim());
+
+        if action == PlanAction::Approve {
+            if let Some(index) = self.unanswered_question(&decision.id) {
+                return Err(format!("Answer question {} first", index + 1));
+            }
+        } else if note.is_empty() && custom.is_empty() {
+            return Err("Add a note saying what to change, then send".to_string());
+        }
+
+        let is_plan = decision.kind == "plan";
+        let answer = if is_plan || !decision.questions.is_empty() {
+            let own_words = [custom, note]
+                .into_iter()
+                .filter(|text| !text.is_empty())
+                .collect::<Vec<_>>()
+                .join("\n\n");
+            let questions = if is_plan {
+                plan_questions(decision)
+            } else {
+                decision.questions.iter().collect()
+            };
+            format_plan_submission(PlanSubmission {
+                action,
+                questions: &questions,
+                answers: &answers,
+                discourse: &own_words,
+                selected_option_label: option.map(|option| option.label.as_str()),
+                section_headings: &HashMap::new(),
+                files: &HashMap::new(),
+            })
+        } else {
+            let lead = option.map_or(custom, |option| option.label.as_str());
+            match (lead.is_empty(), note.is_empty()) {
+                (true, true) => {
+                    return Err("Choose an option or write your answer first".to_string())
+                }
+                (true, false) => note.to_string(),
+                (false, true) => lead.to_string(),
+                (false, false) => format!("{lead}\n\nAdditional guidance:\n{note}"),
+            }
+        };
+        let build_model = draft
+            .and_then(|draft| draft.build_model.clone())
+            .filter(|_| is_plan && action == PlanAction::Approve);
+        Ok(ResolveDecisionBody {
+            answer: Some(answer),
+            option_id: option.map(|option| option.id.clone()),
+            action: is_plan.then(|| action.as_str().to_string()),
+            resume: Some(true),
+            attachments: self.ready_attachments(&decision_draft_key(&decision.id)),
+            model: build_model.as_ref().map(|choice| choice.model.clone()),
+            agent_id: build_model.map(|choice| choice.agent),
+        })
+    }
+
+    pub(crate) fn clear_decision_draft(&mut self, decision_id: &str) {
+        let shown = self.card_inputs_for.as_ref();
+        if shown.is_some_and(|(card_id, _)| card_id == decision_id) {
+            self.clear_card_note();
+            self.custom_decision_text.clear();
+            self.card_inputs_for = None;
+        }
+        self.features.cards.drafts.remove(decision_id);
+        self.selected_options.remove(decision_id);
+        self.features
+            .composer
+            .extras
+            .remove(&decision_draft_key(decision_id));
+    }
+
+    // --- Plan replies ---
+
+    pub fn plan_replies_for<'a>(
+        &'a self,
+        decision_id: &'a str,
+    ) -> impl Iterator<Item = &'a OrchPlanReply> + 'a {
+        self.features
+            .cards
+            .plan_replies
+            .iter()
+            .filter(move |reply| reply.decision_id == decision_id)
+    }
+
+    fn send_plan_reply(&mut self, reply_id: String) -> Option<BackendEffect> {
+        if self.block_if_read_only("sending the plan reply") {
+            return None;
+        }
+        let cards = &mut self.features.cards;
+        let text = cards.plan_reply_drafts.get(&reply_id)?.trim().to_string();
+        if text.is_empty() {
+            return None;
+        }
+        let reply = cards.plan_replies.iter().find(|r| r.id == reply_id)?;
+        if reply.working {
+            cards.plan_reply_drafts.remove(&reply_id);
+            let queued = cards.plan_reply_queue.entry(reply_id).or_default();
+            if !queued.is_empty() {
+                queued.push_str("\n\n");
+            }
+            queued.push_str(&text);
+            return None;
+        }
+        self.request(PlanCommand::SendReplyMessage {
+            reply_id,
+            body: PlanReplyMessageBody {
+                content: text,
+                ..Default::default()
+            },
+        })
+    }
+
+    pub(crate) fn upsert_plan_reply(&mut self, reply: OrchPlanReply) {
+        let cards = &mut self.features.cards;
+        let (id, decision_id) = (reply.id.clone(), reply.decision_id.clone());
+        let (open, working) = (reply.status == "open", reply.working);
+        if !merge_plan_reply(&mut cards.plan_replies, reply) {
+            return;
+        }
+        cards.plan_replies.sort_by_key(|reply| reply.position);
+        if !working {
+            cards.plan_reply_progress.remove(&id);
+        }
+        if !open {
+            cards.plan_reply_drafts.remove(&id);
+            cards.plan_reply_queue.remove(&id);
+            if cards.open_plan_reply.get(&decision_id) == Some(&id) {
+                let next = cards
+                    .plan_replies
+                    .iter()
+                    .find(|r| r.decision_id == decision_id && r.status == "open")
+                    .map(|reply| reply.id.clone());
+                match next {
+                    Some(next) => cards.open_plan_reply.insert(decision_id, next),
+                    None => cards.open_plan_reply.remove(&decision_id),
+                };
+            }
+        } else if !working {
+            if let Some(content) = cards.plan_reply_queue.remove(&id) {
+                cards.plan_reply_drafts.insert(id.clone(), content.clone());
+                self.enqueue(PlanCommand::SendReplyMessage {
+                    reply_id: id,
+                    body: PlanReplyMessageBody {
+                        content,
+                        ..Default::default()
+                    },
+                });
+            }
+        }
+    }
+
+    // --- Demo ---
+
+    pub(crate) fn answer_demo_permission(
+        &mut self,
+        request: &PermissionRequestEvent,
+        tier: PermissionTier,
+    ) {
+        let task_id = request.chat_id.clone();
+        self.remove_permission(&request.id);
+        if tier == PermissionTier::Deny {
+            self.set_info_toast("Permission denied");
+        }
+        if let Some(task) = self.tasks.iter_mut().find(|task| task.id == task_id) {
+            let activity = if tier == PermissionTier::Deny {
+                "Continuing without that command"
+            } else {
+                "Permission granted · running command"
+            };
+            task.status = roger_protocol::OrchTaskStatus::Running;
+            task.current_activity = Some(activity.to_string());
+            self.live_activity.insert(task_id, activity.to_string());
+        }
+        self.sync_task_to_selected_deck();
+    }
+}
+
+pub fn decision_draft_key(decision_id: &str) -> String {
+    format!("decision:{decision_id}")
+}
