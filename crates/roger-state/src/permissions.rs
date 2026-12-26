@@ -287,7 +287,6 @@ impl AppState {
         })
     }
 
-    /// Whether an answer to this request is on its way.
     pub fn is_answering_permission(&self, permission_id: &str) -> bool {
         self.is_loading(ChatCommand::RespondPermission {
             id: permission_id.to_string(),

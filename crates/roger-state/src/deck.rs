@@ -14,7 +14,6 @@ pub enum DeckCardKind {
     Plan,
     Decision,
     Permission,
-    /// A Slack or Linear change an agent wants to make.
     Approval,
     Review,
     Audit,

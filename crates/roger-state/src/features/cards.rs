@@ -53,9 +53,8 @@ impl ExplainerStatus {
 pub struct CardsState {
     pub drafts: HashMap<String, DecisionDraft>,
     pub approvals: HashMap<String, ApprovalDraft>,
-    /// Permission requests shown with every line of what they want to run.
     pub expanded_previews: HashSet<String>,
-    /// The deck card on screen and where it was, so cards arriving around it do not replace it.
+    // why: cards arriving around the viewed one must not put another under the finger.
     viewed_card: Option<(String, usize)>,
     /// Which thread each permission or approval request came from.
     pub(crate) request_threads: HashMap<String, String>,
@@ -173,9 +172,7 @@ impl AppState {
         None
     }
 
-    // --- The deck ---
 
-    /// Follows the card on screen to its new place when others arrive or leave before it.
     pub(crate) fn keep_viewed_card(&mut self) {
         let cards = self.deck_cards();
         if let Some((id, at)) = &self.features.cards.viewed_card {
@@ -191,10 +188,8 @@ impl AppState {
             .map(|card| (card.id.clone(), self.selected_deck_index));
     }
 
-    // --- Permissions ---
 
-    /// Whether "for this session" and "always" mean anything for this request. Rules never answer
-    /// for threads, so inside one those choices would promise more than they do.
+    // why: rules never answer for threads, so a lasting choice there would promise more than it does.
     pub fn can_remember_permission(&self, request: &PermissionRequestEvent) -> bool {
         !is_thread_chat(&request.chat_id)
     }

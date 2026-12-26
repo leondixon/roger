@@ -1,5 +1,3 @@
-//! The cards waiting for the user.
-
 mod approval;
 mod head;
 mod permission;

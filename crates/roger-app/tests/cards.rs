@@ -1,5 +1,3 @@
-//! The deck cards on the real views, driven through the same input path as the window.
-
 use roger_core::{CanvasMode, ResolvedTokens, Size, TextMeasurer, UiAction, ViewMode};
 use roger_kit::Interaction;
 use roger_protocol::*;

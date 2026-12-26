@@ -1,5 +1,3 @@
-//! What the user changes on a Slack or Linear approval card, and what is sent back.
-
 use crate::logic::integrations::slack::{read_people, revision_request, SlackRevision};
 use crate::logic::integrations::slack_mrkdwn::{
     parse_slack_mrkdwn, SlackBlockKind, SlackInline, SlackMark,
@@ -13,19 +11,15 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::borrow::Cow;
 
-/// The user's side of one approval card. Typed text lives in the fields named by
-/// [`approval_field`].
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ApprovalDraft {
     pub rejecting: bool,
     pub shows_source: bool,
-    /// The whole request, pretty printed, while it is shown.
     pub payload_json: Option<String>,
     pub destination: Option<SlackChannel>,
     pub status: Option<String>,
     pub priority: Option<String>,
-    /// The Slack message as it will read.
     pub preview: String,
     sent_back: bool,
 }
@@ -34,7 +28,6 @@ pub const APPROVAL_REASON: &str = "reason";
 pub const APPROVAL_REVISION: &str = "revision";
 pub const APPROVAL_SEARCH: &str = "search";
 
-/// The id of a text field on an approval card.
 pub fn approval_field(approval_id: &str, field: &str) -> String {
     format!("approval:{approval_id}:{field}")
 }
@@ -50,7 +43,6 @@ fn field_name(field: ApprovalField) -> &'static str {
     }
 }
 
-/// What an approval card shows: the agent's request with the user's changes on top.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ApprovalForm<'a> {
     pub is_post: bool,
@@ -156,7 +148,6 @@ impl AppState {
         }
     }
 
-    /// The request as the agent sent it, with the user's changes.
     fn edited_payload(&self, approval: &ApprovalRequestRecord) -> Value {
         let form = self.approval_form(approval);
         let mut next: Map<String, Value> =
@@ -209,7 +200,6 @@ impl AppState {
         self.pending_approvals.iter().find(|a| a.id == approval_id)
     }
 
-    /// Whether an answer to this request is on its way.
     pub fn is_answering_approval(&self, approval_id: &str) -> bool {
         self.is_loading(ChatCommand::RespondApproval {
             id: approval_id.to_string(),
@@ -292,7 +282,6 @@ impl AppState {
         self.send_approval_answer(approval_id, body, true)
     }
 
-    /// Says what the backend did with an answer, and closes the card.
     pub(crate) fn approval_answered(&mut self, approval_id: &str, decision: &str) {
         let sent_back = self
             .approval_draft(approval_id)
@@ -441,7 +430,6 @@ impl AppState {
     }
 }
 
-/// Slack's markup rewritten as markdown, one paragraph for each line.
 fn slack_preview(text: &str, approval: &ApprovalRequestRecord) -> String {
     let people = read_people(&approval.payload["mentions"]);
     let lines: Vec<String> = parse_slack_mrkdwn(text, &people)

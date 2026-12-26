@@ -24,7 +24,6 @@ fn internal_id(ctx: &RenderCtx<'_>, task: &OrchTask) -> Option<String> {
     internal_ticket_id(task, &prefixes)
 }
 
-/// The top line of a permission or approval card: what is asking and on whose behalf.
 pub(super) fn request_head(
     ctx: &RenderCtx<'_>,
     kind: &str,
@@ -118,7 +117,6 @@ pub(super) fn request_head(
         )
 }
 
-/// The footer that opens what the asking thread has produced.
 pub(super) fn artifacts_footer(ctx: &RenderCtx<'_>, task: &OrchTask) -> Option<Element> {
     let count = ctx
         .state

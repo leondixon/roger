@@ -17,7 +17,6 @@ use serde_json::Value;
 const PREVIEW_MAX_LINES: usize = 6;
 const PREVIEW_ID: &str = "perm-preview";
 
-/// What the tool is about to do, in the words a reader would look for.
 fn preview_text(input: &Value) -> String {
     match input {
         Value::Null => return String::new(),
