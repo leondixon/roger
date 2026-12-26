@@ -61,6 +61,7 @@ impl AppState {
         self.request_succeeded(&key);
         self.clamp_deck_selection();
         self.reconcile_card_inputs();
+        self.sync_impact();
         self.bump_rev();
     }
 
@@ -420,6 +421,7 @@ impl AppState {
             }
             (ReviewCommand::Guide { task_id }, ReviewReply::Guide(guide))
             | (ReviewCommand::GenerateGuide { task_id }, ReviewReply::GenerateGuide(guide)) => {
+                self.count_guide(task_id, &guide);
                 self.guide_loaded(task_id, *guide);
             }
             (command, _) => {
@@ -743,6 +745,14 @@ impl AppState {
             if self.review_failed(command, error) {
                 return true;
             }
+        }
+        if let ApiCommand::Review(ReviewCommand::Guide { task_id }) = command {
+            if self.inspector_task_id.as_deref() != Some(task_id.as_str()) {
+                return true;
+            }
+        }
+        if self.explainer_failed(command, error) {
+            return true;
         }
         if self.run_failed(command, error) {
             return true;

@@ -1087,7 +1087,6 @@ pub enum UiAction {
     ToggleDiffFile(String),
     ToggleGuideUnranked,
     ToggleGuideSkip,
-    SetImpactZoom(i32),
     ToggleCardAutonomy(String),
     DenyPermission {
         task_id: String,

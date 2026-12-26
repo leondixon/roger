@@ -208,3 +208,84 @@ fn a_reply_is_typed_and_sent_on_its_own_card() {
         "Do the second one"
     );
 }
+
+fn waiting(outcome: Option<&str>) -> OrchTask {
+    let blocker = |id: &str, title: &str, outcome: Option<&str>| OrchTaskBlocker {
+        task_id: id.into(),
+        title: title.into(),
+        outcome: outcome.map(str::to_string),
+        ..Default::default()
+    };
+    OrchTask {
+        goal: "Draw the till screen once the **price list** is in.".into(),
+        block_note: Some("Use the prices from the export, not the old sheet".into()),
+        work_stage: "plan".into(),
+        blocked_by: vec![
+            blocker("otask_export", "Price list export", outcome),
+            blocker("otask_tax", "Tax rounding", Some("merged")),
+        ],
+        ..thread("till", "Till screen", OrchTaskStatus::Paused)
+    }
+}
+
+#[test]
+fn a_held_thread_says_what_it_waits_for_and_can_be_started() {
+    let mut state = live();
+    state.tasks = vec![
+        waiting(None),
+        thread("otask_export", "Price list export", OrchTaskStatus::Running),
+    ];
+    state.blocked_card_task_id = Some("till".into());
+    let mut app = harness(state);
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "blocker-otask_export", "label_contains": "Price list export" },
+            { "op": "assert_node", "test_id": "blocker-otask_tax", "label_contains": "Tax rounding" },
+            { "op": "assert_node", "test_id": "blocked-start-anyway", "label_contains": "Start anyway" }
+        ]),
+    );
+    shots(&mut app, "blocked");
+    run(
+        &mut app,
+        json!([{ "op": "click", "test_id": "blocked-start-anyway" }]),
+    );
+    assert!(app.state().is_loading(TaskCommand::Unblock {
+        task_id: "till".into(),
+        body: UnblockTaskBody::default(),
+    }));
+}
+
+#[test]
+fn an_unblocked_plan_offers_to_be_brought_up_to_date() {
+    let mut state = live();
+    state.tasks = vec![OrchTask {
+        status: OrchTaskStatus::NeedsDecision,
+        ..waiting(Some("merged"))
+    }];
+    state.decisions = vec![OrchDecision {
+        id: "d2".into(),
+        task_id: "till".into(),
+        kind: "plan".into(),
+        title: "Plan for the till screen".into(),
+        summary: "Three columns of tiles.".into(),
+        status: "pending".into(),
+        ..Default::default()
+    }];
+    let mut app = harness(state);
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "unblocked-update-plan", "label_contains": "Update plan" }
+        ]),
+    );
+    shots(&mut app, "unblocked");
+    run(
+        &mut app,
+        json!([{ "op": "click", "test_id": "unblocked-update-plan" }]),
+    );
+    assert!(app.state().is_loading(DecisionCommand::Resolve {
+        decision_id: "d2".into(),
+        body: ResolveDecisionBody::default(),
+    }));
+}

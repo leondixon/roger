@@ -1,0 +1,245 @@
+use super::shell::{body, footer, head_with_controls, heading, markdown, prose, row, CardButton};
+use crate::main_view::RenderCtx;
+use roger_core::{
+    Color, CursorKind, FontWeight, IconKind, InspectorTab, NativeAction, Role, UiAction,
+};
+use roger_kit::{autonomy_toggle, divider, label, ButtonVariant};
+use roger_layout::{Align, Element, LayoutStyle};
+use roger_protocol::{
+    OrchTask, OrchTaskBlocker, OrchTaskStatus, StatusRefTone, TaskCommand, UnblockTaskBody,
+};
+use roger_state::logic::integrations::linear_issue_links::issue_url;
+use roger_state::logic::threads::assignments::{assigned_issue_key, internal_ticket_id};
+use roger_state::logic::threads::thread_blocking::{is_linear_blocker, outcome_label};
+use roger_state::logic::threads::thread_status::describe_thread_status;
+use roger_state::DeckCard;
+
+pub fn build_blocked_card(
+    ctx: &RenderCtx<'_>,
+    base: Element,
+    card: &DeckCard,
+    index: usize,
+    total: usize,
+) -> Element {
+    let tokens = ctx.tokens;
+    let Some(task) = ctx.state.task_by_id(&card.task_id) else {
+        return base;
+    };
+    let id = task.id.as_str();
+
+    let ticket = assigned_issue_key(task)
+        .map(|key| (key.to_owned(), format!("This thread is assigned {key}")))
+        .or_else(|| {
+            let id = internal_ticket_id(task, &ctx.state.ticket_prefixes())?;
+            Some((id, "Internal ticket".to_string()))
+        });
+    let details = ticket
+        .into_iter()
+        .map(|(ticket, hint)| {
+            label(ticket, 11.0, FontWeight::Medium, tokens.text_muted).with_tooltip(hint)
+        })
+        .collect();
+    let settled = task.status == OrchTaskStatus::Cancelled
+        || task.merged_at.is_some()
+        || task.acknowledged_at.is_some();
+    let controls = (!settled).then(|| {
+        autonomy_toggle(
+            "card-autonomy-toggle",
+            ctx.state.is_autonomous(id),
+            UiAction::ToggleCardAutonomy(id.to_string()),
+            ctx.is_hovered("card-autonomy-toggle"),
+            tokens,
+        )
+        .with_label(format!("Autonomous mode for {}", task.title))
+    });
+
+    let goal = Some(task.goal.trim())
+        .filter(|goal| !goal.is_empty())
+        .unwrap_or(&task.title);
+    let mut blockers: Vec<&OrchTaskBlocker> = task
+        .blocked_by
+        .iter()
+        .filter(|blocker| blocker.outcome.as_deref() != Some("removed"))
+        .collect();
+    blockers.sort_by_key(|blocker| blocker.outcome.is_some());
+    let rule = if blockers.iter().any(|blocker| is_linear_blocker(blocker)) {
+        "It stays on hold until every blocker here is settled."
+    } else {
+        "It stays on hold until every thread here is dealt with."
+    };
+
+    let mut waiting = section(ctx, "Waiting for").child(prose(
+        rule,
+        11.5,
+        FontWeight::Regular,
+        tokens.text_muted,
+    ));
+    for blocker in blockers {
+        waiting = waiting.child(blocker_row(ctx, blocker));
+    }
+
+    let mut content = body(ctx, &format!("blocked-body-{id}"))
+        .child(heading(ctx, &task.title))
+        .child(section(ctx, "What this thread will do").child(markdown(
+            ctx,
+            &format!("blocked:{id}"),
+            goal,
+            Some(id),
+        )))
+        .child(waiting);
+    if let Some(note) = task.block_note.as_deref().filter(|note| !note.is_empty()) {
+        content = content.child(section(ctx, "Note about waiting").child(markdown(
+            ctx,
+            &format!("blocked-note:{id}"),
+            note,
+            Some(id),
+        )));
+    }
+
+    let starting = ctx.state.is_loading(TaskCommand::Unblock {
+        task_id: id.to_string(),
+        body: UnblockTaskBody::default(),
+    });
+    let actions = footer(
+        Vec::new(),
+        vec![
+            CardButton::new(
+                "blocked-start-anyway",
+                "Start anyway",
+                UiAction::StartBlockedThread(id.to_string()),
+            )
+            .icon(IconKind::Play)
+            .enabled(!starting)
+            .build(ctx),
+            CardButton::new(
+                "deck-dismiss",
+                "Dismiss",
+                UiAction::DismissDeckCard(card.id.clone()),
+            )
+            .variant(ButtonVariant::Ghost)
+            .icon(IconKind::X)
+            .kbd("⌘2")
+            .build(ctx),
+        ],
+    );
+
+    base.child(head_with_controls(
+        ctx,
+        "Blocked",
+        tokens.text_muted,
+        details,
+        controls,
+        (index, total),
+    ))
+    .child(divider(tokens))
+    .child(content)
+    .child(divider(tokens))
+    .child(actions)
+}
+
+fn section(ctx: &RenderCtx<'_>, title: &str) -> Element {
+    Element::column(Role::Region)
+        .with_label(title)
+        .with_style(LayoutStyle::column().w_full().gap(5.0).shrink(0.0))
+        .child(label(
+            title,
+            11.0,
+            FontWeight::SemiBold,
+            ctx.tokens.text_muted,
+        ))
+}
+
+fn blocker_row(ctx: &RenderCtx<'_>, blocker: &OrchTaskBlocker) -> Element {
+    let tokens = ctx.tokens;
+    let linear = is_linear_blocker(blocker);
+    let need = match blocker.outcome.as_deref() {
+        Some(outcome) => format!(
+            "{}. Nothing left to do.",
+            outcome_label(outcome).unwrap_or(outcome)
+        ),
+        None if linear => "Must be completed or canceled in Linear.".to_string(),
+        None => "Must be merged, closed, cancelled or discarded.".to_string(),
+    };
+    row().child(blocker_chip(ctx, blocker)).child(prose(
+        need,
+        11.5,
+        FontWeight::Regular,
+        tokens.text_muted,
+    ))
+}
+
+fn blocker_chip(ctx: &RenderCtx<'_>, blocker: &OrchTaskBlocker) -> Element {
+    let tokens = ctx.tokens;
+    let id = blocker.task_id.as_str();
+    let thread: Option<&OrchTask> = ctx.state.task_by_id(id);
+    let (name, status, ink, action) = if is_linear_blocker(blocker) {
+        let workspace = ctx.state.features.linear.workspace.as_ref();
+        let open =
+            issue_url(id, workspace).map(|url| UiAction::Native(NativeAction::OpenExternal(url)));
+        (id, None, tokens.text_muted, open)
+    } else if let Some(task) = thread {
+        let status = describe_thread_status(task);
+        let ink = tone_ink(ctx, status.tone);
+        let open = UiAction::OpenInspector {
+            task_id: id.to_string(),
+            tab: InspectorTab::Activity,
+        };
+        (task.title.as_str(), Some(status.label), ink, Some(open))
+    } else {
+        (blocker.title.as_str(), None, tokens.text_muted, None)
+    };
+
+    let test_id = format!("blocker-{id}");
+    let hovered = action.is_some() && ctx.is_hovered(&test_id);
+    let spoken = status.map_or_else(|| name.to_string(), |status| format!("{name}, {status}"));
+    let mut chip = Element::row(if action.is_some() {
+        Role::Button
+    } else {
+        Role::Badge
+    })
+    .with_test_id(test_id)
+    .with_label(spoken)
+    .with_style(
+        LayoutStyle::row()
+            .align(Align::Center)
+            .gap(6.0)
+            .px(8.0)
+            .py(3.0)
+            .shrink(0.0),
+    )
+    .with_background(if hovered {
+        tokens.bg_surface_hover
+    } else {
+        Color::TRANSPARENT
+    })
+    .with_border(roger_core::Border::new(1.0, tokens.border_subtle))
+    .with_radius(6.0)
+    .child(
+        Element::container(Role::Region)
+            .with_style(LayoutStyle::default().w(6.0).h(6.0).shrink(0.0))
+            .with_background(ink)
+            .with_radius(3.0),
+    )
+    .child(label(name, 11.5, FontWeight::SemiBold, tokens.text_strong));
+    if let Some(status) = status {
+        chip = chip.child(label(status, 11.0, FontWeight::Regular, ink));
+    }
+    match action {
+        Some(action) => chip
+            .with_action(action)
+            .with_focusable(true)
+            .with_cursor(CursorKind::Pointer),
+        None => chip,
+    }
+}
+
+fn tone_ink(ctx: &RenderCtx<'_>, tone: StatusRefTone) -> Color {
+    let tokens = ctx.tokens;
+    match tone {
+        StatusRefTone::Live => tokens.accent_text,
+        StatusRefTone::Warn => tokens.warning,
+        StatusRefTone::Done => tokens.success,
+        StatusRefTone::Fail => tokens.danger,
+        StatusRefTone::Muted | StatusRefTone::Unknown => tokens.text_muted,
+    }
+}

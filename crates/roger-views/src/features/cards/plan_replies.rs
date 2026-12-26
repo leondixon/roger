@@ -502,25 +502,23 @@ fn footer(ctx: &RenderCtx<'_>, decision: &OrchDecision, reply: &OrchPlanReply) -
     row
 }
 
-pub fn has_open_reply<'a>(ctx: &'a RenderCtx<'a>, decision: &'a OrchDecision) -> bool {
-    shown_side_chat(ctx, &decision.id).is_some() || shown_reply(ctx, &decision.id).is_some()
-}
-
 pub fn plan_reply_pane<'a>(
     ctx: &'a RenderCtx<'a>,
     base: Element,
     decision: &'a OrchDecision,
-) -> Element {
+) -> (Element, bool) {
     if let Some(chat) = shown_side_chat(ctx, &decision.id) {
-        return side_chat_pane(ctx, base, chat);
+        return (side_chat_pane(ctx, base, chat), true);
     }
     let Some(reply) = shown_reply(ctx, &decision.id) else {
-        return base;
+        return (base, false);
     };
-    base.child(divider(ctx.tokens))
+    let pane = base
+        .child(divider(ctx.tokens))
         .child(conversation(ctx, reply))
         .child(divider(ctx.tokens))
         .child(composer(ctx, reply))
         .child(divider(ctx.tokens))
-        .child(footer(ctx, decision, reply))
+        .child(footer(ctx, decision, reply));
+    (pane, true)
 }

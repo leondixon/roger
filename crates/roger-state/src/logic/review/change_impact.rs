@@ -8,10 +8,11 @@ use roger_protocol::{
     GitDiffFile, GitDiffResponse, OrchTask, OrchTaskStatus, ProjectRepoIndex, RepoDomainNode,
     RepoSubmodule,
 };
+use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
 use std::collections::BTreeSet;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum ChangeKind {
     Added,
     #[default]
@@ -30,7 +31,7 @@ impl ChangeKind {
 }
 
 /// Totals and files of a domain or submodule that a diff touches.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct ChangeTotals {
     pub additions: usize,
     pub deletions: usize,
@@ -71,7 +72,7 @@ impl ChangeTotals {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SubmoduleImpact {
     pub id: String,
     pub label: String,
@@ -81,7 +82,7 @@ pub struct SubmoduleImpact {
     pub changes: ChangeTotals,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DomainImpact {
     pub domain_id: String,
     pub app_id: Option<String>,
@@ -141,7 +142,7 @@ impl DomainImpact {
 }
 
 /// Which domains of a repo a diff touches.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ChangeImpact {
     pub repo_id: String,
     pub repo_name: String,
