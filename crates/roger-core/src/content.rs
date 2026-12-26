@@ -1,18 +1,3 @@
-//! Paint vocabulary for rendered content: rich text, images, vector paths and transforms.
-//!
-//! Views build these through `roger-layout` elements; the types are plain serialisable data so
-//! they survive the hot-reload boundary.
-//!
-//! ```
-//! use roger_core::{Color, RichText, TextSpan, TextStyle};
-//! let style = TextStyle { color: Color::WHITE, ..TextStyle::default() };
-//! let text = RichText::new(&style, vec![
-//!     TextSpan::new("plain ", &style),
-//!     TextSpan { italic: true, ..TextSpan::new("slanted", &style) },
-//! ]);
-//! assert_eq!(text.plain_text(), "plain slanted");
-//! ```
-
 use crate::{
     Border, Color, FontKind, FontWeight, Point, Rect, TextAlign, TextStyle,
     UiAction,
@@ -92,7 +77,6 @@ impl RichText {
     }
 }
 
-/// What separates a selectable block from the one before it when copied.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum BlockBreak {
     #[default]
@@ -101,9 +85,7 @@ pub enum BlockBreak {
     Cell,
 }
 
-/// Marks a rich text command as selectable. `key` must be stable across frames. `prefix` and
-/// `suffix` are the Markdown around the block when it is copied whole, `line_prefix` goes in
-/// front of each of its further lines, and `blank_line` is what the empty line before it holds.
+/// why: `key` must stay the same across frames.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct Selectable {
     pub key: String,
@@ -154,7 +136,6 @@ pub struct SpanBox {
     pub baseline: f32,
 }
 
-/// Laid out rich text, in logical units relative to the block origin.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct RichLayout {
     pub width: f32,
@@ -225,7 +206,7 @@ impl VectorPath {
         self
     }
 
-    /// Encloses every control point, so it can be larger than the drawn curve.
+    /// why: bounds control points, not the curve, so it can be larger than what is drawn.
     pub fn bounds(&self) -> Option<Rect> {
         self.segments
             .iter()
@@ -247,7 +228,6 @@ impl VectorPath {
 pub struct Stroke {
     pub width: f32,
     pub color: Color,
-    /// Dash and gap lengths.
     pub dash: Option<(f32, f32)>,
 }
 
@@ -261,7 +241,6 @@ impl Stroke {
     }
 }
 
-/// Uniform scale followed by a translation.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Transform {
     pub x: f32,
@@ -286,7 +265,6 @@ impl Transform {
         Self { x, y, scale }
     }
 
-    /// Zooms by `factor` while keeping the content under `anchor` still.
     pub fn zoom_at(self, anchor: Point, factor: f32, min: f32, max: f32) -> Self {
         let scale = (self.scale * factor).clamp(min, max);
         let k = scale / self.scale;

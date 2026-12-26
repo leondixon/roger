@@ -25,7 +25,6 @@ pub enum SlackAction {
     SetPaneCollapsed(bool),
 }
 
-/// Where messages picked from a Slack thread go.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum SlackAddTarget {
     PlanReply {
