@@ -128,99 +128,168 @@ func extractRobotSprite(from cg: CGImage) -> CGImage {
 
 let robotSprite = extractRobotSprite(from: srcCg)
 
-struct StarSpec {
+struct PixelStarSpec {
     let x: CGFloat
     let y: CGFloat
-    let radius: CGFloat
-    let alpha: CGFloat
+    let tone: Int
     let warm: Bool
     let twinkle: Bool
-    let minSize: Int
 }
 
 // Hand-placed in the negative space around Roger's 14x14 silhouette (tile normalized 0...1)
-// so stars never crowd the antenna, ears, or visor.
-let spaceStars: [StarSpec] = [
-    // Primary crisp accents (visible from 128px+)
-    StarSpec(x: 0.17, y: 0.21, radius: 3.1, alpha: 0.62, warm: false, twinkle: true, minSize: 128),
-    StarSpec(x: 0.83, y: 0.18, radius: 2.7, alpha: 0.54, warm: false, twinkle: true, minSize: 128),
-    StarSpec(x: 0.14, y: 0.72, radius: 2.4, alpha: 0.48, warm: false, twinkle: false, minSize: 128),
-    StarSpec(x: 0.86, y: 0.74, radius: 2.6, alpha: 0.50, warm: false, twinkle: false, minSize: 128),
-    StarSpec(x: 0.30, y: 0.12, radius: 2.2, alpha: 0.46, warm: false, twinkle: false, minSize: 128),
-    StarSpec(x: 0.72, y: 0.89, radius: 2.2, alpha: 0.42, warm: true, twinkle: false, minSize: 128),
-    StarSpec(x: 0.25, y: 0.86, radius: 2.0, alpha: 0.38, warm: false, twinkle: false, minSize: 128),
-    StarSpec(x: 0.89, y: 0.41, radius: 2.1, alpha: 0.40, warm: false, twinkle: false, minSize: 128),
-
-    // Delicate micro-starfield specks (256px+ only to avoid noise at smaller sizes)
-    StarSpec(x: 0.09, y: 0.34, radius: 1.5, alpha: 0.34, warm: false, twinkle: false, minSize: 256),
-    StarSpec(x: 0.23, y: 0.31, radius: 1.2, alpha: 0.28, warm: false, twinkle: false, minSize: 256),
-    StarSpec(x: 0.37, y: 0.20, radius: 1.4, alpha: 0.30, warm: false, twinkle: false, minSize: 256),
-    StarSpec(x: 0.63, y: 0.13, radius: 1.5, alpha: 0.32, warm: false, twinkle: false, minSize: 256),
-    StarSpec(x: 0.71, y: 0.24, radius: 1.3, alpha: 0.28, warm: false, twinkle: false, minSize: 256),
-    StarSpec(x: 0.91, y: 0.27, radius: 1.4, alpha: 0.30, warm: false, twinkle: false, minSize: 256),
-    StarSpec(x: 0.79, y: 0.34, radius: 1.2, alpha: 0.26, warm: false, twinkle: false, minSize: 256),
-    StarSpec(x: 0.11, y: 0.50, radius: 1.4, alpha: 0.30, warm: false, twinkle: false, minSize: 256),
-    StarSpec(x: 0.90, y: 0.56, radius: 1.3, alpha: 0.28, warm: false, twinkle: false, minSize: 256),
-    StarSpec(x: 0.18, y: 0.80, radius: 1.3, alpha: 0.28, warm: true, twinkle: false, minSize: 256),
-    StarSpec(x: 0.08, y: 0.61, radius: 1.2, alpha: 0.24, warm: false, twinkle: false, minSize: 256),
-    StarSpec(x: 0.81, y: 0.83, radius: 1.5, alpha: 0.32, warm: false, twinkle: false, minSize: 256),
-    StarSpec(x: 0.60, y: 0.92, radius: 1.2, alpha: 0.25, warm: false, twinkle: false, minSize: 256),
-    StarSpec(x: 0.41, y: 0.91, radius: 1.3, alpha: 0.26, warm: false, twinkle: false, minSize: 256),
-    StarSpec(x: 0.14, y: 0.12, radius: 1.2, alpha: 0.26, warm: false, twinkle: false, minSize: 256),
-    StarSpec(x: 0.91, y: 0.12, radius: 1.2, alpha: 0.24, warm: false, twinkle: false, minSize: 256),
-    StarSpec(x: 0.32, y: 0.78, radius: 1.1, alpha: 0.22, warm: false, twinkle: false, minSize: 256),
-    StarSpec(x: 0.68, y: 0.77, radius: 1.1, alpha: 0.22, warm: false, twinkle: false, minSize: 256),
+// so pixel stars align cleanly on the 40x40 grid without crowding the antenna, ears, or visor.
+let spaceStars: [PixelStarSpec] = [
+    PixelStarSpec(x: 0.16, y: 0.20, tone: 2, warm: false, twinkle: true),
+    PixelStarSpec(x: 0.84, y: 0.19, tone: 2, warm: false, twinkle: true),
+    PixelStarSpec(x: 0.12, y: 0.72, tone: 1, warm: false, twinkle: false),
+    PixelStarSpec(x: 0.87, y: 0.74, tone: 2, warm: false, twinkle: false),
+    PixelStarSpec(x: 0.30, y: 0.10, tone: 1, warm: false, twinkle: false),
+    PixelStarSpec(x: 0.73, y: 0.89, tone: 1, warm: true, twinkle: false),
+    PixelStarSpec(x: 0.24, y: 0.87, tone: 0, warm: false, twinkle: false),
+    PixelStarSpec(x: 0.90, y: 0.42, tone: 1, warm: false, twinkle: false),
+    PixelStarSpec(x: 0.09, y: 0.35, tone: 0, warm: false, twinkle: false),
+    PixelStarSpec(x: 0.65, y: 0.11, tone: 0, warm: false, twinkle: false),
+    PixelStarSpec(x: 0.17, y: 0.81, tone: 1, warm: true, twinkle: false),
+    PixelStarSpec(x: 0.81, y: 0.84, tone: 1, warm: false, twinkle: false),
+    PixelStarSpec(x: 0.39, y: 0.92, tone: 0, warm: false, twinkle: false),
+    PixelStarSpec(x: 0.62, y: 0.92, tone: 0, warm: false, twinkle: false),
+    PixelStarSpec(x: 0.23, y: 0.30, tone: 0, warm: false, twinkle: false),
+    PixelStarSpec(x: 0.78, y: 0.33, tone: 0, warm: false, twinkle: false),
 ]
 
-func renderSpaceDetails(tilePixels: Int, iconSize: Int) -> CGImage? {
-    guard iconSize >= 128 else { return nil }
-    let w = tilePixels
-    let s = CGFloat(w)
-    let scale = s / 824.0
-    let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
-    guard let ctx = CGContext(
-        data: nil,
-        width: w,
-        height: w,
-        bitsPerComponent: 8,
-        bytesPerRow: 0,
-        space: colorSpace,
-        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-    ) else {
-        return nil
-    }
+// Same 4x4 Bayer ordered dither matrix used in src/lib/orbit25/art.ts
+let bayerMatrix: [CGFloat] = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5]
 
-    ctx.clear(CGRect(x: 0, y: 0, width: s, height: s))
-    ctx.setAllowsAntialiasing(true)
-    ctx.setShouldAntialias(true)
+func bayerDither(_ x: Int, _ y: Int) -> CGFloat {
+    return (bayerMatrix[(x & 3) + (y & 3) * 4] + 0.5) / 16.0
+}
 
-    // Flip to top-left origin to match the tile layout coordinates
-    ctx.translateBy(x: 0, y: s)
-    ctx.scaleBy(x: 1, y: -1)
+// True complementary cosmic navy ramp (~220deg hue) opposing Roger's 40deg amber-gold palette
+let cosmicNavyBands: [(UInt8, UInt8, UInt8)] = [
+    (0x07, 0x0b, 0x14),
+    (0x0b, 0x11, 0x1f),
+    (0x10, 0x19, 0x2d),
+    (0x16, 0x22, 0x3b),
+    (0x1d, 0x2d, 0x4d),
+]
 
-    // Subtle pixel-faithful starfield specks
-    let coolRgb: (CGFloat, CGFloat, CGFloat) = (0.835, 0.871, 0.976)
-    let warmRgb: (CGFloat, CGFloat, CGFloat) = (0.918, 0.824, 0.573)
-    for star in spaceStars where iconSize >= star.minSize {
-        let sx = star.x * s
-        let sy = star.y * s
-        let r = max(0.85, star.radius * scale)
-        let rgb = star.warm ? warmRgb : coolRgb
-        let alpha = iconSize >= 256 ? star.alpha : star.alpha * 0.78
+let coolStarTones: [(UInt8, UInt8, UInt8)] = [
+    (0x4b, 0x5c, 0x80),
+    (0x82, 0x97, 0xc2),
+    (0xd5, 0xe1, 0xf7),
+]
+let warmStarTone: (UInt8, UInt8, UInt8) = (0xea, 0xd2, 0x92)
 
-        if star.twinkle && iconSize >= 256 {
-            let arm = r * 2.7
-            let thick = max(0.9, r * 0.68)
-            ctx.setFillColor(CGColor(srgbRed: rgb.0, green: rgb.1, blue: rgb.2, alpha: alpha * 0.30))
-            ctx.fill(CGRect(x: sx - arm, y: sy - thick * 0.5, width: arm * 2.0, height: thick))
-            ctx.fill(CGRect(x: sx - thick * 0.5, y: sy - arm, width: thick, height: arm * 2.0))
+// Rasterizes directly into tilePixels x tilePixels via nearest-neighbor cell lookup so
+// CoreAnimation's offscreen render(in:) can never blur the pixel sky or star edges.
+func renderPixelSpaceSky(tilePixels: Int, iconSize: Int) -> CGImage {
+    let grid = iconSize >= 128 ? 40 : (iconSize >= 64 ? 20 : 0)
+    var px = [UInt8](repeating: 255, count: tilePixels * tilePixels * 4)
+
+    if grid > 0 {
+        var cells = [(UInt8, UInt8, UInt8)](repeating: cosmicNavyBands[0], count: grid * grid)
+
+        func put(_ x: Int, _ y: Int, _ rgb: (UInt8, UInt8, UInt8)) {
+            guard x >= 0, x < grid, y >= 0, y < grid else { return }
+            cells[y * grid + x] = rgb
         }
 
-        ctx.setFillColor(CGColor(srgbRed: rgb.0, green: rgb.1, blue: rgb.2, alpha: alpha))
-        ctx.fillEllipse(in: CGRect(x: sx - r, y: sy - r, width: r * 2.0, height: r * 2.0))
+        func blend(_ x: Int, _ y: Int, _ rgb: (UInt8, UInt8, UInt8), _ alpha: CGFloat) {
+            guard x >= 0, x < grid, y >= 0, y < grid else { return }
+            let cur = cells[y * grid + x]
+            cells[y * grid + x] = (
+                UInt8(max(0, min(255, round(CGFloat(cur.0) * (1.0 - alpha) + CGFloat(rgb.0) * alpha)))),
+                UInt8(max(0, min(255, round(CGFloat(cur.1) * (1.0 - alpha) + CGFloat(rgb.1) * alpha)))),
+                UInt8(max(0, min(255, round(CGFloat(cur.2) * (1.0 - alpha) + CGFloat(rgb.2) * alpha))))
+            )
+        }
+
+        let maxBand = CGFloat(cosmicNavyBands.count - 1)
+        for y in 0..<grid {
+            for x in 0..<grid {
+                let nx = (CGFloat(x) + 0.5) / CGFloat(grid)
+                let ny = (CGFloat(y) + 0.5) / CGFloat(grid)
+                let vert = 1.0 - ny
+                let dx = nx - 0.28
+                let dy = ny - 0.20
+                let rad = max(0.0, 1.0 - sqrt(dx * dx + dy * dy) / 0.85)
+                let t = vert * 0.45 + rad * rad * 0.68
+                let raw = max(0.0, min(maxBand, t * maxBand))
+                let lo = Int(floor(raw))
+                let frac = raw - CGFloat(lo)
+                let idx = min(cosmicNavyBands.count - 1, lo + (frac > bayerDither(x, y) ? 1 : 0))
+                put(x, y, cosmicNavyBands[idx])
+            }
+        }
+
+        if iconSize >= 128 {
+            for (i, star) in spaceStars.enumerated() {
+                if iconSize == 128 && i >= 10 { break }
+                let sx = Int(floor(star.x * CGFloat(grid)))
+                let sy = Int(floor(star.y * CGFloat(grid)))
+                let rgb = star.warm ? warmStarTone : coolStarTones[star.tone]
+                put(sx, sy, rgb)
+                if star.twinkle && iconSize >= 256 {
+                    blend(sx - 1, sy, rgb, 0.35)
+                    blend(sx + 1, sy, rgb, 0.35)
+                    blend(sx, sy - 1, rgb, 0.35)
+                    blend(sx, sy + 1, rgb, 0.35)
+                }
+            }
+        }
+
+        for y in 0..<tilePixels {
+            let gy = min(grid - 1, (y * grid) / tilePixels)
+            for x in 0..<tilePixels {
+                let gx = min(grid - 1, (x * grid) / tilePixels)
+                let rgb = cells[gy * grid + gx]
+                let i = (y * tilePixels + x) * 4
+                px[i] = rgb.0
+                px[i + 1] = rgb.1
+                px[i + 2] = rgb.2
+                px[i + 3] = 255
+            }
+        }
+    } else {
+        let maxBand = CGFloat(cosmicNavyBands.count - 1)
+        for y in 0..<tilePixels {
+            for x in 0..<tilePixels {
+                let nx = (CGFloat(x) + 0.5) / CGFloat(tilePixels)
+                let ny = (CGFloat(y) + 0.5) / CGFloat(tilePixels)
+                let vert = 1.0 - ny
+                let dx = nx - 0.28
+                let dy = ny - 0.20
+                let rad = max(0.0, 1.0 - sqrt(dx * dx + dy * dy) / 0.85)
+                let t = max(0.0, min(1.0, vert * 0.45 + rad * rad * 0.68)) * maxBand
+                let lo = Int(floor(t))
+                let hi = min(cosmicNavyBands.count - 1, lo + 1)
+                let k = t - CGFloat(lo)
+                let c0 = cosmicNavyBands[lo]
+                let c1 = cosmicNavyBands[hi]
+                let i = (y * tilePixels + x) * 4
+                px[i] = UInt8(round(CGFloat(c0.0) * (1.0 - k) + CGFloat(c1.0) * k))
+                px[i + 1] = UInt8(round(CGFloat(c0.1) * (1.0 - k) + CGFloat(c1.1) * k))
+                px[i + 2] = UInt8(round(CGFloat(c0.2) * (1.0 - k) + CGFloat(c1.2) * k))
+                px[i + 3] = 255
+            }
+        }
     }
 
-    return ctx.makeImage()
+    let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
+    let provider = CGDataProvider(data: Data(px) as CFData)!
+    return CGImage(
+        width: tilePixels,
+        height: tilePixels,
+        bitsPerComponent: 8,
+        bitsPerPixel: 32,
+        bytesPerRow: tilePixels * 4,
+        space: colorSpace,
+        bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+        provider: provider,
+        decode: nil,
+        shouldInterpolate: false,
+        intent: .defaultIntent
+    )!
 }
 
 func renderMacIcon(size: Int) -> CGImage {
@@ -256,7 +325,7 @@ func renderMacIcon(size: Int) -> CGImage {
     shadowLayer.frame = CGRect(x: tileMargin, y: tileMargin, width: tileSize, height: tileSize)
     shadowLayer.cornerRadius = cornerRadius
     shadowLayer.cornerCurve = .continuous
-    shadowLayer.backgroundColor = CGColor(srgbRed: 0.047, green: 0.071, blue: 0.125, alpha: 1.0)
+    shadowLayer.backgroundColor = CGColor(srgbRed: 0.043, green: 0.067, blue: 0.122, alpha: 1.0)
     shadowLayer.shadowColor = CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 1.0)
     shadowLayer.shadowOpacity = 0.36
     shadowLayer.shadowOffset = CGSize(width: 0, height: -12.0 * scale)
@@ -270,41 +339,12 @@ func renderMacIcon(size: Int) -> CGImage {
     tileLayer.cornerCurve = .continuous
     tileLayer.masksToBounds = true
 
-    // Deep cosmic navy gradient (220deg hue, true complement to Roger's 40deg amber-gold)
-    let bgGradient = CAGradientLayer()
-    bgGradient.frame = tileLayer.bounds
-    bgGradient.colors = [
-        CGColor(srgbRed: 0.075, green: 0.110, blue: 0.188, alpha: 1.0), // #131C30 cosmic navy top
-        CGColor(srgbRed: 0.047, green: 0.071, blue: 0.125, alpha: 1.0), // #0C1220 deep navy mid
-        CGColor(srgbRed: 0.027, green: 0.043, blue: 0.078, alpha: 1.0), // #070B14 night void bottom
-    ]
-    bgGradient.locations = [0.0, 0.54, 1.0]
-    bgGradient.startPoint = CGPoint(x: 0.5, y: 0.0)
-    bgGradient.endPoint = CGPoint(x: 0.5, y: 1.0)
-    tileLayer.addSublayer(bgGradient)
-
-    // Soft radial complementary blue glow from the upper-left corner; no amber halo so gold and navy stay clean
-    let nebulaLayer = CAGradientLayer()
-    nebulaLayer.type = .radial
-    nebulaLayer.frame = tileLayer.bounds
-    nebulaLayer.colors = [
-        CGColor(srgbRed: 0.247, green: 0.373, blue: 0.639, alpha: 0.26), // #3F5FA3 221deg slate-navy
-        CGColor(srgbRed: 0.173, green: 0.261, blue: 0.479, alpha: 0.094),
-        CGColor(srgbRed: 0.099, green: 0.149, blue: 0.320, alpha: 0.0),
-    ]
-    nebulaLayer.locations = [0.0, 0.48, 1.0]
-    nebulaLayer.startPoint = CGPoint(x: 0.28, y: 0.18)
-    nebulaLayer.endPoint = CGPoint(x: 0.96, y: 0.86)
-    tileLayer.addSublayer(nebulaLayer)
-
-    // Delicate micro-starfield specks (scaled out below 128px so small icons stay crisp)
+    // Bayer-dithered complementary cosmic navy sky + pixel stars locked to 2x Roger's pixel grid
     let tilePixels = max(1, Int(round(tileSize)))
-    if let spaceOverlay = renderSpaceDetails(tilePixels: tilePixels, iconSize: size) {
-        let spaceLayer = CALayer()
-        spaceLayer.frame = tileLayer.bounds
-        spaceLayer.contents = spaceOverlay
-        tileLayer.addSublayer(spaceLayer)
-    }
+    let spaceLayer = CALayer()
+    spaceLayer.frame = tileLayer.bounds
+    spaceLayer.contents = renderPixelSpaceSky(tilePixels: tilePixels, iconSize: size)
+    tileLayer.addSublayer(spaceLayer)
 
     let spriteMax = CGFloat(max(robotSprite.width, robotSprite.height))
     let spriteScale = (576.0 * scale) / spriteMax
