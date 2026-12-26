@@ -173,7 +173,11 @@ fn issue_preview_card(ctx: &RenderCtx<'_>, anchor: &str, item: &AttachedContextI
     };
     let lines = vec![
         label(
-            format!("{} · {}", issue.code, issue.status),
+            [issue.code, issue.status]
+                .into_iter()
+                .filter(|part| !part.is_empty())
+                .collect::<Vec<_>>()
+                .join(" · "),
             11.0,
             FontWeight::Medium,
             tokens.text_muted,
