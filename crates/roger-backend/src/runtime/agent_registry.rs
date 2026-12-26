@@ -339,6 +339,17 @@ impl AgentRegistry {
     /// The process an ACP agent runs as. Callers apply `cfg.env` themselves, after their own
     /// variables, so per-agent overrides win.
     pub fn command_for(cfg: &AgentConfig, settings: &AppSettings, bin: &Path) -> Command {
+        // why: a test that forgets its mock would otherwise prompt the developer's own agents.
+        #[cfg(test)]
+        let bin = {
+            let real = ["agy", "claude", "claude-agent-acp", "bunx", "npx"];
+            let is_real = real.iter().any(|name| bin.ends_with(name));
+            if is_real && !bin.starts_with(env::temp_dir()) {
+                Path::new("/usr/bin/false")
+            } else {
+                bin
+            }
+        };
         let mut cmd = Command::new(bin);
         cmd.args(&cfg.args);
         // Strip raw external API credentials from subprocess environment
