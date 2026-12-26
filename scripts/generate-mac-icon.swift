@@ -202,9 +202,10 @@ func renderMacIcon(size: Int) -> CGImage {
     glowLayer.endPoint = CGPoint(x: 0.98, y: 0.98)
     tileLayer.addSublayer(glowLayer)
 
-    // Crisp pixel-art Roger sprite (16x14 grid scaled to 576x504 at 1024px)
-    let robotW = round(576.0 * scale)
-    let robotH = round(504.0 * scale)
+    let spriteMax = CGFloat(max(robotSprite.width, robotSprite.height))
+    let spriteScale = (576.0 * scale) / spriteMax
+    let robotW = round(CGFloat(robotSprite.width) * spriteScale)
+    let robotH = round(CGFloat(robotSprite.height) * spriteScale)
     let robotX = round((tileSize - robotW) / 2.0)
     let robotY = round((tileSize - robotH) / 2.0)
 

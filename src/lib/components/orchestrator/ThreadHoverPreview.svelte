@@ -12,7 +12,7 @@
   import { registerEscapeLayer } from '../../escapeStack';
   import { listenOutsideClick } from '../../outsideClick';
   import { isLiveTaskStatus } from '../../orchestratorActivity';
-  import { CREW_BOT_DEFS } from '../../orchestratorCrew';
+  import { robotStateForTaskStatus } from '../../robotFaces';
   import {
     extractThreadPreviewFromContextItem,
     type ThreadPreviewData
@@ -21,6 +21,7 @@
   import { orchestratorStore } from '../../stores/orchestrator.svelte';
   import type { AttachedContextItem } from '../../types';
   import { Badge } from '../ui';
+  import RobotSprite from './RobotSprite.svelte';
 
   interface Props {
     item: AttachedContextItem;
@@ -275,19 +276,12 @@
     <div class="thp-card">
       <div class="thp-meta">
         {#if preview.botId && preview.palette}
-          {@const def = CREW_BOT_DEFS[preview.botId]}
           <span class="thp-bot-badge" aria-hidden="true">
-            <svg viewBox="0 0 16 16" shape-rendering="crispEdges">
-              {#each def.rects as rect, i (i)}
-                <rect
-                  x={rect.x}
-                  y={rect.y}
-                  width={rect.width}
-                  height={rect.height}
-                  fill={preview.palette[rect.ink]}
-                />
-              {/each}
-            </svg>
+            <RobotSprite
+              botId={preview.botId}
+              palette={preview.palette}
+              state={robotStateForTaskStatus(preview.status)}
+            />
           </span>
         {:else}
           <span
@@ -430,7 +424,7 @@
     justify-content: center;
   }
 
-  .thp-bot-badge svg {
+  .thp-bot-badge :global(svg) {
     width: 16px;
     height: 16px;
     display: block;

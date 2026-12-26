@@ -14,11 +14,12 @@
     X
   } from 'lucide-svelte';
   import LinearIssueHoverPreview from '../LinearIssueHoverPreview.svelte';
+  import RobotSprite from '../orchestrator/RobotSprite.svelte';
   import ThreadHoverPreview from '../orchestrator/ThreadHoverPreview.svelte';
   import { Spinner } from '../ui';
   import { resolveAttachmentUrl } from '../../api';
   import { extractLinearPreviewFromContextItem } from '../../linearMentions';
-  import { CREW_BOT_DEFS } from '../../orchestratorCrew';
+  import { robotStateForTaskStatus } from '../../robotFaces';
   import { extractThreadPreviewFromContextItem } from '../../threadContext';
   import { store } from '../../stores/app.svelte';
   import { orchestratorStore } from '../../stores/orchestrator.svelte';
@@ -135,19 +136,12 @@
               >
                 <span class="ctx-thread-indicator" aria-hidden="true">
                   {#if props.preview.botId && props.preview.palette}
-                    {@const def = CREW_BOT_DEFS[props.preview.botId]}
                     <span class="ctx-thread-bot-badge">
-                      <svg viewBox="0 0 16 16" shape-rendering="crispEdges">
-                        {#each def.rects as rect, i (i)}
-                          <rect
-                            x={rect.x}
-                            y={rect.y}
-                            width={rect.width}
-                            height={rect.height}
-                            fill={props.preview.palette[rect.ink]}
-                          />
-                        {/each}
-                      </svg>
+                      <RobotSprite
+                        botId={props.preview.botId}
+                        palette={props.preview.palette}
+                        state={robotStateForTaskStatus(props.preview.status)}
+                      />
                     </span>
                   {:else}
                     <span
@@ -435,7 +429,7 @@
     justify-content: center;
   }
 
-  .ctx-thread-bot-badge svg {
+  .ctx-thread-bot-badge :global(svg) {
     width: 16px;
     height: 16px;
     display: block;

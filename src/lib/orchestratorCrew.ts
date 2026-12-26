@@ -1,107 +1,5 @@
 export type SpriteInk = 'B' | 'M' | 'H' | 'V';
 
-export type RogerAppInk = 'G' | 'D' | 'H' | 'V';
-
-export interface RogerAppRect {
-  readonly x: number;
-  readonly y: number;
-  readonly width: number;
-  readonly height: number;
-  readonly ink: RogerAppInk;
-}
-
-export interface RogerAppBox {
-  readonly x: number;
-  readonly y: number;
-  readonly width: number;
-  readonly height: number;
-}
-
-export interface RogerAppPalette {
-  readonly G: string;
-  readonly D: string;
-  readonly H: string;
-  readonly V: string;
-}
-
-/** Exact palette of the Roger app icon (`electron/icon.png` / `public/icon.png`). */
-export const ROGER_APP_AVATAR_PALETTE: RogerAppPalette = {
-  G: '#d49a24',
-  D: '#45220d',
-  H: '#ead292',
-  V: '#151619'
-};
-
-/**
- * Exact 16×16 logical pixel grid of the Roger app icon (`electron/icon.png` / `public/icon.png`).
- * `G` = gold chassis/antennae/arms/visor bar, `D` = deep bronze rivets/elbows/shading,
- * `H` = champagne top-left highlight, `V` = dark obsidian visor cavity.
- */
-export const ROGER_APP_AVATAR_ROWS: readonly string[] = [
-  '................',
-  '...GG......GG...',
-  '...GG......GG...',
-  '....G......G....',
-  '.....G....G.....',
-  '..HGGDDGGDDGDG..',
-  '..HGGGGGGGGGGG..',
-  'G.GVVVVVVVVVVG.G',
-  'G.GVGGGGGGGGVG.G',
-  'G.GVVVVVVVVVVG.G',
-  'DDGGGGGGGGGGGGDD',
-  'DDGGGGGGGGGGGGDD',
-  '..GGGGGGGGGGGG..',
-  '..DGGGGGGGGGDD..',
-  '..DDGGGGGGGDDD..',
-  '................'
-];
-
-export const ROGER_APP_AVATAR_VISOR_CAVITY: RogerAppBox = { x: 3, y: 7, width: 10, height: 3 };
-export const ROGER_APP_AVATAR_VISOR_BAR: RogerAppBox = { x: 4, y: 8, width: 8, height: 1 };
-export const ROGER_APP_AVATAR_ANTENNA_TIP_RECTS: readonly RogerAppBox[] = [
-  { x: 3, y: 1, width: 2, height: 2 },
-  { x: 11, y: 1, width: 2, height: 2 }
-];
-
-function isInBox(x: number, y: number, box: RogerAppBox): boolean {
-  return x >= box.x && x < box.x + box.width && y >= box.y && y < box.y + box.height;
-}
-
-function buildRogerAppBodyRects(rows: readonly string[]): RogerAppRect[] {
-  const rects: RogerAppRect[] = [];
-  for (let y = 0; y < rows.length; y++) {
-    const row = rows[y];
-    let x = 0;
-    while (x < row.length) {
-      const ch = row[x];
-      const skip =
-        (ch !== 'G' && ch !== 'D' && ch !== 'H' && ch !== 'V') ||
-        isInBox(x, y, ROGER_APP_AVATAR_VISOR_CAVITY) ||
-        ROGER_APP_AVATAR_ANTENNA_TIP_RECTS.some((tip) => isInBox(x, y, tip));
-      if (skip) {
-        x++;
-        continue;
-      }
-      let end = x + 1;
-      while (
-        end < row.length &&
-        row[end] === ch &&
-        !isInBox(end, y, ROGER_APP_AVATAR_VISOR_CAVITY) &&
-        !ROGER_APP_AVATAR_ANTENNA_TIP_RECTS.some((tip) => isInBox(end, y, tip))
-      ) {
-        end++;
-      }
-      rects.push({ x, y, width: end - x, height: 1, ink: ch });
-      x = end;
-    }
-  }
-  return rects;
-}
-
-/** Static body/arm/stalk/rivet/highlight rects for Roger, excluding animated visor & antenna tips. */
-export const ROGER_APP_AVATAR_BODY_RECTS: readonly RogerAppRect[] =
-  buildRogerAppBodyRects(ROGER_APP_AVATAR_ROWS);
-
 export type CrewBotSpriteId =
   | 'envoy'
   | 'vanguard'
@@ -114,7 +12,16 @@ export type CrewBotSpriteId =
   | 'cipher'
   | 'prism'
   | 'bolt'
-  | 'atlas';
+  | 'atlas'
+  | 'spectre'
+  | 'echo'
+  | 'pixel'
+  | 'titan'
+  | 'gizmo'
+  | 'flux'
+  | 'zenith';
+
+export type RobotSpriteId = 'roger' | CrewBotSpriteId;
 
 export interface SpriteRect {
   readonly x: number;
@@ -136,10 +43,20 @@ export interface CrewBotPalette {
 export interface CrewBotDefinition {
   readonly id: CrewBotSpriteId;
   readonly name: string;
-  /** 16×16 window shifted so the opaque pixels sit vertically centred in a round badge. */
+  readonly rows: readonly string[];
+  readonly joy: readonly (readonly [number, number])[];
   readonly viewBox: string;
   readonly rects: readonly SpriteRect[];
-  /** Silhouette cells (all non-transparent pixels) merged per row for blueprint wireframe phase. */
+  readonly silhouetteRects: readonly Omit<SpriteRect, 'ink'>[];
+}
+
+export interface RobotSpriteDefinition {
+  readonly id: RobotSpriteId;
+  readonly name: string;
+  readonly rows: readonly string[];
+  readonly joy: readonly (readonly [number, number])[];
+  readonly viewBox: string;
+  readonly rects: readonly SpriteRect[];
   readonly silhouetteRects: readonly Omit<SpriteRect, 'ink'>[];
 }
 
@@ -173,42 +90,79 @@ export const INNER_RADIUS_SINGLE = 72;
 export const INNER_RADIUS_DUAL = 68;
 export const OUTER_RADIUS_DUAL = 118;
 
+export const ROGER_APP_AVATAR_PALETTE: CrewBotPalette = {
+  id: 'gold',
+  B: '#d49a24',
+  M: '#a8721c',
+  H: '#ead292',
+  V: '#151619',
+  accent: '#d49a24'
+};
+
+export const ROGER_APP_AVATAR_ROWS: readonly string[] = [
+  '................',
+  '.......HH.......',
+  '.......HH.......',
+  '................',
+  '.....BBBBBB.....',
+  '....BBBBBBBB....',
+  '...BBBBBBBBBB...',
+  '...BVVVVVVVVB...',
+  '.B.BVHHVVHHVB.B.',
+  '.B.BVHHVVHHVB.B.',
+  '.M.BVVVVVVVVB.M.',
+  '...BBBBBBBBBB...',
+  '...BBBBBBBBBB...',
+  '....BBBBBBBB....',
+  '.....MMMMMM.....',
+  '................'
+];
+
+export const ROGER_APP_AVATAR_JOY: readonly (readonly [number, number])[] = [
+  [5, 8],
+  [4, 9],
+  [6, 9],
+  [10, 8],
+  [11, 9],
+  [9, 9]
+];
+
 // why: exact 16×16 copies of the sprites in scripts/generate-robot-avatars.mjs; keep the two in step.
 const RAW_CREW_SPRITES: Readonly<Record<CrewBotSpriteId, readonly string[]>> = {
   envoy: [
     '................',
     '.......HH.......',
     '.......BB.......',
-    '.....BBBBBB.....',
+    '................',
+    '....BBBBBBBB....',
     '...BBBBBBBBBB...',
     '..BBBBBBBBBBBB..',
     '..BVVVVVVVVVVB..',
-    '.BBVHHHHHHHHVBB.',
-    '.BBVHHHHHHHHVBB.',
+    '..BVHHHHHHHHVB..',
     '..BVVVVVVVVVVB..',
     '..BBBBBBBBBBBB..',
-    '..BBBBVVVVBBBB..',
     '...BBBBBBBBBB...',
-    '....MMMMMMMM....',
+    '................',
+    '....MM....MM....',
     '................',
     '................'
   ],
   vanguard: [
     '................',
-    '.......BB.......',
-    '.....BBMMBB.....',
-    '...BBBBMMBBBB...',
-    '..BBBBBMMBBBBB..',
-    '..BBBBBBBBBBBB..',
-    '.BVVVVVVVVVVVVB.',
-    '.BVHHHVVVVHHHVB.',
-    '.BBVVVVVVVVVVBB.',
-    '.BBBBBBBBBBBBBB.',
-    '.MBBBBBBBBBBBBM.',
-    '.MBBBVVVVVVBBBM.',
-    '..MBBBBBBBBBBM..',
-    '...MMBBBBBBMM...',
+    '......MMMM......',
+    '.....MMMMMM.....',
     '................',
+    '....BBBBBBBB....',
+    '...BBBBBBBBBB...',
+    '...BBBBBBBBBB...',
+    '...BVVVVVVVVB...',
+    '.B.BVHHVVHHVB.B.',
+    '.B.BVVVVVVVVB.B.',
+    '.B.BBBBBBBBBB.B.',
+    '.M.BBBBBBBBBB.M.',
+    '...BBBVVVVBBB...',
+    '....BBBBBBBB....',
+    '.....MMMMMM.....',
     '................'
   ],
   nova: [
@@ -217,13 +171,13 @@ const RAW_CREW_SPRITES: Readonly<Record<CrewBotSpriteId, readonly string[]>> = {
     '................',
     '..BBBB....BBBB..',
     '.BVVVVB..BVVVVB.',
-    '.BVHHVBBBBVHHVB.',
-    '.BVHHVBBBBVHHVB.',
+    '.BVHHVB..BVHHVB.',
+    '.BVHHVB..BVHHVB.',
     '.BVVVVB..BVVVVB.',
-    '..BBBBBBBBBBBB..',
+    '..BBBB....BBBB..',
+    '................',
     '...BBBBBBBBBB...',
-    '...BBVVVVVVBB...',
-    '...BBBBBBBBBB...',
+    '...BVVVVVVVVB...',
     '....BBBBBBBB....',
     '.....MMMMMM.....',
     '................',
@@ -232,18 +186,18 @@ const RAW_CREW_SPRITES: Readonly<Record<CrewBotSpriteId, readonly string[]>> = {
   sentinel: [
     '................',
     '................',
-    '.......HH.......',
-    '.....BBBBBB.....',
-    '...BBBBBBBBBB...',
+    '......BBBB......',
+    '................',
+    '....BBBBBBBB....',
+    '..BBBBBBBBBBBB..',
     '.BBBBBBBBBBBBBB.',
-    '.BBVVVVBBVVVVBB.',
-    '..BVHHVBBVHHVB..',
-    '..BBVVBBBBVVBB..',
-    '...BBBBBBBBBB...',
-    '...BBBBBBBBBB...',
-    '....BBVVVVBB....',
-    '.....BBBBBB.....',
-    '......MMMM......',
+    '.BVVVVBBBBVVVVB.',
+    '.BVHHVBBBBVHHVB.',
+    '.BVVVVBBBBVVVVB.',
+    '.BBBBBBBBBBBBBB.',
+    '..BBBBBBBBBBBB..',
+    '....MMMMMMMM....',
+    '................',
     '................',
     '................'
   ],
@@ -251,70 +205,70 @@ const RAW_CREW_SPRITES: Readonly<Record<CrewBotSpriteId, readonly string[]>> = {
     '................',
     '................',
     '................',
-    '......BBBB......',
+    '.....BBBBBB.....',
     '....BBBBBBBB....',
-    '.B.BBBBBBBBBB.B.',
-    '.BBBVVVVVVVVBBB.',
-    '.BBBVHHHHHHVBBB.',
-    '.BBBVHHHHHHVBBB.',
-    '..BBVVVVVVVVBB..',
     '...BBBBBBBBBB...',
-    '....BBVVVVBB....',
-    '......BBBB......',
-    '................',
+    '...BVVVVVVVVB...',
+    '...BVHHHHHHVB...',
+    '...BVVVVVVVVB...',
+    '.M.BBBBBBBBBB.M.',
+    '.MM.BBBBBBBB.MM.',
+    '..MMMMMMMMMMMM..',
+    '....BBBBBBBB....',
+    '.....BBBBBB.....',
     '................',
     '................'
   ],
   spark: [
     '................',
-    '...HH......HH...',
-    '..BBBB....BBBB..',
-    '...BB......BB...',
-    '..BBBB....BBBB..',
-    '..BBBBBBBBBBBB..',
-    '..BVVVVBBVVVVB..',
-    '..BVHHVBBVHHVB..',
-    '..BVVVVBBVVVVB..',
-    '..BBBBBBBBBBBB..',
-    '..BBVBBVVBBVBB..',
-    '..BBBVVBBVVBBB..',
-    '..BBBBBBBBBBBB..',
-    '...MMMMMMMMMM...',
+    '...B........B...',
+    '..BHB......BHB..',
+    '...B........B...',
+    '................',
+    '....BBBBBBBB....',
+    '...BBBBBBBBBB...',
+    '...BVVVVVVVVB...',
+    '...BVHHVVHHVB...',
+    '...BVVVVVVVVB...',
+    '...BBBBBBBBBB...',
+    '...BBBBBBBBBB...',
+    '....BBBBBBBB....',
+    '.....MMMMMM.....',
     '................',
     '................'
   ],
   forge: [
     '................',
+    '....HH....HH....',
     '....MM....MM....',
-    '....BB....BB....',
+    '................',
+    '...BBBBBBBBBB...',
     '..BBBBBBBBBBBB..',
-    '..BMBBBBBBBBMB..',
     '..BVVVVBBVVVVB..',
     '..BVHHVBBVHHVB..',
     '..BVHHVBBVHHVB..',
     '..BVVVVBBVVVVB..',
     '..BBBBBBBBBBBB..',
-    '.BBBBBBBBBBBBBB.',
-    '.BVVBVVBBVVBVVB.',
-    '.BVVBVVBBVVBVVB.',
-    '..MMMMMMMMMMMM..',
+    '..BVBVBVVBVBVB..',
+    '..BBBBBBBBBBBB..',
+    '...MMMMMMMMMM...',
     '................',
     '................'
   ],
   astro: [
     '................',
-    '.......HH.......',
     '.......BB.......',
+    '................',
     '.....BBBBBB.....',
-    '....BBBBBBBB....',
-    '...BBVVVVVVBB...',
+    '...BBBBBBBBBB...',
     '...BVVVVVVVVB...',
-    '...BVHHVVHHVB...',
-    '...BVHHVVHHVB...',
-    '...BBVVVVVVBB...',
+    '..BVVVVVVVVVVB..',
+    '..BVHHVVVVHHVB..',
+    '..BVHHVVVVHHVB..',
+    '..BVVVVVVVVVVB..',
+    '...BVVVVVVVVB...',
     '...BBBBBBBBBB...',
-    '...BBBVVVVBBB...',
-    '...BBBBBBBBBB...',
+    '................',
     '....BBBBBBBB....',
     '.....MMMMMM.....',
     '................'
@@ -322,75 +276,223 @@ const RAW_CREW_SPRITES: Readonly<Record<CrewBotSpriteId, readonly string[]>> = {
   cipher: [
     '................',
     '.......BB.......',
-    '......BMMB......',
-    '.....BBMMBB.....',
-    '....BBBMMBBB....',
+    '................',
+    '......BBBB......',
+    '.....BBBBBB.....',
+    '....BBBBBBBB....',
     '...BBBBBBBBBB...',
     '..BVVVBBBBVVVB..',
-    '.BBVHHVBBVHHVBB.',
-    '.BBBBVVBBVVBBBB.',
-    '..BBBBBBBBBBBB..',
-    '...BBBVVVVBBB...',
+    '..BVHHVBBVHHVB..',
+    '..BBVVBBBBVVBB..',
+    '...BBBBBBBBBB...',
     '....BBBBBBBB....',
-    '.....BMMMMB.....',
-    '......BBBB......',
-    '.......BB.......',
+    '.....BBBBBB.....',
+    '......MMMM......',
+    '................',
     '................'
   ],
   prism: [
     '................',
     '......BBBB......',
-    '.....BBBBBB.....',
-    '....BBVVVVBB....',
-    '....BBVHHVBB....',
-    '...BBBVVVVBBB...',
-    '...BBBBBBBBBB...',
+    '.....BVVVVB.....',
+    '.....BVHHVB.....',
+    '.....BVVVVB.....',
+    '......BBBB......',
+    '................',
+    '....BBBBBBBB....',
+    '..BBBBBBBBBBBB..',
     '..BVVVVBBVVVVB..',
     '..BVHHVBBVHHVB..',
-    '.BBVVVVBBVVVVBB.',
-    '.BBBBBBBBBBBBBB.',
-    '.BBBBBVVVVBBBBB.',
+    '..BVVVVBBVVVVB..',
     '..BBBBBBBBBBBB..',
-    '..MMMMMMMMMMMM..',
+    '...MMMMMMMMMM...',
     '................',
     '................'
   ],
   bolt: [
     '................',
-    '......BHHB......',
+    '......BBBB......',
+    '................',
+    '.....BBBBBB.....',
     '...BBBBBBBBBB...',
-    '..BBBBMMMMBBBB..',
-    '.BBBBMVVVVMBBBB.',
-    '.MBBMVVVVVVMBBM.',
-    '.MBBMVVHHVVMBBM.',
-    '.MBBMVVHHVVMBBM.',
-    '.MBBMVVVVVVMBBM.',
-    '.BBBBMVVVVMBBBB.',
-    '..BBBBMMMMBBBB..',
-    '..BBBBBBBBBBBB..',
-    '..BBBVVVVVVBBB..',
+    '...BBMMMMMMBB...',
+    '...BMVVVVVVMB...',
+    '.B.BMVHHHHVMB.B.',
+    '.B.BMVHHHHVMB.B.',
+    '.M.BMVVVVVVMB.M.',
+    '...BBMMMMMMBB...',
     '...BBBBBBBBBB...',
+    '....BBBBBBBB....',
+    '.....MMMMMM.....',
     '................',
     '................'
   ],
   atlas: [
     '................',
+    '................',
+    '................',
     '.....BBBBBB.....',
     '...BBBBBBBBBB...',
-    '..BBBMMMMMMBBB..',
-    '..BBMVVVVVVMBB..',
-    '.BBMVVVVVVVVMBB.',
-    '.BBMVHHVVHHVMBB.',
-    '.BBMVHHVVHHVMBB.',
-    '.BBMVVVVVVVVMBB.',
-    '..BBMVVVVVVMBB..',
-    '..BBBMMMMMMBBB..',
+    '..BBMMMMMMMMBB..',
+    '..BMVVVVVVVVMB..',
+    '..BMVHHVVHHVMB..',
+    '..BMVHHVVHHVMB..',
+    '..BMVVVVVVVVMB..',
+    '..BBMMMMMMMMBB..',
+    '...BBBBBBBBBB...',
+    '.....BBBBBB.....',
+    '................',
+    '....MMMMMMMM....',
+    '................'
+  ],
+  spectre: [
+    '................',
+    '................',
+    '.....BBBBBB.....',
+    '...BBBBBBBBBB...',
     '..BBBBBBBBBBBB..',
-    '..BBVVBVVBVVBB..',
+    '..BVVVVVVVVVVB..',
+    '..BVHHVVVVHHVB..',
+    '..BVHHVVVVHHVB..',
+    '..BVVVVVVVVVVB..',
+    '..BVVVHHHHVVVB..',
+    '..BBBBBBBBBBBB..',
+    '..BBBBBBBBBBBB..',
+    '..BB.BB..BB.BB..',
+    '................',
+    '.....MM..MM.....',
+    '................'
+  ],
+  echo: [
+    '................',
+    '.......BB.......',
+    '................',
+    '.....BBBBBB.....',
+    '....BBBBBBBB....',
+    '..B.BBBBBBBB.B..',
+    '.B..BVVVVVVB..B.',
+    '.B..BVHVVHVB..B.',
+    '.B..BVHVVHVB..B.',
+    '.B..BVVVVVVB..B.',
+    '..B.BBBBBBBB.B..',
+    '....BBBBBBBB....',
+    '....BBBBBBBB....',
+    '.....MMMMMM.....',
+    '................',
+    '................'
+  ],
+  pixel: [
+    '................',
+    '................',
+    '....B......B....',
+    '................',
+    '...BBBBBBBBBB...',
+    '..BBBBBBBBBBBB..',
+    '..BVVVVVVVVVVB..',
+    '..BVHHVVVVHHVB..',
+    '..BVVVVVVVVVVB..',
+    '..BBBBBBBBBBBB..',
+    '..BBHBBHHBBHBB..',
+    '..BBBBBBBBBBBB..',
+    '...BBBBBBBBBB...',
+    '....MMMMMMMM....',
+    '................',
+    '................'
+  ],
+  titan: [
+    '................',
+    '...BB......BB...',
+    '..BB........BB..',
+    '................',
+    '...BBBBBBBBBB...',
+    '.BBBBBBBBBBBBBB.',
+    '.BMMMMBBBBMMMMB.',
+    '.BVHHVBBBBVHHVB.',
+    '.BVVVVBBBBVVVVB.',
+    '.BBBBBBBBBBBBBB.',
+    '.BBBBBBBBBBBBBB.',
+    '..BBBVVVVVVBBB..',
+    '..BBBBBBBBBBBB..',
     '...MMMMMMMMMM...',
     '................',
     '................'
+  ],
+  gizmo: [
+    '................',
+    '....BBBBBBBB....',
+    '...B........B...',
+    '................',
+    '...BBBBBBBBBB...',
+    '..BBBBBBBBBBBB..',
+    '..BVVVBBBBVVVB..',
+    '..BVHVBBBBVHVB..',
+    '..BVVVBBBBVVVB..',
+    '..BBBBBBBBBBBB..',
+    '..BBBVVVVVVBBB..',
+    '..BBBBBBBBBBBB..',
+    '...BBBBBBBBBB...',
+    '...MM......MM...',
+    '................',
+    '................'
+  ],
+  flux: [
+    '................',
+    '................',
+    '..BBBB....BBBB..',
+    '.BVHHVB..BVHHVB.',
+    '.BVVVVB..BVVVVB.',
+    '..BBBB....BBBB..',
+    '................',
+    '....BBBBBBBB....',
+    '..BBBBBBBBBBBB..',
+    '..BBBBBBBBBBBB..',
+    '..BBVBBBBBBVBB..',
+    '..BBBVVVVVVBBB..',
+    '...BBBBBBBBBB...',
+    '....MMMMMMMM....',
+    '................',
+    '................'
+  ],
+  zenith: [
+    '................',
+    '.....BBBBBB.....',
+    '....B......B....',
+    '.....BBBBBB.....',
+    '................',
+    '.....BBBBBB.....',
+    '...BBBBBBBBBB...',
+    '..BVVVVVVVVVVB..',
+    '..BVHHVVVVHHVB..',
+    '..BVVVVVVVVVVB..',
+    '..BBBBBBBBBBBB..',
+    '..BBBBBBBBBBBB..',
+    '...BBBBBBBBBB...',
+    '.....MMMMMM.....',
+    '................',
+    '................'
   ]
+};
+
+const CREW_BOT_JOY: Readonly<Record<CrewBotSpriteId, readonly (readonly [number, number])[]>> = {
+  envoy: [[5, 7], [4, 8], [6, 8], [10, 7], [11, 8], [9, 8]],
+  vanguard: [[5, 7], [4, 8], [6, 8], [10, 7], [11, 8], [9, 8]],
+  nova: [[3, 5], [4, 5], [2, 6], [5, 6], [12, 5], [11, 5], [13, 6], [10, 6]],
+  sentinel: [[3, 7], [4, 7], [2, 8], [5, 8], [12, 7], [11, 7], [13, 8], [10, 8]],
+  orbit: [[5, 7], [4, 8], [6, 8], [10, 7], [11, 8], [9, 8]],
+  spark: [[5, 8], [4, 9], [6, 9], [10, 8], [11, 9], [9, 9]],
+  forge: [[4, 7], [5, 7], [3, 8], [6, 8], [11, 7], [10, 7], [12, 8], [9, 8]],
+  astro: [[4, 7], [3, 8], [5, 8], [11, 7], [12, 8], [10, 8]],
+  cipher: [[4, 7], [3, 8], [5, 8], [11, 7], [12, 8], [10, 8]],
+  prism: [[4, 10], [5, 10], [3, 11], [6, 11], [11, 10], [10, 10], [12, 11], [9, 11]],
+  bolt: [[6, 7], [7, 7], [5, 8], [9, 7], [8, 7], [10, 8]],
+  atlas: [[5, 7], [4, 8], [6, 8], [10, 7], [11, 8], [9, 8]],
+  spectre: [[4, 6], [3, 7], [5, 7], [11, 6], [12, 7], [10, 7]],
+  echo: [[6, 7], [5, 8], [7, 8], [9, 7], [10, 8], [8, 8]],
+  pixel: [[4, 7], [3, 8], [5, 8], [11, 7], [12, 8], [10, 8]],
+  titan: [[3, 7], [4, 7], [2, 8], [5, 8], [12, 7], [11, 7], [13, 8], [10, 8]],
+  gizmo: [[4, 7], [3, 8], [5, 8], [11, 7], [12, 8], [10, 8]],
+  flux: [[3, 3], [4, 3], [2, 4], [5, 4], [12, 3], [11, 3], [13, 4], [10, 4]],
+  zenith: [[4, 8], [3, 9], [5, 9], [11, 8], [12, 9], [10, 9]]
 };
 
 const CREW_BOT_NAMES: Readonly<Record<CrewBotSpriteId, string>> = {
@@ -405,7 +507,14 @@ const CREW_BOT_NAMES: Readonly<Record<CrewBotSpriteId, string>> = {
   cipher: 'Cipher',
   prism: 'Prism',
   bolt: 'Bolt',
-  atlas: 'Atlas'
+  atlas: 'Atlas',
+  spectre: 'Spectre',
+  echo: 'Echo',
+  pixel: 'Pixel',
+  titan: 'Titan',
+  gizmo: 'Gizmo',
+  flux: 'Flux',
+  zenith: 'Zenith'
 };
 
 export const CREW_BOT_ORDER: readonly CrewBotSpriteId[] = [
@@ -420,7 +529,14 @@ export const CREW_BOT_ORDER: readonly CrewBotSpriteId[] = [
   'cipher',
   'prism',
   'bolt',
-  'atlas'
+  'atlas',
+  'spectre',
+  'echo',
+  'pixel',
+  'titan',
+  'gizmo',
+  'flux',
+  'zenith'
 ];
 
 export const CREW_BOT_PALETTES: readonly CrewBotPalette[] = [
@@ -436,7 +552,6 @@ export const CREW_BOT_PALETTES: readonly CrewBotPalette[] = [
   { id: 'coral', B: '#f87171', M: '#b83c3c', H: '#fecaca', V: '#151619', accent: '#f87171' }
 ];
 
-/** Compress horizontal runs of identical ink pixels into minimal `<rect>` elements. */
 export function compressSpriteRows(rows: readonly string[]): SpriteRect[] {
   const rects: SpriteRect[] = [];
   for (let y = 0; y < rows.length; y++) {
@@ -457,7 +572,6 @@ export function compressSpriteRows(rows: readonly string[]): SpriteRect[] {
   return rects;
 }
 
-/** Compress horizontal runs of all opaque pixels (for the wireframe/blueprint forge pass). */
 export function compressSilhouetteRows(rows: readonly string[]): Omit<SpriteRect, 'ink'>[] {
   const rects: Omit<SpriteRect, 'ink'>[] = [];
   for (let y = 0; y < rows.length; y++) {
@@ -477,25 +591,49 @@ export function compressSilhouetteRows(rows: readonly string[]): Omit<SpriteRect
   return rects;
 }
 
+function buildSpriteDef<T extends RobotSpriteId>(
+  id: T,
+  name: string,
+  rows: readonly string[],
+  joy: readonly (readonly [number, number])[]
+) {
+  const silhouetteRects = compressSilhouetteRows(rows);
+  const top = silhouetteRects[0].y;
+  const bottom = silhouetteRects[silhouetteRects.length - 1].y + 1;
+  return {
+    id,
+    name,
+    rows,
+    joy,
+    viewBox: `0 ${(top + bottom - rows.length) / 2} 16 16`,
+    rects: compressSpriteRows(rows),
+    silhouetteRects
+  };
+}
+
+export const ROGER_BOT_DEF: RobotSpriteDefinition = buildSpriteDef(
+  'roger',
+  'Roger',
+  ROGER_APP_AVATAR_ROWS,
+  ROGER_APP_AVATAR_JOY
+);
+
 function buildCrewBotDefs(): Readonly<Record<CrewBotSpriteId, CrewBotDefinition>> {
   const defs = {} as Record<CrewBotSpriteId, CrewBotDefinition>;
   for (const id of CREW_BOT_ORDER) {
-    const rows = RAW_CREW_SPRITES[id];
-    const silhouetteRects = compressSilhouetteRows(rows);
-    const top = silhouetteRects[0].y;
-    const bottom = silhouetteRects[silhouetteRects.length - 1].y + 1;
-    defs[id] = {
-      id,
-      name: CREW_BOT_NAMES[id],
-      viewBox: `0 ${(top + bottom - rows.length) / 2} 16 16`,
-      rects: compressSpriteRows(rows),
-      silhouetteRects
-    };
+    defs[id] = buildSpriteDef(id, CREW_BOT_NAMES[id], RAW_CREW_SPRITES[id], CREW_BOT_JOY[id]);
   }
   return defs;
 }
 
 export const CREW_BOT_DEFS: Readonly<Record<CrewBotSpriteId, CrewBotDefinition>> = buildCrewBotDefs();
+
+export const ROBOT_SPRITE_DEFS: Readonly<Record<RobotSpriteId, RobotSpriteDefinition>> = {
+  roger: ROGER_BOT_DEF,
+  ...CREW_BOT_DEFS
+};
+
+export const ROBOT_SPRITE_ORDER: readonly RobotSpriteId[] = ['roger', ...CREW_BOT_ORDER];
 
 function hashString(input: string): number {
   let h = 2166136261;
@@ -515,7 +653,6 @@ export function resolveCrewIdentities(
   const usedBots = new Set<CrewBotSpriteId>();
   const usedPalettes = new Set<string>();
 
-  // First pass: preserve already-assigned identities for still-active tasks.
   for (const id of taskIds) {
     const existing = previous[id];
     if (existing) {
@@ -525,7 +662,6 @@ export function resolveCrewIdentities(
     }
   }
 
-  // Second pass: assign fresh, non-colliding identities for newly arrived tasks.
   const botCount = CREW_BOT_ORDER.length;
   const paletteCount = CREW_BOT_PALETTES.length;
 
@@ -570,11 +706,6 @@ export function resolveCrewIdentities(
   return result;
 }
 
-/**
- * Compute balanced, non-overlapping orbital ring placement for active crew robots.
- * 1–3 threads share a single inner ring (r=66); 4+ threads split cleanly across an inner
- * clockwise ring (r=68, 3 slots) and an outer counter-clockwise ring (r=118).
- */
 export function computeOrbitLayout(taskIds: readonly string[]): OrbitSlotLayout[] {
   const count = taskIds.length;
   const useTwoRings = count > 3;
@@ -608,7 +739,6 @@ export function computeOrbitLayout(taskIds: readonly string[]): OrbitSlotLayout[
   });
 }
 
-/** Compute the 32° tapered comet trail SVG arc trailing behind top-center `(center, center - r)`. */
 export function computeTrailArc(
   radius: number,
   clockwise: boolean,

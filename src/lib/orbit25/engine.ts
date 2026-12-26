@@ -1,6 +1,12 @@
 import type { CrewThreadIdentity } from '../orchestratorCrew';
 import type { FrameRecorder } from '../perfMonitor';
 import {
+  ROBOT_TICK_MS,
+  ROGER_NOD_TICKS,
+  robotFrameKey,
+  type RobotFaceState
+} from '../robotFaces';
+import {
   FLOOR_HALF,
   FLOOR_REACH,
   HAZE_HEIGHT,
@@ -47,7 +53,7 @@ const FLIGHT_SECONDS = 1.5;
 const FORGE_SECONDS = 1.25;
 const PLANET_PIXEL = 2.6;
 const BOT_PIXEL = 1.35;
-const ROGER_PIXEL = 4.9;
+const ROGER_PIXEL = 5.0;
 const ROGER_RADIUS = 46;
 const DIMMED = 0.68;
 const MAX_SPARKS = 400;
@@ -55,6 +61,21 @@ const MAX_SPARKS = 400;
 export const ROGER_HIT = 'roger';
 export const planetHit = (id: string): string => `planet:${id}`;
 export const botHit = (taskId: string): string => `bot:${taskId}`;
+
+export function orbitBotFaceState(
+  plan: OrbitBot,
+  colorMood: OrbitMood,
+  options: { forging?: boolean; goingHome?: boolean } = {}
+): RobotFaceState {
+  if (options.forging) return 'starting';
+  if (options.goingHome) return 'done';
+  if (colorMood === 'failed') return 'failed';
+  if (colorMood === 'asleep') return 'asleep';
+  if (plan.pose === 'orbit') return 'working';
+  if (plan.pose === 'park') return 'needs_you';
+  if (plan.sign === 'review') return 'review';
+  return 'idle';
+}
 
 export function botHoverLook(
   pose: OrbitPose,
@@ -199,6 +220,7 @@ export class OrbitEngine {
 
   private frameId = 0;
   private lastMs = 0;
+  private rogerNodStartMs: number | null = null;
   private time = 0;
   private flow = 1;
   private flare = 0;
@@ -253,6 +275,10 @@ export class OrbitEngine {
 
   turnBy(radians: number): void {
     this.turn += radians;
+  }
+
+  triggerRogerNod(): void {
+    if (!this.isStill) this.rogerNodStartMs = performance.now();
   }
 
   sync(
@@ -357,10 +383,15 @@ export class OrbitEngine {
 
   private get isBusy(): boolean {
     return (
+      this.rogerNodStartMs !== null ||
       this.sparks.length > 24 ||
       this.bots.some((b) => b.flight < 1 || b.forge > 0) ||
       this.planets.some((p) => p.focus > 0.01 && p.focus < 0.99)
     );
+  }
+
+  private get beatTick(): number {
+    return floor(this.lastMs / ROBOT_TICK_MS);
   }
 
   private readonly frame = (nowMs: number): void => {
@@ -793,12 +824,17 @@ export class OrbitEngine {
 
   private botSprite(
     identity: CrewThreadIdentity,
-    mood: OrbitMood,
-    eyesClosed: boolean,
-    calm: boolean
+    state: RobotFaceState,
+    tick: number,
+    calm: boolean,
+    buildStep?: number
   ): HTMLCanvasElement {
-    return this.sprite(`${identity.botId}:${identity.palette.id}:${mood}:${eyesClosed}:${calm}`, () =>
-      paintBot(identity, mood, eyesClosed, calm)
+    const key = `${identity.palette.id}:${calm ? 1 : 0}:${robotFrameKey(identity.botId, state, tick, {
+      reducedMotion: this.isStill,
+      buildStep
+    })}`;
+    return this.sprite(key, () =>
+      paintBot(identity, state, tick, { calm, reducedMotion: this.isStill, buildStep })
     );
   }
 
@@ -988,11 +1024,24 @@ export class OrbitEngine {
 
     if (isSettled && plan.pose === 'orbit') this.addTrail(bot, slot, look.alpha, pixel, add);
 
-    const isBlinking = !this.isStill && sin(this.time * 1.7 + bot.phase * 3) > 0.985;
+    const isForging = bot.forge > 0;
+    const buildStep = isForging
+      ? clamp(floor((1 - max(0, bot.forge) / FORGE_SECONDS) * 16), 0, 15)
+      : undefined;
+    const state = orbitBotFaceState(plan, look.colorMood, {
+      forging: isForging,
+      goingHome: bot.goingHome
+    });
     const isWaiting = plan.pose === 'park';
-    const isHopping = !this.isStill && plan.pose !== 'orbit' && !isWaiting && plan.mood === 'awake';
+    const isHopping =
+      !this.isStill &&
+      !isForging &&
+      !bot.goingHome &&
+      plan.pose !== 'orbit' &&
+      !isWaiting &&
+      plan.mood === 'awake';
     const hop = isHopping ? round(sin(this.time * 0.45 + bot.phase) * 0.6) * pixel * 0.5 : 0;
-    const image = this.botSprite(identity, look.colorMood, plan.mood === 'asleep' || isBlinking, look.calm);
+    const image = this.botSprite(identity, state, this.beatTick, look.calm, buildStep);
     add(at.depth, () => {
       if (isSettled && plan.pose === 'stand') {
         this.stamp(this.shadow, at.x, at.y + 7 * pixel, pixel * 0.42, 0.5 * look.alpha);
@@ -1062,8 +1111,21 @@ export class OrbitEngine {
   private paintRogerSprite(): void {
     const { centerX, centerY, unit } = this.stage;
     const bob = this.isStill ? 0 : round(sin(this.time * 0.2) * 1.2);
-    const eyesClosed = !this.isStill && sin(this.time * 0.9) > 0.992;
-    const roger = this.sprite(`roger:${eyesClosed}`, () => paintRoger(eyesClosed));
+    let rogerState: RobotFaceState = 'idle';
+    let rogerTick = this.beatTick;
+    if (this.rogerNodStartMs !== null) {
+      const nodStep = max(0, floor((this.lastMs - this.rogerNodStartMs) / ROBOT_TICK_MS));
+      if (nodStep < ROGER_NOD_TICKS) {
+        rogerState = 'roger_that';
+        rogerTick = nodStep;
+      } else {
+        this.rogerNodStartMs = null;
+      }
+    }
+    const key = `roger:${robotFrameKey('roger', rogerState, rogerTick, {
+      reducedMotion: this.isStill
+    })}`;
+    const roger = this.sprite(key, () => paintRoger(rogerState, rogerTick, this.isStill));
     this.stamp(roger, centerX, centerY + bob, ROGER_PIXEL * unit * (1 + this.flare * 0.06));
     if (!this.view.hasReply) return;
     const reply = this.sprite('sign:reply', () => paintSign('reply'));

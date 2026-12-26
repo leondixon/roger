@@ -30,15 +30,8 @@
   } from 'lucide-svelte';
   import { api } from '../../api';
   import { registerEscapeLayer } from '../../escapeStack';
-  import {
-    CREW_BOT_DEFS,
-    ROGER_APP_AVATAR_ANTENNA_TIP_RECTS,
-    ROGER_APP_AVATAR_BODY_RECTS,
-    ROGER_APP_AVATAR_PALETTE,
-    ROGER_APP_AVATAR_VISOR_BAR,
-    ROGER_APP_AVATAR_VISOR_CAVITY,
-    type CrewThreadIdentity
-  } from '../../orchestratorCrew';
+  import { type CrewThreadIdentity } from '../../orchestratorCrew';
+  import { robotStateForTaskStatus } from '../../robotFaces';
   import { isReviewableTaskStatus } from '../../orchestratorReviewMeta';
   import { stripStatusRefs } from '../../markdownInline';
   import { describeThreadStatus } from '../../threadStatus';
@@ -91,6 +84,7 @@
   } from '../../types';
   import { Spinner } from '../ui';
   import OrbitStyleMenu from './OrbitStyleMenu.svelte';
+  import RobotSprite from './RobotSprite.svelte';
   import RogerCrewAmbient from './RogerCrewAmbient.svelte';
 
   interface EmbeddedImpactInput {
@@ -1700,56 +1694,16 @@
   });
 </script>
 
-{#snippet crewSprite(identity: CrewThreadIdentity)}
-  {@const def = CREW_BOT_DEFS[identity.botId]}
-  <svg viewBox="0 0 16 16" shape-rendering="crispEdges" aria-hidden="true">
-    {#each def.rects as rect, i (i)}
-      <rect
-        x={rect.x}
-        y={rect.y}
-        width={rect.width}
-        height={rect.height}
-        fill={identity.palette[rect.ink]}
-      />
-    {/each}
-  </svg>
+{#snippet crewSprite(identity: CrewThreadIdentity, status?: OrchTask['status'])}
+  <RobotSprite
+    botId={identity.botId}
+    palette={identity.palette}
+    state={robotStateForTaskStatus(status)}
+  />
 {/snippet}
 
 {#snippet rogerMicroIcon()}
-  <svg class="roger-micro-svg" viewBox="0 0 16 16" shape-rendering="crispEdges" aria-hidden="true">
-    {#each ROGER_APP_AVATAR_BODY_RECTS as rect, i (i)}
-      <rect
-        x={rect.x}
-        y={rect.y}
-        width={rect.width}
-        height={rect.height}
-        fill={ROGER_APP_AVATAR_PALETTE[rect.ink]}
-      />
-    {/each}
-    {#each ROGER_APP_AVATAR_ANTENNA_TIP_RECTS as tip, i (i)}
-      <rect
-        x={tip.x}
-        y={tip.y}
-        width={tip.width}
-        height={tip.height}
-        fill={ROGER_APP_AVATAR_PALETTE.G}
-      />
-    {/each}
-    <rect
-      x={ROGER_APP_AVATAR_VISOR_CAVITY.x}
-      y={ROGER_APP_AVATAR_VISOR_CAVITY.y}
-      width={ROGER_APP_AVATAR_VISOR_CAVITY.width}
-      height={ROGER_APP_AVATAR_VISOR_CAVITY.height}
-      fill={ROGER_APP_AVATAR_PALETTE.V}
-    />
-    <rect
-      x={ROGER_APP_AVATAR_VISOR_BAR.x}
-      y={ROGER_APP_AVATAR_VISOR_BAR.y}
-      width={ROGER_APP_AVATAR_VISOR_BAR.width}
-      height={ROGER_APP_AVATAR_VISOR_BAR.height}
-      fill={ROGER_APP_AVATAR_PALETTE.G}
-    />
-  </svg>
+  <RobotSprite class="roger-micro-svg" botId="roger" staticFrame />
 {/snippet}
 
 <section
@@ -2327,7 +2281,7 @@
                         onOpenThread(crew.taskId);
                       }}
                     >
-                      {@render crewSprite(crew.identity)}
+                      {@render crewSprite(crew.identity, crew.task?.status)}
                       <span class="stationed-bot-tip" aria-hidden="true">
                         {crew.identity.botName}
                       </span>
@@ -2629,7 +2583,7 @@
                         onOpenThread(crew.taskId);
                       }}
                     >
-                      {@render crewSprite(crew.identity)}
+                      {@render crewSprite(crew.identity, crew.task?.status)}
                       <span class="stationed-bot-tip" aria-hidden="true">
                         {crew.identity.botName}
                       </span>
@@ -3620,7 +3574,7 @@
                     >
                       <span class="insp-thread-bot">
                         {#if identity}
-                          {@render crewSprite(identity)}
+                          {@render crewSprite(identity, task.status)}
                         {/if}
                       </span>
                       <span class="insp-thread-info">
@@ -4411,7 +4365,7 @@
     z-index: 6;
   }
 
-  .stationed-bot svg {
+  .stationed-bot :global(svg) {
     width: 100%;
     height: 100%;
     display: block;
@@ -4550,7 +4504,7 @@
     flex: 0 0 auto;
   }
 
-  .roger-micro-svg {
+  .repo-network-root :global(.roger-micro-svg) {
     width: 100%;
     height: 100%;
     display: block;
@@ -5389,7 +5343,7 @@
     display: inline-flex;
   }
 
-  .insp-thread-bot svg {
+  .insp-thread-bot :global(svg) {
     width: 16px;
     height: 16px;
     margin: auto;

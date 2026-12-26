@@ -9,12 +9,12 @@ import {
   INNER_RADIUS_DUAL,
   INNER_RADIUS_SINGLE,
   OUTER_RADIUS_DUAL,
-  ROGER_APP_AVATAR_ANTENNA_TIP_RECTS,
-  ROGER_APP_AVATAR_BODY_RECTS,
+  ROBOT_SPRITE_DEFS,
+  ROBOT_SPRITE_ORDER,
+  ROGER_APP_AVATAR_JOY,
   ROGER_APP_AVATAR_PALETTE,
   ROGER_APP_AVATAR_ROWS,
-  ROGER_APP_AVATAR_VISOR_BAR,
-  ROGER_APP_AVATAR_VISOR_CAVITY,
+  ROGER_BOT_DEF,
   STAGE_CENTER,
   compressSilhouetteRows,
   compressSpriteRows,
@@ -22,14 +22,65 @@ import {
   computeTrailArc,
   resolveCrewIdentities
 } from '../src/lib/orchestratorCrew';
+import {
+  ROBOT_FACE_META,
+  ROBOT_WORKING_BEAT,
+  ROGER_NOD_STEPS,
+  ROGER_NOD_TICKS,
+  computeRobotFrameRects,
+  resolveRobotInks,
+  robotFrameKey,
+  robotStateForTaskStatus
+} from '../src/lib/robotFaces';
+import type { SpriteInk, SpriteRect } from '../src/lib/orchestratorCrew';
+
+function rasterizeRects(rects: readonly SpriteRect[]): Map<string, SpriteInk> {
+  const map = new Map<string, SpriteInk>();
+  for (const r of rects) {
+    for (let dy = 0; dy < r.height; dy++) {
+      for (let dx = 0; dx < r.width; dx++) {
+        map.set(`${r.x + dx},${r.y + dy}`, r.ink);
+      }
+    }
+  }
+  return map;
+}
 
 describe('orchestratorCrew sprites', () => {
-  test('all crew bot definitions have valid 16x16 compressed rects and silhouettes', () => {
-    expect(CREW_BOT_ORDER.length).toBeGreaterThanOrEqual(6);
-    for (const id of CREW_BOT_ORDER) {
-      const def = CREW_BOT_DEFS[id];
+  test('all 19 crew bots and Roger have valid 16x16 compressed rects and silhouettes', () => {
+    const expectedCrew = [
+      'envoy',
+      'vanguard',
+      'nova',
+      'sentinel',
+      'orbit',
+      'spark',
+      'forge',
+      'astro',
+      'cipher',
+      'prism',
+      'bolt',
+      'atlas',
+      'spectre',
+      'echo',
+      'pixel',
+      'titan',
+      'gizmo',
+      'flux',
+      'zenith'
+    ];
+    expect(CREW_BOT_ORDER).toHaveLength(19);
+    for (const id of expectedCrew) {
+      expect(CREW_BOT_ORDER).toContain(id);
+      expect(CREW_BOT_DEFS[id as keyof typeof CREW_BOT_DEFS]).toBeDefined();
+    }
+    expect(ROBOT_SPRITE_ORDER).toEqual(['roger', ...CREW_BOT_ORDER]);
+
+    for (const id of ROBOT_SPRITE_ORDER) {
+      const def = ROBOT_SPRITE_DEFS[id];
       expect(def.id).toBe(id);
       expect(def.name.length).toBeGreaterThan(0);
+      expect(def.rows).toHaveLength(16);
       expect(def.rects.length).toBeGreaterThan(10);
       expect(def.silhouetteRects.length).toBeGreaterThan(6);
 
@@ -60,7 +111,7 @@ describe('orchestratorCrew sprites', () => {
       { x: 1, y: 1, width: 4, height: 1 }
     ]);
   });
-  test('Roger centerpiece avatar layers match electron/icon.png pixel-for-pixel', () => {
+  test('Roger centerpiece avatar matches electron/icon.png pixel-for-pixel', () => {
     const buf = readFileSync(resolve(import.meta.dir, '..', 'electron', 'icon.png'));
     let pos = 8;
     let width = 0;
@@ -80,6 +131,9 @@ describe('orchestratorCrew sprites', () => {
       }
       pos += 12 + len;
     }
+
+    expect(width).toBe(512);
+    expect(height).toBe(512);
 
     const bpp = colorType === 6 ? 4 : 3;
     const stride = width * bpp;
@@ -110,40 +164,21 @@ describe('orchestratorCrew sprites', () => {
     const raster: string[][] = Array.from({ length: 16 }, () =>
       Array<string>(16).fill(ROGER_APP_AVATAR_PALETTE.V)
     );
-    const paint = (x: number, y: number, w: number, h: number, color: string) => {
-      for (let dy = 0; dy < h; dy++) {
-        for (let dx = 0; dx < w; dx++) {
-          raster[y + dy][x + dx] = color;
+    expect(ROGER_APP_AVATAR_ROWS).toHaveLength(16);
+    for (let y = 0; y < 16; y++) {
+      const row = ROGER_APP_AVATAR_ROWS[y];
+      for (let x = 0; x < 16; x++) {
+        const ch = row[x];
+        if (ch === 'B' || ch === 'M' || ch === 'H' || ch === 'V') {
+          raster[y][x] = ROGER_APP_AVATAR_PALETTE[ch];
         }
       }
-    };
-
-    for (const r of ROGER_APP_AVATAR_BODY_RECTS) {
-      paint(r.x, r.y, r.width, r.height, ROGER_APP_AVATAR_PALETTE[r.ink]);
     }
-    for (const tip of ROGER_APP_AVATAR_ANTENNA_TIP_RECTS) {
-      paint(tip.x, tip.y, tip.width, tip.height, ROGER_APP_AVATAR_PALETTE.G);
-    }
-    paint(
-      ROGER_APP_AVATAR_VISOR_CAVITY.x,
-      ROGER_APP_AVATAR_VISOR_CAVITY.y,
-      ROGER_APP_AVATAR_VISOR_CAVITY.width,
-      ROGER_APP_AVATAR_VISOR_CAVITY.height,
-      ROGER_APP_AVATAR_PALETTE.V
-    );
-    paint(
-      ROGER_APP_AVATAR_VISOR_BAR.x,
-      ROGER_APP_AVATAR_VISOR_BAR.y,
-      ROGER_APP_AVATAR_VISOR_BAR.width,
-      ROGER_APP_AVATAR_VISOR_BAR.height,
-      ROGER_APP_AVATAR_PALETTE.G
-    );
 
-    expect(ROGER_APP_AVATAR_ROWS).toHaveLength(16);
     for (let gy = 0; gy < 16; gy++) {
       for (let gx = 0; gx < 16; gx++) {
-        const sampleX = 56 + gx * 25 + 12;
-        const sampleY = 56 + gy * 25 + 12;
+        const sampleX = gx * 32 + 16;
+        const sampleY = gy * 32 + 16;
         const idx = (sampleY * width + sampleX) * bpp;
         const iconHex =
           '#' +
@@ -194,14 +229,136 @@ describe('resolveCrewIdentities', () => {
 });
 
 describe('crew sprite viewBox', () => {
-  test('centres every variant vertically in its round badge', () => {
-    for (const def of Object.values(CREW_BOT_DEFS)) {
+  test('centres Roger and every crew variant vertically in its round badge', () => {
+    expect(ROGER_BOT_DEF.viewBox).toBe('0 0 16 16');
+    for (const def of Object.values(ROBOT_SPRITE_DEFS)) {
       const offsetY = Number(def.viewBox.split(' ')[1]);
       const rows = def.silhouetteRects.map((rect) => rect.y);
       const above = Math.min(...rows) - offsetY;
       const below = offsetY + 16 - (Math.max(...rows) + 1);
       expect(above).toBe(below);
     }
+  });
+});
+
+describe('robotFaces', () => {
+  test('detects at least one visor face per robot with all joy cells inside a visor face', () => {
+    for (const id of ROBOT_SPRITE_ORDER) {
+      const meta = ROBOT_FACE_META[id];
+      expect(meta.faces.length).toBeGreaterThanOrEqual(1);
+      expect(meta.joyKeys.size).toBeGreaterThan(0);
+      for (const key of meta.joyKeys) {
+        expect(meta.faces.some((face) => face.glass.has(key))).toBe(true);
+      }
+    }
+  });
+
+  test('shares a single ROBOT_WORKING_BEAT sweep phase across all working robots', () => {
+    const validVariants = new Set(Array.from({ length: ROBOT_WORKING_BEAT }, (_, i) => `w${i}`));
+    for (let t = 0; t < ROBOT_WORKING_BEAT * 2; t++) {
+      const expected = `w${t % ROBOT_WORKING_BEAT}`;
+      expect(validVariants.has(expected)).toBe(true);
+      for (const id of ROBOT_SPRITE_ORDER) {
+        const variant = robotFrameKey(id, 'working', t).split(':')[2];
+        expect(variant).toBe(expected);
+      }
+    }
+  });
+
+  test('animates Roger nod with body shifting +1 on ticks [1,2,4,5], fixed antenna pip, and joy smile on steps 6..13', () => {
+    const nodTicks = new Set([1, 2, 4, 5]);
+    const joyCoords = new Set(ROGER_APP_AVATAR_JOY.map(([x, y]) => `${x},${y}`));
+    const face = ROBOT_FACE_META.roger.faces[0];
+
+    for (let t = 0; t < ROGER_NOD_TICKS; t++) {
+      expect(ROGER_NOD_STEPS[t]).toBe(nodTicks.has(t) ? 1 : 0);
+      const rects = computeRobotFrameRects('roger', 'roger_that', t);
+      const cells = rasterizeRects(rects);
+      expect(cells.get('7,1')).toBe('H');
+      expect(cells.get('8,1')).toBe('H');
+      expect(cells.get('7,2')).toBe('H');
+      expect(cells.get('8,2')).toBe('H');
+
+      const bodyTop = Math.min(
+        ...rects.filter((r) => r.y >= 4).map((r) => r.y)
+      );
+      expect(bodyTop).toBe(nodTicks.has(t) ? 5 : 4);
+
+      if (t >= 6) {
+        for (const [x, y] of ROGER_APP_AVATAR_JOY) {
+          expect(cells.get(`${x},${y}`)).toBe('H');
+        }
+        for (const k of face.eyes) {
+          const x = k & 15;
+          const y = k >> 4;
+          if (!joyCoords.has(`${x},${y}`)) {
+            expect(cells.get(`${x},${y}`)).toBe('V');
+          }
+        }
+      }
+    }
+  });
+
+  test('renders asleep, failed, done, and reducedMotion states accurately', () => {
+    const asleepInks = resolveRobotInks(ROGER_APP_AVATAR_PALETTE, 'asleep');
+    expect(asleepInks.B).not.toBe(ROGER_APP_AVATAR_PALETTE.B);
+    expect(asleepInks.M).not.toBe(ROGER_APP_AVATAR_PALETTE.M);
+    expect(asleepInks.H).not.toBe(ROGER_APP_AVATAR_PALETTE.H);
+
+    const asleepCells = rasterizeRects(computeRobotFrameRects('roger', 'asleep', 0));
+    const rogerFace = ROBOT_FACE_META.roger.faces[0];
+    const lowestSet = new Set(rogerFace.lowestEyes);
+    for (const k of rogerFace.eyes) {
+      const coord = `${k & 15},${k >> 4}`;
+      expect(asleepCells.get(coord)).toBe(lowestSet.has(k) ? 'M' : 'V');
+    }
+
+    const failedInks = resolveRobotInks(ROGER_APP_AVATAR_PALETTE, 'failed');
+    expect(failedInks.H).toBe('#ff524d');
+
+    for (const id of ROBOT_SPRITE_ORDER) {
+      const doneCells = rasterizeRects(computeRobotFrameRects(id, 'done', 0));
+      for (const [x, y] of ROBOT_SPRITE_DEFS[id].joy) {
+        expect(doneCells.get(`${x},${y}`)).toBe('H');
+      }
+    }
+
+    const states = [
+      'idle',
+      'starting',
+      'working',
+      'needs_you',
+      'review',
+      'done',
+      'failed',
+      'asleep',
+      'roger_that'
+    ] as const;
+    for (const state of states) {
+      const firstKey = robotFrameKey('roger', state, 0, { reducedMotion: true });
+      const firstRects = computeRobotFrameRects('roger', state, 0, { reducedMotion: true });
+      for (const t of [1, 5, 11, 16, 23]) {
+        expect(robotFrameKey('roger', state, t, { reducedMotion: true })).toBe(firstKey);
+        expect(computeRobotFrameRects('roger', state, t, { reducedMotion: true })).toEqual(firstRects);
+      }
+    }
+  });
+
+  test('maps task statuses and flags to robot face states', () => {
+    expect(robotStateForTaskStatus('running')).toBe('working');
+    expect(robotStateForTaskStatus('testing')).toBe('working');
+    expect(robotStateForTaskStatus('shipping')).toBe('working');
+    expect(robotStateForTaskStatus('needs_decision')).toBe('needs_you');
+    expect(robotStateForTaskStatus('needs_approval')).toBe('needs_you');
+    expect(robotStateForTaskStatus('ready_to_ship')).toBe('review');
+    expect(robotStateForTaskStatus('completed')).toBe('done');
+    expect(robotStateForTaskStatus('failed')).toBe('failed');
+    expect(robotStateForTaskStatus('paused')).toBe('asleep');
+    expect(robotStateForTaskStatus('queued')).toBe('asleep');
+    expect(robotStateForTaskStatus('running', { blocked: true })).toBe('asleep');
+    expect(robotStateForTaskStatus('queued', { forging: true })).toBe('starting');
+    expect(robotStateForTaskStatus(null)).toBe('idle');
+    expect(robotStateForTaskStatus(undefined, { needsCard: true })).toBe('needs_you');
   });
 });
 

@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Who should be Roger?</title>
+<style>
+  :root { --bg:#101012; --panel:#16171b; --line:#26282e; --text:#eef0f2; --soft:#9aa0a9; --amber:#d99b52; }
+  body.light { --bg:#ffffff; --panel:#f5f6f8; --line:#dfe2e7; --text:#17181b; --soft:#5a606c; --amber:#8a5a14; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:13px/1.45 Inter,-apple-system,BlinkMacSystemFont,system-ui,sans-serif; }
+  main { max-width:1080px; margin:0 auto; padding:24px; }
+  h1 { font-size:18px; margin:0 0 14px; font-weight:600; }
+  h2 { font-size:13px; margin:28px 0 10px; font-weight:600; }
+  .controls { display:flex; flex-wrap:wrap; gap:6px; margin-bottom:16px; }
+  .controls i { width:1px; background:var(--line); margin:0 6px; }
+  button { font:inherit; color:var(--soft); background:none; border:1px solid var(--line); border-radius:6px; padding:5px 10px; cursor:pointer; }
+  button[aria-pressed=true] { color:var(--text); background:var(--panel); border-color:var(--amber); }
+  button:focus-visible { outline:2px solid var(--amber); outline-offset:2px; }
+  canvas { display:block; flex:none; image-rendering:pixelated; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(196px,1fr)); gap:10px; }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:14px; }
+  .pair { display:flex; align-items:end; justify-content:space-between; margin-bottom:10px; }
+  .pair small { display:block; color:var(--soft); font-size:11px; margin-top:4px; }
+  .card b { font-weight:600; display:block; } .card span { color:var(--soft); font-size:12px; }
+  .plate { background:#151619; display:grid; place-items:center; border:1px solid #2a2c33; }
+  .row { display:flex; align-items:end; gap:12px; margin-bottom:12px; }
+  .scroll { overflow-x:auto; }
+  table { border-collapse:collapse; width:100%; }
+  th { font-weight:500; color:var(--soft); font-size:12px; text-align:left; padding:6px 10px 6px 0; white-space:nowrap; }
+  td { padding:6px 8px 6px 0; border-top:1px solid var(--line); }
+  .cols { display:grid; grid-template-columns:repeat(auto-fit,minmax(320px,1fr)); gap:10px; }
+  .panel { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:14px; }
+  .panel h3 { margin:0 0 10px; font-size:12px; font-weight:500; color:var(--soft); }
+  .strip { display:flex; flex-wrap:wrap; gap:10px; margin-bottom:12px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Who should be Roger?</h1>
+  <div class="controls" id="controls"></div>
+  <section class="grid" id="icons"></section>
+  <h2>Every state</h2>
+  <div class="scroll"><table id="matrix"></table></div>
+</main>
+<script>
+const BOTS = [
+  {"id": "roger", "name": "Capsule Roger", "note": "The v1 you liked", "crew": false, "old": ["................", "...H........H...", "....B......B....", ".....B....B.....", "......B..B......", "..BBBBBBBBBBBB..", "..BVVVVVVVVVVB..", ".MBVHHVVVVHHVBM.", ".MBVHHVVVVHHVBM.", "..BVVVVVVVVVVB..", "..BBBBBBBBBBBB..", "..BBVBBBBBBVBB..", "..BBBVVVVVVBBB..", "..MMMMMMMMMMMM..", "................", "................"], "rows": ["................", ".......HH.......", ".......HH.......", "................", ".....BBBBBB.....", "....BBBBBBBB....", "...BBBBBBBBBB...", "...BVVVVVVVVB...", ".B.BVHHVVHHVB.B.", ".B.BVHHVVHHVB.B.", ".M.BVVVVVVVVB.M.", "...BBBBBBBBBB...", "...BBBBBBBBBB...", "....BBBBBBBB....", ".....MMMMMM.....", "................"], "joy": [[5, 8], [4, 9], [6, 9], [10, 8], [11, 9], [9, 9]]},
+  {"id": "twin", "name": "Capsule Roger, two antennae", "note": "Keeps today's outline", "crew": false, "old": ["................", "...H........H...", "....B......B....", ".....B....B.....", "......B..B......", "..BBBBBBBBBBBB..", "..BVVVVVVVVVVB..", ".MBVHHVVVVHHVBM.", ".MBVHHVVVVHHVBM.", "..BVVVVVVVVVVB..", "..BBBBBBBBBBBB..", "..BBVBBBBBBVBB..", "..BBBVVVVVVBBB..", "..MMMMMMMMMMMM..", "................", "................"], "rows": ["................", "...HH......HH...", "...HH......HH...", "................", ".....BBBBBB.....", "....BBBBBBBB....", "...BBBBBBBBBB...", "...BVVVVVVVVB...", ".B.BVHHVVHHVB.B.", ".B.BVHHVVHHVB.B.", ".M.BVVVVVVVVB.M.", "...BBBBBBBBBB...", "...BBBBBBBBBB...", "....BBBBBBBB....", ".....MMMMMM.....", "................"], "joy": [[5, 8], [4, 9], [6, 9], [10, 8], [11, 9], [9, 9]]},
+  {"id": "nova", "name": "Nova", "note": "Most unusual outline", "crew": false, "old": ["................", "................", "................", "..BBBB....BBBB..", ".BVVVVB..BVVVVB.", ".BVHHVBBBBVHHVB.", ".BVHHVBBBBVHHVB.", ".BVVVVB..BVVVVB.", "..BBBBBBBBBBBB..", "...BBBBBBBBBB...", "...BBVVVVVVBB...", "...BBBBBBBBBB...", "....BBBBBBBB....", ".....MMMMMM.....", "................", "................"], "rows": ["................", "................", "................", "..BBBB....BBBB..", ".BVVVVB..BVVVVB.", ".BVHHVB..BVHHVB.", ".BVHHVB..BVHHVB.", ".BVVVVB..BVVVVB.", "..BBBB....BBBB..", "................", "...BBBBBBBBBB...", "...BVVVVVVVVB...", "....BBBBBBBB....", ".....MMMMMM.....", "................", "................"], "joy": [[3, 5], [4, 5], [2, 6], [5, 6], [12, 5], [11, 5], [13, 6], [10, 6]]},
+  {"id": "envoy", "name": "Envoy", "note": "Closest to today's bar visor", "crew": false, "old": ["................", ".......HH.......", ".......BB.......", ".....BBBBBB.....", "...BBBBBBBBBB...", "..BBBBBBBBBBBB..", "..BVVVVVVVVVVB..", ".BBVHHHHHHHHVBB.", ".BBVHHHHHHHHVBB.", "..BVVVVVVVVVVB..", "..BBBBBBBBBBBB..", "..BBBBVVVVBBBB..", "...BBBBBBBBBB...", "....MMMMMMMM....", "................", "................"], "rows": ["................", ".......HH.......", ".......BB.......", "................", "....BBBBBBBB....", "...BBBBBBBBBB...", "..BBBBBBBBBBBB..", "..BVVVVVVVVVVB..", "..BVHHHHHHHHVB..", "..BVVVVVVVVVVB..", "..BBBBBBBBBBBB..", "...BBBBBBBBBB...", "................", "....MM....MM....", "................", "................"], "joy": [[5, 7], [4, 8], [6, 8], [10, 7], [11, 8], [9, 8]]}
+];
+const ICON = ["................", "...GG......GG...", "...GG......GG...", "....G......G....", ".....G....G.....", "..HGGDDGGDDGDG..", "..HGGGGGGGGGGG..", "G.GVVVVVVVVVVG.G", "G.GVGGGGGGGGVG.G", "G.GVVVVVVVVVVG.G", "DDGGGGGGGGGGGGDD", "DDGGGGGGGGGGGGDD", "..GGGGGGGGGGGG..", "..DGGGGGGGGGDD..", "..DDGGGGGGGDDD..", "................"];
+const PALETTES = [{"id":"emerald","B":"#3fb950","M":"#267a34","H":"#a7f3b5","V":"#151619"},{"id":"indigo","B":"#7f8af2","M":"#515bc4","H":"#cfd4ff","V":"#151619"},{"id":"cyan","B":"#22d3ee","M":"#0e8ea3","H":"#b4f5ff","V":"#151619"},{"id":"tangerine","B":"#fb923c","M":"#bc5c15","H":"#fed7aa","V":"#151619"},{"id":"violet","B":"#a78bfa","M":"#6f4ec9","H":"#e4d8ff","V":"#151619"},{"id":"rose","B":"#f472b6","M":"#b53f7d","H":"#fbcfe8","V":"#151619"},{"id":"teal","B":"#2dd4bf","M":"#0f8c7d","H":"#b5f5ec","V":"#151619"},{"id":"sky","B":"#60a5fa","M":"#2c68b8","H":"#cce3ff","V":"#151619"},{"id":"lime","B":"#a3e635","M":"#629416","H":"#e0f9b5","V":"#151619"},{"id":"coral","B":"#f87171","M":"#b83c3c","H":"#fecaca","V":"#151619"}];
+const GOLD = { B:'#d49a24', M:'#a8721c', H:'#ead292', V:'#151619', G:'#d49a24', D:'#45220d' };
+const STATES = ['Idle','Starting','Working','Needs you','Review','Done','Failed','Asleep'];
+const SIGNS = {
+  'Needs you': { rows:['.BBBBBB.','BBBBBBBB','BB....BB','......BB','....BBBB','...BBBB.','...BB...','........','...BB...','...BB...'], ink:{ B:'#e6b93a' } },
+  Review: { rows:['MBBBBBBBBBBB','MBBBBBBBBHBB','MBBBBBBBHHBB','MBBHBBBHHBBB','MBBHHBHHBBBB','MBBBHHHBBBBB','MBBBBHBBBBBB','MBBBBBBBBBBB','M','M','M','M','M','M'], ink:{ B:'#7f8af2', M:'#ced2dc', H:'#ffffff' } }
+};
+const hash = new URLSearchParams(location.hash.slice(1));
+let current = STATES.includes(hash.get('state')) ? hash.get('state') : 'Working';
+let colours = hash.has('colours'), tick = Number(hash.get('tick') || 0);
+let still = hash.has('tick') || matchMedia('(prefers-reduced-motion: reduce)').matches;
+if (hash.has('light')) document.body.classList.add('light');
+const crew = BOTS.filter(b => b.crew);
+
+const mix = (a, b, k) => '#' + [1, 3, 5].map(i => Math.round(parseInt(a.slice(i, i + 2), 16) * (1 - k) + parseInt(b.slice(i, i + 2), 16) * k).toString(16).padStart(2, '0')).join('');
+function inks(bot, state) {
+  const p = { ...(colours && bot.crew ? PALETTES[crew.indexOf(bot) % PALETTES.length] : GOLD) };
+  if (state === 'Asleep') for (const k of 'BMH') p[k] = mix(p[k], '#5c616b', 0.62);
+  if (state === 'Failed') { p.B = mix(p.B, '#333338', 0.5); p.M = mix(p.M, '#26262b', 0.4); p.H = '#ff524d'; }
+  return p;
+}
+const at = (x, y) => y * 16 + x;
+function flood(keys, reach) {
+  const left = new Set(keys), groups = [];
+  while (left.size) {
+    const group = [], stack = [left.values().next().value];
+    left.delete(stack[0]);
+    while (stack.length) {
+      const k = stack.pop(); group.push(k);
+      for (const d of reach) {
+        const n = k + d;
+        if (left.has(n) && Math.abs(n % 16 - k % 16) < 2) { left.delete(n); stack.push(n); }
+      }
+    }
+    groups.push(group);
+  }
+  return groups;
+}
+const BEAT = 16;
+const sweep = t => { const half = BEAT / 2, step = t % BEAT; return (step > half ? BEAT - step : step) / half; };
+const SIDES = [-1, 1, -16, 16], AROUND = [...SIDES, -17, -15, 15, 17];
+for (const bot of BOTS) {
+  const grid = new Map();
+  bot.rows.forEach((row, y) => [...row].forEach((c, x) => { if (c !== '.') grid.set(at(x, y), c); }));
+  const parts = flood(grid.keys(), AROUND).sort((a, b) => b.length - a.length);
+  const body = new Set(parts[0]);
+  bot.grid = grid;
+  bot.loose = parts.slice(1).map(cells => ({ cells: new Set(cells), hasGlass: cells.some(k => grid.get(k) === 'V'), lift: cells.every(k => AROUND.every(d => !body.has(k - 16 + d))) }));
+  const glass = flood([...grid].filter(([, c]) => c === 'V' || c === 'H').map(([k]) => k), SIDES)
+    .filter(g => g.some(k => grid.get(k) === 'V') && g.some(k => grid.get(k) === 'H'));
+  const joy = new Set(bot.joy.map(([x, y]) => at(x, y)));
+  bot.faces = glass.filter(g => g.some(k => joy.has(k))).map(g => {
+    const top = Math.min(...g.map(k => k >> 4));
+    return { glass: new Set(g), eyes: g.filter(k => grid.get(k) === 'H' && !(bot.id === 'spectre' && k >> 4 >= 9)), top };
+  });
+  bot.joyKeys = joy;
+  if (!bot.faces.length || [...joy].some(k => !bot.faces.some(f => f.glass.has(k)))) throw new Error(`${bot.name}: happy eyes fall outside the visor`);
+}
+
+function face(bot, cells, state, t) {
+  for (const { glass, eyes } of bot.faces) {
+    const show = keys => { for (const k of eyes) cells.set(k, 'V'); for (const k of keys) if (glass.has(k)) cells.set(k, 'H'); };
+    const lowest = eyes.filter(k => !eyes.includes(k + 16));
+    if (state === 'Working') {
+      const y = Math.max(...eyes.map(k => k >> 4));
+      const xs = [...glass].filter(k => k >> 4 === y).map(k => k % 16).sort((a, b) => a - b);
+      const width = xs.length > 6 ? 3 : 2, span = xs.length - width;
+      const from = Math.round(sweep(t) * span);
+      show(xs.slice(from, from + width).map(x => at(x, y)));
+    } else if (state === 'Needs you' && t % 6 < 4) {
+      const up = eyes.map(k => k - 16).filter(k => glass.has(k) && !eyes.includes(k));
+      show([...eyes, ...(up.length ? up : eyes.map(k => k + 16))]);
+    } else if (state === 'Done') {
+      show([...bot.joyKeys].filter(k => glass.has(k)));
+    } else if (state === 'Asleep') {
+      for (const k of eyes) cells.set(k, 'V');
+      for (const k of lowest) cells.set(k, 'M');
+    } else if (state === 'Failed' && t % 11 > 8) {
+      show([]);
+    } else if ((state === 'Idle' || state === 'Review') && t % 17 === 16) {
+      show(eyes.some(k => eyes.includes(k + 16)) ? lowest : []);
+    }
+  }
+}
+function paint(sprite) {
+  const { ctx, bot, isNew, wide } = sprite, state = sprite.state || current;
+  const t = still && !hash.has('tick') ? 1 : tick + (sprite.state || state === 'Working' ? 0 : BOTS.indexOf(bot) * 3);
+  const top = wide ? 3 : 0;
+  ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);
+  const dot = (x, y, fill) => { ctx.fillStyle = fill; ctx.fillRect(x, y + top, 1, 1); };
+  if (!isNew) {
+    bot.old.forEach((row, y) => [...row].forEach((c, x) => { if (c !== '.') dot(x, y, inks(bot, 'Idle')[c]); }));
+    return;
+  }
+  const p = inks(bot, state), cells = new Map(bot.grid);
+  face(bot, cells, state, t);
+  const hop = wide && state === 'Done' ? [0, -1, -2, -1, 0, 0][t % 6] : 0;
+  const built = state === 'Starting' ? (t % 22) : 99;
+  for (const [k, c] of cells) {
+    const x = k % 16, y = k >> 4, part = bot.loose.find(l => l.cells.has(k));
+    let dy = hop, ink = c;
+    if (part && part.lift) {
+      if (state === 'Idle' || state === 'Review') dy -= t % 6 > 2 ? 1 : 0;
+      if (state === 'Working') dy -= t % BEAT < BEAT / 2 ? 1 : 0;
+      if (state === 'Needs you') dy -= t % 6 < 4 ? 1 : 0;
+      if (state === 'Done') dy -= hop ? 1 : 0;
+    }
+    if (part && !part.hasGlass && state === 'Working' && c === 'B' && t % BEAT < BEAT / 2) ink = 'H';
+    if (y === 15 - built) dot(x, y, p.H);
+    else if (y < 15 - built) { if (AROUND.slice(0, 4).some(d => !bot.grid.has(k + d))) dot(x, y, p.M); }
+    else dot(x, y + dy, p[ink]);
+  }
+  const sign = wide && SIGNS[state];
+  if (sign) {
+    const nudge = t % 6 < 3 ? 0 : 1;
+    sign.rows.forEach((row, y) => [...row].forEach((c, x) => { if (c !== '.') dot(17 + x, y - 1 + nudge, sign.ink[c]); }));
+  }
+}
+const live = [];
+const el = (tag, parent, text) => { const n = document.createElement(tag); if (text) n.textContent = text; parent.append(n); return n; };
+const $ = id => document.getElementById(id);
+function sprite(parent, bot, px, isNew, state, wide) {
+  const canvas = el('canvas', parent);
+  canvas.width = wide ? 30 : 16; canvas.height = wide ? 19 : 16;
+  canvas.style.width = `${canvas.width * px / 16}px`; canvas.style.height = `${canvas.height * px / 16}px`;
+  canvas.setAttribute('role', 'img'); canvas.setAttribute('aria-label', `${bot.name}, ${isNew ? state || 'selected state' : 'now'}`);
+  live.push({ ctx: canvas.getContext('2d'), bot, isNew, state, wide });
+}
+const today = { name:'Today', note:'The current app icon', old:ICON };
+for (const bot of [today, ...BOTS]) {
+  const card = el('div', $('icons')); card.className = 'card';
+  const row = el('div', card); row.className = 'row';
+  for (const [plate, px] of [[88, 64], [42, 32], [22, 16]]) {
+    const tile = el('div', row); tile.className = 'plate';
+    tile.style.cssText = `width:${plate}px;height:${plate}px;border-radius:${plate * 0.225}px`;
+    sprite(tile, bot, px, bot !== today, 'Idle');
+  }
+  el('b', card, bot.name); el('span', card, bot.note);
+}
+const head = el('tr', $('matrix')); ['', ...STATES].forEach(s => el('th', head, s));
+for (const bot of BOTS) {
+  const row = el('tr', $('matrix')); el('td', row, bot.name);
+  for (const state of STATES) sprite(el('td', row), bot, 48, true, state, true);
+}
+const syncs = [];
+const toggle = (label, get, set) => { const b = el('button', $('controls'), label); b.onclick = () => { set(); sync(); }; syncs.push(() => b.setAttribute('aria-pressed', get())); };
+toggle('Light', () => document.body.classList.contains('light'), () => document.body.classList.toggle('light'));
+toggle('Still', () => still, () => { still = !still; });
+function sync() { syncs.forEach(f => f()); live.forEach(paint); }
+sync();
+setInterval(() => { if (!still) { tick++; live.forEach(paint); } }, 180);
+</script>
+</body>
+</html>

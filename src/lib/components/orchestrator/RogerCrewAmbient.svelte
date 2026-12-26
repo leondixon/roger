@@ -9,11 +9,6 @@
     INNER_RADIUS_DUAL,
     INNER_RADIUS_SINGLE,
     OUTER_RADIUS_DUAL,
-    ROGER_APP_AVATAR_ANTENNA_TIP_RECTS,
-    ROGER_APP_AVATAR_BODY_RECTS,
-    ROGER_APP_AVATAR_PALETTE,
-    ROGER_APP_AVATAR_VISOR_BAR,
-    ROGER_APP_AVATAR_VISOR_CAVITY,
     STAGE_CENTER,
     STAGE_SIZE,
     computeOrbitLayout,
@@ -22,6 +17,7 @@
     type CrewThreadIdentity,
     type OrbitSlotLayout
   } from '../../orchestratorCrew';
+  import RobotSprite from './RobotSprite.svelte';
   import {
     FORGE_RETRACT_MS,
     INITIAL_FORGE_STATE,
@@ -341,18 +337,7 @@
 </script>
 
 {#snippet crewSprite(identity: CrewThreadIdentity)}
-  {@const def = CREW_BOT_DEFS[identity.botId]}
-  <svg viewBox={def.viewBox} shape-rendering="crispEdges" aria-hidden="true">
-    {#each def.rects as rect, i (i)}
-      <rect
-        x={rect.x}
-        y={rect.y}
-        width={rect.width}
-        height={rect.height}
-        fill={identity.palette[rect.ink]}
-      />
-    {/each}
-  </svg>
+  <RobotSprite botId={identity.botId} palette={identity.palette} state="working" />
 {/snippet}
 
 <section
@@ -576,65 +561,7 @@
     <!-- Centerpiece: Authentic 16×16 Roger App Icon Mascot -->
     <div class="roger-hub" class:dispatching={rippleActive} class:forging={isForgeActive}>
       <div class="roger-wrap">
-        <svg class="roger-svg" viewBox="0 0 16 16" role="img" aria-label="Roger">
-          <defs>
-            <clipPath id={`${uid}-roger-visor`}>
-              <rect
-                x={ROGER_APP_AVATAR_VISOR_CAVITY.x}
-                y={ROGER_APP_AVATAR_VISOR_CAVITY.y}
-                width={ROGER_APP_AVATAR_VISOR_CAVITY.width}
-                height={ROGER_APP_AVATAR_VISOR_CAVITY.height}
-              />
-            </clipPath>
-          </defs>
-          <g shape-rendering="crispEdges">
-            {#each ROGER_APP_AVATAR_BODY_RECTS as rect, i (i)}
-              <rect
-                x={rect.x}
-                y={rect.y}
-                width={rect.width}
-                height={rect.height}
-                fill={ROGER_APP_AVATAR_PALETTE[rect.ink]}
-              />
-            {/each}
-          </g>
-          <g shape-rendering="crispEdges" fill={ROGER_APP_AVATAR_PALETTE.G}>
-            {#each ROGER_APP_AVATAR_ANTENNA_TIP_RECTS as tip, i (i)}
-              <rect
-                class="antenna-tip"
-                x={tip.x}
-                y={tip.y}
-                width={tip.width}
-                height={tip.height}
-              />
-            {/each}
-          </g>
-          <rect
-            shape-rendering="crispEdges"
-            x={ROGER_APP_AVATAR_VISOR_CAVITY.x}
-            y={ROGER_APP_AVATAR_VISOR_CAVITY.y}
-            width={ROGER_APP_AVATAR_VISOR_CAVITY.width}
-            height={ROGER_APP_AVATAR_VISOR_CAVITY.height}
-            fill={ROGER_APP_AVATAR_PALETTE.V}
-          />
-          <g clip-path={`url(#${uid}-roger-visor)`}>
-            <g class="roger-eye-gaze">
-              <g
-                class="roger-eye-blink"
-                shape-rendering="crispEdges"
-                fill={ROGER_APP_AVATAR_PALETTE.G}
-              >
-                <rect
-                  class="roger-visor-bar"
-                  x={ROGER_APP_AVATAR_VISOR_BAR.x}
-                  y={ROGER_APP_AVATAR_VISOR_BAR.y}
-                  width={ROGER_APP_AVATAR_VISOR_BAR.width}
-                  height={ROGER_APP_AVATAR_VISOR_BAR.height}
-                />
-              </g>
-            </g>
-          </g>
-        </svg>
+        <RobotSprite class="roger-svg" botId="roger" nodSeq={promptDispatchSeq} label="Roger" />
       </div>
     </div>
 
@@ -1578,37 +1505,11 @@
     animation-duration: 3.1s;
   }
 
-  .roger-svg {
+  .roger-wrap :global(svg) {
     width: 100%;
     height: 100%;
     display: block;
     overflow: visible;
-  }
-
-  .roger-eye-blink {
-    transform-box: fill-box;
-    transform-origin: center center;
-    animation: rca-natural-blink 4.7s ease-in-out infinite;
-    will-change: transform;
-  }
-
-  .roger-eye-gaze {
-    animation: rca-roger-glance 7.2s ease-in-out infinite;
-    transition: transform 240ms var(--ease-out);
-    will-change: transform;
-  }
-
-  /* Subtle upward focus toward the 12-o'clock forge gantry while building */
-  .roger-hub.forging .roger-eye-gaze {
-    animation: none;
-    transform: translate(0, -0.45px);
-  }
-
-  .roger-hub.forging .antenna-tip,
-  .roger-hub.forging .roger-visor-bar,
-  .roger-hub.dispatching .antenna-tip,
-  .roger-hub.dispatching .roger-visor-bar {
-    filter: drop-shadow(0 0 2px #ead292);
   }
 
   /* ── Orbiting Crew Robot Layer ── */
@@ -1835,36 +1736,6 @@
     }
   }
 
-  @keyframes rca-natural-blink {
-    0%,
-    92%,
-    100% {
-      transform: scaleY(1);
-    }
-    95.5% {
-      transform: scaleY(0.12);
-    }
-    98.5% {
-      transform: scaleY(1);
-    }
-  }
-
-  @keyframes rca-roger-glance {
-    0%,
-    64%,
-    100% {
-      transform: translate(0, 0);
-    }
-    72%,
-    80% {
-      transform: translate(-0.55px, 0.2px);
-    }
-    88%,
-    94% {
-      transform: translate(0.55px, 0.2px);
-    }
-  }
-
   @keyframes rca-spin-cw {
     from {
       transform: rotate(0deg);
@@ -1898,8 +1769,6 @@
     .forge-scanline,
     .weld-spark,
     .roger-wrap,
-    .roger-eye-blink,
-    .roger-eye-gaze,
     .orbit-carrier,
     .bot-counter-spin,
     .orbit-arm,

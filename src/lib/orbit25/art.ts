@@ -1,13 +1,6 @@
-import {
-  CREW_BOT_DEFS,
-  ROGER_APP_AVATAR_ANTENNA_TIP_RECTS,
-  ROGER_APP_AVATAR_BODY_RECTS,
-  ROGER_APP_AVATAR_PALETTE,
-  ROGER_APP_AVATAR_VISOR_BAR,
-  ROGER_APP_AVATAR_VISOR_CAVITY,
-  type CrewThreadIdentity
-} from '../orchestratorCrew';
-import type { OrbitMood, OrbitSign } from './world';
+import { ROGER_APP_AVATAR_PALETTE, type CrewThreadIdentity } from '../orchestratorCrew';
+import { computeRobotFrameRects, resolveRobotInks, type RobotFaceState } from '../robotFaces';
+import type { OrbitSign } from './world';
 import { ORBIT_TILT } from './world';
 
 const VOID = '#151619';
@@ -92,42 +85,37 @@ export function drawRows(
 
 export function paintBot(
   identity: CrewThreadIdentity,
-  mood: OrbitMood,
-  eyesClosed: boolean,
-  calm = false
+  state: RobotFaceState,
+  tick: number,
+  options: { calm?: boolean; reducedMotion?: boolean; buildStep?: number } = {}
 ): HTMLCanvasElement {
   const canvas = createCanvas(16, 16);
   const ctx = context(canvas);
-  let { B, M, H } = identity.palette;
-  if (mood === 'asleep') {
-    [B, M, H] = [B, M, H].map((c) => mixHex(c, '#5c616b', 0.62));
-  } else if (mood === 'failed') {
-    B = mixHex(B, '#333338', 0.5);
-    M = mixHex(M, '#26262b', 0.4);
-    H = '#ff524d';
-  } else if (calm) {
-    [B, M, H] = [B, M, H].map((c) => mixHex(c, '#5c616b', 0.28));
-  }
-  for (const rect of CREW_BOT_DEFS[identity.botId].rects) {
-    const isEye = rect.ink === 'H' && rect.y >= 4;
-    ctx.fillStyle =
-      rect.ink === 'V' || (isEye && eyesClosed) ? VOID : { B, M, H }[rect.ink];
+  const inks = resolveRobotInks(identity.palette, state, options.calm);
+  const rects = computeRobotFrameRects(identity.botId, state, tick, {
+    reducedMotion: options.reducedMotion,
+    buildStep: options.buildStep
+  });
+  for (const rect of rects) {
+    ctx.fillStyle = inks[rect.ink];
     ctx.fillRect(rect.x, rect.y, rect.width, rect.height);
   }
   return canvas;
 }
 
-export function paintRoger(eyesClosed: boolean): HTMLCanvasElement {
+export function paintRoger(
+  state: RobotFaceState,
+  tick: number,
+  reducedMotion = false
+): HTMLCanvasElement {
   const canvas = createCanvas(16, 16);
   const ctx = context(canvas);
-  const box = (rect: { x: number; y: number; width: number; height: number }, fill: string) => {
-    ctx.fillStyle = fill;
+  const inks = resolveRobotInks(ROGER_APP_AVATAR_PALETTE, state);
+  const rects = computeRobotFrameRects('roger', state, tick, { reducedMotion });
+  for (const rect of rects) {
+    ctx.fillStyle = inks[rect.ink];
     ctx.fillRect(rect.x, rect.y, rect.width, rect.height);
-  };
-  for (const rect of ROGER_APP_AVATAR_BODY_RECTS) box(rect, ROGER_APP_AVATAR_PALETTE[rect.ink]);
-  for (const tip of ROGER_APP_AVATAR_ANTENNA_TIP_RECTS) box(tip, ROGER_APP_AVATAR_PALETTE.H);
-  box(ROGER_APP_AVATAR_VISOR_CAVITY, VOID);
-  if (!eyesClosed) box(ROGER_APP_AVATAR_VISOR_BAR, ROGER_APP_AVATAR_PALETTE.H);
+  }
   return canvas;
 }
 
@@ -407,7 +395,7 @@ export function paintFloor(light: boolean): HTMLCanvasElement {
       const fill = bands[floor(band)];
       ctx.fillStyle =
         warmth > 0
-          ? mixHex(fill, ROGER_APP_AVATAR_PALETTE.G, warmth * (light ? 0.55 : 0.42))
+          ? mixHex(fill, ROGER_APP_AVATAR_PALETTE.B, warmth * (light ? 0.55 : 0.42))
           : fill;
       ctx.fillRect(x, y, 1, 1);
     }

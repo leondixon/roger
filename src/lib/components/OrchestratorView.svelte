@@ -32,10 +32,10 @@
   import { ms } from '../motion';
   import { loadPlainView, savePlainView } from '../plainView';
   import {
-    CREW_BOT_DEFS,
     resolveCrewIdentities,
     type CrewThreadIdentity
   } from '../orchestratorCrew';
+  import { robotStateForTaskStatus } from '../robotFaces';
   import {
     describeGroupProgress,
     isWriterThread,
@@ -131,6 +131,7 @@
   import OrchestratorLauncherPill from './orchestrator/OrchestratorLauncherPill.svelte';
   import OrchestratorSelectionToolbar from './orchestrator/OrchestratorSelectionToolbar.svelte';
   import RepoDomainNetwork from './orchestrator/RepoDomainNetwork.svelte';
+  import RobotSprite from './orchestrator/RobotSprite.svelte';
   import RogerOrbit25 from './orchestrator/RogerOrbit25.svelte';
   import SlackPanel from './orchestrator/SlackPanel.svelte';
   import ThreadContextMenu, {
@@ -1585,19 +1586,12 @@
   {#if blocked && !isLiveTaskStatus(status)}
     <span class="dock-dot muted"></span>
   {:else if crewIdentity && (needsCard || status === 'running')}
-    {@const def = CREW_BOT_DEFS[crewIdentity.botId]}
     <span class="dock-crew-badge">
-      <svg viewBox="0 0 16 16" shape-rendering="crispEdges" aria-hidden="true">
-        {#each def.rects as rect, i (i)}
-          <rect
-            x={rect.x}
-            y={rect.y}
-            width={rect.width}
-            height={rect.height}
-            fill={crewIdentity.palette[rect.ink]}
-          />
-        {/each}
-      </svg>
+      <RobotSprite
+        botId={crewIdentity.botId}
+        palette={crewIdentity.palette}
+        state={robotStateForTaskStatus(status, { needsCard, blocked })}
+      />
     </span>
   {:else if isLiveTaskStatus(status) || working}
     <Spinner size={10} />
@@ -1636,6 +1630,7 @@
     isQuiet={isOrbitLight}
     identities={crewIdentities}
     forging={isDispatching}
+    dispatchSeq={orchestratorStore.dispatchSeq}
     hasReply={replyCardKey !== null}
     sideInset={orbitSideInset}
     isCardOpen={isDeckShown}
@@ -3243,14 +3238,14 @@
   }
 
   /* 16px = one CSS px per sprite cell; other sizes smear the pixel art. */
-  .dock-crew-badge svg {
+  .dock-crew-badge :global(svg) {
     width: 16px;
     height: 16px;
     display: block;
     transition: filter var(--dur-fast) var(--ease-out);
   }
 
-  .dock-row.crew-highlighted .dock-crew-badge svg {
+  .dock-row.crew-highlighted .dock-crew-badge :global(svg) {
     filter: drop-shadow(0 0 3px color-mix(in srgb, var(--crew-accent) 70%, transparent));
   }
 

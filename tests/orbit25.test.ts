@@ -1,11 +1,12 @@
 import { describe, expect, test } from 'bun:test';
-import { botHoverLook } from '../src/lib/orbit25/engine';
+import { botHoverLook, orbitBotFaceState } from '../src/lib/orbit25/engine';
 import {
   ORBIT_FILL_PLANETS,
   buildOrbitWorld,
   computeOrbitStage,
   selectOrbitTasks,
   signsByTask,
+  type OrbitBot,
   type OrbitRepo
 } from '../src/lib/orbit25/world';
 import type { OrchDeckCard } from '../src/lib/stores/orchestrator.svelte';
@@ -136,5 +137,27 @@ describe('2.5D orbit bot hover look', () => {
     expect(botHoverLook('stand', 'asleep', true, 0.62, true, 0).colorMood).toBe('awake');
     expect(botHoverLook('stand', 'asleep', false, 0, true, 0).colorMood).toBe('asleep');
     expect(botHoverLook('stand', 'failed', true, 0, true, 0).colorMood).toBe('failed');
+  });
+});
+
+describe('2.5D orbit bot face state', () => {
+  const bot = (pose: OrbitBot['pose'], sign: OrbitBot['sign'] = null): OrbitBot => ({
+    taskId: 't1',
+    title: 'Task',
+    planetId: 'r0',
+    pose,
+    mood: 'awake',
+    sign
+  });
+
+  test('maps lifecycle, mood, pose, and sign to robot face states', () => {
+    expect(orbitBotFaceState(bot('orbit'), 'failed', { forging: true, goingHome: true })).toBe('starting');
+    expect(orbitBotFaceState(bot('orbit'), 'failed', { goingHome: true })).toBe('done');
+    expect(orbitBotFaceState(bot('orbit'), 'failed')).toBe('failed');
+    expect(orbitBotFaceState(bot('park'), 'asleep')).toBe('asleep');
+    expect(orbitBotFaceState(bot('orbit'), 'awake')).toBe('working');
+    expect(orbitBotFaceState(bot('park', 'decision'), 'awake')).toBe('needs_you');
+    expect(orbitBotFaceState(bot('stand', 'review'), 'awake')).toBe('review');
+    expect(orbitBotFaceState(bot('stand'), 'awake')).toBe('idle');
   });
 });

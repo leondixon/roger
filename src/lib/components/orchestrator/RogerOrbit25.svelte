@@ -13,6 +13,7 @@
     identities: Readonly<Record<string, CrewThreadIdentity>>;
     forging?: boolean;
     hasReply?: boolean;
+    dispatchSeq?: number;
     sideInset?: number;
     isCardOpen?: boolean;
     liftedChrome?: boolean;
@@ -34,6 +35,7 @@
     identities,
     forging = false,
     hasReply = false,
+    dispatchSeq = 0,
     sideInset = 0,
     isCardOpen = false,
     liftedChrome = false,
@@ -96,6 +98,14 @@
   $effect(() => engine?.setView(view));
 
   $effect(() => engine?.setRecorder(perfStore.recorder));
+
+  let lastDispatchSeq = untrack(() => dispatchSeq);
+  $effect(() => {
+    if (dispatchSeq > lastDispatchSeq) {
+      lastDispatchSeq = dispatchSeq;
+      engine?.triggerRogerNod();
+    }
+  });
 
   $effect(() =>
     engine?.sync(world, botIdentities, (id) => (untrack(() => isMerged(id)) ? 'merged' : 'closed'))
