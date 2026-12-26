@@ -35,6 +35,10 @@ impl AppState {
     }
 
     pub(crate) fn load_ticket_context(&mut self, task_id: &str) {
+        let external = self.features.settings.external.as_ref();
+        if external.is_some_and(|status| !status.linear.configured) {
+            return;
+        }
         let Some(key) = self.task_by_id(task_id).and_then(assigned_issue_key) else {
             return;
         };
@@ -58,5 +62,28 @@ impl AppState {
         let open = !self.ticket_context_open(decision_id);
         let chosen = &mut self.features.cards.ticket_open;
         chosen.insert(decision_id.to_string(), open);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::client::ApiError;
+    use crate::AppState;
+    use roger_protocol::{ApiCommand, LinearCommand, OrchTask};
+
+    #[test]
+    fn a_plan_says_nothing_when_its_issue_cannot_be_read() {
+        let mut state = AppState::empty_live("http://127.0.0.1:1", false);
+        state.tasks = vec![OrchTask {
+            id: "t-1".into(),
+            work_key: Some("TILL-12".into()),
+            ..Default::default()
+        }];
+        state.load_ticket_context("t-1");
+        let read = ApiCommand::Linear(LinearCommand::Issue {
+            id: "TILL-12".into(),
+        });
+        state.apply_failure(&read, &ApiError::local("Linear API key is not configured"));
+        assert_eq!(state.status_toast, None);
     }
 }

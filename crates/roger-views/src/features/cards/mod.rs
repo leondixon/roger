@@ -4,6 +4,7 @@ mod ask;
 mod blocked;
 mod head;
 mod hold;
+mod mcp;
 mod note;
 mod permission;
 mod plan_document;
@@ -26,6 +27,7 @@ pub use artifacts::{
 pub use blocked::build_blocked_card;
 pub(crate) use head::model_flag;
 pub use hold::{hold_bar, hold_buttons};
+pub use mcp::build_mcp_setup_card;
 pub(crate) use note::note_dock;
 pub use permission::build_permission_card;
 pub use plan_replies::{plan_reply_pane, plan_reply_strip};

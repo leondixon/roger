@@ -485,7 +485,6 @@ impl AppState {
         }
     }
 
-    /// Drops the line that says a message is on its way, once nothing is being written.
     pub(crate) fn clear_launch_echo(&mut self) {
         let echo = &mut self.features.composer.echo;
         let pending = ["Dispatching:", "Checking:", "Replying:"];

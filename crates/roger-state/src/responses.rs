@@ -618,18 +618,23 @@ impl AppState {
             | McpReply::Test(setup)
             | McpReply::Back(setup)
             | McpReply::SetAccess(setup)
-            | McpReply::SignOut(setup) => self.receive_mcp_setup(*setup),
-            McpReply::ConnectOAuth(reply) => {
-                self.features.settings.sign_in_url = Some(reply.auth_url);
-                self.receive_mcp_setup(reply.setup);
+            | McpReply::SignOut(setup) => {
+                self.receive_mcp_setup(*setup);
+                self.mcp_replied(command);
             }
-            McpReply::Finish(server) => {
-                self.set_success_toast(format!("Saved {}", server.name));
+            McpReply::ConnectOAuth(reply) => {
+                let (id, url) = (reply.setup.id.clone(), reply.auth_url);
+                self.receive_mcp_setup(reply.setup);
+                self.mcp_signing_in(&id, &url);
+            }
+            McpReply::Finish(_) => {
+                self.mcp_replied(command);
                 self.enqueue(McpCommand::ListServers {});
                 self.enqueue(McpCommand::ListSetups {});
             }
             McpReply::Remove(_) | McpReply::DismissSetup(_) => {
-                if let McpCommand::Remove { id } | McpCommand::DismissSetup { id } = command {
+                self.mcp_replied(command);
+                if let McpCommand::DismissSetup { id } = command {
                     self.forget_mcp_setup(id);
                 }
                 self.enqueue(McpCommand::ListServers {});
@@ -730,6 +735,11 @@ impl AppState {
 
     pub(crate) fn failure_handled(&mut self, command: &ApiCommand, error: &ApiError) -> bool {
         self.settle_slack_delivery(&command.key(), Some(&error.message));
+        if let ApiCommand::Mcp(command) = command {
+            if self.mcp_failed(command, error.status) {
+                return true;
+            }
+        }
         if let ApiCommand::Review(ReviewCommand::Diff { task_id }) = command {
             self.finish_early_approval(task_id);
             // why: a card checks the changes unasked; only the inspector was opened to see them.
@@ -851,12 +861,13 @@ impl AppState {
                 self.ticket_batch_failed(error);
                 false
             }
-            // why: the open details say so themselves.
+            // why: the open details say so themselves, and a plan goes without its ticket.
             ApiCommand::Linear(LinearCommand::Issue { id }) => {
                 let selected = self.features.linear.selected.as_deref();
-                selected
-                    .and_then(|selected| self.linear_issue(selected))
-                    .is_some_and(|issue| issue.identifier.eq_ignore_ascii_case(id))
+                self.features.cards.read_tickets.contains(id)
+                    || selected
+                        .and_then(|selected| self.linear_issue(selected))
+                        .is_some_and(|issue| issue.identifier.eq_ignore_ascii_case(id))
             }
             ApiCommand::Linear(LinearCommand::StatusRefs { refs }) => {
                 let now = self.now_ms;
