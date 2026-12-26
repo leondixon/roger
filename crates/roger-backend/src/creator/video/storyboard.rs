@@ -10,6 +10,24 @@ pub enum SceneLayout {
     ParallelSlices,
     OpenDecisions,
     VerificationSummary,
+    SiteShowcase,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ShowcaseItem {
+    pub title: String,
+    #[serde(default)]
+    pub subtitle: String,
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub highlight: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub cue: Option<String>,
+    #[serde(default)]
+    pub image_path: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -113,6 +131,8 @@ pub struct InfographicScene {
     pub decisions: Vec<DecisionItem>,
     #[serde(default)]
     pub checks: Vec<String>,
+    #[serde(default)]
+    pub sites: Vec<ShowcaseItem>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -496,6 +516,18 @@ impl InfographicScene {
                     ids.push(format!("bullet_{idx}"));
                 }
             }
+            SceneLayout::SiteShowcase => {
+                for (idx, s) in self.sites.iter().take(8).enumerate() {
+                    let target = s
+                        .cue
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|v| !v.is_empty())
+                        .map(str::to_string)
+                        .unwrap_or_else(|| format!("site_{idx}"));
+                    ids.push(target);
+                }
+            }
         }
         ids
     }
@@ -675,6 +707,31 @@ impl Storyboard {
                     .collect::<Vec<_>>()
                     .join(" ");
             }
+            for site in &mut scene.sites {
+                site.title = site.title.trim().to_string();
+                site.subtitle = site.subtitle.trim().to_string();
+                site.url = site.url.trim().to_string();
+                site.highlight = site.highlight.trim().to_string();
+                site.tags = site
+                    .tags
+                    .iter()
+                    .map(|t| t.trim().to_string())
+                    .filter(|t| !t.is_empty())
+                    .take(3)
+                    .collect();
+                site.cue = site
+                    .cue
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                site.image_path = site
+                    .image_path
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+            }
         }
     }
 }
@@ -717,6 +774,7 @@ mod tests {
                 lanes: vec![],
                 decisions: vec![],
                 checks: vec![],
+                sites: vec![],
             }],
         };
         sb.sanitize();
@@ -765,6 +823,7 @@ mod tests {
             lanes: vec![],
             decisions: vec![],
             checks: vec![],
+            sites: vec![],
         };
         let segs = explicit.normalized_segments();
         assert_eq!(segs.len(), 2);
@@ -804,5 +863,49 @@ mod tests {
         let chunks = split_for_tts_chunks(&long, MAX_TTS_CHUNK_CHARS);
         assert!(chunks.len() >= 3);
         assert!(chunks.iter().all(|c| c.chars().count() <= MAX_TTS_CHUNK_CHARS));
+    }
+
+    #[test]
+    fn site_showcase_deserializes_targets_and_sanitizes() {
+        let raw = r#"{
+            "title": "Design Portfolio Research",
+            "scenes": [
+                {
+                    "id": "sites",
+                    "layout": "site_showcase",
+                    "headline": "Reference portfolios",
+                    "narration": "Check out Rauno and Emil.",
+                    "sites": [
+                        {
+                            "title": "  Rauno Freiberg  ",
+                            "subtitle": "  Staff Design Engineer  ",
+                            "url": "  https://rauno.me  ",
+                            "highlight": "  Tactile sound and motion  ",
+                            "tags": ["  motion  ", "", "minimal", "sound", "extra"],
+                            "cue": "  rauno  "
+                        },
+                        {
+                            "title": "Emil Kowalski",
+                            "url": "https://emilkowal.ski",
+                            "tags": ["animations"],
+                            "cue": "   "
+                        }
+                    ]
+                }
+            ]
+        }"#;
+        let mut sb: Storyboard = serde_json::from_str(raw).unwrap();
+        assert_eq!(sb.scenes[0].layout, SceneLayout::SiteShowcase);
+        sb.sanitize();
+        assert!(sb.validate().is_ok());
+        assert_eq!(sb.scenes[0].target_ids(), vec!["rauno", "site_1"]);
+        let s0 = &sb.scenes[0].sites[0];
+        assert_eq!(s0.title, "Rauno Freiberg");
+        assert_eq!(s0.subtitle, "Staff Design Engineer");
+        assert_eq!(s0.url, "https://rauno.me");
+        assert_eq!(s0.highlight, "Tactile sound and motion");
+        assert_eq!(s0.tags, vec!["motion", "minimal", "sound"]);
+        assert_eq!(s0.cue.as_deref(), Some("rauno"));
+        assert_eq!(sb.scenes[0].sites[1].cue, None);
     }
 }

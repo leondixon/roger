@@ -888,6 +888,326 @@
     color: #e5eaf5;
   }
 
+  .scene.is-showcase {
+    padding: 18px 36px 14px;
+    justify-content: stretch;
+  }
+
+  .showcase-layout {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 340px;
+    gap: 18px;
+    width: 100%;
+    height: 100%;
+    min-height: 0;
+    align-items: stretch;
+  }
+
+  .showcase-browser {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    overflow: hidden;
+    border-radius: 16px;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    background: rgba(11, 15, 24, 0.92);
+    box-shadow: 0 22px 54px rgba(0, 0, 0, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  }
+
+  .showcase-chrome {
+    flex: 0 0 38px;
+    height: 38px;
+    padding: 0 14px;
+    display: grid;
+    grid-template-columns: 64px minmax(0, 1fr) 72px;
+    align-items: center;
+    gap: 10px;
+    background: rgba(255, 255, 255, 0.045);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.09);
+  }
+
+  .showcase-dots {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .showcase-dot {
+    width: 10px;
+    height: 10px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.18);
+  }
+
+  .showcase-dot.red { background: rgba(244, 63, 94, 0.72); }
+  .showcase-dot.amber { background: rgba(245, 158, 11, 0.72); }
+  .showcase-dot.green { background: rgba(34, 197, 94, 0.72); }
+
+  .showcase-url-pill {
+    justify-self: center;
+    max-width: 100%;
+    min-width: 180px;
+    padding: 4px 14px;
+    border-radius: 999px;
+    background: rgba(8, 11, 17, 0.72);
+    border: 1px solid rgba(255, 255, 255, 0.10);
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    color: #dbe3f4;
+    text-align: center;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .showcase-counter {
+    justify-self: end;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--text-dim);
+    letter-spacing: 0.05em;
+  }
+
+  .showcase-viewport {
+    position: relative;
+    flex: 1;
+    min-height: 0;
+    overflow: hidden;
+    background: #0c1018;
+  }
+
+  .showcase-slide {
+    position: absolute;
+    inset: 0;
+    overflow: hidden;
+    opacity: 0;
+    will-change: opacity;
+    background: #0c1018;
+  }
+
+  .showcase-img {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: auto;
+    min-height: 100%;
+    display: block;
+    will-change: transform;
+  }
+
+  .showcase-fallback {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 16px;
+    padding: 46px 52px;
+    background:
+      radial-gradient(620px 380px at 18% 18%, rgba(var(--accent-rgb), 0.24), transparent 64%),
+      radial-gradient(480px 320px at 86% 84%, rgba(56, 189, 248, 0.13), transparent 65%),
+      linear-gradient(160deg, rgba(16, 22, 34, 0.98), rgba(9, 12, 19, 0.99));
+  }
+
+  .showcase-fallback.is-hidden {
+    display: none;
+  }
+
+  .showcase-fallback-domain {
+    align-self: flex-start;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    font-weight: 600;
+    color: #c7d2fe;
+    padding: 6px 13px;
+    border-radius: 999px;
+    background: rgba(var(--accent-rgb), 0.18);
+    border: 1px solid rgba(var(--accent-rgb), 0.42);
+  }
+
+  .showcase-fallback-title {
+    font-size: 40px;
+    font-weight: 740;
+    letter-spacing: -0.028em;
+    line-height: 1.08;
+    color: #ffffff;
+  }
+
+  .showcase-fallback-sub {
+    font-size: 19px;
+    color: var(--text-dim);
+    line-height: 1.4;
+  }
+
+  .showcase-fallback-highlight {
+    margin-top: 4px;
+    padding: 14px 18px;
+    border-left: 3px solid var(--accent);
+    border-radius: 10px;
+    background: rgba(255, 255, 255, 0.045);
+    border-top: 1px solid rgba(255, 255, 255, 0.08);
+    border-right: 1px solid rgba(255, 255, 255, 0.08);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    font-size: 16px;
+    line-height: 1.42;
+    color: #e6ebf7;
+    max-width: 600px;
+  }
+
+  .showcase-tags {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .showcase-tag {
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    padding: 3px 8px;
+    border-radius: 6px;
+    color: #c7d2fe;
+    background: rgba(var(--accent-rgb), 0.16);
+    border: 1px solid rgba(var(--accent-rgb), 0.34);
+  }
+
+  .showcase-rail {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    padding: 16px 14px;
+    gap: 12px;
+    overflow: hidden;
+  }
+
+  .showcase-rail-header {
+    padding: 2px 4px 10px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.09);
+  }
+
+  .showcase-rail-kicker {
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: #a5b4fc;
+    margin-bottom: 4px;
+  }
+
+  .showcase-rail-title {
+    font-size: 18px;
+    font-weight: 710;
+    letter-spacing: -0.02em;
+    line-height: 1.22;
+    color: #ffffff;
+  }
+
+  .showcase-list {
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    flex: 1;
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .showcase-row {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    padding: 9px 11px;
+    border-radius: 12px;
+    border: 1px solid rgba(255, 255, 255, 0.07);
+    background: rgba(255, 255, 255, 0.028);
+    min-width: 0;
+  }
+
+  .showcase-row.is-active {
+    border-color: rgba(var(--accent-rgb), 0.78);
+    background: linear-gradient(135deg, rgba(var(--accent-rgb), 0.20), rgba(var(--accent-rgb), 0.07));
+    box-shadow: 0 0 0 1px rgba(var(--accent-rgb), 0.3), 0 10px 26px rgba(0, 0, 0, 0.32);
+  }
+
+  .showcase-row-top {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .showcase-row-idx {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    font-weight: 700;
+    width: 22px;
+    height: 20px;
+    border-radius: 6px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    background: rgba(255, 255, 255, 0.06);
+    color: var(--text-muted);
+    flex: 0 0 auto;
+  }
+
+  .showcase-row.is-active .showcase-row-idx {
+    background: var(--accent);
+    color: #fff;
+  }
+
+  .showcase-row-name {
+    font-size: 13.5px;
+    font-weight: 660;
+    color: var(--text-dim);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .showcase-row.is-active .showcase-row-name {
+    color: #ffffff;
+  }
+
+  .showcase-row-sub {
+    font-size: 11.5px;
+    line-height: 1.3;
+    color: var(--text-muted);
+    padding-left: 30px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .showcase-row.is-active .showcase-row-sub {
+    color: #cbd5e1;
+    white-space: normal;
+  }
+
+  .showcase-row-extra {
+    display: none;
+    flex-direction: column;
+    gap: 6px;
+    padding-left: 30px;
+    padding-top: 2px;
+  }
+
+  .showcase-row.is-active .showcase-row-extra {
+    display: flex;
+  }
+
+  .showcase-row-highlight {
+    font-size: 12px;
+    line-height: 1.36;
+    color: #e6ebf7;
+  }
+
   #caption-bar {
     position: absolute;
     left: 0;
@@ -1665,6 +1985,213 @@
     return frag;
   }
 
+  function formatDisplayHost(rawUrl) {
+    if (!rawUrl || !rawUrl.trim()) return 'preview';
+    try {
+      const parsed = new URL(rawUrl.trim());
+      const host = parsed.hostname.replace(/^www\./i, '');
+      const pathname = parsed.pathname && parsed.pathname !== '/' ? parsed.pathname : '';
+      const shortPath = pathname.length > 26 ? `${pathname.slice(0, 26)}…` : pathname;
+      return `${host}${shortPath}`;
+    } catch {
+      return rawUrl.trim().replace(/^https?:\/\/(www\.)?/i, '').slice(0, 38);
+    }
+  }
+
+  function buildShowcaseFallback(site, hostLabel) {
+    const fb = el('div', 'showcase-fallback');
+    fb.appendChild(el('div', 'showcase-fallback-domain', hostLabel));
+    fb.appendChild(el('div', 'showcase-fallback-title', site.title || hostLabel));
+    if (site.subtitle) {
+      fb.appendChild(el('div', 'showcase-fallback-sub', site.subtitle));
+    }
+    const tags = (site.tags || []).slice(0, 3);
+    if (tags.length > 0) {
+      const tagsWrap = el('div', 'showcase-tags');
+      tags.forEach((tg) => tagsWrap.appendChild(el('span', 'showcase-tag', tg)));
+      fb.appendChild(tagsWrap);
+    }
+    if (site.highlight) {
+      fb.appendChild(el('div', 'showcase-fallback-highlight', site.highlight));
+    }
+    return fb;
+  }
+
+  function findSegmentWindowForTargets(sceneTiming, targetIds) {
+    const segs = sceneTiming && Array.isArray(sceneTiming.segments) ? sceneTiming.segments : [];
+    const ids = normalizeTargetIds(targetIds);
+    if (segs.length === 0 || ids.length === 0) return null;
+    let start = null;
+    let end = null;
+    for (const seg of segs) {
+      if (!seg || typeof seg.start !== 'number' || typeof seg.end !== 'number') continue;
+      const hitActive = typeof seg.active === 'string' && ids.includes(seg.active.trim());
+      const hitReveal = Array.isArray(seg.reveals) && seg.reveals.some((r) => ids.includes(String(r).trim()));
+      if (hitActive || hitReveal) {
+        start = start === null ? seg.start : Math.min(start, seg.start);
+        end = end === null ? seg.end : Math.max(end, seg.end);
+      }
+    }
+    if (start === null || end === null) return null;
+    return { start: Math.max(sceneTiming.start, start - 0.06), end };
+  }
+
+  function buildSiteShowcase(scene, sceneTiming, anims, activeGroup) {
+    const sites = (scene.sites || []).slice(0, 8);
+    if (sites.length === 0) {
+      const frag = document.createDocumentFragment();
+      frag.appendChild(buildHeader(scene));
+      frag.appendChild(buildFallbackBullets(scene.bullets || [], sceneTiming, anims, activeGroup));
+      return { content: frag, showcase: null };
+    }
+
+    const layout = el('div', 'showcase-layout');
+    const browser = el('div', 'showcase-browser');
+    const chrome = el('div', 'showcase-chrome');
+    const dots = el('div', 'showcase-dots');
+    dots.appendChild(el('span', 'showcase-dot red'));
+    dots.appendChild(el('span', 'showcase-dot amber'));
+    dots.appendChild(el('span', 'showcase-dot green'));
+    chrome.appendChild(dots);
+
+    const urlPill = el('div', 'showcase-url-pill', formatDisplayHost(sites[0].url));
+    const counter = el('div', 'showcase-counter', `01 / ${pad2(sites.length)}`);
+    chrome.appendChild(urlPill);
+    chrome.appendChild(counter);
+    browser.appendChild(chrome);
+
+    const viewport = el('div', 'showcase-viewport');
+    browser.appendChild(viewport);
+
+    const rail = el('div', 'glass-card showcase-rail');
+    const railHeader = el('div', 'showcase-rail-header');
+    if (scene.kicker) {
+      railHeader.appendChild(el('div', 'showcase-rail-kicker', scene.kicker));
+    }
+    railHeader.appendChild(el('div', 'showcase-rail-title', scene.headline));
+    rail.appendChild(railHeader);
+
+    const list = el('div', 'showcase-list');
+    rail.appendChild(list);
+
+    const slides = [];
+    const rows = [];
+    const hostLabels = [];
+    const rawStarts = [];
+    const segWindows = [];
+
+    sites.forEach((site, idx) => {
+      const hostLabel = formatDisplayHost(site.url);
+      hostLabels.push(hostLabel);
+
+      const slide = el('div', 'showcase-slide');
+      const fallback = buildShowcaseFallback(site, hostLabel);
+      let imgEl = null;
+      if (site.image_path) {
+        fallback.classList.add('is-hidden');
+        imgEl = document.createElement('img');
+        imgEl.className = 'showcase-img';
+        imgEl.alt = site.title || hostLabel;
+        imgEl.src = site.image_path;
+        imgEl.addEventListener('error', () => {
+          imgEl.style.display = 'none';
+          fallback.classList.remove('is-hidden');
+        });
+        slide.appendChild(imgEl);
+      }
+      slide.appendChild(fallback);
+      viewport.appendChild(slide);
+      slides.push({ el: slide, img: imgEl });
+
+      const row = el('div', 'showcase-row');
+      const top = el('div', 'showcase-row-top');
+      top.appendChild(el('span', 'showcase-row-idx', pad2(idx + 1)));
+      top.appendChild(el('span', 'showcase-row-name', site.title || hostLabel));
+      row.appendChild(top);
+      if (site.subtitle) {
+        row.appendChild(el('div', 'showcase-row-sub', site.subtitle));
+      }
+      const extra = el('div', 'showcase-row-extra');
+      const tags = (site.tags || []).slice(0, 2);
+      if (tags.length > 0) {
+        const tagsWrap = el('div', 'showcase-tags');
+        tags.forEach((tg) => tagsWrap.appendChild(el('span', 'showcase-tag', tg)));
+        extra.appendChild(tagsWrap);
+      }
+      if (site.highlight) {
+        extra.appendChild(el('div', 'showcase-row-highlight', site.highlight));
+      }
+      if (tags.length > 0 || site.highlight) {
+        row.appendChild(extra);
+      }
+      list.appendChild(row);
+      rows.push(row);
+
+      const targets = normalizeTargetIds([site.cue, `site_${idx}`]);
+      const at = itemRevealTime(sceneTiming, targets, idx, sites.length, [0.0, 0.85]);
+      rawStarts.push(at);
+      segWindows.push(findSegmentWindowForTargets(sceneTiming, targets));
+      activeGroup.push({ el: row, at, targets });
+    });
+
+    const beatWindows = sites.map((_, idx) => {
+      const segWin = segWindows[idx];
+      const start = segWin ? segWin.start : rawStarts[idx];
+      const nextStart = idx < sites.length - 1
+        ? (segWindows[idx + 1] ? segWindows[idx + 1].start : rawStarts[idx + 1])
+        : Math.max(start + 0.8, sceneTiming.end - 0.15);
+      const end = segWin
+        ? Math.max(start + 0.6, Math.min(sceneTiming.end, Math.max(segWin.end, nextStart)))
+        : Math.max(start + 0.6, nextStart);
+      return { start, end };
+    });
+
+    layout.appendChild(browser);
+    layout.appendChild(rail);
+
+    return {
+      content: layout,
+      showcase: {
+        slides,
+        rows,
+        hostLabels,
+        beatWindows,
+        urlPill,
+        counter,
+        total: sites.length
+      }
+    };
+  }
+
+  function easeInOutQuad(t) {
+    const p = clamp01(t);
+    return p < 0.5 ? 2 * p * p : 1 - Math.pow(-2 * p + 2, 2) / 2;
+  }
+
+  function computeShowcaseState(showcase, tSec) {
+    const wins = showcase.beatWindows;
+    let activeIdx = 0;
+    for (let i = 0; i < wins.length; i += 1) {
+      if (tSec >= wins[i].start) {
+        activeIdx = i;
+      }
+    }
+    const win = wins[activeIdx];
+    const crossFadeSec = 0.22;
+    const elapsedInBeat = Math.max(0, tSec - win.start);
+    const fade = activeIdx > 0 ? clamp01(elapsedInBeat / crossFadeSec) : 1;
+    const dur = Math.max(0.6, win.end - win.start);
+    const panProgress = easeInOutQuad(clamp01(elapsedInBeat / dur));
+    return {
+      activeIdx,
+      prevIdx: activeIdx > 0 ? activeIdx - 1 : -1,
+      fade,
+      fadeStep: Math.round(fade * 8),
+      pan: panProgress,
+      panStep: Math.round(panProgress * 24)
+    };
+  }
+
   function findTimingForScene(scene, idx) {
     const list = (state.timing && state.timing.scenes) || [];
     if (list[idx] && list[idx].id === scene.id) return list[idx];
@@ -1798,6 +2325,7 @@
       const activeGroup = [];
 
       let content;
+      let showcase = null;
       switch (scene.layout) {
         case 'hero_overview':
           content = buildHeroOverview(scene, timing, anims, activeGroup);
@@ -1820,13 +2348,22 @@
         case 'verification_summary':
           content = buildVerificationSummary(scene, timing, anims, edgeAnims, activeGroup);
           break;
+        case 'site_showcase': {
+          const built = buildSiteShowcase(scene, timing, anims, activeGroup);
+          content = built.content;
+          showcase = built.showcase;
+          if (showcase) {
+            root.classList.add('is-showcase');
+          }
+          break;
+        }
         default:
           content = buildHeroOverview(scene, timing, anims, activeGroup);
       }
 
       root.appendChild(content);
       stage.appendChild(root);
-      state.scenes.push({ scene, timing, root, anims, edgeAnims, activeGroup });
+      state.scenes.push({ scene, timing, root, anims, edgeAnims, activeGroup, showcase });
     });
 
     window.__seek(0);
@@ -1910,6 +2447,28 @@
       s.activeGroup.forEach((ag, idx) => {
         ag.el.classList.toggle('is-active', activeSet.has(idx) || activeCols.has(ag.el));
       });
+
+      if (s.showcase) {
+        const sc = computeShowcaseState(s.showcase, t);
+        s.showcase.slides.forEach((slide, idx) => {
+          let op = 0;
+          if (idx === sc.activeIdx) {
+            op = sc.fade;
+          } else if (idx === sc.prevIdx && sc.fade < 1) {
+            op = 1 - sc.fade;
+          }
+          slide.el.style.opacity = op.toFixed(4);
+          if (slide.img) {
+            const py = idx === sc.activeIdx ? -sc.pan * 16 : idx === sc.prevIdx ? -16 : 0;
+            slide.img.style.transform = `translate3d(0, ${py.toFixed(3)}%, 0)`;
+          }
+        });
+        s.showcase.rows.forEach((row, idx) => {
+          row.classList.toggle('is-active', idx === sc.activeIdx);
+        });
+        s.showcase.urlPill.textContent = s.showcase.hostLabels[sc.activeIdx] || 'preview';
+        s.showcase.counter.textContent = `${pad2(sc.activeIdx + 1)} / ${pad2(s.showcase.total)}`;
+      }
     }
 
     const capPill = document.getElementById('caption-pill');
@@ -1951,8 +2510,13 @@
       capKey = `${capIdx}:${Math.round(Math.min(fadeIn, fadeOut) * 10)}`;
     }
     const activeKey = computeActiveIndices(s, t).join('.');
+    let showcaseKey = '';
+    if (s.showcase) {
+      const sc = computeShowcaseState(s.showcase, t);
+      showcaseKey = `|sc:${sc.activeIdx}:${sc.fadeStep}:${sc.panStep}`;
+    }
 
-    return `${activeIdx}|${transKey}|${progBucket}|${capKey}|${activeKey}|${animParts.join(',')}|${edgeParts.join(',')}`;
+    return `${activeIdx}|${transKey}|${progBucket}|${capKey}|${activeKey}|${animParts.join(',')}|${edgeParts.join(',')}${showcaseKey}`;
   };
 })();
 </script>

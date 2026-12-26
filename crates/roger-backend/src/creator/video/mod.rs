@@ -48,6 +48,8 @@ pub struct RenderedVideo {
     pub width: u32,
     pub height: u32,
     pub fps: u32,
+    pub captured_sites: usize,
+    pub fallback_sites: usize,
 }
 
 pub async fn render_explainer_video(

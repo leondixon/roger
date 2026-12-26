@@ -18,7 +18,7 @@ cargo run --release -p roger-app -- --demo --fps 120
 
 ## Backend
 
-`crates/roger-backend` was imported from `roger` at `3d69d5d4`. It uses the same data folder as the Electron app by default, so do not run both at once; set `ROGER_DATA_DIR` for separate data.
+`crates/roger-backend` was imported from `roger` at `3d69d5d4`, plus the then-uncommitted video explainer work. It uses the same data folder as the Electron app by default, so do not run both at once; set `ROGER_DATA_DIR` for separate data.
 
 Sandboxes ("Try it live") bundle `src/lib/mockClient.ts` from the `roger` checkout, so they need `ROGER_DEV_ROOT` to point there.
 

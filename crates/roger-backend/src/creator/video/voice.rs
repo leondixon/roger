@@ -1262,6 +1262,7 @@ mod tests {
                     lanes: vec![],
                     decisions: vec![],
                     checks: vec![],
+                    sites: vec![],
                 },
                 InfographicScene {
                     id: "summary".to_string(),
@@ -1280,6 +1281,7 @@ mod tests {
                     lanes: vec![],
                     decisions: vec![],
                     checks: vec!["Unit tests".to_string()],
+                    sites: vec![],
                 },
             ],
         }
@@ -1317,6 +1319,7 @@ mod tests {
                     lanes: vec![],
                     decisions: vec![],
                     checks: vec![],
+                    sites: vec![],
                 },
                 InfographicScene {
                     id: "done".to_string(),
@@ -1335,6 +1338,7 @@ mod tests {
                     lanes: vec![],
                     decisions: vec![],
                     checks: vec![],
+                    sites: vec![],
                 },
             ],
         };
@@ -1392,6 +1396,7 @@ mod tests {
                 lanes: vec![],
                 decisions: vec![],
                 checks: vec![],
+                sites: vec![],
             }],
         };
 
@@ -1532,6 +1537,7 @@ mod tests {
                 lanes: vec![],
                 decisions: vec![],
                 checks: vec![],
+                sites: vec![],
             }],
         };
         let explicit_track = build_silent_voice_track(&explicit);

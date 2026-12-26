@@ -329,6 +329,10 @@ pub fn orchestrator_router() -> Router<AppState> {
             post(api_retry_plan_explainer),
         )
         .route(
+            "/api/orchestrator/tasks/{id}/explainer/generate",
+            post(api_generate_task_explainer),
+        )
+        .route(
             "/api/orchestrator/tasks/{id}/show-results",
             post(api_show_results),
         )
@@ -7407,6 +7411,21 @@ async fn api_retry_plan_explainer(
         );
     }
     if let Err(e) = plan_explainer::retry_for_decision(&state, &decision) {
+        return err_resp(StatusCode::BAD_REQUEST, e);
+    }
+    Json(json!({ "ok": true, "status": "queued" })).into_response()
+}
+
+async fn api_generate_task_explainer(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Response {
+    let task = match store::get_task(&state.db, &id) {
+        Ok(Some(t)) => t,
+        Ok(None) => return err_resp(StatusCode::NOT_FOUND, "Task not found"),
+        Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+    if let Err(e) = plan_explainer::generate_for_task(&state, &task) {
         return err_resp(StatusCode::BAD_REQUEST, e);
     }
     Json(json!({ "ok": true, "status": "queued" })).into_response()

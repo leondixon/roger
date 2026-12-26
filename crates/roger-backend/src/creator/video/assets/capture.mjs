@@ -170,6 +170,31 @@ async function main() {
 
     await page.evaluate((data) => window.__initExplainer(data), payload);
 
+    await page.evaluate(async () => {
+      const imgs = Array.from(document.querySelectorAll('img'));
+      if (imgs.length === 0) return;
+      const waitOne = (img) => {
+        if (img.complete) {
+          return typeof img.decode === 'function' ? img.decode().catch(() => {}) : Promise.resolve();
+        }
+        return new Promise((resolve) => {
+          const done = () => {
+            if (typeof img.decode === 'function') {
+              img.decode().catch(() => {}).finally(resolve);
+            } else {
+              resolve();
+            }
+          };
+          img.addEventListener('load', done, { once: true });
+          img.addEventListener('error', resolve, { once: true });
+        });
+      };
+      await Promise.race([
+        Promise.all(imgs.map(waitOne)),
+        new Promise((resolve) => setTimeout(resolve, 4000))
+      ]);
+    });
+
     const ffArgs = buildFfmpegArgs({ fps, outputMp4, audioWav, useVt });
     ffmpeg = spawn(ffmpegBin, ffArgs, { stdio: ['pipe', 'ignore', 'pipe'] });
     ffmpeg.stderr.on('data', (chunk) => {

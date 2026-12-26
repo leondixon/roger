@@ -1001,6 +1001,10 @@ pub struct StartTaskTestRunResponse {
     pub saved_project: Option<crate::models::Project>,
 }
 
+fn default_explainer_scope() -> String {
+    "plan".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum OrchEvent {
@@ -1124,6 +1128,8 @@ pub enum OrchEvent {
     PlanExplainerStatus {
         task_id: String,
         decision_id: String,
+        #[serde(default = "default_explainer_scope")]
+        scope: String,
         status: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
