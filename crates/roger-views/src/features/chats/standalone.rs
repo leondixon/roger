@@ -3,8 +3,8 @@ use crate::features::composer::{composer, Composer, Stop};
 use crate::features::widgets::{icon_button, small_button, text_line, wrapped};
 use crate::main_view::RenderCtx;
 use roger_core::{
-    AnchorTo, ArtifactsAction, ChatsAction, FontWeight, IconKind, InspectorTab, Role, ScrollAxis,
-    UiAction, UiCommand,
+    AnchorTo, ArtifactsAction, ChatsAction, Edges, FontWeight, IconKind, InspectorTab, Role,
+    ScrollAxis, UiAction, UiCommand,
 };
 use roger_kit::{
     divider, label, menu, popover, scroll_area, scroll_axis, spacer, ButtonVariant, MenuItem,
@@ -76,6 +76,7 @@ fn topbar(ctx: &RenderCtx<'_>, chat: &OrchStandaloneChat, replying: bool) -> Ele
                 .shrink(1.0)
                 .min_w(0.0)
                 .gap(4.0)
+                .padding(Edges::xy(0.0, 7.0))
                 .align(Align::Center)
                 .clip(),
         )

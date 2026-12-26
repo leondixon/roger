@@ -203,6 +203,20 @@ fn every_row_action_asks_for_exactly_that_thread() {
 }
 
 #[test]
+fn pointing_at_why_keeps_it_there_to_click() {
+    let mut app = harness(loaded());
+    requests(&mut app);
+
+    run(
+        &mut app,
+        json!([{ "op": "click", "test_id": "blocked-why-t5" }]),
+    );
+
+    assert!(requests(&mut app).is_empty());
+    assert_eq!(app.state().blocked_card_task_id.as_deref(), Some("t5"));
+}
+
+#[test]
 fn a_wrong_model_is_flagged_from_the_menu() {
     let mut app = harness(loaded());
     requests(&mut app);
