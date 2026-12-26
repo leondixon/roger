@@ -14,10 +14,12 @@ use roger_core::{
 };
 use roger_text::select::SelectionMap;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::ops::Range;
 
 const DOUBLE_CLICK_SECS: f64 = 0.5;
 const DOUBLE_CLICK_DISTANCE: f32 = 5.0;
+const SETTLE_SECS: f64 = 0.5;
 const BLINK_SECS: f64 = 0.53;
 /// why: a pause this long starts a new wheel gesture, which may pick another container.
 const WHEEL_LATCH_SECS: f64 = 0.15;
@@ -100,11 +102,18 @@ enum Capture {
     },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct Click {
     at: f64,
     point: Point,
     count: u32,
+    target: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Guarded {
+    key: String,
+    changed_at: Option<f64>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -123,6 +132,7 @@ pub struct Interaction {
     pointer: Option<Point>,
     capture: Option<Capture>,
     last_click: Option<Click>,
+    guards: HashMap<String, Guarded>,
     wheel: Option<(f64, String)>,
     hovered_at: f64,
     tooltip_done: bool,
@@ -363,7 +373,33 @@ impl Interaction {
             }
         }
         self.blink(&mut frame, tokens);
+        self.watch_guards(&frame);
         Ok(frame)
+    }
+
+    fn watch_guards(&mut self, frame: &FrameOutput) {
+        for guard in &frame.interaction.press_guards {
+            let seen = self
+                .guards
+                .entry(guard.id.clone())
+                .or_insert_with(|| Guarded {
+                    key: guard.key.clone(),
+                    changed_at: None,
+                });
+            if seen.key != guard.key {
+                seen.key.clone_from(&guard.key);
+                seen.changed_at = Some(self.now);
+            }
+        }
+    }
+
+    pub fn is_settling(&self, now: f64) -> bool {
+        self.guards.keys().any(|id| self.settles(id, now))
+    }
+
+    fn settles(&self, guard_id: &str, now: f64) -> bool {
+        let changed = self.guards.get(guard_id).and_then(|g| g.changed_at);
+        changed.is_some_and(|at| now - at < SETTLE_SECS)
     }
 
     pub fn take_actions(&mut self) -> Vec<UiAction> {
@@ -985,20 +1021,26 @@ impl Interaction {
             return found || dismissed;
         }
 
-        let count = match self.last_click {
-            Some(c)
-                if self.now - c.at <= DOUBLE_CLICK_SECS
-                    && (p.x - c.point.x).hypot(p.y - c.point.y) <= DOUBLE_CLICK_DISTANCE =>
-            {
-                c.count + 1
-            }
-            _ => 1,
-        };
+        let target = hit.and_then(|h| h.test_id.clone());
+        let previous = self.last_click.take().filter(|c| {
+            self.now - c.at <= DOUBLE_CLICK_SECS
+                && (p.x - c.point.x).hypot(p.y - c.point.y) <= DOUBLE_CLICK_DISTANCE
+        });
+        let count = previous.as_ref().map_or(1, |c| c.count + 1);
+        let moved_under_the_pointer = previous.is_some_and(|c| c.target != target);
         self.last_click = Some(Click {
             at: self.now,
             point: p,
             count,
+            target,
         });
+        let guard = hit.and_then(|h| {
+            let guards = &frame.interaction.press_guards;
+            guards.iter().find(|g| g.span.contains(h.node_id))
+        });
+        if guard.is_some_and(|g| moved_under_the_pointer || self.settles(&g.id, self.now)) {
+            return true;
+        }
 
         let in_overlay = hit.is_some_and(|h| {
             let f = &frame.interaction;
@@ -1229,6 +1271,9 @@ impl Interaction {
         if self.is_composing() {
             return true;
         }
+        if matches!(key, KeyCode::Enter | KeyCode::Char(' ')) && self.focus_settles(frame) {
+            return true;
+        }
         if key == KeyCode::Escape && self.cancel_drag() {
             return true;
         }
@@ -1283,6 +1328,17 @@ impl Interaction {
         }
         let trapped = focus::trap(&frame.interaction).is_some() && !self.text_focused;
         self.stop_key(key, m, frame) || (trapped && !m.cmd && !matches!(key, KeyCode::Char(_)))
+    }
+
+    fn focus_settles(&self, frame: &FrameOutput) -> bool {
+        let focused = self.focus.focused_test_id.as_deref();
+        let Some(stop) = focused.and_then(|id| frame.interaction.stop(id)) else {
+            return false;
+        };
+        let guards = &frame.interaction.press_guards;
+        guards
+            .iter()
+            .any(|g| g.span.contains(stop.node) && self.settles(&g.id, self.now))
     }
 
     fn capturing(&self, frame: &FrameOutput) -> Option<String> {

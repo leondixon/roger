@@ -651,7 +651,8 @@ impl<R: ViewRenderer> TestHarness<R> {
         let (key, modifiers) = parse_chord(chord)?;
         let frame = self.render_frame()?;
         let focused = self.ui.focus.focused_test_id.as_deref();
-        if let Some(action) = shortcut_action(&self.state, &frame, focused, key, modifiers) {
+        let held = self.ui.is_settling(self.ui_time);
+        if let Some(action) = shortcut_action(&self.state, &frame, focused, key, modifiers, held) {
             return self.apply(vec![action], &frame);
         }
         if self.send(InputEvent::KeyDown { key, modifiers })?.is_some()
@@ -855,6 +856,7 @@ pub fn shortcut_action(
     focused: Option<&str>,
     key: KeyCode,
     modifiers: Modifiers,
+    held: bool,
 ) -> Option<UiAction> {
     let (code, text) = web_key(key);
     let press = KeyPress {
@@ -865,7 +867,11 @@ pub fn shortcut_action(
         alt: modifiers.alt,
         shift: modifiers.shift,
     };
-    state.key_action(&press, KeyContext::new(frame, focused))
+    let context = KeyContext {
+        held,
+        ..KeyContext::new(frame, focused)
+    };
+    state.key_action(&press, context)
 }
 
 fn web_key(key: KeyCode) -> (String, String) {

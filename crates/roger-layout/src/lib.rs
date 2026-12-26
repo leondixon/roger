@@ -8,7 +8,7 @@ pub use interact::{EditorSpec, Effects, Interact, LayerSpec, ScrollSpec};
 use roger_core::{
     occluders_after, Anchor, Border, Color, CornerRadii, CursorKind, Edges, EscapeStop, FocusGroup,
     FocusStop, FrameInteraction, FrameOutput, GestureRegion, HitRegion, IconKind, LayerKind,
-    LayerRegion, NativeAction, NodeId, NodeSpan, ObjectFit, OrbitSceneParams, PaintCommand,
+    LayerRegion, NativeAction, NodeId, NodeSpan, ObjectFit, OrbitSceneParams, PaintCommand, PressGuard,
     PaintList, PixelSpriteKind, Point, Rect, RichText, Role, RowWindow, ScrollRegion, Selectable,
     SemanticNode, Shadow, Size, TextMeasurer, TextNode, TextRegion, TextStyle, Transform, UiAction, UiTree, WebContent,
     WebSurface,
@@ -1276,6 +1276,14 @@ fn walk_and_emit<'a>(
         ctx.interaction.texts.push(TextNode {
             span,
             key: select.key.clone(),
+        });
+    }
+    let press_guard = interact.and_then(|i| i.press_guard.as_ref());
+    if let (Some(key), Some(id)) = (press_guard, &element.test_id) {
+        ctx.interaction.press_guards.push(PressGuard {
+            id: id.clone(),
+            key: key.clone(),
+            span,
         });
     }
     if let Some(id) = text_region {

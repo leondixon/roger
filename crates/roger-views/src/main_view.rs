@@ -1029,7 +1029,8 @@ fn build_card_deck_stage(ctx: &RenderCtx<'_>) -> Element {
     let deck_shell = Element::column(Role::Region)
         .with_style(deck_shell_style)
         .child(build_deck_nav(ctx, &cards, active_idx))
-        .child(build_deck_card(ctx, active_card, active_idx, cards.len()));
+        .child(build_deck_card(ctx, active_card, active_idx, cards.len()))
+        .children(crate::features::shell::deck_toasts(ctx));
 
     Element::column(Role::Region)
         .with_style(
@@ -1258,6 +1259,7 @@ fn build_deck_card(
     let base = Element::column(Role::Region)
         .selection_region(crate::features::chats::card_passage_region(&card.id))
         .with_test_id("active-deck-card")
+        .guard_presses(card.id.clone())
         .with_label(card.title.clone())
         .with_style(LayoutStyle::column().w_full().shrink(1.0).min_h(0.0).clip())
         .with_background(tokens.bg_surface)

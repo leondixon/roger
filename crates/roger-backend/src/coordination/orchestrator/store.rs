@@ -1577,15 +1577,17 @@ pub fn create_task(db: &Database, p: CreateOrchTaskParams) -> Result<OrchTask, S
 }
 
 pub fn get_task(db: &Database, id: &str) -> Result<Option<OrchTask>, String> {
-    db.with_conn(|conn| {
-        conn.query_row(
-            &format!("SELECT {TASK_COLS} FROM orch_tasks WHERE id = ?1"),
-            params![id],
-            row_to_task,
-        )
-        .optional()
-        .map_err(|e| e.to_string())
-    })
+    db.with_conn(|conn| task_row(conn, id))
+}
+
+fn task_row(conn: &Connection, id: &str) -> Result<Option<OrchTask>, String> {
+    conn.query_row(
+        &format!("SELECT {TASK_COLS} FROM orch_tasks WHERE id = ?1"),
+        params![id],
+        row_to_task,
+    )
+    .optional()
+    .map_err(|e| e.to_string())
 }
 
 pub fn list_subthreads(db: &Database, parent_task_id: &str) -> Result<Vec<OrchTask>, String> {
@@ -1654,7 +1656,16 @@ pub fn update_task(
     id: &str,
     patch: UpdateOrchTaskParams,
 ) -> Result<Option<OrchTask>, String> {
-    let Some(mut task) = get_task(db, id)? else {
+    // why: the whole row is written back, so another writer must not get between read and write.
+    db.with_conn(|conn| update_task_on(conn, id, patch))
+}
+
+fn update_task_on(
+    conn: &Connection,
+    id: &str,
+    patch: UpdateOrchTaskParams,
+) -> Result<Option<OrchTask>, String> {
+    let Some(mut task) = task_row(conn, id)? else {
         return Ok(None);
     };
     let pre_merge_status = (patch.status == Some(OrchTaskStatus::Shipping)
@@ -1801,54 +1812,51 @@ pub fn update_task(
     let loop_config_json = to_optional_json(task.loop_config.as_ref())?;
     let loop_state_json = to_optional_json(task.loop_state.as_ref())?;
 
-    db.with_conn(|conn| {
-        conn.execute(
-            "UPDATE orch_tasks
-             SET status = ?1, agent_id = ?2, model = ?3, task_class = ?4, model_tier = ?5, latest_summary = ?6, current_activity = ?7, error = ?8, branch = ?9, base_branch = ?10, worktree_path = ?11, suggested_actions_json = ?12, merge_queued = ?13, merge_queued_strategy = ?14, merge_in_progress = ?15, merged_at = ?16, acknowledged_at = ?17, merge_push_error = ?18, updated_at = ?19, pre_merge_status = COALESCE(?21, pre_merge_status), auto_resumed_at = ?22, auto_resume_count = ?23, merge_blocker_json = ?24, conflict_resolution_json = ?25, preferred_agent_id = ?26, preferred_model = ?27, queued_start = CASE WHEN ?1 = 'cancelled' THEN NULL ELSE queued_start END, compute_paused_at = ?28, autonomy_mode = ?29, run_targets_json = ?30, loop_config_json = ?31, loop_state_json = ?32, node_id = ?33, requested_node_id = ?34, remote_branch_sha = ?35
-             WHERE id = ?20",
-            params![
-                task.status.as_str(),
-                task.agent_id,
-                task.model,
-                task.task_class,
-                task.model_tier,
-                task.latest_summary,
-                task.current_activity,
-                task.error,
-                task.branch,
-                task.base_branch,
-                task.worktree_path,
-                suggested_actions_json,
-                if task.merge_queued { 1i64 } else { 0i64 },
-                task.merge_queued_strategy,
-                if task.merge_in_progress { 1i64 } else { 0i64 },
-                task.merged_at,
-                task.acknowledged_at,
-                task.merge_push_error,
-                task.updated_at,
-                task.id,
-                pre_merge_status,
-                task.auto_resumed_at,
-                task.auto_resume_count,
-                merge_blocker_json,
-                conflict_resolution_json,
-                task.preferred_agent_id,
-                task.preferred_model,
-                task.compute_paused_at,
-                task.autonomy_mode.as_str(),
-                run_targets_json,
-                loop_config_json,
-                loop_state_json,
-                task.node_id,
-                task.requested_node_id,
-                task.remote_branch_sha
-            ],
-        )
-        .map_err(|e| e.to_string())?;
-        Ok(())
-    })?;
-    // Re-read so computed columns reflect the patch.
-    get_task(db, id)
+    conn.execute(
+        "UPDATE orch_tasks
+         SET status = ?1, agent_id = ?2, model = ?3, task_class = ?4, model_tier = ?5, latest_summary = ?6, current_activity = ?7, error = ?8, branch = ?9, base_branch = ?10, worktree_path = ?11, suggested_actions_json = ?12, merge_queued = ?13, merge_queued_strategy = ?14, merge_in_progress = ?15, merged_at = ?16, acknowledged_at = ?17, merge_push_error = ?18, updated_at = ?19, pre_merge_status = COALESCE(?21, pre_merge_status), auto_resumed_at = ?22, auto_resume_count = ?23, merge_blocker_json = ?24, conflict_resolution_json = ?25, preferred_agent_id = ?26, preferred_model = ?27, queued_start = CASE WHEN ?1 = 'cancelled' THEN NULL ELSE queued_start END, compute_paused_at = ?28, autonomy_mode = ?29, run_targets_json = ?30, loop_config_json = ?31, loop_state_json = ?32, node_id = ?33, requested_node_id = ?34, remote_branch_sha = ?35
+         WHERE id = ?20",
+        params![
+            task.status.as_str(),
+            task.agent_id,
+            task.model,
+            task.task_class,
+            task.model_tier,
+            task.latest_summary,
+            task.current_activity,
+            task.error,
+            task.branch,
+            task.base_branch,
+            task.worktree_path,
+            suggested_actions_json,
+            if task.merge_queued { 1i64 } else { 0i64 },
+            task.merge_queued_strategy,
+            if task.merge_in_progress { 1i64 } else { 0i64 },
+            task.merged_at,
+            task.acknowledged_at,
+            task.merge_push_error,
+            task.updated_at,
+            task.id,
+            pre_merge_status,
+            task.auto_resumed_at,
+            task.auto_resume_count,
+            merge_blocker_json,
+            conflict_resolution_json,
+            task.preferred_agent_id,
+            task.preferred_model,
+            task.compute_paused_at,
+            task.autonomy_mode.as_str(),
+            run_targets_json,
+            loop_config_json,
+            loop_state_json,
+            task.node_id,
+            task.requested_node_id,
+            task.remote_branch_sha
+        ],
+    )
+    .map_err(|e| e.to_string())?;
+    // why: re-read so computed columns reflect the patch.
+    task_row(conn, id)
 }
 
 pub fn set_block_note(db: &Database, id: &str, note: Option<&str>) -> Result<(), String> {
@@ -4500,4 +4508,59 @@ pub fn clear_queued_messages(db: &Database, task_id: &str) -> Result<(), String>
         .map(|_| ())
         .map_err(|e| e.to_string())
     })
+}
+
+#[cfg(test)]
+mod concurrent_update_tests {
+    use super::*;
+
+    #[test]
+    fn an_activity_update_does_not_undo_a_status_set_at_the_same_moment() {
+        let tmp = std::env::temp_dir().join(format!("roger-store-race-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let db = Database::open(&tmp).unwrap();
+        let id = create_task(
+            &db,
+            CreateOrchTaskParams {
+                title: "Needs approval".into(),
+                goal: "Run check".into(),
+                agent_id: "mock".into(),
+                model: "mock-default".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .id;
+        let set = |patch| {
+            update_task(&db, &id, patch).unwrap().unwrap();
+        };
+        let status = |status| UpdateOrchTaskParams {
+            status: Some(status),
+            ..Default::default()
+        };
+
+        for round in 0..500 {
+            set(status(OrchTaskStatus::Running));
+            let start = std::sync::Barrier::new(2);
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    start.wait();
+                    set(UpdateOrchTaskParams {
+                        current_activity: Some(Some("Reading a file".into())),
+                        ..Default::default()
+                    });
+                });
+                scope.spawn(|| {
+                    start.wait();
+                    set(status(OrchTaskStatus::NeedsApproval));
+                });
+            });
+            assert_eq!(
+                get_task(&db, &id).unwrap().unwrap().status,
+                OrchTaskStatus::NeedsApproval,
+                "lost in round {round}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 }
