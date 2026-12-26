@@ -648,3 +648,10 @@ fn a_recording_filed_as_a_link_still_has_its_file_looked_up() {
     });
     assert!(queued(&mut state).contains(&content));
 }
+
+#[test]
+fn a_passage_holding_a_link_finds_its_heading() {
+    let source = "# Plan\n\n## [Rollout](https://a.dev/r)\n\nRead the [runbook](https://a.dev/b) first.";
+    let heading = nearest_heading(source, "Read the runbook first.");
+    assert_eq!(heading.as_deref(), Some("Rollout"));
+}
