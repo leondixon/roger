@@ -9,6 +9,7 @@ pub mod deck_cards;
 pub mod inline_quote;
 pub mod plan_card;
 pub mod plan_diff;
+pub mod plan_replies;
 pub mod plan_sections;
 pub mod plan_side_chats;
 pub mod question_options;
