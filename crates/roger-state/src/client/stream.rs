@@ -39,7 +39,9 @@ impl BackendClient {
         if finished {
             Ok(())
         } else {
-            Err(ApiError::local("The reply ended before it was finished"))
+            Err(ApiError::local(
+                "The reply was cut off before it finished. Send your message again.",
+            ))
         }
     }
 }

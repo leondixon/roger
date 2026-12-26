@@ -616,7 +616,7 @@ pub async fn api_stream_decision_chat(
 
         let join_res = turn_handle.await;
         if client_cancelled {
-            return;
+            accumulated = super::standalone_chat::cut_off(&accumulated);
         }
         if stream_err.is_none() {
             match join_res {

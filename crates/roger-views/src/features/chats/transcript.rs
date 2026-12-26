@@ -45,6 +45,7 @@ enum Row<'a> {
     Prompt(&'a str),
     Streaming(&'a LiveReply),
     Working(&'a LiveReply),
+    Interrupted,
     Error(&'a str),
 }
 
@@ -63,14 +64,18 @@ pub fn transcript(ctx: &RenderCtx<'_>, props: Transcript<'_>) -> Element {
         if !text.is_empty() {
             rows.push(Row::Streaming(reply));
         }
-        if text.is_empty() || props.kind == Kind::Chat {
+        if reply.interrupted {
+            rows.push(Row::Interrupted);
+        } else if text.is_empty() || props.kind == Kind::Chat {
             rows.push(Row::Working(reply));
         }
     }
     let is_empty = rows.is_empty();
     let error = props
         .error
-        .filter(|_| props.live.is_none() || props.kind == Kind::Chat);
+        .filter(|_| {
+            props.live.is_none_or(|reply| reply.interrupted) || props.kind == Kind::Chat
+        });
     rows.extend(error.map(Row::Error));
 
     if is_empty {
@@ -110,6 +115,7 @@ pub fn transcript(ctx: &RenderCtx<'_>, props: Transcript<'_>) -> Element {
             Row::Prompt(text) => (true, prompt(ctx, &props, text)),
             Row::Streaming(reply) => (false, streaming(ctx, &props, reply)),
             Row::Working(reply) => (false, working(ctx, reply)),
+            Row::Interrupted => (false, interrupted(ctx)),
             Row::Error(error) => (false, error_row(ctx, error)),
         };
         let top = if index == 0 { GAP } else { GAP * 0.5 };
@@ -210,11 +216,17 @@ fn prompt(ctx: &RenderCtx<'_>, props: &Transcript<'_>, text: &str) -> Element {
 
 fn streaming(ctx: &RenderCtx<'_>, props: &Transcript<'_>, reply: &LiveReply) -> Element {
     let key = format!("{}-live", props.id);
-    let mut column = reply_column("Streaming reply").with_test_id(key.clone());
+    let name = if reply.interrupted {
+        "Interrupted reply"
+    } else {
+        "Streaming reply"
+    };
+    let mut column = reply_column(name).with_test_id(key.clone());
     if props.kind == Kind::Decision && !reply.tool_calls.is_empty() {
         column = column.child(lookups(ctx, reply.tool_calls.len()));
     }
-    column.child(markdown(ctx, &key, shown_text(props.kind, reply), true))
+    let text = shown_text(props.kind, reply);
+    column.child(markdown(ctx, &key, text, !reply.interrupted))
 }
 
 fn markdown(ctx: &RenderCtx<'_>, key: &str, text: &str, streaming: bool) -> Element {
@@ -434,6 +446,25 @@ fn working(ctx: &RenderCtx<'_>, reply: &LiveReply) -> Element {
             tokens.size_xs,
             FontWeight::Regular,
             tokens.text_secondary,
+        ))
+}
+
+fn interrupted(ctx: &RenderCtx<'_>) -> Element {
+    let text = "Interrupted. This reply was not finished.";
+    Element::row(Role::Region)
+        .with_test_id("chat-interrupted")
+        .with_label(text)
+        .with_style(
+            LayoutStyle::row()
+                .grow(1.0)
+                .min_w(0.0)
+                .padding(Edges::xy(0.0, 4.0)),
+        )
+        .child(label(
+            text,
+            ctx.tokens.size_xs,
+            FontWeight::Medium,
+            ctx.tokens.warning,
         ))
 }
 

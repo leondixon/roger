@@ -254,15 +254,39 @@ async fn upload(client: &BackendClient, path: PathBuf) -> Result<Attachment, Str
     let (name, mime, bytes) = read
         .await
         .map_err(|error| error.to_string())?
-        .map_err(|error| format!("{error:#}"))?;
+        .map_err(|error| why_unreadable(&error))?;
     client
         .upload_attachment(&name, &mime, bytes)
         .await
         .map_err(|error| error.message)
 }
 
+fn why_unreadable(error: &anyhow::Error) -> String {
+    if !error.chain().any(|cause| cause.is::<std::io::Error>()) {
+        return error.to_string();
+    }
+    tracing::warn!(detail = %format!("{error:#}"), "could not read a file to attach");
+    "The file couldn't be read. Check it is still there, then attach it again.".into()
+}
+
 fn read_attachment(path: &Path) -> anyhow::Result<(String, String, Vec<u8>)> {
     let file = roger_shell::files::describe_picked_file(path)?;
     let bytes = std::fs::read(path)?;
     Ok((file.name, file.mime, bytes))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_that_cannot_be_read_is_explained_without_the_system_error() {
+        let missing = read_attachment(Path::new("/nonexistent/till.png")).unwrap_err();
+        assert_eq!(
+            why_unreadable(&missing),
+            "The file couldn't be read. Check it is still there, then attach it again."
+        );
+        let folder = read_attachment(Path::new("/tmp")).unwrap_err();
+        assert_eq!(why_unreadable(&folder), "\"tmp\" is not a file.");
+    }
 }

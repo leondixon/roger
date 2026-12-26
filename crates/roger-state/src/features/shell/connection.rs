@@ -60,6 +60,9 @@ impl AppState {
         } else {
             load.lost_at.get_or_insert(self.now_ms);
         }
+        if status.is_connected() {
+            self.features.chats.forget_lost_errors();
+        }
         self.connection = status;
         self.bump_rev();
     }
