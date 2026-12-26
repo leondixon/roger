@@ -17,7 +17,6 @@ const SHORTEST: usize = 3;
 const LONGEST: usize = 600;
 const CARD_WIDTH: f32 = 420.0;
 
-/// The id of the region a passage of this document can be picked from.
 pub fn region(artifact: &OrchArtifact) -> String {
     format!("artifact-passage-{}", artifact.id)
 }
@@ -37,9 +36,7 @@ pub fn toolbar(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Option<Element> 
         return None;
     }
     let text = selected.text.trim();
-    if text.chars().nth(SHORTEST - 1).is_none() {
-        return None;
-    }
+    text.chars().nth(SHORTEST - 1)?;
     let text: String = text.chars().take(LONGEST).collect();
     let tokens = ctx.tokens;
     let bar = Element::row(Role::Menu)
