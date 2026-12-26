@@ -9,6 +9,14 @@ pub enum ChatsAction {
     },
     CreateStandalone(CreateStandaloneChatBody),
     SetStandaloneOpen(bool),
+    NewStandaloneTab,
+    SendStandalone {
+        chat_id: String,
+        starter: Option<String>,
+    },
+    StartThread {
+        chat_id: String,
+    },
     SendDiscussion {
         decision_id: String,
         question_id: Option<String>,
@@ -41,14 +49,6 @@ pub enum ChatsAction {
         question_id: Option<String>,
         message_id: String,
         apply: OutcomeApply,
-    },
-    NewStandaloneTab,
-    SendStandalone {
-        chat_id: String,
-        starter: Option<String>,
-    },
-    StartThread {
-        chat_id: String,
     },
     SelectPlanSideChat {
         decision_id: String,
