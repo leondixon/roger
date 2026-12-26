@@ -1,5 +1,6 @@
 use super::shell::{body, footer, head_with_controls, heading, markdown, prose, row, CardButton};
 use crate::features::composer::hover_preview;
+use crate::features::status_chips::relations_strip;
 use crate::main_view::RenderCtx;
 use roger_core::{
     Color, CursorKind, FontWeight, IconKind, InspectorTab, NativeAction, Role, UiAction,
@@ -134,6 +135,7 @@ pub fn build_blocked_card(
         controls,
         (index, total),
     ))
+    .children(relations_strip(ctx, task, false))
     .child(divider(tokens))
     .child(content)
     .child(divider(tokens))

@@ -19,6 +19,7 @@ pub mod settings;
 pub mod setup;
 pub mod shell;
 pub mod slack;
+pub mod status_chips;
 pub mod terminal;
 
 use crate::{AppState, BackendEffect};

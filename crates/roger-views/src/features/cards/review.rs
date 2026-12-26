@@ -4,6 +4,7 @@ mod run;
 use crate::features::cards::artifacts::{build_artifact_stage, ArtifactStage, DiffPills};
 use crate::features::cards::model_flag;
 use crate::features::composer::{composer, Composer};
+use crate::features::status_chips::relations_strip;
 use crate::features::widgets;
 use crate::main_view::RenderCtx;
 use decide::{close_confirm, footer, recovery};
@@ -181,6 +182,7 @@ pub fn build_review_card(
     body = body.child(card.status_line());
 
     base.child(card.head((active_idx, total)))
+        .children(relations_strip(ctx, card.task, false))
         .child(body)
         .children(recovery(&card))
         .children(close_confirm(&card))

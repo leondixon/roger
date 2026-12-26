@@ -1,4 +1,5 @@
 use super::head::{artifacts_footer, request_head};
+use crate::features::status_chips::relations_strip;
 use crate::main_view::RenderCtx;
 use roger_core::{
     Border, CardsAction, FontKind, FontWeight, IconKind, PermissionTier, Role, SettingsSection,
@@ -446,6 +447,7 @@ pub fn build_permission_card(
             &request.title,
             (active_idx, total),
         ))
+        .children(task.and_then(|task| relations_strip(ctx, task, false)))
         .child(divider(tokens))
         .child(body);
     if let Some(footer) = task.and_then(|task| artifacts_footer(ctx, task)) {

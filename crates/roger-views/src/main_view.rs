@@ -1483,6 +1483,11 @@ fn build_card_head(
         .child(right)
 }
 
+fn card_relations(ctx: &RenderCtx<'_>, card: &DeckCard) -> Option<Element> {
+    let task = ctx.state.task_by_id(&card.task_id)?;
+    crate::features::status_chips::relations_strip(ctx, task, false)
+}
+
 fn build_plan_card(
     ctx: &RenderCtx<'_>,
     base: Element,
@@ -1650,7 +1655,9 @@ fn build_plan_card(
         .child(spacer())
         .children(hold_buttons(ctx, card, revise).unwrap_or_else(|| vec![primary_cta]));
 
-    let mut base = base.child(build_card_head(ctx, card, active_idx, total));
+    let mut base = base
+        .child(build_card_head(ctx, card, active_idx, total))
+        .children(card_relations(ctx, card));
     if let Some(decision) = decision {
         if let Some(strip) = plan_reply_strip(ctx, decision) {
             base = base.child(divider(tokens)).child(strip);
@@ -2575,6 +2582,7 @@ fn build_decision_card(
     let footer = footer.children(hold_buttons(ctx, card, send).unwrap_or_else(|| vec![primary]));
 
     base.child(build_card_head(ctx, card, active_idx, total))
+        .children(card_relations(ctx, card))
         .child(divider(tokens))
         .child(top_body)
         .children(decision.and_then(|decision| build_decision_artifact_stage(ctx, decision)))
