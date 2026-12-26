@@ -444,7 +444,7 @@ impl AppState {
             }
             (_, Some(decision_id)) => {
                 if self.connection.is_demo() {
-                    self.dismissed_deck_keys.push(card.task_id);
+                    self.dismissed_deck_keys.push(card.task_id.clone());
                 } else {
                     effect = self.request(DecisionCommand::Dismiss {
                         decision_id: decision_id.clone(),
@@ -466,7 +466,15 @@ impl AppState {
         }
         self.plan_step = 0;
         self.close_card_menus();
-        self.set_info_toast("Card dismissed");
+        let waiting = self
+            .decisions
+            .iter()
+            .any(|d| d.task_id == card.task_id && d.status == "pending");
+        self.set_info_toast(match card.kind {
+            DeckCardKind::Plan if !waiting => "Plan dismissed — thread closed",
+            DeckCardKind::Decision if !waiting => "Decision dismissed — thread cancelled",
+            _ => "Card dismissed",
+        });
         self.sync_task_to_selected_deck();
         effect
     }
