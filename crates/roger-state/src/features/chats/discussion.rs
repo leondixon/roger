@@ -280,7 +280,7 @@ impl AppState {
         self.apply_cards(CardsAction::PickOption {
             decision_id: decision_id.to_string(),
             question_id: question_id.unwrap_or(decision_id).to_string(),
-            option_id: Some(applied.option_id).filter(|_| !other),
+            option_id: (!other).then_some(applied.option_id),
         });
         match question_id {
             Some(question_id) => {
