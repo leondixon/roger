@@ -530,7 +530,11 @@ fn a_plan_side_chat_is_read_answered_and_merged() {
     let mut app = harness(state);
     run(
         &mut app,
-        json!([{ "op": "click", "test_id": "plan-side-tab-side_1" }]),
+        json!([
+            { "op": "click", "test_id": "plan-side-tab-side_1" },
+            { "op": "assert_node", "test_id": "plan-side:side_1", "label_contains": "Messages" },
+            { "op": "assert_node", "test_id": "plan-side-undo-e1" }
+        ]),
     );
     shots(&mut app, "plan-side-chat");
     run(

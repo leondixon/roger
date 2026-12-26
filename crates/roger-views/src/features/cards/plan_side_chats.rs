@@ -1,9 +1,10 @@
 use super::note::docked;
-use super::plan_replies::{edit_blocks, markdown, user_bubble};
+use super::plan_replies::edit_blocks;
+use crate::features::chats::{transcript, Entry, Kind, Transcript};
 use crate::features::composer::{Composer, Stop};
 use crate::main_view::RenderCtx;
 use roger_core::{Border, CardsAction, FontWeight, IconKind, Role, UiAction};
-use roger_kit::{button, divider, label, paragraph, scroll_area, spacer, ButtonVariant};
+use roger_kit::{button, divider, label, paragraph, spacer, ButtonVariant};
 use roger_layout::{Align, Element, LayoutStyle};
 use roger_protocol::{OrchDecision, OrchPlanSideChat, PlanCommand, StreamTarget};
 use roger_state::fields::chat_field;
@@ -113,66 +114,83 @@ fn edits(ctx: &RenderCtx<'_>, mut body: Element, chat: &OrchPlanSideChat) -> Ele
     body
 }
 
+fn after_messages(ctx: &RenderCtx<'_>, chat: &OrchPlanSideChat) -> Element {
+    let column = Element::column(Role::Region)
+        .with_style(LayoutStyle::column().w_full().gap(12.0).shrink(0.0));
+    let body = edits(ctx, column, chat);
+    match chat.conflict_note.as_deref() {
+        Some(note) => body.child(paragraph(note, 12.0, ctx.tokens.warning, 1.4)),
+        None => body,
+    }
+}
+
 fn conversation(ctx: &RenderCtx<'_>, chat: &OrchPlanSideChat) -> Element {
     let tokens = ctx.tokens;
     let target = StreamTarget::PlanSideChat {
         chat_id: chat.id.clone(),
     };
-    let mut body = scroll_area(ctx.ui, "plan-side-body", tokens)
+    let entries: Vec<Entry<'_>> = chat
+        .messages
+        .iter()
+        .map(|message| Entry {
+            id: &message.id,
+            user: message.role == "user",
+            content: &message.content,
+            attachments: &message.attachments,
+            tool_calls: &message.tool_calls,
+        })
+        .collect();
+    let count = entries.len();
+    let below = |at: usize| (at + 1 == count).then(|| after_messages(ctx, chat));
+    let empty = if count == 0 {
+        after_messages(ctx, chat)
+    } else {
+        spacer()
+    };
+    let chats = &ctx.state.features.chats;
+    let mut body = Element::column(Role::Region)
         .with_label(chat.title.as_str())
         .with_style(
             LayoutStyle::column()
                 .w_full()
-                .px(22.0)
-                .py(16.0)
-                .gap(12.0)
+                .h(340.0)
                 .shrink(1.0)
                 .min_h(0.0)
                 .clip(),
         );
     if !chat.highlight_text.is_empty() {
         let heading = chat.section_heading.as_deref().unwrap_or("Plan");
-        body = body
-            .child(label(heading, 11.0, FontWeight::Medium, tokens.text_muted))
-            .child(paragraph(
-                format!("“{}”", chat.highlight_text),
-                12.5,
-                tokens.text_secondary,
-                1.45,
-            ));
+        body = body.child(
+            Element::column(Role::Region)
+                .with_style(
+                    LayoutStyle::column()
+                        .w_full()
+                        .px(18.0)
+                        .py(10.0)
+                        .gap(4.0)
+                        .shrink(0.0),
+                )
+                .child(label(heading, 11.0, FontWeight::Medium, tokens.text_muted))
+                .child(paragraph(
+                    format!("“{}”", chat.highlight_text),
+                    12.5,
+                    tokens.text_secondary,
+                    1.45,
+                )),
+        );
     }
-    for message in &chat.messages {
-        body = body.child(if message.role == "user" {
-            user_bubble(ctx, &message.content)
-        } else {
-            markdown(
-                ctx,
-                format!("plan-side-message:{}", message.id),
-                &chat.task_id,
-                &message.content,
-            )
-        });
-    }
-    if let Some(live) = ctx.state.features.chats.live_reply(&target) {
-        if let Some(prompt) = live.prompt.as_deref() {
-            body = body.child(user_bubble(ctx, prompt));
-        }
-        body = body.child(if live.text.is_empty() {
-            paragraph("Thinking…", 12.0, tokens.text_muted, 1.4)
-        } else {
-            markdown(
-                ctx,
-                format!("plan-side-live:{}", chat.id),
-                &chat.task_id,
-                &live.text,
-            )
-        });
-    }
-    body = edits(ctx, body, chat);
-    if let Some(note) = chat.conflict_note.as_deref() {
-        body = body.child(paragraph(note, 12.0, tokens.warning, 1.4));
-    }
-    body
+    body.child(transcript(
+        ctx,
+        Transcript {
+            id: format!("plan-side:{}", chat.id),
+            kind: Kind::Chat,
+            entries,
+            live: chats.live_reply(&target),
+            error: chats.reply_error(&target),
+            empty,
+            below: Some(&below),
+        },
+    ))
 }
 
 fn composer(ctx: &RenderCtx<'_>, chat: &OrchPlanSideChat) -> Element {
