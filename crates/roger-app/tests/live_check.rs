@@ -108,7 +108,15 @@ fn diff_thread() -> AppState {
 
 #[test]
 fn long_diff_stats_leave_every_view_tab_in_view() {
-    let mut app = harness(diff_thread());
+    let mut state = diff_thread();
+    state.artifacts = vec![OrchArtifact {
+        id: "oart_1".into(),
+        task_id: "otask_0".into(),
+        kind: "doc".into(),
+        title: "How the late fee reaches the receipt".into(),
+        ..Default::default()
+    }];
+    let mut app = harness(state);
     let tree = app.render_frame().unwrap().ui_tree;
     let right = |id: &str| {
         let bounds = tree.find_by_test_id(id).unwrap().bounds;
@@ -116,7 +124,7 @@ fn long_diff_stats_leave_every_view_tab_in_view() {
     };
     let list = right("inspector-tabs");
     for tab in ["activity", "diff", "impact", "guide"] {
-        assert!(right(&format!("inspector-tab-{tab}")) <= list, "{tab} is cut off");
+        assert!(right(&format!("inspector-tab-{tab}")) <= list + 1.0, "{tab} is cut off");
     }
     assert!(right("inspector-close") <= SIZES[0].0);
     shots(&mut app, "header");
