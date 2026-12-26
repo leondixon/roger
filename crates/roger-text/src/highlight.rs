@@ -478,7 +478,10 @@ impl<'s> Lexer<'s> {
         let macro_call = spec.name == "rust" && after.starts_with('!') && !after.starts_with("!=");
         let called = after.starts_with('(')
             || (spec.name == "rust" && after.starts_with("::<"))
-            || macro_call;
+            || macro_call
+            || ["fn", "func", "fun", "def", "function"]
+                .iter()
+                .any(|k| before.ends_with(k) && contains_word(spec.keywords, k, false));
         let is_type = (!is_member && contains_word(spec.types, word, spec.ignore_case))
             || (spec.capital_types
                 && word.starts_with(|c: char| c.is_uppercase())
@@ -803,6 +806,7 @@ mod tests {
             &[
                 ("#[derive(Debug)]", Meta),
                 ("fn", Keyword),
+                ("main", Function),
                 ("'a", Meta),
                 ("Vec", Type),
                 ("u8", Type),
