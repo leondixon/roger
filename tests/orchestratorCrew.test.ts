@@ -23,6 +23,8 @@ import {
   resolveCrewIdentities
 } from '../src/lib/orchestratorCrew';
 import {
+  IDLE_BLINK_PERIOD,
+  IDLE_LIFT_PERIOD,
   ROBOT_FACE_META,
   ROBOT_WORKING_BEAT,
   ROGER_NOD_STEPS,
@@ -263,6 +265,45 @@ describe('robotFaces', () => {
         expect(variant).toBe(expected);
       }
     }
+  });
+
+  test('keeps Roger antenna and ears static in idle and review states so only eyes blink', () => {
+    const baseIdle = computeRobotFrameRects('roger', 'idle', 0);
+    const baseCells = rasterizeRects(baseIdle);
+    const rogerFace = ROBOT_FACE_META.roger.faces[0];
+    const eyeCoords = new Set(rogerFace.eyes.map((k) => `${k & 15},${k >> 4}`));
+    const lowestSet = new Set(rogerFace.lowestEyes);
+
+    for (const state of ['idle', 'review'] as const) {
+      const base = computeRobotFrameRects('roger', state, 0);
+      for (let t = 0; t < Math.max(IDLE_BLINK_PERIOD, IDLE_LIFT_PERIOD) * 2; t++) {
+        const isBlink = t % IDLE_BLINK_PERIOD === IDLE_BLINK_PERIOD - 1;
+        expect(robotFrameKey('roger', state, t)).toBe(`roger:${state}:i${isBlink ? 1 : 0}0:0`);
+
+        const rects = computeRobotFrameRects('roger', state, t);
+        if (!isBlink) {
+          expect(rects).toEqual(base);
+          continue;
+        }
+
+        const cells = rasterizeRects(rects);
+        expect(cells.size).toBe(baseCells.size);
+        for (const [coord, ink] of baseCells) {
+          if (!eyeCoords.has(coord)) {
+            expect(cells.get(coord)).toBe(ink);
+          }
+        }
+        for (const k of rogerFace.eyes) {
+          const coord = `${k & 15},${k >> 4}`;
+          expect(cells.get(coord)).toBe(lowestSet.has(k) ? 'H' : 'V');
+        }
+      }
+    }
+
+    expect(ROBOT_FACE_META.roger.loose.every((part) => !part.lift)).toBe(true);
+    expect(robotFrameKey('envoy', 'idle', IDLE_LIFT_PERIOD / 2 - ROBOT_FACE_META.envoy.index * 3)).toBe(
+      'envoy:idle:i01:0'
+    );
   });
 
   test('animates Roger nod with body shifting +1 on ticks [1,2,4,5], fixed antenna pip, and joy smile on steps 6..13', () => {

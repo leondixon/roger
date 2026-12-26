@@ -1110,7 +1110,6 @@ export class OrbitEngine {
 
   private paintRogerSprite(): void {
     const { centerX, centerY, unit } = this.stage;
-    const bob = this.isStill ? 0 : round(sin(this.time * 0.06) * 1.2);
     let rogerState: RobotFaceState = 'idle';
     let rogerTick = this.beatTick;
     if (this.rogerNodStartMs !== null) {
@@ -1126,10 +1125,10 @@ export class OrbitEngine {
       reducedMotion: this.isStill
     })}`;
     const roger = this.sprite(key, () => paintRoger(rogerState, rogerTick, this.isStill));
-    this.stamp(roger, centerX, centerY + bob, ROGER_PIXEL * unit * (1 + this.flare * 0.06));
+    this.stamp(roger, centerX, centerY, ROGER_PIXEL * unit * (1 + this.flare * 0.06));
     if (!this.view.hasReply) return;
     const reply = this.sprite('sign:reply', () => paintSign('reply'));
-    this.stamp(reply, centerX + 36 * unit, centerY - 40 * unit + bob, 2.5 * unit);
+    this.stamp(reply, centerX + 36 * unit, centerY - 40 * unit, 2.5 * unit);
   }
 
   private placeHit(key: string, x: number, y: number, size: number, layer: number): void {
