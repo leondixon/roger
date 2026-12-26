@@ -49,12 +49,12 @@ impl DeckCardKind {
         match self {
             Self::Chat => 0,
             Self::Reply => 1,
-            Self::McpSetup => 1,
-            Self::Results | Self::Plan | Self::Decision => 2,
-            Self::Permission => 3,
-            Self::Approval => 4,
-            Self::Review | Self::Audit => 5,
-            Self::Blocked => 6,
+            Self::McpSetup => 2,
+            Self::Results | Self::Plan | Self::Decision => 3,
+            Self::Permission => 4,
+            Self::Approval => 5,
+            Self::Review | Self::Audit => 6,
+            Self::Blocked => 7,
         }
     }
 }
@@ -489,15 +489,13 @@ impl AppState {
         let mut effect = None;
         match (card.kind, card.decision_id) {
             (DeckCardKind::Blocked, _) => self.blocked_card_task_id = None,
+            (DeckCardKind::McpSetup, _) => {
+                return self
+                    .apply_mcp_card(card.id.strip_prefix("mcp_setup:")?, McpCardAction::Dismiss);
+            }
             (DeckCardKind::Chat, _) => {
                 self.close_chat_card();
                 return None;
-            }
-            (DeckCardKind::McpSetup, _) => {
-                return self.apply_mcp_card(
-                    card.id.strip_prefix("mcp_setup:")?,
-                    McpCardAction::Dismiss,
-                );
             }
             (DeckCardKind::Reply, _) => {
                 self.dismiss_reply_card(card.id.strip_prefix("reply:")?);

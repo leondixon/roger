@@ -298,8 +298,8 @@ impl AppState {
             DeckCardKind::Permission
             | DeckCardKind::Approval
             | DeckCardKind::Blocked
-            | DeckCardKind::Chat
             | DeckCardKind::McpSetup
+            | DeckCardKind::Chat
             | DeckCardKind::Reply => None,
         }
     }
