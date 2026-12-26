@@ -89,8 +89,12 @@ pub async fn launcher_gone() {
 /// Open WebSockets would otherwise hold graceful shutdown for ever. A sandbox's data is
 /// disposable, so cutting it off costs nothing.
 pub fn force_exit_soon() {
-    std::thread::spawn(|| {
-        std::thread::sleep(SHUTDOWN_GRACE);
+    force_exit_after(SHUTDOWN_GRACE);
+}
+
+pub fn force_exit_after(grace: Duration) {
+    std::thread::spawn(move || {
+        std::thread::sleep(grace);
         std::process::exit(0);
     });
 }
