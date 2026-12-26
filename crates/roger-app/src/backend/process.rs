@@ -1,4 +1,4 @@
-//! The backend process, and handing it to the next run of this app so its threads keep running.
+//! why: the backend is handed to the next run of this app, so its threads keep running.
 
 use super::crash_reports::{BackendLog, ProcessOutput};
 use anyhow::{Context, Result};
@@ -19,12 +19,11 @@ const EXIT_POLL: Duration = Duration::from_millis(50);
 
 pub struct Running {
     process: Process,
-    /// The backend stops itself when this closes, which also covers this app crashing.
+    /// why: the backend stops itself when this closes, which also covers this app crashing.
     stdin: Option<OwnedFd>,
     captured: Option<Captured>,
 }
 
-/// Only in dev mode.
 struct Captured {
     output: ProcessOutput,
     // why: the readers own the pipes, and a handover needs them too.
@@ -37,7 +36,7 @@ enum Process {
     Inherited(InheritedProcess),
 }
 
-/// Still a child of this process, but started by the program that ran in it before.
+/// why: still a child of this process, though the program that ran in it before started it.
 struct InheritedProcess {
     pid: libc::pid_t,
     status: Option<ExitStatus>,
@@ -145,7 +144,7 @@ pub struct Handover {
     pub token: String,
     pub stale_backend_files: Vec<String>,
     pub ui: Option<String>,
-    /// Absent when the backend was started by someone else.
+    /// why: absent when someone else started the backend.
     pub running: Option<Running>,
 }
 
@@ -166,8 +165,7 @@ struct InheritedFds {
 }
 
 impl Handover {
-    /// Replaces this program with its newest build. Returns only when that failed, and the backend
-    /// then stops with `self`.
+    /// why: only returns when the restart failed, and the backend then stops with `self`.
     pub fn restart_app(self) -> Result<Infallible> {
         let exe = std::env::current_exe().context("failed to locate the running app")?;
         let process = match &self.running {
@@ -214,7 +212,6 @@ impl Running {
     }
 }
 
-/// What the previous run of this app left for this one.
 pub struct ReceivedHandover(Message);
 
 impl ReceivedHandover {
@@ -242,7 +239,7 @@ impl ReceivedHandover {
         self.0.ui.as_deref()
     }
 
-    /// Needs a Tokio runtime for the backend's output.
+    /// why: needs a Tokio runtime for the backend's output.
     pub fn accept(self, log: &BackendLog) -> Result<Handover> {
         let running = match self.0.process {
             Some(fds) => {

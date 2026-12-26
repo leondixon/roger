@@ -7,8 +7,7 @@ use roger_shell::menu::{
     application_menu, AppMenuOptions, ContextTarget, MenuCommand, MenuItem,
 };
 
-/// The commands the app carries out. The editing commands follow the focused text field, see
-/// [`can_edit`]. In web pages and dialogs macOS performs them.
+/// why: editing follows the focused field ([`can_edit`]); in pages and dialogs macOS does it.
 pub const APP_COMMANDS: &[MenuCommand] = &[
     MenuCommand::CheckForUpdates,
     MenuCommand::Setup,
@@ -92,8 +91,7 @@ pub fn edit_command(command: MenuCommand) -> Option<EditCommand> {
     })
 }
 
-/// Whether an editing command would do something in the focused field. `None` for commands that do
-/// not depend on it: pasting without a focused field goes where typing goes.
+/// why: `None` for commands that ignore the field: pasting without one goes where typing goes.
 pub fn can_edit(command: MenuCommand, state: Option<EditState>) -> Option<bool> {
     let state = state.unwrap_or_default();
     match command {
@@ -105,7 +103,7 @@ pub fn can_edit(command: MenuCommand, state: Option<EditState>) -> Option<bool> 
     }
 }
 
-/// `editor` is the state of the focused field, which a right click on a field makes the clicked one.
+/// why: a right click focuses the field, so `editor` is the clicked one.
 pub fn context_target(hit: Option<&HitRegion>, editor: Option<EditState>) -> ContextTarget {
     match hit.and_then(|region| region.action.as_ref()) {
         Some(UiAction::FocusInput(_) | UiAction::FocusComposer) => ContextTarget {
