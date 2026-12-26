@@ -240,6 +240,51 @@ pub fn focus_macos_application() {
     }
 }
 
+/// Puts the window on the display that holds the pointer.
+#[cfg(target_os = "macos")]
+pub fn place_quick_entry_window(window: &winit::window::Window) -> Result<()> {
+    use crate::quick_entry::quick_entry_frame;
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSEvent, NSScreen};
+    use objc2_foundation::{NSPoint, NSRect, NSSize};
+    use roger_core::Rect;
+
+    let mtm = MainThreadMarker::new().ok_or(ShellError::NotOnMainThread)?;
+    let pointer = NSEvent::mouseLocation();
+    let screens = NSScreen::screens(mtm);
+    let holds_pointer = |screen: &NSScreen| {
+        let f = screen.frame();
+        pointer.x >= f.origin.x
+            && pointer.x < f.origin.x + f.size.width
+            && pointer.y >= f.origin.y
+            && pointer.y <= f.origin.y + f.size.height
+    };
+    let screen = screens
+        .iter()
+        .find(|screen| holds_pointer(screen))
+        .or_else(|| NSScreen::mainScreen(mtm))
+        .ok_or(ShellError::Unsupported(
+            "showing a window without a display",
+        ))?;
+    let area = screen.visibleFrame();
+    let frame = quick_entry_frame(Rect::new(
+        0.0,
+        0.0,
+        area.size.width as f32,
+        area.size.height as f32,
+    ));
+    // why: AppKit measures from the bottom of the screen.
+    let bottom = area.origin.y + area.size.height - f64::from(frame.bottom());
+    nswindow_from_winit(window)?.setFrame_display(
+        NSRect::new(
+            NSPoint::new(area.origin.x + f64::from(frame.x), bottom),
+            NSSize::new(frame.width.into(), frame.height.into()),
+        ),
+        true,
+    );
+    Ok(())
+}
+
 /// Shows Roger's icon in the Dock for a build that does not run from an app bundle.
 #[cfg(target_os = "macos")]
 pub fn set_macos_dock_icon() -> Result<()> {
@@ -345,6 +390,11 @@ impl DockClicks {
 
 #[cfg(not(target_os = "macos"))]
 pub fn focus_macos_application() {}
+
+#[cfg(not(target_os = "macos"))]
+pub fn place_quick_entry_window(_window: &winit::window::Window) -> Result<()> {
+    Err(ShellError::Unsupported("the quick-entry window").into())
+}
 
 #[cfg(not(target_os = "macos"))]
 pub fn set_macos_dock_icon() -> Result<()> {

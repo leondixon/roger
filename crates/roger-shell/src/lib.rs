@@ -6,15 +6,18 @@ pub mod macos;
 pub mod menu;
 pub mod notifications;
 pub mod opener;
+pub mod quick_entry;
 pub mod shortcut;
 pub mod url_policy;
 pub mod web;
+pub mod window_state;
 
 pub use a11y::{build_accesskit_tree_update, map_role, AccessKitBridge};
 pub use macos::{
     configure_macos_window, focus_macos_application, hide_macos_application,
     layout_macos_traffic_lights, macos_double_click_interval, minimize_macos_window,
-    perform_macos_titlebar_double_click,     set_macos_dock_icon, sync_macos_window_appearance, toggle_macos_fullscreen,
+    perform_macos_titlebar_double_click, place_quick_entry_window,
+    set_macos_dock_icon, sync_macos_window_appearance, toggle_macos_fullscreen,
     DockClicks,
 };
 
