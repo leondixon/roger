@@ -17,6 +17,7 @@ pub mod build_team;
 pub mod compute_monitor;
 pub mod engine_errors;
 pub mod engine_probe;
+pub mod keep_awake;
 pub mod process_tree;
 pub mod provider_limits;
 pub mod providers;

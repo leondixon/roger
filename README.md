@@ -64,6 +64,8 @@ Inside a Roger thread (`ROGER_SESSION_TOKEN` is set) the app shows demo data unl
 
 `crates/roger-backend` was imported from `roger` at `3d69d5d4`, plus the then-uncommitted video explainer work.
 
+While a thread is running, Roger keeps the Mac from going to sleep by itself, on the hub and on workers. Closing the lid still puts a laptop to sleep.
+
 ## Development
 
 ```bash

@@ -1069,6 +1069,11 @@ pub async fn serve_worker(cfg: WorkerServerConfig) -> Result<(), String> {
     let worker_name = cfg.worker_name.clone();
     let (state, proxy_handle) = WorkerServerState::new(cfg).await?;
     let proxy_port = state.proxy_port;
+    let active_tasks = state.active_tasks.clone();
+    // why: a held lock means a task is starting or ending right now.
+    let _keep_awake = crate::runtime::keep_awake::spawn_keep_awake(move || {
+        active_tasks.try_lock().map_or(true, |tasks| !tasks.is_empty())
+    });
     let app = build_worker_router(state);
     let listener = tokio::net::TcpListener::bind(bind_addr)
         .await

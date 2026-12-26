@@ -475,6 +475,9 @@ async fn serve(auth_token: Arc<String>, exit_with_launcher: bool) {
         crate::coordination::orchestrator::fallback::spawn_limit_coordinator(state.clone());
     let compute_state = state.clone();
     let _sleeper = coordination::orchestrator::sleep::spawn_sleeper(state.clone());
+    let orchestrator = state.orchestrator.clone();
+    let _keep_awake =
+        runtime::keep_awake::spawn_keep_awake(move || orchestrator.active_task_count() > 0);
     if !sandbox_mode::enabled() {
         runtime::build_slots::install(&state.data_dir, &state.db.get_settings().unwrap_or_default());
         let _sweeper = coordination::orchestrator::worktree_gc::spawn_sweeper(state.clone());
