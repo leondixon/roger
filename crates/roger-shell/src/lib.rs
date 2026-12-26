@@ -3,8 +3,10 @@ pub mod clipboard;
 pub mod dialogs;
 pub mod files;
 pub mod macos;
+pub mod menu;
 pub mod notifications;
 pub mod opener;
+pub mod shortcut;
 pub mod url_policy;
 pub mod web;
 
