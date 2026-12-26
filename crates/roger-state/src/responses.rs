@@ -390,8 +390,8 @@ impl AppState {
                     self.dismiss_reply_card(&card_id);
                 }
                 self.active_standalone_chat_id = Some(reply.side_chat.id.clone());
-                self.features.chats.standalone_open = true;
                 self.upsert_standalone_chat(reply.side_chat);
+                self.show_chat_card();
             }
             ChatReply::PatchStandalone(reply) | ChatReply::DiscardStandalone(reply) => {
                 self.upsert_standalone_chat(reply.side_chat);
@@ -791,6 +791,7 @@ impl AppState {
                 true
             }
             ApiCommand::Chat(ChatCommand::CreateStandalone { .. }) => {
+                self.close_chat_card_if_empty();
                 let opening = self.features.chats.opening_reply.take().is_some();
                 if opening {
                     self.set_error_toast_no_autofix("Could not open standalone chat");

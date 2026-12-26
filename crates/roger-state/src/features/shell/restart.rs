@@ -142,6 +142,7 @@ impl AppState {
     pub fn restore_screen(&mut self, restart: &RestartState) {
         let screen = restart.screen.clone();
         self.selected_project = screen.project;
+        self.features.chats.standalone_open = screen.standalone;
         let cards = self.deck_cards();
         if let Some(index) = cards
             .iter()
@@ -166,11 +167,8 @@ impl AppState {
             self.features.shell.project_editor = Some(id);
             self.features.shell.project_form = form;
         }
-        if screen.standalone {
-            self.features.chats.standalone_open = true;
-            if let Some(chat_id) = screen.standalone_chat {
-                self.restore_action(UiAction::SelectStandaloneChat(chat_id));
-            }
+        if let Some(chat_id) = screen.standalone_chat.filter(|_| screen.standalone) {
+            self.restore_action(UiAction::SelectStandaloneChat(chat_id));
         }
         self.linear_pane_open = screen.linear;
         self.slack_panel_open = screen.slack;

@@ -724,7 +724,7 @@ fn build_orbit_scene_data(
             DeckCardKind::Decision => Some(OrbitSign::Decision),
             DeckCardKind::Permission | DeckCardKind::Approval => Some(OrbitSign::Permission),
             DeckCardKind::Review | DeckCardKind::Audit => Some(OrbitSign::Review),
-            DeckCardKind::Blocked | DeckCardKind::Reply => None,
+            DeckCardKind::Blocked | DeckCardKind::Chat | DeckCardKind::Reply => None,
             DeckCardKind::Results => Some(OrbitSign::Review),
         });
         let pose = if task.status.is_active() {
@@ -1302,6 +1302,7 @@ fn build_deck_card(
         .with_shadow(shadow);
 
     match card.kind {
+        DeckCardKind::Chat => crate::features::chats::standalone_card(ctx, base),
         DeckCardKind::Results => build_results_card(ctx, base, card, active_idx, total),
         DeckCardKind::Reply => build_reply_card(ctx, base, card, active_idx, total),
         DeckCardKind::Plan => build_plan_card(ctx, base, card, active_idx, total),
@@ -3815,7 +3816,7 @@ pub(crate) fn card_dot_color(kind: DeckCardKind, tokens: &ResolvedTokens) -> Col
         DeckCardKind::Review => tokens.accent_text,
         DeckCardKind::Audit => tokens.accent_text,
         DeckCardKind::Blocked => tokens.text_muted,
-        DeckCardKind::Results => tokens.accent_text,
+        DeckCardKind::Results | DeckCardKind::Chat => tokens.accent_text,
         DeckCardKind::Reply => tokens.warning,
     }
 }

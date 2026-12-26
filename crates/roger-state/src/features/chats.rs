@@ -1,3 +1,7 @@
+mod standalone;
+
+pub use standalone::ARCHIVED_CHATS_POPOVER;
+
 use crate::client::ApiError;
 use crate::events::upsert_by_id;
 use crate::{AppState, BackendEffect};
@@ -107,7 +111,13 @@ impl AppState {
             ChatsAction::CreateStandalone(body) => {
                 return self.request(ChatCommand::CreateStandalone { body });
             }
-            ChatsAction::SetStandaloneOpen(open) => chats.standalone_open = open,
+            ChatsAction::SetStandaloneOpen(true) => self.show_chat_card(),
+            ChatsAction::SetStandaloneOpen(false) => self.close_chat_card(),
+            ChatsAction::NewStandaloneTab => return self.new_standalone_chat(),
+            ChatsAction::SendStandalone { chat_id, starter } => {
+                return self.send_standalone(chat_id, starter);
+            }
+            ChatsAction::StartThread { chat_id } => return self.start_thread_from_chat(&chat_id),
             ChatsAction::SelectPlanSideChat {
                 decision_id,
                 chat_id,
@@ -251,7 +261,10 @@ impl AppState {
         match reply.prompt {
             Some(prompt) => {
                 self.drop_unsaved_message(target);
-                self.features.chats.drafts.insert(target.key(), prompt);
+                let draft = self.features.chats.drafts.entry(target.key()).or_default();
+                if draft.trim().is_empty() {
+                    *draft = prompt;
+                }
                 self.set_error_toast_no_autofix(format!("Not sent: {error}"));
             }
             None => self.set_error_toast_no_autofix(format!("The reply stopped: {error}")),
