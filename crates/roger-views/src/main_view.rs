@@ -363,13 +363,6 @@ fn build_workspace_frame(ctx: &RenderCtx<'_>) -> Element {
 
     frame = frame.children(crate::features::dock::readout(ctx));
 
-    if ctx.state.slack_panel_open {
-        frame = frame.child(crate::overlays::build_slack_panel(
-            ctx.state,
-            tokens,
-            ctx.hovered_test_id,
-        ));
-    }
 
     if ctx.state.repos_popover_open {
         frame = frame.child(crate::overlays::build_indexed_repos_popover(

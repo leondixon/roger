@@ -638,12 +638,7 @@ impl AppState {
         match (command, reply) {
             (_, SlackReply::Channels(reply)) => self.features.slack.channels = reply.channels,
             (_, SlackReply::Threads(reply)) => self.receive_slack_threads(reply.threads),
-            (_, SlackReply::Watch(reply)) => {
-                let id = reply.thread.id.clone();
-                self.receive_slack_thread(reply.thread);
-                self.features.slack.open = Some(id.clone());
-                self.enqueue(SlackCommand::Messages { id });
-            }
+            (_, SlackReply::Watch(reply)) => self.slack_watched(reply.thread),
             (SlackCommand::Messages { id }, SlackReply::Messages(reply)) => {
                 self.receive_slack_messages(id, reply.thread, reply.messages);
             }
@@ -824,8 +819,16 @@ impl AppState {
                 true
             }
             ApiCommand::Slack(SlackCommand::Reply { id, .. }) => {
-                let errors = &mut self.features.slack.errors;
+                let errors = &mut self.features.slack.send_errors;
                 errors.insert(id.clone(), error.message.clone());
+                true
+            }
+            ApiCommand::Slack(SlackCommand::Watch { .. }) => {
+                self.features.slack.watch_error = Some(error.message.clone());
+                true
+            }
+            ApiCommand::Slack(SlackCommand::Unwatch { .. }) => {
+                self.features.slack.stop_error = Some(error.message.clone());
                 true
             }
             _ => false,
