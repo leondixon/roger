@@ -29,6 +29,14 @@ pub fn format_relative_time(iso: &str, now_ms: i64, utc_offset_minutes: i32) -> 
     }
 }
 
+pub fn format_date(iso: &str, utc_offset_minutes: i32) -> String {
+    let Some(ms) = parse_ms(iso) else {
+        return iso.to_owned();
+    };
+    let local = local_ms(ms, utc_offset_minutes);
+    format!("{}, {}", month_day(local), civil_from_ms(local).year)
+}
+
 /// "Dec 19, 9:05 PM", or `iso` itself when it is not a time.
 pub fn format_full_timestamp(iso: &str, utc_offset_minutes: i32) -> String {
     let Some(ms) = parse_ms(iso) else {

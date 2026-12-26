@@ -178,15 +178,15 @@ impl AppState {
             CardsAction::ShowSideChat {
                 decision_id,
                 chat_id,
-            } => return self.show_side_chat(decision_id, chat_id),
+            } => return self.show_plan_side_chat(decision_id, chat_id),
             CardsAction::SendSideChat {
                 decision_id,
                 chat_id,
-            } => return self.send_side_chat(decision_id, chat_id),
+            } => return self.send_plan_side_chat(decision_id, chat_id),
             CardsAction::StopSideChat(chat_id) => {
                 return self.stop_stream(StreamTarget::PlanSideChat { chat_id })
             }
-            CardsAction::MergeSideChats(decision_id) => self.merge_side_chats(&decision_id),
+            CardsAction::MergeSideChats(decision_id) => self.merge_plan_side_chats(&decision_id),
             CardsAction::CancelUnmergedApprove => self.features.cards.confirm_unmerged = None,
         }
         None

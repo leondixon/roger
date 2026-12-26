@@ -6,13 +6,16 @@ use roger_core::{
     TextAlign, TextInputTarget, TextStyle, ThemeMode, ThreadsDockView, UiAction,
 };
 use roger_kit::{
-    autonomy_toggle, button_with_kbd, divider, flat_radio_option, hstack, kbd_chip, label, paragraph, rich::MarkdownView, scroll_area, send_button, spacer, tooltip_layer, ButtonVariant, Interaction, };
+    autonomy_toggle, button_with_kbd, divider, flat_radio_option, hstack, kbd_chip, label,
+    paragraph, rich::MarkdownView, scroll_area, send_button, spacer, tooltip_layer, ButtonVariant,
+    Interaction,
+};
 use roger_layout::{AbsoluteInset, Align, Dim, Element, Justify, LayoutStyle};
 use roger_protocol::{
     ArtifactCommand, OrchDecision, OrchTask,
 };
 use crate::features::cards::{
-    build_approval_card, build_permission_card, plan_reply_pane, plan_reply_strip,
+    build_approval_card, build_permission_card, has_open_reply, plan_reply_pane, plan_reply_strip,
     unmerged_bar,
 };
 use roger_state::logic::threads::assignments::{assigned_issue_key, thread_ticket_id};
@@ -49,22 +52,16 @@ pub fn build_main_view(ctx: &RenderCtx<'_>) -> Element {
         .with_style(LayoutStyle::column().w_full().h_full().clip())
         .with_background(tokens.bg_sidebar)
         .child(build_titlebar(ctx))
+        .children(crate::features::shell::connection_banners(ctx))
         .child(build_workspace_frame(ctx));
 
     if ctx.state.inspector_task_id.is_some() {
         root = root.child(crate::features::inspector::build(ctx));
     }
 
-    if ctx.state.setup_open {
-        root = root.child(crate::setup_modal::build_setup_modal(
-            ctx.state,
-            tokens,
-            ctx.hovered_test_id,
-            ctx.focused_test_id,
-        ));
-    }
-
-    root = root.children(crate::settings_modal::build_settings_modal(ctx));
+    root = root.children(crate::features::setup::build_setup_modal(ctx));
+    root = root.children(crate::features::settings::build_settings_modal(ctx));
+    root = root.children(crate::features::shell::project_modal(ctx));
     root = root.children(crate::features::shell::lightbox(ctx));
 
     root = root.children(crate::features::shell::toast_stack(ctx));
@@ -252,6 +249,9 @@ fn build_workspace_frame(ctx: &RenderCtx<'_>) -> Element {
         .child(bottom_glow);
 
     match ctx.state.canvas_mode {
+        _ if ctx.state.first_load().is_some() => {
+            frame = frame.children(crate::features::shell::first_load(ctx));
+        }
         CanvasMode::Orbit25 => {
             let is_quiet_light = ctx.state.canvas_style == CanvasStyle::Orbit25Light;
             let orbit_dark = tokens.theme == ThemeMode::Dark && !is_quiet_light;
@@ -259,7 +259,7 @@ fn build_workspace_frame(ctx: &RenderCtx<'_>) -> Element {
                 0.0,
                 0.0,
                 (ctx.viewport.width - 12.0).max(320.0),
-                (ctx.viewport.height - 50.0).max(240.0),
+                (ctx.viewport.height - 50.0 - crate::features::shell::banners_height(ctx)).max(240.0),
             );
             let (orbit_params, bot_meta, planet_counts) =
                 build_orbit_scene_data(ctx, false, is_quiet_light);
@@ -360,22 +360,7 @@ fn build_workspace_frame(ctx: &RenderCtx<'_>) -> Element {
         .child(build_launcher_bar(ctx))
         .child(build_bottom_left_controls(ctx));
 
-    if ctx.state.linear_pane_open {
-        frame = frame.child(crate::overlays::build_linear_pane(
-            ctx.state,
-            tokens,
-            ctx.hovered_test_id,
-        ));
-        if ctx.state.linear_filter_menu_open {
-            frame = frame.child(crate::overlays::build_linear_filter_menu(
-                ctx.state,
-                tokens,
-                ctx.hovered_test_id,
-            ));
-        }
-    } else {
-        frame = frame.child(build_linear_pill(ctx));
-    }
+    frame = frame.children(crate::features::linear::elements(ctx));
 
     frame = frame.children(crate::features::dock::readout(ctx));
 
@@ -402,8 +387,7 @@ fn build_orbit_toolbar(ctx: &RenderCtx<'_>) -> Element {
     let tokens = ctx.tokens;
     let active_workers = ctx.state.active_worker_count();
     let is_quiet_light = is_quiet_light_orbit(ctx);
-    let repos_label = match ctx.state.projects.len() {
-        0 => "No repos".to_string(),
+    let repos_label = match ctx.state.repo_indexes.len() {
         1 => "Indexed · 1 repo".to_string(),
         count => format!("Indexed · {count} repos"),
     };
@@ -922,7 +906,7 @@ fn build_orbit_interactive_layer(
         || ctx.state.audit_target_repo_menu_open
         || ctx.state.perf_popover_open
         || ctx.state.slack_panel_open
-        || ctx.state.linear_pane_open;
+        || crate::features::linear::pane_shown(ctx);
     let stage_right = if is_dock_expanded(ctx) {
         (stage_bounds.width - 316.0).max(16.0)
     } else {
@@ -1142,7 +1126,11 @@ fn build_card_deck_stage(ctx: &RenderCtx<'_>) -> Element {
     } else {
         0.0
     };
-    let left_dock_w = if ctx.state.linear_pane_open { 264.0 } else { 0.0 };
+    let left_dock_w = if crate::features::linear::pane_shown(ctx) {
+        264.0
+    } else {
+        0.0
+    };
     let dock_clearance = |w: f32| -> f32 {
         if w <= 0.0 {
             20.0
@@ -1869,11 +1857,9 @@ fn build_plan_card(
         if let Some(strip) = plan_reply_strip(ctx, decision) {
             base = base.child(divider(tokens)).child(strip);
         }
-        let (pane, replaced) = plan_reply_pane(ctx, base, decision);
-        if replaced {
-            return pane;
+        if has_open_reply(ctx, decision) {
+            return plan_reply_pane(ctx, base, decision);
         }
-        base = pane;
     }
 
     let base = base
@@ -4162,40 +4148,6 @@ fn build_empty_deck_card(ctx: &RenderCtx<'_>, shadow: Shadow) -> Element {
                     tokens,
                 )),
         )
-}
-
-fn build_linear_pill(ctx: &RenderCtx<'_>) -> Element {
-    let tokens = ctx.tokens;
-    let hovered = ctx.is_hovered("linear-pill");
-    let mut pill = Element::row(Role::Button)
-        .with_test_id("linear-pill")
-        .with_label(ctx.state.linear_summary.clone())
-        .with_style(
-            LayoutStyle::row()
-                .pos_absolute(AbsoluteInset::bl(50.0, 16.0))
-                .h(28.0)
-                .px(8.0)
-                .gap(6.0)
-                .align(Align::Center)
-                .shrink(0.0),
-        )
-        .with_radius(6.0)
-        .with_action(UiAction::ToggleLinearPane)
-        .with_focusable(true)
-        .with_cursor(CursorKind::Pointer)
-        .child(Element::icon(IconKind::TicketInReview, tokens.accent_text, 12.0))
-        .child(label(
-            &ctx.state.linear_summary,
-            11.0,
-            FontWeight::Medium,
-            tokens.text_muted,
-        ))
-        .child(Element::icon(IconKind::ChevronUp, tokens.text_muted, 11.0));
-
-    if hovered {
-        pill = pill.with_background(tokens.bg_surface_hover);
-    }
-    pill
 }
 
 fn build_bottom_left_controls(ctx: &RenderCtx<'_>) -> Element {

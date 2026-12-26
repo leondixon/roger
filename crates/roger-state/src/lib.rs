@@ -185,10 +185,6 @@ fn default_perf_slots_total() -> u8 {
     4
 }
 
-fn default_linear_summary() -> String {
-    "2 in review · 3 Linear".to_string()
-}
-
 fn default_failed_count() -> usize {
     2
 }
@@ -199,10 +195,6 @@ fn default_history_count() -> usize {
 
 fn default_model_preset() -> String {
     "Hybrid".to_string()
-}
-
-fn default_linear_assignee_filter() -> String {
-    "assigned".to_string()
 }
 
 fn default_mcp_add_mode() -> String {
@@ -257,8 +249,6 @@ pub struct AppState {
     pub perf_slots_used: u8,
     #[serde(default = "default_perf_slots_total")]
     pub perf_slots_total: u8,
-    #[serde(default = "default_linear_summary")]
-    pub linear_summary: String,
     #[serde(default = "default_failed_count")]
     pub failed_count: usize,
     #[serde(default = "default_history_count")]
@@ -289,8 +279,6 @@ pub struct AppState {
     pub model_preset: String,
     #[serde(default)]
     pub linear_pane_open: bool,
-    #[serde(default)]
-    pub linear_ready_only: bool,
     #[serde(default)]
     pub slack_panel_open: bool,
     #[serde(default)]
@@ -330,10 +318,6 @@ pub struct AppState {
     #[serde(default)]
     pub setup_other_tools_open: bool,
     #[serde(default)]
-    pub linear_filter_menu_open: bool,
-    #[serde(default = "default_linear_assignee_filter")]
-    pub linear_assignee_filter: String,
-    #[serde(default)]
     pub inspector_switcher_open: bool,
     #[serde(default)]
     pub artifact_view_mode: ArtifactViewMode,
@@ -367,10 +351,6 @@ pub struct AppState {
     pub reveal_linear_key: bool,
     #[serde(default)]
     pub reveal_slack_token: bool,
-    #[serde(default)]
-    pub linear_initiative_filter: Option<String>,
-    #[serde(default)]
-    pub linear_project_filter: Option<String>,
     #[serde(default)]
     pub collapsed_diff_files: Vec<String>,
     #[serde(default)]
@@ -509,7 +489,6 @@ impl Default for AppState {
             perf_ram_pct: default_perf_ram_pct(),
             perf_slots_used: default_perf_slots_used(),
             perf_slots_total: default_perf_slots_total(),
-            linear_summary: default_linear_summary(),
             failed_count: default_failed_count(),
             history_count: default_history_count(),
             settings_open: false,
@@ -525,7 +504,6 @@ impl Default for AppState {
             setup_step: SetupStep::Models,
             model_preset: default_model_preset(),
             linear_pane_open: false,
-            linear_ready_only: false,
             slack_panel_open: false,
             repo_popover_open: false,
             action_in_repo_menu_open: false,
@@ -545,8 +523,6 @@ impl Default for AppState {
             perf_auto_pilot: false,
             collapsed_thread_groups: Vec::new(),
             setup_other_tools_open: false,
-            linear_filter_menu_open: false,
-            linear_assignee_filter: default_linear_assignee_filter(),
             inspector_switcher_open: false,
             artifact_view_mode: ArtifactViewMode::Read,
             selected_audit_suggestions: Vec::new(),
@@ -564,8 +540,6 @@ impl Default for AppState {
             claude_agent_enabled: true,
             reveal_linear_key: false,
             reveal_slack_token: false,
-            linear_initiative_filter: None,
-            linear_project_filter: None,
             collapsed_diff_files: Vec::new(),
             guide_unranked_open: false,
             guide_skip_open: false,
@@ -633,7 +607,6 @@ impl AppState {
             perf_ram_pct: 0,
             perf_slots_used: 0,
             perf_slots_total: 4,
-            linear_summary: "0 in review".to_string(),
             failed_count: 0,
             history_count: 0,
             ..Self::default()
@@ -1020,20 +993,6 @@ impl AppState {
                         && t.changed_code)
             })
             .count()
-    }
-
-    pub(crate) fn refresh_linear_summary(&mut self) {
-        let in_review = self.in_review_count();
-        if self.connection.is_demo() {
-            self.linear_summary = format!("{in_review} in review · 3 Linear");
-        } else if !self.linear_issues.is_empty() {
-            self.linear_summary = format!(
-                "{in_review} in review · {} Linear",
-                self.linear_issues.len()
-            );
-        } else {
-            self.linear_summary = format!("{in_review} in review");
-        }
     }
 
     pub fn open_standalone_chats(&self) -> Vec<&OrchStandaloneChat> {

@@ -502,24 +502,25 @@ fn footer(ctx: &RenderCtx<'_>, decision: &OrchDecision, reply: &OrchPlanReply) -
     row
 }
 
-// why: `Err` hands the card back untouched when no reply is open.
+pub fn has_open_reply<'a>(ctx: &'a RenderCtx<'a>, decision: &'a OrchDecision) -> bool {
+    shown_side_chat(ctx, &decision.id).is_some() || shown_reply(ctx, &decision.id).is_some()
+}
+
 pub fn plan_reply_pane<'a>(
     ctx: &'a RenderCtx<'a>,
     base: Element,
     decision: &'a OrchDecision,
-) -> (Element, bool) {
+) -> Element {
     if let Some(chat) = shown_side_chat(ctx, &decision.id) {
-        return (side_chat_pane(ctx, base, chat), true);
+        return side_chat_pane(ctx, base, chat);
     }
     let Some(reply) = shown_reply(ctx, &decision.id) else {
-        return (base, false);
+        return base;
     };
-    let pane = base
-        .child(divider(ctx.tokens))
+    base.child(divider(ctx.tokens))
         .child(conversation(ctx, reply))
         .child(divider(ctx.tokens))
         .child(composer(ctx, reply))
         .child(divider(ctx.tokens))
-        .child(footer(ctx, decision, reply));
-    (pane, true)
+        .child(footer(ctx, decision, reply))
 }

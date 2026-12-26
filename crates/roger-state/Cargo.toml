@@ -7,6 +7,8 @@ license.workspace = true
 [dependencies]
 roger-protocol.workspace = true
 roger-core.workspace = true
+roger-kit.workspace = true
+roger-layout.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
