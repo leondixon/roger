@@ -12,6 +12,7 @@ mod project_form;
 mod quick;
 mod reporter;
 mod trust;
+mod updates;
 pub use lightbox::{Lightbox, Loaded, LIGHTBOX_IMAGE, LIGHTBOX_ZOOM_STEP};
 pub use project_form::{
     run_field, ProjectForm, ProjectValues, RunCommandDraft, RunPart, MAX_RUN_COMMANDS,
@@ -19,6 +20,7 @@ pub use project_form::{
 };
 pub use quick::{QuickEntry, QuickMessage};
 pub use trust::TrustPrompt;
+pub use updates::AppUpdatePill;
 use roger_core::{InspectorTab, NativeAction, SetupStep, ShellAction, ToastVariant, UiAction};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap};
@@ -105,6 +107,8 @@ impl AppState {
             ShellAction::DecideTrust { root, trusted } => {
                 return self.decide_trust(&root, trusted)
             }
+            ShellAction::RunAppUpdate => return self.run_app_update(),
+            ShellAction::UpdateAgents => return self.update_agents(),
             ShellAction::OpenLightbox { images, index } => {
                 if let Some(lightbox) = Lightbox::new(images, index) {
                     self.features.shell.lightbox = Some(lightbox);

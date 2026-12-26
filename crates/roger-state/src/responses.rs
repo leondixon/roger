@@ -561,8 +561,9 @@ impl AppState {
             SettingsReply::DeleteAgent(_) => self.enqueue(SettingsCommand::ListAgents {}),
             SettingsReply::AgentUpdates(status) => settings.agent_updates = Some(*status),
             SettingsReply::UpdateAgents(reply) => {
-                settings.update_outcomes = reply.outcomes;
                 settings.agent_updates = Some(reply.status);
+                settings.update_outcomes.clone_from(&reply.outcomes);
+                self.agents_updated(&reply.outcomes);
             }
             SettingsReply::ReportError(report) => self.error_report_answered(&report),
         }

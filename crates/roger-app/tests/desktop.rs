@@ -1,4 +1,7 @@
-use roger_core::{ResolvedTokens, Size, TextMeasurer, UiAction, ViewMode};
+use roger_core::{
+    AppUpdateState, AppUpdateStatus, NativeEvent, ResolvedTokens, Size, TextMeasurer, UiAction,
+    ViewMode,
+};
 use roger_kit::Interaction;
 use roger_protocol::*;
 use roger_state::features::shell::QuickMessage;
@@ -171,4 +174,62 @@ fn a_workspace_is_trusted_only_by_pressing_trust() {
         json!([{ "op": "click", "test_id": "workspace-trust-deny" }]),
     );
     assert_eq!(app.state().features.shell.trust.saving, Some(false));
+}
+
+fn update(state: AppUpdateState, progress: f64, error: Option<&str>) -> NativeEvent {
+    NativeEvent::AppUpdate(AppUpdateStatus {
+        enabled: true,
+        state,
+        latest_version: Some("9.1.0".into()),
+        progress,
+        error: error.map(str::to_string),
+        ..Default::default()
+    })
+}
+
+#[test]
+fn the_update_pills_show_progress_failure_and_what_is_outdated() {
+    let mut app = harness(live());
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_absent", "test_id": "app-update-pill" },
+            { "op": "assert_absent", "test_id": "agent-update-pill" },
+        ]),
+    );
+    app.state_mut()
+        .apply_native_event(update(AppUpdateState::Downloading, 0.4, None));
+    app.state_mut().features.settings.agent_updates = Some(AgentUpdatesStatusResponse {
+        agents: vec![AgentUpdateInfo {
+            id: "claude".into(),
+            name: "Claude Code".into(),
+            attached: true,
+            update_available: true,
+            ..Default::default()
+        }],
+        ..Default::default()
+    });
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "app-update-pill", "label_contains": "Downloading 40%" },
+            { "op": "assert_node", "test_id": "agent-update-pill" },
+        ]),
+    );
+    shots(&mut app, "pills-downloading");
+    app.state_mut().apply_native_event(update(
+        AppUpdateState::Available,
+        0.0,
+        Some("The connection was lost."),
+    ));
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "app-update-pill", "label_contains": "Update failed. The connection was lost." },
+            { "op": "click", "test_id": "agent-update-pill" },
+            { "op": "assert_node", "test_id": "agent-update-pill", "label_contains": "Updating" },
+        ]),
+    );
+    assert!(app.state().is_updating_agents());
+    shots(&mut app, "pills-failed-updating");
 }

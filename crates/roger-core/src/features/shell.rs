@@ -21,6 +21,8 @@ pub enum ShellAction {
     QuickPicker,
     QuickRepository(Option<String>),
     DecideTrust { root: String, trusted: bool },
+    RunAppUpdate,
+    UpdateAgents,
     OpenLightbox {
         images: Vec<Attachment>,
         index: usize,
