@@ -57,7 +57,7 @@ impl AppState {
             "launcher-input" => self.composer_text = text,
             "discuss-input" => self.discuss_input_text = text,
             "inspector-input" => self.inspector_input_text = text,
-            "search-input" => self.features.shell.search = Some(text),
+            "search-input" => self.set_search_query(text),
             "settings-search" => {
                 self.settings_search_text.clone_from(&text);
                 self.settings_search = text;
@@ -181,12 +181,14 @@ mod tests {
             chat_id: "c1".into(),
         };
         typed(&mut state, "launcher-input", "launch");
+        state.apply_action(ShellAction::OpenSearch.into());
         typed(&mut state, "search-input", "find");
         typed(&mut state, &chat_field(&chat), "side");
         typed(&mut state, &note_field("other-decision"), "note");
         typed(&mut state, "project-name", "Shop");
         assert_eq!(state.composer_text, "launch");
-        assert_eq!(state.features.shell.search.as_deref(), Some("find"));
+        let search = state.features.shell.search.as_ref().expect("open");
+        assert_eq!(search.query, "find");
         assert_eq!(state.features.chats.drafts[&chat.key()], "side");
         assert_eq!(state.decision_note("other-decision"), "note");
         assert_eq!(state.field_text("project-name"), "Shop");

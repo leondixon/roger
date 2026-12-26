@@ -1,4 +1,4 @@
-use roger_core::{HitRegion, NativeAction, SettingsSection, SetupStep, UiAction};
+use roger_core::{HitRegion, NativeAction, SetupStep, ShellAction, ShellCommand, UiAction};
 use roger_kit::editor::EditCommand;
 use roger_kit::EditState;
 use roger_shell::menu::{ContextTarget, MenuCommand};
@@ -22,6 +22,8 @@ pub const APP_COMMANDS: &[MenuCommand] = &[
     MenuCommand::Delete,
     MenuCommand::SelectAll,
     MenuCommand::ToggleThreads,
+    MenuCommand::Search,
+    MenuCommand::StopReply,
     MenuCommand::Reload,
     MenuCommand::ActualSize,
     MenuCommand::ZoomIn,
@@ -32,10 +34,12 @@ pub const APP_COMMANDS: &[MenuCommand] = &[
 
 pub fn ui_actions(command: MenuCommand) -> Option<Vec<UiAction>> {
     Some(match command {
-        MenuCommand::NewRequest => vec![UiAction::CloseOverlay, UiAction::FocusComposer],
-        MenuCommand::Settings => vec![UiAction::OpenSettings(SettingsSection::General)],
+        MenuCommand::NewRequest => vec![ShellAction::Run(ShellCommand::NewRequest).into()],
+        MenuCommand::Settings => vec![ShellAction::Run(ShellCommand::Settings).into()],
+        MenuCommand::Search => vec![ShellAction::Run(ShellCommand::Search).into()],
+        MenuCommand::StopReply => vec![ShellAction::Run(ShellCommand::StopReply).into()],
         MenuCommand::Setup => vec![UiAction::OpenSetup(SetupStep::Engines)],
-        MenuCommand::ToggleThreads => vec![UiAction::ToggleThreadsDock],
+        MenuCommand::ToggleThreads => vec![ShellAction::Run(ShellCommand::ToggleThreads).into()],
         MenuCommand::Reload => vec![UiAction::ReloadTokens, UiAction::ReloadViews],
         _ => return None,
     })
@@ -158,6 +162,8 @@ mod tests {
             MenuCommand::Settings,
             MenuCommand::Setup,
             MenuCommand::ToggleThreads,
+            MenuCommand::Search,
+            MenuCommand::StopReply,
             MenuCommand::Reload,
         ] {
             assert!(ui_actions(command).is_some() && APP_COMMANDS.contains(&command));

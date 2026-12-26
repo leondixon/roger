@@ -264,6 +264,10 @@ impl Input {
     }
 
     /// Text of a key press nothing used as a command.
+    pub fn modifiers(&self) -> roger_core::Modifiers {
+        map_modifiers(self.modifiers)
+    }
+
     pub fn typed(&self, event: &WindowEvent) -> Option<InputEvent> {
         let WindowEvent::KeyboardInput { event, .. } = event else {
             return None;

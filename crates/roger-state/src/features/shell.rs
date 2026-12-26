@@ -6,11 +6,16 @@ use crate::logic::threads::restart_resume::{
 };
 use crate::{AppState, BackendEffect};
 
+mod commands;
 mod connection;
 mod history;
+mod keys;
 mod lightbox;
 mod reporter;
+mod search;
 pub use connection::FirstLoad;
+pub use keys::KeyContext;
+pub use search::{search_hit_id, Search, SearchGroup, SearchHit, ThreadPreview};
 pub use lightbox::{Lightbox, Loaded, LIGHTBOX_IMAGE, LIGHTBOX_ZOOM_STEP};
 use roger_core::{
     InspectorTab, NativeAction, SetupStep, ShellAction, ToastVariant, UiAction,
@@ -51,7 +56,8 @@ pub struct ShellState {
     /// Oldest first.
     pub toasts: Vec<Toast>,
     last_toast_id: u64,
-    pub search: Option<String>,
+    #[serde(skip)]
+    pub search: Option<Search>,
     /// `Some(None)` adds a repository.
     pub project_editor: Option<Option<String>>,
     pub lightbox: Option<Lightbox>,
@@ -80,9 +86,19 @@ impl AppState {
             }
             ShellAction::HoldToast(id) => self.hold_toast(id, true),
             ShellAction::ReleaseToast(id) => self.hold_toast(id, false),
-            ShellAction::OpenSearch => self.features.shell.search = Some(String::new()),
+            ShellAction::Run(command) => return self.run_command(command),
+            ShellAction::OpenSearch => self.open_search(),
             ShellAction::CloseSearch => self.features.shell.search = None,
-            ShellAction::SearchInput(text) => self.features.shell.search = Some(text),
+            ShellAction::SearchFilter(filter) => self.set_search_filter(filter),
+            ShellAction::SearchCycleFilter => self.cycle_search_filter(),
+            ShellAction::SearchMove(step) => self.move_search_highlight(step),
+            ShellAction::SearchJump { last } => self.jump_search_highlight(last),
+            ShellAction::SearchHighlight(index) => self.highlight_search(index),
+            ShellAction::SearchChoose(target) => return self.choose_search(target),
+            ShellAction::SearchSubmit => {
+                let target = self.features.shell.search.as_ref()?.highlighted()?;
+                return self.choose_search(target.target.clone());
+            }
             ShellAction::NavigateBack => return self.navigate(NavDirection::Back),
             ShellAction::NavigateForward => return self.navigate(NavDirection::Forward),
             ShellAction::OpenProjectEditor(id) => self.features.shell.project_editor = Some(id),
@@ -125,6 +141,13 @@ impl AppState {
             }
         }
         None
+    }
+
+    pub(crate) fn close_shell_layer(&mut self) -> bool {
+        let shell = &mut self.features.shell;
+        shell.lightbox.take().is_some()
+            || shell.search.take().is_some()
+            || shell.project_editor.take().is_some()
     }
 
     // --- Toasts ---
@@ -185,7 +208,18 @@ impl AppState {
         self.push_toast(message, ToastVariant::Success, false, Some(reveal));
     }
 
-    pub fn toast_holds(&self, under: [Option<&str>; 2]) -> Vec<UiAction> {
+    // why: views cannot ask to be told about hovering, so the window asks after each input.
+    pub fn hover_actions(
+        &mut self,
+        hovered: Option<&str>,
+        focused: Option<&str>,
+    ) -> Vec<UiAction> {
+        let mut actions = self.toast_holds([hovered, focused]);
+        actions.extend(self.search_pointer_moved(hovered));
+        actions
+    }
+
+    fn toast_holds(&self, under: [Option<&str>; 2]) -> Vec<UiAction> {
         let is_on = |toast: &Toast| {
             let id = toast_test_id(toast.id);
             under.iter().flatten().any(|element| {
