@@ -265,6 +265,7 @@ impl AppState {
                         sending.accepted = true;
                         let turn_id = sending.id.clone();
                         self.bind_reply_turn(&turn_id, &message.id);
+                        self.settle_quick_send(&turn_id, Ok(()));
                     }
                 }
                 self.receive_message(message);

@@ -401,6 +401,10 @@ impl RogerAppHandler {
         if let Some(effect) = self.state.apply_action(action) {
             self.perform(effect);
         }
+        if let Some(message) = self.state.take_quick_submission() {
+            self.native_requests
+                .push(NativeRequest::SubmitQuickEntry(message));
+        }
         self.run_waiting_effects();
         self.sync_window_theme();
         self.layout_dirty = true;

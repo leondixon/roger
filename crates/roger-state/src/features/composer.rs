@@ -116,7 +116,7 @@ pub struct ComposerState {
     pub secret_blocked: bool,
     mention_search: Option<(String, i64)>,
     pub(crate) picking: Option<String>,
-    last_id: u64,
+    pub(crate) last_id: u64,
 }
 
 impl AppState {
@@ -446,7 +446,12 @@ impl AppState {
         let id = message.id.clone();
         let accepted = message.accepted;
         match error {
-            Some(error) if !accepted => self.return_to_launcher(message, &error),
+            Some(error) if !accepted => {
+                // why: quick entry still holds this text, so the launcher must not get a copy.
+                if !self.settle_quick_send(&id, Err(format!("Not sent: {error}"))) {
+                    self.return_to_launcher(message, &error);
+                }
+            }
             // why: the reply may still be running, and the socket picks it up again.
             Some(_) if lost_connection => {
                 self.set_error_toast_no_autofix("Lost the connection while Roger was replying");
@@ -464,7 +469,9 @@ impl AppState {
                     }),
                 );
             }
-            None => {}
+            None => {
+                self.settle_quick_send(&id, Ok(()));
+            }
         }
         if accepted {
             self.settle_reply_turns(true);

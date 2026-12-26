@@ -234,6 +234,11 @@ impl AppState {
                 None
             }
             UiAction::SubmitComposer => {
+                // why: quick entry has no connection; the main window sends and reports back.
+                if self.view_mode == ViewMode::QuickEntry {
+                    self.begin_quick_send();
+                    return None;
+                }
                 if self.holds_back_secret() {
                     return None;
                 }

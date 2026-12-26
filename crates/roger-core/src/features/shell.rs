@@ -18,6 +18,8 @@ pub enum ShellAction {
     OpenProjectEditor(Option<String>),
     CloseProjectEditor,
     Project(ProjectFormAction),
+    QuickPicker,
+    QuickRepository(Option<String>),
     OpenLightbox {
         images: Vec<Attachment>,
         index: usize,

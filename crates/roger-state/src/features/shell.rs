@@ -9,12 +9,14 @@ use crate::{AppState, BackendEffect};
 mod history;
 mod lightbox;
 mod project_form;
+mod quick;
 mod reporter;
 pub use lightbox::{Lightbox, Loaded, LIGHTBOX_IMAGE, LIGHTBOX_ZOOM_STEP};
 pub use project_form::{
     run_field, ProjectForm, ProjectValues, RunCommandDraft, RunPart, MAX_RUN_COMMANDS,
     PROJECT_DESCRIPTION, PROJECT_FIELD, PROJECT_NAME, PROJECT_PATH, PROJECT_PREFIX, PROJECT_TEAMS,
 };
+pub use quick::{QuickEntry, QuickMessage};
 use roger_core::{InspectorTab, NativeAction, SetupStep, ShellAction, ToastVariant, UiAction};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap};
@@ -56,6 +58,7 @@ pub struct ShellState {
     /// `Some(None)` adds a repository.
     pub project_editor: Option<Option<String>>,
     pub project_form: ProjectForm,
+    pub quick: QuickEntry,
     pub lightbox: Option<Lightbox>,
     /// Text of fields that belong to no other part, by field id.
     pub(crate) fields: HashMap<String, String>,
@@ -88,6 +91,14 @@ impl AppState {
             ShellAction::OpenProjectEditor(id) => self.open_project_form(id),
             ShellAction::CloseProjectEditor => self.close_project_form(),
             ShellAction::Project(action) => return self.apply_project_form(action),
+            ShellAction::QuickPicker => {
+                let quick = &mut self.features.shell.quick;
+                quick.picking = !quick.picking && !quick.sending;
+            }
+            ShellAction::QuickRepository(project) => {
+                self.selected_project = project;
+                self.features.shell.quick.picking = false;
+            }
             ShellAction::OpenLightbox { images, index } => {
                 if let Some(lightbox) = Lightbox::new(images, index) {
                     self.features.shell.lightbox = Some(lightbox);
