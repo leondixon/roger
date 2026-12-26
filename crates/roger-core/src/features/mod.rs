@@ -24,7 +24,7 @@ pub use dock::DockAction;
 pub use documents::DocumentsAction;
 pub use guide::GuideAction;
 pub use inspector::InspectorAction;
-pub use linear::{LinearAction, LinearFacet};
+pub use linear::{LinearAction, LinearFacet, WaveSection};
 pub use settings::SettingsAction;
 pub use setup::SetupAction;
 pub use shell::ShellAction;

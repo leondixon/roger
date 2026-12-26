@@ -193,7 +193,7 @@ mod tests {
                 "threads-sidebar",
                 "threads-list",
                 "task-row-otask_fruit_5",
-                "linear-pill",
+                "linear-pane",
                 "bottom-left-controls",
                 "open-settings-btn",
                 "open-models-btn",

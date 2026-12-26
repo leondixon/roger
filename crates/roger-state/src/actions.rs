@@ -321,7 +321,6 @@ impl AppState {
                 self.repo_popover_open = false;
                 self.slack_panel_open = false;
                 self.linear_pane_open = false;
-                self.linear_filter_menu_open = false;
                 self.inspector_switcher_open = false;
                 self.active_input = TextInputTarget::Launcher;
                 self.settings_open = true;
@@ -387,22 +386,6 @@ impl AppState {
             }
             UiAction::ToggleSlackTokenReveal => {
                 self.reveal_slack_token = !self.reveal_slack_token;
-                None
-            }
-            UiAction::ToggleLinearInitiative(val) => {
-                if self.linear_initiative_filter.as_deref() == Some(val.as_str()) {
-                    self.linear_initiative_filter = None;
-                } else {
-                    self.linear_initiative_filter = Some(val);
-                }
-                None
-            }
-            UiAction::ToggleLinearProject(val) => {
-                if self.linear_project_filter.as_deref() == Some(val.as_str()) {
-                    self.linear_project_filter = None;
-                } else {
-                    self.linear_project_filter = Some(val);
-                }
                 None
             }
             UiAction::ToggleDiffFile(path) => {
@@ -483,7 +466,6 @@ impl AppState {
                 self.repo_popover_open = false;
                 self.slack_panel_open = false;
                 self.linear_pane_open = false;
-                self.linear_filter_menu_open = false;
                 self.inspector_switcher_open = false;
                 self.setup_open = true;
                 self.setup_step = step;
@@ -502,15 +484,9 @@ impl AppState {
             UiAction::ToggleLinearPane => {
                 self.linear_pane_open = !self.linear_pane_open;
                 self.repo_popover_open = false;
-                if !self.linear_pane_open {
-                    self.linear_filter_menu_open = false;
-                } else {
+                if self.linear_pane_open {
                     return self.load_linear_issues();
                 }
-                None
-            }
-            UiAction::ToggleLinearReadyFilter => {
-                self.linear_ready_only = !self.linear_ready_only;
                 None
             }
             UiAction::ToggleSlackPanel => {
@@ -529,8 +505,7 @@ impl AppState {
                 self.repo_popover_open = !self.repo_popover_open;
                 if self.repo_popover_open {
                     self.linear_pane_open = false;
-                    self.linear_filter_menu_open = false;
-                    self.repos_popover_open = false;
+                        self.repos_popover_open = false;
                 }
                 None
             }
@@ -547,7 +522,6 @@ impl AppState {
                 self.inspector_switcher_open = false;
                 self.slack_panel_open = false;
                 self.linear_pane_open = false;
-                self.linear_filter_menu_open = false;
                 self.perf_popover_open = false;
                 self.repos_popover_open = false;
                 self.repo_popover_open = false;
@@ -656,15 +630,6 @@ impl AppState {
             }
             UiAction::ToggleSetupOtherTools => {
                 self.setup_other_tools_open = !self.setup_other_tools_open;
-                None
-            }
-            UiAction::ToggleLinearFilterMenu => {
-                self.linear_filter_menu_open = !self.linear_filter_menu_open;
-                None
-            }
-            UiAction::SetLinearAssigneeFilter(val) => {
-                self.linear_assignee_filter = val;
-                self.linear_filter_menu_open = false;
                 None
             }
             UiAction::ToggleInspectorSwitcher => {
@@ -786,8 +751,7 @@ impl AppState {
                     self.inspector_switcher_open = false;
                     self.slack_panel_open = false;
                     self.linear_pane_open = false;
-                    self.linear_filter_menu_open = false;
-                    self.perf_popover_open = false;
+                        self.perf_popover_open = false;
                     self.repos_popover_open = false;
                     self.repo_popover_open = false;
                     self.inspector_task_id = Some(task_id);
@@ -808,8 +772,6 @@ impl AppState {
                 } else if self.inspector_task_id.is_some() {
                     self.inspector_task_id = None;
                     self.active_input = TextInputTarget::Launcher;
-                } else if self.linear_filter_menu_open {
-                    self.linear_filter_menu_open = false;
                 } else if self.linear_pane_open {
                     self.linear_pane_open = false;
                 } else if self.slack_panel_open {
