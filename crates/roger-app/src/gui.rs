@@ -1186,6 +1186,11 @@ impl RogerAppHandler {
                 ws.surface.configure(&ws.gpu.device, &ws.surface_config);
                 return;
             }
+            wgpu::CurrentSurfaceTexture::Occluded => {
+                // why: asking again before the window can be seen would keep a core busy.
+                self.redraw_needed = false;
+                return;
+            }
             _ => return,
         };
         let view = output
@@ -1343,6 +1348,7 @@ impl ApplicationHandler<AppUserEvent> for RogerAppHandler {
                     layout_macos_traffic_lights(&ws.window);
                 }
             }
+            WindowEvent::Occluded(false) => self.mark_dirty(),
             WindowEvent::Moved(_) => {
                 self.refresh_frame_interval();
             }
