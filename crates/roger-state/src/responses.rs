@@ -255,6 +255,7 @@ impl AppState {
                 if artifacts.drafts.get(artifact_id) == body.content.as_ref() {
                     artifacts.drafts.remove(artifact_id);
                 }
+                self.close_saved_plan_edit(artifact_id);
                 self.artifact_saved(reply.artifact, reply.file_sync_error);
             }
             (C::RunInTerminal { artifact_id, .. }, ArtifactReply::RunInTerminal(reply)) => {

@@ -18,6 +18,9 @@ pub enum SidePlanView {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum CardsAction {
+    EditPlan(String),
+    TogglePlanPreview,
+    CancelPlanEdit,
     ShowSidePlan {
         chat_id: String,
         view: SidePlanView,

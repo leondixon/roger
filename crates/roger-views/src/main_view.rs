@@ -16,7 +16,7 @@ use roger_protocol::{
 };
 use crate::features::chats::{decision_chat, discuss_button};
 use crate::features::cards::{
-    beside_side_chat, shown_side_chat,
+    beside_side_chat, shown_side_chat, plan_edit_button, plan_editor,
     build_approval_card, build_blocked_card, build_card_strip, build_mcp_setup_card, hold_bar, hold_buttons, build_decision_artifact_stage,
     build_permission_card, build_plan_artifact_stage, build_reply_card, build_results_card,
     build_review_card, card_names, note_dock, plan_reply_pane, plan_reply_strip, unblocked_strip, under_parent,
@@ -1809,6 +1809,9 @@ fn plan_step_tab(
 }
 
 fn build_plan_step_doc(ctx: &RenderCtx<'_>, card: &DeckCard) -> Element {
+    if let Some(editor) = plan_editor(ctx, card) {
+        return editor;
+    }
     let tokens = ctx.tokens;
     let ticket = short_ticket_label(ctx.state, card);
     let ticket_title = if ticket == "FRUIT-5" {
@@ -1844,6 +1847,7 @@ fn build_plan_step_doc(ctx: &RenderCtx<'_>, card: &DeckCard) -> Element {
             .with_role(Role::Heading),
         )
         .child(spacer())
+        .children(plan_edit_button(ctx, card))
         .child(
             Element::row(Role::Button)
                 .with_test_id("plan-full-screen")

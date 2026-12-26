@@ -1140,13 +1140,13 @@ impl AppState {
     }
 
     pub fn artifact_save_shortcut(&self) -> Option<UiAction> {
-        if self.inspector_tab != InspectorTab::Artifacts {
-            return None;
-        }
-        let task_id = self.inspector_task_id.as_deref()?;
-        let artifact = self.effective_artifact(task_id)?;
-        self.is_artifact_dirty(&artifact.id)
-            .then(|| ArtifactsAction::Save(artifact.id.clone()).into())
+        let artifact_id = match self.inspector_task_id.as_deref() {
+            Some(_) if self.inspector_tab != InspectorTab::Artifacts => return None,
+            Some(task_id) => &self.effective_artifact(task_id)?.id,
+            None => &self.features.cards.plan_edit.as_ref()?.artifact_id,
+        };
+        self.is_artifact_dirty(artifact_id)
+            .then(|| ArtifactsAction::Save(artifact_id.clone()).into())
     }
 
     pub fn artifact_disk_path(&self, artifact_id: &str) -> Option<&str> {
