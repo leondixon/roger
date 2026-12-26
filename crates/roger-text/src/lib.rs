@@ -2,6 +2,7 @@ pub mod composer;
 pub mod diff;
 mod faces;
 pub mod font;
+pub mod highlight;
 pub mod markdown;
 pub mod md;
 mod rich;
