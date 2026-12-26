@@ -702,7 +702,7 @@ fn emit_orbit25_inner(
     bounds: Rect,
     scale: f32,
     time_sec: f32,
-    active_workers: u32,
+    _active_workers: u32,
     dark_mode: bool,
     _accent: Color,
     scene_params: &OrbitSceneParams,
@@ -723,7 +723,7 @@ fn emit_orbit25_inner(
         return;
     }
 
-    let scene = compute_orbit_scene(bounds, time_sec, scene_params, active_workers);
+    let scene = compute_orbit_scene(bounds, time_sec, scene_params);
     let cx = scene.stage.center_x * scale;
     let cy = scene.stage.center_y * scale;
     let stage_radius = scene.stage.radius * scale;
