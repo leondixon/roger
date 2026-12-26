@@ -12,7 +12,7 @@ use roger_protocol::{
     ArtifactCommand, OrchDecision, OrchTask,
 };
 use crate::features::cards::{
-    build_approval_card, build_permission_card, plan_reply_pane, plan_reply_strip,
+    build_approval_card, build_permission_card, has_open_reply, plan_reply_pane, plan_reply_strip,
 };
 use roger_state::logic::threads::assignments::{assigned_issue_key, thread_ticket_id};
 use roger_state::logic::plan::plan_card::{plan_questions, PLAN_OTHER_OPTION_ID};
@@ -1863,10 +1863,9 @@ fn build_plan_card(
         if let Some(strip) = plan_reply_strip(ctx, decision) {
             base = base.child(divider(tokens)).child(strip);
         }
-        base = match plan_reply_pane(ctx, base, decision) {
-            Ok(pane) => return pane,
-            Err(base) => base,
-        };
+        if has_open_reply(ctx, decision) {
+            return plan_reply_pane(ctx, base, decision);
+        }
     }
 
     base.child(divider(tokens))

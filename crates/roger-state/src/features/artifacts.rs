@@ -1,3 +1,5 @@
+pub mod documents;
+
 use crate::logic::threads::artifacts::sort_artifacts_newest_first;
 use crate::{AppState, BackendEffect};
 use roger_core::ArtifactsAction;
@@ -5,7 +7,6 @@ use roger_protocol::{
     ArtifactCommand, ArtifactContentResponse, OrchArtifact, OrchArtifactAnnotation,
     OrchArtifactRevision,
     OrchPlanChangeSummary, RunCommand, Sandbox, SandboxListResponse, SandboxStatus,
-    UpdateArtifactBody,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -25,6 +26,7 @@ pub struct ArtifactsState {
     pub change_summaries: HashMap<String, OrchPlanChangeSummary>,
     pub sandboxes: SandboxListResponse,
     pub rail: bool,
+    pub documents: documents::DocumentState,
 }
 
 impl ArtifactsState {
@@ -41,6 +43,7 @@ impl AppState {
         match action {
             ArtifactsAction::Open(artifact_id) => {
                 self.features.artifacts.open = Some(artifact_id.clone());
+                self.load_document(&artifact_id);
                 self.enqueue(ArtifactCommand::Annotations {
                     artifact_id: artifact_id.clone(),
                 });
@@ -50,28 +53,16 @@ impl AppState {
                 None
             }
             ArtifactsAction::Edit { artifact_id, text } => {
-                self.features.artifacts.drafts.insert(artifact_id, text);
-                None
-            }
-            ArtifactsAction::Save(artifact_id) => {
-                let content = self.features.artifacts.drafts.get(&artifact_id)?.clone();
-                self.request(ArtifactCommand::Update {
-                    artifact_id,
-                    body: UpdateArtifactBody {
-                        content: Some(content),
-                        sync_to_file: Some(true),
-                        ..Default::default()
-                    },
-                })
-            }
-            ArtifactsAction::Discard(artifact_id) => {
-                self.features.artifacts.drafts.remove(&artifact_id);
+                self.edit_document(artifact_id, text);
                 None
             }
             ArtifactsAction::SetRail(open) => {
                 self.features.artifacts.rail = open;
                 None
             }
+            ArtifactsAction::Save(artifact_id) => self.save_document(&artifact_id),
+            ArtifactsAction::Discard(artifact_id) => self.discard_draft(&artifact_id),
+            ArtifactsAction::Document(action) => self.apply_document(action),
         }
     }
 

@@ -15,7 +15,7 @@ mod shell;
 mod slack;
 mod terminal;
 
-pub use artifacts::ArtifactsAction;
+pub use artifacts::{ArtifactsAction, CommentFilter, DocMode, DocumentAction};
 pub use canvas::CanvasAction;
 pub use cards::{ApprovalField, CardsAction, PermissionTier};
 pub use chats::ChatsAction;

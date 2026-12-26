@@ -54,6 +54,7 @@ impl FeatureState {
         keep_only(&mut self.artifacts.drafts, open.as_deref());
         keep_only(&mut self.artifacts.revisions, open.as_deref());
         keep_only(&mut self.artifacts.annotations, open.as_deref());
+        self.artifacts.trim_documents_for_view();
         let inspector = &mut self.inspector;
         keep_only(&mut inspector.tool_calls, task_id);
         keep_only(&mut inspector.summaries, task_id);
