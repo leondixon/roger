@@ -2,7 +2,7 @@ mod activity;
 mod followup;
 mod header;
 mod impact;
-pub(crate) mod run;
+mod run;
 pub mod terminal;
 
 use crate::features::artifacts::files;

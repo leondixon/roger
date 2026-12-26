@@ -177,8 +177,7 @@ impl GlyphAtlas {
         &self.sampler
     }
 
-    /// Rises each time the atlas had to drop its glyphs, which invalidates every rectangle
-    /// handed out before.
+    /// why: a rise means every rectangle handed out before is now invalid.
     pub fn evictions(&self) -> u64 {
         self.evictions
     }

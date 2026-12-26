@@ -4,7 +4,7 @@ use super::*;
 use crate::gui::Offscreen;
 use anyhow::{bail, Context};
 use roger_core::{ImeEvent, KeyCode, Modifiers};
-use roger_test::{assert_node, parse_chord, point_on, TestStep};
+use roger_test::{assert_node, parse_chord, shortcut_action, point_on, TestStep};
 use serde_json::json;
 use std::io::Read;
 use winit::dpi::PhysicalPosition;
@@ -264,6 +264,13 @@ impl RogerAppHandler {
 
     fn press_key(&mut self, chord: &str) -> Result<()> {
         let (key, modifiers) = parse_chord(chord)?;
+        let focused = self.input.ui.focus.focused_test_id.as_deref();
+        if let Some(action) =
+            shortcut_action(&self.state, &self.last_frame, focused, key, modifiers)
+        {
+            self.act(action);
+            return Ok(());
+        }
         if self.send_input(InputEvent::KeyDown { key, modifiers }) {
             return Ok(());
         }

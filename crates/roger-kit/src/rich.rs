@@ -1,23 +1,4 @@
-//! Markdown rendered to elements.
-//!
-//! [`markdown_view`] is the plain version. A chat keeps an [`MdViewState`] and turns events into
-//! its own actions:
-//!
-//! ```
-//! use roger_core::UiAction;
-//! use roger_kit::rich::{MarkdownView, MdEvent, MdViewState};
-//! # fn view(text: &str, state: &MdViewState, tokens: &roger_core::ResolvedTokens) -> roger_layout::Element {
-//! let events = |event: MdEvent| match event {
-//!     MdEvent::OpenUrl(url) => Some(UiAction::Custom(url)),
-//!     _ => None,
-//! };
-//! MarkdownView { events: Some(&events), state: Some(state), ..MarkdownView::new("msg-4") }
-//!     .streaming(text, tokens)
-//! # }
-//! ```
-//!
-//! When an action comes back, pass its event to [`MdViewState::apply`]. Controls whose event has
-//! no action are left out, so a read-only view shows no dead buttons.
+//! why: controls whose event has no action are left out, so a read-only view shows no dead buttons.
 
 use crate::code::{code_lines, code_panel, scroll_x, text_button, CodeBlock, CopyPrefix};
 use crate::primitives::{hstack, label, spacer};
@@ -40,17 +21,14 @@ pub type ImageSize<'a> = &'a dyn Fn(&str) -> Option<Size>;
 pub type DiagramHost<'a> = &'a dyn Fn(&str) -> Option<Element>;
 
 pub struct MarkdownView<'a> {
-    /// Unique within the window; block keys derive from it.
+    /// why: block keys derive from it, so it must be unique within the window.
     pub key: &'a str,
     pub options: MdOptions<'a>,
     pub size: f32,
     pub line_height: f32,
-    /// Space between paragraphs.
     pub gap: f32,
     pub events: Option<EventAction<'a>>,
-    /// Size of a loaded image; unknown images hold a 16:9 box.
     pub image_size: Option<ImageSize<'a>>,
-    /// Element for a finished diagram, given its source; without one the source is shown.
     pub mermaid: Option<DiagramHost<'a>>,
     pub state: Option<&'a MdViewState>,
 }
@@ -74,7 +52,7 @@ impl<'a> MarkdownView<'a> {
         self.build(md::parse_cached(text, &self.options).iter(), tokens)
     }
 
-    /// For text that is still arriving: only its last block is parsed again.
+    /// why: for text that is still arriving, only its last block is parsed again.
     pub fn streaming(&self, text: &str, tokens: &ResolvedTokens) -> Element {
         let parts = md::parse_streaming(text, &self.options);
         let blocks: Vec<&Block> = parts.iter().flat_map(|p| p.iter()).collect();
@@ -114,7 +92,6 @@ pub fn markdown_view(markdown: &str, tokens: &ResolvedTokens) -> Element {
     .view(markdown, tokens)
 }
 
-/// How the next block joins the copied text.
 #[derive(Default, Clone)]
 struct CopyState {
     prefix: CopyPrefix,
@@ -238,7 +215,6 @@ impl Builder<'_, '_> {
         column
     }
 
-    /// Body of a list item, quote or alert: a lone paragraph sits tight against its neighbours.
     fn container(&self, body: &[Block], key: &str, base: &TextStyle) -> Element {
         let gap = if is_tight(body) { 4.0 } else { self.view.gap * 0.8 };
         self.stack(body, key, base, gap)

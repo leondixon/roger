@@ -18,11 +18,9 @@ pub fn mouse_nav_direction(button: u16) -> Option<NavDirection> {
     }
 }
 
-/// A workspace file opened read-only in the Orchestrator inspector.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FileTarget {
-    /// Thread whose folder the path is read from; None reads from Roger's own chat.
     pub task_id: Option<String>,
     pub path: String,
     #[serde(default)]
@@ -54,7 +52,6 @@ pub enum ModalTarget {
     rename_all_fields = "camelCase"
 )]
 pub enum NavEntry {
-    /// The Card Deck, or the ambient view when it has no card.
     #[serde(rename = "none")]
     Deck {
         card_key: Option<String>,
@@ -80,7 +77,7 @@ impl NavEntry {
         !matches!(self, Self::Deck { .. })
     }
 
-    /// The card behind an overlay does not tell two entries apart.
+    /// why: the card behind an overlay must not tell two entries apart.
     fn is_same_place(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Deck { card_key: a }, Self::Deck { card_key: b }) => a == b,
@@ -106,12 +103,9 @@ impl NavEntry {
 pub struct NavContext<'a> {
     pub current: &'a NavEntry,
     pub deck_card_keys: &'a [String],
-    /// Whether a stored entry can still be opened.
     pub is_entry_valid: &'a dyn Fn(&NavEntry) -> bool,
 }
 
-/// Back and Forward through what the Orchestrator has shown. The owner calls `record` whenever
-/// the visible state changes, and shows the entry that `step` returns.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NavHistory {
     entries: Vec<NavEntry>,
@@ -127,7 +121,7 @@ impl NavHistory {
         self.index
     }
 
-    /// Closing an overlay never leaves it behind Back, but keeps it ahead for Forward.
+    /// why: closing an overlay never leaves it behind Back, but keeps it ahead for Forward.
     pub fn record(&mut self, entry: NavEntry, deck_card_keys: &[String]) {
         let index = self.index;
         let Some(current) = self.entries.get(index) else {
@@ -173,7 +167,6 @@ impl NavHistory {
         }
     }
 
-    /// Puts `entry` at `index` as the current one and drops everything after it.
     fn push_at(&mut self, index: usize, entry: NavEntry) {
         self.entries.truncate(index);
         self.entries.push(entry);
@@ -192,7 +185,6 @@ impl NavHistory {
         self.index = self.index.saturating_sub(extra);
     }
 
-    /// The entry to show for a Back or Forward trigger, or None when there is nowhere to go.
     pub fn step(&mut self, direction: NavDirection, context: &NavContext) -> Option<NavEntry> {
         let current = context.current;
         if self.index >= self.entries.len() {
@@ -339,7 +331,6 @@ mod tests {
         )
     }
 
-    /// Presses each button in turn, showing what every step returns.
     fn walk(
         history: &mut NavHistory,
         mut current: NavEntry,

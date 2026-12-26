@@ -1,7 +1,12 @@
+mod standalone;
+
+pub use standalone::ARCHIVED_CHATS_POPOVER;
+
 use crate::client::ApiError;
 use crate::events::upsert_by_id;
+use crate::fields::chat_field;
 use crate::{AppState, BackendEffect};
-use roger_core::{ChatsAction, ComposerAction};
+use roger_core::{ChatsAction, ComposerAction, UiCommand};
 use roger_protocol::{
     ActiveStreamSnapshot, ArtifactCommand, BrowserScreenshot, ChatCommand, ChatMessage,
     ContextWindowUsage, OrchArtifactSideChat, OrchPlanSideChat,
@@ -12,6 +17,10 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
+
+mod discussion;
+use crate::logic::plan::decision_chat::DecisionChatReply;
+pub use discussion::{discussion_target, Discussion, DiscussionScope, OUTCOME_FIELD};
 
 const MAX_SCREENSHOTS: usize = 50;
 
@@ -44,6 +53,8 @@ pub struct ChatsState {
     pub(crate) live: HashMap<String, LiveReply>,
     // why: the reply that failed is gone, but its conversation still has to say why.
     errors: HashMap<String, String>,
+    pub discussion: Discussion,
+    pub proposals: HashMap<String, DecisionChatReply>,
     /// Unsent text, by `StreamTarget::key`.
     pub drafts: HashMap<String, String>,
     pub plan_side_chats: Vec<OrchPlanSideChat>,
@@ -105,7 +116,47 @@ impl AppState {
             ChatsAction::CreateStandalone(body) => {
                 return self.request(ChatCommand::CreateStandalone { body });
             }
-            ChatsAction::SetStandaloneOpen(open) => chats.standalone_open = open,
+            ChatsAction::SendDiscussion {
+                decision_id,
+                question_id,
+            } => return self.send_discussion(decision_id, question_id),
+            ChatsAction::UseStarter { target, text } => {
+                chats.drafts.insert(target.key(), text);
+                let id = chat_field(&target);
+                return Some(BackendEffect::Ui(UiCommand::Focus { id }));
+            }
+            ChatsAction::ToggleDiscussionContext {
+                decision_id,
+                question_id,
+            } => self.toggle_discussion_context(&decision_id, question_id.as_deref()),
+            ChatsAction::AskClearDiscussion {
+                decision_id,
+                question_id,
+            } => self.arm_clear_discussion(&decision_id, question_id.as_deref()),
+            ChatsAction::CancelClearDiscussion => self.disarm_clear_discussion(),
+            ChatsAction::ClearDiscussion {
+                decision_id,
+                question_id,
+            } => return self.clear_discussion(decision_id, question_id),
+            ChatsAction::EditOutcome {
+                decision_id,
+                question_id,
+                message_id,
+            } => return self.edit_outcome(&decision_id, question_id.as_deref(), message_id),
+            ChatsAction::CancelOutcomeEdit => self.cancel_outcome_edit(),
+            ChatsAction::ApplyOutcome {
+                decision_id,
+                question_id,
+                message_id,
+                apply,
+            } => self.apply_outcome(&decision_id, question_id.as_deref(), &message_id, apply),
+            ChatsAction::SetStandaloneOpen(true) => self.show_chat_card(),
+            ChatsAction::SetStandaloneOpen(false) => self.close_chat_card(),
+            ChatsAction::NewStandaloneTab => return self.new_standalone_chat(),
+            ChatsAction::SendStandalone { chat_id, starter } => {
+                return self.send_standalone(chat_id, starter);
+            }
+            ChatsAction::StartThread { chat_id } => return self.start_thread_from_chat(&chat_id),
             ChatsAction::SelectPlanSideChat {
                 decision_id,
                 chat_id,
@@ -249,7 +300,10 @@ impl AppState {
         match reply.prompt {
             Some(prompt) => {
                 self.drop_unsaved_message(target);
-                self.features.chats.drafts.insert(target.key(), prompt);
+                let draft = self.features.chats.drafts.entry(target.key()).or_default();
+                if draft.trim().is_empty() {
+                    *draft = prompt;
+                }
                 self.set_error_toast_no_autofix(format!("Not sent: {error}"));
             }
             None => self.set_error_toast_no_autofix(format!("The reply stopped: {error}")),

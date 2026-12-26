@@ -23,7 +23,6 @@ pub struct DiffLine {
     pub old_line: Option<u32>,
     pub new_line: Option<u32>,
     pub text: String,
-    /// Byte ranges of `text` that differ from the paired line on the other side.
     pub changed: Vec<Range<usize>>,
 }
 
@@ -244,7 +243,6 @@ fn push_merged(ranges: &mut Vec<Range<usize>>, next: &Range<usize>) {
 
 type ChangedRanges = (Vec<Range<usize>>, Vec<Range<usize>>);
 
-/// Word-level changes between two versions of a line, as byte ranges into each side.
 pub fn inline_diff_ranges(old: &str, new: &str) -> ChangedRanges {
     if old.is_empty()
         || new.is_empty()
@@ -352,7 +350,7 @@ struct DiffReader {
     in_hunk: bool,
     old_line: u32,
     new_line: u32,
-    /// Index of the file being read when the backend cut the diff short.
+    /// why: the backend can cut a long diff short, in the middle of this file.
     cut_file: Option<usize>,
     saw_truncation: bool,
 }
@@ -471,8 +469,7 @@ impl DiffReader {
     }
 }
 
-/// Parses a unified diff and merges `git status` metadata, so files the diff text leaves out
-/// (untracked or cut off) still get an entry.
+/// why: `git status` covers the files the diff text leaves out, untracked or cut off.
 pub fn parse_unified_diff(
     raw_diff: &str,
     files_meta: &[GitDiffFile],
@@ -584,7 +581,6 @@ pub fn is_unified_diff(text: &str) -> bool {
         .any(|line| line.starts_with("diff --git ") || is_strict_hunk_header(line))
 }
 
-/// GitHub-style diffstat bar: added, then deleted, then neutral blocks.
 pub fn diff_stat_blocks(additions: usize, deletions: usize, total: usize) -> Vec<DiffStatBlock> {
     let changed = additions + deletions;
     if changed == 0 {

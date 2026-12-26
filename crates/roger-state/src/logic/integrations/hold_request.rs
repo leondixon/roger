@@ -2,7 +2,6 @@ use crate::logic::threads::thread_blocking::{block_candidates, is_thread_blocked
 use roger_protocol::OrchTask;
 use serde::{Deserialize, Serialize};
 
-/// Turns a card note such as "wait for the orbit mocks" into an offer to hold that card.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HoldRequest {
     added: Vec<String>,
@@ -14,9 +13,7 @@ pub struct HoldRequest {
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct HoldOffer<'a> {
-    /// Threads the card could wait for.
     pub candidates: Vec<&'a OrchTask>,
-    /// Threads it will wait for.
     pub picks: Vec<&'a OrchTask>,
     pub is_active: bool,
 }
@@ -70,7 +67,7 @@ impl HoldRequest {
         self.is_picker_open = false;
     }
 
-    /// Call when the note changes: clearing it forgets every choice made for it.
+    /// why: clearing the note forgets every choice made for it, so call this on each change.
     pub fn note_changed(&mut self, note: &str) {
         if note.trim().is_empty() {
             *self = Self {
@@ -80,7 +77,6 @@ impl HoldRequest {
         }
     }
 
-    /// The threads to wait for. With none picked, opens the picker instead.
     pub fn begin_hold(&mut self, offer: &HoldOffer) -> Option<Vec<String>> {
         if self.is_busy {
             return None;

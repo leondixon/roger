@@ -10,7 +10,6 @@ const START_ERROR: &str = "The sandbox could not start.";
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SandboxPhase {
-    /// Sandboxes are unsupported here, or that is not known yet.
     #[default]
     Hidden,
     Idle,
@@ -22,14 +21,12 @@ pub enum SandboxPhase {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SandboxConnection {
     pub id: String,
-    /// Changes whenever the preview must reload.
     pub load: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SandboxState {
     pub phase: SandboxPhase,
-    /// Sandbox the preview is connected to.
     pub connection: Option<SandboxConnection>,
     pub model_available: bool,
     pub error: Option<String>,
@@ -48,12 +45,11 @@ impl Default for SandboxState {
     }
 }
 
-/// What the owner must ask the backend for.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SandboxAction {
     List,
-    /// Delete `replaces` first when set, ignoring a failure, then create.
+    /// why: a failure to delete `replaces` is ignored.
     Create {
         artifact_id: String,
         replaces: Option<String>,
@@ -62,8 +58,6 @@ pub enum SandboxAction {
         id: String,
         failures: u32,
     },
-    /// Send a heartbeat, then get the sandbox.
-    ///
     /// why: a heartbeat says nothing about health, so the status is read too.
     Beat {
         id: String,
@@ -74,17 +68,14 @@ pub enum SandboxAction {
     Stop {
         id: String,
     },
-    /// Send a heartbeat and ignore the result.
     KeepAlive {
         id: String,
     },
-    /// Delete and ignore the result.
     Discard {
         id: String,
     },
 }
 
-/// One request, to be handed back with its answer.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SandboxCall {
     pub action: SandboxAction,
@@ -93,7 +84,6 @@ pub struct SandboxCall {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SandboxError {
-    /// HTTP status, or None when the backend was not reached.
     pub status: Option<u16>,
     pub message: String,
 }
@@ -112,18 +102,14 @@ impl SandboxError {
     }
 }
 
-/// State of the sandbox behind one artifact's preview. Use one session per artifact and drop it
-/// when the canvas closes; the sandbox itself keeps running until stopped or idle.
-///
-/// The owner sends each `SandboxCall` it is given and passes the answer to `on_list`, `on_sandbox`
-/// or `on_stopped`, and calls `poll` once `next_call_at` has passed.
+/// why: the sandbox outlives a dropped session; it runs until stopped or idle.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct SandboxSession {
     artifact_id: String,
     state: SandboxState,
     sandbox_id: Option<String>,
     next: Option<(i64, SandboxCall)>,
-    /// Raised by every user action and lost sandbox, so late answers to older requests are ignored.
+    /// why: late answers to older requests are recognised by it and ignored.
     run: u64,
     loads: u64,
 }
@@ -150,12 +136,10 @@ impl SandboxSession {
             .map(|(_, call)| call)
     }
 
-    /// Reconnects to a sandbox already running for this artifact.
     pub fn init(&self) -> SandboxCall {
         self.call(SandboxAction::List)
     }
 
-    /// Also "Try again" after a failure.
     pub fn start(&mut self) -> Option<SandboxCall> {
         let replaces = match self.state.phase {
             SandboxPhase::Idle => None,
@@ -174,7 +158,6 @@ impl SandboxSession {
         }))
     }
 
-    /// The preview stays connected until the sandbox is ready again.
     pub fn reset(&mut self) -> Option<SandboxCall> {
         if self.state.phase != SandboxPhase::Ready {
             return None;
@@ -192,7 +175,6 @@ impl SandboxSession {
         Some(self.call(SandboxAction::Stop { id }))
     }
 
-    /// Closes a failure or a notice.
     pub fn dismiss(&mut self) -> Option<SandboxCall> {
         if self.state.phase != SandboxPhase::Failed {
             self.state.notice = None;
@@ -204,7 +186,7 @@ impl SandboxSession {
         id.map(|id| self.call(SandboxAction::Discard { id }))
     }
 
-    /// Call only when the list was read: a backend without sandboxes keeps the button hidden.
+    /// why: call only if the list was read, so a backend without sandboxes keeps the button hidden.
     pub fn on_list(
         &mut self,
         call: &SandboxCall,
@@ -237,7 +219,6 @@ impl SandboxSession {
         keep_alive
     }
 
-    /// The answer to a create, get, beat or reset.
     pub fn on_sandbox(
         &mut self,
         call: &SandboxCall,

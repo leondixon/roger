@@ -178,6 +178,7 @@ impl AppState {
                 } = command
                 {
                     self.receive_decision_chat(decision_id, question_id.as_deref(), Vec::new());
+                    self.discussion_cleared(decision_id, question_id.as_deref());
                 }
             }
         }
@@ -395,8 +396,8 @@ impl AppState {
                     self.dismiss_reply_card(&card_id);
                 }
                 self.active_standalone_chat_id = Some(reply.side_chat.id.clone());
-                self.features.chats.standalone_open = true;
                 self.upsert_standalone_chat(reply.side_chat);
+                self.show_chat_card();
             }
             ChatReply::PatchStandalone(reply) | ChatReply::DiscardStandalone(reply) => {
                 self.upsert_standalone_chat(reply.side_chat);
@@ -421,6 +422,7 @@ impl AppState {
             }
             (ReviewCommand::Guide { task_id }, ReviewReply::Guide(guide))
             | (ReviewCommand::GenerateGuide { task_id }, ReviewReply::GenerateGuide(guide)) => {
+                self.count_guide(task_id, &guide);
                 self.guide_loaded(task_id, *guide);
             }
             (command, _) => {
@@ -745,6 +747,14 @@ impl AppState {
                 return true;
             }
         }
+        if let ApiCommand::Review(ReviewCommand::Guide { task_id }) = command {
+            if self.inspector_task_id.as_deref() != Some(task_id.as_str()) {
+                return true;
+            }
+        }
+        if self.explainer_failed(command, error) {
+            return true;
+        }
         if self.run_failed(command, error) {
             return true;
         }
@@ -805,6 +815,7 @@ impl AppState {
                 true
             }
             ApiCommand::Chat(ChatCommand::CreateStandalone { .. }) => {
+                self.close_chat_card_if_empty();
                 let opening = self.features.chats.opening_reply.take().is_some();
                 if opening {
                     self.set_error_toast_no_autofix("Could not open standalone chat");
@@ -822,6 +833,15 @@ impl AppState {
             }
             ApiCommand::Settings(SettingsCommand::Patch { .. }) => {
                 self.setup_save_failed();
+                false
+            }
+            ApiCommand::Decision(DecisionCommand::ClearChat { .. }) => {
+                self.features.chats.discussion.clearing = false;
+                false
+            }
+            ApiCommand::Decision(DecisionCommand::Chat { decision_id, .. }) => {
+                // why: the discussion stops loading and can still be written in.
+                self.decision_chats.entry(decision_id.clone()).or_default();
                 false
             }
             ApiCommand::Linear(LinearCommand::Assigned { .. }) => {

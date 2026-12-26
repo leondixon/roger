@@ -1,14 +1,9 @@
-//! Plain data shared by layout, views and the interaction controller.
-//!
-//! The split: [`FrameInteraction`] is *per-frame geometry*, rebuilt by every layout and never
-//! kept. What must outlive a frame (carets, scroll offsets, open popovers) lives in
-//! `roger_kit::Interaction`, which reads this geometry to interpret the next event.
+//! why: layout rebuilds frame geometry; what must outlive it lives in `roger_kit::Interaction`.
 
 use crate::{Color, CornerRadii, HitRegion, NodeId, Point, Rect, Role, Size, TextStyle, UiAction};
 use serde::{Deserialize, Serialize};
 
-/// The ids of a node and all its descendants. Ids are handed out in pre-order, so a subtree is
-/// always one contiguous range.
+/// why: ids are handed out in pre-order, so a subtree is always one contiguous range.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct NodeSpan {
     pub first: u64,
@@ -21,21 +16,18 @@ impl NodeSpan {
     }
 }
 
-/// What a popover is attached to.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Anchor {
     Node(String),
     Point(Point),
 }
 
-/// How an action asks for an anchor; `Pointer` resolves to where the pointer is right now.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AnchorTo {
     Node(String),
     Pointer,
 }
 
-/// Requests a view sends to the toolkit instead of to `AppState`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum UiCommand {
     OpenPopover {
@@ -62,14 +54,12 @@ pub enum UiCommand {
         id: String,
         row: usize,
     },
-    /// Replaces `range` (byte offsets) in an editor, or its selection when `range` is `None`.
     InsertText {
         id: String,
         text: String,
         range: Option<(usize, usize)>,
     },
     ClearSelection,
-    /// Hides the completion list for the word being typed in this editor.
     DismissTrigger {
         id: String,
     },
@@ -83,7 +73,7 @@ pub enum DragPhase {
     Cancel,
 }
 
-/// A captured drag. `dx`/`dy` are totals since the press, so rounding never accumulates.
+/// why: `dx`/`dy` are totals since the press, so rounding never accumulates.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DragEvent {
     pub id: String,
@@ -103,7 +93,6 @@ pub enum PointerButton {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ImeEvent {
-    /// Text being composed, with the input method's own caret or clause as byte offsets into it.
     Preedit {
         text: String,
         cursor: Option<(usize, usize)>,
@@ -143,13 +132,11 @@ pub struct ScrollRegion {
     pub rows: Option<RowWindow>,
 }
 
-/// The rows of a virtualized list that were laid out this frame.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RowWindow {
     pub first: usize,
     pub count: usize,
     pub estimate: f32,
-    /// Measured heights of rows `first..`.
     pub heights: Vec<f32>,
 }
 
@@ -162,21 +149,17 @@ impl ScrollRegion {
     }
 }
 
-/// One visual line; `start..end` are byte offsets and exclude the newline.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EditorLine {
     pub start: usize,
     pub end: usize,
-    /// True when the line ended because it was too wide, not at a newline.
     pub wrapped: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum SubmitKey {
-    /// Enter submits, Shift+Enter inserts a newline (multiline fields).
     #[default]
     Enter,
-    /// Cmd+Enter submits, Enter inserts a newline.
     CmdEnter,
 }
 
@@ -192,16 +175,13 @@ pub enum Secrecy {
 pub struct EditorRegion {
     pub id: String,
     pub node: NodeId,
-    /// The application's value for this frame. `None` means the toolkit owns the text.
     pub value: Option<String>,
     pub viewport: Rect,
     pub scroll: Point,
     pub content: Size,
     pub line_height: f32,
     pub lines: Vec<EditorLine>,
-    /// What is on screen, including text still being composed.
     pub display_text: String,
-    /// Fixed and moving end, as byte offsets into `display_text`.
     pub selection: (usize, usize),
     pub style: TextStyle,
     pub multiline: bool,
@@ -210,7 +190,7 @@ pub struct EditorRegion {
     pub catch_all: bool,
     pub masked: bool,
     pub caret: Rect,
-    /// Index of the caret in the paint list, so blinking doesn't need a layout.
+    /// why: blinking the caret must not need a layout.
     pub caret_command: Option<usize>,
 }
 
@@ -225,7 +205,6 @@ pub struct FocusStop {
     pub action: Option<UiAction>,
 }
 
-/// Arrow keys move focus between the stops inside.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FocusGroup {
     pub span: NodeSpan,
@@ -234,13 +213,9 @@ pub struct FocusGroup {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LayerKind {
-    /// Covers the window, traps focus, closes on Escape or a click on the backdrop.
     Modal,
-    /// Anchored, closes on Escape or an outside click.
     Popover,
-    /// Anchored, with nothing to click.
     Tooltip,
-    /// Covers the window but blocks nothing, such as toasts.
     Overlay,
 }
 
@@ -268,9 +243,7 @@ pub struct Gestures {
     pub on_context: Option<UiAction>,
     pub on_double_click: Option<UiAction>,
     pub on_shift_click: Option<UiAction>,
-    /// Drag source. The string is handed to the drop target; empty for plain captured drags.
     pub drag: Option<String>,
-    /// Drop target for payloads starting with this prefix.
     pub accepts: Option<String>,
     pub accepts_files: bool,
     pub tooltip: Option<String>,
@@ -291,18 +264,15 @@ pub enum Ease {
     InOut,
 }
 
-/// "`key` should be at `target`"; the value moves there from wherever it is.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MotionTarget {
     pub key: String,
-    /// Starting value the first time `key` is seen.
     pub from: f32,
     pub target: f32,
     pub ms: u32,
     pub ease: Ease,
 }
 
-/// Colour and optional background for a byte range of an editor's text.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct EditorSpan {
     pub start: usize,
@@ -354,7 +324,6 @@ impl FrameInteraction {
         self.stops.iter().find(|s| s.id == id)
     }
 
-    /// The innermost region under `hit` that satisfies `wants`.
     pub fn gesture_at(
         &self,
         hit: &HitRegion,

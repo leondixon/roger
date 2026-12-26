@@ -1,6 +1,7 @@
 //! State and behaviour of each part of the app, one module per part. Views read these structs and
 //! dispatch the matching `FeatureAction`.
 
+pub mod artifact_stage;
 pub mod artifacts;
 pub mod canvas;
 pub mod cards;
@@ -48,6 +49,7 @@ pub struct FeatureState {
     pub setup: setup::SetupState,
     pub documents: documents::DocumentsState,
     pub review: review::ReviewState,
+    pub artifact_stage: artifact_stage::ArtifactStageState,
     pub run_to_test: run_to_test::RunToTestState,
     pub terminal: terminal::TerminalState,
     pub dock: dock::DockState,
@@ -96,6 +98,7 @@ impl AppState {
             FeatureAction::Settings(action) => self.apply_settings(action),
             FeatureAction::Setup(action) => self.apply_setup(action),
             FeatureAction::Documents(action) => self.apply_documents(action),
+            FeatureAction::ArtifactStage(action) => self.apply_artifact_stage(action),
             FeatureAction::Review(action) => self.apply_review(action),
             FeatureAction::RunToTest(action) => self.apply_run_to_test(action),
             FeatureAction::Terminal(action) => self.apply_terminal(action),

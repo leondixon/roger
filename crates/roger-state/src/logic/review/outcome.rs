@@ -39,13 +39,13 @@ pub enum OutcomeBlock {
     Heading(Vec<OutcomeTextRun>),
     Paragraph(Vec<OutcomeTextRun>),
     List(Vec<Vec<OutcomeTextRun>>),
-    /// The remaining kinds keep their Markdown source for the Markdown renderer.
+    /// why: the Markdown renderer needs their source.
     Table(String),
     Callout(String),
     Code(String),
 }
 
-/// Optional caps, in UTF-16 units; everything renders in full when unset.
+/// why: limits count UTF-16 units.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct OutcomeLimits {
     pub max_bullets: Option<usize>,
@@ -59,11 +59,8 @@ pub struct ReviewOutcome {
     pub lead_paragraphs: Vec<Vec<OutcomeTextRun>>,
     pub bullets: Vec<String>,
     pub bullet_runs: Vec<Vec<OutcomeTextRun>>,
-    /// Paragraphs that follow a bullet list.
     pub tail_paragraphs: Vec<Vec<OutcomeTextRun>>,
-    /// Every block in reading order.
     pub blocks: Vec<OutcomeBlock>,
-    /// True when code blocks or file lists were stripped, or a limit trimmed the output.
     pub truncated: bool,
     pub raw: String,
 }
@@ -229,7 +226,6 @@ fn is_known_dunder(name: &str) -> bool {
     KNOWN.contains(&name) || matches!(name, "getitem" | "setitem")
 }
 
-/// Length of a `__name__` identifier starting at `at`, or 0 when it reads as bold.
 fn dunder_len(text: &str, at: usize) -> usize {
     let bytes = text.as_bytes();
     let alnum = |i: usize| bytes.get(i).is_some_and(u8::is_ascii_alphanumeric);
@@ -289,7 +285,6 @@ fn find_emphasis_markers(text: &str, marker: &str) -> Vec<usize> {
     positions
 }
 
-/// Pairs markers across inline code and drops a final unmatched one.
 fn split_by_bold_marker(pieces: Vec<OutcomeTextRun>, marker: &str) -> Vec<OutcomeTextRun> {
     let positions: Vec<Vec<usize>> = pieces
         .iter()
@@ -333,7 +328,6 @@ fn split_by_bold_marker(pieces: Vec<OutcomeTextRun>, marker: &str) -> Vec<Outcom
     out
 }
 
-/// Drops `*x*` or `_x_` markers that stand between spaces, brackets or punctuation.
 fn strip_italic(text: &str, marker: char, tight: bool) -> String {
     let content_len = |rest: &str| -> Option<usize> {
         let body = rest.strip_prefix(marker)?;
@@ -383,7 +377,6 @@ fn clean_plain_segment(text: &str) -> String {
     collapse_spaces(&strip_escapes(&upright))
 }
 
-/// Matches a Markdown link at the start of `text`, returning its length and label.
 fn match_markdown_link(text: &str) -> Option<(usize, &str)> {
     let body = text.strip_prefix('[')?;
     let label = &body[..body.find(']').filter(|len| *len > 0)?];
@@ -527,8 +520,7 @@ fn trim_outer_runs(runs: &mut Vec<OutcomeTextRun>) {
     }
 }
 
-/// Splits one Markdown line into plain, bold and inline-code runs. Links become their label, and
-/// unclosed bold markers are dropped. Status links stay whole, for the card to show as live chips.
+/// why: status links stay whole, so the card can show them as live chips.
 pub fn parse_outcome_inline_runs(text: &str) -> Vec<OutcomeTextRun> {
     let unquoted = trim_start(text).strip_prefix('>').map_or(text, trim_start);
     // why: unwrapping a status link would lose what it points at.
@@ -569,7 +561,7 @@ fn runs_to_plain_text(runs: &[OutcomeTextRun]) -> String {
     trim(&strip_status_refs(&joined)).to_string()
 }
 
-/// The first `max` visible characters; a status ref is kept whole or not at all.
+/// why: a status ref is kept whole or not at all.
 fn slice_visible(text: &str, max: usize) -> (String, usize) {
     let mut out = String::new();
     let mut used = 0;
@@ -702,7 +694,7 @@ fn is_table_separator(line: &str) -> bool {
     })
 }
 
-/// GFM needs a pipe in the delimiter row too, unless the table has a single column.
+/// why: GFM needs a pipe in the delimiter row too, unless the table has a single column.
 fn is_table_start(header: &str, separator: Option<&&str>) -> bool {
     let Some(separator) = separator.filter(|line| is_table_separator(line)) else {
         return false;
@@ -720,7 +712,6 @@ fn match_heading(line: &str) -> Option<&str> {
     strip_spaces(rest).filter(|title| !title.is_empty())
 }
 
-/// Splits `> [!NOTE] title` into its upper-cased kind and title.
 fn match_callout(line: &str) -> Option<(String, &str)> {
     let rest = trim_start(line.strip_prefix('>')?).strip_prefix("[!")?;
     let (kind, title) = rest.split_once(']')?;
@@ -774,7 +765,6 @@ impl<'a> BlockReader<'a> {
         }
     }
 
-    /// Reads a fenced block from `lines[0]` and returns how many lines it spans.
     fn read_fence(&mut self, fence: &str, lines: &[&str]) -> usize {
         self.flush_paragraph();
         let close = lines[1..].iter().position(|line| {
@@ -873,7 +863,6 @@ impl<'a> BlockReader<'a> {
         self.paragraph.push(line);
     }
 
-    /// Reads one block or line from the front of `lines` and returns how many lines it used.
     fn read_next(&mut self, lines: &[&'a str]) -> usize {
         let line = trim(lines[0]);
         if line.is_empty() {
@@ -1007,8 +996,6 @@ impl OutcomeWriter {
     }
 }
 
-/// Turns a task summary (or the goal when it is blank) into Review Card notes. Every bullet and
-/// paragraph shows in full by default; long code blocks and file lists are stripped.
 pub fn format_review_outcome(
     summary: &str,
     fallback_goal: Option<&str>,

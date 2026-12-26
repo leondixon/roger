@@ -27,7 +27,7 @@ pub use client::{
     BackendClient, LinkEvent, WakeCallback, DEFAULT_BACKEND_URL,
 };
 pub use decisions::PlanStage;
-pub use deck::{DeckCard, DeckCardKind};
+pub use deck::{DeckCard, DeckCardKind, CHAT_CARD_ID};
 pub use effect::BackendEffect;
 pub use features::FeatureState;
 pub use native::{ChatNotification, NativeState, WebSurfaceState};
@@ -728,14 +728,10 @@ impl AppState {
         if pid == NO_REPO_PROJECT_ID {
             return Some("No repo".to_string());
         }
-        if let Some(proj) = self
-            .projects
+        self.projects
             .iter()
             .find(|p| p.id == pid || p.name.eq_ignore_ascii_case(pid))
-        {
-            return Some(proj.name.clone());
-        }
-        Some(pid.to_string())
+            .map(|proj| proj.name.clone())
     }
 
     /// Formats a compact source thread badge label matching Roger's `formatSourceThreadRef`.
@@ -1012,6 +1008,10 @@ impl AppState {
     pub fn upsert_standalone_chat(&mut self, chat: OrchStandaloneChat) {
         let chat_id = chat.id.clone();
         let next_status = chat.status;
+        let was_open = self
+            .standalone_chats
+            .iter()
+            .any(|chat| chat.id == chat_id && chat.status == OrchStandaloneChatStatus::Open);
         if next_status == OrchStandaloneChatStatus::Discarded {
             let next_after = if self.active_standalone_chat_id.as_deref() == Some(chat_id.as_str())
             {
@@ -1021,6 +1021,9 @@ impl AppState {
             };
             self.standalone_chats.retain(|c| c.id != chat_id);
             self.active_standalone_chat_id = next_after;
+            if was_open {
+                self.close_chat_card_if_empty();
+            }
             return;
         }
 
@@ -1040,6 +1043,9 @@ impl AppState {
 
         if next_status != OrchStandaloneChatStatus::Open {
             self.active_standalone_chat_id = next_after;
+            if was_open {
+                self.close_chat_card_if_empty();
+            }
         }
     }
 

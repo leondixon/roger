@@ -1,10 +1,41 @@
 use super::widgets::{fill, row, Field, View};
 use super::{run, Section};
 use roger_core::{FontWeight, IconKind, SettingsAction};
-use roger_kit::{label, ButtonVariant, Tone};
-use roger_layout::Element;
+use roger_kit::{completions, label, ButtonVariant, MenuItem, Tone};
+use roger_layout::{Element, Placement, Side};
 use roger_protocol::{AgentStatusView, SettingsCommand, UpsertAgentReq};
 use roger_state::features::settings::field;
+
+fn model_suggestions(view: &View<'_>) -> Option<Element> {
+    let typed = view.state.settings_field(field::AGENT_MODEL).to_lowercase();
+    let choices = view.state.routing_model_choices();
+    if choices.iter().any(|(id, _)| id.to_lowercase() == typed) {
+        return None;
+    }
+    let items = choices
+        .into_iter()
+        .filter(|(id, name)| {
+            id.to_lowercase().contains(&typed) || name.to_lowercase().contains(&typed)
+        })
+        .take(8)
+        .map(|(id, name)| {
+            let pick = SettingsAction::PickAgentModel(id.clone());
+            MenuItem::new(format!("agent-model-{id}"), name, pick.into())
+        })
+        .collect();
+    let placement = Placement {
+        side: Side::Bottom,
+        ..Default::default()
+    };
+    completions(
+        view.ctx.ui,
+        "agent-model-menu",
+        field::AGENT_MODEL,
+        placement,
+        items,
+        view.tokens,
+    )
+}
 
 pub(super) fn build(view: &View<'_>) -> Section {
     let actions = vec![view.button(
@@ -137,7 +168,8 @@ fn add_form(view: &View<'_>) -> Element {
     if let Some(error) = &draft.agent_error {
         card = card.child(view.error(error));
     }
-    card.child(input(field::AGENT_ID, "Agent ID", "e.g. codex-acp"))
+    card.children(model_suggestions(view))
+        .child(input(field::AGENT_ID, "Agent ID", "e.g. codex-acp"))
         .child(input(field::AGENT_NAME, "Display name", "e.g. Codex ACP"))
         .child(view.form_row("Transport", view.detail("ACP (JSON-RPC stdio)")))
         .child(input(

@@ -18,14 +18,11 @@ pub const ARTIFACT_PRIORITY: [&str; 11] = [
     "url",
 ];
 
-/// Longest pause between two artifacts of the same worker turn.
 const BURST_GAP_MS: i64 = 2 * 60 * 1000;
 const MAX_BURST_SPAN_MS: i64 = 5 * 60 * 1000;
 
-/// Tabs shown on a Card before the rest move to All artifacts.
 pub const DEFAULT_MAX_CARD_ARTIFACTS: usize = 4;
 
-/// Newest first, with each id once.
 pub fn sort_artifacts_newest_first<'a>(
     artifacts: impl IntoIterator<Item = &'a OrchArtifact>,
 ) -> Vec<&'a OrchArtifact> {
@@ -45,7 +42,6 @@ pub fn sort_artifacts_newest_first<'a>(
         .collect()
 }
 
-/// The artifact behind an `artifact:` link: a full id, or the name an agent gave one.
 pub fn resolve_artifact_link<'a>(
     target: &str,
     artifact_by_id: &'a HashMap<String, OrchArtifact>,
@@ -60,7 +56,7 @@ pub fn resolve_artifact_link<'a>(
     sort_artifacts_newest_first(named).first().copied()
 }
 
-/// Ids of the artifact on screen and its other versions, which need no link of their own.
+/// why: the other versions of the artifact on screen need no link of their own.
 pub fn collect_suppressed_artifact_ids(
     current: Option<&OrchArtifact>,
     thread_artifacts: &[OrchArtifact],
@@ -84,10 +80,8 @@ pub fn collect_suppressed_artifact_ids(
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ArtifactVersionGroup<'a> {
-    /// Identity shared by every revision.
     pub key: String,
     pub latest: &'a OrchArtifact,
-    /// Oldest first, so index 0 is v1.
     pub versions: Vec<&'a OrchArtifact>,
 }
 
@@ -126,7 +120,6 @@ fn artifact_version_key(artifact: &OrchArtifact) -> String {
     .to_string()
 }
 
-/// Revisions of the same artifact together, ordered by each group's newest revision.
 pub fn group_artifact_versions<'a>(
     artifacts: impl IntoIterator<Item = &'a OrchArtifact>,
 ) -> Vec<ArtifactVersionGroup<'a>> {
@@ -157,7 +150,6 @@ pub struct ArtifactVersionTab<'a> {
     pub selected: bool,
 }
 
-/// One tab per version, oldest first, or none when there is only one version.
 pub fn artifact_version_tabs<'a>(
     versions: &[&'a OrchArtifact],
     active_id: &str,
@@ -182,7 +174,6 @@ fn kind_rank(artifact: &OrchArtifact) -> Option<usize> {
         .position(|kind| *kind == artifact.kind)
 }
 
-/// The latest version of each artifact, by kind and then oldest first.
 pub fn list_thread_files(artifacts: &[OrchArtifact]) -> Vec<&OrchArtifact> {
     let mut files: Vec<_> = group_artifact_versions(artifacts)
         .into_iter()
@@ -206,9 +197,8 @@ pub fn pick_preferred_artifact<'a>(artifacts: &[&'a OrchArtifact]) -> Option<&'a
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CurateOptions<'a> {
     pub task_artifacts: &'a [OrchArtifact],
-    /// Artifacts attached to a decision request, if any.
+    pub task_id: Option<&'a str>,
     pub decision_artifacts: &'a [OrchArtifact],
-    /// Set when curating for a Decision Card.
     pub decision_id: Option<&'a str>,
     pub max_items: usize,
 }
@@ -217,6 +207,7 @@ impl Default for CurateOptions<'_> {
     fn default() -> Self {
         Self {
             task_artifacts: &[],
+            task_id: None,
             decision_artifacts: &[],
             decision_id: None,
             max_items: DEFAULT_MAX_CARD_ARTIFACTS,
@@ -234,25 +225,21 @@ pub enum CurationSource {
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct CuratedCardArtifacts<'a> {
-    /// Shown directly on the Card, newest first.
     pub visible: Vec<&'a OrchArtifact>,
     pub all: Vec<&'a OrchArtifact>,
-    /// Revisions of one artifact count once.
     pub total_count: usize,
     pub hidden_count: usize,
     pub source: CurationSource,
 }
 
-/// Which artifacts appear on an Orchestrator Card. A Decision Card shows everything linked to it,
-/// so options meant to be compared stay together. Otherwise the newest turn's artifacts are shown,
-/// one per kind, so superseded drafts don't clutter the tabs.
+/// why: a Decision Card keeps linked options to compare; others show the newest per kind.
 pub fn curate_card_artifacts<'a>(options: &CurateOptions<'a>) -> CuratedCardArtifacts<'a> {
-    let all = sort_artifacts_newest_first(
+    let owned = options.task_artifacts.iter().filter(|artifact| {
         options
-            .decision_artifacts
-            .iter()
-            .chain(options.task_artifacts),
-    );
+            .task_id
+            .is_none_or(|task_id| artifact.task_id == task_id)
+    });
+    let all = sort_artifacts_newest_first(options.decision_artifacts.iter().chain(owned));
     let Some(newest) = all.first() else {
         return CuratedCardArtifacts::default();
     };
@@ -281,7 +268,6 @@ pub fn curate_card_artifacts<'a>(options: &CurateOptions<'a>) -> CuratedCardArti
     }
 }
 
-/// The newest artifact of each kind from the turn that produced `newest`.
 fn latest_per_kind<'a>(
     newest: &'a OrchArtifact,
     older: &[&'a OrchArtifact],

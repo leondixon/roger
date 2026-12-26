@@ -3,12 +3,9 @@ use super::text::{collapse_and_trim, trim, trim_end};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DeckSelection<'a> {
     pub active_card_id: Option<&'a str>,
-    /// `0` when the deck is empty.
     pub active_index: usize,
 }
 
-/// Keeps the viewed card active wherever it moved to. Once it is gone, selects the card now at its
-/// last index, and with no viewed card, the first one.
 pub fn resolve_deck_selection<'a, K: AsRef<str>>(
     card_keys: &'a [K],
     current: Option<&str>,
@@ -37,7 +34,6 @@ pub fn normalize_card_title(value: &str) -> String {
     trim_end(collapsed.trim_end_matches(['.', '?', '!', ':', '…'])).to_lowercase()
 }
 
-/// Whether the thread title adds anything to the heading already in the card's body.
 pub fn should_show_card_header_title(
     thread_title: Option<&str>,
     body_heading: Option<&str>,

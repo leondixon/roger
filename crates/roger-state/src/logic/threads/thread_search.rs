@@ -48,7 +48,6 @@ fn updated_ms(thread: &OrchTask) -> i64 {
     parse_ms(at).unwrap_or(0)
 }
 
-/// Newest threads for an empty query; otherwise best match first, newest first within a match level.
 pub fn search_threads<'a>(
     threads: &'a [OrchTask],
     query: &str,

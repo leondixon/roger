@@ -87,12 +87,10 @@ pub struct StateSnapshotBundle {
     pub failures: Vec<LoadFailure>,
 }
 
-/// One part of a bundle that could not be loaded, so its field is empty rather than true.
+/// why: that part's field is empty because it failed to load, not because there is nothing in it.
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 pub struct LoadFailure {
-    /// The request's `ApiRequest::key`.
     pub key: String,
-    /// Completes "Couldn't …".
     pub label: String,
     pub error: String,
 }

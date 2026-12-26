@@ -98,7 +98,7 @@ impl AppState {
             standalone_chat: self.active_standalone_chat_id.clone(),
             linear: self.linear_pane_open,
             slack: self.slack_panel_open,
-            search: shell.search.clone(),
+            search: shell.search.as_ref().map(|search| search.query.clone()),
             typing_in: self.active_input,
         };
         RestartState { text, screen }
@@ -142,6 +142,7 @@ impl AppState {
     pub fn restore_screen(&mut self, restart: &RestartState) {
         let screen = restart.screen.clone();
         self.selected_project = screen.project;
+        self.features.chats.standalone_open = screen.standalone;
         let cards = self.deck_cards();
         if let Some(index) = cards
             .iter()
@@ -166,15 +167,16 @@ impl AppState {
             self.features.shell.project_editor = Some(id);
             self.features.shell.project_form = form;
         }
-        if screen.standalone {
-            self.features.chats.standalone_open = true;
-            if let Some(chat_id) = screen.standalone_chat {
-                self.restore_action(UiAction::SelectStandaloneChat(chat_id));
-            }
+        if let Some(chat_id) = screen.standalone_chat.filter(|_| screen.standalone) {
+            self.restore_action(UiAction::SelectStandaloneChat(chat_id));
         }
         self.linear_pane_open = screen.linear;
         self.slack_panel_open = screen.slack;
-        self.features.shell.search = screen.search;
+        self.features.shell.search = None;
+        if let Some(query) = screen.search {
+            self.open_search();
+            self.set_search_query(query);
+        }
         self.active_input = screen.typing_in;
         self.drain_queue();
         self.bump_rev();

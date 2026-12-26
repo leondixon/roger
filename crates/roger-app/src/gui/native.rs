@@ -21,7 +21,7 @@ use crate::backend::{BackendEvent, BackendHandle};
 use crate::hot_loader::HotViewEngine;
 use anyhow::{bail, Context, Result};
 use headless::PendingStep;
-use menu::{can_edit, context_target, edit_command, ui_actions, APP_COMMANDS};
+use menu::{can_edit, context_target, edit_command, recorded_key, ui_actions, APP_COMMANDS};
 use roger_core::{
     AppUpdateStatus, Color, InputEvent, NativeAction, NativeEvent, Point, Rect, Size,
     TextInputTarget, UiAction, UiCommand, ViewMode, WebEvent, WebEventKind,
@@ -600,6 +600,14 @@ impl NativeApp {
     }
 
     fn menu_command(&mut self, event_loop: &ActiveEventLoop, command: MenuCommand) -> Result<()> {
+        let recording = self
+            .target_window()
+            .and_then(|id| self.sessions.get_mut(&id))
+            .filter(|session| session.state.is_recording_shortcut());
+        if let (Some(session), Some(key)) = (recording, recorded_key(command)) {
+            session.act(key);
+            return Ok(());
+        }
         match command {
             MenuCommand::Quit => {
                 event_loop.exit();

@@ -1,5 +1,3 @@
-//! The quick-entry window: its settings file, its shortcut, and when it shows, hides and closes.
-
 use crate::shortcut::{Accelerator, GlobalShortcut};
 use anyhow::{bail, Context, Result};
 use roger_core::{QuickEntryStatus, Rect, Size};
@@ -13,7 +11,7 @@ const DEFAULT_SHORTCUT: &str = "CommandOrControl+Shift+Space";
 const MAX_SHORTCUT_LENGTH: usize = 100;
 const IDLE_CLOSE_AFTER: Duration = Duration::from_secs(5 * 60);
 
-/// The contents of `quick-entry-config.json`, which the Electron app reads and writes too.
+/// why: the Electron app reads and writes this file too.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QuickEntryConfig {
     pub enabled: bool,
@@ -72,7 +70,6 @@ fn normalize_shortcut(raw: &str) -> Option<String> {
     (!trimmed.is_empty() && trimmed.len() <= MAX_SHORTCUT_LENGTH).then(|| trimmed.to_string())
 }
 
-/// Owns the settings file and the registered shortcut.
 pub struct QuickEntryShortcut {
     path: PathBuf,
     config: QuickEntryConfig,
@@ -172,11 +169,10 @@ pub fn validate_quick_entry_text(text: &str) -> Result<&str> {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Hide {
-    /// Give the keyboard back to the app that was in front before the window appeared.
+    /// why: hiding the app gives the keyboard back to the one that was in front.
     pub hide_app: bool,
 }
 
-/// Decides when the window is on screen. It does no work itself.
 #[derive(Debug, Default)]
 pub struct QuickEntryVisibility {
     is_visible: bool,
@@ -216,7 +212,7 @@ impl QuickEntryVisibility {
         self.has_had_focus = true;
     }
 
-    /// The focus has already moved elsewhere, so nothing has to give it back.
+    /// why: the focus has already moved elsewhere, so nothing has to give it back.
     pub fn blur(&mut self, now: Instant) -> Option<Hide> {
         // why: a new window reports that it has no focus before it first gets it.
         if self.is_menu_open || !self.has_had_focus {
@@ -233,7 +229,7 @@ impl QuickEntryVisibility {
         self.hidden_at.map(|at| at + IDLE_CLOSE_AFTER)
     }
 
-    /// A hidden window that still holds text is kept, so that the text is there next time.
+    /// why: a hidden window that still holds text is kept, so the text is there next time.
     pub fn should_close(&mut self, now: Instant, is_empty: bool) -> bool {
         if self.is_menu_open || self.idle_deadline().is_none_or(|deadline| now < deadline) {
             return false;
@@ -243,7 +239,6 @@ impl QuickEntryVisibility {
     }
 }
 
-/// Where the window goes on a display, measured from the display's top left corner.
 // why: the upper third, like Spotlight, keeps it off the middle of what the user is doing.
 pub fn quick_entry_frame(work_area: Rect) -> Rect {
     Rect::new(

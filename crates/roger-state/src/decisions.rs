@@ -171,6 +171,7 @@ impl AppState {
     pub(crate) fn reconcile_card_inputs(&mut self) {
         self.keep_viewed_card();
         self.load_review_card();
+        self.load_card_artifacts();
         self.load_plan_document();
         let current = self.current_card_inputs();
         if self.card_inputs_for.is_some() && self.card_inputs_for == current {
@@ -254,6 +255,15 @@ impl AppState {
         decision_id: &str,
         action: PlanAction,
     ) -> Option<BackendEffect> {
+        self.resolve_decision_with(decision_id, action, None)
+    }
+
+    pub(crate) fn resolve_decision_with(
+        &mut self,
+        decision_id: &str,
+        action: PlanAction,
+        extra: Option<&str>,
+    ) -> Option<BackendEffect> {
         let approve = action == PlanAction::Approve;
         if self.block_if_read_only(if approve {
             "approving decision"
@@ -273,7 +283,7 @@ impl AppState {
             self.set_warning_toast(blocker);
             return None;
         }
-        let body = match self.decision_answer(&decision, action) {
+        let body = match self.decision_answer(&decision, action, extra) {
             Ok(body) => body,
             Err(needed) => {
                 if approve {
@@ -421,7 +431,7 @@ impl AppState {
     // --- Discussion ---
 
     /// The decision card on screen and the question being discussed, if it has several.
-    pub(crate) fn discussed(&self) -> Option<(String, Option<String>)> {
+    pub fn discussed(&self) -> Option<(String, Option<String>)> {
         let decision_id = self.selected_deck_card()?.decision_id?;
         let decision = self.decision_by_id(&decision_id)?;
         let question = self.current_question_id(decision);
@@ -454,6 +464,7 @@ impl AppState {
     }
 
     pub(crate) fn show_decision_chat(&mut self, decision_id: &str) {
+        self.read_proposals(decision_id);
         let Some((shown, question_id)) = self.discussed() else {
             return;
         };

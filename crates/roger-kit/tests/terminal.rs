@@ -39,7 +39,6 @@ fn paint(terminal: &Terminal) -> Vec<PaintCommand> {
     frame.paint_list.commands
 }
 
-/// Feeds the recording up to the first occurrence of `marker` after `from`.
 fn feed_until(terminal: &mut Terminal, from: usize, marker: &[u8]) -> (usize, Vec<u8>) {
     let len = VIM[from..].windows(marker.len()).position(|w| w == marker).unwrap();
     (from + len, terminal.feed(&VIM[from..from + len]))

@@ -1,9 +1,3 @@
-//! Shows web surfaces in a real window for a few seconds and checks what the pages report.
-//!
-//! `cargo run -p roger-shell --example web_view -- <folder for pictures> [video file]`
-//!
-//! The window stays on top without taking the keyboard. The exit code is 1 when a check fails.
-
 use anyhow::{bail, Context, Result};
 use roger_core::{PageExit, Rect, Size, WebAuth, WebContent, WebEvent, WebEventKind, WebSurface};
 use roger_shell::web::{WebBackend, WebHost};
@@ -47,7 +41,6 @@ const FORM_PAGE: &str = r#"<!DOCTYPE html>
   });
 </script>"#;
 
-/// Keys pressed in the form, and what has to happen before the next one.
 const KEYS: [(Key, &str); 11] = [
     (Key::Enter, "entered"),
     (Key::Tab, "first"),
@@ -64,7 +57,7 @@ const KEYS: [(Key, &str); 11] = [
 
 #[derive(Debug, Clone, Copy)]
 enum Key {
-    /// Not a key: the canvas gives the page the keyboard.
+    /// why: not a key press; here the canvas gives the page the keyboard.
     Enter,
     Tab,
     BackTab,
@@ -442,7 +435,7 @@ impl ApplicationHandler<Event> for Example {
     }
 }
 
-/// Hands a key to the window itself, which works without making it the active one.
+/// why: sending to the window itself works without making it the active one.
 #[cfg(target_os = "macos")]
 fn press(key: Key) -> Result<()> {
     use objc2::MainThreadMarker;
@@ -485,7 +478,6 @@ fn press(_key: Key) -> Result<()> {
     Ok(())
 }
 
-/// A stand-in for the backend that answers only requests with the token.
 fn serve(video: Option<PathBuf>, requests: Arc<Mutex<Vec<String>>>) -> Result<String> {
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let address = format!("http://{}", listener.local_addr()?);

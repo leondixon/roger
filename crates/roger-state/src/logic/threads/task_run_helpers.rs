@@ -97,7 +97,6 @@ pub fn format_run_status(run: Option<&TaskTestRun>, starting: bool) -> RunStatus
     }
 }
 
-/// The folder a run uses: relative to the repo when known, otherwise its last two parts.
 pub fn format_short_run_cwd(cwd: &str, cwd_rel: Option<&str>) -> String {
     if let Some(rel) = non_empty(cwd_rel) {
         return rel.to_owned();
@@ -112,7 +111,6 @@ pub fn format_short_run_cwd(cwd: &str, cwd_rel: Option<&str>) -> String {
     }
 }
 
-/// Changes whenever a thread's run targets may have changed.
 pub fn build_task_run_cache_key(task: &OrchTask, project_updated_at: Option<&str>) -> String {
     format!(
         "{}|{}|{}|{}",

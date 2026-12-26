@@ -1,12 +1,8 @@
-//! The player page for [`roger_core::WebContent::Media`], and byte ranges for local files.
-
 use std::ops::Range;
 
 pub(super) const PLAYER_CSP: &str = "default-src 'none'; media-src roger-web:; \
     style-src 'unsafe-inline'; script-src 'unsafe-inline'";
 
-/// Posts `{"type":"roger:media","state":"ready","width":…,"height":…,"duration":…}` once the file
-/// can play, and `{"type":"roger:media","state":"error"}` when it cannot.
 pub(super) fn player_page(title: &str, media_url: &str) -> String {
     let title = escape_html(title);
     // why: WebKit shows nothing until it has to seek, where Chromium shows the first frame.
@@ -43,7 +39,6 @@ pub(super) fn escape_html(text: &str) -> String {
         .replace('"', "&quot;")
 }
 
-/// The part of a `len`-byte file that a `Range` header asks for. `None` means it cannot be met.
 pub(super) fn requested_range(header: Option<&str>, len: u64) -> Option<Range<u64>> {
     let Some(spec) = header.and_then(|h| h.trim().strip_prefix("bytes=")) else {
         return Some(0..len);

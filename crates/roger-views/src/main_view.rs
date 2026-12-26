@@ -14,10 +14,12 @@ use roger_layout::{AbsoluteInset, Align, Dim, Element, Justify, LayoutStyle};
 use roger_protocol::{
     ArtifactCommand, OrchDecision, OrchTask,
 };
+use crate::features::chats::{decision_chat, discuss_button};
 use crate::features::cards::{
-    build_approval_card, build_card_strip, build_permission_card, build_reply_card,
-    build_results_card, build_review_card, card_names, has_open_reply, plan_reply_pane,
-    plan_reply_strip, unmerged_bar, CardNames,
+    build_approval_card, build_blocked_card, build_card_strip, build_decision_artifact_stage,
+    build_permission_card, build_plan_artifact_stage, build_reply_card, build_results_card,
+    build_review_card, card_names, note_dock, plan_reply_pane, plan_reply_strip, unblocked_strip,
+    unmerged_bar, CardNames, plan_sections, ticket_context,
 };
 use roger_state::logic::threads::assignments::{assigned_issue_key, thread_ticket_id};
 use roger_state::logic::plan::plan_card::{plan_questions, PLAN_OTHER_OPTION_ID};
@@ -63,6 +65,7 @@ pub fn build_main_view(ctx: &RenderCtx<'_>) -> Element {
     root = root.children(crate::features::setup::build_setup_modal(ctx));
     root = root.children(crate::features::settings::build_settings_modal(ctx));
     root = root.children(crate::features::shell::project_modal(ctx));
+    root = root.children(crate::features::shell::search_palette(ctx));
     root = root.children(crate::features::shell::lightbox(ctx));
 
     root = root.children(crate::features::shell::toast_stack(ctx));
@@ -724,7 +727,7 @@ fn build_orbit_scene_data(
             DeckCardKind::Decision => Some(OrbitSign::Decision),
             DeckCardKind::Permission | DeckCardKind::Approval => Some(OrbitSign::Permission),
             DeckCardKind::Review | DeckCardKind::Audit => Some(OrbitSign::Review),
-            DeckCardKind::Blocked | DeckCardKind::Reply => None,
+            DeckCardKind::Blocked | DeckCardKind::Chat | DeckCardKind::Reply => None,
             DeckCardKind::Results => Some(OrbitSign::Review),
         });
         let pose = if task.status.is_active() {
@@ -1028,7 +1031,7 @@ fn build_card_deck_stage(ctx: &RenderCtx<'_>) -> Element {
     let dock_open = is_dock_expanded(ctx);
     let elevated_dock = ctx.state.threads_dock_view != ThreadsDockView::Recent;
     let right_dock_w = if dock_open {
-        if elevated_dock || ctx.state.slack_panel_open {
+        if elevated_dock || crate::features::slack::is_open(ctx) {
             308.0
         } else {
             264.0
@@ -1301,7 +1304,8 @@ fn build_deck_card(
         .with_radius(12.0)
         .with_shadow(shadow);
 
-    match card.kind {
+    let mut shown = match card.kind {
+        DeckCardKind::Chat => crate::features::chats::standalone_card(ctx, base),
         DeckCardKind::Results => build_results_card(ctx, base, card, active_idx, total),
         DeckCardKind::Reply => build_reply_card(ctx, base, card, active_idx, total),
         DeckCardKind::Plan => build_plan_card(ctx, base, card, active_idx, total),
@@ -1311,7 +1315,11 @@ fn build_deck_card(
         DeckCardKind::Review => build_review_card(ctx, base, card, active_idx, total),
         DeckCardKind::Audit => build_audit_card(ctx, base, card, active_idx, total),
         DeckCardKind::Blocked => build_blocked_card(ctx, base, card, active_idx, total),
+    };
+    if let Some(strip) = unblocked_strip(ctx, card) {
+        shown.children.insert(1, strip);
     }
+    shown
 }
 
 fn source_thread_chips(ctx: &RenderCtx<'_>, task: Option<&OrchTask>, prefix: &str) -> Vec<Element> {
@@ -1553,6 +1561,11 @@ fn build_plan_card(
         .clone()
         .unwrap_or_else(|| card.id.clone());
 
+    let asking = matches!(stage, PlanStage::Question { .. });
+    if asking && ctx.state.decision_discuss_open {
+        return base.child(decision_chat(ctx, &decision_id));
+    }
+
     let sep = || label("›", 11.0, FontWeight::Regular, tokens.border_medium);
 
     let mut stepper = Element::row(Role::TabList)
@@ -1582,33 +1595,9 @@ fn build_plan_card(
         plan_step,
         ctx,
     ));
-    let asking = matches!(stage, PlanStage::Question { .. });
     if asking {
-        stepper = stepper.child(spacer()).child(
-            Element::row(Role::Button)
-                .with_test_id("plan-step-discuss")
-                .with_label("Discuss")
-                .with_action(UiAction::ToggleDecisionDiscuss)
-                .with_focusable(true)
-                .with_cursor(CursorKind::Pointer)
-                .with_style(
-                    LayoutStyle::row()
-                        .h(24.0)
-                        .px(9.0)
-                        .gap(5.0)
-                        .align(Align::Center)
-                        .shrink(0.0),
-                )
-                .with_background(if ctx.is_hovered("plan-step-discuss") {
-                    tokens.bg_surface_hover
-                } else {
-                    Color::TRANSPARENT
-                })
-                .with_border(Border::new(1.0, tokens.border_subtle))
-                .with_radius(6.0)
-                .child(Element::icon(IconKind::MessageSquare, tokens.text_secondary, 11.0))
-                .child(label("Discuss", 11.0, FontWeight::Medium, tokens.text_secondary)),
-        );
+        let button = discuss_button(ctx, "plan-step-discuss", &decision_id);
+        stepper = stepper.child(spacer()).child(button);
     }
 
     let body = match stage {
@@ -1617,52 +1606,13 @@ fn build_plan_card(
         PlanStage::Approve => build_plan_step_approve(ctx, card, decision),
     };
 
-    let note_src = if !ctx.state.card_note_text.is_empty() {
-        ctx.state.card_note_text.as_str()
-    } else {
-        ctx.state.plan_note.as_str()
-    };
-    let note_has_text = !note_src.trim().is_empty();
-    let note_focused = ctx.state.active_input == TextInputTarget::CardNote
-        || ctx.is_focused("plan-note-input")
-        || ctx.is_focused("plan-note-dock");
     let note_placeholder = match stage {
         PlanStage::Question { .. } => "Add a note or nuance for this decision... (optional)",
         PlanStage::Approve => "Add build guidance, or send changes to revise the plan...",
         PlanStage::Document => "Add a note or nuance for this plan... (optional)",
     };
-    let note_input = build_inline_textbox(
-        "plan-note-input",
-        note_src,
-        note_placeholder,
-        note_focused,
-        12.0,
-        UiAction::FocusInput(TextInputTarget::CardNote),
-        tokens,
-    );
-    let note_dock = Element::row(Role::Region)
-        .with_test_id("plan-note-dock")
-        .with_label("Plan note")
-        .with_action(UiAction::FocusInput(TextInputTarget::CardNote))
-        .with_style(
-            LayoutStyle::row()
-                .w_full()
-                .padding(Edges::xy(22.0, 10.0))
-                .align(Align::Center)
-                .gap(8.0)
-                .shrink(0.0),
-        )
-        .child(note_input)
-        .child(Element::icon(IconKind::Paperclip, tokens.text_muted, 13.0))
-        .child(send_button(
-            "plan-note-send",
-            note_has_text,
-            false,
-            26.0,
-            UiAction::SubmitActiveInput,
-            ctx.is_hovered("plan-note-send"),
-            tokens,
-        ));
+    let note_id = card.decision_id.as_deref().unwrap_or(&card.id);
+    let note_dock = note_dock(ctx, "plan-note", note_id, note_placeholder);
 
     let artifact_count = ctx.state.artifacts_for_task(&card.task_id).len();
     let next_label = if plan_step + 1 == approve_step {
@@ -1760,16 +1710,22 @@ fn build_plan_card(
         if let Some(strip) = plan_reply_strip(ctx, decision) {
             base = base.child(divider(tokens)).child(strip);
         }
-        if has_open_reply(ctx, decision) {
-            return plan_reply_pane(ctx, base, decision);
+        let (pane, replaced) = plan_reply_pane(ctx, base, decision);
+        if replaced {
+            return pane;
         }
+        base = pane;
     }
 
+    let artifacts = decision.and_then(|decision| {
+        build_plan_artifact_stage(ctx, decision, &card.task_id, plan_step == 0)
+    });
     let base = base
         .child(divider(tokens))
         .child(stepper)
         .child(divider(tokens))
         .child(body)
+        .children(artifacts)
         .child(divider(tokens))
         .child(note_dock)
         .child(divider(tokens));
@@ -1979,8 +1935,12 @@ fn build_plan_step_doc(ctx: &RenderCtx<'_>, card: &DeckCard) -> Element {
                 .clip(),
         )
         .child(title_row);
-    if issue.is_some() || ctx.state.connection.is_demo() {
+    if ctx.state.connection.is_demo() {
         body = body.child(linear_box);
+    } else if let Some(context) =
+        issue.and_then(|key| ticket_context(ctx, card.decision_id.as_deref()?, key))
+    {
+        body = body.child(context);
     }
 
     if card.task_id == "otask_fruit_5" {
@@ -2114,6 +2074,8 @@ fn build_plan_step_doc(ctx: &RenderCtx<'_>, card: &DeckCard) -> Element {
             .child(section_content)
             .child(divider(tokens))
             .child(pagination_row);
+    } else if let Some(sections) = plan_sections(ctx, decision_id, &card.task_id) {
+        body = body.child(sections);
     } else if let Some(md) = spec_content {
         body = body.child(
             Element::column(Role::Region)
@@ -2534,47 +2496,10 @@ fn build_decision_card(
         .unwrap_or(card.subtitle.as_str());
 
     if ctx.state.decision_discuss_open {
-        return base.child(crate::overlays::build_decision_discuss_pane(
-            ctx.state,
-            ctx.ui,
-            question_text,
-            tokens,
-            ctx.hovered_test_id,
-        ));
+        return base.child(decision_chat(ctx, &decision_id));
     }
 
-    let discuss_btn = Element::row(Role::Button)
-        .with_test_id("decision-discuss")
-        .with_label("Discuss")
-        .with_style(
-            LayoutStyle::row()
-                .h(26.0)
-                .px(10.0)
-                .gap(6.0)
-                .align(Align::Center)
-                .shrink(0.0),
-        )
-        .with_background(if ctx.is_hovered("decision-discuss") {
-            tokens.bg_surface_hover
-        } else {
-            Color::TRANSPARENT
-        })
-        .with_border(Border::new(1.0, tokens.border_subtle))
-        .with_radius(6.0)
-        .with_action(UiAction::ToggleDecisionDiscuss)
-        .with_focusable(true)
-        .with_cursor(CursorKind::Pointer)
-        .child(Element::icon(
-            IconKind::MessageSquare,
-            tokens.text_secondary,
-            11.0,
-        ))
-        .child(label(
-            "Discuss",
-            11.0,
-            FontWeight::Medium,
-            tokens.text_secondary,
-        ));
+    let discuss_btn = discuss_button(ctx, "decision-discuss", &decision_id);
 
     let eyebrow_row = Element::row(Role::Region)
         .with_style(
@@ -2638,41 +2563,13 @@ fn build_decision_card(
 
     let later_questions =
         decision.is_some_and(|d| ctx.state.plan_step + 1 < d.questions.len());
-    let dec_note_has_text = !ctx.state.card_note_text.trim().is_empty();
-    let dec_note_focused = ctx.state.active_input == TextInputTarget::CardNote
-        || ctx.is_focused("decision-note-input");
-    let dec_note_input = build_inline_textbox(
-        "decision-note-input",
-        &ctx.state.card_note_text,
+    let note_id = card.decision_id.as_deref().unwrap_or(&card.id);
+    let dec_note_dock = note_dock(
+        ctx,
+        "decision-note",
+        note_id,
         "Anything to add? (optional nuance, pasted image, or quote)",
-        dec_note_focused,
-        12.0,
-        UiAction::FocusInput(TextInputTarget::CardNote),
-        tokens,
     );
-    let dec_note_dock = Element::row(Role::Region)
-        .with_test_id("decision-note-dock")
-        .with_label("Decision note")
-        .with_action(UiAction::FocusInput(TextInputTarget::CardNote))
-        .with_style(
-            LayoutStyle::row()
-                .w_full()
-                .padding(Edges::xy(22.0, 10.0))
-                .align(Align::Center)
-                .gap(8.0)
-                .shrink(0.0),
-        )
-        .child(Element::icon(IconKind::Paperclip, tokens.text_muted, 13.0))
-        .child(dec_note_input)
-        .child(send_button(
-            "decision-note-send",
-            dec_note_has_text,
-            false,
-            26.0,
-            UiAction::SubmitActiveInput,
-            ctx.is_hovered("decision-note-send"),
-            tokens,
-        ));
 
     let footer = Element::row(Role::Region)
         .with_style(
@@ -2716,6 +2613,7 @@ fn build_decision_card(
     base.child(build_card_head(ctx, card, active_idx, total))
         .child(divider(tokens))
         .child(top_body)
+        .children(decision.and_then(|decision| build_decision_artifact_stage(ctx, decision)))
         .child(radio_list)
         .child(dec_note_dock)
         .child(divider(tokens))
@@ -3297,188 +3195,6 @@ fn build_audit_card(
     card_el
 }
 
-fn build_blocked_card(
-    ctx: &RenderCtx<'_>,
-    base: Element,
-    card: &DeckCard,
-    active_idx: usize,
-    total: usize,
-) -> Element {
-    let tokens = ctx.tokens;
-    let task = ctx.state.task_by_id(&card.task_id);
-    let ticket = short_ticket_label(ctx.state, card);
-    let blocker_title = task
-        .and_then(|t| t.blocked_by.first())
-        .map(|b| b.title.as_str())
-        .unwrap_or("Another thread");
-    let block_note = task
-        .and_then(|t| t.block_note.as_deref())
-        .unwrap_or_default();
-
-    let head = Element::row(Role::Region)
-        .with_style(
-            LayoutStyle::row()
-                .w_full()
-                .padding(Edges::xy(22.0, 11.0))
-                .align(Align::Center)
-                .justify(Justify::SpaceBetween)
-                .gap(12.0)
-                .shrink(0.0),
-        )
-        .child(
-            Element::row(Role::Region)
-                .with_style(LayoutStyle::row().align(Align::Center).gap(8.0))
-                .child(
-                    hstack(5.0)
-                        .child(dot_el(tokens.text_muted, 6.0))
-                        .child(label("Blocked", 11.0, FontWeight::SemiBold, tokens.text_muted)),
-                )
-                .child(label(ticket, 11.0, FontWeight::Medium, tokens.text_muted)),
-        )
-        .child(
-            Element::row(Role::Region)
-                .with_style(LayoutStyle::row().align(Align::Center).gap(10.0))
-                .child(autonomy_toggle(
-                    "card-autonomy-toggle",
-                    ctx.state.is_autonomous(&card.task_id),
-                    UiAction::ToggleCardAutonomy(card.task_id.clone()),
-                    ctx.is_hovered("card-autonomy-toggle"),
-                    tokens,
-                ))
-                .child(Element::text(
-                    format!("{} / {}", active_idx + 1, total),
-                    TextStyle {
-                        font: FontKind::Mono,
-                        size: 11.0,
-                        weight: FontWeight::Regular,
-                        line_height: 1.3,
-                        color: tokens.text_muted,
-                        align: TextAlign::Right,
-                        wrap: false,
-                    },
-                )),
-        );
-
-    let blocker_pill = Element::row(Role::Region)
-        .with_style(
-            LayoutStyle::row()
-                .padding(Edges::xy(8.0, 4.0))
-                .gap(6.0)
-                .align(Align::Center)
-                .shrink(0.0),
-        )
-        .with_background(Color::rgba(1.0, 1.0, 1.0, 0.03))
-        .with_border(Border::new(1.0, tokens.border_subtle))
-        .with_radius(6.0)
-        .child(dot_el(tokens.warning, 6.0))
-        .child(label(blocker_title, 11.5, FontWeight::SemiBold, tokens.text_strong))
-        .child(label("Needs decision", 11.0, FontWeight::Medium, tokens.warning));
-
-    let body = Element::column(Role::Region)
-        .with_style(
-            LayoutStyle::column()
-                .w_full()
-                .padding(Edges::xy(22.0, 20.0))
-                .gap(16.0)
-                .shrink(0.0),
-        )
-        .child(
-            Element::text(
-                card.title.clone(),
-                TextStyle {
-                    font: FontKind::Sans,
-                    size: 17.0,
-                    weight: FontWeight::SemiBold,
-                    line_height: 1.3,
-                    color: tokens.text_strong,
-                    align: TextAlign::Left,
-                    wrap: true,
-                },
-            )
-            .with_role(Role::Heading),
-        )
-        .child(
-            Element::column(Role::Region)
-                .with_style(LayoutStyle::column().gap(4.0))
-                .child(label("What this thread will do", 11.0, FontWeight::Medium, tokens.text_muted))
-                .child(paragraph(
-                    clean_inline_markdown(&card.summary),
-                    13.5,
-                    tokens.text_primary,
-                    1.45,
-                )),
-        )
-        .child(
-            Element::column(Role::Region)
-                .with_style(LayoutStyle::column().gap(6.0))
-                .child(label("Waiting for", 11.0, FontWeight::Medium, tokens.text_muted))
-                .child(label(
-                    "It stays on hold until every thread here is dealt with.",
-                    11.5,
-                    FontWeight::Regular,
-                    tokens.text_muted,
-                ))
-                .child(
-                    Element::row(Role::Region)
-                        .with_style(LayoutStyle::row().align(Align::Center).gap(8.0))
-                        .child(blocker_pill)
-                        .child(label(
-                            "Must be merged, closed, cancelled or discarded.",
-                            11.0,
-                            FontWeight::Regular,
-                            tokens.text_muted,
-                        )),
-                ),
-        )
-        .child(
-            Element::column(Role::Region)
-                .with_style(LayoutStyle::column().gap(4.0))
-                .child(label("Note about waiting", 11.0, FontWeight::Medium, tokens.text_muted))
-                .child(paragraph(block_note, 13.5, tokens.text_primary, 1.45)),
-        );
-
-    let footer = Element::row(Role::Region)
-        .with_style(
-            LayoutStyle::row()
-                .w_full()
-                .padding(Edges::xy(22.0, 11.0))
-                .align(Align::Center)
-                .gap(8.0)
-                .shrink(0.0),
-        )
-        .child(spacer())
-        .child(button_with_kbd(
-            "blocked-start-anyway",
-            "Start anyway",
-            ButtonVariant::Secondary,
-            Some(IconKind::ChevronRight),
-            None,
-            None,
-            UiAction::StartBlockedThread(card.task_id.clone()),
-            ctx.is_hovered("blocked-start-anyway"),
-            ctx.is_focused("blocked-start-anyway"),
-            tokens,
-        ))
-        .child(button_with_kbd(
-            "deck-dismiss",
-            "Dismiss",
-            ButtonVariant::Ghost,
-            Some(IconKind::X),
-            None,
-            Some("⌘2"),
-            UiAction::DismissDeckCard(card.id.clone()),
-            ctx.is_hovered("deck-dismiss"),
-            ctx.is_focused("deck-dismiss"),
-            tokens,
-        ));
-
-    base.child(head)
-        .child(divider(tokens))
-        .child(body)
-        .child(divider(tokens))
-        .child(footer)
-}
-
 fn build_empty_deck_card(ctx: &RenderCtx<'_>, shadow: Shadow) -> Element {
     let tokens = ctx.tokens;
     Element::column(Role::Region)
@@ -3815,7 +3531,7 @@ pub(crate) fn card_dot_color(kind: DeckCardKind, tokens: &ResolvedTokens) -> Col
         DeckCardKind::Review => tokens.accent_text,
         DeckCardKind::Audit => tokens.accent_text,
         DeckCardKind::Blocked => tokens.text_muted,
-        DeckCardKind::Results => tokens.accent_text,
+        DeckCardKind::Results | DeckCardKind::Chat => tokens.accent_text,
         DeckCardKind::Reply => tokens.warning,
     }
 }

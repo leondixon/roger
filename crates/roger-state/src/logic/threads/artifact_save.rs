@@ -3,7 +3,6 @@ use roger_protocol::OrchArtifact;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 
-/// What a saved artifact is written from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ArtifactSaveSource {
     Data,
@@ -92,7 +91,6 @@ fn has_url_scheme(text: &str) -> bool {
     })
 }
 
-/// The path of a file on this machine, from a plain path or a `file://` URL.
 pub fn normalize_local_file_path(path: &str) -> Option<Cow<'_, str>> {
     let trimmed = path.trim();
     if starts_with_ci(trimmed, "file://") {
@@ -121,7 +119,6 @@ fn basename(path: &str) -> String {
         .to_owned()
 }
 
-/// Lowercase and without the dot, or empty when the file name has none.
 pub fn file_extension(path: &str) -> String {
     let name = basename(path);
     match name.rsplit_once('.') {
@@ -158,8 +155,6 @@ fn trimmed(text: &Option<String>) -> &str {
     text.as_deref().unwrap_or_default().trim()
 }
 
-/// None means there is nothing to save.
-///
 /// why: must match the precedence of `api_artifact_download` in the backend.
 pub fn artifact_save_source(artifact: &OrchArtifact) -> Option<ArtifactSaveSource> {
     let content = trimmed(&artifact.content);
@@ -242,12 +237,10 @@ pub enum ActionState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ActionOutcome {
     Done,
-    /// The user backed out, for example by closing the save dialog.
     Cancelled,
     Failed(String),
 }
 
-/// Button feedback for an action that takes a while: busy, then its result for a moment.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ActionFeedback {
     state: ActionState,
@@ -263,7 +256,7 @@ impl ActionFeedback {
         self.reverts_at
     }
 
-    /// False when the action is already running, so it must not start again.
+    /// why: false means the action is already running, so it must not start again.
     pub fn start(&mut self) -> bool {
         if self.state == ActionState::Busy {
             return false;

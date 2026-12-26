@@ -1,6 +1,6 @@
 //! What each `UiAction` does.
 
-use crate::features::shell::LIGHTBOX_IMAGE;
+use crate::features::shell::{ToastAction, LIGHTBOX_IMAGE};
 use crate::logic::plan::plan_card::PlanAction;
 use crate::side_chat::next_standalone_chat_after_discard;
 use crate::{AppState, BackendEffect};
@@ -600,6 +600,9 @@ impl AppState {
                 self.decision_discuss_open = !self.decision_discuss_open;
                 self.archived_chats_popover_open = false;
                 self.side_chat_model_picker_open = false;
+                if !self.decision_discuss_open {
+                    self.features.chats.discussion = Default::default();
+                }
                 if !self.decision_discuss_open && self.active_input == TextInputTarget::Discuss {
                     self.active_input = TextInputTarget::Launcher;
                 } else if self.decision_discuss_open {
@@ -780,7 +783,8 @@ impl AppState {
                 None
             }
             UiAction::CloseOverlay => {
-                if self.inspector_switcher_open {
+                if self.close_shell_layer() {
+                } else if self.inspector_switcher_open {
                     self.inspector_switcher_open = false;
                 } else if self.settings_open {
                     self.settings_open = false;
@@ -811,8 +815,10 @@ impl AppState {
                 } else if self.archived_chats_popover_open {
                     self.archived_chats_popover_open = false;
                 } else if self.decision_discuss_open {
-                    self.decision_discuss_open = false;
-                    self.active_input = TextInputTarget::Launcher;
+                    if !self.close_discussion_layer() {
+                        self.decision_discuss_open = false;
+                        self.active_input = TextInputTarget::Launcher;
+                    }
                 } else if self.threads_dock_view != ThreadsDockView::Recent {
                     self.threads_dock_view = ThreadsDockView::Recent;
                 } else if self.orbit_focused_planet.is_some() {
@@ -840,7 +846,12 @@ impl AppState {
                     chat.updated_at = "just now".to_string();
                 }
                 self.active_standalone_chat_id = next_after;
-                self.set_info_toast("Chat archived".to_string());
+                self.close_chat_card_if_empty();
+                let undo = ToastAction {
+                    label: "Undo".to_string(),
+                    action: Box::new(UiAction::RestoreStandaloneChat(chat_id.clone())),
+                };
+                self.push_toast("Chat archived", ToastVariant::Info, false, Some(undo));
                 self.request(ChatCommand::PatchStandalone {
                     chat_id,
                     body: PatchStandaloneChatBody {
@@ -859,7 +870,8 @@ impl AppState {
                 }
                 self.active_standalone_chat_id = Some(chat_id.clone());
                 self.archived_chats_popover_open = false;
-                self.set_info_toast("Chat restored".to_string());
+                self.close_archived_chats();
+                self.show_chat_card();
                 self.request(ChatCommand::PatchStandalone {
                     chat_id,
                     body: PatchStandaloneChatBody {
@@ -883,8 +895,9 @@ impl AppState {
                 self.active_standalone_chat_id = next_after;
                 if self.archived_standalone_chats().is_empty() {
                     self.archived_chats_popover_open = false;
+                    self.close_archived_chats();
                 }
-                self.set_info_toast("Chat closed".to_string());
+                self.close_chat_card_if_empty();
                 self.request(ChatCommand::DiscardStandalone { chat_id })
             }
             UiAction::SelectStandaloneChat(chat_id) => {
@@ -896,6 +909,9 @@ impl AppState {
                     self.active_standalone_chat_id = Some(chat_id.clone());
                     self.side_chat_model_picker_open = false;
                     self.archived_chats_popover_open = false;
+                    if self.chat_card_shown() {
+                        self.focus_chat_composer();
+                    }
                     self.chat_scroll.restore_or_pin(
                         &format!("sc:{chat_id}"),
                         self.chat_scroll.scroll_height.max(600.0),

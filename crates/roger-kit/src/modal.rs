@@ -1,17 +1,4 @@
-//! Modal dialogs: a backdrop over the window, focus kept inside and returned afterwards, closing
-//! on Escape or a full click on the backdrop. Call [`modal`] every frame, open or not, so the
-//! closing animation can play.
-//!
-//! ```ignore
-//! let close = guard_close(ctx.ui, "edit", state.edit_dirty, UiAction::CloseEdit);
-//! root.children(modal(ctx.ui, "edit", state.edit_open, Some(close.clone()), || {
-//!     card("edit-card", tokens)
-//!         .child(form)
-//!         .child(discard_bar(ctx.ui, "edit", UiAction::CloseEdit, tokens).unwrap_or(footer))
-//! }))
-//! ```
-//!
-//! Pass `None` as `dismiss` while submitting, so nothing closes the dialog.
+//! why: call [`modal`] every frame, open or not, so the closing animation can play.
 
 use crate::{button, label, spacer, ButtonVariant, Interaction};
 use roger_core::{
@@ -72,7 +59,6 @@ fn discard_id(id: &str) -> String {
     format!("{id}:discard")
 }
 
-/// The action a dialog should close with: `close`, or asking first when there are changes.
 pub fn guard_close(ui: &Interaction, id: &str, dirty: bool, close: UiAction) -> UiAction {
     let bar = discard_id(id);
     if !dirty {
@@ -87,7 +73,6 @@ pub fn guard_close(ui: &Interaction, id: &str, dirty: bool, close: UiAction) -> 
     }
 }
 
-/// "Discard unsaved changes?", shown in place of the footer after [`guard_close`] asked.
 pub fn discard_bar(
     ui: &Interaction,
     id: &str,

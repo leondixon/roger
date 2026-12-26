@@ -2,7 +2,7 @@ use super::text::non_empty;
 use roger_protocol::{SlackAccount, SlackChannel, SlackConversationKind, SlackTokenKind};
 use serde_json::Value;
 
-/// "#" belongs to channels only; a DM's name is a person.
+/// why: "#" belongs to channels only; a DM's name is a person.
 pub fn conversation_name(name: &str, kind: SlackConversationKind) -> String {
     match kind {
         SlackConversationKind::Dm | SlackConversationKind::GroupDm => name.to_string(),
@@ -47,7 +47,6 @@ pub struct PostDescription {
     pub from: Option<String>,
     pub to: String,
     pub is_reply: bool,
-    /// Raw ID of a recipient that could not be confirmed.
     pub unconfirmed_id: Option<String>,
 }
 
@@ -55,7 +54,7 @@ fn text<'a>(value: &'a Value, key: &str) -> &'a str {
     value.get(key).and_then(Value::as_str).unwrap_or_default()
 }
 
-/// Records saved before `recipient` and `posting_as` existed only carry the raw channel.
+/// why: records saved before `recipient` and `posting_as` existed only carry the raw channel.
 pub fn describe_post(payload: &Value) -> PostDescription {
     let author = &payload["posting_as"];
     let name = non_empty(text(author, "name"));
@@ -106,7 +105,6 @@ pub struct SlackPerson {
     pub name: String,
 }
 
-/// Reads the `mentions` of an approval payload, skipping entries without an ID or a name.
 pub fn read_people(mentions: &Value) -> Vec<SlackPerson> {
     mentions
         .as_array()
@@ -121,7 +119,7 @@ pub fn read_people(mentions: &Value) -> Vec<SlackPerson> {
         .collect()
 }
 
-/// Who a draft still notifies: a mention only survives while its `@Name` is in the text.
+/// why: a mention only notifies while its `@Name` is still in the draft.
 pub fn pinged_names<'a>(draft: &str, people: &'a [SlackPerson]) -> Vec<&'a str> {
     people
         .iter()
@@ -138,7 +136,6 @@ pub struct SlackRevision<'a> {
     pub people: &'a [SlackPerson],
 }
 
-/// What the agent is told when the user sends a Slack draft back instead of approving it.
 pub fn revision_request(revision: &SlackRevision) -> String {
     let mut parts = vec![
         "Not sent: the user wants this Slack message changed first. Revise it and call slack_post again."

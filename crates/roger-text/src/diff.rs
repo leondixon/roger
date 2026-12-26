@@ -166,17 +166,14 @@ fn parse_hunk_header(line: &str) -> Option<(u32, u32)> {
     Some((old_start, new_start))
 }
 
-/// A diff line ready to paint. Ranges are relative to [`DiffRow::code`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiffRow {
     pub line: DiffLine,
-    /// Parts that differ from the paired line on the other side.
     pub words: Vec<Range<usize>>,
     pub tokens: LineTokens,
 }
 
 impl DiffRow {
-    /// The line without its `+`, `-` or space marker.
     pub fn code(&self) -> &str {
         code_of(&self.line)
     }
@@ -195,13 +192,6 @@ const MAX_WORD_TOKENS: usize = 260;
 const MAX_WORD_LINE_LEN: usize = 600;
 const MIN_SIMILARITY: f32 = 0.18;
 
-/// Parses a diff and adds syntax colours and word-level changes, cached by its text.
-///
-/// ```
-/// use roger_text::diff::prepare_diff;
-/// let rows = prepare_diff("+++ b/a.rs\n@@ -1 +1 @@\n-let a = 1;\n+let a = 2;\n");
-/// assert_eq!(&rows[2].code()[rows[2].words[0].clone()], "1");
-/// ```
 pub fn prepare_diff(unified: &str) -> Arc<Vec<DiffRow>> {
     static CACHE: LazyLock<Mutex<HashMap<String, Arc<Vec<DiffRow>>>>> =
         LazyLock::new(Mutex::default);
@@ -249,7 +239,6 @@ pub fn prepare_diff(unified: &str) -> Arc<Vec<DiffRow>> {
     rows
 }
 
-/// Compares each run of removed lines with the added lines right after it, pair by pair.
 fn mark_changed_words(rows: &mut [DiffRow]) {
     let run = |rows: &[DiffRow], from: usize, kind| {
         rows[from..].iter().take_while(|r| r.line.kind == kind).count()
@@ -356,7 +345,7 @@ fn changed_words(old: &str, new: &str) -> (Ranges, Ranges) {
         }
     }
     let longest = old.trim().len().max(new.trim().len());
-    // Marking nearly everything in two unrelated lines is only noise.
+    // why: marking nearly everything in two unrelated lines is only noise.
     if longest > 0 && (common as f32) < MIN_SIMILARITY * longest as f32 {
         return none;
     }

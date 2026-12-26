@@ -96,7 +96,6 @@ impl CrewBot {
     }
 }
 
-/// Colours as CSS hex, one for each sprite ink.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PaletteColors {
     pub body: &'static str,
@@ -213,7 +212,6 @@ impl SpriteInk {
     }
 }
 
-/// A one-cell-high run of sprite cells.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SpriteRun {
     pub x: u8,
@@ -225,11 +223,9 @@ pub struct SpriteRun {
 pub struct RobotSprite {
     pub name: &'static str,
     pub rows: [&'static str; SPRITE_SIZE as usize],
-    /// Cells lit for a happy face.
     pub joy: &'static [(u8, u8)],
     pub runs: Vec<(SpriteRun, SpriteInk)>,
     pub silhouette: Vec<SpriteRun>,
-    /// Top of the 16-cell-high view that centres the sprite vertically.
     pub view_y: f32,
 }
 
@@ -303,7 +299,7 @@ impl CrewIdentity {
 
 pub type CrewIdentities = HashMap<String, CrewIdentity>;
 
-/// FNV-1a over UTF-16 units, so a thread gets the same robot as in the TypeScript app.
+/// why: FNV-1a over UTF-16 units, so a thread gets the same robot as in the TypeScript app.
 fn hash_string(prefix: &str, id: &str) -> u32 {
     prefix
         .encode_utf16()
@@ -359,13 +355,11 @@ pub enum OrbitRing {
 pub struct OrbitSlot {
     pub ring: OrbitRing,
     pub radius: f32,
-    /// Degrees clockwise from the top.
     pub start_angle: f32,
     pub duration_sec: f32,
     pub clockwise: bool,
 }
 
-/// Orbit slots for `count` threads, in thread order.
 pub fn compute_orbit_layout(count: usize) -> Vec<OrbitSlot> {
     let has_outer_ring = count > INNER_RING_SLOTS;
     let inner_count = count.min(INNER_RING_SLOTS);
@@ -398,7 +392,6 @@ pub fn compute_orbit_layout(count: usize) -> Vec<OrbitSlot> {
         .collect()
 }
 
-/// The arc a robot leaves behind it, from `start` to `end` in the direction of travel.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TrailArc {
     pub start: Point,

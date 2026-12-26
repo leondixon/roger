@@ -59,8 +59,6 @@ pub struct EffectivePlan<'a> {
     pub active_edit_count: usize,
 }
 
-/// The plan to draw: the open side chat's draft, or the canonical plan while no side chat is shown
-/// (`side_chat` is `None`), it is closed, or `viewing_base_plan` is on.
 pub fn resolve_effective_plan<'a>(
     markdown: &'a str,
     questions: &'a [OrchDecisionQuestion],
