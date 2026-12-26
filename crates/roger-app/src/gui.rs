@@ -1219,6 +1219,11 @@ impl ApplicationHandler<AppUserEvent> for RogerAppHandler {
                                 roger_core::SettingsSection::General,
                             ));
                         }
+                        Some(KeyCode::Char('s')) | Some(KeyCode::Char('S')) => {
+                            if let Some(action) = self.state.artifact_save_shortcut() {
+                                self.dispatch_action(action);
+                            }
+                        }
                         Some(KeyCode::Char('t')) | Some(KeyCode::Char('T')) => {
                             self.dispatch_action(UiAction::CycleTheme);
                         }
