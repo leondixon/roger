@@ -198,68 +198,6 @@ func renderSpaceDetails(tilePixels: Int, iconSize: Int) -> CGImage? {
     ctx.translateBy(x: 0, y: s)
     ctx.scaleBy(x: 1, y: -1)
 
-    // Faint tilted orbital arcs echoing Roger's Orbit view
-    let arcStrength: CGFloat = iconSize >= 256 ? 1.0 : 0.72
-    let center = CGPoint(x: s * 0.5, y: s * 0.525)
-
-    func drawTiltedOrbit(rx: CGFloat, ry: CGFloat, rotationDeg: CGFloat, lineWidth: CGFloat, color: CGColor) {
-        ctx.saveGState()
-        ctx.translateBy(x: center.x, y: center.y)
-        ctx.rotate(by: rotationDeg * .pi / 180.0)
-        ctx.setStrokeColor(color)
-        ctx.setLineWidth(lineWidth)
-        ctx.setLineCap(.round)
-        ctx.strokeEllipse(in: CGRect(x: -rx, y: -ry, width: rx * 2.0, height: ry * 2.0))
-        ctx.restoreGState()
-    }
-
-    let primaryRx = 378.0 * scale
-    let primaryRy = 148.0 * scale
-    let primaryRot: CGFloat = -17.0
-    drawTiltedOrbit(
-        rx: primaryRx,
-        ry: primaryRy,
-        rotationDeg: primaryRot,
-        lineWidth: max(1.0, 2.3 * scale),
-        color: CGColor(srgbRed: 0.565, green: 0.620, blue: 0.910, alpha: 0.21 * arcStrength)
-    )
-
-    if iconSize >= 256 {
-        drawTiltedOrbit(
-            rx: 422.0 * scale,
-            ry: 214.0 * scale,
-            rotationDeg: 11.0,
-            lineWidth: max(0.8, 1.4 * scale),
-            color: CGColor(srgbRed: 0.498, green: 0.541, blue: 0.949, alpha: 0.085 * arcStrength)
-        )
-
-        // Subtle orbital beacon speck riding the upper-right arc
-        let theta: CGFloat = -0.62
-        let rad = primaryRot * .pi / 180.0
-        let lx = cos(theta) * primaryRx
-        let ly = sin(theta) * primaryRy
-        let bx = center.x + lx * cos(rad) - ly * sin(rad)
-        let by = center.y + lx * sin(rad) + ly * cos(rad)
-
-        let haloColors = [
-            CGColor(srgbRed: 0.918, green: 0.824, blue: 0.573, alpha: 0.34),
-            CGColor(srgbRed: 0.918, green: 0.824, blue: 0.573, alpha: 0.0),
-        ] as CFArray
-        if let grad = CGGradient(colorsSpace: colorSpace, colors: haloColors, locations: [0.0, 1.0]) {
-            ctx.drawRadialGradient(
-                grad,
-                startCenter: CGPoint(x: bx, y: by),
-                startRadius: 0,
-                endCenter: CGPoint(x: bx, y: by),
-                endRadius: 11.0 * scale,
-                options: []
-            )
-        }
-        let dotR = 3.2 * scale
-        ctx.setFillColor(CGColor(srgbRed: 0.949, green: 0.875, blue: 0.678, alpha: 0.82))
-        ctx.fillEllipse(in: CGRect(x: bx - dotR, y: by - dotR, width: dotR * 2, height: dotR * 2))
-    }
-
     // Subtle pixel-faithful starfield specks
     let coolRgb: (CGFloat, CGFloat, CGFloat) = (0.835, 0.871, 0.976)
     let warmRgb: (CGFloat, CGFloat, CGFloat) = (0.918, 0.824, 0.573)
@@ -318,7 +256,7 @@ func renderMacIcon(size: Int) -> CGImage {
     shadowLayer.frame = CGRect(x: tileMargin, y: tileMargin, width: tileSize, height: tileSize)
     shadowLayer.cornerRadius = cornerRadius
     shadowLayer.cornerCurve = .continuous
-    shadowLayer.backgroundColor = CGColor(srgbRed: 0.055, green: 0.063, blue: 0.102, alpha: 1.0)
+    shadowLayer.backgroundColor = CGColor(srgbRed: 0.047, green: 0.071, blue: 0.125, alpha: 1.0)
     shadowLayer.shadowColor = CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 1.0)
     shadowLayer.shadowOpacity = 0.36
     shadowLayer.shadowOffset = CGSize(width: 0, height: -12.0 * scale)
@@ -332,61 +270,34 @@ func renderMacIcon(size: Int) -> CGImage {
     tileLayer.cornerCurve = .continuous
     tileLayer.masksToBounds = true
 
-    // Deep midnight slate/indigo space gradient aligned with Roger's Orbit palette
+    // Deep cosmic navy gradient (220deg hue, true complement to Roger's 40deg amber-gold)
     let bgGradient = CAGradientLayer()
     bgGradient.frame = tileLayer.bounds
     bgGradient.colors = [
-        CGColor(srgbRed: 0.102, green: 0.122, blue: 0.200, alpha: 1.0), // #1A1F33 midnight indigo top
-        CGColor(srgbRed: 0.063, green: 0.075, blue: 0.125, alpha: 1.0), // #101320 cosmic slate mid
-        CGColor(srgbRed: 0.035, green: 0.043, blue: 0.075, alpha: 1.0), // #090B13 deep night bottom
+        CGColor(srgbRed: 0.075, green: 0.110, blue: 0.188, alpha: 1.0), // #131C30 cosmic navy top
+        CGColor(srgbRed: 0.047, green: 0.071, blue: 0.125, alpha: 1.0), // #0C1220 deep navy mid
+        CGColor(srgbRed: 0.027, green: 0.043, blue: 0.078, alpha: 1.0), // #070B14 night void bottom
     ]
     bgGradient.locations = [0.0, 0.54, 1.0]
     bgGradient.startPoint = CGPoint(x: 0.5, y: 0.0)
     bgGradient.endPoint = CGPoint(x: 0.5, y: 1.0)
     tileLayer.addSublayer(bgGradient)
 
-    // Soft radial indigo nebula wash from the upper-left corner
+    // Soft radial complementary blue glow from the upper-left corner; no amber halo so gold and navy stay clean
     let nebulaLayer = CAGradientLayer()
     nebulaLayer.type = .radial
     nebulaLayer.frame = tileLayer.bounds
     nebulaLayer.colors = [
-        CGColor(srgbRed: 0.369, green: 0.416, blue: 0.824, alpha: 0.24), // #5E6AD2 Orbit indigo
-        CGColor(srgbRed: 0.255, green: 0.302, blue: 0.616, alpha: 0.09),
-        CGColor(srgbRed: 0.120, green: 0.145, blue: 0.300, alpha: 0.0),
+        CGColor(srgbRed: 0.247, green: 0.373, blue: 0.639, alpha: 0.26), // #3F5FA3 221deg slate-navy
+        CGColor(srgbRed: 0.173, green: 0.261, blue: 0.479, alpha: 0.094),
+        CGColor(srgbRed: 0.099, green: 0.149, blue: 0.320, alpha: 0.0),
     ]
     nebulaLayer.locations = [0.0, 0.48, 1.0]
     nebulaLayer.startPoint = CGPoint(x: 0.28, y: 0.18)
     nebulaLayer.endPoint = CGPoint(x: 0.96, y: 0.86)
     tileLayer.addSublayer(nebulaLayer)
 
-    // Subtle deep-violet counter-wash toward lower right for atmospheric depth
-    let deepWash = CAGradientLayer()
-    deepWash.type = .radial
-    deepWash.frame = tileLayer.bounds
-    deepWash.colors = [
-        CGColor(srgbRed: 0.278, green: 0.325, blue: 0.635, alpha: 0.13),
-        CGColor(srgbRed: 0.278, green: 0.325, blue: 0.635, alpha: 0.0),
-    ]
-    deepWash.locations = [0.0, 1.0]
-    deepWash.startPoint = CGPoint(x: 0.82, y: 0.86)
-    deepWash.endPoint = CGPoint(x: 0.25, y: 0.32)
-    tileLayer.addSublayer(deepWash)
-
-    // Subtle warm amber ambient glow cradling Roger against the cool indigo backdrop
-    let glowLayer = CAGradientLayer()
-    glowLayer.type = .radial
-    glowLayer.frame = tileLayer.bounds
-    glowLayer.colors = [
-        CGColor(srgbRed: 0.831, green: 0.604, blue: 0.141, alpha: 0.19),
-        CGColor(srgbRed: 0.831, green: 0.604, blue: 0.141, alpha: 0.06),
-        CGColor(srgbRed: 0.831, green: 0.604, blue: 0.141, alpha: 0.0),
-    ]
-    glowLayer.locations = [0.0, 0.46, 1.0]
-    glowLayer.startPoint = CGPoint(x: 0.5, y: 0.54)
-    glowLayer.endPoint = CGPoint(x: 0.96, y: 0.96)
-    tileLayer.addSublayer(glowLayer)
-
-    // Delicate orbital arcs and micro-starfield specks (scaled out below 128px so small icons stay crisp)
+    // Delicate micro-starfield specks (scaled out below 128px so small icons stay crisp)
     let tilePixels = max(1, Int(round(tileSize)))
     if let spaceOverlay = renderSpaceDetails(tilePixels: tilePixels, iconSize: size) {
         let spaceLayer = CALayer()
