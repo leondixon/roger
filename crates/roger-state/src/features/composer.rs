@@ -235,6 +235,18 @@ impl AppState {
                 },
                 name,
             });
+            let lines = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .and_then(|name| {
+                    name.strip_prefix("pasted-text-")?
+                        .strip_suffix("-lines.txt")
+                });
+            if let Some(lines) = lines {
+                self.set_info_toast(format!(
+                    "Large paste attached as a text file ({lines} lines)"
+                ));
+            }
             if is_demo {
                 continue;
             }
