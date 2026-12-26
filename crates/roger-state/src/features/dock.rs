@@ -99,18 +99,22 @@ impl DockThreads<'_> {
     }
 }
 
-/// What each thread waits for. A thread with several cards is listed under its first.
 fn thread_steps(cards: &[DeckCard]) -> HashMap<&str, ThreadStep> {
     let mut steps = HashMap::new();
     for card in cards {
-        let step = match card.kind {
-            DeckCardKind::Plan => ThreadStep::Plan,
-            DeckCardKind::Decision | DeckCardKind::Results => ThreadStep::Decision,
-            DeckCardKind::Permission | DeckCardKind::Approval => ThreadStep::Approval,
-            DeckCardKind::Review | DeckCardKind::Audit => ThreadStep::Review,
-            DeckCardKind::Blocked | DeckCardKind::Reply => continue,
-        };
-        steps.entry(card.task_id.as_str()).or_insert(step);
+        let own = (card.task_id.as_str(), card.kind);
+        let asked = card.ask.iter().flat_map(|ask| &ask.waiting);
+        let asked = asked.map(|(task_id, kind)| (task_id.as_str(), *kind));
+        for (task_id, kind) in std::iter::once(own).chain(asked) {
+            let step = match kind {
+                DeckCardKind::Plan => ThreadStep::Plan,
+                DeckCardKind::Decision | DeckCardKind::Results => ThreadStep::Decision,
+                DeckCardKind::Permission | DeckCardKind::Approval => ThreadStep::Approval,
+                DeckCardKind::Review | DeckCardKind::Audit => ThreadStep::Review,
+                DeckCardKind::Blocked | DeckCardKind::Chat | DeckCardKind::Reply => continue,
+            };
+            steps.entry(task_id).or_insert(step);
+        }
     }
     steps
 }
@@ -908,6 +912,7 @@ mod tests {
             title: String::new(),
             subtitle: String::new(),
             summary: String::new(),
+            ask: None,
         };
         let cards = [
             card(DeckCardKind::Blocked),

@@ -1,5 +1,3 @@
-//! What this app remembers on this Mac: saved approvals, shortcuts and view choices.
-
 mod legacy_import;
 mod store;
 
@@ -18,10 +16,10 @@ pub const PREFS_VERSION: u32 = 1;
 #[serde(default)]
 pub struct UiPrefs {
     pub version: u32,
-    /// Set once the Electron app's preferences have been copied, so they are never read again.
+    /// why: set once the Electron app's preferences are copied, so they are never read again.
     pub legacy_import: Option<LegacyImport>,
     pub approvals: Vec<ApprovalRule>,
-    /// Rules removed here before the copy was made. The copy must leave them out.
+    /// why: rules removed here before the copy was made, which the copy must leave out.
     pub revoked_before_import: Vec<RevokedRule>,
     pub shortcuts: Vec<ShortcutBinding>,
     pub plain_view: bool,
@@ -29,7 +27,6 @@ pub struct UiPrefs {
     pub orbit_style: Option<String>,
     pub collapsed_thread_sections: Vec<String>,
     pub acknowledged_task_ids: Vec<String>,
-    /// When each ended thread was hidden from the dock, in milliseconds.
     pub dismissed_ended_tasks: BTreeMap<String, i64>,
     pub reply_cards: Option<Value>,
     pub slack_pane_collapsed: bool,
@@ -64,7 +61,6 @@ impl Default for UiPrefs {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LegacyImport {
-    /// Which copy of the old app the preferences came from. `None` when there was none.
     pub origin: Option<String>,
     pub rules: usize,
     pub skipped: Vec<String>,
@@ -73,7 +69,7 @@ pub struct LegacyImport {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RevokedRule {
     pub project_id: String,
-    /// `None` covers every rule in the project.
+    /// why: `None` covers every rule in the project.
     pub tool_key: Option<String>,
 }
 

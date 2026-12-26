@@ -655,3 +655,20 @@ fn a_passage_holding_a_link_finds_its_heading() {
     let heading = nearest_heading(source, "Read the runbook first.");
     assert_eq!(heading.as_deref(), Some("Rollout"));
 }
+
+#[test]
+fn showing_a_passage_reads_the_document_and_scrolls_to_it() {
+    let mut state = AppState::empty_live("http://127.0.0.1:1", false);
+    let show = DocumentAction::ShowPassage {
+        artifact_id: "a1".into(),
+        text: "Ten minutes per city.".into(),
+        heading: Some("Cache".into()),
+    };
+    let Some(BackendEffect::Ui(roger_core::UiCommand::ScrollToText { region, texts })) =
+        state.apply_document(show)
+    else {
+        panic!("nothing scrolls");
+    };
+    assert_eq!(region, "artifact-passage-a1");
+    assert_eq!(texts, ["Ten minutes per city.", "Cache"]);
+}

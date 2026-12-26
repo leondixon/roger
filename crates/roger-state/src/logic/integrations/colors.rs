@@ -1,4 +1,3 @@
-/// Colors are `0xRRGGBB`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Swatch {
     pub id: &'static str,
@@ -11,7 +10,6 @@ pub struct Swatch {
     pub banner: RadialGradient,
 }
 
-/// A circle reaching the farthest corner. The center and stops are fractions.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RadialGradient {
     pub center: (f32, f32),
@@ -179,7 +177,6 @@ pub fn swatch(hex: &str) -> &'static Swatch {
         .unwrap_or(&BOT_SWATCHES[DEFAULT_SWATCH])
 }
 
-/// The accent setting overrides the bot's own color.
 pub fn effective_swatch(bot_color: &str, accent: &str) -> &'static Swatch {
     match accent {
         "Graphite" => swatch(GRAPHITE),

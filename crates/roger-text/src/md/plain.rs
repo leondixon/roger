@@ -17,7 +17,7 @@ fn strip_inline_syntax(raw: &str) -> String {
         LazyLock::new(|| regex(r"^[ \t]*(?:$|[-*+][ \t]|[0-9]{1,9}[.)][ \t]|#|>|\|)"));
     let mut slots = Slots::default();
     let text = protect_literals(&strip_slot_markers(raw), &mut slots);
-    // Emphasis cannot span blocks, so each run of prose lines is reduced on its own.
+    // why: emphasis cannot span blocks, so each run of prose lines is reduced on its own.
     let mut parts: Vec<String> = Vec::new();
     for line in text.split('\n') {
         match parts.last_mut() {
@@ -32,7 +32,7 @@ fn strip_inline_syntax(raw: &str) -> String {
     parts.join("\n").trim().to_string()
 }
 
-/// Top-level headings with the same ids that [`super::parse`] gives them.
+/// why: the ids have to match the ones [`super::parse`] gives these headings.
 pub fn extract_headings(input: &str) -> Vec<Heading> {
     let normalized = input.replace("\r\n", "\n");
     let lines: Vec<&str> = normalized.split('\n').collect();
@@ -65,7 +65,6 @@ pub fn extract_headings(input: &str) -> Vec<Heading> {
     headings
 }
 
-/// Strips inline syntax while leaving fenced code exactly as written.
 pub fn strip_for_plain_text(raw: &str) -> String {
     let normalized = raw.replace("\r\n", "\n").replace('\r', "\n");
     let lines: Vec<&str> = normalized.split('\n').collect();
@@ -92,7 +91,6 @@ pub fn strip_for_plain_text(raw: &str) -> String {
     parts.join("\n").trim().to_string()
 }
 
-/// Removes the `_[Thinking...]_` and `_[Using tool: …]_` markers agents write into their text.
 pub fn strip_acp_activity_markers(raw: &str) -> String {
     static MARKERS: LazyLock<[Regex; 4]> = LazyLock::new(|| {
         [
@@ -115,7 +113,7 @@ pub fn strip_acp_activity_markers(raw: &str) -> String {
     while i < lines.len() {
         let line = lines[i];
         if let Some(fence) = fence_open(line) {
-            // Blank lines inside code are content, not leftovers from removed markers.
+            // why: blank lines inside code are content, not leftovers from removed markers.
             let next = scan_fence(&lines, i, &fence).next;
             kept.extend(&lines[i..next]);
             i = next;
@@ -140,7 +138,7 @@ pub fn strip_acp_activity_markers(raw: &str) -> String {
             kept.push(line.trim_end());
         }
     }
-    // The first line keeps its indentation: it decides how a list nests.
+    // why: the first line keeps its indentation, which decides how a list nests.
     let first = kept.iter().position(|l| !l.trim().is_empty()).unwrap_or(kept.len());
     kept[first..].join("\n").trim_end().to_string()
 }

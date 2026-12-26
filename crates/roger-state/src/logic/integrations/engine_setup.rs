@@ -142,7 +142,6 @@ pub fn tier_choices(mut pick: impl FnMut(TierId) -> TierChoice) -> TierChoices {
     }
 }
 
-/// One value for each tier, in `TierId::ALL` order.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct PerTier<T>([T; 6]);
 
@@ -163,7 +162,6 @@ impl<T> PerTier<T> {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct TierSelection {
     pub choice: TierChoice,
-    /// Roger replaced the saved choice for this tier.
     pub changed: bool,
 }
 
@@ -176,7 +174,7 @@ fn tier_choice(agent: impl Into<String>, model: impl Into<String>) -> TierChoice
     }
 }
 
-/// Engine failures that the setup window can fix all end with the same sentence.
+/// why: matches the sentence that ends every engine failure the setup window can fix.
 pub fn needs_setup(error_text: &str) -> bool {
     error_text.trim().ends_with("Open setup to fix it.")
 }
@@ -204,7 +202,6 @@ fn is_ready(engine: &SetupEngine) -> bool {
     engine.state == SetupEngineState::Ready
 }
 
-/// Ready engines, preferred first: Claude, then Gemini, then added agents as listed.
 pub fn ready_engines(engines: &[SetupEngine]) -> Vec<&SetupEngine> {
     let mut ready: Vec<_> = engines.iter().filter(|engine| is_ready(engine)).collect();
     ready.sort_by_key(|engine| match engine.id.as_str() {
@@ -326,7 +323,6 @@ pub fn tier_options(engines: &[SetupEngine]) -> PerTier<Vec<ModelFamily>> {
     })
 }
 
-/// The model a ready engine starts with on its own, at the wanted effort where it has effort levels.
 pub fn default_model_for_engine(engine: &SetupEngine, effort: EffortLevel) -> String {
     let default_model = non_empty(&engine.default_model);
     if let (false, Some(model)) = (engine.builtin, default_model) {
@@ -399,7 +395,6 @@ pub fn recommended_model(tier: TierId, engine: &SetupEngine) -> String {
         )
 }
 
-/// Recommended choices from the preferred ready engine, or `None` when none is ready.
 pub fn recommended_selections(
     saved: &TierChoices,
     engines: &[SetupEngine],
@@ -425,8 +420,6 @@ pub fn recommended_selections(
     }))
 }
 
-/// What the model step shows: a draft row while its engine stays ready, otherwise the saved choice
-/// if it can run, otherwise the recommendation.
 pub fn initial_selections(
     saved: &TierChoices,
     engines: &[SetupEngine],
@@ -485,8 +478,7 @@ pub fn decide_setup_launch(input: &SetupLaunchInput) -> SetupLaunchAction {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct TierCatalog {
     pub options: PerTier<Vec<ModelFamily>>,
-    /// `None` until engine status has loaded: every agent counts as ready and an unmatched model
-    /// shows the first option.
+    /// why: `None` until engine status loads; meanwhile every agent counts as ready.
     pub engines: Option<Vec<SetupEngine>>,
 }
 
@@ -552,10 +544,8 @@ impl PickerOption {
 pub struct TierPicker {
     pub options: Vec<PickerOption>,
     pub value: String,
-    /// Empty when the model has no effort levels to choose between.
     pub efforts: Vec<EffortLevel>,
     pub effort: Option<EffortLevel>,
-    /// False when the saved engine can't run right now.
     pub ready: bool,
 }
 
@@ -567,7 +557,7 @@ fn family_id(family: &ModelFamily) -> String {
     format!("{}:{}", family_agent(family), family.key)
 }
 
-/// Stricter than `find_family_for_model`, which would show a different version under a newer label.
+/// why: `find_family_for_model` would show a different version under a newer label.
 fn find_exact_family<'a>(
     model: &str,
     families: impl IntoIterator<Item = &'a ModelFamily>,
@@ -675,7 +665,6 @@ pub fn build_tier_picker(tier: TierId, choice: &TierChoice, catalog: &TierCatalo
     }
 }
 
-/// The choice after picking a model, keeping the current effort. `None` if the option isn't listed.
 pub fn pick_tier_model(
     tier: TierId,
     choice: &TierChoice,
@@ -801,7 +790,6 @@ fn neon_lead_model(catalog: &TierCatalog) -> String {
         )
 }
 
-/// Identifies a build lead across efforts and versions, e.g. `claude:opus`.
 pub fn build_lead_key(choice: &TierChoice) -> Option<String> {
     let engine = builtin_engine(Some(&choice.agent))?;
     if is_builtin_neon_choice(choice, None) {

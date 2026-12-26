@@ -1,8 +1,6 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-/// The checkout this app was built in.
-///
 /// why: it is looked up while running, because a path compiled in would show the builder's home
 /// folder to everyone who gets the app.
 pub fn repo_root(exe: &Path) -> Option<PathBuf> {
@@ -15,7 +13,6 @@ pub fn repo_root(exe: &Path) -> Option<PathBuf> {
     manifest_dir.ancestors().find(is_checkout).map(Path::to_path_buf)
 }
 
-/// The `Resources` folder when `exe` runs from inside a macOS app bundle.
 pub fn bundle_resources_dir(exe: &Path) -> Option<PathBuf> {
     let macos_dir = exe.parent().filter(|dir| dir.ends_with("Contents/MacOS"))?;
     Some(macos_dir.parent()?.join("Resources"))
@@ -39,7 +36,7 @@ pub fn backend_binary_candidates(exe: &Path, dev_root: Option<&Path>) -> Vec<Pat
     }
 }
 
-/// `PATH` with the usual tool folders in front, because apps opened from Finder get a bare one.
+/// why: apps opened from Finder get a bare `PATH`.
 pub fn augmented_path(home: &Path, current: Option<OsString>) -> OsString {
     let mut paths: Vec<PathBuf> = vec![
         "/opt/homebrew/bin".into(),

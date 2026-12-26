@@ -392,12 +392,11 @@ fn take_auth_token() -> Arc<String> {
     Arc::new(token.trim().to_string())
 }
 
-/// Long enough to stop test runs and hand threads over; open connections must not outlast it.
+/// why: long enough to stop test runs and hand threads over; open connections must not outlast it.
 const LAUNCHER_GONE_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
 const EXIT_WITH_LAUNCHER_ENV: &str = "ROGER_EXIT_WITH_LAUNCHER";
 
-/// Set by the desktop app, which holds this process's stdin open for as long as it runs. Removed
-/// for the same reason as the token: a backend started by an agent has another launcher.
+/// why: the app holds stdin open while it runs; removed as an agent's backend has another launcher.
 fn take_exit_with_launcher() -> bool {
     let requested = env::var(EXIT_WITH_LAUNCHER_ENV).as_deref() == Ok("1");
     env::remove_var(EXIT_WITH_LAUNCHER_ENV);

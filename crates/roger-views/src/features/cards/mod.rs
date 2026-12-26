@@ -1,7 +1,9 @@
 mod approval;
 mod artifacts;
+mod ask;
 mod blocked;
 mod head;
+mod hold;
 mod note;
 mod permission;
 mod plan_document;
@@ -16,11 +18,13 @@ mod ticket;
 mod unblocked;
 
 pub use approval::build_approval_card;
+pub use ask::under_parent;
 pub use artifacts::{
     build_artifact_stage, build_decision_artifact_stage, build_plan_artifact_stage, ArtifactStage,
     DiffPills,
 };
 pub use blocked::build_blocked_card;
+pub use hold::{hold_bar, hold_buttons};
 pub(crate) use note::note_dock;
 pub use permission::build_permission_card;
 pub use plan_replies::{plan_reply_pane, plan_reply_strip};

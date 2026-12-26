@@ -26,8 +26,7 @@ fn default_file_name(mime: &str, index: usize) -> String {
     format!("pasted-image{suffix}.{extension}")
 }
 
-/// `items` is only used when the clipboard lists no files, which is how screenshots arrive.
-/// Unnamed files get a name.
+/// why: screenshots arrive only in `items`, with no files listed.
 pub fn pasted_files(files: Vec<ClipboardFile>, items: Vec<ClipboardFile>) -> Vec<ClipboardFile> {
     let mut pasted = if files.is_empty() { items } else { files };
     for (index, file) in pasted.iter_mut().enumerate() {
@@ -47,7 +46,6 @@ pub struct LargePaste {
     pub lines: usize,
 }
 
-/// Text too long to type into an input, as a `.txt` file to attach instead.
 pub fn large_paste(text: &str) -> Option<LargePaste> {
     if utf16_len(text) <= LARGE_PASTE_CHARS {
         return None;

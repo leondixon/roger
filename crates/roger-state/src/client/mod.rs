@@ -122,7 +122,7 @@ impl BackendClient {
         })
     }
 
-    /// Runs any backend operation. Changes are refused in read-only mode before they are sent.
+    /// why: changes are refused in read-only mode before they are sent.
     pub async fn execute(&self, command: &ApiCommand) -> Result<ApiResponse, ApiError> {
         let request = command.request();
         let raw = read_json(&request.key(), self.prepare(&request)?).await?;
@@ -166,7 +166,6 @@ impl BackendClient {
             .map_err(|error| ApiError::local(format!("{key}: {error}")))
     }
 
-    /// Loads an image, video or other file by the link the backend gave for it.
     pub async fn fetch_media(&self, url: &str) -> Result<Vec<u8>, ApiError> {
         let failed =
             |error: reqwest::Error| ApiError::transport("load media", &error.without_url());

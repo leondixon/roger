@@ -29,7 +29,6 @@ pub struct PlanChangeRow {
 pub enum PlanChangeLine {
     Same(String),
     Changed(ChangeSide, String),
-    /// Unchanged lines left out.
     Gap,
 }
 
@@ -40,7 +39,7 @@ pub enum PlanChangePart {
         after: String,
     },
     Table {
-        /// Column names when they did not change; a changed header is among the rows.
+        /// why: a changed header shows among the rows instead.
         header: Option<Vec<String>>,
         rows: Vec<PlanChangeRow>,
     },
@@ -58,8 +57,6 @@ pub struct PlanChangeSection {
 
 const CONTEXT_LINES: usize = 2;
 const REWRITE_RATIO: f64 = 0.6;
-
-// --- Blocks ----------------------------------------------------------------------
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BlockKind {
@@ -86,7 +83,6 @@ fn indent_of(line: &str) -> usize {
     line.chars().take_while(|c| is_space(*c)).count()
 }
 
-/// The run of fence characters that opens a code block, and the text after it.
 fn fence_open(line: &str) -> Option<(&str, &str)> {
     let line = trim_start(line);
     let mark = line.chars().next().filter(|c| matches!(c, '`' | '~'))?;
@@ -197,13 +193,10 @@ fn to_chunks(blocks: &[&Block]) -> Vec<Chunk> {
     chunks
 }
 
-// --- Parts -----------------------------------------------------------------------
-
 fn is_change(op: &DiffOp) -> bool {
     !matches!(op, DiffOp::Eq(..))
 }
 
-/// Indices of the old and new items in each stretch of changes.
 fn changed_runs(ops: &[DiffOp]) -> Vec<(Vec<usize>, Vec<usize>)> {
     ops.split(|op| !is_change(op))
         .filter(|run| !run.is_empty())
@@ -338,7 +331,6 @@ fn parse_code(text: &str) -> CodeBlock<'_> {
     }
 }
 
-/// The changed lines with a little context, without the indentation they all share.
 fn with_context(ops: &[DiffOp], old: &[&str], new: &[&str]) -> Vec<PlanChangeLine> {
     let shown: Vec<Option<&str>> = ops
         .iter()
@@ -431,9 +423,6 @@ fn diff_blocks(old: &[Block], new: &[Block]) -> Vec<PlanChangePart> {
     parts
 }
 
-// --- Edits that are not in the plan ------------------------------------------------
-
-/// Text of a `- item` line after its dash.
 fn dash_item(line: &str) -> Option<&str> {
     trim_start(line)
         .strip_prefix('-')
@@ -484,8 +473,6 @@ fn loose_blocks(edit: &OrchPlanEdit) -> [Vec<Block>; 2] {
     })
 }
 
-// --- Preview ---------------------------------------------------------------------
-
 struct LocatedEdit {
     edit: OrchPlanEdit,
     at: usize,
@@ -503,7 +490,6 @@ struct Region {
     items: Vec<LocatedEdit>,
 }
 
-/// Byte offset of the text an edit replaces, looking inside its named section first.
 fn locate(plan: &str, blocks: &[Block], offsets: &[usize], edit: &OrchPlanEdit) -> Option<usize> {
     if edit.before.is_empty() {
         return None;
@@ -580,9 +566,7 @@ fn add_to_section(
     }
 }
 
-/// Turns a drafted change into whole-block differences. Each edit quotes as little of the plan as
-/// possible, so the plan itself supplies the surrounding paragraph, table or code fence. This
-/// scans the whole plan: keep the result, and do not call it per frame.
+/// why: scans the whole plan, so keep the result rather than calling this per frame.
 pub fn build_plan_change_preview(
     plan_markdown: &str,
     edits: &[OrchPlanEdit],
@@ -672,9 +656,6 @@ pub fn build_plan_change_preview(
     sections
 }
 
-// --- Marks -----------------------------------------------------------------------
-
-/// Byte range to highlight on each side of a change.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ChangedText {
     pub before: Option<Range<usize>>,
@@ -697,7 +678,6 @@ fn word_ranges(text: &str) -> Vec<Range<usize>> {
     words
 }
 
-/// The one changed stretch on each side of two rendered passages. Nothing is marked on a rewrite.
 pub fn changed_text_ranges(before: &str, after: &str) -> ChangedText {
     let (old, new) = (word_ranges(before), word_ranges(after));
     if old.is_empty() || new.is_empty() {

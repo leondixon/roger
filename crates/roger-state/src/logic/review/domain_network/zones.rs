@@ -14,14 +14,11 @@ pub struct ZoneApp {
     pub primary: bool,
 }
 
-/// Titled area of the canvas that holds one repo, or one app of a monorepo.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Zone {
-    /// Matches the zone key of the nodes inside.
     pub key: String,
     pub repo_id: String,
     pub name: String,
-    /// Set when the zone is an app rather than a whole repo.
     pub app: Option<ZoneApp>,
     pub architecture_summary: String,
     pub active_task_count: usize,
@@ -64,7 +61,6 @@ pub(super) struct ZoneGrid {
 }
 
 pub(super) struct PlacedGrid {
-    /// Top-left corner of each zone's content.
     pub origins: Vec<Point>,
     pub width: f32,
     pub height: f32,
@@ -216,8 +212,6 @@ fn repo_zone(frame: &RepoFrame) -> ZoneContent {
     }
 }
 
-/// Splits frames into zones: one per app for a single monorepo, one per repo for several repos.
-/// `None` when a single repo fills the canvas without a zone.
 pub(super) fn partition(
     frames: &[RepoFrame],
     app_zone_pad: f32,
@@ -261,8 +255,6 @@ pub(super) struct BridgeLink {
     pub active: bool,
 }
 
-/// Bridges to draw between zones, with the indices of the domains they join. Apps join at their
-/// largest domain.
 pub(super) fn bridge_links(
     frames: &[RepoFrame],
     bridges: &[RepoBridge],

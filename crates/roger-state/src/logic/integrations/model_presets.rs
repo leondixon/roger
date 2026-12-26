@@ -199,7 +199,6 @@ pub fn summarize_preset_choices(
     labels.join(" · ")
 }
 
-/// `engines` is `None` until the setup status has loaded.
 pub fn builtin_model_presets(
     engines: Option<&[SetupEngine]>,
     provider_models: Option<&IntegrationsModelsResponse>,
@@ -335,7 +334,7 @@ pub fn find_matching_preset<'a>(
         .or_else(|| presets.iter().find(|p| choices_match(choices, &p.choices)))
 }
 
-/// Settings fields to send, keyed as `AppSettings` serializes them.
+/// why: keys have to match how `AppSettings` serializes.
 pub fn preset_settings_patch(
     choices: &TierChoices,
     remembered_writers: &BuildWriters,
@@ -390,7 +389,7 @@ fn preset(id: String, name: String, choices: &TierChoices) -> ModelPreset {
     }
 }
 
-/// The new preset, to append to `existing`; `seed` should differ between calls.
+/// why: `seed` goes into the new preset's id, so it should differ between calls.
 pub fn create_custom_preset(
     existing: &[ModelPreset],
     name: &str,

@@ -1,10 +1,4 @@
-//! Updates the app from GitHub releases, without a Developer ID.
-//!
-//! macOS installers refuse unsigned builds, so this downloads the release zip, checks it against
-//! the SHA-512 in electron-builder's `latest-mac.yml`, and swaps the app bundle after quitting.
-//! Files the app downloads itself carry no quarantine flag, so Gatekeeper does not stop them.
-//!
-//! The bundle's `app-update.yml` names the repository. Without that file the updater is off.
+//! why: macOS installers refuse unsigned builds, so this verifies the zip and swaps the app.
 
 use anyhow::{bail, ensure, Context, Result};
 use base64::Engine;
@@ -41,7 +35,6 @@ type OnStatus = Arc<dyn Fn(AppUpdateStatus) + Send + Sync>;
 pub struct Updater {
     releases_url: Option<String>,
     bundle: Option<PathBuf>,
-    /// The name of the program inside the bundle.
     executable: OsString,
     progress: Arc<Mutex<Progress>>,
     on_status: OnStatus,
@@ -60,8 +53,7 @@ struct Asset {
 }
 
 impl Updater {
-    /// Reads the publish target from the running app bundle. `ROGER_UPDATE_RELEASES_URL` replaces
-    /// it when `ROGER_UPDATER_ENABLED=1`, for trying a release out.
+    /// why: `ROGER_UPDATE_RELEASES_URL` with `ROGER_UPDATER_ENABLED=1` is for trying a release out.
     pub fn from_environment(
         current_version: &str,
         on_status: impl Fn(AppUpdateStatus) + Send + Sync + 'static,
@@ -173,7 +165,7 @@ impl Updater {
         })
     }
 
-    /// Starts the script that swaps the bundle once this process has ended. Quit the app next.
+    /// why: the script swaps the bundle only once this process has ended, so quit the app next.
     pub fn install(&self) -> Result<()> {
         let staged = {
             let progress = self.lock();
@@ -384,7 +376,7 @@ fn app_bundle(executable: &Path) -> Option<PathBuf> {
         .then(|| bundle.to_path_buf())
 }
 
-/// The bundle an update may replace, or the reason, in the user's words, why there is none.
+/// why: the error is shown to the user, so it is worded for them.
 fn installable_bundle(bundle: Option<&Path>) -> Result<&Path> {
     let Some(bundle) = bundle else {
         bail!("Roger is not running from an app bundle.");
@@ -468,7 +460,7 @@ struct Feed {
 }
 
 impl Feed {
-    /// Reads the parts of `latest-mac.yml` that electron-builder always writes the same way.
+    /// why: not a YAML parser: it reads only what electron-builder always writes the same way.
     fn parse(text: &str) -> Self {
         let mut feed = Self::default();
         let mut is_in_file = false;

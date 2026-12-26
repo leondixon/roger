@@ -44,7 +44,6 @@ pub struct Toast {
     pub id: u64,
     pub message: String,
     pub variant: ToastVariant,
-    /// Whether an error may start a thread that fixes it.
     pub auto_fix: bool,
     pub action: Option<ToastAction>,
     pub remaining_ms: i64,
@@ -64,18 +63,15 @@ pub struct ToastAction {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ShellState {
-    /// Oldest first.
     pub toasts: Vec<Toast>,
     last_toast_id: u64,
     #[serde(skip)]
     pub search: Option<Search>,
-    /// `Some(None)` adds a repository.
     pub project_editor: Option<Option<String>>,
     pub project_form: ProjectForm,
     pub quick: QuickEntry,
     pub trust: TrustPrompt,
     pub lightbox: Option<Lightbox>,
-    /// Text of fields that belong to no other part, by field id.
     pub(crate) fields: HashMap<String, String>,
     history: NavHistory,
     nav_dedup: NavDedup,
@@ -84,7 +80,7 @@ pub struct ShellState {
     seen_alerts: BTreeSet<String>,
     #[serde(skip)]
     load: connection::Load,
-    /// When to say that threads were resumed, once they have all had time to report.
+    /// why: waits until every resumed thread has had time to report.
     resume_notice_at: Option<i64>,
 }
 
@@ -156,8 +152,8 @@ impl AppState {
                     });
                 }
                 if self.standalone_chats.iter().any(|chat| chat.id == chat_id) {
-                    self.features.chats.standalone_open = true;
-                    return self.apply_action_inner(UiAction::SelectStandaloneChat(chat_id));
+                    self.apply_action_inner(UiAction::SelectStandaloneChat(chat_id));
+                    self.show_chat_card();
                 }
             }
             ShellAction::Reload => {
@@ -182,8 +178,6 @@ impl AppState {
         }
         editing
     }
-
-    // --- Toasts ---
 
     pub(crate) fn push_toast(
         &mut self,
@@ -293,7 +287,6 @@ impl AppState {
         self.status_toast_auto_fix = newest.is_none_or(|toast| toast.auto_fix);
     }
 
-    /// Returns whether a toast went away.
     pub(crate) fn expire_toasts(&mut self, elapsed_ms: i64) -> bool {
         let toasts = &mut self.features.shell.toasts;
         let before = toasts.len();

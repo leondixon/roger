@@ -1,5 +1,3 @@
-//! Puts what the backend answered into the state.
-
 use crate::features::artifacts::sandbox::SandboxAnswer;
 use crate::client::ApiError;
 use crate::events::upsert_by_id;
@@ -396,8 +394,8 @@ impl AppState {
                     self.dismiss_reply_card(&card_id);
                 }
                 self.active_standalone_chat_id = Some(reply.side_chat.id.clone());
-                self.features.chats.standalone_open = true;
                 self.upsert_standalone_chat(reply.side_chat);
+                self.show_chat_card();
             }
             ChatReply::PatchStandalone(reply) | ChatReply::DiscardStandalone(reply) => {
                 self.upsert_standalone_chat(reply.side_chat);
@@ -730,9 +728,6 @@ impl AppState {
         }
     }
 
-    // --- Failures ---
-
-    /// Handles failures that need more than a notice. Returns whether nothing else is needed.
     pub(crate) fn failure_handled(&mut self, command: &ApiCommand, error: &ApiError) -> bool {
         self.settle_slack_delivery(&command.key(), Some(&error.message));
         if let ApiCommand::Review(ReviewCommand::Diff { task_id }) = command {
@@ -815,6 +810,7 @@ impl AppState {
                 true
             }
             ApiCommand::Chat(ChatCommand::CreateStandalone { .. }) => {
+                self.close_chat_card_if_empty();
                 let opening = self.features.chats.opening_reply.take().is_some();
                 if opening {
                     self.set_error_toast_no_autofix("Could not open standalone chat");

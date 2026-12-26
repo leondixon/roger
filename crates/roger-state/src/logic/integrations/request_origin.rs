@@ -1,4 +1,3 @@
-/// Where a permission or approval request with no thread on its card came from.
 pub fn request_origin_label(chat_id: Option<&str>, launcher_chat_id: Option<&str>) -> &'static str {
     match chat_id {
         None | Some("") => "Roger",

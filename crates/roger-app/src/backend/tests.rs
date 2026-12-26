@@ -21,7 +21,6 @@ impl Scratch {
         path
     }
 
-    /// Runs `fake_backend_process` below in a process of its own.
     fn fake_backend(&self) -> PathBuf {
         self.script(&format!(
             "FAKE_REPORTS='{}' exec '{}' --exact backend::tests::fake_backend_process --nocapture",
@@ -61,7 +60,7 @@ impl Drop for Scratch {
     }
 }
 
-/// Answers like the real backend. A plain pass unless `Scratch::fake_backend` started it.
+/// why: a plain pass unless `Scratch::fake_backend` started it.
 #[test]
 fn fake_backend_process() {
     let Some(reports) = std::env::var_os("FAKE_REPORTS") else {
@@ -331,7 +330,7 @@ fn a_dev_reload_swaps_the_backend_and_counts_resumed_threads() {
     assert!(listening(port));
 }
 
-/// Starts a backend, restarts itself once and then ends. A plain pass unless the test below started it.
+/// why: a plain pass unless the test below started it.
 #[test]
 fn restarting_app_process() {
     let Some(root) = std::env::var_os("RESTARTING_APP_ROOT").map(PathBuf::from) else {
@@ -374,7 +373,7 @@ fn restarting_the_app_keeps_its_backend_and_what_it_held() {
     assert!(!listening(port));
 }
 
-/// By hand: the real backend on throwaway data.
+/// why: run by hand, as it starts the real backend on throwaway data.
 #[test]
 #[ignore = "needs a built roger-backend; run with ROGER_DATA_DIR set to an empty folder"]
 fn manual_real_backend_survives_a_kill_and_a_dev_reload() {

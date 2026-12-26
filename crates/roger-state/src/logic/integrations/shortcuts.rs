@@ -18,7 +18,7 @@ pub enum ShortcutCommand {
 }
 
 impl ShortcutCommand {
-    /// In the order the shortcut editor lists them.
+    /// why: the shortcut editor lists them in this order.
     pub const ALL: [Self; 8] = [
         Self::NewChat,
         Self::Search,
@@ -73,13 +73,11 @@ impl ShortcutAction {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ShortcutBinding {
     pub id: String,
-    /// Canonical accelerator, e.g. `CommandOrControl+Shift+T`.
     pub keys: String,
     pub action: ShortcutAction,
     pub enabled: bool,
 }
 
-/// The saved form of the user's own shortcuts. Reading one drops what is no longer valid.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(from = "Value")]
 pub struct Shortcuts {
@@ -163,7 +161,6 @@ pub const BUILTIN_SHORTCUTS: [BuiltinShortcut; 6] = [
     },
 ];
 
-/// A key press, with `code` and `key` named as in the web's `KeyboardEvent`. `code` may be empty.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct KeyPress<'a> {
     pub code: &'a str,
@@ -324,7 +321,6 @@ pub fn normalize_accelerator(accelerator: &str) -> String {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RecordedKeys {
-    /// Only modifiers are held so far.
     Pending,
     Accelerator(String),
     Rejected(&'static str),
@@ -409,7 +405,6 @@ pub fn format_accelerator(accelerator: &str, is_mac: bool) -> String {
     parts.join(if is_mac { "" } else { "+" })
 }
 
-/// Shortcuts saved for actions that no longer exist are dropped.
 pub fn sanitize_shortcuts(saved: &Value) -> Vec<ShortcutBinding> {
     let mut bindings: Vec<ShortcutBinding> = Vec::new();
     for item in saved.as_array().into_iter().flatten() {
@@ -434,7 +429,6 @@ pub fn sanitize_shortcuts(saved: &Value) -> Vec<ShortcutBinding> {
     bindings
 }
 
-/// Reads the text saved under `SHORTCUTS_STORAGE_KEY`; unreadable text means no shortcuts.
 pub fn parse_shortcuts(stored: Option<&str>) -> Shortcuts {
     stored
         .and_then(|raw| serde_json::from_str(raw).ok())

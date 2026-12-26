@@ -66,12 +66,10 @@ pub struct DeployTimings {
     pub stage_ms: i64,
 }
 
-/// Timing when the gantry is already engaged, by forging or by an earlier deploy.
 pub const FORGE_DEPLOY_TIMINGS: DeployTimings = DeployTimings {
     release_ms: 400,
     stage_ms: 580,
 };
-/// Timing when a thread spawns straight from idle, which includes the gantry entry.
 pub const FORGE_IDLE_DEPLOY_TIMINGS: DeployTimings = DeployTimings {
     release_ms: 540,
     stage_ms: 720,
@@ -86,18 +84,16 @@ pub fn deploy_timings(from_idle: bool) -> DeployTimings {
     }
 }
 
-/// The gantry that builds new robots while a prompt is dispatched, then releases them onto orbit.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ForgeState {
     pub phase: ForgePhase,
-    /// Goes up only when rising from idle, so one gantry stays mounted for a whole session.
+    /// why: goes up only when rising from idle, so one gantry stays mounted for a whole session.
     pub gantry_seq: u64,
-    /// Goes up for each deployed robot, so each stamp plays from its start.
+    /// why: goes up for each deployed robot, so each stamp plays from its start.
     pub deploy_seq: u64,
     pub current_deploy: Option<ForgeDeployItem>,
     pub deploy_from_idle: bool,
     pub deploy_queue: VecDeque<ForgeDeployItem>,
-    /// Threads not yet released, which are hidden on the orbit.
     pub held_task_ids: Vec<String>,
     /// why: stops the gantry from forging again while Roger only finishes its closing message.
     pub spawned_in_current_wave: bool,

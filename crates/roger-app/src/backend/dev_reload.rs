@@ -124,14 +124,13 @@ impl Part {
     }
 }
 
-/// Decides what to build next, and what the button in the app says about it.
 #[derive(Debug, Default)]
 pub struct DevProgress {
     backend: Part,
     views: Part,
     app: Part,
     busy: Option<(DevBuildTarget, DevBackendState)>,
-    /// The running app is older than the sources its views share types with.
+    /// why: views share types with the app, so one older than those sources cannot take new views.
     is_app_outdated: bool,
     restart_files: Option<Vec<String>>,
     last_reloaded_at: Option<u64>,
@@ -203,7 +202,7 @@ impl DevProgress {
         (status.target, status.state) == (App, DevBackendState::Stale)
     }
 
-    /// Marks the build as running. Nothing is due while another one is, or during a restart.
+    /// why: nothing is due while a build runs or during a restart.
     pub fn next_build(&mut self) -> Option<DevBuildTarget> {
         if self.busy.is_some() {
             return None;
@@ -261,7 +260,6 @@ impl DevProgress {
         }
     }
 
-    /// The build found that the running app is already made from these sources.
     pub fn app_is_current(&mut self) {
         self.finish(App);
         self.is_app_outdated = self.app.wants_build;
@@ -276,22 +274,19 @@ impl DevProgress {
 pub enum Built {
     Backend,
     Views,
-    /// The app's own sources changed too, so the dylib was not given to the running app.
+    /// why: the app's sources changed too, so the running app is not given this dylib.
     ViewsNeedNewApp(Vec<Change>),
     App,
     AppIsCurrent(SourceTimes),
 }
 
-/// The checkout, and the build of it that is running.
 #[derive(Clone)]
 pub struct DevBuild {
     root: PathBuf,
     home: PathBuf,
     exe: PathBuf,
     exe_built_at: SystemTime,
-    /// The sources that the running app was built from.
     pub sources: SourceTimes,
-    /// Where the running app looks for new views.
     pub views_dylib: PathBuf,
 }
 
@@ -317,7 +312,7 @@ impl DevBuild {
         })
     }
 
-    /// Edits made after the build and before the app was watching.
+    /// why: covers edits made after the build and before the app was watching.
     pub fn changes_since_build(&self) -> Vec<Change> {
         let newer = self.sources.iter().filter(|(path, time)| {
             // why: cargo compares manifests by content, so a newer one alone means nothing.
@@ -420,7 +415,6 @@ async fn cargo_build(root: &Path, home: &Path, package: &str, args: &[&str]) -> 
     Ok(())
 }
 
-/// The first error and where it is.
 fn cargo_error_summary(lines: &[String]) -> Option<String> {
     let lines: Vec<&str> = lines.iter().map(|l| l.trim()).filter(|l| !l.is_empty()).collect();
     let first_error = lines

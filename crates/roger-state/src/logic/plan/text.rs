@@ -58,7 +58,7 @@ pub(super) fn utf16_len(text: &str) -> usize {
     text.chars().map(char::len_utf16).sum()
 }
 
-/// The longest prefix that fits in `max` UTF-16 units without splitting a character.
+/// why: limits count UTF-16 units, and a character must not be split.
 pub(super) fn utf16_prefix(text: &str, max: usize) -> &str {
     let mut used = 0;
     for (at, c) in text.char_indices() {
@@ -78,7 +78,6 @@ pub(super) fn ellipsize(text: &str, max: usize) -> String {
     format!("{}…", trim_end(utf16_prefix(text, cut)))
 }
 
-/// Cuts `text` to `cut` units, backing up to a word when that keeps more than 60% of `max`.
 pub(super) fn ellipsize_at_word(text: &str, cut: usize, max: usize, trailing: &[char]) -> String {
     let slice = trim_end(utf16_prefix(text, cut));
     let clipped = match slice.rfind(' ') {
@@ -129,14 +128,12 @@ fn leading_count(text: &str, pred: impl Fn(char) -> bool) -> usize {
     text.chars().take_while(|c| pred(*c)).count()
 }
 
-/// Text after an ATX heading marker of at most `max_level` hashes, with its level.
 pub(super) fn heading_marker(line: &str, max_level: usize) -> Option<(usize, &str)> {
     let level = leading_count(line, |c| c == '#');
     let rest = &line[level..];
     ((1..=max_level).contains(&level) && rest.starts_with(is_space)).then_some((level, rest))
 }
 
-/// Level and text of a Markdown heading, without its closing hashes.
 pub(super) fn heading(line: &str, max_level: usize) -> Option<(usize, &str)> {
     let (level, rest) = heading_marker(line, max_level)?;
     let text = trim(rest);
@@ -147,7 +144,6 @@ pub(super) fn heading(line: &str, max_level: usize) -> Option<(usize, &str)> {
     Some((level, if open.is_empty() { &text[..1] } else { open }))
 }
 
-/// Length of a list marker and the whitespace after it, at the very start of `text`.
 pub(super) fn list_marker_len(text: &str) -> Option<usize> {
     let marker = if text.starts_with(['-', '*', '+']) {
         1
@@ -174,7 +170,6 @@ pub(super) fn is_rule(trimmed: &str) -> bool {
             .any(|mark| trimmed.chars().all(|c| c == *mark))
 }
 
-/// Cells of a table divider row (`|---|:-:|`), or `None` for any other line.
 pub(super) fn divider_cells(line: &str) -> Option<usize> {
     let row = trim(line);
     let row = row.strip_prefix('|').unwrap_or(row);
@@ -225,7 +220,6 @@ impl FenceTracker {
     }
 }
 
-/// Milliseconds since the epoch of an RFC 3339 timestamp; anything below a millisecond is dropped.
 pub(super) fn parse_timestamp_ms(value: &str) -> Option<i64> {
     let number = |range: std::ops::Range<usize>| -> Option<i64> {
         let digits = value.get(range)?;
@@ -314,7 +308,6 @@ pub(super) enum DiffOp {
     Add(usize),
 }
 
-/// Longest-common-subsequence edit script; at a tie, deletions come before additions.
 pub(super) fn lcs<T: PartialEq>(old: &[T], new: &[T]) -> Vec<DiffOp> {
     let width = new.len() + 1;
     let mut lengths = vec![0u32; (old.len() + 1) * width];

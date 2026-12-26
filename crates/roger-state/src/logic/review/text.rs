@@ -40,7 +40,7 @@ pub(super) fn utf16_len(text: &str) -> usize {
     text.chars().map(char::len_utf16).sum()
 }
 
-/// Longest prefix of at most `max` UTF-16 units that does not split a character.
+/// why: limits count UTF-16 units, and a character must not be split.
 pub(super) fn utf16_prefix(text: &str, max: usize) -> &str {
     let mut used = 0;
     for (at, c) in text.char_indices() {
@@ -52,7 +52,6 @@ pub(super) fn utf16_prefix(text: &str, max: usize) -> &str {
     text
 }
 
-/// Cuts at the last space when that keeps over half of `max`, and marks the cut with an ellipsis.
 pub(super) fn trim_at_word_boundary(text: &str, max: usize) -> Option<String> {
     let clean = trim(text);
     if utf16_len(clean) <= max {
@@ -94,7 +93,7 @@ fn collation_rank(c: char) -> u32 {
     }
 }
 
-/// Stand-in for `localeCompare`: ICU's root order for ASCII, code point order beyond it.
+/// why: stands in for `localeCompare`: ICU's root order for ASCII, code point order beyond it.
 pub(super) fn compare_labels(a: &str, b: &str) -> Ordering {
     let ranks = a
         .chars()

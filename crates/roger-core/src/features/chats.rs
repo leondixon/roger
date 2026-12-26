@@ -42,6 +42,23 @@ pub enum ChatsAction {
         message_id: String,
         apply: OutcomeApply,
     },
+    NewStandaloneTab,
+    SendStandalone {
+        chat_id: String,
+        starter: Option<String>,
+    },
+    StartThread {
+        chat_id: String,
+    },
+    Quote {
+        field: String,
+        text: String,
+        at: Option<(usize, usize)>,
+    },
+    SideChatOnPassage {
+        decision_id: String,
+        text: String,
+    },
     SelectPlanSideChat {
         decision_id: String,
         chat_id: Option<String>,

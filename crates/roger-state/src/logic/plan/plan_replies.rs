@@ -12,15 +12,14 @@ use roger_protocol::{
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-/// What the user has entered on a Plan Card and not submitted yet.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PlanDraft {
     pub note: String,
     pub quotes: Vec<OrchPlanQuote>,
     pub answers: PlanAnswers,
-    /// Decision-note text already sent to the thread, by question id, so it is not sent twice.
+    /// why: remembered so that a note is not sent twice.
     pub sent_notes: HashMap<String, String>,
-    /// Ids of files already sent to the thread, by question id.
+    /// why: remembered so that a file is not sent twice.
     pub sent_files: HashMap<String, Vec<String>>,
     pub selected_option_id: String,
     pub step_index: usize,
@@ -46,8 +45,6 @@ pub fn create_plan_draft(decision: &OrchDecision) -> PlanDraft {
     }
 }
 
-// --- Quotes ----------------------------------------------------------------------
-
 pub fn track_plan_quote(
     quotes: &mut Vec<OrchPlanQuote>,
     quoted_text: &str,
@@ -64,8 +61,7 @@ pub fn track_plan_quote(
     }
 }
 
-/// Quotes whose label is still in the note, one per occurrence. Two passages can share a truncated
-/// label, so the most recently quoted ones win.
+/// why: two passages can share a truncated label, so the most recently quoted ones win.
 pub fn active_plan_quotes<'a>(note: &str, quotes: &'a [OrchPlanQuote]) -> Vec<&'a OrchPlanQuote> {
     let mut remaining: HashMap<&str, usize> = HashMap::new();
     let mut kept: Vec<_> = quotes
@@ -86,11 +82,8 @@ pub fn active_plan_quotes<'a>(note: &str, quotes: &'a [OrchPlanQuote]) -> Vec<&'
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlanSendRoute {
-    /// Start a reply for the quoted passages.
     Replies,
-    /// The note only quotes; ask the user to say something about it.
     NeedsNote,
-    /// Hold the note until the open replies are finished.
     HeldNote,
     Nothing,
     Default,
@@ -158,8 +151,6 @@ pub fn find_plan_section_id<'a>(sections: &'a [PlanSection], heading: &str) -> O
     section.map(|s| s.id.as_str())
 }
 
-// --- Decision notes ----------------------------------------------------------------
-
 fn decision_note_text(answer: &PlanAnswer) -> &str {
     trim(if answer.is_custom() {
         &answer.custom_text
@@ -182,7 +173,6 @@ fn has_unsent_note(
             .any(|file| !sent_files.is_some_and(|sent| sent.contains(&file.id)))
 }
 
-/// Questions with a note or a file the thread has not received.
 pub fn unsent_decision_notes<'a>(
     questions: &[&'a OrchDecisionQuestion],
     draft: &PlanDraft,
@@ -222,7 +212,6 @@ pub fn mark_decision_files_sent(
     }
 }
 
-/// Body of a note held for the combined update: only the decisions the user wrote something on.
 pub fn format_held_plan_note(
     questions: &[&OrchDecisionQuestion],
     draft: &PlanDraft,
@@ -256,8 +245,6 @@ pub fn format_held_plan_note(
     lines.join("\n")
 }
 
-// --- Draft carry-over --------------------------------------------------------------
-
 fn same_options(a: &[OrchDecisionOption], b: &[OrchDecisionOption]) -> bool {
     fn shown(option: &OrchDecisionOption) -> (&str, &str) {
         let description = option.description.as_deref().unwrap_or_default();
@@ -289,12 +276,10 @@ fn unchanged_question<'a>(
         .find(|p| p.prompt == question.prompt && same_options(&p.options, &question.options))
 }
 
-/// Key of the files waiting on a decision's note.
 pub fn plan_note_draft_key(decision_id: &str) -> String {
     format!("orch-dec:{decision_id}")
 }
 
-/// Key of the files waiting on one question of a decision.
 pub fn plan_question_draft_key(decision_id: &str, question_id: &str) -> String {
     format!("orch-dec:{decision_id}:{question_id}")
 }
@@ -305,7 +290,6 @@ pub struct PlanFileMove {
     pub to: String,
 }
 
-/// Where files waiting on one plan version go when the next one replaces it.
 pub fn plan_file_moves(previous: &OrchDecision, next: &OrchDecision) -> Vec<PlanFileMove> {
     let previous_questions = plan_questions(previous);
     let note = PlanFileMove {
@@ -322,7 +306,6 @@ pub fn plan_file_moves(previous: &OrchDecision, next: &OrchDecision) -> Vec<Plan
     [note].into_iter().chain(questions).collect()
 }
 
-/// Starts the draft for a new plan version from what the user had on the previous one.
 pub fn carry_over_plan_draft(
     previous: &OrchDecision,
     draft: &PlanDraft,
@@ -373,13 +356,10 @@ pub fn carry_over_plan_draft(
     out
 }
 
-// --- Plan history ------------------------------------------------------------------
-
 fn time_of(value: &str) -> i64 {
     parse_timestamp_ms(value).unwrap_or(0)
 }
 
-/// The plan decision immediately before `current` on the same task.
 pub fn find_previous_plan_decision<'a>(
     decisions: &'a [OrchDecision],
     current: &OrchDecision,
@@ -414,8 +394,6 @@ pub fn find_previous_plan_replies<'a>(
     finished
 }
 
-// --- Replies -----------------------------------------------------------------------
-
 pub fn replies_for_decision<'a>(
     replies: &'a [OrchPlanReply],
     decision_id: &str,
@@ -446,7 +424,7 @@ fn is_older(candidate: &str, existing: &str) -> bool {
     candidate.len() == existing.len() && candidate < existing
 }
 
-/// Adds or replaces a reply unless a newer copy is there already; returns whether it was used.
+/// why: an older copy of a reply must not replace a newer one.
 pub fn merge_plan_reply(replies: &mut Vec<OrchPlanReply>, incoming: OrchPlanReply) -> bool {
     match replies.iter_mut().find(|reply| reply.id == incoming.id) {
         Some(existing) if is_older(&incoming.updated_at, &existing.updated_at) => return false,
@@ -456,7 +434,7 @@ pub fn merge_plan_reply(replies: &mut Vec<OrchPlanReply>, incoming: OrchPlanRepl
     true
 }
 
-/// The snapshot decides which replies exist; a newer copy already received from an event wins.
+/// why: the snapshot decides which replies exist, but a newer copy already got from an event wins.
 pub fn merge_plan_reply_snapshot(
     replies: &mut Vec<OrchPlanReply>,
     snapshot: impl IntoIterator<Item = OrchPlanReply>,
@@ -496,7 +474,6 @@ pub fn plan_reply_state(reply: &OrchPlanReply) -> PlanReplyState {
     }
 }
 
-/// After finishing a reply: the next open reply of the same plan, wrapping.
 pub fn next_reply_after<'a>(
     replies: &'a [OrchPlanReply],
     finished: &OrchPlanReply,
@@ -513,11 +490,9 @@ pub fn next_reply_after<'a>(
 pub struct QueuedPlanFeedback {
     pub content: String,
     pub attachments: Vec<Attachment>,
-    /// Why the last attempt to send it failed.
     pub error: Option<String>,
 }
 
-/// Feedback sent while a reply is working goes out as one message, one entry per line.
 pub fn append_queued_feedback(queued: &mut Option<QueuedPlanFeedback>, next: QueuedPlanFeedback) {
     let Some(queued) = queued else {
         *queued = Some(next);
@@ -531,7 +506,6 @@ pub fn append_queued_feedback(queued: &mut Option<QueuedPlanFeedback>, next: Que
     queued.error = None;
 }
 
-/// Place of a reply among its plan's replies, counting from 1 and leaving out held notes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PlanReplyPosition {
     pub index: usize,
@@ -550,9 +524,6 @@ pub fn plan_reply_position(replies: &[OrchPlanReply], reply: &OrchPlanReply) -> 
     }
 }
 
-// --- Copy --------------------------------------------------------------------------
-
-/// Applied changes held until the last reply is finished; empty when there are none.
 pub fn format_changes_waiting(replies: &[OrchPlanReply], decision_id: &str) -> String {
     let waiting = replies
         .iter()
@@ -565,7 +536,6 @@ pub fn format_changes_waiting(replies: &[OrchPlanReply], decision_id: &str) -> S
     }
 }
 
-/// Footer line of a reply: what has to happen before the plan changes.
 pub fn format_reply_status_line(replies: &[OrchPlanReply], reply: &OrchPlanReply) -> String {
     let own = || {
         replies

@@ -1,6 +1,4 @@
-//! What each `UiAction` does.
-
-use crate::features::shell::LIGHTBOX_IMAGE;
+use crate::features::shell::{ToastAction, LIGHTBOX_IMAGE};
 use crate::logic::plan::plan_card::PlanAction;
 use crate::side_chat::next_standalone_chat_after_discard;
 use crate::{AppState, BackendEffect};
@@ -313,7 +311,7 @@ impl AppState {
                         self.remember_canvas();
                         return self.save_look(json!({ "theme": self.theme_setting() }));
                     }
-                    CanvasStyle::Network | CanvasStyle::Classic => {
+                    CanvasStyle::Classic => {
                         self.canvas_mode = CanvasMode::Cards;
                         self.sync_task_to_selected_deck();
                     }
@@ -846,7 +844,12 @@ impl AppState {
                     chat.updated_at = "just now".to_string();
                 }
                 self.active_standalone_chat_id = next_after;
-                self.set_info_toast("Chat archived".to_string());
+                self.close_chat_card_if_empty();
+                let undo = ToastAction {
+                    label: "Undo".to_string(),
+                    action: Box::new(UiAction::RestoreStandaloneChat(chat_id.clone())),
+                };
+                self.push_toast("Chat archived", ToastVariant::Info, false, Some(undo));
                 self.request(ChatCommand::PatchStandalone {
                     chat_id,
                     body: PatchStandaloneChatBody {
@@ -865,7 +868,8 @@ impl AppState {
                 }
                 self.active_standalone_chat_id = Some(chat_id.clone());
                 self.archived_chats_popover_open = false;
-                self.set_info_toast("Chat restored".to_string());
+                self.close_archived_chats();
+                self.show_chat_card();
                 self.request(ChatCommand::PatchStandalone {
                     chat_id,
                     body: PatchStandaloneChatBody {
@@ -889,8 +893,9 @@ impl AppState {
                 self.active_standalone_chat_id = next_after;
                 if self.archived_standalone_chats().is_empty() {
                     self.archived_chats_popover_open = false;
+                    self.close_archived_chats();
                 }
-                self.set_info_toast("Chat closed".to_string());
+                self.close_chat_card_if_empty();
                 self.request(ChatCommand::DiscardStandalone { chat_id })
             }
             UiAction::SelectStandaloneChat(chat_id) => {
@@ -902,6 +907,9 @@ impl AppState {
                     self.active_standalone_chat_id = Some(chat_id.clone());
                     self.side_chat_model_picker_open = false;
                     self.archived_chats_popover_open = false;
+                    if self.chat_card_shown() {
+                        self.focus_chat_composer();
+                    }
                     self.chat_scroll.restore_or_pin(
                         &format!("sc:{chat_id}"),
                         self.chat_scroll.scroll_height.max(600.0),

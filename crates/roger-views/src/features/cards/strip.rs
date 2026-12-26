@@ -1,10 +1,10 @@
-use crate::main_view::{card_dot_color, short_ticket_label, RenderCtx};
+use crate::main_view::{card_dot_color, RenderCtx};
 use roger_core::{Border, CardsAction, CursorKind, FontWeight, Role, ScrollAxis, Shadow};
 use roger_kit::{label, scroll_area, scroll_axis};
 use roger_layout::{Align, Element, LayoutStyle};
 use roger_state::DeckCard;
 use roger_state::logic::threads::assignments::{
-    secondary_ticket_id, thread_display_title, thread_label,
+    secondary_ticket_id, thread_display_title, thread_label, thread_ticket_id,
 };
 use roger_state::AppState;
 
@@ -14,12 +14,16 @@ pub(crate) struct CardNames {
     pub tooltip: String,
 }
 
+fn asking_subthread<'a>(state: &'a AppState, card: &DeckCard) -> Option<&'a str> {
+    card.ask.as_ref()?;
+    state.task_by_id(&card.task_id).map(|task| task.title.as_str())
+}
+
 pub(crate) fn card_names(state: &AppState, card: &DeckCard) -> CardNames {
-    let tab = short_ticket_label(state, card);
     let kind = card.kind.label();
-    let Some(task) = state.task_by_id(&card.task_id) else {
+    let Some(task) = state.card_thread(card) else {
         return CardNames {
-            tab,
+            tab: kind.to_string(),
             name: format!("Open {kind}: {}", card.title),
             tooltip: format!("{}\n{kind}", card.title),
         };
@@ -29,8 +33,12 @@ pub(crate) fn card_names(state: &AppState, card: &DeckCard) -> CardNames {
         .iter()
         .map(|project| (project.id.clone(), project.ticket_prefix.clone()))
         .collect();
+    let tab = thread_ticket_id(task, &prefixes).unwrap_or_else(|| kind.to_string());
     let mut meta = vec![kind.to_string()];
     meta.extend(secondary_ticket_id(task, &prefixes));
+    if let Some(name) = asking_subthread(state, card) {
+        meta.push(format!("from {name}"));
+    }
     let meta = meta.join(" · ");
     CardNames {
         tab,

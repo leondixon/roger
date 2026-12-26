@@ -1,8 +1,5 @@
-//! Which addresses Roger opens, and which ones embedded pages may move to.
-
 use url::Url;
 
-/// Whether an address may be handed to the user's browser.
 pub fn is_allowed_external_url(raw: &str) -> bool {
     Url::parse(raw.trim()).is_ok_and(|url| matches!(url.scheme(), "http" | "https" | "claude"))
 }
@@ -14,12 +11,10 @@ pub(crate) fn is_same_origin(url: &Url, origin: &Url) -> bool {
 #[derive(Debug, Clone, Copy)]
 pub struct FrameNavigation<'a> {
     pub target: &'a str,
-    /// The address the surface was declared with.
     pub content: &'a str,
     pub is_main_frame: bool,
-    /// The declared content has not arrived yet, so this may be a redirect on the way to it.
+    /// why: until the declared content arrives, a navigation may be a redirect on the way to it.
     pub is_initial_load: bool,
-    /// The user clicked or typed in the page just now.
     pub has_user_gesture: bool,
 }
 
@@ -30,8 +25,7 @@ pub enum NavigationDecision {
     Block,
 }
 
-/// Agents write the pages Roger embeds, and a page could carry data out in an address it moves to.
-/// So a page stays on its own document, and only a user's click opens a link, in the browser.
+/// why: agent pages could leak data in an address, so only a user's click opens a link.
 pub fn decide_navigation(
     navigation: FrameNavigation<'_>,
     backend_origin: Option<&Url>,

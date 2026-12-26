@@ -1,5 +1,4 @@
-//! Starts, watches and stops the backend process this app runs against. A backend that was
-//! already running is used as it is and never stopped.
+//! why: a backend that was already running is used as it is and never stopped.
 
 mod crash_reports;
 mod dev_reload;
@@ -36,17 +35,16 @@ const POLL_DELAYS_MS: [u64; 6] = [20, 30, 40, 50, 75, 100];
 const QUIT_GRACE: Duration = Duration::from_secs(2);
 const RELOAD_GRACE: Duration = Duration::from_secs(3);
 const PREPARE_RELOAD_TIMEOUT: Duration = Duration::from_secs(12);
-/// Creating a fix thread also creates its worktree, which takes a while.
+/// why: creating a fix thread also creates its worktree, which takes a while.
 const PANIC_REPORT_TIMEOUT: Duration = Duration::from_secs(10);
 const WATCH_INTERVAL: Duration = Duration::from_millis(250);
 
 #[derive(Debug, Clone)]
 pub struct BackendOptions {
     pub port: u16,
-    /// A random one is made up when absent.
+    /// why: a random token is made up when none is given.
     pub token: Option<String>,
     pub binaries: Vec<PathBuf>,
-    /// The checkout to watch and rebuild from; only set in dev mode.
     pub dev_root: Option<PathBuf>,
 }
 
@@ -58,7 +56,7 @@ pub enum BackendEvent {
         status: DevBackendStatus,
     },
     ViewsBuilt,
-    /// The app is expected to end its event loop and call `BackendHandle::restart_app`.
+    /// why: the app has to end its event loop and then call `BackendHandle::restart_app`.
     RestartApp,
 }
 
@@ -93,7 +91,6 @@ enum Message {
 
 struct HeldReport {
     report: CrashReport,
-    /// Dropped once the report was sent.
     reported: Option<std::sync::mpsc::Sender<()>>,
 }
 
@@ -112,7 +109,6 @@ struct Supervisor {
     http: reqwest::Client,
     running: Option<Running>,
     dev: DevProgress,
-    /// Only in dev mode.
     dev_build: Option<DevBuild>,
     log: BackendLog,
     is_up: bool,
@@ -126,7 +122,6 @@ pub struct BackendHandle {
     url: String,
     token: String,
     log: BackendLog,
-    /// Only in dev mode.
     views_dylib: Option<PathBuf>,
     carried: Option<String>,
     messages: mpsc::UnboundedSender<Message>,
@@ -138,7 +133,7 @@ pub struct BackendHandle {
 }
 
 impl BackendHandle {
-    /// Returns once the backend answers, or with the reason it could not be started.
+    /// why: blocks until the backend answers or is known not to start.
     pub fn start(options: BackendOptions) -> Result<Self> {
         let handover = match options.dev_root {
             Some(_) => ReceivedHandover::from_env()?,
@@ -234,7 +229,7 @@ impl BackendHandle {
         self.views_dylib.is_some()
     }
 
-    /// Where new views appear. The file does not exist before the first change.
+    /// why: the file does not exist before the first change.
     pub fn views_dylib(&self) -> Option<&Path> {
         self.views_dylib.as_deref()
     }
@@ -247,7 +242,6 @@ impl BackendHandle {
         self.events.try_recv().ok()
     }
 
-    /// Does what the button offers for this target: a build, or a restart into a finished one.
     pub fn reload_dev(&self, target: DevBuildTarget) {
         let _ = self.messages.send(Message::ReloadRequested(target));
     }
@@ -256,8 +250,7 @@ impl BackendHandle {
         self.carried.as_deref()
     }
 
-    /// Runs the newest build of this app in its place and gives it the backend, which keeps
-    /// running. Returns only when that failed.
+    /// why: the backend keeps running across a restart; this only returns when the restart failed.
     pub fn restart_app(&self, ui: Option<String>) -> Result<()> {
         let (reply, handover) = std::sync::mpsc::channel();
         let _ = self.messages.send(Message::HandOver(reply));
@@ -622,7 +615,7 @@ impl Supervisor {
     }
 }
 
-/// Adds to the current panic hook. After the supervisor stops, reports go nowhere.
+/// why: chains the current panic hook; after the supervisor stops, reports go nowhere.
 fn report_app_panics(messages: mpsc::UnboundedSender<Message>) {
     let main_thread = std::thread::current().id();
     let print_panic = std::panic::take_hook();
@@ -645,7 +638,7 @@ async fn exited(running: &mut Option<Running>) -> std::io::Result<ExitStatus> {
     running.wait().await
 }
 
-/// Reports edits once a whole pass found no further one, so a burst of saves starts one build.
+/// why: waits for a quiet pass, so a burst of saves starts one build.
 async fn watch_sources(
     root: PathBuf,
     mut seen: SourceTimes,

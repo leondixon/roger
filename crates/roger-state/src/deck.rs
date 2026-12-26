@@ -1,8 +1,7 @@
-//! The cards waiting for the user, and which one is shown.
-
 use crate::logic::review::review_card::{
     has_pending_merge_push_error, is_reviewable_status, is_task_closed_or_merging,
 };
+use crate::logic::threads::subthreads::parent_of;
 use crate::logic::threads::thread_blocking::is_thread_blocked;
 use crate::{AppState, BackendEffect};
 use roger_core::ResultsAction;
@@ -10,8 +9,11 @@ use roger_protocol::{DecisionCommand, OrchTask, OrchTaskStatus};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
+pub const CHAT_CARD_ID: &str = "standalone_chat";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum DeckCardKind {
+    Chat,
     Reply,
     Results,
     Plan,
@@ -26,6 +28,7 @@ pub enum DeckCardKind {
 impl DeckCardKind {
     pub fn label(self) -> &'static str {
         match self {
+            Self::Chat => "Chat",
             Self::Reply => "Reply",
             Self::Results => "Results",
             Self::Plan => "Plan",
@@ -40,7 +43,8 @@ impl DeckCardKind {
 
     fn sort_rank(self) -> u8 {
         match self {
-            Self::Reply => 0,
+            Self::Chat => 0,
+            Self::Reply => 1,
             Self::Results | Self::Plan | Self::Decision => 2,
             Self::Permission => 3,
             Self::Approval => 4,
@@ -49,6 +53,14 @@ impl DeckCardKind {
         }
     }
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeckAsk {
+    pub parent_id: String,
+    pub waiting: Vec<(String, DeckCardKind)>,
+}
+
+type Entry = (u8, i64, String, String, DeckCard);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeckCard {
@@ -60,6 +72,7 @@ pub struct DeckCard {
     pub title: String,
     pub subtitle: String,
     pub summary: String,
+    pub ask: Option<DeckAsk>,
 }
 
 impl AppState {
@@ -73,7 +86,7 @@ impl AppState {
             .map(String::as_str)
             .collect();
         let mut waiting_for_answer: HashSet<&str> = HashSet::new();
-        let mut entries: Vec<(u8, i64, String, String, DeckCard)> = Vec::new();
+        let mut entries: Vec<Entry> = Vec::new();
 
         for decision in &self.decisions {
             if decision.status != "pending" {
@@ -120,6 +133,7 @@ impl AppState {
                 title,
                 subtitle,
                 summary,
+                ask: None,
             };
             entries.push((
                 kind.sort_rank(),
@@ -179,6 +193,7 @@ impl AppState {
                 title: task.map_or(title, |t| t.title.as_str()).to_string(),
                 subtitle: title.to_string(),
                 summary: task.map(|t| t.latest_summary.clone()).unwrap_or_default(),
+                ask: None,
             };
             entries.push((
                 kind.sort_rank(),
@@ -188,6 +203,8 @@ impl AppState {
                 card,
             ));
         }
+
+        share_parent_cards(&mut entries, &task_map);
 
         for task in &self.tasks {
             let hidden = acknowledged.contains(task.id.as_str());
@@ -222,6 +239,7 @@ impl AppState {
                     title: task.title.clone(),
                     subtitle: "Read-only".to_string(),
                     summary: task.latest_summary.clone(),
+                    ask: None,
                 };
                 entries.push((
                     DeckCardKind::Audit.sort_rank(),
@@ -246,6 +264,7 @@ impl AppState {
                     _ => "Ready to ship".to_string(),
                 }),
                 summary: task.latest_summary.clone(),
+                ask: None,
             };
             entries.push((
                 DeckCardKind::Review.sort_rank(),
@@ -271,6 +290,7 @@ impl AppState {
                         .clone()
                         .unwrap_or_else(|| "Waiting for blocker".to_string()),
                     summary: task.goal.clone(),
+                    ask: None,
                 };
                 entries.push((
                     DeckCardKind::Blocked.sort_rank(),
@@ -280,6 +300,23 @@ impl AppState {
                     card,
                 ));
             }
+        }
+
+        if self.features.chats.standalone_open {
+            let title = self.active_standalone_chat().map(|chat| chat.title.clone());
+            let card = DeckCard {
+                ask: None,
+                id: CHAT_CARD_ID.to_string(),
+                kind: DeckCardKind::Chat,
+                task_id: String::new(),
+                ticket_number: 0,
+                decision_id: None,
+                title: title.unwrap_or_else(|| DeckCardKind::Chat.label().to_string()),
+                subtitle: DeckCardKind::Chat.label().to_string(),
+                summary: String::new(),
+            };
+            let rank = DeckCardKind::Chat.sort_rank();
+            entries.push((rank, 0, String::new(), card.id.clone(), card));
         }
 
         for (at, reply) in (0_i64..).zip(&self.features.cards.reply_cards) {
@@ -294,6 +331,7 @@ impl AppState {
                 title: prompt.to_string(),
                 subtitle: DeckCardKind::Reply.label().to_string(),
                 summary: String::new(),
+                ask: None,
             };
             entries.push((
                 DeckCardKind::Reply.sort_rank(),
@@ -312,6 +350,15 @@ impl AppState {
         });
 
         entries.into_iter().map(|(_, _, _, _, card)| card).collect()
+    }
+
+    /// why: a shared card stands for the parent thread, whose sub-thread is only asking.
+    pub fn card_thread(&self, card: &DeckCard) -> Option<&OrchTask> {
+        let id = card
+            .ask
+            .as_ref()
+            .map_or(&card.task_id, |ask| &ask.parent_id);
+        self.task_by_id(id)
     }
 
     fn has_other_decision(&self, task_id: &str) -> bool {
@@ -387,7 +434,6 @@ impl AppState {
         ids
     }
 
-    /// Shows a card again that the user had closed.
     pub(crate) fn restore_dismissed_task(&mut self, task_id: &str) {
         self.unacknowledge_task(task_id);
         let Some(index) = self.dismissed_deck_keys.iter().position(|k| k == task_id) else {
@@ -406,6 +452,10 @@ impl AppState {
         let mut effect = None;
         match (card.kind, card.decision_id) {
             (DeckCardKind::Blocked, _) => self.blocked_card_task_id = None,
+            (DeckCardKind::Chat, _) => {
+                self.close_chat_card();
+                return None;
+            }
             (DeckCardKind::Reply, _) => {
                 self.dismiss_reply_card(card.id.strip_prefix("reply:")?);
                 return None;
@@ -419,7 +469,7 @@ impl AppState {
             }
             (_, Some(decision_id)) => {
                 if self.connection.is_demo() {
-                    self.dismissed_deck_keys.push(card.task_id);
+                    self.dismissed_deck_keys.push(card.task_id.clone());
                 } else {
                     effect = self.request(DecisionCommand::Dismiss {
                         decision_id: decision_id.clone(),
@@ -441,7 +491,15 @@ impl AppState {
         }
         self.plan_step = 0;
         self.close_card_menus();
-        self.set_info_toast("Card dismissed");
+        let waiting = self
+            .decisions
+            .iter()
+            .any(|d| d.task_id == card.task_id && d.status == "pending");
+        self.set_info_toast(match card.kind {
+            DeckCardKind::Plan if !waiting => "Plan dismissed — thread closed",
+            DeckCardKind::Decision if !waiting => "Decision dismissed — thread cancelled",
+            _ => "Card dismissed",
+        });
         self.sync_task_to_selected_deck();
         effect
     }
@@ -450,5 +508,114 @@ impl AppState {
         self.action_in_repo_menu_open = false;
         self.audit_target_repo_menu_open = false;
         self.audit_target_project_override = None;
+    }
+}
+
+fn share_parent_cards(entries: &mut Vec<Entry>, task_map: &HashMap<&str, &OrchTask>) {
+    let mut shared: HashMap<&str, usize> = HashMap::new();
+    let mut kept: Vec<Entry> = Vec::with_capacity(entries.len());
+    for mut entry in entries.drain(..) {
+        let parent = task_map
+            .get(entry.4.task_id.as_str())
+            .and_then(|task| parent_of(task, |id| task_map.get(id).copied()));
+        let Some(parent) = parent.filter(|_| entry.4.kind != DeckCardKind::Results) else {
+            kept.push(entry);
+            continue;
+        };
+        let asked = (entry.4.task_id.clone(), entry.4.kind);
+        if let Some(&at) = shared.get(parent.id.as_str()) {
+            if let Some(ask) = &mut kept[at].4.ask {
+                ask.waiting.push(asked);
+            }
+            continue;
+        }
+        shared.insert(&parent.id, kept.len());
+        entry.1 = parent.ticket_number;
+        entry.4.ticket_number = parent.ticket_number;
+        entry.4.ask = Some(DeckAsk {
+            parent_id: parent.id.clone(),
+            waiting: vec![asked],
+        });
+        kept.push(entry);
+    }
+    *entries = kept;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{ConnectionStatus, DEFAULT_BACKEND_URL};
+    use roger_protocol::OrchDecision;
+
+    fn live() -> AppState {
+        let mut state = AppState::empty_live(DEFAULT_BACKEND_URL, false);
+        state.connection = ConnectionStatus::Connected;
+        let thread = |id: &str, title: &str, ticket_number, parent: Option<&str>| OrchTask {
+            id: id.into(),
+            title: title.into(),
+            ticket_number,
+            parent_task_id: parent.map(str::to_string),
+            status: OrchTaskStatus::NeedsDecision,
+            ..Default::default()
+        };
+        state.tasks = vec![
+            thread("parent", "Compare logins", 7, None),
+            thread("sessions", "A: Sessions", 8, Some("parent")),
+            thread("oauth", "B: OAuth", 9, Some("parent")),
+        ];
+        state.decisions = ["sessions", "oauth"]
+            .into_iter()
+            .map(|task| OrchDecision {
+                id: format!("decision-{task}"),
+                task_id: task.into(),
+                kind: "decision".into(),
+                status: "pending".into(),
+                created_at: format!("2026-12-26T09:00:00Z-{task}"),
+                ..Default::default()
+            })
+            .collect();
+        state
+    }
+
+    #[test]
+    fn questions_from_the_sub_threads_of_one_parent_share_a_card() {
+        let mut state = live();
+        let cards = state.deck_cards();
+        assert_eq!(cards.len(), 1);
+        let shown = &cards[0];
+        assert_eq!(
+            state.card_thread(shown).map(|t| t.id.as_str()),
+            Some("parent")
+        );
+        assert_eq!(shown.ticket_number, 7);
+        let waiting: Vec<_> = shown
+            .ask
+            .iter()
+            .flat_map(|ask| &ask.waiting)
+            .map(|(task_id, _)| task_id.as_str())
+            .collect();
+        assert_eq!(waiting.len(), 2);
+        assert_eq!(waiting[0], shown.task_id);
+
+        let answered = state
+            .decisions
+            .iter_mut()
+            .find(|d| d.task_id == shown.task_id);
+        answered.expect("the shown question").status = "resolved".into();
+        let next = state.deck_cards();
+        assert_eq!(next.len(), 1);
+        assert_ne!(next[0].id, shown.id);
+        assert_eq!(next[0].ask.as_ref().map(|ask| ask.waiting.len()), Some(1));
+    }
+
+    #[test]
+    fn a_thread_without_a_parent_keeps_its_own_card() {
+        let mut state = live();
+        for task in &mut state.tasks {
+            task.parent_task_id = None;
+        }
+        let cards = state.deck_cards();
+        assert_eq!(cards.len(), 2);
+        assert!(cards.iter().all(|card| card.ask.is_none()));
     }
 }

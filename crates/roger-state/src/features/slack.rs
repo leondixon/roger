@@ -33,7 +33,6 @@ struct PollHealth {
     failures: u32,
 }
 
-/// Messages on their way from Slack into a thread or a plan.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 struct Delivery {
     slack_id: String,
@@ -46,7 +45,6 @@ struct Delivery {
 #[serde(default)]
 pub struct SlackState {
     pub open: Option<String>,
-    /// Where the unread messages started when the open conversation came on screen.
     pub divider_ts: Option<String>,
     pub conversations: HashMap<String, Vec<SlackThreadMessage>>,
     pub drafts: HashMap<String, String>,
@@ -70,7 +68,7 @@ pub struct SlackState {
     health: HashMap<String, PollHealth>,
     background_not_before: i64,
     paused_until: i64,
-    /// The keys the threads were read with. Other keys may belong to someone else.
+    /// why: threads are only good for the keys that read them; other keys may be someone else's.
     #[serde(skip)]
     keys: Option<(String, String)>,
 }
@@ -410,7 +408,7 @@ impl AppState {
         effect
     }
 
-    /// Marks messages as added here first, so a failed save cannot offer them again.
+    /// why: marked here first, so a failed save cannot offer them again.
     fn slack_messages_added(
         &mut self,
         id: &str,
@@ -428,7 +426,6 @@ impl AppState {
         })
     }
 
-    /// Follows up on a request that carried Slack messages.
     pub(crate) fn settle_slack_delivery(&mut self, request_key: &str, error: Option<&str>) {
         let deliveries = &mut self.features.slack.deliveries;
         let Some(index) = deliveries.iter().position(|d| d.request_key == request_key) else {
@@ -445,8 +442,6 @@ impl AppState {
         self.pending_effects.extend(effect);
     }
 
-    // --- What Slack says ---
-
     pub(crate) fn receive_slack_thread(&mut self, thread: SlackThread) {
         match self.slack_threads.iter_mut().find(|t| t.id == thread.id) {
             Some(known) => *known = merge_slack_thread(known, &thread),
@@ -454,8 +449,7 @@ impl AppState {
         }
     }
 
-    /// Threads the user stopped watching leave with their messages and drafts. The open one
-    /// stays until its own read says it is gone.
+    /// why: unwatched threads leave with drafts; the open one stays until its own read drops it.
     pub(crate) fn receive_slack_threads(&mut self, threads: Vec<SlackThread>) {
         let open = self.features.slack.open.clone();
         let gone: Vec<String> = self
@@ -551,7 +545,7 @@ impl AppState {
         self.schedule_slack(id, failures + 1, retry_after);
     }
 
-    /// Drops everything when the Slack keys change.
+    /// why: other keys may belong to someone else, so nothing read with the old ones is kept.
     pub(crate) fn check_slack_keys(&mut self, bot_token: &str, user_token: &str) {
         let keys = (bot_token.to_string(), user_token.to_string());
         let known = self.features.slack.keys.as_ref();
@@ -563,8 +557,6 @@ impl AppState {
         }
         self.features.slack.keys = Some(keys);
     }
-
-    // --- Keeping conversations fresh ---
 
     fn schedule_slack(&mut self, id: &str, failures: u32, retry_after: i64) {
         let is_open = self.features.slack.open.as_deref() == Some(id);

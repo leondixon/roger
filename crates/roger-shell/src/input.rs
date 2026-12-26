@@ -1,7 +1,5 @@
 use roger_core::Point;
 
-/// Where the pointer is, in window coordinates.
-///
 /// why: winit reports no pointer movement while files are dragged in from another application.
 #[cfg(target_os = "macos")]
 pub fn pointer_in_window(window: &winit::window::Window) -> Option<Point> {

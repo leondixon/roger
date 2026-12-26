@@ -15,6 +15,7 @@ use roger_core::{
 };
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
+use unicode_segmentation::UnicodeSegmentation;
 use taffy::prelude::TaffyAuto;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -148,7 +149,7 @@ pub struct LayoutStyle {
     pub absolute: Option<Rect>,
     pub inset: Option<AbsoluteInset>,
     pub overflow_clip: bool,
-    /// Lays children out in this many content-sized columns, row by row; 0 keeps flex layout.
+    pub ellipsis: bool,
     #[serde(default)]
     pub grid_columns: u16,
 }
@@ -173,6 +174,7 @@ impl Default for LayoutStyle {
             absolute: None,
             inset: None,
             overflow_clip: false,
+            ellipsis: false,
             grid_columns: 0,
         }
     }
@@ -193,7 +195,6 @@ impl LayoutStyle {
         }
     }
 
-    /// Children fill rows of `columns` cells. Columns fit their content and share spare width.
     pub fn grid(columns: usize) -> Self {
         Self {
             grid_columns: columns.min(usize::from(u16::MAX)) as u16,
@@ -358,7 +359,7 @@ pub enum ElementKind {
         scene: OrbitSceneParams,
     },
     Editor(Box<EditorSpec>),
-    /// Children are drawn beneath the page, so they serve as its loading or fallback content.
+    /// why: children sit beneath the page, so they serve as its loading or fallback content.
     Web {
         id: String,
         content: WebContent,
@@ -372,7 +373,6 @@ pub enum ElementKind {
         natural: Size,
         fit: ObjectFit,
     },
-    /// Paint commands in the element's own coordinates.
     Drawing {
         commands: Arc<Vec<PaintCommand>>,
     },
@@ -396,7 +396,6 @@ pub struct Element {
     pub disabled: bool,
     pub checked: Option<bool>,
     pub cursor: CursorKind,
-    /// Pan and zoom applied to the children. Combine with `LayoutStyle::clip`.
     #[serde(default)]
     pub transform: Option<Transform>,
     pub kind: ElementKind,
@@ -447,7 +446,17 @@ impl Element {
         el
     }
 
-    /// Styled inline text. Spans with an action become hit regions of their own.
+    pub fn ellipsis(mut self) -> Self {
+        if let ElementKind::Text { style, .. } = &mut self.kind {
+            style.wrap = false;
+            self.style.ellipsis = true;
+            self.style.min_width = Dim::Px(0.0);
+            self.style.max_width = Dim::Percent(100.0);
+            self.style.flex_shrink = 1.0;
+        }
+        self
+    }
+
     pub fn rich_text(text: RichText) -> Self {
         let mut el = Self::container(Role::Text);
         el.label = text.plain_text();
@@ -458,7 +467,6 @@ impl Element {
         el
     }
 
-    /// An image `natural` units large that shrinks to the space available, keeping its shape.
     pub fn image(source: impl Into<String>, natural: Size, fit: ObjectFit) -> Self {
         let mut el = Self::container(Role::Canvas);
         el.kind = ElementKind::Image {
@@ -469,24 +477,7 @@ impl Element {
         el
     }
 
-    /// Paint commands with their origin at the element's top left corner. Give it a size:
-    /// commands do not take part in layout.
-    ///
-    /// ```
-    /// use roger_core::{Color, PaintCommand, Point, Stroke, Transform, VectorPath};
-    /// use roger_layout::{Element, LayoutStyle};
-    /// let edge = VectorPath::default().move_to(Point::new(0.0, 0.0)).line_to(Point::new(80.0, 40.0));
-    /// let graph = Element::drawing(vec![PaintCommand::Path {
-    ///     path: edge.into(),
-    ///     fill: None,
-    ///     stroke: Some(Stroke::new(1.5, Color::WHITE)),
-    /// }])
-    /// .with_style(LayoutStyle::default().w(80.0).h(40.0));
-    /// let canvas = Element::container(roger_core::Role::Canvas)
-    ///     .with_style(LayoutStyle::default().w(400.0).h(300.0).clip())
-    ///     .with_transform(Transform::new(20.0, 10.0, 1.5))
-    ///     .child(graph);
-    /// ```
+    /// why: commands take no part in layout, so give the element a size.
     pub fn drawing(commands: Vec<PaintCommand>) -> Self {
         let mut el = Self::container(Role::Canvas);
         el.kind = ElementKind::Drawing {
@@ -568,8 +559,6 @@ impl Element {
         el
     }
 
-    /// Native web content that fills this element. See `roger_shell::web`. It takes part in Tab
-    /// navigation, and focus on it gives the page the keyboard.
     pub fn web(id: impl Into<String>, content: WebContent) -> Self {
         let id = id.into();
         let mut el = Self::container(Role::WebPage)
@@ -1112,9 +1101,14 @@ fn walk_and_emit<'a>(
                 clip.bottom() > on_screen.y && on_screen.bottom() > clip.y
             });
             if visible {
+                let shown = if element.style.ellipsis {
+                    cut_to_width(text, style, content_bounds.width, ctx.measurer)
+                } else {
+                    text.clone()
+                };
                 ctx.paint_list.push(PaintCommand::Text {
                     bounds: content_bounds,
-                    text: text.clone(),
+                    text: shown,
                     style: style.clone(),
                 });
             }
@@ -1670,6 +1664,25 @@ fn emit_layer<'a>(deferred: DeferredLayer<'a>, viewport: Size, ctx: &mut EmitCon
         last: ctx.next_id - 1,
     };
     layer.bounds = ctx.ui_nodes[(first - 1) as usize].bounds;
+}
+
+pub fn cut_to_width(
+    text: &str,
+    style: &TextStyle,
+    width: f32,
+    measurer: &dyn TextMeasurer,
+) -> String {
+    let fits = |shown: &str| measurer.measure(shown, style, None).width <= width + 0.5;
+    let line = text.lines().next().unwrap_or_default();
+    if line.len() == text.len() && fits(line) {
+        return text.to_string();
+    }
+    let ends: Vec<usize> = std::iter::once(0)
+        .chain(line.grapheme_indices(true).map(|(at, g)| at + g.len()))
+        .collect();
+    let cut = |end: usize| format!("{}…", line[..end].trim_end());
+    let kept = ends.partition_point(|&end| fits(&cut(end)));
+    cut(ends[kept.saturating_sub(1)])
 }
 
 pub fn compute_frame(root: &Element, viewport: Size, measurer: &dyn TextMeasurer) -> FrameOutput {

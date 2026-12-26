@@ -1,4 +1,4 @@
-//! Case tables carried over from the Svelte app's `markdownEdgeCases.test.ts`.
+//! why: carried over from the Svelte app's `markdownEdgeCases.test.ts`, whose behaviour must match.
 
 pub type Case = (&'static str, &'static str, &'static str);
 

@@ -66,7 +66,7 @@ pub fn utf16_len(text: &str) -> usize {
     text.chars().map(char::len_utf16).sum()
 }
 
-/// The longest prefix of at most `max` UTF-16 units, the unit the old app's limits count in.
+/// why: the old app's limits count UTF-16 units.
 pub fn utf16_prefix(text: &str, max: usize) -> &str {
     let mut units = 0;
     let end = text

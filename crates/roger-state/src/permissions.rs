@@ -1,6 +1,3 @@
-//! Permission and approval requests: who they belong to, which rules answer them, and the user's
-//! own answers.
-
 use crate::approvals::{
     approval_tool_key, classify_permission_option, find_approval_rule, option_for_tier, pick_rule_option, upsert_approval_rule,
     ApprovalRule, ApprovalScope,
@@ -25,8 +22,6 @@ fn selected(option: &PermissionOption) -> PermissionDecisionReq {
 }
 
 impl AppState {
-    // --- Selectors ---
-
     pub fn permission_for_task(&self, task_id: &str) -> Option<&PermissionRequestEvent> {
         self.pending_permissions.iter().find(|request| {
             request.chat_id == task_id
@@ -35,7 +30,6 @@ impl AppState {
         })
     }
 
-    /// Slack and Linear changes waiting for the user's answer.
     pub fn waiting_approvals(&self) -> impl Iterator<Item = &ApprovalRequestRecord> {
         self.pending_approvals
             .iter()
@@ -57,7 +51,7 @@ impl AppState {
         })
     }
 
-    /// "Always allow" rules, which outlive this session.
+    /// why: "Always allow" rules outlive the session.
     pub fn saved_approval_rules(&self) -> &[ApprovalRule] {
         &self.prefs.approvals
     }
@@ -66,8 +60,7 @@ impl AppState {
         &self.features.cards.session_rules
     }
 
-    /// The project a rule for this request would be saved under. Threads have none, because rules
-    /// never answer for them.
+    /// why: threads have none, because rules never answer for them.
     pub fn project_for_request(&self, request: &PermissionRequestEvent) -> Option<&str> {
         let chat_id = request.chat_id.as_str();
         let project_id = match &self.chat {
@@ -95,8 +88,6 @@ impl AppState {
             .or_else(|| find_approval_rule(&self.prefs.approvals, project_id, &key))
     }
 
-    // --- Incoming requests ---
-
     pub(crate) fn receive_permission(
         &mut self,
         request: PermissionRequestEvent,
@@ -117,7 +108,6 @@ impl AppState {
         });
     }
 
-    /// What a rule answers this request with, so the user is not asked.
     fn rule_answer(&self, request: &PermissionRequestEvent) -> Option<PermissionDecisionReq> {
         if self.read_only || !self.connection.is_live() {
             return None;
@@ -183,7 +173,7 @@ impl AppState {
         self.forget_approval_draft(id);
     }
 
-    /// The snapshot only speaks for threads, so requests from other chats stay.
+    /// why: the snapshot only speaks for threads, so requests from other chats stay.
     pub(crate) fn sync_thread_requests(
         &mut self,
         permissions: Vec<PermissionRequestEvent>,
@@ -216,8 +206,6 @@ impl AppState {
             self.receive_approval(approval, None);
         }
     }
-
-    // --- The user's answers ---
 
     pub(crate) fn answer_permission(
         &mut self,

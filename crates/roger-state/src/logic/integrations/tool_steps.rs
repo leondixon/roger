@@ -34,7 +34,7 @@ fn is_scheduler_title(title: &str) -> bool {
     })
 }
 
-/// Agent scheduling and background polling, which would only clutter a work status.
+/// why: these calls would only clutter a work status.
 pub fn is_internal_scheduler_tool_call(call: &ToolCallRecord) -> bool {
     let kind = call.kind.trim();
     (kind.is_empty() || kind.eq_ignore_ascii_case("other")) && is_scheduler_title(&call.title)

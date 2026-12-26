@@ -89,7 +89,7 @@ pub enum TestStep {
         test_id: String,
         paths: Vec<String>,
     },
-    /// Wheel over an element; positive `dy` moves down.
+    /// why: a positive `dy` moves down.
     Scroll {
         test_id: String,
         #[serde(default)]
@@ -100,11 +100,10 @@ pub enum TestStep {
     TypeText {
         text: String,
     },
-    /// `Enter`, `cmd+a`, `shift+alt+Left`.
+    /// why: a chord such as `Enter`, `cmd+a` or `shift+alt+Left`.
     PressKey {
         key: String,
     },
-    /// Text an input method is composing, with the caret at its end.
     ImePreedit {
         text: String,
     },
@@ -147,7 +146,6 @@ pub enum TestStep {
     AssertAbsent {
         test_id: String,
     },
-    /// Which element has keyboard focus and, for a text field, which text is selected.
     AssertFocus {
         test_id: String,
         #[serde(default)]
@@ -176,7 +174,7 @@ enum ScriptJson {
     Wrapped { steps: Vec<TestStep> },
 }
 
-/// Checks a `TestStep::AssertNode` against a rendered tree. Other steps assert nothing.
+/// why: other steps assert nothing, so they pass here.
 pub fn assert_node(tree: &UiTree, step: &TestStep) -> Result<()> {
     let TestStep::AssertNode {
         test_id,
@@ -232,7 +230,6 @@ pub fn assert_node(tree: &UiTree, step: &TestStep) -> Result<()> {
     Ok(())
 }
 
-/// A spot inside the element where a click reaches it.
 pub fn point_on(frame: &FrameOutput, test_id: &str) -> Result<Point> {
     let region = frame
         .hit_regions
@@ -382,6 +379,7 @@ impl<R: ViewRenderer> TestHarness<R> {
             fonts,
             ..
         } = self;
+        state.set_slack_room(viewport.width, viewport.height);
         let frame = ui.settle_with_text(&tokens, &*fonts, |ui| {
             renderer.render_frame(
                 state,
@@ -445,8 +443,7 @@ impl<R: ViewRenderer> TestHarness<R> {
         Ok(())
     }
 
-    /// Sends one event through the same path as the window and returns the actions it caused,
-    /// or `None` when nothing wanted it.
+    /// why: has to stay the same event path the window uses.
     pub fn send(&mut self, event: InputEvent) -> Result<Option<Vec<UiAction>>> {
         let frame = self.render_frame()?;
         let clipboard = &mut self.clipboard;
@@ -532,7 +529,6 @@ impl<R: ViewRenderer> TestHarness<R> {
         Ok((width, height))
     }
 
-    /// A point where `test_id` is on top, after scrolling it into view.
     fn point_on(&mut self, test_id: &str) -> Result<Point> {
         let mut frame = self.render_frame()?;
         if frame.ui_tree.find_by_test_id(test_id).is_none() {
@@ -663,7 +659,7 @@ impl<R: ViewRenderer> TestHarness<R> {
         {
             return Ok(());
         }
-        // What the window does with keys the toolkit leaves alone.
+        // why: mirrors what the window does with keys the toolkit leaves alone.
         let action = match key {
             KeyCode::Enter => UiAction::SubmitActiveInput,
             KeyCode::Backspace => UiAction::BackspaceInput,

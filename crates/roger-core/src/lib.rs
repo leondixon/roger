@@ -401,8 +401,7 @@ pub trait TextMeasurer: Send + Sync {
         })
     }
 
-    /// The x position before each char of an unwrapped run, then the end of the run.
-    /// Not sorted for right-to-left text.
+    /// why: not sorted for right-to-left text.
     fn caret_offsets(&self, text: &str, style: &TextStyle) -> Vec<f32> {
         let mut x = 0.0;
         let mut offsets = Vec::with_capacity(text.len() + 1);
@@ -498,7 +497,6 @@ pub struct RasterizedGlyph {
     pub offset_y: f32,
     pub advance: f32,
     pub alpha: Vec<u8>,
-    /// `alpha` holds straight RGBA rather than coverage.
     pub is_color: bool,
 }
 
@@ -601,7 +599,6 @@ pub enum CanvasMode {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum CanvasStyle {
-    Network,
     Classic,
     #[default]
     Orbit25,
@@ -762,7 +759,7 @@ pub enum PaintCommand {
         text: Arc<RichText>,
         select: Option<Arc<Selectable>>,
     },
-    /// `source` is an opaque key; only the renderer's image resolver may turn it into bytes.
+    /// why: untrusted content only names an image; only the renderer's resolver reads its bytes.
     Image {
         bounds: Rect,
         source: String,
@@ -1189,9 +1186,7 @@ pub enum UiAction {
         paths: Vec<String>,
     },
     Native(NativeAction),
-    /// Runs any backend operation. The state keeps its result and reports a failure.
     Run(Box<ApiCommand>),
-    /// Sends a message whose reply streams back.
     Stream(Box<StreamCommand>),
     StopStream(StreamTarget),
     Feature(Box<FeatureAction>),
@@ -1284,7 +1279,7 @@ pub enum InputEvent {
     Scroll {
         delta_x: f32,
         delta_y: f32,
-        /// Trackpads report exact pixels and their own momentum; wheel notches get smoothed.
+        /// why: trackpads report exact pixels and their own momentum; wheel notches get smoothed.
         precise: bool,
     },
     TextInput(String),
@@ -1301,7 +1296,6 @@ pub enum InputEvent {
         paths: Vec<String>,
     },
     FilesLeave,
-    /// The keyboard moved into a web page, by a click or because its element got focus.
     PageEntered {
         surface_id: String,
     },
@@ -1425,7 +1419,7 @@ pub enum DevBackendState {
     Error,
 }
 
-/// What dev mode rebuilds. Only the app itself needs a restart to run its new build.
+/// why: only the app itself needs a restart to run its new build.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum DevBuildTarget {
