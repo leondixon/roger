@@ -1,6 +1,6 @@
 use roger_core::{
-    CanvasMode, InspectorTab, NativeAction, ResolvedTokens, ReviewAction, Size, TextMeasurer,
-    UiAction, ViewMode,
+    CanvasMode, InspectorTab, NativeAction, ResolvedTokens, ReviewAction, RunToTestAction, Size,
+    TextMeasurer, UiAction, ViewMode,
 };
 use roger_kit::Interaction;
 use roger_protocol::*;
@@ -679,10 +679,291 @@ fn the_card_says_when_the_changes_are_loading_or_could_not_be_read() {
 
     let mut failed = state;
     failed.apply_failure(&diff, &ApiError::local("git is locked"));
+    assert_eq!(failed.status_toast, None);
     let mut app = harness(failed);
     shots(&mut app, "review-diff-failed");
     run(
         &mut app,
         json!([{ "op": "assert_node", "test_id": "task-merge-t1", "label_contains": "Merge to main" }]),
+    );
+}
+
+fn command_to(state: &mut AppState, command: impl Into<ApiCommand>, reply: Value) {
+    let command = command.into();
+    let reply = command.decode(reply).unwrap();
+    state.apply_response(&command, reply);
+}
+
+fn target(id: &str, command: &str, trusted: bool) -> Value {
+    json!({ "id": id, "label": id, "command": command, "source": "project", "trusted": trusted })
+}
+
+fn with_targets(targets: Value, active_run: Value) -> AppState {
+    let mut state = showing(task(), changes());
+    command_to(
+        &mut state,
+        RunCommand::Targets {
+            task_id: "t1".into(),
+        },
+        json!({ "task_id": "t1", "targets": targets, "active_run": active_run }),
+    );
+    state.take_effects();
+    state
+}
+
+fn test_run(status: &str, exit_code: Value) -> Value {
+    json!({
+        "id": "run1", "task_id": "t1", "terminal_id": "term1", "target_id": "dev",
+        "label": "dev", "command": "pnpm dev", "cwd": "/tmp/orchard/till", "source": "project",
+        "status": status, "exit_code": exit_code, "detected_url": "http://localhost:4321/"
+    })
+}
+
+fn started_body(command: &str, remember: bool) -> Value {
+    json!({
+        "target_id": "dev", "command": command, "label": "dev", "source": "project",
+        "remember_for_project": remember
+    })
+}
+
+fn start_failure(state: &mut AppState) {
+    let start = RunCommand::Start {
+        task_id: "t1".into(),
+        body: StartTaskTestRunBody::default(),
+    };
+    state.apply_failure(&start.into(), &ApiError::local("port 4321 is taken"));
+}
+
+#[test]
+fn a_card_with_a_repo_reads_its_run_commands() {
+    let mut state = live();
+    state.tasks = vec![task()];
+    let effects = apply(&mut state, UiAction::SetCanvasMode(CanvasMode::Cards));
+    let asked = effects
+        .into_iter()
+        .flat_map(|effect| match effect {
+            BackendEffect::Api(command) => vec![*command],
+            BackendEffect::Batch(commands) => commands,
+            _ => Vec::new(),
+        })
+        .any(|command| command.key() == "GET /api/orchestrator/tasks/t1/run-targets");
+    assert!(asked);
+}
+
+#[test]
+fn a_trusted_run_command_starts_at_once() {
+    let state = with_targets(json!([target("dev", "pnpm dev", true)]), Value::Null);
+    let mut app = harness(state.clone());
+    shots(&mut app, "review-run-ready");
+    assert_eq!(
+        pressed_on(&state, "card-run-test"),
+        post("run-test", Some(started_body("pnpm dev", false)))
+    );
+}
+
+#[test]
+fn an_untrusted_run_command_is_shown_before_it_runs() {
+    let mut state = with_targets(json!([target("dev", "pnpm dev", false)]), Value::Null);
+    let mut app = harness(state.clone());
+    let chosen = click(&mut app, "card-run-test");
+    assert!(commands(chosen).is_empty());
+
+    let choose = RunToTestAction::Choose {
+        task_id: "t1".into(),
+        target_id: "dev".into(),
+    };
+    assert!(apply(&mut state, choose.into()).is_empty());
+    let mut app = harness(state.clone());
+    shots(&mut app, "review-run-confirm");
+    let field = "run-command:t1";
+    run(
+        &mut app,
+        json!([{ "op": "assert_node", "test_id": field, "value_contains": "pnpm dev" }]),
+    );
+    assert_eq!(
+        press(&mut app, "card-run-now"),
+        post("run-test", Some(started_body("pnpm dev", false)))
+    );
+
+    apply(
+        &mut state,
+        UiAction::InputChanged {
+            id: field.into(),
+            text: "  pnpm dev --host  ".into(),
+        },
+    );
+    let remember = RunToTestAction::ToggleRemember("t1".into());
+    apply(&mut state, remember.into());
+    assert_eq!(
+        pressed_on(&state, "card-run-now"),
+        post("run-test", Some(started_body("pnpm dev --host", true)))
+    );
+
+    let cancelled = {
+        let mut state = state.clone();
+        let mut app = harness(state.clone());
+        let sent = click(&mut app, "card-run-cancel");
+        assert!(sent.is_empty(), "cancel must send nothing: {sent:?}");
+        apply(&mut state, RunToTestAction::Cancel("t1".into()).into());
+        state
+    };
+    run(
+        &mut harness(cancelled),
+        json!([{ "op": "assert_absent", "test_id": "card-run-confirm" }]),
+    );
+
+    apply(
+        &mut state,
+        UiAction::InputChanged {
+            id: field.into(),
+            text: "   ".into(),
+        },
+    );
+    let confirm = RunToTestAction::Confirm("t1".into());
+    assert!(commands(apply(&mut state, confirm.into())).is_empty());
+}
+
+#[test]
+fn a_run_that_cannot_start_says_why_and_can_be_retried() {
+    let mut state = with_targets(json!([target("dev", "pnpm dev", true)]), Value::Null);
+    let choose = RunToTestAction::Choose {
+        task_id: "t1".into(),
+        target_id: "dev".into(),
+    };
+    apply(&mut state, choose.into());
+    start_failure(&mut state);
+    assert_eq!(state.status_toast, None);
+    let mut app = harness(state.clone());
+    shots(&mut app, "review-run-failed");
+    run(
+        &mut app,
+        json!([{ "op": "assert_node", "test_id": "card-run-error", "value_contains": "port 4321 is taken" }]),
+    );
+    assert_eq!(
+        pressed_on(&state, "card-run-retry"),
+        post("run-test", Some(started_body("pnpm dev", false)))
+    );
+    let dismiss = RunToTestAction::DismissError("t1".into());
+    assert!(pressed_on(&state, "card-run-error-dismiss").is_empty());
+    apply(&mut state, dismiss.into());
+    run(
+        &mut harness(state),
+        json!([{ "op": "assert_absent", "test_id": "card-run-error" }]),
+    );
+}
+
+#[test]
+fn a_running_command_shows_its_logs_and_can_be_restarted_or_stopped() {
+    let state = with_targets(
+        json!([target("dev", "pnpm dev", true)]),
+        test_run("running", Value::Null),
+    );
+    let mut app = harness(state.clone());
+    shots(&mut app, "review-run-running");
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "card-run-status", "label_contains": "Running" },
+            { "op": "assert_absent", "test_id": "card-run-dismiss" }
+        ]),
+    );
+    let logs = harness(state.clone()).click_test_id("card-run-logs").unwrap();
+    assert_eq!(
+        logs,
+        Some(UiAction::OpenInspector {
+            task_id: "t1".into(),
+            tab: InspectorTab::Run
+        })
+    );
+    assert_eq!(
+        pressed_on(&state, "card-run-restart"),
+        post(
+            "run-test",
+            Some(json!({
+                "target_id": "dev", "command": "pnpm dev", "label": "dev",
+                "url": "http://localhost:4321/", "source": "project",
+                "remember_for_project": false
+            }))
+        )
+    );
+    assert_eq!(
+        pressed_on(&state, "card-run-stop"),
+        vec![(
+            "DELETE /api/orchestrator/tasks/t1/run-test/run1".to_string(),
+            None
+        )]
+    );
+    let url = harness(state).click_test_id("card-run-url").unwrap();
+    assert_eq!(
+        url,
+        Some(UiAction::Native(NativeAction::OpenExternal(
+            "http://localhost:4321/".into()
+        )))
+    );
+}
+
+#[test]
+fn a_finished_command_can_be_dismissed() {
+    let mut state = with_targets(
+        json!([target("dev", "pnpm dev", true)]),
+        test_run("running", Value::Null),
+    );
+    let session = state.features.terminal.sessions.get_mut("term1").unwrap();
+    session.exited = true;
+    session.exit_code = Some(1);
+    let mut app = harness(state.clone());
+    shots(&mut app, "review-run-exited");
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "card-run-status", "label_contains": "Exited 1" },
+            { "op": "assert_absent", "test_id": "card-run-stop" }
+        ]),
+    );
+    assert_eq!(
+        pressed_on(&state, "card-run-dismiss"),
+        vec![(
+            "DELETE /api/orchestrator/tasks/t1/run-test/run1".to_string(),
+            None
+        )]
+    );
+    apply(&mut state, RunToTestAction::Dismiss("t1".into()).into());
+    let stop = RunCommand::Stop {
+        task_id: "t1".into(),
+        run_id: Some("run1".into()),
+    };
+    state.apply_failure(&stop.into(), &ApiError::local("already gone"));
+    assert_eq!(state.status_toast, None);
+    run(
+        &mut harness(state),
+        json!([{ "op": "assert_absent", "test_id": "card-run-strip" }]),
+    );
+}
+
+#[test]
+fn each_of_several_run_commands_can_be_chosen() {
+    let state = with_targets(
+        json!([
+            target("dev", "pnpm dev", true),
+            target("e2e", "pnpm e2e", true)
+        ]),
+        Value::Null,
+    );
+    let mut app = harness(state);
+    app.click_test_id("card-run-choose").unwrap();
+    shots(&mut app, "review-run-menu");
+    run(
+        &mut app,
+        json!([{ "op": "assert_node", "test_id": "card-run-target-e2e", "label_contains": "e2e" }]),
+    );
+    assert_eq!(
+        press(&mut app, "card-run-target-e2e"),
+        post(
+            "run-test",
+            Some(json!({
+                "target_id": "e2e", "command": "pnpm e2e", "label": "e2e", "source": "project",
+                "remember_for_project": false
+            }))
+        )
     );
 }

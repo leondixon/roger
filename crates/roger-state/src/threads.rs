@@ -170,20 +170,6 @@ impl AppState {
         effect
     }
 
-    /// Runs the thread's first run command. The backend picks it when none is named.
-    pub(crate) fn run_to_test(&mut self, task_id: String) -> Option<BackendEffect> {
-        let effect = self.request(RunCommand::Start {
-            task_id: task_id.clone(),
-            body: StartTaskTestRunBody::default(),
-        });
-        if effect.is_some() || self.connection.is_demo() {
-            let title = self.task_by_id(&task_id).map(|task| task.title.clone());
-            let title = title.unwrap_or(task_id);
-            self.set_info_toast(format!("Launching preview for {title}…"));
-        }
-        effect
-    }
-
     pub(crate) fn merge_demo_thread(&mut self, task_id: &str) {
         let now = self.now_iso();
         if let Some(pos) = self.tasks.iter().position(|t| t.id == task_id) {
