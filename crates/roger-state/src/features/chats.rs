@@ -4,7 +4,7 @@ use crate::{AppState, BackendEffect};
 use roger_core::{ChatsAction, ComposerAction};
 use roger_protocol::{
     ActiveStreamSnapshot, ArtifactCommand, BrowserScreenshot, ChatCommand, ChatMessage,
-    ContextWindowUsage, FileViewerContent, OrchArtifactSideChat, OrchPlanSideChat,
+    ContextWindowUsage, OrchArtifactSideChat, OrchPlanSideChat,
     OrchStandaloneChat, PlanCommand, PlanEntry, SkillInfo, StreamCommand, StreamEvent,
     StreamTarget, ToolCallRecord,
 };
@@ -56,8 +56,6 @@ pub struct ChatsState {
     pub skills: Vec<SkillInfo>,
     /// Newest last.
     pub screenshots: Vec<BrowserScreenshot>,
-    /// A file opened from the conversation with Roger.
-    pub open_file: Option<FileViewerContent>,
 }
 
 impl ChatsState {

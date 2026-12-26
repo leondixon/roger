@@ -13,6 +13,7 @@ impl AppState {
         self.store_card_inputs();
         let effect = self.apply_action_inner(action);
         self.reconcile_card_inputs();
+        self.sync_file_filter();
         self.close_offscreen_script();
         self.record_location();
         self.sync_workspace_trust();
@@ -540,6 +541,7 @@ impl AppState {
                 None
             }
             UiAction::OpenInspector { task_id, tab } => {
+                self.features.inspector.open_file = None;
                 self.inspector_switcher_open = false;
                 self.slack_panel_open = false;
                 self.linear_pane_open = false;
@@ -568,12 +570,14 @@ impl AppState {
             }
             UiAction::CloseInspector => {
                 self.inspector_task_id = None;
+                self.features.inspector.open_file = None;
                 self.inspector_switcher_open = false;
                 self.action_in_repo_menu_open = false;
                 self.active_input = TextInputTarget::Launcher;
                 None
             }
             UiAction::SelectInspectorTab(tab) => {
+                self.features.inspector.open_file = None;
                 let is_repoless = self
                     .inspector_task_id
                     .as_deref()
@@ -777,6 +781,7 @@ impl AppState {
                         self.perf_popover_open = false;
                     self.repos_popover_open = false;
                     self.repo_popover_open = false;
+                    self.features.inspector.open_file = None;
                     self.inspector_task_id = Some(task_id);
                     self.inspector_tab = InspectorTab::Activity;
                     self.inspector_dialogue_expanded = false;
@@ -793,7 +798,8 @@ impl AppState {
                 } else if self.setup_open {
                     self.setup_open = false;
                     self.active_input = TextInputTarget::Launcher;
-                } else if self.inspector_task_id.is_some() {
+                } else if self.inspector_open() {
+                    self.features.inspector.open_file = None;
                     self.inspector_task_id = None;
                     self.active_input = TextInputTarget::Launcher;
                 } else if self.linear_pane_open {

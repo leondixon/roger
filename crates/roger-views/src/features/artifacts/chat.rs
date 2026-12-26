@@ -1,6 +1,6 @@
 use super::comments::quoted;
 use super::editing::action;
-use super::files::attachments;
+use super::attachments::attachments;
 use super::markdown;
 use crate::features::composer::{composer, Composer, Stop};
 use crate::features::widgets::{banner, icon_button, small_button, text_line, wrapped};

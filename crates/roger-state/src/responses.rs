@@ -367,7 +367,11 @@ impl AppState {
                 self.edit_prefs(|prefs| prefs.reply_cards = None);
                 self.set_success_toast("Started a new conversation");
             }
-            ChatReply::ReadFile(file) => self.features.chats.open_file = Some(*file),
+            ChatReply::ReadFile(file) => {
+                if let ChatCommand::ReadFile { path, .. } = command {
+                    self.chat_file_read(path, *file);
+                }
+            }
             ChatReply::Permissions(requests) => self.sync_all_permissions(*requests),
             ChatReply::RespondPermission(_) => {
                 if let ChatCommand::RespondPermission { id, .. } = command {
@@ -408,8 +412,10 @@ impl AppState {
             (ReviewCommand::ReadFile { task_id, path }, ReviewReply::ReadFile(file)) => {
                 self.document_file_read(task_id, path, &file);
                 let open = self.features.inspector.open_file.as_mut();
-                if let Some(open) = open.filter(|o| o.task_id == *task_id && o.path == *path) {
+                let open = open.filter(|o| o.task_id.as_ref() == Some(task_id) && o.path == *path);
+                if let Some(open) = open {
                     open.file = Some(*file);
+                    self.reveal_line();
                 }
             }
             (ReviewCommand::Guide { task_id }, ReviewReply::Guide(guide))
@@ -743,6 +749,7 @@ impl AppState {
         }
         if self.settings_failure(command, &error.message)
             || self.document_command_failed(command, error)
+            || self.file_read_failed(command)
         {
             return true;
         }
