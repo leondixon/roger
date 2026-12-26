@@ -254,6 +254,15 @@ impl AppState {
         decision_id: &str,
         action: PlanAction,
     ) -> Option<BackendEffect> {
+        self.resolve_decision_with(decision_id, action, None)
+    }
+
+    pub(crate) fn resolve_decision_with(
+        &mut self,
+        decision_id: &str,
+        action: PlanAction,
+        extra: Option<&str>,
+    ) -> Option<BackendEffect> {
         let approve = action == PlanAction::Approve;
         if self.block_if_read_only(if approve {
             "approving decision"
@@ -273,7 +282,7 @@ impl AppState {
             self.set_warning_toast(blocker);
             return None;
         }
-        let body = match self.decision_answer(&decision, action) {
+        let body = match self.decision_answer(&decision, action, extra) {
             Ok(body) => body,
             Err(needed) => {
                 if approve {

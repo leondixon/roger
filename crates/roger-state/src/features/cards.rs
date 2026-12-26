@@ -1,4 +1,5 @@
 pub mod approval;
+mod blocked;
 pub mod reply;
 pub mod results;
 mod plan;
@@ -167,6 +168,7 @@ impl AppState {
             CardsAction::ContinueReplyInChat(card_id) => {
                 return self.continue_reply_in_chat(&card_id)
             }
+            CardsAction::UpdatePlan(decision_id) => return self.update_plan(&decision_id),
             CardsAction::SetBuildModel {
                 decision_id,
                 choice,
@@ -336,10 +338,18 @@ impl AppState {
         &self,
         decision: &OrchDecision,
         action: PlanAction,
+        extra: Option<&str>,
     ) -> Result<ResolveDecisionBody, String> {
         let answers = self.answers(&decision.id);
         let draft = self.decision_draft(&decision.id);
-        let note = draft.map_or("", |draft| draft.note.trim());
+        let typed = draft.map_or("", |draft| draft.note.trim());
+        let note = [Some(typed), extra]
+            .into_iter()
+            .flatten()
+            .filter(|text| !text.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        let note = note.as_str();
         let single = answers.get(&decision.id);
         let option = single
             .filter(|answer| !answer.is_custom())
