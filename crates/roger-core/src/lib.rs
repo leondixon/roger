@@ -570,6 +570,8 @@ pub enum IconKind {
     Orbit,
     Database,
     Lock,
+    Eye,
+    EyeOff,
     Clock,
     Linear,
     CircleDot,
