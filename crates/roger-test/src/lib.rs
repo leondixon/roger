@@ -654,7 +654,8 @@ impl<R: ViewRenderer> TestHarness<R> {
     pub fn press_key(&mut self, chord: &str) -> Result<()> {
         let (key, modifiers) = parse_chord(chord)?;
         let frame = self.render_frame()?;
-        if let Some(action) = self.shortcut_action(&frame, key, modifiers) {
+        let focused = self.ui.focus.focused_test_id.as_deref();
+        if let Some(action) = shortcut_action(&self.state, &frame, focused, key, modifiers) {
             return self.apply(vec![action], &frame);
         }
         if self.send(InputEvent::KeyDown { key, modifiers })?.is_some()
@@ -674,26 +675,6 @@ impl<R: ViewRenderer> TestHarness<R> {
         };
         let frame = self.render_frame()?;
         self.apply(vec![action], &frame)
-    }
-
-    fn shortcut_action(
-        &self,
-        frame: &FrameOutput,
-        key: KeyCode,
-        modifiers: Modifiers,
-    ) -> Option<UiAction> {
-        let focused = self.ui.focus.focused_test_id.as_deref();
-        let context = KeyContext::new(frame, focused);
-        let (code, text) = web_key(key);
-        let press = KeyPress {
-            code: &code,
-            key: &text,
-            meta: modifiers.cmd,
-            ctrl: modifiers.ctrl,
-            alt: modifiers.alt,
-            shift: modifiers.shift,
-        };
-        self.state.key_action(&press, context)
     }
 
     fn assert_focus(&mut self, test_id: &str, selected_text: Option<&str>) -> Result<()> {
@@ -870,6 +851,25 @@ impl<R: ViewRenderer> TestHarness<R> {
         };
         self.run_script(&steps)
     }
+}
+
+pub fn shortcut_action(
+    state: &AppState,
+    frame: &FrameOutput,
+    focused: Option<&str>,
+    key: KeyCode,
+    modifiers: Modifiers,
+) -> Option<UiAction> {
+    let (code, text) = web_key(key);
+    let press = KeyPress {
+        code: &code,
+        key: &text,
+        meta: modifiers.cmd,
+        ctrl: modifiers.ctrl,
+        alt: modifiers.alt,
+        shift: modifiers.shift,
+    };
+    state.key_action(&press, KeyContext::new(frame, focused))
 }
 
 fn web_key(key: KeyCode) -> (String, String) {
