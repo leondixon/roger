@@ -1,7 +1,4 @@
-use roger_core::{
-    InspectorAction, InspectorTab, NativeAction, PaintCommand, ResolvedTokens, Size, TextMeasurer,
-    ViewMode, WebAuth, WebContent,
-};
+use roger_core::{FilesAction, InputEvent, InspectorAction, InspectorTab, Modifiers, NativeAction, PaintCommand, Point, PointerButton, ResolvedTokens, Size, TextMeasurer, ViewMode, WebAuth, WebContent};
 use roger_kit::Interaction;
 use roger_protocol::*;
 use roger_state::{AppState, BackendEffect, ConnectionStatus, DEFAULT_BACKEND_URL};
@@ -505,5 +502,65 @@ fn a_file_link_in_rogers_answer_waits_for_the_conversation() {
     run(
         &mut app,
         json!([{ "op": "assert_node", "test_id": "file-error", "value_contains": "isn’t ready" }]),
+    );
+}
+
+#[test]
+fn an_image_is_zoomed_dragged_and_sized() {
+    let mut app = harness(live());
+    assert!(open(&mut app, Some("t1"), "shots/row.png", None).is_empty());
+    let source = app.state().shown_image_source().unwrap();
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_absent", "test_id": "file-dimensions" },
+            { "op": "assert_node", "test_id": "file-zoom-level", "label_contains": "Fit" }
+        ]),
+    );
+    app.state_mut().apply_action(
+        FilesAction::ImageMeasured {
+            source,
+            natural: Size::new(2000.0, 1200.0),
+        }
+        .into(),
+    );
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "file-dimensions", "label_contains": "2000 × 1200" },
+            { "op": "click", "test_id": "file-zoom-actual" },
+            { "op": "click", "test_id": "file-zoom-in" },
+            { "op": "assert_node", "test_id": "file-zoom-level", "label_contains": "125%" }
+        ]),
+    );
+    let frame = app.render_frame().unwrap();
+    let image = frame.ui_tree.find_by_test_id("file-image").unwrap().bounds;
+    assert_eq!((image.width, image.height), (2500.0, 1500.0));
+    let stage = frame.interaction.scroll("file-stage").unwrap().bounds;
+    let from = Point::new(stage.x + 300.0, stage.y + 300.0);
+    let to = Point::new(from.x - 90.0, from.y - 70.0);
+    app.send(InputEvent::PointerMove(from)).unwrap();
+    app.send(InputEvent::PointerDown {
+        point: from,
+        button: PointerButton::Primary,
+        modifiers: Modifiers::default(),
+    })
+    .unwrap();
+    app.send(InputEvent::PointerMove(to)).unwrap();
+    app.send(InputEvent::PointerUp {
+        point: to,
+        button: PointerButton::Primary,
+    })
+    .unwrap();
+    let frame = app.render_frame().unwrap();
+    let offset = frame.interaction.scroll("file-stage").unwrap().offset;
+    assert_eq!(offset, Point::new(90.0, 70.0));
+    shots(&mut app, "image-zoomed");
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "file-zoom-fit" },
+            { "op": "assert_node", "test_id": "file-zoom-level", "label_contains": "Fit" }
+        ]),
     );
 }

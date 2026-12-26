@@ -56,8 +56,10 @@ pub(super) fn lightbox_measurement(
     images: &mut ImageStore,
 ) -> Option<UiAction> {
     let sizes = images.sizes();
-    state.lightbox_measurement(viewport, |source| Loaded {
-        natural: sizes.get(source),
-        failed: images.has_failed(source),
-    })
+    state
+        .lightbox_measurement(viewport, |source| Loaded {
+            natural: sizes.get(source),
+            failed: images.has_failed(source),
+        })
+        .or_else(|| state.file_image_measurement(|source| sizes.get(source)))
 }

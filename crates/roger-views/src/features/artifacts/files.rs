@@ -3,11 +3,11 @@ use crate::features::widgets::{banner, empty_state, loading, small_button, text_
 use crate::main_view::RenderCtx;
 use roger_core::{
     BlockBreak, Border, Color, DocumentsAction, Edges, FileBackdrop, FileCopy, FilesAction,
-    FontKind, FontWeight, IconKind, MdEvent, NativeAction, ObjectFit, Role, ScrollAxis, Selectable,
+    FontKind, FontWeight, IconKind, ImageZoom, MdEvent, NativeAction, ObjectFit, Role, ScrollAxis, Selectable,
     ShellAction, Size, TextAlign, TextStyle, UiAction, WebAuth, WebContent,
 };
 use roger_kit::{
-    badge, label, rich::MarkdownView, scroll_area, scroll_axis, text_field, virtual_list,
+    badge, label, pannable, rich::MarkdownView, scroll_area, scroll_axis, text_field, virtual_list,
     ButtonVariant, FieldProps, Tone,
 };
 use roger_layout::{Align, Dim, Element, Justify, LayoutStyle};
@@ -335,7 +335,50 @@ fn picture(
         }],
         index: 0,
     };
+    let files = &ctx.state.features.files;
+    let natural = files.image_size(source);
+    let zoom = files.zoom;
     let mut controls = bar().with_label("Image controls");
+    let step = |test_id: &str, text: &str, name: &str, to: ImageZoom, pressed: bool| {
+        let variant = if pressed {
+            ButtonVariant::Secondary
+        } else {
+            ButtonVariant::Ghost
+        };
+        small_button(
+            ctx,
+            test_id,
+            text,
+            variant,
+            None,
+            FilesAction::Zoom(to).into(),
+        )
+        .with_label(name)
+        .with_selected(pressed)
+        .with_tooltip(name.to_string())
+    };
+    let level = zoom.map_or_else(|| "Fit".to_string(), |percent| format!("{percent}%"));
+    controls = controls
+        .child(step("file-zoom-out", "−", "Zoom out", ImageZoom::Out, false))
+        .child(
+            text_line(level, tokens.size_xs, tokens.text_secondary)
+                .with_test_id("file-zoom-level"),
+        )
+        .child(step("file-zoom-in", "+", "Zoom in", ImageZoom::In, false))
+        .child(step(
+            "file-zoom-fit",
+            "Fit",
+            "Fit image to panel",
+            ImageZoom::Fit,
+            zoom.is_none(),
+        ))
+        .child(step(
+            "file-zoom-actual",
+            "100%",
+            "Actual pixel size (100%)",
+            ImageZoom::Actual,
+            zoom == Some(100),
+        ));
     for (test_id, text, choice) in [
         ("file-backdrop-dark", "Dark", FileBackdrop::Dark),
         ("file-backdrop-light", "Light", FileBackdrop::Light),
@@ -361,6 +404,10 @@ fn picture(
         );
     }
     controls = controls.child(roger_kit::spacer());
+    if let Some(natural) = natural {
+        let dimensions = format!("{} × {}", natural.width, natural.height);
+        controls = controls.child(badge(dimensions, Tone::Muted, tokens).with_test_id("file-dimensions"));
+    }
     if file.is_some_and(|file| file.viewer_kind == "image") {
         let copy = NativeAction::CopyImage {
             url: source.to_string(),
@@ -388,16 +435,22 @@ fn picture(
         )
         .with_label("Open image fullscreen"),
     );
-    let mut image = Element::image(source, IMAGE_NATURAL, ObjectFit::Contain)
-        .with_test_id("file-image")
-        .with_label(format!("Image preview of {name}"))
-        .with_focusable(true)
-        .with_action(lightbox.into());
-    image.style.flex_grow = 1.0;
-    image.style.width = Dim::Percent(100.0);
-    image.style.min_height = Dim::Px(0.0);
-    let mut stage = fill().child(image);
-    stage.style.padding = Edges::all(16.0);
+    let stage = match natural.zip(zoom) {
+        Some((natural, percent)) => zoomed(ctx, source, name, natural, percent),
+        None => {
+            let mut image = Element::image(source, IMAGE_NATURAL, ObjectFit::Contain)
+                .with_test_id("file-image")
+                .with_label(format!("Image preview of {name}"))
+                .with_focusable(true)
+                .with_action(lightbox.into());
+            image.style.flex_grow = 1.0;
+            image.style.width = Dim::Percent(100.0);
+            image.style.min_height = Dim::Px(0.0);
+            let mut stage = fill().child(image);
+            stage.style.padding = Edges::all(16.0);
+            stage
+        }
+    };
     let background = match backdrop {
         FileBackdrop::Theme => tokens.bg_surface,
         FileBackdrop::Dark => Color::BLACK,
@@ -406,6 +459,36 @@ fn picture(
     fill()
         .child(controls)
         .child(stage.with_background(background))
+}
+
+fn zoomed(ctx: &RenderCtx<'_>, source: &str, name: &str, natural: Size, percent: u16) -> Element {
+    let scale = f32::from(percent) / 100.0;
+    let (width, height) = (
+        (natural.width * scale).round(),
+        (natural.height * scale).round(),
+    );
+    let image = Element::image(source, natural, ObjectFit::Contain)
+        .with_test_id("file-image")
+        .with_label(format!("Image preview of {name}"))
+        .with_style(LayoutStyle::default().w(width).h(height).shrink(0.0));
+    let mut sheet = Element::column(Role::Region)
+        .with_test_id("file-sheet")
+        .with_style(
+            LayoutStyle::column()
+                .w(width + 32.0)
+                .h(height + 32.0)
+                .shrink(0.0)
+                .align(Align::Center)
+                .justify(Justify::Center),
+        )
+        .child(image);
+    sheet.style.min_width = Dim::Percent(100.0);
+    sheet.style.min_height = Dim::Percent(100.0);
+    let area = scroll_area(ctx.ui, "file-stage", ctx.tokens).child(pannable(sheet, "file-stage"));
+    let mut area = scroll_axis(area, ScrollAxis::Both);
+    area.style.flex_grow = 1.0;
+    area.style.width = Dim::Percent(100.0);
+    area
 }
 
 fn backend_url(ctx: &RenderCtx<'_>, path: &str) -> String {
