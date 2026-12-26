@@ -3725,6 +3725,7 @@ dependencies = [
  "roger-text",
  "roger-tokens",
  "roger-views",
+ "serde",
  "serde_json",
  "tempfile",
  "tokio",
