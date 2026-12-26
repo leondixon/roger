@@ -11,6 +11,7 @@ raw-window-handle.workspace = true
 accesskit.workspace = true
 accesskit_winit.workspace = true
 arboard.workspace = true
+unicode-segmentation.workspace = true
 thiserror.workspace = true
 anyhow.workspace = true
 

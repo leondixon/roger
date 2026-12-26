@@ -1,7 +1,10 @@
 pub mod a11y;
+pub mod input;
 pub mod macos;
 
-pub use a11y::{build_accesskit_tree_update, map_role, AccessKitBridge};
+pub use accesskit_winit::{Event as A11yEvent, WindowEvent as A11yWindowEvent};
+pub use a11y::{map_role, A11yCommand, A11yTree, AccessKitBridge};
+pub use input::{pointer_in_window, prefers_reduced_motion};
 pub use macos::{
     configure_macos_window, hide_macos_application, layout_macos_traffic_lights,
     macos_double_click_interval, minimize_macos_window, perform_macos_titlebar_double_click,
@@ -169,13 +172,17 @@ impl ClipboardBridge {
     }
 }
 
-pub fn map_winit_key(key: &Key, mods: ModifiersState) -> (Option<KeyCode>, Modifiers) {
-    let modifiers = Modifiers {
+pub fn map_modifiers(mods: ModifiersState) -> Modifiers {
+    Modifiers {
         shift: mods.shift_key(),
         ctrl: mods.control_key(),
         alt: mods.alt_key(),
         cmd: mods.super_key(),
-    };
+    }
+}
+
+pub fn map_winit_key(key: &Key, mods: ModifiersState) -> (Option<KeyCode>, Modifiers) {
+    let modifiers = map_modifiers(mods);
 
     let code = match key {
         Key::Named(named) => match named {
@@ -190,6 +197,8 @@ pub fn map_winit_key(key: &Key, mods: ModifiersState) -> (Option<KeyCode>, Modif
             NamedKey::ArrowDown => Some(KeyCode::Down),
             NamedKey::Home => Some(KeyCode::Home),
             NamedKey::End => Some(KeyCode::End),
+            NamedKey::PageUp => Some(KeyCode::PageUp),
+            NamedKey::PageDown => Some(KeyCode::PageDown),
             NamedKey::Space => Some(KeyCode::Char(' ')),
             _ => None,
         },
@@ -218,7 +227,9 @@ pub fn map_cursor(cursor: CursorKind) -> CursorIcon {
 mod tests {
     use super::*;
     use accesskit::{NodeId as AkNodeId, Rect as AkRect, Role as AkRole, Toggled};
-    use roger_core::{NodeId, Rect, Role, SemanticNode, UiTree};
+    use roger_core::{
+        ApproxTextMeasurer, FrameOutput, NodeId, Rect, Role, SemanticNode, UiTree,
+    };
 
     #[test]
     fn window_config_defaults_match_spec() {
@@ -311,23 +322,24 @@ mod tests {
             ],
         };
 
-        let update = a11y::build_accesskit_tree_update(&ui_tree);
-        assert_eq!(update.tree.as_ref().map(|t| t.root), Some(AkNodeId(1)));
-        assert_eq!(update.focus, AkNodeId(2));
+        let frame = FrameOutput {
+            ui_tree,
+            ..FrameOutput::default()
+        };
+        let update = A11yTree::build(&frame, 2.0, &ApproxTextMeasurer).update;
+        let ids: Vec<AkNodeId> = update.nodes.iter().map(|(id, _)| *id).collect();
+        assert_eq!(update.tree.as_ref().map(|t| t.root), Some(ids[0]));
+        assert_eq!(update.focus, ids[1]);
         assert_eq!(update.nodes.len(), 4);
 
         let root = &update.nodes[0];
-        assert_eq!(root.0, AkNodeId(1));
         assert_eq!(root.1.role(), AkRole::Window);
         assert_eq!(root.1.label(), Some("Roger"));
         assert_eq!(
             root.1.bounds(),
             Some(AkRect::new(0.0, 0.0, 1280.0, 820.0))
         );
-        assert_eq!(
-            root.1.children(),
-            &[AkNodeId(2), AkNodeId(3), AkNodeId(4)]
-        );
+        assert_eq!(root.1.children(), &ids[1..]);
 
         let composer = &update.nodes[1];
         assert_eq!(composer.1.role(), AkRole::TextInput);
@@ -371,6 +383,9 @@ mod tests {
             (Role::Separator, AkRole::Splitter),
             (Role::CodeBlock, AkRole::Code),
             (Role::Alert, AkRole::Alert),
+            (Role::Menu, AkRole::Menu),
+            (Role::MenuItem, AkRole::MenuItem),
+            (Role::Tooltip, AkRole::Tooltip),
         ];
 
         for (role, expected) in cases {
@@ -408,6 +423,10 @@ mod tests {
         assert_eq!(
             map_winit_key(&Key::Named(NamedKey::Delete), ModifiersState::empty()).0,
             Some(KeyCode::Delete)
+        );
+        assert_eq!(
+            map_winit_key(&Key::Named(NamedKey::PageDown), ModifiersState::empty()).0,
+            Some(KeyCode::PageDown)
         );
         assert_eq!(
             map_winit_key(&Key::Named(NamedKey::Tab), ModifiersState::empty()).0,
@@ -457,15 +476,16 @@ mod tests {
             root: NodeId(42),
             nodes: vec![],
         };
-        let update = a11y::build_accesskit_tree_update(&empty);
-        assert_eq!(update.tree.as_ref().map(|t| t.root), Some(AkNodeId(42)));
-        assert_eq!(update.focus, AkNodeId(42));
+        let frame = FrameOutput {
+            ui_tree: empty,
+            ..FrameOutput::default()
+        };
+        let update = A11yTree::build(&frame, 1.0, &ApproxTextMeasurer).update;
         assert_eq!(update.nodes.len(), 1);
-        assert_eq!(update.nodes[0].1.role(), AkRole::Window);
-
-        let mut bridge = AccessKitBridge::disabled();
-        assert!(!bridge.is_enabled());
-        bridge.update_if_active(&empty);
+        let (root, node) = &update.nodes[0];
+        assert_eq!(update.tree.as_ref().map(|t| t.root), Some(*root));
+        assert_eq!(update.focus, *root);
+        assert_eq!(node.role(), AkRole::Window);
 
         assert_eq!(WindowRole::from(ViewMode::Main), WindowRole::Main);
         assert_eq!(WindowRole::from(ViewMode::QuickEntry), WindowRole::QuickEntry);

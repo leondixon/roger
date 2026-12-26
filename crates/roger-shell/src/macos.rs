@@ -3,7 +3,7 @@ use anyhow::Result;
 use std::time::Duration;
 
 #[cfg(target_os = "macos")]
-fn nswindow_from_winit(
+pub(crate) fn nswindow_from_winit(
     window: &winit::window::Window,
 ) -> Result<objc2::rc::Retained<objc2_app_kit::NSWindow>> {
     use objc2_app_kit::NSView;

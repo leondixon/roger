@@ -3375,6 +3375,7 @@ dependencies = [
  "raw-window-handle",
  "roger-core",
  "thiserror 2.0.24",
+ "unicode-segmentation",
  "winit",
 ]
 
