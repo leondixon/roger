@@ -1014,7 +1014,8 @@ fn build_card_deck_stage(ctx: &RenderCtx<'_>) -> Element {
     let deck_shell = Element::column(Role::Region)
         .with_style(deck_shell_style)
         .child(build_deck_nav(ctx, &cards, active_idx))
-        .child(build_deck_card(ctx, active_card, active_idx, cards.len()));
+        .child(build_deck_card(ctx, active_card, active_idx, cards.len()))
+        .children(crate::features::shell::deck_toasts(ctx));
 
     Element::column(Role::Region)
         .with_style(

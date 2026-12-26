@@ -775,3 +775,22 @@ fn press(app: &mut TestHarness<impl ViewRenderer>, point: Point) {
     })
     .unwrap();
 }
+
+#[test]
+fn an_error_toast_does_not_cover_the_cards_buttons() {
+    let mut app = harness(two_to_merge());
+    app.state_mut()
+        .set_error_toast("Could not merge: the branch is gone. ".repeat(4));
+    let frame = app.render_frame().unwrap();
+    let bounds = |id: &str| {
+        let node = frame.ui_tree.find_by_test_id(id);
+        node.unwrap_or_else(|| panic!("no {id}")).bounds
+    };
+    let toast = bounds("toast-stack");
+    for id in ["task-merge-otask_second", "review-activity"] {
+        let button = bounds(id);
+        assert!(button.y + button.height <= toast.y, "{id} is covered");
+    }
+    assert!(toast.y + toast.height <= bounds("launcher").y);
+}
+
