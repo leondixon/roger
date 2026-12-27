@@ -1815,12 +1815,13 @@ fn hash_paint_list(paint_list: &PaintList) -> (u64, usize) {
                 feed_bytes(&mut h, text.as_bytes());
                 mix(
                     &mut h,
-                    (style.font as u64)
+                    u64::from(style.font.is_mono())
                         | ((style.weight as u64) << 8)
                         | ((style.align as u64) << 16)
                         | (u64::from(style.wrap) << 24)
                         | (u64::from(style.size.to_bits()) << 32),
                 );
+                feed_f32(&mut h, style.font.letter_spacing());
                 feed_f32(&mut h, style.line_height);
                 feed_color(&mut h, style.color);
             }
@@ -1861,12 +1862,13 @@ fn hash_paint_list(paint_list: &PaintList) -> (u64, usize) {
                     feed_bytes(&mut h, span.text.as_bytes());
                     mix(
                         &mut h,
-                        (span.font as u64)
+                        u64::from(span.font.is_mono())
                             | ((span.weight as u64) << 8)
                             | (u64::from(span.underline) << 16)
                             | (u64::from(span.strike) << 17)
                             | (u64::from(span.size.to_bits()) << 32),
                     );
+                    feed_f32(&mut h, span.font.letter_spacing());
                     feed_color(&mut h, span.color);
                     if let Some(chip) = span.chip {
                         feed_color(&mut h, chip.fill);
