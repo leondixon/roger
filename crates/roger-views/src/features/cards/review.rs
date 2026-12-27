@@ -496,7 +496,7 @@ impl<'a, 'c> Card<'a, 'c> {
                 + if settled { 12.0 } else { 110.0 };
         let left = wrap_head_items(
             items,
-            crate::main_view::deck_card_inner_width(ctx, false, false) - right_w,
+            super::deck::deck_card_inner_width(ctx, false, false) - right_w,
             tokens,
         );
 
