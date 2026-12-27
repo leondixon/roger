@@ -1,6 +1,6 @@
 use super::{
-    chat, comments, diagram, editing, export, json_viewer, lines, markdown, revisions, selection,
-    text,
+    chat, comments, diagram, editing, export, json_viewer, lines, markdown, markdown_virtual,
+    revisions, selection, text,
 };
 use crate::features::widgets::banner;
 use crate::main_view::RenderCtx;
@@ -131,6 +131,18 @@ fn reading(ctx: &RenderCtx<'_>, task: &OrchTask, artifact: &OrchArtifact, source
         return script_lines(ctx, artifact, source);
     }
     let key = format!("orch-art-{}", artifact.id);
+    let id = format!("artifact-read-{}", artifact.id);
+    if let Some(area) = markdown_virtual(
+        ctx,
+        task,
+        key.clone(),
+        &id,
+        READING_WIDTH,
+        source,
+        selection::region(artifact),
+    ) {
+        return area;
+    }
     let page = Element::column(Role::Region)
         .with_style(
             LayoutStyle::column()
@@ -140,7 +152,6 @@ fn reading(ctx: &RenderCtx<'_>, task: &OrchTask, artifact: &OrchArtifact, source
         )
         .child(markdown(ctx, task, key, source))
         .selection_region(selection::region(artifact));
-    let id = format!("artifact-read-{}", artifact.id);
     let mut area = scroll_area(ctx.ui, &id, ctx.tokens).child(page);
     area.style.flex_grow = 1.0;
     area.style.width = roger_layout::Dim::Percent(100.0);
@@ -150,7 +161,6 @@ fn reading(ctx: &RenderCtx<'_>, task: &OrchTask, artifact: &OrchArtifact, source
 }
 
 fn script_lines(ctx: &RenderCtx<'_>, artifact: &OrchArtifact, source: &str) -> Element {
-    let lines: Vec<&str> = source.split('\n').collect();
     let code = lines::Code {
         list: &format!("artifact-script:{}", artifact.id),
         row: "artifact-script-line",
@@ -159,7 +169,7 @@ fn script_lines(ctx: &RenderCtx<'_>, artifact: &OrchArtifact, source: &str) -> E
         language: Language::from_fence(&script_language(artifact, source)),
         marked: None,
     };
-    lines::list(ctx, code, &lines).selection_region(selection::region(artifact))
+    lines::list_text(ctx, code, source).selection_region(selection::region(artifact))
 }
 
 pub(super) fn script_language(artifact: &OrchArtifact, source: &str) -> String {

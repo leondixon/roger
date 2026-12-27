@@ -8,7 +8,8 @@ use std::collections::HashMap;
 
 const PIN_THRESHOLD: f32 = 8.0;
 const JUMP_THRESHOLD: f32 = 120.0;
-const OVERSCAN: f32 = 240.0;
+const TOP_OVERSCAN: f32 = 120.0;
+const BOTTOM_OVERSCAN: f32 = 200.0;
 /// why: stands in until the first layout reports the viewport height.
 const FIRST_VIEWPORT: f32 = 1000.0;
 const GLIDE_RATE: f32 = 18.0;
@@ -274,8 +275,8 @@ impl ScrollState {
         } else {
             self.offset.y
         };
-        let first = rows.row_at(top - OVERSCAN);
-        let last = rows.row_at(top + self.viewport.height + OVERSCAN);
+        let first = rows.row_at(top - TOP_OVERSCAN);
+        let last = rows.row_at(top + self.viewport.height + BOTTOM_OVERSCAN);
         first..(last + 1).min(count)
     }
 
@@ -302,8 +303,15 @@ impl ScrollState {
             let top_row = self.rows.row_at(region.offset.y);
             let into = region.offset.y - self.rows.top(top_row);
             let mut changed = false;
+            let mut top_changed = false;
             for (i, &h) in window.heights.iter().enumerate() {
-                changed |= self.rows.set(window.first + i, h);
+                let row = window.first + i;
+                if self.rows.set(row, h) {
+                    changed = true;
+                    if row < top_row || self.is_pinned() {
+                        top_changed = true;
+                    }
+                }
             }
             self.offset = region.offset;
             if changed {
@@ -317,7 +325,7 @@ impl ScrollState {
             }
             let laid_out = window.first..window.first + window.heights.len();
             let needed = self.window_exact(window.count);
-            return again || changed || needed.start < laid_out.start || needed.end > laid_out.end;
+            return again || top_changed || needed.start < laid_out.start || needed.end > laid_out.end;
         }
         self.offset = region.offset;
         again
@@ -346,10 +354,19 @@ impl Scrolls {
     }
 
     pub(crate) fn clear_absent(&mut self, regions: &[ScrollRegion]) {
+        const MAX_IDLE_ROW_HEIGHTS: usize = 256;
+        const MAX_SCROLL_STATES: usize = 64;
         for (id, state) in &mut self.0 {
             if !regions.iter().any(|r| r.id == *id) {
                 state.natural_height = None;
+                if state.rows.heights.len() > MAX_IDLE_ROW_HEIGHTS {
+                    state.rows = RowHeights::default();
+                }
             }
+        }
+        if self.0.len() > MAX_SCROLL_STATES {
+            self.0
+                .retain(|id, _| regions.iter().any(|r| r.id == *id));
         }
     }
 }
@@ -455,9 +472,24 @@ pub fn virtual_list(
     tokens: &ResolvedTokens,
     row: impl Fn(usize) -> Element,
 ) -> Element {
+    virtual_list_around(ui, id, count, estimate, None, tokens, row)
+}
+
+pub fn virtual_list_around(
+    ui: &Interaction,
+    id: &str,
+    count: usize,
+    estimate: f32,
+    focus_row: Option<usize>,
+    tokens: &ResolvedTokens,
+    row: impl Fn(usize) -> Element,
+) -> Element {
     let fresh = ScrollState::default();
     let state = ui.scroll.get(id).unwrap_or(&fresh);
-    let window = state.window(count, estimate);
+    let mut window = state.window(count, estimate);
+    if let Some(target) = focus_row.filter(|&r| r < count && !window.contains(&r)) {
+        window = target.saturating_sub(4)..(target + 8).min(count);
+    }
     let spacer =
         |h: f32| Element::container(Role::Region).with_style(LayoutStyle::default().h(h.max(0.0)));
     let known = &state.rows;
@@ -483,6 +515,22 @@ pub fn virtual_list(
     list.child(spacer(top.0))
         .children(window.map(row))
         .child(spacer(total - top.1))
+}
+
+pub fn quiet_virtual_list(
+    ui: &Interaction,
+    id: &str,
+    count: usize,
+    estimate: f32,
+    tokens: &ResolvedTokens,
+    row: impl Fn(usize) -> Element,
+) -> Element {
+    let mut list = virtual_list(ui, id, count, estimate, tokens, row);
+    let active = ui.is_scroll_active(id) || ui.scroll.get(id).is_some_and(ScrollState::is_moving);
+    if !active {
+        spec_mut(&mut list).thumb = roger_core::Color::TRANSPARENT;
+    }
+    list
 }
 
 #[cfg(test)]

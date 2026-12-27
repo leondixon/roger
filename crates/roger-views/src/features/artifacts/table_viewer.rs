@@ -367,6 +367,8 @@ mod tests {
             focused_test_id: None,
             hovered_test_id: None,
             hot_reload_generation: 0,
+            precomputed_dock: None,
+            cached_deck_cards: std::cell::OnceCell::new(),
         };
         let table = state.features.files.table.as_ref().unwrap();
         let root = build_table(&ctx, "bench.csv", table);

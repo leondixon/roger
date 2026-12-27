@@ -100,6 +100,10 @@ struct Cache {
 
 static CACHE: LazyLock<Mutex<Cache>> = LazyLock::new(Mutex::default);
 
+pub fn clear_cache() {
+    *CACHE.lock() = Cache::default();
+}
+
 pub fn highlight(code: &str, language: Language) -> Arc<Vec<LineTokens>> {
     let key = (language.0.name, code.to_string());
     let mut cache = CACHE.lock();

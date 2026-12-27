@@ -13,6 +13,12 @@ pub use diff::{parse_unified_diff, DiffLine, DiffLineKind};
 pub use font::FontEngine;
 pub use markdown::{parse_markdown, AlertKind, MdBlock};
 
+pub fn clear_caches() {
+    diff::clear_cache();
+    md::clear_cache();
+    highlight::clear_cache();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

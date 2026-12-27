@@ -60,26 +60,27 @@ fn shown_text(kind: Kind, reply: &LiveReply) -> &str {
 }
 
 pub fn transcript(ctx: &RenderCtx<'_>, props: Transcript<'_>) -> Element {
-    let mut rows: Vec<Row<'_>> = (0..props.entries.len()).map(Row::Entry).collect();
+    let entry_count = props.entries.len();
+    let mut tail: Vec<Row<'_>> = Vec::with_capacity(4);
     if let Some(reply) = props.live {
-        rows.extend(reply.prompt.as_deref().map(Row::Prompt));
+        tail.extend(reply.prompt.as_deref().map(Row::Prompt));
         let text = shown_text(props.kind, reply);
         if !text.is_empty() {
-            rows.push(Row::Streaming(reply));
+            tail.push(Row::Streaming(reply));
         }
         if reply.interrupted {
-            rows.push(Row::Interrupted);
+            tail.push(Row::Interrupted);
         } else if text.is_empty() || props.kind == Kind::Chat {
-            rows.push(Row::Working(reply));
+            tail.push(Row::Working(reply));
         }
     }
-    let is_empty = rows.is_empty();
+    let is_empty = entry_count == 0 && tail.is_empty();
     let error = props
         .error
         .filter(|_| {
             props.live.is_none_or(|reply| reply.interrupted) || props.kind == Kind::Chat
         });
-    rows.extend(error.map(Row::Error));
+    tail.extend(error.map(Row::Error));
 
     if is_empty {
         let mut area = scroll_area(ctx.ui, &props.id, ctx.tokens)
@@ -107,16 +108,22 @@ pub fn transcript(ctx: &RenderCtx<'_>, props: Transcript<'_>) -> Element {
             .find(|e| e.user)
             .map_or_else(String::new, |e| e.id.to_string()),
     };
-    let count = rows.len();
-    let mut list = virtual_list(ctx.ui, &props.id, count, 96.0, ctx.tokens, |index| {
-        let (user, content) = match rows[index] {
+    let count = entry_count + tail.len();
+    let marks = crate::features::status_chips::status_marks(ctx);
+    let mut list = virtual_list(ctx.ui, &props.id, count, 180.0, ctx.tokens, |index| {
+        let row = if index < entry_count {
+            Row::Entry(index)
+        } else {
+            tail[index - entry_count]
+        };
+        let (user, content) = match row {
             Row::Entry(at) => {
                 let entry = &props.entries[at];
                 let below = props.below.and_then(|below| below(at));
-                (entry.user, message(ctx, &props, entry, below))
+                (entry.user, message(ctx, &props, entry, below, &marks))
             }
             Row::Prompt(text) => (true, prompt(ctx, &props, text)),
-            Row::Streaming(reply) => (false, streaming(ctx, &props, reply)),
+            Row::Streaming(reply) => (false, streaming(ctx, &props, reply, &marks)),
             Row::Working(reply) => (false, working(ctx, reply)),
             Row::Interrupted => (false, interrupted(ctx)),
             Row::Error(error) => (false, error_row(ctx, error)),
@@ -182,6 +189,7 @@ fn message(
     props: &Transcript<'_>,
     entry: &Entry<'_>,
     below: Option<Element>,
+    marks: roger_kit::rich::StatusMarks<'_>,
 ) -> Element {
     let key = format!("{}-msg-{}", props.id, entry.id);
     if entry.user {
@@ -207,7 +215,7 @@ fn message(
         column = column.child(lookups(ctx, entry.tool_calls.len()));
     }
     if !entry.content.is_empty() {
-        column = column.child(markdown(ctx, &key, entry.content, false));
+        column = column.child(markdown(ctx, &key, entry.content, false, marks));
     }
     if !entry.attachments.is_empty() {
         column = column.child(attachments(ctx, entry.attachments));
@@ -225,7 +233,12 @@ fn prompt(ctx: &RenderCtx<'_>, props: &Transcript<'_>, text: &str) -> Element {
         .child(bubble(ctx, &key, text))
 }
 
-fn streaming(ctx: &RenderCtx<'_>, props: &Transcript<'_>, reply: &LiveReply) -> Element {
+fn streaming(
+    ctx: &RenderCtx<'_>,
+    props: &Transcript<'_>,
+    reply: &LiveReply,
+    marks: roger_kit::rich::StatusMarks<'_>,
+) -> Element {
     let key = format!("{}-live", props.id);
     let name = if reply.interrupted {
         "Interrupted reply"
@@ -237,10 +250,16 @@ fn streaming(ctx: &RenderCtx<'_>, props: &Transcript<'_>, reply: &LiveReply) -> 
         column = column.child(lookups(ctx, reply.tool_calls.len()));
     }
     let text = shown_text(props.kind, reply);
-    column.child(markdown(ctx, &key, text, !reply.interrupted))
+    column.child(markdown(ctx, &key, text, !reply.interrupted, marks))
 }
 
-fn markdown(ctx: &RenderCtx<'_>, key: &str, text: &str, streaming: bool) -> Element {
+fn markdown(
+    ctx: &RenderCtx<'_>,
+    key: &str,
+    text: &str,
+    streaming: bool,
+    marks: roger_kit::rich::StatusMarks<'_>,
+) -> Element {
     let view = ctx.state.features.documents.view(key);
     let events = |event: MdEvent| {
         Some(
@@ -252,9 +271,8 @@ fn markdown(ctx: &RenderCtx<'_>, key: &str, text: &str, streaming: bool) -> Elem
             .into(),
         )
     };
-    let marks = crate::features::status_chips::status_marks(ctx);
     let markdown = MarkdownView {
-        statuses: Some(&marks),
+        statuses: Some(marks),
         events: Some(&events),
         state: Some(&view),
         size: 13.5,
@@ -280,11 +298,21 @@ fn bubble(ctx: &RenderCtx<'_>, key: &str, text: &str) -> Element {
         wrap: true,
     };
     let plain = TextSpan::new("", &style);
-    let issues: Vec<_> = (ctx.state.linear_issues.iter())
-        .filter(|issue| !issue.identifier.is_empty() && text.contains(&issue.identifier))
-        .filter_map(|issue| ctx.state.linear_issue(&issue.identifier))
-        .map(|issue| issue_preview(&issue))
-        .collect();
+    let has_ticket_hint = text
+        .as_bytes()
+        .windows(2)
+        .any(|w| w[0] == b'-' && w[1].is_ascii_digit());
+    let issues: Vec<_> = if has_ticket_hint {
+        ctx.state
+            .linear_issues
+            .iter()
+            .filter(|issue| !issue.identifier.is_empty() && text.contains(&issue.identifier))
+            .filter_map(|issue| ctx.state.linear_issue(&issue.identifier))
+            .map(|issue| issue_preview(&issue))
+            .collect()
+    } else {
+        Vec::new()
+    };
     let spans = tokenize_composer_text(text, &ctx.state.features.chats.skills, &issues)
         .into_iter()
         .map(|segment| {

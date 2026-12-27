@@ -260,22 +260,22 @@ fn text(
         parts.push(markdown_body(ctx, task, path, content, image));
         return parts;
     }
-    let lines: Vec<&str> = content.split('\n').collect();
+    let total_lines = lines::line_count(content);
     let marked = open.line.map(|first| {
         let last = open.line_end.unwrap_or(first).max(first);
         (first as usize, last as usize)
     });
-    parts.push(lines::list(
+    parts.push(lines::list_text(
         ctx,
         lines::Code {
             list: FILE_LINES,
             row: "file-line",
             label: format!("Source of {path}"),
             numbered: true,
-            language: Language::from_path(path).filter(|_| lines.len() <= HIGHLIGHT_MAX_LINES),
+            language: Language::from_path(path).filter(|_| total_lines <= HIGHLIGHT_MAX_LINES),
             marked,
         },
-        &lines,
+        content,
     ));
     parts
 }

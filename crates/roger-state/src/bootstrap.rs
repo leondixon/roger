@@ -4,6 +4,8 @@ use crate::AppState;
 use roger_core::{AccentName, CanvasMode, CanvasStyle, PerfDisplayStyle, ThemeMode};
 use roger_protocol::*;
 
+const MAX_CACHED_TASK_DATA: usize = 4;
+
 impl AppState {
     pub fn apply_bootstrap(&mut self, mut bundle: StateSnapshotBundle) {
         let failures = std::mem::take(&mut bundle.failures);
@@ -63,6 +65,42 @@ impl AppState {
             self.queue_catch_up();
         }
         self.sync_impact();
+    }
+
+    pub fn resync_after_reconnect(&mut self, bundle: StateSnapshotBundle) {
+        self.apply_bootstrap(bundle);
+        self.enqueue(SettingsCommand::ProviderLimits {});
+        self.enqueue(TaskCommand::RepoActivity {});
+        if self.linear_loaded() || !self.linear_issues.is_empty() {
+            let linear = self.load_linear_issues();
+            self.pending_effects.extend(linear);
+        }
+        if let Some(task_id) = self.inspector_task_id.clone() {
+            if let Some(artifact_id) = self.effective_artifact(&task_id).map(|a| a.id.clone()) {
+                self.features.artifacts.contents.remove(&artifact_id);
+                self.enqueue(ArtifactCommand::Content { artifact_id });
+            }
+            self.reload_task(&task_id);
+        }
+        if let Some(card) = self.selected_deck_card() {
+            match card.kind {
+                crate::DeckCardKind::Review
+                | crate::DeckCardKind::Audit
+                | crate::DeckCardKind::Results => {
+                    self.enqueue(ReviewCommand::Diff {
+                        task_id: card.task_id,
+                    });
+                }
+                crate::DeckCardKind::Plan => {
+                    if let Some(artifact_id) = self.effective_artifact(&card.task_id).map(|a| a.id.clone()) {
+                        self.features.artifacts.contents.remove(&artifact_id);
+                        self.enqueue(ArtifactCommand::Content { artifact_id });
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.reload_terminals();
     }
 
     fn report_missing(&mut self, failures: &[LoadFailure]) {
@@ -185,11 +223,33 @@ impl AppState {
     }
 
     pub fn apply_task_diff(&mut self, task_id: String, diff: GitDiffResponse) {
+        if self.connection.is_live()
+            && self.task_diffs.len() >= MAX_CACHED_TASK_DATA
+            && !self.task_diffs.contains_key(&task_id)
+        {
+            let keep_inspector = self.inspector_task_id.clone();
+            let keep_selected = self.selected_task_id.clone();
+            self.task_diffs.retain(|id, _| {
+                keep_inspector.as_deref() == Some(id.as_str())
+                    || keep_selected.as_deref() == Some(id.as_str())
+            });
+        }
         self.task_diffs.insert(task_id, diff);
         self.bump_rev();
     }
 
     pub fn apply_task_detail(&mut self, detail: TaskDetailResponse) {
+        if self.connection.is_live()
+            && self.task_messages.len() >= MAX_CACHED_TASK_DATA
+            && !self.task_messages.contains_key(&detail.task.id)
+        {
+            let keep_inspector = self.inspector_task_id.clone();
+            let keep_selected = self.selected_task_id.clone();
+            self.task_messages.retain(|id, _| {
+                keep_inspector.as_deref() == Some(id.as_str())
+                    || keep_selected.as_deref() == Some(id.as_str())
+            });
+        }
         self.task_messages
             .insert(detail.task.id.clone(), detail.messages);
         self.receive_task(detail.task);
@@ -200,6 +260,21 @@ impl AppState {
             self.receive_artifact(artifact);
         }
         self.bump_rev();
+    }
+
+    pub(crate) fn release_closed_inspector_caches(&mut self) {
+        if !self.connection.is_live() {
+            return;
+        }
+        self.features.files = crate::features::files::FilesState::default();
+        self.features.artifacts.open = None;
+        self.features.artifacts.documents.clear_json_cache();
+        self.features.artifacts.contents.clear();
+        self.task_messages.clear();
+        let keep_card = self.selected_deck_card().map(|c| c.task_id);
+        self.task_diffs
+            .retain(|id, _| keep_card.as_deref() == Some(id.as_str()));
+        crate::features::diff::clear_diff_doc_cache();
     }
 
     fn partition_live_tasks(&mut self, all_tasks: Vec<OrchTask>) {

@@ -1,12 +1,11 @@
 //! why: logical units independent of display scale, so measuring and painting break lines alike.
 
 use crate::faces;
-use crate::font::{hash_text, FontEngine, MAX_TEXT_CACHE_ENTRIES};
+use crate::font::{hash_text, FontEngine, FxMap, MAX_TEXT_CACHE_ENTRIES};
 use roger_core::{
     FaceGlyph, FontKind, FontWeight, PillLead, Rect, RichCluster, RichGlyph, RichLayout, RichLine,
     RichText, SpanBox, TextAlign, TextSpan,
 };
-use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
 use unicode_bidi::{BidiInfo, Level};
@@ -47,14 +46,49 @@ pub(crate) struct Shaped {
 
 #[derive(Default)]
 pub(crate) struct RichCache {
-    shaped: HashMap<u64, (String, Arc<Shaped>)>,
-    layouts: HashMap<(u64, u32), (String, Arc<RichLayout>)>,
+    shaped: FxMap<u64, (String, Arc<Shaped>)>,
+    shaped_prev: FxMap<u64, (String, Arc<Shaped>)>,
+    layouts: FxMap<(u64, u32), (String, Arc<RichLayout>)>,
+    layouts_prev: FxMap<(u64, u32), (String, Arc<RichLayout>)>,
+    last_layout: FxMap<u64, (String, Option<f32>, Arc<RichLayout>)>,
 }
 
 impl RichCache {
     pub(crate) fn clear(&mut self) {
         self.shaped.clear();
+        self.shaped_prev.clear();
         self.layouts.clear();
+        self.layouts_prev.clear();
+        self.last_layout.clear();
+    }
+}
+
+fn plain_matches(cached: &str, text: &RichText) -> bool {
+    let mut rest = cached;
+    for span in &text.spans {
+        let Some(next) = rest.strip_prefix(span.text.as_str()) else {
+            return false;
+        };
+        rest = next;
+    }
+    rest.is_empty()
+}
+
+fn width_compatible(
+    text: &RichText,
+    limit: Option<f32>,
+    orig_limit: Option<f32>,
+    layout: &RichLayout,
+) -> bool {
+    if text.align != TextAlign::Left {
+        return false;
+    }
+    match limit {
+        None => orig_limit.is_none() || layout.lines.len() <= 1,
+        Some(w) => {
+            w >= layout.width - 0.5
+                && (layout.lines.len() <= 1 || orig_limit.is_some_and(|orig| w <= orig + 0.5))
+        }
     }
 }
 
@@ -116,26 +150,42 @@ impl FontEngine {
         let key = rich_key(text);
         let align_width = max_width.filter(|_| text.align != TextAlign::Left);
         let width_key = limit.or(align_width).unwrap_or(-1.0).to_bits();
-        let plain = text.plain_text();
 
-        if let Some((cached, layout)) = self.rich_cache.read().layouts.get(&(key, width_key)) {
-            if *cached == plain {
-                return Arc::clone(layout);
+        {
+            let cache = self.rich_cache.read();
+            if let Some((cached, layout)) = cache
+                .layouts
+                .get(&(key, width_key))
+                .or_else(|| cache.layouts_prev.get(&(key, width_key)))
+            {
+                if plain_matches(cached, text) {
+                    return Arc::clone(layout);
+                }
+            }
+            if let Some((cached, orig_limit, layout)) = cache.last_layout.get(&key) {
+                if width_compatible(text, limit, *orig_limit, layout) && plain_matches(cached, text)
+                {
+                    return Arc::clone(layout);
+                }
             }
         }
 
-        let cached = self
-            .rich_cache
-            .read()
-            .shaped
-            .get(&key)
-            .filter(|(t, _)| *t == plain)
-            .map(|(_, s)| Arc::clone(s));
+        let plain = text.plain_text();
+        let cached = {
+            let cache = self.rich_cache.read();
+            cache
+                .shaped
+                .get(&key)
+                .or_else(|| cache.shaped_prev.get(&key))
+                .filter(|(t, _)| *t == plain)
+                .map(|(_, s)| Arc::clone(s))
+        };
         let shaped = cached.unwrap_or_else(|| {
             let shaped = Arc::new(self.shape_rich(text, &plain));
             let mut cache = self.rich_cache.write();
             if cache.shaped.len() >= MAX_TEXT_CACHE_ENTRIES {
-                cache.shaped.clear();
+                let old = std::mem::take(&mut cache.shaped);
+                cache.shaped_prev = old;
             }
             cache.shaped.insert(key, (plain.clone(), Arc::clone(&shaped)));
             shaped
@@ -144,7 +194,16 @@ impl FontEngine {
         let layout = Arc::new(self.break_and_place(text, &shaped, limit, align_width));
         let mut cache = self.rich_cache.write();
         if cache.layouts.len() >= MAX_TEXT_CACHE_ENTRIES {
-            cache.layouts.clear();
+            let old = std::mem::take(&mut cache.layouts);
+            cache.layouts_prev = old;
+        }
+        if cache.last_layout.len() >= MAX_TEXT_CACHE_ENTRIES {
+            cache.last_layout.clear();
+        }
+        if text.align == TextAlign::Left {
+            cache
+                .last_layout
+                .insert(key, (plain.clone(), limit, Arc::clone(&layout)));
         }
         cache
             .layouts

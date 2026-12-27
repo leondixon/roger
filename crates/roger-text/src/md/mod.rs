@@ -18,7 +18,9 @@ pub use plain::{extract_headings, strip_acp_activity_markers, strip_for_plain_te
 use crate::AlertKind;
 use fancy_regex::{Captures, Regex};
 use parking_lot::Mutex;
+use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, VecDeque};
+use std::hash::{Hash, Hasher};
 use std::sync::{Arc, LazyLock};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -129,12 +131,27 @@ pub struct MdOptions<'a> {
 }
 
 impl MdOptions<'_> {
-    fn cache_key(&self, input: &str) -> String {
+    fn hash_key(&self, input: &str) -> u64 {
+        let mut h = DefaultHasher::new();
+        self.mentions.hash(&mut h);
+        self.domain_chips.hash(&mut h);
+        self.bot_names.hash(&mut h);
+        self.image_base_url.hash(&mut h);
+        if let Some(issues) = self.issues {
+            issues.url_key.hash(&mut h);
+            issues.team_keys.hash(&mut h);
+        }
+        input.len().hash(&mut h);
+        input.hash(&mut h);
+        h.finish()
+    }
+
+    fn opts_sig(&self) -> String {
         let (url_key, teams) = self
             .issues
             .map_or(("", String::new()), |i| (i.url_key, i.team_keys.join(",")));
         format!(
-            "{}{}\0{}\0{}\0{url_key}:{teams}\0{input}",
+            "{}{}\0{}\0{}\0{url_key}:{teams}",
             u8::from(self.mentions),
             u8::from(self.domain_chips),
             self.bot_names.join("\u{1}"),
@@ -148,33 +165,73 @@ pub fn parse(input: &str, opts: &MdOptions) -> Vec<Block> {
 }
 
 const CACHE_MAX: usize = 512;
+const CACHE_MAX_BYTES: usize = 8 * 1024 * 1024;
+
+struct CacheEntry {
+    opts_sig: String,
+    input: Arc<str>,
+    blocks: Arc<Vec<Block>>,
+}
 
 #[derive(Default)]
 struct ParseCache {
-    entries: HashMap<Arc<str>, Arc<Vec<Block>>>,
-    order: VecDeque<Arc<str>>,
+    entries: HashMap<u64, CacheEntry>,
+    order: VecDeque<u64>,
+    bytes: usize,
 }
 
 impl ParseCache {
-    fn get_or_parse(&mut self, input: &str, opts: &MdOptions) -> Arc<Vec<Block>> {
-        let key = opts.cache_key(input);
-        if let Some(hit) = self.entries.get(key.as_str()) {
-            return hit.clone();
-        }
-        let blocks = Arc::new(parse(input, opts));
-        if self.entries.len() >= CACHE_MAX {
-            if let Some(oldest) = self.order.pop_front() {
-                self.entries.remove(&oldest);
+    fn evict_one(&mut self) {
+        if let Some(oldest) = self.order.pop_front() {
+            if let Some(removed) = self.entries.remove(&oldest) {
+                self.bytes = self.bytes.saturating_sub(removed.input.len());
             }
         }
-        let key: Arc<str> = key.into();
-        self.order.push_back(key.clone());
-        self.entries.insert(key, blocks.clone());
+    }
+
+    fn get_or_parse(&mut self, input: &str, opts: &MdOptions) -> Arc<Vec<Block>> {
+        let hash = opts.hash_key(input);
+        let opts_sig = opts.opts_sig();
+        if let Some(hit) = self.entries.get(&hash) {
+            if hit.input.as_ref() == input && hit.opts_sig == opts_sig {
+                return hit.blocks.clone();
+            }
+        }
+        let blocks = Arc::new(parse(input, opts));
+        if input.len() > CACHE_MAX_BYTES / 2 {
+            return blocks;
+        }
+        while self.entries.len() >= CACHE_MAX || self.bytes + input.len() > CACHE_MAX_BYTES {
+            if self.order.is_empty() {
+                break;
+            }
+            self.evict_one();
+        }
+        if let Some(prev) = self.entries.remove(&hash) {
+            self.bytes = self.bytes.saturating_sub(prev.input.len());
+            self.order.retain(|k| *k != hash);
+        }
+        let stored: Arc<str> = input.into();
+        self.bytes += stored.len();
+        self.order.push_back(hash);
+        self.entries.insert(
+            hash,
+            CacheEntry {
+                opts_sig,
+                input: stored,
+                blocks: blocks.clone(),
+            },
+        );
         blocks
     }
 }
 
 static CACHE: LazyLock<Mutex<ParseCache>> = LazyLock::new(Mutex::default);
+
+pub fn clear_cache() {
+    let mut cache = CACHE.lock();
+    *cache = ParseCache::default();
+}
 
 /// why: a custom image resolver bypasses the cache because its answers can change.
 pub fn parse_cached(input: &str, opts: &MdOptions) -> Arc<Vec<Block>> {

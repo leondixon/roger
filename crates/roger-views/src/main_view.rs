@@ -44,9 +44,19 @@ pub struct RenderCtx<'a> {
     pub focused_test_id: Option<&'a str>,
     pub hovered_test_id: Option<&'a str>,
     pub hot_reload_generation: u64,
+    pub(crate) precomputed_dock: Option<&'a roger_state::features::dock::DockThreads<'a>>,
+    pub(crate) cached_deck_cards: std::cell::OnceCell<Vec<DeckCard>>,
 }
 
 impl<'a> RenderCtx<'a> {
+    pub fn deck_cards(&self) -> &[DeckCard] {
+        if let Some(threads) = self.precomputed_dock {
+            return &threads.cards;
+        }
+        self.cached_deck_cards
+            .get_or_init(|| self.state.deck_cards())
+            .as_slice()
+    }
     pub fn is_focused(&self, test_id: &str) -> bool {
         self.focused_test_id == Some(test_id)
     }
@@ -96,18 +106,43 @@ pub fn build_main_view(ctx: &RenderCtx<'_>) -> Element {
 
 fn build_main_view_inner(ctx: &RenderCtx<'_>) -> Element {
     let tokens = ctx.tokens;
+    let inspector_shown = ctx
+        .state
+        .inspector_open()
+        .then(|| ctx.ui.motion.value("inspector-open", 0.0));
+    let inspector_opaque = inspector_shown.is_some_and(|shown| shown >= 0.999);
 
     let mut root = Element::column(Role::Window)
         .with_test_id("roger-window")
         .with_label("Roger")
         .with_style(LayoutStyle::column().w_full().h_full().clip())
-        .with_background(tokens.bg_sidebar)
-        .child(build_titlebar(ctx))
-        .children(crate::features::shell::connection_banners(ctx))
-        .child(build_workspace_frame(ctx));
+        .with_background(if inspector_opaque {
+            tokens.bg_chat
+        } else {
+            tokens.bg_sidebar
+        });
 
-    if ctx.state.inspector_open() {
-        let shown = ctx.ui.motion.value("inspector-open", 0.0);
+    if !inspector_opaque {
+        let dock_threads = ctx.state.dock_threads();
+        let ws_ctx = RenderCtx {
+            state: ctx.state,
+            tokens: ctx.tokens,
+            viewport: ctx.viewport,
+            time_sec: ctx.time_sec,
+            ui: ctx.ui,
+            focused_test_id: ctx.focused_test_id,
+            hovered_test_id: ctx.hovered_test_id,
+            hot_reload_generation: ctx.hot_reload_generation,
+            precomputed_dock: Some(&dock_threads),
+            cached_deck_cards: std::cell::OnceCell::new(),
+        };
+        root = root
+            .child(build_titlebar(&ws_ctx))
+            .children(crate::features::shell::connection_banners(&ws_ctx))
+            .child(build_workspace_frame(&ws_ctx));
+    }
+
+    if let Some(shown) = inspector_shown {
         let mut inspector = crate::features::inspector::build(ctx);
         let thread = ctx.state.inspector_task_id.as_deref().unwrap_or("");
         crate::features::status_chips::chip_references(ctx, thread, &mut inspector, false);
@@ -195,7 +230,10 @@ fn is_quiet_light_orbit(ctx: &RenderCtx<'_>) -> bool {
 }
 
 fn is_dock_expanded(ctx: &RenderCtx<'_>) -> bool {
-    let has_recent = ctx.state.dock_threads().selection.visible_count > 0;
+    let has_recent = match ctx.precomputed_dock {
+        Some(threads) => threads.selection.visible_count > 0,
+        None => ctx.state.dock_threads().selection.visible_count > 0,
+    };
     let expanded = if is_quiet_light_orbit(ctx) {
         !ctx.state.threads_dock_expanded || ctx.state.threads_dock_view != ThreadsDockView::Recent
     } else {
@@ -770,13 +808,13 @@ fn build_orbit_toolbar(ctx: &RenderCtx<'_>) -> Element {
 }
 
 fn build_orbit_card_strip(ctx: &RenderCtx<'_>) -> Option<Element> {
-    let cards = ctx.state.deck_cards();
+    let cards = ctx.deck_cards();
     if cards.is_empty() {
         return None;
     }
     let stage_w = (ctx.viewport.width - 12.0).max(320.0);
     let strip_top = if stage_w < 1480.0 { 54.0 } else { 12.0 };
-    let strip = build_card_strip(ctx, &cards, is_quiet_light_orbit(ctx));
+    let strip = build_card_strip(ctx, cards, is_quiet_light_orbit(ctx));
     Some(
         Element::row(Role::Region)
             .with_style(
@@ -877,7 +915,7 @@ fn build_orbit_scene_data(
     is_card_open: bool,
     is_quiet_light: bool,
 ) -> OrbitSceneData {
-    let cards = ctx.state.deck_cards();
+    let cards = ctx.deck_cards();
     let world = ctx.state.orbit_world();
     let events = &ctx.state.features.canvas.orbit_events;
     let is_still = ctx.ui.motion.reduced;
@@ -892,7 +930,7 @@ fn build_orbit_scene_data(
     let strip_hover = if is_card_open {
         None
     } else {
-        hovered_strip_task(ctx, &cards)
+        hovered_strip_task(ctx, cards)
     };
     let hovered_bot_task = if is_card_open {
         None
@@ -1239,7 +1277,7 @@ fn build_orbit_scene_data(
         is_still,
         turn: ctx.state.features.canvas.orbit_turn,
         parallax: ctx.state.features.canvas.orbit_parallax,
-        has_reply: reply_card(&cards).is_some(),
+        has_reply: reply_card(cards).is_some(),
         forging: ctx.state.is_roger_replying(),
         nod: events.nod.map_or(0, |seq| orbit_progress(ctx, seq)),
         beat_tick: if ctx.state.now_ms > 0 {
@@ -1425,7 +1463,7 @@ fn build_orbit_interactive_layer(
         }
     }
 
-    if let Some(index) = reply_card(&ctx.state.deck_cards()).filter(|_| params.has_reply) {
+    if let Some(index) = reply_card(ctx.deck_cards()).filter(|_| params.has_reply) {
         let size = (84.0 * scene.stage.unit).max(28.0);
         let (x, y) = (scene.stage.center_x, scene.stage.center_y);
         let roger = Element::container(Role::Button)
@@ -1577,7 +1615,7 @@ fn build_orbit_interactive_layer(
 }
 
 fn build_card_deck_stage(ctx: &RenderCtx<'_>) -> Element {
-    let cards = ctx.state.deck_cards();
+    let cards = ctx.deck_cards();
     let active_idx = if cards.is_empty() {
         0
     } else {
@@ -1598,7 +1636,7 @@ fn build_card_deck_stage(ctx: &RenderCtx<'_>) -> Element {
     let deck_shell = Element::column(Role::Region)
         .with_style(deck_shell_style)
         .with_motion("deck-shell-width", target_width, target_width, 180, Ease::Out)
-        .child(build_deck_nav(ctx, &cards, active_idx))
+        .child(build_deck_nav(ctx, cards, active_idx))
         .child({
             let mut card = build_deck_card(ctx, active_card, active_idx, cards.len());
             let thread = active_card.map_or("", |card| card.task_id.as_str());

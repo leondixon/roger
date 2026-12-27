@@ -489,8 +489,12 @@ impl AppState {
         }
     }
 
-    pub(crate) fn sync_active_streams(&mut self, snapshots: Vec<ActiveStreamSnapshot>) {
+    pub(crate) fn clear_socket_streams(&mut self) {
         self.features.chats.live.retain(|_, reply| reply.local);
+    }
+
+    pub(crate) fn sync_active_streams(&mut self, snapshots: Vec<ActiveStreamSnapshot>) {
+        self.clear_socket_streams();
         for snapshot in snapshots {
             self.receive_stream_snapshot(snapshot);
         }

@@ -23,6 +23,9 @@ use std::collections::HashMap;
 use std::mem::size_of;
 
 const INITIAL_INSTANCE_CAPACITY: usize = 1024;
+const SCRATCH_W: u32 = 1024;
+const SCRATCH_H: u32 = 512;
+const INITIAL_SCRATCH_CAPACITY: usize = 512;
 const UI_SHADER_WGSL: &str = include_str!("ui.wgsl");
 
 #[repr(C)]
@@ -129,6 +132,7 @@ struct GroupLayer {
 enum BatchBind {
     Image(wgpu::BindGroup),
     Group(usize),
+    Scratch,
     Blank,
 }
 
@@ -159,6 +163,13 @@ pub struct UiRenderer {
     backdrop_staging: Vec<QuadInstance>,
     instance_buffer: wgpu::Buffer,
     instance_capacity: usize,
+    scratch_uniform_buffer: wgpu::Buffer,
+    scratch_bind_group: wgpu::BindGroup,
+    scratch_layer: Option<GroupLayer>,
+    scratch_instance_buffer: wgpu::Buffer,
+    scratch_instance_capacity: usize,
+    scratch_instances: Vec<QuadInstance>,
+    scratch_uniform_srgb: Option<bool>,
     atlas: GlyphAtlas,
     images: ImageStore,
     image_batches: Vec<(u32, BatchBind)>,
@@ -172,7 +183,7 @@ pub struct UiRenderer {
     last_width: u32,
     last_height: u32,
     last_scale_bits: u32,
-    last_paint_list: Option<PaintList>,
+    last_paint_hash: Option<(u64, usize)>,
     last_uniform_key: Option<(u32, u32, bool)>,
 }
 
@@ -187,6 +198,12 @@ impl UiRenderer {
 
         let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("roger_ui_uniform_buffer"),
+            size: size_of::<ViewportUniform>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let scratch_uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("roger_ui_scratch_uniform_buffer"),
             size: size_of::<ViewportUniform>() as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
@@ -269,6 +286,13 @@ impl UiRenderer {
             &dummy_backdrop_view,
         );
         let backdrop_bake_bind_group = bind_group.clone();
+        let scratch_bind_group = create_bind_group(
+            device,
+            &bind_group_layout,
+            &scratch_uniform_buffer,
+            &atlas,
+            &dummy_backdrop_view,
+        );
 
         let images = ImageStore::new(device);
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -279,6 +303,7 @@ impl UiRenderer {
 
         let instance_buffer = create_instance_buffer(device, INITIAL_INSTANCE_CAPACITY);
         let backdrop_instance_buffer = create_instance_buffer(device, INITIAL_INSTANCE_CAPACITY);
+        let scratch_instance_buffer = create_instance_buffer(device, INITIAL_SCRATCH_CAPACITY);
 
         Self {
             shader,
@@ -300,6 +325,13 @@ impl UiRenderer {
             backdrop_staging: Vec::with_capacity(8192),
             instance_buffer,
             instance_capacity: INITIAL_INSTANCE_CAPACITY,
+            scratch_uniform_buffer,
+            scratch_bind_group,
+            scratch_layer: None,
+            scratch_instance_buffer,
+            scratch_instance_capacity: INITIAL_SCRATCH_CAPACITY,
+            scratch_instances: Vec::with_capacity(INITIAL_SCRATCH_CAPACITY),
+            scratch_uniform_srgb: None,
             atlas,
             images,
             image_batches: Vec::new(),
@@ -313,7 +345,7 @@ impl UiRenderer {
             last_width: 0,
             last_height: 0,
             last_scale_bits: 0,
-            last_paint_list: None,
+            last_paint_hash: None,
             last_uniform_key: None,
         }
     }
@@ -368,12 +400,13 @@ impl UiRenderer {
             .any(|c| matches!(c, PaintCommand::Orbit25 { .. }));
 
         let images_changed = self.images.poll(device, queue);
+        let paint_hash = (!has_orbit).then(|| hash_paint_list(paint_list));
         let same_frame = !has_orbit
             && !images_changed
             && self.last_width == w
             && self.last_height == h
             && self.last_scale_bits == scale_bits
-            && self.last_paint_list.as_ref() == Some(paint_list);
+            && self.last_paint_hash == paint_hash;
 
         if !same_frame {
             self.images.begin_frame();
@@ -383,8 +416,6 @@ impl UiRenderer {
                 // why: glyphs placed before the atlas was emptied now point at other glyphs.
                 self.build_instances(queue, phys_w, phys_h, scale, paint_list, rasterizer);
             }
-
-            self.has_content = self.instances.iter().any(|q| q.params[2] > 6.5);
 
             if self.instances.len() > self.instance_capacity {
                 let new_cap = self.instances.len().next_power_of_two();
@@ -400,16 +431,23 @@ impl UiRenderer {
                 );
             }
 
+            if self.scratch_instances.len() > self.scratch_instance_capacity {
+                let new_cap = self.scratch_instances.len().next_power_of_two();
+                self.scratch_instance_buffer = create_instance_buffer(device, new_cap);
+                self.scratch_instance_capacity = new_cap;
+            }
+            if !self.scratch_instances.is_empty() {
+                queue.write_buffer(
+                    &self.scratch_instance_buffer,
+                    0,
+                    bytemuck::cast_slice(&self.scratch_instances),
+                );
+            }
+
             self.last_width = w;
             self.last_height = h;
             self.last_scale_bits = scale_bits;
-            if has_orbit {
-                self.last_paint_list = None;
-            } else if let Some(prev) = &mut self.last_paint_list {
-                prev.commands.clone_from(&paint_list.commands);
-            } else {
-                self.last_paint_list = Some(paint_list.clone());
-            }
+            self.last_paint_hash = paint_hash;
         }
 
         let needs_backdrop_bake = has_orbit
@@ -471,8 +509,39 @@ impl UiRenderer {
         }
 
         self.ensure_pipeline(device, target_format, false);
-        self.ensure_pipeline(device, target_format, self.has_content);
+        self.ensure_pipeline(device, target_format, true);
         self.ensure_group_layers(device, w, h, target_format);
+        if !self.scratch_instances.is_empty() {
+            if self.scratch_uniform_srgb != Some(is_srgb) {
+                let uniform = ViewportUniform {
+                    viewport: [
+                        SCRATCH_W as f32,
+                        SCRATCH_H as f32,
+                        if is_srgb { 1.0 } else { 0.0 },
+                        0.0,
+                    ],
+                };
+                queue.write_buffer(
+                    &self.scratch_uniform_buffer,
+                    0,
+                    bytemuck::bytes_of(&uniform),
+                );
+                self.scratch_uniform_srgb = Some(is_srgb);
+            }
+            let matches = self
+                .scratch_layer
+                .as_ref()
+                .is_some_and(|l| l.format == target_format);
+            if !matches {
+                self.scratch_layer = Some(create_group_layer(
+                    device,
+                    &self.images,
+                    SCRATCH_W,
+                    SCRATCH_H,
+                    target_format,
+                ));
+            }
+        }
 
         let clear = color_to_wgpu(clear_color, is_srgb);
 
@@ -506,6 +575,33 @@ impl UiRenderer {
                     pass.set_vertex_buffer(0, self.backdrop_instance_buffer.slice(..));
                     pass.draw(0..6, 0..backdrop_quad_count);
                 }
+            }
+        }
+
+        if !self.scratch_instances.is_empty() {
+            if let Some(scratch) = &self.scratch_layer {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("roger_ui_scratch_pass"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &scratch.view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                let scratch_pipeline = &self.pipelines[&(target_format, false)];
+                pass.set_pipeline(scratch_pipeline);
+                pass.set_bind_group(0, &self.scratch_bind_group, &[]);
+                pass.set_bind_group(1, self.images.blank(), &[]);
+                pass.set_vertex_buffer(0, self.scratch_instance_buffer.slice(..));
+                pass.draw(0..6, 0..self.scratch_instances.len() as u32);
             }
         }
 
@@ -563,6 +659,11 @@ impl UiRenderer {
                     let bg = match bind {
                         BatchBind::Image(bg) => bg,
                         BatchBind::Group(depth) => &self.group_layers[*depth].bind_group,
+                        BatchBind::Scratch => &self
+                            .scratch_layer
+                            .as_ref()
+                            .expect("scratch layer allocated")
+                            .bind_group,
                         BatchBind::Blank => self.images.blank(),
                     };
                     pass.set_bind_group(1, bg, &[]);
@@ -680,6 +781,7 @@ impl UiRenderer {
         let shown = (rect.width * scale / (uv_rect[2] - uv_rect[0]))
             .max(rect.height * scale / (uv_rect[3] - uv_rect[1]) * (tw / th));
         let lod = (tw / shown).log2().max(0.0);
+        self.has_content = true;
         self.image_batches.push((
             self.instances.len() as u32,
             BatchBind::Image(texture.bind_group.clone()),
@@ -821,22 +923,38 @@ impl UiRenderer {
 
         let clip_top = clip[1] / scale - bounds.y - text.size * 2.0;
         let clip_bottom = (clip[1] + clip[3]) / scale - bounds.y + text.size * 2.0;
+        let mut last_span = usize::MAX;
+        let mut span_font = roger_core::FontKind::Sans;
+        let mut span_weight = roger_core::FontWeight::Regular;
+        let mut span_px = 16u16;
+        let mut span_col = [0.0f32; 4];
         for glyph in &layout.glyphs {
             if glyph.y < clip_top || glyph.y > clip_bottom {
                 continue;
             }
-            let span = &text.spans[glyph.span as usize];
+            if glyph.ch == ' ' && glyph.shaped.is_none() {
+                continue;
+            }
+            let idx = glyph.span as usize;
+            if idx != last_span {
+                last_span = idx;
+                let span = &text.spans[idx];
+                span_font = span.font;
+                span_weight = span.weight;
+                span_px = (span.size * scale).round().clamp(8.0, 256.0) as u16;
+                span_col = span.color.to_array();
+            }
             let key = GlyphKey {
                 ch: glyph.ch,
-                font: span.font.base(),
-                weight: span.weight,
-                px_size: (span.size * scale).round().clamp(8.0, 256.0) as u16,
+                font: span_font.base(),
+                weight: span_weight,
+                px_size: span_px,
                 shaped: glyph.shaped,
             };
             if let Some(cached) = self.atlas.get_or_insert(queue, key, rasterizer) {
                 let origin = [(bounds.x + glyph.x) * scale, (bounds.y + glyph.y) * scale];
                 self.instances
-                    .push(glyph_quad(&cached, origin, clip, span.color.to_array()));
+                    .push(glyph_quad(&cached, origin, clip, span_col));
             }
         }
 
@@ -868,14 +986,18 @@ impl UiRenderer {
         rasterizer: &dyn GlyphRasterizer,
     ) {
         self.instances.clear();
+        self.scratch_instances.clear();
         self.image_batches.clear();
         self.pass_segments.clear();
+        self.has_content = false;
         self.max_group_depth = 0;
         self.transform_stack.clear();
         self.clip_stack.clear();
         self.clip_stack.push([0.0, 0.0, phys_w, phys_h]);
 
-        let mut group_stack: Vec<(usize, f32, bool)> = Vec::new();
+        let mut group_stack: Vec<GroupFrame> = Vec::new();
+        let mut deferred = DeferredDepth0::default();
+        let mut scratch_packer = ScratchPacker::default();
         let mut main_cleared = false;
         let mut seg_start = 0u32;
 
@@ -891,6 +1013,19 @@ impl UiRenderer {
                 &moved
             };
             let current_clip = *self.clip_stack.last().unwrap_or(&[0.0, 0.0, phys_w, phys_h]);
+            let track_main_overlap = group_stack.is_empty()
+                && !deferred.bboxes.is_empty()
+                && !matches!(
+                    cmd,
+                    PaintCommand::PushClip { .. }
+                        | PaintCommand::PopClip
+                        | PaintCommand::PushTransform(_)
+                        | PaintCommand::PopTransform
+                        | PaintCommand::PushOpacity(_)
+                        | PaintCommand::PopOpacity
+                );
+            let before_inst = self.instances.len();
+            let before_batch = self.image_batches.len();
             match cmd {
                 PaintCommand::PushClip { bounds } => {
                     let bx0 = (bounds.x * scale).round();
@@ -916,6 +1051,13 @@ impl UiRenderer {
                     border,
                     shadow,
                 } => {
+                    let pad = shadow.map_or(2.0, |sh| {
+                        (sh.offset_x.abs().max(sh.offset_y.abs()) + sh.spread.max(0.0) + sh.blur * 2.0)
+                            .max(2.0)
+                    });
+                    if !intersects_clip(*bounds, pad, scale, current_clip) {
+                        continue;
+                    }
                     if let Some(sh) = shadow {
                         if sh.color.a > 0.0 {
                             let sx = (bounds.x + sh.offset_x - sh.spread) * scale;
@@ -977,6 +1119,7 @@ impl UiRenderer {
                     }
                     if let Some(b) = dashed_border {
                         let bw = (b.width * scale).round().max(1.0);
+                        self.has_content = true;
                         emit_dashed_border(
                             &mut self.instances,
                             current_clip,
@@ -1028,7 +1171,10 @@ impl UiRenderer {
                     text,
                     style,
                 } => {
-                    if text.is_empty() || style.color.a <= 0.0 {
+                    if text.is_empty()
+                        || style.color.a <= 0.0
+                        || !intersects_clip(*bounds, 6.0, scale, current_clip)
+                    {
                         continue;
                     }
                     let glyphs = rasterizer.layout_text(text, style, *bounds, scale);
@@ -1049,6 +1195,9 @@ impl UiRenderer {
                     }
                 }
                 PaintCommand::RichText { bounds, text, .. } => {
+                    if !intersects_clip(*bounds, 10.0, scale, current_clip) {
+                        continue;
+                    }
                     self.emit_rich_text(queue, current_clip, *bounds, scale, text, rasterizer);
                 }
                 PaintCommand::Image {
@@ -1057,9 +1206,16 @@ impl UiRenderer {
                     fit,
                     radii,
                 } => {
+                    if !intersects_clip(*bounds, 1.0, scale, current_clip) {
+                        continue;
+                    }
                     self.emit_image(current_clip, *bounds, scale, source, *fit, *radii);
                 }
                 PaintCommand::Path { path, fill, stroke } => {
+                    if current_clip[2] <= 0.0 || current_clip[3] <= 0.0 {
+                        continue;
+                    }
+                    let before = self.instances.len();
                     let to_px = Transform::new(0.0, 0.0, root_scale).then(transform);
                     path::emit_path(
                         &mut self.instances,
@@ -1069,6 +1225,9 @@ impl UiRenderer {
                         *fill,
                         *stroke,
                     );
+                    if self.instances.len() > before {
+                        self.has_content = true;
+                    }
                 }
                 PaintCommand::PushTransform(inner) => {
                     self.transform_stack.push(transform.then(*inner));
@@ -1077,61 +1236,250 @@ impl UiRenderer {
                     self.transform_stack.pop();
                 }
                 PaintCommand::PushOpacity(opacity) => {
-                    let end = self.instances.len() as u32;
-                    if end > seg_start {
-                        match group_stack.last_mut() {
-                            None => {
+                    if group_stack.is_empty() {
+                        group_stack.push(GroupFrame {
+                            depth: 0,
+                            opacity: opacity.clamp(0.0, 1.0),
+                            cleared: false,
+                            bbox: EMPTY_BBOX,
+                            deferred_start: Some((self.instances.len(), self.image_batches.len())),
+                        });
+                    } else {
+                        if let Some((g_start, b_start)) = group_stack[0].deferred_start.take() {
+                            let outer_quads = self.instances.split_off(g_start);
+                            let mut outer_batches = self.image_batches.split_off(b_start);
+                            flush_deferred_depth0(
+                                &mut deferred,
+                                &mut self.instances,
+                                &mut self.image_batches,
+                                &mut self.pass_segments,
+                                &mut main_cleared,
+                                &mut seg_start,
+                            );
+                            let main_end = self.instances.len() as u32;
+                            if main_end > seg_start {
                                 self.pass_segments.push(PassSegment {
                                     target: None,
                                     clear: !main_cleared,
                                     start: seg_start,
-                                    end,
+                                    end: main_end,
                                 });
                                 main_cleared = true;
+                                seg_start = main_end;
                             }
-                            Some((depth, _, cleared)) => {
+                            let base = self.instances.len() as u32;
+                            for (idx, _) in &mut outer_batches {
+                                *idx = base + (*idx - g_start as u32);
+                            }
+                            self.instances.extend(outer_quads);
+                            self.image_batches.extend(outer_batches);
+                            self.max_group_depth = self.max_group_depth.max(1);
+                        }
+                        let end = self.instances.len() as u32;
+                        if end > seg_start {
+                            if let Some(frame) = group_stack.last_mut() {
+                                extend_group_bbox(
+                                    &mut frame.bbox,
+                                    &self.instances[seg_start as usize..end as usize],
+                                );
                                 self.pass_segments.push(PassSegment {
-                                    target: Some(*depth),
-                                    clear: !*cleared,
+                                    target: Some(frame.depth),
+                                    clear: !frame.cleared,
                                     start: seg_start,
                                     end,
                                 });
-                                *cleared = true;
+                                frame.cleared = true;
                             }
                         }
+                        let depth = group_stack.len();
+                        self.max_group_depth = self.max_group_depth.max(depth + 1);
+                        group_stack.push(GroupFrame {
+                            depth,
+                            opacity: opacity.clamp(0.0, 1.0),
+                            cleared: false,
+                            bbox: EMPTY_BBOX,
+                            deferred_start: None,
+                        });
+                        seg_start = end;
                     }
-                    let depth = group_stack.len();
-                    self.max_group_depth = self.max_group_depth.max(depth + 1);
-                    group_stack.push((depth, opacity.clamp(0.0, 1.0), false));
-                    seg_start = end;
                 }
                 PaintCommand::PopOpacity => {
-                    if let Some((depth, opacity, cleared)) = group_stack.pop() {
-                        let end = self.instances.len() as u32;
-                        let drew = cleared || end > seg_start;
-                        if end > seg_start {
-                            self.pass_segments.push(PassSegment {
-                                target: Some(depth),
-                                clear: !cleared,
-                                start: seg_start,
-                                end,
-                            });
-                        }
-                        seg_start = end;
-                        if drew && opacity > 0.0 {
-                            let blit_idx = self.instances.len() as u32;
-                            self.image_batches.push((blit_idx, BatchBind::Group(depth)));
-                            self.instances.push(QuadInstance {
-                                bounds: [0.0, 0.0, phys_w, phys_h],
-                                clip_rect: current_clip,
-                                corner_radii: [0.0; 4],
-                                bg_color: [1.0, 1.0, 1.0, opacity],
-                                border_color: [0.0; 4],
-                                params: [0.0, 1.0, 7.0, 0.0],
-                                uv_rect: [0.0, 0.0, 1.0, 1.0],
-                            });
-                            self.image_batches
-                                .push((self.instances.len() as u32, BatchBind::Blank));
+                    if let Some(mut frame) = group_stack.pop() {
+                        if let Some((g_start, b_start)) = frame.deferred_start {
+                            let group_quads = self.instances.split_off(g_start);
+                            let group_batches = self.image_batches.split_off(b_start);
+                            if !group_quads.is_empty() && frame.opacity > 0.0 {
+                                let mut bbox = EMPTY_BBOX;
+                                extend_group_bbox(&mut bbox, &group_quads);
+                                if bbox[0] < bbox[2] && bbox[1] < bbox[3] {
+                                    let bx0 = (bbox[0] - 2.0).floor().clamp(0.0, phys_w);
+                                    let by0 = (bbox[1] - 2.0).floor().clamp(0.0, phys_h);
+                                    let bx1 = (bbox[2] + 2.0).ceil().clamp(0.0, phys_w);
+                                    let by1 = (bbox[3] + 2.0).ceil().clamp(0.0, phys_h);
+                                    if bx1 > bx0 && by1 > by0 {
+                                        let gw = (bx1 - bx0) as u32;
+                                        let gh = (by1 - by0) as u32;
+                                        let tight = [bx0, by0, bx1, by1];
+                                        let scratch_slot = if group_batches.is_empty()
+                                            && group_quads.iter().all(|q| q.params[2] <= 6.5)
+                                        {
+                                            scratch_packer.alloc(gw, gh)
+                                        } else {
+                                            None
+                                        };
+                                        if let Some((sx, sy)) = scratch_slot {
+                                            if !deferred.bboxes.is_empty()
+                                                && deferred
+                                                    .bboxes
+                                                    .iter()
+                                                    .any(|b| bboxes_overlap(*b, tight))
+                                            {
+                                                flush_deferred_depth0(
+                                                    &mut deferred,
+                                                    &mut self.instances,
+                                                    &mut self.image_batches,
+                                                    &mut self.pass_segments,
+                                                    &mut main_cleared,
+                                                    &mut seg_start,
+                                                );
+                                            }
+                                            let dx = sx as f32 - bx0;
+                                            let dy = sy as f32 - by0;
+                                            let sx0 = sx as f32;
+                                            let sy0 = sy as f32;
+                                            let sx1 = sx0 + gw as f32;
+                                            let sy1 = sy0 + gh as f32;
+                                            for mut q in group_quads {
+                                                q.bounds[0] += dx;
+                                                q.bounds[1] += dy;
+                                                let cx0 = (q.clip_rect[0] + dx).max(sx0);
+                                                let cy0 = (q.clip_rect[1] + dy).max(sy0);
+                                                let cx1 =
+                                                    (q.clip_rect[0] + q.clip_rect[2] + dx).min(sx1);
+                                                let cy1 =
+                                                    (q.clip_rect[1] + q.clip_rect[3] + dy).min(sy1);
+                                                q.clip_rect = [
+                                                    cx0,
+                                                    cy0,
+                                                    (cx1 - cx0).max(0.0),
+                                                    (cy1 - cy0).max(0.0),
+                                                ];
+                                                self.scratch_instances.push(q);
+                                            }
+                                            let blit_idx = self.instances.len() as u32;
+                                            self.has_content = true;
+                                            self.image_batches
+                                                .push((blit_idx, BatchBind::Scratch));
+                                            self.instances.push(QuadInstance {
+                                                bounds: [bx0, by0, gw as f32, gh as f32],
+                                                clip_rect: current_clip,
+                                                corner_radii: [0.0; 4],
+                                                bg_color: [1.0, 1.0, 1.0, frame.opacity],
+                                                border_color: [0.0; 4],
+                                                params: [0.0, 1.0, 7.0, 0.0],
+                                                uv_rect: [
+                                                    sx0 / SCRATCH_W as f32,
+                                                    sy0 / SCRATCH_H as f32,
+                                                    sx1 / SCRATCH_W as f32,
+                                                    sy1 / SCRATCH_H as f32,
+                                                ],
+                                            });
+                                            self.image_batches.push((
+                                                self.instances.len() as u32,
+                                                BatchBind::Blank,
+                                            ));
+                                        } else {
+                                            if deferred
+                                                .bboxes
+                                                .iter()
+                                                .any(|b| bboxes_overlap(*b, tight))
+                                            {
+                                                flush_deferred_depth0(
+                                                    &mut deferred,
+                                                    &mut self.instances,
+                                                    &mut self.image_batches,
+                                                    &mut self.pass_segments,
+                                                    &mut main_cleared,
+                                                    &mut seg_start,
+                                                );
+                                            }
+                                            let rel_base = deferred.quads.len() as u32;
+                                            deferred.quads.extend(group_quads);
+                                            for (idx, bind) in group_batches {
+                                                deferred.batches.push((
+                                                    rel_base + (idx - g_start as u32),
+                                                    bind,
+                                                ));
+                                            }
+                                            deferred.blits.push(QuadInstance {
+                                                bounds: [bx0, by0, bx1 - bx0, by1 - by0],
+                                                clip_rect: current_clip,
+                                                corner_radii: [0.0; 4],
+                                                bg_color: [1.0, 1.0, 1.0, frame.opacity],
+                                                border_color: [0.0; 4],
+                                                params: [0.0, 1.0, 7.0, 0.0],
+                                                uv_rect: [
+                                                    bx0 / phys_w,
+                                                    by0 / phys_h,
+                                                    bx1 / phys_w,
+                                                    by1 / phys_h,
+                                                ],
+                                            });
+                                            deferred.bboxes.push(tight);
+                                            self.has_content = true;
+                                            self.max_group_depth = self.max_group_depth.max(1);
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            let end = self.instances.len() as u32;
+                            let drew = frame.cleared || end > seg_start;
+                            if end > seg_start {
+                                extend_group_bbox(
+                                    &mut frame.bbox,
+                                    &self.instances[seg_start as usize..end as usize],
+                                );
+                                self.pass_segments.push(PassSegment {
+                                    target: Some(frame.depth),
+                                    clear: !frame.cleared,
+                                    start: seg_start,
+                                    end,
+                                });
+                            }
+                            seg_start = end;
+                            if drew
+                                && frame.opacity > 0.0
+                                && frame.bbox[0] < frame.bbox[2]
+                                && frame.bbox[1] < frame.bbox[3]
+                            {
+                                let bx0 = (frame.bbox[0] - 2.0).floor().clamp(0.0, phys_w);
+                                let by0 = (frame.bbox[1] - 2.0).floor().clamp(0.0, phys_h);
+                                let bx1 = (frame.bbox[2] + 2.0).ceil().clamp(0.0, phys_w);
+                                let by1 = (frame.bbox[3] + 2.0).ceil().clamp(0.0, phys_h);
+                                if bx1 > bx0 && by1 > by0 {
+                                    let blit_idx = self.instances.len() as u32;
+                                    self.has_content = true;
+                                    self.image_batches
+                                        .push((blit_idx, BatchBind::Group(frame.depth)));
+                                    self.instances.push(QuadInstance {
+                                        bounds: [bx0, by0, bx1 - bx0, by1 - by0],
+                                        clip_rect: current_clip,
+                                        corner_radii: [0.0; 4],
+                                        bg_color: [1.0, 1.0, 1.0, frame.opacity],
+                                        border_color: [0.0; 4],
+                                        params: [0.0, 1.0, 7.0, 0.0],
+                                        uv_rect: [
+                                            bx0 / phys_w,
+                                            by0 / phys_h,
+                                            bx1 / phys_w,
+                                            by1 / phys_h,
+                                        ],
+                                    });
+                                    self.image_batches
+                                        .push((self.instances.len() as u32, BatchBind::Blank));
+                                }
+                            }
                         }
                     }
                 }
@@ -1141,7 +1489,11 @@ impl UiRenderer {
                     color,
                     rotation,
                 } => {
-                    if bounds.width <= 0.0 || bounds.height <= 0.0 || color.a <= 0.0 {
+                    if bounds.width <= 0.0
+                        || bounds.height <= 0.0
+                        || color.a <= 0.0
+                        || !intersects_clip(*bounds, 2.0, scale, current_clip)
+                    {
                         continue;
                     }
                     let bw = bounds.width * scale;
@@ -1165,6 +1517,9 @@ impl UiRenderer {
                     }
                 }
                 PaintCommand::PixelArt { bounds, sprite } => {
+                    if !intersects_clip(*bounds, 2.0, scale, current_clip) {
+                        continue;
+                    }
                     let logical_s = bounds.width.min(bounds.height);
                     if *sprite == roger_core::PixelSpriteKind::RogerAppIcon
                         && logical_s > 0.0
@@ -1221,7 +1576,36 @@ impl UiRenderer {
                     );
                 }
             }
+            if track_main_overlap
+                && self.instances.len() > before_inst
+                && quads_overlap_any(&self.instances[before_inst..], &deferred.bboxes)
+            {
+                let saved_quads = self.instances.split_off(before_inst);
+                let mut saved_batches = self.image_batches.split_off(before_batch);
+                flush_deferred_depth0(
+                    &mut deferred,
+                    &mut self.instances,
+                    &mut self.image_batches,
+                    &mut self.pass_segments,
+                    &mut main_cleared,
+                    &mut seg_start,
+                );
+                let base = self.instances.len() as u32;
+                for (idx, _) in &mut saved_batches {
+                    *idx = base + (*idx - before_inst as u32);
+                }
+                self.instances.extend(saved_quads);
+                self.image_batches.extend(saved_batches);
+            }
         }
+        flush_deferred_depth0(
+            &mut deferred,
+            &mut self.instances,
+            &mut self.image_batches,
+            &mut self.pass_segments,
+            &mut main_cleared,
+            &mut seg_start,
+        );
         let end = self.instances.len() as u32;
         if end > seg_start || !main_cleared {
             self.pass_segments.push(PassSegment {
@@ -1232,6 +1616,338 @@ impl UiRenderer {
             });
         }
     }
+}
+
+const EMPTY_BBOX: [f32; 4] = [
+    f32::INFINITY,
+    f32::INFINITY,
+    f32::NEG_INFINITY,
+    f32::NEG_INFINITY,
+];
+
+struct GroupFrame {
+    depth: usize,
+    opacity: f32,
+    cleared: bool,
+    bbox: [f32; 4],
+    deferred_start: Option<(usize, usize)>,
+}
+
+#[derive(Default)]
+struct ScratchPacker {
+    x: u32,
+    y: u32,
+    row_h: u32,
+}
+
+impl ScratchPacker {
+    fn alloc(&mut self, w: u32, h: u32) -> Option<(u32, u32)> {
+        let pw = w.checked_add(2)?;
+        let ph = h.checked_add(2)?;
+        if pw > SCRATCH_W || ph > SCRATCH_H {
+            return None;
+        }
+        if self.x + pw > SCRATCH_W {
+            self.y += self.row_h;
+            self.x = 0;
+            self.row_h = 0;
+        }
+        if self.y + ph > SCRATCH_H {
+            return None;
+        }
+        let slot = (self.x + 1, self.y + 1);
+        self.x += pw;
+        self.row_h = self.row_h.max(ph);
+        Some(slot)
+    }
+}
+
+#[derive(Default)]
+struct DeferredDepth0 {
+    quads: Vec<QuadInstance>,
+    batches: Vec<(u32, BatchBind)>,
+    blits: Vec<QuadInstance>,
+    bboxes: Vec<[f32; 4]>,
+}
+
+fn bboxes_overlap(a: [f32; 4], b: [f32; 4]) -> bool {
+    a[0] < b[2] && a[2] > b[0] && a[1] < b[3] && a[3] > b[1]
+}
+
+fn quads_overlap_any(quads: &[QuadInstance], bboxes: &[[f32; 4]]) -> bool {
+    let mut qb = EMPTY_BBOX;
+    extend_group_bbox(&mut qb, quads);
+    if qb[0] >= qb[2] || qb[1] >= qb[3] {
+        return false;
+    }
+    bboxes.iter().any(|b| bboxes_overlap(qb, *b))
+}
+
+fn flush_deferred_depth0(
+    deferred: &mut DeferredDepth0,
+    instances: &mut Vec<QuadInstance>,
+    image_batches: &mut Vec<(u32, BatchBind)>,
+    pass_segments: &mut Vec<PassSegment>,
+    main_cleared: &mut bool,
+    seg_start: &mut u32,
+) {
+    if deferred.bboxes.is_empty() {
+        return;
+    }
+    let main_end = instances.len() as u32;
+    if main_end > *seg_start || !*main_cleared {
+        pass_segments.push(PassSegment {
+            target: None,
+            clear: !*main_cleared,
+            start: *seg_start,
+            end: main_end,
+        });
+        *main_cleared = true;
+    }
+    let group_start = instances.len() as u32;
+    for (rel_idx, bind) in deferred.batches.drain(..) {
+        image_batches.push((group_start + rel_idx, bind));
+    }
+    instances.append(&mut deferred.quads);
+    let group_end = instances.len() as u32;
+    pass_segments.push(PassSegment {
+        target: Some(0),
+        clear: true,
+        start: group_start,
+        end: group_end,
+    });
+    let blit_start = instances.len() as u32;
+    image_batches.push((blit_start, BatchBind::Group(0)));
+    instances.append(&mut deferred.blits);
+    let blit_end = instances.len() as u32;
+    image_batches.push((blit_end, BatchBind::Blank));
+    deferred.bboxes.clear();
+    *seg_start = blit_start;
+}
+
+fn hash_paint_list(paint_list: &PaintList) -> (u64, usize) {
+    let mut h = 0x9e37_79b9_7f4a_7c15u64;
+    let mix = |h: &mut u64, v: u64| {
+        *h = (*h ^ v).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        *h ^= *h >> 31;
+    };
+    let feed_bytes = |h: &mut u64, bytes: &[u8]| {
+        mix(h, bytes.len() as u64);
+        let (chunks, rem) = bytes.as_chunks::<8>();
+        for &chunk in chunks {
+            mix(h, u64::from_ne_bytes(chunk));
+        }
+        if !rem.is_empty() {
+            let mut buf = [0u8; 8];
+            buf[..rem.len()].copy_from_slice(rem);
+            mix(h, u64::from_ne_bytes(buf));
+        }
+    };
+    let feed_f32 = |h: &mut u64, v: f32| mix(h, u64::from(v.to_bits()));
+    let feed_rect = |h: &mut u64, r: Rect| {
+        mix(h, u64::from(r.x.to_bits()) | (u64::from(r.y.to_bits()) << 32));
+        mix(
+            h,
+            u64::from(r.width.to_bits()) | (u64::from(r.height.to_bits()) << 32),
+        );
+    };
+    let feed_color = |h: &mut u64, c: Color| {
+        mix(h, u64::from(c.r.to_bits()) | (u64::from(c.g.to_bits()) << 32));
+        mix(h, u64::from(c.b.to_bits()) | (u64::from(c.a.to_bits()) << 32));
+    };
+    let feed_radii = |h: &mut u64, r: CornerRadii| {
+        mix(h, u64::from(r.tl.to_bits()) | (u64::from(r.tr.to_bits()) << 32));
+        mix(h, u64::from(r.br.to_bits()) | (u64::from(r.bl.to_bits()) << 32));
+    };
+    let feed_border = |h: &mut u64, border: Option<roger_core::Border>| {
+        if let Some(bd) = border {
+            mix(h, 1 | ((bd.style as u64) << 8) | (u64::from(bd.width.to_bits()) << 32));
+            feed_color(h, bd.color);
+        } else {
+            mix(h, 0);
+        }
+    };
+    for cmd in &paint_list.commands {
+        match cmd {
+            PaintCommand::Rect {
+                bounds,
+                radii,
+                fill,
+                border,
+                shadow,
+            } => {
+                mix(&mut h, 1);
+                feed_rect(&mut h, *bounds);
+                feed_radii(&mut h, *radii);
+                feed_color(&mut h, *fill);
+                feed_border(&mut h, *border);
+                if let Some(sh) = shadow {
+                    mix(&mut h, 1);
+                    feed_f32(&mut h, sh.offset_x);
+                    feed_f32(&mut h, sh.offset_y);
+                    feed_f32(&mut h, sh.blur);
+                    feed_f32(&mut h, sh.spread);
+                    feed_color(&mut h, sh.color);
+                }
+            }
+            PaintCommand::RadialGlow {
+                bounds,
+                center,
+                radius_x,
+                radius_y,
+                color,
+            } => {
+                mix(&mut h, 2);
+                feed_rect(&mut h, *bounds);
+                feed_f32(&mut h, center.x);
+                feed_f32(&mut h, center.y);
+                feed_f32(&mut h, *radius_x);
+                feed_f32(&mut h, *radius_y);
+                feed_color(&mut h, *color);
+            }
+            PaintCommand::Text {
+                bounds,
+                text,
+                style,
+            } => {
+                mix(&mut h, 3);
+                feed_rect(&mut h, *bounds);
+                feed_bytes(&mut h, text.as_bytes());
+                mix(
+                    &mut h,
+                    (style.font as u64)
+                        | ((style.weight as u64) << 8)
+                        | ((style.align as u64) << 16)
+                        | (u64::from(style.wrap) << 24)
+                        | (u64::from(style.size.to_bits()) << 32),
+                );
+                feed_f32(&mut h, style.line_height);
+                feed_color(&mut h, style.color);
+            }
+            PaintCommand::Icon {
+                bounds,
+                icon,
+                color,
+                rotation,
+            } => {
+                mix(&mut h, 4);
+                feed_rect(&mut h, *bounds);
+                mix(&mut h, *icon as u64);
+                feed_color(&mut h, *color);
+                feed_f32(&mut h, *rotation);
+            }
+            PaintCommand::PixelArt { bounds, sprite } => {
+                use std::hash::{Hash, Hasher};
+                mix(&mut h, 5);
+                feed_rect(&mut h, *bounds);
+                let mut sh = std::collections::hash_map::DefaultHasher::new();
+                sprite.hash(&mut sh);
+                mix(&mut h, sh.finish());
+            }
+            PaintCommand::PushClip { bounds } => {
+                mix(&mut h, 6);
+                feed_rect(&mut h, *bounds);
+            }
+            PaintCommand::PopClip => mix(&mut h, 7),
+            PaintCommand::PopTransform => mix(&mut h, 8),
+            PaintCommand::PopOpacity => mix(&mut h, 9),
+            PaintCommand::RichText { bounds, text, .. } => {
+                mix(&mut h, 10);
+                feed_rect(&mut h, *bounds);
+                feed_f32(&mut h, text.size);
+                feed_f32(&mut h, text.line_height);
+                mix(&mut h, (text.align as u64) | (u64::from(text.wrap) << 8) | ((text.spans.len() as u64) << 16));
+                for span in &text.spans {
+                    feed_bytes(&mut h, span.text.as_bytes());
+                    mix(
+                        &mut h,
+                        (span.font as u64)
+                            | ((span.weight as u64) << 8)
+                            | (u64::from(span.underline) << 16)
+                            | (u64::from(span.strike) << 17)
+                            | (u64::from(span.size.to_bits()) << 32),
+                    );
+                    feed_color(&mut h, span.color);
+                    if let Some(chip) = span.chip {
+                        feed_color(&mut h, chip.fill);
+                        feed_border(&mut h, chip.border);
+                        feed_f32(&mut h, chip.radius);
+                        feed_f32(&mut h, chip.pad_x);
+                    }
+                    if let Some(pill) = &span.pill {
+                        feed_bytes(&mut h, pill.suffix.as_bytes());
+                        feed_color(&mut h, pill.suffix_color);
+                    }
+                }
+            }
+            PaintCommand::Image {
+                bounds,
+                source,
+                fit,
+                radii,
+            } => {
+                mix(&mut h, 11);
+                feed_rect(&mut h, *bounds);
+                feed_bytes(&mut h, source.as_bytes());
+                mix(&mut h, *fit as u64);
+                feed_radii(&mut h, *radii);
+            }
+            PaintCommand::Path { path, fill, stroke } => {
+                mix(&mut h, 12);
+                mix(&mut h, path.segments.len() as u64);
+                if let Some(c) = fill {
+                    feed_color(&mut h, *c);
+                }
+                if let Some(s) = stroke {
+                    feed_f32(&mut h, s.width);
+                    feed_color(&mut h, s.color);
+                }
+                for seg in &path.segments {
+                    match *seg {
+                        roger_core::PathSegment::Move(p) => {
+                            mix(&mut h, 1);
+                            feed_f32(&mut h, p.x);
+                            feed_f32(&mut h, p.y);
+                        }
+                        roger_core::PathSegment::Line(p) => {
+                            mix(&mut h, 2);
+                            feed_f32(&mut h, p.x);
+                            feed_f32(&mut h, p.y);
+                        }
+                        roger_core::PathSegment::Quad(a, b) => {
+                            mix(&mut h, 3);
+                            feed_f32(&mut h, a.x);
+                            feed_f32(&mut h, a.y);
+                            feed_f32(&mut h, b.x);
+                            feed_f32(&mut h, b.y);
+                        }
+                        roger_core::PathSegment::Cubic(a, b, c) => {
+                            mix(&mut h, 4);
+                            feed_f32(&mut h, a.x);
+                            feed_f32(&mut h, a.y);
+                            feed_f32(&mut h, b.x);
+                            feed_f32(&mut h, b.y);
+                            feed_f32(&mut h, c.x);
+                            feed_f32(&mut h, c.y);
+                        }
+                        roger_core::PathSegment::Close => mix(&mut h, 5),
+                    }
+                }
+            }
+            PaintCommand::PushTransform(t) => {
+                mix(&mut h, 13);
+                feed_f32(&mut h, t.x);
+                feed_f32(&mut h, t.y);
+                feed_f32(&mut h, t.scale);
+            }
+            PaintCommand::PushOpacity(op) => {
+                mix(&mut h, 14);
+                feed_f32(&mut h, *op);
+            }
+            PaintCommand::Orbit25 { .. } => mix(&mut h, 15),
+        }
+    }
+    (h, paint_list.commands.len())
 }
 
 fn create_group_layer(
@@ -1371,6 +2087,33 @@ fn emit_dashed_border(
             dash: Some((dash, dash)),
         }),
     );
+}
+
+fn extend_group_bbox(bbox: &mut [f32; 4], quads: &[QuadInstance]) {
+    for q in quads {
+        let blur = if q.params[2] == 1.0 { q.params[1] * 3.0 } else { 0.0 };
+        let qx0 = (q.bounds[0] - blur).max(q.clip_rect[0]);
+        let qy0 = (q.bounds[1] - blur).max(q.clip_rect[1]);
+        let qx1 = (q.bounds[0] + q.bounds[2] + blur).min(q.clip_rect[0] + q.clip_rect[2]);
+        let qy1 = (q.bounds[1] + q.bounds[3] + blur).min(q.clip_rect[1] + q.clip_rect[3]);
+        if qx1 > qx0 && qy1 > qy0 {
+            bbox[0] = bbox[0].min(qx0);
+            bbox[1] = bbox[1].min(qy0);
+            bbox[2] = bbox[2].max(qx1);
+            bbox[3] = bbox[3].max(qy1);
+        }
+    }
+}
+
+fn intersects_clip(bounds: Rect, pad: f32, scale: f32, clip: [f32; 4]) -> bool {
+    if clip[2] <= 0.0 || clip[3] <= 0.0 {
+        return false;
+    }
+    let x0 = (bounds.x - pad) * scale;
+    let y0 = (bounds.y - pad) * scale;
+    let x1 = (bounds.x + bounds.width + pad) * scale;
+    let y1 = (bounds.y + bounds.height + pad) * scale;
+    x1 > clip[0] && x0 < clip[0] + clip[2] && y1 > clip[1] && y0 < clip[1] + clip[3]
 }
 
 fn snap_rect_px(bounds: Rect, scale: f32) -> [f32; 4] {
@@ -2379,6 +3122,56 @@ mod tests {
     }
 
     #[test]
+    fn disjoint_sibling_opacity_groups_batch_into_one_group_pass() {
+        let mut offscreen = OffscreenRenderer::new().expect("Metal offscreen init");
+        let surface = Color::from_rgba8(236, 238, 242, 255);
+        let track = Color::from_rgba8(217, 221, 229, 255);
+        let thumb = Color::from_rgba8(79, 83, 90, 255);
+        let mut cmds = vec![PaintCommand::Rect {
+            bounds: Rect::new(0.0, 0.0, 120.0, 120.0),
+            radii: CornerRadii::zero(),
+            fill: surface,
+            border: None,
+            shadow: None,
+        }];
+        for row in 0..4 {
+            let y = 10.0 + row as f32 * 26.0;
+            cmds.push(PaintCommand::Rect {
+                bounds: Rect::new(4.0, y, 40.0, 18.0),
+                radii: CornerRadii::zero(),
+                fill: surface,
+                border: None,
+                shadow: None,
+            });
+            cmds.push(PaintCommand::PushOpacity(0.5));
+            cmds.push(PaintCommand::Rect {
+                bounds: Rect::new(60.0, y, 32.0, 18.0),
+                radii: CornerRadii::all(9.0),
+                fill: track,
+                border: None,
+                shadow: None,
+            });
+            cmds.push(PaintCommand::Rect {
+                bounds: Rect::new(63.0, y + 3.0, 12.0, 12.0),
+                radii: CornerRadii::all(6.0),
+                fill: thumb,
+                border: None,
+                shadow: None,
+            });
+            cmds.push(PaintCommand::PopOpacity);
+        }
+        let (w, rgba) = draw(&mut offscreen, cmds, 1.0);
+        assert_eq!(offscreen.last_pass_count(), 1);
+        for row in 0..4 {
+            let py = 19 + row * 26;
+            let px = pixel_at(&rgba, w, 69, py);
+            assert!((i32::from(px[0]) - 157).abs() <= 1, "row {row} red {:?}", px);
+            assert!((i32::from(px[1]) - 160).abs() <= 1, "row {row} green {:?}", px);
+            assert!((i32::from(px[2]) - 166).abs() <= 1, "row {row} blue {:?}", px);
+        }
+    }
+
+    #[test]
     fn dashed_border_alternates_painted_and_gap_pixels() {
         let mut offscreen = OffscreenRenderer::new().expect("Metal offscreen init");
         let (w, rgba) = draw(
@@ -2569,5 +3362,41 @@ mod tests {
         };
         assert!(has_blue_in(16, 34), "leading ticket icon should render on the left");
         assert!(has_blue_in(85, 220), "trailing status suffix should render on the right");
+    }
+
+    #[test]
+    fn offscreen_clipped_commands_are_culled_before_emitting_quads() {
+        let mut offscreen = OffscreenRenderer::new().expect("headless gpu");
+        let mut list = PaintList::default();
+        list.push(PaintCommand::PushClip {
+            bounds: Rect::new(0.0, 0.0, 200.0, 100.0),
+        });
+        list.push(PaintCommand::Rect {
+            bounds: Rect::new(10.0, 10.0, 50.0, 20.0),
+            radii: CornerRadii::default(),
+            fill: Color::WHITE,
+            border: None,
+            shadow: None,
+        });
+        for i in 0..200 {
+            list.push(PaintCommand::Rect {
+                bounds: Rect::new(10.0, 200.0 + i as f32 * 30.0, 180.0, 24.0),
+                radii: CornerRadii::default(),
+                fill: Color::WHITE,
+                border: None,
+                shadow: None,
+            });
+        }
+        list.push(PaintCommand::PopClip);
+        let quads = offscreen
+            .render_gpu_only(
+                &list,
+                &TestBlockRasterizer,
+                Size::new(200.0, 100.0),
+                1.0,
+                Color::BLACK,
+            )
+            .expect("render");
+        assert_eq!(quads, 1);
     }
 }

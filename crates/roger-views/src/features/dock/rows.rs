@@ -50,11 +50,12 @@ fn text_line(text: impl Into<String>, size: f32, weight: FontWeight, line_height
     )
 }
 
-pub fn section(
+pub fn section_header(
     dock: &Dock<'_, '_>,
     section: ThreadDockSection,
-    tasks: &[&OrchTask],
+    count: usize,
     forced_open: bool,
+    with_bottom_margin: bool,
 ) -> Element {
     let ctx = dock.ctx;
     let tokens = ctx.tokens;
@@ -68,8 +69,17 @@ pub fn section(
     } else {
         tokens.text_muted.with_alpha(0.72)
     };
+    let mut style = LayoutStyle::row()
+        .w_full()
+        .padding(Edges::xy(7.0, 1.0))
+        .gap(5.0)
+        .align(Align::Center)
+        .shrink(0.0);
+    if with_bottom_margin {
+        style = style.margin(Edges::new(0.0, 0.0, 2.0, 0.0));
+    }
     let mut header = Element::row(Role::Button)
-        .with_label(format!("{title} {}", tasks.len()))
+        .with_label(format!("{title} {count}"))
         .with_value(if collapsed { "collapsed" } else { "expanded" })
         .with_action(DockAction::ToggleSection(key.to_string()).into())
         .with_disabled(forced_open)
@@ -79,15 +89,7 @@ pub fn section(
         } else {
             CursorKind::Pointer
         })
-        .with_style(
-            LayoutStyle::row()
-                .w_full()
-                .padding(Edges::xy(7.0, 1.0))
-                .margin(Edges::new(0.0, 0.0, 2.0, 0.0))
-                .gap(5.0)
-                .align(Align::Center)
-                .shrink(0.0),
-        )
+        .with_style(style)
         .with_radius(tokens.radius_sm)
         .child(ctx.rotated_icon(
             format!("dock-sec-chev:{key}"),
@@ -107,7 +109,7 @@ pub fn section(
     if let Some(color) = step_color(ctx, section) {
         header = header.child(super::dot(color));
     }
-    header = header
+    header
         .with_test_id(id)
         .child(
             text_line(title.to_uppercase(), 9.5, FontWeight::SemiBold, 1.45, muted_ink)
@@ -115,9 +117,26 @@ pub fn section(
         )
         .child(spacer())
         .child(
-            text_line(tasks.len().to_string(), 9.5, FontWeight::SemiBold, 1.45, muted_ink)
+            text_line(count.to_string(), 9.5, FontWeight::SemiBold, 1.45, muted_ink)
                 .with_letter_spacing_em(0.06),
-        );
+        )
+}
+
+pub fn task_row(dock: &Dock<'_, '_>, section: ThreadDockSection, task: &OrchTask) -> Element {
+    row(dock, section, task)
+}
+
+pub fn section(
+    dock: &Dock<'_, '_>,
+    section: ThreadDockSection,
+    tasks: &[&OrchTask],
+    forced_open: bool,
+) -> Element {
+    let ctx = dock.ctx;
+    let key = section_key(section);
+    let collapsed = !forced_open && ctx.state.is_section_collapsed(key);
+    let title = section.label();
+    let header = section_header(dock, section, tasks.len(), forced_open, true);
     let motion_key = format!("dock-sec:{key}");
     let target = if collapsed { 0.0 } else { 1.0 };
     let open_t = ctx.ui.motion.value(&motion_key, target);

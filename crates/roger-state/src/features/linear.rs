@@ -46,6 +46,8 @@ pub struct LinearState {
     pub statuses: StatusRefCache,
     watched: Vec<String>,
     pub(crate) shown: std::collections::BTreeSet<String>,
+    #[serde(skip)]
+    pub(crate) ref_scan_key: Option<u64>,
     pub wave: WaveCard,
     pub last_batch: Option<TicketBatchSpawnResponse>,
 }
@@ -154,8 +156,12 @@ impl AppState {
     }
 
     pub fn linear_card_keys(&self) -> HashMap<String, String> {
+        Self::linear_card_keys_from(&self.deck_cards())
+    }
+
+    pub fn linear_card_keys_from(cards: &[crate::DeckCard]) -> HashMap<String, String> {
         let mut map = HashMap::new();
-        for card in self.deck_cards() {
+        for card in cards {
             if card.kind == crate::DeckCardKind::Blocked {
                 continue;
             }
@@ -177,20 +183,30 @@ impl AppState {
 
     pub fn linear_listing(&self, card_keys: &HashMap<String, String>) -> LinearListing<'_> {
         let filters = self.linear_filters();
+        let has_filters = !filters.projects.is_empty() || !filters.initiatives.is_empty();
         let mut groups = group_linear_issues(&self.linear_issues);
-        let filtered = filter_linear_issues(&self.linear_issues, &filters);
+        let kept_ptrs: Option<std::collections::HashSet<usize>> = has_filters.then(|| {
+            filter_linear_issues(&self.linear_issues, &filters)
+                .into_iter()
+                .map(|issue| std::ptr::from_ref(issue) as usize)
+                .collect()
+        });
         let ready_only = self.features.linear.ready_only;
-        let keep = |issue: &LinearAssignedIssue| {
-            filtered.iter().any(|kept| std::ptr::eq(*kept, issue))
-                && (!ready_only
-                    || summarize_issue_dependencies(issue).is_ready
-                        && find_linear_thread_links(&self.tasks, &issue.identifier, card_keys)
-                            .is_empty())
-        };
-        for group in &mut groups {
-            group.issues.retain(|issue| keep(issue));
+        if kept_ptrs.is_some() || ready_only {
+            let keep = |issue: &LinearAssignedIssue| {
+                kept_ptrs
+                    .as_ref()
+                    .is_none_or(|set| set.contains(&(std::ptr::from_ref(issue) as usize)))
+                    && (!ready_only
+                        || summarize_issue_dependencies(issue).is_ready
+                            && find_linear_thread_links(&self.tasks, &issue.identifier, card_keys)
+                                .is_empty())
+            };
+            for group in &mut groups {
+                group.issues.retain(|issue| keep(issue));
+            }
+            groups.retain(|group| !group.issues.is_empty());
         }
-        groups.retain(|group| !group.issues.is_empty());
         let shown = groups.iter().map(|group| group.issues.len()).sum();
         LinearListing { groups, shown }
     }

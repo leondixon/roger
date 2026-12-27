@@ -25,7 +25,9 @@ use roger_core::{
     ResolvedTokens, RichText, Role, TextAlign, TextMeasurer, TextSpan, TextStyle, ThemeMode,
     UiAction,
 };
-use roger_kit::{label, rich::MarkdownView, virtual_list, ButtonVariant, Tone};
+use roger_kit::{
+    label, rich::MarkdownView, virtual_list, virtual_list_around, ButtonVariant, Tone,
+};
 use roger_layout::{Align, Dim, Element, ElementKind, LayoutStyle};
 use roger_protocol::{ArtifactCommand, OrchArtifact, OrchTask};
 use roger_state::logic::threads::age::{format_full_timestamp, format_relative_time};
@@ -602,9 +604,181 @@ pub fn markdown(
     root
 }
 
+pub fn markdown_virtual(
+    ctx: &RenderCtx<'_>,
+    task: &OrchTask,
+    key: String,
+    scroll_id: &str,
+    reading_width: f32,
+    source: &str,
+    selection_region: String,
+) -> Option<Element> {
+    let view = ctx.state.features.documents.view(&key);
+    let events = |event: MdEvent| {
+        Some(
+            DocumentsAction::Event {
+                document: key.clone(),
+                task_id: Some(task.id.clone()),
+                event,
+            }
+            .into(),
+        )
+    };
+    let md = MarkdownView {
+        events: Some(&events),
+        state: Some(&view),
+        size: ctx.tokens.size_md,
+        ..MarkdownView::new(&key)
+    };
+    let blocks = md.parse_blocks(source);
+    if blocks.len() <= 40 {
+        return None;
+    }
+    let tokens = ctx.tokens;
+    let focus_row = ctx
+        .ui
+        .pending_reveal_texts(&selection_region)
+        .and_then(|texts| find_matching_block(&blocks, texts));
+    let mut area =
+        virtual_list_around(ctx.ui, scroll_id, blocks.len(), 36.0, focus_row, tokens, |index| {
+        let (mut el, mut top) = md.render_block(&blocks, index, tokens);
+        if index > 0
+            && matches!(blocks[index - 1], roger_text::md::Block::Heading { level: 1, .. })
+            && top >= 6.0
+        {
+            top -= 2.0;
+        }
+        normalize_artifact_markdown(&mut el, tokens);
+        Element::row(Role::ListItem)
+            .with_style(
+                LayoutStyle::row()
+                    .w_full()
+                    .shrink(0.0)
+                    .justify(roger_layout::Justify::Center)
+                    .padding(Edges::new(top, 0.0, 0.0, 0.0)),
+            )
+            .child(
+                Element::column(Role::Region)
+                    .with_style(
+                        LayoutStyle::column()
+                            .w_full()
+                            .max_w(reading_width)
+                            .shrink(0.0),
+                    )
+                    .child(el),
+            )
+    })
+    .selection_region(selection_region);
+    area.style.flex_grow = 1.0;
+    area.style.width = Dim::Percent(100.0);
+    area.style.padding = Edges::xy(28.0, 22.0);
+    Some(area)
+}
+
+fn block_plain_text(block: &roger_text::md::Block, out: &mut String) {
+    use roger_text::md::{Block, Inline, Slide};
+    fn push_inlines(inlines: &[Inline], out: &mut String) {
+        for inline in inlines {
+            match inline {
+                Inline::Text(s) | Inline::Code(s) | Inline::Mention { text: s, .. } => {
+                    out.push_str(s);
+                }
+                Inline::Break => out.push(' '),
+                Inline::Strong(xs)
+                | Inline::Emphasis(xs)
+                | Inline::Strike(xs)
+                | Inline::Link { content: xs, .. } => push_inlines(xs, out),
+                Inline::Image { alt, .. } => out.push_str(alt),
+            }
+        }
+    }
+    match block {
+        Block::Paragraph(xs) | Block::Heading { content: xs, .. } => push_inlines(xs, out),
+        Block::Code { code, .. } => out.push_str(code),
+        Block::Mermaid { source, .. } => out.push_str(source),
+        Block::Rule => {}
+        Block::Carousel(slides) => {
+            for slide in slides {
+                match slide {
+                    Slide::Image { alt, .. } => {
+                        out.push_str(alt);
+                        out.push(' ');
+                    }
+                    Slide::Blocks(bs) => {
+                        for b in bs {
+                            block_plain_text(b, out);
+                            out.push(' ');
+                        }
+                    }
+                }
+            }
+        }
+        Block::Table { head, rows, .. } => {
+            for cell in head {
+                push_inlines(cell, out);
+                out.push(' ');
+            }
+            for row in rows {
+                for cell in row {
+                    push_inlines(cell, out);
+                    out.push(' ');
+                }
+            }
+        }
+        Block::Quote(bs) | Block::Alert { body: bs, .. } => {
+            for b in bs {
+                block_plain_text(b, out);
+                out.push(' ');
+            }
+        }
+        Block::List { items, .. } => {
+            for item in items {
+                for b in &item.body {
+                    block_plain_text(b, out);
+                    out.push(' ');
+                }
+            }
+        }
+    }
+}
+
+fn find_matching_block(blocks: &[roger_text::md::Block], texts: &[String]) -> Option<usize> {
+    let tidy = |s: &str| {
+        let words: Vec<&str> = s.split_whitespace().collect();
+        words.join(" ").to_lowercase()
+    };
+    let needles: Vec<String> = texts
+        .iter()
+        .map(|text| tidy(text.trim().lines().next().unwrap_or_default()))
+        .filter(|needle| !needle.is_empty())
+        .collect();
+    if needles.is_empty() {
+        return None;
+    }
+    let mut buf = String::new();
+    for needle in &needles {
+        for (idx, block) in blocks.iter().enumerate() {
+            buf.clear();
+            block_plain_text(block, &mut buf);
+            if tidy(&buf).contains(needle) {
+                return Some(idx);
+            }
+        }
+    }
+    None
+}
+
+static ARTIFACT_FONT_ENGINE: OnceLock<FontEngine> = OnceLock::new();
+
 fn font_engine() -> &'static FontEngine {
-    static ENGINE: OnceLock<FontEngine> = OnceLock::new();
-    ENGINE.get_or_init(FontEngine::new)
+    ARTIFACT_FONT_ENGINE.get_or_init(FontEngine::new)
+}
+
+pub(crate) fn clear_caches() {
+    lines::clear_cache();
+    if let Some(engine) = ARTIFACT_FONT_ENGINE.get() {
+        engine.clear_cache();
+    }
 }
 
 fn normalize_artifact_markdown(el: &mut Element, tokens: &ResolvedTokens) {

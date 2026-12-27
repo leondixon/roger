@@ -153,7 +153,7 @@ pub fn build(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
     };
 
     let scope = state.diff_scope(&task.id, &doc);
-    let items = state.diff_items(&task.id, &doc);
+    let items = state.diff_items_cached(&task.id, &doc);
     let show_review_toggle = false;
     let show_toolbar = show_review_toggle || scope.len() > LARGE_DIFF_FILE_COUNT;
     let show_tier_bar = show_toolbar && !doc.guide.is_empty();
@@ -176,6 +176,7 @@ pub fn build(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
             ctx,
             task,
             &doc,
+            &scope,
             diff.truncated,
             &items,
             show_review_toggle,
@@ -325,18 +326,22 @@ fn toolbar(
     ctx: &RenderCtx<'_>,
     task: &OrchTask,
     doc: &DiffDoc,
+    scope: &[usize],
     truncated: bool,
     items: &[DiffItem],
     show_review_toggle: bool,
 ) -> Element {
     let state = ctx.state;
     let tokens = ctx.tokens;
-    let scope = state.diff_scope(&task.id, doc);
     let total = scope.len();
-    let reviewed = scope
-        .iter()
-        .filter(|&&i| state.features.diff.is_reviewed(&task.id, doc.path(i)))
-        .count();
+    let reviewed = if show_review_toggle {
+        scope
+            .iter()
+            .filter(|&&i| state.features.diff.is_reviewed(&task.id, doc.path(i)))
+            .count()
+    } else {
+        0
+    };
 
     let mut bar = Element::row(Role::Region)
         .with_test_id("diff-toolbar")
@@ -370,15 +375,14 @@ fn toolbar(
     }
     bar = bar.child(roger_kit::spacer());
 
-    let open = items
+    let has_open = items
         .iter()
-        .filter(|item| matches!(item, DiffItem::Line { line: None, .. } | DiffItem::Notice(_)))
-        .count();
+        .any(|item| matches!(item, DiffItem::Line { line: None, .. } | DiffItem::Notice(_)));
     let set_all = |expanded| DiffAction::SetAllExpanded {
         task_id: task.id.clone(),
         expanded,
     };
-    let all_open = state.diff_all_expanded(&task.id, doc, &scope);
+    let all_open = state.diff_all_expanded(&task.id, doc, scope);
     let wrap = state.features.diff.wrap;
     let bar = bar
         .child(
@@ -405,7 +409,7 @@ fn toolbar(
                 set_all(false).into(),
             )
             .with_label("Collapse all files")
-            .with_disabled(open == 0),
+            .with_disabled(!has_open),
         )
         .child(
             small_button(

@@ -266,6 +266,51 @@ impl<'a> MarkdownView<'a> {
         }
     }
 
+    pub fn parse_blocks(&self, text: &str) -> std::sync::Arc<Vec<Block>> {
+        if self.options.issues.is_some() {
+            return md::parse_cached(text, &self.options);
+        }
+        with_default_issues(|issues| {
+            let options = MdOptions {
+                issues,
+                ..self.options
+            };
+            md::parse_cached(text, &options)
+        })
+    }
+
+    pub fn render_block(
+        &self,
+        blocks: &[Block],
+        index: usize,
+        tokens: &ResolvedTokens,
+    ) -> (Element, f32) {
+        let builder = Builder {
+            view: self,
+            tokens,
+            copy: RefCell::default(),
+        };
+        let base = TextStyle {
+            font: FontKind::Sans,
+            size: self.size,
+            weight: FontWeight::Regular,
+            line_height: self.line_height,
+            color: tokens.text_primary,
+            align: TextAlign::Left,
+            wrap: true,
+        };
+        let block = &blocks[index];
+        let el = builder.block(block, &format!("{}/{index}", self.key), &base);
+        let top = if index == 0 {
+            0.0
+        } else {
+            block_margins(&blocks[index - 1], self.gap)
+                .1
+                .max(block_margins(block, self.gap).0)
+        };
+        (el, top)
+    }
+
     pub fn view(&self, text: &str, tokens: &ResolvedTokens) -> Element {
         if self.options.issues.is_some() {
             return self.build(md::parse_cached(text, &self.options).iter(), tokens);

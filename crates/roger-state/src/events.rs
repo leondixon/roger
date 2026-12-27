@@ -7,6 +7,8 @@ use crate::AppState;
 use roger_core::{InspectorTab, ToastVariant, UiAction};
 use roger_protocol::*;
 
+const MAX_LIVE_TOOL_CALLS: usize = 128;
+
 /// why: a ready-to-ship thread's activity is a message for the user, so a finished turn keeps it.
 fn finish_turn(task: &mut OrchTask) {
     if task.status != OrchTaskStatus::ReadyToShip {
@@ -22,6 +24,10 @@ fn replace_if_set(target: &mut String, value: String) {
 
 impl AppState {
     pub fn apply_server_event(&mut self, event: ServerEvent) {
+        let fast_progress = matches!(
+            &event,
+            ServerEvent::OrchestratorEvent(OrchEvent::TaskProgress { .. })
+        );
         match event {
             ServerEvent::OrchestratorEvent(event) => self.apply_orch_event(event),
             ServerEvent::ChatUpdated(chat) => self.receive_chat(chat),
@@ -102,6 +108,9 @@ impl AppState {
                 tracing::warn!(%event_type, "ignoring an unknown event from the backend");
             }
         }
+        if fast_progress {
+            return;
+        }
         self.reconcile_card_inputs();
         self.close_offscreen_script();
         self.sync_impact();
@@ -168,6 +177,10 @@ impl AppState {
                 if let Some(call) = tool_call {
                     let calls = inspector.tool_calls.entry(task_id.clone()).or_default();
                     upsert_by_id(calls, call, |call| &call.id);
+                    if calls.len() > MAX_LIVE_TOOL_CALLS {
+                        let excess = calls.len() - MAX_LIVE_TOOL_CALLS;
+                        calls.drain(..excess);
+                    }
                 }
                 if let Some(preview) = &delta_preview {
                     inspector.previews.insert(task_id.clone(), preview.clone());
@@ -178,9 +191,19 @@ impl AppState {
                     activity
                 };
                 if !text.is_empty() {
-                    self.edit_task(&task_id, |task| task.current_activity = Some(text.clone()));
+                    if let Some(task) = self.tasks.iter_mut().find(|t| t.id == task_id) {
+                        task.current_activity = Some(text.clone());
+                    } else if let Some(task) = self.history_tasks.iter_mut().find(|t| t.id == task_id)
+                    {
+                        task.current_activity = Some(text.clone());
+                    } else if let Some(task) = self.failed_tasks.iter_mut().find(|t| t.id == task_id)
+                    {
+                        task.current_activity = Some(text.clone());
+                    }
                     self.live_activity.insert(task_id, text);
                 }
+                self.bump_rev();
+                return;
             }
             OrchEvent::TaskTurnFinished {
                 task_id,
@@ -469,6 +492,17 @@ impl AppState {
                 upsert_by_id(&mut self.tasks, task, |task| &task.id);
             }
             return;
+        }
+        if !prepend {
+            let target = match home {
+                TaskHome::Active => &mut self.tasks,
+                TaskHome::Finished => &mut self.history_tasks,
+                TaskHome::Ended => &mut self.failed_tasks,
+            };
+            if let Some(existing) = target.iter_mut().find(|known| known.id == task.id) {
+                *existing = task;
+                return;
+            }
         }
         for (list, place) in [
             (&mut self.tasks, TaskHome::Active),

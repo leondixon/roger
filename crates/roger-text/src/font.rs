@@ -8,7 +8,43 @@ use roger_core::{
 };
 use std::collections::HashMap;
 use std::fs;
+use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::Arc;
+
+#[derive(Default)]
+pub(crate) struct FxHasher(u64);
+
+impl Hasher for FxHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        let (chunks, rem) = bytes.as_chunks::<8>();
+        for &chunk in chunks {
+            self.write_u64(u64::from_ne_bytes(chunk));
+        }
+        for &b in rem {
+            self.0 = (self.0.rotate_left(5) ^ u64::from(b)).wrapping_mul(0x517c_c1b7_2722_0a95);
+        }
+    }
+    fn write_u64(&mut self, i: u64) {
+        self.0 = (self.0.rotate_left(5) ^ i).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+    fn write_u32(&mut self, i: u32) {
+        self.write_u64(u64::from(i));
+    }
+    fn write_u16(&mut self, i: u16) {
+        self.write_u64(u64::from(i));
+    }
+    fn write_u8(&mut self, i: u8) {
+        self.write_u64(u64::from(i));
+    }
+    fn write_usize(&mut self, i: usize) {
+        self.write_u64(i as u64);
+    }
+}
+
+pub(crate) type FxMap<K, V> = HashMap<K, V, BuildHasherDefault<FxHasher>>;
 
 const SANS_CANDIDATES: &[&str] = &[
     "/System/Library/Fonts/SFNS.ttf",
@@ -20,7 +56,7 @@ const MONO_CANDIDATES: &[&str] = &[
     "/System/Library/Fonts/Supplemental/Courier New.ttf",
 ];
 
-pub(crate) const MAX_TEXT_CACHE_ENTRIES: usize = 4096;
+pub(crate) const MAX_TEXT_CACHE_ENTRIES: usize = 2048;
 
 type GlyphCacheKey = (char, FontKind, FontWeight, u16);
 
@@ -51,12 +87,54 @@ struct LayoutKey {
     scale_bits: u32,
 }
 
+struct GenCache<K, V> {
+    cur: FxMap<K, V>,
+    prev: FxMap<K, V>,
+}
+
+impl<K, V> Default for GenCache<K, V> {
+    fn default() -> Self {
+        Self {
+            cur: FxMap::default(),
+            prev: FxMap::default(),
+        }
+    }
+}
+
+impl<K: Eq + std::hash::Hash, V> GenCache<K, V> {
+    fn get(&self, key: &K) -> Option<&V> {
+        self.cur.get(key).or_else(|| self.prev.get(key))
+    }
+
+    fn insert(&mut self, key: K, value: V) {
+        if self.cur.len() >= MAX_TEXT_CACHE_ENTRIES && !self.cur.contains_key(&key) {
+            self.prev = std::mem::take(&mut self.cur);
+        }
+        self.cur.insert(key, value);
+    }
+
+    fn clear(&mut self) {
+        self.cur.clear();
+        self.prev.clear();
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.cur.len()
+    }
+
+    #[cfg(test)]
+    fn is_empty(&self) -> bool {
+        self.cur.is_empty() && self.prev.is_empty()
+    }
+}
+
 pub struct FontEngine {
     sans: Option<FontVec>,
     mono: Option<FontVec>,
-    cache: RwLock<HashMap<GlyphCacheKey, Option<RasterizedGlyph>>>,
-    measure_cache: RwLock<HashMap<MeasureKey, (String, TextMetrics)>>,
-    layout_cache: RwLock<HashMap<LayoutKey, (String, Vec<PositionedGlyph>)>>,
+    cache: RwLock<FxMap<GlyphCacheKey, Option<RasterizedGlyph>>>,
+    measure_cache: RwLock<GenCache<MeasureKey, (String, TextMetrics)>>,
+    layout_cache: RwLock<GenCache<LayoutKey, (String, Vec<PositionedGlyph>)>>,
     pub(crate) rich_cache: RwLock<RichCache>,
 }
 
@@ -73,9 +151,9 @@ impl FontEngine {
         Self {
             sans,
             mono,
-            cache: RwLock::new(HashMap::new()),
-            measure_cache: RwLock::new(HashMap::new()),
-            layout_cache: RwLock::new(HashMap::new()),
+            cache: RwLock::new(FxMap::default()),
+            measure_cache: RwLock::default(),
+            layout_cache: RwLock::default(),
             rich_cache: RwLock::default(),
         }
     }
@@ -84,9 +162,9 @@ impl FontEngine {
         Self {
             sans: None,
             mono: None,
-            cache: RwLock::new(HashMap::new()),
-            measure_cache: RwLock::new(HashMap::new()),
-            layout_cache: RwLock::new(HashMap::new()),
+            cache: RwLock::new(FxMap::default()),
+            measure_cache: RwLock::default(),
+            layout_cache: RwLock::default(),
             rich_cache: RwLock::default(),
         }
     }
@@ -716,11 +794,9 @@ impl TextMeasurer for FontEngine {
             line_count,
         };
 
-        let mut cache = self.measure_cache.write();
-        if cache.len() >= MAX_TEXT_CACHE_ENTRIES && !cache.contains_key(&key) {
-            cache.clear();
-        }
-        cache.insert(key, (text.to_string(), metrics));
+        self.measure_cache
+            .write()
+            .insert(key, (text.to_string(), metrics));
         metrics
     }
 
@@ -792,13 +868,9 @@ impl GlyphRasterizer for FontEngine {
         }
 
         let mut positioned = self.layout_text_origin(text, style, origin_bounds, scale);
-        {
-            let mut cache = self.layout_cache.write();
-            if cache.len() >= MAX_TEXT_CACHE_ENTRIES && !cache.contains_key(&key) {
-                cache.clear();
-            }
-            cache.insert(key, (text.to_string(), positioned.clone()));
-        }
+        self.layout_cache
+            .write()
+            .insert(key, (text.to_string(), positioned.clone()));
 
         if bounds.x != 0.0 || bounds.y != 0.0 {
             for glyph in &mut positioned {
@@ -849,10 +921,21 @@ impl GlyphRasterizer for FontEngine {
 }
 
 pub(crate) fn hash_text(text: &str) -> u64 {
-    let mut hash = 0xcbf2_9ce4_8422_2325u64;
-    for &b in text.as_bytes() {
-        hash ^= u64::from(b);
-        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    let bytes = text.as_bytes();
+    let mut hash = 0x9e37_79b9_7f4a_7c15u64 ^ (bytes.len() as u64);
+    let (chunks, rem) = bytes.as_chunks::<8>();
+    for &chunk in chunks {
+        let word = u64::from_ne_bytes(chunk);
+        hash ^= word;
+        hash = hash.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        hash ^= hash >> 31;
+    }
+    if !rem.is_empty() {
+        let mut buf = [0u8; 8];
+        buf[..rem.len()].copy_from_slice(rem);
+        hash ^= u64::from_ne_bytes(buf);
+        hash = hash.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        hash ^= hash >> 31;
     }
     hash
 }

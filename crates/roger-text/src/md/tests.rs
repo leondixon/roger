@@ -312,7 +312,7 @@ fn cache_holds_finished_text_and_skips_the_streaming_tail() {
     let a = parse_streaming(full, &opts);
     let b = parse_streaming(&format!("{full} grows"), &opts);
     assert!(Arc::ptr_eq(&a[0], &b[0]));
-    assert!(CACHE.lock().entries.keys().all(|k| !k.contains("streaming tail item")));
+    assert!(CACHE.lock().entries.values().all(|e| !e.input.contains("streaming tail item")));
 }
 
 fn split(input: &str) -> (Vec<String>, String) {
