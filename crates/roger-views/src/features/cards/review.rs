@@ -1,3 +1,4 @@
+mod checks;
 mod decide;
 mod run;
 
@@ -182,6 +183,7 @@ pub fn build_review_card(
                 .clip(),
         )
         .child(card.copy());
+    body = body.children(checks::checks_strip(ctx, card.task));
     body = body.children(card.work());
     body = body.children(card.suggestions());
     body = body.children(card.warning());
