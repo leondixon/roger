@@ -611,3 +611,42 @@ fn empty_orbit_renders_roger_with_no_planets() {
     );
     shoot(&mut harness, "orbit-empty");
 }
+
+#[test]
+fn orbit_style_menu_switches_between_25d_orbit_and_25d_light() {
+    let mut harness = harness(live());
+    run(
+        &mut harness,
+        r#"[
+            {"op":"assert_node","test_id":"orbit-status-pill"},
+            {"op":"click","test_id":"orbit-settings"},
+            {"op":"click","test_id":"orbit-style-light"},
+            {"op":"assert_absent","test_id":"orbit-status-pill"}
+        ]"#,
+    );
+    assert_eq!(
+        harness.state().canvas_style,
+        roger_core::CanvasStyle::Orbit25Light
+    );
+    assert_eq!(
+        harness.state().prefs.orbit_style.as_deref(),
+        Some("orbit25light")
+    );
+
+    run(
+        &mut harness,
+        r#"[
+            {"op":"click","test_id":"orbit-settings"},
+            {"op":"click","test_id":"orbit-style-25d"},
+            {"op":"assert_node","test_id":"orbit-status-pill"}
+        ]"#,
+    );
+    assert_eq!(
+        harness.state().canvas_style,
+        roger_core::CanvasStyle::Orbit25
+    );
+    assert_eq!(
+        harness.state().prefs.orbit_style.as_deref(),
+        Some("orbit25")
+    );
+}

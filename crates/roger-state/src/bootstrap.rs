@@ -1,7 +1,7 @@
 use crate::events::{task_home, TaskHome};
 use crate::logic::plan::plan_replies::merge_plan_reply_snapshot;
 use crate::AppState;
-use roger_core::{AccentName, CanvasMode, CanvasStyle, PerfDisplayStyle, ThemeMode};
+use roger_core::{AccentName, CanvasMode, PerfDisplayStyle, ThemeMode};
 use roger_protocol::*;
 
 const MAX_CACHED_TASK_DATA: usize = 4;
@@ -189,33 +189,36 @@ impl AppState {
         {
             self.perf_display_style = PerfDisplayStyle::ThreeChip;
         }
+        let mut settings = settings;
         let prev_canvas = self
             .settings
             .as_ref()
             .map(|s| s.orchestrator_canvas_mode.as_str());
-        let apply_canvas = prev_canvas.is_none()
-            || prev_canvas != Some(settings.orchestrator_canvas_mode.as_str());
-        if apply_canvas {
-            match settings
-                .orchestrator_canvas_mode
-                .trim()
-                .to_ascii_lowercase()
-                .as_str()
-            {
-                "network" | "cards" => {
-                    self.canvas_mode = CanvasMode::Cards;
-                    self.canvas_style = CanvasStyle::Classic;
+        let first_settings = prev_canvas.is_none();
+        let canvas_changed = prev_canvas != Some(settings.orchestrator_canvas_mode.as_str());
+        if first_settings {
+            if let Some(pref_style) = self.saved_orbit_style_pref() {
+                self.canvas_mode = CanvasMode::Orbit25;
+                self.canvas_style = pref_style;
+                let pref_setting = Self::canvas_style_setting(pref_style);
+                if !settings
+                    .orchestrator_canvas_mode
+                    .trim()
+                    .eq_ignore_ascii_case(pref_setting)
+                {
+                    settings.orchestrator_canvas_mode = pref_setting.to_string();
+                    if self.connection.is_live() && !self.read_only {
+                        self.enqueue(SettingsCommand::Patch {
+                            patch: serde_json::json!({ "orchestrator_canvas_mode": pref_setting }),
+                        });
+                    }
                 }
-                "orbit25light" => {
-                    self.canvas_mode = CanvasMode::Orbit25;
-                    self.canvas_style = CanvasStyle::Orbit25Light;
-                }
-                "orbit25" | "orbit" | "classic" | "classic_orbit" | "board" | "graph" => {
-                    self.canvas_mode = CanvasMode::Orbit25;
-                    self.canvas_style = CanvasStyle::Orbit25;
-                }
-                _ => {}
+            } else {
+                self.apply_canvas_setting(&settings.orchestrator_canvas_mode);
             }
+        } else if canvas_changed {
+            self.apply_canvas_setting(&settings.orchestrator_canvas_mode);
+            self.remember_canvas();
         }
         self.check_slack_keys(&settings.slack_bot_token, &settings.slack_user_token);
         self.settings = Some(settings);

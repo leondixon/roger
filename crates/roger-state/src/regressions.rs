@@ -587,3 +587,107 @@ fn default_settings_keep_25d_orbit_while_explicit_modes_switch() {
     assert_eq!(state.canvas_mode, CanvasMode::Orbit25);
     assert_eq!(state.canvas_style, CanvasStyle::Orbit25Light);
 }
+
+#[test]
+fn switching_orbit_style_persists_to_backend_settings_and_local_prefs() {
+    let mut state = live();
+    state.apply_app_settings(roger_protocol::AppSettings {
+        orchestrator_canvas_mode: "orbit25light".into(),
+        ..Default::default()
+    });
+    state.take_effects();
+    assert_eq!(state.canvas_style, CanvasStyle::Orbit25Light);
+
+    let effect = state.apply_action(UiAction::SetCanvasStyle(CanvasStyle::Orbit25));
+    assert_eq!(state.canvas_mode, CanvasMode::Orbit25);
+    assert_eq!(state.canvas_style, CanvasStyle::Orbit25);
+    assert_eq!(state.prefs.canvas_view.as_deref(), Some("orbit25"));
+    assert_eq!(state.prefs.orbit_style.as_deref(), Some("orbit25"));
+    assert!(state.take_effects().contains(&BackendEffect::SavePrefs));
+    match effect {
+        Some(BackendEffect::Api(cmd)) => match *cmd {
+            ApiCommand::Settings(SettingsCommand::Patch { patch }) => {
+                assert_eq!(patch, serde_json::json!({ "orchestrator_canvas_mode": "orbit25" }));
+            }
+            other => panic!("expected SettingsCommand::Patch, got {other:?}"),
+        },
+        other => panic!("expected Api effect, got {other:?}"),
+    }
+
+    let effect = state.apply_action(UiAction::SetCanvasStyle(CanvasStyle::Orbit25Light));
+    assert_eq!(state.canvas_mode, CanvasMode::Orbit25);
+    assert_eq!(state.canvas_style, CanvasStyle::Orbit25Light);
+    assert_eq!(state.prefs.canvas_view.as_deref(), Some("orbit25light"));
+    assert_eq!(state.prefs.orbit_style.as_deref(), Some("orbit25light"));
+    assert!(state.take_effects().contains(&BackendEffect::SavePrefs));
+    match effect {
+        Some(BackendEffect::Api(cmd)) => match *cmd {
+            ApiCommand::Settings(SettingsCommand::Patch { patch }) => {
+                assert_eq!(
+                    patch,
+                    serde_json::json!({ "orchestrator_canvas_mode": "orbit25light" })
+                );
+            }
+            other => panic!("expected SettingsCommand::Patch, got {other:?}"),
+        },
+        other => panic!("expected Api effect, got {other:?}"),
+    }
+}
+
+#[test]
+fn saved_25d_orbit_pref_wins_over_stale_backend_orbit25light_on_launch_and_heals_backend() {
+    for canvas_view in [Some("orbit25".to_string()), Some("board".to_string())] {
+        let mut state = live();
+        state.load_prefs(
+            UiPrefs {
+                canvas_view,
+                orbit_style: Some("orbit25".into()),
+                ..Default::default()
+            },
+            true,
+        );
+        state.take_effects();
+        assert_eq!(state.canvas_mode, CanvasMode::Orbit25);
+        assert_eq!(state.canvas_style, CanvasStyle::Orbit25);
+
+        state.apply_bootstrap(StateSnapshotBundle {
+            settings: Some(roger_protocol::AppSettings {
+                orchestrator_canvas_mode: "orbit25light".into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        assert_eq!(state.canvas_mode, CanvasMode::Orbit25);
+        assert_eq!(state.canvas_style, CanvasStyle::Orbit25);
+        assert_eq!(
+            state.settings.as_ref().map(|s| s.orchestrator_canvas_mode.as_str()),
+            Some("orbit25")
+        );
+        let healed = state.take_effects().into_iter().any(|effect| match effect {
+            BackendEffect::Api(cmd) => matches!(
+                *cmd,
+                ApiCommand::Settings(SettingsCommand::Patch { patch })
+                    if patch == serde_json::json!({ "orchestrator_canvas_mode": "orbit25" })
+            ),
+            _ => false,
+        });
+        assert!(healed);
+    }
+}
+
+#[test]
+fn opening_a_card_keeps_25d_orbit_as_launch_view() {
+    let mut state = live();
+    let effect = state.apply_action(UiAction::SetCanvasMode(CanvasMode::Cards));
+    assert!(effect.is_none());
+    assert_eq!(state.canvas_mode, CanvasMode::Cards);
+    assert_eq!(state.canvas_style, CanvasStyle::Orbit25);
+    assert_eq!(state.prefs.canvas_view.as_deref(), Some("orbit25"));
+    assert_eq!(state.prefs.orbit_style.as_deref(), Some("orbit25"));
+
+    let saved = state.prefs.clone();
+    let mut relaunched = live();
+    relaunched.load_prefs(saved, true);
+    assert_eq!(relaunched.canvas_mode, CanvasMode::Orbit25);
+    assert_eq!(relaunched.canvas_style, CanvasStyle::Orbit25);
+}

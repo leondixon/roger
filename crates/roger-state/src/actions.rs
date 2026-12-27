@@ -327,6 +327,7 @@ impl AppState {
             }
             UiAction::SetCanvasMode(mode) => {
                 self.canvas_mode = mode;
+                let mut switched_style = false;
                 if mode == CanvasMode::Cards {
                     self.sync_task_to_selected_deck();
                 } else if mode == CanvasMode::Orbit25
@@ -336,9 +337,15 @@ impl AppState {
                     )
                 {
                     self.canvas_style = CanvasStyle::Orbit25;
+                    switched_style = true;
                 }
                 self.remember_canvas();
-                None
+                if switched_style {
+                    let setting = Self::canvas_style_setting(self.canvas_style);
+                    self.save_look(json!({ "orchestrator_canvas_mode": setting }))
+                } else {
+                    None
+                }
             }
             UiAction::SetCanvasStyle(style) => {
                 self.canvas_style = style;
@@ -352,7 +359,8 @@ impl AppState {
                     }
                 }
                 self.remember_canvas();
-                None
+                let setting = Self::canvas_style_setting(style);
+                self.save_look(json!({ "orchestrator_canvas_mode": setting }))
             }
             UiAction::PlanNoteInput(txt) => {
                 self.card_note_text = txt.clone();

@@ -9,7 +9,7 @@ use backend::{BackendHandle, BackendOptions};
 use clap::{Parser, Subcommand};
 use hot_loader::HotViewEngine;
 use roger_core::{
-    AccentName, CanvasMode, Color, PaintCommand, Size, ThemeMode, UiAction, ViewMode,
+    AccentName, CanvasMode, CanvasStyle, Color, PaintCommand, Size, ThemeMode, UiAction, ViewMode,
 };
 use roger_gpu::OffscreenRenderer;
 use roger_kit::Interaction;
@@ -468,6 +468,7 @@ fn build_initial_state(
     }
     if cli.orbit {
         state.canvas_mode = CanvasMode::Orbit25;
+        state.canvas_style = CanvasStyle::Orbit25;
     }
 
     Ok((state, live_client))
