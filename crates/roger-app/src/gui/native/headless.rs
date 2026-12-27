@@ -17,6 +17,7 @@ pub struct HeadlessOptions {
     pub viewport: Size,
     pub scale: f32,
     pub reads_steps: bool,
+    pub bench_frames: bool,
 }
 
 /// why: steps wait for the node they name, because a live app changes on its own.
@@ -119,9 +120,27 @@ impl NativeApp {
             .main
             .and_then(|id| self.sessions.get_mut(&id))
             .context("no window is open")
-            .and_then(|session| session.run_step(event_loop, &step, since));
+            .and_then(|session| {
+                let output = session.run_step(event_loop, &step, since)?;
+                let bench = session.bench_step_frame(&step)?;
+                Ok((output, bench))
+            });
         match result {
-            Ok(output) => {
+            Ok((output, Some((layout_ms, gpu_ms, first_ms)))) => {
+                println!(
+                    "{}",
+                    json!({
+                        "step": step,
+                        "output": output,
+                        "layout_ms": (layout_ms * 1000.0).round() / 1000.0,
+                        "gpu_ms": (gpu_ms * 1000.0).round() / 1000.0,
+                        "frame_ms": ((layout_ms + gpu_ms) * 1000.0).round() / 1000.0,
+                        "first_picture_ms": first_ms.map(|v| (v * 100.0).round() / 100.0),
+                    })
+                );
+                self.ask_for_step();
+            }
+            Ok((output, None)) => {
                 println!("{}", json!({ "step": step, "output": output }));
                 self.ask_for_step();
             }
@@ -151,10 +170,16 @@ impl RogerAppHandler {
         since: Instant,
     ) -> Result<Option<String>> {
         // why: a step must see what the one before it changed.
+        if self.stream_dirty {
+            self.stream_dirty = false;
+            self.layout_dirty = true;
+        }
         self.render_now();
+        self.last_layout_ms = 0.0;
         match step {
             TestStep::Click { test_id } => {
                 let at = self.point_on(test_id)?;
+                self.last_layout_ms = 0.0;
                 self.click(event_loop, at, MouseButton::Left);
             }
             TestStep::ClickPoint { x, y } => {
@@ -177,6 +202,7 @@ impl RogerAppHandler {
             }
             TestStep::Hover { test_id } => {
                 let at = self.point_on(test_id)?;
+                self.last_layout_ms = 0.0;
                 self.move_pointer(event_loop, at);
             }
             TestStep::PointerDown { test_id } => {
@@ -370,6 +396,33 @@ impl RogerAppHandler {
         self.press(event_loop, ElementState::Released, button);
     }
 
+    fn bench_step_frame(&mut self, step: &TestStep) -> Result<Option<(f64, f64, Option<f64>)>> {
+        if !self.offscreen.as_ref().is_some_and(|o| o.bench_frames) {
+            return Ok(None);
+        }
+        if matches!(step, TestStep::Wait { .. } | TestStep::DumpTree | TestStep::Shot { .. }) {
+            return Ok(Some((self.last_layout_ms, 0.0, self.first_picture_ms)));
+        }
+        self.render_now();
+        let layout_ms = self.last_layout_ms;
+        let tokens = self.tokens.resolve(self.state.theme, self.state.accent);
+        let clear = match self.state.view_mode {
+            ViewMode::QuickEntry => Color::TRANSPARENT,
+            ViewMode::Main => tokens.bg_sidebar,
+        };
+        let offscreen = self.offscreen.as_mut().context("only a headless app benches frames")?;
+        let t0 = Instant::now();
+        let _ = offscreen.renderer.render_gpu_synced(
+            &self.last_frame.paint_list,
+            &self.fonts,
+            self.last_viewport,
+            offscreen.scale,
+            clear,
+        )?;
+        let gpu_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        Ok(Some((layout_ms, gpu_ms, self.first_picture_ms)))
+    }
+
     fn save_shot(&mut self, path: &Path) -> Result<()> {
         let offscreen = self.offscreen.as_mut().context("only a headless app takes shots")?;
         let tokens = self.tokens.resolve(self.state.theme, self.state.accent);
@@ -398,6 +451,7 @@ impl Offscreen {
         Ok(Self {
             viewport: options.viewport,
             scale: options.scale,
+            bench_frames: options.bench_frames,
             renderer: OffscreenRenderer::new()?,
         })
     }

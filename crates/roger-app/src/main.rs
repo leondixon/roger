@@ -427,7 +427,7 @@ fn build_initial_state(
         let client = BackendClient::new(backend_url.clone(), auth_token).with_read_only(read_only);
         let mut live_state = AppState::empty_live(backend_url, read_only);
         // why: GUI launch owns the single Tokio runtime and runs async bootstrap immediately; headless bench/test modes hydrate synchronously here.
-        let needs_sync_hydrate = cli.bench || cli.command.is_some();
+        let needs_sync_hydrate = (cli.bench && !cli.stdin_steps) || cli.command.is_some();
         if needs_sync_hydrate {
             let rt = tokio::runtime::Runtime::new()?;
             match rt.block_on(client.fetch_bootstrap()) {
@@ -729,7 +729,7 @@ fn main() -> Result<()> {
     let (tokens, views) = open_views();
     let viewport = parse_size(cli.size.as_deref(), state.view_mode)?;
 
-    if cli.bench {
+    if cli.bench && !cli.stdin_steps {
         return run_benchmark(state, tokens, views, viewport, cli.scale);
     }
 
@@ -791,6 +791,7 @@ fn main() -> Result<()> {
                 viewport,
                 scale: cli.scale,
                 reads_steps: cli.stdin_steps,
+                bench_frames: cli.bench,
             }),
         },
     )

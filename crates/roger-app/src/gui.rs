@@ -45,7 +45,8 @@ use winit::keyboard::PhysicalKey;
 use winit::window::{Window, WindowAttributes, WindowId};
 
 // why: a pulse needs the whole view laid out again, which is too costly at the display's rate.
-const PULSE_INTERVAL: Duration = Duration::from_millis(33);
+const PULSE_INTERVAL: Duration = Duration::from_millis(80);
+const STREAM_COALESCE_INTERVAL: Duration = Duration::from_millis(100);
 const HOT_CHECK_INTERVAL: Duration = Duration::from_millis(500);
 const SYSTEM_CHECK_INTERVAL: Duration = Duration::from_secs(1);
 
@@ -112,6 +113,7 @@ struct WindowRenderState {
 struct Offscreen {
     viewport: Size,
     scale: f32,
+    bench_frames: bool,
     renderer: OffscreenRenderer,
 }
 
@@ -153,12 +155,16 @@ struct RogerAppHandler {
     last_anim_tick: Instant,
     next_anim_frame: Instant,
     next_pulse_frame: Instant,
+    stream_dirty: bool,
+    next_stream_draw: Instant,
     window_focused: bool,
     window_occluded: bool,
     frame_interval: Duration,
     fps_override: Option<f32>,
     last_orbit_planet_pos: Vec<(i32, i32)>,
     last_hot_check: Instant,
+    last_layout_ms: f64,
+    first_picture_ms: Option<f64>,
     window_state: Option<WindowRenderState>,
     offscreen: Option<Offscreen>,
     last_system_check: Option<Instant>,
@@ -228,12 +234,16 @@ impl RogerAppHandler {
             last_anim_tick: Instant::now(),
             next_anim_frame: Instant::now(),
             next_pulse_frame: Instant::now(),
+            stream_dirty: false,
+            next_stream_draw: Instant::now(),
             window_focused: true,
             window_occluded: false,
             frame_interval: frame_interval_for_refresh(opts.fps_override, None),
             fps_override: opts.fps_override,
             last_orbit_planet_pos: Vec::new(),
             last_hot_check: Instant::now(),
+            last_layout_ms: 0.0,
+            first_picture_ms: None,
             window_state: None,
             offscreen: None,
             last_system_check: None,
@@ -275,17 +285,38 @@ impl RogerAppHandler {
         )
     }
 
-    fn has_live_pulse(&self) -> bool {
-        if self.state.is_roger_replying() {
-            return true;
-        }
-        if self.state.tasks.iter().any(|t| {
-            t.status.is_live() || t.merge_queued || t.merge_in_progress
-        }) {
-            return true;
-        }
+    fn has_visible_hit_id(&self, id: &str) -> bool {
+        self.last_frame
+            .hit_regions
+            .iter()
+            .any(|r| r.test_id.as_deref() == Some(id))
+    }
+
+    fn task_visible_on_screen(&self, task_id: &str) -> bool {
         if self.state.inspector_open() {
+            return self.state.inspector_task_id.as_deref() == Some(task_id)
+                && self.state.inspector_tab == roger_core::InspectorTab::Activity;
+        }
+        if self.state.canvas_mode == CanvasMode::Orbit25 || !self.state.threads_dock_expanded {
+            return true;
+        }
+        let row_id = format!("task-row-{task_id}");
+        self.has_visible_hit_id(&row_id)
+    }
+
+    fn has_live_pulse(&self) -> bool {
+        if self.state.inspector_open() {
+            if self.state.inspector_tab != roger_core::InspectorTab::Activity {
+                return false;
+            }
             if let Some(id) = self.state.inspector_task_id.as_deref() {
+                if self
+                    .state
+                    .task_by_id(id)
+                    .is_some_and(|t| t.status.is_live() || t.merge_queued || t.merge_in_progress)
+                {
+                    return true;
+                }
                 if self
                     .state
                     .features
@@ -297,8 +328,26 @@ impl RogerAppHandler {
                     return true;
                 }
             }
+            return false;
         }
-        false
+        if self.state.is_roger_replying() {
+            return true;
+        }
+        let has_live = self
+            .state
+            .tasks
+            .iter()
+            .any(|t| t.status.is_live() || t.merge_queued || t.merge_in_progress);
+        if !has_live {
+            return false;
+        }
+        if !self.state.threads_dock_expanded || self.state.canvas_mode == CanvasMode::Orbit25 {
+            return true;
+        }
+        self.state.tasks.iter().any(|t| {
+            (t.status.is_live() || t.merge_queued || t.merge_in_progress)
+                && self.has_visible_hit_id(&format!("task-row-{}", t.id))
+        })
     }
 
     fn pulse_is_animating(&self) -> bool {
@@ -404,6 +453,28 @@ impl RogerAppHandler {
                 },
                 Arrival::Answer(_) => None,
             };
+            let coalesce_task_id = match event {
+                Some(roger_protocol::ServerEvent::OrchestratorEvent(
+                    roger_protocol::OrchEvent::TaskProgress { task_id, .. },
+                )) => Some(task_id.clone()),
+                Some(roger_protocol::ServerEvent::OrchestratorEvent(
+                    roger_protocol::OrchEvent::TaskUpdated { task },
+                )) => {
+                    let minor = self.state.task_by_id(&task.id).is_some_and(|prev| {
+                        prev.status == task.status
+                            && prev.title == task.title
+                            && prev.project_id == task.project_id
+                            && prev.merge_queued == task.merge_queued
+                            && prev.merge_in_progress == task.merge_in_progress
+                            && prev.error == task.error
+                            && prev.blocked_by == task.blocked_by
+                            && prev.queued_messages.len() == task.queued_messages.len()
+                            && prev.autonomy_mode == task.autonomy_mode
+                    });
+                    minor.then(|| task.id.clone())
+                }
+                _ => None,
+            };
             if let Some(notification) = event.and_then(|event| self.state.notification_for(event)) {
                 self.native_requests
                     .push(NativeRequest::Notify(notification));
@@ -411,10 +482,17 @@ impl RogerAppHandler {
             if let Some(link) = &mut self.link {
                 link.apply(arrival, &mut self.state);
             }
-            dirty = true;
+            if let Some(task_id) = coalesce_task_id {
+                if self.task_visible_on_screen(&task_id) {
+                    self.stream_dirty = true;
+                }
+            } else {
+                dirty = true;
+            }
         }
         dirty |= self.run_waiting_effects();
         if dirty {
+            self.stream_dirty = false;
             self.sync_window_theme();
             self.layout_dirty = true;
             self.redraw_needed = true;
@@ -757,6 +835,7 @@ impl RogerAppHandler {
     }
 
     fn layout_now(&mut self, time_sec: f32) -> bool {
+        let layout_start = Instant::now();
         // why: focus moving during layout can change the state, which then needs one more pass.
         for _ in 0..3 {
             let tokens = self.tokens.resolve(self.state.theme, self.state.accent);
@@ -810,6 +889,13 @@ impl RogerAppHandler {
                     ws.window.scale_factor() * f64::from(self.zoom),
                     &self.fonts,
                 );
+        }
+        self.last_layout_ms = layout_start.elapsed().as_secs_f64() * 1000.0;
+        if self.first_picture_ms.is_none()
+            && self.state.first_load().is_none()
+            && !self.last_frame.paint_list.commands.is_empty()
+        {
+            self.first_picture_ms = Some(self.started_at.elapsed().as_secs_f64() * 1000.0);
         }
         true
     }
@@ -1489,6 +1575,12 @@ impl ApplicationHandler<AppUserEvent> for RogerAppHandler {
                 next
             };
         }
+        if self.stream_dirty && now >= self.next_stream_draw {
+            self.stream_dirty = false;
+            self.layout_dirty = true;
+            self.redraw_needed = true;
+            self.next_stream_draw = now + STREAM_COALESCE_INTERVAL;
+        }
         if pulsing && now >= self.next_pulse_frame {
             self.redraw_needed = true;
             self.layout_dirty = true;
@@ -1507,6 +1599,7 @@ impl ApplicationHandler<AppUserEvent> for RogerAppHandler {
 
         let animation = (self.is_animating() || gliding).then_some(self.next_anim_frame);
         let pulse = pulsing.then_some(self.next_pulse_frame);
+        let stream = self.stream_dirty.then_some(self.next_stream_draw);
         let hot_reload = self
             .views
             .is_dylib_loaded()
@@ -1521,6 +1614,7 @@ impl ApplicationHandler<AppUserEvent> for RogerAppHandler {
             .map(|at| self.input.instant(at))
             .chain(animation)
             .chain(pulse)
+            .chain(stream)
             .chain(hot_reload)
             .chain(file_poll)
             .chain(self.next_tick_in().map(|wait| now + wait))
