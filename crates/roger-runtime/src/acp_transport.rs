@@ -8,8 +8,57 @@
 //! - mode/model/effort configuration & prompt/cancel dispatch,
 //! - common ACP payload parsers (`configOptions`, content text, usage counters, permission auto-approval).
 
-use crate::mcp::registry::{AcpMcpCapabilities, McpRegistry, RelayEndpoint};
 use serde_json::{json, Value};
+
+pub struct RelayEndpoint {
+    pub base_url: String,
+    pub token: String,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AcpMcpCapabilities {
+    pub http: bool,
+    pub sse: bool,
+}
+
+impl AcpMcpCapabilities {
+    pub fn from_initialize_response(init_resp: &Value) -> Self {
+        let caps = init_resp.pointer("/result/agentCapabilities");
+        let mcp = caps.and_then(|c| {
+            c.get("mcpCapabilities")
+                .or_else(|| c.get("mcp_capabilities"))
+        });
+        let http = mcp
+            .and_then(|m| m.get("http"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let sse = mcp
+            .and_then(|m| m.get("sse"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        Self { http, sse }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChatMcpProfile {
+    Normal,
+    Orchestrator,
+    TaskWorker,
+}
+
+pub trait McpServerProvider: Send + Sync {
+    fn version(&self) -> u64;
+    fn assemble_acp_servers(
+        &self,
+        mcp_caps: &AcpMcpCapabilities,
+        agent_id: &str,
+        cwd: &Path,
+        port: u16,
+        session_token: &str,
+        profile: ChatMcpProfile,
+    ) -> Vec<Value>;
+}
 use std::future::Future;
 use std::path::Path;
 use std::time::Duration;
@@ -17,7 +66,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
 use tokio::process::{ChildStdin, ChildStdout};
 
 /// The token the UI authenticates with. A child that inherits it can act as the user.
-pub(crate) const BACKEND_AUTH_TOKEN_ENV: &str = "ROGER_AUTH_TOKEN";
+pub const BACKEND_AUTH_TOKEN_ENV: &str = "ROGER_AUTH_TOKEN";
 
 /// The app's own credentials, which no agent process may inherit.
 const INTEGRATION_CREDENTIAL_ENV_VARS: [&str; 5] = [
@@ -28,13 +77,13 @@ const INTEGRATION_CREDENTIAL_ENV_VARS: [&str; 5] = [
     "SLACK_APP_TOKEN",
 ];
 
-pub(crate) fn strip_integration_credentials(cmd: &mut std::process::Command) {
+pub fn strip_integration_credentials(cmd: &mut std::process::Command) {
     for var in INTEGRATION_CREDENTIAL_ENV_VARS {
         cmd.env_remove(var);
     }
 }
 
-pub(crate) const STRIPPED_CREDENTIAL_ENV_VARS: [&str; 7] = [
+pub const STRIPPED_CREDENTIAL_ENV_VARS: [&str; 7] = [
     BACKEND_AUTH_TOKEN_ENV,
     "LINEAR_API_KEY",
     "SLACK_BOT_TOKEN",
@@ -47,13 +96,13 @@ pub(crate) const STRIPPED_CREDENTIAL_ENV_VARS: [&str; 7] = [
 /// Approval-gated MCP calls stay open until the user answers, but Claude Code aborts HTTP tool calls
 /// after 60s per request and 5 minutes idle. Its ACP adapter drops per-server timeouts, so these
 /// apply to every MCP server in the session.
-pub(crate) const CLAUDE_MCP_WAIT_ENV: [(&str, &str); 2] = [
+pub const CLAUDE_MCP_WAIT_ENV: [(&str, &str); 2] = [
     ("MCP_TOOL_TIMEOUT", "2147483647"),
     ("CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT", "0"),
 ];
 
-pub(crate) const HANDSHAKE_TIMEOUT_SECS: u64 = 30;
-pub(crate) const CONTROL_TIMEOUT_SECS: u64 = 5;
+pub const HANDSHAKE_TIMEOUT_SECS: u64 = 30;
+pub const CONTROL_TIMEOUT_SECS: u64 = 5;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AcpSessionCapabilities {
@@ -247,31 +296,6 @@ pub struct OpenedAcpSession {
     pub current_permission_mode: String,
 }
 
-/// why: `session/new`, `session/resume`, `session/load` and `session/fork` share one `mcpServers`
-/// array of configured registry servers, and Roger's built-in HTTP MCP endpoints only go into it
-/// when the agent supports HTTP MCP transport.
-pub fn assemble_mcp_servers(
-    mcp: Option<&McpRegistry>,
-    mcp_caps: &AcpMcpCapabilities,
-    agent_id: &str,
-    cwd: &Path,
-    relay: Option<&RelayEndpoint>,
-    include_repo_limited: bool,
-    builtin_http_entries: Vec<Value>,
-) -> Vec<Value> {
-    let mut servers = mcp
-        .map(|reg| {
-            reg.acp_mcp_servers_for(mcp_caps, agent_id, cwd, relay, include_repo_limited)
-        })
-        .unwrap_or_default();
-    if mcp_caps.http && !builtin_http_entries.is_empty() {
-        crate::mcp::server::append_acp_entries(&mut servers, builtin_http_entries);
-    }
-    servers
-}
-
-/// Extracts text payload from an ACP `session/update` chunk (supports object `content.text`,
-/// array `content[].text`, or top-level `text`).
 pub fn extract_content_text(update: &Value) -> Option<String> {
     if let Some(content) = update.get("content") {
         if let Some(text) = content.get("text").and_then(Value::as_str) {

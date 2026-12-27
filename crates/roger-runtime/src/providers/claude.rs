@@ -7,9 +7,9 @@ use super::cli::{
     resolve_claude_cli, run_version_check, validate_explicit_working_dir,
 };
 use super::usage::{parse_claude_rate_limit_info, record_claude_usage};
-use crate::runtime::build_team::lead_model;
-use crate::runtime::provider_limits;
-use crate::models::{
+use crate::build_team::lead_model;
+use crate::provider_limits;
+use roger_backend_models::models::{
     AppSettings, IntegrationCheck, ProviderModelOption, ProviderModelsGroup,
 };
 use serde_json::Value;
@@ -394,7 +394,7 @@ pub fn build_claude_code_args_with_resume(
         args.push(m.to_string());
     }
 
-    let mode = crate::models::normalize_claude_permission_mode(&settings.claude_permission_mode);
+    let mode = roger_backend_models::models::normalize_claude_permission_mode(&settings.claude_permission_mode);
     let bypass_blocked = mode == "bypassPermissions" && settings.execution_mode == "Off";
     if mode != "default" && !bypass_blocked {
         args.push("--permission-mode".to_string());
@@ -711,7 +711,7 @@ async fn run_claude_code_once(
 }
 
 fn effective_claude_permission_mode(settings: &AppSettings) -> String {
-    let mode = crate::models::normalize_claude_permission_mode(&settings.claude_permission_mode);
+    let mode = roger_backend_models::models::normalize_claude_permission_mode(&settings.claude_permission_mode);
     let bypass_blocked = mode == "bypassPermissions" && settings.execution_mode == "Off";
     if mode != "default" && !bypass_blocked {
         mode

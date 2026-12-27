@@ -1,0 +1,32 @@
+[package]
+name = "roger-runtime"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+test-support = []
+
+[dependencies]
+roger-backend-models.workspace = true
+roger-db.workspace = true
+roger-protocol.workspace = true
+roger-workspace.workspace = true
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+dirs = "6"
+futures-util.workspace = true
+libc.workspace = true
+reqwest.workspace = true
+ring = "0.17"
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sysinfo = { version = "0.33", default-features = false, features = ["system"] }
+tokio.workspace = true
+uuid = { version = "=1.16.0", features = ["v4"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }

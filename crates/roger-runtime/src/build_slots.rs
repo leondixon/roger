@@ -1,4 +1,4 @@
-use crate::models::AppSettings;
+use roger_backend_models::models::AppSettings;
 use std::env;
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
@@ -573,7 +573,7 @@ while [ ! -e "$DIR/release" ] && [ $i -lt 600 ]; do sleep 0.05; i=$((i+1)); done
                 r#"#!/bin/sh
 export {TEST_BIN_DIR}="$2" {TEST_TOOL}="$3"
 shift 3
-{TEST_ARGS}="$*" exec {} --exact runtime::build_slots::tests::shim_process --nocapture
+{TEST_ARGS}="$*" exec {} --exact build_slots::tests::shim_process --nocapture
 "#,
                 sh_quote(&env::current_exe().unwrap()).unwrap()
             );

@@ -1,6 +1,6 @@
-use crate::models::AppSettings;
-use crate::runtime::acp_transport::strip_integration_credentials;
-use crate::runtime::providers;
+use roger_backend_models::models::AppSettings;
+use crate::acp_transport::strip_integration_credentials;
+use crate::providers;
 use serde_json::json;
 use std::env;
 use std::path::Path;
@@ -21,7 +21,7 @@ fn env_non_empty(name: &str) -> Option<String> {
 }
 
 #[cfg_attr(test, allow(dead_code))]
-pub(crate) async fn run_helium_quick_prompt(
+pub async fn run_helium_quick_prompt(
     workspace: &Path,
     system_prompt: &str,
     user_prompt: &str,
@@ -42,7 +42,7 @@ pub(crate) async fn run_helium_quick_prompt(
 }
 
 #[cfg_attr(test, allow(dead_code))]
-pub(crate) async fn run_antigravity_oneshot(
+pub async fn run_antigravity_oneshot(
     workspace: &Path,
     system_prompt: &str,
     user_prompt: &str,
@@ -236,7 +236,7 @@ async fn call_gemini_flash_api(
 }
 
 #[cfg_attr(test, allow(dead_code))]
-pub(crate) async fn run_claude_oneshot(
+pub async fn run_claude_oneshot(
     bin: &Path,
     workspace: &Path,
     system_prompt: &str,
@@ -325,7 +325,7 @@ pub(crate) async fn run_claude_oneshot(
 }
 
 #[cfg_attr(test, allow(dead_code))]
-pub(crate) async fn run_fast_summarizer(
+pub async fn run_fast_summarizer(
     workspace: &Path,
     system_prompt: &str,
     user_prompt: &str,

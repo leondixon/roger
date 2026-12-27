@@ -1,3 +1,4 @@
+use roger_backend_models::events::{CoreEvent, CoreEventPublisher};
 use crate::models::{
     ActiveStreamSnapshot, AntigravityUsageResponse, AppSettings, ApprovalRequestRecord,
     BrowserScreenshot, Chat, ChatMessage, ComputeSnapshot, ContextWindowUsage, GitDiffResponse,
@@ -111,5 +112,44 @@ impl EventHub {
 
     pub fn subscribe(&self) -> broadcast::Receiver<ServerEvent> {
         self.tx.subscribe()
+    }
+}
+
+impl From<CoreEvent> for ServerEvent {
+    fn from(event: CoreEvent) -> Self {
+        match event {
+            CoreEvent::ChatDiff { chat_id, diff } => Self::ChatDiff { chat_id, diff },
+            CoreEvent::PermissionRequested(e) => Self::PermissionRequested(e),
+            CoreEvent::PermissionResolved {
+                id,
+                chat_id,
+                outcome,
+                option_id,
+            } => Self::PermissionResolved {
+                id,
+                chat_id,
+                outcome,
+                option_id,
+            },
+            CoreEvent::ApprovalRequested(r) => Self::ApprovalRequested(r),
+            CoreEvent::ApprovalResolved(r) => Self::ApprovalResolved(r),
+            CoreEvent::BrowserScreenshot(s) => Self::BrowserScreenshot(s),
+            CoreEvent::SkillsUpdated {
+                agent_id,
+                workspace_dir,
+                skills,
+            } => Self::SkillsUpdated {
+                agent_id,
+                workspace_dir,
+                skills,
+            },
+            CoreEvent::ClaudeUsageUpdated(u) => Self::ClaudeUsageUpdated(u),
+        }
+    }
+}
+
+impl CoreEventPublisher for EventHub {
+    fn publish_core(&self, event: CoreEvent) {
+        self.publish(event.into());
     }
 }

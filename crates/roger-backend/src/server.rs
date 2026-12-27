@@ -216,7 +216,8 @@ pub(crate) async fn serve(config: ServeConfig) {
     }
 
     let db = Database::open(&data_dir).expect("Failed to initialize SQLite database");
-    let agents = AgentRegistry::open(&data_dir).expect("Failed to initialize AgentRegistry");
+    let agents = AgentRegistry::open_with_override(&data_dir, sandbox_mode::agents())
+        .expect("Failed to initialize AgentRegistry");
     let initial_settings = db.get_settings().unwrap_or_default();
 
     let mut state = AppState::new_with_data_dir(db, agents, data_dir, port);

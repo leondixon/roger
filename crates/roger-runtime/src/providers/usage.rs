@@ -2,11 +2,11 @@ use super::cli::{
     apply_claude_acp_env, read_acp_response, resolve_antigravity_cli, resolve_claude_acp_command,
     resolve_claude_cli, send_jsonrpc,
 };
-use crate::models::{
+use roger_backend_models::models::{
     AntigravityQuotaBucket, AntigravityQuotaGroup, AntigravityUsageResponse, AppSettings,
 };
-use crate::runtime::acp_transport::strip_integration_credentials;
-use crate::runtime::provider_limits::ClaudeUsageUpdate;
+use crate::acp_transport::strip_integration_credentials;
+use crate::provider_limits::ClaudeUsageUpdate;
 use chrono::Utc;
 use serde_json::{json, Value};
 use std::collections::HashSet;
@@ -166,7 +166,7 @@ async fn read_antigravity_usage(settings: &AppSettings) -> AntigravityUsageRespo
     };
 
     // why: unit tests must not query the real account; they point the CLI path at a stand-in.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if !std::path::Path::new(settings.antigravity_cli_path.trim()).is_file() {
         return make_err("Antigravity usage is off in tests".to_string());
     }
@@ -578,7 +578,7 @@ pub fn parse_claude_rate_limit_info(info: &Value) -> Option<AntigravityUsageResp
 
 pub async fn probe_claude_acp_usage(settings: &AppSettings) -> Result<ClaudeUsageUpdate, String> {
     // why: unit tests must not start the real Claude adapter.
-    if cfg!(test) {
+    if cfg!(any(test, feature = "test-support")) {
         return Err("Claude usage probing is off in tests".to_string());
     }
     if resolve_claude_cli(settings).is_none() {

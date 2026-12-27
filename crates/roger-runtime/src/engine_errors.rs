@@ -1,6 +1,6 @@
-use crate::models::{AgentConfig, AppSettings};
-use crate::runtime::engine_probe::forget_engine;
-use crate::runtime::providers::resolve_claude_cli;
+use roger_backend_models::models::{AgentConfig, AppSettings};
+use crate::engine_probe::forget_engine;
+use crate::providers::resolve_claude_cli;
 use std::path::Path;
 
 /// The UI offers an "Open setup" button for any error ending in this.
@@ -55,7 +55,7 @@ pub fn is_auth_required(message: &str) -> bool {
 
 /// Error for an engine whose command could not be resolved.
 pub fn missing_command_error(agent: &AgentConfig, settings: &AppSettings) -> String {
-    if agent.command == crate::sandbox_mode::MISSING_ADAPTER_COMMAND {
+    if agent.command == roger_backend_models::sandbox_env::MISSING_ADAPTER_COMMAND {
         return "This sandbox has no Claude adapter, so it cannot run prompts. Install \
                 @agentclientprotocol/claude-agent-acp and start a new sandbox."
             .to_string();
@@ -97,7 +97,7 @@ pub fn translate_startup_error(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::runtime::agent_registry::default_agents;
+    use crate::agent_registry::default_agents;
 
     fn builtin(id: &str) -> AgentConfig {
         default_agents().into_iter().find(|a| a.id == id).unwrap()

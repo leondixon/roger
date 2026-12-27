@@ -1,8 +1,8 @@
-use crate::models::{AgentConfig, AppSettings};
-use crate::runtime::acp_transport::{AcpClientInitOptions, AcpTransport};
-use crate::runtime::agent_registry::AgentRegistry;
-use crate::runtime::engine_errors::{is_auth_required, runs_on_js_runtime};
-use crate::runtime::providers;
+use roger_backend_models::models::{AgentConfig, AppSettings};
+use crate::acp_transport::{AcpClientInitOptions, AcpTransport};
+use crate::agent_registry::AgentRegistry;
+use crate::engine_errors::{is_auth_required, runs_on_js_runtime};
+use crate::providers;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
@@ -262,7 +262,7 @@ pub fn forget_engine(agent_id: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::runtime::agent_registry::resolve_mock_acp_binary;
+    use crate::agent_registry::resolve_mock_acp_binary;
     use std::path::PathBuf;
 
     fn agent(command: &Path) -> AgentConfig {

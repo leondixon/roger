@@ -23,10 +23,10 @@ pub mod process_tree;
 pub mod provider_limits;
 pub mod providers;
 
-pub(crate) struct ReceiverStream<T>(tokio::sync::mpsc::Receiver<T>);
+pub struct ReceiverStream<T>(tokio::sync::mpsc::Receiver<T>);
 
 impl<T> ReceiverStream<T> {
-    pub(crate) fn new(rx: tokio::sync::mpsc::Receiver<T>) -> Self {
+    pub fn new(rx: tokio::sync::mpsc::Receiver<T>) -> Self {
         Self(rx)
     }
 }

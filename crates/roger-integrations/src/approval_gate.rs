@@ -1,6 +1,6 @@
-use crate::db::Database;
-use crate::models::{ApprovalDecisionReq, ApprovalRequestRecord};
-use crate::events::{EventHub, ServerEvent};
+use roger_backend_models::events::{CoreEvent, CoreEventPublisher};
+use roger_backend_models::models::{ApprovalDecisionReq, ApprovalRequestRecord};
+use roger_db::Database;
 use chrono::Utc;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -38,7 +38,7 @@ pub struct ApprovalGate {
 struct CancelOnDrop<'a> {
     gate: &'a ApprovalGate,
     db: &'a Database,
-    events: &'a EventHub,
+    events: &'a dyn CoreEventPublisher,
     record: Option<ApprovalRequestRecord>,
 }
 
@@ -52,7 +52,7 @@ impl Drop for CancelOnDrop<'_> {
         record.reason = Some("Request cancelled".to_string());
         record.resolved_at = Some(Utc::now().to_rfc3339());
         let _ = self.db.upsert_approval_record(&record);
-        self.events.publish(ServerEvent::ApprovalResolved(record));
+        self.events.publish_core(CoreEvent::ApprovalResolved(record));
     }
 }
 
@@ -124,7 +124,7 @@ impl ApprovalGate {
     pub async fn request_approval(
         &self,
         db: &Database,
-        events: &EventHub,
+        events: &dyn CoreEventPublisher,
         chat_id: Option<String>,
         source: &str,
         action: &str,
@@ -170,7 +170,7 @@ impl ApprovalGate {
             record: Some(record.clone()),
         };
 
-        events.publish(ServerEvent::ApprovalRequested(record.clone()));
+        events.publish_core(CoreEvent::ApprovalRequested(record.clone()));
 
         // No deadline: the request waits for the user, or for the caller to drop it.
         let received = rx.await;
@@ -199,7 +199,7 @@ impl ApprovalGate {
             }
         };
         let _ = db.upsert_approval_record(&record);
-        events.publish(ServerEvent::ApprovalResolved(record));
+        events.publish_core(CoreEvent::ApprovalResolved(record));
         Ok(outcome)
     }
 }
@@ -207,13 +207,14 @@ impl ApprovalGate {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use roger_backend_models::events::CoreEventHub;
     use serde_json::json;
     use std::time::Duration;
 
     #[tokio::test]
     async fn test_approval_gate_approve_with_edit_and_reject() {
         let db = Database::open_in_memory().unwrap();
-        let events = EventHub::new();
+        let events = CoreEventHub::new();
         let gate = ApprovalGate::new();
 
         // 1. Approve with edited payload
@@ -306,7 +307,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn test_approval_waits_for_a_late_decision() {
         let db = Database::open_in_memory().unwrap();
-        let events = EventHub::new();
+        let events = CoreEventHub::new();
         let gate = ApprovalGate::new();
 
         let handle = spawn_slack_post(&gate, &db, &events);
@@ -334,20 +335,20 @@ mod tests {
     #[tokio::test]
     async fn test_dropped_request_is_cancelled() {
         let db = Database::open_in_memory().unwrap();
-        let events = EventHub::new();
+        let events = CoreEventHub::new();
         let gate = ApprovalGate::new();
         let mut rx = events.subscribe();
 
         let handle = spawn_slack_post(&gate, &db, &events);
         assert!(matches!(
             rx.recv().await.unwrap(),
-            ServerEvent::ApprovalRequested(_)
+            CoreEvent::ApprovalRequested(_)
         ));
         handle.abort();
         assert!(handle.await.unwrap_err().is_cancelled());
 
         assert!(gate.list_pending().await.is_empty());
-        let ServerEvent::ApprovalResolved(record) = rx.recv().await.unwrap() else {
+        let CoreEvent::ApprovalResolved(record) = rx.recv().await.unwrap() else {
             panic!("expected ApprovalResolved");
         };
         assert_eq!(record.status, "rejected");
@@ -358,7 +359,7 @@ mod tests {
     fn spawn_slack_post(
         gate: &ApprovalGate,
         db: &Database,
-        events: &EventHub,
+        events: &CoreEventHub,
     ) -> tokio::task::JoinHandle<ApprovalOutcome> {
         let (gate, db, events) = (gate.clone(), db.clone(), events.clone());
         tokio::spawn(async move {

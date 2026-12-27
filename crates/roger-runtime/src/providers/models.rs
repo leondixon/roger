@@ -7,11 +7,11 @@ use super::cli::{
     read_acp_response, resolve_antigravity_cli, resolve_claude_acp_command, resolve_claude_cli,
     send_jsonrpc,
 };
-use crate::models::{
+use roger_backend_models::models::{
     AppSettings, IntegrationsModelsResponse, ProviderModelOption, ProviderModelsGroup,
     ProviderPermissionModeOption,
 };
-use crate::runtime::acp_transport::strip_integration_credentials;
+use crate::acp_transport::strip_integration_credentials;
 use chrono::Utc;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};

@@ -123,12 +123,9 @@ KNOWN_EXCEPTIONS = {
     ("coordination", "setup"): 2,
     ("events", "coordination"): 1,
     ("events", "worker"): 1,
-    ("integrations", "sandbox_mode"): 1,
     ("mcp", "app"): 9,
     ("mcp", "coordination"): 21,
     ("mcp", "sync"): 1,
-    ("runtime", "mcp"): 5,
-    ("runtime", "sandbox_mode"): 4,
     ("workspace", "app"): 1,
     ("workspace", "runtime"): 4,
 }
@@ -201,6 +198,12 @@ CRATE_ALLOWED = {
     "roger-creator": frozenset(),
     "roger-workspace": frozenset({"roger-protocol", "roger-backend-models"}),
     "roger-db": frozenset({"roger-protocol", "roger-backend-models", "roger-workspace"}),
+    "roger-integrations": frozenset(
+        {"roger-protocol", "roger-backend-models", "roger-workspace", "roger-db"}
+    ),
+    "roger-runtime": frozenset(
+        {"roger-protocol", "roger-backend-models", "roger-workspace", "roger-db"}
+    ),
     "roger-backend": frozenset(
         {
             "roger-protocol",
@@ -209,6 +212,8 @@ CRATE_ALLOWED = {
             "roger-creator",
             "roger-workspace",
             "roger-db",
+            "roger-integrations",
+            "roger-runtime",
         }
     ),
 }

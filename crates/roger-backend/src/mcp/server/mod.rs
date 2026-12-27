@@ -28,16 +28,7 @@ pub fn router() -> Router<AppState> {
         )
 }
 
-/// MCP server injection profile for an ACP chat session.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ChatMcpProfile {
-    /// Normal coding chat: `/mcp/integrations` only.
-    Normal,
-    /// Orchestrator chat: `/mcp/orchestrator?role=orchestrator` + `/mcp/integrations`.
-    Orchestrator,
-    /// Coding chat currently executing a dispatched work task: `/mcp/orchestrator?role=task-worker` + `/mcp/integrations`.
-    TaskWorker,
-}
+pub use roger_runtime::acp_transport::ChatMcpProfile;
 
 /// Build an ACP `mcpServers[]` HTTP entry matching `mcp_registry::server_to_acp` wire format.
 pub fn build_acp_http_entry(name: &str, url: &str, token: Option<&str>) -> Value {

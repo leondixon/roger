@@ -79,15 +79,18 @@ impl AppState {
         let acp_manager = AcpSessionManager::new(
             db.clone(),
             agents.clone(),
-            mcp.clone(),
+            Arc::new(mcp.clone()),
             session_tokens.clone(),
-            events.clone(),
+            Arc::new(events.clone()),
             port,
         );
         let mcp_sign_ins = McpSignIns::new(agents.clone(), mcp.clone());
         let mcp_oauth = McpOAuth::new(mcp.secrets().clone(), port);
         let mcp_setups = McpSetups::open(&data_dir, mcp.clone(), mcp_oauth.clone());
-        let external = ExternalIntegrations::with_data_dir(data_dir.clone());
+        let external = ExternalIntegrations::with_data_dir_and_urls(
+            data_dir.clone(),
+            crate::sandbox_mode::integration_urls(),
+        );
         let approval_gate = ApprovalGate::with_refusal_check(
             crate::coordination::orchestrator::turbo::refuses_outside_actions,
         );

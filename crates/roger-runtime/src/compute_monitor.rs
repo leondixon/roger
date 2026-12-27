@@ -1,4 +1,4 @@
-use crate::models::{AppSettings, ComputeSnapshot};
+use roger_backend_models::models::{AppSettings, ComputeSnapshot};
 use chrono::Utc;
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
@@ -278,7 +278,6 @@ impl ComputeMonitor {
         )
     }
 
-    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub fn ingest_sample(
         &self,
@@ -609,7 +608,7 @@ impl ComputeMonitor {
 
 #[cfg(target_os = "macos")]
 async fn sample_gpu() -> (Option<f32>, Option<u64>) {
-    if crate::sandbox_mode::enabled() {
+    if roger_backend_models::sandbox_env::sandbox_enabled() {
         return (None, None);
     }
     let output = tokio::time::timeout(

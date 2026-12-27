@@ -6,11 +6,11 @@ mod events;
 mod e2e_tests;
 mod http;
 mod hub;
-mod integrations;
 mod mcp;
-mod runtime;
 mod sandbox_mode;
 mod server;
+#[cfg(test)]
+mod slack_server_tests;
 mod sync;
 mod setup;
 mod worker;
@@ -18,6 +18,8 @@ mod workspace;
 
 pub use roger_backend_models::{llm, models, ticket_prefix};
 pub use roger_db as db;
+pub use roger_integrations as integrations;
+pub use roger_runtime as runtime;
 
 #[cfg(test)]
 pub(crate) use auth::compute_artifact_preview_token;

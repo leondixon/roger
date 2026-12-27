@@ -1485,9 +1485,9 @@ async fn test_acp_session_persists_and_resumes_across_manager_restart() {
     let restarted_mgr = crate::runtime::acp_manager::AcpSessionManager::new(
         state.db.clone(),
         state.agents.clone(),
-        state.mcp.clone(),
+        Arc::new(state.mcp.clone()),
         crate::runtime::acp_manager::SessionTokenStore::new(),
-        crate::events::EventHub::new(),
+        Arc::new(crate::events::EventHub::new()),
         state.port,
     );
 
@@ -1551,9 +1551,9 @@ async fn test_acp_session_persists_and_resumes_across_manager_restart() {
     let restarted_mgr2 = crate::runtime::acp_manager::AcpSessionManager::new(
         state.db.clone(),
         state.agents.clone(),
-        state.mcp.clone(),
+        Arc::new(state.mcp.clone()),
         crate::runtime::acp_manager::SessionTokenStore::new(),
-        crate::events::EventHub::new(),
+        Arc::new(crate::events::EventHub::new()),
         state.port,
     );
     let (tx3, mut rx3) = mpsc::channel::<AcpStreamEvent>(64);

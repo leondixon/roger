@@ -1,6 +1,6 @@
-use crate::db::Database;
-use crate::models::AntigravityUsageResponse;
-use crate::runtime::providers;
+use roger_db::Database;
+use roger_backend_models::models::AntigravityUsageResponse;
+use crate::providers;
 use chrono::{DateTime, Duration, Utc};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
@@ -81,7 +81,7 @@ impl LimitObservation {
     }
 }
 
-pub use crate::models::ProviderLimitState;
+pub use roger_backend_models::models::ProviderLimitState;
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct StoredWindows {
@@ -524,7 +524,7 @@ pub fn take_cli_observations() -> Vec<LimitObservation> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::runtime::providers::usage::parse_antigravity_usage_json;
+    use crate::providers::usage::parse_antigravity_usage_json;
     use serde_json::json;
 
     fn db() -> Database {

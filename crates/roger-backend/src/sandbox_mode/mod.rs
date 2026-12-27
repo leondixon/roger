@@ -6,7 +6,7 @@ mod guard;
 mod seed;
 mod stand_ins;
 
-pub use agent::{agents, model_override, pin_cheap_models, MISSING_ADAPTER_COMMAND};
+pub use agent::{agents, model_override, pin_cheap_models};
 pub use guard::{check_data_dir, force_exit_after, force_exit_soon, launcher_gone};
 pub use seed::{seed, SEEDED_FILE};
 pub use stand_ins::integration_urls;

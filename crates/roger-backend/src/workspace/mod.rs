@@ -13,5 +13,5 @@ pub mod terminal;
 
 pub use roger_workspace::{
     attachments, cargo_seed, change_guide, file_range, git_diff, repo_index, review_hunks,
-    run_targets, skills,
+    run_targets,
 };

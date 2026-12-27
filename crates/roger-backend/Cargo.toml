@@ -33,12 +33,16 @@ reqwest.workspace = true
 roger-backend-models.workspace = true
 roger-creator.workspace = true
 roger-db.workspace = true
+roger-integrations.workspace = true
 roger-protocol.workspace = true
+roger-runtime.workspace = true
 roger-sync.workspace = true
 roger-workspace.workspace = true
 tokio-tungstenite.workspace = true
 
 [dev-dependencies]
+roger-integrations = { workspace = true, features = ["test-support"] }
+roger-runtime = { workspace = true, features = ["test-support"] }
 tokio = { version = "1", features = ["test-util"] }
 
 [lints]

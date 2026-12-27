@@ -3,10 +3,10 @@ use super::cli::{
     jsonrpc_id_matches, read_acp_response, resolve_antigravity_cli, run_version_check,
     validate_explicit_working_dir,
 };
-use crate::models::{AppSettings, IntegrationCheck};
-use crate::runtime::acp_transport::strip_integration_credentials;
-use crate::runtime::agent_registry::default_agents;
-use crate::runtime::engine_probe::{probe_session, ProbeError};
+use roger_backend_models::models::{AppSettings, IntegrationCheck};
+use crate::acp_transport::strip_integration_credentials;
+use crate::agent_registry::default_agents;
+use crate::engine_probe::{probe_session, ProbeError};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -223,7 +223,7 @@ pub struct AcpSessionKey {
     pub minimal_customizations: bool,
 }
 
-pub use crate::llm::AcpHistoryTurn;
+pub use roger_backend_models::llm::AcpHistoryTurn;
 
 #[derive(Debug, Clone)]
 pub struct AcpSessionRequest {
@@ -493,7 +493,7 @@ pub fn build_acp_session_key(
         .to_string_lossy()
         .to_string();
     let perm_mode =
-        crate::models::normalize_antigravity_permission_mode(&settings.antigravity_permission_mode);
+        roger_backend_models::models::normalize_antigravity_permission_mode(&settings.antigravity_permission_mode);
     let model = model_override
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -1233,7 +1233,7 @@ pub async fn stream_antigravity_acp_with_session(
 
     let cwd = resolve_acp_working_dir(working_dir, settings);
     let perm_mode =
-        crate::models::normalize_antigravity_permission_mode(&settings.antigravity_permission_mode);
+        roger_backend_models::models::normalize_antigravity_permission_mode(&settings.antigravity_permission_mode);
     let execution_mode_off = settings.execution_mode == "Off";
     let skip_permissions = perm_mode == "bypass" && !execution_mode_off;
 
@@ -1353,7 +1353,7 @@ pub fn spawn_acp_prewarm(settings: AppSettings) {
 
     let cwd = resolve_acp_working_dir(None, &settings);
     let perm_mode =
-        crate::models::normalize_antigravity_permission_mode(&settings.antigravity_permission_mode);
+        roger_backend_models::models::normalize_antigravity_permission_mode(&settings.antigravity_permission_mode);
     let execution_mode_off = settings.execution_mode == "Off";
     let skip_permissions = perm_mode == "bypass" && !execution_mode_off;
 

@@ -1,10 +1,9 @@
-use crate::models::{AgentConfig, AgentStatusView, AppSettings, UpsertAgentReq};
-use crate::runtime::acp_transport::CLAUDE_MCP_WAIT_ENV;
-use crate::runtime::acp_transport::STRIPPED_CREDENTIAL_ENV_VARS;
-use crate::runtime::build_slots;
-use crate::runtime::providers;
-use crate::runtime::providers::cli::find_in_path;
-use crate::sandbox_mode;
+use roger_backend_models::models::{AgentConfig, AgentStatusView, AppSettings, UpsertAgentReq};
+use crate::acp_transport::CLAUDE_MCP_WAIT_ENV;
+use crate::acp_transport::STRIPPED_CREDENTIAL_ENV_VARS;
+use crate::build_slots;
+use crate::providers;
+use crate::providers::cli::find_in_path;
 use std::collections::HashMap;
 use std::env;
 use std::fs;
@@ -95,7 +94,6 @@ pub fn default_agents() -> Vec<AgentConfig> {
     ]
 }
 
-#[cfg(test)]
 fn test_mock_agent() -> AgentConfig {
     AgentConfig {
         id: "mock".to_string(),
@@ -115,7 +113,6 @@ fn test_mock_agent() -> AgentConfig {
 
 impl AgentRegistry {
     /// Without a registered mock, turns for a "mock" thread fall back to the real `agy` CLI.
-    #[cfg(test)]
     pub fn register_fast_mock(&self) {
         assert!(
             resolve_mock_acp_binary().is_some(),
@@ -127,13 +124,20 @@ impl AgentRegistry {
     }
 
     pub fn open(data_dir: &Path) -> Result<Self, String> {
-        match sandbox_mode::agents() {
+        Self::open_saved(data_dir)
+    }
+
+    pub fn open_with_override(
+        data_dir: &Path,
+        override_agents: Option<Vec<AgentConfig>>,
+    ) -> Result<Self, String> {
+        match override_agents {
             Some(agents) => Self::locked(data_dir, agents),
             None => Self::open_saved(data_dir),
         }
     }
 
-    pub(crate) fn locked(data_dir: &Path, agents: Vec<AgentConfig>) -> Result<Self, String> {
+    pub fn locked(data_dir: &Path, agents: Vec<AgentConfig>) -> Result<Self, String> {
         fs::create_dir_all(data_dir).map_err(|e| format!("create data dir: {e}"))?;
         Ok(Self {
             path: data_dir.join("agents.json"),
@@ -190,7 +194,6 @@ impl AgentRegistry {
         Ok(reg)
     }
 
-    #[cfg(test)]
     pub fn open_in_temp() -> Result<Self, String> {
         let dir = env::temp_dir().join(format!("roger-agents-test-{}", uuid::Uuid::new_v4()));
         let reg = Self::open(&dir)?;
@@ -340,7 +343,7 @@ impl AgentRegistry {
     /// variables, so per-agent overrides win.
     pub fn command_for(cfg: &AgentConfig, settings: &AppSettings, bin: &Path) -> Command {
         // why: a test that forgets its mock would otherwise prompt the developer's own agents.
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         let bin = {
             let real = ["agy", "claude", "claude-agent-acp", "bunx", "npx"];
             let is_real = real.iter().any(|name| bin.ends_with(name));
@@ -402,7 +405,7 @@ impl AgentRegistry {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::runtime::acp_transport::BACKEND_AUTH_TOKEN_ENV;
+    use crate::acp_transport::BACKEND_AUTH_TOKEN_ENV;
 
     #[test]
     fn test_agent_registry_defaults_and_crud() {
@@ -462,7 +465,7 @@ mod tests {
         }
 
         let mut cli = std::process::Command::new("true");
-        crate::runtime::acp_transport::strip_integration_credentials(&mut cli);
+        crate::acp_transport::strip_integration_credentials(&mut cli);
         assert!(cli
             .get_envs()
             .any(|(key, value)| key == BACKEND_AUTH_TOKEN_ENV && value.is_none()));

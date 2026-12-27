@@ -1,26 +1,24 @@
-use crate::db::{Database, PersistedAcpSession};
-use crate::workspace::git_diff;
-use crate::llm;
-use crate::mcp::registry::{McpRegistry, RelayEndpoint};
-use crate::mcp::server::ChatMcpProfile;
-use crate::models::{
+use roger_db::{Database, PersistedAcpSession};
+use roger_workspace::git_diff;
+use roger_backend_models::llm;
+use roger_backend_models::models::{
     normalize_acp_permission_mode, normalize_antigravity_permission_mode,
     normalize_claude_permission_mode, AgentConfig, AntigravityUsageResponse, AppSettings,
     ChatMessage, ContextWindowUsage, PermissionDecisionReq, PermissionOption,
     PermissionRequestEvent, PlanEntry, Project, ToolCallRecord,
 };
-use crate::runtime::process_tree::{self, ProcessSnapshot};
-use crate::runtime::acp_transport::{
-    assemble_mcp_servers, extract_content_text, read_u64_field, AcpClientInitOptions,
-    AcpSessionOpenRequest, AcpTransport, CONTROL_TIMEOUT_SECS, HANDSHAKE_TIMEOUT_SECS,
+use crate::process_tree::{self, ProcessSnapshot};
+use crate::acp_transport::{
+    extract_content_text, read_u64_field, AcpClientInitOptions, AcpSessionOpenRequest,
+    AcpTransport, ChatMcpProfile, McpServerProvider, CONTROL_TIMEOUT_SECS, HANDSHAKE_TIMEOUT_SECS,
 };
-use crate::runtime::agent_registry::AgentRegistry;
-use crate::runtime::build_team::{self, ClaudeBuilder};
-use crate::runtime::engine_errors;
-use crate::runtime::provider_limits::{self, ClaudeUsageUpdate, LimitObservation, LimitProvider};
-use crate::runtime::providers;
-use crate::workspace::skills::{self, SkillInfo, SkillsResponse};
-use crate::events::{EventHub, ServerEvent};
+use crate::agent_registry::AgentRegistry;
+use crate::build_team::{self, ClaudeBuilder};
+use crate::engine_errors;
+use crate::provider_limits::{self, ClaudeUsageUpdate, LimitObservation, LimitProvider};
+use crate::providers;
+use roger_workspace::skills::{self, SkillInfo, SkillsResponse};
+use roger_backend_models::events::{CoreEvent, CoreEventPublisher};
 use chrono::Utc;
 use ring::rand::{SecureRandom, SystemRandom};
 use serde_json::{json, Value};
@@ -101,7 +99,6 @@ impl SessionTokenStore {
             .and_then(|g| g.get(trimmed).cloned())
     }
 
-    #[cfg(test)]
     pub fn tokens_for_chat_prefix(&self, prefix: &str) -> Vec<SessionTokenInfo> {
         let guard = self.tokens.read().unwrap();
         guard
@@ -157,24 +154,24 @@ struct SessionKey {
     cwd: String,
 }
 
-pub(crate) fn is_decision_chat_id(chat_id: &str) -> bool {
+pub fn is_decision_chat_id(chat_id: &str) -> bool {
     chat_id.starts_with("dchat_") || chat_id.starts_with("schat_")
 }
 
-pub(crate) const WAKEUP_SESSION_PREFIX: &str = "wakeup_";
+pub const WAKEUP_SESSION_PREFIX: &str = "wakeup_";
 
-pub(crate) fn is_wakeup_session_id(chat_id: &str) -> bool {
+pub fn is_wakeup_session_id(chat_id: &str) -> bool {
     chat_id.starts_with(WAKEUP_SESSION_PREFIX)
 }
 
-pub(crate) fn is_orchestrator_session(db: &Database, chat_id: &str) -> Result<bool, String> {
+pub fn is_orchestrator_session(db: &Database, chat_id: &str) -> Result<bool, String> {
     if is_wakeup_session_id(chat_id) {
         return Ok(true);
     }
     Ok(db.get_chat(chat_id)?.is_some_and(|c| c.is_orchestrator))
 }
 
-pub(crate) fn is_readonly_permission_request(tc_kind: &str, title: &str) -> bool {
+pub fn is_readonly_permission_request(tc_kind: &str, title: &str) -> bool {
     let kind = tc_kind.trim().to_ascii_lowercase();
     if !matches!(kind.as_str(), "read" | "search" | "fetch" | "think") {
         return false;
@@ -195,7 +192,7 @@ pub(crate) fn is_readonly_permission_request(tc_kind: &str, title: &str) -> bool
     !MUTATING_KEYWORDS.iter().any(|kw| title_lower.contains(kw))
 }
 
-pub(crate) fn resolve_effective_permission_mode(
+pub fn resolve_effective_permission_mode(
     agent_cfg: &AgentConfig,
     settings: &AppSettings,
 ) -> (String, bool) {
@@ -410,9 +407,9 @@ type CommandProbeLocksMap = Arc<Mutex<HashMap<(String, String), Arc<Mutex<()>>>>
 pub struct AcpSessionManager {
     db: Database,
     registry: AgentRegistry,
-    mcp: McpRegistry,
+    mcp: Arc<dyn McpServerProvider>,
     session_tokens: SessionTokenStore,
-    events: EventHub,
+    events: Arc<dyn CoreEventPublisher>,
     port: u16,
     sessions: Arc<Mutex<LiveSessions>>,
     /// Kept apart from `sessions` because a streaming turn holds its session lock throughout.
@@ -427,9 +424,9 @@ impl AcpSessionManager {
     pub fn new(
         db: Database,
         registry: AgentRegistry,
-        mcp: McpRegistry,
+        mcp: Arc<dyn McpServerProvider>,
         session_tokens: SessionTokenStore,
-        events: EventHub,
+        events: Arc<dyn CoreEventPublisher>,
         port: u16,
     ) -> Self {
         Self {
@@ -504,7 +501,7 @@ impl AcpSessionManager {
         if let Ok(mut guard) = self.available_commands.write() {
             guard.insert((agent_id.to_string(), cwd.to_string()), parsed.clone());
         }
-        self.events.publish(ServerEvent::SkillsUpdated {
+        self.events.publish_core(CoreEvent::SkillsUpdated {
             agent_id: agent_id.to_string(),
             workspace_dir: cwd.to_string(),
             skills: parsed.clone(),
@@ -726,7 +723,7 @@ impl AcpSessionManager {
         }
         providers::record_claude_usage(usage.clone()).await;
         let _ = self.db.save_cached_claude_usage(&usage);
-        self.events.publish(ServerEvent::ClaudeUsageUpdated(usage));
+        self.events.publish_core(CoreEvent::ClaudeUsageUpdated(usage));
     }
 
     async fn held_claude_usage(&self) -> Option<AntigravityUsageResponse> {
@@ -978,7 +975,7 @@ impl AcpSessionManager {
                 tx,
             },
         );
-        self.events.publish(ServerEvent::PermissionRequested(event));
+        self.events.publish_core(CoreEvent::PermissionRequested(event));
         rx
     }
 
@@ -1131,13 +1128,11 @@ impl AcpSessionManager {
         }
     }
 
-    #[cfg(test)]
     pub async fn live_chat_ids(&self) -> Vec<String> {
         let sessions = self.sessions.lock().await;
         sessions.keys().map(|k| k.chat_id.clone()).collect()
     }
 
-    #[cfg(test)]
     pub async fn get_live_session_id(
         &self,
         chat_id: &str,
@@ -1248,7 +1243,7 @@ impl AcpSessionManager {
                 .map(str::to_string)
                 .unwrap_or_else(|| agent_cfg.default_model.clone())
         };
-        let effective_model = crate::sandbox_mode::model_override()
+        let effective_model = roger_backend_models::sandbox_env::sandbox_model_override()
             .map(str::to_string)
             .unwrap_or(effective_model);
         let team_model = if is_orchestration { "" } else { effective_model.as_str() };
@@ -1614,7 +1609,7 @@ impl AcpSessionManager {
                                 tokio::spawn(async move {
                                     let diff = git_diff::capture_git_diff(&cwd_c).await;
                                     if diff.available {
-                                        events_c.publish(ServerEvent::ChatDiff {
+                                        events_c.publish_core(CoreEvent::ChatDiff {
                                             chat_id: chat_id_c,
                                             diff,
                                         });
@@ -1792,7 +1787,7 @@ impl AcpSessionManager {
                             );
                         }
                         self.events
-                            .publish(ServerEvent::PermissionRequested(perm_event));
+                            .publish_core(CoreEvent::PermissionRequested(perm_event));
 
                         let resolved = tokio::select! {
                             res = perm_rx => {
@@ -1822,7 +1817,7 @@ impl AcpSessionManager {
                         };
 
                         self.pending_permissions.lock().await.remove(&perm_id);
-                        self.events.publish(ServerEvent::PermissionResolved {
+                        self.events.publish_core(CoreEvent::PermissionResolved {
                             id: perm_id,
                             chat_id: req.chat_id.clone(),
                             outcome: resolved.outcome.clone(),
@@ -1941,7 +1936,7 @@ impl AcpSessionManager {
         if !skips_diff {
             let diff = git_diff::capture_git_diff(&cwd_path).await;
             if diff.available {
-                self.events.publish(ServerEvent::ChatDiff {
+                self.events.publish_core(CoreEvent::ChatDiff {
                     chat_id: req.chat_id.clone(),
                     diff,
                 });
@@ -1970,7 +1965,7 @@ impl AcpSessionManager {
     #[allow(clippy::too_many_arguments)]
     async fn spawn_session(
         &self,
-        agent_cfg: &crate::models::AgentConfig,
+        agent_cfg: &roger_backend_models::models::AgentConfig,
         chat_id: &str,
         cwd: &Path,
         effective_model: &str,
@@ -2105,23 +2100,13 @@ impl AcpSessionManager {
 
         // 2. Assemble MCP servers and try to resume or load a persisted ACP session so backend
         //    restarts/refreshes preserve conversation state and LLM prompt cache.
-        let builtin_http_entries = if self.port > 0 {
-            crate::mcp::server::acp_entries_for_chat(self.port, &session.token, mcp_profile)
-        } else {
-            Vec::new()
-        };
-        let relay = (self.port > 0).then(|| RelayEndpoint {
-            base_url: format!("http://127.0.0.1:{}", self.port),
-            token: session.token.clone(),
-        });
-        let mcp_servers = assemble_mcp_servers(
-            Some(&self.mcp),
+        let mcp_servers = self.mcp.assemble_acp_servers(
             &init.mcp_caps,
             &agent_cfg.id,
             cwd,
-            relay.as_ref(),
-            mcp_profile != ChatMcpProfile::Orchestrator,
-            builtin_http_entries,
+            self.port,
+            &session.token,
+            mcp_profile,
         );
 
         let persisted = self
@@ -2455,7 +2440,7 @@ impl AcpSessionManager {
         if !is_decision_chat_id(&req.chat_id) && !is_wakeup_session_id(&req.chat_id) {
             let diff = git_diff::capture_git_diff(cwd).await;
             if diff.available {
-                self.events.publish(ServerEvent::ChatDiff {
+                self.events.publish_core(CoreEvent::ChatDiff {
                     chat_id: req.chat_id,
                     diff,
                 });
@@ -2473,7 +2458,7 @@ fn normalize_provider_key(agent: &str) -> &'static str {
     }
 }
 
-pub(crate) fn format_agy_subagent_model_name(sub_model: &str) -> String {
+pub fn format_agy_subagent_model_name(sub_model: &str) -> String {
     let lower = sub_model.trim().to_ascii_lowercase();
     let family = if lower.contains("helium") {
         Some("Gemini Helium")
@@ -2504,7 +2489,7 @@ pub(crate) fn format_agy_subagent_model_name(sub_model: &str) -> String {
     }
 }
 
-pub(crate) const CLAUDE_BUILDER_AGENT: &str = "builder";
+pub const CLAUDE_BUILDER_AGENT: &str = "builder";
 
 /// Claude subagents copy the parent's model unless pinned, so an Opus lead needs a pinned builder.
 fn claude_builder_session_meta(builder: &ClaudeBuilder) -> Value {
@@ -2542,7 +2527,7 @@ fn format_claude_subagent_model_alias(sub_model: &str) -> String {
     }
 }
 
-pub(crate) fn build_orchestration_note(
+pub fn build_orchestration_note(
     main_agent: &str,
     main_model: &str,
     settings: &AppSettings,
@@ -2714,13 +2699,13 @@ fn mcp_sign_in_of(params: &Value, rpc_id: Value) -> Option<HeldMcpNotice> {
     })
 }
 
-pub(crate) struct McpSignInRequest {
+pub struct McpSignInRequest {
     pub server: String,
     pub url: String,
     pub elicitation_id: String,
 }
 
-pub(crate) fn parse_mcp_sign_in(params: &Value) -> Option<McpSignInRequest> {
+pub fn parse_mcp_sign_in(params: &Value) -> Option<McpSignInRequest> {
     if params.get("mode").and_then(Value::as_str) != Some("url") {
         return None;
     }
@@ -2956,7 +2941,7 @@ fn parse_plan_entry(item: &Value) -> Option<PlanEntry> {
     })
 }
 
-pub(crate) fn parse_plan_entries(update: &Value) -> Vec<PlanEntry> {
+pub fn parse_plan_entries(update: &Value) -> Vec<PlanEntry> {
     let arr = update
         .get("entries")
         .or_else(|| update.pointer("/plan/entries"))
@@ -2972,7 +2957,7 @@ pub(crate) fn parse_plan_entries(update: &Value) -> Vec<PlanEntry> {
     arr.iter().filter_map(parse_plan_entry).collect()
 }
 
-pub(crate) fn extract_plan_entries_from_tool_call(update: &Value) -> Option<Vec<PlanEntry>> {
+pub fn extract_plan_entries_from_tool_call(update: &Value) -> Option<Vec<PlanEntry>> {
     let input = update.get("rawInput").or_else(|| update.get("input"))?;
     let arr = input
         .get("steps")
@@ -3008,7 +2993,7 @@ pub(crate) fn extract_plan_entries_from_tool_call(update: &Value) -> Option<Vec<
     (!entries.is_empty()).then_some(entries)
 }
 
-pub(crate) fn infer_default_context_size(model: &str) -> u64 {
+pub fn infer_default_context_size(model: &str) -> u64 {
     let lower = model.trim().to_ascii_lowercase();
     if lower.contains("gemini")
         || lower.contains("neon")
@@ -3025,7 +3010,7 @@ pub(crate) fn infer_default_context_size(model: &str) -> u64 {
     200_000
 }
 
-pub(crate) fn parse_acp_usage_update(update: &Value) -> Option<ContextWindowUsage> {
+pub fn parse_acp_usage_update(update: &Value) -> Option<ContextWindowUsage> {
     let used = read_u64_field(update, &["used", "usedTokens", "used_tokens"])?;
     let size = read_u64_field(update, &["size", "maxTokens", "max_tokens", "contextWindow"])?;
     if size == 0 {
@@ -3064,7 +3049,7 @@ pub(crate) fn parse_acp_usage_update(update: &Value) -> Option<ContextWindowUsag
     })
 }
 
-pub(crate) fn parse_prompt_result_usage(
+pub fn parse_prompt_result_usage(
     result: &Value,
     known_context_size: Option<u64>,
     model: &str,
@@ -3101,7 +3086,7 @@ pub(crate) fn parse_prompt_result_usage(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::AttachedContextItem;
+    use roger_backend_models::models::AttachedContextItem;
 
     #[test]
     fn mcp_needs_auth_notice_is_held_until_a_tool_call_names_its_server() {

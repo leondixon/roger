@@ -1,9 +1,9 @@
-use crate::db::Database;
-use crate::integrations::slack::{SlackState, SlackStatus};
-use crate::workspace::git_diff;
-use crate::workspace::locate::{augmented_path_os, find_executable_in_augmented_path};
-use crate::models::{AppSettings, AttachedContextItem, BrowserScreenshot};
-use crate::events::{EventHub, ServerEvent};
+use crate::path_env::{augmented_path_os, find_executable_in_augmented_path};
+use crate::slack::{SlackState, SlackStatus};
+use roger_backend_models::events::{CoreEvent, CoreEventPublisher};
+use roger_backend_models::models::{AppSettings, AttachedContextItem, BrowserScreenshot};
+use roger_db::Database;
+use roger_workspace::git_diff;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -637,7 +637,14 @@ impl ExternalIntegrations {
     }
 
     pub fn with_data_dir(data_dir: PathBuf) -> Self {
-        let mut s = match crate::sandbox_mode::integration_urls() {
+        Self::with_data_dir_and_urls(data_dir, None)
+    }
+
+    pub fn with_data_dir_and_urls(
+        data_dir: PathBuf,
+        base_urls: Option<(String, String)>,
+    ) -> Self {
+        let mut s = match base_urls {
             Some((linear, slack)) => Self::with_base_urls(linear, slack),
             None => Self::new(),
         };
@@ -1409,7 +1416,7 @@ impl ExternalIntegrations {
     pub async fn capture_browser_screenshot(
         &self,
         db: &Database,
-        events: &EventHub,
+        events: &dyn CoreEventPublisher,
         req: BrowserCaptureReq,
     ) -> Result<BrowserScreenshot, String> {
         let page_url = req.url.trim().to_string();
@@ -1467,7 +1474,7 @@ impl ExternalIntegrations {
         };
 
         db.save_screenshot(&shot)?;
-        events.publish(ServerEvent::BrowserScreenshot(shot.clone()));
+        events.publish_core(CoreEvent::BrowserScreenshot(shot.clone()));
         Ok(shot)
     }
 
@@ -2375,10 +2382,10 @@ fn build_linear_issues_graphql(query: Option<&str>, status: Option<&str>) -> (St
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub mod test_stub {
     use super::*;
-    use crate::integrations::slack::test_stub as slack_stub;
+    use crate::slack::test_stub as slack_stub;
     use axum::{extract::State, routing::post, Json, Router};
     use std::sync::{Arc, RwLock};
     use tokio::net::TcpListener;
@@ -2804,7 +2811,7 @@ mod tests {
     async fn test_browser_capture_rejects_missing_source_path() {
         let ext = ExternalIntegrations::new();
         let db = Database::open_in_memory().unwrap();
-        let events = EventHub::new();
+        let events = roger_backend_models::events::CoreEventHub::new();
         let mut published = events.subscribe();
         let missing = std::env::temp_dir().join(format!("roger-missing-{}.png", Uuid::new_v4()));
 
@@ -2849,7 +2856,7 @@ mod tests {
 
         let ext = ExternalIntegrations::with_data_dir(tmp_data.clone());
         let db = Database::open_in_memory().unwrap();
-        let events = EventHub::new();
+        let events = roger_backend_models::events::CoreEventHub::new();
         let mut published = events.subscribe();
 
         let err = ext
@@ -2876,7 +2883,7 @@ mod tests {
     async fn test_browser_capture_writes_png_and_persists() {
         let ext = ExternalIntegrations::new();
         let db = Database::open_in_memory().unwrap();
-        let events = EventHub::new();
+        let events = roger_backend_models::events::CoreEventHub::new();
         let source = std::env::temp_dir().join(format!("roger-source-{}.png", Uuid::new_v4()));
         std::fs::write(&source, b"\x89PNG\r\n\x1a\n").unwrap();
 

@@ -2,7 +2,7 @@ use super::antigravity::*;
 use super::claude::*;
 use super::models::*;
 use super::usage::*;
-use crate::models::AppSettings;
+use roger_backend_models::models::AppSettings;
 use chrono::Utc;
 use serde_json::{json, Value};
 use std::collections::HashSet;
@@ -529,7 +529,7 @@ for raw in sys.stdin:
 }
 
 /// Fake `agy` whose `session/new` answers with `session_reply` (a Python dict entry).
-async fn check_fake_antigravity(session_reply: &str) -> crate::models::IntegrationCheck {
+async fn check_fake_antigravity(session_reply: &str) -> roger_backend_models::models::IntegrationCheck {
     use std::os::unix::fs::PermissionsExt;
 
     let script_path = std::env::temp_dir().join(format!(
@@ -1412,7 +1412,7 @@ async fn test_acp_pool_keeps_two_idle_workers_and_prunes_expired_ones() {
         .all(|entry| entry.key.bin_path != script_path));
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         for pid in pids {
-            while crate::runtime::process_tree::start_time(pid).await.is_some() {
+            while crate::process_tree::start_time(pid).await.is_some() {
                 tokio::time::sleep(std::time::Duration::from_millis(20)).await;
             }
         }

@@ -10,7 +10,7 @@ pub mod usage;
 #[cfg(test)]
 mod tests;
 
-use crate::models::{AppSettings, IntegrationCheck, IntegrationsStatusResponse};
+use roger_backend_models::models::{AppSettings, IntegrationCheck, IntegrationsStatusResponse};
 
 pub use antigravity::{
     check_antigravity, evict_idle_acp_workers,

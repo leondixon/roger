@@ -363,7 +363,7 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     fn long_lived(tag: Option<&str>, cwd: &std::path::Path) -> tokio::process::Child {
-        let mock = crate::runtime::agent_registry::resolve_mock_acp_binary()
+        let mock = crate::agent_registry::resolve_mock_acp_binary()
             .expect("run `cargo build --bin roger-mock-acp` first");
         let mut cmd = Command::new(mock);
         cmd.current_dir(cwd).stdin(Stdio::piped()).kill_on_drop(true);
@@ -380,7 +380,7 @@ mod tests {
         let id = format!("otask_{}", uuid::Uuid::new_v4());
         let dir = std::env::temp_dir().join(format!("roger-tag-{id}"));
         std::fs::create_dir_all(&dir).unwrap();
-        let mock = crate::runtime::agent_registry::resolve_mock_acp_binary()
+        let mock = crate::agent_registry::resolve_mock_acp_binary()
             .expect("run `cargo build --bin roger-mock-acp` first");
         let launcher = Command::new("/bin/sh")
             .args(["-c", "sleep 20 2>/dev/null | \"$0\" >/dev/null 2>&1 & echo $!"])

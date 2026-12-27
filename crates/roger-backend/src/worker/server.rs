@@ -105,9 +105,9 @@ impl WorkerServerState {
         let acp_manager = AcpSessionManager::new(
             db.clone(),
             agents.clone(),
-            mcp.clone(),
+            Arc::new(mcp.clone()),
             session_tokens.clone(),
-            events.clone(),
+            Arc::new(events.clone()),
             proxy_port,
         );
 

@@ -1,7 +1,7 @@
-use crate::runtime::agent_registry::AgentRegistry;
-use crate::runtime::acp_transport::strip_integration_credentials;
-use crate::runtime::providers;
-use crate::models::{AgentConfig, AppSettings};
+use crate::agent_registry::AgentRegistry;
+use crate::acp_transport::strip_integration_credentials;
+use crate::providers;
+use roger_backend_models::models::{AgentConfig, AppSettings};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -680,7 +680,7 @@ fn npm_cache_root() -> Option<PathBuf> {
     dirs::home_dir().map(|h| h.join(".npm"))
 }
 
-pub(crate) fn npx_package_hash(pkg_spec: &str) -> String {
+pub fn npx_package_hash(pkg_spec: &str) -> String {
     let digest = ring::digest::digest(&ring::digest::SHA512, pkg_spec.as_bytes());
     let mut hex = String::with_capacity(16);
     for byte in digest.as_ref().iter().take(8) {
@@ -705,7 +705,7 @@ fn claude_acp_pkg_spec(cfg: Option<&AgentConfig>) -> String {
     CLAUDE_ACP_NPM_PKG.to_string()
 }
 
-pub(crate) fn find_npx_cache_dir_in(npx_root: &Path, pkg_spec: &str) -> Option<PathBuf> {
+pub fn find_npx_cache_dir_in(npx_root: &Path, pkg_spec: &str) -> Option<PathBuf> {
     if !npx_root.is_dir() {
         return None;
     }
@@ -759,7 +759,7 @@ fn find_npx_cache_dir_for_claude_acp(cfg: Option<&AgentConfig>) -> Option<PathBu
     find_npx_cache_dir_in(&npx_root, &spec)
 }
 
-pub(crate) fn read_claude_acp_pkg_version(cache_dir: &Path) -> Option<String> {
+pub fn read_claude_acp_pkg_version(cache_dir: &Path) -> Option<String> {
     let pkg_path = cache_dir
         .join("node_modules")
         .join("@agentclientprotocol")
@@ -857,7 +857,7 @@ fn compare_prerelease(a: &str, b: &str) -> Ordering {
     a_parts.len().cmp(&b_parts.len())
 }
 
-pub(crate) fn extract_semver(raw: &str) -> Option<String> {
+pub fn extract_semver(raw: &str) -> Option<String> {
     for token in raw.split(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | ',' | ';')) {
         let candidate = token.trim().trim_start_matches(['v', 'V']);
         if parse_semver(candidate).is_some() {
@@ -894,7 +894,7 @@ fn parse_semver(s: &str) -> Option<Semver> {
     })
 }
 
-pub(crate) fn is_newer_version(installed: &str, latest: &str) -> bool {
+pub fn is_newer_version(installed: &str, latest: &str) -> bool {
     match (parse_semver(installed), parse_semver(latest)) {
         (Some(inst), Some(lat)) => lat > inst,
         _ => false,

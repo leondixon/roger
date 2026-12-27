@@ -1,5 +1,5 @@
-use crate::models::{AppSettings, ProviderPermissionModeOption};
-use crate::runtime::acp_transport::strip_integration_credentials;
+use roger_backend_models::models::{AppSettings, ProviderPermissionModeOption};
+use crate::acp_transport::strip_integration_credentials;
 use serde_json::Value;
 use std::env;
 use std::path::{Path, PathBuf};
@@ -8,7 +8,7 @@ use std::time::Duration;
 use tokio::io::{AsyncWriteExt, BufReader};
 use tokio::process::Command;
 
-pub(crate) fn find_in_path(name: &str) -> Option<PathBuf> {
+pub fn find_in_path(name: &str) -> Option<PathBuf> {
     let trimmed = name.trim();
     if trimmed.is_empty() {
         return None;

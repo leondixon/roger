@@ -101,11 +101,7 @@ pub struct ServerSecrets {
     pub env: HashMap<String, String>,
 }
 
-/// Where an agent reaches Roger's relay, and the session token it authenticates with.
-pub struct RelayEndpoint {
-    pub base_url: String,
-    pub token: String,
-}
+pub use roger_runtime::acp_transport::{AcpMcpCapabilities, RelayEndpoint};
 
 /// Why the relay won't forward a session's request to a server.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -122,31 +118,6 @@ pub struct DiscoveredMcpServer {
     pub source_label: String,
     pub config: McpServerConfig,
     pub already_configured: bool,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct AcpMcpCapabilities {
-    pub http: bool,
-    pub sse: bool,
-}
-
-impl AcpMcpCapabilities {
-    pub fn from_initialize_response(init_resp: &Value) -> Self {
-        let caps = init_resp.pointer("/result/agentCapabilities");
-        let mcp = caps.and_then(|c| {
-            c.get("mcpCapabilities")
-                .or_else(|| c.get("mcp_capabilities"))
-        });
-        let http = mcp
-            .and_then(|m| m.get("http"))
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        let sse = mcp
-            .and_then(|m| m.get("sse"))
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        Self { http, sse }
-    }
 }
 
 pub fn normalize_mcp_transport(raw: &str, url: &str) -> Result<String, String> {
@@ -610,6 +581,45 @@ pub struct WorkspaceTrust {
     pub trusted: Option<bool>,
     /// Ids of the MCP servers the workspace declares; trust only matters when non-empty.
     pub servers: Vec<String>,
+}
+
+impl roger_runtime::acp_transport::McpServerProvider for McpRegistry {
+    fn version(&self) -> u64 {
+        self.version()
+    }
+
+    fn assemble_acp_servers(
+        &self,
+        mcp_caps: &AcpMcpCapabilities,
+        agent_id: &str,
+        cwd: &Path,
+        port: u16,
+        session_token: &str,
+        profile: roger_runtime::acp_transport::ChatMcpProfile,
+    ) -> Vec<Value> {
+        let builtin_http_entries = if port > 0 {
+            crate::mcp::server::acp_entries_for_chat(port, session_token, profile)
+        } else {
+            Vec::new()
+        };
+        let relay = (port > 0).then(|| RelayEndpoint {
+            base_url: format!("http://127.0.0.1:{port}"),
+            token: session_token.to_string(),
+        });
+        let include_repo_limited =
+            profile != roger_runtime::acp_transport::ChatMcpProfile::Orchestrator;
+        let mut servers = self.acp_mcp_servers_for(
+            mcp_caps,
+            agent_id,
+            cwd,
+            relay.as_ref(),
+            include_repo_limited,
+        );
+        if mcp_caps.http && !builtin_http_entries.is_empty() {
+            crate::mcp::server::append_acp_entries(&mut servers, builtin_http_entries);
+        }
+        servers
+    }
 }
 
 impl McpRegistry {
