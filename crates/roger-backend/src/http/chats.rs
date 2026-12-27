@@ -717,7 +717,7 @@ fn spawn_chat_stream_task(
             .project_id
             .as_deref()
             .and_then(|pid| state.db.get_project(pid).ok().flatten());
-        let workspace = resolve_chat_workspace(&state, &chat, &settings);
+        let workspace = resolve_chat_workspace(&state.db, &chat, &settings);
 
         let mut context_parts: Vec<String> = Vec::new();
         if !attached_context_items.is_empty() {

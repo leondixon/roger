@@ -1,8 +1,29 @@
-use crate::coordination::orchestrator::types::{ResolvedRunTarget, RunTargetSource};
 use crate::models::RunCommandSpec;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum RunTargetSource {
+    Worker,
+    Project,
+    Detected,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ResolvedRunTarget {
+    pub id: String,
+    pub label: String,
+    pub command: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd_rel: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    pub source: RunTargetSource,
+    pub trusted: bool,
+}
 
 const MAX_RESOLVED_TARGETS: usize = 10;
 const MAX_PKG_SCRIPTS: usize = 2;

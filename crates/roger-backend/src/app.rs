@@ -86,7 +86,9 @@ impl AppState {
         let mcp_oauth = McpOAuth::new(mcp.secrets().clone(), port);
         let mcp_setups = McpSetups::open(&data_dir, mcp.clone(), mcp_oauth.clone());
         let external = ExternalIntegrations::with_data_dir(data_dir.clone());
-        let approval_gate = ApprovalGate::new();
+        let approval_gate = ApprovalGate::with_refusal_check(
+            crate::coordination::orchestrator::turbo::refuses_outside_actions,
+        );
         let terminals = TerminalManager::new(events.clone());
         let agent_updates = AgentUpdateService::new();
         let orchestrator = OrchestratorCoordinator::new();

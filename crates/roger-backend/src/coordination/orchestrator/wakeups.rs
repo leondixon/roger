@@ -241,7 +241,7 @@ async fn run_wakeup_turn(
         agent_id,
         model: Some(model),
         project,
-        workspace_override: Some(resolve_chat_workspace(state, &chat, &settings)),
+        workspace_override: Some(resolve_chat_workspace(&state.db, &chat, &settings)),
         branch: chat.branch.clone(),
         history: vec![prompt],
         context_block: build_orchestrator_context_block(state).await,

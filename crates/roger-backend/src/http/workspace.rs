@@ -64,7 +64,7 @@ async fn read_chat_file(
         Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
     };
     let settings = state.db.get_settings().unwrap_or_default();
-    let workspace = resolve_chat_workspace(&state, &chat, &settings);
+    let workspace = resolve_chat_workspace(&state.db, &chat, &settings);
     match markdown_files::read_chat_file(&state.db, &chat.id, &workspace, &q.path).await {
         Ok(file) => Json(file).into_response(),
         Err(e) => map_read_file_err(e),
@@ -190,7 +190,7 @@ async fn serve_chat_file_raw(
         Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
     };
     let settings = state.db.get_settings().unwrap_or_default();
-    let workspace = resolve_chat_workspace(&state, &chat, &settings);
+    let workspace = resolve_chat_workspace(&state.db, &chat, &settings);
 
     let (resolved, file, meta, kind, mime) =
         match markdown_files::open_chat_file_raw(

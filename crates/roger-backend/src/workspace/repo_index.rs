@@ -1,4 +1,3 @@
-use crate::models::AppSettings;
 use chrono::{SecondsFormat, Utc};
 use ring::digest::{digest, SHA256};
 use serde::{Deserialize, Serialize};
@@ -3756,11 +3755,10 @@ fn apply_ai_refinement(mut index: ProjectRepoIndex, payload: AiRefinementPayload
 /// Optional on-demand LLM refinement of an already-built `ProjectRepoIndex`.
 /// Refines labels, architectural layers, crisp summaries, and semantic edges while preserving
 /// every deterministic ID, glob pattern, app membership, file count, and git ownership metric.
-pub async fn refine_repo_index_with_llm(
-    base_index: ProjectRepoIndex,
+pub fn build_refinement_prompt(
+    base_index: &ProjectRepoIndex,
     repo_path: &Path,
-    settings: &AppSettings,
-) -> Result<ProjectRepoIndex, String> {
+) -> (&'static str, String) {
     let mut prompt_lines = Vec::new();
     prompt_lines.push(format!(
         "Repository: {} (is_monorepo: {}, total_files: {})",
@@ -3811,24 +3809,14 @@ Keep IDs verbatim from the input. Keep labels concise (2-4 words), summaries pla
 and contracts to 1-5 key data contracts owned by each domain (tables, APIs, events, shared types, <=80 chars each). \
 Do NOT invent IDs or wrap JSON in markdown fences.";
 
-    let user_prompt = prompt_lines.join("\n");
+    (system_prompt, prompt_lines.join("\n"))
+}
 
-    let Some((raw, _provider, _model)) =
-        crate::coordination::orchestrator::activity_summary::run_fast_summarizer(
-            repo_path,
-            system_prompt,
-            &user_prompt,
-            settings,
-        )
-        .await
-    else {
-        return Err(
-            "No AI provider configured for refinement (configure Antigravity, Gemini API key, or Claude CLI)."
-                .to_string(),
-        );
-    };
-
-    let json_slice = extract_json_object(&raw)
+pub fn parse_and_apply_refinement(
+    base_index: ProjectRepoIndex,
+    raw: &str,
+) -> Result<ProjectRepoIndex, String> {
+    let json_slice = extract_json_object(raw)
         .ok_or_else(|| "AI refinement did not return a JSON object".to_string())?;
     let payload: AiRefinementPayload = serde_json::from_str(json_slice)
         .map_err(|e| format!("Failed to parse AI refinement JSON: {e}"))?;

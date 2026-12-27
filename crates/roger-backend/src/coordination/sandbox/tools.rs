@@ -1,7 +1,7 @@
 //! The real `claude`, `node` and Claude ACP adapter a sandbox borrows from this machine.
 
 use super::profile::Readable;
-use crate::integrations::external::find_executable_in_augmented_path;
+use crate::workspace::locate::find_executable_in_augmented_path;
 use crate::models::AppSettings;
 use crate::runtime::providers;
 use std::path::{Path, PathBuf};

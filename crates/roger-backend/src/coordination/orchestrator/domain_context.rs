@@ -23,9 +23,6 @@ pub const WORKER_COMPLETE_SUMMARY_DOMAIN_GUIDANCE: &str =
 pub const SIDE_CHAT_DOMAIN_GUIDANCE: &str =
     "- Communicate and teach at the level of **domain boundaries, subdomains, data contracts, and capabilities** (referencing the repo's indexed domain map when present) rather than reciting file-by-file edits. Keep answers crisp, explain trade-offs via domain ownership and invariants, and include a compact 1–2 line **Why / Mental model** takeaway when clarifying an architectural choice.";
 
-pub const REGULAR_CHAT_DOMAIN_GUIDANCE: &str =
-    "Communicate and teach at the level of domain boundaries, subdomains, data contracts, and user-visible capabilities rather than file-by-file code narration. Anchor explanations to the repository's indexed domain names when provided, and include a compact 1–2 line Why / Mental model takeaway when explaining how parts fit together.";
-
 pub const ACTIVITY_SUMMARY_DOMAIN_GUIDANCE: &str =
     "Describe each step by the domain, subdomain, data contract, or user-visible capability being investigated, designed, or built rather than generic verbs or file-path lists.";
 

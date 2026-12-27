@@ -223,9 +223,9 @@ async fn check_workspace_trust(
         None => None,
     };
     let workspace = match chat {
-        Some(chat) => resolve_chat_workspace(&state, &chat, &settings),
+        Some(chat) => resolve_chat_workspace(&state.db, &chat, &settings),
         None => resolve_project_workspace(
-            &state,
+            &state.db,
             q.project_id.as_deref().filter(|id| !id.is_empty()),
             &settings,
         ),

@@ -1,9 +1,12 @@
-use crate::app::AppState;
+use crate::db::Database;
 use crate::models::{AppSettings, Chat, Project};
+use std::collections::HashSet;
+use std::env;
+use std::ffi::OsString;
 use std::path::PathBuf;
 
 pub(crate) fn resolve_chat_workspace(
-    state: &AppState,
+    db: &Database,
     chat: &Chat,
     settings: &AppSettings,
 ) -> PathBuf {
@@ -18,16 +21,16 @@ pub(crate) fn resolve_chat_workspace(
             return wt_path.to_path_buf();
         }
     }
-    resolve_project_workspace(state, chat.project_id.as_deref(), settings)
+    resolve_project_workspace(db, chat.project_id.as_deref(), settings)
 }
 
 pub(crate) fn resolve_project_workspace(
-    state: &AppState,
+    db: &Database,
     project_id: Option<&str>,
     settings: &AppSettings,
 ) -> PathBuf {
     if let Some(pid) = project_id {
-        if let Ok(Some(proj)) = state.db.get_project(pid) {
+        if let Ok(Some(proj)) = db.get_project(pid) {
             let p = proj.path.trim();
             if !p.is_empty() && std::path::Path::new(p).is_dir() {
                 return PathBuf::from(p);
@@ -67,4 +70,71 @@ pub(crate) fn resolve_request_workspace(
         })
         .or_else(|| std::env::current_dir().ok().filter(|p| p.is_dir()))
         .unwrap_or_else(|| PathBuf::from("."))
+}
+
+fn augmented_path_dirs() -> Vec<PathBuf> {
+    let mut dirs_out: Vec<PathBuf> = Vec::new();
+    let mut seen: HashSet<PathBuf> = HashSet::new();
+
+    let mut push_unique = |p: PathBuf| {
+        if !p.as_os_str().is_empty() && seen.insert(p.clone()) {
+            dirs_out.push(p);
+        }
+    };
+
+    if let Some(path_var) = env::var_os("PATH") {
+        for dir in env::split_paths(&path_var) {
+            push_unique(dir);
+        }
+    }
+
+    for sys_dir in ["/opt/homebrew/bin", "/usr/local/bin"] {
+        push_unique(PathBuf::from(sys_dir));
+    }
+
+    if let Some(home) = dirs::home_dir() {
+        for rel in [
+            ".local/share/vite-plus/bin",
+            ".bun/bin",
+            ".volta/bin",
+            ".local/bin",
+            ".asdf/shims",
+            ".mise/shims",
+            ".local/share/mise/shims",
+            ".cargo/bin",
+        ] {
+            push_unique(home.join(rel));
+        }
+
+        // Support nvm-managed Node versions if present.
+        let nvm_dir = home.join(".nvm/versions/node");
+        if let Ok(entries) = std::fs::read_dir(&nvm_dir) {
+            let mut versions: Vec<PathBuf> = entries
+                .flatten()
+                .map(|e| e.path().join("bin"))
+                .filter(|p| p.is_dir())
+                .collect();
+            versions.sort();
+            if let Some(latest) = versions.pop() {
+                push_unique(latest);
+            }
+        }
+    }
+
+    dirs_out
+}
+
+pub(crate) fn augmented_path_os() -> OsString {
+    let dirs = augmented_path_dirs();
+    env::join_paths(dirs).unwrap_or_else(|_| env::var_os("PATH").unwrap_or_default())
+}
+
+pub(crate) fn find_executable_in_augmented_path(name: &str) -> Option<PathBuf> {
+    for dir in augmented_path_dirs() {
+        let cand = dir.join(name);
+        if cand.is_file() {
+            return Some(cand);
+        }
+    }
+    None
 }
