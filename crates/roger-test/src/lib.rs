@@ -78,6 +78,9 @@ pub enum TestStep {
     RightClick {
         test_id: String,
     },
+    ShiftClick {
+        test_id: String,
+    },
     Hover {
         test_id: String,
     },
@@ -570,6 +573,25 @@ impl<R: ViewRenderer> TestHarness<R> {
         self.click_point(point)
     }
 
+    pub fn shift_click_test_id(&mut self, test_id: &str) -> Result<Option<UiAction>> {
+        let point = self.point_on(test_id)?;
+        self.ui_time += 1.0;
+        self.send(InputEvent::PointerMove(point))?;
+        let down = self.send(InputEvent::PointerDown {
+            point,
+            button: PointerButton::Primary,
+            modifiers: Modifiers {
+                shift: true,
+                ..Modifiers::default()
+            },
+        })?;
+        let up = self.send(InputEvent::PointerUp {
+            point,
+            button: PointerButton::Primary,
+        })?;
+        Ok([down, up].into_iter().flatten().flatten().last())
+    }
+
     pub fn click_point(&mut self, point: Point) -> Result<Option<UiAction>> {
         self.ui_time += 1.0;
         Ok(self.click_at(point)?.pop())
@@ -734,6 +756,10 @@ impl<R: ViewRenderer> TestHarness<R> {
                 TestStep::RightClick { test_id } => {
                     self.right_click_test_id(test_id)
                         .with_context(|| format!("step {index} (right_click '{test_id}') failed"))?;
+                }
+                TestStep::ShiftClick { test_id } => {
+                    self.shift_click_test_id(test_id)
+                        .with_context(|| format!("step {index} (shift_click '{test_id}') failed"))?;
                 }
                 TestStep::Drag { from, to } => {
                     self.drag(from, to)
