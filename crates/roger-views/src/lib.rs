@@ -1069,7 +1069,6 @@ mod tests {
         state.features.linear.workspace = Some(roger_protocol::LinearWorkspace {
             url_key: "acme".into(),
             team_keys: vec!["RETD".into()],
-            ..Default::default()
         });
         state.linear_issues.push(roger_protocol::LinearAssignedIssue {
             id: "iss_28".into(),
@@ -1122,23 +1121,20 @@ mod tests {
                     if span.text.contains("RETD-28") {
                         debug_spans.push((span.text.clone(), span.pill.is_some(), span.color == tokens.accent_text));
                     }
-                    if span.text == "RETD-28" && span.pill.is_some() {
-                        let pill = span.pill.as_ref().unwrap();
-                        assert_eq!(pill.suffix, "In progress");
-                        assert!(matches!(
-                            pill.lead,
-                            Some(roger_core::PillLead::Icon {
-                                kind: roger_core::IconKind::TicketInProgress,
-                                ..
-                            })
-                        ));
-                        saw_pill = true;
-                    }
-                    if span.text == "RETD-28"
-                        && span.pill.is_none()
-                        && span.color == tokens.accent_text
-                    {
-                        saw_accent_title = true;
+                    if span.text == "RETD-28" {
+                        if let Some(pill) = span.pill.as_ref() {
+                            assert_eq!(pill.suffix, "In progress");
+                            assert!(matches!(
+                                pill.lead,
+                                Some(roger_core::PillLead::Icon {
+                                    kind: roger_core::IconKind::TicketInProgress,
+                                    ..
+                                })
+                            ));
+                            saw_pill = true;
+                        } else if span.color == tokens.accent_text {
+                            saw_accent_title = true;
+                        }
                     }
                 }
             }

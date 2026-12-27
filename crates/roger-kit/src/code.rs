@@ -120,6 +120,7 @@ pub fn code_lines(
     code_lines_sized(key, code, lines, language, fence, copy, 12.5, 1.55, tokens)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn code_lines_sized(
     key: &str,
     code: &str,

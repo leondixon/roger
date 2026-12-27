@@ -1319,7 +1319,7 @@ fn emit_dashed_border(
         (radii_px[2] - half).clamp(0.0, max_r),
         (radii_px[3] - half).clamp(0.0, max_r),
     ];
-    const K: f32 = 0.55228475;
+    const K: f32 = 0.552_284_8;
     let mut p = VectorPath::default().move_to(Point::new(x0 + r[0], y0));
     p = p.line_to(Point::new(x1 - r[1], y0));
     if r[1] > 0.0 {

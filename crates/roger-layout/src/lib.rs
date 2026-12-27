@@ -1395,11 +1395,15 @@ fn emit_span_actions(
             *seen += 1;
             format!("{hover}#{seen}")
         });
+        let label = match span.pill.as_ref().filter(|p| !p.suffix.is_empty()) {
+            Some(pill) => format!("{}, status: {}", span.text, pill.suffix),
+            None => span.text.clone(),
+        };
         ctx.ui_nodes.push(SemanticNode {
             id: node_id,
             test_id: test_id.clone(),
             role: Role::Button,
-            label: span.text.clone(),
+            label,
             value: span.href.clone(),
             bounds: *first,
             focused: false,
