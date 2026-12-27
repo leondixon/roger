@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum ComposerAction {
+    SetAutonomy(roger_protocol::AutonomyMode),
     AddFiles {
         draft: String,
         paths: Vec<PathBuf>,

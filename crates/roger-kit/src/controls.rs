@@ -408,6 +408,17 @@ pub fn autonomy_toggle(
     hovered: bool,
     tokens: &ResolvedTokens,
 ) -> Element {
+    mode_toggle(test_id, "Auto", active, action, hovered, tokens)
+}
+
+pub fn mode_toggle(
+    test_id: &str,
+    name: &str,
+    active: bool,
+    action: UiAction,
+    hovered: bool,
+    tokens: &ResolvedTokens,
+) -> Element {
     let (bg, border_color, fg) = if active {
         (
             if hovered {
@@ -440,7 +451,7 @@ pub fn autonomy_toggle(
 
     let mut el = Element::row(Role::Switch)
         .with_test_id(test_id)
-        .with_label("Auto")
+        .with_label(name)
         .with_style(
             LayoutStyle::row()
                 .padding(Edges::new(3.0, 6.0, 3.0, 8.0))
@@ -457,7 +468,7 @@ pub fn autonomy_toggle(
         .with_checked(Some(active))
         .with_cursor(CursorKind::Pointer)
         .child(Element::icon(IconKind::Bolt, fg, 11.0))
-        .child(label("Auto", 11.0, FontWeight::Medium, fg))
+        .child(label(name, 11.0, FontWeight::Medium, fg))
         .child(switch_sm(active, tokens));
 
     if bg.a > 0.0 {

@@ -33,6 +33,8 @@ struct Unsent {
     node_id: Option<String>,
     reply_card_id: Option<String>,
     autonomous: bool,
+    #[serde(default)]
+    turbo: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -75,6 +77,7 @@ impl AppState {
             node_id: composer.node_id.clone(),
             reply_card_id: composer.reply_card_id.clone(),
             autonomous: self.autonomous_mode,
+            turbo: self.turbo_mode,
         };
         let shell = &self.features.shell;
         let screen = Screen {
@@ -136,6 +139,7 @@ impl AppState {
         composer.node_id = text.node_id;
         composer.reply_card_id = text.reply_card_id;
         self.autonomous_mode = text.autonomous;
+        self.turbo_mode = text.turbo;
         self.bump_rev();
     }
 

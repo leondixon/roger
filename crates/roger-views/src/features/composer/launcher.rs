@@ -8,9 +8,9 @@ use roger_kit::{
     button, label, menu, paragraph, popover, text_field, ButtonVariant, FieldProps, MenuItem,
 };
 use roger_layout::{
-    AbsoluteInset, Align, Element, Justify, LayerSpec, LayoutStyle, Placement, Side,
+    AbsoluteInset, Align, Element, ElementKind, Justify, LayerSpec, LayoutStyle, Placement, Side,
 };
-use roger_protocol::{LoopMode, Project, WorkerNodeStatus, NO_REPO_PROJECT_ID};
+use roger_protocol::{AutonomyMode, LoopMode, Project, WorkerNodeStatus, NO_REPO_PROJECT_ID};
 use roger_state::features::composer::{
     LAUNCHER_DRAFT, LOOP_COMMAND_FIELD, LOOP_CRITERIA_FIELD, LOOP_POPOVER, LOOP_TIMEOUT_FIELD,
     LOOP_TOGGLE,
@@ -19,6 +19,8 @@ use roger_state::logic::threads::thread_context::first_echo_line;
 
 const NODE_MENU: &str = "launcher-node-menu";
 const NODE_CHIP: &str = "launcher-node";
+const AUTONOMY_MENU: &str = "launcher-autonomy-menu";
+const AUTONOMY_CHIP: &str = "launcher-autonomy";
 const LOCAL_NODE: &str = "local";
 
 struct Chip<'a> {
@@ -177,25 +179,110 @@ fn chat_chip(ctx: &RenderCtx<'_>) -> Element {
 }
 
 fn autonomous_chip(ctx: &RenderCtx<'_>) -> Element {
-    let on = ctx.state.autonomous_mode;
+    let mode = ctx.state.launcher_autonomy();
+    let turbo = mode == AutonomyMode::Turbo;
+    let text = if turbo { "Turbo" } else { "Autonomous" };
+    let tooltip = match mode {
+        AutonomyMode::Off => {
+            "Enable Autonomous mode for this new thread. Shift-click for Turbo, which also splits \
+             the work across your machines."
+        }
+        AutonomyMode::Full => {
+            "Autonomous mode ON — new thread will auto-resolve plans and decisions with \
+             recommended defaults. Shift-click for Turbo."
+        }
+        AutonomyMode::Turbo => {
+            "Turbo ON — new thread is autonomous and splits its work into parallel sub-threads \
+             across your machines. Click or Shift-click to turn off."
+        }
+    };
+    let next = if turbo {
+        AutonomyMode::Off
+    } else {
+        AutonomyMode::Turbo
+    };
     let element = chip(
         ctx,
         Chip {
             id: "autonomous-toggle",
-            text: "Autonomous".to_string(),
-            icon: Some(IconKind::Bolt),
-            dot: None,
-            active: on,
-            action: UiAction::ToggleAutonomous,
-            tooltip: if on {
-                "Autonomous mode ON — new thread will auto-resolve plans and decisions with \
-                 recommended defaults."
+            text: text.to_string(),
+            icon: Some(if turbo {
+                IconKind::Layers
             } else {
-                "Enable Autonomous mode for this new thread"
-            },
+                IconKind::Bolt
+            }),
+            dot: None,
+            active: mode.is_autonomous(),
+            action: UiAction::ToggleAutonomous,
+            tooltip,
         },
     );
-    element.with_role(Role::Switch).with_checked(Some(on))
+    let element = if turbo { turbo_look(ctx, element) } else { element };
+    element
+        .on_shift_click(ComposerAction::SetAutonomy(next).into())
+        .with_role(Role::Switch)
+        .with_checked(Some(mode.is_autonomous()))
+}
+
+fn turbo_look(ctx: &RenderCtx<'_>, mut chip: Element) -> Element {
+    let warning = ctx.tokens.warning;
+    for child in &mut chip.children {
+        match &mut child.kind {
+            ElementKind::Icon { color, .. } => *color = warning,
+            ElementKind::Text { style, .. } => style.color = warning,
+            _ => {}
+        }
+    }
+    chip.with_background(warning.with_alpha(0.16))
+        .with_border(Border::new(1.5, warning))
+}
+
+/// why: the way to every mode without a Shift-click, for the keyboard and screen readers.
+fn autonomy_more(ctx: &RenderCtx<'_>) -> Element {
+    Element::row(Role::Button)
+        .with_test_id(AUTONOMY_CHIP)
+        .with_label("Choose autonomy mode")
+        .with_action(UiAction::Ui(UiCommand::TogglePopover {
+            id: AUTONOMY_MENU.to_string(),
+            anchor: AnchorTo::Node(AUTONOMY_CHIP.to_string()),
+        }))
+        .with_focusable(true)
+        .with_cursor(CursorKind::Pointer)
+        .with_tooltip("Choose Off, Autonomous or Turbo")
+        .with_style(
+            LayoutStyle::row()
+                .h(26.0)
+                .w(20.0)
+                .align(Align::Center)
+                .justify(Justify::Center)
+                .shrink(0.0),
+        )
+        .with_radius(999.0)
+        .child(Element::icon(
+            IconKind::ChevronUp,
+            ctx.tokens.text_secondary,
+            10.0,
+        ))
+}
+
+fn autonomy_menu(ctx: &RenderCtx<'_>) -> Option<Element> {
+    let chosen = ctx.state.launcher_autonomy();
+    let item = |id: &str, name: &str, mode: AutonomyMode| {
+        let action = ComposerAction::SetAutonomy(mode);
+        MenuItem::new(id, name, action.into()).checked(chosen == mode)
+    };
+    let items = vec![
+        item("launcher-autonomy-off", "Ask me", AutonomyMode::Off),
+        item("launcher-autonomy-full", "Autonomous", AutonomyMode::Full),
+        item("launcher-autonomy-turbo", "Turbo", AutonomyMode::Turbo)
+            .hint("Shift-click"),
+    ];
+    let placement = Placement {
+        side: Side::Top,
+        align: Align::Center,
+        offset: 8.0,
+    };
+    menu(ctx.ui, AUTONOMY_MENU, placement, items, ctx.tokens)
 }
 
 fn loop_chip(ctx: &RenderCtx<'_>) -> Element {
@@ -669,6 +756,7 @@ pub fn launcher(ctx: &RenderCtx<'_>, left: f32, width: f32) -> Element {
                 .with_background(ctx.tokens.border_medium),
         )
         .child(autonomous_chip(ctx))
+        .child(autonomy_more(ctx))
         .child(loop_chip(ctx))
         .child(repo_chip(ctx));
     if !ctx.state.workers.is_empty() {
@@ -706,6 +794,9 @@ pub fn launcher(ctx: &RenderCtx<'_>, left: f32, width: f32) -> Element {
         ctx.tokens,
         || loop_settings(ctx),
     );
-    stack = stack.children(loop_popover).children(node_menu(ctx));
+    stack = stack
+        .children(loop_popover)
+        .children(node_menu(ctx))
+        .children(autonomy_menu(ctx));
     stack
 }

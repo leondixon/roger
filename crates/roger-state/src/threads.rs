@@ -85,14 +85,53 @@ impl AppState {
         self.reconcile_card_inputs();
     }
 
+    pub fn launcher_autonomy(&self) -> AutonomyMode {
+        match (self.turbo_mode, self.autonomous_mode) {
+            (true, _) => AutonomyMode::Turbo,
+            (false, true) => AutonomyMode::Full,
+            (false, false) => AutonomyMode::Off,
+        }
+    }
+
+    pub(crate) fn set_launcher_autonomy(&mut self, mode: AutonomyMode) {
+        self.turbo_mode = mode == AutonomyMode::Turbo;
+        self.autonomous_mode = mode.is_autonomous();
+    }
+
     pub fn is_autonomous(&self, task_id: &str) -> bool {
         self.card_autonomy_overrides
             .get(task_id)
             .copied()
             .unwrap_or_else(|| {
                 self.task_by_id(task_id)
-                    .is_some_and(|task| task.autonomy_mode == AutonomyMode::Full)
+                    .is_some_and(|task| task.autonomy_mode.is_autonomous())
             })
+    }
+
+    pub fn is_turbo(&self, task_id: &str) -> bool {
+        self.is_autonomous(task_id)
+            && self
+                .task_by_id(task_id)
+                .is_some_and(|task| task.autonomy_mode == AutonomyMode::Turbo)
+    }
+
+    pub fn autonomy_tag(&self, task_id: &str) -> &'static str {
+        if self.is_turbo(task_id) {
+            "Turbo"
+        } else {
+            "Auto"
+        }
+    }
+
+    /// why: a Turbo thread's slices are spread out, so each says where it is, this Mac included.
+    pub fn runs_on(&self, task: &OrchTask) -> Option<String> {
+        let parent = self.task_by_id(task.parent_task_id.as_deref()?)?;
+        let named = task.node_name.clone().filter(|name| !name.is_empty());
+        if parent.autonomy_mode == AutonomyMode::Turbo {
+            Some(named.unwrap_or_else(|| "This Mac".to_string()))
+        } else {
+            named
+        }
     }
 
     pub(crate) fn toggle_autonomy(&mut self, task_id: String) -> Option<BackendEffect> {

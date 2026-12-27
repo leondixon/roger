@@ -53,7 +53,9 @@ fn context_menu(ctx: &RenderCtx<'_>) -> Option<Element> {
             OrchTaskStatus::Cancelled | OrchTaskStatus::Completed
         )
     {
-        let name = if ctx.state.is_autonomous(&task.id) {
+        let name = if ctx.state.is_turbo(&task.id) {
+            "Disable Turbo mode"
+        } else if ctx.state.is_autonomous(&task.id) {
             "Disable Autonomous mode"
         } else {
             "Enable Autonomous mode"

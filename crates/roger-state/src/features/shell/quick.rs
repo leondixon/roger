@@ -94,6 +94,7 @@ impl AppState {
         let draft = std::mem::replace(&mut self.composer_text, message.text);
         let project = std::mem::replace(&mut self.selected_project, message.project);
         let autonomous = std::mem::take(&mut self.autonomous_mode);
+        let turbo = std::mem::take(&mut self.turbo_mode);
         let composer = &mut self.features.composer;
         let extras = composer.extras.remove(LAUNCHER_DRAFT);
         let loop_config = composer.loop_config.take();
@@ -106,6 +107,7 @@ impl AppState {
         self.composer_text = draft;
         self.selected_project = project;
         self.autonomous_mode = autonomous;
+        self.turbo_mode = turbo;
         let composer = &mut self.features.composer;
         if let Some(extras) = extras {
             composer.extras.insert(LAUNCHER_DRAFT.to_string(), extras);

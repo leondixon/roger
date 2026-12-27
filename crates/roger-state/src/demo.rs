@@ -750,6 +750,7 @@ pub fn build_demo_state() -> AppState {
         selected_options,
         sidebar_filter: TaskFilter::All,
         autonomous_mode: false,
+        turbo_mode: false,
         composer_text: String::new(),
         status_toast: None,
         live_activity,

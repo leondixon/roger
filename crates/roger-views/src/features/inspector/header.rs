@@ -396,8 +396,9 @@ fn actions(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
     if !ended {
         let autonomous = state.is_autonomous(&task.id);
         row = row.child(
-            roger_kit::autonomy_toggle(
+            roger_kit::mode_toggle(
                 "inspector-autonomy",
+                state.autonomy_tag(&task.id),
                 autonomous,
                 UiAction::ToggleCardAutonomy(task.id.clone()),
                 ctx.is_hovered("inspector-autonomy"),

@@ -5,7 +5,7 @@ use crate::main_view::RenderCtx;
 use roger_core::{
     Color, CursorKind, FontWeight, IconKind, InspectorTab, NativeAction, Role, UiAction,
 };
-use roger_kit::{autonomy_toggle, divider, label, ButtonVariant};
+use roger_kit::{divider, label, mode_toggle, ButtonVariant};
 use roger_layout::{Align, Element, LayoutStyle};
 use roger_protocol::{
     OrchTask, OrchTaskBlocker, OrchTaskStatus, StatusRefTone, TaskCommand, UnblockTaskBody,
@@ -47,8 +47,9 @@ pub fn build_blocked_card(
         || task.merged_at.is_some()
         || task.acknowledged_at.is_some();
     let controls = (!settled).then(|| {
-        autonomy_toggle(
+        mode_toggle(
             "card-autonomy-toggle",
+            ctx.state.autonomy_tag(id),
             ctx.state.is_autonomous(id),
             UiAction::ToggleCardAutonomy(id.to_string()),
             ctx.is_hovered("card-autonomy-toggle"),
