@@ -1138,6 +1138,17 @@ fn deck_insets(ctx: &RenderCtx<'_>, compare_wide: bool) -> (f32, f32, f32) {
     (left_inset, right_inset, canvas_w)
 }
 
+pub(crate) fn deck_card_inner_width(
+    ctx: &RenderCtx<'_>,
+    wide: bool,
+    compare_wide: bool,
+) -> f32 {
+    let (_, right_inset, canvas_w) = deck_insets(ctx, compare_wide);
+    let max_w = deck_max_width(ctx, wide, compare_wide);
+    let card_w = (canvas_w - right_inset * 2.0).max(280.0).min(max_w);
+    (card_w - 44.0).max(220.0)
+}
+
 fn deck_max_width(ctx: &RenderCtx<'_>, wide: bool, compare_wide: bool) -> f32 {
     if compare_wide {
         (ctx.viewport.width * 0.95).min(1240.0)

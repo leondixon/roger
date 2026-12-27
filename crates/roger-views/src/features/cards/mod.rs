@@ -29,7 +29,7 @@ pub use blocked::build_blocked_card;
 pub(crate) use head::model_flag;
 pub use hold::{hold_bar, hold_buttons};
 pub use mcp::build_mcp_setup_card;
-pub(crate) use note::note_dock;
+pub(crate) use note::{box_composer, flat_composer, note_dock, step_note};
 pub use permission::build_permission_card;
 pub use plan_replies::{plan_reply_pane, plan_reply_strip};
 pub(crate) use plan_editor::{plan_edit_button, plan_editor};
