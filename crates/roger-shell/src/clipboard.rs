@@ -11,9 +11,9 @@ pub enum Paste {
 #[cfg(target_os = "macos")]
 pub(crate) use macos::png_from_image;
 #[cfg(target_os = "macos")]
-pub use macos::{read_paste, write_image};
+pub use macos::{read_paste, write_files, write_image};
 #[cfg(not(target_os = "macos"))]
-pub use unsupported::{read_paste, write_image};
+pub use unsupported::{read_paste, write_files, write_image};
 
 #[cfg(target_os = "macos")]
 mod macos {
@@ -26,7 +26,7 @@ mod macos {
         NSBitmapImageFileType, NSBitmapImageRep, NSImage, NSPasteboard, NSPasteboardTypePNG,
         NSPasteboardTypeString, NSPasteboardTypeTIFF, NSPasteboardURLReadingFileURLsOnlyKey,
     };
-    use objc2_foundation::{NSArray, NSData, NSDictionary, NSNumber, NSURL};
+    use objc2_foundation::{NSArray, NSData, NSDictionary, NSNumber, NSString, NSURL};
     use std::path::PathBuf;
 
     /// why: Finder and browsers put a name or address beside files and pictures, which beat text.
@@ -36,6 +36,10 @@ mod macos {
 
     pub fn write_image(data: &[u8]) -> Result<()> {
         write_to(&NSPasteboard::generalPasteboard(), data)
+    }
+
+    pub fn write_files(paths: &[PathBuf]) -> Result<()> {
+        write_files_to(&NSPasteboard::generalPasteboard(), paths)
     }
 
     fn read_from(pasteboard: &NSPasteboard) -> Result<Paste> {
@@ -93,6 +97,25 @@ mod macos {
         Ok(())
     }
 
+    fn write_files_to(pasteboard: &NSPasteboard, paths: &[PathBuf]) -> Result<()> {
+        if paths.is_empty() {
+            bail!("no files to copy");
+        }
+        let urls: Vec<_> = paths
+            .iter()
+            .map(|path| {
+                let url = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
+                ProtocolObject::from_retained(url)
+            })
+            .collect();
+        let objects = NSArray::from_retained_slice(&urls);
+        pasteboard.clearContents();
+        if !pasteboard.writeObjects(&objects) {
+            bail!("the clipboard did not accept the files");
+        }
+        Ok(())
+    }
+
     pub(crate) fn png_from_image(image: &NSImage) -> Result<Vec<u8>> {
         let tiff = image
             .TIFFRepresentation()
@@ -117,7 +140,6 @@ mod macos {
     #[cfg(test)]
     mod tests {
         use super::*;
-        use objc2_foundation::NSString;
 
         const PIXEL: &[u8] = include_bytes!("../assets/icon-mac.png");
 
@@ -161,6 +183,19 @@ mod macos {
                 Paste::Text("https://a.b".into())
             );
         }
+
+        #[test]
+        fn write_files_round_trips_through_pasteboard() {
+            let pasteboard = private_pasteboard();
+            assert!(write_files_to(&pasteboard, &[]).is_err());
+
+            let paths = vec![
+                PathBuf::from("/tmp/capture one.mp4"),
+                PathBuf::from("/tmp/capture two.png"),
+            ];
+            write_files_to(&pasteboard, &paths).unwrap();
+            assert_eq!(read_from(&pasteboard).unwrap(), Paste::Files(paths));
+        }
     }
 }
 
@@ -176,5 +211,9 @@ mod unsupported {
 
     pub fn write_image(_data: &[u8]) -> Result<()> {
         Err(ShellError::Unsupported("copying pictures").into())
+    }
+
+    pub fn write_files(_paths: &[PathBuf]) -> Result<()> {
+        Err(ShellError::Unsupported("copying files").into())
     }
 }

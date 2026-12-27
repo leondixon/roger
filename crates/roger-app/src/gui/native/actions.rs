@@ -85,6 +85,8 @@ impl NativeApp {
                 .as_ref()
                 .context("this window shows no web pages")?
                 .post_message(&surface_id, &json),
+            NativeAction::CaptureScreenshot => self.capture_screenshot(id),
+            NativeAction::ToggleScreenRecording => self.toggle_screen_recording(id),
         }
     }
 

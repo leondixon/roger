@@ -220,6 +220,8 @@ pub struct AppState {
     #[serde(default = "default_true")]
     pub status_toast_auto_fix: bool,
     #[serde(default)]
+    pub dev_mode: bool,
+    #[serde(default)]
     pub dev_backend_status: DevBackendStatus,
     pub live_activity: HashMap<String, String>,
     pub dispatched_messages: Vec<String>,
@@ -466,6 +468,7 @@ impl Default for AppState {
             status_toast: None,
             status_toast_variant: ToastVariant::Info,
             status_toast_auto_fix: true,
+            dev_mode: false,
             dev_backend_status: DevBackendStatus::default(),
             live_activity: HashMap::new(),
             dispatched_messages: Vec::new(),
@@ -717,6 +720,10 @@ impl AppState {
         let active_task = active_task.map(str::to_string);
         projected.features.trim_for_view(active_task.as_deref());
         projected
+    }
+
+    pub fn is_dev_mode(&self) -> bool {
+        self.dev_mode || self.dev_backend_status.enabled
     }
 
     pub fn project_name_for(&self, project_id: Option<&str>) -> Option<String> {

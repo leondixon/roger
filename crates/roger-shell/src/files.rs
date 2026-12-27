@@ -52,6 +52,41 @@ pub fn store_pasted_image(png: &[u8]) -> Result<PickedFile> {
     describe_picked_file(&path)
 }
 
+pub fn dev_captures_dir() -> PathBuf {
+    std::env::temp_dir().join("roger-dev-captures")
+}
+
+pub fn new_dev_capture_path(ext: &str) -> Result<PathBuf> {
+    let dir = dev_captures_dir();
+    std::fs::create_dir_all(&dir)
+        .with_context(|| format!("failed to create {}", dir.display()))?;
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_nanos();
+    Ok(dir.join(format!("roger-capture-{}-{stamp}.{ext}", std::process::id())))
+}
+
+pub fn prune_dev_captures(max_age: std::time::Duration) {
+    let Ok(entries) = std::fs::read_dir(dev_captures_dir()) else {
+        return;
+    };
+    let now = std::time::SystemTime::now();
+    for entry in entries.flatten() {
+        let Ok(metadata) = entry.metadata() else {
+            continue;
+        };
+        if !metadata.is_file() {
+            continue;
+        }
+        let Ok(modified) = metadata.modified() else {
+            continue;
+        };
+        if now.duration_since(modified).is_ok_and(|age| age > max_age) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
 fn mime_for_path(path: &Path) -> &'static str {
     let extension = path
         .extension()
@@ -62,6 +97,9 @@ fn mime_for_path(path: &Path) -> &'static str {
         "gif" => "image/gif",
         "webp" => "image/webp",
         "svg" => "image/svg+xml",
+        "mp4" => "video/mp4",
+        "mov" => "video/quicktime",
+        "webm" => "video/webm",
         "pdf" => "application/pdf",
         "txt" | "log" => "text/plain",
         "md" => "text/markdown",
@@ -216,4 +254,42 @@ fn is_plain_name(name: &str) -> bool {
         && !name.starts_with('.')
         && !name.contains("..")
         && !name.contains(['/', '\\'])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn describe_picked_file_classifies_video_and_gif_mimes() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("roger-files-test-{}-{stamp}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let mp4 = dir.join("clip.mp4");
+        let gif = dir.join("anim.gif");
+        std::fs::write(&mp4, b"mp4").unwrap();
+        std::fs::write(&gif, b"gif").unwrap();
+
+        let mp4_info = describe_picked_file(&mp4).unwrap();
+        assert_eq!(mp4_info.mime, "video/mp4");
+        assert!(!mp4_info.is_image);
+
+        let gif_info = describe_picked_file(&gif).unwrap();
+        assert_eq!(gif_info.mime, "image/gif");
+        assert!(gif_info.is_image);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn new_dev_capture_path_uses_dev_captures_dir() {
+        let path = new_dev_capture_path("png").unwrap();
+        assert_eq!(path.parent(), Some(dev_captures_dir().as_path()));
+        assert_eq!(path.extension().and_then(|ext| ext.to_str()), Some("png"));
+        assert!(dev_captures_dir().is_dir());
+    }
 }

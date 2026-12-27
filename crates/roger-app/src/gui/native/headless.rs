@@ -30,8 +30,12 @@ pub(super) struct PendingStep {
 pub(super) fn is_allowed(request: &NativeRequest) -> bool {
     matches!(
         request,
-        NativeRequest::Action(NativeAction::WatchPerf(_) | NativeAction::CopyText(_))
-            | NativeRequest::Notify(_)
+        NativeRequest::Action(
+            NativeAction::WatchPerf(_)
+                | NativeAction::CopyText(_)
+                | NativeAction::CaptureScreenshot
+                | NativeAction::ToggleScreenRecording
+        ) | NativeRequest::Notify(_)
             | NativeRequest::HideQuickEntry
             | NativeRequest::SavePrefs
             | NativeRequest::Hub(_)

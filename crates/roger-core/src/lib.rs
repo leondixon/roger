@@ -23,8 +23,8 @@ pub use interaction::{
     EditorSpan, Secrecy, TextNode, TextRegion, UiCommand,
 };
 pub use native::{
-    AppUpdateState, AppUpdateStatus, NativeAction, NativeEvent, PerfProcessUsage, PerfSample,
-    PickedFile, QuickEntryStatus,
+    AppUpdateState, AppUpdateStatus, CaptureState, CaptureStatus, NativeAction, NativeEvent,
+    PerfProcessUsage, PerfSample, PickedFile, QuickEntryStatus,
 };
 pub use orbit::{
     compute_orbit_scene, compute_orbit_stage, compute_orbit_stage_ex, lap_point_for,
@@ -680,6 +680,7 @@ pub enum IconKind {
     ArrowUpDown,
     Bot,
     Box,
+    Camera,
     CheckCircle2,
     ChevronsDownUp,
     ChevronsUpDown,

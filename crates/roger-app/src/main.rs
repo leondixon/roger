@@ -699,7 +699,9 @@ fn main() -> Result<()> {
     }
     let backend = backend.transpose()?;
 
-    let (state, live_client) = build_initial_state(&cli, mode, backend.as_ref())?;
+    let (mut state, live_client) = build_initial_state(&cli, mode, backend.as_ref())?;
+    state.dev_mode = env_non_empty("ROGER_DEV").as_deref() == Some("1")
+        || backend.as_ref().is_some_and(BackendHandle::is_dev);
     let tokens_path = cli
         .tokens_path
         .clone()
