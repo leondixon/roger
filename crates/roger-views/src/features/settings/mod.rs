@@ -16,7 +16,6 @@ use crate::features::shell::{dialog_modal, DialogSpec};
 use crate::main_view::RenderCtx;
 use roger_core::{
     Border, CursorKind, Edges, FontWeight, IconKind, Role, SettingsSection, Shadow, UiAction,
-    UiCommand,
 };
 use roger_kit::{
     discard_bar, divider, guard_close, label, scroll_area, text_field, ButtonVariant, FieldProps,

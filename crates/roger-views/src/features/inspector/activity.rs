@@ -814,12 +814,12 @@ fn raw_toggle(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
     let tools = if live_count > 0 {
         live_count
     } else {
-        summary.map_or(0, |s| s.tool_call_count as usize)
+        summary.map_or(0, |s| s.tool_call_count)
     };
     let msg_count = if !messages.is_empty() {
         messages.len()
     } else {
-        summary.map_or(0, |s| s.message_count as usize)
+        summary.map_or(0, |s| s.message_count)
     };
     let expanded = state.inspector_dialogue_expanded;
     let text = format_raw_log_toggle_label(expanded, tools, msg_count);
