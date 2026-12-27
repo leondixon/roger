@@ -40,8 +40,25 @@ pub fn build_commit() -> Option<String> {
         .map(str::to_string)
 }
 
+/// why: macOS often calls every Mac just "Mac" on the network; this is the name its owner sees.
+#[cfg(target_os = "macos")]
+fn given_name() -> Option<String> {
+    let out = std::process::Command::new("/usr/sbin/scutil")
+        .args(["--get", "ComputerName"])
+        .output()
+        .ok()?;
+    let name = String::from_utf8(out.stdout).ok()?.trim().to_string();
+    (out.status.success() && !name.is_empty()).then_some(name)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn given_name() -> Option<String> {
+    None
+}
+
 pub fn default_machine_name() -> String {
-    sysinfo::System::host_name()
+    given_name()
+        .or_else(sysinfo::System::host_name)
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "roger".to_string())
