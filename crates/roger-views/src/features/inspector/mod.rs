@@ -1,6 +1,6 @@
 mod activity;
 mod followup;
-mod header;
+pub(crate) mod header;
 mod impact;
 mod run;
 pub mod terminal;

@@ -350,8 +350,8 @@ fn diff_colors(kind: DiffLineKind, tokens: &ResolvedTokens) -> DiffColors {
                 same(Color::TRANSPARENT),
             ),
             DiffLineKind::FileHeader | DiffLineKind::Context => (
-                same(Color::TRANSPARENT),
-                same(Color::TRANSPARENT),
+                (hex(0x141519), Color::WHITE),
+                (hex(0x141519), Color::WHITE),
                 (hex(0x828b99), hex(0x656d76)),
                 same(Color::TRANSPARENT),
                 same(Color::TRANSPARENT),
@@ -443,6 +443,30 @@ fn diff_row(key: &str, row: &DiffRow, wrap: bool, tokens: &ResolvedTokens) -> El
             Element::container(Role::Region).with_style(LayoutStyle::default().w(8.0).shrink(0.0)),
         )
         .child(text);
+    }
+    if row.line.kind == DiffLineKind::Hunk {
+        let hunk_gutter = Element::row(Role::Region)
+            .with_style(
+                LayoutStyle::row()
+                    .w(76.0)
+                    .shrink(0.0)
+                    .align(Align::Center)
+                    .justify(roger_layout::Justify::Center),
+            )
+            .with_background(colors.gutter)
+            .child(Element::text(
+                "···",
+                TextStyle {
+                    color: colors.number,
+                    size: 11.0,
+                    align: TextAlign::Center,
+                    wrap: false,
+                    ..style.clone()
+                },
+            ));
+        let sign_gap = Element::container(Role::Region)
+            .with_style(LayoutStyle::default().w(18.0).shrink(0.0));
+        return el.child(hunk_gutter).child(sign_gap).child(text);
     }
     let sign = match row.line.kind {
         DiffLineKind::Added => "+",

@@ -3,8 +3,8 @@ use crate::features::widgets::{
 };
 use crate::main_view::RenderCtx;
 use roger_core::{
-    AnchorTo, Border, Color, DiffAction, Edges, FontWeight, IconKind, Role, ScrollAxis, UiAction,
-    UiCommand,
+    AnchorTo, Border, Color, CornerRadii, DiffAction, Edges, FontKind, FontWeight, IconKind, Role,
+    ScrollAxis, TextAlign, TextStyle, ThemeMode, UiAction, UiCommand,
 };
 use roger_kit::{badge, code, label, menu, mono_line, virtual_list, ButtonVariant, MenuItem, Tone};
 use roger_layout::{Align, Dim, Element, LayoutStyle, Placement};
@@ -21,36 +21,54 @@ const JUMP: &str = "diff-jump";
 const CHARACTER: f32 = 7.0;
 const GUTTERS: f32 = 120.0;
 
-pub fn header_actions(ctx: &RenderCtx<'_>, task: &OrchTask) -> Vec<Element> {
+pub fn header_meta(ctx: &RenderCtx<'_>, task: &OrchTask) -> Vec<Element> {
     let tokens = ctx.tokens;
-    let diff = ctx.state.task_diffs.get(&task.id);
-    let mut items = Vec::new();
-    if let Some(branch) = diff.and_then(|d| d.branch.as_deref()) {
-        let mut chip = badge(branch, Tone::Muted, tokens)
-            .with_test_id("inspector-diff-branch")
-            .with_tooltip(branch.to_string());
-        chip.children = chip.children.into_iter().map(Element::ellipsis).collect();
-        items.push(yielding(chip));
+    let Some(diff) = ctx
+        .state
+        .task_diffs
+        .get(&task.id)
+        .filter(|d| d.available && !d.files.is_empty())
+    else {
+        return Vec::new();
+    };
+    let branch = diff.branch.as_deref().unwrap_or("HEAD");
+    let summary = diff.summary.as_str();
+    let tip = if summary.is_empty() {
+        branch.to_string()
+    } else {
+        format!("{branch} — {summary}")
+    };
+    let mut meta = Element::row(Role::Region)
+        .with_style(
+            LayoutStyle::row()
+                .max_w(220.0)
+                .gap(5.0)
+                .align(Align::Center)
+                .shrink(1.0)
+                .min_w(0.0)
+                .clip(),
+        )
+        .with_tooltip(tip)
+        .child(Element::icon(IconKind::GitBranch, tokens.text_muted, 11.0))
+        .child(
+            text_line(branch, tokens.size_2xs, tokens.text_muted)
+                .ellipsis()
+                .with_test_id("inspector-diff-branch"),
+        );
+    if !summary.is_empty() {
+        meta = meta
+            .child(text_line("·", tokens.size_2xs, tokens.text_muted.with_alpha(0.6)))
+            .child(
+                mono_line(summary, tokens.size_2xs, tokens.text_muted)
+                    .ellipsis()
+                    .with_test_id("inspector-diff-summary"),
+            );
     }
-    if let Some(summary) = diff.map(|d| d.summary.as_str()).filter(|s| !s.is_empty()) {
-        let line = text_line(summary, tokens.size_xs, tokens.text_muted)
-            .ellipsis()
-            .with_test_id("inspector-diff-summary")
-            .with_tooltip(summary.to_string());
-        items.push(yielding(line));
-    }
-    items.push(icon_button(
-        ctx,
-        "inspector-diff-refresh",
-        "Refresh",
-        IconKind::Refresh,
-        DiffAction::Refresh(task.id.clone()).into(),
-    ));
-    items
+    vec![yielding(meta)]
 }
 
 fn yielding(mut stat: Element) -> Element {
-    stat.style.flex_shrink = 1.0;
+    stat.style.flex_shrink = 1000.0;
     stat.style.min_width = Dim::Px(0.0);
     stat.style.overflow_clip = true;
     stat
@@ -137,7 +155,7 @@ pub fn build(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
         |index| row(ctx, task, &doc, items[index], index),
     );
     list.style.flex_grow = 1.0;
-    list.style.padding = Edges::xy(12.0, 0.0);
+    list.style.padding = Edges::new(0.0, 20.0, 28.0, 20.0);
     if !wrap {
         list = roger_kit::scroll_axis(list, ScrollAxis::Both);
     }
@@ -214,13 +232,14 @@ fn toolbar(
         .with_style(
             LayoutStyle::row()
                 .w_full()
-                .h(38.0)
+                .min_h(36.0)
                 .shrink(0.0)
-                .px(12.0)
+                .padding(Edges::xy(8.0, 6.0))
                 .gap(8.0)
                 .align(Align::Center),
         )
-        .with_background(tokens.bg_chat);
+        .with_background(tokens.bg_surface)
+        .with_radius(tokens.radius_md);
 
     if !doc.guide.is_empty() {
         let mut group = Element::row(Role::TabList)
@@ -281,59 +300,68 @@ fn toolbar(
     };
     let all_open = state.diff_all_expanded(&task.id, doc, &scope);
     let wrap = state.features.diff.wrap;
-    bar.child(
-        small_button(
-            ctx,
-            "diff-jump-button",
-            "Jump to file…",
-            ButtonVariant::Secondary,
-            None,
-            UiAction::Ui(UiCommand::TogglePopover {
-                id: JUMP.into(),
-                anchor: AnchorTo::Node("diff-jump-button".into()),
-            }),
+    let bar = bar
+        .child(
+            small_button(
+                ctx,
+                "diff-jump-button",
+                "Jump to file…",
+                ButtonVariant::Secondary,
+                None,
+                UiAction::Ui(UiCommand::TogglePopover {
+                    id: JUMP.into(),
+                    anchor: AnchorTo::Node("diff-jump-button".into()),
+                }),
+            )
+            .with_tooltip("Jump to file (j / k for next / previous)"),
         )
-        .with_tooltip("Jump to file (j / k for next / previous)"),
-    )
-    .child(
-        small_button(
-            ctx,
-            "diff-collapse-all",
-            "Collapse all",
-            ButtonVariant::Ghost,
-            None,
-            set_all(false).into(),
+        .child(
+            small_button(
+                ctx,
+                "diff-collapse-all",
+                "Collapse all",
+                ButtonVariant::Ghost,
+                None,
+                set_all(false).into(),
+            )
+            .with_label("Collapse all files")
+            .with_disabled(open == 0),
         )
-        .with_label("Collapse all files")
-        .with_disabled(open == 0),
-    )
-    .child(
-        small_button(
-            ctx,
-            "diff-expand-all",
-            "Expand all",
-            ButtonVariant::Ghost,
-            None,
-            set_all(true).into(),
+        .child(
+            small_button(
+                ctx,
+                "diff-expand-all",
+                "Expand all",
+                ButtonVariant::Ghost,
+                None,
+                set_all(true).into(),
+            )
+            .with_label("Expand all files")
+            .with_disabled(all_open),
         )
-        .with_label("Expand all files")
-        .with_disabled(all_open),
-    )
-    .child(
-        small_button(
-            ctx,
-            "diff-wrap",
-            "Wrap lines",
-            if wrap {
-                ButtonVariant::Secondary
-            } else {
-                ButtonVariant::Ghost
-            },
-            None,
-            DiffAction::SetWrap(!wrap).into(),
+        .child(
+            small_button(
+                ctx,
+                "diff-wrap",
+                "Wrap lines",
+                if wrap {
+                    ButtonVariant::Secondary
+                } else {
+                    ButtonVariant::Ghost
+                },
+                None,
+                DiffAction::SetWrap(!wrap).into(),
+            )
+            .with_checked(Some(wrap)),
+        );
+    Element::column(Role::Region)
+        .with_style(
+            LayoutStyle::column()
+                .w_full()
+                .shrink(0.0)
+                .padding(Edges::new(12.0, 20.0, 10.0, 20.0)),
         )
-        .with_checked(Some(wrap)),
-    )
+        .child(bar)
 }
 
 fn progress(ctx: &RenderCtx<'_>, done: usize, total: usize) -> Element {
@@ -516,6 +544,32 @@ fn file_header(ctx: &RenderCtx<'_>, task: &OrchTask, doc: &DiffDoc, index: usize
         IconKind::ChevronRight
     };
 
+    let header_bg = match tokens.theme {
+        ThemeMode::Dark => Color::rgb(26.0 / 255.0, 28.0 / 255.0, 34.0 / 255.0),
+        ThemeMode::Light => Color::rgb(246.0 / 255.0, 248.0 / 255.0, 250.0 / 255.0),
+    };
+    let diff_border = match tokens.theme {
+        ThemeMode::Dark => Color::rgba(1.0, 1.0, 1.0, 0.09),
+        ThemeMode::Light => Color::rgb(208.0 / 255.0, 215.0 / 255.0, 222.0 / 255.0),
+    };
+    let name_style = TextStyle {
+        font: FontKind::Mono,
+        size: 11.5,
+        weight: if reviewed {
+            FontWeight::Medium
+        } else {
+            FontWeight::SemiBold
+        },
+        line_height: 1.3,
+        color: if reviewed {
+            tokens.text_secondary
+        } else {
+            tokens.text_strong
+        },
+        align: TextAlign::Left,
+        wrap: false,
+    };
+
     let mut title = Element::row(Role::Button)
         .with_test_id(format!("diff-file-{index}"))
         .with_label(format!("{verb} diff for {}", file.display_path))
@@ -524,7 +578,7 @@ fn file_header(ctx: &RenderCtx<'_>, task: &OrchTask, doc: &DiffDoc, index: usize
                 .grow(1.0)
                 .shrink(1.0)
                 .min_w(0.0)
-                .gap(8.0)
+                .gap(6.0)
                 .align(Align::Center)
                 .clip(),
         )
@@ -539,22 +593,41 @@ fn file_header(ctx: &RenderCtx<'_>, task: &OrchTask, doc: &DiffDoc, index: usize
         .with_focusable(true)
         .with_selected(focused)
         .with_cursor(roger_core::CursorKind::Pointer)
-        .child(Element::icon(chevron, tokens.text_muted, 12.0))
-        .child(label(
-            name,
-            tokens.size_sm,
-            FontWeight::SemiBold,
-            tokens.text_strong,
-        ));
+        .child(Element::icon(chevron, tokens.text_secondary, 12.0))
+        .child(Element::icon(IconKind::FileText, tokens.text_secondary, 12.0))
+        .child(Element::text(name, name_style));
     if !dir.is_empty() {
-        title = title.child(mono_line(
-            dir.trim_end_matches('/'),
-            tokens.size_xs,
-            tokens.text_muted,
-        ));
+        title = title.child(
+            Element::text(
+                dir.trim_end_matches('/'),
+                TextStyle {
+                    font: FontKind::Mono,
+                    size: 10.5,
+                    weight: FontWeight::Regular,
+                    line_height: 1.3,
+                    color: tokens.text_secondary,
+                    align: TextAlign::Left,
+                    wrap: false,
+                },
+            )
+            .ellipsis(),
+        );
     }
     if let Some((text, tone)) = status(file) {
-        title = title.child(badge(text, tone, tokens));
+        let (pill_bg, _, pill_fg) = tone.colors(tokens);
+        title = title.child(
+            Element::row(Role::Badge)
+                .with_label(text)
+                .with_style(
+                    LayoutStyle::row()
+                        .padding(Edges::xy(5.0, 1.0))
+                        .shrink(0.0)
+                        .align(Align::Center),
+                )
+                .with_background(pill_bg)
+                .with_radius(999.0)
+                .child(label(text, tokens.size_2xs, FontWeight::SemiBold, pill_fg)),
+        );
     }
     if let Some(meta) = doc.meta(index).filter(|m| m.tier != ReviewTier::MustReview) {
         let hint = if meta.reason.is_empty() {
@@ -562,21 +635,26 @@ fn file_header(ctx: &RenderCtx<'_>, task: &OrchTask, doc: &DiffDoc, index: usize
         } else {
             format!("{} · {}", tier_label(meta.tier), meta.reason)
         };
-        title = title.child(text_line(hint, tokens.size_xs, tokens.text_muted));
+        title = title.child(text_line(hint, 10.5, tokens.text_muted));
     }
 
     let mut blocks = Element::row(Role::Region)
-        .with_style(LayoutStyle::row().gap(1.0).shrink(0.0).align(Align::Center));
+        .with_style(LayoutStyle::row().gap(1.5).shrink(0.0).align(Align::Center));
+    let neutral_block = match tokens.theme {
+        ThemeMode::Dark => Color::rgba(1.0, 1.0, 1.0, 0.14),
+        ThemeMode::Light => Color::rgba(0.0, 0.0, 0.0, 0.14),
+    };
     for block in diff_stat_blocks(file.additions, file.deletions, 5) {
         let color: Color = match block {
             DiffStatBlock::Add => tokens.success,
             DiffStatBlock::Del => tokens.danger,
-            DiffStatBlock::Neutral => tokens.border_medium,
+            DiffStatBlock::Neutral => neutral_block,
         };
         blocks = blocks.child(
             Element::container(Role::Region)
-                .with_style(LayoutStyle::default().w(7.0).h(7.0).shrink(0.0))
-                .with_background(color),
+                .with_style(LayoutStyle::default().w(6.0).h(6.0).shrink(0.0))
+                .with_background(color)
+                .with_radius(1.5),
         );
     }
 
@@ -584,35 +662,59 @@ fn file_header(ctx: &RenderCtx<'_>, task: &OrchTask, doc: &DiffDoc, index: usize
     let border = if focused {
         Border::new(1.0, tokens.focus_ring)
     } else {
-        Border::new(1.0, tokens.border_subtle)
+        Border::new(1.0, diff_border)
     };
-    Element::row(Role::ListItem)
+    let radii = CornerRadii {
+        tl: 8.0,
+        tr: 8.0,
+        br: if expanded { 0.0 } else { 8.0 },
+        bl: if expanded { 0.0 } else { 8.0 },
+    };
+    let mut row = Element::row(Role::ListItem)
         .with_test_id(format!("diff-file-row-{index}"))
         .with_label(file.display_path.clone())
         .with_style(
             LayoutStyle::row()
                 .w_full()
-                .h(36.0)
+                .h(32.0)
                 .shrink(0.0)
-                .px(10.0)
-                .gap(8.0)
+                .px(8.0)
+                .gap(6.0)
                 .align(Align::Center),
         )
-        .with_background(tokens.bg_surface)
+        .with_background(header_bg)
         .with_border(border)
-        .with_radius(tokens.radius_md)
-        .child(title)
-        .child(mono_line(
+        .with_radii(radii)
+        .child(title);
+    if file.additions > 0 {
+        row = row.child(Element::text(
             format!("+{}", file.additions),
-            tokens.size_xs,
-            tokens.success,
-        ))
-        .child(mono_line(
+            TextStyle {
+                font: FontKind::Mono,
+                size: tokens.size_xs,
+                weight: FontWeight::SemiBold,
+                line_height: 1.3,
+                color: tokens.success,
+                align: TextAlign::Left,
+                wrap: false,
+            },
+        ));
+    }
+    if file.deletions > 0 {
+        row = row.child(Element::text(
             format!("−{}", file.deletions),
-            tokens.size_xs,
-            tokens.danger,
-        ))
-        .child(blocks)
+            TextStyle {
+                font: FontKind::Mono,
+                size: tokens.size_xs,
+                weight: FontWeight::SemiBold,
+                line_height: 1.3,
+                color: tokens.danger,
+                align: TextAlign::Left,
+                wrap: false,
+            },
+        ));
+    }
+    row.child(blocks)
         .child(
             small_button(
                 ctx,
@@ -637,7 +739,7 @@ fn file_header(ctx: &RenderCtx<'_>, task: &OrchTask, doc: &DiffDoc, index: usize
             if copied {
                 IconKind::Check
             } else {
-                IconKind::Share
+                IconKind::Layers
             },
             DiffAction::CopyPath(path.clone()).into(),
         ))

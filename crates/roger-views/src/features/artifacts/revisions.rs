@@ -3,8 +3,8 @@ use super::markdown;
 use crate::features::widgets::{small_button, text_line, wrapped};
 use crate::main_view::RenderCtx;
 use roger_core::{
-    AnchorTo, Border, DocumentAction, Edges, FontKind, FontWeight, Role,
-    UiAction, UiCommand,
+    AnchorTo, Border, Color, CursorKind, DocumentAction, Edges, FontKind, FontWeight, IconKind,
+    Role, TextAlign, TextStyle, UiAction, UiCommand,
 };
 use roger_kit::{badge, label, popover, scroll_area, virtual_list, ButtonVariant, Tone};
 use roger_layout::{Align, Element, ElementKind, LayoutStyle, Placement, Side};
@@ -27,25 +27,90 @@ fn author(by_user: bool) -> &'static str {
 }
 
 pub fn trigger(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Element {
-    small_button(
-        ctx,
-        TRIGGER,
-        format!("v{} {}", artifact.version, author(artifact.edited_by_user)),
-        ButtonVariant::Ghost,
-        None,
-        UiAction::Ui(UiCommand::TogglePopover {
+    let tokens = ctx.tokens;
+    let active = ctx.ui.popovers.is_open(POPOVER)
+        || ctx
+            .state
+            .features
+            .artifacts
+            .documents
+            .comparison(&artifact.id)
+            .is_some();
+    let hovered = ctx.is_hovered(TRIGGER);
+    let focused = ctx.is_focused(TRIGGER);
+    let dot_color = if artifact.edited_by_user {
+        tokens.success
+    } else {
+        tokens.accent_color
+    };
+    let who = author(artifact.edited_by_user);
+    let ver = format!("v{}", artifact.version.max(1));
+    let border = if focused {
+        tokens.focus_ring
+    } else if active || hovered {
+        tokens.border_medium
+    } else {
+        tokens.border_subtle
+    };
+    let bg = if active || hovered {
+        tokens.bg_surface_hover
+    } else {
+        tokens.bg_surface
+    };
+    Element::row(Role::Button)
+        .with_test_id(TRIGGER)
+        .with_label(format!("{ver} {who}"))
+        .with_tooltip("View revision history, compare, or restore")
+        .with_style(
+            LayoutStyle::row()
+                .h(26.0)
+                .px(8.0)
+                .gap(5.0)
+                .shrink(0.0)
+                .align(Align::Center),
+        )
+        .with_background(bg)
+        .with_border(Border::new(1.0, border))
+        .with_radius(tokens.radius_sm)
+        .with_action(UiAction::Ui(UiCommand::TogglePopover {
             id: POPOVER.into(),
             anchor: AnchorTo::Node(TRIGGER.into()),
-        }),
-    )
-    .with_tooltip("View revision history, compare, or restore")
+        }))
+        .with_focusable(true)
+        .with_focused(focused)
+        .with_cursor(CursorKind::Pointer)
+        .child(
+            Element::container(Role::Region)
+                .with_style(LayoutStyle::default().w(6.0).h(6.0).shrink(0.0))
+                .with_background(dot_color)
+                .with_radius(3.0),
+        )
+        .child(Element::text(
+            ver,
+            TextStyle {
+                font: FontKind::Mono,
+                size: tokens.size_2xs,
+                weight: FontWeight::Medium,
+                line_height: 1.3,
+                color: tokens.text_primary,
+                align: TextAlign::Left,
+                wrap: false,
+            },
+        ))
+        .child(label(
+            who,
+            tokens.size_2xs,
+            FontWeight::Medium,
+            tokens.text_muted,
+        ))
+        .child(Element::icon(IconKind::ChevronDown, tokens.text_muted, 11.0))
 }
 
 pub fn history(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Option<Element> {
     let placement = Placement {
         side: Side::Bottom,
-        align: Align::Start,
-        offset: 4.0,
+        align: Align::End,
+        offset: 6.0,
     };
     popover(ctx.ui, POPOVER, placement, ctx.tokens, || {
         panel(ctx, artifact)
@@ -61,12 +126,19 @@ fn panel(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Element {
         .documents
         .comparison(&artifact.id);
     let mut head = Element::row(Role::Region)
-        .with_style(LayoutStyle::row().w_full().gap(8.0).align(Align::Center))
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .padding(Edges::xy(11.0, 9.0))
+                .gap(6.0)
+                .align(Align::Center),
+        )
+        .child(Element::icon(IconKind::Clock, tokens.text_secondary, 12.0))
         .child(label(
-            "Revision history",
-            tokens.size_sm,
+            "REVISION HISTORY",
+            tokens.size_2xs,
             FontWeight::SemiBold,
-            tokens.text_strong,
+            tokens.text_secondary,
         ))
         .child(roger_kit::spacer());
     if comparing.is_some() {
@@ -81,6 +153,7 @@ fn panel(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Element {
     }
     let mut list = scroll_area(ctx.ui, "revisions-list", tokens);
     list.style.max_height = roger_layout::Dim::Px(360.0);
+    list.style.padding = Edges::all(6.0);
     list.style.gap = 4.0;
     let revisions = ctx.state.features.artifacts.revisions.get(&artifact.id);
     match revisions.filter(|revisions| !revisions.is_empty()) {
@@ -93,23 +166,28 @@ fn panel(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Element {
         }
         None => {
             list = list.child(
-                text_line(
-                    format!(
-                        "v{} · {}",
-                        artifact.version,
-                        author(artifact.edited_by_user)
+                Element::row(Role::Region)
+                    .with_style(LayoutStyle::row().w_full().padding(Edges::xy(8.0, 10.0)))
+                    .child(
+                        text_line(
+                            format!(
+                                "v{} · {}",
+                                artifact.version,
+                                author(artifact.edited_by_user)
+                            ),
+                            tokens.size_xs,
+                            tokens.text_muted,
+                        )
+                        .with_test_id("revisions-empty"),
                     ),
-                    tokens.size_sm,
-                    tokens.text_muted,
-                )
-                .with_test_id("revisions-empty"),
             );
         }
     }
     Element::column(Role::Dialog)
         .with_label("Artifact revisions")
-        .with_style(LayoutStyle::column().w(340.0).p(8.0).gap(8.0))
+        .with_style(LayoutStyle::column().w(280.0))
         .child(head)
+        .child(roger_kit::divider(tokens))
         .child(list)
 }
 
@@ -135,24 +213,52 @@ fn row(
         ctx.state.now_ms,
         ctx.state.utc_offset_minutes,
     );
+    let by_user = revision.author == "user";
     let mut head = Element::row(Role::Region)
         .with_style(LayoutStyle::row().w_full().gap(6.0).align(Align::Center))
-        .child(label(
+        .child(Element::text(
             format!("v{version}"),
-            tokens.size_sm,
-            FontWeight::SemiBold,
-            tokens.text_strong,
+            TextStyle {
+                font: FontKind::Mono,
+                size: tokens.size_xs,
+                weight: FontWeight::SemiBold,
+                line_height: 1.3,
+                color: tokens.text_strong,
+                align: TextAlign::Left,
+                wrap: false,
+            },
         ))
-        .child(text_line(
-            author(revision.author == "user"),
-            tokens.size_xs,
-            tokens.text_secondary,
+        .child(label(
+            author(by_user),
+            tokens.size_2xs,
+            FontWeight::Medium,
+            if by_user {
+                tokens.success
+            } else {
+                tokens.accent_text
+            },
         ));
     if current {
-        head = head.child(badge("Current", Tone::Accent, tokens));
+        head = head.child(
+            Element::row(Role::Region)
+                .with_style(
+                    LayoutStyle::row()
+                        .padding(Edges::xy(5.0, 1.0))
+                        .shrink(0.0)
+                        .align(Align::Center),
+                )
+                .with_background(tokens.bg_surface_active)
+                .with_radius(4.0)
+                .child(label(
+                    "Current",
+                    10.0,
+                    FontWeight::Medium,
+                    tokens.text_muted,
+                )),
+        );
     }
     head = head.child(roger_kit::spacer()).child(
-        text_line(age, tokens.size_xs, tokens.text_muted).with_tooltip(format_full_timestamp(
+        text_line(age, tokens.size_2xs, tokens.text_muted).with_tooltip(format_full_timestamp(
             &revision.created_at,
             ctx.state.utc_offset_minutes,
         )),
@@ -161,16 +267,32 @@ fn row(
         .with_test_id(format!("revision-{version}"))
         .with_label(format!("Revision v{version}"))
         .with_selected(selected)
-        .with_style(LayoutStyle::column().w_full().shrink(0.0).p(6.0).gap(4.0))
-        .with_radius(tokens.radius_md)
+        .with_style(
+            LayoutStyle::column()
+                .w_full()
+                .shrink(0.0)
+                .padding(Edges::xy(9.0, 8.0))
+                .gap(6.0),
+        )
+        .with_radius(tokens.radius_sm)
+        .with_border(Border::new(
+            1.0,
+            if current {
+                tokens.border_subtle
+            } else {
+                Color::TRANSPARENT
+            },
+        ))
         .with_background(if selected {
             tokens.accent_soft
-        } else {
+        } else if current {
             tokens.bg_surface
+        } else {
+            Color::TRANSPARENT
         })
         .child(head);
     if let Some(summary) = revision.summary.as_deref().filter(|s| !s.is_empty()) {
-        row = row.child(wrapped(summary, tokens.size_xs, tokens.text_secondary));
+        row = row.child(wrapped(summary, tokens.size_2xs, tokens.text_secondary));
     }
     if current {
         return row;

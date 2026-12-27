@@ -58,14 +58,13 @@ pub fn build(ctx: &RenderCtx<'_>, task: &OrchTask, artifact: &OrchArtifact) -> E
         .child(editing::toolbar(
             ctx,
             artifact,
-            vec![revisions::trigger(ctx, artifact)],
+            Vec::new(),
             vec![
                 export::copy_content(ctx, artifact),
                 comments::toggle(ctx, artifact),
             ],
         ))
         .children(editing::conflict(ctx, artifact))
-        .children(revisions::history(ctx, artifact))
         .children(chat::branch_bar(ctx, artifact));
     if let Some(compared) = revisions::comparison(ctx, task, artifact) {
         return column.child(compared);

@@ -2,8 +2,8 @@ use super::lines;
 use crate::features::inspector::terminal;
 use crate::features::widgets::{banner, icon_button, loading, small_button, text_line};
 use crate::main_view::RenderCtx;
-use roger_core::{IconKind, Role, ScriptsAction, UiAction};
-use roger_kit::{ButtonVariant, Tone};
+use roger_core::{Border, Edges, FontWeight, IconKind, Role, ScriptsAction, UiAction};
+use roger_kit::{label, ButtonVariant, Tone};
 use roger_layout::{Align, Element, LayoutStyle};
 use roger_protocol::{OrchArtifact, OrchTask};
 use roger_state::features::scripts::ScriptRun;
@@ -261,26 +261,53 @@ fn source(
         1 => "1 line".to_string(),
         n => format!("{n} lines"),
     };
-    let mut meta = row(32.0)
-        .with_test_id("script-meta")
-        .child(Element::icon(IconKind::Terminal, tokens.text_muted, 11.0))
-        .child(text_line(
+    let lang_tag = Element::row(Role::Region)
+        .with_style(
+            LayoutStyle::row()
+                .padding(Edges::xy(7.0, 2.0))
+                .gap(5.0)
+                .shrink(0.0)
+                .align(Align::Center),
+        )
+        .with_background(tokens.bg_surface)
+        .with_border(Border::new(1.0, tokens.border_subtle))
+        .with_radius(tokens.radius_sm)
+        .child(Element::icon(IconKind::Terminal, tokens.text_secondary, 11.0))
+        .child(label(
             format!("Shell ({})", state.script_interpreter(artifact)),
-            tokens.size_xs,
+            tokens.size_2xs,
+            FontWeight::SemiBold,
             tokens.text_secondary,
-        ))
+        ));
+    let mut meta = Element::row(Role::Region)
+        .with_test_id("script-meta")
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .shrink(0.0)
+                .padding(Edges::xy(18.0, 8.0))
+                .gap(8.0)
+                .align(Align::Center)
+                .clip(),
+        )
+        .with_background(tokens.bg_chat)
+        .child(lang_tag)
         .child(
-            text_line(info.display_path, tokens.size_xs, tokens.text_muted)
+            roger_kit::mono_line(info.display_path, tokens.size_xs, tokens.text_secondary)
+                .ellipsis()
                 .with_test_id("script-path")
                 .with_tooltip(info.display_path),
         )
-        .child(text_line(count, tokens.size_xs, tokens.text_muted).with_test_id("script-lines"))
+        .child(
+            roger_kit::mono_line(count, tokens.size_2xs, tokens.text_muted)
+                .with_test_id("script-lines"),
+        )
         .child(roger_kit::spacer());
     if !has_run {
         meta = meta.child(
             text_line(
                 "Click Run in Terminal to execute — never auto-runs",
-                tokens.size_xs,
+                tokens.size_2xs,
                 tokens.text_muted,
             )
             .with_test_id("script-safety"),
@@ -301,7 +328,7 @@ fn source(
             .with_tooltip(command),
         );
     }
-    let mut parts = vec![meta];
+    let mut parts = vec![meta, roger_kit::divider(tokens)];
     if info.truncated {
         parts.push(banner(
             ctx,

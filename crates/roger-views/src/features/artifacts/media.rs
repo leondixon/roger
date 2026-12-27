@@ -128,6 +128,7 @@ pub fn image(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Element {
     let mut picture = Element::image(source, NATURAL, ObjectFit::Contain)
         .with_test_id("artifact-image")
         .with_label(artifact.title.clone())
+        .with_radius(ctx.tokens.radius_sm)
         .with_focusable(true)
         .with_cursor(CursorKind::Pointer)
         .with_action(

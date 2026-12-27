@@ -13,13 +13,14 @@ pub mod revisions;
 pub mod selection;
 pub mod script;
 
+use crate::features::inspector::header::{compact_badge, pill_chip};
 use crate::features::widgets::{empty_state, icon_button, loading, small_button, text_line};
 use crate::main_view::RenderCtx;
 use roger_core::{
-    ArtifactsAction, Border, CursorKind, DocumentsAction, Edges, FontWeight, IconKind,
+    ArtifactsAction, Border, Color, CursorKind, DocumentsAction, Edges, FontWeight, IconKind,
     InspectorAction, MdEvent, Role,
 };
-use roger_kit::{badge, label, rich::MarkdownView, virtual_list, ButtonVariant, Tone};
+use roger_kit::{label, rich::MarkdownView, virtual_list, ButtonVariant, Tone};
 use roger_layout::{Align, Element, LayoutStyle};
 use roger_protocol::{ArtifactCommand, OrchArtifact, OrchTask};
 use roger_state::logic::threads::age::{format_full_timestamp, format_relative_time};
@@ -28,8 +29,42 @@ use roger_state::logic::threads::design_canvas::{artifact_kind_label, is_design_
 use roger_state::logic::threads::shell_script::is_shell_script_artifact;
 use roger_state::logic::threads::video::is_video_artifact;
 
-const RAIL_WIDTH: f32 = 236.0;
+const RAIL_WIDTH: f32 = 284.0;
 const RAIL_LIST: &str = "artifact-rail-list";
+
+fn is_versioned_artifact(artifact: &OrchArtifact) -> bool {
+    !matches!(artifact.kind.as_str(), "image" | "url") && !is_video_artifact(artifact)
+}
+
+fn kind_tone(kind: &str) -> Tone {
+    match kind {
+        "design" | "mockup" | "mermaid" => Tone::Accent,
+        "image" | "video" | "script" => Tone::Success,
+        "diff" | "review_guide" => Tone::Warning,
+        "spec" | "url" => Tone::Neutral,
+        _ => Tone::Muted,
+    }
+}
+
+fn kind_icon(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> IconKind {
+    if is_video_artifact(artifact) {
+        IconKind::Play
+    } else if artifact.kind == "image" {
+        IconKind::Eye
+    } else if artifact.kind == "url" {
+        IconKind::ExternalLink
+    } else if is_design_kind(&artifact.kind) {
+        IconKind::Grid
+    } else if artifact.kind == "mermaid" {
+        IconKind::Share
+    } else if is_shell_script_artifact(artifact, ctx.state.artifact_text(&artifact.id))
+        || artifact.kind == "script"
+    {
+        IconKind::Terminal
+    } else {
+        IconKind::FileText
+    }
+}
 
 pub fn header_actions(ctx: &RenderCtx<'_>, task: &OrchTask) -> Vec<Element> {
     let Some(artifact) = ctx.state.effective_artifact(&task.id) else {
@@ -37,17 +72,29 @@ pub fn header_actions(ctx: &RenderCtx<'_>, task: &OrchTask) -> Vec<Element> {
     };
     let tokens = ctx.tokens;
     let mut actions = Vec::new();
-    if let Some(path) = artifact.path.as_deref().filter(|_| artifact.kind != "url") {
-        let name = path.rsplit('/').next().unwrap_or(path).to_string();
-        actions.push(
-            Element::row(Role::Region)
-                .with_style(LayoutStyle::row().max_w(140.0).clip())
-                .with_test_id("artifact-path")
-                .with_tooltip(path.to_string())
-                .child(text_line(name, tokens.size_xs, tokens.text_muted)),
-        );
+    let versioned = is_versioned_artifact(artifact);
+    if !versioned {
+        if let Some(path) = artifact.path.as_deref().filter(|_| artifact.kind != "url") {
+            let shown = if artifact.kind == "image" {
+                path.to_string()
+            } else {
+                path.rsplit('/').next().unwrap_or(path).to_string()
+            };
+            actions.push(
+                Element::row(Role::Region)
+                    .with_style(LayoutStyle::row().max_w(220.0).clip())
+                    .with_test_id("artifact-path")
+                    .with_tooltip(path.to_string())
+                    .child(
+                        roger_kit::mono_line(shown, tokens.size_2xs, tokens.text_muted).ellipsis(),
+                    ),
+            );
+        }
     }
     actions.extend(script::header_actions(ctx, task, artifact));
+    if versioned {
+        actions.push(revisions::trigger(ctx, artifact));
+    }
     actions.extend(document::header_actions(ctx, task, artifact));
     actions
 }
@@ -60,16 +107,13 @@ pub fn rail_toggle(ctx: &RenderCtx<'_>, task: &OrchTask) -> Option<Element> {
     let count = group_artifact_versions(artifacts).len();
     let open = ctx.state.features.artifacts.rail;
     Some(
-        small_button(
+        pill_chip(
             ctx,
             "inspector-all-artifacts",
             format!("All artifacts ({count})"),
-            if open {
-                ButtonVariant::Secondary
-            } else {
-                ButtonVariant::Ghost
-            },
             Some(IconKind::Layers),
+            open,
+            true,
             ArtifactsAction::SetRail(!open).into(),
         )
         .with_checked(Some(open))
@@ -98,19 +142,19 @@ pub fn rail(ctx: &RenderCtx<'_>, task: &OrchTask) -> Option<Element> {
         .with_style(
             LayoutStyle::row()
                 .w_full()
-                .h(36.0)
+                .h(40.0)
                 .shrink(0.0)
-                .px(10.0)
+                .padding(Edges::new(10.0, 10.0, 10.0, 12.0))
                 .gap(8.0)
                 .align(Align::Center),
         )
         .child(label(
             "All artifacts",
-            tokens.size_sm,
+            tokens.size_xs,
             FontWeight::SemiBold,
             tokens.text_strong,
         ))
-        .child(badge(groups.len().to_string(), Tone::Neutral, tokens))
+        .child(compact_badge(groups.len().to_string(), Tone::Neutral, tokens))
         .child(roger_kit::spacer())
         .child(icon_button(
             ctx,
@@ -119,7 +163,7 @@ pub fn rail(ctx: &RenderCtx<'_>, task: &OrchTask) -> Option<Element> {
             IconKind::ChevronLeft,
             ArtifactsAction::SetRail(false).into(),
         ));
-    let mut list = virtual_list(ctx.ui, RAIL_LIST, groups.len(), 68.0, tokens, |index| {
+    let mut list = virtual_list(ctx.ui, RAIL_LIST, groups.len(), 62.0, tokens, |index| {
         Element::column(Role::Region)
             .with_style(
                 LayoutStyle::column()
@@ -130,24 +174,38 @@ pub fn rail(ctx: &RenderCtx<'_>, task: &OrchTask) -> Option<Element> {
             .child(rail_item(ctx, &groups[index], index, selected))
     });
     list.style.flex_grow = 1.0;
-    list.style.padding = Edges::all(6.0);
+    list.style.padding = Edges::all(8.0);
+    let inner = Element::column(Role::Region)
+        .with_style(
+            LayoutStyle::column()
+                .grow(1.0)
+                .h_full()
+                .min_w(0.0)
+                .clip(),
+        )
+        .child(head)
+        .child(roger_kit::divider(tokens))
+        .child(
+            list.with_label("Artifacts produced by this thread")
+                .arrow_navigation(false),
+        );
+    let border = Element::container(Role::Separator)
+        .with_style(LayoutStyle::default().w(1.0).h_full().shrink(0.0))
+        .with_background(tokens.border_subtle);
     Some(
-        Element::column(Role::Region)
+        Element::row(Role::Region)
             .with_test_id("artifact-rail")
             .with_label("All thread artifacts")
             .with_style(
-                LayoutStyle::column()
+                LayoutStyle::row()
                     .w(RAIL_WIDTH)
                     .h_full()
                     .shrink(0.0)
                     .clip(),
             )
-            .with_background(tokens.bg_surface)
-            .child(head)
-            .child(
-                list.with_label("Artifacts produced by this thread")
-                    .arrow_navigation(false),
-            ),
+            .with_background(tokens.bg_sidebar)
+            .child(inner)
+            .child(border),
     )
 }
 
@@ -164,25 +222,32 @@ fn rail_item(
         .iter()
         .any(|version| Some(version.id.as_str()) == selected);
     let id = format!("artifact-rail-{}", artifact.id);
+    let hovered = ctx.is_hovered(&id);
     let mut meta = Element::row(Role::Region)
-        .with_style(LayoutStyle::row().w_full().gap(5.0).align(Align::Center))
-        .child(badge(
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .padding(Edges::new(0.0, 0.0, 0.0, 19.0))
+                .gap(5.0)
+                .align(Align::Center),
+        )
+        .child(compact_badge(
             artifact_kind_label(&artifact.kind),
-            Tone::Neutral,
+            kind_tone(&artifact.kind),
             tokens,
         ));
     if index == 0 {
-        meta = meta.child(badge("Latest", Tone::Muted, tokens));
+        meta = meta.child(compact_badge("Latest", Tone::Muted, tokens));
     }
     if group.versions.len() > 1 {
-        meta = meta.child(badge(
+        meta = meta.child(compact_badge(
             format!("{} versions", group.versions.len()),
             Tone::Muted,
             tokens,
         ));
     }
     if artifact.decision_id.is_some() {
-        meta = meta.child(badge("Decision", Tone::Warning, tokens));
+        meta = meta.child(compact_badge("Decision", Tone::Warning, tokens));
     }
     let age = format_relative_time(
         &artifact.created_at,
@@ -191,7 +256,7 @@ fn rail_item(
     );
     if !age.is_empty() {
         meta = meta.child(roger_kit::spacer()).child(
-            text_line(age, tokens.size_xs, tokens.text_muted).with_tooltip(format_full_timestamp(
+            text_line(age, tokens.size_2xs, tokens.text_muted).with_tooltip(format_full_timestamp(
                 &artifact.created_at,
                 ctx.state.utc_offset_minutes,
             )),
@@ -199,22 +264,41 @@ fn rail_item(
     }
     let background = if active {
         tokens.accent_soft
-    } else if ctx.is_hovered(&id) {
+    } else if hovered {
         tokens.bg_surface_hover
     } else {
-        tokens.bg_surface
+        Color::TRANSPARENT
     };
     let border = if active {
         tokens.accent_border
     } else if ctx.is_focused(&id) {
         tokens.focus_ring
-    } else {
+    } else if hovered {
         tokens.border_subtle
+    } else {
+        Color::TRANSPARENT
     };
     let tooltip = match &artifact.path {
         Some(path) => format!("{} — {path}", artifact.title),
         None => artifact.title.clone(),
     };
+    let icon_color = if active {
+        tokens.accent_text
+    } else {
+        tokens.text_muted
+    };
+    let top = Element::row(Role::Region)
+        .with_style(LayoutStyle::row().w_full().gap(7.0).align(Align::Center))
+        .child(Element::icon(kind_icon(ctx, artifact), icon_color, 12.0))
+        .child(
+            label(
+                &artifact.title,
+                tokens.size_xs,
+                FontWeight::Medium,
+                tokens.text_strong,
+            )
+            .ellipsis(),
+        );
     Element::column(Role::ListItem)
         .with_test_id(id)
         .with_label(artifact.title.clone())
@@ -223,8 +307,8 @@ fn rail_item(
             LayoutStyle::column()
                 .w_full()
                 .shrink(0.0)
-                .p(8.0)
-                .gap(5.0)
+                .padding(Edges::xy(10.0, 8.0))
+                .gap(6.0)
                 .clip(),
         )
         .with_background(background)
@@ -234,12 +318,7 @@ fn rail_item(
         .with_focusable(true)
         .with_cursor(CursorKind::Pointer)
         .with_action(InspectorAction::ShowArtifact(artifact.id.clone()).into())
-        .child(label(
-            &artifact.title,
-            tokens.size_sm,
-            FontWeight::Medium,
-            tokens.text_strong,
-        ))
+        .child(top)
         .child(meta)
 }
 
@@ -284,7 +363,9 @@ pub fn build(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
         )
         .child(content)
         .children(document::side_panel(ctx, task, artifact));
-    body.with_label(artifact.title.clone()).child(row)
+    body.with_label(artifact.title.clone())
+        .child(row)
+        .children(revisions::history(ctx, artifact))
 }
 
 fn by_kind(ctx: &RenderCtx<'_>, task: &OrchTask, artifact: &OrchArtifact) -> Element {

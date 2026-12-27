@@ -566,7 +566,7 @@ fn a_side_chat_edits_a_branch_that_is_applied_or_discarded() {
             chat_id
         })
     );
-    click(&mut app, "artifact-chat-back");
+    click(&mut app, "artifact-chat-close");
     run(
         &mut app,
         json!([{ "op": "assert_absent", "test_id": "artifact-chat" }]),
