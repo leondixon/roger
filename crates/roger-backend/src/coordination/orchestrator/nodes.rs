@@ -1337,7 +1337,7 @@ impl WorkerNodeManager {
             Some(_) => 0,
             None => cap.saturating_sub(super::turbo::running_here(state)),
         };
-        spread_placement(&nodes, task, local_free)
+        spread_placement(&nodes, &task.agent_id, task.project_id.as_deref(), local_free)
     }
 
     pub async fn sync_project_to_worker(
@@ -2073,11 +2073,12 @@ fn placement_target<'a>(task: &'a OrchTask, project: Option<&'a Project>) -> &'a
 /// why: the machine with the most free slots spreads the work; this one wins a tie.
 fn spread_placement(
     nodes: &[WorkerNodeRecord],
-    task: &OrchTask,
+    agent_id: &str,
+    project_id: Option<&str>,
     local_free: usize,
 ) -> NodePlacement {
     let mut best = (local_free, NodePlacement::Local);
-    for node in rank_overflow_candidates(nodes, &task.agent_id, task.project_id.as_deref()) {
+    for node in rank_overflow_candidates(nodes, agent_id, project_id) {
         let free = available_slots(&node);
         if free > best.0 {
             best = (free, NodePlacement::Remote(node.id));
@@ -2445,6 +2446,38 @@ mod tests {
             created_at: "2026-01-01T00:00:00Z".to_string(),
             updated_at: "2026-01-01T00:00:00Z".to_string(),
         }
+    }
+
+    #[test]
+    fn turbo_slices_go_where_most_slots_are_free_and_never_where_they_cannot_run() {
+        use WorkerNodeStatus::{Draining, Offline, Online};
+        let node = |id: &str, status, busy, slots, agent: &str| {
+            make_node(id, id, status, busy, slots, 0.0, 0.0, 0, vec![], vec![agent])
+        };
+        let mut throttled = node("n_hot", Online, 0, 8, "claude");
+        throttled.telemetry.throttled_metrics = vec!["cpu".into()];
+        let mut disabled = node("n_disabled", Online, 0, 8, "claude");
+        disabled.enabled = false;
+        let nodes = vec![
+            throttled,
+            disabled,
+            node("n_offline", Offline, 0, 8, "claude"),
+            node("n_draining", Draining, 0, 8, "claude"),
+            node("n_signed_out", Online, 0, 8, "codex"),
+            node("n_mini", Online, 1, 4, "claude"),
+        ];
+        let spread = |nodes: &[WorkerNodeRecord], local_free| {
+            spread_placement(nodes, "claude", None, local_free)
+        };
+
+        let remote = NodePlacement::Remote("n_mini".into());
+        assert_eq!(spread(&nodes, 2), remote);
+        assert_eq!(spread(&nodes, 3), NodePlacement::Local);
+        assert_eq!(spread(&nodes, 4), NodePlacement::Local);
+        assert!(matches!(
+            spread(&nodes[..5], 0),
+            NodePlacement::WaitForNode { .. }
+        ));
     }
 
     #[test]

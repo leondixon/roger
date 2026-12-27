@@ -2456,7 +2456,8 @@ async fn execute_tool(
                 .filter(|s| !s.is_empty())
                 .map(str::to_string)
                 .or_else(|| state.workers.take_pending_launcher_node());
-            let targets_remote_node = {
+            // why: a Turbo lead runs here; the machine picked for it is for its slices.
+            let targets_remote_node = autonomy_mode != AutonomyMode::Turbo && {
                 let effective = requested_node_id.as_deref().or_else(|| {
                     loaded_project
                         .as_ref()
