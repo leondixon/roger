@@ -15,6 +15,9 @@ Made without asking, so each can be checked and undone. Undo with `git revert <c
 | The project button under the message box shows even with no projects | It is where you add the first one | `b4f5c69` | Revert |
 | The thread inspector's header starts 88 px in | It sat under the window buttons. The old Roger does the same | `717b6fb` | Revert |
 | Orbit's strip of waiting cards moves left in smaller windows | It ran under the thread list and Slack | `996b787` | Revert |
+| The Hub section says "Refused" with the reason when the hub token is missing or this Roger is itself a hub | It said "Connected" though nothing could sync | `0ea18e9` | Revert |
+| The Hub status keeps updating after a failed reconnect | It froze on the last message | `4267cc3` | Revert |
+| Disconnecting or switching hubs forgets the old hub's threads and address first | Requests for the old hub's threads could go to the new one | `832bc17` | Revert |
 | Macs use the name from System Settings | Both could otherwise be called "Mac" | `da88998` | Revert |
 
 ## How syncing behaves
