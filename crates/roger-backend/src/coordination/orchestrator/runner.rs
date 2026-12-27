@@ -1328,13 +1328,11 @@ async fn start_turn(
                     }
                 }
                 AcpStreamEvent::ToolCall(tc) => {
-                    let act = if !tc.title.trim().is_empty() {
-                        compact_single_line(&tc.title, 120)
-                    } else if !tc.kind.trim().is_empty() {
-                        tc.kind.clone()
-                    } else {
-                        "Running tool".to_string()
-                    };
+                    let act = roger_protocol::format_tool_activity_parts(
+                        &tc.kind,
+                        &tc.title,
+                        tc.input.as_ref(),
+                    );
                     let tool_settled = matches!(
                         tc.status.trim().to_ascii_lowercase().as_str(),
                         "completed" | "done" | "failed" | "error"

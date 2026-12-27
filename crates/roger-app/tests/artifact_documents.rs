@@ -518,15 +518,8 @@ fn side_chat_working_status_wraps_within_the_pane() {
         })
         .unwrap(),
     );
-    let long_title = "Reading_very_long_unbroken_artifact_side_chat_working_tool_title_that_must_wrap_cleanly_inside_pane";
-    state.apply_stream_event(
-        &target,
-        StreamEvent::ToolCall(Box::new(roger_protocol::ToolCallRecord {
-            id: "tc1".into(),
-            title: long_title.into(),
-            ..Default::default()
-        })),
-    );
+    let long_thought = "Reviewing_very_long_unbroken_artifact_side_chat_working_status_text_that_must_wrap_cleanly_inside_pane";
+    state.apply_stream_event(&target, StreamEvent::Thought(long_thought.into()));
     let mut app = harness(state);
     click(&mut app, "artifact-side-chat");
     let frame = app.render_frame().unwrap();
@@ -535,6 +528,7 @@ fn side_chat_working_status_wraps_within_the_pane() {
         .ui_tree
         .find_by_test_id("artifact-chat-status")
         .unwrap();
+    let expected_status: String = long_thought.chars().take(100).collect();
     let (bounds, style) = frame
         .paint_list
         .commands
@@ -544,7 +538,7 @@ fn side_chat_working_status_wraps_within_the_pane() {
                 bounds,
                 text,
                 style,
-            } if text == long_title => Some((bounds, style)),
+            } if text == &expected_status => Some((bounds, style)),
             _ => None,
         })
         .expect("artifact side chat status paint command");

@@ -1053,35 +1053,12 @@ async fn run_acp_turn(
                     }
                     "tool_call" => {
                         in_thinking_block = false;
-                        let raw_title = update
-                            .get("title")
-                            .and_then(|t| t.as_str())
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                            .or_else(|| {
-                                update
-                                    .get("kind")
-                                    .and_then(|k| k.as_str())
-                                    .map(str::trim)
-                                    .filter(|s| !s.is_empty())
-                            })
-                            .unwrap_or("tool");
-                        let first_line = raw_title
-                            .lines()
-                            .map(str::trim)
-                            .find(|l| !l.is_empty())
-                            .unwrap_or("tool");
-                        let collapsed: String = first_line
-                            .split_whitespace()
-                            .collect::<Vec<_>>()
-                            .join(" ")
-                            .replace(']', ")");
-                        let title: String = if collapsed.chars().count() > 80 {
-                            let cut: String = collapsed.chars().take(79).collect();
-                            format!("{}…", cut.trim_end())
-                        } else {
-                            collapsed
-                        };
+                        let title = roger_protocol::format_tool_activity_parts(
+                            update.get("kind").and_then(|k| k.as_str()).unwrap_or(""),
+                            update.get("title").and_then(|t| t.as_str()).unwrap_or(""),
+                            update.get("rawInput").or_else(|| update.get("input")),
+                        )
+                        .replace(']', ")");
                         let dedup_key = update
                             .get("toolCallId")
                             .and_then(|id| id.as_str())

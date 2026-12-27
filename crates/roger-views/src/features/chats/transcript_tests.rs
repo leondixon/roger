@@ -149,7 +149,56 @@ fn a_reply_being_written_shows_the_message_its_text_and_the_running_tool() {
         assert!(tree.contains(shown), "{shown}\n{tree}");
     }
     let working = frame.ui_tree.find_by_test_id("chat-working").unwrap();
-    assert_eq!(working.label, "Read src/lib.rs");
+    assert_eq!(working.label, "Reading lib.rs…");
+
+    let web_search = render(
+        Kind::Chat,
+        &[],
+        Some(json!({
+            "tool_calls": [{
+                "id": "t-web",
+                "kind": "search",
+                "title": "\"site:huggingface.co/datasets/daftAI2026/lowpoly-world-assets villager OR peasant OR character OR hu"
+            }],
+        })),
+    );
+    assert_eq!(
+        web_search.ui_tree.find_by_test_id("chat-working").unwrap().label,
+        "Searching the web…"
+    );
+
+    let shell_cmd = render(
+        Kind::Chat,
+        &[],
+        Some(json!({
+            "tool_calls": [{
+                "id": "t-cmd",
+                "kind": "execute",
+                "title": "cargo nextest run --workspace"
+            }],
+        })),
+    );
+    assert_eq!(
+        shell_cmd.ui_tree.find_by_test_id("chat-working").unwrap().label,
+        "Running tests…"
+    );
+
+    let with_summary = render(
+        Kind::Chat,
+        &[],
+        Some(json!({
+            "tool_calls": [{
+                "id": "t-sum",
+                "kind": "execute",
+                "title": "run_command",
+                "input": { "CommandLine": "cargo test", "toolSummary": "Unit test execution" }
+            }],
+        })),
+    );
+    assert_eq!(
+        with_summary.ui_tree.find_by_test_id("chat-working").unwrap().label,
+        "Unit test execution"
+    );
 
     let waiting = render(Kind::Chat, &[], Some(json!({})));
     let working = waiting.ui_tree.find_by_test_id("chat-working").unwrap();
@@ -211,11 +260,22 @@ fn a_cut_off_reply_is_marked_and_no_longer_looks_busy() {
 #[test]
 fn working_and_streaming_text_wrap_within_the_transcript_width() {
     let long_tool = "Read /Users/leon/Library/ApplicationSupport/Clankers/very/deep/nested/path/with/an_unbroken_filename.rs";
-    let expected_tool: String = long_tool.chars().take(100).collect();
+    let summarized = render(
+        Kind::Chat,
+        &[],
+        Some(json!({"tool_calls": [{"id": "t1", "title": long_tool}]})),
+    );
+    assert_eq!(
+        summarized.ui_tree.find_by_test_id("chat-working").unwrap().label,
+        "Reading an_unbroken_filename.rs…"
+    );
+
+    let long_thought = "Checking_very_deep_nested_reasoning_step_with_an_unbroken_identifier_that_must_wrap_cleanly_inside_row";
+    let expected_tool: String = long_thought.chars().take(100).collect();
     let long_token = "a".repeat(140);
     let live = json!({
         "text": long_token,
-        "tool_calls": [{"id": "t1", "title": long_tool}],
+        "thoughts": [long_thought],
     });
     let frame = render(Kind::Chat, &[], Some(live));
     let working = frame.ui_tree.find_by_test_id("chat-working").unwrap();

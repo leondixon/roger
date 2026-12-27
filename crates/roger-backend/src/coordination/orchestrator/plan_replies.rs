@@ -865,9 +865,11 @@ async fn stream_reply_turn(
                 }
                 Some(AcpStreamEvent::Thought(text)) => output.thoughts.push(text),
                 Some(AcpStreamEvent::ToolCall(call)) => {
-                    if !call.title.is_empty() {
-                        activity = Some(call.title.clone());
-                    }
+                    activity = Some(roger_protocol::format_tool_activity_parts(
+                        &call.kind,
+                        &call.title,
+                        call.input.as_ref(),
+                    ));
                     upsert_tool_call(&mut output.tool_calls, call);
                     unsent = true;
                 }

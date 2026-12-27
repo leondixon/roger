@@ -17,6 +17,7 @@ mod settings;
 mod snapshot;
 mod standalone_chats;
 mod tasks;
+mod tool_activity;
 mod workers;
 
 pub use artifacts::*;
@@ -38,4 +39,5 @@ pub use settings::*;
 pub use snapshot::*;
 pub use standalone_chats::*;
 pub use tasks::*;
+pub use tool_activity::*;
 pub use workers::*;
