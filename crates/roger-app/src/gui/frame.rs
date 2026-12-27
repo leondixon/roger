@@ -27,9 +27,7 @@ pub(super) fn frame_interval_for_refresh(
 impl RogerAppHandler {
     pub(super) fn orbit_is_animating(&self) -> bool {
         orbit_moves(
-            self.state.view_mode == ViewMode::Main
-                && self.state.canvas_mode == CanvasMode::Orbit25
-                && !self.state.prefs.plain_view,
+            self.state.orbit_visible() && !self.state.inspector_open(),
             self.input.ui.motion.reduced,
             self.window_focused && !self.window_occluded,
         )
@@ -610,6 +608,27 @@ mod tests {
         assert!(!orbit_moves(false, false, true));
         assert!(!orbit_moves(true, true, true));
         assert!(!orbit_moves(true, false, false));
+
+        let mut state = roger_state::AppState::demo();
+        assert!(state.orbit_visible());
+
+        state.canvas_mode = CanvasMode::Cards;
+        state.canvas_style = CanvasStyle::Orbit25;
+        assert!(state.orbit_visible());
+
+        state.canvas_style = CanvasStyle::Orbit25Light;
+        assert!(state.orbit_visible());
+
+        state.canvas_style = CanvasStyle::Classic;
+        assert!(!state.orbit_visible());
+
+        state.canvas_mode = CanvasMode::Orbit25;
+        state.prefs.plain_view = true;
+        assert!(!state.orbit_visible());
+
+        state.prefs.plain_view = false;
+        state.view_mode = ViewMode::QuickEntry;
+        assert!(!state.orbit_visible());
     }
 
     #[test]

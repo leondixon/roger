@@ -430,7 +430,7 @@ fn thread_preview(ctx: &RenderCtx<'_>, anchor: &str, item: &AttachedContextItem)
         let pulse = if ctx.ui.motion.reduced {
             1.0
         } else {
-            0.675 + 0.325 * (ctx.time_sec * std::f32::consts::TAU / 1.8).cos()
+            0.675 + 0.325 * (ctx.wall_time_sec() * std::f32::consts::TAU / 1.8).cos()
         };
         body_row = body_row.child(
             Element::container(Role::Region)

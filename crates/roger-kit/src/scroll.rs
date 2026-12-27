@@ -93,9 +93,9 @@ pub struct ScrollState {
     glide: Option<Point>,
     #[serde(skip)]
     followed: Option<String>,
-    #[serde(skip)]
+    #[serde(default)]
     reveal: f32,
-    #[serde(skip)]
+    #[serde(default)]
     natural_height: Option<f32>,
     rows: RowHeights,
 }

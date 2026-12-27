@@ -313,7 +313,11 @@ fn loaded_body(
 
 fn skeleton_body(ctx: &RenderCtx<'_>) -> Element {
     let tokens = ctx.tokens;
-    let pulse = 0.65 + 0.25 * (0.5 + 0.5 * (ctx.time_sec * 2.4).sin());
+    let pulse = if ctx.ui.motion.reduced {
+        0.775
+    } else {
+        0.65 + 0.25 * (0.5 + 0.5 * (ctx.wall_time_sec() * 2.4).sin())
+    };
     let base_fill = match tokens.theme {
         ThemeMode::Dark => Color::rgba(1.0, 1.0, 1.0, 0.09 * pulse),
         ThemeMode::Light => Color::rgba(0.0, 0.0, 0.0, 0.08 * pulse),

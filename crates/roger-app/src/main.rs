@@ -1137,16 +1137,53 @@ mod tests {
         assert!(reloaded);
         assert_eq!(views.generation(), 2);
 
-        let state = AppState::demo();
+        let mut state = AppState::demo();
+        state.now_ms = 360_000;
+        state.features.canvas.orbit_turn = 0.75;
+        state.features.canvas.orbit_parallax = [0.25, -0.15];
+        state.features.canvas.orbit_events.nod = Some(3);
         let tokens = TokenStore::embedded();
         let mut harness = TestHarness::new(state, tokens, views).unwrap();
+        let first_frame = harness.render_frame().unwrap();
         let tree = harness.dump_tree().unwrap();
         assert!(tree.contains("roger-window"));
         assert!(tree.contains("orbit-ambient"));
         assert!(tree.contains("orbit-card-strip"));
         assert!(tree.contains("launcher-pill"));
+        assert!(first_frame
+            .interaction
+            .motions
+            .iter()
+            .any(|m| m.key == "orbit-fx-3"));
+        let first_orbit = first_frame
+            .paint_list
+            .commands
+            .iter()
+            .find_map(|c| match c {
+                PaintCommand::Orbit25 { scene, .. } => Some(scene),
+                _ => None,
+            })
+            .expect("orbit command present");
+        assert!((first_orbit.turn - 0.75).abs() < 1e-4);
+        assert_eq!(first_orbit.parallax, [0.25, -0.15]);
+        assert_eq!(first_orbit.beat_tick, 2000);
 
         harness.set_time_sec(1.5);
+        harness.state_mut().now_ms = 360_720;
+        harness.state_mut().features.canvas.orbit_parallax = [-0.2, 0.3];
+        let cached_frame = harness.render_frame().unwrap();
+        let cached_orbit = cached_frame
+            .paint_list
+            .commands
+            .iter()
+            .find_map(|c| match c {
+                PaintCommand::Orbit25 { scene, .. } => Some(scene),
+                _ => None,
+            })
+            .expect("cached orbit command present");
+        assert!((cached_orbit.turn - 0.75).abs() < 1e-4);
+        assert_eq!(cached_orbit.parallax, [-0.2, 0.3]);
+        assert_eq!(cached_orbit.beat_tick, 2004);
         let cached_tree = harness.dump_tree().unwrap();
         assert!(cached_tree.contains("roger-window"));
         assert!(cached_tree.contains("launcher-pill"));

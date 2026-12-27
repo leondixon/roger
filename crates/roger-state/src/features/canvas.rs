@@ -4,8 +4,8 @@ use crate::logic::threads::thread_status::describe_thread_status;
 use crate::logic::threads::threads_hud::{select_threads_hud_state, ThreadsHudOptions};
 use crate::{AppState, BackendEffect, DeckCard, DeckCardKind};
 use roger_core::{
-    CanvasAction, CanvasMode, DragEvent, DragPhase, OrbitMood, OrbitPose, OrbitSign, ViewMode,
-    CROWDED_PLANETS, FIRST_ANGLE, INNER_RING, ORBIT_FILL_PLANETS, PLANET_NAMES,
+    CanvasAction, CanvasMode, CanvasStyle, DragEvent, DragPhase, OrbitMood, OrbitPose, OrbitSign,
+    ViewMode, CROWDED_PLANETS, FIRST_ANGLE, INNER_RING, ORBIT_FILL_PLANETS, PLANET_NAMES,
 };
 use roger_protocol::{OrchTask, OrchTaskStatus, RepoActivityResponse, TaskCommand};
 use serde::{Deserialize, Serialize};
@@ -16,11 +16,11 @@ use std::f32::consts::TAU;
 #[serde(default)]
 pub struct CanvasState {
     pub repo_activity: Option<RepoActivityResponse>,
-    #[serde(skip)]
+    #[serde(default)]
     pub orbit_events: OrbitEvents,
-    #[serde(skip)]
+    #[serde(default)]
     pub orbit_turn: f32,
-    #[serde(skip)]
+    #[serde(default)]
     pub orbit_parallax: [f32; 2],
     #[serde(skip)]
     orbit_drag: Option<(i32, f32)>,
@@ -40,7 +40,7 @@ struct OrbitBotPlace {
     lap_offset: f32,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct OrbitEvent {
     pub task_id: String,
     pub seq: u32,
@@ -49,7 +49,7 @@ pub struct OrbitEvent {
     pub lap_offset: f32,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct OrbitMoveEvent {
     pub task_id: String,
     pub seq: u32,
@@ -59,7 +59,8 @@ pub struct OrbitMoveEvent {
     pub from_lap: f32,
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct OrbitEvents {
     pub arrived: Vec<OrbitEvent>,
     pub merged: Vec<OrbitEvent>,
@@ -230,10 +231,20 @@ fn bot_places_of(world: &OrbitWorld) -> HashMap<String, OrbitBotPlace> {
 }
 
 impl AppState {
-    fn orbit_shown(&self) -> bool {
+    pub fn orbit_visible(&self) -> bool {
         self.view_mode == ViewMode::Main
-            && self.canvas_mode == CanvasMode::Orbit25
             && !self.prefs.plain_view
+            && self.first_load().is_none()
+            && (self.canvas_mode == CanvasMode::Orbit25
+                || (self.canvas_mode == CanvasMode::Cards
+                    && matches!(
+                        self.canvas_style,
+                        CanvasStyle::Orbit25 | CanvasStyle::Orbit25Light
+                    )))
+    }
+
+    fn orbit_shown(&self) -> bool {
+        self.orbit_visible()
     }
 
     pub fn canvas_tracks_thread(&self, task_id: &str) -> bool {

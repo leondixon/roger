@@ -49,16 +49,24 @@ pub unsafe extern "C" fn roger_views_render_json(
             if req.snapshot_key == 0 {
                 return None;
             }
-            let guard = snapshot_cache()
+            let mut guard = snapshot_cache()
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let (cached_key, cached_state) = guard.as_ref()?;
+            let (cached_key, cached_state) = guard.as_mut()?;
             if *cached_key != req.snapshot_key {
                 return None;
             }
+            if req.now_ms > 0 {
+                cached_state.now_ms = req.now_ms;
+            }
+            cached_state.features.canvas.orbit_parallax = req.orbit_parallax;
             render_request_with_state(cached_state, &req, font_engine()).ok()?
         } else {
-            let state: AppState = serde_json::from_str(&req.snapshot_json).ok()?;
+            let mut state: AppState = serde_json::from_str(&req.snapshot_json).ok()?;
+            if req.now_ms > 0 {
+                state.now_ms = req.now_ms;
+            }
+            state.features.canvas.orbit_parallax = req.orbit_parallax;
             if req.snapshot_key != 0 {
                 let mut guard = snapshot_cache()
                     .lock()
