@@ -1,15 +1,41 @@
 use crate::features::artifacts::attachments::attachments;
 use crate::features::composer::{composer, Composer, Stop};
-use crate::features::widgets::{icon_button, small_button, text_line, wrapped};
+use crate::features::widgets::text_line;
 use crate::main_view::RenderCtx;
 use roger_core::{
-    Border, Color, Edges, FontWeight, IconKind, InspectorAction, InspectorTab, Role, Shadow,
-    ThemeMode, UiAction,
+    Border, Color, CursorKind, Edges, FontKind, FontWeight, IconKind, InspectorAction,
+    InspectorTab, Role, Shadow, TextAlign, TextStyle, ThemeMode, UiAction,
 };
-use roger_kit::{badge, label, scroll_area, text_field, ButtonVariant, FieldProps, Tone};
-use roger_layout::{Align, Element, LayoutStyle};
+use roger_kit::{badge, label, paragraph, scroll_area, text_field, ButtonVariant, FieldProps, Tone};
+use roger_layout::{Align, Element, ElementKind, Justify, LayoutStyle};
 use roger_protocol::{Attachment, OrchQueuedMessage, OrchTask, OrchTaskStatus};
 use roger_state::features::inspector::QUEUED_EDIT_FIELD;
+
+pub(crate) fn style_followup_stop(el: &mut Element, stop_id: &str, hovered: bool, danger: Color) {
+    if el.test_id.as_deref() == Some(stop_id) {
+        let fill = if hovered {
+            Color::rgba(
+                (danger.r * 1.08).min(1.0),
+                (danger.g * 1.08).min(1.0),
+                (danger.b * 1.08).min(1.0),
+                danger.a,
+            )
+        } else {
+            danger
+        };
+        el.background = Some(fill);
+        for child in &mut el.children {
+            if let ElementKind::Icon { color, size, .. } = &mut child.kind {
+                *color = Color::WHITE;
+                *size = 12.0;
+            }
+        }
+        return;
+    }
+    for child in &mut el.children {
+        style_followup_stop(child, stop_id, hovered, danger);
+    }
+}
 
 pub fn build(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
     let tokens = ctx.tokens;
@@ -52,7 +78,7 @@ fn follow_up(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
             color: Color::rgba(0.0, 0.0, 0.0, 0.12),
         },
     };
-    composer(
+    let mut el = composer(
         ctx,
         &Composer {
             field: "inspector-input",
@@ -78,7 +104,169 @@ fn follow_up(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
         },
     )
     .with_label(label)
-    .with_shadow(shadow)
+    .with_shadow(shadow);
+    if running {
+        style_followup_stop(
+            &mut el,
+            "inspector-stop",
+            ctx.is_hovered("inspector-stop"),
+            ctx.tokens.danger,
+        );
+    }
+    el
+}
+
+fn xs_button(
+    ctx: &RenderCtx<'_>,
+    test_id: &str,
+    text: &str,
+    variant: ButtonVariant,
+    icon: Option<(IconKind, f32)>,
+    action: UiAction,
+) -> Element {
+    let tokens = ctx.tokens;
+    let hovered = ctx.is_hovered(test_id);
+    let focused = ctx.is_focused(test_id);
+    let (bg, base_border, fg) = match variant {
+        ButtonVariant::Primary => (
+            if hovered {
+                tokens.accent_hover
+            } else {
+                tokens.accent_color
+            },
+            Color::TRANSPARENT,
+            tokens.text_on_accent,
+        ),
+        ButtonVariant::Secondary => (
+            if hovered {
+                tokens.bg_surface_active
+            } else {
+                tokens.bg_surface_hover
+            },
+            if hovered {
+                tokens.border_strong
+            } else {
+                tokens.border_medium
+            },
+            if hovered {
+                tokens.text_strong
+            } else {
+                tokens.text_primary
+            },
+        ),
+        ButtonVariant::Ghost => (
+            if hovered {
+                tokens.bg_surface_hover
+            } else {
+                Color::TRANSPARENT
+            },
+            Color::TRANSPARENT,
+            if hovered {
+                tokens.text_primary
+            } else {
+                tokens.text_secondary
+            },
+        ),
+        ButtonVariant::Danger => (
+            if hovered {
+                tokens.danger_fill_hover
+            } else {
+                tokens.danger_fill
+            },
+            Color::TRANSPARENT,
+            Color::WHITE,
+        ),
+    };
+    let mut el = Element::row(Role::Button)
+        .with_test_id(test_id)
+        .with_label(text)
+        .with_style(
+            LayoutStyle::row()
+                .h(22.0)
+                .px(8.0)
+                .gap(4.0)
+                .shrink(0.0)
+                .align(Align::Center)
+                .justify(Justify::Center),
+        )
+        .with_background(bg)
+        .with_border(Border::new(
+            1.0,
+            if focused { tokens.focus_ring } else { base_border },
+        ))
+        .with_radius(tokens.radius_sm)
+        .with_action(action)
+        .with_focusable(true)
+        .with_focused(focused)
+        .with_cursor(CursorKind::Pointer);
+    if let Some((kind, size)) = icon {
+        el = el.child(Element::icon(kind, fg, size));
+    }
+    el.child(Element::text(
+        text,
+        TextStyle {
+            font: FontKind::Sans,
+            size: tokens.size_xs,
+            weight: FontWeight::Medium,
+            line_height: 14.0 / 11.0,
+            color: fg,
+            align: TextAlign::Left,
+            wrap: false,
+        },
+    ))
+}
+
+fn queued_icon_button(
+    ctx: &RenderCtx<'_>,
+    test_id: &str,
+    name: &str,
+    icon: IconKind,
+    danger: bool,
+    action: UiAction,
+) -> Element {
+    let tokens = ctx.tokens;
+    let hovered = ctx.is_hovered(test_id);
+    let focused = ctx.is_focused(test_id);
+    let danger_soft = match tokens.theme {
+        ThemeMode::Dark => tokens.danger.with_alpha(0.14),
+        ThemeMode::Light => tokens.danger.with_alpha(0.09),
+    };
+    let (bg, fg) = if hovered {
+        if danger {
+            (danger_soft, tokens.danger)
+        } else {
+            (tokens.bg_surface_hover, tokens.text_primary)
+        }
+    } else {
+        (Color::TRANSPARENT, tokens.text_secondary)
+    };
+    Element::row(Role::Button)
+        .with_test_id(test_id)
+        .with_label(name)
+        .with_tooltip(name)
+        .with_style(
+            LayoutStyle::row()
+                .w(22.0)
+                .h(22.0)
+                .shrink(0.0)
+                .align(Align::Center)
+                .justify(Justify::Center),
+        )
+        .with_background(bg)
+        .with_border(Border::new(
+            1.0,
+            if focused {
+                tokens.focus_ring
+            } else {
+                Color::TRANSPARENT
+            },
+        ))
+        .with_radius(tokens.radius_sm)
+        .with_action(action)
+        .with_focusable(true)
+        .with_focused(focused)
+        .with_cursor(CursorKind::Pointer)
+        .child(Element::icon(icon, fg, 12.0))
 }
 
 fn queued_header(status: OrchTaskStatus, count: usize) -> &'static str {
@@ -105,12 +293,18 @@ fn queued_tray(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
         OrchTaskStatus::Running | OrchTaskStatus::Shipping
     );
     let mut head = Element::row(Role::Region)
-        .with_style(LayoutStyle::row().w_full().gap(6.0).align(Align::Center))
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .min_h(22.0)
+                .gap(6.0)
+                .align(Align::Center),
+        )
         .child(Element::icon(IconKind::Clock, tokens.text_muted, 12.0))
         .child(label(
             header,
             tokens.size_xs,
-            FontWeight::SemiBold,
+            FontWeight::Medium,
             tokens.text_muted,
         ));
     if messages.len() > 1 {
@@ -118,12 +312,12 @@ fn queued_tray(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
     }
     head = head.child(roger_kit::spacer());
     if parked {
-        head = head.child(small_button(
+        head = head.child(xs_button(
             ctx,
             "inspector-queued-send-now",
             "Send now",
             ButtonVariant::Secondary,
-            Some(IconKind::Send),
+            Some((IconKind::Send, 11.0)),
             InspectorAction::SendQueuedNow(task.id.clone()).into(),
         ));
     }
@@ -169,24 +363,31 @@ fn queued_row(ctx: &RenderCtx<'_>, task: &OrchTask, message: &OrchQueuedMessage)
             .grow(1.0)
             .shrink(1.0)
             .min_w(0.0)
-            .gap(2.0),
+            .gap(5.0),
     );
     words = words.child(
         Element::row(Role::Region)
             .with_style(LayoutStyle::row().gap(4.0).align(Align::Center))
             .child(Element::icon(IconKind::Clock, tokens.text_muted, 10.0))
-            .child(label(
+            .child(Element::text(
                 "Queued",
-                tokens.size_2xs,
-                FontWeight::SemiBold,
-                tokens.text_muted,
+                TextStyle {
+                    font: FontKind::Sans,
+                    size: tokens.size_2xs,
+                    weight: FontWeight::SemiBold,
+                    line_height: 1.45,
+                    color: tokens.text_muted,
+                    align: TextAlign::Left,
+                    wrap: false,
+                },
             )),
     );
     if !message.content.trim().is_empty() {
-        words = words.child(wrapped(
+        words = words.child(paragraph(
             message.content.clone(),
             tokens.size_sm,
-            tokens.text_primary,
+            tokens.text_secondary,
+            1.42,
         ));
     }
     let (images, files): (Vec<Attachment>, Vec<Attachment>) = message
@@ -201,7 +402,7 @@ fn queued_row(ctx: &RenderCtx<'_>, task: &OrchTask, message: &OrchQueuedMessage)
         });
         words = words.child(
             Element::row(Role::Region)
-                .with_style(LayoutStyle::row().w_full().gap(6.0))
+                .with_style(LayoutStyle::row().w_full().gap(5.0))
                 .children(chips),
         );
     }
@@ -212,6 +413,32 @@ fn queued_row(ctx: &RenderCtx<'_>, task: &OrchTask, message: &OrchQueuedMessage)
             tokens.text_muted,
         ));
     }
+    let actions = Element::row(Role::Region)
+        .with_style(LayoutStyle::row().gap(2.0).align(Align::Center).shrink(0.0))
+        .child(queued_icon_button(
+            ctx,
+            &format!("inspector-queued-edit-{}", message.id),
+            "Edit queued message",
+            IconKind::Edit,
+            false,
+            InspectorAction::EditQueued {
+                task_id: task.id.clone(),
+                message_id: message.id.clone(),
+            }
+            .into(),
+        ))
+        .child(queued_icon_button(
+            ctx,
+            &format!("inspector-queued-delete-{}", message.id),
+            "Cancel queued message",
+            IconKind::X,
+            true,
+            InspectorAction::DeleteQueued {
+                task_id: task.id.clone(),
+                message_id: message.id.clone(),
+            }
+            .into(),
+        ));
     Element::row(Role::ListItem)
         .with_test_id(format!("inspector-queued-{}", message.id))
         .with_label("Queued")
@@ -227,28 +454,7 @@ fn queued_row(ctx: &RenderCtx<'_>, task: &OrchTask, message: &OrchQueuedMessage)
         .with_border(Border::new(1.0, tokens.border_medium))
         .with_radius(tokens.radius_md)
         .child(words)
-        .child(icon_button(
-            ctx,
-            &format!("inspector-queued-edit-{}", message.id),
-            "Edit queued message",
-            IconKind::Edit,
-            InspectorAction::EditQueued {
-                task_id: task.id.clone(),
-                message_id: message.id.clone(),
-            }
-            .into(),
-        ))
-        .child(icon_button(
-            ctx,
-            &format!("inspector-queued-delete-{}", message.id),
-            "Cancel queued message",
-            IconKind::X,
-            InspectorAction::DeleteQueued {
-                task_id: task.id.clone(),
-                message_id: message.id.clone(),
-            }
-            .into(),
-        ))
+        .child(actions)
 }
 
 fn queued_editor(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
@@ -276,14 +482,14 @@ fn queued_editor(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
         .child(field)
         .child(
             Element::row(Role::Region)
-                .with_style(LayoutStyle::row().w_full().gap(8.0).align(Align::Center))
+                .with_style(LayoutStyle::row().w_full().gap(5.0).align(Align::Center))
                 .child(text_line(
                     "Enter to save · Shift+Enter for newline · Esc to cancel",
-                    tokens.size_xs,
+                    tokens.size_2xs,
                     tokens.text_muted,
                 ))
                 .child(roger_kit::spacer())
-                .child(small_button(
+                .child(xs_button(
                     ctx,
                     "inspector-queued-cancel",
                     "Cancel",
@@ -291,7 +497,7 @@ fn queued_editor(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
                     None,
                     InspectorAction::CancelQueuedEdit.into(),
                 ))
-                .child(small_button(
+                .child(xs_button(
                     ctx,
                     "inspector-queued-save",
                     "Save",

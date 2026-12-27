@@ -1,5 +1,5 @@
 mod activity;
-mod followup;
+pub(crate) mod followup;
 pub(crate) mod header;
 mod impact;
 mod run;
