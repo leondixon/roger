@@ -718,7 +718,7 @@ fn main() -> Result<()> {
         let views = if static_views {
             HotViewEngine::static_only()
         } else if dev_dylib.is_some() {
-            HotViewEngine::auto_discover(dev_dylib.clone())
+            HotViewEngine::zero_copy_with_hot_watch(dev_dylib.clone())
         } else if finds_dylib {
             HotViewEngine::auto_discover(dylib_path.clone())
         } else if is_bundled {

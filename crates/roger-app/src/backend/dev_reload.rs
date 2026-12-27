@@ -365,7 +365,12 @@ impl DevBuild {
     pub async fn build(&self, target: DevBuildTarget) -> Result<Built> {
         match target {
             Backend => {
-                cargo_build(&self.root, &self.home, "roger-backend", &[]).await?;
+                let profile_dir = self.exe.parent().context("the app has no folder")?;
+                if !build_profile_args(profile_dir).is_empty() {
+                    self.build_beside_app("roger-backend").await?;
+                } else {
+                    cargo_build(&self.root, &self.home, "roger-backend", &[]).await?;
+                }
                 Ok(Built::Backend)
             }
             Views => self.build_views().await,
@@ -410,9 +415,7 @@ impl DevBuild {
             "--target-dir",
             target_dir,
         ];
-        if profile_dir.ends_with("release") {
-            args.push("--release");
-        }
+        args.extend(build_profile_args(profile_dir));
         cargo_run(&self.root, &self.home, &args).await
     }
 
@@ -421,10 +424,16 @@ impl DevBuild {
         let target_dir = profile_dir.parent().context("the app is not in a target folder")?;
         let target_dir = target_dir.to_str().context("the target folder is not UTF-8")?;
         let mut args = vec!["--target-dir", target_dir];
-        if profile_dir.ends_with("release") {
-            args.push("--release");
-        }
+        args.extend(build_profile_args(profile_dir));
         cargo_build(&self.root, &self.home, package, &args).await
+    }
+}
+
+fn build_profile_args(profile_dir: &Path) -> Vec<&str> {
+    match profile_dir.file_name().and_then(|n| n.to_str()) {
+        Some("release") => vec!["--release"],
+        Some("dev-fast") => vec!["--profile", "dev-fast"],
+        _ => Vec::new(),
     }
 }
 
@@ -715,5 +724,17 @@ mod tests {
             Some("linker died")
         );
         assert_eq!(cargo_error_summary(&[]), None);
+    }
+
+    #[test]
+    fn matches_cargo_profile_args_to_the_running_binary_folder() {
+        assert_eq!(build_profile_args(Path::new("/src/target/debug")), Vec::<&str>::new());
+        assert_eq!(build_profile_args(Path::new("/src/target/debug/deps")), Vec::<&str>::new());
+        assert_eq!(build_profile_args(Path::new("/src/target/nextest/out")), Vec::<&str>::new());
+        assert_eq!(build_profile_args(Path::new("/src/target/release")), vec!["--release"]);
+        assert_eq!(
+            build_profile_args(Path::new("/src/target/dev-fast")),
+            vec!["--profile", "dev-fast"]
+        );
     }
 }
