@@ -3,11 +3,12 @@ use crate::features::composer::{composer, Composer};
 use crate::features::widgets::{banner, empty_state, small_button, text_line};
 use crate::main_view::RenderCtx;
 use roger_core::{
-    ArtifactsAction, Border, Color, CursorKind, DesignViewport, DocumentAction, Edges, FontWeight,
-    IconKind, Role, SandboxStep, SubmitKey, ThemeMode, UiAction, WebAuth, WebContent,
+    ArtifactsAction, Border, Color, CornerRadii, CursorKind, DesignViewport, DocumentAction, Edges,
+    FontWeight, IconKind, PaintCommand, Rect, Role, SandboxStep, SubmitKey, ThemeMode, UiAction,
+    WebAuth, WebContent,
 };
 use roger_kit::{label, mono_line, text_field, ButtonVariant, FieldProps, Tone};
-use roger_layout::{Align, Dim, Element, Justify, LayoutStyle};
+use roger_layout::{AbsoluteInset, Align, Dim, Element, Justify, LayoutStyle};
 use roger_protocol::OrchArtifact;
 use roger_state::features::artifacts::design::{design_surface, pin_draft, pin_field, DesignView};
 use roger_state::features::artifacts::documents::Conflict;
@@ -497,6 +498,36 @@ fn editor(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Element {
     pane.child(field)
 }
 
+fn dot_grid(ctx: &RenderCtx<'_>) -> Option<Element> {
+    if ctx.tokens.theme != ThemeMode::Dark {
+        return None;
+    }
+    let step = 20.0;
+    let width = ctx.viewport.width.max(1.0);
+    let height = ctx.viewport.height.max(1.0);
+    let cols = (width / step).ceil() as usize;
+    let rows = (height / step).ceil() as usize;
+    let fill = Color::rgba(1.0, 1.0, 1.0, 0.05);
+    let mut commands = Vec::with_capacity(cols.saturating_mul(rows));
+    for r in 0..rows {
+        let y = r as f32 * step;
+        for c in 0..cols {
+            let x = c as f32 * step;
+            commands.push(PaintCommand::Rect {
+                bounds: Rect::new(x, y, 2.0, 2.0),
+                radii: CornerRadii::all(1.0),
+                fill,
+                border: None,
+                shadow: None,
+            });
+        }
+    }
+    Some(
+        Element::drawing(commands)
+            .with_style(LayoutStyle::default().pos_absolute(AbsoluteInset::fill())),
+    )
+}
+
 fn preview(ctx: &RenderCtx<'_>, artifact: &OrchArtifact, view: Option<&DesignView>) -> Element {
     let tokens = ctx.tokens;
     let stage = Element::row(Role::Region)
@@ -513,7 +544,8 @@ fn preview(ctx: &RenderCtx<'_>, artifact: &OrchArtifact, view: Option<&DesignVie
                 .align(Align::Stretch)
                 .clip(),
         )
-        .with_background(tokens.bg_chat);
+        .with_background(tokens.bg_chat)
+        .children(dot_grid(ctx));
     let base = ctx.state.backend_url.trim_end_matches('/');
     if base.is_empty() {
         return stage.child(empty_state(

@@ -1,4 +1,4 @@
-use crate::features::widgets::{icon_button, small_button};
+use crate::features::widgets::small_button;
 use crate::main_view::RenderCtx;
 use roger_core::{
     Border, Color, CursorKind, DiffAction, Edges, FontKind, FontWeight, GuideAction, IconKind,
@@ -6,7 +6,7 @@ use roger_core::{
     UiAction, UiCommand,
 };
 use roger_kit::{label, menu, scroll_area, scroll_axis, ButtonVariant, MenuItem, Tone};
-use roger_layout::{Align, Dim, Element, Justify, LayoutStyle, Placement};
+use roger_layout::{AbsoluteInset, Align, Dim, Element, Justify, LayoutStyle, Placement};
 use roger_protocol::{OrchArtifact, OrchTask, OrchTaskStatus, StatusRefTone};
 use roger_state::logic::plan::deck_cards::TicketPrefixes;
 use roger_state::logic::threads::artifacts::group_artifact_versions;
@@ -24,6 +24,55 @@ use roger_state::AppState;
 
 const SWITCHER: &str = "insp-switcher";
 const SWITCHER_ANCHOR: &str = "inspector-thread-switcher";
+
+pub(crate) fn xs_icon_button(
+    ctx: &RenderCtx<'_>,
+    test_id: &str,
+    name: &str,
+    icon: IconKind,
+    icon_size: f32,
+    action: UiAction,
+) -> Element {
+    let tokens = ctx.tokens;
+    let hovered = ctx.is_hovered(test_id);
+    let focused = ctx.is_focused(test_id);
+    let fg = if hovered {
+        tokens.text_primary
+    } else {
+        tokens.text_secondary
+    };
+    Element::row(Role::Button)
+        .with_test_id(test_id)
+        .with_label(name)
+        .with_tooltip(name)
+        .with_style(
+            LayoutStyle::row()
+                .w(22.0)
+                .h(22.0)
+                .shrink(0.0)
+                .align(Align::Center)
+                .justify(Justify::Center),
+        )
+        .with_background(if hovered {
+            tokens.bg_surface_hover
+        } else {
+            Color::TRANSPARENT
+        })
+        .with_border(Border::new(
+            1.0,
+            if focused {
+                tokens.focus_ring
+            } else {
+                Color::TRANSPARENT
+            },
+        ))
+        .with_radius(tokens.radius_sm)
+        .with_action(action)
+        .with_focusable(true)
+        .with_focused(focused)
+        .with_cursor(CursorKind::Pointer)
+        .child(Element::icon(icon, fg, icon_size))
+}
 
 fn sep(tokens: &ResolvedTokens) -> Element {
     Element::container(Role::Separator)
@@ -324,7 +373,7 @@ fn identity(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
             .with_style(
                 LayoutStyle::row()
                     .h(28.0)
-                    .padding(Edges::new(0.0, 6.0, 0.0, 8.0))
+                    .padding(Edges::new(0.0, 14.0, 0.0, 8.0))
                     .gap(0.0)
                     .align(Align::Center)
                     .shrink(1.0)
@@ -346,7 +395,16 @@ fn identity(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
             .with_focused(focused)
             .with_cursor(CursorKind::Pointer)
             .child(sizers)
-            .child(Element::icon(IconKind::ChevronDown, tokens.text_muted, 12.0))
+            .child(
+                Element::icon(IconKind::ChevronDown, tokens.text_muted, 12.0).with_style(
+                    LayoutStyle::default().pos_absolute(AbsoluteInset::new(
+                        Some(7.0),
+                        Some(3.0),
+                        None,
+                        None,
+                    )),
+                ),
+            )
     } else {
         label(
             title.as_str(),
@@ -602,11 +660,12 @@ fn actions(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
         let (text, tone) = status_badge(task);
         row = row
             .child(compact_badge(text, tone, tokens).with_test_id("inspector-status"))
-            .child(icon_button(
+            .child(xs_icon_button(
                 ctx,
                 "inspector-refresh-activity",
                 "Refresh activity summary",
                 IconKind::Refresh,
+                12.0,
                 InspectorAction::RefreshActivity(task.id.clone()).into(),
             ));
     }
@@ -614,11 +673,12 @@ fn actions(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
     if tab == Some(InspectorTab::Impact) {
         row = row
             .children(crate::features::diff::header_meta(ctx, task))
-            .child(icon_button(
+            .child(xs_icon_button(
                 ctx,
                 "inspector-refresh-impact",
                 "Refresh change impact",
                 IconKind::Refresh,
+                12.0,
                 DiffAction::Refresh(task.id.clone()).into(),
             ));
     }
@@ -626,21 +686,23 @@ fn actions(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
     if tab == Some(InspectorTab::Diff) {
         row = row
             .children(crate::features::diff::header_meta(ctx, task))
-            .child(icon_button(
+            .child(xs_icon_button(
                 ctx,
                 "inspector-diff-refresh",
                 "Refresh",
                 IconKind::Refresh,
+                12.0,
                 DiffAction::Refresh(task.id.clone()).into(),
             ));
     }
 
     if tab == Some(InspectorTab::ReviewGuide) {
-        row = row.child(icon_button(
+        row = row.child(xs_icon_button(
             ctx,
             "inspector-refresh-guide",
             "Refresh review guide",
             IconKind::Refresh,
+            12.0,
             GuideAction::Load(task.id.clone()).into(),
         ));
     }
@@ -677,17 +739,17 @@ fn actions(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
                 .with_tooltip(loop_badge.detail.clone())
                 .with_style(
                     LayoutStyle::row()
-                        .h(22.0)
-                        .px(8.0)
+                        .h(18.0)
+                        .px(6.0)
                         .align(Align::Center)
                         .justify(Justify::Center)
                         .shrink(0.0),
                 )
                 .with_background(bg)
-                .with_radius(999.0)
+                .with_radius(4.0)
                 .child(label(
                     loop_badge.label.clone(),
-                    11.0,
+                    tokens.size_xs,
                     FontWeight::Medium,
                     fg,
                 )),

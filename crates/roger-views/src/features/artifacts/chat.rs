@@ -894,7 +894,8 @@ fn input(
                 )),
         );
     }
-    let stop = streaming(ctx, chat).then(|| Stop {
+    let is_streaming = streaming(ctx, chat);
+    let stop = is_streaming.then(|| Stop {
         label: "Stop reply",
         action: UiAction::StopStream(target.clone()),
     });
@@ -931,6 +932,15 @@ fn input(
             tokens.border_subtle
         },
     ));
+    if is_streaming {
+        let stop_id = format!("{}-stop", field.strip_suffix("-input").unwrap_or(&field));
+        crate::features::inspector::followup::style_followup_stop(
+            &mut box_el,
+            &stop_id,
+            ctx.is_hovered(&stop_id),
+            tokens.danger,
+        );
+    }
     box_el.style.padding = Edges::xy(9.0, 6.0);
     box_el.style.min_height = roger_layout::Dim::Auto;
     column

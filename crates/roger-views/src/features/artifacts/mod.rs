@@ -15,21 +15,25 @@ pub mod selection;
 pub mod script;
 pub mod table_viewer;
 
-use crate::features::inspector::header::{compact_badge, pill_chip};
-use crate::features::widgets::{empty_state, icon_button, loading, small_button, text_line};
+use crate::features::inspector::header::{compact_badge, pill_chip, xs_icon_button};
+use crate::features::widgets::{empty_state, loading, small_button, text_line};
 use crate::main_view::RenderCtx;
 use roger_core::{
-    ArtifactsAction, Border, Color, CursorKind, DocumentsAction, Edges, FontWeight, IconKind,
-    InspectorAction, MdEvent, NativeAction, Role, UiAction,
+    ArtifactsAction, Border, Color, CornerRadii, CursorKind, DocumentsAction, Edges,
+    FeatureAction, FontKind, FontWeight, IconKind, InspectorAction, MdEvent, NativeAction,
+    ResolvedTokens, RichText, Role, TextAlign, TextMeasurer, TextSpan, TextStyle, ThemeMode,
+    UiAction,
 };
 use roger_kit::{label, rich::MarkdownView, virtual_list, ButtonVariant, Tone};
-use roger_layout::{Align, Element, LayoutStyle};
+use roger_layout::{Align, Dim, Element, ElementKind, LayoutStyle};
 use roger_protocol::{ArtifactCommand, OrchArtifact, OrchTask};
 use roger_state::logic::threads::age::{format_full_timestamp, format_relative_time};
 use roger_state::logic::threads::artifacts::{group_artifact_versions, ArtifactVersionGroup};
 use roger_state::logic::threads::design_canvas::{artifact_kind_label, is_design_kind};
 use roger_state::logic::threads::shell_script::is_shell_script_artifact;
 use roger_state::logic::threads::video::is_video_artifact;
+use roger_text::FontEngine;
+use std::sync::OnceLock;
 
 const RAIL_WIDTH: f32 = 284.0;
 const RAIL_LIST: &str = "artifact-rail-list";
@@ -90,12 +94,12 @@ pub fn header_actions(ctx: &RenderCtx<'_>, task: &OrchTask) -> Vec<Element> {
                 .unwrap_or("")
                 .to_string();
             actions.push(
-                small_button(
+                export::xs_button(
                     ctx,
                     "artifact-copy-link",
                     "Copy",
-                    ButtonVariant::Ghost,
-                    Some(IconKind::Copy),
+                    IconKind::Copy,
+                    false,
                     UiAction::Native(NativeAction::CopyText(link_text)),
                 )
                 .with_label("Copy link")
@@ -178,11 +182,12 @@ pub fn rail(ctx: &RenderCtx<'_>, task: &OrchTask) -> Option<Element> {
         ))
         .child(compact_badge(groups.len().to_string(), Tone::Neutral, tokens))
         .child(roger_kit::spacer())
-        .child(icon_button(
+        .child(xs_icon_button(
             ctx,
             "artifact-rail-close",
             "Collapse all artifacts list",
             IconKind::PanelLeftClose,
+            13.0,
             ArtifactsAction::SetRail(false).into(),
         ));
     let mut list = virtual_list(ctx.ui, RAIL_LIST, groups.len(), 62.0, tokens, |index| {
@@ -549,25 +554,265 @@ pub fn markdown(
         ..MarkdownView::new(&key)
     };
     let mut root = markdown.view(source, ctx.tokens);
-    normalize_markdown_tables(&mut root);
+    normalize_artifact_markdown(&mut root, ctx.tokens);
     root
 }
 
-fn normalize_markdown_tables(el: &mut Element) {
+fn font_engine() -> &'static FontEngine {
+    static ENGINE: OnceLock<FontEngine> = OnceLock::new();
+    ENGINE.get_or_init(FontEngine::new)
+}
+
+fn normalize_artifact_markdown(el: &mut Element, tokens: &ResolvedTokens) {
     if el.style.grid_columns > 0 {
-        for cell in &mut el.children {
-            cell.style.padding = Edges::new(5.0, 8.0, 6.0, 8.0);
-            normalize_table_text(cell);
-        }
+        rebuild_artifact_table(el, tokens);
         return;
     }
+    if promote_inline_file_links(el, tokens) {
+        return;
+    }
+    for i in 0..el.children.len().saturating_sub(1) {
+        if is_h1(&el.children[i]) && el.children[i + 1].style.margin.top >= 6.0 {
+            el.children[i + 1].style.margin.top -= 2.0;
+        }
+    }
     for child in &mut el.children {
-        normalize_markdown_tables(child);
+        normalize_artifact_markdown(child, tokens);
     }
 }
 
+fn is_h1(el: &Element) -> bool {
+    if el.role != Role::Heading {
+        return false;
+    }
+    match &el.kind {
+        ElementKind::RichText { text, .. } => text.size >= 17.0,
+        ElementKind::Text { style, .. } => style.size >= 17.0,
+        _ => false,
+    }
+}
+
+fn is_file_link_span(span: &TextSpan) -> bool {
+    matches!(
+        span.action.as_ref(),
+        Some(UiAction::Feature(feature))
+            if matches!(
+                feature.as_ref(),
+                FeatureAction::Documents(DocumentsAction::Event {
+                    event: MdEvent::OpenFile { .. },
+                    ..
+                })
+            )
+    )
+}
+
+fn measure_rich_line_width(rich: &RichText) -> f32 {
+    let engine = font_engine();
+    let mut width = 0.0;
+    for span in &rich.spans {
+        let style = TextStyle {
+            font: span.font,
+            size: span.size,
+            weight: span.weight,
+            line_height: rich.line_height,
+            color: span.color,
+            align: rich.align,
+            wrap: false,
+        };
+        width += engine.measure(&span.text, &style, None).width;
+        if let Some(chip) = span.chip {
+            width += chip.pad_x * 2.0;
+        }
+        if is_file_link_span(span) {
+            width += 18.0;
+        }
+    }
+    width
+}
+
+fn promote_inline_file_links(el: &mut Element, tokens: &ResolvedTokens) -> bool {
+    let ElementKind::RichText { text, .. } = &el.kind else {
+        return false;
+    };
+    if !text.spans.iter().any(is_file_link_span) {
+        return false;
+    }
+    if text.spans.iter().any(|s| s.text.contains('\n')) || measure_rich_line_width(text) > 740.0 {
+        return false;
+    }
+    let rich = (**text).clone();
+    let mut row = Element::row(Role::Region).with_style(LayoutStyle {
+        margin: el.style.margin,
+        ..LayoutStyle::row().w_full().align(Align::Center)
+    });
+    let mut pending: Vec<TextSpan> = Vec::new();
+    let flush = |row: Element, pending: &mut Vec<TextSpan>| -> Element {
+        if pending.is_empty() {
+            return row;
+        }
+        let spans = std::mem::take(pending);
+        let part = RichText {
+            spans,
+            wrap: false,
+            ..rich.clone()
+        };
+        row.child(
+            Element::rich_text(part)
+                .with_cursor(CursorKind::Text)
+                .with_style(LayoutStyle::default().shrink(0.0)),
+        )
+    };
+    for span in rich.spans.clone() {
+        if is_file_link_span(&span) {
+            row = flush(row, &mut pending);
+            let pill = file_link_pill(&span, tokens);
+            row = row.child(pill);
+        } else {
+            pending.push(span);
+        }
+    }
+    row = flush(row, &mut pending);
+    *el = row;
+    true
+}
+
+fn file_link_pill(span: &TextSpan, tokens: &ResolvedTokens) -> Element {
+    let border = tokens.accent_color.with_alpha(0.28);
+    let mut pill = Element::row(Role::Button)
+        .with_label(span.text.clone())
+        .with_style(
+            LayoutStyle::row()
+                .padding(Edges::new(0.0, 6.0, 0.0, 5.0))
+                .margin(Edges::xy(1.0, 0.0))
+                .gap(4.0)
+                .shrink(0.0)
+                .align(Align::Center),
+        )
+        .with_background(tokens.accent_soft)
+        .with_border(Border::new(1.0, border))
+        .with_radius(5.0)
+        .with_cursor(CursorKind::Pointer)
+        .child(Element::icon(
+            IconKind::FileText,
+            tokens.accent_text.with_alpha(0.85),
+            12.0,
+        ))
+        .child(Element::text(
+            span.text.clone(),
+            TextStyle {
+                font: FontKind::Mono,
+                size: 12.0,
+                weight: FontWeight::Medium,
+                line_height: 1.45,
+                color: tokens.accent_text,
+                align: TextAlign::Left,
+                wrap: false,
+            },
+        ));
+    if let Some(action) = span.action.clone() {
+        pill = pill.with_action(action);
+    }
+    pill
+}
+
+fn rebuild_artifact_table(el: &mut Element, tokens: &ResolvedTokens) {
+    let cols = usize::from(el.style.grid_columns);
+    if cols == 0 || el.children.is_empty() {
+        return;
+    }
+    let old_cells = std::mem::take(&mut el.children);
+    let row_count = old_cells.len().div_ceil(cols);
+    let mut col_widths = vec![16.0_f32; cols];
+    let mut rows: Vec<Vec<Element>> = Vec::with_capacity(row_count);
+    for r in 0..row_count {
+        let mut row_cells = Vec::with_capacity(cols);
+        for (c, col_w) in col_widths.iter_mut().enumerate() {
+            let idx = r * cols + c;
+            if let Some(mut cell) = old_cells.get(idx).cloned() {
+                cell.children.retain(|ch| ch.style.inset.is_none());
+                normalize_table_text(&mut cell);
+                let natural = measure_cell_natural_width(&cell) + 16.0;
+                *col_w = col_w.max(natural);
+                row_cells.push(cell);
+            }
+        }
+        rows.push(row_cells);
+    }
+    let border_color = match tokens.theme {
+        ThemeMode::Dark => tokens.border_subtle,
+        ThemeMode::Light => Color::rgba(0.0, 0.0, 0.0, 0.1),
+    };
+    let head_bg = match tokens.theme {
+        ThemeMode::Dark => Color::rgba(1.0, 1.0, 1.0, 0.05),
+        ThemeMode::Light => Color::rgb(244.0 / 255.0, 244.0 / 255.0, 245.0 / 255.0),
+    };
+    let mut table = Element::column(Role::Region)
+        .with_style(LayoutStyle {
+            margin: el.style.margin,
+            ..LayoutStyle::column().w_full().clip()
+        })
+        .with_border(Border::new(1.0, border_color))
+        .with_radius(tokens.radius_md);
+    for (r, row_cells) in rows.into_iter().enumerate() {
+        if r > 0 {
+            table = table.child(
+                Element::container(Role::Separator)
+                    .with_style(LayoutStyle::default().w_full().h(1.0).shrink(0.0))
+                    .with_background(border_color),
+            );
+        }
+        let mut row_el = Element::row(Role::Region).with_style(
+            LayoutStyle::row()
+                .w_full()
+                .shrink(0.0)
+                .align(Align::Stretch),
+        );
+        if r == 0 {
+            row_el = row_el.with_background(head_bg).with_radii(CornerRadii {
+                tl: tokens.radius_md - 1.0,
+                tr: tokens.radius_md - 1.0,
+                br: 0.0,
+                bl: 0.0,
+            });
+        }
+        for (c, mut cell) in row_cells.into_iter().enumerate() {
+            if c > 0 {
+                row_el = row_el.child(
+                    Element::container(Role::Separator)
+                        .with_style(LayoutStyle::default().w(1.0).shrink(0.0))
+                        .with_background(border_color),
+                );
+            }
+            let mut style = LayoutStyle::column()
+                .grow(col_widths[c])
+                .shrink(1.0)
+                .w(0.0)
+                .min_w(0.0)
+                .padding(Edges::xy(8.0, 5.0));
+            style.height = Dim::Auto;
+            cell.style = style;
+            cell.background = None;
+            cell.radii = CornerRadii::zero();
+            row_el = row_el.child(cell);
+        }
+        table = table.child(row_el);
+    }
+    *el = table;
+}
+
+fn measure_cell_natural_width(el: &Element) -> f32 {
+    let mut best = 0.0_f32;
+    if let ElementKind::RichText { text, .. } = &el.kind {
+        best = best.max(measure_rich_line_width(text));
+    }
+    for child in &el.children {
+        best = best.max(measure_cell_natural_width(child));
+    }
+    best
+}
+
 fn normalize_table_text(el: &mut Element) {
-    if let roger_layout::ElementKind::RichText { text, .. } = &mut el.kind {
+    if let ElementKind::RichText { text, .. } = &mut el.kind {
         let rich = std::sync::Arc::make_mut(text);
         rich.size = 12.5;
         rich.line_height = 1.62;
