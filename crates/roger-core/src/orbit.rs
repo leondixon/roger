@@ -251,14 +251,6 @@ pub struct OrbitSceneGeom {
     pub sparks: Vec<OrbitSpark>,
 }
 
-fn effective_dock_inset(side_inset: f32) -> f32 {
-    if side_inset > 0.0 && side_inset < 200.0 {
-        side_inset.max(300.0)
-    } else {
-        side_inset.max(0.0)
-    }
-}
-
 pub fn compute_orbit_stage(bounds: Rect, side_inset: f32) -> OrbitStageGeom {
     compute_orbit_stage_ex(bounds, side_inset, false, false)
 }
@@ -271,17 +263,14 @@ pub fn compute_orbit_stage_ex(
 ) -> OrbitStageGeom {
     let center_x = bounds.x + bounds.width * 0.5;
     let center_y = bounds.y + bounds.height * 0.5;
-    let dock_inset = effective_dock_inset(side_inset);
-    let half_w = (bounds.width * 0.5 - dock_inset - 14.0).max(bounds.width * 0.24);
-    let max_r_x = half_w / ORBIT_EDGE;
+    let half_w = bounds.width * 0.5 - side_inset.max(0.0) - 14.0;
     let chrome_v = if lifted_chrome { 165.0 } else { 122.0 };
     let half_h = if bounds.height >= 260.0 {
-        (bounds.height * 0.5 - chrome_v).max(80.0)
+        bounds.height * 0.5 - chrome_v
     } else {
         bounds.height * 0.36
     };
-    let max_r_y = half_h / ORBIT_TILT;
-    let room = max_r_x.min(max_r_y);
+    let room = (half_w / ORBIT_EDGE).min(half_h / ORBIT_TILT);
     if is_quiet_light {
         let radius = (room * 0.8).clamp(110.0, 270.0);
         let unit = (radius / 330.0).clamp(0.55, 0.85);
@@ -292,14 +281,7 @@ pub fn compute_orbit_stage_ex(
             unit,
         };
     }
-    let bottom_safe = if bounds.height >= 260.0 {
-        92.0
-    } else {
-        bounds.height * 0.14
-    };
-    let bottom_room = (bounds.y + bounds.height - bottom_safe) - center_y;
-    let max_r_bottom = (bottom_room - 24.0).max(60.0) / (ORBIT_TILT + 0.14);
-    let radius = room.min(max_r_bottom).max(120.0);
+    let radius = room.max(120.0);
     let unit = (radius / 370.0).clamp(0.62, 1.5);
     OrbitStageGeom {
         center_x,
@@ -574,7 +556,7 @@ pub fn compute_orbit_scene(
             let across = cos_a * p_in.ring;
             let near = sin_a * p_in.ring;
             let x = stage.center_x + across * stage.radius - parallax_x * near * 5.0;
-            let mut y = stage.center_y + near * stage.radius * ORBIT_TILT;
+            let y = stage.center_y + near * stage.radius * ORBIT_TILT;
             let focused = focused_planet == Some(i);
             let hovered = params.hovered_planet == Some(i) || hovered_bot_planet == Some(i);
             let focus_t = if params.planets.is_some() {
@@ -605,11 +587,6 @@ pub fn compute_orbit_scene(
             let depth = near + focus_t * 4.0;
             let pixel = (PLANET_PIXEL * stage.unit * p_scale).max(1.0);
             let radius_px = PLANET_RADII[style] as f32 * pixel;
-            if focused && focus_t >= 0.99 {
-                let max_y = bounds.y + bounds.height - 92.0 - radius_px - 26.0;
-                let min_y = bounds.y + 56.0 + radius_px + 12.0;
-                y = y.min(max_y).max(min_y.min(max_y));
-            }
             let lx = stage.center_x - x;
             let ly = stage.center_y - y - radius_px * 0.5;
             let reach = lx.hypot(ly).max(1.0);
@@ -861,7 +838,7 @@ fn apply_effect(
                 burst(sparks, bench.x, bench.y, unit, flown * 2.0, BUILT);
             }
             Some(AppliedEffect {
-                place: flight(bench, slot, flown, unit),
+                place: flight(bench, slot, flown),
                 is_forging: false,
                 is_flying: permille < 1000,
                 going_home: false,
@@ -878,7 +855,7 @@ fn apply_effect(
             };
             if t < FLY_HOME_SHARE {
                 return Some(AppliedEffect {
-                    place: flight(slot, roger, t / FLY_HOME_SHARE, unit),
+                    place: flight(slot, roger, t / FLY_HOME_SHARE),
                     is_forging: false,
                     is_flying: true,
                     going_home: true,
@@ -921,7 +898,7 @@ fn apply_effect(
                 quiet_lap_scale,
             );
             Some(AppliedEffect {
-                place: flight(from_place, slot, t, unit),
+                place: flight(from_place, slot, t),
                 is_forging: false,
                 is_flying: true,
                 going_home: false,
@@ -931,7 +908,7 @@ fn apply_effect(
     }
 }
 
-fn flight(from: BotPlace, to: BotPlace, t: f32, unit: f32) -> BotPlace {
+fn flight(from: BotPlace, to: BotPlace, t: f32) -> BotPlace {
     let k = if t < 0.5 {
         4.0 * t * t * t
     } else {
@@ -939,7 +916,7 @@ fn flight(from: BotPlace, to: BotPlace, t: f32, unit: f32) -> BotPlace {
     };
     let mix = |a: f32, b: f32| a + (b - a) * k;
     let lift_sin = (PI * k).sin();
-    let lift = lift_sin * ((to.x - from.x).hypot(to.y - from.y) * 0.28).min(90.0 * unit);
+    let lift = lift_sin * ((to.x - from.x).hypot(to.y - from.y) * 0.28).min(90.0);
     BotPlace {
         x: mix(from.x, to.x),
         y: mix(from.y, to.y) - lift,
@@ -1009,48 +986,46 @@ mod tests {
     }
 
     #[test]
-    fn orbit_stage_keeps_bottom_planet_label_above_launcher_pill_at_all_viewports() {
-        let viewports = [
-            Rect::new(0.0, 0.0, 1012.0, 650.0),
-            Rect::new(0.0, 0.0, 1268.0, 770.0),
-            Rect::new(0.0, 0.0, 1428.0, 850.0),
-        ];
-        for bounds in viewports {
-            for side_inset in [0.0_f32, 142.0_f32] {
-                let params = OrbitSceneParams {
-                    side_inset,
-                    ..OrbitSceneParams::default()
-                };
-                let scene = compute_orbit_scene(bounds, 1.2, &params);
-                let launcher_top = bounds.y + bounds.height - 74.0;
-                for p in &scene.planets {
-                    let label_bottom = p.y + p.radius_px + 20.0;
-                    assert!(
-                        launcher_top - label_bottom >= 18.0,
-                        "planet {} clipped at {:?} (inset {}): label_bottom={} launcher_top={}",
-                        p.spec_idx,
-                        bounds,
-                        side_inset,
-                        label_bottom,
-                        launcher_top
-                    );
-                }
-            }
-        }
+    fn orbit_stage_matches_original_geometry_across_viewports() {
+        let wide = compute_orbit_stage_ex(Rect::new(0.0, 0.0, 1428.0, 850.0), 296.0, false, false);
+        assert!((wide.radius - 357.52213).abs() < 0.05);
+        assert!((wide.unit - 0.966276).abs() < 0.002);
+
+        let compact = compute_orbit_stage_ex(Rect::new(0.0, 0.0, 1088.0, 710.0), 296.0, true, false);
+        assert!((compact.radius - 207.07965).abs() < 0.05);
+        assert!((compact.unit - 0.62).abs() < 0.002);
+
+        let quiet = compute_orbit_stage_ex(Rect::new(0.0, 0.0, 1428.0, 850.0), 0.0, false, true);
+        assert!((quiet.radius - 270.0).abs() < 0.05);
+        assert!((quiet.unit - (270.0 / 330.0)).abs() < 0.002);
     }
 
     #[test]
-    fn focused_bottom_planet_clamps_above_launcher_pill() {
-        let bounds = Rect::new(0.0, 0.0, 1268.0, 770.0);
-        let params = OrbitSceneParams {
-            side_inset: 142.0,
-            focused_planet: Some(4),
-            ..OrbitSceneParams::default()
-        };
-        let scene = compute_orbit_scene(bounds, 1.2, &params);
-        let p4 = scene.planets[4];
-        assert!(p4.focused);
-        assert!(p4.y + p4.radius_px + 26.0 <= bounds.y + bounds.height - 92.0 + 0.01);
+    fn focused_planet_scales_in_place_without_jumping() {
+        let bounds = Rect::new(0.0, 0.0, 1428.0, 850.0);
+        let rest = compute_orbit_scene(
+            bounds,
+            1.2,
+            &OrbitSceneParams {
+                side_inset: 296.0,
+                ..OrbitSceneParams::default()
+            },
+        );
+        let focused = compute_orbit_scene(
+            bounds,
+            1.2,
+            &OrbitSceneParams {
+                side_inset: 296.0,
+                focused_planet: Some(4),
+                ..OrbitSceneParams::default()
+            },
+        );
+        let p_rest = rest.planets[4];
+        let p_focus = focused.planets[4];
+        assert!(p_focus.focused);
+        assert!((p_focus.x - p_rest.x).abs() < 0.01);
+        assert!((p_focus.y - p_rest.y).abs() < 0.01);
+        assert!((p_focus.scale - p_rest.scale * 1.35).abs() < 0.01);
     }
 
     #[test]

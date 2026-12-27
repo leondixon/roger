@@ -40,11 +40,13 @@ struct OrbitBotPlace {
     lap_offset: f32,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct OrbitEvent {
     pub task_id: String,
     pub seq: u32,
     pub slot: usize,
+    pub pose: OrbitPose,
+    pub lap_offset: f32,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -72,12 +74,14 @@ impl OrbitEvents {
         self.last_seq
     }
 
-    fn event(&mut self, task_id: &str, slot: usize) -> OrbitEvent {
+    fn event(&mut self, task_id: &str, slot: usize, pose: OrbitPose, lap_offset: f32) -> OrbitEvent {
         let seq = self.next_seq();
         OrbitEvent {
             task_id: task_id.to_string(),
             seq,
             slot,
+            pose,
+            lap_offset,
         }
     }
 }
@@ -117,7 +121,8 @@ pub struct OrbitWorld {
 
 pub const ORBIT_DRAG: &str = "orbit-";
 const TURN_PER_PX: f32 = 0.004;
-const TITLEBAR_HEIGHT: f32 = 50.0;
+const TITLEBAR_HEIGHT: f32 = 44.0;
+const STAGE_BOTTOM_MARGIN: f32 = 6.0;
 const DEFAULT_WINDOW_HEIGHT: f32 = 820.0;
 
 fn deck_card_sign(card: &DeckCard) -> Option<OrbitSign> {
@@ -456,15 +461,20 @@ impl AppState {
             return;
         }
         let slot = self.tasks.iter().position(|known| known.id == task.id);
+        let prev = self.features.canvas.last_bot_places.get(&task.id).cloned();
         let events = &mut self.features.canvas.orbit_events;
         match slot {
             None if home == TaskHome::Active => {
                 events.merged.retain(|event| event.task_id != task.id);
-                let event = events.event(&task.id, self.tasks.len());
+                let event = events.event(&task.id, self.tasks.len(), OrbitPose::Orbit, 0.0);
                 events.arrived.push(event);
             }
             Some(slot) if home == TaskHome::Finished => {
-                let event = events.event(&task.id, slot);
+                let (from_slot, from_pose, from_lap) = prev.map_or(
+                    (slot, OrbitPose::Orbit, 0.0),
+                    |p| (p.slot, p.pose, p.lap_offset),
+                );
+                let event = events.event(&task.id, from_slot, from_pose, from_lap);
                 events.merged.push(event);
             }
             _ => {}
@@ -497,7 +507,7 @@ impl AppState {
             };
             let pressed_at = (event.y - event.dy) as f32;
             // why: the far side of a turntable moves the opposite way to the near side.
-            let far = pressed_at < (TITLEBAR_HEIGHT + height) * 0.5;
+            let far = pressed_at < (TITLEBAR_HEIGHT + height - STAGE_BOTTOM_MARGIN) * 0.5;
             canvas.orbit_drag = Some((event.x - event.dx, if far { 1.0 } else { -1.0 }));
         }
         let Some((last, direction)) = canvas.orbit_drag else {

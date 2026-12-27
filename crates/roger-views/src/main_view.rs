@@ -787,28 +787,28 @@ fn build_orbit_scene_data(
             key: fk,
             from: target_focus,
             target: target_focus,
-            ms: 280,
+            ms: 500,
             ease: Ease::Out,
         });
         motions.push(OrbitMotionEntry {
             key: hk,
             from: target_hot,
             target: target_hot,
-            ms: 180,
+            ms: 240,
             ease: Ease::Out,
         });
         motions.push(OrbitMotionEntry {
             key: dk,
             from: target_dim,
             target: target_dim,
-            ms: 280,
+            ms: 500,
             ease: Ease::Out,
         });
         motions.push(OrbitMotionEntry {
             key: ak,
             from: target_activity,
             target: target_activity,
-            ms: 350,
+            ms: 500,
             ease: Ease::Out,
         });
 
@@ -948,7 +948,7 @@ fn build_orbit_scene_data(
             key: bhk,
             from: target_hot,
             target: target_hot,
-            ms: 160,
+            ms: 200,
             ease: Ease::Out,
         });
 
@@ -1011,14 +1011,14 @@ fn build_orbit_scene_data(
             palette_idx: id.palette as u8,
             planet_idx: p_idx.unwrap_or(0),
             host_is_roger: p_idx.is_none(),
-            pose: OrbitPose::Orbit,
+            pose: event.pose,
             mood: OrbitMood::Awake,
             sign: None,
             hovered: false,
             selected: false,
             hot_t: 0.0,
-            lap_offset: None,
-            slot_override: None,
+            lap_offset: Some(event.lap_offset),
+            slot_override: Some(event.slot as f32),
             phase: None,
             tucked: false,
             effect: OrbitBotEffect::Leaving(progress),
@@ -1031,9 +1031,11 @@ fn build_orbit_scene_data(
         });
     }
 
+    let stage_w = (ctx.viewport.width - 12.0).max(320.0);
+    let narrow_overlay = stage_w < 940.0;
     let dock_open = is_dock_expanded(ctx);
     let elevated_dock = ctx.state.threads_dock_view != ThreadsDockView::Recent;
-    let right_dock_w: f32 = if dock_open {
+    let right_dock_w: f32 = if dock_open && !narrow_overlay {
         if elevated_dock || crate::features::slack::is_open(ctx) {
             308.0
         } else {
@@ -1042,14 +1044,14 @@ fn build_orbit_scene_data(
     } else {
         0.0
     };
-    let linear_w: f32 = if crate::features::linear::pane_shown(ctx) {
-        268.0
+    let linear_w: f32 = if crate::features::linear::pane_shown(ctx) && !narrow_overlay {
+        264.0
     } else {
         0.0
     };
     let max_side = right_dock_w.max(linear_w);
     let side_inset = if max_side > 0.0 { max_side + 32.0 } else { 0.0 };
-    let lifted_chrome = !dock_open && ctx.viewport.width < 1160.0;
+    let lifted_chrome = stage_w < 1104.0;
 
     let params = OrbitSceneParams {
         side_inset,
