@@ -1570,6 +1570,7 @@ fn build_deck_tab_pill(
     test_id: &str,
     label_text: impl Into<String>,
     dot_color: Color,
+    spinning: bool,
     selected: bool,
     action: UiAction,
     hovered: bool,
@@ -1582,6 +1583,12 @@ fn build_deck_tab_pill(
         (tokens.bg_surface_hover, Color::TRANSPARENT, tokens.text_primary)
     } else {
         (Color::TRANSPARENT, Color::TRANSPARENT, tokens.text_muted)
+    };
+
+    let lead = if spinning {
+        Element::icon(IconKind::Loader2, dot_color, 9.0)
+    } else {
+        dot_el(dot_color, 6.0)
     };
 
     let mut el = Element::row(Role::Tab)
@@ -1602,7 +1609,7 @@ fn build_deck_tab_pill(
         .with_focusable(true)
         .with_selected(selected)
         .with_cursor(CursorKind::Pointer)
-        .child(dot_el(dot_color, 6.0))
+        .child(lead)
         .child(label(text, 11.0, FontWeight::Medium, fg));
 
     if bg.a > 0.0 {
@@ -1633,11 +1640,13 @@ fn build_deck_nav(ctx: &RenderCtx<'_>, cards: &[DeckCard], active_idx: usize) ->
     for (idx, card) in cards.iter().enumerate() {
         let test_id = format!("deck-tab-{idx}");
         let CardNames { tab, name, tooltip, .. } = card_names(ctx.state, card);
+        let spinning = card.kind == DeckCardKind::Chat && ctx.state.has_streaming_standalone_chat();
         pills = pills.child(
             build_deck_tab_pill(
                 &test_id,
                 tab,
                 card_dot_color(card.kind, tokens),
+                spinning,
                 idx == active_idx,
                 UiAction::SelectDeckIndex(idx),
                 ctx.is_hovered(&test_id),
@@ -2158,6 +2167,8 @@ fn build_plan_card(
     if asking {
         let button = discuss_button(ctx, "plan-step-discuss", &decision_id);
         stepper = stepper.child(spacer()).child(button);
+    } else if let Some(pill) = crate::features::cards::plan_side_branch_pill(ctx, &decision_id) {
+        stepper = stepper.child(spacer()).child(pill);
     }
 
     let body = match stage {
@@ -2282,17 +2293,16 @@ fn build_plan_card(
         }
         base = pane;
     }
+    let mut base = base.child(divider(tokens)).child(stepper);
     let above_plan = base.children.len();
+    if side.is_none() {
+        base = base.child(divider(tokens));
+    }
 
     let artifacts = decision.and_then(|decision| {
         build_plan_artifact_stage(ctx, decision, &card.task_id, plan_step == 0)
     });
-    let mut base = base
-        .child(divider(tokens))
-        .child(stepper)
-        .child(divider(tokens))
-        .child(body)
-        .children(artifacts);
+    let mut base = base.child(body).children(artifacts);
     if !asking {
         base = base.child(divider(tokens)).child(note_dock);
     }

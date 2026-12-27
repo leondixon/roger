@@ -75,14 +75,16 @@ pub(crate) fn plan_editor(ctx: &RenderCtx<'_>, card: &DeckCard) -> Option<Elemen
         field.border = None;
         field.background = Some(ctx.tokens.bg_chat);
         field.style.width = Dim::Percent(100.0);
-        field.style.min_height = Dim::Px(256.0);
-        Element::column(Role::Region)
+        scroll_area(ctx.ui, "plan-edit-source", ctx.tokens)
             .with_style(
                 LayoutStyle::column()
                     .w_full()
                     .grow(1.0)
+                    .shrink(1.0)
                     .min_w(0.0)
-                    .padding(Edges::xy(14.0, 12.0)),
+                    .min_h(0.0)
+                    .padding(Edges::xy(14.0, 12.0))
+                    .clip(),
             )
             .with_background(ctx.tokens.bg_chat)
             .child(field)
@@ -141,7 +143,14 @@ pub(crate) fn plan_editor(ctx: &RenderCtx<'_>, card: &DeckCard) -> Option<Elemen
         .with_test_id("plan-editor")
         .with_label("Plan editor")
         .on_escape(CardsAction::CancelPlanEdit.into())
-        .with_style(LayoutStyle::column().w_full().shrink(0.0).clip())
+        .with_style(
+            LayoutStyle::column()
+                .w_full()
+                .grow(1.0)
+                .shrink(1.0)
+                .min_h(0.0)
+                .clip(),
+        )
         .with_background(ctx.tokens.bg_chat)
         .with_border(Border::new(1.0, ctx.tokens.border_medium))
         .with_radius(8.0)

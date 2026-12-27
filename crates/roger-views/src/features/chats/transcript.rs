@@ -16,7 +16,7 @@ use roger_state::logic::integrations::linear_mentions::{
 
 const SIDE: f32 = 18.0;
 const GAP: f32 = 14.0;
-const THUMBNAIL: Size = Size::new(160.0, 120.0);
+const THUMBNAIL: Size = Size::new(240.0, 180.0);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -264,10 +264,10 @@ fn bubble(ctx: &RenderCtx<'_>, key: &str, text: &str) -> Element {
     let tokens = ctx.tokens;
     let style = TextStyle {
         font: FontKind::Sans,
-        size: 13.5,
+        size: 14.0,
         weight: FontWeight::Regular,
-        line_height: 1.48,
-        color: tokens.text_strong,
+        line_height: 1.5,
+        color: tokens.text_primary,
         align: TextAlign::Left,
         wrap: true,
     };
@@ -328,21 +328,23 @@ fn bubble(ctx: &RenderCtx<'_>, key: &str, text: &str) -> Element {
             }
         })
         .collect();
+    let mut words_style = LayoutStyle::default().min_w(0.0).shrink(1.0);
+    words_style.max_width = Dim::Percent(100.0);
     let words = Element::rich_text(roger_core::RichText::new(&style, spans))
-        .with_style(LayoutStyle::default().min_w(0.0))
+        .with_style(words_style)
         .with_selectable(Selectable {
             key: key.to_string(),
             brk: BlockBreak::Paragraph,
             ..Selectable::default()
         });
+    let mut box_style = LayoutStyle::column()
+        .min_w(0.0)
+        .shrink(1.0)
+        .padding(Edges::xy(12.0, 7.0));
+    box_style.max_width = Dim::Percent(100.0);
     Element::column(Role::Region)
-        .with_style(
-            LayoutStyle::column()
-                .min_w(0.0)
-                .padding(Edges::xy(12.0, 7.0)),
-        )
+        .with_style(box_style)
         .with_background(tokens.bg_composer)
-        .with_border(Border::new(1.0, tokens.border_subtle))
         .with_radius(12.0)
         .child(words)
 }
@@ -465,7 +467,7 @@ fn working(ctx: &RenderCtx<'_>, reply: &LiveReply) -> Element {
                 .align(Align::Center)
                 .padding(Edges::xy(0.0, 4.0)),
         )
-        .child(Element::icon(IconKind::Refresh, tokens.text_secondary, 12.0))
+        .child(Element::icon(IconKind::Loader2, tokens.text_secondary, 12.0))
         .child(label(
             text,
             tokens.size_xs,
