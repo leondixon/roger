@@ -68,6 +68,7 @@ pub enum AutonomyMode {
     #[default]
     Off,
     Full,
+    Turbo,
 }
 
 impl AutonomyMode {
@@ -75,12 +76,14 @@ impl AutonomyMode {
         match self {
             Self::Off => "off",
             Self::Full => "full",
+            Self::Turbo => "turbo",
         }
     }
 
     pub fn from_str_lossy(raw: &str) -> Self {
         match raw.trim().to_ascii_lowercase().as_str() {
             "full" | "on" | "true" | "autonomous" => Self::Full,
+            "turbo" => Self::Turbo,
             _ => Self::Off,
         }
     }
@@ -89,14 +92,15 @@ impl AutonomyMode {
         match raw.trim().to_ascii_lowercase().as_str() {
             "off" => Ok(Self::Off),
             "full" => Ok(Self::Full),
+            "turbo" => Ok(Self::Turbo),
             other => Err(format!(
-                "Invalid autonomy_mode '{other}': expected 'off' or 'full'"
+                "Invalid autonomy_mode '{other}': expected 'off', 'full' or 'turbo'"
             )),
         }
     }
 
     pub fn is_autonomous(&self) -> bool {
-        matches!(self, Self::Full)
+        matches!(self, Self::Full | Self::Turbo)
     }
 }
 

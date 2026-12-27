@@ -32,6 +32,7 @@ pub mod subthreads;
 pub mod test_runner;
 pub mod ticket_graph;
 pub mod ticket_manager;
+pub mod turbo;
 pub mod types;
 pub mod waits;
 pub mod wakeups;

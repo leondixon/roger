@@ -1262,6 +1262,28 @@ pub fn list_queued_start_ids(db: &Database) -> Result<Vec<String>, String> {
     })
 }
 
+pub fn running_by_node(db: &Database) -> Result<HashMap<String, usize>, String> {
+    db.with_conn(|conn| {
+        let mut stmt = conn
+            .prepare(
+                "SELECT node_id, COUNT(*) FROM orch_tasks
+                 WHERE node_id IS NOT NULL AND node_id != '' AND status IN (?1, ?2)
+                 GROUP BY node_id",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(
+                params![
+                    OrchTaskStatus::Running.as_str(),
+                    OrchTaskStatus::NeedsApproval.as_str()
+                ],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)? as usize)),
+            )
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<_, _>>().map_err(|e| e.to_string())
+    })
+}
+
 pub fn list_compute_queued_tasks(db: &Database) -> Result<Vec<OrchTask>, String> {
     db.with_conn(|conn| {
         let mut stmt = conn

@@ -484,7 +484,7 @@ fn run_release<'a>(
         let settings = state.db.get_settings().unwrap_or_default();
         if let Err(reason) = state.compute.evaluate_admission(
             &settings,
-            state.orchestrator.active_task_count(),
+            super::turbo::running_here(state),
             false,
         ) {
             store::update_task(

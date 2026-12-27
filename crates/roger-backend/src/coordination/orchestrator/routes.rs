@@ -6647,7 +6647,7 @@ async fn api_set_task_autonomy(
             task: updated.clone(),
         },
     );
-    let (final_task, resolved_ids) = if mode == AutonomyMode::Full {
+    let (final_task, resolved_ids) = if mode.is_autonomous() {
         auto_resolve_pending_decisions_for_task(&state, &updated).await?
     } else {
         (updated, Vec::new())

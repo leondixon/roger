@@ -69,6 +69,13 @@ pub enum AutonomyMode {
     #[default]
     Off,
     Full,
+    Turbo,
+}
+
+impl AutonomyMode {
+    pub fn is_autonomous(self) -> bool {
+        matches!(self, Self::Full | Self::Turbo)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]

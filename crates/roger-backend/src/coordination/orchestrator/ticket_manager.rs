@@ -1,3 +1,4 @@
+use super::turbo;
 use super::nodes::{NodePlacement, WorkerNodeManager};
 use super::runner::{
     spawn_restart_resume_turn, spawn_task_turn, spawn_task_turn_with_attachments,
@@ -402,7 +403,7 @@ pub(super) async fn start_or_hold(
         .project_id
         .as_deref()
         .and_then(|pid| state.db.get_project(pid).ok().flatten());
-    let local_err = match evaluate_thread_cap(&settings, state.orchestrator.active_task_count()) {
+    let local_err = match evaluate_thread_cap(&settings, turbo::running_here(state)) {
         Err(reason) => Some(reason),
         Ok(())
             if settings.compute_caps_enabled
@@ -488,7 +489,7 @@ pub(super) async fn start_held_or_wait(
         .project_id
         .as_deref()
         .and_then(|pid| state.db.get_project(pid).ok().flatten());
-    let local_err = evaluate_thread_cap(&settings, state.orchestrator.active_task_count()).err();
+    let local_err = evaluate_thread_cap(&settings, turbo::running_here(state)).err();
     match WorkerNodeManager::select_node_for_task(state, task, project.as_ref(), local_err.as_deref())
     {
         NodePlacement::Remote(node_id) => {
@@ -552,7 +553,17 @@ async fn next_cap_queued(
 }
 
 async fn can_leave_queue(state: &AppState, task: &OrchTask) -> bool {
-    !task.is_blocked()
+    let project = task
+        .project_id
+        .as_deref()
+        .and_then(|pid| state.db.get_project(pid).ok().flatten());
+    // why: a thread waiting for one machine must not hold up those behind it in line.
+    let placed = !matches!(
+        WorkerNodeManager::select_node_for_task(state, task, project.as_ref(), None),
+        NodePlacement::WaitForNode { .. }
+    );
+    placed
+        && !task.is_blocked()
         && !state.orchestrator.is_task_busy(&task.id).await
         && !state.orchestrator.is_merge_active(&task.id).await
 }
@@ -574,7 +585,7 @@ pub async fn admit_or_queue_task(
         .compute
         .evaluate_admission(
             &settings,
-            state.orchestrator.active_task_count(),
+            turbo::running_here(state),
             force_override,
         )
         .err();
@@ -769,7 +780,7 @@ pub async fn release_next_compute_queued(state: &AppState) -> bool {
 
     let local_err = state
         .compute
-        .evaluate_admission(&settings, state.orchestrator.active_task_count(), false)
+        .evaluate_admission(&settings, turbo::running_here(state), false)
         .err();
     let project = task
         .project_id
@@ -879,7 +890,7 @@ pub async fn maybe_run_autopilot_tick(state: &AppState) {
     }
     if state
         .compute
-        .evaluate_admission(&settings, state.orchestrator.active_task_count(), false)
+        .evaluate_admission(&settings, turbo::running_here(state), false)
         .is_err()
     {
         return;

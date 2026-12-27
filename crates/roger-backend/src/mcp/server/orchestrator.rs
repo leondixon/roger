@@ -364,8 +364,8 @@ pub fn orchestrator_tools() -> Vec<ToolDef> {
                     "start": { "type": "boolean", "description": "Immediately start the task turn (default: true)." },
                     "autonomy_mode": {
                         "type": "string",
-                        "enum": ["off", "full"],
-                        "description": "Optional autonomous execution mode: 'off' (default) or 'full' to auto-approve plans and decisions with recommended defaults."
+                        "enum": ["off", "full", "turbo"],
+                        "description": "Optional autonomous execution mode: 'off' (default), 'full' to auto-approve plans and decisions with recommended defaults, or 'turbo' for 'full' where the thread also splits its work into parallel slices across every machine."
                     },
                     "loop_config": {
                         "type": "object",
@@ -647,7 +647,7 @@ pub fn task_worker_tools() -> Vec<ToolDef> {
     vec![
         ToolDef::new(
             "task_run_writers",
-            "Only for a build whose writers run on a different engine from you (your instructions say so). Starts one or more writers, each in its own thread on a branch from yours, so commit your changes first. Inform the user before calling this if swarming (2 or more writers) and how many you are running. End your turn after this call: you are resumed when all have finished, with their branches merged into yours.",
+            "Only for a Turbo thread, or a build whose writers run on a different engine from you (your instructions say so). Starts one or more writers, each in its own thread on a branch from yours, so commit your changes first. Inform the user before calling this if swarming (2 or more writers) and how many you are running. End your turn after this call: you are resumed when all have finished, with their branches merged into yours.",
             json!({
                 "type": "object",
                 "properties": {
@@ -2565,13 +2565,12 @@ async fn execute_tool(
                     return ToolOutput::err(e);
                 }
             };
-            let task = if autonomy_mode == AutonomyMode::Full || loop_config.is_some() {
+            let task = if autonomy_mode.is_autonomous() || loop_config.is_some() {
                 match store::update_task(
                     &state.db,
                     &task.id,
                     UpdateOrchTaskParams {
-                        autonomy_mode: (autonomy_mode == AutonomyMode::Full)
-                            .then_some(AutonomyMode::Full),
+                        autonomy_mode: autonomy_mode.is_autonomous().then_some(autonomy_mode),
                         loop_config: loop_config.clone().map(Some),
                         loop_state: loop_config
                             .as_ref()
@@ -3092,10 +3091,19 @@ async fn execute_tool(
                 Ok(r) => r,
                 Err(e) => return ToolOutput::err(e),
             };
-            let summary = arg_str_raw(&args, "summary")
+            let mut summary = arg_str_raw(&args, "summary")
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| "Task completed".to_string());
+            if task.is_turbo_lead() {
+                match crate::coordination::orchestrator::turbo::missing_slices_note(state, &task)
+                    .await
+                {
+                    Ok(Some(note)) => summary = format!("{summary}\n\n{note}"),
+                    Ok(None) => {}
+                    Err(e) => return ToolOutput::err(e),
+                }
+            }
             // With its turn still open the worker's final checks are running. Research that
             // changed nothing has nothing to check.
             let turn_open = state.orchestrator.is_task_active(&task.id).await;

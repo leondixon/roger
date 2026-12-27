@@ -3,10 +3,154 @@
 use super::lifecycle_tests::{fixture, git, within_deadline, Fixture};
 use super::runner::ensure_task_worktree;
 use super::store::{self, UpdateOrchTaskParams};
-use super::ticket_manager::start_new_thread;
-use super::types::OrchTaskStatus;
+use super::ticket_manager::{release_next_cap_queued, release_next_compute_queued, start_new_thread};
+use super::types::{AutonomyMode, OrchTask, OrchTaskStatus};
 use crate::worker::protocol::{WorkerNodeStatus, WorkerPairReq};
 use crate::worker::server::spawn_worker_server_for_test;
+use serde_json::json;
+use std::collections::HashSet;
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
+use tokio::task::AbortHandle;
+
+#[derive(Default)]
+struct Carried {
+    down: bool,
+    requests_down: bool,
+    open: Vec<(bool, AbortHandle)>,
+}
+
+/// why: stands in for the network to one worker, so a test can take that machine away.
+struct Link {
+    url: String,
+    carried: Arc<Mutex<Carried>>,
+}
+
+impl Link {
+    async fn to(worker: SocketAddr) -> Self {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let carried = Arc::new(Mutex::new(Carried::default()));
+        let link = carried.clone();
+        tokio::spawn(async move {
+            while let Ok((mut from, _)) = listener.accept().await {
+                let mut head = [0; 2048];
+                let read = from.peek(&mut head).await.unwrap_or(0);
+                let session = String::from_utf8_lossy(&head[..read])
+                    .to_ascii_lowercase()
+                    .contains("upgrade: websocket");
+                let mut link = link.lock().unwrap();
+                if link.down || (link.requests_down && !session) {
+                    continue;
+                }
+                let carry = tokio::spawn(async move {
+                    if let Ok(mut to) = tokio::net::TcpStream::connect(worker).await {
+                        let _ = tokio::io::copy_bidirectional(&mut from, &mut to).await;
+                    }
+                });
+                link.open.push((session, carry.abort_handle()));
+            }
+        });
+        Self { url, carried }
+    }
+
+    fn cut(&self) {
+        let mut link = self.carried.lock().unwrap();
+        link.down = true;
+        for (_, carried) in link.open.drain(..) {
+            carried.abort();
+        }
+    }
+
+    /// why: code can fail to arrive while the worker still reports in.
+    fn cut_requests(&self) {
+        let mut link = self.carried.lock().unwrap();
+        link.requests_down = true;
+        link.open.retain(|(session, carried)| {
+            if !session {
+                carried.abort();
+            }
+            *session
+        });
+    }
+
+    fn restore(&self) {
+        let mut link = self.carried.lock().unwrap();
+        link.down = false;
+        link.requests_down = false;
+    }
+}
+
+/// why: the app releases queued threads from a loop that tests do not start.
+fn keep_releasing(f: &Fixture) -> tokio::task::JoinHandle<()> {
+    let state = f.state.clone();
+    tokio::spawn(async move {
+        loop {
+            release_next_cap_queued(&state).await;
+            release_next_compute_queued(&state).await;
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+    })
+}
+
+async fn turbo_lead(f: &Fixture, local_slots: u32) -> OrchTask {
+    let mut settings = f.state.db.get_settings().unwrap();
+    settings.compute_max_concurrent_tasks = local_slots;
+    // why: a busy test machine must not hold back the thread that was waiting for its worker.
+    settings.compute_max_cpu_pct = u8::MAX;
+    settings.compute_max_gpu_pct = u8::MAX;
+    settings.compute_max_ram_pct = u8::MAX;
+    f.state.db.save_settings(&settings).unwrap();
+    let (lead, _) = f.thread("Finish the app", None).await;
+    f.patch(
+        &lead.id,
+        UpdateOrchTaskParams {
+            autonomy_mode: Some(AutonomyMode::Turbo),
+            ..Default::default()
+        },
+    );
+    f.get(&lead.id)
+}
+
+async fn start_slices(f: &Fixture, lead: &str, names: &[&str]) -> Vec<OrchTask> {
+    let items: Vec<_> = names
+        .iter()
+        .map(|name| {
+            json!({
+                "title": name,
+                "prompt": format!(
+                    "writefile: {name}.txt\nholdturn={}",
+                    f.tmp.join(format!("release-{name}")).display()
+                ),
+            })
+        })
+        .collect();
+    let out = f
+        .tool(
+            "task-worker",
+            "task_run_writers",
+            json!({ "task_id": lead, "items": items }),
+        )
+        .await
+        .unwrap();
+    out["writers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| f.get(t["id"].as_str().unwrap()))
+        .collect()
+}
+
+fn release(f: &Fixture, name: &str) {
+    std::fs::write(f.tmp.join(format!("release-{name}")), "").unwrap();
+}
+
+fn in_lead_branch(f: &Fixture, lead: &OrchTask, file: &str) -> bool {
+    let branch = lead.branch.as_deref().unwrap();
+    git(&f.repo, &["ls-tree", "--name-only", branch])
+        .lines()
+        .any(|line| line == file)
+}
 
 pub(super) async fn pair_worker(f: &Fixture, name: &str, slots: u32, url: Option<String>) -> String {
     let token = format!("rgw_{name}_test_token_0123456789");
@@ -112,6 +256,147 @@ async fn a_workers_branch_comes_back_into_the_threads_folder_on_this_machine() {
         let folder = std::path::PathBuf::from(done.worktree_path.unwrap());
         assert!(folder.join("remote.txt").is_file());
         assert!(done.changed_code);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn slices_spread_over_every_machine_and_survive_one_dropping_out() {
+    within_deadline(async {
+        let f = fixture().await;
+        let lead = turbo_lead(&f, 1).await;
+        let steady = pair_worker(&f, "mini", 2, None).await;
+        let link = Link::to(serve_worker_for(&f, "pi").await).await;
+        let flaky = pair_worker(&f, "pi", 2, Some(link.url.clone())).await;
+        let releasing = keep_releasing(&f);
+
+        let slices = start_slices(&f, &lead.id, &["a", "b", "c", "d"]).await;
+        let placed: HashSet<Option<String>> =
+            slices.iter().map(|s| f.get(&s.id).node_id).collect();
+        assert_eq!(
+            placed,
+            HashSet::from([None, Some(steady.clone()), Some(flaky.clone())]),
+            "{slices:#?}"
+        );
+        for slice in &slices {
+            assert_eq!(slice.autonomy_mode, AutonomyMode::Full);
+        }
+        let on_flaky: Vec<OrchTask> = slices
+            .iter()
+            .filter(|s| f.get(&s.id).node_id.as_ref() == Some(&flaky))
+            .cloned()
+            .collect();
+        let elsewhere: Vec<&OrchTask> = slices
+            .iter()
+            .filter(|s| on_flaky.iter().all(|lost| lost.id != s.id))
+            .collect();
+
+        for slice in &on_flaky {
+            tokio::time::timeout(std::time::Duration::from_secs(30), async {
+                while !f
+                    .state
+                    .orchestrator
+                    .get_live_transcript(&slice.id)
+                    .await
+                    .is_some_and(|live| format!("{live:?}").contains("Partial output"))
+                {
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .expect("the flaky worker's turn must be running");
+        }
+        link.cut();
+        for slice in &on_flaky {
+            f.wait_for(&slice.id, "the cut off slice to wait", |t| {
+                t.status == OrchTaskStatus::Queued
+            })
+            .await;
+        }
+
+        for slice in &elsewhere {
+            release(&f, &slice.title);
+        }
+        wait_until("the finished slices to be merged", || {
+            elsewhere
+                .iter()
+                .all(|s| f.get(&s.id).acknowledged_at.is_some())
+        })
+        .await;
+        for slice in &elsewhere {
+            assert!(
+                in_lead_branch(&f, &lead, &format!("{}.txt", slice.title)),
+                "{:#?}",
+                f.get(&slice.id)
+            );
+        }
+        for slice in &on_flaky {
+            let waiting = f.get(&slice.id);
+            assert_eq!(waiting.status, OrchTaskStatus::Queued);
+            assert_eq!(waiting.node_id.as_ref(), Some(&flaky));
+        }
+        let refused = f
+            .tool("task-worker", "task_complete", json!({ "task_id": lead.id, "summary": "Done" }))
+            .await
+            .unwrap_err();
+        assert!(refused.contains("still open"), "{refused}");
+
+        for slice in &on_flaky {
+            release(&f, &slice.title);
+        }
+        link.restore();
+        wait_until("the cut off slice to be merged", || {
+            on_flaky
+                .iter()
+                .all(|s| f.get(&s.id).acknowledged_at.is_some())
+        })
+        .await;
+        for slice in &slices {
+            assert!(in_lead_branch(&f, &lead, &format!("{}.txt", slice.title)));
+            assert_eq!(f.get(&slice.id).error, None);
+        }
+        f.wait_for(&lead.id, "the lead to rest", |_| true).await;
+        f.tool("task-worker", "task_complete", json!({ "task_id": lead.id, "summary": "Done" }))
+            .await
+            .unwrap();
+        assert_eq!(f.get(&lead.id).latest_summary, "Done");
+        releasing.abort();
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_worker_lost_while_being_sent_work_keeps_the_thread_waiting() {
+    within_deadline(async {
+        let f = fixture().await;
+        let link = Link::to(serve_worker_for(&f, "pi").await).await;
+        let node = pair_worker(&f, "pi", 2, Some(link.url.clone())).await;
+        let lead = turbo_lead(&f, 1).await;
+        f.patch(
+            &lead.id,
+            UpdateOrchTaskParams {
+                requested_node_id: Some(Some(node.clone())),
+                ..Default::default()
+            },
+        );
+        link.cut_requests();
+        let releasing = keep_releasing(&f);
+
+        let slices = start_slices(&f, &lead.id, &["a"]).await;
+        release(&f, "a");
+        f.wait_for(&slices[0].id, "the slice to wait", |t| {
+            t.status == OrchTaskStatus::Queued
+        })
+        .await;
+        link.restore();
+
+        wait_until("the slice to be merged", || {
+            f.get(&slices[0].id).acknowledged_at.is_some()
+        })
+        .await;
+        assert_eq!(f.get(&slices[0].id).error, None);
+        assert!(in_lead_branch(&f, &lead, "a.txt"));
+        releasing.abort();
     })
     .await;
 }
