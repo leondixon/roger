@@ -1480,4 +1480,28 @@ mod tests {
             bg_of(&press_other, "dock-collapse-btn")
         );
     }
+
+    #[test]
+    fn empty_state_launcher_keeps_project_picker_to_add_first_project() {
+        let mut state = AppState::empty_live("http://127.0.0.1:48322", false);
+        state.apply_bootstrap(roger_protocol::StateSnapshotBundle::default());
+        assert!(state.projects.is_empty());
+
+        let tokens = TokenBundle::embedded().resolve(ThemeMode::Dark, AccentName::Indigo, 1);
+        let engine = FontEngine::new();
+        let viewport = Size::new(1440.0, 900.0);
+
+        let initial = render_view(&state, &tokens, viewport, ViewMode::Main, 0.0, None, None, 1, &engine);
+        assert!(
+            initial.ui_tree.find_by_test_id("repo-chip").is_some(),
+            "repo-chip should remain visible with no projects so users can add their first project"
+        );
+
+        state.apply_action(UiAction::ToggleRepoPopover);
+        let opened = render_view(&state, &tokens, viewport, ViewMode::Main, 0.0, None, None, 1, &engine);
+        assert!(
+            opened.ui_tree.find_by_test_id("repo-add-project").is_some(),
+            "opening repo-chip with no projects should offer Add project"
+        );
+    }
 }
