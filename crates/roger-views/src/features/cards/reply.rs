@@ -1,13 +1,14 @@
 use super::note::box_composer;
-use super::shell::{body, footer, head, markdown, prose, row, CardButton};
+use super::shell::{body, footer, markdown, prose, row, CardButton};
 use crate::features::composer::Composer;
 use crate::main_view::RenderCtx;
 use roger_core::{
-    ArtifactsAction, CardsAction, DocumentsAction, FontWeight, IconKind, InspectorTab, MdEvent,
-    Role, UiAction,
+    ArtifactsAction, Border, CardsAction, Color, CursorKind, DocumentsAction, Edges, FontWeight,
+    IconKind, InspectorTab, MdEvent, PixelSpriteKind, Role, UiAction,
 };
-use roger_kit::{divider, label, stick_to_end, ButtonVariant};
+use roger_kit::{divider, hstack, label, spacer, stick_to_end, ButtonVariant};
 use roger_layout::{Align, Element, Justify, LayoutStyle};
+use roger_protocol::StatusRefTone;
 use roger_state::features::cards::reply::{reply_draft_key, reply_field};
 use roger_state::features::composer::{DraftExtras, UploadState};
 use roger_state::logic::integrations::models::format_task_model_label;
@@ -80,7 +81,26 @@ fn answered(ctx: &RenderCtx<'_>, turn: &ReplyTurnEntry) -> Element {
     section
 }
 
+fn chip_dot_color(ctx: &RenderCtx<'_>, tone: StatusRefTone) -> Color {
+    let tokens = ctx.tokens;
+    match tone {
+        StatusRefTone::Live => tokens.accent_text,
+        StatusRefTone::Done => tokens.success,
+        StatusRefTone::Warn => tokens.warning,
+        StatusRefTone::Fail => tokens.danger,
+        StatusRefTone::Muted | StatusRefTone::Unknown => tokens.text_muted,
+    }
+}
+
+fn clip_chip_title(title: &str) -> String {
+    match title.char_indices().nth(28) {
+        Some((end, _)) => format!("{}…", title[..end].trim_end()),
+        None => title.to_string(),
+    }
+}
+
 fn chips(ctx: &RenderCtx<'_>, card: &ReplyCard) -> Vec<Element> {
+    let tokens = ctx.tokens;
     let options = ThreadContextOptions::default();
     card.attached_threads
         .iter()
@@ -88,18 +108,56 @@ fn chips(ctx: &RenderCtx<'_>, card: &ReplyCard) -> Vec<Element> {
             let task = ctx.state.task_by_id(&item.ref_id);
             let preview = extract_thread_preview(item, task, &options);
             let id = format!("reply-thread-{}", preview.task_id);
-            CardButton::new(
-                &id,
-                preview.title.as_str(),
-                UiAction::OpenInspector {
+            let hovered = ctx.is_hovered(&id);
+            let dot_color = chip_dot_color(ctx, preview.status_tone);
+            Element::row(Role::Button)
+                .with_test_id(&id)
+                .with_label(preview.title.clone())
+                .with_tooltip(format!("Inspect {}", preview.title))
+                .with_action(UiAction::OpenInspector {
                     task_id: preview.task_id.clone(),
                     tab: InspectorTab::Activity,
-                },
-            )
-            .variant(ButtonVariant::Ghost)
-            .icon(IconKind::ArrowUpRight)
-            .build(ctx)
-            .with_tooltip(format!("Inspect {}", preview.title))
+                })
+                .with_focusable(true)
+                .with_cursor(CursorKind::Pointer)
+                .with_style(
+                    LayoutStyle::row()
+                        .padding(Edges::xy(8.0, 2.0))
+                        .gap(5.0)
+                        .align(Align::Center)
+                        .shrink(0.0),
+                )
+                .with_background(if hovered {
+                    tokens.bg_surface_hover
+                } else {
+                    Color::TRANSPARENT
+                })
+                .with_border(Border::new(
+                    1.0,
+                    if hovered {
+                        tokens.border_medium
+                    } else {
+                        tokens.border_subtle
+                    },
+                ))
+                .with_radius(999.0)
+                .child(
+                    Element::container(Role::Region)
+                        .with_style(LayoutStyle::default().w(5.0).h(5.0).shrink(0.0))
+                        .with_background(dot_color)
+                        .with_radius(2.5),
+                )
+                .child(label(
+                    clip_chip_title(&preview.title),
+                    11.0,
+                    FontWeight::Regular,
+                    if hovered {
+                        tokens.text_primary
+                    } else {
+                        tokens.text_secondary
+                    },
+                ))
+                .child(Element::icon(IconKind::ArrowUpRight, tokens.text_muted, 10.0))
         })
         .collect()
 }
@@ -120,7 +178,7 @@ fn copy_button(ctx: &RenderCtx<'_>, card: &ReplyCard) -> Option<Element> {
     Some(
         CardButton::new(
             "reply-copy",
-            if copied { "Copied" } else { "Copy reply" },
+            if copied { "Copied" } else { "Copy" },
             UiAction::from(DocumentsAction::Event {
                 document: document.clone(),
                 task_id: None,
@@ -131,7 +189,13 @@ fn copy_button(ctx: &RenderCtx<'_>, card: &ReplyCard) -> Option<Element> {
             }),
         )
         .variant(ButtonVariant::Ghost)
-        .build(ctx),
+        .icon(if copied {
+            IconKind::Check
+        } else {
+            IconKind::Copy
+        })
+        .build(ctx)
+        .with_label("Copy reply"),
     )
 }
 
@@ -171,12 +235,70 @@ pub fn build_reply_card(
         .or_else(|| ctx.state.chat.as_ref().map(|chat| &chat.model))
         .map(|model| format_task_model_label(model, ctx.state.features.settings.models.as_ref()))
         .filter(|model| !model.is_empty());
-    let mut details = Vec::new();
+
+    let mut head_left = hstack(7.0)
+        .with_style(
+            LayoutStyle::row()
+                .gap(7.0)
+                .align(Align::Center)
+                .min_w(0.0)
+                .shrink(1.0)
+                .clip(),
+        )
+        .child(
+            hstack(6.0)
+                .child(Element::pixel_art(PixelSpriteKind::RogerAppIcon, 14.0))
+                .child(label(
+                    "Roger Reply",
+                    11.0,
+                    FontWeight::SemiBold,
+                    tokens.warning,
+                )),
+        );
     if let Some(model) = model {
-        details.push(label(model, 11.0, FontWeight::Regular, tokens.text_muted));
+        head_left = head_left.child(
+            Element::row(Role::Badge)
+                .with_style(
+                    LayoutStyle::row()
+                        .padding(Edges::xy(7.0, 2.0))
+                        .align(Align::Center)
+                        .shrink(0.0),
+                )
+                .with_background(tokens.bg_surface_hover)
+                .with_radius(4.0)
+                .child(label(
+                    model,
+                    10.5,
+                    FontWeight::Regular,
+                    tokens.text_secondary,
+                )),
+        );
     }
-    details.extend(chips(ctx, reply));
-    details.extend(copy_button(ctx, reply));
+    for chip in chips(ctx, reply) {
+        head_left = head_left.child(chip);
+    }
+    let mut head_right = hstack(8.0);
+    if let Some(copy) = copy_button(ctx, reply) {
+        head_right = head_right.child(copy);
+    }
+    head_right = head_right.child(label(
+        format!("{} / {total}", active_idx + 1),
+        11.0,
+        FontWeight::Regular,
+        tokens.text_muted,
+    ));
+    let header = Element::row(Role::Region)
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .padding(Edges::xy(22.0, 9.0))
+                .align(Align::Center)
+                .gap(12.0)
+                .shrink(0.0),
+        )
+        .child(head_left)
+        .child(spacer())
+        .child(head_right);
 
     let mut turns = stick_to_end(
         body(ctx, &format!("reply-body-{}", reply.id)),
@@ -227,7 +349,7 @@ pub fn build_reply_card(
     );
     let actions = footer(
         vec![label(
-            "Reply in-card or spin up a thread",
+            "Select text to Quote · Reply in-card or spin up a thread",
             11.0,
             FontWeight::Regular,
             tokens.text_muted,
@@ -260,13 +382,7 @@ pub fn build_reply_card(
     );
 
     base.with_label("Roger Reply")
-        .child(head(
-            ctx,
-            "Roger Reply",
-            tokens.warning,
-            details,
-            (active_idx, total),
-        ))
+        .child(header)
         .child(divider(tokens))
         .child(turns)
         .child(divider(tokens))
