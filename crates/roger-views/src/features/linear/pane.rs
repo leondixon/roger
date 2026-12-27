@@ -60,9 +60,9 @@ pub(super) fn pill(ctx: &RenderCtx<'_>, beside: bool) -> Element {
         .with_test_id("linear-pill")
         .with_label(text.clone())
         .with_tooltip(if filtered {
-            "Show filtered Linear issues"
+            "Show filtered Linear issues (⌘⇧\\)"
         } else {
-            "Show Linear issues"
+            "Show Linear issues (⌘⇧\\)"
         })
         .with_action(show)
         .with_focusable(true)
@@ -124,7 +124,15 @@ pub(super) fn pane(ctx: &RenderCtx<'_>, overlay: bool) -> Element {
         error,
         Some(LinearErrorCode::NotConfigured | LinearErrorCode::Auth)
     );
-    let height = (ctx.viewport.height - bottom(ctx) - TOP_CLEARANCE).clamp(160.0, MAX_HEIGHT);
+    let lifted = crate::main_view::bottom_left_lifted(ctx);
+    let clearance = match (overlay, lifted) {
+        (true, true) => 170.0,
+        (true, false) => 100.0,
+        (false, true) => 248.0,
+        (false, false) => TOP_CLEARANCE,
+    };
+    let canvas_h = (ctx.viewport.height - 50.0).max(200.0);
+    let height = (canvas_h - clearance).clamp(160.0, MAX_HEIGHT);
     let mut pane = Element::column(Role::Region)
         .with_test_id("linear-pane")
         .with_label(if all {
@@ -272,13 +280,11 @@ impl Pane<'_, '_> {
         let filters = state.linear_filters();
         let count = filters.projects.len() + filters.initiatives.len();
 
+        let is_linear_id = |id: &str| id.starts_with("linear-");
         let pane_active = overlay
             || state.linear_loading()
-            || self.ctx.is_hovered("linear-pane")
-            || self.ctx.is_hovered("linear-pane-refresh")
-            || self.ctx.is_hovered("linear-pane-close")
-            || self.ctx.ui.is_focused("linear-pane-refresh")
-            || self.ctx.ui.is_focused("linear-pane-close");
+            || self.ctx.hovered_test_id.is_some_and(is_linear_id)
+            || self.ctx.focused_test_id.is_some_and(is_linear_id);
 
         let mut title = Element::row(Role::Heading)
             .with_label("Linear")
@@ -326,7 +332,7 @@ impl Pane<'_, '_> {
             .child(self.icon_button(
                 "linear-pane-close",
                 "Collapse Linear pane",
-                "Collapse Linear",
+                "Collapse Linear (⌘⇧\\)",
                 IconKind::ChevronDown,
                 13.0,
                 Some(close(overlay)),
@@ -908,7 +914,10 @@ impl Pane<'_, '_> {
             } else {
                 format!("blocked by {first}")
             };
-            line1 = line1.child(tag(text, tokens.warning, tokens.warning.with_alpha(0.14)));
+            line1 = line1.child(
+                tag(text, tokens.warning, tokens.warning.with_alpha(0.14))
+                    .with_tooltip(format!("Blocked by {}", summary.blocked_by_keys.join(", "))),
+            );
         }
         let mut overflow: Vec<Element> = Vec::new();
         if summary.blocks_count > 0 {
@@ -924,8 +933,10 @@ impl Pane<'_, '_> {
             }
         }
         if !summary.related_keys.is_empty() {
+            let tip = format!("Related: {}", summary.related_keys.join(", "));
             let el = tag("related", tokens.accent_text, tokens.accent_soft)
-                .with_label(format!("Related: {}", summary.related_keys.join(", ")));
+                .with_label(tip.clone())
+                .with_tooltip(tip);
             if has_blocked_by {
                 overflow.push(el);
             } else {
@@ -938,8 +949,10 @@ impl Pane<'_, '_> {
         });
         let holder_items = |target: &mut Vec<Element>| {
             if let Some(assignee) = assignee {
-                let name = label(assignee, 9.5, FontWeight::Medium, tokens.text_muted);
-                target.push(name.ellipsis());
+                let name = label(assignee, 9.5, FontWeight::Medium, tokens.text_muted)
+                    .with_tooltip(assignee)
+                    .ellipsis();
+                target.push(name);
             }
             if let Some(link) = links.first() {
                 let ink = if link.state == ThreadHudGroup::Attention {

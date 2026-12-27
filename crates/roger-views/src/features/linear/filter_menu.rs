@@ -45,7 +45,12 @@ fn entry(ctx: &RenderCtx<'_>, entry: Entry<'_>) -> Element {
         .with_checked(entry.checked)
         .with_disabled(disabled)
         .with_focusable(!disabled)
-        .with_cursor(CursorKind::Default)
+        .with_cursor(if disabled {
+            CursorKind::Default
+        } else {
+            CursorKind::Pointer
+        })
+        .with_tooltip(entry.name)
         .with_radius(tokens.radius_sm)
         .with_style(
             LayoutStyle::row()

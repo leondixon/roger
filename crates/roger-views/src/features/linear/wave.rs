@@ -72,13 +72,14 @@ fn card(ctx: &RenderCtx<'_>) -> Element {
 fn head(ctx: &RenderCtx<'_>, wave: &WaveCard) -> Element {
     let tokens = ctx.tokens;
     let state = ctx.state;
-    let (slots, full) = match &state.compute {
+    let reading = state.compute_reading();
+    let (slots, full) = match reading.as_ref() {
         Some(compute) => (
             format!(
                 "{}/{} slots",
                 compute.active_tasks, compute.max_concurrent_tasks
             ),
-            state.free_slots() == Some(0),
+            compute.max_concurrent_tasks > 0 && compute.active_tasks >= compute.max_concurrent_tasks as usize,
         ),
         None => ("— slots".to_string(), false),
     };
@@ -246,10 +247,24 @@ fn body(ctx: &RenderCtx<'_>, card: &WaveCard) -> Element {
         );
     }
     match wave {
-        None if manager.is_loading => body.child(empty(
-            ctx,
-            "Analyzing Linear dependencies and open threads…",
-        )),
+        None if manager.is_loading => body.child(
+            Element::row(Role::Region)
+                .with_style(
+                    LayoutStyle::row()
+                        .w_full()
+                        .py(28.0)
+                        .gap(8.0)
+                        .align(Align::Center)
+                        .justify(Justify::Center),
+                )
+                .child(Element::icon(IconKind::Loader2, tokens.text_muted, 14.0))
+                .child(label(
+                    "Analyzing Linear dependencies and open threads…",
+                    12.0,
+                    FontWeight::Regular,
+                    tokens.text_muted,
+                )),
+        ),
         None => body,
         Some(wave) if !wave.configured => body.child(empty(
             ctx,
@@ -326,53 +341,74 @@ fn pills(ctx: &RenderCtx<'_>, item: &TicketWaveCandidate, chained: bool) -> Elem
         };
         row = row.child(tag(item.priority_label.clone(), ink, background));
     }
-    if let Some(repo) = item.target_project_name.as_deref() {
-        row = row.child(
-            Element::row(Role::Badge)
-                .with_style(
-                    LayoutStyle::row()
-                        .h(16.0)
-                        .px(5.0)
-                        .gap(3.0)
-                        .align(Align::Center)
-                        .shrink(0.0),
-                )
-                .with_background(plain.1)
-                .with_radius(4.0)
-                .child(Element::icon(IconKind::GitBranch, plain.0, 9.0))
-                .child(label(repo, 10.0, FontWeight::Medium, plain.0)),
-        );
-    }
-    if !chained && item.unblock_count > 0 {
-        row = row.child(tag(
-            format!("unblocks {}", item.unblock_count),
-            tokens.success,
-            tokens.success.with_alpha(0.14),
-        ));
-    }
-    if item.related_cluster_id.is_some() {
-        row = row.child(
-            Element::row(Role::Badge)
-                .with_style(
-                    LayoutStyle::row()
-                        .h(16.0)
-                        .px(5.0)
-                        .gap(3.0)
-                        .align(Align::Center)
-                        .shrink(0.0),
-                )
-                .with_background(tokens.accent_soft)
-                .with_radius(4.0)
-                .child(Element::icon(IconKind::Link2, tokens.accent_text, 9.0))
-                .child(label("related", 10.0, FontWeight::Medium, tokens.accent_text)),
-        );
+    let related_badge = || {
+        Element::row(Role::Badge)
+            .with_style(
+                LayoutStyle::row()
+                    .h(16.0)
+                    .px(5.0)
+                    .gap(3.0)
+                    .align(Align::Center)
+                    .shrink(0.0),
+            )
+            .with_background(tokens.accent_soft)
+            .with_radius(4.0)
+            .child(Element::icon(IconKind::Link2, tokens.accent_text, 9.0))
+            .child(label("related", 10.0, FontWeight::Medium, tokens.accent_text))
+    };
+    let repo_badge = |repo: &str| {
+        Element::row(Role::Badge)
+            .with_style(
+                LayoutStyle::row()
+                    .h(16.0)
+                    .px(5.0)
+                    .gap(3.0)
+                    .align(Align::Center)
+                    .shrink(0.0),
+            )
+            .with_background(plain.1)
+            .with_radius(4.0)
+            .child(Element::icon(IconKind::GitBranch, plain.0, 9.0))
+            .child(label(repo, 10.0, FontWeight::Medium, plain.0))
+    };
+    if chained {
+        if item.related_cluster_id.is_some() {
+            row = row.child(related_badge());
+        }
+        if let Some(repo) = item.target_project_name.as_deref() {
+            row = row.child(repo_badge(repo));
+        }
+    } else {
+        if let Some(repo) = item.target_project_name.as_deref() {
+            row = row.child(repo_badge(repo));
+        }
+        if item.unblock_count > 0 {
+            row = row.child(tag(
+                format!("unblocks {}", item.unblock_count),
+                tokens.success,
+                tokens.success.with_alpha(0.14),
+            ));
+        }
+        if item.related_cluster_id.is_some() {
+            row = row.child(related_badge());
+        }
     }
     if item.cycle_warning {
-        row = row.child(tag(
-            "cycle",
-            tokens.warning,
-            tokens.warning.with_alpha(0.14),
-        ));
+        row = row.child(
+            Element::row(Role::Badge)
+                .with_style(
+                    LayoutStyle::row()
+                        .h(16.0)
+                        .px(5.0)
+                        .gap(3.0)
+                        .align(Align::Center)
+                        .shrink(0.0),
+                )
+                .with_background(tokens.warning.with_alpha(0.14))
+                .with_radius(4.0)
+                .child(Element::icon(IconKind::AlertTriangle, tokens.warning, 9.0))
+                .child(label("cycle", 10.0, FontWeight::Medium, tokens.warning)),
+        );
     }
     row
 }
@@ -590,7 +626,7 @@ fn held_row(ctx: &RenderCtx<'_>, card: &WaveCard, item: &TicketWaveCandidate) ->
             FontWeight::Regular,
             tokens.text_muted,
         ));
-    Element::row(Role::ListItem)
+    let mut row = Element::row(Role::ListItem)
         .with_style(
             LayoutStyle::row()
                 .w_full()
@@ -610,7 +646,11 @@ fn held_row(ctx: &RenderCtx<'_>, card: &WaveCard, item: &TicketWaveCandidate) ->
         ))
         .with_radius(tokens.radius_sm)
         .child(info)
-        .child(allow)
+        .child(allow);
+    if checked {
+        row = row.with_background(tokens.accent_soft);
+    }
+    row
 }
 
 fn blocked_row(ctx: &RenderCtx<'_>, item: &TicketWaveCandidate) -> Element {

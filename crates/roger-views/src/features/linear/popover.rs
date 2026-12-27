@@ -1,7 +1,8 @@
-use super::{press, status_color, tag, Press};
+use super::{press, status_color, Press};
 use crate::main_view::RenderCtx;
 use roger_core::{
-    CursorKind, DocumentsAction, FontWeight, IconKind, LinearAction, NativeAction, Role, UiAction,
+    Border, CursorKind, DocumentsAction, FontWeight, IconKind, LinearAction, NativeAction, Role,
+    UiAction,
 };
 use roger_kit::rich::MarkdownView;
 use roger_kit::{label, mono_line, paragraph, popover as panel, scroll_area, spacer};
@@ -157,11 +158,25 @@ fn preview(ctx: &RenderCtx<'_>, issue: &LinearIssue) -> Vec<Element> {
     if !shown.status.is_empty() {
         let status = linear_ticket_status(shown.status_type.as_deref(), &shown.status);
         let color = status_color(status, tokens);
-        meta = meta.child(tag(
-            ticket_status_label(status, &shown.status),
-            color,
-            color.with_alpha(0.14),
-        ));
+        let status_pill = Element::row(Role::Badge)
+            .with_style(
+                LayoutStyle::row()
+                    .h(20.0)
+                    .px(7.0)
+                    .gap(5.0)
+                    .align(Align::Center)
+                    .shrink(0.0),
+            )
+            .with_border(Border::new(1.0, tokens.border_medium))
+            .with_radius(6.0)
+            .child(Element::icon(super::status_icon(status), color, 12.0))
+            .child(label(
+                ticket_status_label(status, &shown.status),
+                11.0,
+                FontWeight::Medium,
+                color,
+            ));
+        meta = meta.child(status_pill);
         if let Some(original) = original_status_name(status, &shown.status) {
             meta = meta.child(label(
                 original,
@@ -173,12 +188,24 @@ fn preview(ctx: &RenderCtx<'_>, issue: &LinearIssue) -> Vec<Element> {
     }
     if !shown.priority.is_empty() {
         let priority = shown.priority.to_ascii_lowercase();
-        let ink = if priority.contains("urgent") || priority.contains("high") {
-            tokens.warning
+        let (ink, border) = if priority.contains("urgent") || priority.contains("high") {
+            (tokens.warning, tokens.warning.with_alpha(0.35))
         } else {
-            tokens.text_muted
+            (tokens.text_muted, tokens.border_medium)
         };
-        meta = meta.child(tag(shown.priority.clone(), ink, tokens.bg_surface_active));
+        meta = meta.child(
+            Element::row(Role::Badge)
+                .with_style(
+                    LayoutStyle::row()
+                        .h(18.0)
+                        .px(6.0)
+                        .align(Align::Center)
+                        .shrink(0.0),
+                )
+                .with_border(Border::new(1.0, border))
+                .with_radius(999.0)
+                .child(label(shown.priority.clone(), 10.0, FontWeight::Medium, ink)),
+        );
     }
     let mut parts = vec![
         meta,
@@ -230,9 +257,11 @@ fn preview(ctx: &RenderCtx<'_>, issue: &LinearIssue) -> Vec<Element> {
             .clip(),
     );
     if !shown.assignee.is_empty() {
+        let tip = format!("Assignee: {}", shown.assignee);
         footer = footer.child(
             chip(IconKind::User, &shown.assignee)
-                .with_label(format!("Assignee: {}", shown.assignee)),
+                .with_label(tip.clone())
+                .with_tooltip(tip),
         );
     }
     for name in shown.labels.iter().take(SHOWN_LABELS) {

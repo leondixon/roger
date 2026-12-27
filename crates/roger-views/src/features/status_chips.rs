@@ -57,10 +57,11 @@ pub(crate) fn status_chip(
             .reference_url(reference)
             .map(|url| UiAction::Native(NativeAction::OpenExternal(url)))
     };
-    let spoken = chip.status.as_ref().map_or_else(
-        || chip.name.clone(),
-        |status| format!("{}, status: {status}", chip.name),
-    );
+    let spoken = match (&chip.status, &chip.original) {
+        (Some(status), Some(original)) => format!("{}, status: {status} ({original})", chip.name),
+        (Some(status), None) => format!("{}, status: {status}", chip.name),
+        (None, _) => chip.name.clone(),
+    };
     let preview = ctx
         .ui
         .previews(&id)
@@ -68,6 +69,7 @@ pub(crate) fn status_chip(
         .flatten()
         .and_then(|item| hover_preview(ctx, &id, &item));
     let hovered = action.is_some() && ctx.is_hovered(&id);
+    let resolved = chip.status.is_some();
 
     let mut element = Element::row(if action.is_some() {
         Role::Button
@@ -75,32 +77,47 @@ pub(crate) fn status_chip(
         Role::Badge
     })
     .with_test_id(id.clone())
-    .with_label(spoken)
-    .with_style(
-        LayoutStyle::row()
-            .h(20.0)
-            .padding(Edges::xy(7.0, 0.0))
-            .gap(5.0)
-            .align(Align::Center)
-            .min_w(0.0)
-            .shrink(1.0),
-    )
-    .with_border(if chip.gone {
-        Border::dashed(1.0, tokens.border_medium)
-    } else {
-        Border::new(
-            1.0,
-            if hovered {
-                tokens.text_muted
+    .with_label(spoken);
+    if resolved {
+        element = element
+            .with_style(
+                LayoutStyle::row()
+                    .h(20.0)
+                    .padding(Edges::xy(7.0, 0.0))
+                    .gap(5.0)
+                    .align(Align::Center)
+                    .min_w(0.0)
+                    .shrink(1.0),
+            )
+            .with_border(if chip.gone {
+                Border::dashed(1.0, tokens.border_medium)
             } else {
-                tokens.border_medium
-            },
-        )
-    })
-    .with_radius(6.0);
+                Border::new(
+                    1.0,
+                    if hovered {
+                        tokens.text_muted
+                    } else {
+                        tokens.border_medium
+                    },
+                )
+            })
+            .with_radius(6.0);
+    } else {
+        element = element.with_style(
+            LayoutStyle::row()
+                .align(Align::Center)
+                .min_w(0.0)
+                .shrink(1.0),
+        );
+    }
+    if action.is_none() {
+        if let Some(original) = &chip.original {
+            element = element.with_tooltip(original.clone());
+        }
+    }
     if chip.ticket.is_some() {
         element = element.child(Element::icon(status_icon(chip.ticket), ink, 11.0));
-    } else if chip.status.is_some() {
+    } else if resolved {
         element = element.child(
             Element::container(Role::Region)
                 .with_style(LayoutStyle::default().w(6.0).h(6.0).shrink(0.0))
@@ -113,7 +130,11 @@ pub(crate) fn status_chip(
             chip.name.as_str(),
             11.5,
             FontWeight::Medium,
-            tokens.text_primary,
+            if chip.gone {
+                tokens.text_secondary
+            } else {
+                tokens.text_primary
+            },
         )
         .ellipsis(),
     );
@@ -141,12 +162,11 @@ fn group(ctx: &RenderCtx<'_>, name: &str, issues: &[BlockingIssue<'_>]) -> Optio
     let muted = ctx.tokens.text_muted;
     let mut row = hstack(6.0).child(label(name, 11.0, FontWeight::SemiBold, muted));
     for issue in issues.iter().take(SHOWN_PER_GROUP) {
-        row = row.child(status_chip(
-            ctx,
-            "relation",
-            issue.identifier,
-            issue.identifier,
-        ));
+        let mut chip = status_chip(ctx, "relation", issue.identifier, issue.identifier);
+        if !issue.is_open {
+            chip = chip.with_effects(0.72, 0.0, 0.0);
+        }
+        row = row.child(chip);
     }
     let hidden = issues.len().saturating_sub(SHOWN_PER_GROUP);
     if hidden > 0 {
@@ -166,20 +186,18 @@ pub(crate) fn relations_strip(
     compact: bool,
 ) -> Option<Element> {
     let relations = ctx.state.linear_relations(assigned_issue_key(task)?);
-    let groups = [
-        group(ctx, "Blocked by", &relations.blocked_by),
-        group(ctx, "Blocks", &relations.blocks),
-    ];
-    if groups.iter().all(Option::is_none) {
+    let blocked_by = group(ctx, "Blocked by", &relations.blocked_by);
+    let blocks = group(ctx, "Blocks", &relations.blocks);
+    if blocked_by.is_none() && blocks.is_none() {
         return None;
     }
     let tokens = ctx.tokens;
     let (padding, fill) = if compact {
         (Edges::xy(16.0, 6.0), tokens.bg_sidebar)
     } else {
-        (Edges::xy(22.0, 8.0), Color::TRANSPARENT)
+        (Edges::xy(22.0, 8.0), tokens.bg_sidebar)
     };
-    let row = Element::row(Role::Region)
+    let mut row = Element::row(Role::Region)
         .with_test_id("linear-relations")
         .with_label("Linear dependencies")
         .with_style(
@@ -191,13 +209,25 @@ pub(crate) fn relations_strip(
                 .shrink(0.0)
                 .clip(),
         )
-        .with_background(fill)
-        .children(groups.into_iter().flatten());
+        .with_background(fill);
+    if let Some(left) = blocked_by {
+        row = row.child(left);
+        if blocks.is_some() {
+            row = row.child(
+                Element::container(Role::Region)
+                    .with_style(LayoutStyle::default().w(1.0).h(14.0).shrink(0.0))
+                    .with_background(tokens.border_subtle),
+            );
+        }
+    }
+    if let Some(right) = blocks {
+        row = row.child(right);
+    }
     Some(
         Element::column(Role::Region)
             .with_style(LayoutStyle::column().w_full().shrink(0.0))
-            .child(divider(tokens))
-            .child(row),
+            .child(row)
+            .child(divider(tokens)),
     )
 }
 
@@ -259,9 +289,32 @@ pub(crate) fn issue_linked_text(
     style: TextStyle,
     inert: bool,
 ) -> Element {
+    let stripped = roger_state::logic::threads::status_ref_text::strip_status_refs(text);
+    let cleaned = if stripped.contains("otask_") {
+        let mut out = String::with_capacity(stripped.len());
+        let mut rest = stripped.as_ref();
+        while let Some(pos) = rest.find("otask_") {
+            out.push_str(&rest[..pos]);
+            let after = &rest[pos..];
+            let end = after
+                .find(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-')
+                .unwrap_or(after.len());
+            let id = &after[..end];
+            if let Some(task) = ctx.state.task_by_id(id) {
+                out.push_str(&task.title);
+            } else {
+                out.push_str(id);
+            }
+            rest = &after[end..];
+        }
+        out.push_str(rest);
+        std::borrow::Cow::Owned(out)
+    } else {
+        stripped
+    };
     let workspace = ctx.state.features.linear.workspace.as_ref();
     if workspace.is_some() {
-        let segments = split_issue_keys(text, workspace);
+        let segments = split_issue_keys(&cleaned, workspace);
         if segments.iter().any(|segment| segment.href.is_some()) {
             let spans = segments
                 .into_iter()
@@ -270,7 +323,7 @@ pub(crate) fn issue_linked_text(
             return Element::rich_text(RichText::new(&style, spans));
         }
     }
-    Element::text(text, style)
+    Element::text(cleaned.into_owned(), style)
 }
 
 pub(crate) fn chip_references(

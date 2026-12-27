@@ -154,8 +154,25 @@ impl AppState {
     }
 
     pub fn linear_card_keys(&self) -> HashMap<String, String> {
-        let cards = self.deck_cards().into_iter();
-        cards.map(|card| (card.task_id, card.id)).collect()
+        let mut map = HashMap::new();
+        for card in self.deck_cards() {
+            if card.kind == crate::DeckCardKind::Blocked {
+                continue;
+            }
+            if !card.task_id.is_empty() {
+                map.entry(card.task_id.clone())
+                    .or_insert_with(|| card.id.clone());
+            }
+            if let Some(ask) = &card.ask {
+                map.entry(ask.parent_id.clone())
+                    .or_insert_with(|| card.id.clone());
+                for (task_id, _) in &ask.waiting {
+                    map.entry(task_id.clone())
+                        .or_insert_with(|| card.id.clone());
+                }
+            }
+        }
+        map
     }
 
     pub fn linear_listing(&self, card_keys: &HashMap<String, String>) -> LinearListing<'_> {
