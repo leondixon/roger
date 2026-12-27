@@ -51,6 +51,7 @@ pub struct SyncService {
     closing: AtomicBool,
     pub(self) exchanging: tokio::sync::Mutex<()>,
     pub(self) running_requests: tokio::sync::Mutex<()>,
+    configuring: tokio::sync::Mutex<()>,
 }
 
 fn hold<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -83,6 +84,7 @@ impl SyncService {
             closing: AtomicBool::new(false),
             exchanging: tokio::sync::Mutex::default(),
             running_requests: tokio::sync::Mutex::default(),
+            configuring: tokio::sync::Mutex::default(),
         }
     }
 
@@ -377,6 +379,7 @@ async fn connect(
     if let Err(e) = turn_on(&state) {
         return refuse(StatusCode::INTERNAL_SERVER_ERROR, e);
     }
+    let _configuring = state.sync.configuring.lock().await;
     let same = state.sync.link().is_some_and(|old| old.is_same(&link));
     if same {
         state.sync.nudge();
@@ -384,6 +387,9 @@ async fn connect(
         stop_loops(&state.sync).await;
         state.sync.forget_shared_files();
         *hold(&state.sync.link) = Some(link.clone());
+        *hold(&state.sync.hub_id) = None;
+        hold(&state.sync.seen).clear();
+        take_asks(&state, Asks::default());
         *hold(&state.sync.status) = SyncStatus {
             on: true,
             state: SyncState::Connecting,
@@ -391,6 +397,7 @@ async fn connect(
         };
         *hold(&state.sync.loops) = member::start(&state, link);
     }
+    drop(_configuring);
     get_status(State(state)).await
 }
 
@@ -410,8 +417,11 @@ async fn disconnect(
         return refused;
     }
     if !state.hub_identity.hub {
+        let _configuring = state.sync.configuring.lock().await;
         stop_loops(&state.sync).await;
         *hold(&state.sync.link) = None;
+        *hold(&state.sync.hub_id) = None;
+        hold(&state.sync.seen).clear();
         *hold(&state.sync.status) = SyncStatus::default();
         take_asks(&state, Asks::default());
     }

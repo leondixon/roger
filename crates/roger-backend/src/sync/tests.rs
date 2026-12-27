@@ -871,3 +871,46 @@ async fn the_same_answer_on_both_macs_ends_with_one_record() {
     .await;
     assert_eq!(hub.count("SELECT count(*) FROM sync_clashes"), 0);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn disconnect_and_hub_switch_clear_previous_hub_state() {
+    let (hub1, book) = pair().await;
+    let mut hub2 = Mac::start("hub2", true).await;
+    let task1 = hub1.thread("On hub1", None);
+
+    book.connect(&hub1).await;
+    until("hub1 task on book", || async {
+        store::get_task(&book.state.db, &task1).unwrap().is_some()
+    })
+    .await;
+    book.in_step().await;
+    assert!(!status(&book.state).unwrap().machines.is_empty());
+
+    let (code, body) = book.call(Method::DELETE, "/api/sync/hub", Value::Null).await;
+    assert_eq!(code, 200);
+    assert_eq!(body["machines"].as_array().map(Vec::len), Some(0));
+    assert!(book.state.sync.hub_id().is_none());
+
+    book.connect(&hub1).await;
+    book.in_step().await;
+    hub2.go_offline().await;
+    let (code, body) = book
+        .call(
+            Method::PUT,
+            "/api/sync/hub",
+            json!({ "address": format!("http://127.0.0.1:{}", hub2.port), "token": hub2.token }),
+        )
+        .await;
+    assert_eq!(code, 200);
+    assert_eq!(body["machines"].as_array().map(Vec::len), Some(0));
+    assert!(book.state.sync.hub_id().is_none());
+
+    let (diff_code, _) = book
+        .call(
+            Method::GET,
+            &format!("/api/orchestrator/tasks/{task1}/diff"),
+            Value::Null,
+        )
+        .await;
+    assert_eq!(diff_code, 409);
+}

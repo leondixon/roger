@@ -50,6 +50,7 @@ pub(super) struct HubManager {
     poll_task: Option<AbortHandle>,
     sync_config_task: Option<AbortHandle>,
     sync_poll_task: Option<AbortHandle>,
+    sync_op_lock: Arc<tokio::sync::Mutex<()>>,
     connected_address: Option<String>,
     hub_visible: bool,
     backend_link: BackendLinkState,
@@ -96,6 +97,7 @@ impl HubManager {
             poll_task: None,
             sync_config_task: None,
             sync_poll_task: None,
+            sync_op_lock: Arc::new(tokio::sync::Mutex::new(())),
             connected_address: None,
             hub_visible: false,
             backend_link: BackendLinkState::Initial,
@@ -127,6 +129,7 @@ impl HubManager {
             poll_task: None,
             sync_config_task: None,
             sync_poll_task: None,
+            sync_op_lock: Arc::new(tokio::sync::Mutex::new(())),
             connected_address: None,
             hub_visible: false,
             backend_link: BackendLinkState::Initial,
@@ -159,6 +162,7 @@ impl HubManager {
             poll_task: None,
             sync_config_task: None,
             sync_poll_task: None,
+            sync_op_lock: Arc::new(tokio::sync::Mutex::new(())),
             connected_address: None,
             hub_visible: false,
             backend_link: BackendLinkState::Initial,
@@ -293,6 +297,7 @@ impl HubManager {
                 let account = self.account.clone();
                 let timeout = self.probe_timeout;
                 let local_client = self.local_client.clone();
+                let sync_op_lock = Arc::clone(&self.sync_op_lock);
                 let handle = runtime.spawn(async move {
                     let typed = token.clone();
                     let resolved = match resolve_token(Arc::clone(&secrets), account.clone(), token)
@@ -316,6 +321,7 @@ impl HubManager {
                     let outcome = probe_hub(&address, resolved.as_deref(), timeout).await;
                     if let HubProbeOutcome::Connected(info) = outcome {
                         let sync_outcome = if let Some(client) = local_client {
+                            let _op = sync_op_lock.lock().await;
                             let config = SyncHubConfig {
                                 address: address.clone(),
                                 token: resolved.clone().unwrap_or_default(),
@@ -550,6 +556,7 @@ impl HubManager {
         let generation = self.poll_generation;
         let secrets = Arc::clone(&self.secrets);
         let account = self.account.clone();
+        let sync_op_lock = Arc::clone(&self.sync_op_lock);
         let handle = runtime.spawn(async move {
             let token = match resolve_token(secrets, account, None).await {
                 Ok(token) => token,
@@ -575,6 +582,7 @@ impl HubManager {
                     return;
                 }
             }
+            let _op = sync_op_lock.lock().await;
             let config = SyncHubConfig {
                 address,
                 token: token.unwrap_or_default(),
@@ -589,7 +597,9 @@ impl HubManager {
         let Some(client) = self.local_client.clone() else {
             return;
         };
+        let sync_op_lock = Arc::clone(&self.sync_op_lock);
         runtime.spawn(async move {
+            let _op = sync_op_lock.lock().await;
             let _ = client.delete_sync_hub().await;
         });
     }
@@ -615,6 +625,7 @@ impl HubManager {
         };
         let secrets = Arc::clone(&self.secrets);
         let account = self.account.clone();
+        let sync_op_lock = Arc::clone(&self.sync_op_lock);
         let handle = runtime.spawn(async move {
             if !immediate {
                 tokio::time::sleep(interval).await;
@@ -627,6 +638,7 @@ impl HubManager {
                         if let Ok(token) =
                             resolve_token(Arc::clone(&secrets), account.clone(), None).await
                         {
+                            let _op = sync_op_lock.lock().await;
                             let config = SyncHubConfig {
                                 address: address.clone(),
                                 token: token.unwrap_or_default(),
@@ -1035,12 +1047,9 @@ mod tests {
                     } else if req.starts_with("PUT /api/sync/hub ") && req.contains(r#""token":"""#)
                     {
                         ("400 Bad Request", r#"{"error":"The hub token is missing."}"#)
-                    } else if req.starts_with("DELETE /api/sync/hub ") {
-                        (
-                            "200 OK",
-                            r#"{"on":false,"hub_name":null,"state":"off","detail":null,"waiting":0,"last_synced_at":null,"clashes":0,"machines":[]}"#,
-                        )
-                    } else if req.starts_with("GET /api/sync/status ") && current == "off" {
+                    } else if req.starts_with("DELETE /api/sync/hub ")
+                        || (req.starts_with("GET /api/sync/status ") && current == "off")
+                    {
                         (
                             "200 OK",
                             r#"{"on":false,"hub_name":null,"state":"off","detail":null,"waiting":0,"last_synced_at":null,"clashes":0,"machines":[]}"#,
