@@ -838,8 +838,7 @@ fn shell(
                 .shrink(0.0),
         )
         .with_radius(tokens.radius_sm)
-        .on_context(DockAction::OpenMenu(task.id.clone()).into())
-        .child(main);
+        .on_context(DockAction::OpenMenu(task.id.clone()).into());
     if let Some(identity) = crew_identity {
         let accent = Color::parse_css(identity.accent()).unwrap_or(tokens.accent_text);
         let base_bg = if dock.elevated {
@@ -848,7 +847,7 @@ fn shell(
             tokens.bg_chat
         };
         row = row
-            .with_background(blend(base_bg, accent, 0.14))
+            .with_background(blend(base_bg, accent, 0.117))
             .with_border(Border::new(1.0, accent.with_alpha(0.58)))
             .with_shadow(Shadow {
                 offset_x: 0.0,
@@ -857,11 +856,20 @@ fn shell(
                 spread: 0.0,
                 color: accent.with_alpha(0.22),
             })
+            .child(super::diagonal_hatch(
+                dock.width,
+                44.0,
+                accent.with_alpha(0.125),
+            ))
+            .child(main)
             .children(corner_brackets(accent));
-    } else if selected || open || linked || menu_open {
-        row = row.with_background(sidebar_row_hover(tokens));
-        if menu_open {
-            row = row.with_border(Border::new(1.0, tokens.border_subtle));
+    } else {
+        row = row.child(main);
+        if selected || open || linked || menu_open {
+            row = row.with_background(sidebar_row_hover(tokens));
+            if menu_open {
+                row = row.with_border(Border::new(1.0, tokens.border_subtle));
+            }
         }
     }
     row
@@ -901,9 +909,8 @@ fn row(dock: &Dock<'_, '_>, section: ThreadDockSection, task: &OrchTask) -> Elem
         )
     });
     let detail_color = if let Some(id) = crew_highlight {
-        Color::parse_css(id.accent())
-            .unwrap_or(tokens.accent_text)
-            .with_alpha(0.88)
+        let accent = Color::parse_css(id.accent()).unwrap_or(tokens.accent_text);
+        blend(tokens.text_primary, accent, 0.78)
     } else if open_row {
         tokens.text_secondary.with_alpha(0.95)
     } else {
@@ -934,27 +941,42 @@ fn row(dock: &Dock<'_, '_>, section: ThreadDockSection, task: &OrchTask) -> Elem
             };
             let fade_bg = if let Some(id) = crew_highlight {
                 let accent = Color::parse_css(id.accent()).unwrap_or(tokens.accent_text);
-                blend(base_bg, accent, 0.14)
+                blend(base_bg, accent, 0.16)
             } else {
                 blend(base_bg, tokens.text_primary, 0.045)
+            };
+            let fade_strip = |alpha: f32, w: f32| {
+                Element::container(Role::Region)
+                    .with_style(LayoutStyle::default().w(w).h(22.0).shrink(0.0))
+                    .with_background(fade_bg.with_alpha(alpha))
             };
             top = top.child(
                 Element::row(Role::Region)
                     .with_style(
                         LayoutStyle::row()
                             .pos_absolute(AbsoluteInset::new(
-                                Some(1.0),
+                                Some(0.0),
                                 Some(3.0),
-                                Some(1.0),
+                                Some(0.0),
                                 None,
                             ))
-                            .padding(Edges::new(0.0, 2.0, 0.0, 6.0))
-                            .gap(2.0)
                             .align(Align::Center),
                     )
-                    .with_background(fade_bg)
-                    .with_radius(tokens.radius_sm)
-                    .children(row_actions),
+                    .child(fade_strip(0.35, 6.0))
+                    .child(fade_strip(0.75, 6.0))
+                    .child(
+                        Element::row(Role::Region)
+                            .with_style(
+                                LayoutStyle::row()
+                                    .h(22.0)
+                                    .padding(Edges::new(0.0, 2.0, 0.0, 4.0))
+                                    .gap(1.0)
+                                    .align(Align::Center),
+                            )
+                            .with_background(fade_bg)
+                            .with_radius(tokens.radius_sm)
+                            .children(row_actions),
+                    ),
             );
         } else {
             top = top.children(row_actions);

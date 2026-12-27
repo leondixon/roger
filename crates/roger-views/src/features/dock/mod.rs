@@ -8,7 +8,8 @@ pub use status::readout;
 use crate::main_view::RenderCtx;
 use roger_core::{
     Border, CanvasMode, Color, ComposerAction, CursorKind, DockAction, Ease, Edges, FontWeight,
-    IconKind, ResolvedTokens, Role, Shadow, ThemeMode, ThreadsDockView, UiAction,
+    IconKind, PaintCommand, Point, ResolvedTokens, Role, Shadow, Stroke, ThemeMode,
+    ThreadsDockView, UiAction, VectorPath,
 };
 use roger_kit::{divider, label, quiet_scroll_area, spacer};
 use roger_layout::{AbsoluteInset, Align, Element, Justify, LayoutStyle};
@@ -41,6 +42,34 @@ pub(super) fn sidebar_row_hover(tokens: &ResolvedTokens) -> Color {
         ThemeMode::Dark => Color::rgba(1.0, 1.0, 1.0, 0.045),
         ThemeMode::Light => Color::rgba(0.0, 0.0, 0.0, 0.045),
     }
+}
+
+pub(super) fn diagonal_hatch(width: f32, height: f32, color: Color) -> Element {
+    let step = 8.0 * std::f32::consts::SQRT_2;
+    let span = height + 8.0;
+    let mut commands = Vec::new();
+    let mut x = -span;
+    while x < width + 8.0 {
+        let path = VectorPath::default()
+            .move_to(Point::new(x, height + 4.0))
+            .line_to(Point::new(x + span, -4.0));
+        commands.push(PaintCommand::Path {
+            path: path.into(),
+            fill: None,
+            stroke: Some(Stroke::new(4.0, color)),
+        });
+        x += step;
+    }
+    Element::container(Role::Region)
+        .with_style(
+            LayoutStyle::default()
+                .pos_absolute(AbsoluteInset::new(Some(1.0), Some(1.0), Some(1.0), Some(1.0)))
+                .clip(),
+        )
+        .child(
+            Element::drawing(commands)
+                .with_style(LayoutStyle::default().pos_absolute(AbsoluteInset::fill())),
+        )
 }
 
 fn is_dock_id(id: &str) -> bool {
@@ -737,8 +766,16 @@ pub fn collapsed(ctx: &RenderCtx<'_>) -> Element {
         .with_radius(999.0);
     if let Some(identity) = hovered_crew {
         let accent = Color::parse_css(identity.accent()).unwrap_or(tokens.accent_text);
+        let base_bg = tokens.bg_chat;
+        let inv = 1.0 - 0.108;
+        let fill = Color::rgba(
+            base_bg.r * inv + accent.r * 0.108,
+            base_bg.g * inv + accent.g * 0.108,
+            base_bg.b * inv + accent.b * 0.108,
+            1.0,
+        );
         pill = pill
-            .with_background(accent.with_alpha(0.12))
+            .with_background(fill)
             .with_border(Border::new(1.0, accent.with_alpha(0.62)))
             .with_shadow(Shadow {
                 offset_x: 0.0,
@@ -746,7 +783,8 @@ pub fn collapsed(ctx: &RenderCtx<'_>) -> Element {
                 blur: 12.0,
                 spread: 0.0,
                 color: accent.with_alpha(0.26),
-            });
+            })
+            .child(diagonal_hatch(320.0, 28.0, accent.with_alpha(0.113)));
     } else if hovered {
         pill = pill.with_background(sidebar_row_hover(tokens));
     }
