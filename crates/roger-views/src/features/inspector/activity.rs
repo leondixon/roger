@@ -1,9 +1,9 @@
 use crate::features::widgets::{banner, loading, small_button, text_line, wrapped};
 use crate::main_view::RenderCtx;
 use roger_core::{
-    Border, Color, CursorKind, DocumentsAction, Edges, FontKind, FontWeight, IconKind,
-    InspectorAction, InspectorTab, MdEvent, ResolvedTokens, RichText, Role, SetupStep, TextAlign,
-    TextSpan, TextStyle, UiAction,
+    BlockBreak, Border, Color, CursorKind, DocumentsAction, Edges, FontKind, FontWeight, IconKind,
+    InspectorAction, InspectorTab, MdEvent, ResolvedTokens, RichText, Role, Selectable, SetupStep,
+    TextAlign, TextSpan, TextStyle, UiAction,
 };
 use roger_kit::{label, mono_line, rich::MarkdownView, virtual_list, ButtonVariant, Tone};
 use roger_layout::{Align, Dim, Element, Justify, LayoutStyle};
@@ -434,12 +434,19 @@ fn row(ctx: &RenderCtx<'_>, task: &OrchTask, row: &Row<'_>) -> Element {
                             .with_letter_spacing_em(0.04),
                     ),
             )
-            .child(flexible(roger_kit::paragraph(
-                strip_status_refs(&task.goal),
-                tokens.size_xs,
-                tokens.text_secondary,
-                1.5,
-            ))),
+            .child(flexible(
+                roger_kit::paragraph(
+                    strip_status_refs(&task.goal),
+                    tokens.size_xs,
+                    tokens.text_secondary,
+                    1.5,
+                )
+                .with_selectable(Selectable {
+                    key: format!("inspector-goal:{}", task.id),
+                    brk: BlockBreak::Paragraph,
+                    ..Selectable::default()
+                }),
+            )),
         Row::RawToggle => raw_toggle(ctx, task),
         Row::Live => live_card(ctx, task),
         Row::DetailError(error) => banner(
@@ -806,12 +813,14 @@ fn milestone(ctx: &RenderCtx<'_>, index: usize, step: &OrchActivityStep, last: b
             )
             .with_letter_spacing_em(0.04),
         )
-        .child(roger_kit::paragraph(
-            summary.clone(),
-            tokens.size_sm,
-            tokens.text_primary,
-            1.5,
-        ));
+        .child(
+            roger_kit::paragraph(summary.clone(), tokens.size_sm, tokens.text_primary, 1.5)
+                .with_selectable(Selectable {
+                    key: format!("inspector-step:{index}"),
+                    brk: BlockBreak::Paragraph,
+                    ..Selectable::default()
+                }),
+        );
     Element::row(Role::ListItem)
         .with_test_id(format!("inspector-step-{index}"))
         .with_label(format!("{}: {summary}", step.phase))

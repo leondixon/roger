@@ -376,28 +376,54 @@ pub(crate) fn chip_references(
     inert: bool,
 ) {
     let inert = inert || element.action.is_some();
-    if let ElementKind::Text { text, style } = &element.kind {
+    let plain = match &element.kind {
+        ElementKind::Text { text, style } => Some((text.as_str(), style.clone(), None)),
+        ElementKind::RichText { text, select }
+            if text.spans.len() == 1
+                && text.spans[0].action.is_none()
+                && text.spans[0].href.is_none()
+                && text.spans[0].chip.is_none()
+                && text.spans[0].pill.is_none() =>
+        {
+            let span = &text.spans[0];
+            Some((
+                span.text.as_str(),
+                TextStyle {
+                    font: span.font,
+                    size: span.size,
+                    weight: span.weight,
+                    line_height: text.line_height,
+                    color: span.color,
+                    align: text.align,
+                    wrap: text.wrap,
+                },
+                select.clone(),
+            ))
+        }
+        _ => None,
+    };
+    if let Some((text, style, select)) = plain {
         let workspace = ctx.state.features.linear.workspace.as_ref();
         let spans: Option<Vec<TextSpan>> = if may_refer(text) {
             let segments = split_status_refs(text, workspace);
             let spans = segments
                 .into_iter()
-                .map(|segment| reference_span(ctx, thread, segment, style, inert));
+                .map(|segment| reference_span(ctx, thread, segment, &style, inert));
             Some(spans.collect())
         } else if element.role == Role::Heading && workspace.is_some() {
             let segments = split_issue_keys(text, workspace);
             let linked = segments.iter().any(|segment| segment.href.is_some());
             let spans = segments
                 .into_iter()
-                .map(|segment| issue_link_span(segment, style, ctx.tokens.accent_text, inert));
+                .map(|segment| issue_link_span(segment, &style, ctx.tokens.accent_text, inert));
             linked.then(|| spans.collect())
         } else {
             None
         };
         if let Some(spans) = spans {
             element.kind = ElementKind::RichText {
-                text: Arc::new(RichText::new(style, spans)),
-                select: None,
+                text: Arc::new(RichText::new(&style, spans)),
+                select,
             };
         }
     }

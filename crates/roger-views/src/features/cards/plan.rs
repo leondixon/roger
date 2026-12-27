@@ -20,8 +20,8 @@ use super::ticket::ticket_context;
 use crate::features::chats::{decision_chat, discuss_button};
 use crate::main_view::RenderCtx;
 use roger_core::{
-    Border, Color, CursorKind, Edges, FontKind, FontWeight, IconKind, InspectorTab, Role,
-    TextAlign, TextStyle, ThemeMode, UiAction,
+    BlockBreak, Border, Color, CursorKind, Edges, FontKind, FontWeight, IconKind, InspectorTab,
+    Role, Selectable, TextAlign, TextStyle, ThemeMode, UiAction,
 };
 use roger_kit::{
     button_with_kbd, divider, label, paragraph, rich::MarkdownView, scroll_area, spacer,
@@ -464,6 +464,11 @@ fn build_plan_step_doc(
                 },
             )
             .with_letter_spacing_em(-0.018)
+            .with_selectable(Selectable {
+                key: format!("plan-title:{}", card.id),
+                brk: BlockBreak::Paragraph,
+                ..Selectable::default()
+            })
             .with_role(Role::Heading),
             format!("plan-title-{}", card.id),
         ))

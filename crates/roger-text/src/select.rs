@@ -135,6 +135,51 @@ impl SelectionMap {
     }
 
     pub fn hit(&self, p: Point) -> Option<TextPoint> {
+        let mut visible = self
+            .blocks
+            .iter()
+            .filter(|b| b.visible.width > 0.0 && b.visible.height > 0.0)
+            .peekable();
+        visible.peek()?;
+        let mut first: Option<&MapBlock> = None;
+        let mut last: Option<&MapBlock> = None;
+        for block in visible {
+            if first.is_none_or(|cur| block.visible.y < cur.visible.y - 0.5) {
+                first = Some(block);
+            }
+            if last.is_none_or(|cur| block.visible.bottom() >= cur.visible.bottom() - 0.5) {
+                last = Some(block);
+            }
+        }
+        if let Some(first) = first {
+            if p.y < first.visible.y - first.layout.line_height.max(1.0) * 0.5 {
+                return Some(TextPoint {
+                    block: first.select.key.clone(),
+                    offset: 0,
+                });
+            }
+        }
+        if let Some(last) = last {
+            if p.y > last.visible.bottom() + last.layout.line_height.max(1.0) * 0.5 {
+                return Some(TextPoint {
+                    block: last.select.key.clone(),
+                    offset: last.plain.len(),
+                });
+            }
+        }
+        let (block, _) = self.nearest_block(p)?;
+        Some(block.hit(p))
+    }
+
+    pub fn hit_near(&self, p: Point) -> Option<TextPoint> {
+        let (block, vertical_gap) = self.nearest_block(p)?;
+        if vertical_gap > block.layout.line_height.max(1.0) * 0.75 {
+            return None;
+        }
+        Some(block.hit(p))
+    }
+
+    fn nearest_block(&self, p: Point) -> Option<(&MapBlock, f32)> {
         let gap = |lo: f32, hi: f32, v: f32| (lo - v).max(v - hi).max(0.0);
         let block = self
             .blocks
@@ -148,16 +193,8 @@ impl SelectionMap {
                 let (a, b) = (distance(a), distance(b));
                 a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1))
             })?;
-        let local = block.local(p);
-        let line_height = block.layout.line_height.max(1.0);
-        let line = block.layout.lines.iter().min_by(|a, b| {
-            let distance = |l: &RichLine| gap(l.top, l.top + line_height, local.y);
-            distance(a).total_cmp(&distance(b))
-        });
-        Some(TextPoint {
-            block: block.select.key.clone(),
-            offset: line.map_or(0, |line| offset_at(line, &block.plain, local.x)),
-        })
+        let r = block.visible;
+        Some((block, gap(r.y, r.bottom(), p.y)))
     }
 
     pub fn word_at(&self, point: &TextPoint) -> Option<TextSelection> {
@@ -338,6 +375,20 @@ impl SelectionMap {
 }
 
 impl MapBlock {
+    fn hit(&self, p: Point) -> TextPoint {
+        let gap = |lo: f32, hi: f32, v: f32| (lo - v).max(v - hi).max(0.0);
+        let local = self.local(p);
+        let line_height = self.layout.line_height.max(1.0);
+        let line = self.layout.lines.iter().min_by(|a, b| {
+            let distance = |l: &RichLine| gap(l.top, l.top + line_height, local.y);
+            distance(a).total_cmp(&distance(b))
+        });
+        TextPoint {
+            block: self.select.key.clone(),
+            offset: line.map_or(0, |line| offset_at(line, &self.plain, local.x)),
+        }
+    }
+
     fn local(&self, p: Point) -> Point {
         let p = self.transform.invert(p);
         Point::new(p.x - self.bounds.x, p.y - self.bounds.y)

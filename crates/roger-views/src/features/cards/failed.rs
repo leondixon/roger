@@ -4,8 +4,8 @@ use crate::features::status_chips::relations_strip;
 use crate::features::widgets::{banner, small_button};
 use crate::main_view::RenderCtx;
 use roger_core::{
-    Border, DockAction, Edges, FontKind, FontWeight, IconKind, InspectorTab, Role, SetupStep,
-    TextAlign, TextStyle, UiAction,
+    BlockBreak, Border, DockAction, Edges, FontKind, FontWeight, IconKind, InspectorTab, Role,
+    Selectable, SetupStep, TextAlign, TextStyle, UiAction,
 };
 use roger_kit::{divider, hstack, label, mono_line, ButtonVariant, Tone};
 use roger_layout::{Align, Element, LayoutStyle};
@@ -110,7 +110,13 @@ pub fn build_failed_card(
     }
 
     let mut content = body(ctx, &format!("failed-body-{id}"))
-        .child(heading(ctx, &strip_status_refs(&task.title)))
+        .child(
+            heading(ctx, &strip_status_refs(&task.title)).with_selectable(Selectable {
+                key: format!("failed-title:{id}"),
+                brk: BlockBreak::Paragraph,
+                ..Selectable::default()
+            }),
+        )
         .child(banner(
             ctx,
             "failed-card-error",
@@ -139,21 +145,40 @@ pub fn build_failed_card(
                 .with_background(tokens.bg_chat)
                 .with_border(Border::new(1.0, tokens.border_subtle))
                 .with_radius(tokens.radius_md)
-                .child(mono_line(tail, tokens.size_xs, tokens.text_secondary)),
+                .child(
+                    mono_line(tail, tokens.size_xs, tokens.text_secondary).with_selectable(
+                        Selectable {
+                            key: format!("failed-loop:{id}"),
+                            brk: BlockBreak::Paragraph,
+                            ..Selectable::default()
+                        },
+                    ),
+                ),
         );
     }
 
     let summary = strip_status_refs(task.latest_summary.trim()).into_owned();
     if !summary.is_empty() && summary != error_text {
-        content = content.child(prose(
-            summary,
-            13.0,
-            FontWeight::Regular,
-            tokens.text_secondary,
-        ));
+        content = content.child(
+            prose(summary, 13.0, FontWeight::Regular, tokens.text_secondary).with_selectable(
+                Selectable {
+                    key: format!("failed-summary:{id}"),
+                    brk: BlockBreak::Paragraph,
+                    ..Selectable::default()
+                },
+            ),
+        );
     } else if !task.goal.trim().is_empty() {
         let goal = strip_status_refs(task.goal.trim()).into_owned();
-        content = content.child(prose(goal, 12.5, FontWeight::Regular, tokens.text_muted));
+        content = content.child(
+            prose(goal, 12.5, FontWeight::Regular, tokens.text_muted).with_selectable(
+                Selectable {
+                    key: format!("failed-goal:{id}"),
+                    brk: BlockBreak::Paragraph,
+                    ..Selectable::default()
+                },
+            ),
+        );
     }
 
     let retrying = ctx.state.is_loading(TaskCommand::Resume {

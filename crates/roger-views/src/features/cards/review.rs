@@ -9,10 +9,10 @@ use crate::features::status_chips::{relations_strip, status_linked_text, status_
 use crate::main_view::RenderCtx;
 use decide::{close_confirm, footer, recovery};
 use roger_core::{
-    AnchorTo, ArtifactStageAction, Border, CardsAction, Color, CursorKind, DocumentsAction, Edges,
-    FontKind, FontWeight, HoldAction, IconKind, InspectorAction, InspectorTab, MdEvent,
-    PaintCommand, Point, ReviewAction, Role, SpanChip, Stroke, TextAlign, TextSpan, TextStyle,
-    UiAction, UiCommand, VectorPath,
+    AnchorTo, ArtifactStageAction, BlockBreak, Border, CardsAction, Color, CursorKind,
+    DocumentsAction, Edges, FontKind, FontWeight, HoldAction, IconKind, InspectorAction,
+    InspectorTab, MdEvent, PaintCommand, Point, ReviewAction, Role, Selectable, SpanChip, Stroke,
+    TextAlign, TextSpan, TextStyle, UiAction, UiCommand, VectorPath,
 };
 use roger_kit::rich::reference_hover;
 use roger_kit::{
@@ -538,6 +538,11 @@ impl<'a, 'c> Card<'a, 'c> {
                 },
             )
             .with_letter_spacing_em(-0.018)
+            .with_selectable(Selectable {
+                key: format!("review-outcome:{}:title", self.task.id),
+                brk: BlockBreak::Paragraph,
+                ..Selectable::default()
+            })
             .with_role(Role::Heading)
             .with_test_id("review-title"),
         );
@@ -547,7 +552,13 @@ impl<'a, 'c> Card<'a, 'c> {
         let raw = self.state.is_some_and(|c| c.show_raw_summary);
         if raw && !outcome.raw.is_empty() {
             let raw = strip_status_refs(&outcome.raw).into_owned();
-            copy = copy.child(paragraph(raw, 13.5, tokens.text_primary, 1.55));
+            copy = copy.child(
+                paragraph(raw, 13.5, tokens.text_primary, 1.55).with_selectable(Selectable {
+                    key: format!("review-outcome:{}:raw", self.task.id),
+                    brk: BlockBreak::Paragraph,
+                    ..Selectable::default()
+                }),
+            );
         } else {
             for (index, block) in outcome.blocks.iter().enumerate() {
                 copy = copy.child(self.outcome_block(index, block));
@@ -707,15 +718,42 @@ impl<'a, 'c> Card<'a, 'c> {
         match block {
             OutcomeBlock::Heading(runs) => self
                 .runs(runs, 13.5, FontWeight::SemiBold, tokens.text_strong)
+                .with_selectable(Selectable {
+                    key: format!("review-outcome:{}:{index}", self.task.id),
+                    brk: BlockBreak::Paragraph,
+                    ..Selectable::default()
+                })
                 .with_role(Role::Heading),
-            OutcomeBlock::Paragraph(runs) => body(runs),
+            OutcomeBlock::Paragraph(runs) => body(runs).with_selectable(Selectable {
+                key: format!("review-outcome:{}:{index}", self.task.id),
+                brk: BlockBreak::Paragraph,
+                ..Selectable::default()
+            }),
             OutcomeBlock::List(items) => Element::column(Role::List)
                 .with_style(LayoutStyle::column().w_full().gap(4.0).shrink(0.0))
-                .children(items.iter().map(|runs| {
+                .children(items.iter().enumerate().map(|(item_index, runs)| {
+                    let brk = if item_index == 0 {
+                        BlockBreak::Paragraph
+                    } else {
+                        BlockBreak::Line
+                    };
                     Element::row(Role::ListItem)
                         .with_style(LayoutStyle::row().w_full().gap(8.0).shrink(0.0))
                         .child(label("•", 13.5, FontWeight::Regular, tokens.text_muted))
-                        .child(body(runs).with_style(LayoutStyle::default().grow(1.0).min_w(0.0)))
+                        .child(
+                            body(runs)
+                                .with_style(LayoutStyle::default().grow(1.0).min_w(0.0))
+                                .with_selectable(Selectable {
+                                    key: format!(
+                                        "review-outcome:{}:{index}/{item_index}",
+                                        self.task.id
+                                    ),
+                                    brk,
+                                    prefix: "- ".to_string(),
+                                    line_prefix: "  ".to_string(),
+                                    ..Selectable::default()
+                                }),
+                        )
                 })),
             OutcomeBlock::Table(source)
             | OutcomeBlock::Callout(source)
@@ -1163,7 +1201,12 @@ impl<'a, 'c> Card<'a, 'c> {
                     .child(Element::icon(IconKind::AlertTriangle, tokens.warning, 13.0))
                     .child(
                         paragraph(text.as_ref(), 12.0, tokens.text_primary, 1.4)
-                            .with_style(LayoutStyle::default().grow(1.0).min_w(0.0)),
+                            .with_style(LayoutStyle::default().grow(1.0).min_w(0.0))
+                            .with_selectable(Selectable {
+                                key: format!("review-outcome:{}:warning", self.task.id),
+                                brk: BlockBreak::Paragraph,
+                                ..Selectable::default()
+                            }),
                     ),
             ),
         )

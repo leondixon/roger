@@ -6,8 +6,8 @@ use roger_kit::Interaction;
 use roger_protocol::{
     ApiCommand, AttachedContextItem, ChatCommand, OrchArtifact, OrchDecision, OrchDecisionOption,
     OrchDecisionQuestion, OrchStandaloneChat, OrchStandaloneChatMessage, OrchStandaloneChatStatus,
-    OrchTask, OrchTaskMessage, PlanCommand, Project, SettingsCommand, StreamCommand, StreamEvent,
-    StreamTarget,
+    OrchTask, OrchTaskMessage, OrchTaskStatus, PlanCommand, Project, SettingsCommand,
+    StreamCommand, StreamEvent, StreamTarget,
 };
 use roger_state::{AppState, BackendEffect};
 use roger_test::{point_on, FnViewRenderer, TestHarness};
@@ -682,4 +682,216 @@ fn a_passage_of_an_artifact_can_also_be_quoted_to_the_thread() {
     click(&mut harness, "selection-quote");
     frame(&mut harness);
     assert!(harness.state().inspector_input_text.contains('“'));
+}
+
+fn drag_between(harness: &mut Harness, from: Point, to: Point) {
+    let button = PointerButton::Primary;
+    let modifiers = Modifiers::default();
+    harness.set_time_sec(harness.time_sec() + 1.0);
+    for event in [
+        InputEvent::PointerMove(from),
+        InputEvent::PointerDown {
+            point: from,
+            button,
+            modifiers,
+        },
+        InputEvent::PointerMove(to),
+        InputEvent::PointerUp { point: to, button },
+    ] {
+        harness.send(event).expect("a pointer event");
+    }
+    frame(harness);
+}
+
+fn node_bounds_containing(harness: &mut Harness, words: &str) -> Rect {
+    let shown = frame(harness);
+    shown
+        .ui_tree
+        .nodes
+        .iter()
+        .filter(|node| node.label.contains(words) && node.bounds.width > 0.0)
+        .map(|node| node.bounds)
+        .min_by(|a, b| a.y.total_cmp(&b.y))
+        .unwrap_or_else(|| panic!("no text reading {words:?}"))
+}
+
+#[test]
+fn review_card_selection_hits_headings_bullets_and_callouts_at_their_actual_bounds() {
+    let mut state = live();
+    state.tasks = vec![OrchTask {
+        id: "task-review".into(),
+        project_id: Some("ledger".into()),
+        title: "Fix markdown callout alert reporting".into(),
+        status: OrchTaskStatus::Completed,
+        changed_code: true,
+        latest_summary: [
+            "### Capabilities Added",
+            "- Stopped GitHub-style markdown callouts (`[!TIP]`) from triggering false errors.",
+            "- Preserved accessible callout labels while keeping real error banners reported.",
+            "",
+            "### Domains & Subdomains",
+            "- **Shared Packages / Roger Kit** — Callout blocks now use `Role::Region`.",
+            "",
+            "> [!TIP]",
+            "> **Why / Mental model:** `Role::Alert` means a live application error banner.",
+            "",
+            "- `cargo clippy --workspace`: passed.",
+        ]
+        .join("\n"),
+        ..Default::default()
+    }];
+    let mut harness = harness(state);
+    dispatch(&mut harness, UiAction::SetCanvasMode(CanvasMode::Cards));
+    frame(&mut harness);
+    harness.take_effects();
+
+    let bullet = node_bounds_containing(&mut harness, "Stopped GitHub-style markdown callouts");
+    let callout = node_bounds_containing(&mut harness, "Why / Mental model:");
+    assert!(bullet.bottom() < callout.y);
+
+    drag_between(
+        &mut harness,
+        Point::new(bullet.x + 2.0, bullet.y + 8.0),
+        Point::new(bullet.x + 180.0, bullet.y + 8.0),
+    );
+    let selected = harness
+        .ui()
+        .selection()
+        .expect("bullet selection should exist")
+        .clone();
+    shoot(&mut harness, "selection-review");
+    assert!(selected.text.contains("Stopped"), "got {:?}", selected.text);
+    assert!(
+        !selected.text.contains("Mental model"),
+        "bullet drag must not snap to callout: {:?}",
+        selected.text
+    );
+    assert!(
+        selected.bounds.y >= bullet.y - 4.0 && selected.bounds.bottom() <= bullet.bottom() + 4.0,
+        "highlight {:?} should stay within bullet {:?}",
+        selected.bounds,
+        bullet
+    );
+
+    let heading = node_bounds_containing(&mut harness, "Capabilities Added");
+    drag_between(
+        &mut harness,
+        Point::new(heading.x + 2.0, heading.y + heading.height * 0.5),
+        Point::new(heading.right() - 2.0, heading.y + heading.height * 0.5),
+    );
+    let heading_selected = harness
+        .ui()
+        .selection()
+        .expect("heading selection should exist")
+        .clone();
+    assert!(
+        heading_selected.text.contains("Capabilities"),
+        "got {:?}",
+        heading_selected.text
+    );
+
+    let last_bullet = node_bounds_containing(&mut harness, "cargo clippy --workspace");
+    drag_between(
+        &mut harness,
+        Point::new(bullet.x + 2.0, bullet.y + 8.0),
+        Point::new(last_bullet.x + 20.0, last_bullet.bottom() + 30.0),
+    );
+    let spanned = harness
+        .ui()
+        .selection()
+        .expect("multi-block selection should exist")
+        .clone();
+    assert!(spanned.text.contains("Stopped"), "got {:?}", spanned.text);
+    assert!(
+        spanned.text.contains("Shared Packages / Roger Kit"),
+        "got {:?}",
+        spanned.text
+    );
+    assert!(
+        spanned.text.contains("Why / Mental model:"),
+        "got {:?}",
+        spanned.text
+    );
+    assert!(
+        spanned.text.contains("passed."),
+        "dragging past bottom should reach end of last bullet: {:?}",
+        spanned.text
+    );
+
+    let card = frame(&mut harness)
+        .ui_tree
+        .find_by_test_id("active-deck-card")
+        .expect("active deck card")
+        .bounds;
+    let title = frame(&mut harness)
+        .ui_tree
+        .find_by_test_id("review-title")
+        .expect("review title")
+        .bounds;
+    let header_y = card.y + 16.0;
+    assert!(title.y - header_y > 30.0);
+    drag_between(
+        &mut harness,
+        Point::new(card.x + 180.0, header_y),
+        Point::new(card.x + 300.0, header_y),
+    );
+    assert!(
+        harness.ui().selection().is_none() && harness.ui().selected_text().is_none(),
+        "dragging in non-selectable header chrome must not select card prose"
+    );
+}
+
+#[test]
+fn decision_card_question_is_selectable_at_its_own_bounds() {
+    let mut state = live();
+    state.tasks = vec![OrchTask {
+        id: "task-dec".into(),
+        title: "Export buffering".into(),
+        ..Default::default()
+    }];
+    state.decisions = vec![OrchDecision {
+        id: "dec-1".into(),
+        task_id: "task-dec".into(),
+        kind: "decision".into(),
+        status: "pending".into(),
+        title: "Choose flush strategy".into(),
+        question: "Should we flush after every batch or only on close?".into(),
+        summary: "Flushing per batch lowers data loss risk during crashes.".into(),
+        ..Default::default()
+    }];
+    let mut harness = harness(state);
+    dispatch(&mut harness, UiAction::SetCanvasMode(CanvasMode::Cards));
+    frame(&mut harness);
+    harness.take_effects();
+
+    let question = node_bounds_containing(&mut harness, "Should we flush after every batch");
+    let summary = node_bounds_containing(&mut harness, "Flushing per batch lowers");
+    assert!(question.bottom() < summary.y);
+
+    drag_between(
+        &mut harness,
+        Point::new(question.x + 2.0, question.y + question.height * 0.5),
+        Point::new(question.x + 180.0, question.y + question.height * 0.5),
+    );
+    let selected = harness
+        .ui()
+        .selection()
+        .expect("question selection should exist")
+        .clone();
+    assert!(
+        selected.text.contains("Should we flush"),
+        "got {:?}",
+        selected.text
+    );
+    assert!(
+        !selected.text.contains("lowers data loss"),
+        "question drag must not snap to summary: {:?}",
+        selected.text
+    );
+    assert!(
+        selected.bounds.y >= question.y - 4.0 && selected.bounds.bottom() <= question.bottom() + 4.0,
+        "highlight {:?} should stay within question {:?}",
+        selected.bounds,
+        question
+    );
 }

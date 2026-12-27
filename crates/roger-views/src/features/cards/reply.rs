@@ -4,8 +4,8 @@ use super::shell::{body, head_with_controls, markdown, prose, row, CardButton};
 use crate::features::composer::Composer;
 use crate::main_view::RenderCtx;
 use roger_core::{
-    Border, CardsAction, Color, CursorKind, DocumentsAction, Edges, FontWeight, IconKind,
-    InspectorAction, InspectorTab, MdEvent, PixelSpriteKind, Role, UiAction,
+    BlockBreak, Border, CardsAction, Color, CursorKind, DocumentsAction, Edges, FontWeight,
+    IconKind, InspectorAction, InspectorTab, MdEvent, PixelSpriteKind, Role, Selectable, UiAction,
 };
 use roger_kit::{divider, label, stick_to_end, ButtonVariant};
 use roger_layout::{Align, Element, Justify, LayoutStyle};
@@ -18,7 +18,7 @@ use roger_state::logic::threads::thread_context::{
 };
 use roger_state::DeckCard;
 
-fn asked(ctx: &RenderCtx<'_>, prompt: &str) -> Element {
+fn asked(ctx: &RenderCtx<'_>, key: &str, prompt: &str) -> Element {
     let tokens = ctx.tokens;
     Element::row(Role::Region)
         .with_style(
@@ -40,12 +40,15 @@ fn asked(ctx: &RenderCtx<'_>, prompt: &str) -> Element {
                 )
                 .with_background(tokens.bg_surface_active)
                 .with_radius(12.0)
-                .child(prose(
-                    prompt,
-                    13.0,
-                    FontWeight::Regular,
-                    tokens.text_primary,
-                )),
+                .child(
+                    prose(prompt, 13.0, FontWeight::Regular, tokens.text_primary).with_selectable(
+                        Selectable {
+                            key: format!("reply-prompt:{key}"),
+                            brk: BlockBreak::Paragraph,
+                            ..Selectable::default()
+                        },
+                    ),
+                ),
         )
 }
 
@@ -53,7 +56,7 @@ fn answered(ctx: &RenderCtx<'_>, turn: &ReplyTurnEntry) -> Element {
     let mut section = Element::column(Role::Region)
         .with_style(LayoutStyle::column().w_full().gap(10.0).shrink(0.0));
     if !turn.prompt_text.trim().is_empty() {
-        section = section.child(asked(ctx, &turn.prompt_text));
+        section = section.child(asked(ctx, &turn.id, &turn.prompt_text));
     }
     section = section.child(markdown(
         ctx,
@@ -290,7 +293,7 @@ pub fn build_reply_card(
             .with_test_id("reply-pending")
             .with_style(LayoutStyle::column().w_full().gap(10.0).shrink(0.0));
         if !pending.prompt_text.trim().is_empty() {
-            section = section.child(asked(ctx, &pending.prompt_text));
+            section = section.child(asked(ctx, &format!("pending-{}", reply.id), &pending.prompt_text));
         }
         section = match ctx.state.streaming_reply(&reply.id) {
             Some(live) => section.child(markdown(

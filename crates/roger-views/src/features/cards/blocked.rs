@@ -3,8 +3,8 @@ use crate::features::composer::hover_preview;
 use crate::features::status_chips::relations_strip;
 use crate::main_view::RenderCtx;
 use roger_core::{
-    Color, CursorKind, Edges, FontKind, FontWeight, IconKind, InspectorTab, NativeAction, Role,
-    TextAlign, TextStyle, UiAction,
+    BlockBreak, Color, CursorKind, Edges, FontKind, FontWeight, IconKind, InspectorTab,
+    NativeAction, Role, Selectable, TextAlign, TextStyle, UiAction,
 };
 use roger_kit::{divider, label, mode_toggle, ButtonVariant};
 use roger_layout::{Align, Element, LayoutStyle};
@@ -97,12 +97,13 @@ pub fn build_blocked_card(
         "It stays on hold until every thread here is dealt with."
     };
 
-    let mut waiting = section(ctx, "Waiting for").child(prose(
-        rule,
-        12.5,
-        FontWeight::Regular,
-        tokens.text_secondary,
-    ));
+    let mut waiting = section(ctx, "Waiting for").child(
+        prose(rule, 12.5, FontWeight::Regular, tokens.text_secondary).with_selectable(Selectable {
+            key: format!("blocked-rule:{id}"),
+            brk: BlockBreak::Paragraph,
+            ..Selectable::default()
+        }),
+    );
     for blocker in blockers {
         waiting = waiting.child(blocker_row(ctx, blocker));
     }
@@ -117,7 +118,13 @@ pub fn build_blocked_card(
                 .gap(18.0)
                 .clip(),
         )
-        .child(heading(ctx, &task.title))
+        .child(
+            heading(ctx, &task.title).with_selectable(Selectable {
+                key: format!("blocked-title:{id}"),
+                brk: BlockBreak::Paragraph,
+                ..Selectable::default()
+            }),
+        )
         .child(section(ctx, "What this thread will do").child({
             let mut area = roger_kit::scroll_area(ctx.ui, &format!("blocked-goal:{id}"), tokens)
                 .child(markdown(ctx, &format!("blocked:{id}"), goal, Some(id)));
