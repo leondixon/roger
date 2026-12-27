@@ -1,6 +1,7 @@
 use roger_core::{
     ArtifactsAction, CanvasMode, ChatsAction, FrameOutput, InputEvent, InspectorTab, Modifiers,
-    Point, PointerButton, Rect, ResolvedTokens, Size, TextMeasurer, ThemeMode, UiAction, ViewMode,
+    Point, PointerButton, Rect, ResolvedTokens, Role, Size, TextMeasurer, ThemeMode, UiAction,
+    ViewMode,
 };
 use roger_kit::Interaction;
 use roger_protocol::{
@@ -709,7 +710,11 @@ fn node_bounds_containing(harness: &mut Harness, words: &str) -> Rect {
         .ui_tree
         .nodes
         .iter()
-        .filter(|node| node.label.contains(words) && node.bounds.width > 0.0)
+        .filter(|node| {
+            matches!(node.role, Role::Text | Role::Heading)
+                && node.label.contains(words)
+                && node.bounds.width > 0.0
+        })
         .map(|node| node.bounds)
         .min_by(|a, b| a.y.total_cmp(&b.y))
         .unwrap_or_else(|| panic!("no text reading {words:?}"))
@@ -893,5 +898,107 @@ fn decision_card_question_is_selectable_at_its_own_bounds() {
         "highlight {:?} should stay within question {:?}",
         selected.bounds,
         question
+    );
+}
+
+#[test]
+fn navigating_between_review_cards_clears_selection_and_keeps_callout_chip_bounds_aligned() {
+    let mut state = live();
+    state.tasks = vec![
+        OrchTask {
+            id: "task-r1".into(),
+            project_id: Some("ledger".into()),
+            title: "First review card".into(),
+            status: OrchTaskStatus::Completed,
+            changed_code: true,
+            latest_summary: "### Domains & Subdomains\n- **Shared Packages / Roger Kit** (Core Source)\n\n> [!TIP]\n> **Why / Mental model:** `Role::Alert` is for live errors.".into(),
+            ..Default::default()
+        },
+        OrchTask {
+            id: "task-r2".into(),
+            project_id: Some("ledger".into()),
+            title: "Second review card".into(),
+            status: OrchTaskStatus::Completed,
+            changed_code: true,
+            latest_summary: "### Domains & Subdomains\n- **Shared Packages / Roger State** (Core Source)\n- **Shared Packages / Roger App** (Core Source)\n\n> [!TIP]\n> **Why / Mental model:** `TaskActivitySummaryUpdated` refreshes cached summaries.".into(),
+            ..Default::default()
+        },
+    ];
+    let mut harness = harness(state);
+    dispatch(&mut harness, UiAction::SetCanvasMode(CanvasMode::Cards));
+    frame(&mut harness);
+    harness.take_effects();
+
+    let first_bullet = node_bounds_containing(&mut harness, "Shared Packages / Roger Kit");
+    drag_between(
+        &mut harness,
+        Point::new(first_bullet.x + 2.0, first_bullet.y + first_bullet.height * 0.5),
+        Point::new(first_bullet.x + 160.0, first_bullet.y + first_bullet.height * 0.5),
+    );
+    assert!(harness.ui().selection().is_some());
+
+    dispatch(&mut harness, UiAction::NextDeckCard);
+    frame(&mut harness);
+    assert!(
+        harness.ui().selection().is_none(),
+        "switching cards must clear the previous card's selection"
+    );
+    harness
+        .run_script_json(r#"[{ "op": "wait", "seconds": 0.6 }]"#)
+        .expect("settle wait");
+
+    let second_bullet = node_bounds_containing(&mut harness, "Shared Packages / Roger App");
+    let tip_body = node_bounds_containing(&mut harness, "TaskActivitySummaryUpdated");
+    assert!(second_bullet.bottom() < tip_body.y);
+
+    drag_between(
+        &mut harness,
+        Point::new(second_bullet.x + 2.0, second_bullet.y + second_bullet.height * 0.5),
+        Point::new(second_bullet.x + 170.0, second_bullet.y + second_bullet.height * 0.5),
+    );
+    let bullet_sel = harness
+        .ui()
+        .selection()
+        .expect("second card bullet selection")
+        .clone();
+    assert!(
+        bullet_sel.text.contains("Shared Packages"),
+        "got {:?}",
+        bullet_sel.text
+    );
+    assert!(
+        !bullet_sel.text.contains("TaskActivity"),
+        "bullet drag must not snap into tip callout: {:?}",
+        bullet_sel.text
+    );
+    assert!(
+        bullet_sel.bounds.y >= second_bullet.y - 4.0
+            && bullet_sel.bounds.bottom() <= second_bullet.bottom() + 4.0,
+        "highlight {:?} should stay within bullet {:?}",
+        bullet_sel.bounds,
+        second_bullet
+    );
+
+    drag_between(
+        &mut harness,
+        Point::new(tip_body.x + 2.0, tip_body.y + 8.0),
+        Point::new(tip_body.x + 260.0, tip_body.y + 8.0),
+    );
+    let tip_sel = harness
+        .ui()
+        .selection()
+        .expect("tip callout selection")
+        .clone();
+    assert!(
+        tip_sel.text.contains("Why / Mental model:")
+            && tip_sel.text.contains("TaskActivity"),
+        "got {:?}",
+        tip_sel.text
+    );
+    assert!(
+        tip_sel.bounds.y >= tip_body.y - 4.0 && tip_sel.bounds.bottom() <= tip_body.bottom() + 4.0,
+        "highlight {:?} should stay within tip body {:?}",
+        tip_sel.bounds,
+        tip_body
     );
 }
