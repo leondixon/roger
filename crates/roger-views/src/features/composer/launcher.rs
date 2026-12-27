@@ -1,11 +1,11 @@
 use super::{composer, icon_button, Composer, Stop};
 use crate::main_view::RenderCtx;
 use roger_core::{
-    Anchor, AnchorTo, Border, Color, ComposerAction, CursorKind, Edges, FontWeight, IconKind,
-    LayerKind, Role, ShellAction, UiAction, UiCommand,
+    Anchor, AnchorTo, Border, Color, ComposerAction, CursorKind, Edges, FontKind, FontWeight,
+    IconKind, LayerKind, Role, Shadow, ShellAction, TextAlign, TextStyle, UiAction, UiCommand,
 };
 use roger_kit::{
-    button, label, menu, paragraph, popover, text_field, ButtonVariant, FieldProps, MenuItem,
+    label, menu, paragraph, popover, text_field, ButtonVariant, FieldProps, MenuItem,
 };
 use roger_layout::{
     AbsoluteInset, Align, Element, Justify, LayerSpec, LayoutStyle, Placement, Side,
@@ -38,12 +38,12 @@ fn chip(ctx: &RenderCtx<'_>, chip: Chip<'_>) -> Element {
     } else if ctx.is_hovered(chip.id) {
         (
             tokens.bg_surface_hover,
-            tokens.border_medium,
+            tokens.border_subtle,
             tokens.text_primary,
         )
     } else {
         (
-            tokens.bg_surface,
+            Color::TRANSPARENT,
             tokens.border_subtle,
             tokens.text_secondary,
         )
@@ -57,15 +57,17 @@ fn chip(ctx: &RenderCtx<'_>, chip: Chip<'_>) -> Element {
         .with_tooltip(chip.tooltip)
         .with_style(
             LayoutStyle::row()
-                .h(26.0)
-                .px(10.0)
+                .h(24.0)
+                .px(9.0)
                 .gap(5.0)
                 .align(Align::Center)
                 .shrink(0.0),
         )
-        .with_background(fill)
         .with_border(Border::new(1.0, border))
         .with_radius(999.0);
+    if fill.a > 0.0 {
+        element = element.with_background(fill);
+    }
     if let Some(icon) = chip.icon {
         element = element.child(Element::icon(icon, ink, 11.0));
     }
@@ -77,7 +79,7 @@ fn chip(ctx: &RenderCtx<'_>, chip: Chip<'_>) -> Element {
 
 fn dot_of(color: Color) -> Element {
     Element::container(Role::Region)
-        .with_style(LayoutStyle::default().w(7.0).h(7.0).shrink(0.0))
+        .with_style(LayoutStyle::default().w(6.0).h(6.0).shrink(0.0))
         .with_background(color)
         .with_radius(999.0)
 }
@@ -103,7 +105,7 @@ fn echo(ctx: &RenderCtx<'_>) -> Option<Element> {
         first_echo_line(&reply.content)?
     };
     let ink = if live {
-        tokens.accent_color
+        tokens.success
     } else {
         tokens.text_muted
     };
@@ -113,6 +115,7 @@ fn echo(ctx: &RenderCtx<'_>) -> Option<Element> {
             .with_label(text.clone())
             .with_style(
                 LayoutStyle::row()
+                    .min_h(18.0)
                     .gap(7.0)
                     .px(10.0)
                     .align(Align::Center)
@@ -122,9 +125,9 @@ fn echo(ctx: &RenderCtx<'_>) -> Option<Element> {
             .child(dot_of(ink))
             .child(label(
                 text,
-                11.5,
+                11.0,
                 FontWeight::Regular,
-                tokens.text_secondary,
+                tokens.text_muted,
             )),
     )
 }
@@ -147,18 +150,14 @@ fn secret_notice(ctx: &RenderCtx<'_>) -> Option<Element> {
 }
 
 fn chat_chip(ctx: &RenderCtx<'_>) -> Element {
+    let tokens = ctx.tokens;
     let open = ctx.state.chat_card_shown();
     let count = ctx.state.open_standalone_chats().len();
-    let text = if count > 0 {
-        format!("Chat {count}")
-    } else {
-        "Chat".to_string()
-    };
-    chip(
+    let mut element = chip(
         ctx,
         Chip {
             id: "launcher-chat",
-            text,
+            text: "Chat".to_string(),
             icon: Some(if ctx.state.has_streaming_standalone_chat() {
                 IconKind::Refresh
             } else {
@@ -173,7 +172,40 @@ fn chat_chip(ctx: &RenderCtx<'_>) -> Element {
                 "Open standalone chat to ask questions"
             },
         },
-    )
+    );
+    if count > 0 {
+        element = element
+            .with_label(format!("Chat {count}"))
+            .child(
+                Element::row(Role::Badge)
+                    .with_style(
+                        LayoutStyle::row()
+                            .min_w(15.0)
+                            .h(15.0)
+                            .px(4.0)
+                            .align(Align::Center)
+                            .justify(Justify::Center)
+                            .shrink(0.0),
+                    )
+                    .with_background(if open {
+                        tokens.accent_soft
+                    } else {
+                        tokens.bg_surface_active
+                    })
+                    .with_radius(999.0)
+                    .child(label(
+                        count.to_string(),
+                        10.0,
+                        FontWeight::SemiBold,
+                        if open {
+                            tokens.accent_text
+                        } else {
+                            tokens.text_secondary
+                        },
+                    )),
+            );
+    }
+    element
 }
 
 fn autonomous_chip(ctx: &RenderCtx<'_>) -> Element {
@@ -264,6 +296,7 @@ fn repo_chip(ctx: &RenderCtx<'_>) -> Element {
 
 fn menu_item(ctx: &RenderCtx<'_>, id: &str, name: &str, on: bool, action: UiAction) -> Element {
     let tokens = ctx.tokens;
+    let active = on || ctx.is_hovered(id) || ctx.is_focused(id);
     let mut row = Element::row(Role::MenuItem)
         .with_test_id(id)
         .with_label(name)
@@ -275,16 +308,14 @@ fn menu_item(ctx: &RenderCtx<'_>, id: &str, name: &str, on: bool, action: UiActi
         .with_radius(tokens.radius_sm)
         .with_style(
             LayoutStyle::row()
-                .h(28.0)
+                .min_h(26.0)
                 .grow(1.0)
-                .px(8.0)
+                .padding(Edges::xy(9.0, 6.0))
                 .gap(8.0)
                 .align(Align::Center)
                 .clip(),
         );
-    if on {
-        row = row.with_background(tokens.accent_soft);
-    } else if ctx.is_hovered(id) || ctx.is_focused(id) {
+    if active {
         row = row.with_background(tokens.bg_surface_hover);
     }
     row
@@ -293,19 +324,39 @@ fn menu_item(ctx: &RenderCtx<'_>, id: &str, name: &str, on: bool, action: UiActi
 fn repo_menu(ctx: &RenderCtx<'_>) -> Element {
     let tokens = ctx.tokens;
     let chosen = ctx.state.selected_project.as_deref();
-    let text = |value: &str| label(value, 12.5, FontWeight::Regular, tokens.text_primary);
+    let item_text = |value: &str, active: bool| {
+        label(
+            value,
+            11.0,
+            FontWeight::Regular,
+            if active {
+                tokens.text_strong
+            } else {
+                tokens.text_secondary
+            },
+        )
+    };
     let pick = |project: Option<String>| UiAction::SelectProject(project);
+    let auto_on = chosen.is_none();
+    let norepo_on = chosen == Some(NO_REPO_PROJECT_ID);
     let mut list = Element::column(Role::Menu)
         .with_test_id("repo-popover")
         .with_label("Target project hint")
-        .with_style(LayoutStyle::column().w(300.0).p(4.0).gap(2.0))
+        .with_style(LayoutStyle::column().w(216.0).p(5.0).gap(2.0))
         .with_background(tokens.bg_elevated)
         .with_border(Border::new(1.0, tokens.border_medium))
-        .with_radius(tokens.radius_lg)
+        .with_radius(tokens.radius_md)
+        .with_shadow(Shadow {
+            offset_x: 0.0,
+            offset_y: 10.0,
+            blur: 28.0,
+            spread: 0.0,
+            color: tokens.shadow_pop,
+        })
         .arrow_navigation(false)
         .with_layer(LayerSpec {
             kind: LayerKind::Popover,
-            anchor: Some(Anchor::Node("repo-chip".to_string())),
+            anchor: Some(Anchor::Node("launcher-pill".to_string())),
             placement: Placement {
                 side: Side::Top,
                 align: Align::Center,
@@ -317,71 +368,127 @@ fn repo_menu(ctx: &RenderCtx<'_>) -> Element {
             inert: false,
         })
         .child(
-            menu_item(
-                ctx,
-                "repo-opt-auto",
-                "Auto project",
-                chosen.is_none(),
-                pick(None),
-            )
-            .child(dot_of(tokens.text_muted))
-            .child(text("Auto project")),
+            menu_item(ctx, "repo-opt-auto", "Auto project", auto_on, pick(None))
+                .child(dot_of(tokens.text_muted))
+                .child(item_text(
+                    "Auto project",
+                    auto_on || ctx.is_hovered("repo-opt-auto"),
+                )),
         )
         .child(
             menu_item(
                 ctx,
                 "repo-opt-no-repo",
                 "No repo (Research)",
-                chosen == Some(NO_REPO_PROJECT_ID),
+                norepo_on,
                 pick(Some(NO_REPO_PROJECT_ID.to_string())),
             )
             .child(dot_of(tokens.text_muted))
-            .child(text("No repo (Research)")),
+            .child(item_text(
+                "No repo (Research)",
+                norepo_on || ctx.is_hovered("repo-opt-no-repo"),
+            )),
         );
     for repo in &ctx.state.projects {
         let on = chosen.and_then(|reference| project(ctx, reference)) == Some(repo);
         let color = Color::parse_css(&repo.color).unwrap_or(tokens.accent_color);
         let id = format!("repo-opt-{}", repo.id);
+        let edit_id = format!("repo-edit-{}", repo.id);
+        let row_active = on
+            || ctx.is_hovered(&id)
+            || ctx.is_focused(&id)
+            || ctx.is_hovered(&edit_id)
+            || ctx.is_focused(&edit_id);
         let mut row = menu_item(ctx, &id, &repo.name, on, pick(Some(repo.id.clone())))
+            .with_background(Color::TRANSPARENT)
             .child(dot_of(color))
-            .child(text(&repo.name).with_style(LayoutStyle::default().grow(1.0).min_w(0.0)));
+            .child(
+                item_text(&repo.name, row_active)
+                    .with_style(LayoutStyle::default().grow(1.0).min_w(0.0)),
+            );
         if !repo.ticket_prefix.is_empty() {
             row = row.child(
-                label(
-                    repo.ticket_prefix.clone(),
-                    10.5,
-                    FontWeight::Medium,
-                    tokens.text_muted,
-                )
-                .with_tooltip(format!("Ticket prefix: {}", repo.ticket_prefix)),
+                Element::row(Role::Badge)
+                    .with_tooltip(format!("Ticket prefix: {}", repo.ticket_prefix))
+                    .with_style(
+                        LayoutStyle::row()
+                            .padding(Edges::xy(5.0, 1.0))
+                            .align(Align::Center)
+                            .shrink(0.0),
+                    )
+                    .with_background(tokens.bg_surface)
+                    .with_radius(tokens.radius_sm)
+                    .child(Element::text(
+                        repo.ticket_prefix.clone(),
+                        TextStyle {
+                            font: FontKind::Mono,
+                            size: 10.0,
+                            weight: FontWeight::Medium,
+                            line_height: 1.3,
+                            color: tokens.text_muted,
+                            align: TextAlign::Center,
+                            wrap: false,
+                        },
+                    )),
             );
         }
         if !repo.default_use_worktree {
             row = row.child(
-                label("in-place", 10.5, FontWeight::Medium, tokens.warning)
-                    .with_tooltip("Worktrees disabled for this repo — edits run in place"),
+                Element::row(Role::Badge)
+                    .with_tooltip("Worktrees disabled for this repo — edits run in place")
+                    .with_style(
+                        LayoutStyle::row()
+                            .padding(Edges::xy(5.0, 1.0))
+                            .align(Align::Center)
+                            .shrink(0.0),
+                    )
+                    .with_background(tokens.bg_surface_active)
+                    .with_radius(999.0)
+                    .child(label("in-place", 10.0, FontWeight::Regular, tokens.text_muted)),
             );
         }
         let edit = ShellAction::OpenProjectEditor(Some(repo.id.clone()));
-        list = list.child(
-            Element::row(Role::Region)
-                .with_style(LayoutStyle::row().gap(2.0).align(Align::Center))
-                .child(row)
-                .child(icon_button(
+        let mut wrap = Element::row(Role::Region)
+            .with_style(LayoutStyle::row().gap(2.0).align(Align::Center))
+            .with_radius(tokens.radius_sm)
+            .child(row);
+        if row_active {
+            wrap = wrap.with_background(tokens.bg_surface_hover).child(
+                icon_button(
                     ctx,
-                    &format!("repo-edit-{}", repo.id),
+                    &edit_id,
                     &format!("Edit {} settings", repo.name),
                     IconKind::Edit,
-                    26.0,
+                    22.0,
                     edit.into(),
-                )),
-        );
+                ),
+            );
+        }
+        list = list.child(wrap);
     }
+    let sep = Element::container(Role::Separator)
+        .with_style(
+            LayoutStyle::default()
+                .w_full()
+                .h(1.0)
+                .margin(Edges::xy(4.0, 3.0))
+                .shrink(0.0),
+        )
+        .with_background(tokens.border_subtle);
     let add = ShellAction::OpenProjectEditor(None);
-    list.child(
+    let add_active = ctx.is_hovered("repo-add-project") || ctx.is_focused("repo-add-project");
+    list.child(sep).child(
         menu_item(ctx, "repo-add-project", "Add project…", false, add.into())
-            .child(Element::icon(IconKind::Plus, tokens.text_secondary, 12.0))
-            .child(text("Add project…")),
+            .child(Element::icon(
+                IconKind::Plus,
+                if add_active {
+                    tokens.text_strong
+                } else {
+                    tokens.text_secondary
+                },
+                11.0,
+            ))
+            .child(item_text("Add project…", add_active)),
     )
 }
 
@@ -451,22 +558,115 @@ fn node_menu(ctx: &RenderCtx<'_>) -> Option<Element> {
     menu(ctx.ui, NODE_MENU, placement, items, ctx.tokens)
 }
 
-fn text_button(
+fn xs_button(
     ctx: &RenderCtx<'_>,
     id: &str,
     name: &str,
     variant: ButtonVariant,
     action: UiAction,
 ) -> Element {
-    let (hovered, focused) = (ctx.is_hovered(id), ctx.is_focused(id));
-    button(
-        id, name, variant, None, action, hovered, focused, ctx.tokens,
-    )
+    let tokens = ctx.tokens;
+    let hovered = ctx.is_hovered(id);
+    let focused = ctx.is_focused(id);
+    let (bg, base_border, fg) = match variant {
+        ButtonVariant::Primary => (
+            if hovered {
+                tokens.accent_hover
+            } else {
+                tokens.accent_color
+            },
+            Color::TRANSPARENT,
+            tokens.text_on_accent,
+        ),
+        ButtonVariant::Secondary => (
+            if hovered {
+                tokens.bg_surface_active
+            } else {
+                tokens.bg_surface_hover
+            },
+            if hovered {
+                tokens.border_strong
+            } else {
+                tokens.border_medium
+            },
+            if hovered {
+                tokens.text_strong
+            } else {
+                tokens.text_primary
+            },
+        ),
+        ButtonVariant::Ghost => (
+            if hovered {
+                tokens.bg_surface_hover
+            } else {
+                Color::TRANSPARENT
+            },
+            Color::TRANSPARENT,
+            if hovered {
+                tokens.text_primary
+            } else {
+                tokens.text_secondary
+            },
+        ),
+        ButtonVariant::Danger => (
+            if hovered {
+                tokens.danger_fill_hover
+            } else {
+                tokens.danger_fill
+            },
+            Color::TRANSPARENT,
+            Color::WHITE,
+        ),
+    };
+    let mut el = Element::row(Role::Button)
+        .with_test_id(id)
+        .with_label(name)
+        .with_action(action)
+        .with_focusable(true)
+        .with_focused(focused)
+        .with_cursor(CursorKind::Pointer)
+        .with_border(Border::new(
+            1.0,
+            if focused {
+                tokens.focus_ring
+            } else {
+                base_border
+            },
+        ))
+        .with_radius(tokens.radius_sm)
+        .with_style(
+            LayoutStyle::row()
+                .h(22.0)
+                .px(8.0)
+                .gap(4.0)
+                .align(Align::Center)
+                .justify(Justify::Center)
+                .shrink(0.0),
+        )
+        .child(label(name, 11.0, FontWeight::Medium, fg));
+    if bg.a > 0.0 {
+        el = el.with_background(bg);
+    }
+    el
 }
 
-fn mode_button(ctx: &RenderCtx<'_>, id: &str, name: &str, mode: LoopMode) -> Element {
+fn mode_button(
+    ctx: &RenderCtx<'_>,
+    id: &str,
+    name: &str,
+    icon: IconKind,
+    mode: LoopMode,
+) -> Element {
     let on = ctx.state.features.composer.loop_draft.mode == mode;
+    let hovered = ctx.is_hovered(id);
     let tokens = ctx.tokens;
+    let ink = if on {
+        tokens.accent_text
+    } else if hovered {
+        tokens.text_primary
+    } else {
+        tokens.text_secondary
+    };
     let mut element = Element::row(Role::Tab)
         .with_test_id(id)
         .with_label(name)
@@ -474,40 +674,65 @@ fn mode_button(ctx: &RenderCtx<'_>, id: &str, name: &str, mode: LoopMode) -> Ele
         .with_action(ComposerAction::LoopMode(mode).into())
         .with_focusable(true)
         .with_cursor(CursorKind::Pointer)
-        .with_radius(tokens.radius_sm)
+        .with_radius(4.0)
+        .with_border(Border::new(
+            1.0,
+            if on {
+                tokens.accent_border
+            } else {
+                Color::TRANSPARENT
+            },
+        ))
         .with_style(
             LayoutStyle::row()
                 .grow(1.0)
-                .h(26.0)
+                .h(24.0)
+                .px(8.0)
+                .gap(5.0)
                 .align(Align::Center)
                 .justify(Justify::Center),
         )
-        .child(label(name, 11.5, FontWeight::Medium, tokens.text_primary));
+        .child(Element::icon(icon, ink, 11.0))
+        .child(label(name, 11.0, FontWeight::Medium, ink));
     if on {
         element = element.with_background(tokens.accent_soft);
     }
     element
 }
 
-fn loop_field(ctx: &RenderCtx<'_>, id: &str, placeholder: &str) -> Element {
+fn loop_field(ctx: &RenderCtx<'_>, id: &str, placeholder: &str, mono: bool) -> Element {
     let tokens = ctx.tokens;
+    let focused = ctx.is_focused(id);
     let field = text_field(
         ctx.ui,
         id,
         FieldProps {
             value: Some(ctx.state.field_text(id)),
             placeholder,
-            size: 12.0,
+            font: if mono { FontKind::Mono } else { FontKind::Sans },
+            size: 11.0,
             on_submit: Some(ComposerAction::ApplyLoop.into()),
-            spellcheck: true,
+            spellcheck: !mono,
             ..FieldProps::default()
         },
         tokens,
     );
     Element::row(Role::Region)
-        .with_style(LayoutStyle::row().padding(Edges::xy(8.0, 6.0)))
-        .with_background(tokens.bg_composer)
-        .with_border(Border::new(1.0, tokens.border_medium))
+        .with_style(
+            LayoutStyle::row()
+                .h(28.0)
+                .px(8.0)
+                .align(Align::Center),
+        )
+        .with_background(tokens.bg_surface)
+        .with_border(Border::new(
+            1.0,
+            if focused {
+                tokens.accent_border
+            } else {
+                tokens.border_medium
+            },
+        ))
         .with_radius(tokens.radius_sm)
         .child(field.with_label(placeholder))
 }
@@ -516,15 +741,16 @@ fn loop_settings(ctx: &RenderCtx<'_>) -> Element {
     let tokens = ctx.tokens;
     let draft = ctx.state.features.composer.loop_draft;
     let on = ctx.state.features.composer.loop_config.is_some();
-    let heading = |text: &str| label(text, 11.0, FontWeight::Medium, tokens.text_muted);
+    let heading = |text: &str| label(text, 10.0, FontWeight::Medium, tokens.text_secondary);
     let mut header = Element::row(Role::Region)
-        .with_style(LayoutStyle::row().align(Align::Center))
+        .with_style(LayoutStyle::row().gap(6.0).align(Align::Center))
+        .child(Element::icon(IconKind::Repeat, tokens.text_strong, 12.0))
         .child(
-            label("Loop runner", 13.0, FontWeight::Bold, tokens.text_primary)
+            label("Loop runner", 11.0, FontWeight::SemiBold, tokens.text_strong)
                 .with_style(LayoutStyle::default().grow(1.0)),
         );
     if on {
-        header = header.child(text_button(
+        header = header.child(xs_button(
             ctx,
             "loop-turn-off",
             "Turn off",
@@ -534,17 +760,22 @@ fn loop_settings(ctx: &RenderCtx<'_>) -> Element {
     }
     let modes = Element::row(Role::TabList)
         .with_label("Check mode")
-        .with_style(LayoutStyle::row().gap(4.0))
+        .with_style(LayoutStyle::row().p(3.0).gap(4.0))
+        .with_background(tokens.bg_surface)
+        .with_border(Border::new(1.0, tokens.border_subtle))
+        .with_radius(tokens.radius_sm)
         .child(mode_button(
             ctx,
             "loop-mode-shell",
             "Shell check",
+            IconKind::Terminal,
             LoopMode::ShellCheck,
         ))
         .child(mode_button(
             ctx,
             "loop-mode-self",
             "Self-check",
+            IconKind::Sparkle,
             LoopMode::SelfCheck,
         ));
     let step = |id: &str, name: &str, icon: IconKind, by: i32| {
@@ -553,64 +784,95 @@ fn loop_settings(ctx: &RenderCtx<'_>) -> Element {
             id,
             name,
             icon,
-            24.0,
+            22.0,
             ComposerAction::LoopStep(by).into(),
         )
+        .with_radius(4.0)
     };
-    let iterations = Element::row(Role::Region)
-        .with_style(LayoutStyle::row().gap(8.0).align(Align::Center))
-        .child(heading("Max iterations").with_style(LayoutStyle::default().grow(1.0)))
+    let stepper = Element::row(Role::Region)
+        .with_style(
+            LayoutStyle::row()
+                .h(28.0)
+                .p(2.0)
+                .align(Align::Center)
+                .justify(Justify::SpaceBetween),
+        )
+        .with_background(tokens.bg_surface)
+        .with_border(Border::new(1.0, tokens.border_medium))
+        .with_radius(tokens.radius_sm)
         .child(step(
             "loop-fewer",
             "Decrease max iterations",
-            IconKind::ChevronDown,
+            IconKind::Minus,
             -1,
         ))
         .child(
-            label(
+            Element::text(
                 draft.max_iterations.to_string(),
-                12.5,
-                FontWeight::Medium,
-                tokens.text_primary,
+                TextStyle {
+                    font: FontKind::Mono,
+                    size: 11.0,
+                    weight: FontWeight::SemiBold,
+                    line_height: 1.3,
+                    color: tokens.text_strong,
+                    align: TextAlign::Center,
+                    wrap: false,
+                },
             )
             .with_test_id("loop-max"),
         )
         .child(step(
             "loop-more",
             "Increase max iterations",
-            IconKind::ChevronUp,
+            IconKind::Plus,
             1,
         ));
+    let num_row = Element::row(Role::Region)
+        .with_style(LayoutStyle::row().gap(8.0).align(Align::End))
+        .child(
+            Element::column(Role::Region)
+                .with_style(LayoutStyle::column().grow(1.0).min_w(0.0).gap(4.0))
+                .child(heading("Max iterations"))
+                .child(stepper),
+        )
+        .child(
+            Element::column(Role::Region)
+                .with_style(LayoutStyle::column().grow(1.0).min_w(0.0).gap(4.0))
+                .child(heading("Timeout (s)"))
+                .child(loop_field(ctx, LOOP_TIMEOUT_FIELD, "300", true)),
+        );
     let check = if draft.mode == LoopMode::ShellCheck {
         Element::column(Role::Region)
-            .with_style(LayoutStyle::column().gap(5.0))
+            .with_style(LayoutStyle::column().gap(4.0))
             .child(heading("Verify command"))
             .child(loop_field(
                 ctx,
                 LOOP_COMMAND_FIELD,
                 "e.g. bun test && bun run lint",
+                true,
             ))
             .child(paragraph(
                 "Enter a shell command that exits 0 when checks pass.",
-                11.0,
+                10.0,
                 tokens.text_muted,
-                1.4,
+                1.35,
             ))
     } else {
         Element::column(Role::Region)
-            .with_style(LayoutStyle::column().gap(5.0))
+            .with_style(LayoutStyle::column().gap(4.0))
             .child(heading("Check criteria (optional)"))
             .child(loop_field(
                 ctx,
                 LOOP_CRITERIA_FIELD,
                 "e.g. All visual tests pass with zero warnings",
+                false,
             ))
     };
     let ready = ctx.state.loop_draft_config().is_some();
     let close = UiAction::Ui(UiCommand::ClosePopover {
         id: LOOP_POPOVER.to_string(),
     });
-    let apply = text_button(
+    let apply = xs_button(
         ctx,
         "loop-apply",
         if on { "Done" } else { "Apply" },
@@ -619,29 +881,34 @@ fn loop_settings(ctx: &RenderCtx<'_>) -> Element {
     )
     .with_disabled(!ready)
     .with_effects(if ready { 1.0 } else { 0.5 }, 0.0, 0.0);
-    let footer = Element::row(Role::Region)
-        .with_style(LayoutStyle::row().gap(8.0).justify(Justify::End))
-        .child(text_button(
-            ctx,
-            "loop-cancel",
-            "Cancel",
-            ButtonVariant::Ghost,
-            close,
-        ))
-        .child(apply);
+    let footer = Element::column(Role::Region)
+        .with_style(LayoutStyle::column().gap(6.0))
+        .child(
+            Element::container(Role::Separator)
+                .with_style(LayoutStyle::default().w_full().h(1.0).shrink(0.0))
+                .with_background(tokens.border_subtle),
+        )
+        .child(
+            Element::row(Role::Region)
+                .with_style(LayoutStyle::row().gap(6.0).justify(Justify::End))
+                .child(xs_button(
+                    ctx,
+                    "loop-cancel",
+                    "Cancel",
+                    ButtonVariant::Ghost,
+                    close,
+                ))
+                .child(apply),
+        );
     Element::column(Role::Dialog)
         .with_label("Loop runner settings")
-        .with_style(LayoutStyle::column().w(320.0).p(12.0).gap(10.0))
+        .with_style(LayoutStyle::column().w(296.0).p(10.0).gap(10.0))
+        .with_border(Border::new(1.0, tokens.border_medium))
+        .with_radius(tokens.radius_md)
         .child(header)
         .child(modes)
         .child(check)
-        .child(iterations)
-        .child(
-            Element::column(Role::Region)
-                .with_style(LayoutStyle::column().gap(5.0))
-                .child(heading("Timeout (s)"))
-                .child(loop_field(ctx, LOOP_TIMEOUT_FIELD, "300")),
-        )
+        .child(num_row)
         .child(footer)
 }
 
@@ -666,6 +933,7 @@ pub fn launcher(ctx: &RenderCtx<'_>, left: f32, width: f32) -> Element {
         .with_label("New thread options")
         .with_style(
             LayoutStyle::row()
+                .margin(Edges::new(2.0, 0.0, 0.0, 0.0))
                 .gap(6.0)
                 .align(Align::Center)
                 .justify(Justify::Center),
@@ -673,8 +941,14 @@ pub fn launcher(ctx: &RenderCtx<'_>, left: f32, width: f32) -> Element {
         .child(chat_chip(ctx))
         .child(
             Element::container(Role::Separator)
-                .with_style(LayoutStyle::default().w(1.0).h(16.0).shrink(0.0))
-                .with_background(ctx.tokens.border_medium),
+                .with_style(
+                    LayoutStyle::default()
+                        .w(1.0)
+                        .h(12.0)
+                        .margin(Edges::xy(2.0, 0.0))
+                        .shrink(0.0),
+                )
+                .with_background(ctx.tokens.border_subtle),
         )
         .child(autonomous_chip(ctx))
         .child(loop_chip(ctx))
@@ -687,9 +961,9 @@ pub fn launcher(ctx: &RenderCtx<'_>, left: f32, width: f32) -> Element {
         .with_label("Orchestrator launcher")
         .with_style(
             LayoutStyle::column()
-                .pos_absolute(AbsoluteInset::bl(14.0, left))
+                .pos_absolute(AbsoluteInset::bl(10.0, left))
                 .w(width)
-                .gap(7.0)
+                .gap(6.0)
                 .shrink(0.0),
         );
     stack = stack.children(crate::features::shell::trust_banner(ctx));
@@ -713,7 +987,13 @@ pub fn launcher(ctx: &RenderCtx<'_>, left: f32, width: f32) -> Element {
         },
         ctx.tokens,
         || loop_settings(ctx),
-    );
+    )
+    .map(|mut el| {
+        if let Some(layer) = el.interact_mut().layer.as_mut() {
+            layer.anchor = Some(Anchor::Node("launcher-pill".to_string()));
+        }
+        el
+    });
     stack = stack.children(loop_popover).children(node_menu(ctx));
     stack
 }

@@ -102,6 +102,7 @@ pub struct GlyphAtlas {
     color: Packer,
     cache: HashMap<GlyphKey, Option<CachedGlyph>>,
     icon_cache: HashMap<(IconKind, u16), Option<CachedGlyph>>,
+    sprite_cache: HashMap<u16, Option<CachedGlyph>>,
     evictions: u64,
 }
 
@@ -163,6 +164,7 @@ impl GlyphAtlas {
             color: Packer::new(COLOR_ATLAS_SIZE),
             cache: HashMap::new(),
             icon_cache: HashMap::new(),
+            sprite_cache: HashMap::new(),
             evictions: 0,
         }
     }
@@ -189,6 +191,7 @@ impl GlyphAtlas {
         self.color.clear();
         self.cache.clear();
         self.icon_cache.clear();
+        self.sprite_cache.clear();
         self.evictions += 1;
     }
 
@@ -257,6 +260,34 @@ impl GlyphAtlas {
         });
         let cached = slot.map(|(x, y)| self.upload(queue, x, y, &glyph));
         self.icon_cache.insert(key, cached);
+        cached
+    }
+
+    pub fn get_or_insert_sprite(
+        &mut self,
+        queue: &wgpu::Queue,
+        px_size: u16,
+        rasterize: impl FnOnce(u16) -> Option<RasterizedGlyph>,
+    ) -> Option<CachedGlyph> {
+        if let Some(entry) = self.sprite_cache.get(&px_size) {
+            return *entry;
+        }
+        let usable = rasterize(px_size).filter(|r| {
+            let texel = if r.is_color { 4 } else { 1 };
+            r.width > 0
+                && r.height > 0
+                && r.alpha.len() >= r.width as usize * r.height as usize * texel
+        });
+        let Some(glyph) = usable else {
+            self.sprite_cache.insert(px_size, None);
+            return None;
+        };
+        let slot = self.allocate_for(&glyph).or_else(|| {
+            self.clear();
+            self.allocate_for(&glyph)
+        });
+        let cached = slot.map(|(x, y)| self.upload(queue, x, y, &glyph));
+        self.sprite_cache.insert(px_size, cached);
         cached
     }
 
