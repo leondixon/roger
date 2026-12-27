@@ -299,15 +299,17 @@ pub(crate) fn model_picker(
             models,
         )
         .into_iter()
-        .map(|option| MenuItem {
-            id: format!("{prefix}-{}", option.value),
-            action: pick(Some(option.value.clone()).filter(|value| !value.is_empty())),
-            checked: Some(option.value == current),
-            label: option.label,
-            hint: option.subtitle,
-            icon: None,
-            disabled: false,
-            danger: false,
+        .map(|option| {
+            let mut item = MenuItem::new(
+                format!("{prefix}-{}", option.value),
+                option.label,
+                pick(Some(option.value.clone()).filter(|value| !value.is_empty())),
+            )
+            .checked(option.value == current);
+            if let Some(hint) = option.subtitle {
+                item = item.hint(hint);
+            }
+            item
         })
         .collect();
         let placement = Placement {

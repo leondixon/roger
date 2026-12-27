@@ -1,16 +1,18 @@
-use super::Dock;
+use super::{sidebar_row_hover, Dock};
 use crate::main_view::RenderCtx;
 use roger_core::{
-    Border, Color, CursorKind, DockAction, FontWeight, IconKind, PixelSpriteKind, Role, UiAction,
+    Border, Color, CursorKind, DockAction, Ease, Edges, FontKind, FontWeight, IconKind,
+    PixelSpriteKind, Role, Shadow, TextAlign, TextStyle, UiAction,
 };
 use roger_kit::{label, spacer};
-use roger_layout::{Align, Element, Justify, LayoutStyle};
+use roger_layout::{AbsoluteInset, Align, Element, Justify, LayoutStyle};
 use roger_protocol::{OrchTask, OrchTaskStatus};
 use roger_state::features::dock::{can_resume, is_cancellable, section_key};
 use roger_state::logic::integrations::models::format_compact_task_model_label;
 use roger_state::logic::threads::assignments::{
     is_auto_fix_task, thread_display_title, thread_label, thread_ticket_id,
 };
+use roger_state::logic::threads::crew::CrewIdentity;
 use roger_state::logic::threads::subthreads::{
     describe_group_progress, is_waiting_on_subthreads, is_writer_thread, open_subthreads,
     short_subthread_names, subthread_state, subthread_state_label, SubthreadState,
@@ -44,18 +46,27 @@ pub fn section(
     let collapsed = !forced_open && ctx.state.is_section_collapsed(key);
     let id = format!("dock-section-{key}");
     let title = section.label();
+    let hovered = !forced_open && (ctx.is_hovered(&id) || ctx.is_focused(&id));
+    let muted_ink = if hovered {
+        tokens.text_primary
+    } else {
+        tokens.text_muted.with_alpha(0.72)
+    };
     let mut header = Element::row(Role::Button)
         .with_label(format!("{title} {}", tasks.len()))
         .with_value(if collapsed { "collapsed" } else { "expanded" })
         .with_action(DockAction::ToggleSection(key.to_string()).into())
         .with_disabled(forced_open)
         .with_focusable(!forced_open)
-        .with_cursor(CursorKind::Pointer)
+        .with_cursor(if forced_open {
+            CursorKind::Default
+        } else {
+            CursorKind::Pointer
+        })
         .with_style(
             LayoutStyle::row()
                 .w_full()
-                .px(4.0)
-                .py(1.0)
+                .padding(Edges::xy(7.0, 1.0))
                 .gap(5.0)
                 .align(Align::Center)
                 .shrink(0.0),
@@ -67,11 +78,11 @@ pub fn section(
             } else {
                 IconKind::ChevronDown
             },
-            tokens.text_muted,
-            9.0,
+            muted_ink,
+            10.0,
         ));
-    if ctx.is_hovered(&id) || ctx.is_focused(&id) {
-        header = header.with_background(tokens.bg_surface_hover);
+    if hovered {
+        header = header.with_background(sidebar_row_hover(tokens));
     }
     if let Some(color) = step_color(ctx, section) {
         header = header.child(super::dot(color));
@@ -82,21 +93,29 @@ pub fn section(
             title.to_uppercase(),
             9.5,
             FontWeight::SemiBold,
-            tokens.text_muted,
+            muted_ink,
         ))
         .child(spacer())
         .child(label(
             tasks.len().to_string(),
             9.5,
-            FontWeight::Regular,
-            tokens.text_muted,
+            FontWeight::SemiBold,
+            muted_ink,
         ));
     let mut column = Element::column(Role::Region)
         .with_label(title)
-        .with_style(LayoutStyle::column().w_full().gap(1.0).shrink(0.0))
+        .with_style(LayoutStyle::column().w_full().gap(2.0).shrink(0.0))
         .child(header);
     if !collapsed {
-        column = column.children(tasks.iter().map(|task| row(dock, section, task)));
+        let motion_key = format!("dock-sec:{key}");
+        let shown = ctx.ui.motion.value(&motion_key, 1.0);
+        column = column.child(
+            Element::column(Role::Region)
+                .with_style(LayoutStyle::column().w_full().gap(1.0).shrink(0.0))
+                .with_motion(motion_key, 0.0, 1.0, 160, Ease::Out)
+                .with_effects(shown, 0.0, (1.0 - shown) * -4.0)
+                .children(tasks.iter().map(|task| row(dock, section, task))),
+        );
     }
     column
 }
@@ -106,8 +125,7 @@ fn needs_card(section: ThreadDockSection) -> bool {
 }
 
 fn indicator(dock: &Dock<'_, '_>, section: ThreadDockSection, task: &OrchTask) -> Element {
-    let ctx = dock.ctx;
-    let tokens = ctx.tokens;
+    let tokens = dock.ctx.tokens;
     let live = task.status.is_live();
     let working = task.merge_queued || task.merge_in_progress || is_waiting_on_subthreads(task);
     let slot = |child: Element| {
@@ -123,19 +141,24 @@ fn indicator(dock: &Dock<'_, '_>, section: ThreadDockSection, task: &OrchTask) -
             .child(child)
     };
     if section == ThreadDockSection::Blocked && !live {
-        return slot(super::dot(tokens.text_muted));
+        return slot(super::dot(tokens.text_muted.with_alpha(0.7)));
     }
-    if needs_card(section) || task.status == OrchTaskStatus::Running {
-        let bot = ctx.state.tasks.iter().position(|known| known.id == task.id);
+    if let Some(identity) = dock.crew.get(&task.id).filter(|_| {
+        needs_card(section) || task.status == OrchTaskStatus::Running
+    }) {
         return slot(Element::pixel_art(
-            PixelSpriteKind::CrewBot(bot.unwrap_or(0) as u8),
+            PixelSpriteKind::CrewSprite {
+                bot: identity.bot as u8,
+                palette: identity.palette as u8,
+            },
             16.0,
         ));
     }
     slot(super::dot(match task.status {
-        _ if live || working => tokens.success,
-        OrchTaskStatus::ReadyToShip => tokens.accent_text,
-        OrchTaskStatus::Paused | OrchTaskStatus::Queued => tokens.warning,
+        _ if live || working => tokens.accent_text,
+        OrchTaskStatus::ReadyToShip => tokens.warning,
+        OrchTaskStatus::Paused | OrchTaskStatus::Queued => tokens.warning.with_alpha(0.8),
+        OrchTaskStatus::Completed => tokens.success.with_alpha(0.85),
         OrchTaskStatus::Failed => tokens.danger,
         _ => tokens.text_muted,
     }))
@@ -335,10 +358,31 @@ fn resume(ctx: &RenderCtx<'_>, task: &OrchTask, busy: bool) -> Element {
 }
 
 fn merge_pill(ctx: &RenderCtx<'_>, task: &OrchTask) -> Option<Element> {
+    let tokens = ctx.tokens;
     let merge = describe_merge_pill(task)?;
     Some(
-        tag(merge.label, ctx.tokens.accent_text, Some(&merge.title))
-            .with_test_id(format!("task-merge-{}", task.id)),
+        Element::row(Role::Badge)
+            .with_test_id(format!("task-merge-{}", task.id))
+            .with_label(merge.label)
+            .with_tooltip(merge.title)
+            .with_style(
+                LayoutStyle::row()
+                    .h(18.0)
+                    .px(6.0)
+                    .gap(3.0)
+                    .align(Align::Center)
+                    .shrink(0.0),
+            )
+            .with_background(tokens.accent_soft)
+            .with_border(Border::new(1.0, tokens.accent_border))
+            .with_radius(999.0)
+            .child(Element::icon(IconKind::GitMerge, tokens.accent_text, 9.0))
+            .child(label(
+                merge.label,
+                9.5,
+                FontWeight::SemiBold,
+                tokens.accent_text,
+            )),
     )
 }
 
@@ -395,16 +439,18 @@ fn actions(
         shown.push(resume(ctx, task, busy));
     }
     if open_row {
-        let (name, tooltip, action) = if is_cancellable(task.status) {
+        let (name, tooltip, icon, action) = if is_cancellable(task.status) {
             (
                 format!("Cancel thread {subject}"),
                 "Cancel thread",
+                IconKind::X,
                 DockAction::Cancel(task.id.clone()),
             )
         } else {
             (
                 format!("Remove thread {subject}"),
                 "Remove thread",
+                IconKind::Trash2,
                 DockAction::Remove(task.id.clone()),
             )
         };
@@ -413,7 +459,7 @@ fn actions(
                 ctx,
                 &format!("task-end-{}", task.id),
                 &name,
-                IconKind::X,
+                icon,
                 action.into(),
             )
             .with_disabled(busy)
@@ -421,7 +467,6 @@ fn actions(
             .guard_presses(task.id.clone()),
         );
     }
-    // why: last in both states, so the pointer that opened the row is still on it and not on ✕.
     if blocked {
         let id = &task.id;
         shown.push(pill(
@@ -460,29 +505,73 @@ fn row_is_open(ctx: &RenderCtx<'_>, task_id: &str) -> bool {
     })
 }
 
+fn blend(base: Color, top: Color, alpha: f32) -> Color {
+    let inv = 1.0 - alpha;
+    Color::rgba(
+        base.r * inv + top.r * alpha,
+        base.g * inv + top.g * alpha,
+        base.b * inv + top.b * alpha,
+        1.0,
+    )
+}
+
+fn menu_is_open(ctx: &RenderCtx<'_>) -> bool {
+    ctx.ui
+        .popovers
+        .anchor(roger_state::features::dock::DOCK_MENU)
+        .is_some()
+}
+
+fn row_is_crew_highlighted(dock: &Dock<'_, '_>, task_id: &str) -> Option<CrewIdentity> {
+    if menu_is_open(dock.ctx) {
+        return None;
+    }
+    let identity = dock.crew.get(task_id).copied()?;
+    let ctx = dock.ctx;
+    let hovered = ctx.ui.hovered_dock_task() == Some(task_id)
+        || ctx.is_hovered(&format!("orbit-bot-{task_id}"))
+        || row_is_open(ctx, task_id);
+    hovered.then_some(identity)
+}
+
+enum DetailSpec {
+    Plain(String, Color),
+    Split {
+        prefix: String,
+        prefix_color: Color,
+        rest: String,
+        rest_color: Color,
+    },
+}
+
 struct Line<'a> {
     task: &'a OrchTask,
     badges: Vec<Element>,
+    ticket: Option<String>,
     title: String,
-    detail: Option<(String, Color)>,
+    detail: Option<DetailSpec>,
     age: Option<String>,
+    crew_tag: Option<(&'static str, Color)>,
     indicator: Element,
-    tooltip: String,
     selected: bool,
+    crew_highlighted: bool,
 }
 
-fn title_of(dock: &Dock<'_, '_>, task: &OrchTask) -> String {
-    let title = thread_display_title(task, &dock.prefixes);
-    match thread_ticket_id(task, &dock.prefixes) {
-        Some(id) => format!("{id}: {title}"),
-        None => title.to_string(),
-    }
+fn title_parts(dock: &Dock<'_, '_>, task: &OrchTask) -> (Option<String>, String) {
+    let title = thread_display_title(task, &dock.prefixes).to_string();
+    let ticket = thread_ticket_id(task, &dock.prefixes);
+    (ticket, title)
 }
 
 fn main_part(dock: &Dock<'_, '_>, line: Line<'_>) -> Element {
     let ctx = dock.ctx;
     let tokens = ctx.tokens;
     let id = format!("task-row-{}", line.task.id);
+    let title_color = if line.crew_highlighted {
+        tokens.text_strong
+    } else {
+        tokens.text_primary
+    };
     let mut title_row = Element::row(Role::Region)
         .with_style(
             LayoutStyle::row()
@@ -492,15 +581,30 @@ fn main_part(dock: &Dock<'_, '_>, line: Line<'_>) -> Element {
                 .clip(),
         )
         .children(line.badges);
-    title_row = title_row.child(
-        label(
-            line.title.clone(),
-            11.0,
-            FontWeight::Medium,
-            tokens.text_primary,
-        )
-        .ellipsis(),
-    );
+    if let Some(ticket) = line.ticket {
+        let pair = Element::row(Role::Region)
+            .with_style(
+                LayoutStyle::row()
+                    .grow(1.0)
+                    .shrink(1.0)
+                    .min_w(0.0)
+                    .align(Align::Center)
+                    .clip(),
+            )
+            .child(
+                label(
+                    format!("{ticket}: "),
+                    11.0,
+                    FontWeight::Medium,
+                    tokens.text_secondary,
+                )
+                .with_style(LayoutStyle::default().shrink(0.0)),
+            )
+            .child(label(line.title, 11.0, FontWeight::Medium, title_color).ellipsis());
+        title_row = title_row.child(pair);
+    } else {
+        title_row = title_row.child(label(line.title, 11.0, FontWeight::Medium, title_color).ellipsis());
+    }
     let mut text = Element::column(Role::Region)
         .with_style(
             LayoutStyle::column()
@@ -512,21 +616,36 @@ fn main_part(dock: &Dock<'_, '_>, line: Line<'_>) -> Element {
         )
         .child(title_row);
     let flagged = ctx.state.is_model_flagged(&line.task.id);
-    let mut tooltip = line.tooltip;
-    if flagged {
-        tooltip.push_str(" (model routing flagged)");
-    }
-    if let Some((detail, color)) = line.detail {
-        let mut detail_row =
-            Element::row(Role::Region).with_style(LayoutStyle::row().gap(3.0).align(Align::Center));
+    if let Some(detail) = line.detail {
+        let mut detail_row = Element::row(Role::Region)
+            .with_style(LayoutStyle::row().w_full().gap(3.0).align(Align::Center).clip());
         if flagged {
             detail_row = detail_row.child(
-                Element::icon(IconKind::Flag, tokens.warning, 8.0)
+                Element::icon(IconKind::Flag, tokens.spark, 8.0)
                     .with_label("Model routing flagged"),
             );
         }
-        let detail = label(detail, 9.5, FontWeight::Regular, color).ellipsis();
-        text = text.child(detail_row.child(detail));
+        match detail {
+            DetailSpec::Plain(body, color) => {
+                let ink = if flagged { tokens.spark } else { color };
+                detail_row =
+                    detail_row.child(label(body, 9.5, FontWeight::Medium, ink).ellipsis());
+            }
+            DetailSpec::Split {
+                prefix,
+                prefix_color,
+                rest,
+                rest_color,
+            } => {
+                detail_row = detail_row
+                    .child(
+                        label(prefix, 9.5, FontWeight::Regular, prefix_color)
+                            .with_style(LayoutStyle::default().shrink(0.0)),
+                    )
+                    .child(label(rest, 9.5, FontWeight::Regular, rest_color).ellipsis());
+            }
+        }
+        text = text.child(detail_row);
     }
     let mut main = Element::row(Role::ListItem)
         .with_test_id(id)
@@ -534,7 +653,6 @@ fn main_part(dock: &Dock<'_, '_>, line: Line<'_>) -> Element {
         .with_selected(line.selected)
         .with_action(DockAction::Open(line.task.id.clone()).into())
         .on_shift_click(DockAction::Attach(line.task.id.clone()).into())
-        .with_tooltip(format!("{tooltip} · Right-click for options"))
         .with_focusable(true)
         .with_cursor(CursorKind::Pointer)
         .with_style(
@@ -542,29 +660,79 @@ fn main_part(dock: &Dock<'_, '_>, line: Line<'_>) -> Element {
                 .grow(1.0)
                 .shrink(1.0)
                 .min_w(0.0)
-                .px(6.0)
-                .py(4.0)
+                .min_h(26.0)
+                .padding(Edges::xy(7.0, 5.0))
                 .gap(7.0)
-                .align(Align::Start),
+                .align(Align::Center),
         )
         .with_radius(tokens.radius_sm)
         .child(line.indicator)
         .child(text);
-    if let Some(age) = line.age {
-        main = main.child(label(age, 9.5, FontWeight::Regular, tokens.text_muted));
+    if let Some((bot_name, accent)) = line.crew_tag {
+        main = main.child(
+            Element::row(Role::Badge)
+                .with_style(
+                    LayoutStyle::row()
+                        .padding(Edges::xy(5.0, 1.0))
+                        .align(Align::Center)
+                        .shrink(0.0),
+                )
+                .with_background(accent.with_alpha(0.16))
+                .with_border(Border::new(1.0, accent.with_alpha(0.55)))
+                .with_radius(3.0)
+                .child(Element::text(
+                    bot_name.to_uppercase(),
+                    TextStyle {
+                        font: FontKind::Mono,
+                        size: 9.0,
+                        weight: FontWeight::SemiBold,
+                        line_height: 1.3,
+                        color: accent,
+                        align: TextAlign::Left,
+                        wrap: false,
+                    },
+                )),
+        );
+    } else if let Some(age) = line.age {
+        main = main.child(label(age, 10.0, FontWeight::Regular, tokens.text_muted));
     }
     main
 }
 
 fn is_selected(ctx: &RenderCtx<'_>, dock: &Dock<'_, '_>, task_id: &str) -> bool {
-    ctx.state.canvas_mode == roger_core::CanvasMode::Cards
-        && dock
-            .threads
-            .card_index(task_id)
-            .is_some_and(|index| index == ctx.state.selected_deck_index)
+    if ctx.state.canvas_mode != roger_core::CanvasMode::Cards {
+        return false;
+    }
+    let Some(card) = dock.threads.cards.get(ctx.state.selected_deck_index) else {
+        return false;
+    };
+    card.task_ids().any(|id| id == task_id)
+        || ctx
+            .state
+            .card_thread(card)
+            .is_some_and(|t| t.id == task_id)
 }
 
-fn shell(dock: &Dock<'_, '_>, task: &OrchTask, main: Element) -> Element {
+fn corner_brackets(accent: Color) -> [Element; 4] {
+    let bar = |inset: AbsoluteInset, w: f32, h: f32| {
+        Element::container(Role::Region)
+            .with_style(LayoutStyle::default().pos_absolute(inset).w(w).h(h))
+            .with_background(accent)
+    };
+    [
+        bar(AbsoluteInset::tl(0.0, 0.0), 6.0, 1.5),
+        bar(AbsoluteInset::tl(0.0, 0.0), 1.5, 6.0),
+        bar(AbsoluteInset::br(0.0, 0.0), 6.0, 1.5),
+        bar(AbsoluteInset::br(0.0, 0.0), 1.5, 6.0),
+    ]
+}
+
+fn shell(
+    dock: &Dock<'_, '_>,
+    task: &OrchTask,
+    main: Element,
+    crew_identity: Option<CrewIdentity>,
+) -> Element {
     let ctx = dock.ctx;
     let tokens = ctx.tokens;
     let open = row_is_open(ctx, &task.id);
@@ -580,17 +748,37 @@ fn shell(dock: &Dock<'_, '_>, task: &OrchTask, main: Element) -> Element {
         .with_style(
             LayoutStyle::row()
                 .w_full()
-                .gap(4.0)
+                .min_h(26.0)
+                .gap(2.0)
                 .align(Align::Center)
                 .shrink(0.0),
         )
         .with_radius(tokens.radius_sm)
         .on_context(DockAction::OpenMenu(task.id.clone()).into())
         .child(main);
-    if selected {
-        row = row.with_background(tokens.bg_selected);
-    } else if open || linked || menu_open {
-        row = row.with_background(tokens.bg_surface_hover);
+    if let Some(identity) = crew_identity {
+        let accent = Color::parse_css(identity.accent()).unwrap_or(tokens.accent_text);
+        let base_bg = if dock.elevated {
+            tokens.bg_surface
+        } else {
+            tokens.bg_chat
+        };
+        row = row
+            .with_background(blend(base_bg, accent, 0.14))
+            .with_border(Border::new(1.0, accent.with_alpha(0.58)))
+            .with_shadow(Shadow {
+                offset_x: 0.0,
+                offset_y: 0.0,
+                blur: 12.0,
+                spread: 0.0,
+                color: accent.with_alpha(0.22),
+            })
+            .children(corner_brackets(accent));
+    } else if selected || open || linked || menu_open {
+        row = row.with_background(sidebar_row_hover(tokens));
+        if menu_open {
+            row = row.with_border(Border::new(1.0, tokens.border_subtle));
+        }
     }
     row
 }
@@ -612,31 +800,82 @@ fn row(dock: &Dock<'_, '_>, section: ThreadDockSection, task: &OrchTask) -> Elem
         })
         .unwrap_or_default();
     let open_subs = open_subthreads(&subs);
-    let has_card = dock.threads.card_index(&task.id).is_some();
     let subject = thread_label(task, &dock.prefixes);
+    let open_row = !menu_is_open(ctx) && row_is_open(ctx, &task.id);
+    let crew_highlight = row_is_crew_highlighted(dock, &task.id);
     let settled = matches!(
         section,
         ThreadDockSection::Completed | ThreadDockSection::Ended
     );
-    let age = (settled && describe_merge_pill(task).is_none())
+    let has_merge_pill = describe_merge_pill(task).is_some();
+    let age = (settled && !has_merge_pill && !open_row)
         .then(|| format_thread_age(task, ctx.state.now_ms));
+    let crew_tag = crew_highlight.filter(|_| !open_row && !has_merge_pill).map(|id| {
+        (
+            id.bot.name(),
+            Color::parse_css(id.accent()).unwrap_or(tokens.accent_text),
+        )
+    });
+    let detail_color = if let Some(id) = crew_highlight {
+        Color::parse_css(id.accent())
+            .unwrap_or(tokens.accent_text)
+            .with_alpha(0.88)
+    } else if open_row {
+        tokens.text_secondary.with_alpha(0.95)
+    } else {
+        tokens.text_muted.with_alpha(0.72)
+    };
+    let (ticket, title) = title_parts(dock, task);
     let line = Line {
         task,
         badges: badges(dock, task),
-        title: title_of(dock, task),
-        detail: meta(dock, section, task, &open_subs).map(|text| (text, tokens.text_muted)),
+        ticket,
+        title,
+        detail: meta(dock, section, task, &open_subs)
+            .map(|text| DetailSpec::Plain(text, detail_color)),
         age,
+        crew_tag,
         indicator: indicator(dock, section, task),
-        tooltip: ctx.state.thread_row_tooltip(task, &dock.prefixes, has_card),
         selected: is_selected(ctx, dock, &task.id),
+        crew_highlighted: crew_highlight.is_some(),
     };
-    let mut top = shell(dock, task, main_part(dock, line)).children(actions(
-        dock,
-        section,
-        task,
-        row_is_open(ctx, &task.id),
-        &subject,
-    ));
+    let row_actions = actions(dock, section, task, open_row, &subject);
+    let mut top = shell(dock, task, main_part(dock, line), crew_highlight);
+    if !row_actions.is_empty() {
+        if subs.is_empty() && open_row {
+            let base_bg = if dock.elevated {
+                tokens.bg_surface
+            } else {
+                tokens.bg_chat
+            };
+            let fade_bg = if let Some(id) = crew_highlight {
+                let accent = Color::parse_css(id.accent()).unwrap_or(tokens.accent_text);
+                blend(base_bg, accent, 0.14)
+            } else {
+                blend(base_bg, tokens.text_primary, 0.045)
+            };
+            top = top.child(
+                Element::row(Role::Region)
+                    .with_style(
+                        LayoutStyle::row()
+                            .pos_absolute(AbsoluteInset::new(
+                                Some(1.0),
+                                Some(3.0),
+                                Some(1.0),
+                                None,
+                            ))
+                            .padding(Edges::new(0.0, 2.0, 0.0, 6.0))
+                            .gap(2.0)
+                            .align(Align::Center),
+                    )
+                    .with_background(fade_bg)
+                    .with_radius(tokens.radius_sm)
+                    .children(row_actions),
+            );
+        } else {
+            top = top.children(row_actions);
+        }
+    }
     let can_show_now = is_waiting_on_subthreads(task)
         && !open_subs.iter().any(|sub| is_writer_thread(sub))
         && open_subs
@@ -684,7 +923,7 @@ fn row(dock: &Dock<'_, '_>, section: ThreadDockSection, task: &OrchTask) -> Elem
                 .with_style(
                     LayoutStyle::column()
                         .w_full()
-                        .padding(roger_core::Edges::new(0.0, 0.0, 0.0, 22.0))
+                        .padding(Edges::new(0.0, 0.0, 3.0, 0.0))
                         .shrink(0.0),
                 )
                 .children(
@@ -701,49 +940,62 @@ fn sub_row(dock: &Dock<'_, '_>, task: &OrchTask, name: &str) -> Element {
     let ctx = dock.ctx;
     let tokens = ctx.tokens;
     let has_card = dock.threads.card_index(&task.id).is_some();
+    let closed = task.acknowledged_at.as_deref().is_some_and(|s| !s.is_empty());
     let color = match subthread_state(task) {
-        SubthreadState::Ready => tokens.success,
+        SubthreadState::Ready if !closed => tokens.success.with_alpha(0.85),
         SubthreadState::Updating => tokens.accent_text,
-        SubthreadState::Asking => tokens.warning,
+        SubthreadState::Asking => tokens.warning.with_alpha(0.8),
         _ if task.status == OrchTaskStatus::Failed => tokens.danger,
         _ => tokens.text_muted,
     };
     let id = format!("task-row-{}", task.id);
+    let hovered = ctx.is_hovered(&id)
+        || ctx.is_focused(&id)
+        || ctx.is_hovered(&format!("orbit-bot-{}", task.id))
+        || is_selected(ctx, dock, &task.id);
     let mut button = Element::row(Role::ListItem)
         .with_label(task.title.clone())
         .with_action(DockAction::Open(task.id.clone()).into())
         .on_shift_click(DockAction::Attach(task.id.clone()).into())
         .on_context(DockAction::OpenMenu(task.id.clone()).into())
-        .with_tooltip(format!(
-            "{} · Right-click for options",
-            ctx.state.thread_row_tooltip(task, &dock.prefixes, has_card)
-        ))
         .with_focusable(true)
         .with_cursor(CursorKind::Pointer)
         .with_style(
             LayoutStyle::row()
                 .w_full()
-                .px(6.0)
-                .py(3.0)
-                .gap(6.0)
+                .min_h(22.0)
+                .padding(Edges::new(2.0, 7.0, 2.0, 28.0))
+                .gap(7.0)
                 .align(Align::Center)
                 .shrink(0.0),
         )
         .with_radius(tokens.radius_sm)
         .child(super::dot(color));
-    if ctx.is_hovered(&id) || ctx.is_focused(&id) {
-        button = button.with_background(tokens.bg_surface_hover);
+    if hovered {
+        button = button.with_background(sidebar_row_hover(tokens));
     }
     button
         .with_test_id(id)
-        .child(label(name, 10.5, FontWeight::Regular, tokens.text_primary).ellipsis())
+        .child(
+            label(
+                name,
+                11.0,
+                FontWeight::Regular,
+                if hovered {
+                    tokens.text_primary
+                } else {
+                    tokens.text_secondary
+                },
+            )
+            .ellipsis(),
+        )
         .child(spacer())
         .children(ctx.state.runs_on(task).map(|machine| {
             label(machine, 9.5, FontWeight::Regular, tokens.text_secondary)
         }))
         .child(label(
             subthread_state_label(task, has_card),
-            9.5,
+            10.0,
             FontWeight::Regular,
             tokens.text_muted,
         ))
@@ -753,7 +1005,8 @@ pub fn ended_row(dock: &Dock<'_, '_>, task: &OrchTask) -> Element {
     let ctx = dock.ctx;
     let tokens = ctx.tokens;
     let failed = task.status == OrchTaskStatus::Failed;
-    let mut detail = if failed { "Failed" } else { "Cancelled" }.to_string();
+    let prefix = if failed { "Failed" } else { "Cancelled" }.to_string();
+    let mut rest = String::new();
     let project = task.project_id.as_ref().and_then(|id| {
         let project = ctx.state.projects.iter().find(|p| p.id == *id)?;
         Some(project.name.as_str())
@@ -761,45 +1014,84 @@ pub fn ended_row(dock: &Dock<'_, '_>, task: &OrchTask) -> Element {
     let error = task.error.as_deref().filter(|_| failed);
     for part in [project, error].into_iter().flatten() {
         if !part.is_empty() {
-            detail = format!("{detail} · {part}");
+            rest.push_str(&format!(" · {part}"));
         }
     }
     let open = row_is_open(ctx, &task.id);
     let busy = ctx.state.is_thread_busy(&task.id);
     let subject = thread_label(task, &dock.prefixes);
-    let line = Line {
-        task,
-        badges: Vec::new(),
-        title: title_of(dock, task),
-        detail: Some((
-            detail,
+    let (ticket, title) = title_parts(dock, task);
+    let detail = if rest.is_empty() {
+        DetailSpec::Plain(
+            prefix,
             if failed {
                 tokens.danger
             } else {
                 tokens.text_muted
             },
-        )),
-        age: (!open).then(|| format_thread_age(task, ctx.state.now_ms)),
-        indicator: super::dot(if failed {
-            tokens.danger
-        } else {
-            tokens.text_muted
-        }),
-        tooltip: ctx.state.thread_row_tooltip(task, &dock.prefixes, false),
-        selected: false,
+        )
+    } else {
+        DetailSpec::Split {
+            prefix,
+            prefix_color: if failed {
+                tokens.danger
+            } else {
+                tokens.text_muted
+            },
+            rest,
+            rest_color: tokens.text_muted,
+        }
     };
-    let mut row = shell(dock, task, main_part(dock, line));
-    if open {
-        row = row.child(resume(ctx, task, busy)).child(
-            super::small_button(
-                ctx,
-                &format!("task-dismiss-{}", task.id),
-                &format!("Dismiss {subject}"),
-                IconKind::X,
-                DockAction::DismissEnded(task.id.clone()).into(),
+    let line = Line {
+        task,
+        badges: Vec::new(),
+        ticket,
+        title,
+        detail: Some(detail),
+        age: (!open).then(|| format_thread_age(task, ctx.state.now_ms)),
+        crew_tag: None,
+        indicator: Element::row(Role::Region)
+            .with_style(
+                LayoutStyle::row()
+                    .w(16.0)
+                    .h(16.0)
+                    .align(Align::Center)
+                    .justify(Justify::Center)
+                    .shrink(0.0),
             )
-            .with_disabled(busy)
-            .with_tooltip("Dismiss — stays in History"),
+            .child(super::dot(if failed {
+                tokens.danger
+            } else {
+                tokens.text_muted
+            })),
+        selected: false,
+        crew_highlighted: false,
+    };
+    let mut row = shell(dock, task, main_part(dock, line), None);
+    if open {
+        row = row.child(
+            Element::row(Role::Region)
+                .with_style(
+                    LayoutStyle::row()
+                        .pos_absolute(AbsoluteInset::new(Some(0.0), Some(3.0), Some(0.0), None))
+                        .padding(Edges::new(0.0, 2.0, 0.0, 12.0))
+                        .gap(2.0)
+                        .align(Align::Center),
+                )
+                .with_background(tokens.bg_surface)
+                .with_radius(tokens.radius_sm)
+                .child(resume(ctx, task, busy))
+                .child(
+                    super::small_button(
+                        ctx,
+                        &format!("task-dismiss-{}", task.id),
+                        &format!("Dismiss {subject}"),
+                        IconKind::X,
+                        DockAction::DismissEnded(task.id.clone()).into(),
+                    )
+                    .with_disabled(busy)
+                    .with_tooltip("Dismiss — stays in History"),
+                ),
         );
     }
     row

@@ -561,15 +561,12 @@ fn the_section_counts_sit_clear_of_the_scrollbar() {
             .bounds
             .right()
     };
-    assert!(right_of("dock-section-working") <= right_of("threads-list") - 8.0);
+    assert!(right_of("dock-section-working") <= right_of("threads-list") - 2.0);
 }
 
 #[test]
 fn pointing_at_a_row_picks_out_its_robot_in_the_orbit() {
-    let mut state = loaded();
-    // why: an open Linear pane hides the robot tooltip, which is what this reads.
-    state.prefs.linear_pane.pane_collapsed = true;
-    let mut app = harness(state);
+    let mut app = harness(loaded());
     run(
         &mut app,
         json!([

@@ -138,7 +138,7 @@ impl AppState {
                 if self.selected_task_id.is_none() {
                     self.selected_task_id = Some(task.id.clone());
                 }
-                self.receive_task(task);
+                self.receive_task_placed(task, true);
             }
             OrchEvent::TaskUpdated { task } => {
                 self.show_activity_of(&task);
@@ -450,10 +450,18 @@ impl AppState {
     }
 
     pub(crate) fn receive_task(&mut self, task: OrchTask) {
+        self.receive_task_placed(task, false);
+    }
+
+    fn receive_task_placed(&mut self, task: OrchTask, prepend: bool) {
         let home = task_home(&task);
         self.note_orbit_change(&task, home);
         if self.connection.is_demo() {
-            upsert_by_id(&mut self.tasks, task, |task| &task.id);
+            if prepend {
+                upsert_first(&mut self.tasks, task);
+            } else {
+                upsert_by_id(&mut self.tasks, task, |task| &task.id);
+            }
             return;
         }
         for (list, place) in [
@@ -466,6 +474,7 @@ impl AppState {
             }
         }
         match home {
+            TaskHome::Active if prepend => upsert_first(&mut self.tasks, task),
             TaskHome::Active => upsert_by_id(&mut self.tasks, task, |task| &task.id),
             TaskHome::Finished => upsert_first(&mut self.history_tasks, task),
             TaskHome::Ended => upsert_first(&mut self.failed_tasks, task),

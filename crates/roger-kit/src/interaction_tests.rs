@@ -1572,3 +1572,89 @@ fn misspelled_words_are_underlined_and_found_under_the_pointer_but_never_in_secr
     assert_eq!(found(5.0), Some(("text".to_string(), 0..4)));
     assert_eq!(found(60.0), None);
 }
+
+fn preview_view(_app: &App, ui: &Interaction, _tokens: &ResolvedTokens) -> Element {
+    let mut tree = root()
+        .child(btn("outside"))
+        .child(btn("composer-chip"))
+        .child(btn("task-row-alpha"))
+        .child(btn("task-row-beta"));
+    if ui.previews("composer-chip") {
+        let card = Element::column(Role::Region)
+            .with_test_id("composer-chip-preview")
+            .with_style(LayoutStyle::column().w(160.0).h(48.0))
+            .child(btn("preview-inspect"))
+            .with_layer(roger_layout::LayerSpec {
+                kind: roger_core::LayerKind::Tooltip,
+                anchor: Some(roger_core::Anchor::Node("composer-chip".into())),
+                placement: Placement {
+                    side: roger_layout::Side::Bottom,
+                    align: roger_layout::Align::Start,
+                    offset: 4.0,
+                },
+                dismiss: None,
+                takes_focus: false,
+                autofocus: None,
+                inert: false,
+            });
+        tree = tree.child(card);
+    }
+    tree
+}
+
+#[test]
+fn hover_preview_opens_after_delay_stays_open_inside_card_and_closes_after_grace() {
+    let mut d = Driver::new(App::default(), preview_view);
+    let chip = d.bounds("composer-chip").center();
+    let outside = d.bounds("outside").center();
+
+    d.send(InputEvent::PointerMove(chip));
+    assert!(!d.shows("composer-chip-preview"));
+
+    d.wait(0.15);
+    assert!(d.shows("composer-chip-preview"));
+    assert_eq!(d.ui.active_preview_anchor(), Some("composer-chip"));
+
+    let inspect = d.bounds("preview-inspect").center();
+    d.send(InputEvent::PointerMove(inspect));
+    d.wait(0.25);
+    assert!(d.shows("composer-chip-preview"));
+    d.click("preview-inspect");
+    assert_eq!(d.fired("preview-inspect"), 1);
+
+    d.send(InputEvent::PointerMove(outside));
+    d.wait(0.05);
+    assert!(d.shows("composer-chip-preview"));
+    d.wait(0.15);
+    assert!(!d.shows("composer-chip-preview"));
+    assert_eq!(d.ui.active_preview_anchor(), None);
+
+    d.send(InputEvent::PointerMove(chip));
+    d.wait(0.15);
+    assert!(d.shows("composer-chip-preview"));
+    d.key(KeyCode::Escape);
+    assert!(!d.shows("composer-chip-preview"));
+}
+
+#[test]
+fn dock_row_hover_uses_short_leave_grace_and_switches_immediately() {
+    let mut d = Driver::new(App::default(), preview_view);
+    let alpha = d.bounds("task-row-alpha").center();
+    let beta = d.bounds("task-row-beta").center();
+    let outside = d.bounds("outside").center();
+
+    d.send(InputEvent::PointerMove(alpha));
+    assert_eq!(d.ui.hovered_dock_task(), Some("alpha"));
+
+    d.send(InputEvent::PointerMove(outside));
+    d.wait(0.04);
+    assert_eq!(d.ui.hovered_dock_task(), Some("alpha"));
+
+    d.wait(0.12);
+    assert_eq!(d.ui.hovered_dock_task(), None);
+
+    d.send(InputEvent::PointerMove(alpha));
+    assert_eq!(d.ui.hovered_dock_task(), Some("alpha"));
+    d.send(InputEvent::PointerMove(beta));
+    assert_eq!(d.ui.hovered_dock_task(), Some("beta"));
+}

@@ -691,6 +691,7 @@ pub enum IconKind {
 pub enum PixelSpriteKind {
     RogerAppIcon,
     CrewBot(u8),
+    CrewSprite { bot: u8, palette: u8 },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]

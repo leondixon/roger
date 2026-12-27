@@ -64,6 +64,8 @@ const HOME: [[u8; 3]; 2] = [[0xea, 0xd2, 0x92], [0xff, 0xff, 0xff]];
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OrbitBotInput {
     pub bot_idx: u8,
+    #[serde(default)]
+    pub palette_idx: u8,
     pub planet_idx: usize,
     pub pose: OrbitPose,
     pub sign: Option<OrbitSign>,
@@ -134,6 +136,7 @@ pub struct OrbitPlanetGeom {
 pub struct OrbitBotGeom {
     pub input_idx: usize,
     pub bot_idx: u8,
+    pub palette_idx: u8,
     pub planet_idx: usize,
     pub pose: OrbitPose,
     pub sign: Option<OrbitSign>,
@@ -423,6 +426,7 @@ pub fn compute_orbit_scene(
         bots.push(OrbitBotGeom {
             input_idx,
             bot_idx: b.bot_idx,
+            palette_idx: b.palette_idx,
             planet_idx: p_idx,
             pose: b.pose,
             sign: b.sign,
@@ -624,6 +628,7 @@ mod tests {
             bots: (0..4)
                 .map(|i| OrbitBotInput {
                     bot_idx: i,
+                    palette_idx: i,
                     planet_idx: 0,
                     pose: OrbitPose::Orbit,
                     sign: None,
@@ -656,6 +661,7 @@ mod tests {
             let params = OrbitSceneParams {
                 bots: vec![OrbitBotInput {
                     bot_idx: 0,
+                    palette_idx: 0,
                     planet_idx: 0,
                     pose: OrbitPose::Orbit,
                     sign: None,
@@ -705,6 +711,7 @@ mod tests {
             bots: (0..3)
                 .map(|i| OrbitBotInput {
                     bot_idx: i,
+                    palette_idx: i,
                     planet_idx: usize::from(i),
                     pose: OrbitPose::Orbit,
                     sign: None,

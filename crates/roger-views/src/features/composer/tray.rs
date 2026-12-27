@@ -1,18 +1,25 @@
 use super::icon_button;
+use crate::features::linear::{status_color, status_icon};
 use crate::main_view::RenderCtx;
 use roger_core::{
-    Border, ComposerAction, CursorKind, Edges, FontWeight, IconKind, InspectorTab, LayerKind,
-    NativeAction, Role, ShellAction, UiAction,
+    Border, Color, ComposerAction, CursorKind, DocumentsAction, Edges, FontKind, FontWeight,
+    IconKind, InspectorTab, LayerKind, NativeAction, PixelSpriteKind, Role, Shadow, ShellAction,
+    TextAlign, TextStyle, UiAction,
 };
-use roger_kit::{badge, label, paragraph, Tone};
-use roger_layout::{Align, Element, LayerSpec, LayoutStyle, Placement, Side};
+use roger_kit::rich::MarkdownView;
+use roger_kit::{
+    divider, label, mono_line, paragraph, preview_enter, quiet_scroll_area, spacer, tone_colors,
+    Tone,
+};
+use roger_layout::{Align, Element, Justify, LayerSpec, LayoutStyle, Placement, Side};
 use roger_protocol::{AttachedContextItem, Attachment, OrchTaskStatus, StatusRefTone};
 use roger_state::features::composer::{PendingAttachment, UploadState};
-use roger_state::logic::integrations::linear_mentions::{
-    preview_from_context_item, truncate_preview_text,
-};
+use roger_state::logic::integrations::linear_mentions::preview_from_context_item;
 use roger_state::logic::threads::artifacts::group_artifact_versions;
 use roger_state::logic::threads::thread_context::{extract_thread_preview, ThreadContextOptions};
+use roger_state::logic::threads::ticket_status::{
+    linear_ticket_status, original_status_name, ticket_status_label,
+};
 
 fn group(name: &str, chips: impl Iterator<Item = Element>) -> Element {
     Element::container(Role::List)
@@ -64,15 +71,36 @@ fn opens(chip: Element, action: UiAction) -> Element {
         .with_cursor(CursorKind::Pointer)
 }
 
-fn preview(ctx: &RenderCtx<'_>, anchor: &str, name: String, lines: Vec<Element>) -> Element {
+fn preview_shell(
+    ctx: &RenderCtx<'_>,
+    anchor: &str,
+    name: String,
+    border: Option<Border>,
+    max_height: Option<f32>,
+    lines: Vec<Element>,
+) -> Element {
     let tokens = ctx.tokens;
-    Element::column(Role::Tooltip)
-        .with_test_id(format!("{anchor}-preview"))
+    let id = format!("{anchor}-preview");
+    let mut style = LayoutStyle::column()
+        .w(320.0)
+        .padding(Edges::xy(12.0, 10.0))
+        .gap(7.0);
+    if let Some(max_h) = max_height {
+        style = style.max_h(max_h).clip();
+    }
+    let mut panel = Element::column(Role::Dialog)
+        .with_test_id(id.clone())
         .with_label(name)
-        .with_style(LayoutStyle::column().w(320.0).p(12.0).gap(6.0))
+        .with_style(style)
         .with_background(tokens.bg_elevated)
-        .with_border(Border::new(1.0, tokens.border_medium))
         .with_radius(tokens.radius_lg)
+        .with_shadow(Shadow {
+            offset_x: 0.0,
+            offset_y: 10.0,
+            blur: 28.0,
+            spread: 0.0,
+            color: tokens.shadow_pop,
+        })
         .with_layer(LayerSpec {
             kind: LayerKind::Tooltip,
             anchor: Some(roger_core::Anchor::Node(anchor.to_string())),
@@ -84,9 +112,34 @@ fn preview(ctx: &RenderCtx<'_>, anchor: &str, name: String, lines: Vec<Element>)
             dismiss: None,
             takes_focus: false,
             autofocus: None,
-            inert: true,
+            inert: false,
         })
-        .children(lines)
+        .children(lines);
+    if let Some(border) = border {
+        panel = panel.with_border(border);
+    }
+    preview_enter(ctx.ui, &id, panel)
+}
+
+fn pill_badge(text: &str, icon: Option<IconKind>, tone: Tone, outline: bool, tokens: &roger_core::ResolvedTokens) -> Element {
+    let (bg, border, fg) = tone_colors(tone, tokens);
+    let mut el = Element::row(Role::Badge)
+        .with_label(text)
+        .with_style(
+            LayoutStyle::row()
+                .h(16.0)
+                .px(6.0)
+                .gap(3.0)
+                .align(Align::Center)
+                .shrink(0.0),
+        )
+        .with_background(if outline { Color::TRANSPARENT } else { bg })
+        .with_border(Border::new(1.0, border))
+        .with_radius(999.0);
+    if let Some(icon) = icon {
+        el = el.child(Element::icon(icon, fg, 9.0));
+    }
+    el.child(label(text, 10.0, FontWeight::Medium, fg))
 }
 
 fn thread_preview(ctx: &RenderCtx<'_>, anchor: &str, item: &AttachedContextItem) -> Element {
@@ -101,17 +154,22 @@ fn thread_preview(ctx: &RenderCtx<'_>, anchor: &str, item: &AttachedContextItem)
         .decisions
         .iter()
         .filter(|d| d.task_id == item.ref_id && d.status == "pending");
+    let crew_identity = task.and_then(|t| {
+        let threads = state.dock_threads();
+        state.crew_identities(&threads).get(&t.id).copied()
+    });
     let options = ThreadContextOptions {
         project_name: project.map(|project| project.name.as_str()),
+        crew_identity,
         pending_decisions: task.map(|_| pending.count() as u64),
         artifact_count: task.map(|_| group_artifact_versions(artifacts).len() as u64),
         live_activity: task.and_then(|task| {
             let live = state.live_activity.get(&task.id);
             live.or(task.current_activity.as_ref()).map(String::as_str)
         }),
-        ..Default::default()
     };
     let thread = extract_thread_preview(item, task, &options);
+    let accent = Color::parse_css(&thread.accent).unwrap_or(tokens.accent_text);
 
     let tone = match thread.status_tone {
         StatusRefTone::Live if thread.merge_queued => Tone::Accent,
@@ -120,9 +178,72 @@ fn thread_preview(ctx: &RenderCtx<'_>, anchor: &str, item: &AttachedContextItem)
         StatusRefTone::Fail => Tone::Danger,
         StatusRefTone::Muted | StatusRefTone::Unknown => Tone::Neutral,
     };
-    let mut badges = Element::row(Role::Region)
-        .with_style(LayoutStyle::row().gap(6.0).align(Align::Center))
-        .child(badge(thread.status_label, tone, tokens));
+
+    let mut meta = Element::row(Role::Region)
+        .with_style(LayoutStyle::row().w_full().gap(5.0).align(Align::Center));
+    if let (Some(bot), Some(palette)) = (thread.bot, thread.palette) {
+        meta = meta.child(
+            Element::row(Role::Region)
+                .with_style(
+                    LayoutStyle::row()
+                        .w(22.0)
+                        .h(22.0)
+                        .align(Align::Center)
+                        .justify(Justify::Center)
+                        .shrink(0.0),
+                )
+                .with_background(Color::from_rgba8(0x15, 0x16, 0x19, 0xff))
+                .with_border(Border::new(1.0, accent.with_alpha(0.72)))
+                .with_radius(11.0)
+                .child(Element::pixel_art(
+                    PixelSpriteKind::CrewSprite {
+                        bot: bot as u8,
+                        palette: palette as u8,
+                    },
+                    16.0,
+                )),
+        );
+    } else {
+        meta = meta.child(
+            Element::container(Role::Region)
+                .with_style(LayoutStyle::default().w(7.0).h(7.0).shrink(0.0))
+                .with_background(accent)
+                .with_radius(3.5),
+        );
+    }
+    meta = meta.child(pill_badge(
+        thread.status_label,
+        thread.merge_queued.then_some(IconKind::GitMerge),
+        tone,
+        false,
+        tokens,
+    ));
+    if let Some(bot) = thread.bot {
+        meta = meta.child(
+            Element::row(Role::Badge)
+                .with_style(
+                    LayoutStyle::row()
+                        .padding(Edges::xy(5.0, 1.0))
+                        .align(Align::Center)
+                        .shrink(0.0),
+                )
+                .with_background(accent.with_alpha(0.14))
+                .with_border(Border::new(1.0, accent.with_alpha(0.52)))
+                .with_radius(3.0)
+                .child(Element::text(
+                    bot.name().to_uppercase(),
+                    TextStyle {
+                        font: FontKind::Mono,
+                        size: 9.0,
+                        weight: FontWeight::SemiBold,
+                        line_height: 1.3,
+                        color: accent,
+                        align: TextAlign::Left,
+                        wrap: false,
+                    },
+                )),
+        );
+    }
     if thread.pending_decisions > 0 {
         let noun = if thread.pending_decisions == 1 {
             "decision"
@@ -130,65 +251,376 @@ fn thread_preview(ctx: &RenderCtx<'_>, anchor: &str, item: &AttachedContextItem)
             "decisions"
         };
         let count = format!("{} {noun}", thread.pending_decisions);
-        badges = badges.child(badge(count, Tone::Warning, tokens));
+        meta = meta.child(pill_badge(
+            &count,
+            Some(IconKind::AlertTriangle),
+            Tone::Warning,
+            true,
+            tokens,
+        ));
     }
-    let small = |text: String| label(text, 11.0, FontWeight::Medium, tokens.text_muted);
-    let mut lines = vec![badges, paragraph(&*thread.title, 12.5, tokens.text_primary, 1.35)];
-    let place: Vec<String> = [thread.project_name, thread.branch]
-        .into_iter()
-        .flatten()
-        .collect();
-    if !place.is_empty() {
-        lines.push(small(place.join(" · ")).ellipsis());
-    }
-    let failed = task.is_some_and(|task| task.status == OrchTaskStatus::Failed);
-    let (body, color) = match (thread.error.filter(|_| failed), thread.live_activity) {
-        (Some(error), _) => (error, tokens.danger),
-        (None, live) => {
-            let body = live
-                .or(thread.latest_summary)
-                .or(thread.goal)
-                .unwrap_or_else(|| "No activity summary yet.".to_string());
-            (body, tokens.text_secondary)
+
+    let title = Element::text(
+        thread.title.clone(),
+        TextStyle {
+            font: FontKind::Sans,
+            size: 13.0,
+            weight: FontWeight::SemiBold,
+            line_height: 1.35,
+            color: tokens.text_strong,
+            align: TextAlign::Left,
+            wrap: true,
+        },
+    )
+    .with_style(LayoutStyle::default().w_full());
+
+    let mut lines = vec![meta, title];
+
+    if thread.project_name.is_some() || thread.branch.is_some() {
+        let repo_chip = thread.project_name.as_ref().map(|name| {
+            Element::row(Role::Region)
+                .with_style(LayoutStyle::row().gap(4.0).align(Align::Center).min_w(0.0))
+                .child(Element::icon(IconKind::Folder, tokens.text_secondary, 11.0))
+                .child(label(name.as_str(), 11.0, FontWeight::Regular, tokens.text_secondary).ellipsis())
+        });
+        let branch_chip = thread.branch.as_ref().map(|branch| {
+            Element::row(Role::Region)
+                .with_style(LayoutStyle::row().gap(4.0).align(Align::Center).min_w(0.0))
+                .child(Element::icon(IconKind::GitBranch, tokens.text_muted, 11.0))
+                .child(mono_line(branch.as_str(), 10.5, tokens.text_muted).ellipsis())
+        });
+        let combined_len = thread.project_name.as_ref().map_or(0, String::len)
+            + thread.branch.as_ref().map_or(0, String::len);
+        if combined_len > 30 && repo_chip.is_some() && branch_chip.is_some() {
+            lines.push(
+                Element::column(Role::Region)
+                    .with_style(LayoutStyle::column().w_full().gap(4.0).min_w(0.0))
+                    .children(repo_chip)
+                    .children(branch_chip),
+            );
+        } else {
+            lines.push(
+                Element::row(Role::Region)
+                    .with_style(LayoutStyle::row().w_full().gap(8.0).align(Align::Center).min_w(0.0))
+                    .children(repo_chip)
+                    .children(branch_chip),
+            );
         }
+    }
+
+    let shows_activity = thread.status.is_live()
+        || matches!(
+            thread.status,
+            OrchTaskStatus::Queued | OrchTaskStatus::ReadyToShip
+        );
+    let (is_live, body_text, body_color) = if shows_activity && thread.live_activity.is_some() {
+        (true, thread.live_activity.unwrap_or_default(), tokens.text_primary)
+    } else if thread.status == OrchTaskStatus::Failed && thread.error.is_some() {
+        (false, thread.error.unwrap_or_default(), tokens.danger)
+    } else if let Some(summary) = thread.latest_summary {
+        (false, summary, tokens.text_secondary)
+    } else if let Some(live) = thread.live_activity {
+        (true, live, tokens.text_primary)
+    } else if let Some(goal) = thread.goal {
+        (false, goal, tokens.text_secondary)
+    } else {
+        (false, "No activity summary yet.".to_string(), tokens.text_muted)
     };
-    lines.push(paragraph(body, 11.5, color, 1.4));
-    lines.push(small(match thread.artifact_count {
-        0 if thread.exists_live => "Click chip to inspect".to_string(),
-        0 => "Thread removed".to_string(),
-        1 => "1 artifact".to_string(),
-        count => format!("{count} artifacts"),
-    }));
+    let mut body_row = Element::row(Role::Region)
+        .with_style(LayoutStyle::row().w_full().gap(6.0).align(Align::Start));
+    if is_live {
+        body_row = body_row.child(
+            Element::container(Role::Region)
+                .with_style(
+                    LayoutStyle::default()
+                        .w(6.0)
+                        .h(6.0)
+                        .margin(Edges::new(6.0, 0.0, 0.0, 0.0))
+                        .shrink(0.0),
+                )
+                .with_background(accent)
+                .with_radius(3.0),
+        );
+    }
+    body_row = body_row.child(
+        paragraph(body_text, 12.0, body_color, 1.45)
+            .with_style(LayoutStyle::default().grow(1.0).min_w(0.0)),
+    );
+    lines.push(body_row);
+
+    let left_foot = if thread.artifact_count > 0 {
+        let noun = if thread.artifact_count == 1 {
+            "artifact"
+        } else {
+            "artifacts"
+        };
+        Element::row(Role::Region)
+            .with_style(LayoutStyle::row().gap(4.0).align(Align::Center))
+            .child(Element::icon(IconKind::FileText, tokens.text_muted, 10.0))
+            .child(label(
+                format!("{} {noun}", thread.artifact_count),
+                11.0,
+                FontWeight::Regular,
+                tokens.text_muted,
+            ))
+    } else {
+        label(
+            if thread.exists_live {
+                "Click chip to inspect"
+            } else {
+                "Thread removed"
+            },
+            11.0,
+            FontWeight::Regular,
+            tokens.text_muted,
+        )
+    };
+    let mut foot_row = Element::row(Role::Region)
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .padding(Edges::new(6.0, 0.0, 0.0, 0.0))
+                .gap(8.0)
+                .align(Align::Center)
+                .justify(Justify::SpaceBetween),
+        )
+        .child(left_foot)
+        .child(spacer());
+    if thread.exists_live && !thread.task_id.is_empty() {
+        let inspect_id = format!("{anchor}-inspect");
+        let hovered = ctx.is_hovered(&inspect_id);
+        foot_row = foot_row.child(
+            Element::row(Role::Button)
+                .with_test_id(inspect_id)
+                .with_label(format!("Inspect {}", thread.title))
+                .with_action(UiAction::OpenInspector {
+                    task_id: thread.task_id.clone(),
+                    tab: InspectorTab::Activity,
+                })
+                .with_focusable(true)
+                .with_cursor(CursorKind::Pointer)
+                .with_style(
+                    LayoutStyle::row()
+                        .padding(Edges::xy(7.0, 2.0))
+                        .gap(3.0)
+                        .align(Align::Center)
+                        .shrink(0.0),
+                )
+                .with_background(if hovered {
+                    tokens.bg_surface_hover
+                } else {
+                    tokens.bg_surface
+                })
+                .with_radius(6.0)
+                .child(label("Inspect", 11.0, FontWeight::Medium, tokens.accent_text))
+                .child(Element::icon(IconKind::ArrowUpRight, tokens.accent_text, 11.0)),
+        );
+    }
+    lines.push(
+        Element::column(Role::Region)
+            .with_style(LayoutStyle::column().w_full())
+            .child(divider(tokens))
+            .child(foot_row),
+    );
+
     let name = format!("Thread {} preview", thread.title);
-    preview(ctx, anchor, name, lines)
+    preview_shell(
+        ctx,
+        anchor,
+        name,
+        Some(Border::new(1.0, tokens.border_subtle)),
+        None,
+        lines,
+    )
 }
 
 fn issue_preview_card(ctx: &RenderCtx<'_>, anchor: &str, item: &AttachedContextItem) -> Element {
     let tokens = ctx.tokens;
     let issue = preview_from_context_item(item);
-    let description = if issue.description.is_empty() {
-        "No description".to_string()
-    } else {
-        truncate_preview_text(&issue.description, 400).text
-    };
-    let lines = vec![
-        label(
-            [issue.code, issue.status]
-                .into_iter()
-                .filter(|part| !part.is_empty())
-                .collect::<Vec<_>>()
-                .join(" · "),
-            11.0,
-            FontWeight::Medium,
+    let mut meta = Element::row(Role::Region)
+        .with_style(LayoutStyle::row().w_full().gap(5.0).align(Align::Center))
+        .child(
+            Element::row(Role::Region)
+                .with_style(LayoutStyle::row().gap(4.0).align(Align::Center).shrink(0.0))
+                .child(Element::icon(IconKind::Ticket, tokens.accent_text, 11.0))
+                .child(Element::text(
+                    issue.code.clone(),
+                    TextStyle {
+                        font: FontKind::Mono,
+                        size: 11.0,
+                        weight: FontWeight::SemiBold,
+                        line_height: 1.25,
+                        color: tokens.accent_text,
+                        align: TextAlign::Left,
+                        wrap: false,
+                    },
+                )),
+        );
+    if !issue.status.is_empty() {
+        let status = linear_ticket_status(issue.status_type.as_deref(), &issue.status);
+        let color = status_color(status, tokens);
+        meta = meta.child(
+            Element::row(Role::Badge)
+                .with_style(
+                    LayoutStyle::row()
+                        .h(16.0)
+                        .px(5.0)
+                        .gap(4.0)
+                        .align(Align::Center)
+                        .shrink(0.0),
+                )
+                .with_background(color.with_alpha(0.14))
+                .with_radius(999.0)
+                .child(Element::icon(status_icon(status), color, 10.0))
+                .child(label(
+                    ticket_status_label(status, &issue.status),
+                    10.5,
+                    FontWeight::Medium,
+                    color,
+                )),
+        );
+        if let Some(original) = original_status_name(status, &issue.status) {
+            meta = meta.child(label(original, 11.0, FontWeight::Regular, tokens.text_muted));
+        }
+    }
+    if !issue.priority.is_empty() {
+        let lower = issue.priority.to_ascii_lowercase();
+        let tone = if lower.contains("urgent") || lower.contains("high") {
+            Tone::Warning
+        } else {
+            Tone::Neutral
+        };
+        meta = meta.child(pill_badge(&issue.priority, None, tone, true, tokens));
+    }
+
+    let title = Element::text(
+        issue.title.clone(),
+        TextStyle {
+            font: FontKind::Sans,
+            size: 13.0,
+            weight: FontWeight::SemiBold,
+            line_height: 1.35,
+            color: tokens.text_strong,
+            align: TextAlign::Left,
+            wrap: true,
+        },
+    )
+    .with_style(LayoutStyle::default().w_full());
+
+    let mut lines = vec![meta, title];
+
+    if issue.description.is_empty() {
+        lines.push(label(
+            "No description",
+            12.0,
+            FontWeight::Regular,
             tokens.text_muted,
-        ),
-        paragraph(issue.title.clone(), 12.5, tokens.text_primary, 1.35),
-        paragraph(description, 11.5, tokens.text_secondary, 1.4),
-    ];
-    preview(
+        ));
+    } else {
+        let key = format!("linear-preview:{anchor}");
+        let view = ctx.state.features.documents.view(&key);
+        let document = key.clone();
+        let events = move |event| {
+            Some(
+                DocumentsAction::Event {
+                    document: document.clone(),
+                    task_id: None,
+                    event,
+                }
+                .into(),
+            )
+        };
+        let mut markdown = MarkdownView::new(&key);
+        markdown.size = 12.0;
+        markdown.line_height = 1.45;
+        markdown.gap = 5.0;
+        markdown.events = Some(&events);
+        markdown.state = Some(&view);
+        lines.push(
+            quiet_scroll_area(ctx.ui, &format!("{anchor}-desc-scroll"), tokens)
+                .with_style(LayoutStyle::column().w_full().max_h(260.0).min_h(0.0).clip())
+                .child(markdown.view(&issue.description, tokens)),
+        );
+    }
+
+    let visible_labels: Vec<&String> = issue.labels.iter().take(3).collect();
+    let extra_labels = issue.labels.len().saturating_sub(visible_labels.len());
+    let url = issue.url.clone().filter(|u| !u.is_empty());
+    let has_footer = !issue.assignee.is_empty() || !visible_labels.is_empty() || url.is_some();
+    if has_footer {
+        let mut foot = Element::row(Role::Region).with_style(
+            LayoutStyle::row()
+                .w_full()
+                .padding(Edges::new(4.0, 0.0, 0.0, 0.0))
+                .gap(6.0)
+                .align(Align::Center),
+        );
+        if !issue.assignee.is_empty() {
+            foot = foot.child(
+                Element::row(Role::Region)
+                    .with_style(LayoutStyle::row().gap(3.0).align(Align::Center).min_w(0.0))
+                    .child(Element::icon(IconKind::User, tokens.text_muted, 10.0))
+                    .child(label(&issue.assignee, 11.0, FontWeight::Regular, tokens.text_muted).ellipsis()),
+            );
+        }
+        for name in visible_labels {
+            foot = foot.child(
+                Element::row(Role::Region)
+                    .with_style(LayoutStyle::row().gap(3.0).align(Align::Center).min_w(0.0))
+                    .child(Element::icon(IconKind::Tag, tokens.text_muted, 10.0))
+                    .child(label(name, 11.0, FontWeight::Regular, tokens.text_muted).ellipsis()),
+            );
+        }
+        if extra_labels > 0 {
+            foot = foot.child(label(
+                format!("+{extra_labels}"),
+                11.0,
+                FontWeight::Regular,
+                tokens.text_muted,
+            ));
+        }
+        foot = foot.child(spacer());
+        if let Some(url) = url {
+            let open_id = format!("{anchor}-open");
+            let hovered = ctx.is_hovered(&open_id);
+            foot = foot.child(
+                Element::row(Role::Button)
+                    .with_test_id(open_id)
+                    .with_label(format!("Open {} in Linear", issue.code))
+                    .with_action(UiAction::Native(NativeAction::OpenExternal(url)))
+                    .with_focusable(true)
+                    .with_cursor(CursorKind::Pointer)
+                    .with_style(
+                        LayoutStyle::row()
+                            .padding(Edges::xy(6.0, 2.0))
+                            .gap(3.0)
+                            .align(Align::Center)
+                            .shrink(0.0),
+                    )
+                    .with_background(if hovered {
+                        tokens.bg_surface_hover
+                    } else {
+                        tokens.bg_surface
+                    })
+                    .with_radius(6.0)
+                    .child(Element::icon(IconKind::ExternalLink, tokens.accent_text, 10.0))
+                    .child(label("Open", 11.0, FontWeight::Medium, tokens.accent_text)),
+            );
+        }
+        lines.push(
+            Element::column(Role::Region)
+                .with_style(LayoutStyle::column().w_full())
+                .child(divider(tokens))
+                .child(foot),
+        );
+    }
+
+    preview_shell(
         ctx,
         anchor,
-        format!("Preview Linear issue {}", item.title),
+        format!("Preview Linear issue {}: {}", issue.code, issue.title),
+        None,
+        Some((ctx.viewport.height - 16.0).min(480.0)),
         lines,
     )
 }
