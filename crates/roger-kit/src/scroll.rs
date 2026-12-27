@@ -8,7 +8,8 @@ use std::collections::HashMap;
 
 const PIN_THRESHOLD: f32 = 8.0;
 const JUMP_THRESHOLD: f32 = 120.0;
-const OVERSCAN: f32 = 240.0;
+const TOP_OVERSCAN: f32 = 120.0;
+const BOTTOM_OVERSCAN: f32 = 200.0;
 /// why: stands in until the first layout reports the viewport height.
 const FIRST_VIEWPORT: f32 = 1000.0;
 const GLIDE_RATE: f32 = 18.0;
@@ -274,8 +275,8 @@ impl ScrollState {
         } else {
             self.offset.y
         };
-        let first = rows.row_at(top - OVERSCAN);
-        let last = rows.row_at(top + self.viewport.height + OVERSCAN);
+        let first = rows.row_at(top - TOP_OVERSCAN);
+        let last = rows.row_at(top + self.viewport.height + BOTTOM_OVERSCAN);
         first..(last + 1).min(count)
     }
 

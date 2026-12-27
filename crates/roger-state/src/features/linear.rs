@@ -156,8 +156,12 @@ impl AppState {
     }
 
     pub fn linear_card_keys(&self) -> HashMap<String, String> {
+        Self::linear_card_keys_from(&self.deck_cards())
+    }
+
+    pub fn linear_card_keys_from(cards: &[crate::DeckCard]) -> HashMap<String, String> {
         let mut map = HashMap::new();
-        for card in self.deck_cards() {
+        for card in cards {
             if card.kind == crate::DeckCardKind::Blocked {
                 continue;
             }

@@ -49,7 +49,8 @@ fn close(overlay: bool) -> UiAction {
 
 pub(super) fn pill(ctx: &RenderCtx<'_>, beside: bool) -> Element {
     let tokens = ctx.tokens;
-    let listing = ctx.state.linear_listing(&ctx.state.linear_card_keys());
+    let card_keys = roger_state::AppState::linear_card_keys_from(ctx.deck_cards());
+    let listing = ctx.state.linear_listing(&card_keys);
     let text = format_linear_pill_text(&listing.groups, ctx.state.linear_loaded());
     let status = leading_linear_group(&listing.groups).and_then(|group| group.status);
     let filters = ctx.state.linear_filters();
@@ -111,18 +112,29 @@ pub(super) fn pill(ctx: &RenderCtx<'_>, beside: bool) -> Element {
 
 struct Pane<'a, 's> {
     ctx: &'a RenderCtx<'s>,
-    card_keys: HashMap<String, String>,
+    links_by_key: HashMap<&'s str, Vec<LinearThreadLink<'s>>>,
     shown: usize,
 }
 
 pub(super) fn pane(ctx: &RenderCtx<'_>, overlay: bool) -> Element {
     let state = ctx.state;
     let tokens = ctx.tokens;
-    let card_keys = state.linear_card_keys();
+    let card_keys = roger_state::AppState::linear_card_keys_from(ctx.deck_cards());
     let listing = state.linear_listing(&card_keys);
+    let mut links_by_key: HashMap<&str, Vec<LinearThreadLink<'_>>> = HashMap::new();
+    for task in &state.tasks {
+        if let Some(work_key) = task.work_key.as_deref() {
+            if !links_by_key.contains_key(work_key) {
+                let found = find_linear_thread_links(&state.tasks, work_key, &card_keys);
+                if !found.is_empty() {
+                    links_by_key.insert(work_key, found);
+                }
+            }
+        }
+    }
     let view = Pane {
         ctx,
-        card_keys,
+        links_by_key,
         shown: listing.shown,
     };
     let all = state.linear_scope() == LinearIssueScope::All;
@@ -831,7 +843,11 @@ impl Pane<'_, '_> {
         let state = ctx.state;
         let id = linear_row_id(&issue.identifier);
         let start_id = format!("{id}-start");
-        let links = find_linear_thread_links(&state.tasks, &issue.identifier, &self.card_keys);
+        let links = self
+            .links_by_key
+            .get(issue.identifier.as_str())
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
         let link = links.first();
         let selected = link.is_none()
             && ctx.ui.popovers.is_open(LINEAR_ISSUE_POPOVER)
@@ -844,7 +860,7 @@ impl Pane<'_, '_> {
             Some(name) => format!("{}\nLinear status: {name}", issue.title),
             None => issue.title.clone(),
         };
-        let (meta_line, overflow_line) = self.meta_lines(issue, &links);
+        let (meta_line, overflow_line) = self.meta_lines(issue, links);
         let meta = match overflow_line {
             Some(extra) => Element::column(Role::Region)
                 .with_style(LayoutStyle::column().w_full().gap(3.0).shrink(0.0))
