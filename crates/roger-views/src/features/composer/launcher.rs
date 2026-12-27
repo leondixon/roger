@@ -97,8 +97,7 @@ fn echo(ctx: &RenderCtx<'_>) -> Option<Element> {
     let text = if live {
         ctx.state
             .roger_status()
-            .unwrap_or("Roger is working…")
-            .to_string()
+            .unwrap_or_else(|| "Roger is working…".to_string())
     } else if let Some(echo) = &ctx.state.features.composer.echo {
         echo.clone()
     } else {

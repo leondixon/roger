@@ -35,14 +35,14 @@ impl AppState {
         (!text.is_empty()).then_some(text)
     }
 
-    pub fn reply_status(&self, card_id: &str) -> &str {
+    pub fn reply_status(&self, card_id: &str) -> String {
         let answering = self.features.composer.turns.first().is_some_and(|turn| {
             turn.target_reply_card_id.as_deref() == Some(card_id) && turn.user_message_id.is_some()
         });
         match self.roger_status() {
             Some(status) if answering => status,
-            _ if answering && self.is_roger_replying() => "Roger is replying…",
-            _ => "Roger is thinking…",
+            _ if answering && self.is_roger_replying() => "Roger is replying…".to_string(),
+            _ => "Roger is thinking…".to_string(),
         }
     }
 
