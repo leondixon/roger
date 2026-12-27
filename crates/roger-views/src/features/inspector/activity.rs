@@ -5,7 +5,7 @@ use roger_core::{
     InspectorAction, InspectorTab, MdEvent, ResolvedTokens, RichText, Role, SetupStep, TextAlign,
     TextSpan, TextStyle, UiAction,
 };
-use roger_kit::{badge, label, mono_line, rich::MarkdownView, virtual_list, ButtonVariant, Tone};
+use roger_kit::{label, mono_line, rich::MarkdownView, virtual_list, ButtonVariant, Tone};
 use roger_layout::{Align, Dim, Element, Justify, LayoutStyle};
 use roger_protocol::{
     LoopMode, LoopPhase, LoopStopReason, OrchActivityStep, OrchActivitySummary, OrchTask,
@@ -229,25 +229,48 @@ fn row(ctx: &RenderCtx<'_>, task: &OrchTask, row: &Row<'_>) -> Element {
                 )
             },
         )),
-        Row::Autonomy => banner(
-            ctx,
-            "inspector-autonomy-banner",
-            Tone::Accent,
-            "",
-            if ctx.state.is_turbo(&task.id) {
+        Row::Autonomy => {
+            let text = if ctx.state.is_turbo(&task.id) {
                 "Turbo mode active — plans and decisions auto-resolve, and the work is split across your machines."
             } else {
                 "Autonomous mode active — plans and decisions auto-resolve with recommended defaults."
-            },
-            vec![small_button(
-                ctx,
-                "inspector-autonomy-off",
-                "Turn off",
-                ButtonVariant::Secondary,
-                None,
-                UiAction::ToggleCardAutonomy(task.id.clone()),
-            )],
-        ),
+            };
+            Element::row(Role::Region)
+                .with_test_id("inspector-autonomy-banner")
+                .with_label(text)
+                .with_style(
+                    LayoutStyle::row()
+                        .w_full()
+                        .shrink(0.0)
+                        .gap(12.0)
+                        .padding(Edges::xy(12.0, 9.0))
+                        .align(Align::Center),
+                )
+                .with_background(tokens.accent_soft)
+                .with_border(Border::new(1.0, tokens.accent_border))
+                .with_radius(tokens.radius_md)
+                .child(
+                    Element::row(Role::Region)
+                        .with_style(
+                            LayoutStyle::row()
+                                .grow(1.0)
+                                .shrink(1.0)
+                                .min_w(0.0)
+                                .gap(7.0)
+                                .align(Align::Center),
+                        )
+                        .child(Element::icon(IconKind::Bolt, tokens.accent_text, 13.0))
+                        .child(flexible(wrapped(text, tokens.size_xs, tokens.accent_text))),
+                )
+                .child(small_button(
+                    ctx,
+                    "inspector-autonomy-off",
+                    "Turn off",
+                    ButtonVariant::Secondary,
+                    None,
+                    UiAction::ToggleCardAutonomy(task.id.clone()),
+                ))
+        }
         Row::Loop => loop_banner(ctx, task),
         Row::Merge => merge_banner(ctx, task),
         Row::Breakdown => breakdown_card(ctx, task),
@@ -429,10 +452,10 @@ fn breakdown_card(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
                 .with_role(Role::Heading)
                 .with_test_id("inspector-headline"),
         );
-        let focus = state
-            .live_activity
-            .get(&task.id)
-            .or(summary.current_focus.as_ref())
+        let focus = summary
+            .current_focus
+            .as_ref()
+            .or_else(|| state.live_activity.get(&task.id))
             .filter(|focus| !focus.is_empty());
         if let Some(focus) = focus {
             card = card.child(focus_strip(ctx, task, focus));
@@ -489,6 +512,11 @@ fn focus_strip(ctx: &RenderCtx<'_>, task: &OrchTask, focus: &str) -> Element {
     };
     let (background, border, foreground) = tone.colors(tokens);
     let focus = strip_status_refs(focus);
+    let icon = if task.status == OrchTaskStatus::Paused || waiting {
+        IconKind::Clock
+    } else {
+        IconKind::Loader2
+    };
     Element::row(Role::Region)
         .with_test_id("inspector-focus")
         .with_label(name)
@@ -503,7 +531,7 @@ fn focus_strip(ctx: &RenderCtx<'_>, task: &OrchTask, focus: &str) -> Element {
         .with_background(background)
         .with_border(Border::new(1.0, border))
         .with_radius(tokens.radius_md)
-        .child(Element::icon(IconKind::Clock, foreground, 11.0))
+        .child(Element::icon(icon, foreground, 11.0))
         .child(label(
             name,
             tokens.size_2xs,
@@ -698,12 +726,27 @@ fn tool_row(ctx: &RenderCtx<'_>, call: &ToolCallRecord) -> Element {
         .with_background(tokens.bg_surface)
         .with_radius(tokens.radius_sm)
         .child(Element::icon(IconKind::Wrench, tokens.text_muted, 11.0))
-        .child(flexible(mono_line(
-            call.title.clone(),
+        .child(flexible(
+            Element::text(
+                call.title.clone(),
+                TextStyle {
+                    font: FontKind::Sans,
+                    size: tokens.size_2xs,
+                    weight: FontWeight::Regular,
+                    line_height: 1.35,
+                    color: tokens.text_secondary,
+                    align: TextAlign::Left,
+                    wrap: false,
+                },
+            )
+            .ellipsis(),
+        ))
+        .child(label(
+            call.status.clone(),
             tokens.size_2xs,
-            tokens.text_secondary,
-        )))
-        .child(badge(call.status.clone(), Tone::Muted, tokens))
+            FontWeight::Regular,
+            tokens.text_muted,
+        ))
 }
 
 fn live_card(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
@@ -713,6 +756,7 @@ fn live_card(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
         .live_activity
         .get(&task.id)
         .map_or("Working…", String::as_str);
+    let bg = crate::features::settings::widgets::mix(tokens.bg_elevated, tokens.success, 0.10);
     let mut card = Element::column(Role::Region)
         .with_test_id("inspector-live")
         .with_label("Live tool calls")
@@ -723,15 +767,20 @@ fn live_card(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
                 .gap(6.0)
                 .padding(Edges::xy(12.0, 10.0)),
         )
-        .with_background(tokens.bg_elevated)
+        .with_background(bg)
         .with_border(Border::new(1.0, tokens.success.with_alpha(0.36)))
         .with_radius(tokens.radius_md)
-        .child(label(
-            activity,
-            tokens.size_xs,
-            FontWeight::SemiBold,
-            tokens.text_primary,
-        ))
+        .child(
+            Element::row(Role::Region)
+                .with_style(LayoutStyle::row().w_full().gap(6.0).align(Align::Center))
+                .child(Element::icon(IconKind::Loader2, tokens.text_primary, 12.0))
+                .child(label(
+                    activity,
+                    tokens.size_xs,
+                    FontWeight::SemiBold,
+                    tokens.text_primary,
+                )),
+        )
         .children(live_tools(ctx, task).iter().map(|c| tool_row(ctx, c)));
     if let Some(preview) = state.features.inspector.previews.get(&task.id) {
         card = card.child(wrapped(
@@ -864,12 +913,54 @@ fn loop_banner(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
         Some(detail) => format!("{kind}: {detail}"),
         None => kind.to_string(),
     };
-    let tone = match state.and_then(|s| s.stop_reason) {
-        _ if active => Tone::Accent,
-        Some(LoopStopReason::Passed) => Tone::Success,
-        Some(LoopStopReason::UserStopped | LoopStopReason::Cancelled) | None => Tone::Neutral,
-        Some(_) => Tone::Warning,
+    let (bg, border, icon_color) = match state.and_then(|s| s.stop_reason) {
+        _ if active => (tokens.accent_soft, tokens.accent_border, tokens.accent_text),
+        Some(LoopStopReason::Passed) => (
+            tokens.success.with_alpha(0.12),
+            tokens.success.with_alpha(0.36),
+            tokens.success,
+        ),
+        Some(LoopStopReason::UserStopped | LoopStopReason::Cancelled) | None => (
+            tokens.bg_surface,
+            tokens.border_subtle,
+            tokens.text_secondary,
+        ),
+        Some(_) => (
+            tokens.warning.with_alpha(0.12),
+            tokens.warning.with_alpha(0.36),
+            tokens.warning,
+        ),
     };
+    let mut meta_row = Element::row(Role::Region)
+        .with_style(LayoutStyle::row().gap(5.0).align(Align::Center));
+    if let Some(detail) = detail.filter(|d| !d.is_empty()) {
+        meta_row = meta_row.child(text_line(
+            format!("{kind}:"),
+            tokens.size_xs,
+            tokens.text_secondary,
+        ));
+        if config.mode == LoopMode::ShellCheck {
+            meta_row = meta_row.child(
+                Element::row(Role::Region)
+                    .with_style(
+                        LayoutStyle::row()
+                            .padding(Edges::xy(5.0, 1.0))
+                            .align(Align::Center),
+                    )
+                    .with_background(tokens.bg_elevated)
+                    .with_radius(tokens.radius_sm)
+                    .child(mono_line(detail, tokens.size_2xs, tokens.text_primary)),
+            );
+        } else {
+            meta_row = meta_row.child(flexible(wrapped(
+                detail,
+                tokens.size_xs,
+                tokens.text_secondary,
+            )));
+        }
+    } else {
+        meta_row = meta_row.child(text_line(kind, tokens.size_xs, tokens.text_secondary));
+    }
     let mut actions = Vec::new();
     if active {
         let stop = |graceful| {
@@ -899,16 +990,60 @@ fn loop_banner(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
             stop(false),
         ));
     }
+    let head = Element::row(Role::Region)
+        .with_style(LayoutStyle::row().w_full().gap(12.0).align(Align::Start))
+        .child(
+            Element::row(Role::Region)
+                .with_style(
+                    LayoutStyle::row()
+                        .grow(1.0)
+                        .shrink(1.0)
+                        .min_w(0.0)
+                        .gap(7.0)
+                        .align(Align::Start),
+                )
+                .child(
+                    Element::row(Role::Region)
+                        .with_style(
+                            LayoutStyle::row()
+                                .padding(Edges::new(2.0, 0.0, 0.0, 0.0))
+                                .shrink(0.0),
+                        )
+                        .child(Element::icon(IconKind::Repeat, icon_color, 13.0)),
+                )
+                .child(
+                    Element::column(Role::Region)
+                        .with_style(
+                            LayoutStyle::column()
+                                .grow(1.0)
+                                .shrink(1.0)
+                                .min_w(0.0)
+                                .gap(2.0),
+                        )
+                        .child(label(
+                            heading.clone(),
+                            tokens.size_xs,
+                            FontWeight::SemiBold,
+                            tokens.text_strong,
+                        ))
+                        .child(meta_row),
+                ),
+        )
+        .children(actions);
     let mut column = Element::column(Role::Region)
-        .with_style(LayoutStyle::column().w_full().gap(6.0))
-        .child(banner(
-            ctx,
-            "inspector-loop",
-            tone,
-            &heading,
-            &meta,
-            actions,
-        ));
+        .with_test_id("inspector-loop")
+        .with_label(heading)
+        .with_value(meta)
+        .with_style(
+            LayoutStyle::column()
+                .w_full()
+                .gap(8.0)
+                .padding(Edges::xy(12.0, 9.0)),
+        )
+        .with_background(bg)
+        .with_border(Border::new(1.0, border))
+        .with_radius(tokens.radius_md)
+        .child(head);
     let Some(check) = state.and_then(|s| s.last_check.as_ref()) else {
         return column;
     };

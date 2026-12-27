@@ -3,8 +3,8 @@ use crate::features::composer::{composer, Composer, Stop};
 use crate::features::widgets::{icon_button, small_button, text_line, wrapped};
 use crate::main_view::RenderCtx;
 use roger_core::{
-    Color, Edges, FontWeight, IconKind, InspectorAction, InspectorTab, Role, Shadow, ThemeMode,
-    UiAction,
+    Border, Color, Edges, FontWeight, IconKind, InspectorAction, InspectorTab, Role, Shadow,
+    ThemeMode, UiAction,
 };
 use roger_kit::{badge, label, scroll_area, text_field, ButtonVariant, FieldProps, Tone};
 use roger_layout::{Align, Element, LayoutStyle};
@@ -132,7 +132,15 @@ fn queued_tray(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
         .with_test_id("inspector-queued")
         .with_label("Queued follow-up messages")
         .with_value(header)
-        .with_style(LayoutStyle::column().w_full().gap(6.0))
+        .with_style(
+            LayoutStyle::column()
+                .w_full()
+                .gap(6.0)
+                .padding(Edges::xy(10.0, 8.0)),
+        )
+        .with_background(tokens.bg_surface)
+        .with_border(Border::new(1.0, tokens.border_subtle))
+        .with_radius(tokens.radius_md)
         .child(head)
         .child(queued_list(ctx, task, editing))
 }
@@ -163,12 +171,17 @@ fn queued_row(ctx: &RenderCtx<'_>, task: &OrchTask, message: &OrchQueuedMessage)
             .min_w(0.0)
             .gap(2.0),
     );
-    words = words.child(label(
-        "Queued",
-        tokens.size_2xs,
-        FontWeight::SemiBold,
-        tokens.text_muted,
-    ));
+    words = words.child(
+        Element::row(Role::Region)
+            .with_style(LayoutStyle::row().gap(4.0).align(Align::Center))
+            .child(Element::icon(IconKind::Clock, tokens.text_muted, 10.0))
+            .child(label(
+                "Queued",
+                tokens.size_2xs,
+                FontWeight::SemiBold,
+                tokens.text_muted,
+            )),
+    );
     if !message.content.trim().is_empty() {
         words = words.child(wrapped(
             message.content.clone(),
@@ -207,10 +220,11 @@ fn queued_row(ctx: &RenderCtx<'_>, task: &OrchTask, message: &OrchQueuedMessage)
             LayoutStyle::row()
                 .w_full()
                 .gap(8.0)
-                .p(8.0)
-                .align(Align::Center),
+                .padding(Edges::xy(9.0, 7.0))
+                .align(Align::Start),
         )
-        .with_background(tokens.bg_surface)
+        .with_background(tokens.bg_elevated)
+        .with_border(Border::new(1.0, tokens.border_medium))
         .with_radius(tokens.radius_md)
         .child(words)
         .child(icon_button(
