@@ -20,6 +20,7 @@ const LINK: &str = "](status:";
 pub struct ReferenceChip {
     pub name: String,
     pub status: Option<String>,
+    pub original: Option<String>,
     pub tone: StatusRefTone,
     pub ticket: Option<TicketStatus>,
     pub gone: bool,
@@ -60,38 +61,61 @@ fn mentioned(text: &str) -> impl Iterator<Item = &str> {
 
 impl AppState {
     pub fn reference_chip(&self, reference: &str, written: &str) -> ReferenceChip {
-        let chip = |name: &str, status: Option<String>, tone, ticket, gone| ReferenceChip {
-            name: name.to_string(),
-            status,
-            tone,
-            ticket,
-            gone,
-        };
+        let chip =
+            |name: &str, status: Option<String>, original: Option<String>, tone, ticket, gone| {
+                ReferenceChip {
+                    name: name.to_string(),
+                    status,
+                    original,
+                    tone,
+                    ticket,
+                    gone,
+                }
+            };
         let is_thread = is_thread_ref(reference);
         if let Some(task) = self.task_by_id(reference).filter(|_| is_thread) {
             let status = describe_thread_status(task);
             let label = Some(status.label.to_string());
-            return chip(&task.title, label, status.tone, None, false);
+            return chip(&task.title, label, None, status.tone, None, false);
         }
         let answer = self
             .status_of(reference)
             .filter(|answer| answer.found != StatusRefFound::Unavailable);
         let Some(answer) = answer else {
-            return chip(written, None, StatusRefTone::Muted, None, false);
+            return chip(written, None, None, StatusRefTone::Muted, None, false);
         };
         let gone = answer.found != StatusRefFound::Live;
         if !is_thread && !gone {
             let kind = answer.issue.as_ref().and_then(|i| i.status_type.as_deref());
             let ticket = linear_ticket_status(kind, &answer.label);
             let status = ticket_status_label(ticket, &answer.label).to_string();
-            return chip(written, Some(status), StatusRefTone::Muted, ticket, false);
+            let original = crate::logic::threads::ticket_status::original_status_name(
+                ticket,
+                &answer.label,
+            )
+            .map(str::to_string);
+            return chip(
+                written,
+                Some(status),
+                original,
+                StatusRefTone::Muted,
+                ticket,
+                false,
+            );
         }
         let name = answer
             .title
             .as_deref()
             .filter(|_| is_thread)
             .unwrap_or(written);
-        chip(name, Some(answer.label.clone()), answer.tone, None, gone)
+        chip(
+            name,
+            Some(answer.label.clone()),
+            None,
+            answer.tone,
+            None,
+            gone,
+        )
     }
 
     pub fn reference_preview(&self, reference: &str) -> Option<AttachedContextItem> {

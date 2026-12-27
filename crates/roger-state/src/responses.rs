@@ -141,8 +141,12 @@ impl AppState {
                     let known = &mut self.features.settings.routing_feedback;
                     known.retain(|feedback| feedback.id != *id);
                 }
+                self.set_success_toast("Removed routing refinement");
             }
-            TaskReply::ClearRoutingFeedback(_) => self.features.settings.routing_feedback.clear(),
+            TaskReply::ClearRoutingFeedback(_) => {
+                self.features.settings.routing_feedback.clear();
+                self.set_success_toast("Cleared all routing refinements");
+            }
         }
     }
 
@@ -228,6 +232,7 @@ impl AppState {
             | PlanReply::UndoSideChatEdit(reply)
             | PlanReply::DiscardSideChat(reply) => self.upsert_plan_side_chat(reply.side_chat),
             PlanReply::MergeSideChat(reply) => {
+                let decision_id = reply.decision.id.clone();
                 if let Some(artifact) = reply.artifact {
                     self.features.artifacts.contents.remove(&artifact.id);
                     self.receive_artifact(artifact);
@@ -236,6 +241,18 @@ impl AppState {
                 self.upsert_plan_side_chat(reply.side_chat);
                 for chat in reply.rebased_side_chats {
                     self.upsert_plan_side_chat(chat);
+                }
+                if self.features.cards.approve_after_merge.as_deref() == Some(decision_id.as_str())
+                    && self.unmerged_side_chat_count(&decision_id) == 0
+                {
+                    self.features.cards.approve_after_merge = None;
+                    if let Some(effect) =
+                        self.apply_action_inner(roger_core::UiAction::ApproveDecision {
+                            decision_id,
+                        })
+                    {
+                        self.pending_effects.push(effect);
+                    }
                 }
             }
         }
@@ -594,7 +611,7 @@ impl AppState {
                 }
             }
             McpReply::Import(reply) => {
-                self.set_success_toast(format!("Imported {}", counted(reply.count, "server")));
+                self.set_success_toast(format!("Imported {}", counted(reply.count, "MCP server")));
                 self.mcp_servers = reply.servers;
             }
             McpReply::Discover(found) => {

@@ -47,6 +47,26 @@ impl AppState {
         })
     }
 
+    pub(crate) fn use_plan_side_chat_starter(
+        &mut self,
+        decision_id: String,
+        chat_id: String,
+        prompt: String,
+    ) -> Option<BackendEffect> {
+        let content = prompt.trim().to_string();
+        if content.is_empty() {
+            return None;
+        }
+        self.start_stream(StreamCommand::PlanSideChat {
+            decision_id,
+            chat_id,
+            body: StreamSideChatBody {
+                content,
+                ..Default::default()
+            },
+        })
+    }
+
     pub fn unmerged_side_chat_count(&self, decision_id: &str) -> usize {
         unmerged_side_chats_for_decision(&self.features.chats.plan_side_chats, decision_id).len()
     }
@@ -75,6 +95,7 @@ impl AppState {
             self.enqueue(command);
         }
         self.features.cards.confirm_unmerged = None;
+        self.features.cards.approve_after_merge = Some(decision_id.to_string());
     }
 }
 

@@ -640,14 +640,17 @@ fn command_card(ctx: &RenderCtx<'_>, index: usize, run: &RunCommandDraft) -> Ele
             .with_tooltip(tooltip),
         );
     }
-    actions = actions.child(action_icon_button(
-        ctx,
-        &format!("project-command-{key}-remove"),
-        "Remove command",
-        IconKind::Trash2,
-        true,
-        act(ProjectFormAction::RemoveCommand(key)),
-    ));
+    actions = actions.child(
+        action_icon_button(
+            ctx,
+            &format!("project-command-{key}-remove"),
+            "Remove command",
+            IconKind::Trash2,
+            true,
+            act(ProjectFormAction::RemoveCommand(key)),
+        )
+        .with_tooltip("Remove command"),
+    );
     header = header.child(actions);
 
     let placeholder = if index == 0 {

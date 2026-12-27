@@ -94,6 +94,7 @@ pub struct CardsState {
     pub explainers_by_decision: HashMap<String, ExplainerStatus>,
     pub(crate) listed_side_chats: HashSet<String>,
     pub confirm_unmerged: Option<String>,
+    pub approve_after_merge: Option<String>,
     pub side_plan: HashMap<String, SidePlanView>,
     pub plan_edit: Option<plan_edit::PlanEdit>,
     pub no_summary_model: bool,
@@ -222,6 +223,11 @@ impl AppState {
                 decision_id,
                 chat_id,
             } => return self.send_plan_side_chat(decision_id, chat_id),
+            CardsAction::UseSideChatStarter {
+                decision_id,
+                chat_id,
+                prompt,
+            } => return self.use_plan_side_chat_starter(decision_id, chat_id, prompt),
             CardsAction::StopSideChat(chat_id) => {
                 return self.stop_stream(StreamTarget::PlanSideChat { chat_id })
             }

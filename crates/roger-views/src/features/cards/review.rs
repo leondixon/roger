@@ -245,7 +245,7 @@ impl Card<'_, '_> {
                 hidden: shown.map_or(0, |shown| shown.hidden),
                 open_all: shown
                     .and_then(|shown| shown.latest.clone())
-                    .map(|latest| InspectorAction::ShowArtifact(latest).into()),
+                    .map(|latest| InspectorAction::OpenAllArtifacts(latest).into()),
             },
         );
         let mut rows = Vec::new();
@@ -1176,55 +1176,60 @@ impl Card<'_, '_> {
         let (task, facts) = (self.task, &self.facts);
         let base = &facts.base_branch;
         let muted = tokens.text_muted;
-        let mut parts: Vec<(String, Color)> = Vec::new();
+        let mut parts: Vec<(String, Color, bool)> = Vec::new();
         if facts.push_failed {
-            parts.push((format!("✓ Merged locally into {base}"), tokens.success));
-            parts.push((format!("Push to origin/{base} pending"), muted));
+            parts.push((format!("✓ Merged locally into {base}"), tokens.success, true));
+            parts.push((format!("Push to origin/{base} pending"), muted, true));
         } else {
             let status = task.status.label();
             parts.push(if task.status == OrchTaskStatus::Testing {
-                (status.to_string(), muted)
+                (status.to_string(), muted, true)
             } else if self.has_conflicts() {
-                (format!("Conflicts with {base}"), tokens.danger)
+                (format!("Conflicts with {base}"), tokens.danger, true)
             } else if task.status == OrchTaskStatus::ReadyToShip {
-                (status.to_string(), tokens.warning)
+                (status.to_string(), tokens.warning, true)
             } else {
-                (format!("✓ {status}"), tokens.success)
+                (format!("✓ {status}"), tokens.success, true)
             });
             let project = self.ctx.state.project_name_for(task.project_id.as_deref());
-            parts.extend(project.map(|name| (name, muted)));
+            parts.extend(project.map(|name| (name, muted, true)));
             if facts.untracked {
                 let text = "No worktree recorded, so any branch needs merging by hand";
-                parts.push((text.to_string(), muted));
+                parts.push((text.to_string(), muted, true));
             } else if facts.no_diff {
-                parts.push(("No repo changes".to_string(), muted));
+                parts.push(("No repo changes".to_string(), muted, true));
             } else if let Some(stats) = facts.diff_stats {
-                parts.push((format!("+{}", stats.additions), tokens.success));
-                parts.push((format!("-{}", stats.deletions), tokens.danger));
+                parts.push((format!("+{}", stats.additions), tokens.success, true));
+                parts.push((format!("-{}", stats.deletions), tokens.danger, false));
                 let files = if stats.files == 1 { "file" } else { "files" };
-                parts.push((format!("{} {files}", stats.files), muted));
+                parts.push((format!("{} {files}", stats.files), muted, true));
             }
         }
+        let shown = self.ctx.state.card_artifacts(&task.id, None);
         let artifacts = self.artifact_count();
-        if artifacts > 0 {
+        if let Some(shown) = shown.filter(|s| s.hidden > 0) {
+            let visible = shown.ids.len();
+            let total = visible + shown.hidden;
+            parts.push((format!("{visible} of {total} artifacts shown"), muted, true));
+        } else if artifacts > 0 {
             let noun = if artifacts == 1 {
                 "artifact"
             } else {
                 "artifacts"
             };
-            parts.push((format!("{artifacts} {noun}"), muted));
+            parts.push((format!("{artifacts} {noun}"), muted, true));
         }
         let text = parts
             .iter()
-            .map(|(text, _)| text.as_str())
+            .map(|(text, _, _)| text.as_str())
             .collect::<Vec<_>>()
             .join(" · ");
         let mut status = line().with_test_id("review-status").with_label(text);
         let testing = !facts.push_failed && task.status == OrchTaskStatus::Testing;
-        for (index, (text, color)) in parts.into_iter().enumerate() {
-            if index > 0 {
+        for (index, (text, color, sep_before)) in parts.into_iter().enumerate() {
+            if index > 0 && sep_before {
                 status = status.child(label("·", 11.0, FontWeight::Regular, muted));
-            } else if testing {
+            } else if index == 0 && testing {
                 status = status.child(Element::icon(IconKind::Loader2, muted, 10.0));
             }
             status = status.child(label(text, 11.0, FontWeight::Regular, color));

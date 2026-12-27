@@ -636,15 +636,36 @@ fn node_name<'a>(ctx: &RenderCtx<'a>) -> &'a str {
     }
 }
 
+fn worker_status_color(status: WorkerNodeStatus, tokens: &roger_core::ResolvedTokens) -> Color {
+    match status {
+        WorkerNodeStatus::Online => tokens.success,
+        WorkerNodeStatus::Degraded | WorkerNodeStatus::Draining => tokens.warning,
+        WorkerNodeStatus::Offline | WorkerNodeStatus::Unknown => tokens.text_muted,
+    }
+}
+
 fn node_chip(ctx: &RenderCtx<'_>) -> Element {
+    let selected_worker = ctx
+        .state
+        .features
+        .composer
+        .node_id
+        .as_deref()
+        .filter(|id| *id != LOCAL_NODE)
+        .and_then(|id| ctx.state.workers.iter().find(|worker| worker.id == id));
+    let dot = selected_worker.map(|worker| worker_status_color(worker.status, ctx.tokens));
     chip(
         ctx,
         Chip {
             id: NODE_CHIP,
             text: node_name(ctx).to_string(),
-            icon: Some(IconKind::Server),
-            dot: None,
-            active: ctx.state.features.composer.node_id.is_some(),
+            icon: if dot.is_some() {
+                None
+            } else {
+                Some(IconKind::Server)
+            },
+            dot,
+            active: false,
             action: UiAction::Ui(UiCommand::TogglePopover {
                 id: NODE_MENU.to_string(),
                 anchor: AnchorTo::Node(NODE_CHIP.to_string()),
@@ -668,20 +689,17 @@ fn node_menu(ctx: &RenderCtx<'_>) -> Option<Element> {
             Some(LOCAL_NODE),
         ),
     ];
-    items.extend(ctx.state.workers.iter().map(|worker| {
-        let status = match worker.status {
-            WorkerNodeStatus::Online => "online",
-            WorkerNodeStatus::Degraded => "degraded",
-            WorkerNodeStatus::Draining => "draining",
-            WorkerNodeStatus::Offline | WorkerNodeStatus::Unknown => "offline",
-        };
+    items.extend(ctx.state.workers.iter().enumerate().map(|(index, worker)| {
         let id = format!("launcher-node-{}", worker.id);
         let slots = format!(
             "{}/{}",
             worker.telemetry.active_slots, worker.telemetry.max_slots
         );
-        let name = format!("{} · {status}", worker.name);
-        item(&id, name, Some(&worker.id)).hint(slots)
+        let mut entry = item(&id, worker.name.clone(), Some(&worker.id)).hint(slots);
+        entry.icon = Some(IconKind::Server);
+        entry.icon_color = Some(worker_status_color(worker.status, ctx.tokens));
+        entry.separator_before = index == 0;
+        entry
     }));
     let placement = Placement {
         side: Side::Top,
@@ -921,8 +939,8 @@ fn loop_settings(ctx: &RenderCtx<'_>) -> Element {
             IconKind::Sparkle,
             LoopMode::SelfCheck,
         ));
-    let step = |id: &str, name: &str, icon: IconKind, by: i32| {
-        icon_button(
+    let step = |id: &str, name: &str, icon: IconKind, by: i32, disabled: bool| {
+        let btn = icon_button(
             ctx,
             id,
             name,
@@ -931,6 +949,12 @@ fn loop_settings(ctx: &RenderCtx<'_>) -> Element {
             ComposerAction::LoopStep(by).into(),
         )
         .with_radius(4.0)
+        .with_disabled(disabled);
+        if disabled {
+            btn.with_cursor(CursorKind::Default).with_effects(0.4, 0.0, 0.0)
+        } else {
+            btn
+        }
     };
     let stepper = Element::row(Role::Region)
         .with_style(
@@ -948,6 +972,7 @@ fn loop_settings(ctx: &RenderCtx<'_>) -> Element {
             "Decrease max iterations",
             IconKind::Minus,
             -1,
+            draft.max_iterations <= 1,
         ))
         .child(
             Element::text(
@@ -969,6 +994,7 @@ fn loop_settings(ctx: &RenderCtx<'_>) -> Element {
             "Increase max iterations",
             IconKind::Plus,
             1,
+            draft.max_iterations >= 25,
         ));
     let num_row = Element::row(Role::Region)
         .with_style(LayoutStyle::row().gap(8.0).align(Align::End))
@@ -985,7 +1011,7 @@ fn loop_settings(ctx: &RenderCtx<'_>) -> Element {
                 .child(loop_field(ctx, LOOP_TIMEOUT_FIELD, "300", true)),
         );
     let check = if draft.mode == LoopMode::ShellCheck {
-        Element::column(Role::Region)
+        let mut block = Element::column(Role::Region)
             .with_style(LayoutStyle::column().gap(4.0))
             .child(heading("Verify command"))
             .child(loop_field(
@@ -993,13 +1019,16 @@ fn loop_settings(ctx: &RenderCtx<'_>) -> Element {
                 LOOP_COMMAND_FIELD,
                 "e.g. bun test && bun run lint",
                 true,
-            ))
-            .child(paragraph(
+            ));
+        if ctx.state.field_text(LOOP_COMMAND_FIELD).trim().is_empty() {
+            block = block.child(paragraph(
                 "Enter a shell command that exits 0 when checks pass.",
                 10.0,
-                tokens.text_muted,
+                tokens.warning,
                 1.35,
-            ))
+            ));
+        }
+        block
     } else {
         Element::column(Role::Region)
             .with_style(LayoutStyle::column().gap(4.0))

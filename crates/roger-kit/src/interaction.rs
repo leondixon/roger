@@ -1028,7 +1028,12 @@ impl Interaction {
         match command {
             UiCommand::OpenPopover { id, anchor } => self.open_popover(id, anchor, frame),
             UiCommand::TogglePopover { id, anchor } => {
-                if self.popovers.is_open(&id) {
+                let same_anchor = match (self.popovers.anchor(&id), &anchor) {
+                    (Some(Anchor::Node(current)), AnchorTo::Node(next)) => current == next,
+                    (Some(_), AnchorTo::Pointer) => true,
+                    _ => false,
+                };
+                if same_anchor {
                     self.close_popover(&id);
                 } else {
                     self.open_popover(id, anchor, frame);

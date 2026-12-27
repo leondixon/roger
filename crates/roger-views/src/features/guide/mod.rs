@@ -196,12 +196,15 @@ fn row(
                 "The working tree is clean.".to_string()
             };
             stacked(vec![
-                label(
-                    "Nothing to review",
-                    tokens.size_md,
-                    FontWeight::SemiBold,
-                    tokens.text_strong,
-                ),
+                inline(vec![
+                    Element::icon(IconKind::CheckCircle2, tokens.text_muted, 14.0),
+                    label(
+                        "Nothing to review",
+                        tokens.size_md,
+                        FontWeight::SemiBold,
+                        tokens.text_strong,
+                    ),
+                ]),
                 wrapped(why, tokens.size_sm, tokens.text_muted),
             ])
             .with_test_id("guide-nothing")
@@ -230,11 +233,10 @@ fn row(
                 ))
         }
         GuideItem::Story(story) => story_head(ctx, guide, doc, story),
-        GuideItem::AllReviewed => stacked(vec![text_line(
-            "All reviewed",
-            tokens.size_sm,
-            tokens.success,
-        )]),
+        GuideItem::AllReviewed => stacked(vec![inline(vec![
+            Element::icon(IconKind::CheckCircle2, tokens.success, 14.0),
+            text_line("All reviewed", tokens.size_sm, tokens.success),
+        ])]),
         GuideItem::Path(hunk) => {
             let (dir, name) = split_path(&review.hunks[hunk].path);
             inline(vec![
@@ -494,11 +496,16 @@ fn head(
         );
     }
     for warning in &review.guide_warnings {
-        rows.push(wrapped(
-            format!("Review guide: {warning}"),
-            tokens.size_sm,
-            tokens.warning,
-        ));
+        rows.push(
+            Element::row(Role::Region)
+                .with_style(LayoutStyle::row().w_full().gap(6.0).align(Align::Center))
+                .child(Element::icon(IconKind::AlertTriangle, tokens.warning, 12.0))
+                .child(wrapped(
+                    format!("Review guide: {warning}"),
+                    tokens.size_sm,
+                    tokens.warning,
+                )),
+        );
     }
     stacked(rows)
 }
@@ -507,8 +514,7 @@ fn level_tone(level: ReviewLevel) -> Tone {
     match level {
         ReviewLevel::Critical => Tone::Danger,
         ReviewLevel::High => Tone::Warning,
-        ReviewLevel::Medium => Tone::Accent,
-        ReviewLevel::Low | ReviewLevel::Unknown => Tone::Neutral,
+        ReviewLevel::Medium | ReviewLevel::Low | ReviewLevel::Unknown => Tone::Neutral,
     }
 }
 

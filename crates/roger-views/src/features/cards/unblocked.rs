@@ -1,6 +1,6 @@
 use super::shell::{prose, CardButton};
 use crate::main_view::RenderCtx;
-use roger_core::{Border, CardsAction, Edges, FontWeight, Role};
+use roger_core::{CardsAction, Edges, FontWeight, Role};
 use roger_layout::{Align, Element, LayoutStyle};
 use roger_protocol::{DecisionCommand, OrchTask, ResolveDecisionBody};
 use roger_state::logic::threads::status_ref_text::strip_status_refs;
@@ -19,6 +19,20 @@ pub fn unblocked_strip(ctx: &RenderCtx<'_>, card: &DeckCard) -> Option<Element> 
         .filter(|task| is_thread_unblocked(task))?;
     let tokens = ctx.tokens;
 
+    let outcomes = format_blocker_outcomes(&task.blocked_by);
+    let summary_text = format!("Unblocked. {outcomes}");
+    let base_style = roger_core::TextStyle {
+        font: roger_core::FontKind::Sans,
+        size: 12.0,
+        weight: FontWeight::Regular,
+        line_height: 1.4,
+        color: tokens.text_primary,
+        align: roger_core::TextAlign::Left,
+        wrap: true,
+    };
+    let mut bold_prefix = roger_core::TextSpan::new("Unblocked.", &base_style);
+    bold_prefix.weight = FontWeight::SemiBold;
+    bold_prefix.color = tokens.text_strong;
     let mut copy = Element::column(Role::Region)
         .with_style(
             LayoutStyle::column()
@@ -27,20 +41,23 @@ pub fn unblocked_strip(ctx: &RenderCtx<'_>, card: &DeckCard) -> Option<Element> 
                 .min_w(0.0)
                 .gap(3.0),
         )
-        .child(prose(
-            format!("Unblocked. {}", format_blocker_outcomes(&task.blocked_by)),
-            12.0,
-            FontWeight::SemiBold,
-            tokens.text_primary,
-        ));
+        .child(
+            Element::rich_text(roger_core::RichText::new(
+                &base_style,
+                vec![
+                    bold_prefix,
+                    roger_core::TextSpan::new(format!(" {outcomes}"), &base_style),
+                ],
+            ))
+            .with_tooltip(summary_text),
+        );
     let note = strip_status_refs(task.block_note.as_deref().unwrap_or_default());
     if !note.is_empty() {
-        copy = copy.child(prose(
-            format!("Your note goes to the agent with its next message: “{note}”"),
-            11.5,
-            FontWeight::Regular,
-            tokens.text_muted,
-        ));
+        let note_text = format!("Your note goes to the agent with its next message: “{note}”");
+        copy = copy.child(
+            prose(note_text.clone(), 11.5, FontWeight::Regular, tokens.text_muted)
+                .with_tooltip(note_text),
+        );
     }
     if plan.is_some() {
         copy = copy.child(prose(
@@ -62,8 +79,7 @@ pub fn unblocked_strip(ctx: &RenderCtx<'_>, card: &DeckCard) -> Option<Element> 
                 .gap(12.0)
                 .shrink(0.0),
         )
-        .with_background(tokens.accent_soft)
-        .with_border(Border::new(1.0, tokens.accent_border))
+        .with_background(tokens.bg_composer)
         .child(copy);
     if let Some(decision_id) = plan {
         let updating = ctx.state.is_loading(DecisionCommand::Resolve {
@@ -80,5 +96,10 @@ pub fn unblocked_strip(ctx: &RenderCtx<'_>, card: &DeckCard) -> Option<Element> 
             .build(ctx),
         );
     }
-    Some(strip)
+    Some(
+        Element::column(Role::Region)
+            .with_style(LayoutStyle::column().w_full().shrink(0.0))
+            .child(strip)
+            .child(roger_kit::divider(tokens)),
+    )
 }

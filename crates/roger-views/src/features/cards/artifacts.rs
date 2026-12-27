@@ -3,7 +3,7 @@ use roger_core::{
     ArtifactStageAction, Border, Color, CursorKind, Edges, FontKind, FontWeight, IconKind,
     InspectorAction, InspectorTab, Role, TextAlign, TextStyle, UiAction,
 };
-use roger_kit::{badge, label, Tone};
+use roger_kit::{label, Tone};
 use roger_layout::{Align, Element, LayoutStyle};
 use roger_protocol::{OrchArtifact, OrchDecision};
 use roger_state::features::cards::ExplainerStatus;
@@ -111,7 +111,7 @@ fn pills_of_decision(
             open_all: shown
                 .latest
                 .clone()
-                .map(|id| InspectorAction::ShowArtifact(id).into()),
+                .map(|id| InspectorAction::OpenAllArtifacts(id).into()),
             ..ArtifactStage::default()
         },
     )?;
@@ -319,15 +319,51 @@ fn pill(
 }
 
 fn artifact_pill(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> (Element, f32) {
+    let tokens = ctx.tokens;
     let icon = artifact_display_icon(artifact);
     let title = match artifact.title.char_indices().nth(TITLE_CHARS) {
         Some((end, _)) => format!("{}…", &artifact.title[..end]),
         None => artifact.title.clone(),
     };
+    let script_ok = ctx.state.script_exit_code(&artifact.id) == Some(0);
+    let test_id = format!("artifact-pill-{}", artifact.id);
+    let hovered = ctx.is_hovered(&test_id);
+    if script_ok {
+        let (ok_bg, ok_border, ok_fg) = Tone::Success.colors(tokens);
+        let button = stage_pill_shell(
+            ctx,
+            &test_id,
+            &artifact.title,
+            InspectorAction::ShowArtifact(artifact.id.clone()).into(),
+            false,
+        )
+        .with_background(if hovered {
+            ok_bg.with_alpha(0.24)
+        } else {
+            ok_bg
+        })
+        .with_border(Border::new(1.0, ok_border))
+        .child(Element::icon(icon, ok_fg, 12.0))
+        .child(label(&title, 11.5, FontWeight::Medium, ok_fg))
+        .child(
+            Element::row(Role::Region)
+                .with_label("Exited 0")
+                .with_style(LayoutStyle::row().align(Align::Center).shrink(0.0))
+                .child(Element::icon(IconKind::Check, ok_fg, 10.0)),
+        )
+        .child(Element::icon(
+            IconKind::ArrowUpRight,
+            if hovered { ok_fg } else { ok_fg.with_alpha(0.7) },
+            11.0,
+        ))
+        .with_tooltip(format!("Script exited 0 — click to inspect {}", artifact.title));
+        let width = 7.0 * title.chars().count() as f32 + 66.0;
+        return (button, width);
+    }
     let kind = artifact_kind_label(&artifact.kind).to_lowercase();
     let (button, width) = pill(
         ctx,
-        &format!("artifact-pill-{}", artifact.id),
+        &test_id,
         &title,
         Some(icon),
         InspectorAction::ShowArtifact(artifact.id.clone()).into(),
@@ -344,39 +380,60 @@ fn explainer_pill(
     explain: Option<UiAction>,
     can_generate: bool,
 ) -> Option<(Element, f32)> {
-    let waiting = |test_id: &str, text: &str, status: &ExplainerStatus, fallback: &str| {
+    let tokens = ctx.tokens;
+    let waiting = |test_id: &str, icon: IconKind, text: &str, status: &ExplainerStatus, fallback: &str| {
         let title = status.reason.clone().unwrap_or_else(|| fallback.to_string());
-        let element = badge(text, Tone::Muted, ctx.tokens)
+        let element = Element::row(Role::Status)
             .with_test_id(test_id)
             .with_label(text)
-            .with_tooltip(title);
-        (element, 7.0 * text.chars().count() as f32 + 20.0)
+            .with_tooltip(title)
+            .with_style(
+                LayoutStyle::row()
+                    .padding(Edges::xy(9.0, 4.0))
+                    .gap(6.0)
+                    .align(Align::Center)
+                    .shrink(0.0),
+            )
+            .with_background(tokens.bg_surface)
+            .with_border(Border::new(1.0, tokens.border_subtle))
+            .with_radius(6.0)
+            .child(Element::icon(icon, tokens.text_muted, 12.0))
+            .child(label(text, 11.5, FontWeight::Medium, tokens.text_muted));
+        (element, 7.0 * text.chars().count() as f32 + 36.0)
     };
     match status.map(|status| (status.status.as_str(), status)) {
         Some(("queued", status)) => Some(waiting(
             "explainer-queued",
+            IconKind::Film,
             "Explainer queued",
             status,
             "Waiting for GPU/CPU capacity",
         )),
         Some(("generating", status)) => Some(waiting(
             "explainer-generating",
+            IconKind::Loader2,
             "Generating explainer…",
             status,
             "Rendering plan explainer video",
         )),
         Some(("failed", status)) => {
-            let (button, width) = pill(
-                ctx,
-                "explainer-retry",
-                "Retry explainer",
-                Some(IconKind::RotateCcw),
-                explain?,
-            );
+            let hovered = ctx.is_hovered("explainer-retry");
+            let button = stage_pill_shell(ctx, "explainer-retry", "Retry explainer", explain?, false)
+                .child(Element::icon(IconKind::RotateCcw, tokens.text_secondary, 12.0))
+                .child(label(
+                    "Retry explainer",
+                    11.5,
+                    FontWeight::Medium,
+                    if hovered {
+                        tokens.text_strong
+                    } else {
+                        tokens.text_primary
+                    },
+                ));
             let title = status.reason.clone().unwrap_or_else(|| {
                 "Explainer generation failed — click to retry".to_string()
             });
-            Some((button.with_tooltip(title), width))
+            Some((button.with_tooltip(title), 130.0))
         }
         _ if can_generate => {
             let tokens = ctx.tokens;
@@ -483,25 +540,40 @@ fn diff_pills(ctx: &RenderCtx<'_>, diff: &DiffPills<'_>) -> Vec<(Element, f32)> 
         Some(count) => format!("Review guide {count}"),
         None => "Review guide".to_string(),
     };
+    let recommended = should_recommend_review_guide(diff.stats);
     let guide_hovered = ctx.is_hovered("stage-review-guide");
     let mut guide = stage_pill_shell(
         ctx,
         "stage-review-guide",
         &guide_text,
         open(InspectorTab::ReviewGuide),
-        should_recommend_review_guide(diff.stats),
-    )
-    .child(Element::icon(IconKind::ListChecks, tokens.text_secondary, 12.0))
-    .child(label(
-        "Review guide",
-        11.5,
-        FontWeight::Medium,
-        if guide_hovered {
-            tokens.text_strong
+        recommended,
+    );
+    if recommended {
+        guide = guide.with_background(if guide_hovered {
+            tokens.accent_soft.with_alpha(0.24)
         } else {
-            tokens.text_primary
-        },
-    ));
+            tokens.accent_soft
+        });
+    }
+    let guide_fg = if recommended {
+        tokens.accent_text
+    } else if guide_hovered {
+        tokens.text_strong
+    } else {
+        tokens.text_primary
+    };
+    guide = guide
+        .child(Element::icon(
+            IconKind::ListChecks,
+            if recommended {
+                tokens.accent_text
+            } else {
+                tokens.text_secondary
+            },
+            12.0,
+        ))
+        .child(label("Review guide", 11.5, FontWeight::Medium, guide_fg));
     if let Some(count) = diff.guide_count {
         guide = guide.child(Element::text(
             count.to_string(),

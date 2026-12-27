@@ -1,6 +1,6 @@
 use super::widgets::{column, fill, row, BtnSize, Field, View};
 use super::{run, Section};
-use roger_core::{FontWeight, IconKind, NativeAction, Secrecy, SettingsAction, UiAction};
+use roger_core::{FontWeight, IconKind, Secrecy, SettingsAction};
 use roger_kit::{label, ButtonVariant, Tone};
 use roger_layout::{Element, LayoutStyle};
 use roger_protocol::{
@@ -149,17 +149,12 @@ fn sign_in(view: &View<'_>, entry: &McpSignInServer) -> Element {
             );
         }
         McpSignInStatus::SigningIn => {
-            let url = view.state.features.settings.sign_in_url.clone();
-            let open = url.map_or_else(
-                || run(start),
-                |url| UiAction::Native(NativeAction::OpenExternal(url)),
-            );
             actions.push(view.button(
                 &id,
                 "Open again",
                 ButtonVariant::Ghost,
                 Some(IconKind::ExternalLink),
-                open,
+                run(start),
             ));
         }
         _ => {}
@@ -541,6 +536,8 @@ fn form(view: &View<'_>) -> Element {
     }
     let saving = view.state.is_loading(McpCommand::CreateServer {
         body: Default::default(),
+    }) || view.state.is_loading(McpCommand::Import {
+        payload: Default::default(),
     });
     let action = if json {
         "Import JSON"
@@ -595,17 +592,27 @@ fn discovered(view: &View<'_>) -> Element {
             .children(found.iter().map(|item| {
                 let config = &item.config;
                 let key = format!("{}-{}", item.source, config.id);
+                let importing = state.is_loading(McpCommand::Import {
+                    payload: Default::default(),
+                }) || state.is_loading(McpCommand::CreateServer {
+                    body: Default::default(),
+                });
                 let action = if item.already_configured {
                     view.status_badge(Tone::Success, "In Roger")
                 } else {
-                    view.card_button(
-                        &format!("mcp-import-{key}"),
-                        "Import",
-                        ButtonVariant::Secondary,
-                        Some(IconKind::Download),
-                        SettingsAction::ImportDiscovered(config.id.clone()),
-                    )
-                    .with_label(format!("Import {}", config.name))
+                    let mut btn = view
+                        .card_button(
+                            &format!("mcp-import-{key}"),
+                            "Import",
+                            ButtonVariant::Secondary,
+                            Some(IconKind::Download),
+                            SettingsAction::ImportDiscovered(config.id.clone()),
+                        )
+                        .with_label(format!("Import {}", config.name));
+                    if importing {
+                        btn = btn.with_disabled(true).with_effects(0.5, 0.0, 0.0);
+                    }
+                    btn
                 };
                 let header = view.card_header_titled(
                     IconKind::Download,
@@ -655,19 +662,24 @@ fn trusted(view: &View<'_>) -> Element {
                     root: root.clone(),
                     trusted: None,
                 };
+                let forgetting = state.is_loading(forget.clone());
+                let mut forget_btn = view
+                    .button(
+                        &format!("mcp-forget-{root}"),
+                        "Forget",
+                        ButtonVariant::Ghost,
+                        None,
+                        run(forget),
+                    )
+                    .with_label(format!("Forget {name}"));
+                if forgetting {
+                    forget_btn = forget_btn.with_disabled(true).with_effects(0.5, 0.0, 0.0);
+                }
                 let header = view.card_header_titled(
                     IconKind::Server,
                     label(name, 13.5, FontWeight::SemiBold, view.tokens.text_strong),
                     vec![status],
-                    vec![view
-                        .button(
-                            &format!("mcp-forget-{root}"),
-                            "Forget",
-                            ButtonVariant::Ghost,
-                            None,
-                            run(forget),
-                        )
-                        .with_label(format!("Forget {name}"))],
+                    vec![forget_btn],
                 );
                 view.card(&format!("mcp-trust-{root}"))
                     .child(header)

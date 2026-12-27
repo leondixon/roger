@@ -570,12 +570,17 @@ fn anchor(ctx: &RenderCtx<'_>, artifact: &OrchArtifact, chat: &OrchArtifactSideC
         area.style.width = roger_layout::Dim::Percent(100.0);
         block = block.child(area);
     }
-    if let Some(text) = anchor
+    let jump_text = anchor
         .text
         .clone()
-        .filter(|text| !element && !text.is_empty())
-    {
-        let name = anchor.section_heading.as_deref().unwrap_or("anchor");
+        .filter(|text| !text.is_empty())
+        .or_else(|| element.then(|| anchor.selector.clone().unwrap_or_default()));
+    if let Some(text) = jump_text {
+        let name = if element {
+            anchor.element_label.as_deref().unwrap_or(&anchor.label)
+        } else {
+            anchor.section_heading.as_deref().unwrap_or("anchor")
+        };
         let show = DocumentAction::ShowPassage {
             artifact_id: artifact.id.clone(),
             text,
@@ -679,6 +684,26 @@ fn messages(
     }
     for edit in edits.unlinked {
         list = list.child(receipt(ctx, artifact, chat, edit));
+    }
+    if let Some(err) = ctx.state.features.chats.reply_error(&target) {
+        let (bg, border, fg) = Tone::Danger.colors(tokens);
+        list = list.child(
+            Element::row(Role::Alert)
+                .with_test_id("artifact-chat-error")
+                .with_label(err.to_string())
+                .with_style(
+                    LayoutStyle::row()
+                        .w_full()
+                        .shrink(0.0)
+                        .padding(Edges::xy(10.0, 8.0))
+                        .gap(6.0)
+                        .align(Align::Center),
+                )
+                .with_background(bg)
+                .with_border(Border::new(1.0, border))
+                .with_radius(tokens.radius_sm)
+                .child(wrapped(err, tokens.size_xs, fg)),
+        );
     }
     list
 }
@@ -986,6 +1011,16 @@ fn footer(
         .with_disabled(busy)
     };
     let ids = || (artifact.id.clone(), chat.id.clone());
+    let show_green_dot = applied || sent || (edits == 0 && shared);
+    let status_el = if show_green_dot {
+        Element::row(Role::Region)
+            .with_test_id("artifact-chat-state")
+            .with_style(LayoutStyle::row().gap(6.0).align(Align::Center).shrink(0.0))
+            .child(status_dot(Tone::Success, 6.0, tokens))
+            .child(text_line(status, tokens.size_xs, tokens.text_muted))
+    } else {
+        text_line(status, tokens.size_xs, tokens.text_muted).with_test_id("artifact-chat-state")
+    };
     let mut row = Element::row(Role::Region)
         .with_style(
             LayoutStyle::row()
@@ -996,10 +1031,7 @@ fn footer(
                 .gap(4.0)
                 .align(Align::Center),
         )
-        .child(
-            text_line(status, tokens.size_xs, tokens.text_muted)
-                .with_test_id("artifact-chat-state"),
-        )
+        .child(status_el)
         .child(roger_kit::spacer());
     if open && (edits > 0 || messages > 0) {
         let (artifact_id, chat_id) = ids();

@@ -292,6 +292,7 @@ pub(super) fn request_head(
                 let width = measure_head_text(key, FontKind::Sans, 11.0, FontWeight::SemiBold);
                 items.push(HeadItem::new(
                     label(key, 11.0, FontWeight::SemiBold, tokens.text_primary)
+                        .with_tooltip(format!("This thread is assigned {key}"))
                         .with_style(LayoutStyle::default().shrink(0.0)),
                     width,
                 ));
@@ -310,6 +311,7 @@ pub(super) fn request_head(
                             wrap: false,
                         },
                     )
+                    .with_tooltip("Internal ticket")
                     .with_style(LayoutStyle::default().shrink(0.0)),
                     width,
                 ));
@@ -352,7 +354,9 @@ pub(super) fn request_head(
                 let width =
                     measure_head_text(&model_text, FontKind::Sans, 11.0, FontWeight::Regular);
                 items.push(HeadItem::new(
-                    meta(ctx, model_text).with_style(LayoutStyle::default().shrink(0.0)),
+                    meta(ctx, model_text)
+                        .with_tooltip(task.model.clone())
+                        .with_style(LayoutStyle::default().shrink(0.0)),
                     width,
                 ));
             }
@@ -397,12 +401,13 @@ pub(super) fn request_head(
 }
 
 pub(super) fn artifacts_footer(ctx: &RenderCtx<'_>, task: &OrchTask) -> Option<Element> {
-    let count = ctx
-        .state
-        .artifacts
-        .iter()
-        .filter(|artifact| artifact.task_id == task.id)
-        .count();
+    let count = roger_state::logic::threads::artifacts::group_artifact_versions(
+        ctx.state
+            .artifacts
+            .iter()
+            .filter(|artifact| artifact.task_id == task.id),
+    )
+    .len();
     (count > 0).then(|| {
         Element::row(roger_core::Role::Region)
             .with_style(

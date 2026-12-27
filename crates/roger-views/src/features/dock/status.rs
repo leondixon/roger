@@ -223,7 +223,6 @@ fn chip_value(item: &ProviderUsageSummary) -> String {
     match (item.state, item.headline_pct) {
         (UsageState::Ready, Some(pct)) => format!("{pct}%"),
         (UsageState::Loading, _) => "…".to_string(),
-        (UsageState::Error, _) => "!".to_string(),
         _ => "—".to_string(),
     }
 }
@@ -240,12 +239,25 @@ fn usage_chip(ctx: &RenderCtx<'_>, item: &ProviderUsageSummary, width: f32) -> E
     let summary = if ready {
         item.windows
             .iter()
-            .map(|split| format!("{} {}% left", split.label, split.pct))
+            .map(|split| {
+                let mut part = format!("{} {}% left", split.label, split.pct);
+                if let Some(pace) = &split.pacing {
+                    part.push_str(" (");
+                    part.push_str(&pace.summary);
+                    part.push(')');
+                }
+                part
+            })
             .collect::<Vec<_>>()
-            .join(", ")
+            .join(" · ")
     } else {
-        item.message.clone().unwrap_or_default()
+        match item.state {
+            UsageState::Loading => "checking".to_string(),
+            UsageState::Error => "unavailable".to_string(),
+            _ => "not synced yet".to_string(),
+        }
     };
+    let full_summary = format!("{name} usage: {summary}");
     let inner = width - 16.0;
     let hovered = open || ctx.is_hovered(&id);
     let mut top = Element::row(Role::Region)
@@ -266,14 +278,14 @@ fn usage_chip(ctx: &RenderCtx<'_>, item: &ProviderUsageSummary, width: f32) -> E
         ));
     }
     let mut chip = Element::column(Role::Button)
-        .with_label(format!("{name} usage: {summary}"))
+        .with_label(full_summary.clone())
         .with_action(UiAction::Ui(UiCommand::TogglePopover {
             id: popover_id,
             anchor: AnchorTo::Node(id.clone()),
         }))
         .with_focusable(true)
         .with_cursor(CursorKind::Pointer)
-        .with_tooltip(summary)
+        .with_tooltip(full_summary)
         .with_style(
             LayoutStyle::column()
                 .w(width)
@@ -354,6 +366,7 @@ fn usage_popover(ctx: &RenderCtx<'_>, item: &ProviderUsageSummary) -> Option<Ele
         &id,
         Placement {
             side: Side::Top,
+            align: Align::End,
             ..Default::default()
         },
         tokens,
@@ -447,32 +460,35 @@ fn usage_popover(ctx: &RenderCtx<'_>, item: &ProviderUsageSummary) -> Option<Ele
             for group in &item.groups {
                 if item.groups.len() > 1 {
                     panel = panel.child(label(
-                        group.name.clone(),
-                        10.0,
+                        group.name.to_uppercase(),
+                        9.5,
                         FontWeight::SemiBold,
                         tokens.text_muted,
                     ));
                 }
                 for bucket in &group.buckets {
                     let text_color = tone_text_color(ctx, bucket.tone);
+                    let mut bucket_row = Element::row(Role::Region)
+                        .with_style(LayoutStyle::row().w_full())
+                        .child(label(
+                            bucket.name.clone(),
+                            11.0,
+                            FontWeight::Regular,
+                            tokens.text_primary,
+                        ))
+                        .child(spacer())
+                        .child(label(
+                            format!("{}% left", bucket.remaining_pct.round()),
+                            10.5,
+                            FontWeight::SemiBold,
+                            text_color,
+                        ));
+                    if let Some(pace) = &bucket.pacing {
+                        bucket_row =
+                            bucket_row.with_tooltip(format!("{}: {}", bucket.name, pace.summary));
+                    }
                     panel = panel
-                        .child(
-                            Element::row(Role::Region)
-                                .with_style(LayoutStyle::row().w_full())
-                                .child(label(
-                                    bucket.name.clone(),
-                                    11.0,
-                                    FontWeight::Regular,
-                                    tokens.text_primary,
-                                ))
-                                .child(spacer())
-                                .child(label(
-                                    format!("{}% left", bucket.remaining_pct.round()),
-                                    10.5,
-                                    FontWeight::SemiBold,
-                                    text_color,
-                                )),
-                        )
+                        .child(bucket_row)
                         .child(usage_track(
                             ctx,
                             &format!("pop:{key}:{}:{}", group.name, bucket.name),
@@ -755,7 +771,7 @@ pub(super) fn compute(dock: &Dock<'_, '_>) -> Element {
     let tokens = ctx.tokens;
     let reading = ctx.state.compute_reading();
     let compute = reading.as_ref();
-    let caps = compute.is_none_or(|c| c.caps_enabled);
+    let caps = compute.is_some_and(|c| c.caps_enabled);
     let metrics = metrics(compute);
     let badge = badge_text(compute, &metrics);
     let paused = is_paused(compute);
@@ -1079,7 +1095,7 @@ fn compute_panel(
     metrics: &[Metric; 3],
 ) -> Element {
     let tokens = ctx.tokens;
-    let caps = compute.is_none_or(|c| c.caps_enabled);
+    let caps = compute.is_some_and(|c| c.caps_enabled);
     let paused = is_paused(compute);
     let auto_paused = compute.map_or(0, |c| c.auto_paused_tasks);
     let slots = compute.map_or_else(
@@ -1480,6 +1496,7 @@ pub fn readout(ctx: &RenderCtx<'_>) -> Option<Element> {
     let mut rows = vec![
         (
             "Window",
+            Some("This window's process. 100% CPU is one full core."),
             describe(
                 sample.and_then(|s| s.renderer.as_ref()),
                 previous.and_then(|s| s.renderer.as_ref()),
@@ -1487,6 +1504,7 @@ pub fn readout(ctx: &RenderCtx<'_>) -> Option<Element> {
         ),
         (
             "GPU process",
+            Some("The graphics process shared by all of Roger's windows. 100% CPU is one full core."),
             describe(
                 sample.and_then(|s| s.gpu.as_ref()),
                 previous.and_then(|s| s.gpu.as_ref()),
@@ -1496,6 +1514,7 @@ pub fn readout(ctx: &RenderCtx<'_>) -> Option<Element> {
     if let Some(sample) = sample {
         rows.push((
             "Acceleration",
+            None,
             if sample.software.is_empty() {
                 "On".to_string()
             } else {
@@ -1525,24 +1544,38 @@ pub fn readout(ctx: &RenderCtx<'_>) -> Option<Element> {
         );
     let panel = Element::column(Role::Region)
         .with_test_id("perf-readout")
-        .with_label("Performance readout")
+        .with_label("Performance")
         .with_style(
             LayoutStyle::column()
-                .pos_absolute(AbsoluteInset::tr(56.0, 16.0))
-                .w(240.0)
-                .p(8.0)
-                .gap(4.0),
+                .pos_absolute(AbsoluteInset::tl(88.0, 18.0))
+                .min_w(240.0)
+                .padding(Edges::new(6.0, 10.0, 9.0, 10.0))
+                .gap(3.0),
         )
-        .with_background(tokens.bg_surface)
+        .with_background(tokens.glass_pill_bg)
         .with_border(Border::new(1.0, tokens.border_subtle))
         .with_radius(tokens.radius_md)
         .child(header);
-    Some(panel.children(rows.into_iter().map(|(name, value)| {
+    Some(panel.children(rows.into_iter().map(|(name, tip, value)| {
+        let mut dt = label(name, 11.0, FontWeight::Regular, tokens.text_secondary);
+        if let Some(tip) = tip {
+            dt = dt.with_tooltip(tip);
+        }
+        let warn = name == "Acceleration" && value.starts_with("Off");
         Element::row(Role::Region)
             .with_label(format!("{name}: {value}"))
-            .with_style(LayoutStyle::row().w_full())
-            .child(label(name, 10.0, FontWeight::Regular, tokens.text_muted))
+            .with_style(LayoutStyle::row().w_full().gap(14.0))
+            .child(dt)
             .child(spacer())
-            .child(label(value, 10.0, FontWeight::Regular, tokens.text_primary))
+            .child(label(
+                value,
+                11.0,
+                FontWeight::Regular,
+                if warn {
+                    tokens.warning
+                } else {
+                    tokens.text_primary
+                },
+            ))
     })))
 }

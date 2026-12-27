@@ -970,11 +970,12 @@ impl View<'_> {
             } else {
                 tokens.text_secondary
             };
+            let has_aria = seg.aria_label.is_some();
             let accessible = seg.aria_label.unwrap_or_else(|| seg.label.clone());
             let mut choice = row(seg_gap)
                 .with_role(Role::Button)
                 .with_test_id(option_id.clone())
-                .with_label(accessible)
+                .with_label(accessible.clone())
                 .with_style(
                     LayoutStyle::row()
                         .h(seg_h)
@@ -988,6 +989,9 @@ impl View<'_> {
                 .with_selected(on)
                 .with_checked(Some(on))
                 .with_cursor(CursorKind::Pointer);
+            if has_aria {
+                choice = choice.with_tooltip(accessible);
+            }
             if let Some(swatch) = seg.swatch {
                 choice = choice.child(
                     Element::container(Role::Region)
@@ -1063,6 +1067,7 @@ impl View<'_> {
         } else {
             tokens.border_subtle
         };
+        let shown = if shown.is_empty() { "Default" } else { shown };
         let trigger = row(8.0)
             .with_role(Role::Button)
             .with_test_id(id)

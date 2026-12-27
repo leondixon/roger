@@ -230,6 +230,7 @@ impl AppState {
                 id: page_text(variant, "id").unwrap_or_else(|| format!("variant-{}", index + 1)),
                 label: page_text(variant, "label")
                     .unwrap_or_else(|| format!("Variant {}", index + 1)),
+                description: page_text(variant, "description"),
             })
             .collect();
         let shown = page_text(message, "activeVariantId");

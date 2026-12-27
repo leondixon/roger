@@ -48,7 +48,9 @@ pub fn build(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
                 .align(Align::Center),
         )
         .with_background(tokens.bg_chat);
-    if ctx.state.inspector_tab == InspectorTab::Run {
+    if ctx.state.inspector_tab == InspectorTab::Run
+        && ctx.state.features.inspector.open_file.is_none()
+    {
         return outer;
     }
     let mut inner = Element::column(Role::Region)
@@ -60,7 +62,7 @@ pub fn build(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
 }
 
 fn follow_up(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
-    let running = task.status.is_active();
+    let running = task.status == OrchTaskStatus::Running;
     let label = format!("Follow up on {}", task.title);
     let shadow = match ctx.tokens.theme {
         ThemeMode::Dark => Shadow {
@@ -97,7 +99,7 @@ fn follow_up(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
                 "Send follow-up"
             },
             stop: running.then(|| Stop {
-                label: "Stop turn",
+                label: "Stop thread",
                 action: UiAction::StopActiveThread(task.id.clone()),
             }),
             catch_all: false,

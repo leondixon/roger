@@ -49,13 +49,18 @@ pub fn standalone_card(ctx: &RenderCtx<'_>, mut base: Element) -> Element {
         chat_id: chat.id.clone(),
     };
     let replying = ctx.state.features.chats.live_reply(&target).is_some();
-    base.child(topbar(ctx, chat, replying))
+    let is_open = chat.status == roger_protocol::OrchStandaloneChatStatus::Open;
+    let mut card = base
+        .child(topbar(ctx, chat, replying))
         .child(divider(ctx.tokens))
         .children(context_strip(ctx, chat))
-        .child(messages(ctx, chat, &target))
-        .child(divider(ctx.tokens))
-        .child(input(ctx, chat, &target, replying))
-        .child(divider(ctx.tokens))
+        .child(messages(ctx, chat, &target));
+    if is_open {
+        card = card
+            .child(divider(ctx.tokens))
+            .child(input(ctx, chat, &target, replying));
+    }
+    card.child(divider(ctx.tokens))
         .child(footer(ctx, chat, replying))
 }
 
@@ -266,17 +271,20 @@ fn topbar(ctx: &RenderCtx<'_>, chat: &OrchStandaloneChat, replying: bool) -> Ele
             || archived_list(ctx, &archived),
         ));
     }
-    let mut archive = icon_button(
-        ctx,
-        "standalone-archive",
-        "Archive chat",
-        IconKind::Archive,
-        UiAction::ArchiveStandaloneChat(chat.id.clone()),
-    );
-    if replying {
-        archive = archive.with_disabled(true).with_effects(0.5, 0.0, 0.0);
+    if chat.status == roger_protocol::OrchStandaloneChatStatus::Open {
+        let mut archive = icon_button(
+            ctx,
+            "standalone-archive",
+            "Archive chat",
+            IconKind::Archive,
+            UiAction::ArchiveStandaloneChat(chat.id.clone()),
+        );
+        if replying {
+            archive = archive.with_disabled(true).with_effects(0.5, 0.0, 0.0);
+        }
+        controls = controls.child(archive);
     }
-    controls = controls.child(archive).child(
+    controls = controls.child(
         icon_button(
             ctx,
             "standalone-close",
@@ -334,20 +342,26 @@ fn archived_list(ctx: &RenderCtx<'_>, archived: &[&OrchStandaloneChat]) -> Eleme
                         .clip(),
                 )
                 .child(words)
-                .child(icon_button(
-                    ctx,
-                    &format!("standalone-restore-{}", chat.id),
-                    &format!("Restore {title}"),
-                    IconKind::RotateCcw,
-                    UiAction::RestoreStandaloneChat(chat.id.clone()),
-                ))
-                .child(icon_button(
-                    ctx,
-                    &format!("standalone-delete-{}", chat.id),
-                    &format!("Delete {title}"),
-                    IconKind::Trash2,
-                    UiAction::DiscardStandaloneChat(chat.id.clone()),
-                )),
+                .child(
+                    icon_button(
+                        ctx,
+                        &format!("standalone-restore-{}", chat.id),
+                        &format!("Restore {title}"),
+                        IconKind::RotateCcw,
+                        UiAction::RestoreStandaloneChat(chat.id.clone()),
+                    )
+                    .with_tooltip("Restore chat"),
+                )
+                .child(
+                    icon_button(
+                        ctx,
+                        &format!("standalone-delete-{}", chat.id),
+                        &format!("Delete {title}"),
+                        IconKind::Trash2,
+                        UiAction::DiscardStandaloneChat(chat.id.clone()),
+                    )
+                    .with_tooltip("Delete archived chat"),
+                ),
         );
     }
     Element::column(Role::Dialog)

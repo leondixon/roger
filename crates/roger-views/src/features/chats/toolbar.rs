@@ -136,7 +136,7 @@ fn quote_buttons(
         "selection-quote",
         "Quote",
         "Q",
-        IconKind::MessageSquare,
+        IconKind::Quote,
         quote(ctx, follow_up.unwrap_or(LAUNCHER_FIELD), passage),
     )];
     if let Some(action) = side_chat {
@@ -164,6 +164,17 @@ fn floating_bar(ctx: &RenderCtx<'_>, selected: &Selected, buttons: Vec<Element>)
     let tokens = ctx.tokens;
     let bounds = selected.bounds;
     let shown = ctx.ui.motion.value("popover:selection-toolbar", 0.0);
+    let mut children = Vec::with_capacity(buttons.len().saturating_mul(2));
+    for (index, btn) in buttons.into_iter().enumerate() {
+        if index > 0 {
+            children.push(
+                Element::container(Role::Separator)
+                    .with_style(LayoutStyle::default().w(1.0).h(14.0).shrink(0.0))
+                    .with_background(tokens.border_subtle),
+            );
+        }
+        children.push(btn);
+    }
     Element::row(Role::Menu)
         .with_test_id("selection-toolbar")
         .with_label("Selection actions (Alt+Down to focus)")
@@ -172,7 +183,7 @@ fn floating_bar(ctx: &RenderCtx<'_>, selected: &Selected, buttons: Vec<Element>)
         .with_border(Border::new(1.0, tokens.border_medium))
         .with_radius(tokens.radius_md)
         .arrow_navigation(true)
-        .children(buttons)
+        .children(children)
         .with_layer(LayerSpec {
             kind: LayerKind::Popover,
             anchor: Some(Anchor::Point(Point::new(

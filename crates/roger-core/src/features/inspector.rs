@@ -44,4 +44,5 @@ pub enum InspectorAction {
     },
     SendQueuedNow(String),
     ShowArtifact(String),
+    OpenAllArtifacts(String),
 }

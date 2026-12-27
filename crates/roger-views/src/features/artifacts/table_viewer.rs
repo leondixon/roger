@@ -60,11 +60,13 @@ pub fn build_table(ctx: &RenderCtx<'_>, name: &str, table: &CsvTable) -> Element
                 .h(28.0)
                 .shrink(0.0)
                 .px(8.0)
+                .gap(6.0)
                 .align(Align::Center),
         )
         .with_background(tokens.bg_surface)
         .with_border(Border::new(1.0, tokens.border_subtle))
         .with_radius(tokens.radius_md)
+        .child(Element::icon(IconKind::Search, tokens.text_muted, 12.0))
         .child(filter);
     let rows = if table.total_rows == 1 { "row" } else { "rows" };
     let matched = if files.filter.is_empty() {

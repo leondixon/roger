@@ -292,11 +292,24 @@ fn raw_log_rows<'a>(ctx: &RenderCtx<'a>, task: &'a OrchTask, rows: &mut Vec<Row<
     let error = state.load_error(command.clone());
     let loading = state.is_loading(command);
     let messages = messages(ctx, task);
+    let live = has_live_turn(ctx, task);
+    let summary = state.features.inspector.summaries.get(&task.id);
+    let recorded: usize = messages.iter().map(|m| m.tool_calls.len()).sum();
+    let tools = recorded + live_tools(ctx, task).len();
+    let has_summary_counts = summary.is_some_and(|s| s.tool_call_count > 0 || s.message_count > 0);
+    if messages.is_empty()
+        && tools == 0
+        && !live
+        && !has_summary_counts
+        && error.is_none()
+        && !loading
+    {
+        return;
+    }
     rows.push(Row::RawToggle);
     if !state.inspector_dialogue_expanded {
         return;
     }
-    let live = has_live_turn(ctx, task);
     if live {
         rows.push(Row::Live);
     }
@@ -798,10 +811,21 @@ fn raw_toggle(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
     let state = ctx.state;
     let tokens = ctx.tokens;
     let messages = messages(ctx, task);
+    let summary = state.features.inspector.summaries.get(&task.id);
     let recorded: usize = messages.iter().map(|m| m.tool_calls.len()).sum();
-    let tools = recorded + live_tools(ctx, task).len();
+    let live_count = recorded + live_tools(ctx, task).len();
+    let tools = if live_count > 0 {
+        live_count
+    } else {
+        summary.map_or(0, |s| s.tool_call_count)
+    };
+    let msg_count = if !messages.is_empty() {
+        messages.len()
+    } else {
+        summary.map_or(0, |s| s.message_count)
+    };
     let expanded = state.inspector_dialogue_expanded;
-    let text = format_raw_log_toggle_label(expanded, tools, messages.len());
+    let text = format_raw_log_toggle_label(expanded, tools, msg_count);
     let icon = if expanded {
         IconKind::ChevronDown
     } else {
@@ -972,12 +996,62 @@ fn message_row(ctx: &RenderCtx<'_>, task: &OrchTask, message: &OrchTaskMessage) 
             tokens.text_muted,
         ))
         .children(message.tool_calls.iter().map(|c| tool_row(ctx, c)));
-    for attachment in &message.attachments {
-        column = column.child(text_line(
-            attachment.original_name.clone(),
-            tokens.size_2xs,
-            tokens.text_secondary,
-        ));
+    if !message.attachments.is_empty() {
+        let images: Vec<roger_protocol::Attachment> = message
+            .attachments
+            .iter()
+            .filter(|a| a.is_image || a.mime.starts_with("image/"))
+            .cloned()
+            .collect();
+        let mut att_row = Element::row(Role::Region)
+            .with_style(LayoutStyle::row().w_full().gap(6.0).align(Align::Center));
+        for attachment in &message.attachments {
+            let att_id = format!("inspector-msg-{}-att-{}", message.id, attachment.id);
+            if let Some(index) = images.iter().position(|img| img.id == attachment.id) {
+                let thumb = roger_core::Size::new(64.0, 48.0);
+                att_row = att_row.child(
+                    Element::image(attachment.url.clone(), thumb, roger_core::ObjectFit::Cover)
+                        .with_test_id(att_id)
+                        .with_role(Role::Button)
+                        .with_label(format!("Preview {}", attachment.original_name))
+                        .with_tooltip(attachment.original_name.clone())
+                        .with_style(LayoutStyle::default().w(64.0).h(48.0).shrink(0.0))
+                        .with_radius(tokens.radius_sm)
+                        .with_focusable(true)
+                        .with_cursor(CursorKind::Pointer)
+                        .with_action(
+                            roger_core::ShellAction::OpenLightbox {
+                                images: images.clone(),
+                                index,
+                            }
+                            .into(),
+                        ),
+                );
+            } else {
+                att_row = att_row.child(
+                    Element::row(Role::Region)
+                        .with_test_id(att_id)
+                        .with_style(
+                            LayoutStyle::row()
+                                .gap(5.0)
+                                .px(7.0)
+                                .py(3.0)
+                                .shrink(0.0)
+                                .align(Align::Center),
+                        )
+                        .with_background(tokens.bg_chat)
+                        .with_border(Border::new(1.0, tokens.border_subtle))
+                        .with_radius(tokens.radius_sm)
+                        .child(Element::icon(IconKind::Paperclip, tokens.text_muted, 11.0))
+                        .child(text_line(
+                            attachment.original_name.clone(),
+                            tokens.size_2xs,
+                            tokens.text_secondary,
+                        )),
+                );
+            }
+        }
+        column = column.child(att_row);
     }
     if !message.content.is_empty() {
         let key = format!("msg-{}", message.id);

@@ -1,8 +1,8 @@
 use crate::logic::threads::status_ref_text::is_thread_ref;
 use crate::{AppState, BackendEffect};
 use roger_core::{
-    ArtifactsAction, DocumentsAction, InspectorAction, InspectorTab, MdEvent, MdViewState,
-    NativeAction, ShellAction, UiAction, UiCommand,
+    DocumentsAction, InspectorAction, InspectorTab, MdEvent, MdViewState, NativeAction,
+    ShellAction, UiAction, UiCommand,
 };
 use roger_protocol::Attachment;
 use serde::{Deserialize, Serialize};
@@ -66,7 +66,13 @@ impl AppState {
                 id: format!("{document}#{id}"),
             })),
             MdEvent::OpenStatus(reference) => self.open_status(&reference),
-            MdEvent::OpenArtifact(id) => self.apply_artifacts(ArtifactsAction::Open(id)),
+            MdEvent::OpenArtifact(id) => {
+                let resolved = self
+                    .resolve_artifact_target(&id, task_id.as_deref())
+                    .map(|artifact| artifact.id.clone())
+                    .unwrap_or(id);
+                self.apply_inspector(InspectorAction::ShowArtifact(resolved))
+            }
             MdEvent::OpenImage { src, alt } => {
                 let image = Attachment {
                     id: src.clone(),

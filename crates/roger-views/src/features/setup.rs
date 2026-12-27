@@ -551,18 +551,23 @@ fn models(view: &View<'_>, status: &SetupStatus, choices: &TierChoices) -> Vec<E
         );
     }
     blocks.push(view.rows(model_rows));
+    let open_settings = if state.setup_saving() {
+        view.disabled_button("setup-open-settings", "Open Settings", ButtonVariant::Ghost)
+    } else {
+        view.button_xs(
+            "setup-open-settings",
+            "Open Settings",
+            ButtonVariant::Ghost,
+            None,
+            SetupAction::ShowFallbackSettings,
+        )
+    };
     blocks.push(
         row(8.0)
             .child(fill(0.0).child(view.muted(
                 "Fallback models for when a provider hits its limit are in Settings.",
             )))
-            .child(view.button_xs(
-                "setup-open-settings",
-                "Open Settings",
-                ButtonVariant::Ghost,
-                None,
-                SetupAction::ShowFallbackSettings,
-            )),
+            .child(open_settings),
     );
     blocks
 }

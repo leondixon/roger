@@ -18,9 +18,7 @@ pub fn action(action: DocumentAction) -> UiAction {
 }
 
 pub fn mode(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> DocMode {
-    let locked = ctx.state.is_artifact_truncated(&artifact.id)
-        || ctx.state.side_chat_draft(&artifact.id).is_some();
-    if locked {
+    if ctx.state.is_artifact_truncated(&artifact.id) {
         return DocMode::Read;
     }
     if let Some(chosen) = ctx
@@ -132,10 +130,16 @@ pub fn toolbar(
     if !ctx.state.is_artifact_truncated(&artifact.id) {
         left = left.child(mode_tabs(ctx, artifact));
     }
-    let mut right = group(6.0);
-    if ctx.state.side_chat_draft(&artifact.id).is_none() {
-        right = right.children(save_buttons(ctx, artifact));
+    if let Some(path) = artifact.path.as_deref().filter(|p| !p.is_empty()) {
+        left = left.child(
+            Element::row(Role::Region)
+                .with_style(LayoutStyle::row().max_w(260.0).shrink(1.0).min_w(0.0).clip())
+                .with_tooltip(path.to_string())
+                .child(roger_kit::mono_line(path, tokens.size_2xs, tokens.text_muted).ellipsis()),
+        );
     }
+    let mut right = group(6.0);
+    right = right.children(save_buttons(ctx, artifact));
     let row = Element::row(Role::Region)
         .with_test_id("artifact-toolbar")
         .with_label("Document controls")

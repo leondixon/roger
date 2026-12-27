@@ -483,7 +483,7 @@ fn blocker_recovery(card: &Card) -> Option<Element> {
             "Stash & Merge"
         };
         let stash = Act::new("review-stash-merge", text, card.merge(choice));
-        actions.push(card.act(stash.primary().tooltip(
+        actions.push(card.act(stash.primary().icon(IconKind::Archive).tooltip(
             "Temporarily stash uncommitted changes (including untracked files), merge this branch, then pop the stash back",
         )));
     }
@@ -495,7 +495,7 @@ fn blocker_recovery(card: &Card) -> Option<Element> {
             "Commit WIP & Merge"
         };
         let commit = Act::new("review-commit-wip", text, card.merge(choice));
-        actions.push(card.act(commit.secondary().tooltip(
+        actions.push(card.act(commit.secondary().icon(IconKind::GitCommitHorizontal).tooltip(
             "Commit your local uncommitted changes on the primary checkout as a WIP commit, then merge this branch",
         )));
     }

@@ -122,6 +122,13 @@ pub fn status_pill(ctx: &RenderCtx<'_>, test_id: &str, status: &RunStatus) -> El
         );
     } else if status.tone == RunTone::Success {
         pill = pill.child(Element::icon(IconKind::Check, foreground, 11.0));
+    } else if status.tone == RunTone::Error {
+        pill = pill.child(
+            Element::container(Role::Region)
+                .with_style(LayoutStyle::default().w(6.0).h(6.0).shrink(0.0))
+                .with_background(tokens.danger)
+                .with_radius(3.0),
+        );
     }
     pill.child(Element::text(
         status.label.to_string(),

@@ -445,9 +445,15 @@ pub fn mode_toggle(
         )
     };
 
+    let tooltip = if active {
+        "Autonomous mode on — click to turn off"
+    } else {
+        "Turn on autonomous mode for this thread"
+    };
     let mut el = Element::row(Role::Switch)
         .with_test_id(test_id)
         .with_label(name)
+        .with_tooltip(tooltip)
         .with_style(
             LayoutStyle::row()
                 .padding(Edges::new(3.0, 6.0, 3.0, 8.0))

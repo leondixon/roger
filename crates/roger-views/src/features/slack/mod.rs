@@ -230,12 +230,6 @@ fn row(ctx: &RenderCtx<'_>, thread: &SlackThread, card_open: bool) -> Element {
         },
         ctx.state.now_ms,
     );
-    let meta = match (thread.work_key.as_deref(), card_open) {
-        (Some(key), true) => Some(format!("{key} · Card open")),
-        (Some(key), false) => Some(key.to_string()),
-        (None, true) => Some("Card open".to_string()),
-        (None, false) => None,
-    };
     let weight = if unread {
         FontWeight::SemiBold
     } else {
@@ -257,8 +251,28 @@ fn row(ctx: &RenderCtx<'_>, thread: &SlackThread, card_open: bool) -> Element {
             FontWeight::Regular,
             tokens.text_secondary,
         ));
-    if let Some(meta) = meta {
-        text = text.child(label(meta, 10.0, FontWeight::Regular, tokens.accent_text));
+    if thread.work_key.is_some() || card_open {
+        let mut meta_row = Element::row(Role::Region)
+            .with_style(LayoutStyle::row().gap(4.0).align(Align::Center).clip());
+        if let Some(key) = thread.work_key.as_deref() {
+            meta_row = meta_row.child(label(key, 10.0, FontWeight::Regular, tokens.accent_text));
+            if card_open {
+                meta_row = meta_row.child(label(
+                    "· Card open",
+                    10.0,
+                    FontWeight::Regular,
+                    tokens.text_muted,
+                ));
+            }
+        } else if card_open {
+            meta_row = meta_row.child(label(
+                "Card open",
+                10.0,
+                FontWeight::Regular,
+                tokens.text_muted,
+            ));
+        }
+        text = text.child(meta_row);
     }
     let mut end = Element::column(Role::Region)
         .with_style(LayoutStyle::column().align(Align::End).shrink(0.0));
@@ -419,14 +433,21 @@ fn list(ctx: &RenderCtx<'_>, mut panel: Element) -> Element {
         ));
     }
     if count == 0 && slack.list_error.is_none() {
-        body = body.child(line(
-            if slack.loaded {
-                "No Slack threads yet"
-            } else {
-                "Loading Slack threads"
-            },
-            tokens.text_muted,
-        ));
+        if slack.loaded {
+            body = body.child(line("No Slack threads yet", tokens.text_muted));
+        } else {
+            body = body.child(
+                Element::row(Role::Region)
+                    .with_style(LayoutStyle::row().gap(6.0).align(Align::Center).p(8.0))
+                    .child(Element::icon(IconKind::Loader2, tokens.text_muted, 12.0))
+                    .child(label(
+                        "Loading Slack threads",
+                        11.5,
+                        FontWeight::Regular,
+                        tokens.text_muted,
+                    )),
+            );
+        }
     }
     let active = ctx
         .state
@@ -597,7 +618,17 @@ fn conversation(ctx: &RenderCtx<'_>, thread: &SlackThread) -> Element {
     }
     let Some(messages) = messages else {
         if error.is_none() {
-            body = body.child(line("Loading messages", tokens.text_muted));
+            body = body.child(
+                Element::row(Role::Region)
+                    .with_style(LayoutStyle::row().gap(6.0).align(Align::Center).p(8.0))
+                    .child(Element::icon(IconKind::Loader2, tokens.text_muted, 12.0))
+                    .child(label(
+                        "Loading messages",
+                        11.5,
+                        FontWeight::Regular,
+                        tokens.text_muted,
+                    )),
+            );
         }
         return body;
     };
@@ -671,6 +702,7 @@ fn footer(ctx: &RenderCtx<'_>, thread: &SlackThread, name: &str) -> Element {
             tokens,
         )
         .with_disabled(!enabled);
+        add.style = add.style.w_full();
         if let Some(reason) = offer.reason {
             add = add.with_tooltip(reason);
         }
@@ -717,18 +749,23 @@ fn footer(ctx: &RenderCtx<'_>, thread: &SlackThread, name: &str) -> Element {
             size: tokens.size_sm,
             lines: 1..=5,
             submit_key: SubmitKey::Enter,
-            on_submit: Some(send.clone()),
+            on_submit: (!sending).then(|| send.clone()),
             spellcheck: true,
             ..Default::default()
         },
         tokens,
     )
+    .with_disabled(sending)
     .with_label(format!("Reply to {name}"));
     let send_btn = icon_button(
         ctx,
         "slack-send",
         "Send reply",
-        IconKind::ArrowUp,
+        if sending {
+            IconKind::Loader2
+        } else {
+            IconKind::ArrowUp
+        },
         28.0,
         send,
     )
@@ -741,10 +778,6 @@ fn thread_view(ctx: &RenderCtx<'_>, thread: &SlackThread, mut panel: Element) ->
     let tokens = ctx.tokens;
     let name = thread_name(&thread.channel_label, thread.channel_kind);
     let kind = thread_kind_label(thread.channel_kind);
-    let meta = thread
-        .work_key
-        .as_deref()
-        .map_or_else(|| kind.to_string(), |key| format!("{kind} · {key}"));
     let said = &ctx.state.features.slack.announcement;
     if !said.is_empty() {
         panel = panel.child(
@@ -752,6 +785,14 @@ fn thread_view(ctx: &RenderCtx<'_>, thread: &SlackThread, mut panel: Element) ->
                 .with_test_id("slack-announcement")
                 .with_label(said.clone()),
         );
+    }
+    let mut head_meta = Element::row(Role::Region)
+        .with_style(LayoutStyle::row().gap(4.0).align(Align::Center).clip())
+        .child(label(kind, 10.0, FontWeight::Regular, tokens.text_muted));
+    if let Some(key) = thread.work_key.as_deref() {
+        head_meta = head_meta
+            .child(label("·", 10.0, FontWeight::Regular, tokens.text_muted))
+            .child(label(key, 10.0, FontWeight::Regular, tokens.accent_text));
     }
     let mut head = header(false)
         .child(icon_button(
@@ -780,7 +821,7 @@ fn thread_view(ctx: &RenderCtx<'_>, thread: &SlackThread, mut panel: Element) ->
                     FontWeight::SemiBold,
                     tokens.text_primary,
                 ))
-                .child(label(meta, 10.0, FontWeight::Regular, tokens.text_muted)),
+                .child(head_meta),
         );
     if let Some(permalink) = &thread.permalink {
         head = head.child(
@@ -822,7 +863,8 @@ fn thread_view(ctx: &RenderCtx<'_>, thread: &SlackThread, mut panel: Element) ->
 
 fn panel(ctx: &RenderCtx<'_>) -> Element {
     let tokens = ctx.tokens;
-    let panel = Element::column(Role::Region)
+    let overlay = !beside(ctx);
+    let mut panel = Element::column(Role::Region)
         .with_test_id("slack-panel")
         .with_label("Slack")
         .with_style(
@@ -835,8 +877,18 @@ fn panel(ctx: &RenderCtx<'_>) -> Element {
         )
         .with_background(tokens.bg_surface)
         .with_border(Border::new(1.0, tokens.border_subtle))
-        .with_radius(tokens.radius_lg)
-        .on_escape(set_open(ctx, false));
+        .with_radius(tokens.radius_lg);
+    if overlay {
+        panel = panel
+            .with_shadow(roger_core::Shadow {
+                offset_x: 0.0,
+                offset_y: 10.0,
+                blur: 28.0,
+                spread: 0.0,
+                color: tokens.shadow_pop,
+            })
+            .on_escape(set_open(ctx, false));
+    }
     let open = ctx.state.features.slack.open.as_deref();
     match open.and_then(|id| ctx.state.slack_thread(id)) {
         Some(thread) => thread_view(ctx, thread, panel),

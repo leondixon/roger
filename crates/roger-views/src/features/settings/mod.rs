@@ -16,7 +16,6 @@ use crate::features::shell::{dialog_modal, DialogSpec};
 use crate::main_view::RenderCtx;
 use roger_core::{
     Border, CursorKind, Edges, FontWeight, IconKind, Role, SettingsSection, Shadow, UiAction,
-    UiCommand,
 };
 use roger_kit::{
     discard_bar, divider, guard_close, label, scroll_area, text_field, ButtonVariant, FieldProps,
@@ -142,7 +141,7 @@ fn card(ctx: &RenderCtx<'_>, close: Option<UiAction>) -> Element {
             tokens,
         ));
     if view.search.searching() {
-        card = card.on_escape(clear_search());
+        card = card.on_escape(roger_core::SettingsAction::FocusSetting(SEARCH.to_string()).into());
     }
     card
 }
@@ -449,8 +448,4 @@ fn content(view: &View<'_>) -> Element {
 
 pub(crate) fn run(command: impl Into<roger_protocol::ApiCommand>) -> UiAction {
     UiAction::Run(Box::new(command.into()))
-}
-
-pub(crate) fn focus(id: &str) -> UiAction {
-    UiAction::Ui(UiCommand::Focus { id: id.to_string() })
 }

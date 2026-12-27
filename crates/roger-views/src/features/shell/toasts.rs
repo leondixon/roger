@@ -58,7 +58,7 @@ fn stack(ctx: &RenderCtx<'_>) -> Option<(Element, bool)> {
     if toasts.is_empty() {
         return None;
     }
-    let anchored = state.inspector_task_id.is_none()
+    let anchored = !state.inspector_open()
         && !state.settings_open
         && !state.setup_open
         && state.features.shell.search.is_none()

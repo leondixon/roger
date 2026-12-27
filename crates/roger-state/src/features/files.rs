@@ -114,7 +114,11 @@ impl AppState {
                     .content
                     .as_deref()
                     .map(str::trim)
-                    .filter(|content| content.starts_with("data:"));
+                    .filter(|content| {
+                        content.starts_with("data:")
+                            || content.starts_with("http://")
+                            || content.starts_with("https://")
+                    });
                 return match (inline, &artifact.path) {
                     (Some(data), _) => Some(data.to_string()),
                     (None, Some(_)) => Some(artifact_media_path(&artifact.id)),

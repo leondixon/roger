@@ -70,6 +70,7 @@ pub enum SettingsAction {
     SaveTypedFields,
     CheckForUpdate,
     RefreshMcp,
+    FocusSetting(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -8,7 +8,24 @@ use roger_state::features::settings::field;
 
 fn model_suggestions(view: &View<'_>) -> Option<Element> {
     let typed = view.state.settings_field(field::AGENT_MODEL).to_lowercase();
-    let choices = view.state.routing_model_choices();
+    let models = view.state.features.settings.models.as_ref()?;
+    let mut seen = std::collections::HashSet::new();
+    let mut choices: Vec<(String, String)> = Vec::new();
+    for model in models
+        .claude_code
+        .models
+        .iter()
+        .chain(models.antigravity.models.iter())
+    {
+        if seen.insert(model.id.as_str()) {
+            let label = if model.name.is_empty() {
+                model.id.clone()
+            } else {
+                model.name.clone()
+            };
+            choices.push((model.id.clone(), label));
+        }
+    }
     if choices.iter().any(|(id, _)| id.to_lowercase() == typed) {
         return None;
     }
@@ -17,7 +34,6 @@ fn model_suggestions(view: &View<'_>) -> Option<Element> {
         .filter(|(id, name)| {
             id.to_lowercase().contains(&typed) || name.to_lowercase().contains(&typed)
         })
-        .take(8)
         .map(|(id, name)| {
             let pick = SettingsAction::PickAgentModel(id.clone());
             MenuItem::new(format!("agent-model-{id}"), name, pick.into())

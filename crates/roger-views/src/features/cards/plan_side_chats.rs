@@ -379,7 +379,94 @@ fn conversation(ctx: &RenderCtx<'_>, chat: &OrchPlanSideChat) -> Element {
     let count = entries.len();
     let below = |at: usize| (at + 1 == count).then(|| after_messages(ctx, chat));
     let empty = if count == 0 {
-        after_messages(ctx, chat)
+        let mut intro = Element::column(Role::Region)
+            .with_test_id("plan-side-empty")
+            .with_style(
+                LayoutStyle::column()
+                    .w_full()
+                    .gap(8.0)
+                    .padding(Edges::xy(18.0, 20.0))
+                    .align(Align::Start)
+                    .shrink(0.0),
+            )
+            .child(label(
+                "Ask about this part of the plan",
+                tokens.size_base,
+                FontWeight::SemiBold,
+                tokens.text_strong,
+            ))
+            .child(paragraph(
+                "Edits stay on this tab until you merge them into the plan.",
+                tokens.size_xs,
+                tokens.text_secondary,
+                1.4,
+            ));
+        if chat.status == "open" {
+            let chip_bg = match tokens.theme {
+                ThemeMode::Dark => Color::rgba(1.0, 1.0, 1.0, 0.03),
+                ThemeMode::Light => Color::rgba(0.0, 0.0, 0.0, 0.03),
+            };
+            let mut chips = Element::column(Role::Region)
+                .with_style(LayoutStyle::column().gap(6.0).align(Align::Start).shrink(0.0));
+            for (index, prompt) in [
+                "Explain the trade-offs of this part",
+                "Refine this section in the plan",
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let chip_id = format!("plan-side-starter-{index}");
+                let hovered = ctx.is_hovered(&chip_id);
+                chips = chips.child(
+                    Element::row(Role::Button)
+                        .with_test_id(&chip_id)
+                        .with_label(prompt)
+                        .with_style(
+                            LayoutStyle::row()
+                                .padding(Edges::xy(10.0, 5.0))
+                                .align(Align::Center)
+                                .shrink(0.0),
+                        )
+                        .with_background(if hovered {
+                            tokens.bg_surface_hover
+                        } else {
+                            chip_bg
+                        })
+                        .with_border(Border::new(
+                            1.0,
+                            if hovered {
+                                tokens.border_medium
+                            } else {
+                                tokens.border_subtle
+                            },
+                        ))
+                        .with_radius(999.0)
+                        .with_action(
+                            CardsAction::UseSideChatStarter {
+                                decision_id: chat.decision_id.clone(),
+                                chat_id: chat.id.clone(),
+                                prompt: prompt.to_string(),
+                            }
+                            .into(),
+                        )
+                        .with_focusable(true)
+                        .with_focused(ctx.is_focused(&chip_id))
+                        .with_cursor(CursorKind::Pointer)
+                        .child(label(
+                            prompt,
+                            tokens.size_xs,
+                            FontWeight::Medium,
+                            if hovered {
+                                tokens.text_strong
+                            } else {
+                                tokens.text_secondary
+                            },
+                        )),
+                );
+            }
+            intro = intro.child(chips);
+        }
+        intro.child(after_messages(ctx, chat))
     } else {
         spacer()
     };
@@ -431,26 +518,37 @@ fn conversation(ctx: &RenderCtx<'_>, chat: &OrchPlanSideChat) -> Element {
                                 tokens.text_secondary,
                             ))
                             .child(spacer())
-                            .child(
-                                Element::row(Role::Region)
+                            .child({
+                                let view_id = "plan-side-view-in-plan";
+                                let hovered = ctx.is_hovered(view_id);
+                                let fg = if hovered {
+                                    tokens.text_primary
+                                } else {
+                                    tokens.text_muted
+                                };
+                                Element::row(Role::Button)
+                                    .with_test_id(view_id)
+                                    .with_label(format!("View {heading} in plan"))
+                                    .with_tooltip("Jump to this section in the plan")
                                     .with_style(
                                         LayoutStyle::row()
                                             .align(Align::Center)
                                             .gap(4.0)
                                             .shrink(0.0),
                                     )
-                                    .child(label(
-                                        "View in plan",
-                                        11.0,
-                                        FontWeight::Medium,
-                                        tokens.text_muted,
-                                    ))
-                                    .child(Element::icon(
-                                        IconKind::ArrowUpRight,
-                                        tokens.text_muted,
-                                        11.0,
-                                    )),
-                            ),
+                                    .with_action(
+                                        CardsAction::ViewInPlan {
+                                            decision_id: chat.decision_id.clone(),
+                                            heading: chat.section_heading.clone(),
+                                        }
+                                        .into(),
+                                    )
+                                    .with_focusable(true)
+                                    .with_focused(ctx.is_focused(view_id))
+                                    .with_cursor(CursorKind::Pointer)
+                                    .child(label("View in plan", 11.0, FontWeight::Medium, fg))
+                                    .child(Element::icon(IconKind::ArrowUpRight, fg, 11.0))
+                            }),
                     )
                     .child(
                         Element::column(Role::Region)
@@ -549,7 +647,7 @@ fn side_model_row(ctx: &RenderCtx<'_>, chat: &OrchPlanSideChat, replying: bool) 
         .as_ref()
         .map_or("", |settings| settings.orchestration_sub_model.trim());
     let task_label = named(task_model, "Default");
-    let fast_label = named(fast, "Fast");
+    let fast_label = named(fast, "Sub model");
     let display = resolve_side_chat_model_display(current, &[], &task_label, &fast_label, models);
     let disabled = chat.status != "open" || replying;
     let button_id = "plan-side-model-button";
@@ -691,12 +789,16 @@ fn footer(ctx: &RenderCtx<'_>, chat: &OrchPlanSideChat) -> Element {
     if merged {
         return footer.child(spacer()).child(sm_action_button(
             ctx,
-            "plan-side-discard",
+            "plan-side-close-tab",
             "Close tab",
             ButtonVariant::Secondary,
             None,
-            UiAction::run(discard),
-            busy,
+            CardsAction::ShowSideChat {
+                decision_id: chat.decision_id.clone(),
+                chat_id: None,
+            }
+            .into(),
+            false,
         ));
     }
     let merge = PlanCommand::MergeSideChat {
@@ -1069,7 +1171,7 @@ pub fn unmerged_bar(ctx: &RenderCtx<'_>, decision: &OrchDecision) -> Option<Elem
             .child(action_button(
                 ctx,
                 "plan-unmerged-approve",
-                "Approve without them",
+                "Approve base plan",
                 ButtonVariant::Secondary,
                 None,
                 approve,
@@ -1078,7 +1180,7 @@ pub fn unmerged_bar(ctx: &RenderCtx<'_>, decision: &OrchDecision) -> Option<Elem
             .child(action_button(
                 ctx,
                 "plan-unmerged-merge",
-                "Merge all",
+                "Merge all & approve",
                 ButtonVariant::Primary,
                 None,
                 CardsAction::MergeSideChats(decision.id.clone()).into(),

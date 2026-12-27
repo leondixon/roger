@@ -89,6 +89,11 @@ pub enum CardsAction {
         decision_id: String,
         chat_id: String,
     },
+    UseSideChatStarter {
+        decision_id: String,
+        chat_id: String,
+        prompt: String,
+    },
     StopSideChat(String),
     MergeSideChats(String),
     CancelUnmergedApprove,

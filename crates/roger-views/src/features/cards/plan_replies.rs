@@ -119,9 +119,9 @@ pub fn plan_reply_strip<'a>(ctx: &'a RenderCtx<'a>, decision: &'a OrchDecision) 
         ));
     for reply in replies {
         let icon = if reply.working {
-            Some(IconKind::Refresh)
+            Some(IconKind::Loader2)
         } else if reply.proposed_change.is_some() {
-            Some(IconKind::Edit)
+            Some(IconKind::Dot)
         } else {
             None
         };

@@ -229,11 +229,18 @@ pub fn build_reply_card(
     let busy = pending.is_some();
     let opening = ctx.state.is_opening_reply_chat();
 
+    let dispatcher_model = ctx
+        .state
+        .settings
+        .as_ref()
+        .map(|s| s.orchestration_dispatcher_model.trim())
+        .filter(|s| !s.is_empty());
     let model = reply
         .model
-        .as_ref()
-        .or_else(|| reply.turns.last()?.model.as_ref())
-        .or_else(|| ctx.state.chat.as_ref().map(|chat| &chat.model))
+        .as_deref()
+        .or_else(|| reply.turns.last()?.model.as_deref())
+        .or(dispatcher_model)
+        .or_else(|| ctx.state.chat.as_ref().map(|chat| chat.model.as_str()))
         .map(|model| format_task_model_label(model, ctx.state.features.settings.models.as_ref()))
         .filter(|model| !model.is_empty());
 
@@ -292,12 +299,17 @@ pub fn build_reply_card(
                 live,
                 None,
             )),
-            None => section.child(label(
-                ctx.state.reply_status(&reply.id),
-                12.0,
-                FontWeight::Regular,
-                tokens.text_muted,
-            )),
+            None => section.child(
+                Element::row(Role::Status)
+                    .with_style(LayoutStyle::row().gap(6.0).align(Align::Center).shrink(0.0))
+                    .child(Element::icon(IconKind::Loader2, tokens.text_muted, 12.0))
+                    .child(label(
+                        ctx.state.reply_status(&reply.id),
+                        12.0,
+                        FontWeight::Regular,
+                        tokens.text_muted,
+                    )),
+            ),
         };
         turns = turns.child(section);
     }

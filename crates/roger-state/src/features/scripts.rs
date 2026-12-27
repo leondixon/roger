@@ -5,6 +5,7 @@ use roger_protocol::{
     ArtifactCommand, OrchArtifact, RunArtifactTerminalBody, RunArtifactTerminalResponse, RunCommand,
 };
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 
 const INTERRUPT: &str = "\x03";
 const START_COLS: u16 = 100;
@@ -27,6 +28,7 @@ pub struct ScriptRun {
 #[serde(default)]
 pub struct ScriptsState {
     pub run: Option<ScriptRun>,
+    pub exit_codes: HashMap<String, i32>,
 }
 
 pub struct ScriptSource<'a> {
@@ -77,6 +79,20 @@ impl AppState {
     pub fn script_run(&self, artifact_id: &str) -> Option<&ScriptRun> {
         let run = self.features.scripts.run.as_ref();
         run.filter(|run| run.artifact_id == artifact_id)
+    }
+
+    pub fn script_exit_code(&self, artifact_id: &str) -> Option<i32> {
+        if let Some(run) = self.script_run(artifact_id) {
+            if let Some(code) = run
+                .terminal_id
+                .as_deref()
+                .and_then(|id| self.features.terminal.sessions.get(id))
+                .and_then(|session| session.exit_code)
+            {
+                return Some(code);
+            }
+        }
+        self.features.scripts.exit_codes.get(artifact_id).copied()
     }
 
     pub fn script_source<'a>(&'a self, artifact: &'a OrchArtifact) -> ScriptSource<'a> {

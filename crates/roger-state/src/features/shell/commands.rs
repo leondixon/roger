@@ -9,6 +9,8 @@ impl AppState {
             || shell.search.is_some()
             || shell.project_editor.is_some()
             || shell.lightbox.is_some()
+            || self.features.dock.flag.is_some()
+            || self.features.dock.confirm_remove.is_some()
     }
 
     // why: nothing opens a second dialog or acts behind one.
@@ -20,7 +22,7 @@ impl AppState {
                 return None;
             }
             ShellCommand::Search | ShellCommand::NewRequest => self.has_shell_dialog(),
-            _ => self.has_shell_dialog() || self.inspector_task_id.is_some(),
+            _ => self.has_shell_dialog() || self.inspector_open(),
         };
         if blocked {
             return None;
@@ -31,7 +33,7 @@ impl AppState {
     pub(super) fn perform(&mut self, command: ShellCommand) -> Option<BackendEffect> {
         let action = match command {
             ShellCommand::NewRequest => {
-                if self.inspector_task_id.is_some() {
+                if self.inspector_open() {
                     self.apply_action_inner(UiAction::CloseInspector);
                 }
                 self.active_input = TextInputTarget::Launcher;

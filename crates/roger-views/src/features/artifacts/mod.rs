@@ -126,6 +126,13 @@ pub fn header_actions(ctx: &RenderCtx<'_>, task: &OrchTask) -> Vec<Element> {
     actions
 }
 
+pub fn export_actions(ctx: &RenderCtx<'_>, task: &OrchTask) -> Vec<Element> {
+    let Some(artifact) = ctx.state.effective_artifact(&task.id) else {
+        return Vec::new();
+    };
+    export::file_actions(ctx, artifact)
+}
+
 pub fn rail_toggle(ctx: &RenderCtx<'_>, task: &OrchTask) -> Option<Element> {
     let artifacts = ctx.state.artifacts_for_task(&task.id);
     if artifacts.is_empty() {
@@ -421,7 +428,7 @@ fn by_kind(ctx: &RenderCtx<'_>, task: &OrchTask, artifact: &OrchArtifact) -> Ele
     } else if artifact.kind == "url" {
         media::link(ctx, task, artifact)
     } else if is_design_kind(&artifact.kind) {
-        design::build(ctx, artifact)
+        design::build(ctx, task, artifact)
     } else if is_shell_script_artifact(artifact, ctx.state.artifact_text(&artifact.id)) {
         script::build(ctx, task, artifact)
     } else {

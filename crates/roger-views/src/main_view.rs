@@ -128,10 +128,11 @@ fn build_titlebar(ctx: &RenderCtx<'_>) -> Element {
         .with_radius(6.0)
         .child(Element::pixel_art(PixelSpriteKind::RogerAppIcon, 20.0));
 
-    let brand = Element::row(Role::Region)
+    let mut brand = Element::row(Role::Region)
         .with_style(LayoutStyle::row().align(Align::Center).gap(7.0).shrink(0.0))
-        .child(brand_icon)
-        .child(Element::text(
+        .child(brand_icon);
+    if ctx.viewport.width > 680.0 {
+        brand = brand.child(Element::text(
             "Roger",
             TextStyle {
                 font: FontKind::Sans,
@@ -143,6 +144,7 @@ fn build_titlebar(ctx: &RenderCtx<'_>) -> Element {
                 wrap: false,
             },
         ));
+    }
 
     Element::row(Role::Region)
         .with_test_id("titlebar")
@@ -290,34 +292,6 @@ fn build_workspace_frame(ctx: &RenderCtx<'_>) -> Element {
                     .child(build_orbit_planet_labels(ctx, stage_bounds, &orbit_data));
             }
             frame = frame.child(build_card_deck_stage(ctx));
-            if !dock_expanded {
-                let hovered = ctx.is_hovered("cards-orbit-pill");
-                let orbit_pill = Element::row(Role::Button)
-                    .with_test_id("cards-orbit-pill")
-                    .with_label("Orbit")
-                    .with_action(UiAction::SetCanvasMode(CanvasMode::Orbit25))
-                    .with_focusable(true)
-                    .with_cursor(CursorKind::Pointer)
-                    .with_style(
-                        LayoutStyle::row()
-                            .pos_absolute(AbsoluteInset::tr(14.0, 16.0))
-                            .h(28.0)
-                            .px(10.0)
-                            .gap(5.0)
-                            .align(Align::Center)
-                            .shrink(0.0),
-                    )
-                    .with_background(if hovered {
-                        tokens.bg_surface_hover
-                    } else {
-                        tokens.bg_surface
-                    })
-                    .with_border(Border::new(1.0, tokens.border_subtle))
-                    .with_radius(999.0)
-                    .child(Element::icon(IconKind::Orbit, tokens.text_secondary, 11.0))
-                    .child(label("Orbit", 11.0, FontWeight::Medium, tokens.text_primary));
-                frame = frame.child(orbit_pill);
-            }
         }
     }
 
@@ -335,6 +309,9 @@ fn build_workspace_frame(ctx: &RenderCtx<'_>) -> Element {
 
     frame = frame.children(crate::features::dock::readout(ctx));
 
+    if ctx.state.canvas_mode == CanvasMode::Orbit25 {
+        frame = frame.children(build_orbit_style_popover(ctx));
+    }
 
     if ctx.state.repos_popover_open {
         frame = frame.child(crate::overlays::build_indexed_repos_popover(ctx));
@@ -345,6 +322,95 @@ fn build_workspace_frame(ctx: &RenderCtx<'_>) -> Element {
 
 // why: nothing accepts this payload, so letting go of a drag can never act on anything.
 const ORBIT_TURN: &str = "orbit-turn";
+const ORBIT_STYLE_POPOVER: &str = "orbit-style-menu";
+
+fn build_orbit_style_popover(ctx: &RenderCtx<'_>) -> Option<Element> {
+    let tokens = ctx.tokens;
+    let current = match ctx.state.canvas_style {
+        CanvasStyle::Orbit25Light => CanvasStyle::Orbit25Light,
+        _ => CanvasStyle::Orbit25,
+    };
+    roger_kit::popover(
+        ctx.ui,
+        ORBIT_STYLE_POPOVER,
+        roger_layout::Placement {
+            side: roger_layout::Side::Bottom,
+            align: Align::End,
+            offset: 6.0,
+        },
+        tokens,
+        || {
+            let styles = [
+                (
+                    "orbit-style-25d",
+                    CanvasStyle::Orbit25,
+                    "2.5D Orbit",
+                    "Your repos as planets, with every thread",
+                ),
+                (
+                    "orbit-style-light",
+                    CanvasStyle::Orbit25Light,
+                    "2.5D Light",
+                    "Smaller and calmer, only what needs you",
+                ),
+            ];
+            let mut menu = Element::column(Role::Menu)
+                .with_label("Orbit style")
+                .arrow_navigation(false)
+                .with_style(LayoutStyle::column().min_w(248.0).p(4.0).gap(1.0));
+            for (id, style, name, hint) in styles {
+                let checked = current == style;
+                let hovered = ctx.is_hovered(id) || ctx.is_focused(id);
+                let mut item = Element::row(Role::MenuItem)
+                    .with_test_id(id)
+                    .with_label(name)
+                    .with_checked(Some(checked))
+                    .with_action(UiAction::SetCanvasStyle(style))
+                    .with_focusable(true)
+                    .with_cursor(CursorKind::Pointer)
+                    .with_radius(tokens.radius_sm)
+                    .with_style(
+                        LayoutStyle::row()
+                            .w_full()
+                            .padding(Edges::new(6.0, 8.0, 6.0, 4.0))
+                            .gap(6.0)
+                            .align(Align::Start)
+                            .shrink(0.0),
+                    )
+                    .child(
+                        Element::row(Role::Region)
+                            .with_style(
+                                LayoutStyle::row()
+                                    .w(16.0)
+                                    .padding(Edges::new(2.0, 0.0, 0.0, 0.0))
+                                    .justify(Justify::Center)
+                                    .shrink(0.0),
+                            )
+                            .child(Element::icon(
+                                IconKind::Check,
+                                if checked {
+                                    tokens.accent_text
+                                } else {
+                                    Color::TRANSPARENT
+                                },
+                                12.0,
+                            )),
+                    )
+                    .child(
+                        Element::column(Role::Region)
+                            .with_style(LayoutStyle::column().grow(1.0).min_w(0.0))
+                            .child(label(name, 11.0, FontWeight::SemiBold, tokens.text_primary))
+                            .child(label(hint, 11.0, FontWeight::Regular, tokens.text_secondary)),
+                    );
+                if hovered {
+                    item = item.with_background(tokens.bg_surface_hover);
+                }
+                menu = menu.child(item);
+            }
+            menu
+        },
+    )
+}
 
 fn build_orbit_toolbar(ctx: &RenderCtx<'_>) -> Element {
     let tokens = ctx.tokens;
@@ -368,6 +434,15 @@ fn build_orbit_toolbar(ctx: &RenderCtx<'_>) -> Element {
 
     let plain = ctx.state.prefs.plain_view;
     let plain_hovered = ctx.is_hovered("orbit-plain-btn");
+    let plain_fg = if plain {
+        tokens.accent_text
+    } else if plain_hovered {
+        tokens.text_primary
+    } else if is_quiet_light {
+        tokens.text_muted
+    } else {
+        tokens.text_secondary
+    };
     let mut plain_btn = Element::row(Role::Button)
         .with_test_id("orbit-plain-btn")
         .with_label("Plain")
@@ -385,21 +460,8 @@ fn build_orbit_toolbar(ctx: &RenderCtx<'_>) -> Element {
                 .shrink(0.0),
         )
         .with_radius(999.0)
-        .child(Element::icon(IconKind::EyeOff, tokens.text_secondary, 11.0))
-        .child(label(
-            "Plain",
-            11.0,
-            FontWeight::Medium,
-            if plain {
-                tokens.accent_text
-            } else if plain_hovered {
-                tokens.text_primary
-            } else if is_quiet_light {
-                tokens.text_muted
-            } else {
-                tokens.text_secondary
-            },
-        ));
+        .child(Element::icon(IconKind::EyeOff, plain_fg, 11.0))
+        .child(label("Plain", 11.0, FontWeight::Medium, plain_fg));
     if plain {
         plain_btn = plain_btn
             .with_background(tokens.accent_soft)
@@ -420,6 +482,7 @@ fn build_orbit_toolbar(ctx: &RenderCtx<'_>) -> Element {
     let seg_orbit = Element::row(Role::Button)
         .with_test_id("orbit-mode-orbit")
         .with_label("Orbit")
+        .with_tooltip("Roger and the crew, in the orbit style you picked")
         .with_selected(true)
         .with_style(
             LayoutStyle::row()
@@ -455,10 +518,11 @@ fn build_orbit_toolbar(ctx: &RenderCtx<'_>) -> Element {
         segmented = segmented.with_border(Border::new(1.0, pill_border));
     }
 
-    let gear_hovered = ctx.is_hovered("orbit-settings");
+    let gear_open = ctx.ui.popovers.is_open(ORBIT_STYLE_POPOVER);
+    let gear_hovered = ctx.is_hovered("orbit-settings") || gear_open;
     let mut gear_btn = Element::row(Role::Button)
         .with_test_id("orbit-settings")
-        .with_label("Orbit settings")
+        .with_label("Orbit style")
         .with_tooltip("Orbit style")
         .with_style(
             LayoutStyle::row()
@@ -469,7 +533,10 @@ fn build_orbit_toolbar(ctx: &RenderCtx<'_>) -> Element {
                 .shrink(0.0),
         )
         .with_radius(999.0)
-        .with_action(UiAction::OpenSettings(SettingsSection::General))
+        .with_action(UiAction::Ui(roger_core::UiCommand::TogglePopover {
+            id: ORBIT_STYLE_POPOVER.to_string(),
+            anchor: roger_core::AnchorTo::Node("orbit-settings".to_string()),
+        }))
         .with_focusable(true)
         .with_cursor(CursorKind::Pointer)
         .child(Element::icon(
@@ -498,6 +565,17 @@ fn build_orbit_toolbar(ctx: &RenderCtx<'_>) -> Element {
 
     let repos_active = ctx.state.repos_popover_open;
     let repos_hovered = ctx.is_hovered("orbit-repos-btn");
+    let repos_loading = ctx.state.is_loading(roger_protocol::ProjectCommand::RepoIndexes {})
+        || ctx.state.is_loading(roger_protocol::ProjectCommand::ReindexAll {});
+    let repos_fg = if repos_active {
+        tokens.accent_text
+    } else if repos_hovered {
+        tokens.text_primary
+    } else if is_quiet_light {
+        tokens.text_muted
+    } else {
+        tokens.text_secondary
+    };
     let mut repos_pill = Element::row(Role::Button)
         .with_test_id("orbit-repos-btn")
         .with_label(repos_label.clone())
@@ -513,22 +591,29 @@ fn build_orbit_toolbar(ctx: &RenderCtx<'_>) -> Element {
                 .shrink(0.0),
         )
         .with_radius(999.0)
-        .child(Element::icon(IconKind::Database, tokens.text_muted, 11.0))
-        .child(label(
-            repos_label,
-            11.0,
-            FontWeight::Medium,
-            if repos_active {
-                tokens.accent_text
-            } else if repos_hovered {
-                tokens.text_primary
-            } else if is_quiet_light {
-                tokens.text_muted
+        .child(Element::icon(
+            if repos_loading {
+                IconKind::Loader2
             } else {
-                tokens.text_secondary
+                IconKind::Database
             },
+            if repos_active || repos_hovered {
+                repos_fg
+            } else {
+                tokens.text_muted
+            },
+            11.0,
         ))
-        .child(Element::icon(IconKind::ChevronDown, tokens.text_muted, 11.0));
+        .child(label(repos_label, 11.0, FontWeight::Medium, repos_fg))
+        .child(Element::icon(
+            IconKind::ChevronDown,
+            if repos_active || repos_hovered {
+                repos_fg
+            } else {
+                tokens.text_muted
+            },
+            11.0,
+        ));
     if repos_active {
         repos_pill = repos_pill
             .with_background(tokens.accent_soft)
@@ -1509,7 +1594,7 @@ fn build_card_deck_stage(ctx: &RenderCtx<'_>) -> Element {
                 .w_full()
                 .grow(1.0)
                 .min_h(0.0)
-                .padding(Edges::new(18.0, anim_right, anim_left, anim_right))
+                .padding(Edges::new(18.0, anim_right, 20.0, anim_left))
                 .align(Align::Center)
                 .justify(Justify::Center)
                 .clip(),
@@ -1703,6 +1788,10 @@ fn build_deck_nav(ctx: &RenderCtx<'_>, cards: &[DeckCard], active_idx: usize) ->
         );
     }
 
+    let orbit_backdrop = matches!(
+        ctx.state.canvas_style,
+        CanvasStyle::Orbit25 | CanvasStyle::Orbit25Light
+    ) && !ctx.state.prefs.plain_view;
     let mut header = Element::row(Role::Region)
         .with_test_id("deck-header")
         .with_label("Deck header")
@@ -1716,6 +1805,19 @@ fn build_deck_nav(ctx: &RenderCtx<'_>, cards: &[DeckCard], active_idx: usize) ->
                 .shrink(0.0),
         )
         .child(pills);
+    if orbit_backdrop {
+        let wash = tokens.bg_chat.with_alpha(0.86);
+        header = header
+            .with_background(wash)
+            .with_radius(tokens.radius_md)
+            .with_shadow(Shadow {
+                offset_x: 0.0,
+                offset_y: 0.0,
+                blur: 0.0,
+                spread: 4.0,
+                color: wash,
+            });
+    }
 
     if !cards.is_empty() {
         let counter = format!("{} of {}", active_idx + 1, cards.len());
@@ -1733,25 +1835,44 @@ fn build_deck_nav(ctx: &RenderCtx<'_>, cards: &[DeckCard], active_idx: usize) ->
         )
         .with_style(LayoutStyle::default().margin(Edges::new(0.0, 4.0, 0.0, 0.0)).shrink(0.0));
 
-        let arrows = Element::row(Role::Region)
+        let mut arrows = Element::row(Role::Region)
             .with_style(LayoutStyle::row().align(Align::Center).gap(4.0).shrink(0.0))
             .child(counter_el)
-            .child(deck_arrow_button(
-                "deck-prev",
-                "Previous card",
-                IconKind::ChevronLeft,
-                UiAction::PrevDeckCard,
-                active_idx == 0,
-                ctx,
-            ))
-            .child(deck_arrow_button(
-                "deck-next",
-                "Next card",
-                IconKind::ChevronRight,
-                UiAction::NextDeckCard,
-                active_idx + 1 >= cards.len(),
-                ctx,
-            ));
+            .child(
+                deck_arrow_button(
+                    "deck-prev",
+                    "Previous card",
+                    IconKind::ChevronLeft,
+                    UiAction::PrevDeckCard,
+                    active_idx == 0,
+                    ctx,
+                )
+                .with_tooltip("Previous card (←)"),
+            )
+            .child(
+                deck_arrow_button(
+                    "deck-next",
+                    "Next card",
+                    IconKind::ChevronRight,
+                    UiAction::NextDeckCard,
+                    active_idx + 1 >= cards.len(),
+                    ctx,
+                )
+                .with_tooltip("Next card (→)"),
+            );
+        if orbit_backdrop {
+            arrows = arrows.child(
+                deck_arrow_button(
+                    "deck-put-away",
+                    "Put cards away",
+                    IconKind::X,
+                    UiAction::SetCanvasMode(CanvasMode::Orbit25),
+                    false,
+                    ctx,
+                )
+                .with_tooltip("Put cards away (Esc)"),
+            );
+        }
         header = header.child(arrows);
     }
 
@@ -2284,9 +2405,9 @@ fn build_plan_card(
     };
 
     let note_placeholder = match stage {
-        PlanStage::Question { .. } => "Add a note or nuance for this decision... (optional)",
-        PlanStage::Approve => "Add build guidance, or send changes to revise the plan...",
-        PlanStage::Document => "Add a note or nuance for this plan... (optional)",
+        PlanStage::Question { .. } => "Add a note or nuance for this decision… (optional)",
+        PlanStage::Approve => "Add build guidance, or send changes to revise the plan…",
+        PlanStage::Document => "Add a note or nuance for this plan… (optional)",
     };
     let note_id = card.decision_id.as_deref().unwrap_or(&card.id);
     let note_dock = note_dock(ctx, "plan-note", note_id, note_placeholder);
@@ -2297,7 +2418,7 @@ fn build_plan_card(
     } else if plan_step == 0 {
         "Start Decisions"
     } else {
-        "Next Decision"
+        "Next decision"
     };
     let primary_cta = match stage {
         PlanStage::Document | PlanStage::Question { .. } => button_with_kbd(
@@ -3110,6 +3231,7 @@ fn build_plan_step_approve(
         reread_btn = reread_btn.with_background(tokens.bg_surface_hover);
     }
 
+    let questions_count = decision.map_or(0, |d| plan_questions(d).len());
     let top_row = Element::row(Role::Region)
         .with_style(
             LayoutStyle::row()
@@ -3119,8 +3241,8 @@ fn build_plan_step_approve(
                 .shrink(0.0),
         )
         .child(label(
-            match decision.map_or(0, |d| plan_questions(d).len()) {
-                0 => "Ready to approve".to_string(),
+            match questions_count {
+                0 => "Plan ready for review".to_string(),
                 1 => "Ready to approve · 1 decision settled".to_string(),
                 count => format!("Ready to approve · {count} decisions settled"),
             },
@@ -3136,28 +3258,30 @@ fn build_plan_step_approve(
         .filter(|s| !s.is_empty())
         .unwrap_or_default();
 
-    let settled_header = Element::row(Role::Region)
-        .with_style(
-            LayoutStyle::row()
-                .w_full()
-                .padding(Edges::new(4.0, 0.0, 0.0, 0.0))
-                .align(Align::Center)
-                .gap(8.0)
-                .shrink(0.0),
-        )
-        .child(label(
-            "Settled decisions",
-            11.0,
-            FontWeight::SemiBold,
-            tokens.text_muted,
-        ))
-        .child(spacer())
-        .child(label(
-            "Click any row to change",
-            11.0,
-            FontWeight::Regular,
-            tokens.text_muted,
-        ));
+    let settled_header = (questions_count > 0).then(|| {
+        Element::row(Role::Region)
+            .with_style(
+                LayoutStyle::row()
+                    .w_full()
+                    .padding(Edges::new(4.0, 0.0, 0.0, 0.0))
+                    .align(Align::Center)
+                    .gap(8.0)
+                    .shrink(0.0),
+            )
+            .child(label(
+                "Settled decisions",
+                11.0,
+                FontWeight::SemiBold,
+                tokens.text_muted,
+            ))
+            .child(spacer())
+            .child(label(
+                "Click any row to change",
+                11.0,
+                FontWeight::Regular,
+                tokens.text_muted,
+            ))
+    });
 
     let upper = Element::column(Role::Region)
         .with_style(
@@ -3184,7 +3308,7 @@ fn build_plan_step_approve(
             .with_role(Role::Heading),
         )
         .child(paragraph(summary_text, 13.0, tokens.text_primary, 1.45))
-        .child(settled_header);
+        .children(settled_header);
 
     let mut body = scroll_area(ctx.ui, "plan-approve-body", tokens)
         .with_style(
@@ -3198,7 +3322,7 @@ fn build_plan_step_approve(
         )
         .child(upper);
 
-    if let Some(dec) = decision {
+    if let Some(dec) = decision.filter(|_| questions_count > 0) {
         let answers = ctx.state.answers(&dec.id);
         let mut settled_list = Element::column(Role::List)
             .with_label("Settled decisions")
@@ -3489,22 +3613,49 @@ fn build_decision_card(
     let send = UiAction::ApproveDecision {
         decision_id: card.decision_id.clone().unwrap_or_default(),
     };
-    let primary = button_with_kbd(
-            "decision-approve",
-            if later_questions { "Next question" } else { "Confirm choice" },
-            ButtonVariant::Primary,
-            None,
-            None,
-            Some("⌘1"),
-            if later_questions {
-                UiAction::SetPlanStep(ctx.state.plan_step + 1)
-            } else {
-                UiAction::ApproveDecision { decision_id }
-            },
-            ctx.is_hovered("decision-approve"),
-            ctx.is_focused("decision-approve"),
-            tokens,
-        );
+    let has_selection = decision.is_some_and(|dec| {
+        let answers = ctx.state.answers(&dec.id);
+        let qid = plan_questions(dec)
+            .get(ctx.state.plan_step)
+            .map(|q| q.id.as_str())
+            .unwrap_or(&dec.id);
+        answers.get(qid).is_some_and(|a| !a.option_id.is_empty())
+    });
+    let has_note = !ctx.state.decision_note(note_id).trim().is_empty()
+        || ctx
+            .state
+            .features
+            .composer
+            .extras
+            .get(&draft)
+            .is_some_and(|e| *e != Default::default());
+    let primary_label = if later_questions {
+        "Next question"
+    } else if has_selection {
+        "Confirm choice"
+    } else {
+        "Send decision"
+    };
+    let can_submit = later_questions || has_selection || has_note;
+    let mut primary = button_with_kbd(
+        "decision-approve",
+        primary_label,
+        ButtonVariant::Primary,
+        None,
+        None,
+        Some("⌘1"),
+        if later_questions {
+            UiAction::SetPlanStep(ctx.state.plan_step + 1)
+        } else {
+            UiAction::ApproveDecision { decision_id }
+        },
+        ctx.is_hovered("decision-approve"),
+        ctx.is_focused("decision-approve"),
+        tokens,
+    );
+    if !can_submit {
+        primary = primary.with_disabled(true).with_effects(0.5, 0.0, 0.0);
+    }
     let footer = footer.children(hold_buttons(ctx, card, send).unwrap_or_else(|| vec![primary]));
 
     base.child(build_card_head(ctx, card, active_idx, total))
@@ -3575,6 +3726,17 @@ fn build_empty_deck_card(ctx: &RenderCtx<'_>, shadow: Shadow) -> Element {
         )
 }
 
+pub(crate) fn bottom_left_lifted(ctx: &RenderCtx<'_>) -> bool {
+    let stage_w = (ctx.viewport.width - 12.0).max(320.0);
+    if compute_threads_dock_layout(stage_w).lift_pill_above_launcher {
+        return true;
+    }
+    let has_update_pill = ctx.state.app_update_pill().is_some()
+        || ctx.state.agent_update_pill().is_some()
+        || derive_dev_backend_update_display(Some(&ctx.state.dev_backend_status)).is_some();
+    stage_w < 1390.0 && has_update_pill
+}
+
 fn build_bottom_left_controls(ctx: &RenderCtx<'_>) -> Element {
     let tokens = ctx.tokens;
 
@@ -3598,12 +3760,7 @@ fn build_bottom_left_controls(ctx: &RenderCtx<'_>) -> Element {
     )
     .with_tooltip("Choose models");
 
-    let stage_w = (ctx.viewport.width - 12.0).max(320.0);
-    let target_bottom = if compute_threads_dock_layout(stage_w).lift_pill_above_launcher {
-        86.0
-    } else {
-        16.0
-    };
+    let target_bottom = if bottom_left_lifted(ctx) { 86.0 } else { 16.0 };
     let bottom = ctx.ui.motion.value("bottom-left:bottom", target_bottom);
 
     let mut row = Element::row(Role::Region)
@@ -3689,6 +3846,7 @@ fn build_dev_backend_pill(
     let mut pill = Element::row(Role::Button)
         .with_test_id("dev-backend-pill")
         .with_label(&display.aria_label)
+        .with_tooltip(&display.tooltip)
         .with_disabled(display.busy)
         .with_style(
             LayoutStyle::row()

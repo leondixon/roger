@@ -90,54 +90,67 @@ pub(super) fn build(view: &View<'_>) -> Section {
             _ => CanvasStyle::Orbit25,
         };
         let options = [
-            ("2.5D", CanvasStyle::Orbit25),
-            ("2.5D Light", CanvasStyle::Orbit25Light),
+            (
+                "2.5D",
+                "2.5D isometric orbit workspace",
+                CanvasStyle::Orbit25,
+            ),
+            (
+                "2.5D Light",
+                "Minimalist light orbit workspace",
+                CanvasStyle::Orbit25Light,
+            ),
         ]
         .into_iter()
-        .map(|(name, style)| (name, style, UiAction::SetCanvasStyle(style)))
+        .map(|(name, tip, style)| {
+            Segment::new(name, style, UiAction::SetCanvasStyle(style)).aria_label(tip)
+        })
         .collect();
-        let control = view.segmented("setting-canvas", "Orchestrator canvas", options, &selected);
+        let control = view.segmented_rich(
+            "setting-canvas",
+            "Orchestrator canvas",
+            options,
+            &selected,
+            false,
+        );
         items.push(view.setting("orchestrator-canvas", control));
     }
-    let settings = state.settings.as_ref();
-    if let Some(settings) = settings {
-        if view.show("auto-resume-threads") {
-            items.push(toggle(
-                view,
-                "auto-resume-threads",
-                "auto_resume_threads",
-                settings.auto_resume_threads,
-            ));
-        }
-        if view.show("auto-plan-explainer-video") {
-            items.push(toggle(
-                view,
-                "auto-plan-explainer-video",
-                "auto_generate_plan_explainer_video",
-                settings.auto_generate_plan_explainer_video,
-            ));
-        }
+    let default_settings = roger_protocol::AppSettings::default();
+    let settings = state.settings.as_ref().unwrap_or(&default_settings);
+    if view.show("auto-resume-threads") {
+        items.push(toggle(
+            view,
+            "auto-resume-threads",
+            "auto_resume_threads",
+            settings.auto_resume_threads,
+        ));
+    }
+    if view.show("auto-plan-explainer-video") {
+        items.push(toggle(
+            view,
+            "auto-plan-explainer-video",
+            "auto_generate_plan_explainer_video",
+            settings.auto_generate_plan_explainer_video,
+        ));
     }
     if view.show("setup-updates") {
         items.push(view.setting("setup-updates", setup_and_updates(view)));
     }
-    if let Some(settings) = settings {
-        if view.show("send-shortcut") {
-            items.push(toggle(
-                view,
-                "send-shortcut",
-                "send_with_cmd_enter",
-                settings.send_with_cmd_enter,
-            ));
-        }
-        if state.dev_backend_status.enabled && view.show("auto-fix-errors") {
-            items.push(toggle(
-                view,
-                "auto-fix-errors",
-                "dev_auto_fix_errors",
-                settings.dev_auto_fix_errors,
-            ));
-        }
+    if view.show("send-shortcut") {
+        items.push(toggle(
+            view,
+            "send-shortcut",
+            "send_with_cmd_enter",
+            settings.send_with_cmd_enter,
+        ));
+    }
+    if state.dev_backend_status.enabled && view.show("auto-fix-errors") {
+        items.push(toggle(
+            view,
+            "auto-fix-errors",
+            "dev_auto_fix_errors",
+            settings.dev_auto_fix_errors,
+        ));
     }
     if view.show("quick-entry") {
         items.push(quick_entry(view));

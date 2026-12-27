@@ -15,7 +15,7 @@ use roger_state::logic::integrations::linear_pane::{
     leading_linear_group, linear_priority_label, summarize_issue_dependencies, LinearPaneGroup,
     LinearThreadLink,
 };
-use roger_state::logic::threads::threads_hud::{compute_threads_dock_layout, ThreadHudGroup};
+use roger_state::logic::threads::threads_hud::ThreadHudGroup;
 use roger_state::logic::threads::ticket_status::original_status_name;
 use std::collections::HashMap;
 
@@ -32,8 +32,7 @@ fn is_linear_pane_id(id: &str) -> bool {
 }
 
 fn bottom(ctx: &RenderCtx<'_>) -> f32 {
-    let stage_w = (ctx.viewport.width - 12.0).max(320.0);
-    if compute_threads_dock_layout(stage_w).lift_pill_above_launcher {
+    if crate::main_view::bottom_left_lifted(ctx) {
         LIFTED_BOTTOM
     } else {
         BOTTOM
@@ -67,9 +66,9 @@ pub(super) fn pill(ctx: &RenderCtx<'_>, beside: bool) -> Element {
         .with_test_id("linear-pill")
         .with_label(text.clone())
         .with_tooltip(if filtered {
-            "Show filtered Linear issues"
+            "Show filtered Linear issues (⌘⇧\\)"
         } else {
-            "Show Linear issues"
+            "Show Linear issues (⌘⇧\\)"
         })
         .with_action(show)
         .with_focusable(true)
@@ -134,7 +133,15 @@ pub(super) fn pane(ctx: &RenderCtx<'_>, overlay: bool) -> Element {
     );
     let target_bottom = bottom(ctx);
     let anim_bottom = ctx.ui.motion.value("linear-pane:bottom", target_bottom);
-    let height = (ctx.viewport.height - anim_bottom - TOP_CLEARANCE).clamp(160.0, MAX_HEIGHT);
+    let lifted = crate::main_view::bottom_left_lifted(ctx);
+    let clearance = match (overlay, lifted) {
+        (true, true) => 170.0,
+        (true, false) => 100.0,
+        (false, true) => 248.0,
+        (false, false) => TOP_CLEARANCE,
+    };
+    let canvas_h = (ctx.viewport.height - 50.0).max(200.0);
+    let height = (canvas_h - clearance).clamp(160.0, MAX_HEIGHT);
     let mut pane = Element::column(Role::Region)
         .with_test_id("linear-pane")
         .with_label(if all {
@@ -166,13 +173,18 @@ pub(super) fn pane(ctx: &RenderCtx<'_>, overlay: bool) -> Element {
                 color: tokens.shadow_pop,
             })
             .on_escape(UiAction::ToggleLinearPane);
-    } else if state.canvas_mode == roger_core::CanvasMode::Orbit25 && !state.prefs.plain_view {
-        pane = pane.with_shadow(Shadow {
+    } else if matches!(
+        state.canvas_style,
+        roger_core::CanvasStyle::Orbit25 | roger_core::CanvasStyle::Orbit25Light
+    ) && !state.prefs.plain_view
+    {
+        let wash = tokens.bg_chat.with_alpha(0.86);
+        pane = pane.with_background(wash).with_shadow(Shadow {
             offset_x: 0.0,
             offset_y: 0.0,
             blur: 0.0,
             spread: 8.0,
-            color: tokens.bg_chat.with_alpha(0.86),
+            color: wash,
         });
     }
     if can_filter {
@@ -336,7 +348,7 @@ impl Pane<'_, '_> {
             .child(self.icon_button(
                 "linear-pane-close",
                 "Collapse Linear pane",
-                "Collapse Linear",
+                "Collapse Linear (⌘⇧\\)",
                 IconKind::ChevronDown,
                 13.0,
                 Some(close(overlay)),
@@ -926,7 +938,10 @@ impl Pane<'_, '_> {
             } else {
                 format!("blocked by {first}")
             };
-            line1 = line1.child(tag(text, tokens.warning, tokens.warning.with_alpha(0.14)));
+            line1 = line1.child(
+                tag(text, tokens.warning, tokens.warning.with_alpha(0.14))
+                    .with_tooltip(format!("Blocked by {}", summary.blocked_by_keys.join(", "))),
+            );
         }
         let mut overflow: Vec<Element> = Vec::new();
         if summary.blocks_count > 0 {
@@ -942,8 +957,10 @@ impl Pane<'_, '_> {
             }
         }
         if !summary.related_keys.is_empty() {
+            let tip = format!("Related: {}", summary.related_keys.join(", "));
             let el = tag("related", tokens.accent_text, tokens.accent_soft)
-                .with_label(format!("Related: {}", summary.related_keys.join(", ")));
+                .with_label(tip.clone())
+                .with_tooltip(tip);
             if has_blocked_by {
                 overflow.push(el);
             } else {
@@ -956,8 +973,10 @@ impl Pane<'_, '_> {
         });
         let holder_items = |target: &mut Vec<Element>| {
             if let Some(assignee) = assignee {
-                let name = label(assignee, 9.5, FontWeight::Medium, tokens.text_muted);
-                target.push(name.ellipsis());
+                let name = label(assignee, 9.5, FontWeight::Medium, tokens.text_muted)
+                    .with_tooltip(assignee)
+                    .ellipsis();
+                target.push(name);
             }
             if let Some(link) = links.first() {
                 let ink = if link.state == ThreadHudGroup::Attention {
