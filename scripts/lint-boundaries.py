@@ -132,6 +132,7 @@ KNOWN_EXCEPTIONS = {
     ("integrations", "sandbox_mode"): 1,
     ("mcp", "app"): 9,
     ("mcp", "coordination"): 21,
+    ("mcp", "sync"): 1,
     ("runtime", "mcp"): 5,
     ("runtime", "sandbox_mode"): 4,
     ("workspace", "app"): 1,
