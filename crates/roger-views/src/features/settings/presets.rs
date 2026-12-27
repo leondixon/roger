@@ -17,59 +17,50 @@ struct Copy {
     label: &'static str,
     description: &'static str,
     effort_label: &'static str,
-    effort_description: &'static str,
 }
 
 fn settings_copy(tier: TierId) -> Copy {
-    let (label, description, effort_label, effort_description) = match tier {
+    let (label, description, effort_label) = match tier {
         TierId::Dispatch => (
             "Dispatch",
             "Classifies prompts in the launcher, routes to the right work type, and answers quick replies.",
-            "Dispatch effort",
-            "Reasoning depth for launcher classification and routing.",
+            "Dispatch reasoning",
         ),
         TierId::Easy => (
             "Easy",
             "Lookups, status checks, mechanical edits, small fixes, docs, and ticket admin.",
-            "Easy effort",
-            "Reasoning depth for easy tasks.",
+            "Easy reasoning",
         ),
         TierId::Medium => (
             "Medium",
             "Bounded features, contained bugs, tests, local refactors, UI tweaks, and research.",
-            "Medium effort",
-            "Reasoning depth for medium tasks.",
+            "Medium reasoning",
         ),
         TierId::Hard => (
             "Hard",
             "Specs, stateful bugs, multi-file refactors, high-risk reviews, UI/UX, and security.",
-            "Hard effort",
-            "Reasoning depth for hard tasks.",
+            "Hard reasoning",
         ),
         TierId::Hardest => (
             "Hardest",
             "Repo rearchitecture, core engines, schema overhauls, and deep root causes.",
-            "Hardest effort",
-            "Reasoning depth for the hardest tasks.",
+            "Hardest reasoning",
         ),
         TierId::Build3d => (
             "3D Build",
             "3D meshes, UVs, materials, and script execution within an agreed rig and style spec.",
-            "3D Build effort",
-            "Reasoning depth for 3D build tasks.",
+            "3D Build reasoning",
         ),
         TierId::Design3d => (
             "3D Design",
             "3D rig hierarchy, biomechanics, topology budget, and export pipeline design.",
-            "3D Design effort",
-            "Reasoning depth for 3D design tasks.",
+            "3D Design reasoning",
         ),
     };
     Copy {
         label,
         description,
         effort_label,
-        effort_description,
     }
 }
 
@@ -187,12 +178,21 @@ impl Tiers<'_> {
             let choice = tier.choice(self.choices);
             let picker = build_tier_picker(tier, choice, self.catalog);
             let copy = settings_copy(tier);
-            let main_row = view.setting_custom(
-                copy.label,
-                copy.description,
-                self.menu(view, tier, Part::Model, copy.label, &picker, 240.0),
-                true,
-            );
+            let control = if picker.efforts.is_empty() {
+                self.menu(view, tier, Part::Model, copy.label, &picker, 240.0)
+            } else {
+                row(6.0)
+                    .child(self.menu(view, tier, Part::Model, copy.label, &picker, 174.0))
+                    .child(self.menu(
+                        view,
+                        tier,
+                        Part::Effort,
+                        copy.effort_label,
+                        &picker,
+                        108.0,
+                    ))
+            };
+            let main_row = view.setting_custom(copy.label, copy.description, control, true);
             if let Some(warning) = self.not_ready(view, tier, &picker) {
                 rows.push(
                     column(0.0)
@@ -202,14 +202,6 @@ impl Tiers<'_> {
                 );
             } else {
                 rows.push(main_row);
-            }
-            if !picker.efforts.is_empty() {
-                rows.push(view.setting_custom(
-                    copy.effort_label,
-                    copy.effort_description,
-                    self.menu(view, tier, Part::Effort, copy.effort_label, &picker, 240.0),
-                    true,
-                ));
             }
         }
         rows

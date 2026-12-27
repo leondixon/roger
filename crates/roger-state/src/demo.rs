@@ -7,12 +7,12 @@ use crate::{AppState, ConnectionStatus};
 use roger_core::{AccentName, CanvasMode, CanvasStyle, TaskFilter, ThemeMode, ViewMode};
 use roger_protocol::{
     builtin_preset_binding, AppSettings, AutonomyMode, CatchUpPoint, CatchUpSource, Chat,
-    ExternalIntegrationsStatus, LinearAssignedIssue, LinearIssueProject, LinearIssueRef,
-    LinearIssueState, OrchArtifact, OrchDecision, OrchDecisionOption, OrchDecisionQuestion,
-    OrchSuggestedAction, OrchTask, OrchTaskBlocker, OrchTaskStatus, PermissionOption,
-    PermissionRequestEvent, Project, ProjectRepoIndex, RepoDomainNode, RoutingSlot,
-    SlackConversationKind, SlackMessage, SlackStatus, SlackThread, SlackThreadMessage,
-    ThreadCatchUp,
+    ExternalIntegrationsStatus, IntegrationCheck, IntegrationsStatusResponse, LinearAssignedIssue,
+    LinearIssueProject, LinearIssueRef, LinearIssueState, OrchArtifact, OrchDecision,
+    OrchDecisionOption, OrchDecisionQuestion, OrchSuggestedAction, OrchTask, OrchTaskBlocker,
+    OrchTaskStatus, PermissionOption, PermissionRequestEvent, Project, ProjectRepoIndex,
+    RepoDomainNode, RoutingSlot, SlackConversationKind, SlackMessage, SlackStatus, SlackThread,
+    SlackThreadMessage, ThreadCatchUp,
 };
 use serde_json::json;
 use std::collections::{BTreeMap, HashMap};
@@ -1054,6 +1054,24 @@ fn demo_features() -> FeatureState {
         ],
     );
     features.slack.loaded = true;
+    features.settings.integrations = Some(IntegrationsStatusResponse {
+        antigravity: IntegrationCheck {
+            id: "antigravity".to_string(),
+            name: "Antigravity".to_string(),
+            available: true,
+            active_transport: "acp".to_string(),
+            detail: "Antigravity ACP ready".to_string(),
+            ..Default::default()
+        },
+        claude_code: IntegrationCheck {
+            id: "claude_code".to_string(),
+            name: "Claude Code".to_string(),
+            available: true,
+            active_transport: "cli".to_string(),
+            detail: "Claude Code ready".to_string(),
+            ..Default::default()
+        },
+    });
     features.settings.external = Some(ExternalIntegrationsStatus {
         slack: SlackStatus {
             configured: true,
