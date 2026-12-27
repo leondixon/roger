@@ -569,10 +569,7 @@ fn footer(ctx: &RenderCtx<'_>, artifact: &OrchArtifact, open: usize) -> Element 
     };
     let disabled = sending || open == 0;
     let cta_bg = amber(tokens.theme);
-    let cta_fg = match tokens.theme {
-        ThemeMode::Dark => Color::rgb(20.0 / 255.0, 18.0 / 255.0, 16.0 / 255.0),
-        ThemeMode::Light => Color::WHITE,
-    };
+    let cta_fg = Color::rgb(20.0 / 255.0, 18.0 / 255.0, 16.0 / 255.0);
     let mut send = Element::row(Role::Button)
         .with_test_id("comments-send")
         .with_label(text.clone())

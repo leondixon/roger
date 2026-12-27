@@ -129,11 +129,17 @@ pub fn build(ctx: &RenderCtx<'_>, task: Option<&OrchTask>) -> Element {
                 .align(Align::Center),
         );
     if let Some(task) = task {
+        let show_meta = shows_diff_stats(ctx.state) && ctx.viewport.width > 1120.0;
         row = row
             .child(identity(ctx, task))
             .child(sep(tokens))
             .children(crate::features::artifacts::rail_toggle(ctx, task))
             .child(tabs(ctx, task))
+            .children(if show_meta {
+                crate::features::diff::header_meta(ctx, task)
+            } else {
+                Vec::new()
+            })
             .child(actions(ctx, task))
             .child(sep(tokens));
     } else if let Some(file) = &ctx.state.features.inspector.open_file {
@@ -442,7 +448,7 @@ fn tabs(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
         .padding(Edges::xy(0.0, 5.0))
         .align(Align::Center)
         .clip();
-    if !shows_diff_stats(state) {
+    if !(shows_diff_stats(state) && ctx.viewport.width > 1120.0) {
         style = style.w(0.0);
     }
     let mut list = scroll_axis(area, ScrollAxis::Horizontal)
@@ -545,11 +551,6 @@ fn actions(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
             .align(Align::Center)
             .padding(Edges::default()),
     );
-    // why: long branch and change counts give up their room before the view tabs do.
-    if shows_diff_stats(state) {
-        row.style.flex_shrink = 1000.0;
-        row.style.min_width = Dim::Px(0.0);
-    }
 
     let tab = state.features.inspector.open_file.is_none();
     let tab = tab.then_some(state.inspector_tab);
@@ -567,19 +568,23 @@ fn actions(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
     }
 
     if tab == Some(InspectorTab::Impact) {
-        row = row.children(crate::features::diff::header_meta(ctx, task)).child(
-            icon_button(
-                ctx,
-                "inspector-refresh-impact",
-                "Refresh change impact",
-                IconKind::Refresh,
-                DiffAction::Refresh(task.id.clone()).into(),
-            ),
-        );
+        row = row.child(icon_button(
+            ctx,
+            "inspector-refresh-impact",
+            "Refresh change impact",
+            IconKind::Refresh,
+            DiffAction::Refresh(task.id.clone()).into(),
+        ));
     }
 
     if tab == Some(InspectorTab::Diff) {
-        row = row.children(crate::features::diff::header_actions(ctx, task));
+        row = row.child(icon_button(
+            ctx,
+            "inspector-diff-refresh",
+            "Refresh",
+            IconKind::Refresh,
+            DiffAction::Refresh(task.id.clone()).into(),
+        ));
     }
 
     if tab == Some(InspectorTab::ReviewGuide) {

@@ -126,12 +126,19 @@ fn panel(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Element {
         .documents
         .comparison(&artifact.id);
     let mut head = Element::row(Role::Region)
-        .with_style(LayoutStyle::row().w_full().gap(8.0).align(Align::Center))
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .padding(Edges::xy(11.0, 9.0))
+                .gap(6.0)
+                .align(Align::Center),
+        )
+        .child(Element::icon(IconKind::Clock, tokens.text_secondary, 12.0))
         .child(label(
-            "Revision history",
-            tokens.size_sm,
+            "REVISION HISTORY",
+            tokens.size_2xs,
             FontWeight::SemiBold,
-            tokens.text_strong,
+            tokens.text_secondary,
         ))
         .child(roger_kit::spacer());
     if comparing.is_some() {
@@ -146,6 +153,7 @@ fn panel(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Element {
     }
     let mut list = scroll_area(ctx.ui, "revisions-list", tokens);
     list.style.max_height = roger_layout::Dim::Px(360.0);
+    list.style.padding = Edges::all(6.0);
     list.style.gap = 4.0;
     let revisions = ctx.state.features.artifacts.revisions.get(&artifact.id);
     match revisions.filter(|revisions| !revisions.is_empty()) {
@@ -164,7 +172,7 @@ fn panel(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Element {
                         artifact.version,
                         author(artifact.edited_by_user)
                     ),
-                    tokens.size_sm,
+                    tokens.size_xs,
                     tokens.text_muted,
                 )
                 .with_test_id("revisions-empty"),
@@ -173,8 +181,9 @@ fn panel(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Element {
     }
     Element::column(Role::Dialog)
         .with_label("Artifact revisions")
-        .with_style(LayoutStyle::column().w(340.0).p(8.0).gap(8.0))
+        .with_style(LayoutStyle::column().w(280.0))
         .child(head)
+        .child(roger_kit::divider(tokens))
         .child(list)
 }
 

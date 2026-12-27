@@ -67,20 +67,8 @@ pub fn header_meta(ctx: &RenderCtx<'_>, task: &OrchTask) -> Vec<Element> {
     vec![yielding(meta)]
 }
 
-pub fn header_actions(ctx: &RenderCtx<'_>, task: &OrchTask) -> Vec<Element> {
-    let mut items = header_meta(ctx, task);
-    items.push(icon_button(
-        ctx,
-        "inspector-diff-refresh",
-        "Refresh",
-        IconKind::Refresh,
-        DiffAction::Refresh(task.id.clone()).into(),
-    ));
-    items
-}
-
 fn yielding(mut stat: Element) -> Element {
-    stat.style.flex_shrink = 1.0;
+    stat.style.flex_shrink = 1000.0;
     stat.style.min_width = Dim::Px(0.0);
     stat.style.overflow_clip = true;
     stat
