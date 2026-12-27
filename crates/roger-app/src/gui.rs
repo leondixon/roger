@@ -14,7 +14,7 @@ use native::{NativeAppEvent, NativeRequest, SessionId};
 use roger_core::{
     compute_orbit_scene, CanvasMode, CanvasStyle, Color, CursorKind, FrameOutput, InputEvent,
     KeyCode, Modifiers, PaintCommand, Point, PointerButton, Rect, Role, ShellAction, Size,
-    ThemeMode, UiAction, UiCommand, UiTree, ViewMode, QUIET_PACE,
+    ThemeMode, UiAction, UiCommand, UiTree, ViewMode, QUIET_PACE, ROBOT_TICK_MS,
 };
 use roger_gpu::{wgpu, GpuDevice, OffscreenRenderer, UiRenderer};
 use roger_kit::interaction::cursor_at;
@@ -251,8 +251,7 @@ impl RogerAppHandler {
     }
 
     fn pointing_at_bot(&self) -> bool {
-        let hovered = self.input.ui.focus.hovered_test_id.as_deref();
-        hovered.is_some_and(|id| id.starts_with("orbit-bot-") || id.starts_with("task-row-"))
+        orbit_slows_for_hover(self.input.ui.focus.hovered_test_id.as_deref())
     }
 
     fn refresh_frame_interval(&mut self) {
@@ -616,6 +615,7 @@ impl RogerAppHandler {
             {
                 *cmd_time = time_sec;
                 scene.parallax = self.orbit_parallax;
+                scene.beat_tick = wall_beat_tick(now_ms());
                 orbit_info = Some((*bounds, scene.clone()));
                 break;
             }
@@ -1477,9 +1477,38 @@ fn orbit_moves(shown: bool, reduced_motion: bool, watched: bool) -> bool {
     shown && !reduced_motion && watched
 }
 
+fn orbit_slows_for_hover(hovered: Option<&str>) -> bool {
+    hovered.is_some_and(|id| {
+        id.starts_with("orbit-bot-")
+            || id.starts_with("task-row-")
+            || id.starts_with("orbit-card-")
+    })
+}
+
+fn wall_beat_tick(now_ms: i64) -> u32 {
+    if now_ms <= 0 {
+        return 0;
+    }
+    ((now_ms / i64::from(ROBOT_TICK_MS)) as u32).max(1)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn orbit_hover_slowdown_and_wall_clock_beat_tick() {
+        assert!(orbit_slows_for_hover(Some("orbit-bot-0")));
+        assert!(orbit_slows_for_hover(Some("task-row-otask_1")));
+        assert!(orbit_slows_for_hover(Some("orbit-card-0")));
+        assert!(!orbit_slows_for_hover(Some("orbit-planet-0")));
+        assert!(!orbit_slows_for_hover(None));
+
+        assert_eq!(wall_beat_tick(0), 0);
+        assert_eq!(wall_beat_tick(180), 1);
+        assert_eq!(wall_beat_tick(360), 2);
+        assert_eq!(wall_beat_tick(1_760_000_000_000) + 1, wall_beat_tick(1_760_000_000_180));
+    }
 
     #[test]
     fn the_orbit_only_moves_when_someone_can_see_it_and_wants_motion() {

@@ -1,7 +1,7 @@
 use crate::events::{task_home, TaskHome};
 use crate::logic::plan::plan_replies::merge_plan_reply_snapshot;
 use crate::AppState;
-use roger_core::{AccentName, PerfDisplayStyle, ThemeMode};
+use roger_core::{AccentName, CanvasMode, CanvasStyle, PerfDisplayStyle, ThemeMode};
 use roger_protocol::*;
 
 impl AppState {
@@ -151,6 +151,33 @@ impl AppState {
         {
             self.perf_display_style = PerfDisplayStyle::ThreeChip;
         }
+        let prev_canvas = self
+            .settings
+            .as_ref()
+            .map(|s| s.orchestrator_canvas_mode.as_str());
+        let canvas_changed = prev_canvas != Some(settings.orchestrator_canvas_mode.as_str());
+        if self.prefs.canvas_view.is_none() || (prev_canvas.is_some() && canvas_changed) {
+            match settings
+                .orchestrator_canvas_mode
+                .trim()
+                .to_ascii_lowercase()
+                .as_str()
+            {
+                "network" | "cards" => {
+                    self.canvas_mode = CanvasMode::Cards;
+                    self.canvas_style = CanvasStyle::Classic;
+                }
+                "orbit25light" => {
+                    self.canvas_mode = CanvasMode::Orbit25;
+                    self.canvas_style = CanvasStyle::Orbit25Light;
+                }
+                "orbit25" | "orbit" | "classic" | "classic_orbit" | "board" | "graph" => {
+                    self.canvas_mode = CanvasMode::Orbit25;
+                    self.canvas_style = CanvasStyle::Orbit25;
+                }
+                _ => {}
+            }
+        }
         self.check_slack_keys(&settings.slack_bot_token, &settings.slack_user_token);
         self.settings = Some(settings);
         self.bump_rev();
@@ -278,5 +305,42 @@ impl AppState {
         }
         self.reconcile_card_inputs();
         self.bump_rev();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bootstrap_restores_cards_or_orbit_from_orchestrator_canvas_mode() {
+        for (raw, expected_mode, expected_style) in [
+            ("network", CanvasMode::Cards, CanvasStyle::Classic),
+            ("cards", CanvasMode::Cards, CanvasStyle::Classic),
+            ("orbit25", CanvasMode::Orbit25, CanvasStyle::Orbit25),
+            (
+                "orbit25light",
+                CanvasMode::Orbit25,
+                CanvasStyle::Orbit25Light,
+            ),
+            ("board", CanvasMode::Orbit25, CanvasStyle::Orbit25),
+            ("graph", CanvasMode::Orbit25, CanvasStyle::Orbit25),
+            ("classic", CanvasMode::Orbit25, CanvasStyle::Orbit25),
+            ("orbit", CanvasMode::Orbit25, CanvasStyle::Orbit25),
+        ] {
+            let mut state = AppState::empty_live("http://127.0.0.1:1", false);
+            state.canvas_mode = CanvasMode::Cards;
+            state.canvas_style = CanvasStyle::Classic;
+            let bundle = StateSnapshotBundle {
+                settings: Some(AppSettings {
+                    orchestrator_canvas_mode: raw.to_string(),
+                    ..AppSettings::default()
+                }),
+                ..StateSnapshotBundle::default()
+            };
+            state.apply_bootstrap(bundle);
+            assert_eq!(state.canvas_mode, expected_mode, "mode for {raw}");
+            assert_eq!(state.canvas_style, expected_style, "style for {raw}");
+        }
     }
 }
