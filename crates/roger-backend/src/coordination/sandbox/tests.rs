@@ -713,7 +713,7 @@ mod macos {
         let agents = crate::runtime::agent_registry::AgentRegistry::open_in_temp().unwrap();
         let mut state = AppState::new(db, agents, address.port());
         state.sandboxes = SandboxManager::with_config(config);
-        let app = crate::build_app(state.clone(), Arc::new(token.to_string()));
+        let app = crate::server::build_app(state.clone(), Arc::new(token.to_string()));
         tokio::spawn(async move {
             axum::serve(listener, app).await.unwrap();
         });

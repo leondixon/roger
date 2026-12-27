@@ -34,7 +34,7 @@ async fn spawn_mcp_test_server(
         crate::integrations::external::test_stub::spawn_external_api_stub().await;
     let mut state = AppState::new(db, agents, addr.port());
     state.external = ext;
-    let app = crate::build_app(state.clone(), Arc::new(auth_token.to_string()));
+    let app = crate::server::build_app(state.clone(), Arc::new(auth_token.to_string()));
     let handle = tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
     });

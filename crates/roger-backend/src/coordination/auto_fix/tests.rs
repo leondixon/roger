@@ -261,7 +261,7 @@ async fn fixture(setup: Setup) -> Fixture {
     if setup != Setup::NotDev {
         state.auto_fix = AutoFix::dev(repo.clone());
     }
-    let app = crate::build_app(state.clone(), Arc::new(String::new()));
+    let app = crate::server::build_app(state.clone(), Arc::new(String::new()));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {

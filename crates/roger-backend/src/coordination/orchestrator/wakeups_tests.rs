@@ -50,7 +50,7 @@ impl Harness {
             .create_orchestrator_chat("mock", "mock-default")
             .unwrap()
             .id;
-        let app = crate::build_app(state.clone(), Arc::new(AUTH.to_string()));
+        let app = crate::server::build_app(state.clone(), Arc::new(AUTH.to_string()));
         tokio::spawn(async move { axum::serve(listener, app).await });
         spawn_dispatcher(state.clone());
         Self {

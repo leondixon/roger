@@ -2545,7 +2545,7 @@ mod tests {
         let agents = AgentRegistry::open_in_temp().unwrap();
         let mut state = AppState::new(db, agents, addr.port());
         state.external = ext;
-        let app = crate::build_app(state.clone(), Arc::new(String::new()));
+        let app = crate::server::build_app(state.clone(), Arc::new(String::new()));
         let handle = tokio::spawn(async move {
             let _ = axum::serve(listener, app).await;
         });
