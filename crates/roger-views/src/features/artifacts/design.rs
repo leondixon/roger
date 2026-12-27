@@ -1,4 +1,4 @@
-use super::editing::bar_button;
+use super::editing::{bar_button, BarButtonTone};
 use crate::features::composer::{composer, Composer};
 use crate::features::widgets::{banner, empty_state, small_button, text_line};
 use crate::main_view::RenderCtx;
@@ -69,31 +69,35 @@ fn seg_shell(ctx: &RenderCtx<'_>) -> Element {
         .with_radius(tokens.radius_sm)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SegTone {
+    Inactive,
+    Active,
+    Amber,
+}
+
 fn seg_choice(
     ctx: &RenderCtx<'_>,
     id: &str,
     text: &str,
     name: &str,
     icon: Option<IconKind>,
-    selected: bool,
-    amber: bool,
+    tone: SegTone,
     action: ArtifactsAction,
 ) -> Element {
     let tokens = ctx.tokens;
     let hovered = ctx.is_hovered(id);
     let focused = ctx.is_focused(id);
+    let selected = tone != SegTone::Inactive;
     let amber_col = match tokens.theme {
         ThemeMode::Dark => Color::rgb(217.0 / 255.0, 155.0 / 255.0, 82.0 / 255.0),
         ThemeMode::Light => Color::rgb(158.0 / 255.0, 101.0 / 255.0, 29.0 / 255.0),
     };
-    let (bg, fg) = if selected && amber {
-        (amber_col.with_alpha(0.18), amber_col)
-    } else if selected {
-        (tokens.bg_surface_active, tokens.text_strong)
-    } else if hovered {
-        (Color::TRANSPARENT, tokens.text_primary)
-    } else {
-        (Color::TRANSPARENT, tokens.text_secondary)
+    let (bg, fg) = match tone {
+        SegTone::Amber => (amber_col.with_alpha(0.18), amber_col),
+        SegTone::Active => (tokens.bg_surface_active, tokens.text_strong),
+        SegTone::Inactive if hovered => (Color::TRANSPARENT, tokens.text_primary),
+        SegTone::Inactive => (Color::TRANSPARENT, tokens.text_secondary),
     };
     let mut el = Element::row(Role::Button)
         .with_test_id(id)
@@ -150,8 +154,11 @@ fn toolbar(ctx: &RenderCtx<'_>, artifact: &OrchArtifact, view: Option<&DesignVie
                     &variant.label,
                     &variant.label,
                     None,
-                    selected,
-                    false,
+                    if selected {
+                        SegTone::Active
+                    } else {
+                        SegTone::Inactive
+                    },
                     ArtifactsAction::SetVariant(variant.id.clone()),
                 )
                 .with_role(Role::Tab),
@@ -166,8 +173,11 @@ fn toolbar(ctx: &RenderCtx<'_>, artifact: &OrchArtifact, view: Option<&DesignVie
             "Interact",
             "Interact",
             Some(IconKind::Send),
-            !annotate,
-            false,
+            if annotate {
+                SegTone::Inactive
+            } else {
+                SegTone::Active
+            },
             ArtifactsAction::SetAnnotate(false),
         ))
         .child(seg_choice(
@@ -176,8 +186,11 @@ fn toolbar(ctx: &RenderCtx<'_>, artifact: &OrchArtifact, view: Option<&DesignVie
             "Annotate",
             "Annotate",
             Some(IconKind::Flag),
-            annotate,
-            true,
+            if annotate {
+                SegTone::Amber
+            } else {
+                SegTone::Inactive
+            },
             ArtifactsAction::SetAnnotate(true),
         ));
     bar = bar.child(mode_seg).child(roger_kit::spacer());
@@ -213,8 +226,11 @@ fn toolbar(ctx: &RenderCtx<'_>, artifact: &OrchArtifact, view: Option<&DesignVie
                 text,
                 name,
                 None,
-                viewport == size,
-                false,
+                if viewport == size {
+                    SegTone::Active
+                } else {
+                    SegTone::Inactive
+                },
                 ArtifactsAction::SetViewport(size),
             )
             .with_tooltip(hint),
@@ -226,8 +242,11 @@ fn toolbar(ctx: &RenderCtx<'_>, artifact: &OrchArtifact, view: Option<&DesignVie
             "design-live-edit",
             "Live Edit",
             Some(IconKind::Terminal),
-            live_edit,
-            false,
+            if live_edit {
+                BarButtonTone::Active
+            } else {
+                BarButtonTone::Default
+            },
             false,
             ArtifactsAction::SetLiveEdit(!live_edit).into(),
         )
@@ -246,8 +265,7 @@ fn toolbar(ctx: &RenderCtx<'_>, artifact: &OrchArtifact, view: Option<&DesignVie
                 "design-discard",
                 "Discard",
                 None,
-                false,
-                false,
+                BarButtonTone::Default,
                 false,
                 ArtifactsAction::Discard(artifact.id.clone()).into(),
             ))
@@ -256,8 +274,7 @@ fn toolbar(ctx: &RenderCtx<'_>, artifact: &OrchArtifact, view: Option<&DesignVie
                 "design-save",
                 if saving { "Saving…" } else { "Save" },
                 None,
-                false,
-                true,
+                BarButtonTone::Primary,
                 saving,
                 ArtifactsAction::Save(artifact.id.clone()).into(),
             ));
@@ -275,8 +292,7 @@ fn toolbar(ctx: &RenderCtx<'_>, artifact: &OrchArtifact, view: Option<&DesignVie
             "design-copy",
             "",
             Some(IconKind::Layers),
-            false,
-            false,
+            BarButtonTone::Default,
             false,
             ArtifactsAction::CopyHtml.into(),
         )
@@ -289,8 +305,11 @@ fn toolbar(ctx: &RenderCtx<'_>, artifact: &OrchArtifact, view: Option<&DesignVie
             "artifact-comments",
             pins_label,
             Some(IconKind::MessageSquare),
-            pins_open,
-            false,
+            if pins_open {
+                BarButtonTone::Active
+            } else {
+                BarButtonTone::Default
+            },
             false,
             ArtifactsAction::Document(DocumentAction::ToggleComments(artifact.id.clone())).into(),
         )
@@ -346,8 +365,7 @@ fn try_live(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Option<Element> {
             "design-try-live",
             "Try it live",
             Some(IconKind::Play),
-            false,
-            false,
+            BarButtonTone::Default,
             state.phase == SandboxPhase::Starting,
             ArtifactsAction::Sandbox(SandboxStep::Start).into(),
         )

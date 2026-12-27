@@ -3,8 +3,8 @@ use super::markdown;
 use crate::features::widgets::{small_button, text_line, wrapped};
 use crate::main_view::RenderCtx;
 use roger_core::{
-    AnchorTo, Border, CursorKind, DocumentAction, Edges, FontKind, FontWeight, IconKind, Role,
-    TextAlign, TextStyle, UiAction, UiCommand,
+    AnchorTo, Border, Color, CursorKind, DocumentAction, Edges, FontKind, FontWeight, IconKind,
+    Role, TextAlign, TextStyle, UiAction, UiCommand,
 };
 use roger_kit::{badge, label, popover, scroll_area, virtual_list, ButtonVariant, Tone};
 use roger_layout::{Align, Element, ElementKind, LayoutStyle, Placement, Side};
@@ -166,16 +166,20 @@ fn panel(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Element {
         }
         None => {
             list = list.child(
-                text_line(
-                    format!(
-                        "v{} · {}",
-                        artifact.version,
-                        author(artifact.edited_by_user)
+                Element::row(Role::Region)
+                    .with_style(LayoutStyle::row().w_full().padding(Edges::xy(8.0, 10.0)))
+                    .child(
+                        text_line(
+                            format!(
+                                "v{} · {}",
+                                artifact.version,
+                                author(artifact.edited_by_user)
+                            ),
+                            tokens.size_xs,
+                            tokens.text_muted,
+                        )
+                        .with_test_id("revisions-empty"),
                     ),
-                    tokens.size_xs,
-                    tokens.text_muted,
-                )
-                .with_test_id("revisions-empty"),
             );
         }
     }
@@ -209,24 +213,52 @@ fn row(
         ctx.state.now_ms,
         ctx.state.utc_offset_minutes,
     );
+    let by_user = revision.author == "user";
     let mut head = Element::row(Role::Region)
         .with_style(LayoutStyle::row().w_full().gap(6.0).align(Align::Center))
-        .child(label(
+        .child(Element::text(
             format!("v{version}"),
-            tokens.size_sm,
-            FontWeight::SemiBold,
-            tokens.text_strong,
+            TextStyle {
+                font: FontKind::Mono,
+                size: tokens.size_xs,
+                weight: FontWeight::SemiBold,
+                line_height: 1.3,
+                color: tokens.text_strong,
+                align: TextAlign::Left,
+                wrap: false,
+            },
         ))
-        .child(text_line(
-            author(revision.author == "user"),
-            tokens.size_xs,
-            tokens.text_secondary,
+        .child(label(
+            author(by_user),
+            tokens.size_2xs,
+            FontWeight::Medium,
+            if by_user {
+                tokens.success
+            } else {
+                tokens.accent_text
+            },
         ));
     if current {
-        head = head.child(badge("Current", Tone::Accent, tokens));
+        head = head.child(
+            Element::row(Role::Region)
+                .with_style(
+                    LayoutStyle::row()
+                        .padding(Edges::xy(5.0, 1.0))
+                        .shrink(0.0)
+                        .align(Align::Center),
+                )
+                .with_background(tokens.bg_surface_active)
+                .with_radius(4.0)
+                .child(label(
+                    "Current",
+                    10.0,
+                    FontWeight::Medium,
+                    tokens.text_muted,
+                )),
+        );
     }
     head = head.child(roger_kit::spacer()).child(
-        text_line(age, tokens.size_xs, tokens.text_muted).with_tooltip(format_full_timestamp(
+        text_line(age, tokens.size_2xs, tokens.text_muted).with_tooltip(format_full_timestamp(
             &revision.created_at,
             ctx.state.utc_offset_minutes,
         )),
@@ -235,16 +267,32 @@ fn row(
         .with_test_id(format!("revision-{version}"))
         .with_label(format!("Revision v{version}"))
         .with_selected(selected)
-        .with_style(LayoutStyle::column().w_full().shrink(0.0).p(6.0).gap(4.0))
-        .with_radius(tokens.radius_md)
+        .with_style(
+            LayoutStyle::column()
+                .w_full()
+                .shrink(0.0)
+                .padding(Edges::xy(9.0, 8.0))
+                .gap(6.0),
+        )
+        .with_radius(tokens.radius_sm)
+        .with_border(Border::new(
+            1.0,
+            if current {
+                tokens.border_subtle
+            } else {
+                Color::TRANSPARENT
+            },
+        ))
         .with_background(if selected {
             tokens.accent_soft
-        } else {
+        } else if current {
             tokens.bg_surface
+        } else {
+            Color::TRANSPARENT
         })
         .child(head);
     if let Some(summary) = revision.summary.as_deref().filter(|s| !s.is_empty()) {
-        row = row.child(wrapped(summary, tokens.size_xs, tokens.text_secondary));
+        row = row.child(wrapped(summary, tokens.size_2xs, tokens.text_secondary));
     }
     if current {
         return row;

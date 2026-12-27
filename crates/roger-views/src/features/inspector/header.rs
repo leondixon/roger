@@ -285,7 +285,7 @@ fn identity(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
             .clip(),
     );
 
-    let switchable = state.tasks.len() > 1;
+    let switchable = state.tasks.len() + state.history_tasks.len() > 1;
     let mut name = if switchable {
         let hovered = ctx.is_hovered(SWITCHER_ANCHOR);
         let focused = ctx.is_focused(SWITCHER_ANCHOR);
@@ -392,6 +392,7 @@ pub fn switcher_menu(ctx: &RenderCtx<'_>, current: &OrchTask) -> Option<Element>
         .state
         .tasks
         .iter()
+        .chain(ctx.state.history_tasks.iter())
         .map(|task| {
             let prefix = if task.parent_task_id.is_some() {
                 "↳ "

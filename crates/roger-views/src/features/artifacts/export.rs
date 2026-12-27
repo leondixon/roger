@@ -15,8 +15,7 @@ pub fn copy_content(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Element {
         "artifact-copy",
         "",
         Some(IconKind::Layers),
-        false,
-        false,
+        super::editing::BarButtonTone::Default,
         false,
         action(DocumentAction::Copy(artifact.id.clone())),
     )

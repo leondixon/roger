@@ -1,5 +1,5 @@
 use super::attachments::attachments;
-use super::editing::{action, bar_button, mode};
+use super::editing::{action, bar_button, mode, BarButtonTone};
 use crate::features::composer::{attach_button, surface_id, tray, Composer};
 use crate::features::widgets::{icon_button, small_button, text_line, wrapped};
 use crate::main_view::RenderCtx;
@@ -38,8 +38,11 @@ pub fn toggle(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Element {
         "artifact-comments",
         text,
         Some(IconKind::MessageSquare),
-        shown,
-        false,
+        if shown {
+            BarButtonTone::Active
+        } else {
+            BarButtonTone::Default
+        },
         false,
         action(DocumentAction::ToggleComments(artifact.id.clone())),
     )

@@ -26,13 +26,19 @@ pub fn mode(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> DocMode {
     ctx.state.features.artifacts.documents.mode(&artifact.id)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BarButtonTone {
+    Default,
+    Active,
+    Primary,
+}
+
 pub(crate) fn bar_button(
     ctx: &RenderCtx<'_>,
     test_id: &str,
     text: impl Into<String>,
     icon: Option<IconKind>,
-    active: bool,
-    primary: bool,
+    tone: BarButtonTone,
     disabled: bool,
     action: UiAction,
 ) -> Element {
@@ -40,8 +46,9 @@ pub(crate) fn bar_button(
     let text = text.into();
     let hovered = !disabled && ctx.is_hovered(test_id);
     let focused = ctx.is_focused(test_id);
-    let (bg, border, fg) = if primary {
-        (
+    let active = tone == BarButtonTone::Active;
+    let (bg, border, fg) = match tone {
+        BarButtonTone::Primary => (
             if hovered {
                 tokens.accent_hover
             } else {
@@ -49,17 +56,14 @@ pub(crate) fn bar_button(
             },
             Color::TRANSPARENT,
             tokens.text_on_accent,
-        )
-    } else if active {
-        (tokens.accent_soft, tokens.accent_border, tokens.accent_text)
-    } else if hovered {
-        (
+        ),
+        BarButtonTone::Active => (tokens.accent_soft, tokens.accent_border, tokens.accent_text),
+        BarButtonTone::Default if hovered => (
             tokens.bg_surface_hover,
             tokens.border_medium,
             tokens.text_primary,
-        )
-    } else {
-        (tokens.bg_chat, tokens.border_subtle, tokens.text_primary)
+        ),
+        BarButtonTone::Default => (tokens.bg_chat, tokens.border_subtle, tokens.text_primary),
     };
     let mut el = Element::row(Role::Button)
         .with_test_id(test_id)
@@ -288,8 +292,7 @@ fn save_buttons(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Vec<Element> {
             "artifact-discard",
             "Discard",
             Some(IconKind::RotateCcw),
-            false,
-            false,
+            BarButtonTone::Default,
             false,
             ArtifactsAction::Discard(id.clone()).into(),
         ));
@@ -304,8 +307,7 @@ fn save_buttons(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Vec<Element> {
         "artifact-save",
         text,
         Some(IconKind::FileText),
-        false,
-        true,
+        BarButtonTone::Primary,
         !dirty || saving,
         ArtifactsAction::Save(id.clone()).into(),
     )
