@@ -63,6 +63,7 @@ cargo clippy --workspace --exclude roger-backend --all-targets -- -D warnings
 cargo build -p roger-backend --bins  # the sandbox tests start the real program
 cargo test --workspace
 scripts/lint-comments.py
+scripts/lint-boundaries.py
 ```
 
 - **No new code comments.** `scripts/lint-comments.py` fails on Rust comments, doc comments included, added since `main`. Only safety notes, license headers and non-obvious reasons marked `why:` pass. The same rule applies to other languages, which the script does not check.
