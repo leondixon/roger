@@ -259,9 +259,12 @@ async fn act_away(
             }
         }
     }
-    let shown = state
-        .db
-        .with_conn(|conn| requests::show(&state.sync, conn, &synced));
+    let shown = state.db.with_conn(|conn| {
+        if !requests::show(&state.sync, conn, &synced)? {
+            requests::forget(conn, &synced.id)?;
+        }
+        Ok(())
+    });
     if let Err(e) = shown {
         return failed(e);
     }

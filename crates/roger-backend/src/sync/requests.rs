@@ -78,10 +78,14 @@ pub fn forget(conn: &Connection, id: &str) -> Result<(), String> {
 }
 
 /// why: what the person did shows at once on this Mac, without counting as a change made here.
-pub fn show(sync: &SyncService, conn: &Connection, request: &Request) -> Result<(), String> {
+pub fn show(sync: &SyncService, conn: &Connection, request: &Request) -> Result<bool, String> {
     let Some((subject, id)) = target_of(&request.method, &request.path) else {
-        return Ok(());
+        return Ok(true);
     };
+    // why: the home's answer can overtake a lost reply, and must not be covered up again.
+    if outcome_of(conn, &request.id)?.is_some_and(|o| o.state != OutcomeState::Running) {
+        return Ok(false);
+    }
     let journal = sync.journal()?;
     journal
         .without_recording(conn, || {
@@ -136,7 +140,7 @@ pub fn show(sync: &SyncService, conn: &Connection, request: &Request) -> Result<
                 }
                 Subject::Annotation | Subject::PlanReply => {}
             }
-            Ok(())
+            Ok(true)
         })
         .map_err(|e| e.to_string())
 }
@@ -334,16 +338,17 @@ pub async fn run(state: &AppState, request: &Request, live: bool) -> Result<Outc
         }
     };
     state.db.with_conn(|conn| {
-        finish(conn, request, &outcome)?;
-        if outcome.state != OutcomeState::Done {
-            if let Some((subject, id)) = target_of(&request.method, &request.path) {
-                let journal = state.sync.journal()?;
-                journal
-                    .republish(conn, subject.table(), &id)
-                    .map_err(|e| e.to_string())?;
-            }
-        }
-        Ok(())
+        let journal = state.sync.journal()?;
+        journal
+            .in_transaction(conn, || {
+                finish(conn, request, &outcome).map_err(roger_sync::SyncError::Domain)?;
+                // why: sent again even when unchanged here, to replace what the other Mac shows meanwhile.
+                match target_of(&request.method, &request.path) {
+                    Some((Subject::Task, _)) | None => Ok(()),
+                    Some((subject, id)) => journal.republish(conn, subject.table(), &id),
+                }
+            })
+            .map_err(|e| e.to_string())
     })?;
     state.sync.nudge();
     Ok(outcome)

@@ -830,3 +830,40 @@ async fn only_a_person_picks_a_version() {
     assert!(by_agent.is_err());
     assert_eq!(hub.text(&plan).as_deref(), Some("now\n"));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_same_answer_on_both_macs_ends_with_one_record() {
+    let (mut hub, book) = pair().await;
+    let task = hub.thread("On the mini", None);
+    let question = hub.question(&task);
+    book.connect(&hub).await;
+    until("the question on the book", || async {
+        store::get_decision(&book.state.db, &question)
+            .unwrap()
+            .is_some()
+    })
+    .await;
+    book.in_step().await;
+    hub.go_offline().await;
+    let path = format!("/api/orchestrator/decisions/{question}/resolve");
+    book.call(
+        Method::POST,
+        &path,
+        json!({ "answer": "Red", "resume": false }),
+    )
+    .await;
+    store::resolve_decision(&hub.state.db, &question, "resolved", Some("Red")).unwrap();
+    let when = |mac: &Mac| {
+        store::get_decision(&mac.state.db, &question)
+            .unwrap()
+            .unwrap()
+            .resolved_at
+    };
+    assert_ne!(when(&hub), when(&book));
+    hub.go_online().await;
+    until("the same record on both", || async {
+        when(&hub) == when(&book)
+    })
+    .await;
+    assert_eq!(hub.count("SELECT count(*) FROM sync_clashes"), 0);
+}
