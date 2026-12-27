@@ -481,7 +481,7 @@ async fn queued_auto_merge_for_running_threads_cancel_serialization_and_conflict
         },
     )
     .unwrap();
-    super::super::routes::maybe_run_queued_merge(state.clone(), task1.id.clone()).await;
+    super::super::merging::maybe_run_queued_merge(state.clone(), task1.id.clone()).await;
 
     let merged1 = tokio::time::timeout(std::time::Duration::from_secs(30), async {
         loop {
@@ -600,7 +600,7 @@ async fn queued_auto_merge_for_running_threads_cancel_serialization_and_conflict
         },
     )
     .unwrap();
-    super::super::routes::maybe_run_queued_merge(state.clone(), task2.id.clone()).await;
+    super::super::merging::maybe_run_queued_merge(state.clone(), task2.id.clone()).await;
     tokio::time::sleep(std::time::Duration::from_millis(80)).await;
     assert!(wt2.path.is_dir(), "cancelled queued merge must leave worktree intact");
     assert!(!repo_dir.join("cancel_me.txt").exists());
@@ -789,7 +789,7 @@ async fn queued_auto_merge_for_running_threads_cancel_serialization_and_conflict
         },
     )
     .unwrap();
-    super::super::routes::maybe_run_queued_merge(state.clone(), task5.id.clone()).await;
+    super::super::merging::maybe_run_queued_merge(state.clone(), task5.id.clone()).await;
 
     let blocked5 = tokio::time::timeout(std::time::Duration::from_secs(30), async {
         loop {
@@ -853,7 +853,7 @@ async fn queued_auto_merge_for_running_threads_cancel_serialization_and_conflict
         },
     )
     .unwrap();
-    let cancelled = super::super::routes::cancel_task_impl(&state, &task2.id)
+    let cancelled = super::super::task_lifecycle::cancel_task_impl(&state, &task2.id)
         .await
         .unwrap()
         .unwrap();

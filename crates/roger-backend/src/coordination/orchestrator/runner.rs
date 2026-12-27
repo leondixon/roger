@@ -1626,7 +1626,7 @@ async fn start_turn(
         None => attachments,
     };
     let effective_prompt = match store::held_prompt(&state.db, &task_id)? {
-        Some(held) if effective_prompt == super::routes::DEFAULT_RESUME_PROMPT => held,
+        Some(held) if effective_prompt == super::task_lifecycle::DEFAULT_RESUME_PROMPT => held,
         Some(held) => format!("{held}\n\n{effective_prompt}"),
         None => effective_prompt,
     };

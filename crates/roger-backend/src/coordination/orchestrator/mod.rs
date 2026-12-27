@@ -1,16 +1,19 @@
 pub mod activity_summary;
 pub mod artifact_side_chat;
+pub(crate) mod artifacts;
 pub mod autonomy;
 pub mod blockers;
 pub mod build_teams;
 pub mod bus;
 pub mod decision_chat;
+pub(crate) mod decisions;
 pub mod domain_context;
 pub mod fallback;
 pub mod handoff;
 pub mod linear_blockers;
 pub mod loop_runner;
 pub mod media_snapshot;
+pub(crate) mod merging;
 pub mod nodes;
 pub mod plan_change_summary;
 pub mod plan_explainer;
@@ -30,6 +33,7 @@ pub mod status_refs;
 pub mod stills;
 pub mod store;
 pub mod subthreads;
+pub(crate) mod task_lifecycle;
 pub mod test_runner;
 pub mod thread_catch_up;
 pub mod ticket_graph;
@@ -38,17 +42,18 @@ pub mod turbo;
 pub mod types;
 pub mod waits;
 pub mod wakeups;
+pub(crate) mod workspace_files;
 pub mod worktree_gc;
 
 pub use bus::{
     build_attached_threads_context_block, build_orchestrator_context_block, spawn_dispatcher,
     OrchestratorCoordinator,
 };
-pub use routes::{
-    orchestrator_router, reconcile_interrupted_merges, reconcile_interrupted_tasks,
-};
+pub(crate) use merging::reconcile_interrupted_merges;
+pub use routes::orchestrator_router;
+pub(crate) use task_lifecycle::reconcile_interrupted_tasks;
 #[cfg(test)]
-pub use routes::reconcile_stale_runtime_tasks;
+pub(crate) use task_lifecycle::reconcile_stale_runtime_tasks;
 pub use store::{init_orchestrator_tables, reset_interrupted_plan_replies};
 pub use types::OrchEvent;
 

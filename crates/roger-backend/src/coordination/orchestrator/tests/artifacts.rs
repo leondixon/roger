@@ -872,14 +872,14 @@ async fn shell_script_artifact_content_and_run_terminal_endpoints() {
 
     // 5. Helium JSON cwd response parser handles plain and fenced JSON
     assert_eq!(
-        routes::parse_helium_cwd_response(r#"{"cwd": "/tmp/my-repo"}"#).as_deref(),
+        artifacts::parse_helium_cwd_response(r#"{"cwd": "/tmp/my-repo"}"#).as_deref(),
         Some("/tmp/my-repo")
     );
     assert_eq!(
-        routes::parse_helium_cwd_response("```json\n{\"cwd\":\"/tmp/sub\"}\n```").as_deref(),
+        artifacts::parse_helium_cwd_response("```json\n{\"cwd\":\"/tmp/sub\"}\n```").as_deref(),
         Some("/tmp/sub")
     );
-    assert_eq!(routes::parse_helium_cwd_response("not json"), None);
+    assert_eq!(artifacts::parse_helium_cwd_response("not json"), None);
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
@@ -1064,8 +1064,8 @@ async fn unified_artifact_editing_revisions_annotations_and_design_preview_work(
     assert!(saw_updated_event, "expected ArtifactUpdated event");
 
     // 5. Path traversal write is strictly rejected
-    let traversal = super::super::routes::write_safe_workspace_text(&tmp, "../escape.md", "nope");
-    assert!(matches!(traversal, Err(super::super::routes::SafeFileError::Forbidden(_))));
+    let traversal = super::super::workspace_files::write_safe_workspace_text(&tmp, "../escape.md", "nope");
+    assert!(matches!(traversal, Err(super::super::workspace_files::SafeFileError::Forbidden(_))));
 
     // 6. Revisions list & restore v1 -> v3
     let revs_json: Value = client
@@ -1185,7 +1185,7 @@ async fn unified_artifact_editing_revisions_annotations_and_design_preview_work(
         .to_str()
         .unwrap()
         .to_string();
-    assert_eq!(csp, super::super::routes::MOCKUP_PREVIEW_CSP);
+    assert_eq!(csp, super::super::artifacts::MOCKUP_PREVIEW_CSP);
     let preview_html = preview_resp.text().await.unwrap();
     assert!(preview_html.contains("data-roger-design-bridge"));
     assert!(preview_html.contains("data-variant=\"Option A\""));
@@ -1194,7 +1194,7 @@ async fn unified_artifact_editing_revisions_annotations_and_design_preview_work(
 
     // 9. Plan approval context includes user-edited spec + open annotations and marks them sent
     let (approval_ctx, sent_groups, _) =
-        super::super::routes::build_plan_approval_artifact_context(&state, &task.id, &decision.id);
+        super::super::artifacts::build_plan_approval_artifact_context(&state, &task.id, &decision.id);
     assert!(approval_ctx.contains("User-Edited Plan Spec (v3 — authoritative)"));
     assert!(approval_ctx.contains("Clarify rollback step."));
     assert!(approval_ctx.contains("Make button indigo"));

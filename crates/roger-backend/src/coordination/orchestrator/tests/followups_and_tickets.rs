@@ -209,7 +209,7 @@ async fn picking_several_items_assigns_each_to_its_own_worktree_thread() {
     assert!(super::super::runner::build_assignments_block(&state.db, None).unwrap().contains("ABC-983"));
 
     // Cancelling releases it, and reopening the old thread does not take it back.
-    super::super::routes::cancel_task_impl(&state, &started[0].id).await.unwrap();
+    super::super::task_lifecycle::cancel_task_impl(&state, &started[0].id).await.unwrap();
     let (status, body) = post_json(second_url.clone(), json!({ "action_id": first_id })).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     super::super::runner::spawn_task_turn(state.clone(), started[0].id.clone(), "again".into())

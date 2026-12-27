@@ -1,0 +1,237 @@
+use super::err_resp;
+use super::super::bus::{
+    infer_model_tier_for_task, normalize_routing_tier, resolve_agent_for_model_switch,
+    resolve_model_for_tier,
+};
+use super::super::runner::continue_task_turn;
+use super::super::store::{self, CreateOrchRoutingFeedbackParams, UpdateOrchTaskParams};
+use super::super::types::{cap_text, OrchEvent, OrchTaskStatus};
+use crate::app::AppState;
+use axum::{
+    extract::{Path, State},
+    http::StatusCode,
+    response::{IntoResponse, Response},
+    Json,
+};
+use serde::Deserialize;
+use serde_json::json;
+
+#[derive(Debug, Deserialize)]
+pub(super) struct CreateRoutingFeedbackBody {
+    #[serde(default)]
+    pub expected_tier: Option<String>,
+    #[serde(default)]
+    pub expected_model: Option<String>,
+    #[serde(default)]
+    pub expected_agent_id: Option<String>,
+    #[serde(default)]
+    pub reason: String,
+    #[serde(default)]
+    pub switch_active_thread: bool,
+}
+
+
+pub(super) async fn api_create_task_routing_feedback(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<CreateRoutingFeedbackBody>,
+) -> Response {
+    let task = match store::get_task(&state.db, &id) {
+        Ok(Some(t)) => t,
+        Ok(None) => return err_resp(StatusCode::NOT_FOUND, "Task not found"),
+        Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+
+    let normalized_expected_tier = match normalize_routing_tier(body.expected_tier.as_deref()) {
+        Ok(t) => t,
+        Err(e) => return err_resp(StatusCode::BAD_REQUEST, e),
+    };
+    let explicit_model = body
+        .expected_model
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let explicit_agent = body
+        .expected_agent_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
+    if normalized_expected_tier.is_none() && explicit_model.is_none() {
+        return err_resp(
+            StatusCode::BAD_REQUEST,
+            "Either expected_tier or expected_model is required",
+        );
+    }
+
+    let (resolved_expected_agent, resolved_expected_model) = if let Some(ref model_id) = explicit_model
+    {
+        let agent =
+            resolve_agent_for_model_switch(&task.agent_id, explicit_agent.as_deref(), model_id);
+        (agent, model_id.clone())
+    } else {
+        match resolve_model_for_tier(&state.db, normalized_expected_tier.as_deref()) {
+            Ok((agent, model_id)) => (explicit_agent.unwrap_or(agent), model_id),
+            Err(e) => return err_resp(StatusCode::BAD_REQUEST, e),
+        }
+    };
+
+    let project_name = task
+        .project_id
+        .as_deref()
+        .and_then(|pid| state.db.get_project(pid).ok().flatten())
+        .map(|p| p.name);
+
+    let prompt_snippet = {
+        let from_goal = task.goal.trim();
+        if !from_goal.is_empty() {
+            cap_text(from_goal, 600)
+        } else {
+            store::list_task_messages(&state.db, &task.id)
+                .ok()
+                .and_then(|msgs| {
+                    msgs.into_iter()
+                        .find(|m| m.role == "user" && !m.content.trim().is_empty())
+                        .map(|m| cap_text(&m.content, 600))
+                })
+                .unwrap_or_else(|| cap_text(&task.title, 600))
+        }
+    };
+
+    let actual_tier =
+        infer_model_tier_for_task(&state.db, &task.model, task.model_tier.as_deref());
+
+    let feedback = match store::create_routing_feedback(
+        &state.db,
+        CreateOrchRoutingFeedbackParams {
+            task_id: Some(task.id.clone()),
+            task_title: task.title.clone(),
+            prompt_snippet,
+            project_id: task.project_id.clone(),
+            project_name,
+            actual_agent_id: task.agent_id.clone(),
+            actual_model: task.model.clone(),
+            actual_tier,
+            actual_task_class: task.task_class.clone(),
+            expected_agent_id: Some(resolved_expected_agent.clone()),
+            expected_model: Some(resolved_expected_model.clone()),
+            expected_tier: normalized_expected_tier.clone(),
+            reason: body.reason,
+        },
+    ) {
+        Ok(fb) => fb,
+        Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+
+    let mut updated_task = task.clone();
+    let mut switched = false;
+    let can_switch = !matches!(
+        task.status,
+        OrchTaskStatus::Testing
+            | OrchTaskStatus::ReadyToShip
+            | OrchTaskStatus::Shipping
+            | OrchTaskStatus::Completed
+            | OrchTaskStatus::Failed
+            | OrchTaskStatus::Cancelled
+    );
+
+    if body.switch_active_thread && can_switch {
+        let was_running =
+            state.orchestrator.is_task_active(&id).await || task.status == OrchTaskStatus::Running;
+        let model_or_agent_changed =
+            resolved_expected_agent != task.agent_id || resolved_expected_model != task.model;
+
+        if was_running {
+            state.orchestrator.stop_active_task(&id).await;
+        }
+
+        if model_or_agent_changed || normalized_expected_tier != task.model_tier {
+            if let Ok(Some(next)) = store::update_task(
+                &state.db,
+                &id,
+                UpdateOrchTaskParams {
+                    agent_id: Some(resolved_expected_agent),
+                    model: Some(resolved_expected_model),
+                    model_tier: Some(normalized_expected_tier),
+                    status: if was_running {
+                        Some(OrchTaskStatus::Queued)
+                    } else {
+                        None
+                    },
+                    current_activity: if was_running { Some(None) } else { None },
+                    ..Default::default()
+                },
+            ) {
+                let _ = state.acp_manager.evict_chat_sessions(&next.id).await;
+                state
+                    .orchestrator
+                    .publish_event(&state, OrchEvent::TaskUpdated { task: next.clone() });
+                updated_task = next;
+                switched = true;
+            }
+        }
+
+        if was_running && switched {
+            let restart_prompt = store::list_task_messages(&state.db, &id)
+                .ok()
+                .and_then(|msgs| {
+                    msgs.into_iter()
+                        .rev()
+                        .find(|m| m.role == "user" && !m.content.trim().is_empty())
+                        .map(|m| m.content)
+                })
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| updated_task.goal.clone());
+            if !restart_prompt.trim().is_empty() {
+                if let Ok(restarted) = continue_task_turn(
+                    state.clone(),
+                    id.clone(),
+                    restart_prompt,
+                    Vec::new(),
+                )
+                .await
+                {
+                    updated_task = restarted;
+                }
+            }
+        }
+    }
+
+    Json(json!({
+        "feedback": feedback,
+        "task": updated_task,
+        "switched": switched,
+    }))
+    .into_response()
+}
+
+
+pub(super) async fn api_list_routing_feedback(State(state): State<AppState>) -> Response {
+    match store::list_routing_feedback(&state.db, Some(200)) {
+        Ok(items) => Json(json!({ "items": items })).into_response(),
+        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+
+pub(super) async fn api_delete_routing_feedback(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Response {
+    match store::delete_routing_feedback(&state.db, &id) {
+        Ok(true) => Json(json!({ "deleted": true, "id": id })).into_response(),
+        Ok(false) => err_resp(StatusCode::NOT_FOUND, "Routing feedback not found"),
+        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+
+pub(super) async fn api_clear_routing_feedback(State(state): State<AppState>) -> Response {
+    match store::clear_routing_feedback(&state.db) {
+        Ok(deleted) => Json(json!({ "cleared": true, "deleted": deleted })).into_response(),
+        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+

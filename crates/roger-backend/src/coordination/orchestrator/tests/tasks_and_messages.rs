@@ -1,6 +1,6 @@
 use super::fixtures::spawn_test_server;
 use super::super::store::{self, CreateOrchArtifactParams, CreateOrchDecisionParams, CreateOrchTaskParams};
-use super::super::routes::read_safe_workspace_text;
+use super::super::workspace_files::read_safe_workspace_text;
 use super::super::types::*;
 use crate::db::Database;
 use axum::http::StatusCode;

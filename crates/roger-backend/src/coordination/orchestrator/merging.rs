@@ -1,0 +1,1173 @@
+use super::blockers;
+use super::bus::has_remaining_pending_gates;
+use super::media_snapshot;
+use super::runner::{resolve_task_workspace, spawn_resolution_turn};
+use super::settle::status_without_merge;
+use super::sleep::stop_thread_processes;
+use super::store::{self, UpdateOrchTaskParams};
+use super::task_lifecycle::spawn_background_repo_reindex;
+use super::types::{AfterResolve, ConflictResolution, OrchEvent, OrchTask, OrchTaskStatus};
+use crate::app::AppState;
+use crate::models::GitDiffResponse;
+use crate::workspace::git_diff::{
+    self, MergeBlockerCode, MergeBlockerInfo, MergeStrategy, MergeWorktreeError,
+    MergeWorktreeOptions, MergeWorktreeResult,
+};
+use serde::Deserialize;
+use std::future::Future;
+use std::path::{Path as FsPath, PathBuf};
+use std::pin::Pin;
+
+pub(super) fn resolve_task_base_branch_hint(state: &AppState, task: &super::types::OrchTask) -> Option<String> {
+    if let Some(b) = task
+        .base_branch
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Some(b.to_string());
+    }
+    task.project_id
+        .as_deref()
+        .and_then(|pid| state.db.get_project(pid).ok().flatten())
+        .and_then(|p| p.default_branch)
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+
+pub(super) fn resolve_task_auto_push_on_merge(state: &AppState, task: &super::types::OrchTask) -> bool {
+    task.project_id
+        .as_deref()
+        .and_then(|pid| state.db.get_project(pid).ok().flatten())
+        .map(|p| p.auto_push_on_merge)
+        .unwrap_or(true)
+}
+
+
+fn primary_repo_of_worktree(worktree: &str) -> Option<PathBuf> {
+    let worktree = FsPath::new(worktree.trim());
+    let link = std::fs::read_to_string(worktree.join(".git")).ok()?;
+    let git_dir = worktree.join(link.trim().strip_prefix("gitdir:")?.trim());
+    if !git_dir.is_dir() {
+        return None;
+    }
+    let common_dir = git_dir.parent()?.parent()?;
+    if common_dir.file_name()? != ".git" {
+        return None;
+    }
+    common_dir.parent().map(FsPath::to_path_buf)
+}
+
+
+pub(super) fn resolve_task_primary_repo_dir(state: &AppState, task: &super::types::OrchTask) -> Option<PathBuf> {
+    if let Some(pid) = task.project_id.as_deref() {
+        if let Ok(Some(proj)) = state.db.get_project(pid) {
+            let trimmed = proj.path.trim();
+            if !trimmed.is_empty() {
+                let p = PathBuf::from(trimmed);
+                if p.is_dir() {
+                    return Some(p);
+                }
+            }
+        }
+    }
+    if let Some(repo) = task.worktree_path.as_deref().and_then(primary_repo_of_worktree) {
+        return Some(repo);
+    }
+    if task.project_id.is_none() {
+        return None;
+    }
+    let settings = state.db.get_settings().unwrap_or_default();
+    let cfg_dir = settings.antigravity_working_dir.trim();
+    if !cfg_dir.is_empty() {
+        let p = PathBuf::from(cfg_dir);
+        if p.is_dir() {
+            return Some(p);
+        }
+    }
+    None
+}
+
+
+pub(crate) async fn capture_task_git_diff(state: &AppState, task: &super::types::OrchTask) -> GitDiffResponse {
+    if let Some(node_id) = task
+        .node_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let base_hint = resolve_task_base_branch_hint(state, task);
+        return match state
+            .workers
+            .fetch_remote_diff(node_id, &task.id, base_hint)
+            .await
+        {
+            Ok(diff) => diff,
+            Err(err) => GitDiffResponse {
+                available: false,
+                repo_root: None,
+                branch: task.branch.clone(),
+                files: Vec::new(),
+                raw_diff: String::new(),
+                truncated: false,
+                summary: String::new(),
+                error: Some(err),
+                commits_ahead: 0,
+            },
+        };
+    }
+    if let Some(wt) = task
+        .worktree_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let wt_path = FsPath::new(wt);
+        if wt_path.is_dir() {
+            let base_hint = resolve_task_base_branch_hint(state, task);
+            return git_diff::capture_worktree_diff(wt_path, base_hint.as_deref()).await;
+        }
+    }
+    let settings = state.db.get_settings().unwrap_or_default();
+    let workspace = resolve_task_workspace(state, task, &settings);
+    git_diff::capture_git_diff(&workspace).await
+}
+
+
+/// The diff a thread's review is built from, and the folder it was read in.
+pub(crate) async fn capture_task_review_diff(
+    state: &AppState,
+    task: &OrchTask,
+    requested_scope: &str,
+) -> (git_diff::ScopedGitDiff, PathBuf) {
+    let settings = state.db.get_settings().unwrap_or_default();
+    let workspace = resolve_task_workspace(state, task, &settings);
+    let has_worktree = task
+        .worktree_path
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|wt| !wt.is_empty() && FsPath::new(wt).is_dir());
+    let diff = if has_worktree {
+        let base_hint = resolve_task_base_branch_hint(state, task);
+        git_diff::capture_scoped_git_diff_with_base_hint(&workspace, requested_scope, base_hint.as_deref()).await
+    } else {
+        git_diff::capture_scoped_git_diff(&workspace, requested_scope).await
+    };
+    (diff, workspace)
+}
+
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum MergeTaskStrategy {
+    #[default]
+    Default,
+    StashAndMerge,
+    CommitWipAndMerge,
+    RebaseInThread,
+    RetryPush,
+}
+
+
+#[derive(Debug, Default, Deserialize)]
+pub(super) struct MergeTaskBody {
+    #[serde(default)]
+    pub(super) strategy: MergeTaskStrategy,
+    #[serde(default)]
+    pub(super) wip_commit_message: Option<String>,
+    #[serde(default)]
+    pub(super) conflict_files: Vec<String>,
+    /// With `rebase_in_thread`: what happens once the conflicts are resolved.
+    #[serde(default)]
+    pub(super) after_resolve: Option<AfterResolve>,
+    #[serde(default)]
+    pub(super) cancel: bool,
+    /// Stop a `testing` thread's final checks and merge at once.
+    #[serde(default)]
+    pub(super) ship_now: bool,
+}
+
+
+pub(super) fn canonical_repo_lock_key(repo_dir: &FsPath) -> String {
+    std::fs::canonicalize(repo_dir)
+        .unwrap_or_else(|_| repo_dir.to_path_buf())
+        .to_string_lossy()
+        .to_string()
+}
+
+
+pub(super) fn parse_queued_merge_strategy(raw: Option<&str>) -> MergeStrategy {
+    match raw.map(str::trim).unwrap_or("") {
+        "stash_and_merge" => MergeStrategy::StashAndMerge,
+        "commit_wip_and_merge" => MergeStrategy::CommitWipAndMerge,
+        _ => MergeStrategy::Default,
+    }
+}
+
+
+/// The resolution carries on, but the user looks at it before it merges.
+pub(super) fn without_auto_merge(task: &OrchTask) -> Option<ConflictResolution> {
+    task.conflict_resolution
+        .clone()
+        .filter(|r| r.mode == AfterResolve::Merge)
+        .map(|r| ConflictResolution {
+            mode: AfterResolve::Review,
+            ..r
+        })
+}
+
+
+pub(super) async fn cancel_queued_merge_impl(
+    state: &AppState,
+    id: &str,
+) -> Result<Option<OrchTask>, String> {
+    let Some(task) = store::get_task(&state.db, id)? else {
+        return Ok(None);
+    };
+    // A merge that is already running cannot be cancelled.
+    if task.merge_in_progress || state.orchestrator.is_merge_active(id).await {
+        return Ok(Some(task));
+    }
+    state.orchestrator.clear_queued_merge_state(id).await;
+    let updated = store::update_task(
+        &state.db,
+        id,
+        UpdateOrchTaskParams {
+            status: (task.status == OrchTaskStatus::Shipping)
+                .then(|| status_without_merge(state, &task)),
+            merge_queued: Some(false),
+            merge_queued_strategy: Some(None),
+            merge_blocker: Some(None),
+            conflict_resolution: if matches!(
+                task.status,
+                OrchTaskStatus::Shipping | OrchTaskStatus::ReadyToShip | OrchTaskStatus::Completed
+            ) {
+                Some(None)
+            } else {
+                without_auto_merge(&task).map(Some)
+            },
+            ..Default::default()
+        },
+    )?;
+    if let Some(ref task) = updated {
+        state
+            .orchestrator
+            .publish_event(state, OrchEvent::TaskUpdated { task: task.clone() });
+    }
+    Ok(updated)
+}
+
+
+/// Takes a thread out of `shipping` after its merge did not happen.
+pub(super) async fn release_unmerged_task(
+    state: &AppState,
+    task: &OrchTask,
+    blocker: Option<MergeBlockerInfo>,
+) -> OrchTask {
+    state.orchestrator.clear_queued_merge_state(&task.id).await;
+    let status = status_without_merge(state, task);
+    let updated = match store::update_task(
+        &state.db,
+        &task.id,
+        UpdateOrchTaskParams {
+            status: Some(status),
+            current_activity: Some(None),
+            merge_queued: Some(false),
+            merge_queued_strategy: Some(None),
+            merge_in_progress: Some(false),
+            merge_blocker: Some(blocker.clone()),
+            conflict_resolution: Some(None),
+            ..Default::default()
+        },
+    ) {
+        Ok(Some(t)) => t,
+        other => {
+            if let Err(e) = other {
+                eprintln!("[orchestrator] failed to release unmerged {}: {e}", task.id);
+            }
+            let mut t = task.clone();
+            t.status = status;
+            t.merge_queued = false;
+            t.merge_queued_strategy = None;
+            t.merge_in_progress = false;
+            t.merge_blocker = blocker;
+            t.conflict_resolution = None;
+            t
+        }
+    };
+    state
+        .orchestrator
+        .publish_event(state, OrchEvent::TaskUpdated { task: updated.clone() });
+    updated
+}
+
+
+pub(super) async fn clear_queued_merge_and_emit_blocked(
+    state: &AppState,
+    task: &OrchTask,
+    error: String,
+    blocker: Option<MergeBlockerInfo>,
+) {
+    let updated = release_unmerged_task(state, task, blocker.clone()).await;
+    state.orchestrator.publish_event(
+        state,
+        OrchEvent::TaskMergeBlocked {
+            task_id: updated.id,
+            title: updated.title,
+            error,
+            blocker,
+        },
+    );
+}
+
+
+pub(super) async fn finalize_merged_task(
+    state: &AppState,
+    task: &OrchTask,
+    merge_res: MergeWorktreeResult,
+    emit_merge_completed: bool,
+    preserve_updated_at: bool,
+) -> OrchTask {
+    state.orchestrator.clear_queued_merge_state(&task.id).await;
+    stop_thread_processes(state, &task.id).await;
+    let _ = state.acp_manager.evict_chat_sessions(&task.id).await;
+    let now = store::now_rfc3339();
+    let push_error = merge_res
+        .push_error
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let acknowledged_at = if push_error.is_some() {
+        None
+    } else {
+        Some(now.clone())
+    };
+    if let Err(e) = store::reset_files_changed(&state.db, &task.id) {
+        eprintln!("[orchestrator] failed to reset file changes of {}: {e}", task.id);
+    }
+    let updated = store::update_task(
+        &state.db,
+        &task.id,
+        UpdateOrchTaskParams {
+            status: Some(OrchTaskStatus::Completed),
+            current_activity: Some(None),
+            error: Some(None),
+            worktree_path: Some(None),
+            merge_queued: Some(false),
+            merge_queued_strategy: Some(None),
+            merge_in_progress: Some(false),
+            merge_blocker: Some(None),
+            conflict_resolution: Some(None),
+            merged_at: Some(Some(now)),
+            acknowledged_at: Some(acknowledged_at.clone()),
+            merge_push_error: Some(push_error.clone()),
+            preserve_updated_at,
+            ..Default::default()
+        },
+    )
+    .ok()
+    .flatten()
+    .unwrap_or_else(|| {
+        let mut t = task.clone();
+        t.status = OrchTaskStatus::Completed;
+        t.current_activity = None;
+        t.error = None;
+        t.worktree_path = None;
+        t.merge_queued = false;
+        t.merge_queued_strategy = None;
+        t.merge_in_progress = false;
+        t.merge_blocker = None;
+        t.conflict_resolution = None;
+        t.merged_at = Some(store::now_rfc3339());
+        t.acknowledged_at = acknowledged_at;
+        t.merge_push_error = push_error;
+        t
+    });
+    state
+        .orchestrator
+        .publish_event(state, OrchEvent::TaskUpdated { task: updated.clone() });
+    if emit_merge_completed {
+        state.orchestrator.publish_event(
+            state,
+            OrchEvent::TaskMergeCompleted {
+                task_id: updated.id.clone(),
+                title: updated.title.clone(),
+                merge: merge_res,
+            },
+        );
+    }
+    spawn_background_repo_reindex(state, updated.project_id.as_deref());
+    if let (Some(node_id), Some(project_id), Some(branch)) = (
+        task.node_id.clone(),
+        task.project_id.clone(),
+        task.branch.clone(),
+    ) {
+        let workers = state.workers.clone();
+        tokio::spawn(async move {
+            let _ = workers
+                .cleanup_remote_worktree(&node_id, &project_id, &branch)
+                .await;
+        });
+    }
+    blockers::settle(state, &updated.id);
+    updated
+}
+
+
+/// Reconcile any merges interrupted by a backend restart/crash or pre-fix HTTP-disconnect
+/// zombie worktrees whose branch already landed on `base_branch`.
+pub(crate) async fn reconcile_interrupted_merges(state: AppState) -> usize {
+    let Ok(tasks) = store::list_tasks(&state.db, None, None, None) else {
+        return 0;
+    };
+    let mut reconciled = 0usize;
+
+    for task in tasks {
+        if state.orchestrator.is_task_active(&task.id).await
+            || state.orchestrator.is_merge_active(&task.id).await
+        {
+            continue;
+        }
+
+        let is_in_progress = task.merge_in_progress;
+        let is_zombie_candidate = !is_in_progress
+            && matches!(
+                task.status,
+                OrchTaskStatus::Completed | OrchTaskStatus::ReadyToShip
+            )
+            && task.merged_at.is_none()
+            && task
+                .worktree_path
+                .as_deref()
+                .map(str::trim)
+                .is_some_and(|s| !s.is_empty())
+            && task
+                .branch
+                .as_deref()
+                .map(str::trim)
+                .is_some_and(git_diff::is_thread_branch);
+
+        if !is_in_progress && !is_zombie_candidate {
+            continue;
+        }
+
+        let Some(repo_dir) = resolve_task_primary_repo_dir(&state, &task) else {
+            if is_in_progress {
+                let _ = store::update_task(
+                    &state.db,
+                    &task.id,
+                    UpdateOrchTaskParams {
+                        merge_in_progress: Some(false),
+                        current_activity: Some(None),
+                        preserve_updated_at: task.status == OrchTaskStatus::Completed,
+                        ..Default::default()
+                    },
+                );
+            }
+            continue;
+        };
+
+        let wt_path_opt = task
+            .worktree_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from);
+        let wt_branch_opt = task
+            .branch
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let base_hint = resolve_task_base_branch_hint(&state, &task);
+
+        // Quick pre-check before taking per-repo lock for pre-fix zombie candidates.
+        if is_zombie_candidate {
+            let (Some(wt_path), Some(wt_branch)) = (wt_path_opt.as_ref(), wt_branch_opt.as_deref())
+            else {
+                continue;
+            };
+            if git_diff::detect_already_merged_zombie_worktree(
+                &repo_dir,
+                wt_path,
+                wt_branch,
+                base_hint.as_deref(),
+                false,
+            )
+            .await
+            .is_none()
+            {
+                continue;
+            }
+        }
+
+        let repo_key = canonical_repo_lock_key(&repo_dir);
+        let repo_lock = state.orchestrator.repo_merge_lock_for(&repo_key).await;
+        let merge_guard = repo_lock.lock_owned().await;
+
+        if !state.orchestrator.try_claim_active_merge(&task.id).await {
+            drop(merge_guard);
+            continue;
+        }
+
+        // Re-read task under lock in case it changed concurrently.
+        let Some(fresh) = store::get_task(&state.db, &task.id).ok().flatten() else {
+            state.orchestrator.release_active_merge(&task.id).await;
+            drop(merge_guard);
+            continue;
+        };
+        if state.orchestrator.is_task_active(&fresh.id).await || fresh.merged_at.is_some() {
+            if fresh.merge_in_progress {
+                let _ = store::update_task(
+                    &state.db,
+                    &fresh.id,
+                    UpdateOrchTaskParams {
+                        merge_in_progress: Some(false),
+                        preserve_updated_at: fresh.merged_at.is_some()
+                            || fresh.status == OrchTaskStatus::Completed,
+                        ..Default::default()
+                    },
+                );
+            }
+            state.orchestrator.release_active_merge(&fresh.id).await;
+            drop(merge_guard);
+            continue;
+        }
+
+        let fresh_wt = fresh
+            .worktree_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from);
+        let fresh_branch = fresh
+            .branch
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let fresh_base = resolve_task_base_branch_hint(&state, &fresh);
+
+        let landed_info = match (fresh_wt.as_ref(), fresh_branch.as_deref()) {
+            (Some(wt_path), Some(wt_branch)) => {
+                git_diff::detect_already_merged_zombie_worktree(
+                    &repo_dir,
+                    wt_path,
+                    wt_branch,
+                    fresh_base.as_deref(),
+                    fresh.merge_in_progress,
+                )
+                .await
+            }
+            _ => None,
+        };
+
+        if let Some(info) = landed_info {
+            let cleaned = if let Some(ref wt_path) = fresh_wt {
+                git_diff::remove_git_worktree(
+                    &info.repo_root,
+                    &state.db.worktrees_dir,
+                    wt_path,
+                    Some(&info.source_branch),
+                )
+                .await
+                .is_ok()
+            } else {
+                true
+            };
+            let mut synced_from_origin = false;
+            let mut pushed_to_origin = false;
+            let mut remote_name = None;
+            let mut push_error = None;
+            if fresh.merge_in_progress
+                && resolve_task_auto_push_on_merge(&state, &fresh)
+                && git_diff::has_git_remote(&info.repo_root, "origin").await
+            {
+                remote_name = Some("origin".to_string());
+                match git_diff::push_base_branch_to_origin(
+                    &info.repo_root,
+                    Some(&info.base_branch),
+                )
+                .await
+                {
+                    Ok(push_res) => {
+                        synced_from_origin = push_res.synced_from_origin;
+                        pushed_to_origin = push_res.pushed_to_origin;
+                    }
+                    Err(err) => {
+                        push_error = Some(format!(
+                            "Merged locally into '{}', but pushing to origin/{} failed: {err}",
+                            info.base_branch, info.base_branch
+                        ));
+                    }
+                }
+            }
+            let res = MergeWorktreeResult {
+                merged: true,
+                noop: false,
+                base_branch: info.base_branch,
+                source_branch: info.source_branch,
+                merge_commit: Some(info.merge_commit),
+                auto_committed: false,
+                cleaned_worktree: cleaned,
+                strategy_used: None,
+                stashed_primary: false,
+                stash_restored: false,
+                stash_ref: None,
+                wip_commit: None,
+                warning: None,
+                synced_from_origin,
+                pushed_to_origin,
+                remote_name,
+                push_error,
+            };
+            state.orchestrator.release_active_merge(&fresh.id).await;
+            drop(merge_guard);
+            let preserve_updated_at =
+                !fresh.merge_in_progress && fresh.status == OrchTaskStatus::Completed;
+            finalize_merged_task(&state, &fresh, res, false, preserve_updated_at).await;
+            reconciled += 1;
+        } else if fresh.merge_in_progress {
+            // If `merge_in_progress` was set and the worktree directory was already removed
+            // (e.g. noop merge finished deleting the worktree right before shutdown), close cleanly.
+            let wt_already_gone = fresh_wt.as_ref().is_none_or(|p| !p.is_dir());
+            if wt_already_gone {
+                if let Some(ref wt_path) = fresh_wt {
+                    let _ = git_diff::remove_git_worktree(
+                        &repo_dir,
+                        &state.db.worktrees_dir,
+                        wt_path,
+                        fresh_branch.as_deref(),
+                    )
+                    .await;
+                }
+                let res = MergeWorktreeResult {
+                    merged: true,
+                    noop: true,
+                    base_branch: fresh_base.unwrap_or_else(|| "main".to_string()),
+                    source_branch: fresh_branch.unwrap_or_default(),
+                    merge_commit: None,
+                    auto_committed: false,
+                    cleaned_worktree: true,
+                    strategy_used: None,
+                    stashed_primary: false,
+                    stash_restored: false,
+                    stash_ref: None,
+                    wip_commit: None,
+                    warning: None,
+                    synced_from_origin: false,
+                    pushed_to_origin: false,
+                    remote_name: None,
+                    push_error: None,
+                };
+                state.orchestrator.release_active_merge(&fresh.id).await;
+                drop(merge_guard);
+                finalize_merged_task(&state, &fresh, res, false, false).await;
+                reconciled += 1;
+            } else {
+                // Backend stopped before git merge landed — reset flag so the user can safely retry.
+                let updated = store::update_task(
+                    &state.db,
+                    &fresh.id,
+                    UpdateOrchTaskParams {
+                        merge_in_progress: Some(false),
+                        current_activity: Some(None),
+                        preserve_updated_at: fresh.status == OrchTaskStatus::Completed,
+                        ..Default::default()
+                    },
+                )
+                .ok()
+                .flatten();
+                state.orchestrator.release_active_merge(&fresh.id).await;
+                drop(merge_guard);
+                if let Some(t) = updated {
+                    state
+                        .orchestrator
+                        .publish_event(&state, OrchEvent::TaskUpdated { task: t });
+                }
+                reconciled += 1;
+            }
+        } else {
+            state.orchestrator.release_active_merge(&fresh.id).await;
+            drop(merge_guard);
+        }
+    }
+
+    reconciled
+}
+
+
+/// Returns the thread when its merge met new conflicts that the worker should resolve by itself.
+async fn run_queued_merge_inner(state: &AppState, task_id: &str) -> Option<ConflictRetry> {
+    let Some(initial_task) = store::get_task(&state.db, task_id).ok().flatten() else {
+        state.orchestrator.clear_queued_merge_state(task_id).await;
+        return None;
+    };
+    if !initial_task.merge_queued {
+        state.orchestrator.clear_queued_merge_state(task_id).await;
+        return None;
+    }
+    let Some(repo_dir) = resolve_task_primary_repo_dir(state, &initial_task) else {
+        clear_queued_merge_and_emit_blocked(
+            state,
+            &initial_task,
+            "Cannot locate primary repository directory for this task".to_string(),
+            None,
+        )
+        .await;
+        return None;
+    };
+
+    let repo_key = canonical_repo_lock_key(&repo_dir);
+    let repo_lock = state.orchestrator.repo_merge_lock_for(&repo_key).await;
+    let merge_guard = repo_lock.lock_owned().await;
+
+    // Re-read task after acquiring per-repo lock in case it was cancelled, resumed, or paused.
+    let Some(task) = store::get_task(&state.db, task_id).ok().flatten() else {
+        drop(merge_guard);
+        state.orchestrator.clear_queued_merge_state(task_id).await;
+        return None;
+    };
+    if !task.merge_queued {
+        drop(merge_guard);
+        state.orchestrator.clear_queued_merge_state(task_id).await;
+        return None;
+    }
+    if state.orchestrator.is_task_active(&task.id).await {
+        // Task became active again while waiting for lock; turn completion will re-trigger if still queued.
+        drop(merge_guard);
+        return None;
+    }
+    let has_pending_decision =
+        store::count_pending_decisions_for_task(&state.db, &task.id).unwrap_or(0) > 0;
+    let has_pending_gate = has_remaining_pending_gates(state, &task.id).await;
+    if !matches!(
+        task.status,
+        OrchTaskStatus::Completed
+            | OrchTaskStatus::Testing
+            | OrchTaskStatus::ReadyToShip
+            | OrchTaskStatus::Shipping
+            | OrchTaskStatus::Paused
+            | OrchTaskStatus::Queued
+    ) || has_pending_decision
+        || has_pending_gate
+    {
+        drop(merge_guard);
+        let _ = cancel_queued_merge_impl(state, &task.id).await;
+        return None;
+    }
+
+    let wt_path_str = match task
+        .worktree_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+    {
+        Some(path) => path,
+        None if task.node_id.as_deref().is_some_and(|n| !n.trim().is_empty()) => String::new(),
+        None => {
+            drop(merge_guard);
+            let _ = cancel_queued_merge_impl(state, &task.id).await;
+            return None;
+        }
+    };
+    let Some(wt_branch) = task
+        .branch
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+    else {
+        drop(merge_guard);
+        clear_queued_merge_and_emit_blocked(
+            state,
+            &task,
+            "Task does not have a worktree branch to merge".to_string(),
+            None,
+        )
+        .await;
+        return None;
+    };
+
+    if !state.orchestrator.try_claim_active_merge(&task.id).await {
+        drop(merge_guard);
+        return None;
+    }
+    // A turn may have registered, or the queue been cancelled, before the claim was taken.
+    let turn_started = state.orchestrator.is_task_active(&task.id).await;
+    let claimed = store::get_task(&state.db, &task.id)
+        .ok()
+        .flatten()
+        .filter(|t| t.merge_queued && !turn_started);
+    let Some(task) = claimed else {
+        state.orchestrator.release_active_merge(&task.id).await;
+        drop(merge_guard);
+        return None;
+    };
+
+    // Persist merge intent before touching git so startup reconciliation can finish cleanup
+    // if the backend restarts or is killed mid-merge.
+    let task = store::update_task(
+        &state.db,
+        &task.id,
+        UpdateOrchTaskParams {
+            status: Some(OrchTaskStatus::Shipping),
+            merge_in_progress: Some(true),
+            merge_blocker: Some(None),
+            ..Default::default()
+        },
+    )
+    .ok()
+    .flatten()
+    .unwrap_or(task);
+    state
+        .orchestrator
+        .publish_event(state, OrchEvent::TaskUpdated { task: task.clone() });
+
+    let base_hint = resolve_task_base_branch_hint(state, &task);
+    let git_strategy = parse_queued_merge_strategy(task.merge_queued_strategy.as_deref());
+    let wip_commit_message = state
+        .orchestrator
+        .take_queued_merge_wip_message(&task.id)
+        .await;
+
+    let auto_push_to_origin = resolve_task_auto_push_on_merge(state, &task);
+    media_snapshot::refresh(&state.db, &task.id);
+    let merge_wt_path = match prepare_merge_worktree(state, &task, &repo_dir, &wt_path_str, &wt_branch).await {
+        Ok(p) => p,
+        Err(msg) => {
+            state.orchestrator.release_active_merge(&task.id).await;
+            drop(merge_guard);
+            clear_queued_merge_and_emit_blocked(state, &task, msg, None).await;
+            return None;
+        }
+    };
+    let merge_res = git_diff::merge_worktree_to_base_with_options(
+        &repo_dir,
+        &state.db.worktrees_dir,
+        &merge_wt_path,
+        &wt_branch,
+        base_hint.as_deref(),
+        &task.title,
+        MergeWorktreeOptions {
+            strategy: git_strategy,
+            wip_commit_message,
+            auto_push_to_origin,
+        },
+    )
+    .await;
+
+    match merge_res {
+        Ok(res) => {
+            state.orchestrator.release_active_merge(&task.id).await;
+            drop(merge_guard);
+            finalize_merged_task(state, &task, res, true, false).await;
+        }
+        Err(MergeWorktreeError::Conflict { message, blocker }) => {
+            state.orchestrator.release_active_merge(&task.id).await;
+            drop(merge_guard);
+            let retry = task.conflict_resolution.clone().filter(|r| {
+                r.mode == AfterResolve::Merge
+                    && r.attempts < MAX_RESOLUTION_ATTEMPTS
+                    && blocker.code == MergeBlockerCode::MergeConflict
+                    && !blocker.files.is_empty()
+            });
+            if let Some(resolution) = retry {
+                return Some(ConflictRetry {
+                    task,
+                    resolution,
+                    message,
+                    blocker,
+                });
+            }
+            clear_queued_merge_and_emit_blocked(state, &task, message, Some(blocker)).await;
+        }
+        Err(MergeWorktreeError::BadRequest(msg) | MergeWorktreeError::Internal(msg)) => {
+            state.orchestrator.release_active_merge(&task.id).await;
+            drop(merge_guard);
+            clear_queued_merge_and_emit_blocked(state, &task, msg, None).await;
+        }
+    }
+    None
+}
+
+
+/// The first resolution, and one more if the base branch moved in the meantime.
+const MAX_RESOLUTION_ATTEMPTS: u32 = 2;
+
+
+pub(super) struct ConflictRetry {
+    task: OrchTask,
+    resolution: ConflictResolution,
+    message: String,
+    blocker: MergeBlockerInfo,
+}
+
+
+pub(super) struct ResolutionRequest {
+    pub(super) after: AfterResolve,
+    pub(super) attempts: u32,
+    pub(super) original_summary: String,
+    /// Used when the conflicts cannot be worked out again.
+    pub(super) known_files: Vec<String>,
+}
+
+
+fn build_resolution_prompt(
+    branch: &str,
+    base_branch: &str,
+    base_ref: &str,
+    files: &[String],
+    after: AfterResolve,
+) -> String {
+    let files_clause = if files.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "\n\nConflicting files:\n{}",
+            files
+                .iter()
+                .map(|f| format!("- `{f}`"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        )
+    };
+    let next = match after {
+        AfterResolve::Merge => format!("Roger then merges this branch into `{base_branch}` automatically, without another review"),
+        AfterResolve::Review => "The user then reviews the result".to_string(),
+    };
+    format!(
+        "This worktree branch (`{branch}`) conflicts with `{base_branch}`. Resolve the conflicts so it can merge.{files_clause}\n\n\
+        1. Commit any uncommitted changes in this worktree first so nothing is lost.\n\
+        2. Run `git rebase {base_ref}` (or `git merge {base_ref}` if a rebase is unsuitable) and resolve every conflict, keeping the intent of both sides.\n\
+        3. Look for breakage git cannot see: names, IDs, files or numbered documents and migrations that `{base_branch}` renamed, moved or also added, and that this branch still uses the old way.\n\
+        4. Run the relevant build, lint and test checks.\n\
+        5. Leave no rebase or merge in progress, no conflict markers and nothing uncommitted. Do not merge into `{base_branch}` or push it yourself.\n\n\
+        If both sides changed the same behaviour and it is not clear which should win, or checks fail and you cannot fix them, call `task_request_decision` instead of guessing.\n\
+        Only when the checks pass, call `task_complete` with one or two sentences on how the conflicts were settled. {next}."
+    )
+}
+
+
+pub(super) async fn start_conflict_resolution(
+    state: AppState,
+    task: OrchTask,
+    request: ResolutionRequest,
+) -> Result<OrchTask, String> {
+    let repo_dir = resolve_task_primary_repo_dir(&state, &task)
+        .ok_or("Cannot locate primary repository directory for this task")?;
+    let branch = task
+        .branch
+        .clone()
+        .ok_or("Task does not have a worktree branch to merge")?;
+    let base_branch = resolve_task_merge_base(&state, &task, &repo_dir).await;
+    let syncs = resolve_task_auto_push_on_merge(&state, &task);
+    let base_ref = git_diff::resolve_merge_base_ref(&repo_dir, &base_branch, syncs, true).await;
+    let files = match git_diff::find_merge_conflicts(&repo_dir, &base_ref, &branch).await {
+        Ok(files) if !files.is_empty() => files,
+        Ok(_) => request.known_files,
+        Err(e) => {
+            eprintln!("[orchestrator] {}: {e}", task.id);
+            request.known_files
+        }
+    };
+    let prompt = build_resolution_prompt(&branch, &base_branch, &base_ref, &files, request.after);
+    let resolution = ConflictResolution {
+        mode: request.after,
+        base_branch,
+        files,
+        attempts: request.attempts,
+        handed_over: false,
+        original_summary: request.original_summary,
+    };
+    spawn_resolution_turn(state, task.id, prompt, resolution).await
+}
+
+
+/// Boxed because a turn can end in a queued merge, whose retry starts a turn again.
+pub(super) fn retry_conflict_resolution(
+    state: &AppState,
+    retry: ConflictRetry,
+) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+    Box::pin(async move {
+        let request = ResolutionRequest {
+            after: retry.resolution.mode,
+            attempts: retry.resolution.attempts + 1,
+            original_summary: retry.resolution.original_summary.clone(),
+            known_files: retry.blocker.files.iter().map(|f| f.path.clone()).collect(),
+        };
+        if let Err(e) = start_conflict_resolution(state.clone(), retry.task.clone(), request).await
+        {
+            eprintln!(
+                "[orchestrator] could not resolve new conflicts of {}: {e}",
+                retry.task.id
+            );
+            clear_queued_merge_and_emit_blocked(
+                state,
+                &retry.task,
+                retry.message,
+                Some(retry.blocker),
+            )
+            .await;
+        }
+    })
+}
+
+
+pub(super) async fn resolve_task_merge_base(state: &AppState, task: &OrchTask, repo_dir: &FsPath) -> String {
+    match resolve_task_base_branch_hint(state, task) {
+        Some(base) => base,
+        None => git_diff::current_git_branch(repo_dir)
+            .await
+            .unwrap_or_else(|| "main".to_string()),
+    }
+}
+
+
+/// `None` when the check does not apply to the thread as it stands.
+pub(super) async fn find_current_merge_blocker(
+    state: &AppState,
+    task: &OrchTask,
+    recheck: bool,
+) -> Result<Option<Option<MergeBlockerInfo>>, String> {
+    let waits_for_user = matches!(
+        task.status,
+        OrchTaskStatus::Testing | OrchTaskStatus::ReadyToShip | OrchTaskStatus::Completed
+    );
+    if !waits_for_user
+        || task.merge_queued
+        || task.merge_in_progress
+        || task.conflict_resolution.is_some()
+        || state.orchestrator.is_task_busy(&task.id).await
+        || state.orchestrator.is_merge_active(&task.id).await
+    {
+        return Ok(None);
+    }
+    let incomplete = match task.merge_blocker.as_ref().map(|b| &b.code) {
+        None | Some(MergeBlockerCode::MergeConflict) => None,
+        Some(MergeBlockerCode::ResolutionIncomplete) if recheck => task.merge_blocker.clone(),
+        Some(_) => return Ok(None),
+    };
+    let (Some(worktree), Some(branch)) = (
+        task.worktree_path.as_deref().map(FsPath::new).filter(|p| p.is_dir()),
+        task.branch.as_deref(),
+    ) else {
+        return Ok(None);
+    };
+    let Some(repo_dir) = resolve_task_primary_repo_dir(state, task) else {
+        return Ok(None);
+    };
+    let base_branch = resolve_task_merge_base(state, task, &repo_dir).await;
+    if let Some(previous) = incomplete {
+        let files: Vec<String> = previous.files.iter().map(|f| f.path.clone()).collect();
+        if let Some(reason) = git_diff::find_resolution_problem(worktree, &files).await? {
+            return Ok(Some(Some(git_diff::resolution_incomplete_blocker(
+                &base_branch,
+                branch,
+                &files,
+                reason,
+            ))));
+        }
+    }
+    let syncs = resolve_task_auto_push_on_merge(state, task);
+    let base_ref =
+        git_diff::resolve_merge_base_ref(&repo_dir, &base_branch, syncs, recheck).await;
+    let conflicts = git_diff::find_merge_conflicts(&repo_dir, &base_ref, branch).await?;
+    Ok(Some((!conflicts.is_empty()).then(|| {
+        git_diff::merge_conflict_blocker(&base_branch, branch, None, &conflicts)
+    })))
+}
+
+
+pub(crate) async fn maybe_run_queued_merge(state: AppState, task_id: String) {
+    let Some(task) = store::get_task(&state.db, &task_id).ok().flatten() else {
+        return;
+    };
+    if !task.merge_queued {
+        return;
+    }
+    if !state
+        .orchestrator
+        .try_claim_queued_merge_runner(&task_id)
+        .await
+    {
+        return;
+    }
+    tokio::spawn(async move {
+        let retry = run_queued_merge_inner(&state, &task_id).await;
+        state
+            .orchestrator
+            .release_queued_merge_runner(&task_id)
+            .await;
+        // Only now: a quick turn queues its own merge, which needs the runner released.
+        if let Some(retry) = retry {
+            retry_conflict_resolution(&state, retry).await;
+        }
+    });
+}
+
+
+pub(super) const UNCOMMITTED_CHECK_FILES_MESSAGE: &str = "The thread's final checks left uncommitted files, so nothing was merged. Click Merge again to include them.";
+
+
+pub(super) async fn prepare_merge_worktree(
+    state: &AppState,
+    task: &OrchTask,
+    repo_dir: &FsPath,
+    wt_path_str: &str,
+    wt_branch: &str,
+) -> Result<PathBuf, String> {
+    if task.node_id.as_deref().is_some_and(|n| !n.trim().is_empty()) {
+        let pid = task
+            .project_id
+            .as_deref()
+            .ok_or_else(|| "Remote task has no project".to_string())?;
+        let project = state
+            .db
+            .get_project(pid)?
+            .ok_or_else(|| format!("Project '{pid}' not found"))?;
+        state
+            .workers
+            .export_remote_branch_to_hub(state, task, &project)
+            .await?;
+        if !wt_path_str.is_empty() && FsPath::new(wt_path_str).is_dir() {
+            return Ok(PathBuf::from(wt_path_str));
+        }
+        let tmp_wt = state
+            .db
+            .worktrees_dir
+            .join(format!("remote-merge-{}", task.id));
+        if tmp_wt.exists() {
+            let _ = git_diff::remove_git_worktree(
+                repo_dir,
+                &state.db.worktrees_dir,
+                &tmp_wt,
+                None,
+            )
+            .await;
+            let _ = std::fs::remove_dir_all(&tmp_wt);
+        }
+        let out = tokio::process::Command::new("git")
+            .arg("-C")
+            .arg(repo_dir)
+            .args([
+                "worktree",
+                "add",
+                tmp_wt.to_str().unwrap_or(""),
+                wt_branch,
+            ])
+            .output()
+            .await
+            .map_err(|e| format!("Failed to materialize remote merge worktree: {e}"))?;
+        if !out.status.success() {
+            let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            return Err(format!("Failed to materialize remote merge worktree: {stderr}"));
+        }
+        return Ok(tmp_wt);
+    }
+    Ok(PathBuf::from(wt_path_str))
+}
+
