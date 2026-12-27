@@ -1,8 +1,8 @@
 use crate::features::composer::icon_button;
 use crate::main_view::RenderCtx;
 use roger_core::{
-    Border, Color, CursorKind, Ease, Edges, FontWeight, IconKind, NativeAction, Role,
-    SettingsSection, SlackAction, SubmitKey, UiAction,
+    Border, Color, CursorKind, Ease, Edges, FontKind, FontWeight, IconKind, NativeAction, Role,
+    SettingsSection, SlackAction, SubmitKey, TextAlign, TextStyle, UiAction,
 };
 use roger_kit::{
     button, divider, label, paragraph, scroll_area, spacer, stick_to_end, text_field,
@@ -143,7 +143,7 @@ fn header(list_mode: bool) -> Element {
     Element::row(Role::Region).with_style(
         LayoutStyle::row()
             .w_full()
-            .min_h(44.0)
+            .min_h(43.0)
             .padding(padding)
             .gap(2.0)
             .align(Align::Center)
@@ -207,6 +207,21 @@ fn composer_box(ctx: &RenderCtx<'_>, id: &str, field: Element, send: Element) ->
         .child(send)
 }
 
+fn row_text(text: impl Into<String>, size: f32, weight: FontWeight, color: Color) -> Element {
+    Element::text(
+        text,
+        TextStyle {
+            font: FontKind::Sans,
+            size,
+            weight,
+            line_height: 1.45,
+            color,
+            align: TextAlign::Left,
+            wrap: false,
+        },
+    )
+}
+
 fn row(ctx: &RenderCtx<'_>, thread: &SlackThread, card_open: bool) -> Element {
     let tokens = ctx.tokens;
     let id = format!("slack-row-{}", thread.id);
@@ -244,30 +259,25 @@ fn row(ctx: &RenderCtx<'_>, thread: &SlackThread, card_open: bool) -> Element {
                 .gap(1.0)
                 .clip(),
         )
-        .child(label(clipped(&name, 34), 12.0, weight, tokens.text_primary))
-        .child(label(
-            clipped(&thread.subject, 40),
-            10.5,
-            FontWeight::Regular,
-            tokens.text_secondary,
-        ));
+        .child(row_text(&name, 12.0, weight, tokens.text_primary).ellipsis())
+        .child(row_text(&thread.subject, 11.0, FontWeight::Regular, tokens.text_secondary).ellipsis());
     if thread.work_key.is_some() || card_open {
         let mut meta_row = Element::row(Role::Region)
             .with_style(LayoutStyle::row().gap(4.0).align(Align::Center).clip());
         if let Some(key) = thread.work_key.as_deref() {
-            meta_row = meta_row.child(label(key, 10.0, FontWeight::Regular, tokens.accent_text));
+            meta_row = meta_row.child(row_text(key, 11.0, FontWeight::Regular, tokens.accent_text));
             if card_open {
-                meta_row = meta_row.child(label(
+                meta_row = meta_row.child(row_text(
                     "· Card open",
-                    10.0,
+                    11.0,
                     FontWeight::Regular,
                     tokens.text_muted,
                 ));
             }
         } else if card_open {
-            meta_row = meta_row.child(label(
+            meta_row = meta_row.child(row_text(
                 "Card open",
-                10.0,
+                11.0,
                 FontWeight::Regular,
                 tokens.text_muted,
             ));
@@ -277,20 +287,16 @@ fn row(ctx: &RenderCtx<'_>, thread: &SlackThread, card_open: bool) -> Element {
     let mut end = Element::column(Role::Region)
         .with_style(LayoutStyle::column().align(Align::End).shrink(0.0));
     if !status.is_empty() {
-        end = end.child(label(
+        end = end.child(row_text(
             status.clone(),
-            10.0,
+            11.0,
             FontWeight::Regular,
-            if unread {
-                tokens.accent_text
-            } else {
-                tokens.text_muted
-            },
+            tokens.text_muted,
         ));
     }
-    end = end.child(label(
+    end = end.child(row_text(
         age.clone(),
-        10.0,
+        11.0,
         FontWeight::Regular,
         tokens.text_muted,
     ));
@@ -303,7 +309,7 @@ fn row(ctx: &RenderCtx<'_>, thread: &SlackThread, card_open: bool) -> Element {
                 .shrink(0.0),
         )
         .with_background(if unread {
-            tokens.accent_color
+            tokens.unread_dot
         } else {
             Color::TRANSPARENT
         })
@@ -323,7 +329,7 @@ fn row(ctx: &RenderCtx<'_>, thread: &SlackThread, card_open: bool) -> Element {
         )
         .with_radius(tokens.radius_md);
     if card_open || ctx.is_hovered(&id) || ctx.is_focused(&id) {
-        item = item.with_background(tokens.bg_surface_hover);
+        item = item.with_background(tokens.sidebar_row_hover);
     }
     item.with_test_id(id).child(dot).child(text).child(end)
 }
@@ -332,19 +338,17 @@ fn list(ctx: &RenderCtx<'_>, mut panel: Element) -> Element {
     let tokens = ctx.tokens;
     let slack = &ctx.state.features.slack;
     let count = ctx.state.slack_threads.len();
-    let mut head = header(true).child(label(
+    let mut head = header(true).child(row_text(
         "Slack",
         12.0,
         FontWeight::SemiBold,
         tokens.text_primary,
     ));
     if count > 0 {
-        head = head.child(label(
-            count.to_string(),
-            10.5,
-            FontWeight::Regular,
-            tokens.text_muted,
-        ));
+        head = head.child(
+            row_text(count.to_string(), 11.0, FontWeight::Regular, tokens.text_muted)
+                .with_style(LayoutStyle::default().margin(Edges::new(0.0, 0.0, 0.0, 5.0)).shrink(0.0)),
+        );
     }
     head = head
         .child(spacer())
@@ -910,6 +914,10 @@ fn set_open(ctx: &RenderCtx<'_>, open: bool) -> UiAction {
 
 pub fn is_open(ctx: &RenderCtx<'_>) -> bool {
     ctx.state.slack_panel_shown(beside(ctx)) && ctx.state.slack_configured()
+}
+
+pub fn is_inline_open(ctx: &RenderCtx<'_>) -> bool {
+    is_open(ctx) && beside(ctx)
 }
 
 pub fn section(ctx: &RenderCtx<'_>) -> Option<Element> {
