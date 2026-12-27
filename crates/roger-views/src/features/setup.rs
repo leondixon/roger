@@ -3,11 +3,11 @@ use crate::features::settings::widgets::{column, fill, row, View};
 use crate::features::settings::Search;
 use crate::main_view::RenderCtx;
 use roger_core::{
-    Border, FontWeight, IconKind, NativeAction, Role, SettingsSection, SetupAction, SetupStep,
-    Shadow, UiAction,
+    CursorKind, Edges, FontWeight, IconKind, NativeAction, Role, SettingsSection, SetupAction,
+    SetupStep, Shadow, UiAction,
 };
-use roger_kit::{divider, label, modal, scroll_area, ButtonVariant, Tone};
-use roger_layout::{Align, Element, LayoutStyle};
+use roger_kit::{divider, label, modal, paragraph, scroll_area, ButtonVariant, Tone};
+use roger_layout::{Align, Dim, Element, LayoutStyle};
 use roger_protocol::{
     SettingsCommand, SetupEngine, SetupEngineState, SetupInstallAction, SetupStatus, SetupTool,
     TierChoices,
@@ -86,33 +86,39 @@ fn card(ctx: &RenderCtx<'_>, dismiss: Option<UiAction>) -> Element {
         .with_style(
             LayoutStyle::row()
                 .w_full()
-                .px(18.0)
-                .py(12.0)
+                .padding(Edges::new(18.0, 18.0, 12.0, 18.0))
                 .gap(12.0)
-                .align(Align::Center)
+                .align(Align::Start)
                 .shrink(0.0),
         )
         .child(
-            fill(2.0)
+            fill(4.0)
                 .child(
                     label(title, 15.0, FontWeight::SemiBold, tokens.text_strong)
                         .with_role(Role::Heading),
                 )
-                .child(view.detail(subtitle)),
+                .child(paragraph(subtitle, 12.5, tokens.text_secondary, 1.4)),
         )
         .child(close);
 
-    let mut body = column(12.0).with_style(LayoutStyle::column().gap(12.0).p(18.0).shrink(0.0));
+    let mut body = column(8.0).with_style(
+        LayoutStyle::column()
+            .w_full()
+            .gap(8.0)
+            .p(18.0)
+            .min_h(330.0)
+            .shrink(0.0),
+    );
     body = body.children(check_error(&view));
     body = match (status, &choices) {
         (None, _) if ctx.state.connection.is_demo() => body.child(view.status(
             "Setup isn't available in the demo.",
-            tokens.text_secondary,
+            tokens.text_muted,
         )),
         (None, _) => {
             let command = SettingsCommand::SetupStatus { refresh: true };
             if ctx.state.load_error(command).is_none() {
-                body.child(view.status("Checking this Mac…", tokens.text_secondary))
+                body.child(view.status("Checking this Mac…", tokens.text_muted))
             } else {
                 body
             }
@@ -121,18 +127,16 @@ fn card(ctx: &RenderCtx<'_>, dismiss: Option<UiAction>) -> Element {
         (Some(status), None) => body.children(engines(&view, status)),
     };
 
-    let height = (ctx.viewport.height * 0.85).min(660.0);
+    let mut card_style = LayoutStyle::column()
+        .w((ctx.viewport.width * 0.94).min(640.0))
+        .min_h(0.0)
+        .clip();
+    card_style.max_height = Dim::Percent(100.0);
     Element::column(Role::Dialog)
         .with_test_id("setup-modal")
         .with_label(title)
-        .with_style(
-            LayoutStyle::column()
-                .w((ctx.viewport.width * 0.94).min(640.0))
-                .h(height)
-                .clip(),
-        )
+        .with_style(card_style)
         .with_background(tokens.bg_elevated)
-        .with_border(Border::new(1.0, tokens.border_medium))
         .with_radius(12.0)
         .with_shadow(Shadow {
             offset_x: 0.0,
@@ -146,7 +150,7 @@ fn card(ctx: &RenderCtx<'_>, dismiss: Option<UiAction>) -> Element {
         .child(
             scroll_area(ctx.ui, "setup-scroll", tokens)
                 .with_label("Setup")
-                .with_style(LayoutStyle::column().grow(1.0).min_h(0.0).clip())
+                .with_style(LayoutStyle::column().min_h(0.0).shrink(1.0).clip())
                 .child(body),
         )
         .child(divider(tokens))
@@ -158,17 +162,18 @@ fn check_error(view: &View<'_>) -> Option<Element> {
     let error = checks
         .into_iter()
         .find_map(|command| view.state.load_error(command))?;
-    Some(
-        row(8.0)
-            .child(fill(0.0).child(view.error(&format!("Couldn't check this Mac. {error}"))))
-            .child(view.button(
-                "setup-retry",
-                "Retry",
-                ButtonVariant::Secondary,
-                None,
-                SetupAction::Refresh,
-            )),
-    )
+    let retry = view.button_xs(
+        "setup-retry",
+        "Retry",
+        ButtonVariant::Secondary,
+        None,
+        SetupAction::Refresh,
+    );
+    Some(view.banner_simple(
+        Tone::Danger,
+        &format!("Couldn't check this Mac. {error}"),
+        Some(retry),
+    ))
 }
 
 fn engine_badge(engine: &SetupEngine) -> (Tone, &'static str) {
@@ -287,20 +292,38 @@ fn item(
     actions: Vec<Element>,
 ) -> Element {
     let badge = view
-        .badge(badge, tone)
+        .status_badge(tone, badge)
         .with_test_id(format!("{id}-status"))
         .with_label(badge);
-    let title = row(8.0).child(view.title(name)).child(badge);
-    row(12.0)
+    let title = row(8.0)
+        .child(label(
+            name,
+            13.0,
+            FontWeight::SemiBold,
+            view.tokens.text_primary,
+        ))
+        .child(badge);
+    let mut row_el = row(16.0)
         .with_test_id(id)
         .with_label(name)
-        .child(fill(2.0).child(title).children(notes))
-        .children(actions)
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .py(12.0)
+                .gap(16.0)
+                .align(Align::Center)
+                .shrink(0.0),
+        )
+        .child(fill(2.0).child(title).children(notes));
+    if !actions.is_empty() {
+        row_el = row_el.child(row(6.0).children(actions));
+    }
+    row_el
 }
 
 fn engines(view: &View<'_>, status: &SetupStatus) -> Vec<Element> {
     let any_ready = !ready_engines(&status.engines).is_empty();
-    let mut blocks = Vec::new();
+    let mut engine_rows = Vec::new();
     for engine in &status.engines {
         let id = format!("setup-engine-{}", engine.id);
         let mut notes = Vec::new();
@@ -343,7 +366,7 @@ fn engines(view: &View<'_>, status: &SetupStatus) -> Vec<Element> {
             )],
             _ => Vec::new(),
         };
-        blocks.push(item(
+        engine_rows.push(item(
             view,
             &id,
             &engine.name,
@@ -353,6 +376,8 @@ fn engines(view: &View<'_>, status: &SetupStatus) -> Vec<Element> {
         ));
     }
 
+    let mut blocks = vec![view.rows(engine_rows)];
+
     let git_ready = status.tools.iter().find(|t| t.id == "git");
     let git_ready = git_ready.is_none_or(|git| git.ready);
     let open = view.state.features.setup.show_other_tools.unwrap_or(!git_ready);
@@ -361,19 +386,32 @@ fn engines(view: &View<'_>, status: &SetupStatus) -> Vec<Element> {
     } else {
         IconKind::ChevronRight
     };
-    let toggle = view
-        .button(
-            "setup-other-tools",
-            "Other tools",
-            ButtonVariant::Ghost,
-            Some(chevron),
-            SetupAction::ShowOtherTools(!open),
+    let toggle_color = if view.ctx.is_hovered("setup-other-tools") {
+        view.tokens.text_primary
+    } else {
+        view.tokens.text_secondary
+    };
+    let toggle = Element::row(Role::Button)
+        .with_test_id("setup-other-tools")
+        .with_label("Other tools")
+        .with_checked(Some(open))
+        .with_action(SetupAction::ShowOtherTools(!open).into())
+        .with_focusable(true)
+        .with_cursor(CursorKind::Pointer)
+        .with_style(
+            LayoutStyle::row()
+                .py(4.0)
+                .gap(5.0)
+                .align(Align::Center)
+                .shrink(0.0),
         )
-        .with_checked(Some(open));
+        .child(Element::icon(chevron, toggle_color, 12.0))
+        .child(label("Other tools", 12.0, FontWeight::Regular, toggle_color));
     blocks.push(row(0.0).child(toggle));
     if !open {
         return blocks;
     }
+    let mut tool_rows = Vec::new();
     for tool in &status.tools {
         let id = format!("setup-tool-{}", tool.id);
         let mut notes = vec![view.detail(&tool.purpose)];
@@ -398,8 +436,9 @@ fn engines(view: &View<'_>, status: &SetupStatus) -> Vec<Element> {
         }
         .build(view, &id);
         let (tone, badge) = tool_badge(tool);
-        blocks.push(item(view, &id, &tool.name, (tone, &badge), notes, actions));
+        tool_rows.push(item(view, &id, &tool.name, (tone, &badge), notes, actions));
     }
+    blocks.push(view.rows(tool_rows));
     if !status.homebrew {
         blocks.push(view.muted(
             "Homebrew isn't installed, so optional tools link to their download pages instead of installing in one click.",
@@ -417,7 +456,17 @@ fn models(view: &View<'_>, status: &SetupStatus, choices: &TierChoices) -> Vec<E
         .into_iter()
         .map(|engine| engine.name.as_str())
         .collect();
-    let mut blocks = vec![row(8.0)
+    let note_banner = Element::row(Role::Region)
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .padding(Edges::xy(12.0, 10.0))
+                .gap(12.0)
+                .align(Align::Center)
+                .shrink(0.0),
+        )
+        .with_background(view.tokens.bg_surface_hover)
+        .with_radius(view.tokens.radius_md)
         .child(fill(0.0).child(view.detail(&format!("Showing models from {}.", listed(&names)))))
         .child(view.button(
             "setup-add-engine",
@@ -425,23 +474,36 @@ fn models(view: &View<'_>, status: &SetupStatus, choices: &TierChoices) -> Vec<E
             ButtonVariant::Secondary,
             None,
             SetupAction::ShowEngines,
-        ))];
+        ));
+    let mut blocks = vec![note_banner];
     if state.features.setup.save_failed {
-        blocks.push(view.error("Couldn't save your choices. Try again."));
+        blocks.push(view.banner_simple(
+            Tone::Danger,
+            "Couldn't save your choices. Try again.",
+            None,
+        ));
     }
 
     let line = |title: Element, description: &str, control: Element| {
-        row(12.0)
+        row(16.0)
+            .with_style(
+                LayoutStyle::row()
+                    .w_full()
+                    .py(12.0)
+                    .gap(16.0)
+                    .align(Align::Center)
+                    .shrink(0.0),
+            )
             .child(fill(2.0).child(title).child(view.detail(description)))
             .child(control)
     };
     let all = state.model_presets(&choices.chat, &choices.modeling_3d);
     let apply = |id| SetupAction::ApplyPreset(id).into();
-    blocks.push(line(
-        view.title("Preset"),
+    let mut model_rows = vec![line(
+        label("Preset", 13.0, FontWeight::SemiBold, view.tokens.text_primary),
         "Switch all six models at once, or save your own.",
-        presets::picker(view, "setup-preset", choices, &all, &apply),
-    ));
+        presets::picker_w(view, "setup-preset", 288.0, choices, &all, &apply),
+    )];
 
     let catalog = engine_catalog(&status.engines);
     let pick = |pick| SetupAction::Pick(pick).into();
@@ -453,7 +515,12 @@ fn models(view: &View<'_>, status: &SetupStatus, choices: &TierChoices) -> Vec<E
     };
     for tier in TierId::ALL {
         let (name, description) = tier_copy(tier);
-        let mut title = row(8.0).child(view.title(name));
+        let mut title = row(8.0).child(label(
+            name,
+            13.0,
+            FontWeight::SemiBold,
+            view.tokens.text_primary,
+        ));
         if selections.get(tier).changed {
             title = title.child(changed_badge(view));
         }
@@ -463,18 +530,19 @@ fn models(view: &View<'_>, status: &SetupStatus, choices: &TierChoices) -> Vec<E
         } else {
             description.to_string()
         };
-        blocks.push(
+        model_rows.push(
             line(title, &description, tiers.picks(view, tier, name))
                 .with_test_id(format!("setup-tier-{}", tier.as_str()))
                 .with_label(name),
         );
     }
+    blocks.push(view.rows(model_rows));
     blocks.push(
         row(8.0)
             .child(fill(0.0).child(view.muted(
                 "Fallback models for when a provider hits its limit are in Settings.",
             )))
-            .child(view.button(
+            .child(view.button_xs(
                 "setup-open-settings",
                 "Open Settings",
                 ButtonVariant::Ghost,
@@ -498,11 +566,11 @@ fn footer(view: &View<'_>, status: Option<&SetupStatus>, choosing: bool) -> Elem
     );
     if choosing {
         let saving = state.setup_saving();
-        let secondary = |id: &str, text: &str, action: SetupAction| {
+        let action_btn = |id: &str, text: &str, variant: ButtonVariant, action: SetupAction| {
             if saving {
-                view.disabled_button(id, text, ButtonVariant::Secondary)
+                view.disabled_button(id, text, variant)
             } else {
-                view.button(id, text, ButtonVariant::Secondary, None, action)
+                view.button(id, text, variant, None, action)
             }
         };
         let save = if state.features.setup.editing_models {
@@ -510,21 +578,32 @@ fn footer(view: &View<'_>, status: Option<&SetupStatus>, choosing: bool) -> Elem
         } else {
             "Start using Roger"
         };
-        return footer
-            .child(secondary("setup-back", "Back", SetupAction::ShowEngines))
-            .child(fill(0.0))
-            .child(secondary(
-                "setup-recommended",
-                "Use recommended",
-                SetupAction::UseRecommended,
-            ))
-            .child(view.submit_button(
+        let save_btn = if saving {
+            view.disabled_button("setup-save", "Saving…", ButtonVariant::Primary)
+        } else {
+            view.button(
                 "setup-save",
                 save,
-                "Saving…",
-                saving,
+                ButtonVariant::Primary,
+                None,
                 SetupAction::Save,
-            ));
+            )
+        };
+        return footer
+            .child(action_btn(
+                "setup-back",
+                "Back",
+                ButtonVariant::Ghost,
+                SetupAction::ShowEngines,
+            ))
+            .child(fill(0.0))
+            .child(action_btn(
+                "setup-recommended",
+                "Use recommended",
+                ButtonVariant::Secondary,
+                SetupAction::UseRecommended,
+            ))
+            .child(save_btn);
     }
     let command = SettingsCommand::SetupStatus { refresh: true };
     let recheck = if state.connection.is_demo() || state.is_loading(command) {

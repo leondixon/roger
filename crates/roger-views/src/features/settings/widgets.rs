@@ -586,17 +586,6 @@ impl View<'_> {
         self.disabled_button_sized(id, text, variant, BtnSize::Sm, false)
     }
 
-    pub fn submit_button(
-        &self,
-        id: &str,
-        text: &str,
-        busy_text: &str,
-        busy: bool,
-        action: impl Into<UiAction>,
-    ) -> Element {
-        self.submit_button_icon(id, text, busy_text, None, busy, action)
-    }
-
     pub fn submit_button_icon(
         &self,
         id: &str,
