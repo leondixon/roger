@@ -248,11 +248,28 @@ pub fn spawn_hub_backup_task(data_dir: PathBuf) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let db_path = data_dir.join("clankers.db");
         let dir = backups_dir(&data_dir);
-        let mut delay = match next_backup_delay(&dir, Utc::now(), BACKUP_INTERVAL) {
-            Ok(d) => d,
+
+        let startup_db = db_path.clone();
+        let startup_dir = dir.clone();
+        let startup = tokio::task::spawn_blocking(move || {
+            maybe_backup_now(&startup_db, &startup_dir, Utc::now(), BACKUP_INTERVAL)
+        })
+        .await;
+
+        let mut delay = match startup {
+            Ok(Ok(Some(path))) => {
+                eprintln!("[hub-backup] saved {}", path.display());
+                BACKUP_INTERVAL
+            }
+            Ok(Ok(None)) => next_backup_delay(&dir, Utc::now(), BACKUP_INTERVAL)
+                .unwrap_or(BACKUP_INTERVAL),
+            Ok(Err(e)) => {
+                eprintln!("[hub-backup] startup backup failed: {e}");
+                RETRY_DELAY_ON_ERROR
+            }
             Err(e) => {
-                eprintln!("[hub-backup] failed checking existing backups: {e}");
-                Duration::ZERO
+                eprintln!("[hub-backup] startup backup task panicked: {e}");
+                RETRY_DELAY_ON_ERROR
             }
         };
 
