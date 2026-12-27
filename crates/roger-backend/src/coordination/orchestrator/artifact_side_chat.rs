@@ -93,6 +93,8 @@ pub struct StreamArtifactSideChatBody {
     pub quotes: Vec<OrchSideChatQuote>,
     #[serde(default, deserialize_with = "deserialize_optional_nullable")]
     pub model_override: Option<Option<String>>,
+    #[serde(default)]
+    pub retry: bool,
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -761,7 +763,15 @@ pub(super) async fn api_stream_side_chat(
         );
     }
     let content = body.content.trim().to_string();
-    if content.is_empty() && body.attachments.is_empty() && body.quotes.is_empty() {
+    let retry_user = body
+        .retry
+        .then(|| side_chat.messages.last().filter(|m| m.role == "user").cloned())
+        .flatten();
+    if retry_user.is_none()
+        && content.is_empty()
+        && body.attachments.is_empty()
+        && body.quotes.is_empty()
+    {
         return err_resp(
             StatusCode::BAD_REQUEST,
             "content, attachments, or quotes is required",
@@ -796,18 +806,25 @@ pub(super) async fn api_stream_side_chat(
         None
     };
 
-    let user_msg = match store::add_artifact_side_chat_message(
-        &state.db,
-        &chat_id,
-        "user",
-        &content,
-        &body.attachments,
-        &body.quotes,
-        &[],
-        &[],
-    ) {
-        Ok(m) => m,
-        Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+    let user_msg = match retry_user {
+        Some(existing) => {
+            let session_id = artifact_side_chat_session_id(&artifact_id, &chat_id);
+            let _ = state.acp_manager.evict_chat_sessions(&session_id).await;
+            existing
+        }
+        None => match store::add_artifact_side_chat_message(
+            &state.db,
+            &chat_id,
+            "user",
+            &content,
+            &body.attachments,
+            &body.quotes,
+            &[],
+            &[],
+        ) {
+            Ok(m) => m,
+            Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+        },
     };
 
     let session_id = artifact_side_chat_session_id(&artifact_id, &chat_id);
@@ -858,6 +875,7 @@ pub(super) async fn api_stream_side_chat(
         .await;
 
         let (acp_tx, mut acp_rx) = mpsc::channel::<AcpStreamEvent>(128);
+        let session_id_for_evict = session_id.clone();
         let turn_req = AcpTurnRequest {
             chat_id: session_id,
             agent_id,
@@ -1032,7 +1050,11 @@ pub(super) async fn api_stream_side_chat(
                     emit_sse(&sse_tx, "error", json!({ "error": e }).to_string()).await;
                 }
             }
-        } else {
+        } else if !client_cancelled {
+            let _ = state_clone
+                .acp_manager
+                .evict_chat_sessions(&session_id_for_evict)
+                .await;
             let err = stream_err
                 .unwrap_or_else(|| "The agent returned no answer. Try again.".to_string());
             emit_sse(&sse_tx, "error", json!({ "error": err }).to_string()).await;
@@ -1862,6 +1884,76 @@ mod tests {
         assert_eq!(arr.len(), 1);
         assert_eq!(arr[0]["id"], c1_id);
 
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn artifact_side_chat_recovers_after_blocked_execute_permission() {
+        let (base, state, tmp) = spawn_test_server().await;
+        state
+            .agents
+            .upsert(crate::models::UpsertAgentReq {
+                id: "mock".into(),
+                name: "Mock ACP Agent".into(),
+                description: String::new(),
+                transport: "acp".into(),
+                command: "roger-mock-acp".into(),
+                args: vec![],
+                env: Default::default(),
+                default_model: "mock-default".into(),
+                enabled: true,
+            })
+            .unwrap();
+        let mut settings = state.db.get_settings().unwrap();
+        settings.antigravity_working_dir = tmp.to_string_lossy().to_string();
+        state.db.save_settings(&settings).unwrap();
+
+        let client = reqwest::Client::new();
+        let (_task, artifact) = seed_artifact(&state, "doc", "API Guide", Some("# Guide\n"), None);
+
+        let created: Value = client
+            .post(format!(
+                "{base}/api/orchestrator/artifacts/{}/side-chats",
+                artifact.id
+            ))
+            .json(&json!({ "title": "Check endpoint" }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let chat_id = created["side_chat"]["id"].as_str().unwrap().to_string();
+
+        let sse_body = client
+            .post(format!(
+                "{base}/api/orchestrator/artifacts/{}/side-chats/{chat_id}/stream",
+                artifact.id
+            ))
+            .json(&json!({
+                "content": "denyabort Can we tighten this section?",
+                "attachments": [],
+                "quotes": [],
+            }))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(
+            sse_body.contains("event: done") && !sse_body.contains("event: error"),
+            "expected artifact side chat to recover from denied permission, got:\n{sse_body}"
+        );
+
+        let loaded = load_side_chat(&state.db, &artifact.id, &chat_id).unwrap();
+        assert_eq!(loaded.messages.len(), 2);
+        assert_eq!(loaded.messages[0].role, "user");
+        assert_eq!(loaded.messages[1].role, "assistant");
+        assert!(!loaded.messages[1].content.trim().is_empty());
+
+        let session_id = artifact_side_chat_session_id(&artifact.id, &chat_id);
+        let _ = state.acp_manager.evict_chat_sessions(&session_id).await;
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

@@ -57,6 +57,8 @@ pub struct SendDecisionChatBody {
     pub anchored_section_heading: Option<String>,
     #[serde(default)]
     pub anchored_section_body: Option<String>,
+    #[serde(default)]
+    pub retry: bool,
 }
 
 pub fn decision_chat_session_id(decision_id: &str, question_id: &str) -> String {
@@ -469,11 +471,6 @@ pub async fn api_stream_decision_chat(
         Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
     };
 
-    let content = body.content.trim().to_string();
-    if content.is_empty() && body.attachments.is_empty() {
-        return err_resp(StatusCode::BAD_REQUEST, "content or attachments is required");
-    }
-
     let question_id = store::normalize_decision_chat_question_id(body.question_id.as_deref());
     if decision.kind == "plan" && !decision.questions.is_empty() && !question_id.is_empty()
         && !decision.questions.iter().any(|q| q.id == question_id) {
@@ -483,18 +480,39 @@ pub async fn api_stream_decision_chat(
             );
         }
 
-    let user_msg = match store::add_decision_chat_message(
-        &state.db,
-        &id,
-        &question_id,
-        "user",
-        &content,
-        body.attachments,
-        Vec::new(),
-        Vec::new(),
-    ) {
-        Ok(m) => m,
-        Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+    let content = body.content.trim().to_string();
+    let retry_user = if body.retry {
+        store::list_decision_chat_messages(&state.db, &id, Some(&question_id))
+            .unwrap_or_default()
+            .into_iter()
+            .last()
+            .filter(|m| m.role == "user")
+    } else {
+        None
+    };
+    if retry_user.is_none() && content.is_empty() && body.attachments.is_empty() {
+        return err_resp(StatusCode::BAD_REQUEST, "content or attachments is required");
+    }
+
+    let user_msg = match retry_user {
+        Some(existing) => {
+            let session_id = decision_chat_session_id(&id, &question_id);
+            let _ = state.acp_manager.evict_chat_sessions(&session_id).await;
+            existing
+        }
+        None => match store::add_decision_chat_message(
+            &state.db,
+            &id,
+            &question_id,
+            "user",
+            &content,
+            body.attachments,
+            Vec::new(),
+            Vec::new(),
+        ) {
+            Ok(m) => m,
+            Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+        },
     };
 
     let session_id = decision_chat_session_id(&id, &question_id);
@@ -546,6 +564,7 @@ pub async fn api_stream_decision_chat(
         }
 
         let (acp_tx, mut acp_rx) = mpsc::channel::<AcpStreamEvent>(128);
+        let session_id_for_evict = session_id.clone();
         let turn_req = AcpTurnRequest {
             chat_id: session_id,
             agent_id: target.agent_id,
@@ -637,7 +656,11 @@ pub async fn api_stream_decision_chat(
                     emit_sse(&sse_tx, "error", json!({ "error": e }).to_string()).await;
                 }
             }
-        } else {
+        } else if !client_cancelled {
+            let _ = state_clone
+                .acp_manager
+                .evict_chat_sessions(&session_id_for_evict)
+                .await;
             let err = stream_err
                 .unwrap_or_else(|| "The agent returned no answer. Try again.".to_string());
             emit_sse(&sse_tx, "error", json!({ "error": err }).to_string()).await;

@@ -1566,6 +1566,7 @@ impl AppState {
                 attachments: Vec::new(),
                 quotes,
                 model_override: Some(model),
+                ..Default::default()
             },
         })
     }

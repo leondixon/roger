@@ -310,6 +310,8 @@ pub struct SendDecisionChatBody {
     pub anchored_section_heading: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub anchored_section_body: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub retry: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]

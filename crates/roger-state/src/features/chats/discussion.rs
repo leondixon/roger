@@ -174,6 +174,29 @@ impl AppState {
         self.start_stream(StreamCommand::DecisionChat { decision_id, body })
     }
 
+    pub(crate) fn retry_discussion(
+        &mut self,
+        decision_id: String,
+        question_id: Option<String>,
+    ) -> Option<BackendEffect> {
+        self.store_card_inputs();
+        let (current_option_id, note) =
+            self.discussion_answer(&decision_id, question_id.as_deref());
+        let (anchored_section_heading, anchored_section_body) =
+            self.anchored_discussion_section(&decision_id, question_id.as_deref());
+        let body = SendDecisionChatBody {
+            content: String::new(),
+            question_id,
+            current_option_id,
+            current_note: Some(note.trim().to_string()).filter(|note| !note.is_empty()),
+            anchored_section_heading,
+            anchored_section_body,
+            retry: true,
+            ..Default::default()
+        };
+        self.start_stream(StreamCommand::DecisionChat { decision_id, body })
+    }
+
     fn anchored_discussion_section(
         &self,
         decision_id: &str,

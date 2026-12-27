@@ -155,7 +155,9 @@ struct SessionKey {
 }
 
 pub fn is_decision_chat_id(chat_id: &str) -> bool {
-    chat_id.starts_with("dchat_") || chat_id.starts_with("schat_")
+    chat_id.starts_with("dchat_")
+        || chat_id.starts_with("schat_")
+        || chat_id.starts_with("aschat_")
 }
 
 pub const WAKEUP_SESSION_PREFIX: &str = "wakeup_";
@@ -1269,122 +1271,131 @@ impl AcpSessionManager {
             is_bypass = false;
         }
 
-        // Acquire or spawn live ACP session
         let current_mcp_version = self.mcp.version();
         let desired_mcp_profile = self.resolve_chat_mcp_profile(&req.chat_id);
-        let session_arc = {
-            let existing = self.sessions.lock().await.get(&key).cloned();
-            let mut reuse = None;
-            if let Some(arc) = existing {
-                let can_reuse = {
-                    let mut guard = arc.lock().await;
-                    let alive = guard.is_alive();
-                    let flag_matches =
-                        agent_cfg.id != "agy" || guard.skip_permissions == is_bypass;
-                    let mcp_matches = guard.mcp_version == current_mcp_version;
-                    let profile_matches = guard.mcp_profile == desired_mcp_profile;
-                    let builder_matches =
-                        build_team::builder_allows_reuse(&team_model, &guard.builder);
-                    if alive && flag_matches && mcp_matches && profile_matches && builder_matches {
-                        true
+        let mut final_turn_result: Result<(), String> = Ok(());
+        let mut final_quota_error: Option<Value> = None;
+
+        for attempt in 0..2 {
+            let session_arc = {
+                let existing = self.sessions.lock().await.get(&key).cloned();
+                let mut reuse = None;
+                if let Some(arc) = existing {
+                    let can_reuse = {
+                        let mut guard = arc.lock().await;
+                        let alive = guard.is_alive();
+                        let flag_matches =
+                            agent_cfg.id != "agy" || guard.skip_permissions == is_bypass;
+                        let mcp_matches = guard.mcp_version == current_mcp_version;
+                        let profile_matches = guard.mcp_profile == desired_mcp_profile;
+                        let builder_matches =
+                            build_team::builder_allows_reuse(&team_model, &guard.builder);
+                        if alive
+                            && flag_matches
+                            && mcp_matches
+                            && profile_matches
+                            && builder_matches
+                        {
+                            true
+                        } else {
+                            let _ = guard.child.kill().await;
+                            false
+                        }
+                    };
+                    if can_reuse {
+                        reuse = Some(arc);
                     } else {
-                        let _ = guard.child.kill().await;
-                        false
+                        self.sessions.lock().await.remove(&key);
                     }
-                };
-                if can_reuse {
-                    reuse = Some(arc);
+                }
+                if let Some(arc) = reuse {
+                    arc
                 } else {
-                    self.sessions.lock().await.remove(&key);
+                    let spawned = self
+                        .spawn_session(
+                            &agent_cfg,
+                            &req.chat_id,
+                            &cwd_path,
+                            &effective_model,
+                            &req.settings,
+                            desired_mcp_profile,
+                            is_orchestration,
+                            builder.clone(),
+                        )
+                        .await?;
+                    if let (Some(pid), Ok(mut pids)) = (spawned.child.id(), self.child_pids.lock())
+                    {
+                        pids.insert(key.clone(), pid);
+                    }
+                    let arc = Arc::new(Mutex::new(spawned));
+                    self.sessions.lock().await.insert(key.clone(), arc.clone());
+                    arc
                 }
-            }
-            if let Some(arc) = reuse {
-                arc
-            } else {
-                let spawned = self
-                    .spawn_session(
-                        &agent_cfg,
-                        &req.chat_id,
-                        &cwd_path,
-                        &effective_model,
-                        &req.settings,
-                        desired_mcp_profile,
-                        is_orchestration,
-                        builder,
-                    )
-                    .await?;
-                if let (Some(pid), Ok(mut pids)) = (spawned.child.id(), self.child_pids.lock()) {
-                    pids.insert(key.clone(), pid);
-                }
-                let arc = Arc::new(Mutex::new(spawned));
-                self.sessions.lock().await.insert(key.clone(), arc.clone());
-                arc
-            }
-        };
+            };
 
-        let mut session = session_arc.lock().await;
-        session.last_used = Instant::now();
+            let mut session = session_arc.lock().await;
+            session.last_used = Instant::now();
 
-        // Update permission mode if changed on a reused live session
-        if session.current_permission_mode != effective_mode {
-            if !(agent_cfg.id == "agy" && is_bypass) {
-                let s = &mut *session;
-                let sid = s.session_id.clone();
-                let _ = s
-                    .transport
-                    .set_mode(
-                        &sid,
-                        &effective_mode,
-                        Duration::from_secs(CONTROL_TIMEOUT_SECS),
-                        |val| {
-                            let (reply, claude_update) = self.process_idle_message(
-                                val,
-                                &agent_cfg.id,
-                                &cwd_str,
-                                &mut s.last_context_size,
-                                &mut s.mcp_notices,
-                            );
-                            async move {
-                                if let Some(u) = claude_update {
-                                    self.record_and_publish_claude_usage(u).await;
+            if session.current_permission_mode != effective_mode {
+                if !(agent_cfg.id == "agy" && is_bypass) {
+                    let s = &mut *session;
+                    let sid = s.session_id.clone();
+                    let _ = s
+                        .transport
+                        .set_mode(
+                            &sid,
+                            &effective_mode,
+                            Duration::from_secs(CONTROL_TIMEOUT_SECS),
+                            |val| {
+                                let (reply, claude_update) = self.process_idle_message(
+                                    val,
+                                    &agent_cfg.id,
+                                    &cwd_str,
+                                    &mut s.last_context_size,
+                                    &mut s.mcp_notices,
+                                );
+                                async move {
+                                    if let Some(u) = claude_update {
+                                        self.record_and_publish_claude_usage(u).await;
+                                    }
+                                    reply
                                 }
-                                reply
-                            }
-                        },
-                    )
-                    .await;
+                            },
+                        )
+                        .await;
+                }
+                session.current_permission_mode = effective_mode.clone();
+                session.skip_permissions = is_bypass;
             }
-            session.current_permission_mode = effective_mode.clone();
-            session.skip_permissions = is_bypass;
-        }
 
-        // Update model (and effort for Claude ACP) if requested and different from current session state
-        self.apply_model_and_effort(&mut session, &agent_cfg, &cwd_str, &effective_model)
-            .await;
+            self.apply_model_and_effort(&mut session, &agent_cfg, &cwd_str, &effective_model)
+                .await;
 
-        let prompt_text = build_acp_prompt(
-            &req.history,
-            &session.sent_message_ids,
-            &req.context_block,
-            &req.attachments_dir,
-            req.project.as_ref(),
-            &cwd_path,
-            req.branch.as_deref(),
-            orchestration_note.as_deref(),
-        );
+            let prompt_text = build_acp_prompt(
+                &req.history,
+                &session.sent_message_ids,
+                &req.context_block,
+                &req.attachments_dir,
+                req.project.as_ref(),
+                &cwd_path,
+                req.branch.as_deref(),
+                orchestration_note.as_deref(),
+            );
 
-        let sid = session.session_id.clone();
-        let mut prompt_rpc_id = session.transport.send_prompt(&sid, &prompt_text).await?;
+            let sid = session.session_id.clone();
+            let mut prompt_rpc_id = session.transport.send_prompt(&sid, &prompt_text).await?;
 
-        let mut turn_result: Result<(), String> = Ok(());
-        let mut saw_error_or_eof = false;
-        let mut cancelled = false;
-        let mut cancel_deadline: Option<tokio::time::Instant> = None;
-        let mut emitted_turn_usage = false;
-        let mut quota_error: Option<Value> = None;
-        let mut emitted_any_delta = false;
-        let mut denied_decision_chat_permission = false;
-        let mut recovered_permission_denial = false;
+            let mut turn_result: Result<(), String> = Ok(());
+            let mut saw_error_or_eof = false;
+            let mut cancelled = false;
+            let mut cancel_deadline: Option<tokio::time::Instant> = None;
+            let mut emitted_turn_usage = false;
+            let mut quota_error: Option<Value> = None;
+            let mut emitted_any_delta = false;
+            let mut emitted_any_activity = false;
+            let mut denied_decision_chat_permission = false;
+            let mut recovered_permission_denial = false;
+            let mut recovered_empty_turn = false;
 
         loop {
             let next_line = if cancelled {
@@ -1470,31 +1481,49 @@ impl AcpSessionManager {
                             Err(engine_errors::translate_session_error(&agent_cfg, emsg));
                     }
                 } else {
-                    if !cancelled
-                        && is_decision_chat
-                        && denied_decision_chat_permission
-                        && !emitted_any_delta
-                        && !recovered_permission_denial
-                    {
-                        recovered_permission_denial = true;
-                        denied_decision_chat_permission = false;
-                        emitted_turn_usage = false;
-                        match session
-                            .transport
-                            .send_prompt(
-                                &sid,
-                                "That action was blocked because this side chat is strictly read-only (no shell commands or file edits). Answer the user's last message directly using only read-only file reads, web search, or the plan context already provided.",
-                            )
-                            .await
-                        {
-                            Ok(next_rpc_id) => {
-                                prompt_rpc_id = next_rpc_id;
-                                continue;
+                    if !cancelled && is_decision_chat && !emitted_any_delta {
+                        if denied_decision_chat_permission && !recovered_permission_denial {
+                            recovered_permission_denial = true;
+                            denied_decision_chat_permission = false;
+                            emitted_turn_usage = false;
+                            match session
+                                .transport
+                                .send_prompt(
+                                    &sid,
+                                    "That action was blocked because this side chat is strictly read-only (no shell commands or file edits). Answer the user's last message directly using only read-only file reads, web search, or the plan context already provided.",
+                                )
+                                .await
+                            {
+                                Ok(next_rpc_id) => {
+                                    prompt_rpc_id = next_rpc_id;
+                                    continue;
+                                }
+                                Err(e) => {
+                                    saw_error_or_eof = true;
+                                    turn_result = Err(e);
+                                    break;
+                                }
                             }
-                            Err(e) => {
-                                saw_error_or_eof = true;
-                                turn_result = Err(e);
-                                break;
+                        } else if emitted_any_activity && !recovered_empty_turn {
+                            recovered_empty_turn = true;
+                            emitted_turn_usage = false;
+                            match session
+                                .transport
+                                .send_prompt(
+                                    &sid,
+                                    "You finished your checks without writing a reply. Answer the user's last message directly in plain text without running shell commands or editing files.",
+                                )
+                                .await
+                            {
+                                Ok(next_rpc_id) => {
+                                    prompt_rpc_id = next_rpc_id;
+                                    continue;
+                                }
+                                Err(e) => {
+                                    saw_error_or_eof = true;
+                                    turn_result = Err(e);
+                                    break;
+                                }
                             }
                         }
                     }
@@ -1527,7 +1556,9 @@ impl AcpSessionManager {
                             if !cancelled {
                                 if let Some(text) = extract_content_text(update) {
                                     if !text.is_empty() {
-                                        emitted_any_delta = true;
+                                        if !text.trim().is_empty() {
+                                            emitted_any_delta = true;
+                                        }
                                         let _ = tx.send(AcpStreamEvent::Delta(text)).await;
                                     }
                                 }
@@ -1537,6 +1568,7 @@ impl AcpSessionManager {
                             if !cancelled {
                                 if let Some(text) = extract_content_text(update) {
                                     if !text.is_empty() {
+                                        emitted_any_activity = true;
                                         let _ = tx.send(AcpStreamEvent::Thought(text)).await;
                                     }
                                 }
@@ -1584,6 +1616,7 @@ impl AcpSessionManager {
                             if cancelled {
                                 continue;
                             }
+                            emitted_any_activity = true;
                             for notice in release_mcp_notices_for(
                                 &mut session.mcp_notices.held_mcp_notices,
                                 update,
@@ -1900,34 +1933,48 @@ impl AcpSessionManager {
             }
         }
 
-        session.last_used = Instant::now();
+            session.last_used = Instant::now();
 
-        if turn_result.is_ok() {
-            for m in &req.history {
-                session.sent_message_ids.insert(m.id.clone());
+            let empty_decision_turn =
+                is_decision_chat && !cancelled && turn_result.is_ok() && !emitted_any_delta;
+            let should_retry_fresh = empty_decision_turn && !emitted_any_activity && attempt == 0;
+
+            if turn_result.is_ok() && !empty_decision_turn {
+                for m in &req.history {
+                    session.sent_message_ids.insert(m.id.clone());
+                }
+                let persisted = PersistedAcpSession {
+                    chat_id: req.chat_id.clone(),
+                    agent_id: agent_cfg.id.clone(),
+                    cwd: cwd_str.clone(),
+                    session_id: session.session_id.clone(),
+                    sent_message_ids: session.sent_message_ids.iter().cloned().collect(),
+                    model: session.current_model.clone(),
+                    last_context_size: session.last_context_size,
+                };
+                let _ = self.db.upsert_acp_session(&persisted);
             }
-            let persisted = PersistedAcpSession {
-                chat_id: req.chat_id.clone(),
-                agent_id: agent_cfg.id.clone(),
-                cwd: cwd_str.clone(),
-                session_id: session.session_id.clone(),
-                sent_message_ids: session.sent_message_ids.iter().cloned().collect(),
-                model: session.current_model.clone(),
-                last_context_size: session.last_context_size,
-            };
-            let _ = self.db.upsert_acp_session(&persisted);
+
+            if turn_result.is_err() || saw_error_or_eof || empty_decision_turn {
+                let _ = session.child.kill().await;
+                drop(session);
+                self.sessions.lock().await.remove(&key);
+                if empty_decision_turn {
+                    let _ = self.db.delete_acp_sessions_for_chat(&req.chat_id);
+                }
+            } else {
+                drop(session);
+            }
+
+            final_turn_result = turn_result;
+            final_quota_error = quota_error;
+            if should_retry_fresh {
+                continue;
+            }
+            break;
         }
 
-        if turn_result.is_err() || saw_error_or_eof {
-            let _ = session.child.kill().await;
-            drop(session);
-            self.sessions.lock().await.remove(&key);
-            // Keep any persisted ACP session row in SQLite so transient turn errors
-            // (rate limits, network hiccups, subprocess crashes) can resume on the next turn;
-            // stale/expired sessions are pruned only if session/resume + session/load both fail.
-        }
-
-        if let Some(err) = quota_error {
+        if let Some(err) = final_quota_error {
             self.observe_antigravity_quota_error(&req.settings, &err).await;
         } else if agent_cfg.id == "agy" {
             self.refresh_stale_antigravity_usage(req.settings.clone());
@@ -1943,7 +1990,7 @@ impl AcpSessionManager {
             }
         }
 
-        turn_result
+        final_turn_result
     }
 
     fn resolve_chat_mcp_profile(
@@ -3521,6 +3568,7 @@ mod tests {
         assert!(is_decision_chat_id("dchat_odec_123__q1"));
         assert!(is_decision_chat_id("schat_test"));
         assert!(is_decision_chat_id("schat_oschat_123"));
+        assert!(is_decision_chat_id("aschat_oart_123__chat_1"));
         assert!(!is_decision_chat_id("otask_123"));
         assert!(!is_decision_chat_id("chat_123"));
 

@@ -1,21 +1,26 @@
+use crate::logic::integrations::engine_setup::needs_setup;
 use crate::logic::integrations::error_reporter::{
     ApiCall, DevErrorOutcome, DevErrorReport, DevErrorReportResponse, DevErrorSource, ErrorContext,
     ErrorScene, ErrorSignal, ReporterNotice,
 };
 use crate::{ApiError, AppState};
 use roger_core::{InspectorTab, ToastVariant, UiAction};
-use roger_protocol::{ApiCommand, ErrorReport, ErrorReportResponse, SettingsCommand};
+use roger_protocol::{ApiCommand, ErrorReport, ErrorReportResponse, SettingsCommand, StreamTarget};
 
 use super::ToastAction;
 
 impl AppState {
     fn error_scene(&self) -> ErrorScene {
+        let on_standalone = self.chat_card_shown();
+        let task_id = (!on_standalone)
+            .then(|| self.inspector_task_id.clone())
+            .flatten();
         let artifact_id = self
             .features
             .artifacts
             .open
             .clone()
-            .filter(|_| self.inspector_tab == InspectorTab::Artifacts);
+            .filter(|_| self.inspector_tab == InspectorTab::Artifacts && task_id.is_some());
         ErrorScene {
             view: Some(
                 if self.settings_open {
@@ -26,11 +31,84 @@ impl AppState {
                 .to_string(),
             ),
             ambient: ErrorContext {
-                task_id: self.inspector_task_id.clone(),
-                artifact_id: artifact_id.filter(|_| self.inspector_task_id.is_some()),
+                task_id,
+                artifact_id,
                 ..ErrorContext::default()
             },
         }
+    }
+
+    pub(crate) fn report_chat_stream_error(&mut self, target: &StreamTarget, error: &str) {
+        if needs_setup(error) {
+            return;
+        }
+        let (context, use_ambient) = match target {
+            StreamTarget::StandaloneChat { .. } | StreamTarget::Orchestrator { .. } => {
+                (ErrorContext::default(), false)
+            }
+            StreamTarget::DecisionChat { decision_id, .. } => (
+                ErrorContext {
+                    task_id: self
+                        .decision_by_id(decision_id)
+                        .map(|decision| decision.task_id.clone()),
+                    ..ErrorContext::default()
+                },
+                true,
+            ),
+            StreamTarget::PlanSideChat { chat_id } => {
+                let task_id = self
+                    .features
+                    .chats
+                    .plan_side_chats
+                    .iter()
+                    .find(|chat| chat.id == *chat_id)
+                    .and_then(|chat| self.decision_by_id(&chat.decision_id))
+                    .map(|decision| decision.task_id.clone());
+                (
+                    ErrorContext {
+                        task_id,
+                        ..ErrorContext::default()
+                    },
+                    true,
+                )
+            }
+            StreamTarget::ArtifactSideChat { chat_id } => {
+                let artifact_id = self
+                    .features
+                    .chats
+                    .artifact_side_chats
+                    .iter()
+                    .find(|chat| chat.id == *chat_id)
+                    .map(|chat| chat.artifact_id.clone());
+                let task_id = artifact_id
+                    .as_deref()
+                    .and_then(|id| self.artifact_by_id(id))
+                    .map(|artifact| artifact.task_id.clone());
+                (
+                    ErrorContext {
+                        task_id,
+                        artifact_id,
+                        ..ErrorContext::default()
+                    },
+                    true,
+                )
+            }
+        };
+        let mut scene = self.error_scene();
+        if !use_ambient {
+            scene.ambient = ErrorContext::default();
+        }
+        let signal = ErrorSignal {
+            source: DevErrorSource::Alert,
+            message: error.to_string(),
+            context,
+            ..ErrorSignal::default()
+        };
+        let _ = self
+            .features
+            .shell
+            .reporter
+            .report(signal, &scene, self.now_ms);
     }
 
     fn report_problem(&mut self, signal: ErrorSignal) {

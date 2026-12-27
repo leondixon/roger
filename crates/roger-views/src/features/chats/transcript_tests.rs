@@ -58,6 +58,7 @@ fn render_full(
                     .collect(),
                 live: live.as_ref(),
                 error,
+                retry: None,
                 empty: Element::text("Nothing yet", TextStyle::default()).with_test_id("empty"),
                 below: None,
             },

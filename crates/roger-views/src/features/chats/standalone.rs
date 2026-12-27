@@ -537,6 +537,12 @@ fn messages(ctx: &RenderCtx<'_>, chat: &OrchStandaloneChat, target: &StreamTarge
         })
         .collect();
     let chats = &ctx.state.features.chats;
+    let retry = ctx.state.can_retry_reply(target).then(|| {
+        ChatsAction::RetryStream {
+            target: target.clone(),
+        }
+        .into()
+    });
     transcript(
         ctx,
         Transcript {
@@ -545,6 +551,7 @@ fn messages(ctx: &RenderCtx<'_>, chat: &OrchStandaloneChat, target: &StreamTarge
             entries,
             live: ctx.state.shown_reply(target),
             error: chats.reply_error(target),
+            retry,
             empty: intro(ctx, chat),
             below: None,
         },

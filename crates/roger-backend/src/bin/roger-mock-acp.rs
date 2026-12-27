@@ -173,6 +173,7 @@ fn main() {
     let mut current_model = "mock-default".to_string();
     let mut cumulative_used_tokens: u64 = 0;
     let mut current_mcp_servers: Vec<Value> = Vec::new();
+    let mut stay_empty = false;
     let mut line = String::new();
 
     loop {
@@ -498,7 +499,56 @@ fn main() {
                     continue;
                 }
 
-                if lower.contains("emptytool") {
+                if let Some(marker) = prompt_text
+                    .split_once("silentonce=")
+                    .and_then(|(_, rest)| rest.split_whitespace().next())
+                {
+                    let path = std::path::Path::new(marker);
+                    if !path.exists() {
+                        let _ = std::fs::write(path, "1");
+                        if let Some(req_id) = id {
+                            send_json(
+                                &mut out,
+                                &json!({
+                                    "jsonrpc": "2.0",
+                                    "id": req_id,
+                                    "result": { "stopReason": "end_turn" }
+                                }),
+                            );
+                        }
+                        continue;
+                    }
+                }
+
+                if lower.contains("toolonce") {
+                    server_req_counter += 1;
+                    let tc_id = format!("tc-toolonce-{server_req_counter}");
+                    send_update(
+                        &mut out,
+                        &sid,
+                        json!({
+                            "sessionUpdate": "tool_call_update",
+                            "toolCallId": tc_id,
+                            "title": "Read file",
+                            "kind": "read",
+                            "status": "completed"
+                        }),
+                    );
+                    if let Some(req_id) = id {
+                        send_json(
+                            &mut out,
+                            &json!({
+                                "jsonrpc": "2.0",
+                                "id": req_id,
+                                "result": { "stopReason": "end_turn" }
+                            }),
+                        );
+                    }
+                    continue;
+                }
+
+                if lower.contains("emptytool") || stay_empty {
+                    stay_empty = true;
                     server_req_counter += 1;
                     let tc_id = format!("tc-empty-{server_req_counter}");
                     send_update(

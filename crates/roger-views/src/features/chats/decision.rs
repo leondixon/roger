@@ -464,6 +464,12 @@ fn messages(ctx: &RenderCtx<'_>, pane: &Pane<'_>) -> Element {
     } else {
         loading(ctx, "dchat-loading", "Loading decision chat…")
     };
+    let retry = ctx.state.can_retry_reply(&pane.target).then(|| {
+        ChatsAction::RetryStream {
+            target: pane.target.clone(),
+        }
+        .into()
+    });
     transcript(
         ctx,
         Transcript {
@@ -472,6 +478,7 @@ fn messages(ctx: &RenderCtx<'_>, pane: &Pane<'_>) -> Element {
             entries: entries.collect(),
             live,
             error: chats.reply_error(&pane.target),
+            retry,
             empty,
             below: Some(&below),
         },

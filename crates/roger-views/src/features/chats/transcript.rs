@@ -38,6 +38,7 @@ pub struct Transcript<'a> {
     pub entries: Vec<Entry<'a>>,
     pub live: Option<&'a LiveReply>,
     pub error: Option<&'a str>,
+    pub retry: Option<UiAction>,
     pub empty: Element,
     pub below: Option<&'a dyn Fn(usize) -> Option<Element>>,
 }
@@ -94,7 +95,7 @@ pub fn transcript(ctx: &RenderCtx<'_>, props: Transcript<'_>) -> Element {
             )
             .child(props.empty);
         if let Some(error) = error {
-            area = area.child(error_row(ctx, error));
+            area = area.child(error_row(ctx, error, props.retry.clone()));
         }
         return area;
     }
@@ -126,7 +127,7 @@ pub fn transcript(ctx: &RenderCtx<'_>, props: Transcript<'_>) -> Element {
             Row::Streaming(reply) => (false, streaming(ctx, &props, reply, &marks)),
             Row::Working(reply) => (false, working(ctx, reply)),
             Row::Interrupted => (false, interrupted(ctx)),
-            Row::Error(error) => (false, error_row(ctx, error)),
+            Row::Error(error) => (false, error_row(ctx, error, props.retry.clone())),
         };
         let top = if index == 0 { GAP } else { GAP * 0.5 };
         let bottom = if index + 1 == count {
@@ -532,27 +533,38 @@ pub(crate) fn interrupted(ctx: &RenderCtx<'_>) -> Element {
         ))
 }
 
-fn error_row(ctx: &RenderCtx<'_>, error: &str) -> Element {
+fn error_row(ctx: &RenderCtx<'_>, error: &str, retry: Option<UiAction>) -> Element {
     let tokens = ctx.tokens;
     let (background, border, _) = roger_kit::Tone::Danger.colors(tokens);
-    Element::column(Role::Alert)
+    let mut text = roger_kit::paragraph(error, tokens.size_xs, tokens.text_primary, 1.45);
+    text.style.flex_grow = 1.0;
+    text.style.min_width = Dim::Px(0.0);
+    let mut row = Element::row(Role::Alert)
         .with_test_id("chat-error")
         .with_label(error)
         .with_style(
-            LayoutStyle::column()
+            LayoutStyle::row()
                 .w_full()
                 .shrink(0.0)
+                .gap(8.0)
+                .align(Align::Center)
                 .padding(Edges::xy(12.0, 8.0)),
         )
         .with_background(background)
         .with_border(Border::new(1.0, border))
         .with_radius(tokens.radius_md)
-        .child(roger_kit::paragraph(
-            error,
-            tokens.size_xs,
-            tokens.text_primary,
-            1.45,
-        ))
+        .child(text);
+    if let Some(action) = retry {
+        row = row.child(crate::features::widgets::small_button(
+            ctx,
+            "chat-error-retry",
+            "Try again",
+            roger_kit::ButtonVariant::Secondary,
+            None,
+            action,
+        ));
+    }
+    row
 }
 
 #[cfg(test)]
