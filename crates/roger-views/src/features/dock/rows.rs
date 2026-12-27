@@ -681,8 +681,13 @@ fn main_part(dock: &Dock<'_, '_>, line: Line<'_>) -> Element {
         .child(title_row);
     let flagged = ctx.state.is_model_flagged(&line.task.id);
     if let Some(detail) = line.detail {
-        let mut detail_row = Element::row(Role::Region)
-            .with_style(LayoutStyle::row().w_full().gap(3.0).align(Align::Center).clip());
+        let mut detail_row = Element::row(Role::Region).with_style(
+            LayoutStyle::row()
+                .w_full()
+                .gap(if flagged { 3.0 } else { 0.0 })
+                .align(Align::Center)
+                .clip(),
+        );
         if flagged {
             detail_row = detail_row.child(
                 Element::icon(IconKind::Flag, tokens.spark, 8.0)

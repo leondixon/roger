@@ -134,7 +134,10 @@ fn pill_badge(text: &str, icon: Option<IconKind>, tone: Tone, outline: bool, tok
                 .shrink(0.0),
         )
         .with_background(if outline { Color::TRANSPARENT } else { bg })
-        .with_border(Border::new(1.0, border))
+        .with_border(Border::new(
+            1.0,
+            if outline { border } else { Color::TRANSPARENT },
+        ))
         .with_radius(999.0);
     if let Some(icon) = icon {
         el = el.child(Element::icon(icon, fg, 9.0));
@@ -289,7 +292,7 @@ fn thread_preview(ctx: &RenderCtx<'_>, anchor: &str, item: &AttachedContextItem)
         let repo_chip = thread.project_name.as_ref().map(|name| {
             Element::row(Role::Region)
                 .with_style(LayoutStyle::row().gap(4.0).align(Align::Center).min_w(0.0))
-                .child(Element::icon(IconKind::Folder, tokens.text_secondary, 11.0))
+                .child(Element::icon(IconKind::FolderGit2, tokens.text_secondary, 11.0))
                 .child(label(name.as_str(), 11.0, FontWeight::Regular, tokens.text_secondary).ellipsis())
         });
         let branch_chip = thread.branch.as_ref().map(|branch| {
@@ -300,7 +303,7 @@ fn thread_preview(ctx: &RenderCtx<'_>, anchor: &str, item: &AttachedContextItem)
         });
         let combined_len = thread.project_name.as_ref().map_or(0, String::len)
             + thread.branch.as_ref().map_or(0, String::len);
-        if combined_len > 30 && repo_chip.is_some() && branch_chip.is_some() {
+        if combined_len > 38 && repo_chip.is_some() && branch_chip.is_some() {
             lines.push(
                 Element::column(Role::Region)
                     .with_style(LayoutStyle::column().w_full().gap(4.0).min_w(0.0))
