@@ -1484,3 +1484,69 @@ fn markdown_callouts_in_a_review_summary_are_regions_not_error_alerts() {
         );
     }
 }
+
+#[test]
+fn a_thread_with_unmerged_branch_and_no_worktree_path_shows_merge_to_main() {
+    let mut branch_only = task();
+    branch_only.title = "Plan: MCP harness for aoe Studio".into();
+    branch_only.branch = Some("roger/plan-mcp-harness-for-aoe-studio-otaskce0".into());
+    branch_only.base_branch = Some("main".into());
+    branch_only.worktree_path = None;
+    branch_only.changed_code = true;
+
+    let diff_with_commit = json!({
+        "available": true,
+        "commits_ahead": 1,
+        "files": [
+            { "path": "src/mcp/harness.rs", "status": "A", "additions": 42, "deletions": 0 }
+        ]
+    });
+
+    let state = showing(branch_only, diff_with_commit);
+    let mut app = harness(state.clone());
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "task-merge-t1", "label_contains": "Merge to main" },
+            { "op": "assert_node", "test_id": "deck-dismiss", "label_contains": "Close" },
+            { "op": "assert_absent", "test_id": "review-approve" }
+        ]),
+    );
+    let tree = run_tree(&mut app);
+    assert!(!tree.contains("merging by hand"), "{tree}");
+    assert_eq!(pressed_on(&state, "task-merge-t1"), post("merge", None));
+    assert_eq!(
+        state.review_primary_action("t1"),
+        Some(UiAction::MergeTask("t1".into()))
+    );
+
+    let mut remote_branch = task();
+    remote_branch.worktree_path = None;
+    remote_branch.node_id = Some("node-studio".into());
+    remote_branch.changed_code = false;
+    let commit_only_diff = json!({
+        "available": true,
+        "commits_ahead": 1,
+        "files": []
+    });
+    let mut remote_app = harness(showing(remote_branch, commit_only_diff));
+    run(
+        &mut remote_app,
+        json!([
+            { "op": "assert_node", "test_id": "task-merge-t1", "label_contains": "Merge to main" },
+            { "op": "assert_absent", "test_id": "review-approve" }
+        ]),
+    );
+
+    let mut clean_branch = task();
+    clean_branch.worktree_path = None;
+    let mut clean_app = harness(showing(clean_branch, no_changes()));
+    run(
+        &mut clean_app,
+        json!([
+            { "op": "assert_node", "test_id": "review-accept", "label_contains": "Accept" },
+            { "op": "assert_absent", "test_id": "task-merge-t1" },
+            { "op": "assert_absent", "test_id": "review-approve" }
+        ]),
+    );
+}

@@ -88,31 +88,60 @@ pub(super) fn resolve_task_primary_repo_dir(state: &AppState, task: &super::type
 }
 
 
+pub(super) fn task_feature_branch<'a>(
+    task: &'a OrchTask,
+    base_hint: Option<&str>,
+) -> Option<&'a str> {
+    let branch = task.branch.as_deref().map(str::trim).filter(|s| !s.is_empty())?;
+    let base = base_hint.map(str::trim).filter(|s| !s.is_empty());
+    let is_base = match base {
+        Some(b) => branch == b,
+        None => matches!(branch, "main" | "master"),
+    };
+    (!is_base).then_some(branch)
+}
+
+
 pub(crate) async fn capture_task_git_diff(state: &AppState, task: &super::types::OrchTask) -> GitDiffResponse {
+    let base_hint = resolve_task_base_branch_hint(state, task);
     if let Some(node_id) = task
         .node_id
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        let base_hint = resolve_task_base_branch_hint(state, task);
         return match state
             .workers
-            .fetch_remote_diff(node_id, &task.id, base_hint)
+            .fetch_remote_diff(node_id, &task.id, base_hint.clone())
             .await
         {
             Ok(diff) => diff,
-            Err(err) => GitDiffResponse {
-                available: false,
-                repo_root: None,
-                branch: task.branch.clone(),
-                files: Vec::new(),
-                raw_diff: String::new(),
-                truncated: false,
-                summary: String::new(),
-                error: Some(err),
-                commits_ahead: 0,
-            },
+            Err(err) => {
+                if let (Some(branch), Some(repo_dir)) = (
+                    task_feature_branch(task, base_hint.as_deref()),
+                    resolve_task_primary_repo_dir(state, task),
+                ) {
+                    if git_diff::local_branch_exists(&repo_dir, branch).await {
+                        return git_diff::capture_branch_diff(
+                            &repo_dir,
+                            branch,
+                            base_hint.as_deref(),
+                        )
+                        .await;
+                    }
+                }
+                GitDiffResponse {
+                    available: false,
+                    repo_root: None,
+                    branch: task.branch.clone(),
+                    files: Vec::new(),
+                    raw_diff: String::new(),
+                    truncated: false,
+                    summary: String::new(),
+                    error: Some(err),
+                    commits_ahead: 0,
+                }
+            }
         };
     }
     if let Some(wt) = task
@@ -123,8 +152,28 @@ pub(crate) async fn capture_task_git_diff(state: &AppState, task: &super::types:
     {
         let wt_path = FsPath::new(wt);
         if wt_path.is_dir() {
-            let base_hint = resolve_task_base_branch_hint(state, task);
             return git_diff::capture_worktree_diff(wt_path, base_hint.as_deref()).await;
+        }
+    }
+    if let (Some(branch), Some(repo_dir)) = (
+        task_feature_branch(task, base_hint.as_deref()),
+        resolve_task_primary_repo_dir(state, task),
+    ) {
+        if git_diff::local_branch_exists(&repo_dir, branch).await {
+            return git_diff::capture_branch_diff(&repo_dir, branch, base_hint.as_deref()).await;
+        }
+        if git_diff::is_thread_branch(branch) {
+            return GitDiffResponse {
+                available: true,
+                repo_root: Some(repo_dir.to_string_lossy().to_string()),
+                branch: Some(branch.to_string()),
+                files: Vec::new(),
+                raw_diff: String::new(),
+                truncated: false,
+                summary: "Working tree clean".to_string(),
+                error: None,
+                commits_ahead: 0,
+            };
         }
     }
     let settings = state.db.get_settings().unwrap_or_default();
@@ -146,9 +195,18 @@ pub(crate) async fn capture_task_review_diff(
         .as_deref()
         .map(str::trim)
         .is_some_and(|wt| !wt.is_empty() && FsPath::new(wt).is_dir());
+    let base_hint = resolve_task_base_branch_hint(state, task);
     let diff = if has_worktree {
-        let base_hint = resolve_task_base_branch_hint(state, task);
         git_diff::capture_scoped_git_diff_with_base_hint(&workspace, requested_scope, base_hint.as_deref()).await
+    } else if let (Some(branch), Some(repo_dir)) = (
+        task_feature_branch(task, base_hint.as_deref()),
+        resolve_task_primary_repo_dir(state, task),
+    ) {
+        if git_diff::local_branch_exists(&repo_dir, branch).await {
+            git_diff::capture_scoped_branch_diff(&repo_dir, branch, base_hint.as_deref()).await
+        } else {
+            git_diff::capture_scoped_git_diff(&workspace, requested_scope).await
+        }
     } else {
         git_diff::capture_scoped_git_diff(&workspace, requested_scope).await
     };
@@ -757,21 +815,6 @@ async fn run_queued_merge_inner(state: &AppState, task_id: &str) -> Option<Confl
         return None;
     }
 
-    let wt_path_str = match task
-        .worktree_path
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-    {
-        Some(path) => path,
-        None if task.node_id.as_deref().is_some_and(|n| !n.trim().is_empty()) => String::new(),
-        None => {
-            drop(merge_guard);
-            let _ = cancel_queued_merge_impl(state, &task.id).await;
-            return None;
-        }
-    };
     let Some(wt_branch) = task
         .branch
         .as_deref()
@@ -788,6 +831,22 @@ async fn run_queued_merge_inner(state: &AppState, task_id: &str) -> Option<Confl
         )
         .await;
         return None;
+    };
+    let wt_path_str = match task
+        .worktree_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+    {
+        Some(path) => path,
+        None if task.node_id.as_deref().is_some_and(|n| !n.trim().is_empty()) => String::new(),
+        None if git_diff::local_branch_exists(&repo_dir, &wt_branch).await => String::new(),
+        None => {
+            drop(merge_guard);
+            let _ = cancel_queued_merge_impl(state, &task.id).await;
+            return None;
+        }
     };
 
     if !state.orchestrator.try_claim_active_merge(&task.id).await {
@@ -1049,17 +1108,27 @@ pub(super) async fn find_current_merge_blocker(
         Some(MergeBlockerCode::ResolutionIncomplete) if recheck => task.merge_blocker.clone(),
         Some(_) => return Ok(None),
     };
-    let (Some(worktree), Some(branch)) = (
-        task.worktree_path.as_deref().map(FsPath::new).filter(|p| p.is_dir()),
-        task.branch.as_deref(),
-    ) else {
+    let Some(branch) = task.branch.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
         return Ok(None);
     };
     let Some(repo_dir) = resolve_task_primary_repo_dir(state, task) else {
         return Ok(None);
     };
+    let worktree = task
+        .worktree_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(FsPath::new)
+        .filter(|p| p.is_dir());
+    if worktree.is_none() && !git_diff::local_branch_exists(&repo_dir, branch).await {
+        return Ok(None);
+    }
     let base_branch = resolve_task_merge_base(state, task, &repo_dir).await;
-    if let Some(previous) = incomplete {
+    if branch == base_branch {
+        return Ok(None);
+    }
+    if let (Some(worktree), Some(previous)) = (worktree, incomplete) {
         let files: Vec<String> = previous.files.iter().map(|f| f.path.clone()).collect();
         if let Some(reason) = git_diff::find_resolution_problem(worktree, &files).await? {
             return Ok(Some(Some(git_diff::resolution_incomplete_blocker(
@@ -1165,6 +1234,59 @@ pub(super) async fn prepare_merge_worktree(
             return Err(format!("Failed to materialize remote merge worktree: {stderr}"));
         }
         return Ok(tmp_wt);
+    }
+    if !wt_path_str.is_empty() && FsPath::new(wt_path_str).is_dir() {
+        return Ok(PathBuf::from(wt_path_str));
+    }
+    if git_diff::local_branch_exists(repo_dir, wt_branch).await {
+        if let Some(existing) = git_diff::find_worktree_for_branch(repo_dir, wt_branch).await {
+            let same_as_primary = match (
+                std::fs::canonicalize(&existing),
+                std::fs::canonicalize(repo_dir),
+            ) {
+                (Ok(a), Ok(b)) => a == b,
+                _ => existing == repo_dir,
+            };
+            if same_as_primary {
+                return Ok(PathBuf::new());
+            }
+            return Ok(existing);
+        }
+        let repo_name = task
+            .project_id
+            .as_deref()
+            .and_then(|pid| state.db.get_project(pid).ok().flatten())
+            .map(|p| p.name)
+            .unwrap_or_else(|| {
+                repo_dir
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("repo")
+                    .to_string()
+            });
+        let created = git_diff::attach_existing_branch_worktree(
+            repo_dir,
+            &state.db.worktrees_dir,
+            &repo_name,
+            wt_branch,
+            Some(&task.title),
+        )
+        .await?;
+        let created_str = created.path.to_string_lossy().to_string();
+        if let Ok(Some(updated)) = store::update_task(
+            &state.db,
+            &task.id,
+            UpdateOrchTaskParams {
+                worktree_path: Some(Some(created_str)),
+                preserve_updated_at: true,
+                ..Default::default()
+            },
+        ) {
+            state
+                .orchestrator
+                .publish_event(state, OrchEvent::TaskUpdated { task: updated });
+        }
+        return Ok(created.path);
     }
     Ok(PathBuf::from(wt_path_str))
 }

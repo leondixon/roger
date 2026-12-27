@@ -6,9 +6,9 @@ use crate::logic::review::change_impact::{
 use crate::logic::review::followup::{build_followup_requests, FollowupDraft};
 use crate::logic::review::outcome::{format_review_outcome, OutcomeLimits, ReviewOutcome};
 use crate::logic::review::review_card::{
-    has_pending_merge_push_error, has_untracked_code_changes, is_read_only_review_card,
-    should_show_diff_pills,
-    DiffProbe, DiffSizeStats, ReviewCardDiffState,
+    has_mergeable_branch, has_pending_merge_push_error, has_untracked_code_changes,
+    is_read_only_review_card, should_show_diff_pills, DiffProbe, DiffSizeStats,
+    ReviewCardDiffState,
 };
 use crate::logic::threads::assignments::{assignment_key, find_assignment_holder};
 use crate::logic::threads::merge_recovery::{
@@ -125,6 +125,7 @@ pub struct ReviewFacts {
     pub checking: bool,
     pub untracked: bool,
     pub worktree: bool,
+    pub mergeable: bool,
     pub has_repo: bool,
     pub should_diff: bool,
     pub base_branch: String,
@@ -139,7 +140,7 @@ impl ReviewFacts {
     }
 
     pub fn can_close_unmerged(&self) -> bool {
-        !self.read_only && !self.no_diff && !self.checking && !self.push_failed && self.worktree
+        !self.read_only && !self.no_diff && !self.checking && !self.push_failed && self.mergeable
     }
 }
 
@@ -177,6 +178,8 @@ impl AppState {
         let has_repo =
             filled(&task.project_id) || filled(&task.branch) || filled(&task.worktree_path);
         let worktree = filled(&task.worktree_path) && filled(&task.branch);
+        let mergeable_branch = has_mergeable_branch(task);
+        let mergeable = worktree || mergeable_branch;
         let should_diff = has_repo && !no_worktree && !push_failed && !untracked;
 
         let command = ReviewCommand::Diff {
@@ -198,6 +201,7 @@ impl AppState {
         let read_only = no_worktree || (!task.suggested_actions.is_empty() && unchanged);
         let audit = !task.changed_code
             && !filled(&task.worktree_path)
+            && !mergeable_branch
             && (!task.suggested_actions.is_empty()
                 || artifacts
                     .clone()
@@ -211,6 +215,7 @@ impl AppState {
             checking: !read_only && diff_state == ReviewCardDiffState::Checking,
             untracked,
             worktree,
+            mergeable,
             has_repo,
             should_diff,
             base_branch: base_branch(task),
@@ -312,12 +317,12 @@ impl AppState {
             match (view.can_resolve_conflicts, fixing) {
                 (true, true) => ReviewAction::CheckAgain(id.clone()),
                 (true, false) => merge(MergeChoice::ResolveAndMerge),
-                (false, _) if facts.worktree => {
+                (false, _) if facts.mergeable => {
                     return Some(UiAction::MergeTask(id.clone()));
                 }
                 (false, _) => ReviewAction::Approve(id.clone()),
             }
-        } else if facts.worktree {
+        } else if facts.mergeable {
             return Some(UiAction::MergeTask(id));
         } else {
             ReviewAction::Approve(id.clone())
@@ -334,7 +339,7 @@ impl AppState {
         } else if facts.read_only {
             Some(ReviewAction::Done(id).into())
         } else {
-            facts.worktree.then(|| ReviewAction::AskClose(id).into())
+            facts.mergeable.then(|| ReviewAction::AskClose(id).into())
         }
     }
 
@@ -395,7 +400,7 @@ impl AppState {
         if self.run_eligible(task, &facts) {
             self.load_run_targets(&task_id, &key);
         }
-        let mergeable = facts.worktree
+        let mergeable = facts.mergeable
             && !facts.read_only
             && !facts.no_diff
             && !facts.checking
@@ -482,8 +487,10 @@ impl AppState {
             None
         } else if facts.no_diff {
             self.close_review(task_id, ReviewBusy::Accept, None)
-        } else {
+        } else if facts.mergeable {
             self.merge_review(task_id, MergeChoice::Default)
+        } else {
+            self.close_review(task_id, ReviewBusy::Approve, None)
         };
         self.pending_effects.extend(effect);
     }

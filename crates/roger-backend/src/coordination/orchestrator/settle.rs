@@ -1,6 +1,7 @@
 //! What becomes of a thread once its final checks are over, or were cut off.
 
 use super::bus::SUPERSEDE_RELEASE_TIMEOUT;
+use super::merging::task_feature_branch;
 use super::routes::{
     maybe_run_queued_merge, resolve_task_base_branch_hint, resolve_task_primary_repo_dir,
 };
@@ -22,21 +23,59 @@ fn non_empty(raw: &Option<String>) -> Option<&str> {
 /// Whether the worktree holds work that is not on its base branch. An unreadable repository
 /// counts as changed, so work is never hidden.
 pub(crate) async fn has_unmerged_changes(state: &AppState, task: &OrchTask) -> bool {
-    let (Some(worktree), Some(branch)) = (non_empty(&task.worktree_path), non_empty(&task.branch))
-    else {
+    let Some(branch) = non_empty(&task.branch) else {
         return false;
     };
-    let checked = match resolve_task_primary_repo_dir(state, task) {
-        Some(repo_dir) => {
-            git_diff::worktree_has_repo_changes(
-                &repo_dir,
-                Path::new(worktree),
-                branch,
-                resolve_task_base_branch_hint(state, task).as_deref(),
-            )
-            .await
+    let base_hint = resolve_task_base_branch_hint(state, task);
+    let checked = match non_empty(&task.worktree_path) {
+        Some(worktree) if Path::new(worktree).is_dir() => {
+            match resolve_task_primary_repo_dir(state, task) {
+                Some(repo_dir) => {
+                    git_diff::worktree_has_repo_changes(
+                        &repo_dir,
+                        Path::new(worktree),
+                        branch,
+                        base_hint.as_deref(),
+                    )
+                    .await
+                }
+                None => Err("primary repository not found".to_string()),
+            }
         }
-        None => Err("primary repository not found".to_string()),
+        Some(worktree) => match resolve_task_primary_repo_dir(state, task) {
+            Some(repo_dir)
+                if task.merged_at.is_none()
+                    && task_feature_branch(task, base_hint.as_deref()).is_some()
+                    && git_diff::local_branch_exists(&repo_dir, branch).await =>
+            {
+                git_diff::branch_has_repo_changes(&repo_dir, branch, base_hint.as_deref()).await
+            }
+            Some(repo_dir) => {
+                git_diff::worktree_has_repo_changes(
+                    &repo_dir,
+                    Path::new(worktree),
+                    branch,
+                    base_hint.as_deref(),
+                )
+                .await
+            }
+            None => Err("primary repository not found".to_string()),
+        },
+        None => {
+            if task.merged_at.is_some() {
+                return false;
+            }
+            let Some(feature_branch) = task_feature_branch(task, base_hint.as_deref()) else {
+                return false;
+            };
+            let Some(repo_dir) = resolve_task_primary_repo_dir(state, task) else {
+                return false;
+            };
+            if !git_diff::local_branch_exists(&repo_dir, feature_branch).await {
+                return false;
+            }
+            git_diff::branch_has_repo_changes(&repo_dir, feature_branch, base_hint.as_deref()).await
+        }
     };
     match checked {
         Ok(changed) => {
@@ -141,8 +180,10 @@ pub(crate) async fn settle_finished_task(
             if fresh.status != task.status || fresh.has_active_loop() {
                 return Ok(None);
             }
-            let can_merge =
-                non_empty(&fresh.worktree_path).is_some() && non_empty(&fresh.branch).is_some();
+            let can_merge = non_empty(&fresh.branch).is_some()
+                && (non_empty(&fresh.worktree_path).is_some()
+                    || non_empty(&fresh.node_id).is_some()
+                    || changed);
             let resolution = fresh.conflict_resolution.as_ref();
             let wants_merge = !fresh.is_blocked()
                 && (fresh.merge_queued
@@ -288,16 +329,33 @@ pub(super) async fn settle_legacy_completed(
     state: &AppState,
     task: &OrchTask,
 ) -> Result<bool, String> {
-    if task.merged_at.is_some()
-        || task.acknowledged_at.is_some()
-        || non_empty(&task.worktree_path).is_none()
+    if task.merged_at.is_some() || task.acknowledged_at.is_some() {
+        return Ok(false);
+    }
+    let is_thread_br = non_empty(&task.branch).is_some_and(git_diff::is_thread_branch);
+    let has_live_thread_worktree = non_empty(&task.worktree_path)
+        .is_some_and(|wt| Path::new(wt).is_dir())
+        && is_thread_br;
+    let has_local_thread_branch = if !has_live_thread_worktree && is_thread_br {
+        match (
+            resolve_task_primary_repo_dir(state, task),
+            non_empty(&task.branch),
+        ) {
+            (Some(repo_dir), Some(branch)) => {
+                git_diff::local_branch_exists(&repo_dir, branch).await
+            }
+            _ => false,
+        }
+    } else {
+        false
+    };
+    if !has_live_thread_worktree
+        && !has_local_thread_branch
+        && non_empty(&task.worktree_path).is_none()
     {
         return Ok(false);
     }
-    let has_live_thread_worktree = non_empty(&task.worktree_path)
-        .is_some_and(|wt| Path::new(wt).is_dir())
-        && non_empty(&task.branch).is_some_and(git_diff::is_thread_branch);
-    let changed = if has_live_thread_worktree {
+    let changed = if has_live_thread_worktree || has_local_thread_branch {
         has_unmerged_changes(state, task).await
     } else {
         false

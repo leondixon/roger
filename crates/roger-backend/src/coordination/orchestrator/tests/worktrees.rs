@@ -1194,3 +1194,195 @@ async fn missing_project_folder_only_stops_threads_that_would_run_from_it() {
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
+#[tokio::test]
+async fn branch_without_worktree_path_diffs_blocks_accept_and_merges_cleanly() {
+    let (base, state, tmp) = spawn_test_server().await;
+    let repo_dir = tmp.join("branch-only-repo");
+    init_temp_git_repo(&repo_dir);
+
+    let proj = state
+        .db
+        .create_project(crate::models::CreateProjectReq {
+            name: "branch-only-repo".into(),
+            description: String::new(),
+            path: Some(repo_dir.to_string_lossy().to_string()),
+            color: String::new(),
+            default_use_worktree: Some(true),
+            auto_push_on_merge: Some(false),
+            linear_team_keys: None,
+            linear_project_ids: None,
+            ticket_prefix: None,
+            run_commands: None,
+            default_node_id: None,
+        })
+        .unwrap();
+
+    let wt = crate::workspace::git_diff::create_git_worktree(
+        &repo_dir,
+        &state.db.worktrees_dir,
+        &proj.name,
+        Some("main"),
+        Some("plan mcp harness"),
+    )
+    .await
+    .unwrap();
+
+    std::fs::write(wt.path.join("harness.rs"), "pub fn drive() {}\n").unwrap();
+    git_sync(&wt.path, &["add", "harness.rs"]);
+    git_sync(&wt.path, &["commit", "-m", "Add MCP harness"]);
+    let branch = wt.branch.clone();
+
+    git_sync(
+        &repo_dir,
+        &["worktree", "remove", "--force", &wt.path.to_string_lossy()],
+    );
+    assert!(!wt.path.exists());
+
+    std::fs::write(repo_dir.join("dirty_on_main.txt"), "unrelated\n").unwrap();
+
+    let task = store::create_task(
+        &state.db,
+        CreateOrchTaskParams {
+            title: "Plan: MCP harness".into(),
+            goal: "Build MCP harness".into(),
+            project_id: Some(proj.id.clone()),
+            branch: Some(branch.clone()),
+            base_branch: Some("main".into()),
+            worktree_path: None,
+            agent_id: "mock".into(),
+            model: "mock-default".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    store::update_task(
+        &state.db,
+        &task.id,
+        store::UpdateOrchTaskParams {
+            status: Some(OrchTaskStatus::Completed),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    let client = reqwest::Client::new();
+
+    let diff: crate::models::GitDiffResponse = client
+        .get(format!("{base}/api/orchestrator/tasks/{}/diff", task.id))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(diff.available);
+    assert_eq!(diff.commits_ahead, 1);
+    let paths: HashSet<&str> = diff.files.iter().map(|f| f.path.as_str()).collect();
+    assert!(
+        paths.contains("harness.rs"),
+        "expected branch file in diff: {paths:?}"
+    );
+    assert!(
+        !paths.contains("dirty_on_main.txt"),
+        "dirty main leaked into branch diff"
+    );
+
+    let accept_resp = client
+        .post(format!("{base}/api/orchestrator/tasks/{}/accept", task.id))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(accept_resp.status(), StatusCode::CONFLICT);
+
+    std::fs::remove_file(repo_dir.join("dirty_on_main.txt")).unwrap();
+
+    let merge_resp = client
+        .post(format!("{base}/api/orchestrator/tasks/{}/merge", task.id))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(merge_resp.status(), StatusCode::OK);
+    let merge_body: Value = merge_resp.json().await.unwrap();
+    assert_eq!(merge_body["merge"]["merged"], true);
+    assert!(merge_body["task"]["merged_at"].is_string());
+    assert!(merge_body["task"]["worktree_path"].is_null());
+    assert_eq!(
+        std::fs::read_to_string(repo_dir.join("harness.rs")).unwrap(),
+        "pub fn drive() {}\n"
+    );
+    assert!(
+        !crate::workspace::git_diff::local_branch_exists(&repo_dir, &branch).await,
+        "merged thread branch should be cleaned up"
+    );
+
+    let wt_conflict = crate::workspace::git_diff::create_git_worktree(
+        &repo_dir,
+        &state.db.worktrees_dir,
+        &proj.name,
+        Some("main"),
+        Some("conflicting branch"),
+    )
+    .await
+    .unwrap();
+    std::fs::write(
+        wt_conflict.path.join("harness.rs"),
+        "pub fn branch_version() {}\n",
+    )
+    .unwrap();
+    git_sync(&wt_conflict.path, &["add", "harness.rs"]);
+    git_sync(&wt_conflict.path, &["commit", "-m", "Branch change"]);
+    let conflict_branch = wt_conflict.branch.clone();
+    git_sync(
+        &repo_dir,
+        &[
+            "worktree",
+            "remove",
+            "--force",
+            &wt_conflict.path.to_string_lossy(),
+        ],
+    );
+    std::fs::write(repo_dir.join("harness.rs"), "pub fn main_version() {}\n").unwrap();
+    git_sync(&repo_dir, &["add", "harness.rs"]);
+    git_sync(&repo_dir, &["commit", "-m", "Main change"]);
+
+    let conflict_task = store::create_task(
+        &state.db,
+        CreateOrchTaskParams {
+            title: "Conflicting branch-only".into(),
+            goal: "Test conflict check".into(),
+            project_id: Some(proj.id.clone()),
+            branch: Some(conflict_branch),
+            base_branch: Some("main".into()),
+            worktree_path: None,
+            agent_id: "mock".into(),
+            model: "mock-default".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    store::update_task(
+        &state.db,
+        &conflict_task.id,
+        store::UpdateOrchTaskParams {
+            status: Some(OrchTaskStatus::Completed),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    let check_resp = client
+        .post(format!(
+            "{base}/api/orchestrator/tasks/{}/merge-check",
+            conflict_task.id
+        ))
+        .json(&json!({ "recheck": false }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(check_resp.status(), StatusCode::OK);
+    let check_body: Value = check_resp.json().await.unwrap();
+    assert_eq!(check_body["task"]["merge_blocker"]["code"], "merge_conflict");
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
