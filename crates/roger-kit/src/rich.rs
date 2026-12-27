@@ -316,11 +316,9 @@ impl Builder<'_, '_> {
         let mut prev: Option<&Block> = None;
         for (i, block) in blocks.into_iter().enumerate() {
             let mut el = self.block(block, &format!("{key}/{i}"), base);
-            let top = match (prev, block) {
-                (None, _) => 0.0,
-                (_, Block::Heading { level: 1..=3, .. }) => gap * 1.8,
-                (Some(Block::Heading { .. }), _) => gap * 0.6,
-                _ => gap,
+            let top = match prev {
+                None => 0.0,
+                Some(prev) => block_margins(prev, gap).1.max(block_margins(block, gap).0),
             };
             el.style.margin.top += top;
             column = column.child(el);
@@ -330,7 +328,7 @@ impl Builder<'_, '_> {
     }
 
     fn container(&self, body: &[Block], key: &str, base: &TextStyle) -> Element {
-        let gap = if is_tight(body) { 4.0 } else { self.view.gap * 0.8 };
+        let gap = if is_tight(body) { 4.0 } else { self.view.gap };
         self.stack(body, key, base, gap)
     }
 
@@ -362,7 +360,7 @@ impl Builder<'_, '_> {
             Block::Rule => Element::container(Role::Separator)
                 .with_style(LayoutStyle::default().w_full().h(1.0).shrink(0.0))
                 .with_background(tokens.border_medium),
-            Block::Code { lang, code } => self.code(lang, code, key),
+            Block::Code { lang, code } => self.code(lang, code, key, base),
             Block::Mermaid { source, closed } => self.mermaid(source, *closed, key),
             Block::Carousel(slides) => self.carousel(slides, key, base),
             Block::Table { align, head, rows } => self.table(align, head, rows, key, base),
@@ -404,8 +402,9 @@ impl Builder<'_, '_> {
                 start,
                 items,
             } => {
+                let item_gap = if self.view.gap <= 5.0 { 2.0 } else { 4.0 };
                 let mut list = Element::column(Role::List)
-                    .with_style(LayoutStyle::column().w_full().gap(4.0));
+                    .with_style(LayoutStyle::column().w_full().gap(item_gap));
                 for (i, item) in items.iter().enumerate() {
                     let number = ordered.then(|| *start as usize + i);
                     let nested = !self.copy.borrow().prefix.rest.is_empty();
@@ -431,7 +430,7 @@ impl Builder<'_, '_> {
         base: &TextStyle,
     ) -> Element {
         let tokens = self.tokens;
-        let line = (base.size * base.line_height).ceil();
+        let line = base.size * base.line_height;
         let marker = number.map_or_else(|| "- ".to_string(), |n| format!("{n}. "));
         let task = match item.task {
             Some(true) => "[x] ",
@@ -581,10 +580,11 @@ impl Builder<'_, '_> {
                 Inline::Text(text) => push(out, TextSpan { text: text.clone(), ..style.clone() }),
                 Inline::Break => push(out, TextSpan { text: "\n".into(), ..style.clone() }),
                 Inline::Code(code) => {
+                    let code_size = if style.size <= 12.0 { 11.0 } else { 12.0 };
                     let mut span = TextSpan {
                         text: code.clone(),
                         font: FontKind::Mono,
-                        size: style.size.min(style.size * 0.86 + 0.5),
+                        size: style.size.min(code_size),
                         ..style.clone()
                     };
                     if style.chip.is_none() {
@@ -714,14 +714,19 @@ impl Builder<'_, '_> {
         })
     }
 
-    fn code(&self, lang: &str, code: &str, key: &str) -> Element {
+    fn code(&self, lang: &str, code: &str, key: &str, base: &TextStyle) -> Element {
         let state = self.state();
+        let font_size = if base.size <= 12.0 { 11.0 } else { 12.5 };
+        let base_line = if base.size <= 12.0 { 1.4 } else { 1.55 };
+        let line_height = ((base.size * base.line_height) / font_size).max(base_line);
         CodeBlock {
             lang,
             code,
             expanded: state.expanded.contains(key),
             copied: state.copied.as_deref() == Some(key),
             scroll_x: state.scroll.get(key).copied().unwrap_or(0.0),
+            font_size,
+            line_height,
             on_copy: self.copy_action(key, code),
             on_toggle: self.action(MdEvent::ToggleBlock(key.to_string())),
             copy_prefix: self.take_copy().prefix,
@@ -831,8 +836,8 @@ impl Builder<'_, '_> {
                 .enumerate()
                 .map(|(c, content)| {
                     let style = TextStyle {
-                        size: base.size * 0.9,
-                        line_height: 1.5,
+                        size: if base.size <= 12.0 { 11.0 } else { 12.5 },
+                        line_height: base.line_height,
                         align: match align[c] {
                             CellAlign::Left => TextAlign::Left,
                             CellAlign::Center => TextAlign::Center,
@@ -981,6 +986,18 @@ impl Builder<'_, '_> {
     }
 }
 
+fn block_margins(block: &Block, gap: f32) -> (f32, f32) {
+    match block {
+        Block::Paragraph(_) | Block::List { .. } => (0.0, gap),
+        Block::Heading { level: 2 | 3, .. } => (gap * 1.8, gap * 0.6),
+        Block::Heading { .. } => (gap, gap * 0.4),
+        Block::Code { .. } | Block::Mermaid { .. } | Block::Quote(_) | Block::Table { .. } => {
+            (gap * 0.4, gap * 1.2)
+        }
+        Block::Rule | Block::Alert { .. } | Block::Carousel(_) => (gap * 0.8, gap * 0.8),
+    }
+}
+
 fn link_event(target: &LinkTarget) -> (MdEvent, String) {
     match target {
         LinkTarget::Url(href) | LinkTarget::DomainChip(href) => {
@@ -1009,5 +1026,36 @@ fn link_event(target: &LinkTarget) -> (MdEvent, String) {
         LinkTarget::Artifact(target) => {
             (MdEvent::OpenArtifact(target.clone()), format!("artifact:{target}"))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn markdown_block_margins_and_list_gaps_match_css() {
+        let tokens = crate::tests::sample_tokens(ThemeMode::Dark);
+        let src = "# Title\n\n## Overview\n\nFirst paragraph.\n\n## Steps\n\n1. One `code`\n2. Two\n\n```js\nlet x = 1;\n```\n\n## End\n\nDone.\n";
+        let root = MarkdownView::new("doc").view(src, &tokens);
+        assert_eq!(root.children.len(), 8);
+        assert_eq!(root.children[0].style.margin.top, 0.0);
+        assert_eq!(root.children[1].style.margin.top, 18.0);
+        assert_eq!(root.children[2].style.margin.top, 6.0);
+        assert_eq!(root.children[3].style.margin.top, 18.0);
+        assert_eq!(root.children[4].style.margin.top, 6.0);
+        assert_eq!(root.children[4].style.gap, 4.0);
+        assert_eq!(root.children[5].style.margin.top, 10.0);
+        assert_eq!(root.children[6].style.margin.top, 18.0);
+        assert_eq!(root.children[7].style.margin.top, 6.0);
+
+        let compact = MarkdownView {
+            size: 12.0,
+            line_height: 1.45,
+            gap: 5.0,
+            ..MarkdownView::new("compact")
+        }
+        .view("- A\n- B\n", &tokens);
+        assert_eq!(compact.children[0].style.gap, 2.0);
     }
 }

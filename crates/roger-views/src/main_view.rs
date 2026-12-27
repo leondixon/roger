@@ -2530,8 +2530,6 @@ fn build_plan_step_doc(ctx: &RenderCtx<'_>, card: &DeckCard) -> Element {
         let marks = crate::features::status_chips::status_marks(ctx);
         let markdown = MarkdownView {
             options: crate::features::status_chips::md_options(ctx),
-            size: 13.0,
-            line_height: 1.55,
             statuses: Some(&marks),
             ..MarkdownView::new("plan-doc-summary")
         };
@@ -2716,8 +2714,6 @@ fn build_plan_step_doc(ctx: &RenderCtx<'_>, card: &DeckCard) -> Element {
         let marks = crate::features::status_chips::status_marks(ctx);
         let markdown = MarkdownView {
             options: crate::features::status_chips::md_options(ctx),
-            size: 13.5,
-            line_height: 1.45,
             statuses: Some(&marks),
             ..MarkdownView::new("plan-summary")
         };
@@ -2904,11 +2900,24 @@ fn build_plan_step_decision(
             {
                 let marks = crate::features::status_chips::status_marks(ctx);
                 let excerpt_key = format!("plan-excerpt-{}-{}", dec.id, section.id);
+                let doc_view = ctx.state.features.documents.view(&excerpt_key);
+                let doc_key = excerpt_key.clone();
+                let doc_task = card.task_id.clone();
+                let events = move |event| {
+                    Some(
+                        roger_core::DocumentsAction::Event {
+                            document: doc_key.clone(),
+                            task_id: Some(doc_task.clone()),
+                            event,
+                        }
+                        .into(),
+                    )
+                };
                 let md = MarkdownView {
                     options: crate::features::status_chips::md_options(ctx),
-                    size: 12.0,
-                    line_height: 1.55,
                     statuses: Some(&marks),
+                    events: Some(&events),
+                    state: Some(&doc_view),
                     ..MarkdownView::new(&excerpt_key)
                 };
                 let excerpt_body = Element::column(Role::Region)
@@ -3264,8 +3273,6 @@ fn build_decision_card(
         let marks = crate::features::status_chips::status_marks(ctx);
         let summary = MarkdownView {
             options: crate::features::status_chips::md_options(ctx),
-            size: 13.5,
-            line_height: 1.45,
             statuses: Some(&marks),
             ..MarkdownView::new("decision-summary")
         };
