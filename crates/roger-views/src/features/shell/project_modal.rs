@@ -910,7 +910,7 @@ fn footer(ctx: &RenderCtx<'_>, busy: bool) -> Element {
         let removing = state.is_removing_project();
         return row
             .child(
-                Element::row(Role::Alert)
+                Element::row(Role::Status)
                     .with_test_id("project-remove-question")
                     .with_label(question)
                     .with_style(LayoutStyle::row().grow(1.0).shrink(1.0).min_w(0.0))

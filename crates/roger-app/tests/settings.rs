@@ -1,7 +1,7 @@
 #![expect(clippy::unwrap_used, reason = "integration test helpers")]
 use roger_core::{
-    ResolvedTokens, SettingsAction, SettingsSection, SetupStep, Size, TextMeasurer, UiAction,
-    ViewMode,
+    ResolvedTokens, Role, SettingsAction, SettingsSection, SetupStep, Size, TextMeasurer,
+    UiAction, ViewMode,
 };
 use roger_kit::Interaction;
 use roger_protocol::*;
@@ -279,6 +279,17 @@ fn a_removal_asks_first_and_names_the_item_it_removes() {
         open_at(app.state_mut(), section);
         let asked = clicked(&mut app, button);
         assert_ne!(asked, UiAction::from(removal.clone()));
+        let frame = app.render_frame().unwrap();
+        let confirm = frame.ui_tree.find_by_test_id(bar).unwrap();
+        assert_eq!(confirm.role, Role::Dialog);
+        assert!(
+            !frame
+                .ui_tree
+                .nodes
+                .iter()
+                .any(|node| node.role == Role::Alert),
+            "settings removal confirmation `{bar}` must not render as an alert"
+        );
         shots(&mut app, bar);
         run(
             &mut app,
