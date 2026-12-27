@@ -16,8 +16,8 @@ pub use wgpu;
 use anyhow::{Context, Result};
 use bytemuck::{Pod, Zeroable};
 use roger_core::{
-    Color, CornerRadii, GlyphRasterizer, ObjectFit, PaintCommand, PaintList, Point, Rect,
-    RichText, Transform,
+    BorderStyle, Color, CornerRadii, GlyphRasterizer, ObjectFit, PaintCommand, PaintList, Point,
+    Rect, RichText, Stroke, Transform, VectorPath,
 };
 use std::collections::HashMap;
 use std::mem::size_of;
@@ -713,16 +713,22 @@ impl UiRenderer {
         };
         for b in &layout.boxes {
             if let Some(chip) = text.spans[b.span as usize].chip {
-                let border = chip
+                let rect = to_px(b.rect);
+                let radius = chip.radius * scale;
+                let dashed = chip.border.filter(|b| {
+                    b.style == BorderStyle::Dashed && b.width > 0.0 && b.color.a > 0.0
+                });
+                let solid = chip
                     .border
+                    .filter(|b| b.style == BorderStyle::Solid && b.width > 0.0 && b.color.a > 0.0)
                     .map(|b| ((b.width * scale).round().max(1.0), b.color));
-                self.instances.push(box_quad(
-                    to_px(b.rect),
-                    chip.radius * scale,
-                    chip.fill,
-                    border,
-                    clip,
-                ));
+                if chip.fill.a > 0.0 || solid.is_some() {
+                    self.instances.push(box_quad(rect, radius, chip.fill, solid, clip));
+                }
+                if let Some(b) = dashed {
+                    let bw = (b.width * scale).round().max(1.0);
+                    emit_dashed_border(&mut self.instances, clip, rect, [radius; 4], bw, b.color);
+                }
             }
         }
 
@@ -847,12 +853,24 @@ impl UiRenderer {
                         }
                     }
 
+                    let dashed_border = border.filter(|b| {
+                        b.style == BorderStyle::Dashed && b.width > 0.0 && b.color.a > 0.0
+                    });
                     let (border_w, border_col) = match border {
-                        Some(b) if b.width > 0.0 && b.color.a > 0.0 => {
+                        Some(b)
+                            if b.style == BorderStyle::Solid && b.width > 0.0 && b.color.a > 0.0 =>
+                        {
                             ((b.width * scale).round().max(1.0), b.color.to_array())
                         }
                         _ => (0.0, [0.0; 4]),
                     };
+                    let rect_px = snap_rect_px(*bounds, scale);
+                    let radii_px = [
+                        radii.tl * scale,
+                        radii.tr * scale,
+                        radii.br * scale,
+                        radii.bl * scale,
+                    ];
 
                     if fill.a > 0.0 || border_w > 0.0 {
                         let sharp_solid = border_w == 0.0
@@ -861,19 +879,25 @@ impl UiRenderer {
                             && radii.br == 0.0
                             && radii.bl == 0.0;
                         self.instances.push(QuadInstance {
-                            bounds: snap_rect_px(*bounds, scale),
+                            bounds: rect_px,
                             clip_rect: current_clip,
-                            corner_radii: [
-                                radii.tl * scale,
-                                radii.tr * scale,
-                                radii.br * scale,
-                                radii.bl * scale,
-                            ],
+                            corner_radii: radii_px,
                             bg_color: fill.to_array(),
                             border_color: border_col,
                             params: [border_w, 0.0, if sharp_solid { 4.0 } else { 0.0 }, 0.0],
                             uv_rect: [0.0; 4],
                         });
+                    }
+                    if let Some(b) = dashed_border {
+                        let bw = (b.width * scale).round().max(1.0);
+                        emit_dashed_border(
+                            &mut self.instances,
+                            current_clip,
+                            rect_px,
+                            radii_px,
+                            bw,
+                            b.color,
+                        );
                     }
                 }
                 PaintCommand::RadialGlow {
@@ -1180,6 +1204,83 @@ fn fit_image(bounds: Rect, aspect: f32, fit: ObjectFit) -> (Rect, [f32; 4]) {
             (bounds, [x, y, x + u, y + v])
         }
     }
+}
+
+fn emit_dashed_border(
+    instances: &mut Vec<QuadInstance>,
+    clip: [f32; 4],
+    rect_px: [f32; 4],
+    radii_px: [f32; 4],
+    border_w: f32,
+    color: Color,
+) {
+    let half = border_w * 0.5;
+    let x0 = rect_px[0] + half;
+    let y0 = rect_px[1] + half;
+    let x1 = rect_px[0] + rect_px[2] - half;
+    let y1 = rect_px[1] + rect_px[3] - half;
+    if x1 <= x0 || y1 <= y0 {
+        return;
+    }
+    let max_r = ((x1 - x0).min(y1 - y0) * 0.5).max(0.0);
+    let r = [
+        (radii_px[0] - half).clamp(0.0, max_r),
+        (radii_px[1] - half).clamp(0.0, max_r),
+        (radii_px[2] - half).clamp(0.0, max_r),
+        (radii_px[3] - half).clamp(0.0, max_r),
+    ];
+    const K: f32 = 0.55228475;
+    let mut p = VectorPath::default().move_to(Point::new(x0 + r[0], y0));
+    p = p.line_to(Point::new(x1 - r[1], y0));
+    if r[1] > 0.0 {
+        let k = r[1] * K;
+        p = p.cubic_to(
+            Point::new(x1 - r[1] + k, y0),
+            Point::new(x1, y0 + r[1] - k),
+            Point::new(x1, y0 + r[1]),
+        );
+    }
+    p = p.line_to(Point::new(x1, y1 - r[2]));
+    if r[2] > 0.0 {
+        let k = r[2] * K;
+        p = p.cubic_to(
+            Point::new(x1, y1 - r[2] + k),
+            Point::new(x1 - r[2] + k, y1),
+            Point::new(x1 - r[2], y1),
+        );
+    }
+    p = p.line_to(Point::new(x0 + r[3], y1));
+    if r[3] > 0.0 {
+        let k = r[3] * K;
+        p = p.cubic_to(
+            Point::new(x0 + r[3] - k, y1),
+            Point::new(x0, y1 - r[3] + k),
+            Point::new(x0, y1 - r[3]),
+        );
+    }
+    p = p.line_to(Point::new(x0, y0 + r[0]));
+    if r[0] > 0.0 {
+        let k = r[0] * K;
+        p = p.cubic_to(
+            Point::new(x0, y0 + r[0] - k),
+            Point::new(x0 + r[0] - k, y0),
+            Point::new(x0 + r[0], y0),
+        );
+    }
+    p = p.close();
+    let dash = (border_w * 3.0).max(2.0);
+    path::emit_path(
+        instances,
+        clip,
+        Transform::IDENTITY,
+        &p,
+        None,
+        Some(Stroke {
+            width: border_w,
+            color,
+            dash: Some((dash, dash)),
+        }),
+    );
 }
 
 fn snap_rect_px(bounds: Rect, scale: f32) -> [f32; 4] {
@@ -2183,5 +2284,25 @@ mod tests {
         assert!((i32::from(px[0]) - 157).abs() <= 1, "thumb red {:?}", px);
         assert!((i32::from(px[1]) - 160).abs() <= 1, "thumb green {:?}", px);
         assert!((i32::from(px[2]) - 166).abs() <= 1, "thumb blue {:?}", px);
+    }
+
+    #[test]
+    fn dashed_border_alternates_painted_and_gap_pixels() {
+        let mut offscreen = OffscreenRenderer::new().expect("Metal offscreen init");
+        let (w, rgba) = draw(
+            &mut offscreen,
+            vec![PaintCommand::Rect {
+                bounds: Rect::new(10.0, 10.0, 60.0, 30.0),
+                radii: CornerRadii::all(6.0),
+                fill: Color::TRANSPARENT,
+                border: Some(Border::dashed(1.0, Color::WHITE)),
+                shadow: None,
+            }],
+            1.0,
+        );
+        let top_edge: Vec<u8> = (18..62).map(|x| pixel_at(&rgba, w, x, 10)[0]).collect();
+        let lit = top_edge.iter().filter(|&&v| v > 180).count();
+        let dark = top_edge.iter().filter(|&&v| v < 30).count();
+        assert!(lit >= 12 && dark >= 12, "expected alternating dashes: {top_edge:?}");
     }
 }

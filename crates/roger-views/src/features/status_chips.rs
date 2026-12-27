@@ -84,14 +84,18 @@ pub(crate) fn status_chip(
             .min_w(0.0)
             .shrink(1.0),
     )
-    .with_border(Border::new(
-        1.0,
-        if hovered {
-            tokens.text_muted
-        } else {
-            tokens.border_medium
-        },
-    ))
+    .with_border(if chip.gone {
+        Border::dashed(1.0, tokens.border_medium)
+    } else {
+        Border::new(
+            1.0,
+            if hovered {
+                tokens.text_muted
+            } else {
+                tokens.border_medium
+            },
+        )
+    })
     .with_radius(6.0);
     if chip.ticket.is_some() {
         element = element.child(Element::icon(status_icon(chip.ticket), ink, 11.0));

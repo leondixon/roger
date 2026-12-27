@@ -224,7 +224,7 @@ fn queued_row(ctx: &RenderCtx<'_>, task: &OrchTask, message: &OrchQueuedMessage)
                 .align(Align::Start),
         )
         .with_background(tokens.bg_elevated)
-        .with_border(Border::new(1.0, tokens.border_medium))
+        .with_border(Border::dashed(1.0, tokens.border_medium))
         .with_radius(tokens.radius_md)
         .child(words)
         .child(icon_button(

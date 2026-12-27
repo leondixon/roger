@@ -309,15 +309,36 @@ impl Color {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum BorderStyle {
+    #[default]
+    Solid,
+    Dashed,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
 pub struct Border {
     pub width: f32,
     pub color: Color,
+    #[serde(default)]
+    pub style: BorderStyle,
 }
 
 impl Border {
     pub const fn new(width: f32, color: Color) -> Self {
-        Self { width, color }
+        Self {
+            width,
+            color,
+            style: BorderStyle::Solid,
+        }
+    }
+
+    pub const fn dashed(width: f32, color: Color) -> Self {
+        Self {
+            width,
+            color,
+            style: BorderStyle::Dashed,
+        }
     }
 }
 
