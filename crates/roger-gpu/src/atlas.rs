@@ -43,7 +43,8 @@ pub struct GlyphKey {
     pub ch: char,
     pub font: FontKind,
     pub weight: FontWeight,
-    pub px_size: u16,
+    pub px_size_q4: u16,
+    pub subpixel_x: u8,
     pub shaped: Option<FaceGlyph>,
 }
 
@@ -246,8 +247,19 @@ impl GlyphAtlas {
         }
 
         let rasterized = match key.shaped {
-            Some(shaped) => rasterizer.rasterize_shaped(shaped, key.weight, key.px_size),
-            None => rasterizer.rasterize_glyph(key.ch, key.font, key.weight, key.px_size),
+            Some(shaped) => rasterizer.rasterize_shaped_subpixel(
+                shaped,
+                key.weight,
+                key.px_size_q4,
+                key.subpixel_x,
+            ),
+            None => rasterizer.rasterize_glyph_subpixel(
+                key.ch,
+                key.font,
+                key.weight,
+                key.px_size_q4,
+                key.subpixel_x,
+            ),
         };
         let usable = rasterized.filter(|r| {
             let texel = if r.is_color { 4 } else { 1 };

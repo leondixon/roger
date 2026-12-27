@@ -363,14 +363,15 @@ impl Face {
         &self,
         glyph: u16,
         weight: FontWeight,
-        px_size: u16,
+        px_size: f32,
+        subpixel_x: f32,
     ) -> Option<RasterizedGlyph> {
         thread_local! {
             static SCALER: RefCell<ScaleContext> = RefCell::new(ScaleContext::new());
         }
         let coords = self.coords_for(weight);
         SCALER.with_borrow_mut(|ctx| {
-            let mut builder = ctx.builder(self.font_ref()).size(f32::from(px_size));
+            let mut builder = ctx.builder(self.font_ref()).size(px_size);
             if !coords.is_empty() {
                 builder = builder.normalized_coords(coords);
             }
@@ -380,6 +381,7 @@ impl Face {
                 Source::ColorBitmap(StrikeWith::BestFit),
                 Source::Outline,
             ])
+            .offset(swash::zeno::Vector::new(subpixel_x, 0.0))
             .render(&mut scaler, glyph)?;
             if image.placement.width == 0 || image.placement.height == 0 {
                 return None;

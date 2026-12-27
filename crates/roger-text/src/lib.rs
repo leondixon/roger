@@ -97,6 +97,47 @@ mod tests {
     }
 
     #[test]
+    fn subpixel_rasterization_shifts_centroid_and_preserves_fractional_sizes() {
+        let engine = FontEngine::new();
+        let centroid_x = |g: &roger_core::RasterizedGlyph| -> f32 {
+            let mut sum_w = 0.0f32;
+            let mut sum_wx = 0.0f32;
+            for y in 0..g.height {
+                for x in 0..g.width {
+                    let a = f32::from(g.alpha[(y * g.width + x) as usize]);
+                    sum_w += a;
+                    sum_wx += a * (g.offset_x + x as f32 + 0.5);
+                }
+            }
+            sum_wx / sum_w.max(1.0)
+        };
+
+        let bins: Vec<f32> = (0..4u8)
+            .map(|sub| {
+                let g = engine
+                    .rasterize_glyph_subpixel('l', FontKind::Sans, FontWeight::Regular, 48, sub)
+                    .expect("subpixel glyph should rasterize");
+                centroid_x(&g)
+            })
+            .collect();
+        for pair in bins.windows(2) {
+            let delta = pair[1] - pair[0];
+            assert!(
+                (delta - 0.25).abs() < 0.06,
+                "expected ~0.25px shift between subpixel bins, got {delta:.3} ({bins:?})"
+            );
+        }
+
+        let g_13_5 = engine
+            .rasterize_glyph_subpixel('m', FontKind::Sans, FontWeight::Regular, 54, 0)
+            .expect("13.5px glyph");
+        let g_14_0 = engine
+            .rasterize_glyph_subpixel('m', FontKind::Sans, FontWeight::Regular, 56, 0)
+            .expect("14.0px glyph");
+        assert_ne!(g_13_5.alpha, g_14_0.alpha);
+    }
+
+    #[test]
     fn baseline_and_offset_convention_aligns_inside_bounds() {
         let engine = FontEngine::new();
         let style = TextStyle {

@@ -58,7 +58,7 @@ const MONO_CANDIDATES: &[&str] = &[
 
 pub(crate) const MAX_TEXT_CACHE_ENTRIES: usize = 2048;
 
-type GlyphCacheKey = (char, FontKind, FontWeight, u16);
+type GlyphCacheKey = (char, FontKind, FontWeight, u16, u8);
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct MeasureKey {
@@ -510,13 +510,16 @@ impl FontEngine {
         ch: char,
         font_kind: FontKind,
         weight: FontWeight,
-        px_size: u16,
+        px_size_q4: u16,
+        subpixel_x: u8,
     ) -> Option<RasterizedGlyph> {
         if ch.is_control() || ch.is_whitespace() {
             return None;
         }
-        let clamped_px = px_size.clamp(8, 256);
-        let scale_f = f32::from(clamped_px);
+        let clamped_q4 = px_size_q4.clamp(32, 1024);
+        let scale_f = f32::from(clamped_q4) * 0.25;
+        let clamped_px = scale_f.round().clamp(8.0, 256.0) as u16;
+        let sub_x = f32::from(subpixel_x.min(3)) * 0.25;
         let weight_bump = Self::extra_weight_advance(weight);
 
         if let Some(face) = self.primary_face(font_kind) {
@@ -526,7 +529,7 @@ impl FontEngine {
                     return Some(sym);
                 }
             }
-            let mut raster = face.rasterize(gid, weight, clamped_px)?;
+            let mut raster = face.rasterize(gid, weight, scale_f, sub_x)?;
             raster.advance = face.advance(ch, weight, scale_f, 0.0).unwrap_or(0.0);
             return Some(raster);
         }
@@ -541,7 +544,7 @@ impl FontEngine {
                 }
             }
             let advance = scaled.h_advance(gid) + weight_bump;
-            let glyph = gid.with_scale_and_position(scale, ab_glyph::point(0.0, 0.0));
+            let glyph = gid.with_scale_and_position(scale, ab_glyph::point(sub_x, 0.0));
             let outlined = font.outline_glyph(glyph)?;
             let bb = outlined.px_bounds();
             let width = bb.width().ceil().max(0.0) as u32;
@@ -880,15 +883,7 @@ impl GlyphRasterizer for FontEngine {
         weight: FontWeight,
         px_size: u16,
     ) -> Option<RasterizedGlyph> {
-        let clamped_px = px_size.clamp(8, 256);
-        let base_font = font.base();
-        let key = (ch, base_font, weight, clamped_px);
-        if let Some(cached) = self.cache.read().get(&key) {
-            return cached.clone();
-        }
-        let raster = self.rasterize_uncached(ch, base_font, weight, clamped_px);
-        self.cache.write().insert(key, raster.clone());
-        raster
+        self.rasterize_glyph_subpixel(ch, font, weight, px_size.clamp(8, 256) * 4, 0)
     }
 
     fn rasterize_shaped(
@@ -897,8 +892,40 @@ impl GlyphRasterizer for FontEngine {
         weight: FontWeight,
         px_size: u16,
     ) -> Option<RasterizedGlyph> {
+        self.rasterize_shaped_subpixel(glyph, weight, px_size.clamp(8, 256) * 4, 0)
+    }
+
+    fn rasterize_glyph_subpixel(
+        &self,
+        ch: char,
+        font: FontKind,
+        weight: FontWeight,
+        px_size_q4: u16,
+        subpixel_x: u8,
+    ) -> Option<RasterizedGlyph> {
+        let clamped_q4 = px_size_q4.clamp(32, 1024);
+        let sub_bin = subpixel_x.min(3);
+        let base_font = font.base();
+        let key = (ch, base_font, weight, clamped_q4, sub_bin);
+        if let Some(cached) = self.cache.read().get(&key) {
+            return cached.clone();
+        }
+        let raster = self.rasterize_uncached(ch, base_font, weight, clamped_q4, sub_bin);
+        self.cache.write().insert(key, raster.clone());
+        raster
+    }
+
+    fn rasterize_shaped_subpixel(
+        &self,
+        glyph: FaceGlyph,
+        weight: FontWeight,
+        px_size_q4: u16,
+        subpixel_x: u8,
+    ) -> Option<RasterizedGlyph> {
         let face = faces::face(glyph.face)?;
-        let mut raster = face.rasterize(glyph.glyph, weight, px_size.clamp(8, 256))?;
+        let px_size = f32::from(px_size_q4.clamp(32, 1024)) * 0.25;
+        let sub_x = f32::from(subpixel_x.min(3)) * 0.25;
+        let mut raster = face.rasterize(glyph.glyph, weight, px_size, sub_x)?;
         if !raster.is_color && !face.has_weight_axis() {
             let alpha = std::mem::take(&mut raster.alpha);
             (raster.width, raster.alpha) =
