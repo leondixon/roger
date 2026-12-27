@@ -1356,39 +1356,33 @@ fn build_card_deck_stage(ctx: &RenderCtx<'_>) -> Element {
         .min_h(0.0);
     deck_shell_style.max_height = Dim::Percent(100.0);
 
-    let shell_shown = ctx.ui.motion.value("deck-shell-enter", 0.0);
     let deck_shell = Element::column(Role::Region)
         .with_style(deck_shell_style)
         .with_motion("deck-shell-width", target_width, target_width, 180, Ease::Out)
-        .with_motion("deck-shell-enter", 0.0, 1.0, 180, Ease::Out)
-        .with_effects(shell_shown, 0.0, (1.0 - shell_shown) * 8.0)
         .child(build_deck_nav(ctx, &cards, active_idx))
         .child({
             let mut card = build_deck_card(ctx, active_card, active_idx, cards.len());
             let thread = active_card.map_or("", |card| card.task_id.as_str());
             crate::features::status_chips::chip_references(ctx, thread, &mut card, false);
-            if let Some(active) = active_card {
-                let key = format!("deck-card:{}", active.id);
-                let shown = ctx.ui.motion.value(&key, 0.0);
-                card = card
-                    .with_motion(key, 0.0, 1.0, 160, Ease::Out)
-                    .with_effects(shown, 0.0, (1.0 - shown) * 6.0);
-            }
             card
         })
         .children(crate::features::shell::deck_toasts(ctx));
 
+    let anim_left = ctx.ui.motion.value("deck-stage-pad-left", left_inset);
+    let anim_right = ctx.ui.motion.value("deck-stage-pad-right", right_inset);
     Element::column(Role::Region)
         .with_style(
             LayoutStyle::column()
                 .w_full()
                 .grow(1.0)
                 .min_h(0.0)
-                .padding(Edges::new(18.0, right_inset, left_inset, right_inset))
+                .padding(Edges::new(18.0, anim_right, anim_left, anim_right))
                 .align(Align::Center)
                 .justify(Justify::Center)
                 .clip(),
         )
+        .with_motion("deck-stage-pad-left", left_inset, left_inset, 180, Ease::Out)
+        .with_motion("deck-stage-pad-right", right_inset, right_inset, 180, Ease::Out)
         .child(deck_shell)
 }
 

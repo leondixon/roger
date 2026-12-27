@@ -543,6 +543,10 @@ fn blocker_chips_preview_the_ticket_or_thread_under_the_pointer() {
     run(
         &mut app,
         json!([
+            { "op": "hover", "test_id": "blocked-start-anyway" },
+            { "op": "assert_node", "test_id": "blocked-start-anyway" },
+            { "op": "wait", "seconds": 0.2 },
+            { "op": "assert_absent", "test_id": "blocker-ENG-12-preview" },
             { "op": "hover", "test_id": "blocker-otask_export" },
             { "op": "wait", "seconds": 0.2 },
             { "op": "assert_node", "test_id": "blocker-otask_export-preview", "label_contains": "Price list export" }

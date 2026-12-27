@@ -1,4 +1,4 @@
-use super::brand::brand_logo;
+use super::brand::{brand_logo, side_chat_model_popover};
 use super::{transcript, Entry, Kind, Transcript};
 use crate::features::cards::box_composer;
 use crate::features::composer::{Composer, Stop};
@@ -8,16 +8,14 @@ use roger_core::{
     AnchorTo, Border, ChatsAction, Color, CursorKind, Edges, FontWeight, IconKind,
     InspectorAction, InspectorTab, Role, ScrollAxis, ThemeMode, UiAction, UiCommand,
 };
-use roger_kit::{
-    divider, label, menu, popover, scroll_area, scroll_axis, spacer, ButtonVariant, MenuItem,
-};
+use roger_kit::{divider, label, popover, scroll_area, scroll_axis, spacer, ButtonVariant};
 use roger_layout::{Align, Dim, Element, LayoutStyle, Placement, Side};
 use roger_protocol::{OrchStandaloneChat, StreamTarget};
 use roger_state::features::chats::ARCHIVED_CHATS_POPOVER;
 use roger_state::fields::{chat_field, standalone_tab};
 use roger_state::logic::integrations::models::{
     build_side_chat_model_options, build_unified_model_families, format_task_model_label,
-    resolve_side_chat_model_display, ModelOptionGroup,
+    resolve_side_chat_model_display,
 };
 use roger_state::logic::plan::standalone_chats::STANDALONE_CHAT_STARTERS;
 use roger_state::logic::threads::status_ref_text::strip_status_refs;
@@ -680,42 +678,23 @@ fn model_row(ctx: &RenderCtx<'_>, chat: &OrchStandaloneChat, replying: bool) -> 
         current,
         models,
     );
-    let mut items = Vec::new();
-    let mut group = ModelOptionGroup::Presets;
-    for option in options {
-        if option.group != group {
-            group = option.group;
-            let header = format!("standalone-model-group-{}", items.len());
-            let dismiss = UiAction::Ui(UiCommand::ClosePopover {
-                id: MODEL_MENU.into(),
-            });
-            let name = group.label().to_uppercase();
-            items.push(MenuItem::new(header, name, dismiss).disabled(true));
-        }
-        let selected = option.value.eq_ignore_ascii_case(current.trim());
-        let text = match &option.subtitle {
-            Some(subtitle) if *subtitle != option.label => {
-                format!("{} · {subtitle}", option.label)
+    row = row.children(side_chat_model_popover(
+        ctx,
+        MODEL_MENU,
+        options,
+        current,
+        |value| {
+            if value.is_empty() {
+                "standalone-model-default".to_string()
+            } else {
+                format!("standalone-model-{value}")
             }
-            _ => option.label,
-        };
-        let id = if option.value.is_empty() {
-            "standalone-model-default".to_string()
-        } else {
-            format!("standalone-model-{}", option.value)
-        };
-        let pick = UiAction::SetStandaloneChatModel {
+        },
+        |value| UiAction::SetStandaloneChatModel {
             chat_id: chat.id.clone(),
-            model_override: Some(option.value).filter(|value| !value.is_empty()),
-        };
-        items.push(MenuItem::new(id, text, pick).checked(selected));
-    }
-    let placement = Placement {
-        side: Side::Top,
-        align: Align::Start,
-        offset: 4.0,
-    };
-    row = row.children(menu(ctx.ui, MODEL_MENU, placement, items, ctx.tokens));
+            model_override: Some(value).filter(|value| !value.is_empty()),
+        },
+    ));
     row
 }
 

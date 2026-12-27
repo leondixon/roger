@@ -88,7 +88,7 @@ pub fn build_blocked_card(
 
     let mut waiting = section(ctx, "Waiting for").child(prose(
         rule,
-        12.0,
+        12.5,
         FontWeight::Regular,
         tokens.text_secondary,
     ));
@@ -167,7 +167,7 @@ pub fn build_blocked_card(
 fn section(ctx: &RenderCtx<'_>, title: &str) -> Element {
     Element::column(Role::Region)
         .with_label(title)
-        .with_style(LayoutStyle::column().w_full().gap(5.0).shrink(0.0))
+        .with_style(LayoutStyle::column().w_full().gap(6.0).shrink(0.0))
         .child(label(
             title,
             11.0,
@@ -236,17 +236,20 @@ fn blocker_chip(ctx: &RenderCtx<'_>, blocker: &OrchTaskBlocker) -> Element {
     .with_style(
         LayoutStyle::row()
             .align(Align::Center)
-            .gap(6.0)
-            .px(8.0)
-            .py(3.0)
+            .gap(5.0)
+            .px(7.0)
+            .py(1.0)
             .shrink(0.0),
     )
-    .with_background(if hovered {
-        tokens.bg_surface_hover
-    } else {
-        Color::TRANSPARENT
-    })
-    .with_border(roger_core::Border::new(1.0, tokens.border_subtle))
+    .with_background(Color::TRANSPARENT)
+    .with_border(roger_core::Border::new(
+        1.0,
+        if hovered {
+            tokens.text_muted
+        } else {
+            tokens.border_medium
+        },
+    ))
     .with_radius(6.0)
     .child(
         Element::container(Role::Region)
@@ -254,9 +257,9 @@ fn blocker_chip(ctx: &RenderCtx<'_>, blocker: &OrchTaskBlocker) -> Element {
             .with_background(ink)
             .with_radius(3.0),
     )
-    .child(label(name, 11.5, FontWeight::SemiBold, tokens.text_strong));
+    .child(label(name, 12.5, FontWeight::Medium, tokens.text_primary));
     if let Some(status) = status {
-        chip = chip.child(label(status, 11.0, FontWeight::Regular, ink));
+        chip = chip.child(label(status, 11.5, FontWeight::Regular, ink));
     }
     if let Some(card) = card {
         chip = chip.child(card);
@@ -273,9 +276,8 @@ fn blocker_chip(ctx: &RenderCtx<'_>, blocker: &OrchTaskBlocker) -> Element {
 fn tone_ink(ctx: &RenderCtx<'_>, tone: StatusRefTone) -> Color {
     let tokens = ctx.tokens;
     match tone {
-        StatusRefTone::Live => tokens.accent_text,
+        StatusRefTone::Live | StatusRefTone::Done => tokens.success,
         StatusRefTone::Warn => tokens.warning,
-        StatusRefTone::Done => tokens.success,
         StatusRefTone::Fail => tokens.danger,
         StatusRefTone::Muted | StatusRefTone::Unknown => tokens.text_muted,
     }

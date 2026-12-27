@@ -4,9 +4,9 @@ use super::shell::{body, footer, markdown, prose, row, CardButton};
 use crate::features::composer::Composer;
 use crate::main_view::{deck_card_inner_width, RenderCtx};
 use roger_core::{
-    AnchorTo, Border, CardsAction, Color, CornerRadii, CursorKind, Edges, FontKind, FontWeight,
-    IconKind, InspectorAction, InspectorTab, ResultsAction, Role, Shadow, TextAlign, TextStyle,
-    ThemeMode, UiAction, UiCommand,
+    AnchorTo, Border, CardsAction, Color, CornerRadii, CursorKind, Ease, Edges, FontKind,
+    FontWeight, IconKind, InspectorAction, InspectorTab, ResultsAction, Role, Shadow, TextAlign,
+    TextStyle, ThemeMode, UiAction, UiCommand,
 };
 use roger_kit::{
     badge, divider, hstack, label, popover, scroll_area, spacer, ButtonVariant, Tone,
@@ -162,7 +162,7 @@ impl<'a> Results<'a> {
         let tokens = self.ctx.tokens;
         let id = format!("results-open-{}", sub.id);
         let hovered = self.ctx.is_hovered(&id);
-        let mut btn = Element::row(Role::Button)
+        let btn = Element::row(Role::Button)
             .with_test_id(&id)
             .with_label(format!("Open {}", self.name(sub)))
             .with_tooltip("Open full screen")
@@ -192,10 +192,11 @@ impl<'a> Results<'a> {
                 },
                 11.0,
             ));
-        if !visible {
-            btn = btn.with_effects(0.0, 0.0, 0.0);
-        }
-        btn
+        let target_op = if visible { 1.0 } else { 0.0 };
+        let op_key = format!("results-open-op:{}", sub.id);
+        let op = self.ctx.ui.motion.value(&op_key, target_op);
+        btn.with_motion(op_key, target_op, target_op, 100, Ease::Out)
+            .with_effects(op, 0.0, 0.0)
     }
 
     fn describe(&self, sub: &OrchTask) -> String {

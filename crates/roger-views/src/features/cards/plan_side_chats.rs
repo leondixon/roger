@@ -1,6 +1,8 @@
 use super::note::box_composer;
 use super::plan_replies::{edit_blocks, markdown};
-use crate::features::chats::{brand_logo, transcript, Entry, Kind, Transcript};
+use crate::features::chats::{
+    brand_logo, side_chat_model_popover, transcript, Entry, Kind, Transcript,
+};
 use crate::features::composer::{Composer, Stop};
 use crate::features::widgets::icon_button;
 use crate::main_view::RenderCtx;
@@ -9,17 +11,17 @@ use roger_core::{
     ScrollAxis, SidePlanView, ThemeMode, UiAction, UiCommand,
 };
 use roger_kit::{
-    button, chip_toggle, divider, label, menu, paragraph, scroll_area, scroll_axis, spacer,
-    ButtonVariant, MenuItem,
+    button, chip_toggle, divider, label, paragraph, scroll_area, scroll_axis, spacer,
+    ButtonVariant,
 };
-use roger_layout::{Align, Dim, Element, LayoutStyle, Placement, Side};
+use roger_layout::{Align, Dim, Element, LayoutStyle};
 use roger_protocol::{
     OrchDecision, OrchPlanSideChat, PatchSideChatModelBody, PlanCommand, StreamTarget,
 };
 use roger_state::fields::chat_field;
 use roger_state::logic::integrations::models::{
     build_side_chat_model_options, build_unified_model_families, format_task_model_label,
-    resolve_side_chat_model_display, ModelOptionGroup,
+    resolve_side_chat_model_display,
 };
 use roger_state::logic::plan::plan_side_chats::{
     active_edit_count, resolve_effective_plan, side_chats_for_decision,
@@ -488,38 +490,22 @@ fn side_model_row(ctx: &RenderCtx<'_>, chat: &OrchPlanSideChat, replying: bool) 
         current,
         models,
     );
-    let mut items = Vec::new();
-    let mut group = ModelOptionGroup::Presets;
-    for option in options {
-        if option.group != group {
-            group = option.group;
-            let header = format!("plan-side-model-group-{}", items.len());
-            let dismiss = UiAction::Ui(UiCommand::ClosePopover { id: menu_id.into() });
-            items.push(MenuItem::new(header, group.label().to_uppercase(), dismiss).disabled(true));
-        }
-        let selected = option.value.eq_ignore_ascii_case(current.trim());
-        let text = match &option.subtitle {
-            Some(subtitle) if *subtitle != option.label => {
-                format!("{} · {subtitle}", option.label)
-            }
-            _ => option.label,
-        };
-        let id = format!("plan-side-model-{}", option.value);
-        let pick = UiAction::run(PlanCommand::SetSideChatModel {
-            decision_id: chat.decision_id.clone(),
-            chat_id: chat.id.clone(),
-            body: PatchSideChatModelBody {
-                model_override: Some(option.value).filter(|value| !value.is_empty()),
-            },
-        });
-        items.push(MenuItem::new(id, text, pick).checked(selected));
-    }
-    let placement = Placement {
-        side: Side::Top,
-        align: Align::Start,
-        offset: 4.0,
-    };
-    row = row.children(menu(ctx.ui, menu_id, placement, items, tokens));
+    row = row.children(side_chat_model_popover(
+        ctx,
+        menu_id,
+        options,
+        current,
+        |value| format!("plan-side-model-{value}"),
+        |value| {
+            UiAction::run(PlanCommand::SetSideChatModel {
+                decision_id: chat.decision_id.clone(),
+                chat_id: chat.id.clone(),
+                body: PatchSideChatModelBody {
+                    model_override: Some(value).filter(|value| !value.is_empty()),
+                },
+            })
+        },
+    ));
     row
 }
 
