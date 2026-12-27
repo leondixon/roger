@@ -404,27 +404,17 @@ fn take_exit_with_launcher() -> bool {
     requested
 }
 
-fn main() {
-    if let Some(code) = runtime::build_slots::run_if_requested() {
-        std::process::exit(code);
-    }
-    if let Some(code) = worker::cli::run_if_requested() {
-        std::process::exit(code);
-    }
-    // Before the runtime starts: changing the environment is not safe once threads are running.
-    let auth_token = take_auth_token();
-    let exit_with_launcher = take_exit_with_launcher();
-    if sandbox_mode::enabled() {
-        sandbox_mode::pin_cheap_models();
-    }
-    tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-        .expect("Failed to start the async runtime")
-        .block_on(serve(auth_token, exit_with_launcher));
+pub(crate) struct ServeConfig {
+    pub bind_ip: IpAddr,
+    pub port: u16,
+    pub data_dir: PathBuf,
+    pub auth_token: Arc<String>,
+    pub exit_with_launcher: bool,
+    pub hub_mode: bool,
+    pub hub_name: Option<String>,
 }
 
-async fn serve(auth_token: Arc<String>, exit_with_launcher: bool) {
+fn serve_config_from_env(auth_token: Arc<String>, exit_with_launcher: bool) -> ServeConfig {
     let port: u16 = env::var("ROGER_PORT")
         .or_else(|_| env::var("PORT"))
         .ok()
@@ -450,6 +440,57 @@ async fn serve(auth_token: Arc<String>, exit_with_launcher: bool) {
         })
         .unwrap_or_else(|| IpAddr::from([127, 0, 0, 1]));
 
+    ServeConfig {
+        bind_ip,
+        port,
+        data_dir,
+        auth_token,
+        exit_with_launcher,
+        hub_mode: false,
+        hub_name: None,
+    }
+}
+
+fn main() {
+    if let Some(code) = runtime::build_slots::run_if_requested() {
+        std::process::exit(code);
+    }
+    if let Some(code) = worker::cli::run_if_requested() {
+        std::process::exit(code);
+    }
+    if let Some(code) = hub::cli::run_if_requested() {
+        std::process::exit(code);
+    }
+    // Before the runtime starts: changing the environment is not safe once threads are running.
+    let auth_token = take_auth_token();
+    let exit_with_launcher = take_exit_with_launcher();
+    if sandbox_mode::enabled() {
+        sandbox_mode::pin_cheap_models();
+    }
+    let config = serve_config_from_env(auth_token, exit_with_launcher);
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("Failed to start the async runtime")
+        .block_on(serve(config));
+}
+
+pub(crate) async fn serve(config: ServeConfig) {
+    let ServeConfig {
+        bind_ip,
+        port,
+        data_dir,
+        auth_token,
+        exit_with_launcher,
+        hub_mode,
+        hub_name,
+    } = config;
+
+    if hub_mode && auth_token.trim().is_empty() {
+        eprintln!("ERROR: Refusing to start hub without an auth token.");
+        std::process::exit(1);
+    }
+
     if let Err(msg) = validate_bind_auth(bind_ip, &auth_token) {
         eprintln!("ERROR: {msg}");
         std::process::exit(1);
@@ -467,6 +508,11 @@ async fn serve(auth_token: Arc<String>, exit_with_launcher: bool) {
     let initial_settings = db.get_settings().unwrap_or_default();
 
     let mut state = AppState::new_with_data_dir(db, agents, data_dir, port);
+    state.hub_identity.hub = hub_mode;
+    if let Some(name) = hub_name {
+        state.hub_identity.name = name;
+    }
+    let _hub_backups = hub_mode.then(|| hub::backup::spawn_hub_backup_task(state.data_dir.clone()));
     state.auto_fix = coordination::auto_fix::AutoFix::from_env();
     let startup_recovery = state.orchestrator.begin_startup_recovery();
     state.mcp_setups.start(&state);
