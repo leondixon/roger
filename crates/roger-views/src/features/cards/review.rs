@@ -183,6 +183,7 @@ pub fn build_review_card(
                 .min_h(0.0)
                 .clip(),
         )
+        .children(crate::features::cards::catch_up_block(ctx, deck))
         .child(card.copy());
     body = body.children(checks::checks_strip(ctx, card.task));
     body = body.children(card.work());
@@ -196,7 +197,6 @@ pub fn build_review_card(
 
     base.child(card.head((active_idx, total)))
         .children(relations_strip(ctx, card.task, false))
-        .children(crate::features::cards::catch_up_block(ctx, deck))
         .child(divider(ctx.tokens))
         .child(body)
         .children(recovery(&card))
@@ -476,7 +476,7 @@ impl Card<'_, '_> {
         let right_w =
             measure_head_text(&pos_text, FontKind::Mono, 11.0, FontWeight::Regular)
                 + catch_up_w
-                + 8.0
+                + 22.0
                 + if settled { 12.0 } else { 110.0 };
         let left = wrap_head_items(
             items,

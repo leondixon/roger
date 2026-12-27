@@ -325,6 +325,12 @@ impl AppState {
                 tone: CatchUpNeedTone::Success,
             };
         }
+        if facts.no_diff {
+            return CatchUpNeed {
+                text: "Ready to review and accept".to_string(),
+                tone: CatchUpNeedTone::Success,
+            };
+        }
         CatchUpNeed {
             text: "Ready to review and ship".to_string(),
             tone: CatchUpNeedTone::Success,

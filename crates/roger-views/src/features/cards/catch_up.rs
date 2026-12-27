@@ -4,7 +4,7 @@ use roger_core::{
     Border, CardsAction, Color, CursorKind, Ease, Edges, FontKind, FontWeight, IconKind,
     ResolvedTokens, Role, TextAlign, TextStyle, ThemeMode,
 };
-use roger_kit::{divider, label, spacer};
+use roger_kit::{label, spacer};
 use roger_layout::{Align, Dim, Element, Justify, LayoutStyle};
 use roger_state::features::cards::catch_up::{
     card_supports_catch_up, CardCatchUpEntry, CatchUpNeedTone,
@@ -15,7 +15,7 @@ const HEAD_BTN_ID: &str = "card-catch-up-btn";
 const CLOSE_BTN_ID: &str = "catch-up-close";
 const REFRESH_BTN_ID: &str = "catch-up-refresh";
 const MOTION_MS: u32 = 160;
-const EST_BLOCK_H: f32 = 164.0;
+const EST_BLOCK_H: f32 = 148.0;
 
 pub(crate) fn catch_up_head_button(ctx: &RenderCtx<'_>, task_id: &str) -> (Element, f32) {
     let tokens = ctx.tokens;
@@ -85,6 +85,18 @@ pub(crate) fn catch_up_head_button(ctx: &RenderCtx<'_>, task_id: &str) -> (Eleme
 }
 
 pub(crate) fn catch_up_block(ctx: &RenderCtx<'_>, card: &DeckCard) -> Option<Element> {
+    catch_up_block_with_inset(ctx, card, Edges::all(0.0))
+}
+
+pub(crate) fn catch_up_block_padded(ctx: &RenderCtx<'_>, card: &DeckCard) -> Option<Element> {
+    catch_up_block_with_inset(ctx, card, Edges::new(14.0, 22.0, 0.0, 22.0))
+}
+
+fn catch_up_block_with_inset(
+    ctx: &RenderCtx<'_>,
+    card: &DeckCard,
+    inset: Edges,
+) -> Option<Element> {
     if !card_supports_catch_up(card.kind) {
         return None;
     }
@@ -95,25 +107,19 @@ pub(crate) fn catch_up_block(ctx: &RenderCtx<'_>, card: &DeckCard) -> Option<Ele
     let open_t = ctx.ui.motion.value(&motion_key, target);
 
     if !open && open_t <= 0.01 {
-        return Some(
-            Element::column(Role::Region)
-                .with_style(LayoutStyle::column().w_full().h(0.0).shrink(0.0))
-                .with_motion(motion_key, 0.0, 0.0, MOTION_MS, Ease::Out),
-        );
+        return None;
     }
 
-    let tokens = ctx.tokens;
     let strip = build_strip(ctx, card, entry);
+    let mut style = LayoutStyle::column().w_full().padding(inset).shrink(0.0);
+    if open_t < 0.999 {
+        style = style.max_h((EST_BLOCK_H * open_t).max(0.0)).clip();
+    }
     let mut wrapper = Element::column(Role::Region)
-        .with_style(LayoutStyle::column().w_full().shrink(0.0))
+        .with_style(style)
         .with_motion(motion_key, target, target, MOTION_MS, Ease::Out)
-        .child(divider(tokens))
         .child(strip);
     if open_t < 0.999 {
-        wrapper.style = wrapper
-            .style
-            .max_h((EST_BLOCK_H * open_t).max(0.0))
-            .clip();
         wrapper = wrapper.with_effects(open_t.clamp(0.0, 1.0), 0.0, 0.0);
     }
     Some(wrapper)
@@ -215,11 +221,13 @@ fn build_strip(
         .with_style(
             LayoutStyle::column()
                 .w_full()
-                .padding(Edges::xy(22.0, 12.0))
-                .gap(7.0)
+                .padding(Edges::xy(14.0, 10.0))
+                .gap(5.0)
                 .shrink(0.0),
         )
         .with_background(tokens.bg_composer)
+        .with_border(Border::new(1.0, tokens.border_subtle))
+        .with_radius(8.0)
         .child(header)
         .child(body)
         .child(needs_row)
@@ -233,8 +241,8 @@ fn loaded_body(
         .with_style(
             LayoutStyle::column()
                 .w_full()
-                .min_h(78.0)
-                .gap(5.0)
+                .min_h(70.0)
+                .gap(4.0)
                 .shrink(0.0),
         )
         .child(
@@ -327,7 +335,7 @@ fn skeleton_body(ctx: &RenderCtx<'_>) -> Element {
         .with_style(
             LayoutStyle::row()
                 .w_full()
-                .h(18.0)
+                .h(17.0)
                 .align(Align::Center)
                 .shrink(0.0),
         )
@@ -340,7 +348,7 @@ fn skeleton_body(ctx: &RenderCtx<'_>) -> Element {
             .with_style(
                 LayoutStyle::row()
                     .w_full()
-                    .h(17.0)
+                    .h(15.0)
                     .align(Align::Center)
                     .gap(8.0)
                     .shrink(0.0),
@@ -361,8 +369,8 @@ fn skeleton_body(ctx: &RenderCtx<'_>) -> Element {
         .with_style(
             LayoutStyle::column()
                 .w_full()
-                .min_h(78.0)
-                .gap(5.0)
+                .min_h(70.0)
+                .gap(4.0)
                 .shrink(0.0),
         )
         .child(purpose_row)
