@@ -726,13 +726,13 @@ fn rebuild_artifact_table(el: &mut Element, tokens: &ResolvedTokens) {
     let mut rows: Vec<Vec<Element>> = Vec::with_capacity(row_count);
     for r in 0..row_count {
         let mut row_cells = Vec::with_capacity(cols);
-        for c in 0..cols {
+        for (c, col_w) in col_widths.iter_mut().enumerate() {
             let idx = r * cols + c;
             if let Some(mut cell) = old_cells.get(idx).cloned() {
                 cell.children.retain(|ch| ch.style.inset.is_none());
                 normalize_table_text(&mut cell);
                 let natural = measure_cell_natural_width(&cell) + 16.0;
-                col_widths[c] = col_widths[c].max(natural);
+                *col_w = col_w.max(natural);
                 row_cells.push(cell);
             }
         }
