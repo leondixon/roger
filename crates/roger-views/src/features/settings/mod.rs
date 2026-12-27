@@ -240,7 +240,7 @@ fn nav(view: &View<'_>) -> Element {
     column(10.0)
         .with_style(
             LayoutStyle::column()
-                .w(210.0)
+                .w(209.0)
                 .h_full()
                 .padding(Edges::xy(10.0, 14.0))
                 .gap(10.0)

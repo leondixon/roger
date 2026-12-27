@@ -380,39 +380,43 @@ fn binding(view: &View<'_>, shortcut: &ShortcutBinding) -> Element {
 
 fn builtin(view: &View<'_>) -> Element {
     let tokens = view.tokens;
-    let mut list = column(0.0).with_style(LayoutStyle::column().w_full().shrink(0.0));
+    let last = BUILTIN_SHORTCUTS.len().saturating_sub(1);
+    let mut list = column(6.0).with_style(LayoutStyle::column().w_full().gap(6.0).shrink(0.0));
     for (i, item) in BUILTIN_SHORTCUTS.iter().enumerate() {
-        if i > 0 {
-            list = list.child(divider(tokens));
-        }
-        list = list.child(
-            row(12.0)
-                .with_test_id(item.id)
-                .with_style(
-                    LayoutStyle::row()
-                        .w_full()
-                        .padding(Edges::xy(8.0, 5.0))
-                        .gap(12.0)
-                        .align(Align::Center)
-                        .shrink(0.0),
-                )
-                .child(
-                    fill(1.0)
-                        .child(label(
-                            item.label,
-                            13.0,
-                            FontWeight::Medium,
-                            tokens.text_primary,
-                        ))
-                        .child(label(
-                            item.description,
-                            11.5,
-                            FontWeight::Regular,
-                            tokens.text_muted,
-                        )),
-                )
-                .child(view.kbd(&shown(item.keys), false)),
-        );
+        let entry = row(12.0)
+            .with_test_id(item.id)
+            .with_style(
+                LayoutStyle::row()
+                    .w_full()
+                    .padding(Edges::xy(8.0, 5.0))
+                    .gap(12.0)
+                    .align(Align::Center)
+                    .shrink(0.0),
+            )
+            .child(
+                fill(1.0)
+                    .child(label(
+                        item.label,
+                        13.0,
+                        FontWeight::Medium,
+                        tokens.text_primary,
+                    ))
+                    .child(label(
+                        item.description,
+                        11.5,
+                        FontWeight::Regular,
+                        tokens.text_muted,
+                    )),
+            )
+            .child(view.kbd(&shown(item.keys), false));
+        list = list.child(if i < last {
+            column(0.0)
+                .with_style(LayoutStyle::column().w_full().shrink(0.0))
+                .child(entry)
+                .child(divider(tokens))
+        } else {
+            entry
+        });
     }
     view.card("settings-shortcuts-builtin")
         .child(view.card_header(
