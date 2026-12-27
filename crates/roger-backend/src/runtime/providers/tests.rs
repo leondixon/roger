@@ -2230,21 +2230,27 @@ fn test_parse_claude_acp_models_from_session_result() {
     assert_eq!(models.len(), 18);
 
     // Empty `claude_model` falls back to ACP session currentValue (`opus-medium`)
-    let mut empty_settings = AppSettings::default();
-    empty_settings.claude_model = String::new();
+    let empty_settings = AppSettings {
+        claude_model: String::new(),
+        ..Default::default()
+    };
     let (empty_current, _, _) =
         parse_claude_acp_models_from_session_result(&resp, &empty_settings).unwrap();
     assert_eq!(empty_current.as_deref(), Some("opus-medium"));
 
     // Explicit versioned ID maps to its alias tier cleanly
-    let mut versioned_settings = AppSettings::default();
-    versioned_settings.claude_model = "claude-opus-5-6-high".to_string();
+    let versioned_settings = AppSettings {
+        claude_model: "claude-opus-5-6-high".to_string(),
+        ..Default::default()
+    };
     let (versioned_current, _, _) =
         parse_claude_acp_models_from_session_result(&resp, &versioned_settings).unwrap();
     assert_eq!(versioned_current.as_deref(), Some("opus-high"));
 
-    let mut custom_settings = AppSettings::default();
-    custom_settings.claude_model = "sonnet".to_string();
+    let custom_settings = AppSettings {
+        claude_model: "sonnet".to_string(),
+        ..Default::default()
+    };
     let (custom_current, _, _) =
         parse_claude_acp_models_from_session_result(&resp, &custom_settings).unwrap();
     assert_eq!(custom_current.as_deref(), Some("sonnet-medium"));

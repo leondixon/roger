@@ -8,11 +8,12 @@ use roger_protocol::{
     GitDiffFile, GitDiffResponse, OrchTask, OrchTaskStatus, ProjectRepoIndex, RepoDomainNode,
     RepoSubmodule,
 };
-use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
 use std::collections::BTreeSet;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum ChangeKind {
     Added,
     #[default]

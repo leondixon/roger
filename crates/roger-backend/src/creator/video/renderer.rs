@@ -155,10 +155,7 @@ pub(crate) fn is_safe_public_http_url(raw: &str) -> bool {
                     && label.len() > 2
                     && label[2..].chars().all(|c| c.is_ascii_hexdigit())))
     });
-    if all_numeric_labels {
-        return false;
-    }
-    true
+    !all_numeric_labels
 }
 
 fn path_to_file_url(path: &Path) -> String {

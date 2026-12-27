@@ -1967,6 +1967,7 @@ impl AcpSessionManager {
         ChatMcpProfile::Normal
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn spawn_session(
         &self,
         agent_cfg: &crate::models::AgentConfig,
@@ -2587,6 +2588,7 @@ pub(crate) fn build_orchestration_note(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_acp_prompt(
     history: &[ChatMessage],
     sent_message_ids: &HashSet<String>,
@@ -3452,9 +3454,11 @@ mod tests {
         assert_eq!(haiku["model"], "haiku");
         assert_eq!(haiku["effort"], "low");
 
-        let mut agy_settings = AppSettings::default();
-        agy_settings.orchestration_sub_agent = "agy".to_string();
-        agy_settings.orchestration_sub_model = "gemini-4-helium-high".to_string();
+        let agy_settings = AppSettings {
+            orchestration_sub_agent: "agy".to_string(),
+            orchestration_sub_model: "gemini-4-helium-high".to_string(),
+            ..Default::default()
+        };
         let note = build_orchestration_note("agy", "gemini-4-neon-high", &agy_settings);
         let mixed_note = build_orchestration_note("claude", "opus-high", &agy_settings);
         assert!(mixed_note.contains("`builder` agent, which runs on Sonnet"));

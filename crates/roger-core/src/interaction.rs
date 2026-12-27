@@ -91,14 +91,14 @@ pub struct DragEvent {
     pub dy: i32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PointerButton {
     #[default]
     Primary,
     Secondary,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ImeEvent {
     Preedit {
         text: String,

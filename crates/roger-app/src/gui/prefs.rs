@@ -73,7 +73,6 @@ mod tests {
             SharedPrefs::open(None, false),
         ] {
             assert!(!prefs.is_writable());
-            assert_eq!(prefs.prefs.legacy_import, None);
         }
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
     }

@@ -326,18 +326,20 @@ async fn linear_issues_are_fetched_in_one_request_and_never_fail_the_threads() {
         assert_eq!(items[4]["title"], Value::Null);
         assert_eq!(items[4]["link"], Value::Null);
 
-        let requests = requests.read().unwrap();
-        assert_eq!(requests.len(), 1);
-        assert_eq!(
-            requests[0]["variables"]["filter"],
-            json!({ "or": [
-                { "team": { "key": { "eq": "ABC" } }, "number": { "in": [1, 2, 4] } },
-                { "team": { "key": { "eq": "XY2" } }, "number": { "in": [7] } }
-            ] })
-        );
-        let query = requests[0]["query"].as_str().unwrap();
-        assert!(query.contains("state { name type color }"));
-        assert!(!query.contains("ABC"));
+        {
+            let requests = requests.read().unwrap();
+            assert_eq!(requests.len(), 1);
+            assert_eq!(
+                requests[0]["variables"]["filter"],
+                json!({ "or": [
+                    { "team": { "key": { "eq": "ABC" } }, "number": { "in": [1, 2, 4] } },
+                    { "team": { "key": { "eq": "XY2" } }, "number": { "in": [7] } }
+                ] })
+            );
+            let query = requests[0]["query"].as_str().unwrap();
+            assert!(query.contains("state { name type color }"));
+            assert!(!query.contains("ABC"));
+        }
 
         let partial = json!({ "data": { "issues": { "nodes": [{ "identifier": "ABC-1" }] } } });
         for (code, reply, message) in [

@@ -313,9 +313,7 @@ impl AgentUpdateService {
         };
 
         let cli_check_fut = async {
-            let Some(bin) = claude_cli_bin.as_ref() else {
-                return None;
-            };
+            let bin = claude_cli_bin.as_ref()?;
             let (inst_res, lat_res) = tokio::join!(
                 run_version_cmd(bin),
                 fetch_npm_latest_version(&self.http, CLAUDE_CLI_NPM_URL)

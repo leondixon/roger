@@ -545,8 +545,8 @@ impl WorkerNodeManager {
                 if task.status != OrchTaskStatus::Running {
                     continue;
                 }
-                if task.node_id.as_deref() == Some(node_id) {
-                    if !state.orchestrator.is_task_active(&task.id).await {
+                if task.node_id.as_deref() == Some(node_id)
+                    && !state.orchestrator.is_task_active(&task.id).await {
                         let _ = store::set_queue_reason(&state.db, &task.id, Some("Worker offline"));
                         if let Ok(Some(updated)) = store::update_task(
                             &state.db,
@@ -562,7 +562,6 @@ impl WorkerNodeManager {
                                 .publish_event(state, OrchEvent::TaskUpdated { task: updated });
                         }
                     }
-                }
             }
         }
     }
@@ -770,7 +769,7 @@ impl WorkerNodeManager {
         }
 
         let prev = state.db.get_worker_node(node_id).ok().flatten();
-        let prev_free_slots = prev.as_ref().map(|n| available_slots(n)).unwrap_or(0);
+        let prev_free_slots = prev.as_ref().map(available_slots).unwrap_or(0);
         let effective_status = match prev.as_ref().map(|n| n.status) {
             Some(WorkerNodeStatus::Draining) if hb.status != WorkerNodeStatus::Offline => {
                 WorkerNodeStatus::Draining
@@ -2491,6 +2490,7 @@ mod tests {
     use crate::runtime::agent_registry::AgentRegistry;
     use crate::worker::protocol::{WorkerAgentCapability, WorkerCapabilities, WorkerTelemetry};
 
+    #[allow(clippy::too_many_arguments)]
     fn make_node(
         id: &str,
         name: &str,
@@ -2506,7 +2506,7 @@ mod tests {
         WorkerNodeRecord {
             id: id.to_string(),
             name: name.to_string(),
-            tailscale_url: format!("http://100.64.0.10:47822"),
+            tailscale_url: "http://100.64.0.10:47822".to_string(),
             token_secret_key: worker_token_secret_key(id),
             enabled: true,
             auto_sync_configs: true,

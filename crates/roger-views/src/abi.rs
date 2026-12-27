@@ -23,13 +23,15 @@ pub unsafe extern "C" fn roger_views_render_json(
     out_len: *mut usize,
 ) -> *mut u8 {
     if !out_len.is_null() {
-        *out_len = 0;
+        // SAFETY: caller guarantees `out_len` is valid for writes when non-null.
+        unsafe { *out_len = 0 };
     }
     if req_ptr.is_null() || req_len == 0 || out_len.is_null() {
         return std::ptr::null_mut();
     }
 
-    let req_bytes = std::slice::from_raw_parts(req_ptr, req_len);
+    // SAFETY: caller guarantees `req_ptr` points to `req_len` readable bytes for this call.
+    let req_bytes = unsafe { std::slice::from_raw_parts(req_ptr, req_len) };
     let rendered = catch_unwind(AssertUnwindSafe(|| {
         let req: HotViewRenderRequest = serde_json::from_slice(req_bytes).ok()?;
         let response = render_request(&req, font_engine()).ok()?;
@@ -46,7 +48,8 @@ pub unsafe extern "C" fn roger_views_render_json(
     let boxed = bytes.into_boxed_slice();
     let len = boxed.len();
     let raw = Box::into_raw(boxed) as *mut u8;
-    *out_len = len;
+    // SAFETY: `out_len` was checked non-null above and caller guarantees it is writable.
+    unsafe { *out_len = len };
     raw
 }
 
@@ -57,5 +60,6 @@ pub unsafe extern "C" fn roger_views_free_buf(ptr: *mut u8, len: usize) {
         return;
     }
     let slice = std::ptr::slice_from_raw_parts_mut(ptr, len);
-    let _ = Box::from_raw(slice);
+    // SAFETY: caller passes a `(ptr, len)` pair previously allocated by `roger_views_render_json`.
+    let _ = unsafe { Box::from_raw(slice) };
 }

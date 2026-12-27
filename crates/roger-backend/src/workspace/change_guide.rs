@@ -315,7 +315,7 @@ fn is_small_helper_path(path: &str) -> bool {
 fn path_has_token(path: &str, tokens: &[&str]) -> bool {
     let lower = path.to_ascii_lowercase();
     for segment in lower.split(['/', '\\', '.', '-', '_']) {
-        if tokens.iter().any(|t| segment == *t) {
+        if tokens.contains(&segment) {
             return true;
         }
     }
@@ -756,10 +756,7 @@ fn detect_weakened_test_hunk(hunk: &FileHunkInfo, status: &str) -> bool {
         .iter()
         .filter(|l| !is_comment_line(l.trim()) && is_assertion_line(l.trim()))
         .count();
-    if deleted_asserts > 0 && deleted_asserts > added_asserts {
-        return true;
-    }
-    false
+    deleted_asserts > 0 && deleted_asserts > added_asserts
 }
 
 fn push_unique_signal(signals: &mut Vec<String>, sig: &str) {
@@ -971,8 +968,8 @@ pub fn classify_file(file: &ScopedDiffFile, hunk: Option<&FileHunkInfo>) -> Clas
     }
 
     // 2f. Removed guards / validations / error paths in hunks
-    if !is_test && !is_doc && !is_gen && !file.is_binary && !file.is_rename_only && !file.is_whitespace_only {
-        if detect_removed_guard_hunk(h) {
+    if !is_test && !is_doc && !is_gen && !file.is_binary && !file.is_rename_only && !file.is_whitespace_only
+        && detect_removed_guard_hunk(h) {
             hard_escalated = true;
             push_unique_signal(&mut signals, "removed-guard");
             risk = risk.max(RiskLevel::High);
@@ -982,7 +979,6 @@ pub fn classify_file(file: &ScopedDiffFile, hunk: Option<&FileHunkInfo>) -> Clas
                     .to_string(),
             );
         }
-    }
 
     // 2g. Fail-safe: non-binary code/markup file with changed lines but no parsed hunk available
     let has_parsed_hunk = hunk.is_some_and(|info| !info.added_lines.is_empty() || !info.deleted_lines.is_empty());
@@ -1859,7 +1855,9 @@ pub fn build_deterministic_guide(
         )
     };
 
-    let guide = ChangeGuideResponse {
+    
+
+    ChangeGuideResponse {
         available: true,
         error: None,
         source: "deterministic".to_string(),
@@ -1884,9 +1882,7 @@ pub fn build_deterministic_guide(
         truncated: diff.truncated,
         changed_files: changed_files(diff),
         review: Default::default(),
-    };
-
-    guide
+    }
 }
 
 // ============================================================================

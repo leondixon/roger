@@ -102,7 +102,7 @@ async fn request(
         let _ = (task, workspace);
         let prompt = review_ranking::build_prompt(&rated.review, intent, rated.guide.as_ref());
         let raw = hook.ok_or_else(|| "no test ranker".to_string())?(&prompt.user)?;
-        return review_ranking::parse_ranking(&raw, &prompt);
+        review_ranking::parse_ranking(&raw, &prompt)
     }
     #[cfg(not(test))]
     {

@@ -4,7 +4,7 @@ use roger_protocol::{
     AfterResolve, MergeBlockerCode, MergeBlockerFile, MergeBlockerInfo, MergeStrategy,
     OrchTaskMergeResponse, OrchTaskMergeResult,
 };
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::Value;
 use std::collections::BTreeMap;
 
@@ -242,7 +242,7 @@ const MERGE_TOAST_WINDOW_MS: i64 = 10_000;
 
 /// why: a finished merge is reported by both the HTTP response and the WebSocket, and either may
 /// be the only one to arrive, so whichever comes first shows the toast.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct MergeToastWindow {
     shown_at: BTreeMap<String, i64>,
 }

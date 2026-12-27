@@ -298,8 +298,8 @@ pub fn build_ticket_waves(
                         add_hard_edge(other_key, key.clone());
                     }
                 }
-                "related" => {
-                    if candidate_keys.contains(&other_key) {
+                "related"
+                    if candidate_keys.contains(&other_key) => {
                         related_adj
                             .entry(key.clone())
                             .or_default()
@@ -309,7 +309,6 @@ pub fn build_ticket_waves(
                             .or_default()
                             .insert(key.clone());
                     }
-                }
                 _ => {}
             }
         }

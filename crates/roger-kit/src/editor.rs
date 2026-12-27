@@ -334,11 +334,11 @@ impl EditorState {
         if range.is_empty() && inserted.is_empty() {
             return;
         }
-        if self.rich.is_some() {
+        if let Some(doc) = self.rich.as_mut() {
             let before = (self.anchor, self.head);
-            let before_doc = self.rich.as_ref().unwrap().clone();
-            let caret = self.rich.as_mut().unwrap().replace(range, inserted);
-            self.text = self.rich.as_ref().unwrap().text.clone();
+            let before_doc = doc.clone();
+            let caret = doc.replace(range, inserted);
+            self.text = doc.text.clone();
             self.anchor = caret;
             self.head = caret;
             self.upstream = false;
@@ -411,15 +411,15 @@ impl EditorState {
     }
 
     pub fn insert_newline(&mut self) {
-        if self.rich.is_none() {
-            self.insert("\n");
-            return;
-        }
         let range = self.selection();
         let before = (self.anchor, self.head);
-        let before_doc = self.rich.as_ref().unwrap().clone();
-        let caret = self.rich.as_mut().unwrap().insert_newline(range);
-        self.text = self.rich.as_ref().unwrap().text.clone();
+        let Some(doc) = self.rich.as_mut() else {
+            self.insert("\n");
+            return;
+        };
+        let before_doc = doc.clone();
+        let caret = doc.insert_newline(range);
+        self.text = doc.text.clone();
         self.anchor = caret;
         self.head = caret;
         self.upstream = false;
@@ -430,17 +430,17 @@ impl EditorState {
     }
 
     pub fn toggle_style(&mut self, style: InlineStyle) -> bool {
-        if self.rich.is_none() {
-            return false;
-        }
         let range = self.selection();
+        let before = (self.anchor, self.head);
+        let Some(doc) = self.rich.as_mut() else {
+            return false;
+        };
         if range.is_empty() {
-            self.rich.as_mut().unwrap().toggle_style(range, style);
+            doc.toggle_style(range, style);
             return false;
         }
-        let before = (self.anchor, self.head);
-        let before_doc = self.rich.as_ref().unwrap().clone();
-        let changed = self.rich.as_mut().unwrap().toggle_style(range, style);
+        let before_doc = doc.clone();
+        let changed = doc.toggle_style(range, style);
         if changed {
             self.push_rich_undo(before_doc, before, EditKind::Other);
             self.sealed = true;
@@ -466,13 +466,13 @@ impl EditorState {
     }
 
     pub fn undo(&mut self) -> bool {
-        if self.rich.is_some() {
+        if let Some(doc) = self.rich.as_mut() {
             let Some(prev) = self.rich_undo.pop() else {
                 return false;
             };
-            let cur_doc = self.rich.replace(prev.doc).unwrap();
+            let cur_doc = std::mem::replace(doc, prev.doc);
             let cur_sel = (self.anchor, self.head);
-            self.text = self.rich.as_ref().unwrap().text.clone();
+            self.text = doc.text.clone();
             (self.anchor, self.head) = prev.before;
             self.after_history();
             self.rich_redo.push(RichEdit {
@@ -494,13 +494,13 @@ impl EditorState {
     }
 
     pub fn redo(&mut self) -> bool {
-        if self.rich.is_some() {
+        if let Some(doc) = self.rich.as_mut() {
             let Some(next) = self.rich_redo.pop() else {
                 return false;
             };
-            let cur_doc = self.rich.replace(next.doc).unwrap();
+            let cur_doc = std::mem::replace(doc, next.doc);
             let cur_sel = (self.anchor, self.head);
-            self.text = self.rich.as_ref().unwrap().text.clone();
+            self.text = doc.text.clone();
             (self.anchor, self.head) = next.before;
             self.after_history();
             self.rich_undo.push(RichEdit {
@@ -733,36 +733,34 @@ impl EditorState {
 
     pub fn delete(&mut self, motion: Motion, geo: &Geometry<'_>) {
         let mut range = self.selection();
-        if range.is_empty() && self.rich.is_some() {
-            if motion == Motion::Left {
-                let before = (self.anchor, self.head);
-                let before_doc = self.rich.as_ref().unwrap().clone();
-                if let Some(caret) = self
-                    .rich
-                    .as_mut()
-                    .unwrap()
-                    .backspace_quote_start(self.head..self.head)
-                {
-                    self.text = self.rich.as_ref().unwrap().text.clone();
-                    self.anchor = caret;
-                    self.head = caret;
-                    self.upstream = false;
-                    self.goal_x = None;
-                    self.reveal = true;
-                    self.push_rich_undo(before_doc, before, EditKind::Other);
-                    self.sealed = true;
-                    return;
-                }
-                if let Some(atom_range) = self.rich.as_ref().unwrap().atom_ending_at(self.head) {
-                    self.apply(atom_range, "", EditKind::Other);
-                    self.sealed = true;
-                    return;
-                }
-            } else if motion == Motion::Right {
-                if let Some(atom_range) = self.rich.as_ref().unwrap().atom_starting_at(self.head) {
-                    self.apply(atom_range, "", EditKind::Other);
-                    self.sealed = true;
-                    return;
+        if range.is_empty() {
+            let before = (self.anchor, self.head);
+            let head = self.head;
+            if let Some(doc) = self.rich.as_mut() {
+                if motion == Motion::Left {
+                    let before_doc = doc.clone();
+                    if let Some(caret) = doc.backspace_quote_start(head..head) {
+                        self.text = doc.text.clone();
+                        self.anchor = caret;
+                        self.head = caret;
+                        self.upstream = false;
+                        self.goal_x = None;
+                        self.reveal = true;
+                        self.push_rich_undo(before_doc, before, EditKind::Other);
+                        self.sealed = true;
+                        return;
+                    }
+                    if let Some(atom_range) = doc.atom_ending_at(head) {
+                        self.apply(atom_range, "", EditKind::Other);
+                        self.sealed = true;
+                        return;
+                    }
+                } else if motion == Motion::Right {
+                    if let Some(atom_range) = doc.atom_starting_at(head) {
+                        self.apply(atom_range, "", EditKind::Other);
+                        self.sealed = true;
+                        return;
+                    }
                 }
             }
         }

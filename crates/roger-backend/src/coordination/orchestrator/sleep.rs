@@ -228,7 +228,7 @@ for raw in sys.stdin:
             assert!(running(agent).await && running(tool).await);
 
             let slept = sleep_idle_threads(&f.state, minutes_from_now(11)).await;
-            assert_eq!(slept, [id.clone()]);
+            assert_eq!(slept, std::slice::from_ref(&id));
             assert!(!running(agent).await);
             assert!(!running(tool).await);
             assert!(live_session(&f, &id, "mock-tree").await.is_none());

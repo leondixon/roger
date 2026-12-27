@@ -56,8 +56,10 @@ fn account_home() -> Option<PathBuf> {
     use std::os::unix::ffi::OsStrExt;
 
     let mut buffer = vec![0 as libc::c_char; 16 * 1024];
+    // SAFETY: `libc::passwd` is a plain C struct of integers and pointers where all-zeroes is valid.
     let mut entry: libc::passwd = unsafe { std::mem::zeroed() };
     let mut found: *mut libc::passwd = std::ptr::null_mut();
+    // SAFETY: `entry`, `buffer`, and `found` are valid writable allocations for the duration of `getpwuid_r`.
     let status = unsafe {
         libc::getpwuid_r(
             libc::getuid(),
@@ -70,6 +72,7 @@ fn account_home() -> Option<PathBuf> {
     if status != 0 || found.is_null() || entry.pw_dir.is_null() {
         return None;
     }
+    // SAFETY: `getpwuid_r` succeeded with non-null `found` and `entry.pw_dir`, pointing to a NUL-terminated string in `buffer`.
     let home = unsafe { std::ffi::CStr::from_ptr(entry.pw_dir) };
     Some(PathBuf::from(std::ffi::OsStr::from_bytes(home.to_bytes())))
 }

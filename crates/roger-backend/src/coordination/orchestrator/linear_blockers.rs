@@ -224,14 +224,13 @@ pub async fn recheck_after_cancel(state: &AppState, waiter_ids: &[String]) {
         }
         let note = format_block_note(&resolved);
         let mut held = false;
-        if !resolved.thread_ids.is_empty() {
-            if blockers::block(state, waiter_id, &resolved.thread_ids, note.as_deref())
+        if !resolved.thread_ids.is_empty()
+            && blockers::block(state, waiter_id, &resolved.thread_ids, note.as_deref())
                 .await
                 .is_ok()
             {
                 held = true;
             }
-        }
         if !resolved.linear_blockers.is_empty() {
             let linear_note = if resolved.thread_ids.is_empty() {
                 note.as_deref()

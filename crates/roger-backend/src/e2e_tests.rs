@@ -1814,7 +1814,6 @@ async fn test_acp_keeps_session_after_transient_error() {
             project_id: Some(proj.id.clone()),
             branch: Some("main".into()),
             worktree_path: None,
-            ..Default::default()
         })
         .unwrap();
 

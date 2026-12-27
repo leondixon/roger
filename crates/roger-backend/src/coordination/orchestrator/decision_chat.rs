@@ -475,14 +475,13 @@ pub async fn api_stream_decision_chat(
     }
 
     let question_id = store::normalize_decision_chat_question_id(body.question_id.as_deref());
-    if decision.kind == "plan" && !decision.questions.is_empty() && !question_id.is_empty() {
-        if !decision.questions.iter().any(|q| q.id == question_id) {
+    if decision.kind == "plan" && !decision.questions.is_empty() && !question_id.is_empty()
+        && !decision.questions.iter().any(|q| q.id == question_id) {
             return err_resp(
                 StatusCode::BAD_REQUEST,
                 format!("Unknown question_id '{question_id}' for decision '{id}'"),
             );
         }
-    }
 
     let user_msg = match store::add_decision_chat_message(
         &state.db,

@@ -945,11 +945,13 @@ fn format_open_annotations_for_prompt(
 }
 
 
+type DecisionArtifactContext = (String, Vec<(String, Vec<String>)>, Vec<Attachment>);
+
 pub(super) fn build_plan_approval_artifact_context(
     state: &AppState,
     task_id: &str,
     decision_id: &str,
-) -> (String, Vec<(String, Vec<String>)>, Vec<Attachment>) {
+) -> DecisionArtifactContext {
     let all_artifacts = store::list_artifacts(&state.db, Some(task_id)).unwrap_or_default();
     let linked: Vec<OrchArtifact> = all_artifacts
         .into_iter()
@@ -1039,7 +1041,7 @@ pub(super) fn edit_artifact(
     let mut file_synced = false;
     let mut file_sync_error: Option<String> = None;
     if sync_to_file {
-        if let (Some(ref path), Some(ref text)) = (existing.path, updated.content.as_ref()) {
+        if let (Some(ref path), Some(text)) = (existing.path, updated.content.as_ref()) {
             if let Ok(Some(task)) = store::get_task(&state.db, &updated.task_id) {
                 let settings = state.db.get_settings().unwrap_or_default();
                 let workspace = resolve_task_workspace(state, &task, &settings);

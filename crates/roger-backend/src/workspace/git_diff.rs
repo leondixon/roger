@@ -976,6 +976,7 @@ pub async fn remove_git_worktree(
     Ok(())
 }
 
+#[allow(clippy::result_large_err)]
 pub async fn merge_worktree_to_base(
     repo_dir: &Path,
     worktrees_root: &Path,
@@ -1075,7 +1076,7 @@ pub async fn find_roger_merge_commit(
             continue;
         }
         if let Some(ref tip) = branch_tip {
-            if !parents[1..].iter().any(|p| *p == tip.as_str()) {
+            if !parents[1..].contains(&tip.as_str()) {
                 continue;
             }
         }
@@ -1142,6 +1143,7 @@ pub async fn detect_already_merged_zombie_worktree(
     })
 }
 
+#[allow(clippy::result_large_err)]
 pub async fn merge_worktree_to_base_with_options(
     repo_dir: &Path,
     worktrees_root: &Path,

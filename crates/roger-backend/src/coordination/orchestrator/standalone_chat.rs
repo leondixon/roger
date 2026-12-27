@@ -38,7 +38,9 @@ const MAX_SIDE_CHAT_TITLE_CHARS: usize = 48;
 const MAX_PRIOR_TRANSCRIPT_CHARS: usize = 16_000;
 const MAX_ACTIVE_TASKS_SUMMARY: usize = 20;
 
-static ACTIVE_STREAMS: LazyLock<Mutex<HashMap<String, (String, oneshot::Sender<()>)>>> =
+type ActiveStreamMap = HashMap<String, (String, oneshot::Sender<()>)>;
+
+static ACTIVE_STREAMS: LazyLock<Mutex<ActiveStreamMap>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
 use super::side_chat_common::{

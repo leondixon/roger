@@ -12,3 +12,6 @@ unicode-segmentation.workspace = true
 
 [dev-dependencies]
 roger-text.workspace = true
+
+[lints]
+workspace = true

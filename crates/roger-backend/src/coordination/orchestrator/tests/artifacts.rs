@@ -907,7 +907,14 @@ async fn artifact_download_returns_the_bytes_the_viewer_shows() {
 
     let image_path = image.to_string_lossy().to_string();
     let video_path = video.to_string_lossy().to_string();
-    let cases: Vec<(&str, Option<String>, Option<&str>, StatusCode, &[u8])> = vec![
+    type ArtifactDownloadCase<'a> = (
+        &'a str,
+        Option<String>,
+        Option<&'a str>,
+        StatusCode,
+        &'a [u8],
+    );
+    let cases: Vec<ArtifactDownloadCase<'_>> = vec![
         ("image", Some(image_path), None, StatusCode::OK, png),
         ("doc", Some(video_path), Some("A caption"), StatusCode::OK, b"\x00\x01video"),
         ("spec", Some("docs/missing.md".into()), Some("# Plan"), StatusCode::OK, b"# Plan"),

@@ -466,12 +466,10 @@ pub fn project_prefix_map(db: &Database) -> HashMap<String, String> {
             })
             .map_err(|e| e.to_string())?;
         let mut map = HashMap::new();
-        for row in rows {
-            if let Ok((id, prefix)) = row {
-                let normalized = crate::ticket_prefix::normalize_ticket_prefix(&prefix);
-                if !normalized.is_empty() {
-                    map.insert(id, normalized);
-                }
+        for (id, prefix) in rows.flatten() {
+            let normalized = crate::ticket_prefix::normalize_ticket_prefix(&prefix);
+            if !normalized.is_empty() {
+                map.insert(id, normalized);
             }
         }
         Ok(map)

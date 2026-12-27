@@ -59,7 +59,7 @@ The operations include `click`, `double_click`, `right_click`, `hover`, `drag`, 
 ## Checks
 
 ```bash
-cargo clippy --workspace --exclude roger-backend --all-targets -- -D warnings
+cargo clippy --workspace --all-targets -- -D warnings
 cargo build -p roger-backend --bins  # the sandbox tests start the real program
 cargo test --workspace
 scripts/lint-comments.py

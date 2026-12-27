@@ -60,6 +60,9 @@ pub struct WorkerServerConfig {
     pub update_target: Option<UpdateTarget>,
 }
 
+type TaskWorktreeEntry = (String, String, String, PathBuf);
+type CachedAgentCaps = (Instant, Vec<WorkerAgentCapability>);
+
 #[derive(Clone)]
 pub struct WorkerServerState {
     pub node_id: String,
@@ -81,9 +84,9 @@ pub struct WorkerServerState {
     turn_locks: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>,
     /// why: git cannot create or change one repository from two turns at once.
     repo_writes: Arc<Mutex<()>>,
-    task_worktrees: Arc<Mutex<HashMap<String, (String, String, String, PathBuf)>>>,
+    task_worktrees: Arc<Mutex<HashMap<String, TaskWorktreeEntry>>>,
     ws_outbound: Arc<RwLock<Option<mpsc::UnboundedSender<WorkerToHubFrame>>>>,
-    cached_agent_caps: Arc<Mutex<Option<(Instant, Vec<WorkerAgentCapability>)>>>,
+    cached_agent_caps: Arc<Mutex<Option<CachedAgentCaps>>>,
 }
 
 impl WorkerServerState {

@@ -194,12 +194,12 @@ fn history(messages: &[Message], channel: &str, params: &HashMap<String, String>
     let thread = params.get("ts");
     let inclusive = params.get("inclusive").is_some_and(|v| v == "true");
     let in_range = |ts: &str| {
-        let after = params.get("oldest").map_or(true, |oldest| {
+        let after = params.get("oldest").is_none_or(|oldest| {
             ts_key(ts) > ts_key(oldest) || (inclusive && ts == oldest)
         });
         let before = params
             .get("latest")
-            .map_or(true, |latest| ts_key(ts) <= ts_key(latest));
+            .is_none_or(|latest| ts_key(ts) <= ts_key(latest));
         after && before
     };
     let mut found: Vec<&Message> = messages

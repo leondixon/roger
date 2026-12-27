@@ -812,7 +812,7 @@ pub fn context_block(db: &Database, task: &OrchTask) -> Result<Option<String>, S
         )));
     }
     if build_teams::has_writers(&subs) {
-        return build_teams::lead_context(db, &task, &subs).map(Some);
+        return build_teams::lead_context(db, task, &subs).map(Some);
     }
     let next = if is_waiting(db, &task.id)? {
         "Some are still working. You are resumed when all have finished, so do not wait for them inside your turn and do not call `task_complete`."

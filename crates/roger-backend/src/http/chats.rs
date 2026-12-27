@@ -1022,6 +1022,7 @@ fn spawn_chat_stream_task(
     });
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn spawn_sse_chat_stream(
     state: AppState,
     chat: Chat,
