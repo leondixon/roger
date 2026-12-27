@@ -343,6 +343,8 @@ pub struct AppState {
     pub custom_decision_text: String,
     #[serde(default)]
     pub theme_system: bool,
+    #[serde(skip)]
+    pub theme_override: Option<ThemeMode>,
     #[serde(default = "default_true")]
     pub claude_agent_enabled: bool,
     #[serde(default)]
@@ -530,6 +532,7 @@ impl Default for AppState {
             settings_search_text: String::new(),
             custom_decision_text: String::new(),
             theme_system: false,
+            theme_override: None,
             claude_agent_enabled: true,
             reveal_linear_key: false,
             reveal_slack_token: false,

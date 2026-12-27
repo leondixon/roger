@@ -196,11 +196,13 @@ impl AppState {
                 None
             }
             UiAction::SetTheme(mode) => {
+                self.theme_override = None;
                 self.show_theme(mode);
                 self.theme_system = false;
                 self.save_look(json!({ "theme": self.theme_setting() }))
             }
             UiAction::SetThemeSystem => {
+                self.theme_override = None;
                 self.theme_system = true;
                 self.show_theme(self.system_theme);
                 self.save_look(json!({ "theme": self.theme_setting() }))

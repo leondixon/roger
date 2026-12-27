@@ -111,20 +111,22 @@ impl AppState {
     }
 
     pub fn apply_app_settings(&mut self, settings: AppSettings) {
-        match settings.theme.to_ascii_lowercase().as_str() {
-            "light" => {
-                self.theme = ThemeMode::Light;
-                self.theme_system = false;
+        if self.theme_override.is_none() {
+            match settings.theme.to_ascii_lowercase().as_str() {
+                "light" => {
+                    self.theme = ThemeMode::Light;
+                    self.theme_system = false;
+                }
+                "dark" => {
+                    self.theme = ThemeMode::Dark;
+                    self.theme_system = false;
+                }
+                "system" | "follow system" => {
+                    self.theme_system = true;
+                    self.theme = self.system_theme;
+                }
+                _ => {}
             }
-            "dark" => {
-                self.theme = ThemeMode::Dark;
-                self.theme_system = false;
-            }
-            "system" | "follow system" => {
-                self.theme_system = true;
-                self.theme = self.system_theme;
-            }
-            _ => {}
         }
         if let Some(accent) = AccentName::parse(&settings.accent) {
             self.accent = accent;
