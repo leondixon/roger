@@ -4,7 +4,6 @@ use crate::logic::plan::decision_chat::{
 use crate::logic::plan::plan_card::{
     is_plan_decision, plan_questions, PlanAnswer, PLAN_OTHER_OPTION_ID,
 };
-use crate::logic::plan::plan_sections::find_display_section_by_heading;
 use crate::logic::threads::status_ref_text::strip_status_refs;
 use crate::{AppState, BackendEffect};
 use roger_core::{CardsAction, OutcomeApply, TextInputTarget, UiCommand};
@@ -211,27 +210,25 @@ impl AppState {
         if !is_plan_decision(decision) {
             return (None, None);
         }
-        let Some(raw_heading) = decision
-            .questions
-            .iter()
-            .find(|q| q.id == qid)
-            .and_then(|q| q.section_heading.as_deref())
-            .map(str::trim)
-            .filter(|h| !h.is_empty())
-        else {
+        let Some(question) = decision.questions.iter().find(|q| q.id == qid) else {
             return (None, None);
         };
-        let sections = self
+        if let Some(context) = self
             .features
             .cards
             .plan_view
             .as_ref()
-            .map(|view| view.sections.as_slice())
-            .unwrap_or(&[]);
-        match find_display_section_by_heading(sections, raw_heading) {
-            Some(sec) => (Some(sec.heading.clone()), Some(sec.body.clone())),
-            None => (Some(raw_heading.to_string()), None),
+            .and_then(|view| view.context_for_question(question))
+        {
+            return (Some(context.heading), Some(context.body));
         }
+        let raw_heading = question
+            .section_heading
+            .as_deref()
+            .map(str::trim)
+            .filter(|h| !h.is_empty())
+            .map(str::to_string);
+        (raw_heading, None)
     }
 
     pub(crate) fn clear_discussion(

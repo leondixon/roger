@@ -11,7 +11,6 @@ use roger_kit::{divider, label, rich::MarkdownView, scroll_area, scroll_scope, s
 use roger_layout::{Align, Element, Justify, LayoutStyle};
 use roger_protocol::OrchDecision;
 use roger_state::logic::plan::plan_card::plan_questions;
-use roger_state::logic::plan::plan_sections::find_display_section_by_heading;
 use roger_state::{DeckCard, PlanStage};
 
 fn inline_code_pill(code: &str, tokens: &ResolvedTokens) -> Element {
@@ -68,9 +67,21 @@ pub(super) fn build_plan_step_decision(
             PlanStage::Document | PlanStage::Approve => (0, None),
         };
         let question_text = question.map_or(card.subtitle.as_str(), |q| q.prompt.as_str());
-        let section_heading = question
+        let resolved_context = (!ctx.state.connection.is_demo())
+            .then(|| {
+                let question = question?;
+                let view = ctx.state.features.cards.plan_view.as_ref()?;
+                view.context_for_question(question)
+            })
+            .flatten();
+        let raw_heading = question
             .and_then(|q| q.section_heading.as_deref())
+            .map(str::trim)
             .filter(|heading| !heading.is_empty());
+        let section_heading = resolved_context
+            .as_ref()
+            .map(|context| context.heading.as_str())
+            .or(raw_heading);
 
         let question_id = question.map_or(dec.id.as_str(), |q| q.id.as_str());
         let has_step_note = !ctx
@@ -172,7 +183,14 @@ pub(super) fn build_plan_step_decision(
         }
 
         let anchored_context = section_heading.map(|heading| {
-            let anchored_top = Element::row(Role::Region)
+            let parent_heading = resolved_context
+                .as_ref()
+                .and_then(|context| context.parent_heading.as_deref());
+            let accessible_heading = match parent_heading {
+                Some(parent) => format!("{parent} › {heading}"),
+                None => heading.to_string(),
+            };
+            let mut anchored_top = Element::row(Role::Region)
                 .with_style(LayoutStyle::row().w_full().align(Align::Center).gap(6.0))
                 .child(Element::icon(IconKind::ChevronDown, tokens.text_muted, 13.0))
                 .child(label(
@@ -180,7 +198,16 @@ pub(super) fn build_plan_step_decision(
                     11.0,
                     FontWeight::Medium,
                     tokens.text_muted,
-                ))
+                ));
+            if let Some(parent) = parent_heading {
+                anchored_top = anchored_top.child(label(
+                    format!("{parent} ›"),
+                    11.0,
+                    FontWeight::Regular,
+                    tokens.text_muted,
+                ));
+            }
+            let anchored_top = anchored_top
                 .child(label(
                     heading,
                     11.0,
@@ -192,7 +219,7 @@ pub(super) fn build_plan_step_decision(
 
             let mut anchored_context = Element::column(Role::Region)
                 .with_test_id("plan-anchored-context")
-                .with_label(format!("Plan section {heading}"))
+                .with_label(format!("Plan section {accessible_heading}"))
                 .with_style(
                     LayoutStyle::column()
                         .w_full()
@@ -225,17 +252,12 @@ pub(super) fn build_plan_step_decision(
                         tokens.text_secondary,
                     ));
                 anchored_context = anchored_context.child(anchored_body);
-            } else if let Some(section) = ctx
-                .state
-                .features
-                .cards
-                .plan_view
+            } else if let Some(context) = resolved_context
                 .as_ref()
-                .and_then(|view| find_display_section_by_heading(&view.sections, heading))
-                .filter(|section| !section.body.trim().is_empty())
+                .filter(|context| !context.body.trim().is_empty())
             {
                 let marks = crate::features::status_chips::status_marks(ctx);
-                let excerpt_key = format!("plan-excerpt-{}-{}", dec.id, section.id);
+                let excerpt_key = format!("plan-excerpt-{}-{}-{}", dec.id, question_id, context.id);
                 let doc_view = ctx.state.features.documents.view(&excerpt_key);
                 let doc_key = excerpt_key.clone();
                 let doc_task = card.task_id.clone();
@@ -258,13 +280,14 @@ pub(super) fn build_plan_step_decision(
                     ..MarkdownView::new(&excerpt_key)
                 };
                 let excerpt_body = Element::column(Role::Region)
+                    .with_test_id("plan-anchored-context-body")
                     .with_style(
                         LayoutStyle::column()
                             .w_full()
                             .padding(Edges::new(4.0, 0.0, 4.0, 18.0))
                             .shrink(0.0),
                     )
-                    .child(md.view(&section.body, tokens));
+                    .child(md.view(&context.body, tokens));
                 anchored_context = anchored_context.child(excerpt_body);
             }
             anchored_context
