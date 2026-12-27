@@ -297,7 +297,7 @@ async fn harness() -> Harness {
     let events = state.orchestrator.subscribe();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
-    let app = crate::build_app(state.clone(), Arc::new(UI_TOKEN.to_string()));
+    let app = crate::server::build_app(state.clone(), Arc::new(UI_TOKEN.to_string()));
     tokio::spawn(async move { axum::serve(listener, app).await });
     Harness {
         state,

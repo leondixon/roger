@@ -12,7 +12,7 @@ use crate::mcp::registry::McpRegistry;
 use crate::mcp::setup::McpSetups;
 use crate::mcp::sign_in::McpSignIns;
 use crate::models::ActiveStreamSnapshot;
-use crate::runtime::acp_manager::{AcpSessionManager, SessionTokenInfo, SessionTokenStore};
+use crate::runtime::acp_manager::{AcpSessionManager, SessionTokenStore};
 use crate::runtime::agent_registry::AgentRegistry;
 use crate::runtime::agent_updates::AgentUpdateService;
 use crate::workspace::terminal::TerminalManager;
@@ -23,11 +23,7 @@ use tokio::sync::{oneshot, Mutex};
 #[cfg(test)]
 use uuid::Uuid;
 
-#[derive(Debug, Clone)]
-pub enum AuthContext {
-    UiClient,
-    AgentSession(SessionTokenInfo),
-}
+pub use crate::auth::AuthContext;
 
 pub struct ActiveStreamEntry {
     pub stream_id: String,
@@ -90,7 +86,9 @@ impl AppState {
         let mcp_oauth = McpOAuth::new(mcp.secrets().clone(), port);
         let mcp_setups = McpSetups::open(&data_dir, mcp.clone(), mcp_oauth.clone());
         let external = ExternalIntegrations::with_data_dir(data_dir.clone());
-        let approval_gate = ApprovalGate::new();
+        let approval_gate = ApprovalGate::with_refusal_check(
+            crate::coordination::orchestrator::turbo::refuses_outside_actions,
+        );
         let terminals = TerminalManager::new(events.clone());
         let agent_updates = AgentUpdateService::new();
         let orchestrator = OrchestratorCoordinator::new();

@@ -1,4 +1,4 @@
-use crate::integrations::external::{augmented_path_os, find_executable_in_augmented_path};
+use crate::workspace::locate::{augmented_path_os, find_executable_in_augmented_path};
 use crate::models::{AgentConfig, AppSettings, ProviderModelOption};
 use crate::runtime::agent_registry::AgentRegistry;
 use crate::runtime::engine_errors::engine_name;

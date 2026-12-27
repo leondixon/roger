@@ -223,12 +223,7 @@ pub struct AcpSessionKey {
     pub minimal_customizations: bool,
 }
 
-#[derive(Debug, Clone)]
-pub struct AcpHistoryTurn {
-    pub id: String,
-    pub formatted: String,
-    pub is_self_assistant: bool,
-}
+pub use crate::llm::AcpHistoryTurn;
 
 #[derive(Debug, Clone)]
 pub struct AcpSessionRequest {

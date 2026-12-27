@@ -1,7 +1,6 @@
-use crate::models::AppSettings;
 use chrono::{SecondsFormat, Utc};
 use ring::digest::{digest, SHA256};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -180,102 +179,10 @@ const FRONTEND_SKIP_ROUTE_DIRS: &[&str] = &[
     "icons",
 ];
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct RepoSubmodule {
-    pub id: String,
-    pub label: String,
-    pub path: String,
-    pub file_count: usize,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct RepoAppNode {
-    pub id: String,
-    pub label: String,
-    pub root_path: String,
-    /// `"app" | "package_group" | "infra" | "tooling"`
-    pub kind: String,
-    #[serde(default)]
-    pub summary: String,
-    #[serde(default)]
-    pub runtime: Option<String>,
-    pub file_count: usize,
-    #[serde(default)]
-    pub primary: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct RepoAppEdge {
-    pub from: String,
-    pub to: String,
-    #[serde(default)]
-    pub label: String,
-    #[serde(default = "default_edge_kind")]
-    pub kind: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct RepoDomainNode {
-    pub id: String,
-    pub label: String,
-    /// Visual/architectural layer: `"ui" | "api" | "core" | "data" | "infra" | "docs" | "tools"`
-    pub layer: String,
-    pub summary: String,
-    pub globs: Vec<String>,
-    pub entry_points: Vec<String>,
-    #[serde(default)]
-    pub submodules: Vec<RepoSubmodule>,
-    #[serde(default)]
-    pub contracts: Vec<String>,
-    pub file_count: usize,
-    #[serde(default)]
-    pub personal_commits_30d: u32,
-    #[serde(default)]
-    pub total_commits_30d: u32,
-    #[serde(default)]
-    pub last_touched_at: Option<String>,
-    /// Optional owning app container ID when this repo is a monorepo.
-    #[serde(default)]
-    pub app_id: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct RepoDomainEdge {
-    pub from: String,
-    pub to: String,
-    #[serde(default)]
-    pub label: String,
-    /// `"dependency" | "data_flow" | "config"`
-    #[serde(default = "default_edge_kind")]
-    pub kind: String,
-}
-
-fn default_edge_kind() -> String {
-    "dependency".to_string()
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct ProjectRepoIndex {
-    pub project_id: String,
-    pub repo_name: String,
-    pub repo_path: String,
-    pub structural_hash: String,
-    pub architecture_summary: String,
-    pub domains: Vec<RepoDomainNode>,
-    pub edges: Vec<RepoDomainEdge>,
-    /// `"config"` when loaded from `.roger/domains.json`, `"ai_refined"` after AI refinement, otherwise `"inferred"`.
-    pub source: String,
-    pub total_files: usize,
-    pub indexed_at: String,
-    #[serde(default)]
-    pub indexer_version: u32,
-    #[serde(default)]
-    pub is_monorepo: bool,
-    #[serde(default)]
-    pub apps: Vec<RepoAppNode>,
-    #[serde(default)]
-    pub app_edges: Vec<RepoAppEdge>,
-}
+use crate::models::default_edge_kind;
+pub use crate::models::{
+    ProjectRepoIndex, RepoAppEdge, RepoAppNode, RepoDomainEdge, RepoDomainNode, RepoSubmodule,
+};
 
 #[derive(Debug, Deserialize)]
 struct DomainsConfigFile {
@@ -3756,11 +3663,10 @@ fn apply_ai_refinement(mut index: ProjectRepoIndex, payload: AiRefinementPayload
 /// Optional on-demand LLM refinement of an already-built `ProjectRepoIndex`.
 /// Refines labels, architectural layers, crisp summaries, and semantic edges while preserving
 /// every deterministic ID, glob pattern, app membership, file count, and git ownership metric.
-pub async fn refine_repo_index_with_llm(
-    base_index: ProjectRepoIndex,
+pub fn build_refinement_prompt(
+    base_index: &ProjectRepoIndex,
     repo_path: &Path,
-    settings: &AppSettings,
-) -> Result<ProjectRepoIndex, String> {
+) -> (&'static str, String) {
     let mut prompt_lines = Vec::new();
     prompt_lines.push(format!(
         "Repository: {} (is_monorepo: {}, total_files: {})",
@@ -3811,24 +3717,14 @@ Keep IDs verbatim from the input. Keep labels concise (2-4 words), summaries pla
 and contracts to 1-5 key data contracts owned by each domain (tables, APIs, events, shared types, <=80 chars each). \
 Do NOT invent IDs or wrap JSON in markdown fences.";
 
-    let user_prompt = prompt_lines.join("\n");
+    (system_prompt, prompt_lines.join("\n"))
+}
 
-    let Some((raw, _provider, _model)) =
-        crate::coordination::orchestrator::activity_summary::run_fast_summarizer(
-            repo_path,
-            system_prompt,
-            &user_prompt,
-            settings,
-        )
-        .await
-    else {
-        return Err(
-            "No AI provider configured for refinement (configure Antigravity, Gemini API key, or Claude CLI)."
-                .to_string(),
-        );
-    };
-
-    let json_slice = extract_json_object(&raw)
+pub fn parse_and_apply_refinement(
+    base_index: ProjectRepoIndex,
+    raw: &str,
+) -> Result<ProjectRepoIndex, String> {
+    let json_slice = extract_json_object(raw)
         .ok_or_else(|| "AI refinement did not return a JSON object".to_string())?;
     let payload: AiRefinementPayload = serde_json::from_str(json_slice)
         .map_err(|e| format!("Failed to parse AI refinement JSON: {e}"))?;

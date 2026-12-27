@@ -44,7 +44,7 @@ use super::types::{
 };
 use crate::coordination::sandbox;
 use crate::events::ServerEvent;
-use crate::http::workspace::stream_file_range;
+use crate::workspace::file_range::stream_file_range;
 use crate::app::AppState;
 use crate::models::{Attachment, ChangeGuideResponse, GitDiffResponse, RankingState, UpdateChatReq};
 use crate::workspace::{
@@ -5762,7 +5762,7 @@ pub(super) fn artifact_html(state: &AppState, artifact: &OrchArtifact) -> Result
 
 async fn api_artifact_still(
     State(state): State<AppState>,
-    Extension(signer): Extension<crate::PreviewSigner>,
+    Extension(signer): Extension<crate::auth::PreviewSigner>,
     Path(id): Path<String>,
 ) -> Response {
     let artifact = match store::get_artifact(&state.db, &id) {

@@ -7,7 +7,7 @@ use super::store;
 use super::types::{compact_single_line, OrchEvent, OrchTaskStatus};
 use crate::db::Database;
 use crate::app::AppState;
-use crate::http::with_paragraph_break;
+use crate::llm::with_paragraph_break;
 use crate::workspace::locate::resolve_chat_workspace;
 use crate::models::{Chat, ChatMessage};
 use crate::runtime::acp_manager::{AcpStreamEvent, AcpTurnRequest, WAKEUP_SESSION_PREFIX};
@@ -241,7 +241,7 @@ async fn run_wakeup_turn(
         agent_id,
         model: Some(model),
         project,
-        workspace_override: Some(resolve_chat_workspace(state, &chat, &settings)),
+        workspace_override: Some(resolve_chat_workspace(&state.db, &chat, &settings)),
         branch: chat.branch.clone(),
         history: vec![prompt],
         context_block: build_orchestrator_context_block(state).await,

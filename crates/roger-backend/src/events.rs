@@ -1,7 +1,9 @@
 use crate::models::{
-    ActiveStreamSnapshot, AntigravityUsageResponse, ApprovalRequestRecord, BrowserScreenshot, Chat, ChatMessage, ComputeSnapshot, ContextWindowUsage, GitDiffResponse, PermissionRequestEvent, PlanEntry, ToolCallRecord,
+    ActiveStreamSnapshot, AntigravityUsageResponse, AppSettings, ApprovalRequestRecord,
+    BrowserScreenshot, Chat, ChatMessage, ComputeSnapshot, ContextWindowUsage, GitDiffResponse,
+    PermissionRequestEvent, PlanEntry, ProjectRepoIndex, ProviderLimitsStatus, SkillInfo,
+    SlackThread, ToolCallRecord,
 };
-use crate::workspace::skills::SkillInfo;
 use serde::Serialize;
 use tokio::sync::broadcast;
 
@@ -69,9 +71,9 @@ pub enum ServerEvent {
     #[serde(rename = "usage:claude_updated")]
     ClaudeUsageUpdated(AntigravityUsageResponse),
     #[serde(rename = "provider_limits:updated")]
-    ProviderLimitsUpdated(crate::coordination::orchestrator::fallback::ProviderLimitsStatus),
+    ProviderLimitsUpdated(ProviderLimitsStatus),
     #[serde(rename = "settings:updated")]
-    SettingsUpdated(crate::models::AppSettings),
+    SettingsUpdated(AppSettings),
     #[serde(rename = "terminal:output")]
     TerminalOutput { id: String, data_b64: String },
     #[serde(rename = "terminal:exit")]
@@ -80,9 +82,9 @@ pub enum ServerEvent {
         exit_code: Option<i32>,
     },
     #[serde(rename = "repo_index:updated")]
-    RepoIndexUpdated(crate::workspace::repo_index::ProjectRepoIndex),
+    RepoIndexUpdated(ProjectRepoIndex),
     #[serde(rename = "slack_thread:updated")]
-    SlackThreadUpdated(crate::coordination::orchestrator::slack_threads::SlackThread),
+    SlackThreadUpdated(SlackThread),
     #[serde(rename = "system:compute_updated")]
     ComputeStatsUpdated(ComputeSnapshot),
     #[serde(rename = "workers:updated")]

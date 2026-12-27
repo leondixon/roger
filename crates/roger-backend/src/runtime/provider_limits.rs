@@ -81,14 +81,7 @@ impl LimitObservation {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
-pub struct ProviderLimitState {
-    pub exhausted: bool,
-    pub in_credit_usage: bool,
-    pub reason: Option<String>,
-    pub resets_at: Option<String>,
-    pub detected_at: Option<String>,
-}
+pub use crate::models::ProviderLimitState;
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct StoredWindows {

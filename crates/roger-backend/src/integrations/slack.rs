@@ -91,31 +91,7 @@ fn choose_token(
         })
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ConversationKind {
-    Channel,
-    PrivateChannel,
-    Dm,
-    GroupDm,
-    Unknown,
-}
-
-impl ConversationKind {
-    pub fn is_direct(self) -> bool {
-        matches!(self, Self::Dm | Self::GroupDm)
-    }
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Channel => "channel",
-            Self::PrivateChannel => "private_channel",
-            Self::Dm => "dm",
-            Self::GroupDm => "group_dm",
-            Self::Unknown => "unknown",
-        }
-    }
-}
+pub use crate::models::ConversationKind;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SlackChannel {
@@ -2545,7 +2521,7 @@ mod tests {
         let agents = AgentRegistry::open_in_temp().unwrap();
         let mut state = AppState::new(db, agents, addr.port());
         state.external = ext;
-        let app = crate::build_app(state.clone(), Arc::new(String::new()));
+        let app = crate::server::build_app(state.clone(), Arc::new(String::new()));
         let handle = tokio::spawn(async move {
             let _ = axum::serve(listener, app).await;
         });

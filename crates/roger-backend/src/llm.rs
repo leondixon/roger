@@ -1,6 +1,15 @@
-use crate::runtime::providers;
 use crate::models::{Attachment, ChatMessage, Project};
 use std::path::Path;
+
+#[derive(Debug, Clone)]
+pub struct AcpHistoryTurn {
+    pub id: String,
+    pub formatted: String,
+    pub is_self_assistant: bool,
+}
+
+pub const REGULAR_CHAT_DOMAIN_GUIDANCE: &str =
+    "Communicate and teach at the level of domain boundaries, subdomains, data contracts, and user-visible capabilities rather than file-by-file code narration. Anchor explanations to the repository's indexed domain names when provided, and include a compact 1–2 line Why / Mental model takeaway when explaining how parts fit together.";
 
 const MAX_HISTORY_TURNS: usize = 24;
 const MAX_HISTORY_MESSAGE_CHARS: usize = 6_000;
@@ -56,7 +65,7 @@ pub fn attached_files_line(attachments: &[Attachment], attachments_dir: &Path) -
 pub fn build_chat_history_turns(
     messages: &[ChatMessage],
     attachments_dir: &Path,
-) -> Vec<providers::AcpHistoryTurn> {
+) -> Vec<AcpHistoryTurn> {
     // why: wakeups used to be stored as hidden user messages whose replies are still visible.
     let mut in_hidden_turn = false;
     let shown: Vec<&ChatMessage> = messages
@@ -93,7 +102,7 @@ pub fn build_chat_history_turns(
             } else {
                 text.trim().to_string()
             };
-            providers::AcpHistoryTurn {
+            AcpHistoryTurn {
                 id: m.id.clone(),
                 formatted,
                 is_self_assistant,
@@ -112,8 +121,7 @@ pub fn build_system_prompt_with_workspace(
     let mut parts = vec![
         "You are a helpful, concise AI assistant in Roger.".to_string(),
         "Respond clearly using markdown when helpful.".to_string(),
-        crate::coordination::orchestrator::domain_context::REGULAR_CHAT_DOMAIN_GUIDANCE
-            .to_string(),
+        REGULAR_CHAT_DOMAIN_GUIDANCE.to_string(),
         HARNESS_CAPABILITIES_NOTE.to_string(),
     ];
     if let Some(proj) = project {
@@ -136,6 +144,24 @@ pub fn build_system_prompt_with_workspace(
         }
     }
     parts.join("\n")
+}
+
+/// Agents stream each text block between tool calls without its own separator,
+/// so without this break consecutive blocks run together.
+pub(crate) fn with_paragraph_break(
+    text: String,
+    after_tool_call: &mut bool,
+    accumulated: &str,
+) -> String {
+    if !*after_tool_call || text.trim().is_empty() {
+        return text;
+    }
+    *after_tool_call = false;
+    if accumulated.trim().is_empty() || accumulated.ends_with('\n') || text.starts_with('\n') {
+        text
+    } else {
+        format!("\n\n{text}")
+    }
 }
 
 #[cfg(test)]
@@ -226,5 +252,31 @@ mod tests {
             msgs.push(message(&format!("hr{i}"), "assistant", false));
         }
         assert_eq!(turn_ids(&msgs), ["u1", "a1", "u2", "a2"]);
+    }
+
+    #[test]
+    fn separates_text_blocks_around_tool_calls() {
+        let mut chat = String::new();
+        let mut after_tool_call = false;
+        for (tool_call_first, text) in [
+            (false, "Checking servers."),
+            (true, " "),
+            (false, "Building the check."),
+            (false, " Done."),
+        ] {
+            after_tool_call |= tool_call_first;
+            let out = with_paragraph_break(text.to_string(), &mut after_tool_call, &chat);
+            chat.push_str(&out);
+        }
+        assert_eq!(chat, "Checking servers. \n\nBuilding the check. Done.");
+    }
+
+    #[test]
+    fn a_reply_that_starts_with_a_tool_call_has_no_leading_break() {
+        let mut after_tool_call = true;
+        assert_eq!(
+            with_paragraph_break("Done.".to_string(), &mut after_tool_call, ""),
+            "Done."
+        );
     }
 }

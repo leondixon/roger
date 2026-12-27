@@ -1,6 +1,6 @@
 use crate::runtime::acp_manager::{AcpStreamEvent, AcpTurnRequest};
 use crate::runtime::agent_registry::AgentRegistry;
-use crate::build_app;
+use crate::server::build_app;
 use crate::db::Database;
 use crate::models::{
     ActiveStreamSnapshot, AppSettings, AttachedContextItem, ChatMessage, CreateChatReq,

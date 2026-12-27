@@ -240,7 +240,7 @@ async fn proxy_handler(
     let raw_auth = headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok());
-    let incoming_bearer = crate::extract_bearer(raw_auth).unwrap_or("");
+    let incoming_bearer = crate::auth::extract_bearer(raw_auth).unwrap_or("");
     let bearer_token = proxy.translate_bearer(incoming_bearer);
 
     let path_and_query = uri

@@ -25,7 +25,7 @@ use std::convert::Infallible;
 use std::path::PathBuf;
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
-use crate::http::ReceiverStream;
+use crate::runtime::ReceiverStream;
 
 const MAX_GOAL_CONTEXT_CHARS: usize = 1_600;
 const MAX_SUMMARY_CONTEXT_CHARS: usize = 1_200;

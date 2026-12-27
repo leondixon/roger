@@ -11,7 +11,7 @@ use super::types::{
     OrchArtifactSideChatMessage, OrchEvent, OrchPlanEdit, OrchSideChatQuote, OrchTask,
 };
 use crate::db::Database;
-use crate::http::chats::write_attachment;
+use crate::workspace::attachments::write_attachment;
 use crate::app::AppState;
 use crate::models::{Attachment, ChatMessage, ToolCallRecord};
 use crate::runtime::acp_manager::{AcpStreamEvent, AcpTurnRequest};
@@ -34,7 +34,7 @@ use std::convert::Infallible;
 use std::path::PathBuf;
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
-use crate::http::ReceiverStream;
+use crate::runtime::ReceiverStream;
 use uuid::Uuid;
 
 const ARTIFACT_EDIT_OPEN: &str = "<artifact-edit>";

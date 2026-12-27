@@ -1,4 +1,3 @@
-use crate::coordination::orchestrator::turbo;
 use crate::db::Database;
 use crate::models::{ApprovalDecisionReq, ApprovalRequestRecord};
 use crate::events::{EventHub, ServerEvent};
@@ -27,9 +26,12 @@ pub enum ApprovalOutcome {
     },
 }
 
+type RefusalCheck = fn(&Database, &str) -> Result<bool, String>;
+
 #[derive(Clone, Default)]
 pub struct ApprovalGate {
     pending: Arc<Mutex<HashMap<String, PendingApproval>>>,
+    refuses_outside_actions: Option<RefusalCheck>,
 }
 
 /// Closes out a request whose caller went away, so no Card is left that would approve nothing.
@@ -55,8 +57,16 @@ impl Drop for CancelOnDrop<'_> {
 }
 
 impl ApprovalGate {
+    #[cfg(test)]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn with_refusal_check(check: RefusalCheck) -> Self {
+        Self {
+            pending: Arc::new(Mutex::new(HashMap::new())),
+            refuses_outside_actions: Some(check),
+        }
     }
 
     // A `std` mutex so that `CancelOnDrop` can clean up synchronously.
@@ -121,8 +131,8 @@ impl ApprovalGate {
         summary: String,
         payload: Value,
     ) -> Result<ApprovalOutcome, String> {
-        if let Some(chat_id) = chat_id.as_deref() {
-            if turbo::refuses_outside_actions(db, chat_id)? {
+        if let (Some(chat_id), Some(check)) = (chat_id.as_deref(), self.refuses_outside_actions) {
+            if check(db, chat_id)? {
                 return Ok(ApprovalOutcome::Rejected {
                     reason: Some(TURBO_REFUSAL.to_string()),
                 });

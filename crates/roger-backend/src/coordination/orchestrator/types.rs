@@ -925,26 +925,7 @@ pub struct OrchActivitySummary {
     pub updated_at: String,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum RunTargetSource {
-    Worker,
-    Project,
-    Detected,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct ResolvedRunTarget {
-    pub id: String,
-    pub label: String,
-    pub command: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cwd_rel: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub url: Option<String>,
-    pub source: RunTargetSource,
-    pub trusted: bool,
-}
+pub use crate::workspace::run_targets::{ResolvedRunTarget, RunTargetSource};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct TaskTestRun {

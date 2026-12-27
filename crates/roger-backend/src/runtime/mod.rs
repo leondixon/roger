@@ -18,6 +18,26 @@ pub mod compute_monitor;
 pub mod engine_errors;
 pub mod engine_probe;
 pub mod keep_awake;
+pub mod oneshot;
 pub mod process_tree;
 pub mod provider_limits;
 pub mod providers;
+
+pub(crate) struct ReceiverStream<T>(tokio::sync::mpsc::Receiver<T>);
+
+impl<T> ReceiverStream<T> {
+    pub(crate) fn new(rx: tokio::sync::mpsc::Receiver<T>) -> Self {
+        Self(rx)
+    }
+}
+
+impl<T> futures_util::Stream for ReceiverStream<T> {
+    type Item = T;
+
+    fn poll_next(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Self::Item>> {
+        self.0.poll_recv(cx)
+    }
+}

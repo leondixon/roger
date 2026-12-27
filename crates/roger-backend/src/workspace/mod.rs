@@ -6,8 +6,10 @@
 //! - `terminal`: interactive PTY terminal sessions
 //! - `skills`: slash commands and built-in skills
 
+pub(crate) mod attachments;
 pub mod cargo_seed;
 pub mod change_guide;
+pub(crate) mod file_range;
 pub mod git_diff;
 pub(crate) mod locate;
 pub mod markdown_files;

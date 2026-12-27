@@ -279,7 +279,22 @@ async fn refine_project_repo_index(
     };
     let settings = state.db.get_settings().unwrap_or_default();
     let repo_path = PathBuf::from(trimmed);
-    match repo_index::refine_repo_index_with_llm(base_index, &repo_path, &settings).await {
+    let (system_prompt, user_prompt) = repo_index::build_refinement_prompt(&base_index, &repo_path);
+    let Some((raw, _provider, _model)) = crate::runtime::oneshot::run_fast_summarizer(
+        &repo_path,
+        system_prompt,
+        &user_prompt,
+        &settings,
+    )
+    .await
+    else {
+        return err_resp(
+            StatusCode::BAD_REQUEST,
+            "No AI provider configured for refinement (configure Antigravity, Gemini API key, or Claude CLI)."
+                .to_string(),
+        );
+    };
+    match repo_index::parse_and_apply_refinement(base_index, &raw) {
         Ok(refined) => {
             if let Err(e) = state.db.upsert_repo_index(&refined) {
                 return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e);

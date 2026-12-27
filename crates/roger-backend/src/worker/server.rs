@@ -310,8 +310,8 @@ async fn worker_auth_middleware(
         .headers()
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok());
-    if let Some(bearer) = crate::extract_bearer(auth_header) {
-        if crate::constant_time_eq(bearer.as_bytes(), state.worker_token.as_bytes()) {
+    if let Some(bearer) = crate::auth::extract_bearer(auth_header) {
+        if crate::auth::constant_time_eq(bearer.as_bytes(), state.worker_token.as_bytes()) {
             return next.run(req).await;
         }
     }

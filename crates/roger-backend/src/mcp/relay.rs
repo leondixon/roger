@@ -365,7 +365,7 @@ mod tests {
         let db = Database::open_in_memory().unwrap();
         let agents = AgentRegistry::open_in_temp().unwrap();
         let state = AppState::new(db, agents, addr.port());
-        let app = crate::build_app(state.clone(), Arc::new(UI_TOKEN.to_string()));
+        let app = crate::server::build_app(state.clone(), Arc::new(UI_TOKEN.to_string()));
         tokio::spawn(async move { axum::serve(listener, app).await });
         let agent = state.session_tokens.mint("chat-1", "claude", "/tmp").token;
         Roger {
