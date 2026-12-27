@@ -34,6 +34,21 @@ fn step_color(ctx: &RenderCtx<'_>, section: ThreadDockSection) -> Option<Color> 
     })
 }
 
+fn text_line(text: impl Into<String>, size: f32, weight: FontWeight, line_height: f32, color: Color) -> Element {
+    Element::text(
+        text,
+        TextStyle {
+            font: FontKind::Sans,
+            size,
+            weight,
+            line_height,
+            color,
+            align: TextAlign::Left,
+            wrap: false,
+        },
+    )
+}
+
 pub fn section(
     dock: &Dock<'_, '_>,
     section: ThreadDockSection,
@@ -67,6 +82,7 @@ pub fn section(
             LayoutStyle::row()
                 .w_full()
                 .padding(Edges::xy(7.0, 1.0))
+                .margin(Edges::new(0.0, 0.0, 2.0, 0.0))
                 .gap(5.0)
                 .align(Align::Center)
                 .shrink(0.0),
@@ -89,17 +105,19 @@ pub fn section(
     }
     header = header
         .with_test_id(id)
-        .child(label(
+        .child(text_line(
             title.to_uppercase(),
             9.5,
             FontWeight::SemiBold,
+            1.45,
             muted_ink,
         ))
         .child(spacer())
-        .child(label(
+        .child(text_line(
             tasks.len().to_string(),
             9.5,
             FontWeight::SemiBold,
+            1.45,
             muted_ink,
         ));
     let mut column = Element::column(Role::Region)
@@ -460,6 +478,7 @@ fn actions(
                 &format!("task-end-{}", task.id),
                 &name,
                 icon,
+                11.0,
                 action.into(),
             )
             .with_disabled(busy)
@@ -572,10 +591,12 @@ fn main_part(dock: &Dock<'_, '_>, line: Line<'_>) -> Element {
     } else {
         tokens.text_primary
     };
+    let title_lh = 16.0 / 11.0;
     let mut title_row = Element::row(Role::Region)
         .with_style(
             LayoutStyle::row()
                 .w_full()
+                .h(16.0)
                 .gap(4.0)
                 .align(Align::Center)
                 .clip(),
@@ -592,18 +613,22 @@ fn main_part(dock: &Dock<'_, '_>, line: Line<'_>) -> Element {
                     .clip(),
             )
             .child(
-                label(
+                text_line(
                     format!("{ticket}: "),
                     11.0,
                     FontWeight::Medium,
+                    title_lh,
                     tokens.text_secondary,
                 )
                 .with_style(LayoutStyle::default().shrink(0.0)),
             )
-            .child(label(line.title, 11.0, FontWeight::Medium, title_color).ellipsis());
+            .child(
+                text_line(line.title, 11.0, FontWeight::Medium, title_lh, title_color).ellipsis(),
+            );
         title_row = title_row.child(pair);
     } else {
-        title_row = title_row.child(label(line.title, 11.0, FontWeight::Medium, title_color).ellipsis());
+        title_row = title_row
+            .child(text_line(line.title, 11.0, FontWeight::Medium, title_lh, title_color).ellipsis());
     }
     let mut text = Element::column(Role::Region)
         .with_style(
@@ -628,8 +653,8 @@ fn main_part(dock: &Dock<'_, '_>, line: Line<'_>) -> Element {
         match detail {
             DetailSpec::Plain(body, color) => {
                 let ink = if flagged { tokens.spark } else { color };
-                detail_row =
-                    detail_row.child(label(body, 9.5, FontWeight::Medium, ink).ellipsis());
+                detail_row = detail_row
+                    .child(text_line(body, 9.5, FontWeight::Medium, 1.25, ink).ellipsis());
             }
             DetailSpec::Split {
                 prefix,
@@ -639,14 +664,23 @@ fn main_part(dock: &Dock<'_, '_>, line: Line<'_>) -> Element {
             } => {
                 detail_row = detail_row
                     .child(
-                        label(prefix, 9.5, FontWeight::Regular, prefix_color)
+                        text_line(prefix, 9.5, FontWeight::Regular, 1.25, prefix_color)
                             .with_style(LayoutStyle::default().shrink(0.0)),
                     )
-                    .child(label(rest, 9.5, FontWeight::Regular, rest_color).ellipsis());
+                    .child(text_line(rest, 9.5, FontWeight::Regular, 1.25, rest_color).ellipsis());
             }
         }
         text = text.child(detail_row);
     }
+    let indicator_slot = Element::column(Role::Region)
+        .with_style(
+            LayoutStyle::column()
+                .w(16.0)
+                .align(Align::Center)
+                .justify(Justify::Center)
+                .shrink(0.0),
+        )
+        .child(line.indicator);
     let mut main = Element::row(Role::ListItem)
         .with_test_id(id)
         .with_label(line.task.title.clone())
@@ -663,38 +697,49 @@ fn main_part(dock: &Dock<'_, '_>, line: Line<'_>) -> Element {
                 .min_h(26.0)
                 .padding(Edges::xy(7.0, 5.0))
                 .gap(7.0)
-                .align(Align::Center),
+                .align(Align::Stretch),
         )
         .with_radius(tokens.radius_sm)
-        .child(line.indicator)
+        .child(indicator_slot)
         .child(text);
     if let Some((bot_name, accent)) = line.crew_tag {
+        let tag = Element::row(Role::Badge)
+            .with_style(
+                LayoutStyle::row()
+                    .padding(Edges::xy(5.0, 1.0))
+                    .align(Align::Center)
+                    .shrink(0.0),
+            )
+            .with_background(accent.with_alpha(0.16))
+            .with_border(Border::new(1.0, accent.with_alpha(0.55)))
+            .with_radius(3.0)
+            .child(Element::text(
+                bot_name.to_uppercase(),
+                TextStyle {
+                    font: FontKind::Mono,
+                    size: 9.0,
+                    weight: FontWeight::SemiBold,
+                    line_height: 1.3,
+                    color: accent,
+                    align: TextAlign::Left,
+                    wrap: false,
+                },
+            ));
         main = main.child(
-            Element::row(Role::Badge)
-                .with_style(
-                    LayoutStyle::row()
-                        .padding(Edges::xy(5.0, 1.0))
-                        .align(Align::Center)
-                        .shrink(0.0),
-                )
-                .with_background(accent.with_alpha(0.16))
-                .with_border(Border::new(1.0, accent.with_alpha(0.55)))
-                .with_radius(3.0)
-                .child(Element::text(
-                    bot_name.to_uppercase(),
-                    TextStyle {
-                        font: FontKind::Mono,
-                        size: 9.0,
-                        weight: FontWeight::SemiBold,
-                        line_height: 1.3,
-                        color: accent,
-                        align: TextAlign::Left,
-                        wrap: false,
-                    },
-                )),
+            Element::column(Role::Region)
+                .with_style(LayoutStyle::column().justify(Justify::Start).shrink(0.0))
+                .child(tag),
         );
     } else if let Some(age) = line.age {
-        main = main.child(label(age, 10.0, FontWeight::Regular, tokens.text_muted));
+        main = main.child(
+            Element::column(Role::Region)
+                .with_style(LayoutStyle::column().justify(Justify::Start).shrink(0.0))
+                .child(
+                    Element::row(Role::Region)
+                        .with_style(LayoutStyle::row().h(16.0).align(Align::Center).shrink(0.0))
+                        .child(text_line(age, 10.0, FontWeight::Regular, 1.45, tokens.text_muted)),
+                ),
+        );
     }
     main
 }
@@ -910,6 +955,7 @@ fn row(dock: &Dock<'_, '_>, section: ThreadDockSection, task: &OrchTask) -> Elem
         } else {
             IconKind::ChevronDown
         },
+        11.0,
         DockAction::ToggleSubthreads(task.id.clone()).into(),
     ));
     let mut group = Element::column(Role::Region)
@@ -1087,6 +1133,7 @@ pub fn ended_row(dock: &Dock<'_, '_>, task: &OrchTask) -> Element {
                         &format!("task-dismiss-{}", task.id),
                         &format!("Dismiss {subject}"),
                         IconKind::X,
+                        11.0,
                         DockAction::DismissEnded(task.id.clone()).into(),
                     )
                     .with_disabled(busy)

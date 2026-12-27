@@ -1,11 +1,12 @@
 use super::{link_button, small_button, Dock};
 use crate::main_view::RenderCtx;
 use roger_core::{
-    AnchorTo, Border, Color, CursorKind, DockAction, Edges, FontWeight, IconKind, PerfDisplayStyle,
-    PerfProcessUsage, Role, SettingsSection, ThemeMode, UiAction, UiCommand,
+    AnchorTo, Border, Color, CursorKind, DockAction, Edges, FontKind, FontWeight, IconKind,
+    PerfDisplayStyle, PerfProcessUsage, Role, SettingsSection, TextAlign, TextStyle, ThemeMode,
+    UiAction, UiCommand,
 };
 use roger_kit::{button, divider, label, paragraph, popover, spacer, switch_sm, ButtonVariant};
-use roger_layout::{AbsoluteInset, Align, Element, Justify, LayoutStyle, Placement, Side};
+use roger_layout::{AbsoluteInset, Align, Dim, Element, Justify, LayoutStyle, Placement, Side};
 use roger_protocol::{ComputeSnapshot, WorkerNodeStatus, WorkerNodeView};
 use roger_state::logic::integrations::provider_usage::{
     PacingStatus, ProviderUsageSummary, UsagePacing, UsageState, UsageTone,
@@ -34,6 +35,27 @@ fn tone_text_color(ctx: &RenderCtx<'_>, tone: UsageTone) -> Color {
     }
 }
 
+fn text_lh(
+    text: impl Into<String>,
+    size: f32,
+    weight: FontWeight,
+    line_height: f32,
+    color: Color,
+) -> Element {
+    Element::text(
+        text,
+        TextStyle {
+            font: FontKind::Sans,
+            size,
+            weight,
+            line_height,
+            color,
+            align: TextAlign::Left,
+            wrap: false,
+        },
+    )
+}
+
 fn track(
     ctx: &RenderCtx<'_>,
     width: f32,
@@ -42,19 +64,25 @@ fn track(
     color: Color,
     mark: Option<(f32, bool)>,
 ) -> Element {
-    let at = |value: f32| (width * value.clamp(0.0, 100.0) / 100.0).round();
+    let pct = pct.clamp(0.0, 100.0);
     let radius = height * 0.5;
     let mut bar = Element::container(Role::Region)
-        .with_style(LayoutStyle::default().w(width).h(height).shrink(0.0))
+        .with_style(LayoutStyle::default().w_full().h(height).shrink(0.0))
         .with_background(ctx.tokens.text_primary.with_alpha(0.10))
         .with_radius(radius)
         .child(
             Element::container(Role::Region)
-                .with_style(LayoutStyle::default().w(at(pct)).h(height))
+                .with_style(
+                    LayoutStyle::default()
+                        .width(Dim::Percent(pct))
+                        .h(height),
+                )
                 .with_background(color)
                 .with_radius(radius),
         );
     if let Some((mark_pct, active)) = mark {
+        let left = (width * mark_pct.clamp(0.0, 100.0) / 100.0 - 0.75)
+            .clamp(0.0, (width - 1.5).max(0.0));
         bar = bar.child(
             Element::container(Role::Region)
                 .with_style(
@@ -63,7 +91,7 @@ fn track(
                             Some(-1.0),
                             None,
                             None,
-                            Some(at(mark_pct).min(width - 1.5).max(0.0)),
+                            Some(left),
                         ))
                         .w(1.5)
                         .h(height + 2.0),
@@ -665,7 +693,7 @@ pub(super) fn compute(dock: &Dock<'_, '_>) -> Element {
                 )),
         );
     } else {
-        let width = ((inner - 10.0) / 3.0).floor();
+        let chip_width = (inner - 10.0) / 3.0;
         for metric in &metrics {
             let tone = metric_tone(metric, caps);
             let fill = metric_fill_color(ctx, tone);
@@ -674,7 +702,8 @@ pub(super) fn compute(dock: &Dock<'_, '_>) -> Element {
                 Element::column(Role::Region)
                     .with_style(
                         LayoutStyle::column()
-                            .w(width)
+                            .w(chip_width)
+                            .min_w(0.0)
                             .padding(Edges::new(5.0, 6.0, 6.0, 6.0))
                             .gap(5.0)
                             .shrink(0.0),
@@ -685,14 +714,15 @@ pub(super) fn compute(dock: &Dock<'_, '_>) -> Element {
                     .child(
                         Element::row(Role::Region)
                             .with_style(LayoutStyle::row().w_full().align(Align::Center))
-                            .child(label(
+                            .child(text_lh(
                                 metric.label,
                                 9.5,
                                 FontWeight::Medium,
+                                1.15,
                                 tokens.text_muted,
                             ))
                             .child(spacer())
-                            .child(label(
+                            .child(text_lh(
                                 pct_text(metric.pct),
                                 10.5,
                                 if matches!(tone, MetricTone::Muted) {
@@ -700,12 +730,13 @@ pub(super) fn compute(dock: &Dock<'_, '_>) -> Element {
                                 } else {
                                     FontWeight::SemiBold
                                 },
+                                1.15,
                                 val,
                             )),
                     )
                     .child(track(
                         ctx,
-                        width - 14.0,
+                        (chip_width - 14.0).max(0.0),
                         3.0,
                         f32::from(metric.pct.unwrap_or(0)),
                         fill,
@@ -728,10 +759,11 @@ pub(super) fn compute(dock: &Dock<'_, '_>) -> Element {
         if paused {
             badge_row = badge_row.child(Element::icon(IconKind::Pause, tokens.warning, 9.0));
         }
-        badge_row = badge_row.child(label(
+        badge_row = badge_row.child(text_lh(
             badge,
             10.0,
             FontWeight::Medium,
+            1.45,
             if paused {
                 tokens.warning
             } else {
@@ -747,7 +779,13 @@ pub(super) fn compute(dock: &Dock<'_, '_>) -> Element {
                         .gap(6.0)
                         .align(Align::Center),
                 )
-                .child(label("Performance", 11.0, FontWeight::Medium, heading_ink))
+                .child(text_lh(
+                    "Performance",
+                    11.0,
+                    FontWeight::Medium,
+                    1.45,
+                    heading_ink,
+                ))
                 .child(spacer())
                 .child(badge_row),
         );
@@ -1212,6 +1250,7 @@ pub fn readout(ctx: &RenderCtx<'_>) -> Option<Element> {
                 "perf-readout-close",
                 "Hide performance",
                 IconKind::X,
+                11.0,
                 DockAction::TogglePerfReadout.into(),
             )
             .with_tooltip("Hide performance"),
