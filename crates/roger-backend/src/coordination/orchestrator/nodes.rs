@@ -1311,7 +1311,33 @@ impl WorkerNodeManager {
         local_admission_err: Option<&str>,
     ) -> NodePlacement {
         let nodes = state.db.list_worker_nodes().unwrap_or_default();
-        select_node_from_list(&nodes, task, project, local_admission_err)
+        let mut nodes = nodes;
+        // why: a heartbeat lags behind the turns this machine has just sent.
+        let sent = store::running_by_node(&state.db).unwrap_or_default();
+        for node in &mut nodes {
+            let sent = sent.get(&node.id).copied().unwrap_or(0);
+            node.telemetry.active_slots = node.telemetry.active_slots.max(sent);
+        }
+        if task.is_turbo_lead() {
+            return NodePlacement::Local;
+        }
+        let spread = super::turbo::leads(&state.db, task)
+            && task.compute_paused_at.is_none()
+            && project.is_some_and(|p| p.default_use_worktree)
+            && placement_target(task, project).eq_ignore_ascii_case("auto");
+        if !spread {
+            return select_node_from_list(&nodes, task, project, local_admission_err);
+        }
+        let cap = state
+            .db
+            .get_settings()
+            .unwrap_or_default()
+            .compute_max_concurrent_tasks as usize;
+        let local_free = match local_admission_err {
+            Some(_) => 0,
+            None => cap.saturating_sub(super::turbo::running_here(state)),
+        };
+        spread_placement(&nodes, task, local_free)
     }
 
     pub async fn sync_project_to_worker(
@@ -2024,14 +2050,8 @@ pub fn rank_overflow_candidates(
     eligible
 }
 
-pub fn select_node_from_list(
-    nodes: &[WorkerNodeRecord],
-    task: &OrchTask,
-    project: Option<&Project>,
-    local_admission_err: Option<&str>,
-) -> NodePlacement {
-    let raw_target = task
-        .node_id
+fn placement_target<'a>(task: &'a OrchTask, project: Option<&'a Project>) -> &'a str {
+    task.node_id
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -2047,7 +2067,38 @@ pub fn select_node_from_list(
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
         })
-        .unwrap_or("auto");
+        .unwrap_or("auto")
+}
+
+/// why: the machine with the most free slots spreads the work; this one wins a tie.
+fn spread_placement(
+    nodes: &[WorkerNodeRecord],
+    task: &OrchTask,
+    local_free: usize,
+) -> NodePlacement {
+    let mut best = (local_free, NodePlacement::Local);
+    for node in rank_overflow_candidates(nodes, &task.agent_id, task.project_id.as_deref()) {
+        let free = available_slots(&node);
+        if free > best.0 {
+            best = (free, NodePlacement::Remote(node.id));
+        }
+    }
+    if best.0 > 0 {
+        return best.1;
+    }
+    NodePlacement::WaitForNode {
+        node_id: "auto".to_string(),
+        reason: "Waiting for a free slot on any machine".to_string(),
+    }
+}
+
+pub fn select_node_from_list(
+    nodes: &[WorkerNodeRecord],
+    task: &OrchTask,
+    project: Option<&Project>,
+    local_admission_err: Option<&str>,
+) -> NodePlacement {
+    let raw_target = placement_target(task, project);
 
     if raw_target.eq_ignore_ascii_case("local") {
         return NodePlacement::Local;

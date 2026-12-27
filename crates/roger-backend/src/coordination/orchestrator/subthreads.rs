@@ -11,9 +11,11 @@ use super::runner::{
     spawn_task_turn_with_attachments,
 };
 use super::settle::{close_task, has_unmerged_changes};
+use super::turbo;
 use super::store::{self, CreateOrchDecisionParams, CreateOrchTaskParams, UpdateOrchTaskParams};
 use super::ticket_manager::start_new_thread;
 use super::types::{
+    AutonomyMode,
     compact_single_line, OrchDecision, OrchDecisionOption, OrchEvent, OrchTask, OrchTaskStatus,
 };
 use super::waits::{self, WaitRule::Finished};
@@ -135,7 +137,7 @@ fn check_can_add_with_limit(
         return Err("At least one sub-thread is required".to_string());
     }
     let open = open_subthreads(db, &parent.id)?;
-    if build_teams::has_writers(&open) {
+    if limit.is_some() && build_teams::has_writers(&open) {
         return Err(build_teams::WRITERS_WORKING.to_string());
     }
     if let Some(max) = limit {
@@ -250,7 +252,24 @@ async fn create_subthread(
         },
     )?;
     match ensure_task_worktree(state, &task).await {
-        Ok(promoted) => Ok(promoted.unwrap_or(task)),
+        Ok(promoted) => {
+            let task = promoted.unwrap_or(task);
+            if !parent.is_turbo_lead() {
+                return Ok(task);
+            }
+            // why: The machine the user picked for the lead is where its slices run, and it is set
+            // only now because a thread bound elsewhere gets no folder here to merge from.
+            let updated = store::update_task(
+                &state.db,
+                &task.id,
+                UpdateOrchTaskParams {
+                    autonomy_mode: Some(AutonomyMode::Full),
+                    requested_node_id: Some(parent.requested_node_id.clone()),
+                    ..Default::default()
+                },
+            )?;
+            Ok(updated.unwrap_or(task))
+        }
         Err(e) => {
             store::delete_task(&state.db, &task.id)?;
             Err(e)
@@ -264,7 +283,7 @@ async fn start_subthread(
     task: OrchTask,
     prompt: String,
 ) -> Result<OrchTask, String> {
-    let started = if build_teams::is_writer(&task) {
+    let started = if build_teams::is_writer(&task) && !turbo::leads(&state.db, &task) {
         spawn_task_turn(state.clone(), task.id.clone(), prompt).await
     } else {
         start_new_thread(state, &task.id, prompt, Vec::new()).await
@@ -469,7 +488,7 @@ pub async fn rest_parent(
                     } else {
                         OrchTaskStatus::Paused
                     }),
-                    current_activity: Some(waiting.then(|| waiting_activity(&subs))),
+                    current_activity: Some(waiting.then(|| waiting_activity(&state.db, id, &subs))),
                     error: Some(error.map(str::to_string)),
                     merge_queued: Some(false),
                     conflict_resolution: Some(None),
@@ -489,8 +508,14 @@ pub async fn rest_parent(
     Ok(rested)
 }
 
-fn waiting_activity(subs: &[OrchTask]) -> String {
-    let noun = if build_teams::has_writers(subs) {
+fn waiting_activity(db: &Database, parent_id: &str, subs: &[OrchTask]) -> String {
+    let turbo = store::get_task(db, parent_id)
+        .ok()
+        .flatten()
+        .is_some_and(|t| t.is_turbo_lead());
+    let noun = if turbo {
+        "slice"
+    } else if build_teams::has_writers(subs) {
         "writer"
     } else {
         "sub-thread"
@@ -558,6 +583,9 @@ pub fn refuse_if_waiting(db: &Database, parent_id: &str) -> Result<(), String> {
     if !is_waiting(db, parent_id)? {
         return Ok(());
     }
+    if store::get_task(db, parent_id)?.is_some_and(|t| t.is_turbo_lead()) {
+        return Err("Slices are still open. End your turn now: you are resumed as they finish.".to_string());
+    }
     Err("Your sub-threads are still working. End your turn now: you are resumed when all of them have finished.".to_string())
 }
 
@@ -583,7 +611,12 @@ pub async fn check(state: &AppState, parent_id: &str) -> Result<(), String> {
     {
         return Ok(());
     }
-    if build_teams::has_writers(&open_subthreads(&state.db, parent_id)?) {
+    // why: a Turbo lead must also hear of a cancelled slice, which is no longer open.
+    let turbo_slices = parent.is_turbo_lead()
+        && store::list_subthreads(&state.db, parent_id)?
+            .iter()
+            .any(|t| build_teams::is_writer(t) && t.acknowledged_at.is_none());
+    if turbo_slices || build_teams::has_writers(&open_subthreads(&state.db, parent_id)?) {
         return build_teams::collect(state, parent_id).await;
     }
     if !waits::release_if_all_done(&state.db, parent_id, Finished)? {
@@ -769,12 +802,15 @@ pub fn context_block(db: &Database, task: &OrchTask) -> Result<Option<String>, S
     }
     let subs = open_subthreads(db, &task.id)?;
     if subs.is_empty() {
+        if task.is_turbo_lead() {
+            return Ok(None);
+        }
         return Ok(Some(format!(
             "### Sub-threads\nWhen the user wants several versions of one thing, or independent parts they will judge together, call `task_spawn_subthreads` once (up to {MAX_SUBTHREADS}). They start from this thread's branch, so commit anything they need first. Then end your turn: you are resumed when all have finished, to compare them and show one results card. Do not use sub-threads for steps that depend on each other."
         )));
     }
     if build_teams::has_writers(&subs) {
-        return build_teams::lead_context(db, &subs).map(Some);
+        return build_teams::lead_context(db, &task, &subs).map(Some);
     }
     let next = if is_waiting(db, &task.id)? {
         "Some are still working. You are resumed when all have finished, so do not wait for them inside your turn and do not call `task_complete`."

@@ -1,4 +1,4 @@
-use super::types::{AutonomyMode, OrchDecision, OrchDecisionOption, OrchTask};
+use super::types::{OrchDecision, OrchDecisionOption, OrchTask};
 
 pub const AUTO_RESOLVED_PREFIX: &str = "[Auto-resolved · Autonomous mode]";
 
@@ -15,7 +15,7 @@ pub enum DecisionPolicy {
 }
 
 pub fn evaluate_decision(task: &OrchTask, decision: &OrchDecision) -> DecisionPolicy {
-    if task.autonomy_mode != AutonomyMode::Full {
+    if !task.autonomy_mode.is_autonomous() {
         return DecisionPolicy::PauseForUser {
             reason: "autonomy_off",
         };
@@ -99,6 +99,7 @@ pub fn inline_auto_resolve_instruction(kind: &str) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    use super::super::types::AutonomyMode;
     use super::*;
     use crate::coordination::orchestrator::types::{OrchDecisionQuestion, OrchTaskStatus};
 

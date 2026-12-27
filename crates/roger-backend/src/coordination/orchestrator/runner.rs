@@ -219,13 +219,15 @@ pub(crate) fn require_project_folder(proj: &Project) -> Result<(), String> {
 /// Every thread on a git repo runs in its own worktree, so agent edits never land in the
 /// primary checkout. Only a per-repo `default_use_worktree = false` opts out.
 pub async fn ensure_task_worktree(state: &AppState, task: &OrchTask) -> Result<Option<OrchTask>, String> {
+    // why: a Turbo lead merges on this machine; the machine picked for it is where its slices run.
     if task.node_id.as_deref().is_some_and(|n| !n.trim().is_empty())
         || task
             .requested_node_id
             .as_deref()
             .map(str::trim)
             .is_some_and(|n| {
-                !n.is_empty()
+                !task.is_turbo_lead()
+                    && !n.is_empty()
                     && !n.eq_ignore_ascii_case("local")
                     && !n.eq_ignore_ascii_case("auto")
             })
@@ -1093,7 +1095,10 @@ pub(crate) fn build_worker_context_block(task: &OrchTask) -> String {
     lines.push("When a user approves a Decision Card while adding substantial new visual, UX, or design ideas in their guidance (for example, a new animation concept or visual variant), prototype and confirm the new visual idea in this same thread via `task_request_decision` (with an updated `mockup` or visual artifact) before jumping straight into unreviewed code changes — unless they explicitly say to skip prototyping and build immediately.".to_string());
     lines.push("For `mermaid` diagrams rendered in Cards: prefer `flowchart TD` (or `LR` only for <=5 linear stages), max 2 subgraph levels, concise labels (<=5 words; put longer explanations in a companion `spec`/`doc`), and <=16 nodes per diagram.".to_string());
     lines.push(domain_context::WORKER_PLAN_SPEC_DOMAIN_GUIDANCE.to_string());
-    if task.parent_task_id.is_none() {
+    if task.is_turbo_lead() {
+        lines.push(String::new());
+        lines.push(super::turbo::contract().to_string());
+    } else if task.parent_task_id.is_none() {
         lines.push(String::new());
         let guidance_model = if task.model_tier.as_deref() != Some("orchestrator_neon")
             && task.work_stage != "building"
@@ -2159,7 +2164,13 @@ async fn start_turn(
                 return;
             }
             if super::nodes::is_worker_offline_error(&err) {
-                let _ = store::hold_prompt(&state.db, &task.id, COMPUTE_PAUSE_RESUME_PROMPT);
+                // why: a cut off writer has no saved session, so it needs its whole job again.
+                let held = if build_teams::is_writer(&task) {
+                    format!("{COMPUTE_PAUSE_RESUME_PROMPT}\n\nYour job:\n{}", task.goal)
+                } else {
+                    COMPUTE_PAUSE_RESUME_PROMPT.to_string()
+                };
+                let _ = store::hold_prompt(&state.db, &task.id, &held);
                 let _ = store::set_queue_reason(&state.db, &task.id, Some("Worker offline"));
                 if let Ok(Some(updated)) = store::update_task(
                     &state.db,

@@ -1,6 +1,7 @@
 use super::runner::{continue_task_turn, ensure_task_worktree};
 use super::store;
 use super::subthreads::{self, SubthreadSpec};
+use super::turbo;
 use super::types::{compact_single_line, OrchTask, OrchTaskStatus};
 use super::waits::{self, WaitRule::Finished};
 use crate::db::Database;
@@ -168,7 +169,17 @@ pub fn writer_context(lead_title: &str) -> String {
     )
 }
 
-pub fn lead_context(db: &Database, writers: &[OrchTask]) -> Result<String, String> {
+pub fn lead_context(
+    db: &Database,
+    lead: &OrchTask,
+    writers: &[OrchTask],
+) -> Result<String, String> {
+    if lead.is_turbo_lead() {
+        return Ok(format!(
+            "### Your Slices\n{}\n\nRoger merges each one into your branch as it finishes and resumes you. Do not wait for them inside your turn, do not do an open slice yourself, and do not call `task_complete` while one is open.",
+            subthreads::describe_all(db, writers)?
+        ));
+    }
     Ok(format!(
         "### Your Writers\n{}\n\nRoger resumes you when all of them have finished, with their branches merged into yours. Do not wait for them inside your turn, do not do their slices yourself, and do not call `task_complete` before then.",
         subthreads::describe_all(db, writers)?
@@ -182,16 +193,25 @@ pub async fn run_writers(
 ) -> Result<Vec<OrchTask>, String> {
     let parent = store::get_task(&state.db, parent_id)?
         .ok_or_else(|| format!("Task '{parent_id}' not found"))?;
-    let team = BuildTeam::parse(&parent.model)
-        .filter(BuildTeam::is_mixed)
-        .ok_or_else(|| {
-            "`task_run_writers` is only for a build whose lead and writer run on different engines. Start writers with your own sub-agent tool instead.".to_string()
-        })?;
+    let turbo = parent.is_turbo_lead();
+    let team = BuildTeam::parse(&parent.model);
+    if !turbo && !team.as_ref().is_some_and(BuildTeam::is_mixed) {
+        return Err("`task_run_writers` is only for a build whose lead and writer run on different engines. Start writers with your own sub-agent tool instead.".to_string());
+    }
     let open = subthreads::open_subthreads(&state.db, parent_id)?;
     if open.iter().any(|t| !is_writer(t)) {
         return Err("This thread has open sub-threads. Writers can start once those are closed.".to_string());
     }
-    if !open.is_empty() || subthreads::is_waiting(&state.db, parent_id)? {
+    if turbo {
+        let room = turbo::MAX_OPEN_SLICES.saturating_sub(open.len());
+        if slices.len() > room {
+            return Err(format!(
+                "At most {} slices can be open at once and {} are. Start {room} now and the rest when some finish.",
+                turbo::MAX_OPEN_SLICES,
+                open.len()
+            ));
+        }
+    } else if !open.is_empty() || subthreads::is_waiting(&state.db, parent_id)? {
         return Err("Your writers are still working. End your turn now: you are resumed when all of them have finished.".to_string());
     }
     if slices.is_empty() {
@@ -203,20 +223,32 @@ pub async fn run_writers(
     {
         return Err("Every item needs a 'title' and a 'prompt'".to_string());
     }
+    let parent = if turbo {
+        ensure_task_worktree(state, &parent).await?.unwrap_or(parent)
+    } else {
+        parent
+    };
     let worktree = parent.worktree_path.as_deref().map(Path::new).filter(|d| d.is_dir());
+    if turbo && worktree.is_none() {
+        return Err("Slices each need their own branch and this thread has none (no git repository, or worktrees are turned off for the project). Do the work yourself.".to_string());
+    }
     if let Some(dir) = worktree {
         if git_diff::worktree_has_uncommitted_files(dir).await? {
             return Err("Commit your changes first, writers start from your branch".to_string());
         }
     }
+    let (agent_id, model) = match &team {
+        Some(team) => (team.writer_agent().to_string(), team.writer.clone()),
+        None => (parent.agent_id.clone(), parent.model.clone()),
+    };
     let specs = slices
         .into_iter()
         .map(|slice| SubthreadSpec {
             title: slice.title,
             goal: slice.prompt.clone(),
             prompt: slice.prompt,
-            agent_id: team.writer_agent().to_string(),
-            model: team.writer.clone(),
+            agent_id: agent_id.clone(),
+            model: model.clone(),
             task_class: Some(WRITER_CLASS.to_string()),
             model_tier: Some("orchestrator_neon".to_string()),
         })
@@ -237,7 +269,7 @@ pub(super) async fn collect(state: &AppState, parent_id: &str) -> Result<(), Str
         return Ok(());
     };
     let parent = ensure_task_worktree(state, &parent).await?.unwrap_or(parent);
-    if still_working(&state.db, parent_id)?
+    if (!parent.is_turbo_lead() && still_working(&state.db, parent_id)?)
         || !state.orchestrator.try_claim_active_merge(parent_id).await
     {
         return Ok(());
@@ -259,7 +291,13 @@ pub(super) async fn collect(state: &AppState, parent_id: &str) -> Result<(), Str
         }
         return Ok(());
     }
-    waits::remove_waits(&state.db, parent_id, None, Finished)?;
+    if parent.is_turbo_lead() {
+        for writer in &writers {
+            waits::remove_waits(&state.db, parent_id, Some(&writer.id), Finished)?;
+        }
+    } else {
+        waits::remove_waits(&state.db, parent_id, None, Finished)?;
+    }
     let closing = writers
         .into_iter()
         .filter(|t| t.status != OrchTaskStatus::Cancelled)
@@ -278,30 +316,41 @@ async fn merge_writers(state: &AppState, parent: OrchTask) -> Result<Option<Roun
     {
         return Ok(None);
     }
-    let writers: Vec<OrchTask> = store::list_subthreads(&state.db, &parent.id)?
-        .into_iter()
-        .filter(|t| is_writer(t) && t.acknowledged_at.is_none())
-        .filter(|t| open.iter().any(|w| w.waits_for_id == t.id))
-        .collect();
-    if writers.is_empty() || still_working(&state.db, &parent.id)? {
+    let turbo = parent.is_turbo_lead();
+    let (writers, running): (Vec<OrchTask>, Vec<OrchTask>) =
+        store::list_subthreads(&state.db, &parent.id)?
+            .into_iter()
+            .filter(|t| is_writer(t) && t.acknowledged_at.is_none())
+            .filter(|t| open.iter().any(|w| w.waits_for_id == t.id))
+            .partition(|t| !turbo || subthreads::is_finished(t.status));
+    if writers.is_empty() || (!turbo && still_working(&state.db, &parent.id)?) {
         return Ok(None);
     }
     let finished: Vec<OrchTask> = writers.iter().filter(|t| succeeded(t)).cloned().collect();
     let mut notes = subthreads::bring_in(state, &parent, &finished, true)
         .await
         .into_iter();
-    let report = writers
-        .iter()
-        .map(|writer| {
-            let note = succeeded(writer)
-                .then(|| notes.next())
-                .flatten()
-                .unwrap_or_else(|| unmerged_note(writer));
-            describe(writer, &note)
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
+    let mut report = Vec::with_capacity(writers.len());
+    for writer in &writers {
+        let note = succeeded(writer)
+            .then(|| notes.next())
+            .flatten()
+            .unwrap_or_else(|| unmerged_note(writer));
+        if turbo {
+            turbo::record_problem(state, writer, &note)?;
+        }
+        report.push(describe(writer, &note));
+    }
+    let report = report.join("\n");
     subthreads::mark_closed(&state.db, &writers, true)?;
+    if turbo {
+        let prompt = turbo_prompt(&report, &running);
+        return Ok(Some(Round {
+            parent,
+            writers,
+            prompt,
+        }));
+    }
     let prompt = format!(
         "Your writers have finished:\n\n{report}\n\nRead the full diff against the approved plan and run independent verification checks (lint, UI tests, backend tests) side by side in parallel as shell commands yourself; do not rely on a writer's report. Make only tiny corrections yourself, and merge whatever you need from anything noted as not merged. Send larger fixes in different files together as parallel items in another `task_run_writers` round (telling the user if swarming and how many writers, at most twice), or finish with `task_complete`, saying what the audit found and which checks passed."
     );
@@ -310,6 +359,20 @@ async fn merge_writers(state: &AppState, parent: OrchTask) -> Result<Option<Roun
         writers,
         prompt,
     }))
+}
+
+fn turbo_prompt(report: &str, running: &[OrchTask]) -> String {
+    let next = if running.is_empty() {
+        "No slices are open. Start any that were waiting on these with `task_run_writers` and end your turn. Otherwise read the full diff, run the project's checks yourself and call `task_complete`, saying which checks passed and naming every slice that failed or was left out.".to_string()
+    } else {
+        let titles = running
+            .iter()
+            .map(|t| format!("- {}", t.title))
+            .collect::<Vec<_>>()
+            .join("\n");
+        format!("Still open:\n{titles}\n\nDeal with what came in, start any slice that was waiting on it with `task_run_writers`, then end your turn: you are resumed when more finish. Do not call `task_complete` yet.")
+    };
+    format!("These slices have finished:\n\n{report}\n\nMerge whatever you need from anything noted as not merged, and restart failed slices if their work is still needed.\n\n{next}")
 }
 
 fn still_working(db: &Database, parent_id: &str) -> Result<bool, String> {
