@@ -126,19 +126,12 @@ pub fn build(ctx: &RenderCtx<'_>, task: Option<&OrchTask>) -> Element {
                 .align(Align::Center),
         );
     if let Some(task) = task {
-        let show_meta = shows_diff_stats(ctx.state);
         row = row
             .child(identity(ctx, task))
             .child(sep(tokens))
             .children(crate::features::artifacts::rail_toggle(ctx, task))
             .child(tabs(ctx, task))
-            .children(if show_meta {
-                crate::features::diff::header_meta(ctx, task)
-            } else {
-                Vec::new()
-            })
-            .child(actions(ctx, task))
-            .child(sep(tokens));
+            .child(actions(ctx, task));
     } else if let Some(file) = &ctx.state.features.inspector.open_file {
         let name = file.path.rsplit('/').next().unwrap_or(&file.path);
         row = row
@@ -152,12 +145,14 @@ pub fn build(ctx: &RenderCtx<'_>, task: Option<&OrchTask>) -> Element {
                 .with_test_id("inspector-title")
                 .with_tooltip(file.path.clone()),
             )
-            .child(roger_kit::spacer());
+            .child(roger_kit::spacer())
+            .child(close_button(ctx));
     } else {
-        row = row.child(roger_kit::spacer());
+        row = row
+            .child(roger_kit::spacer())
+            .child(close_button(ctx));
     }
-    row.child(close_button(ctx))
-        .with_background(tokens.bg_sidebar)
+    row.with_background(tokens.bg_sidebar)
 }
 
 fn close_button(ctx: &RenderCtx<'_>) -> Element {
@@ -291,6 +286,36 @@ fn identity(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
         } else {
             Color::TRANSPARENT
         };
+        let mut sizers = Element::column(Role::Region).with_style(
+            LayoutStyle::column()
+                .grow(1.0)
+                .shrink(1.0)
+                .min_w(0.0)
+                .align(Align::Start)
+                .clip(),
+        );
+        sizers = sizers.child(
+            label(
+                title.as_str(),
+                tokens.size_sm,
+                FontWeight::SemiBold,
+                tokens.text_strong,
+            )
+            .ellipsis(),
+        );
+        for candidate in widest_option_candidates(state, &title) {
+            let mut ghost = label(
+                candidate,
+                tokens.size_sm,
+                FontWeight::SemiBold,
+                Color::TRANSPARENT,
+            )
+            .with_role(Role::Region)
+            .with_label("");
+            ghost.style.height = Dim::Px(0.0);
+            ghost.style.overflow_clip = true;
+            sizers = sizers.child(ghost);
+        }
         Element::row(Role::Button)
             .with_test_id(SWITCHER_ANCHOR)
             .with_label("Switch thread")
@@ -300,7 +325,7 @@ fn identity(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
                 LayoutStyle::row()
                     .h(28.0)
                     .padding(Edges::new(0.0, 6.0, 0.0, 8.0))
-                    .gap(6.0)
+                    .gap(0.0)
                     .align(Align::Center)
                     .shrink(1.0)
                     .min_w(0.0)
@@ -320,15 +345,7 @@ fn identity(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
             .with_focusable(true)
             .with_focused(focused)
             .with_cursor(CursorKind::Pointer)
-            .child(
-                label(
-                    title.as_str(),
-                    tokens.size_sm,
-                    FontWeight::SemiBold,
-                    tokens.text_strong,
-                )
-                .ellipsis(),
-            )
+            .child(sizers)
             .child(Element::icon(IconKind::ChevronDown, tokens.text_muted, 12.0))
     } else {
         label(
@@ -374,6 +391,35 @@ fn identity(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
     row
 }
 
+fn widest_option_candidates(state: &AppState, current_title: &str) -> Vec<String> {
+    let mut scored: Vec<(u32, String)> = state
+        .tasks
+        .iter()
+        .chain(state.history_tasks.iter())
+        .map(|task| {
+            let prefix = if task.parent_task_id.is_some() {
+                "↳ "
+            } else {
+                ""
+            };
+            let text = format!("{prefix}{}", task.title);
+            let weight = text
+                .chars()
+                .map(|c| match c {
+                    'm' | 'M' | 'w' | 'W' | '↳' => 14,
+                    'i' | 'l' | 'I' | '1' | '.' | ',' | ':' | ';' | '\'' | '!' | ' ' => 5,
+                    c if c.is_uppercase() => 12,
+                    _ => 9,
+                })
+                .sum();
+            (weight, text)
+        })
+        .filter(|(_, text)| text != current_title)
+        .collect();
+    scored.sort_by(|a, b| b.0.cmp(&a.0));
+    scored.into_iter().take(3).map(|(_, text)| text).collect()
+}
+
 fn clip_title(title: &str) -> String {
     const MAX: usize = 34;
     match title.char_indices().nth(MAX) {
@@ -408,11 +454,6 @@ pub fn switcher_menu(ctx: &RenderCtx<'_>, current: &OrchTask) -> Option<Element>
     menu(ctx.ui, SWITCHER, Placement::default(), items, ctx.tokens)
 }
 
-fn shows_diff_stats(state: &AppState) -> bool {
-    state.features.inspector.open_file.is_none()
-        && matches!(state.inspector_tab, InspectorTab::Diff | InspectorTab::Impact)
-}
-
 fn artifact_icon(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> IconKind {
     if is_shell_script_artifact(artifact, ctx.state.artifact_text(&artifact.id))
         || artifact.kind == "script"
@@ -443,16 +484,14 @@ fn tabs(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
     let tokens = ctx.tokens;
     let state = ctx.state;
     let area = scroll_area(ctx.ui, "inspector-tabs", tokens);
-    let mut style = LayoutStyle::row()
+    let style = LayoutStyle::row()
         .grow(1.0)
-        .min_w(96.0)
+        .w(0.0)
+        .min_w(0.0)
         .gap(4.0)
         .padding(Edges::xy(0.0, 5.0))
         .align(Align::Center)
         .clip();
-    if !(shows_diff_stats(state) && ctx.viewport.width > 1120.0) {
-        style = style.w(0.0);
-    }
     let mut list = scroll_axis(area, ScrollAxis::Horizontal)
         .with_role(Role::TabList)
         .with_label("Thread views and artifacts")
@@ -573,23 +612,27 @@ fn actions(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
     }
 
     if tab == Some(InspectorTab::Impact) {
-        row = row.child(icon_button(
-            ctx,
-            "inspector-refresh-impact",
-            "Refresh change impact",
-            IconKind::Refresh,
-            DiffAction::Refresh(task.id.clone()).into(),
-        ));
+        row = row
+            .children(crate::features::diff::header_meta(ctx, task))
+            .child(icon_button(
+                ctx,
+                "inspector-refresh-impact",
+                "Refresh change impact",
+                IconKind::Refresh,
+                DiffAction::Refresh(task.id.clone()).into(),
+            ));
     }
 
     if tab == Some(InspectorTab::Diff) {
-        row = row.child(icon_button(
-            ctx,
-            "inspector-diff-refresh",
-            "Refresh",
-            IconKind::Refresh,
-            DiffAction::Refresh(task.id.clone()).into(),
-        ));
+        row = row
+            .children(crate::features::diff::header_meta(ctx, task))
+            .child(icon_button(
+                ctx,
+                "inspector-diff-refresh",
+                "Refresh",
+                IconKind::Refresh,
+                DiffAction::Refresh(task.id.clone()).into(),
+            ));
     }
 
     if tab == Some(InspectorTab::ReviewGuide) {
@@ -651,7 +694,10 @@ fn actions(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
             .with_checked(Some(autonomous)),
         );
     }
-    row
+    if !row.children.is_empty() {
+        row = row.child(sep(tokens));
+    }
+    row.child(close_button(ctx))
 }
 
 fn status_badge(task: &OrchTask) -> (String, Tone) {

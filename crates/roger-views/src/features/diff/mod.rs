@@ -50,9 +50,10 @@ pub fn header_meta(ctx: &RenderCtx<'_>, task: &OrchTask) -> Vec<Element> {
         .with_style(
             LayoutStyle::row()
                 .max_w(220.0)
+                .margin(Edges::new(0.0, 2.0, 0.0, 0.0))
                 .gap(5.0)
                 .align(Align::Center)
-                .shrink(1.0)
+                .shrink(0.0)
                 .min_w(0.0)
                 .clip(),
         )
@@ -72,14 +73,7 @@ pub fn header_meta(ctx: &RenderCtx<'_>, task: &OrchTask) -> Vec<Element> {
                     .with_test_id("inspector-diff-summary"),
             );
     }
-    vec![yielding(meta)]
-}
-
-fn yielding(mut stat: Element) -> Element {
-    stat.style.flex_shrink = 1000.0;
-    stat.style.min_width = Dim::Px(0.0);
-    stat.style.overflow_clip = true;
-    stat
+    vec![meta]
 }
 
 pub fn build(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {

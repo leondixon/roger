@@ -344,10 +344,12 @@ fn an_earlier_revision_is_compared_and_restored() {
             version: Some(2),
         })
     );
-    run(&mut app, json!([{ "op": "press_key", "key": "escape" }]));
     run(
         &mut app,
-        json!([{ "op": "assert_node", "test_id": "compare-title", "label_contains": "v2 (You)" }]),
+        json!([
+            { "op": "assert_absent", "test_id": "revision-2-compare" },
+            { "op": "assert_node", "test_id": "compare-title", "label_contains": "v2 (You)" },
+        ]),
     );
     shots(&mut app, "compare");
     click(&mut app, "compare-close");
@@ -363,6 +365,10 @@ fn an_earlier_revision_is_compared_and_restored() {
             version: 2,
         })
     );
+    run(
+        &mut app,
+        json!([{ "op": "assert_absent", "test_id": "revision-2-restore" }]),
+    );
 }
 
 #[test]
@@ -371,10 +377,10 @@ fn text_that_is_not_markdown_is_compared_side_by_side() {
     let mut app = harness(with_history("json", now, "open = 9\nclose = 16\n"));
     click(&mut app, "artifact-history");
     click(&mut app, "revision-2-compare");
-    run(&mut app, json!([{ "op": "press_key", "key": "escape" }]));
     run(
         &mut app,
         json!([
+            { "op": "assert_absent", "test_id": "revision-2-compare" },
             { "op": "assert_node", "test_id": "compare-previous-pane" },
             { "op": "assert_node", "test_id": "compare-current-pane" },
         ]),

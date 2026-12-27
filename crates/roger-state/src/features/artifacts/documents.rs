@@ -14,6 +14,7 @@ use crate::logic::threads::video::is_video_artifact;
 use crate::{AppState, BackendEffect};
 use roger_core::{
     ArtifactsAction, CommentFilter, DocMode, DocumentAction, InspectorTab, NativeAction, UiAction,
+    UiCommand,
 };
 use roger_protocol::{
     artifact_download_path, ApiCommand, ArtifactCommand, ArtifactReply, CreateAnnotationBody,
@@ -866,7 +867,9 @@ impl AppState {
                     Some(version) => self.compare_with(&artifact_id, version),
                     None => self.features.artifacts.documents.compare = None,
                 }
-                None
+                Some(BackendEffect::Ui(UiCommand::ClosePopover {
+                    id: "artifact-revisions".into(),
+                }))
             }
             D::Restore {
                 artifact_id,
@@ -884,6 +887,10 @@ impl AppState {
                     version,
                 });
                 self.features.artifacts.documents.restoring = effect.is_some();
+                self.pending_effects
+                    .push(BackendEffect::Ui(UiCommand::ClosePopover {
+                        id: "artifact-revisions".into(),
+                    }));
                 effect
             }
             D::ToggleComments(artifact_id) => {
