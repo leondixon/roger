@@ -25,6 +25,11 @@ pub fn evaluate_decision(task: &OrchTask, decision: &OrchDecision) -> DecisionPo
             reason: "subthread_results_require_pick",
         };
     }
+    if decision.kind == super::types::VERSIONS_KIND {
+        return DecisionPolicy::PauseForUser {
+            reason: "versions_require_pick",
+        };
+    }
     if super::loop_runner::is_loop_stop_decision(decision) {
         return DecisionPolicy::PauseForUser {
             reason: "loop_stop_requires_user",

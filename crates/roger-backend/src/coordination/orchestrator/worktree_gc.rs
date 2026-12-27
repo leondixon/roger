@@ -53,7 +53,7 @@ fn collect_referenced_worktrees(db: &Database) -> Result<HashSet<PathBuf>, Strin
     let mut raw_paths: Vec<String> = Vec::new();
     db.with_conn(|conn| {
         for sql in [
-            "SELECT worktree_path FROM orch_tasks WHERE worktree_path IS NOT NULL AND trim(worktree_path) != ''",
+            "SELECT worktree_path FROM orch_tasks WHERE worktree_path IS NOT NULL AND trim(worktree_path) != '' AND home_machine_id IS NULL",
             "SELECT worktree_path FROM chats WHERE worktree_path IS NOT NULL AND trim(worktree_path) != ''",
         ] {
             let mut stmt = conn
@@ -324,7 +324,7 @@ async fn assess(
         );
         "could not tell what uses it"
     };
-    let tasks = store::list_tasks(db, None, None, None).map_err(unreadable)?;
+    let tasks = store::list_tasks_here(db).map_err(unreadable)?;
     let projects = db.list_projects().map_err(unreadable)?;
     let settings = db.get_settings().map_err(unreadable)?;
     if chat_worktrees(db)

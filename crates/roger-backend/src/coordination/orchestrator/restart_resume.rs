@@ -74,7 +74,7 @@ pub async fn claim_interrupted_threads(
         claimed_at: claimed_at.clone(),
     };
     let (tasks, enabled) = match (
-        store::list_tasks(&state.db, None, None, None),
+        store::list_tasks_here(&state.db),
         state.db.get_settings(),
     ) {
         (Ok(tasks), Ok(settings)) => (tasks, settings.auto_resume_threads),

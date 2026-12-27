@@ -907,7 +907,15 @@ pub async fn handle_orchestrator_mcp(
         let state = state.clone();
         let auth = auth.clone();
         // why: Boxing prevents handle_mcp_http/handle_single_message from stacking copies of execute_tool's large debug future.
-        Box::pin(async move { execute_tool(&state, &auth, role, &name, args).await })
+        Box::pin(async move {
+            if let Some(answer) = crate::sync::away_tool(&state, &name, &args).await {
+                return match answer {
+                    Ok(done) => ToolOutput::ok_json(&done),
+                    Err(e) => ToolOutput::err(e),
+                };
+            }
+            execute_tool(&state, &auth, role, &name, args).await
+        })
     })
     .await
 }
@@ -2065,6 +2073,9 @@ async fn execute_decision_request_inner(state: &AppState, task_id: &str, args: &
             "A sub-thread can't show a {kind} card: its parent thread presents the results. Finish with `task_complete`."
         ));
     }
+    if kind == "versions" {
+        return ToolOutput::err("Invalid decision kind 'versions'");
+    }
     if kind == "results" {
         if let Err(e) = check_card_links(&state.db, &task.id, args, &[]) {
             return ToolOutput::err(e);
@@ -2841,7 +2852,9 @@ async fn execute_tool(
                 Ok(decisions) => {
                     if let Some(pending) = decisions
                         .into_iter()
-                        .find(|d| d.status == "pending" && d.kind != "results")
+                        .find(|d| {
+                            d.status == "pending" && !matches!(d.kind.as_str(), "results" | "versions")
+                        })
                     {
                         let guidance = if pending.kind == "plan" {
                             format!(

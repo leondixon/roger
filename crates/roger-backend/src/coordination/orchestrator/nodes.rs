@@ -540,8 +540,11 @@ impl WorkerNodeManager {
             let _ = tx.send(RemoteTurnEvent::Disconnected(reason.to_string())).await;
         }
 
-        if let Ok(tasks) = store::list_tasks(&state.db, Some(OrchTaskStatus::Running), None, None) {
+        if let Ok(tasks) = store::list_tasks_here(&state.db) {
             for task in tasks {
+                if task.status != OrchTaskStatus::Running {
+                    continue;
+                }
                 if task.node_id.as_deref() == Some(node_id) {
                     if !state.orchestrator.is_task_active(&task.id).await {
                         let _ = store::set_queue_reason(&state.db, &task.id, Some("Worker offline"));

@@ -626,6 +626,7 @@ pub async fn send_or_queue_task_message(
     if let Some(refusal) = super::blockers::refusal(&existing) {
         return Err(refusal);
     }
+    super::home::must_run_here(&state.db, &task_id)?;
     let queued = state
         .orchestrator
         .while_task_busy(&task_id, || {
@@ -873,7 +874,9 @@ async fn supersede_pending_decisions_for_new_turn(
 ) -> Result<bool, String> {
     let pending: Vec<_> = store::list_decisions(&state.db, Some(task_id))?
         .into_iter()
-        .filter(|d| d.status == "pending" && d.kind != "results")
+        .filter(|d| {
+            d.status == "pending" && d.kind != "results" && d.kind != super::types::VERSIONS_KIND
+        })
         .collect();
     if pending.is_empty() {
         return Ok(false);
@@ -942,6 +945,7 @@ async fn start_turn(
     if let Some(refusal) = super::blockers::refusal(&existing) {
         return Err(refusal);
     }
+    super::home::must_run_here(&state.db, &task_id)?;
     if state.orchestrator.is_task_busy(&task_id).await {
         return Err(format!("Task '{task_id}' is already running"));
     }

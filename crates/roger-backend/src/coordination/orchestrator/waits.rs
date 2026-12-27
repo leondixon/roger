@@ -148,7 +148,10 @@ pub fn waits_on(db: &Database, waits_for_id: &str, rule: WaitRule) -> Result<Vec
 
 /// Every open wait under one rule, for sweeps after a restart.
 pub fn open_waits(db: &Database, rule: WaitRule) -> Result<Vec<Wait>, String> {
-    db.with_conn(|conn| query(conn, "rule = ?1 AND released_at IS NULL", &[rule.as_str()]))
+    let here = "rule = ?1 AND released_at IS NULL
+        AND NOT EXISTS (SELECT 1 FROM orch_tasks t
+                        WHERE t.id = orch_task_waits.task_id AND t.home_machine_id IS NOT NULL)";
+    db.with_conn(|conn| query(conn, here, &[rule.as_str()]))
 }
 
 fn reaches(open: &[Wait], start: &str, target: &str) -> bool {

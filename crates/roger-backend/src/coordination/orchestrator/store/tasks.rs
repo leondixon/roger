@@ -1,4 +1,5 @@
 use super::artifacts::list_artifacts;
+use super::super::home::HERE;
 use super::{now_rfc3339, opt_trimmed, to_optional_json, MAX_SUMMARY_CHARS, MAX_TITLE_CHARS};
 use super::super::media_snapshot;
 use super::super::types::{
@@ -149,7 +150,8 @@ const TASK_COLS: &str = concat!("id, title, goal, status, project_id, branch, ba
     node_id,
     requested_node_id,
     remote_branch_sha,
-    (SELECT w.name FROM worker_nodes w WHERE w.id = orch_tasks.node_id LIMIT 1),
+    COALESCE((SELECT m.name FROM sync_machines m WHERE m.id = orch_tasks.home_machine_id),
+             (SELECT w.name FROM worker_nodes w WHERE w.id = orch_tasks.node_id LIMIT 1)),
     source_task_ids_json");
 
 
@@ -367,7 +369,7 @@ pub fn queued_start(db: &Database, task_id: &str) -> Result<Option<QueuedStart>,
 pub fn list_queued_start_ids(db: &Database) -> Result<Vec<String>, String> {
     db.with_conn(|conn| {
         let mut stmt = conn
-            .prepare("SELECT id FROM orch_tasks WHERE status = 'queued' AND queued_start IS NOT NULL")
+            .prepare(&format!("SELECT id FROM orch_tasks WHERE status = 'queued' AND queued_start IS NOT NULL AND {HERE}"))
             .map_err(|e| e.to_string())?;
         let rows = stmt
             .query_map([], |r| r.get(0))
@@ -383,9 +385,9 @@ pub fn running_by_node(db: &Database) -> Result<HashMap<String, usize>, String> 
     db.with_conn(|conn| {
         let mut stmt = conn
             .prepare(
-                "SELECT node_id, COUNT(*) FROM orch_tasks
-                 WHERE node_id IS NOT NULL AND node_id != '' AND status IN (?1, ?2)
-                 GROUP BY node_id",
+                &format!("SELECT node_id, COUNT(*) FROM orch_tasks
+                 WHERE node_id IS NOT NULL AND node_id != '' AND status IN (?1, ?2) AND {HERE}
+                 GROUP BY node_id"),
             )
             .map_err(|e| e.to_string())?;
         let rows = stmt
@@ -406,7 +408,7 @@ pub fn list_compute_queued_tasks(db: &Database) -> Result<Vec<OrchTask>, String>
     db.with_conn(|conn| {
         let mut stmt = conn
             .prepare(&format!(
-                "SELECT {TASK_COLS} FROM orch_tasks WHERE status = 'queued' AND queue_reason IS NOT NULL ORDER BY CASE WHEN compute_paused_at IS NOT NULL THEN 0 ELSE 1 END ASC, compute_paused_at ASC, created_at ASC, rowid ASC"
+                "SELECT {TASK_COLS} FROM orch_tasks WHERE status = 'queued' AND queue_reason IS NOT NULL AND {HERE} ORDER BY CASE WHEN compute_paused_at IS NOT NULL THEN 0 ELSE 1 END ASC, compute_paused_at ASC, created_at ASC, rowid ASC"
             ))
             .map_err(|e| e.to_string())?;
         let rows = stmt
@@ -423,7 +425,7 @@ pub fn count_compute_queued_tasks(db: &Database) -> usize {
     db.with_conn(|conn| {
         let count: i64 = conn
             .query_row(
-                "SELECT COUNT(*) FROM orch_tasks WHERE status = 'queued' AND queue_reason IS NOT NULL",
+                &format!("SELECT COUNT(*) FROM orch_tasks WHERE status = 'queued' AND queue_reason IS NOT NULL AND {HERE}"),
                 [],
                 |r| r.get(0),
             )
@@ -438,7 +440,7 @@ pub fn count_compute_paused_tasks(db: &Database) -> usize {
     db.with_conn(|conn| {
         let count: i64 = conn
             .query_row(
-                "SELECT COUNT(*) FROM orch_tasks WHERE status = 'queued' AND compute_paused_at IS NOT NULL",
+                &format!("SELECT COUNT(*) FROM orch_tasks WHERE status = 'queued' AND compute_paused_at IS NOT NULL AND {HERE}"),
                 [],
                 |r| r.get(0),
             )
@@ -776,6 +778,19 @@ pub fn set_parent_task(
         .map_err(|e| e.to_string())
     })?;
     get_task(db, id)
+}
+
+
+/// why: anything that acts on threads by itself must leave the ones that run on another Mac alone.
+pub fn list_tasks_here(db: &Database) -> Result<Vec<OrchTask>, String> {
+    let away: std::collections::HashSet<String> = db.with_conn(|conn| {
+        conn.prepare(&format!("SELECT id FROM orch_tasks WHERE NOT ({HERE})"))
+            .and_then(|mut stmt| stmt.query_map([], |r| r.get(0))?.collect())
+            .map_err(|e| e.to_string())
+    })?;
+    let mut tasks = list_tasks(db, None, None, None)?;
+    tasks.retain(|task| !away.contains(&task.id));
+    Ok(tasks)
 }
 
 

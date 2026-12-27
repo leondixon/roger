@@ -12,9 +12,10 @@ pub mod wire;
 #[cfg(test)]
 mod tests;
 
-pub use away::away_middleware;
+pub use away::{away_middleware, away_tool};
 
 use crate::app::{AppState, AuthContext};
+use crate::coordination::orchestrator::blockers;
 use crate::events::ServerEvent;
 use axum::extract::State;
 use axum::http::StatusCode;
@@ -230,6 +231,10 @@ async fn arrived(state: &AppState, applied: &Applied) -> Result<(), String> {
     arrivals::announce(state, applied)?;
     for task in cleared {
         arrivals::announce_subject(state, catalog::Subject::Task, &task)?;
+    }
+    if applied.changes.iter().any(|c| c.table == "orch_tasks") {
+        // why: a thread here may be on hold until one on another Mac has ended.
+        blockers::sweep(state, false).await;
     }
     requests::run_waiting(state).await
 }

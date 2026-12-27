@@ -132,6 +132,12 @@ pub(super) async fn resolve_decision_locked(
             "The user picks results on the results card".to_string(),
         ));
     }
+    if decision.kind == super::types::VERSIONS_KIND {
+        return Err((
+            StatusCode::CONFLICT,
+            "The user picks a version on its card".to_string(),
+        ));
+    }
 
     let is_plan = decision.kind == "plan";
     let normalized_action = match action.map(str::trim).filter(|s| !s.is_empty()) {

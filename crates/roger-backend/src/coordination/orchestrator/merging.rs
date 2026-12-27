@@ -419,7 +419,7 @@ pub(super) async fn finalize_merged_task(
 /// Reconcile any merges interrupted by a backend restart/crash or pre-fix HTTP-disconnect
 /// zombie worktrees whose branch already landed on `base_branch`.
 pub(crate) async fn reconcile_interrupted_merges(state: AppState) -> usize {
-    let Ok(tasks) = store::list_tasks(&state.db, None, None, None) else {
+    let Ok(tasks) = store::list_tasks_here(&state.db) else {
         return 0;
     };
     let mut reconciled = 0usize;

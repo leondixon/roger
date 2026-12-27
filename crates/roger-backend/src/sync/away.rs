@@ -83,6 +83,65 @@ pub async fn away_middleware(
     }
 }
 
+/// why: agents reach threads through tools and not routes, so tools need the same rule.
+pub async fn away_tool(
+    state: &AppState,
+    tool: &str,
+    args: &Value,
+) -> Option<Result<Value, String>> {
+    state.sync.journal().ok()?;
+    let named = |key: &str| args[key].as_str().filter(|id| !id.is_empty());
+    let (subject, id) = match named("task_id").or_else(|| named("id")) {
+        Some(id) if id.starts_with("otask_") => (Subject::Task, id),
+        _ => (Subject::Decision, named("decision_id")?),
+    };
+    let found = state.db.with_conn(|conn| {
+        let Some(task_id) = subject.task_id(conn, id)? else {
+            return Ok(None);
+        };
+        Ok(away_home(conn, &task_id)?.map(|home| (home, task_id)))
+    });
+    let (home, task_id) = match found {
+        Ok(found) => found?,
+        Err(e) => return Some(Err(e)),
+    };
+    match tool {
+        "task_get" | "status_get" | "task_list" => None,
+        "task_send" => {
+            let content = named("content").or_else(|| named("prompt"))?;
+            Some(send_from_tool(state, &home, &task_id, content).await)
+        }
+        _ => Some(Err(format!(
+            "This thread runs on {}, so that can't be done from here. You can read it with task_get or write to it with task_send.",
+            home.name
+        ))),
+    }
+}
+
+async fn send_from_tool(
+    state: &AppState,
+    home: &AwayHome,
+    task_id: &str,
+    content: &str,
+) -> Result<Value, String> {
+    let path = format!("/api/orchestrator/tasks/{task_id}/send");
+    let request = Request::new(Body::from(json!({ "content": content }).to_string()));
+    let answer = act_away(state, home, task_id, &Method::POST, &path, request).await;
+    let status = answer.status();
+    let bytes = to_bytes(answer.into_body(), MAX_BODY_BYTES)
+        .await
+        .map_err(|e| e.to_string())?;
+    let body: Value = serde_json::from_slice(&bytes).unwrap_or_default();
+    if status.is_success() {
+        Ok(json!({ "task": body, "runs_on": home.name }))
+    } else {
+        Err(body["error"]
+            .as_str()
+            .unwrap_or("It was refused.")
+            .to_string())
+    }
+}
+
 fn subject_of(path: &str) -> Option<(Subject, String)> {
     let mut parts = path.strip_prefix("/api/orchestrator/")?.split('/');
     let subject = match parts.next()? {

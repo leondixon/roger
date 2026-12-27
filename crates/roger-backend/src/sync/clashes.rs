@@ -5,7 +5,9 @@ use crate::app::AppState;
 use crate::coordination::orchestrator::activity_summary::run_fast_summarizer;
 use crate::coordination::orchestrator::home::machine_name;
 use crate::coordination::orchestrator::store::{CreateOrchDecisionParams, UpdateOrchTaskParams};
-use crate::coordination::orchestrator::types::{OrchDecision, OrchDecisionOption, OrchTaskStatus};
+use crate::coordination::orchestrator::types::{
+    OrchDecision, OrchDecisionOption, OrchTaskStatus, VERSIONS_KIND,
+};
 use crate::coordination::orchestrator::{store, OrchEvent};
 use crate::llm::truncate_middle_chars;
 use axum::http::StatusCode;
@@ -464,7 +466,7 @@ fn open_card(state: &AppState, card: Card<'_>) -> Result<(), String> {
         &state.db,
         CreateOrchDecisionParams {
             task_id: card.task_id.to_string(),
-            kind: Some("decision".to_string()),
+            kind: Some(VERSIONS_KIND.to_string()),
             title: card.title,
             question: card.question,
             summary: card.summary,

@@ -518,6 +518,9 @@ fn default_allow_custom() -> bool {
     true
 }
 
+/// why: only a person may pick between two versions, so agents and Turbo leave these cards alone.
+pub const VERSIONS_KIND: &str = "versions";
+
 pub fn normalize_decision_kind(raw: Option<&str>) -> Result<String, String> {
     match raw.map(str::trim).filter(|s| !s.is_empty()) {
         None => Ok("decision".to_string()),
@@ -525,6 +528,7 @@ pub fn normalize_decision_kind(raw: Option<&str>) -> Result<String, String> {
             "decision" => Ok("decision".to_string()),
             "plan" => Ok("plan".to_string()),
             "results" => Ok("results".to_string()),
+            VERSIONS_KIND => Ok(VERSIONS_KIND.to_string()),
             other => Err(format!(
                 "Invalid decision kind '{other}': must be 'decision', 'plan' or 'results'"
             )),

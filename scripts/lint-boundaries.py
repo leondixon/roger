@@ -125,8 +125,8 @@ KNOWN_EXCEPTIONS = {
     ("coordination", "sandbox_mode"): 4,
     ("coordination", "setup"): 2,
     ("db", "coordination"): 2,
-    ("db", "worker"): 13,
-    ("db", "workspace"): 4,
+    ("db", "worker"): 1,
+    ("db", "workspace"): 1,
     ("events", "coordination"): 1,
     ("events", "worker"): 1,
     ("integrations", "sandbox_mode"): 1,
@@ -268,7 +268,7 @@ def is_test_only_file(rel):
     if parts[0] == "bin":
         return True
     name = rel.name
-    return name == "e2e_tests.rs" or name == "tests.rs" or name.endswith("_tests.rs")
+    return "tests" in parts or name == "e2e_tests.rs" or name == "tests.rs" or name.endswith("_tests.rs")
 
 
 def scan_backend_boundaries():

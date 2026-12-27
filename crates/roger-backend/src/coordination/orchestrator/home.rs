@@ -2,6 +2,8 @@ use crate::db::Database;
 use rusqlite::{params, Connection, OptionalExtension};
 
 /// why: a thread runs only on its home Mac; the column is empty for threads that started here.
+pub(super) const HERE: &str = "home_machine_id IS NULL";
+
 pub(super) fn init(conn: &Connection) -> Result<(), String> {
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS sync_machines(
@@ -56,7 +58,6 @@ pub fn machine_name(conn: &Connection, id: &str) -> Result<Option<String>, Strin
 }
 
 /// why: two agents working on one thread would undo each other.
-#[allow(dead_code)]
 pub fn must_run_here(db: &Database, task_id: &str) -> Result<(), String> {
     match db.with_conn(|conn| away_home(conn, task_id))? {
         Some(home) => Err(format!(

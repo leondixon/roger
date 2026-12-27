@@ -79,7 +79,9 @@ pub(super) fn is_waiting(db: &Database, parent_id: &str) -> Result<bool, String>
 pub fn has_pending_non_results_decision(db: &Database, task_id: &str) -> Result<bool, String> {
     Ok(store::list_decisions(db, Some(task_id))?
         .iter()
-        .any(|d| d.status == "pending" && d.kind != "results"))
+        .any(|d| {
+            d.status == "pending" && d.kind != "results" && d.kind != super::types::VERSIONS_KIND
+        }))
 }
 
 pub fn has_transitioned_from_results(db: &Database, task_id: &str) -> Result<bool, String> {

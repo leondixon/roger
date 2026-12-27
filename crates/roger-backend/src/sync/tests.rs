@@ -5,7 +5,8 @@ use crate::coordination::orchestrator::store::{
     self, CreateOrchArtifactParams, CreateOrchDecisionParams, CreateOrchTaskParams,
     UpdateOrchTaskParams,
 };
-use crate::coordination::orchestrator::types::{OrchDecisionOption, OrchTaskStatus};
+use crate::coordination::orchestrator::types::{AutonomyMode, OrchDecisionOption, OrchTaskStatus};
+use crate::coordination::orchestrator::{decisions, runner, task_lifecycle};
 use crate::db::Database;
 use crate::runtime::agent_registry::AgentRegistry;
 use crate::server::build_app;
@@ -737,4 +738,95 @@ async fn only_the_window_and_matching_versions_may_sync() {
             && now.detail.as_deref() == Some("The hub did not accept the token.")
     })
     .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_on_this_mac_starts_a_thread_that_runs_on_another() {
+    let (hub, book) = pair().await;
+    let task = hub.thread("On the mini", None);
+    book.connect(&hub).await;
+    until("the thread on the book", || async {
+        store::get_task(&book.state.db, &task).unwrap().is_some()
+    })
+    .await;
+    book.in_step().await;
+    let seen = store::get_task(&book.state.db, &task).unwrap().unwrap();
+    assert_eq!(
+        seen.node_name.as_deref(),
+        Some("mini"),
+        "cards say where it runs"
+    );
+    assert!(store::list_tasks_here(&book.state.db).unwrap().is_empty());
+    assert_eq!(
+        store::list_tasks(&book.state.db, None, None, None)
+            .unwrap()
+            .len(),
+        1
+    );
+
+    let started =
+        runner::continue_task_turn(book.state.clone(), task.clone(), "Go".into(), vec![]).await;
+    assert!(started.unwrap_err().contains("runs on mini"));
+    let args = json!({ "task_id": task });
+    let refused = super::away_tool(&book.state, "task_cancel", &args).await;
+    assert!(refused.unwrap().unwrap_err().contains("runs on mini"));
+    assert!(super::away_tool(&book.state, "task_get", &args)
+        .await
+        .is_none());
+    assert!(super::away_tool(&hub.state, "task_cancel", &args)
+        .await
+        .is_none());
+
+    book.state
+        .db
+        .with_conn(|conn| {
+            conn.execute(
+                "UPDATE orch_tasks SET status='running', updated_at='2020-01-01T00:00:00Z'",
+                [],
+            )
+            .map_err(|e| e.to_string())
+        })
+        .unwrap();
+    let ended = task_lifecycle::reconcile_stale_runtime_tasks(&book.state, Duration::ZERO).await;
+    assert_eq!(ended, 0, "the watchdog leaves it alone");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_a_person_picks_a_version() {
+    let (hub, _book) = pair().await;
+    let task = hub.thread("On the mini", None);
+    let plan = hub.plan(&task, "now\n");
+    let request = Request {
+        id: "sreq_overlap".to_string(),
+        from: "someone".to_string(),
+        task_id: task.clone(),
+        method: "PATCH".to_string(),
+        path: format!("/api/orchestrator/artifacts/{plan}"),
+        body: edit("mine\n"),
+        seen: json!({ "content": "before\n" }),
+        created_at: "2026-01-01T00:00:00Z".to_string(),
+    };
+    let outcome = requests::run_checked(&hub.state, &request).await.unwrap();
+    assert_eq!(outcome.state, OutcomeState::Clash);
+    let card = hub.open_card(&task, "Edited twice").unwrap();
+    let mut turbo = store::get_task(&hub.state.db, &task).unwrap().unwrap();
+    turbo.autonomy_mode = AutonomyMode::Turbo;
+    let (_, resolved) = decisions::auto_resolve_pending_decisions_for_task(&hub.state, &turbo)
+        .await
+        .unwrap();
+    assert!(resolved.is_empty());
+    let by_agent = decisions::resolve_decision_with_attachments(
+        &hub.state,
+        &card,
+        "",
+        Some("mine"),
+        None,
+        false,
+        vec![],
+        None,
+        None,
+    )
+    .await;
+    assert!(by_agent.is_err());
+    assert_eq!(hub.text(&plan).as_deref(), Some("now\n"));
 }

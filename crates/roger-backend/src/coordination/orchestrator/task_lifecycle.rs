@@ -470,7 +470,7 @@ pub(crate) async fn discard_unstarted_task(state: &AppState, task_id: &str) {
 /// Reconcile orphaned `running`, `needs_approval`, `needs_decision`, and stale `queued` tasks
 /// on backend startup (skipping tasks handed off by a planned dev reload).
 pub(crate) async fn reconcile_interrupted_tasks(state: &AppState, skip_task_ids: &HashSet<String>) -> usize {
-    let Ok(tasks) = store::list_tasks(&state.db, None, None, None) else {
+    let Ok(tasks) = store::list_tasks_here(&state.db) else {
         return 0;
     };
     let mut reconciled = 0usize;
@@ -640,7 +640,7 @@ pub(crate) async fn reconcile_stale_runtime_tasks(state: &AppState, min_stale_ag
     if state.orchestrator.in_startup_recovery() {
         return 0;
     }
-    let Ok(tasks) = store::list_tasks(&state.db, None, None, None) else {
+    let Ok(tasks) = store::list_tasks_here(&state.db) else {
         return 0;
     };
     let now = chrono::Utc::now();

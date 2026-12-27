@@ -381,7 +381,7 @@ pub fn forget_hold(state: &AppState, task_id: &str) -> Result<(), String> {
 /// starts released threads that had not started yet.
 pub async fn sweep(state: &AppState, after_restart: bool) {
     let unstarted: Vec<String> = if after_restart {
-        store::list_tasks(&state.db, None, None, None)
+        store::list_tasks_here(&state.db)
             .unwrap_or_else(|e| {
                 eprintln!("[orchestrator] cannot look for released threads: {e}");
                 Vec::new()
