@@ -196,6 +196,40 @@ pub(crate) fn plan_side_branch_pill(ctx: &RenderCtx<'_>, decision_id: &str) -> O
     )
 }
 
+fn sm_action_button(
+    ctx: &RenderCtx<'_>,
+    test_id: &str,
+    text: &str,
+    variant: ButtonVariant,
+    icon: Option<IconKind>,
+    action: UiAction,
+    blocked: bool,
+) -> Element {
+    let mut element = button(
+        test_id,
+        text,
+        variant,
+        icon,
+        action,
+        ctx.is_hovered(test_id),
+        ctx.is_focused(test_id),
+        ctx.tokens,
+    );
+    element.style.height = Dim::Px(26.0);
+    element.style.padding = Edges::xy(10.0, 0.0);
+    element = element.with_radius(7.0);
+    for child in &mut element.children {
+        if let roger_layout::ElementKind::Text { style, .. } = &mut child.kind {
+            style.size = 12.0;
+        }
+    }
+    if blocked {
+        element.with_disabled(true).with_effects(0.5, 0.0, 0.0)
+    } else {
+        element
+    }
+}
+
 fn action_button(
     ctx: &RenderCtx<'_>,
     test_id: &str,
@@ -362,10 +396,6 @@ fn conversation(ctx: &RenderCtx<'_>, chat: &OrchPlanSideChat) -> Element {
         );
     if !chat.highlight_text.is_empty() {
         let heading = chat.section_heading.as_deref().unwrap_or("Plan");
-        let quote_bg = match tokens.theme {
-            ThemeMode::Dark => Color::from_rgba8(217, 155, 82, 61),
-            ThemeMode::Light => Color::from_rgba8(217, 155, 82, 66),
-        };
         let quote_underline = match tokens.theme {
             ThemeMode::Dark => Color::from_rgba8(217, 155, 82, 199),
             ThemeMode::Light => Color::from_rgba8(158, 101, 29, 173),
@@ -394,14 +424,19 @@ fn conversation(ctx: &RenderCtx<'_>, chat: &OrchPlanSideChat) -> Element {
                                     .gap(8.0)
                                     .shrink(0.0),
                             )
-                            .child(label(heading, 11.0, FontWeight::Medium, tokens.text_muted))
+                            .child(label(
+                                heading,
+                                11.0,
+                                FontWeight::Medium,
+                                tokens.text_secondary,
+                            ))
                             .child(spacer())
                             .child(
                                 Element::row(Role::Region)
                                     .with_style(
                                         LayoutStyle::row()
                                             .align(Align::Center)
-                                            .gap(3.0)
+                                            .gap(4.0)
                                             .shrink(0.0),
                                     )
                                     .child(label(
@@ -422,12 +457,7 @@ fn conversation(ctx: &RenderCtx<'_>, chat: &OrchPlanSideChat) -> Element {
                             .with_style(LayoutStyle::column().align(Align::Start).shrink(0.0))
                             .child(
                                 Element::column(Role::Region)
-                                    .with_style(
-                                        LayoutStyle::column()
-                                            .padding(Edges::xy(3.0, 1.0))
-                                            .shrink(0.0),
-                                    )
-                                    .with_background(quote_bg)
+                                    .with_style(LayoutStyle::column().shrink(0.0))
                                     .child(label(
                                         format!("“{}”", chat.highlight_text),
                                         12.0,
@@ -491,7 +521,7 @@ fn composer(ctx: &RenderCtx<'_>, chat: &OrchPlanSideChat) -> Element {
         .with_style(
             LayoutStyle::column()
                 .w_full()
-                .padding(Edges::new(10.0, 14.0, 8.0, 14.0))
+                .padding(Edges::new(10.0, 18.0, 8.0, 18.0))
                 .gap(6.0)
                 .shrink(0.0),
         )
@@ -623,7 +653,14 @@ fn footer(ctx: &RenderCtx<'_>, chat: &OrchPlanSideChat) -> Element {
     };
     let merged = chat.status == "merged";
     let count = active_edit_count(chat);
-    let mut footer = row(11.0);
+    let mut footer = Element::row(Role::Region).with_style(
+        LayoutStyle::row()
+            .w_full()
+            .padding(Edges::xy(18.0, 11.0))
+            .gap(8.0)
+            .align(Align::Center)
+            .shrink(0.0),
+    );
     if merged {
         footer = footer.child(
             Element::row(Role::Region)
@@ -638,7 +675,7 @@ fn footer(ctx: &RenderCtx<'_>, chat: &OrchPlanSideChat) -> Element {
                     "Merged into plan",
                     11.0,
                     FontWeight::Medium,
-                    tokens.success,
+                    tokens.text_secondary,
                 )),
         );
     } else if count > 0 {
@@ -647,36 +684,47 @@ fn footer(ctx: &RenderCtx<'_>, chat: &OrchPlanSideChat) -> Element {
             format!("{count} live {noun} on this tab"),
             11.0,
             FontWeight::Regular,
-            tokens.text_muted,
+            tokens.text_secondary,
         ));
     }
     let busy = ctx.state.is_loading(discard.clone());
-    footer = footer.child(spacer()).child(action_button(
-        ctx,
-        "plan-side-discard",
-        if merged { "Close tab" } else { "Discard" },
-        ButtonVariant::Ghost,
-        None,
-        UiAction::run(discard),
-        busy,
-    ));
     if merged {
-        return footer;
+        return footer.child(spacer()).child(sm_action_button(
+            ctx,
+            "plan-side-discard",
+            "Close tab",
+            ButtonVariant::Secondary,
+            None,
+            UiAction::run(discard),
+            busy,
+        ));
     }
     let merge = PlanCommand::MergeSideChat {
         decision_id: chat.decision_id.clone(),
         chat_id: chat.id.clone(),
     };
     let blocked = replying || active_edit_count(chat) == 0 || ctx.state.is_loading(merge.clone());
-    footer.child(action_button(
-        ctx,
-        "plan-side-merge",
-        "Merge into plan",
-        ButtonVariant::Primary,
-        None,
-        UiAction::run(merge),
-        blocked,
-    ))
+    let actions = Element::row(Role::Region)
+        .with_style(LayoutStyle::row().align(Align::Center).gap(6.0).shrink(0.0))
+        .child(sm_action_button(
+            ctx,
+            "plan-side-discard",
+            "Discard",
+            ButtonVariant::Ghost,
+            None,
+            UiAction::run(discard),
+            busy,
+        ))
+        .child(sm_action_button(
+            ctx,
+            "plan-side-merge",
+            "Merge into plan",
+            ButtonVariant::Primary,
+            None,
+            UiAction::run(merge),
+            blocked,
+        ));
+    footer.child(spacer()).child(actions)
 }
 
 fn has_draft(chat: &OrchPlanSideChat) -> bool {

@@ -106,6 +106,7 @@ fn section_tabs(
     view: &PlanDocumentView,
     sections: &[&PlanDisplaySection],
     open: Option<&str>,
+    side_chat_section: Option<&str>,
 ) -> Element {
     let tokens = ctx.tokens;
     let all = ctx.state.plan_reading(decision_id).all_sections;
@@ -136,7 +137,8 @@ fn section_tabs(
             [(at, _)] => Some(format!("D{}", at + 1)),
             several => Some(format!("{}D", several.len())),
         };
-        let replying = view.has_open_reply(&section.id);
+        let replying = view.has_open_reply(&section.id)
+            || side_chat_section == Some(section.id.as_str());
         let active = !all && open == Some(section.id.as_str());
         let test_id = format!("plan-section-{index}");
         let hovered = ctx.is_hovered(&test_id);
@@ -162,22 +164,24 @@ fn section_tabs(
                     .with_radius(2.5),
             );
         }
-        if replying {
-            label_row = label_row.child(
-                Element::container(Role::Region)
-                    .with_style(LayoutStyle::default().w(5.0).h(5.0).shrink(0.0))
-                    .with_background(tokens.warning)
-                    .with_radius(2.5),
-            );
-        }
-        label_row = label_row.child(label(name, 11.0, weight, fg));
+        label_row = label_row.child(Element::text(
+            name,
+            TextStyle {
+                font: FontKind::Sans,
+                size: 11.0,
+                weight,
+                line_height: 1.45,
+                color: fg,
+                align: TextAlign::Left,
+                wrap: false,
+            },
+        ));
         if let Some(tag) = badge_text.as_deref() {
             label_row = label_row.child(
                 Element::row(Role::Region)
                     .with_style(
                         LayoutStyle::row()
                             .px(4.0)
-                            .py(1.0)
                             .align(Align::Center)
                             .shrink(0.0),
                     )
@@ -193,7 +197,7 @@ fn section_tabs(
                             font: FontKind::Mono,
                             size: 10.0,
                             weight: FontWeight::Medium,
-                            line_height: 1.3,
+                            line_height: 1.5,
                             color: if active {
                                 tokens.accent_text
                             } else {
@@ -203,6 +207,14 @@ fn section_tabs(
                             wrap: false,
                         },
                     )),
+            );
+        }
+        if replying {
+            label_row = label_row.child(
+                Element::container(Role::Region)
+                    .with_style(LayoutStyle::default().w(5.0).h(5.0).shrink(0.0))
+                    .with_background(tokens.warning)
+                    .with_radius(2.5),
             );
         }
         let underline = Element::container(Role::Region)
@@ -312,19 +324,43 @@ fn select(decision_id: &str, section: &PlanDisplaySection) -> UiAction {
     .into()
 }
 
-fn decisions(ctx: &RenderCtx<'_>, view: &PlanDocumentView, section_id: &str) -> Vec<Element> {
+fn decision_links(ctx: &RenderCtx<'_>, view: &PlanDocumentView, section_id: &str) -> Vec<Element> {
+    let tokens = ctx.tokens;
     view.decisions_in(section_id)
         .iter()
         .map(|(at, prompt)| {
-            let text = format!("Decision {}: {prompt}", at + 1);
-            row().child(iconed_chip(
-                ctx,
-                &format!("plan-decision-{at}"),
-                &text,
-                false,
-                Some(IconKind::ArrowUpRight),
-                UiAction::SetPlanStep(at + 1),
-            ))
+            let test_id = format!("plan-decision-{at}");
+            let text = format!("Decision {}", at + 1);
+            let hovered = ctx.is_hovered(&test_id);
+            let focused = ctx.is_focused(&test_id);
+            let fg = if hovered || focused {
+                tokens.accent_text
+            } else {
+                tokens.text_muted
+            };
+            Element::row(Role::Button)
+                .with_test_id(&test_id)
+                .with_label(text.clone())
+                .with_tooltip(prompt.clone())
+                .with_action(UiAction::SetPlanStep(at + 1))
+                .with_focusable(true)
+                .with_focused(focused)
+                .with_cursor(CursorKind::Pointer)
+                .with_style(
+                    LayoutStyle::row()
+                        .padding(Edges::xy(6.0, 2.0))
+                        .gap(3.0)
+                        .align(Align::Center)
+                        .shrink(0.0),
+                )
+                .with_background(if hovered {
+                    tokens.bg_surface_hover
+                } else {
+                    Color::TRANSPARENT
+                })
+                .with_radius(6.0)
+                .child(label(text, 11.0, FontWeight::Medium, fg))
+                .child(Element::icon(IconKind::ArrowRight, fg, 11.0))
         })
         .collect()
 }
@@ -614,8 +650,10 @@ pub(crate) fn plan_sections(
     let reading = ctx.state.plan_reading(decision_id);
     let sections = ctx.state.plan_visible_sections(decision_id, view);
     let open = ctx.state.plan_open_section(decision_id, view);
+    let side_chat_section = ctx.state.plan_side_chat_section_id(decision_id, view);
     let previous = view.previous_version;
-    let mut body = column();
+    let mut body = Element::column(Role::Region)
+        .with_style(LayoutStyle::column().w_full().shrink(0.0));
     if let Some(previous) = previous {
         body = body.child(revision_bar(ctx, decision_id, view, previous));
         if reading.summary_open && view.changed() > 0 {
@@ -637,6 +675,7 @@ pub(crate) fn plan_sections(
             view,
             &sections,
             open.as_deref(),
+            side_chat_section.as_deref(),
         ));
     }
     let position = sections
@@ -646,8 +685,13 @@ pub(crate) fn plan_sections(
         Some(at) if sections.len() > 1 && !reading.all_sections => &sections[at..=at],
         _ => &sections[..],
     };
-    for section in shown {
-        body = body.child(match previous.filter(|_| reading.comparing) {
+    let tokens = ctx.tokens;
+    for (idx, section) in shown.iter().enumerate() {
+        let side_highlighted = side_chat_section.as_deref() == Some(section.id.as_str());
+        if idx > 0 && !side_highlighted {
+            body = body.child(divider(tokens));
+        }
+        let content = match previous.filter(|_| reading.comparing) {
             Some(previous) => compared(ctx, task_id, view, previous, section),
             None => {
                 let text = markdown(
@@ -656,14 +700,55 @@ pub(crate) fn plan_sections(
                     task_id,
                     &section.body,
                 );
-                if section.heading.is_empty() {
-                    column().child(text)
-                } else {
-                    column().child(heading(ctx, section)).child(text)
+                let links = decision_links(ctx, view, &section.id);
+                let has_links = !links.is_empty();
+                let mut sec_head = Element::row(Role::Region)
+                    .with_style(
+                        LayoutStyle::row()
+                            .w_full()
+                            .align(Align::Center)
+                            .gap(8.0)
+                            .shrink(0.0),
+                    )
+                    .child(heading(ctx, section));
+                if has_links {
+                    sec_head = sec_head.child(spacer()).child(
+                        Element::row(Role::Region)
+                            .with_style(
+                                LayoutStyle::row()
+                                    .align(Align::Center)
+                                    .gap(8.0)
+                                    .shrink(0.0),
+                            )
+                            .children(links),
+                    );
                 }
+                let mut sec_col = if side_highlighted {
+                    Element::column(Role::Region)
+                        .with_style(
+                            LayoutStyle::column()
+                                .margin(Edges::xy(-22.0, 0.0))
+                                .padding(Edges::xy(22.0, 16.0))
+                                .gap(9.0)
+                                .shrink(0.0),
+                        )
+                        .with_background(tokens.accent_soft.with_alpha(tokens.accent_soft.a * 0.32))
+                } else {
+                    Element::column(Role::Region).with_style(
+                        LayoutStyle::column()
+                            .w_full()
+                            .padding(Edges::xy(0.0, 16.0))
+                            .gap(9.0)
+                            .shrink(0.0),
+                    )
+                };
+                if !section.heading.is_empty() || has_links {
+                    sec_col = sec_col.child(sec_head);
+                }
+                sec_col.child(text)
             }
-        });
-        body = body.children(decisions(ctx, view, &section.id));
+        };
+        body = body.child(content);
     }
     if let Some(at) = position.filter(|_| sections.len() > 1 && !reading.all_sections) {
         body = body.child(pager(ctx, decision_id, &sections, at));

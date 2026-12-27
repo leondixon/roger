@@ -147,13 +147,7 @@ pub fn build_artifact_stage(ctx: &RenderCtx<'_>, stage: ArtifactStage<'_>) -> Op
     if let Some(open_all) = stage.open_all.filter(|_| stage.hidden > 0) {
         let hidden = stage.hidden;
         let noun = if hidden == 1 { "artifact" } else { "artifacts" };
-        let more = pill(
-            ctx,
-            "stage-more",
-            &format!("+{hidden} older"),
-            None,
-            open_all,
-        );
+        let more = more_button(ctx, "stage-more", &format!("+{hidden} older"), open_all);
         let title = format!("Show {hidden} older {noun} in full-screen viewer");
         pills.push((more.0.with_tooltip(title), more.1));
     }
@@ -238,6 +232,53 @@ fn stage_pill_shell(
         })
         .with_border(Border::new(1.0, border))
         .with_radius(6.0)
+}
+
+fn more_button(
+    ctx: &RenderCtx<'_>,
+    test_id: &str,
+    text: &str,
+    action: UiAction,
+) -> (Element, f32) {
+    let tokens = ctx.tokens;
+    let hovered = ctx.is_hovered(test_id);
+    let focused = ctx.is_focused(test_id);
+    let border = if focused {
+        tokens.focus_ring
+    } else if hovered {
+        tokens.border_medium
+    } else {
+        Color::TRANSPARENT
+    };
+    let fg = if hovered || focused {
+        tokens.text_primary
+    } else {
+        tokens.text_muted
+    };
+    let el = Element::row(Role::Button)
+        .with_test_id(test_id)
+        .with_label(text)
+        .with_action(action)
+        .with_focusable(true)
+        .with_focused(focused)
+        .with_cursor(CursorKind::Pointer)
+        .with_style(
+            LayoutStyle::row()
+                .padding(Edges::xy(8.0, 4.0))
+                .align(Align::Center)
+                .shrink(0.0),
+        )
+        .with_background(if hovered {
+            tokens.bg_surface_hover
+        } else {
+            Color::TRANSPARENT
+        })
+        .with_border(Border::new(1.0, border))
+        .with_radius(6.0)
+        .child(label(text, 11.0, FontWeight::Medium, fg));
+    let width = super::head::measure_head_text(text, FontKind::Sans, 11.0, FontWeight::Medium)
+        + 18.0;
+    (el, width)
 }
 
 fn pill(

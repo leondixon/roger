@@ -3,11 +3,11 @@ use crate::features::artifacts::editing;
 use crate::features::widgets::{banner, small_button};
 use crate::main_view::RenderCtx;
 use roger_core::{
-    ArtifactsAction, Border, CardsAction, Edges, FontKind, FontWeight, IconKind, Role, TextAlign,
-    TextStyle,
+    ArtifactsAction, Border, CardsAction, Color, CursorKind, Edges, FontKind, FontWeight, IconKind,
+    Role, TextAlign, TextStyle,
 };
 use roger_kit::editor::{text_field, FieldProps};
-use roger_kit::{divider, scroll_area, spacer, ButtonVariant, Tone};
+use roger_kit::{divider, label, scroll_area, spacer, ButtonVariant, Tone};
 use roger_layout::{Align, Dim, Element, ElementKind, LayoutStyle};
 use roger_protocol::OrchArtifact;
 use roger_state::fields::artifact_field;
@@ -31,15 +31,37 @@ pub(crate) fn plan_edit_button(ctx: &RenderCtx<'_>, card: &DeckCard) -> Option<E
         && !ctx.state.is_artifact_truncated(&artifact.id)
         && ctx.state.side_chat_draft(&artifact.id).is_none();
     editable.then(|| {
-        small_button(
-            ctx,
-            "plan-edit",
-            "Edit Plan",
-            ButtonVariant::Ghost,
-            Some(IconKind::Edit),
-            CardsAction::EditPlan(decision_id.to_string()).into(),
-        )
-        .with_tooltip("Edit plan directly before approving")
+        let hovered = ctx.is_hovered("plan-edit");
+        let focused = ctx.is_focused("plan-edit");
+        let fg = if hovered || focused {
+            ctx.tokens.text_strong
+        } else {
+            ctx.tokens.text_muted
+        };
+        Element::row(Role::Button)
+            .with_test_id("plan-edit")
+            .with_label("Edit Plan")
+            .with_tooltip("Edit plan directly before approving")
+            .with_action(CardsAction::EditPlan(decision_id.to_string()).into())
+            .with_focusable(true)
+            .with_focused(focused)
+            .with_cursor(CursorKind::Pointer)
+            .with_style(
+                LayoutStyle::row()
+                    .align(Align::Center)
+                    .gap(4.0)
+                    .px(6.0)
+                    .py(3.0)
+                    .shrink(0.0),
+            )
+            .with_radius(6.0)
+            .with_background(if hovered {
+                ctx.tokens.bg_surface_hover
+            } else {
+                Color::TRANSPARENT
+            })
+            .child(Element::icon(IconKind::Edit, fg, 11.0))
+            .child(label("Edit Plan", 11.0, FontWeight::Medium, fg))
     })
 }
 

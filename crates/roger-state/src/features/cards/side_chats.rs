@@ -10,10 +10,15 @@ impl AppState {
         chat_id: Option<String>,
     ) -> Option<BackendEffect> {
         self.features.cards.open_plan_reply.remove(&decision_id);
-        self.apply_chats(ChatsAction::SelectPlanSideChat {
-            decision_id,
+        let opened = chat_id.is_some();
+        let effect = self.apply_chats(ChatsAction::SelectPlanSideChat {
+            decision_id: decision_id.clone(),
             chat_id,
-        })
+        });
+        if opened {
+            self.jump_to_side_chat_section(&decision_id);
+        }
+        effect
     }
 
     pub(crate) fn send_plan_side_chat(

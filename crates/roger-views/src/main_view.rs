@@ -1469,25 +1469,7 @@ fn build_card_deck_stage(ctx: &RenderCtx<'_>) -> Element {
         ctx.state.selected_deck_index.min(cards.len() - 1)
     };
     let active_card = cards.get(active_idx);
-    let split = active_card.and_then(|card| plan_side_chat(ctx, card)).is_some();
-    let results_compare = active_card.is_some_and(|card| {
-        card.kind == DeckCardKind::Results
-            && card
-                .decision_id
-                .as_deref()
-                .and_then(|id| ctx.state.decision_by_id(id))
-                .and_then(|decision| ctx.state.compared_results(decision))
-                .is_some()
-    });
-    let plan_compare = active_card.is_some_and(|card| {
-        card.kind == DeckCardKind::Plan
-            && card
-                .decision_id
-                .as_deref()
-                .is_some_and(|id| ctx.state.plan_reading(id).comparing)
-    });
-    let compare_wide = split || results_compare;
-    let wide = active_card.is_some_and(|card| card.kind == DeckCardKind::Results) || plan_compare;
+    let (wide, compare_wide) = active_card.map_or((false, false), |card| card_widths(ctx, card));
     let (left_inset, right_inset, _) = deck_insets(ctx, compare_wide);
     let target_width = deck_max_width(ctx, wide, compare_wide);
     let animated_width = ctx.ui.motion.value("deck-shell-width", target_width);
@@ -1573,6 +1555,31 @@ pub(crate) fn deck_card_inner_width(
     let max_w = deck_max_width(ctx, wide, compare_wide);
     let card_w = (canvas_w - right_inset * 2.0).max(280.0).min(max_w);
     (card_w - 46.0).max(220.0)
+}
+
+fn card_widths(ctx: &RenderCtx<'_>, card: &DeckCard) -> (bool, bool) {
+    let Some(decision_id) = card.decision_id.as_deref() else {
+        return (false, false);
+    };
+    match card.kind {
+        DeckCardKind::Results => {
+            let decision = ctx.state.decision_by_id(decision_id);
+            let compared = decision.and_then(|decision| ctx.state.compared_results(decision));
+            (true, compared.is_some())
+        }
+        DeckCardKind::Plan => {
+            let artifact = ctx.state.plan_artifact(decision_id, &card.task_id);
+            let content = artifact.and_then(|artifact| artifact.content.as_deref());
+            let documented = content.is_some_and(|content| !content.trim().is_empty());
+            let reading = ctx.state.plan_step == 0
+                && ctx.state.plan_reading(decision_id).comparing;
+            (
+                documented,
+                plan_side_chat(ctx, card).is_some() || (documented && reading),
+            )
+        }
+        _ => (false, false),
+    }
 }
 
 fn deck_max_width(ctx: &RenderCtx<'_>, wide: bool, compare_wide: bool) -> f32 {
@@ -1915,7 +1922,7 @@ fn build_card_head(
     active_idx: usize,
     total: usize,
 ) -> Element {
-    use crate::features::cards::{wrap_head_items, HeadItem};
+    use crate::features::cards::{measure_head_text, wrap_head_items, HeadItem};
     use roger_state::logic::integrations::models::format_task_model_label;
     use roger_state::logic::plan::card_deck::should_show_card_header_title;
 
@@ -1931,14 +1938,19 @@ fn build_card_head(
     let kind_label = card.kind.label();
     let mut items = vec![HeadItem::without_sep(
         hstack(6.0)
+            .with_style(LayoutStyle::row().gap(6.0).align(Align::Center).shrink(0.0))
             .child(dot_el(dot_color, 6.0))
             .child(label(kind_label, 11.0, FontWeight::SemiBold, dot_color)),
-        12.0 + kind_label.chars().count() as f32 * 5.6,
+        12.0 + measure_head_text(kind_label, FontKind::Sans, 11.0, FontWeight::SemiBold),
     )];
 
     if !ticket.is_empty() {
         let is_issue_key = task.and_then(assigned_issue_key).is_some();
-        let width = ticket.chars().count() as f32 * if is_issue_key { 5.8 } else { 6.2 };
+        let width = if is_issue_key {
+            measure_head_text(&ticket, FontKind::Sans, 11.0, FontWeight::SemiBold)
+        } else {
+            measure_head_text(&ticket, FontKind::Mono, 11.0, FontWeight::Medium)
+        };
         let ticket_el = if is_issue_key {
             crate::features::status_chips::issue_linked_text(
                 ctx,
@@ -1954,6 +1966,7 @@ fn build_card_head(
                 },
                 false,
             )
+            .with_style(LayoutStyle::default().shrink(0.0))
         } else {
             Element::text(
                 ticket,
@@ -1999,7 +2012,9 @@ fn build_card_head(
             )
             .ellipsis();
             title_el.style.max_width = Dim::Px(260.0);
-            let width = (t.title.chars().count() as f32 * 5.4).min(260.0);
+            title_el.style.flex_shrink = 0.0;
+            let width =
+                measure_head_text(&t.title, FontKind::Sans, 11.0, FontWeight::Medium).min(260.0);
             items.push(HeadItem::new(
                 title_el.with_tooltip(t.title.clone()),
                 width,
@@ -2008,9 +2023,10 @@ fn build_card_head(
     }
 
     if let Some(proj) = project.as_deref() {
-        let width = proj.chars().count() as f32 * 5.3;
+        let width = measure_head_text(proj, FontKind::Sans, 11.0, FontWeight::Regular);
         items.push(HeadItem::new(
-            label(proj, 11.0, FontWeight::Regular, tokens.text_muted),
+            label(proj, 11.0, FontWeight::Regular, tokens.text_muted)
+                .with_style(LayoutStyle::default().shrink(0.0)),
             width,
         ));
     }
@@ -2019,9 +2035,10 @@ fn build_card_head(
         .and_then(|t| t.branch.as_deref())
         .filter(|s| !s.is_empty())
     {
-        let width = 15.0 + branch.chars().count() as f32 * 6.2;
+        let width = 15.0 + measure_head_text(branch, FontKind::Mono, 11.0, FontWeight::Regular);
         items.push(HeadItem::new(
             hstack(4.0)
+                .with_style(LayoutStyle::row().gap(4.0).align(Align::Center).shrink(0.0))
                 .child(Element::icon(IconKind::GitBranch, tokens.text_muted, 11.0))
                 .child(Element::text(
                     branch,
@@ -2043,9 +2060,10 @@ fn build_card_head(
         .and_then(|t| t.node_name.as_deref())
         .filter(|s| !s.is_empty())
     {
-        let width = 15.0 + node.chars().count() as f32 * 5.3;
+        let width = 15.0 + measure_head_text(node, FontKind::Sans, 11.0, FontWeight::Regular);
         items.push(HeadItem::new(
             hstack(4.0)
+                .with_style(LayoutStyle::row().gap(4.0).align(Align::Center).shrink(0.0))
                 .with_tooltip(format!("Runs on {node}"))
                 .child(Element::icon(IconKind::Server, tokens.text_muted, 11.0))
                 .child(label(node, 11.0, FontWeight::Regular, tokens.text_muted)),
@@ -2062,7 +2080,8 @@ fn build_card_head(
             } else {
                 model_text.as_str()
             };
-            let width = shown.chars().count() as f32 * 5.3 + 16.0;
+            let width =
+                measure_head_text(shown, FontKind::Sans, 11.0, FontWeight::Regular) + 18.0;
             items.push(HeadItem::new(flag, width));
         }
     }
@@ -2076,7 +2095,7 @@ fn build_card_head(
     {
         let suffix = if artifact.edited_by_user { " · You" } else { "" };
         let text = format!("v{}{suffix}", artifact.version);
-        let width = text.chars().count() as f32 * 6.8;
+        let width = measure_head_text(&text, FontKind::Mono, 11.0, FontWeight::SemiBold);
         items.push(HeadItem::new(
             Element::text(
                 text,
@@ -2135,10 +2154,12 @@ fn build_card_head(
         ))
         .child(pos_el);
 
-    let right_w = pos_text.chars().count() as f32 * 7.0 + 96.0;
+    let right_w =
+        measure_head_text(&pos_text, FontKind::Mono, 11.0, FontWeight::Regular) + 96.0;
+    let (wide, compare_wide) = card_widths(ctx, card);
     let left = wrap_head_items(
         items,
-        deck_card_inner_width(ctx, false, false) - right_w,
+        deck_card_inner_width(ctx, wide, compare_wide) - right_w,
         tokens,
     );
 
@@ -2186,7 +2207,48 @@ fn build_plan_card(
         return base.child(decision_chat(ctx, &decision_id));
     }
 
-    let sep = || label("›", 11.0, FontWeight::Regular, tokens.border_medium);
+    let sep = || {
+        Element::row(Role::Region)
+            .with_style(LayoutStyle::row().px(2.0).align(Align::Center).shrink(0.0))
+            .child(Element::text(
+                "›",
+                TextStyle {
+                    font: FontKind::Sans,
+                    size: 11.0,
+                    weight: FontWeight::Regular,
+                    line_height: 1.45,
+                    color: tokens.border_medium,
+                    align: TextAlign::Left,
+                    wrap: false,
+                },
+            ))
+    };
+
+    let mut crumbs = Element::row(Role::Region)
+        .with_style(
+            LayoutStyle::row()
+                .align(Align::Center)
+                .gap(4.0)
+                .min_w(0.0)
+                .shrink(1.0),
+        )
+        .child(plan_step_tab("plan-step-0", "Plan", 0, plan_step, ctx));
+    for step in 1..approve_step {
+        crumbs = crumbs.child(sep()).child(plan_step_tab(
+            &format!("plan-step-{step}"),
+            &format!("Decision {step}"),
+            step,
+            plan_step,
+            ctx,
+        ));
+    }
+    crumbs = crumbs.child(sep()).child(plan_step_tab(
+        &format!("plan-step-{approve_step}"),
+        "Approve",
+        approve_step,
+        plan_step,
+        ctx,
+    ));
 
     let mut stepper = Element::row(Role::TabList)
         .with_label("Plan steps")
@@ -2198,23 +2260,7 @@ fn build_plan_card(
                 .gap(10.0)
                 .shrink(0.0),
         )
-        .child(plan_step_tab("plan-step-0", "Plan", 0, plan_step, ctx));
-    for step in 1..approve_step {
-        stepper = stepper.child(sep()).child(plan_step_tab(
-            &format!("plan-step-{step}"),
-            &format!("Decision {step}"),
-            step,
-            plan_step,
-            ctx,
-        ));
-    }
-    stepper = stepper.child(sep()).child(plan_step_tab(
-        &format!("plan-step-{approve_step}"),
-        "Approve",
-        approve_step,
-        plan_step,
-        ctx,
-    ));
+        .child(crumbs);
     if asking {
         let button = discuss_button(ctx, "plan-step-discuss", &decision_id);
         stepper = stepper.child(spacer()).child(button);
@@ -2386,6 +2432,8 @@ fn plan_step_tab(
         tokens.text_strong
     } else if hovered {
         tokens.text_primary
+    } else if completed {
+        tokens.text_secondary
     } else {
         tokens.text_muted
     };
@@ -2396,7 +2444,7 @@ fn plan_step_tab(
     };
 
     let underline = Element::container(Role::Region)
-        .with_style(LayoutStyle::default().w_full().h(2.0).shrink(0.0))
+        .with_style(LayoutStyle::default().w_full().h(1.5).shrink(0.0))
         .with_background(if active {
             tokens.accent_color
         } else {
@@ -2408,7 +2456,18 @@ fn plan_step_tab(
     if completed {
         label_row = label_row.child(Element::icon(IconKind::Check, tokens.success, 11.0));
     }
-    label_row = label_row.child(label(text, 11.5, weight, fg));
+    label_row = label_row.child(Element::text(
+        text,
+        TextStyle {
+            font: FontKind::Sans,
+            size: 11.0,
+            weight,
+            line_height: 1.45,
+            color: fg,
+            align: TextAlign::Left,
+            wrap: false,
+        },
+    ));
 
     Element::column(Role::Tab)
         .with_test_id(test_id)
@@ -2419,8 +2478,8 @@ fn plan_step_tab(
         .with_cursor(CursorKind::Pointer)
         .with_style(
             LayoutStyle::column()
-                .padding(Edges::new(9.0, 2.0, 0.0, 2.0))
-                .gap(7.0)
+                .padding(Edges::new(9.0, 6.0, 0.0, 6.0))
+                .gap(9.0)
                 .align(Align::Center)
                 .shrink(0.0),
         )
@@ -2464,51 +2523,55 @@ fn build_plan_step_doc(ctx: &RenderCtx<'_>, card: &DeckCard) -> Element {
             .with_role(Role::Heading),
         )
         .child(spacer())
-        .children(crate::features::cards::plan_side_chat_button(ctx, card))
-        .children(plan_edit_button(ctx, card))
         .child(
-            Element::row(Role::Button)
-                .with_test_id("plan-full-screen")
-                .with_label("Full screen")
-                .with_action(UiAction::OpenInspector {
-                    task_id: card.task_id.clone(),
-                    tab: InspectorTab::Artifacts,
-                })
-                .with_focusable(true)
-                .with_cursor(CursorKind::Pointer)
-                .with_style(
-                    LayoutStyle::row()
-                        .align(Align::Center)
-                        .gap(4.0)
-                        .px(6.0)
-                        .py(3.0)
-                        .shrink(0.0),
-                )
-                .with_radius(6.0)
-                .with_background(if ctx.is_hovered("plan-full-screen") {
-                    tokens.bg_surface_hover
-                } else {
-                    Color::TRANSPARENT
-                })
-                .child(label(
-                    "Full screen",
-                    11.0,
-                    FontWeight::Medium,
-                    if ctx.is_hovered("plan-full-screen") {
-                        tokens.text_strong
-                    } else {
-                        tokens.text_muted
-                    },
-                ))
-                .child(Element::icon(
-                    IconKind::ArrowUpRight,
-                    if ctx.is_hovered("plan-full-screen") {
-                        tokens.text_strong
-                    } else {
-                        tokens.text_muted
-                    },
-                    12.0,
-                )),
+            Element::row(Role::Region)
+                .with_style(LayoutStyle::row().align(Align::Center).gap(4.0).shrink(0.0))
+                .children(crate::features::cards::plan_side_chat_button(ctx, card))
+                .children(plan_edit_button(ctx, card))
+                .child(
+                    Element::row(Role::Button)
+                        .with_test_id("plan-full-screen")
+                        .with_label("Full screen")
+                        .with_action(UiAction::OpenInspector {
+                            task_id: card.task_id.clone(),
+                            tab: InspectorTab::Artifacts,
+                        })
+                        .with_focusable(true)
+                        .with_cursor(CursorKind::Pointer)
+                        .with_style(
+                            LayoutStyle::row()
+                                .align(Align::Center)
+                                .gap(4.0)
+                                .px(6.0)
+                                .py(3.0)
+                                .shrink(0.0),
+                        )
+                        .with_radius(6.0)
+                        .with_background(if ctx.is_hovered("plan-full-screen") {
+                            tokens.bg_surface_hover
+                        } else {
+                            Color::TRANSPARENT
+                        })
+                        .child(label(
+                            "Full screen",
+                            11.0,
+                            FontWeight::Medium,
+                            if ctx.is_hovered("plan-full-screen") {
+                                tokens.text_strong
+                            } else {
+                                tokens.text_muted
+                            },
+                        ))
+                        .child(Element::icon(
+                            IconKind::ArrowUpRight,
+                            if ctx.is_hovered("plan-full-screen") {
+                                tokens.text_strong
+                            } else {
+                                tokens.text_muted
+                            },
+                            12.0,
+                        )),
+                ),
         );
 
     let issue = ctx

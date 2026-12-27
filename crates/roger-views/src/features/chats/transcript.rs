@@ -122,7 +122,15 @@ pub fn transcript(ctx: &RenderCtx<'_>, props: Transcript<'_>) -> Element {
             Row::Error(error) => (false, error_row(ctx, error)),
         };
         let top = if index == 0 { GAP } else { GAP * 0.5 };
-        let bottom = if index + 1 == count { GAP } else { GAP * 0.5 };
+        let bottom = if index + 1 == count {
+            if props.kind == Kind::Chat {
+                GAP * 2.0
+            } else {
+                GAP
+            }
+        } else {
+            GAP * 0.5
+        };
         Element::row(Role::ListItem)
             .with_style(
                 LayoutStyle::row()
