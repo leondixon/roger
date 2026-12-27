@@ -967,7 +967,7 @@ pub fn beside_side_chat(
     let (mut split, rule) = if stacked {
         main.style.height = Dim::Px(0.0);
         side.style.height = Dim::Px(0.0);
-        side.style.flex_grow = 1.0;
+        side.style.flex_grow = 2.0;
         let mut split = Element::column(Role::Region).with_style(LayoutStyle::column());
         split.style.height = Dim::Px(ctx.viewport.height);
         (split, divider(ctx.tokens))

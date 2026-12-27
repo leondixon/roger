@@ -1567,15 +1567,16 @@ fn plan_side_chat<'a>(ctx: &'a RenderCtx<'a>, card: &DeckCard) -> Option<&'a Orc
 }
 
 fn build_deck_tab_pill(
+    ctx: &RenderCtx<'_>,
     test_id: &str,
     label_text: impl Into<String>,
     dot_color: Color,
     spinning: bool,
     selected: bool,
     action: UiAction,
-    hovered: bool,
-    tokens: &ResolvedTokens,
 ) -> Element {
+    let tokens = ctx.tokens;
+    let hovered = ctx.is_hovered(test_id);
     let text = label_text.into();
     let (bg, border_color, fg) = if selected {
         (tokens.bg_surface, tokens.border_subtle, tokens.text_strong)
@@ -1643,14 +1644,13 @@ fn build_deck_nav(ctx: &RenderCtx<'_>, cards: &[DeckCard], active_idx: usize) ->
         let spinning = card.kind == DeckCardKind::Chat && ctx.state.has_streaming_standalone_chat();
         pills = pills.child(
             build_deck_tab_pill(
+                ctx,
                 &test_id,
                 tab,
                 card_dot_color(card.kind, tokens),
                 spinning,
                 idx == active_idx,
                 UiAction::SelectDeckIndex(idx),
-                ctx.is_hovered(&test_id),
-                tokens,
             )
             .with_label(name)
             .with_tooltip(tooltip),
