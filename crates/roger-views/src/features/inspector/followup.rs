@@ -2,7 +2,10 @@ use crate::features::artifacts::attachments::attachments;
 use crate::features::composer::{composer, Composer, Stop};
 use crate::features::widgets::{icon_button, small_button, text_line, wrapped};
 use crate::main_view::RenderCtx;
-use roger_core::{Edges, FontWeight, IconKind, InspectorAction, InspectorTab, Role, UiAction};
+use roger_core::{
+    Color, Edges, FontWeight, IconKind, InspectorAction, InspectorTab, Role, Shadow, ThemeMode,
+    UiAction,
+};
 use roger_kit::{badge, label, scroll_area, text_field, ButtonVariant, FieldProps, Tone};
 use roger_layout::{Align, Element, LayoutStyle};
 use roger_protocol::{Attachment, OrchQueuedMessage, OrchTask, OrchTaskStatus};
@@ -33,6 +36,22 @@ pub fn build(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
 fn follow_up(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
     let running = task.status.is_active();
     let label = format!("Follow up on {}", task.title);
+    let shadow = match ctx.tokens.theme {
+        ThemeMode::Dark => Shadow {
+            offset_x: 0.0,
+            offset_y: 14.0,
+            blur: 38.0,
+            spread: 0.0,
+            color: Color::rgba(0.0, 0.0, 0.0, 0.42),
+        },
+        ThemeMode::Light => Shadow {
+            offset_x: 0.0,
+            offset_y: 10.0,
+            blur: 28.0,
+            spread: 0.0,
+            color: Color::rgba(0.0, 0.0, 0.0, 0.12),
+        },
+    };
     composer(
         ctx,
         &Composer {
@@ -59,6 +78,7 @@ fn follow_up(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
         },
     )
     .with_label(label)
+    .with_shadow(shadow)
 }
 
 fn queued_header(status: OrchTaskStatus, count: usize) -> &'static str {

@@ -149,7 +149,7 @@ fn inline_code_in_the_activity_headline_is_set_as_code() {
     let tree = app.render_frame().unwrap().ui_tree;
     assert_eq!(
         tree.find_by_test_id("inspector-headline").unwrap().label,
-        "Charging lateFee() on receipts.js and checking npm test"
+        "Charging `lateFee()` on `receipts.js` and checking `npm test`"
     );
     shots(&mut app, "headline");
 }

@@ -8,7 +8,7 @@ use roger_core::{
     IconKind, Role, SubmitKey, TextAlign, TextStyle, ThemeMode, UiAction,
 };
 use roger_kit::editor::{text_field, FieldProps};
-use roger_kit::{badge, label, scroll_area, ButtonVariant, Tone};
+use roger_kit::{label, scroll_area, ButtonVariant};
 use roger_layout::{Align, Element, Justify, LayoutStyle};
 use roger_protocol::{OrchArtifact, OrchArtifactAnnotation};
 use roger_state::features::artifacts::documents::{
@@ -37,7 +37,7 @@ pub fn toggle(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Element {
         ctx,
         "artifact-comments",
         text,
-        Some(IconKind::MessageSquare),
+        Some(IconKind::MessageSquareText),
         if shown {
             BarButtonTone::Active
         } else {
@@ -84,14 +84,14 @@ pub fn rail(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Element {
         .with_style(
             LayoutStyle::row()
                 .w_full()
-                .h(40.0)
+                .h(39.0)
                 .shrink(0.0)
                 .padding(Edges::new(0.0, 10.0, 0.0, 12.0))
                 .gap(6.0)
                 .align(Align::Center),
         )
         .child(Element::icon(
-            IconKind::MessageSquare,
+            IconKind::MessageSquareText,
             tokens.text_strong,
             13.0,
         ))
@@ -317,22 +317,34 @@ fn card(ctx: &RenderCtx<'_>, artifact: &OrchArtifact, comment: &OrchArtifactAnno
         ctx.state.now_ms,
         ctx.state.utc_offset_minutes,
     );
-    let head = Element::row(Role::Region)
-        .with_style(LayoutStyle::row().w_full().gap(6.0).align(Align::Center))
-        .child(text_line(
+    let mut head = Element::row(Role::Region)
+        .with_style(LayoutStyle::row().w_full().gap(6.0).align(Align::Center));
+    if comment.kind == "pin" {
+        head = head.child(Element::icon(IconKind::MapPin, tokens.text_muted, 12.0));
+    }
+    let head = head
+        .child(Element::text(
             target(comment),
-            tokens.size_xs,
-            tokens.text_secondary,
+            TextStyle {
+                font: FontKind::Mono,
+                size: tokens.size_2xs,
+                weight: FontWeight::Regular,
+                line_height: 1.3,
+                color: tokens.text_secondary,
+                align: TextAlign::Left,
+                wrap: false,
+            },
         ))
         .child(roger_kit::spacer())
         .child(
-            text_line(age, tokens.size_xs, tokens.text_muted).with_tooltip(format_full_timestamp(
+            text_line(age, tokens.size_2xs, tokens.text_muted).with_tooltip(format_full_timestamp(
                 &comment.created_at,
                 ctx.state.utc_offset_minutes,
             )),
         );
+    let accent = amber(tokens.theme);
     let border = if selected {
-        tokens.accent_border
+        accent
     } else if ctx.is_focused(&test_id) {
         tokens.focus_ring
     } else {
@@ -342,11 +354,17 @@ fn card(ctx: &RenderCtx<'_>, artifact: &OrchArtifact, comment: &OrchArtifactAnno
         .with_test_id(test_id)
         .with_label(target(comment))
         .with_value(comment.body.clone())
-        .with_style(LayoutStyle::column().w_full().shrink(0.0).p(8.0).gap(6.0))
+        .with_style(
+            LayoutStyle::column()
+                .w_full()
+                .shrink(0.0)
+                .padding(Edges::xy(10.0, 9.0))
+                .gap(6.0),
+        )
         .with_background(if selected {
-            tokens.accent_soft
+            accent.with_alpha(0.08)
         } else {
-            tokens.bg_chat
+            tokens.bg_surface
         })
         .with_border(Border::new(1.0, border))
         .with_radius(tokens.radius_md)
@@ -394,15 +412,16 @@ pub fn quoted(ctx: &RenderCtx<'_>, quote: &str) -> Element {
 }
 
 fn card_foot(ctx: &RenderCtx<'_>, comment: &OrchArtifactAnnotation, editing: bool) -> Element {
+    let tokens = ctx.tokens;
     let id = &comment.id;
-    let (status, tone) = match comment.status.as_str() {
-        "sent" => ("Sent", Tone::Accent),
-        "resolved" => ("Resolved", Tone::Muted),
-        _ => ("Open", Tone::Warning),
+    let (status, status_color) = match comment.status.as_str() {
+        "sent" => ("Sent", tokens.accent_text),
+        "resolved" => ("Resolved", tokens.success),
+        _ => ("Open", amber(tokens.theme)),
     };
     let mut row = Element::row(Role::Region)
         .with_style(LayoutStyle::row().w_full().gap(2.0).align(Align::Center))
-        .child(badge(status, tone, ctx.tokens))
+        .child(label(status, tokens.size_2xs, FontWeight::Medium, status_color))
         .child(roger_kit::spacer());
     let button = |name: &str, text: &str, icon: IconKind, action: UiAction| {
         icon_button(ctx, &format!("comment-{id}-{name}"), text, icon, action)
@@ -439,7 +458,7 @@ fn card_foot(ctx: &RenderCtx<'_>, comment: &OrchArtifactAnnotation, editing: boo
     row.child(button(
         "delete",
         "Delete annotation",
-        IconKind::X,
+        IconKind::Trash2,
         action(DocumentAction::DeleteComment(id.clone())),
     ))
 }
@@ -541,28 +560,64 @@ fn footer(ctx: &RenderCtx<'_>, artifact: &OrchArtifact, open: usize) -> Element 
     let has_files = ctx.state.features.composer.extras.contains_key(&draft);
     let empty = value.trim().is_empty() && !has_files;
     let adding = ctx.state.is_adding_comment(id);
+    let mut note_row = Element::row(Role::Region)
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .padding(Edges::new(4.0, 2.0, 4.0, 2.0))
+                .gap(4.0)
+                .align(Align::Start),
+        )
+        .child(editor)
+        .child(attach_button(ctx, &props));
+    note_row.style.min_width = roger_layout::Dim::Px(0.0);
     let mut note = Element::column(Role::Region)
         .with_test_id(surface_id(&props))
         .with_style(LayoutStyle::column().w_full().shrink(0.0).gap(6.0))
         .accepts_files();
-    note = note
-        .children(tray(ctx, &draft))
-        .child(framed(ctx, editor, &field));
+    note = note.children(tray(ctx, &draft)).child(note_row);
+    let add_id = "comment-add";
+    let add_disabled = empty || adding;
+    let add_hovered = !add_disabled && ctx.is_hovered(add_id);
+    let mut add_btn = Element::row(Role::Button)
+        .with_test_id(add_id)
+        .with_label(if adding { "Adding…" } else { "Add note" })
+        .with_style(
+            LayoutStyle::row()
+                .padding(Edges::xy(10.0, 4.0))
+                .shrink(0.0)
+                .align(Align::Center)
+                .justify(Justify::Center),
+        )
+        .with_background(if add_hovered {
+            tokens.bg_surface_hover
+        } else {
+            tokens.bg_surface
+        })
+        .with_border(Border::new(1.0, tokens.border_medium))
+        .with_radius(tokens.radius_sm)
+        .with_action(add)
+        .with_disabled(add_disabled)
+        .with_focusable(true)
+        .with_focused(ctx.is_focused(add_id))
+        .with_cursor(if add_disabled {
+            CursorKind::Default
+        } else {
+            CursorKind::Pointer
+        })
+        .child(label(
+            if adding { "Adding…" } else { "Add note" },
+            tokens.size_xs,
+            FontWeight::Medium,
+            tokens.text_primary,
+        ));
+    if add_disabled {
+        add_btn = add_btn.with_effects(0.5, 0.0, 0.0);
+    }
     let buttons = Element::row(Role::Region)
-        .with_style(LayoutStyle::row().w_full().gap(6.0).align(Align::Center))
-        .child(attach_button(ctx, &props))
+        .with_style(LayoutStyle::row().w_full().align(Align::Center))
         .child(roger_kit::spacer())
-        .child(
-            small_button(
-                ctx,
-                "comment-add",
-                if adding { "Adding…" } else { "Add note" },
-                ButtonVariant::Secondary,
-                None,
-                add,
-            )
-            .with_disabled(empty || adding),
-        );
+        .child(add_btn);
     let sending = ctx.state.is_sending_comments(id);
     let text = match (sending, open) {
         (true, _) => "Sending…".to_string(),

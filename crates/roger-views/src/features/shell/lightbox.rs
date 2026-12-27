@@ -1,10 +1,10 @@
 use crate::main_view::RenderCtx;
 use roger_core::{
     Color, CursorKind, Ease, Edges, FontWeight, IconKind, LayerKind, NativeAction, ObjectFit, Role,
-    ShellAction, Transform, UiAction,
+    Shadow, ShellAction, Size, Transform, UiAction,
 };
-use roger_kit::{label, spacer};
-use roger_layout::{Align, Element, Justify, LayerSpec, LayoutStyle, Placement};
+use roger_kit::{focus_ringed, label};
+use roger_layout::{AbsoluteInset, Align, Element, Justify, LayerSpec, LayoutStyle, Placement};
 use roger_state::features::shell::{Lightbox, LIGHTBOX_IMAGE, LIGHTBOX_ZOOM_STEP};
 
 const TOOLBAR_BG: Color = Color::rgba(30.0 / 255.0, 30.0 / 255.0, 34.0 / 255.0, 0.92);
@@ -48,7 +48,9 @@ pub fn lightbox(ctx: &RenderCtx<'_>) -> Option<Element> {
         .with_style(
             LayoutStyle::column()
                 .w(ctx.viewport.width)
-                .h(ctx.viewport.height),
+                .h(ctx.viewport.height)
+                .align(Align::Center)
+                .justify(Justify::Center),
         )
         .with_layer(layer)
         .with_motion(key, 0.0, target, ms, ease)
@@ -62,20 +64,6 @@ pub fn lightbox(ctx: &RenderCtx<'_>) -> Option<Element> {
 
 fn card(ctx: &RenderCtx<'_>, lightbox: &Lightbox) -> Element {
     let (index, count) = lightbox.position();
-    let mut middle = Element::row(Role::Region).with_style(
-        LayoutStyle::row()
-            .w_full()
-            .grow(1.0)
-            .gap(12.0)
-            .align(Align::Center),
-    );
-    if count > 1 {
-        middle = middle.child(step_button(ctx, "lightbox-previous", -1));
-    }
-    middle = middle.child(stage(ctx, lightbox));
-    if count > 1 {
-        middle = middle.child(step_button(ctx, "lightbox-next", 1));
-    }
 
     let mut caption = Element::row(Role::Region)
         .with_style(
@@ -110,20 +98,70 @@ fn card(ctx: &RenderCtx<'_>, lightbox: &Lightbox) -> Element {
         );
     }
 
-    Element::column(Role::Dialog)
+    let content = Element::column(Role::Region)
+        .with_style(
+            LayoutStyle::column()
+                .max_w(ctx.viewport.width * 0.86)
+                .max_h(ctx.viewport.height * 0.86)
+                .gap(12.0)
+                .align(Align::Center)
+                .justify(Justify::Center),
+        )
+        .child(stage(ctx, lightbox))
+        .child(caption);
+
+    let mut dialog = Element::column(Role::Dialog)
         .with_test_id("lightbox-card")
         .with_label("Image preview")
         .with_style(
             LayoutStyle::column()
                 .w_full()
                 .h_full()
-                .p(18.0)
-                .gap(12.0)
-                .align(Align::Center),
+                .align(Align::Center)
+                .justify(Justify::Center),
         )
+        .child(content)
         .child(toolbar(ctx, lightbox))
-        .child(middle)
-        .child(caption)
+        .child(close_button(ctx));
+
+    if count > 1 {
+        let mid_y = ((ctx.viewport.height - 42.0) * 0.5).max(0.0);
+        dialog = dialog
+            .child(
+                step_button(ctx, "lightbox-previous", -1).with_style(
+                    LayoutStyle::row()
+                        .pos_absolute(AbsoluteInset {
+                            top: Some(mid_y),
+                            left: Some(20.0),
+                            right: None,
+                            bottom: None,
+                        })
+                        .w(42.0)
+                        .h(42.0)
+                        .align(Align::Center)
+                        .justify(Justify::Center)
+                        .shrink(0.0),
+                ),
+            )
+            .child(
+                step_button(ctx, "lightbox-next", 1).with_style(
+                    LayoutStyle::row()
+                        .pos_absolute(AbsoluteInset {
+                            top: Some(mid_y),
+                            left: None,
+                            right: Some(20.0),
+                            bottom: None,
+                        })
+                        .w(42.0)
+                        .h(42.0)
+                        .align(Align::Center)
+                        .justify(Justify::Center)
+                        .shrink(0.0),
+                ),
+            );
+    }
+
+    dialog
 }
 
 fn pill() -> Element {
@@ -348,6 +386,22 @@ fn toolbar(ctx: &RenderCtx<'_>, lightbox: &Lightbox) -> Element {
             }),
         ));
 
+    Element::row(Role::Region)
+        .with_style(
+            LayoutStyle::row()
+                .pos_absolute(AbsoluteInset {
+                    top: Some(18.0),
+                    left: Some(0.0),
+                    right: Some(0.0),
+                    bottom: None,
+                })
+                .justify(Justify::Center)
+                .align(Align::Center),
+        )
+        .child(tools)
+}
+
+fn close_button(ctx: &RenderCtx<'_>) -> Element {
     let close_id = "lightbox-close";
     let close_btn = Element::row(Role::Button)
         .with_test_id(close_id)
@@ -364,6 +418,12 @@ fn toolbar(ctx: &RenderCtx<'_>, lightbox: &Lightbox) -> Element {
         .with_radius(18.0)
         .with_style(
             LayoutStyle::row()
+                .pos_absolute(AbsoluteInset {
+                    top: Some(18.0),
+                    left: None,
+                    right: Some(18.0),
+                    bottom: None,
+                })
                 .w(36.0)
                 .h(36.0)
                 .align(Align::Center)
@@ -371,14 +431,7 @@ fn toolbar(ctx: &RenderCtx<'_>, lightbox: &Lightbox) -> Element {
                 .shrink(0.0),
         )
         .child(Element::icon(IconKind::X, Color::WHITE, 18.0));
-
-    Element::row(Role::Region)
-        .with_style(LayoutStyle::row().w_full().shrink(0.0).align(Align::Center))
-        .child(spacer().with_style(LayoutStyle::row().w(36.0).shrink(0.0)))
-        .child(spacer())
-        .child(tools)
-        .child(spacer())
-        .child(close_btn)
+    focus_ringed(close_btn, ctx.is_focused(close_id), ctx.tokens)
 }
 
 fn step_button(ctx: &RenderCtx<'_>, id: &str, by: i32) -> Element {
@@ -421,6 +474,8 @@ fn step_button(ctx: &RenderCtx<'_>, id: &str, by: i32) -> Element {
 
 fn stage(ctx: &RenderCtx<'_>, lightbox: &Lightbox) -> Element {
     let image = lightbox.current();
+    let max_w = (ctx.viewport.width * 0.84).max(1.0);
+    let max_h = (ctx.viewport.height * 0.76).max(1.0);
     let content = if lightbox.loaded().failed {
         pill().with_test_id("lightbox-failed").child(label(
             "Couldn’t load this image.",
@@ -428,13 +483,20 @@ fn stage(ctx: &RenderCtx<'_>, lightbox: &Lightbox) -> Element {
             FontWeight::Regular,
             LABEL_INK,
         ))
-    } else {
+    } else if lightbox.knows_size() {
         let shown = lightbox.shown(ctx.viewport);
         let (x, y) = lightbox.pan();
         let element = Element::image(image.url.clone(), shown, ObjectFit::Contain)
             .with_test_id(LIGHTBOX_IMAGE)
             .with_label(image.original_name.clone())
             .with_radius(14.0)
+            .with_shadow(Shadow {
+                offset_x: 0.0,
+                offset_y: 20.0,
+                blur: 60.0,
+                spread: 0.0,
+                color: Color::rgba(0.0, 0.0, 0.0, 0.6),
+            })
             .with_style(
                 LayoutStyle::default()
                     .w(shown.width)
@@ -447,19 +509,26 @@ fn stage(ctx: &RenderCtx<'_>, lightbox: &Lightbox) -> Element {
         } else {
             element
         }
+    } else {
+        Element::image(image.url.clone(), Size::new(1.0, 1.0), ObjectFit::Contain)
+            .with_test_id(LIGHTBOX_IMAGE)
+            .with_label(image.original_name.clone())
+            .with_radius(14.0)
+            .with_style(LayoutStyle::default().w(1.0).h(1.0).shrink(0.0))
     };
+    let mut style = LayoutStyle::column()
+        .max_w(max_w)
+        .max_h(max_h)
+        .align(Align::Center)
+        .justify(Justify::Center)
+        .clip();
+    if !lightbox.knows_size() {
+        style = style.min_w(120.0).min_h(120.0);
+    }
     Element::column(Role::Region)
         .with_test_id("lightbox-stage")
         .zoom_on_wheel()
-        .with_action(ShellAction::CloseLightbox.into())
         .with_focusable(false)
-        .with_style(
-            LayoutStyle::column()
-                .grow(1.0)
-                .h_full()
-                .align(Align::Center)
-                .justify(Justify::Center)
-                .clip(),
-        )
+        .with_style(style)
         .child(content)
 }

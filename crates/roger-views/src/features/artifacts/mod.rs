@@ -47,20 +47,26 @@ fn kind_tone(kind: &str) -> Tone {
 }
 
 fn kind_icon(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> IconKind {
-    if is_video_artifact(artifact) {
-        IconKind::Play
-    } else if artifact.kind == "image" {
-        IconKind::Eye
-    } else if artifact.kind == "url" {
-        IconKind::ExternalLink
-    } else if is_design_kind(&artifact.kind) {
-        IconKind::Grid
-    } else if artifact.kind == "mermaid" {
-        IconKind::Share
-    } else if is_shell_script_artifact(artifact, ctx.state.artifact_text(&artifact.id))
+    if is_shell_script_artifact(artifact, ctx.state.artifact_text(&artifact.id))
         || artifact.kind == "script"
     {
         IconKind::Terminal
+    } else if is_video_artifact(artifact) {
+        IconKind::Film
+    } else if artifact.kind == "image" {
+        IconKind::Image
+    } else if artifact.kind == "url" {
+        IconKind::ExternalLink
+    } else if is_design_kind(&artifact.kind) {
+        IconKind::LayoutTemplate
+    } else if artifact.kind == "mermaid" {
+        IconKind::Network
+    } else if artifact.kind == "spec" {
+        IconKind::FileCode2
+    } else if artifact.kind == "diff" {
+        IconKind::GitCompare
+    } else if artifact.kind == "review_guide" {
+        IconKind::ListChecks
     } else {
         IconKind::FileText
     }
@@ -142,7 +148,7 @@ pub fn rail(ctx: &RenderCtx<'_>, task: &OrchTask) -> Option<Element> {
         .with_style(
             LayoutStyle::row()
                 .w_full()
-                .h(40.0)
+                .h(39.0)
                 .shrink(0.0)
                 .padding(Edges::new(10.0, 10.0, 10.0, 12.0))
                 .gap(8.0)
@@ -160,7 +166,7 @@ pub fn rail(ctx: &RenderCtx<'_>, task: &OrchTask) -> Option<Element> {
             ctx,
             "artifact-rail-close",
             "Collapse all artifacts list",
-            IconKind::ChevronLeft,
+            IconKind::PanelLeftClose,
             ArtifactsAction::SetRail(false).into(),
         ));
     let mut list = virtual_list(ctx.ui, RAIL_LIST, groups.len(), 62.0, tokens, |index| {
@@ -322,6 +328,12 @@ fn rail_item(
         .child(meta)
 }
 
+pub fn side_chat_pane(ctx: &RenderCtx<'_>, task: &OrchTask) -> Option<Element> {
+    let artifact = ctx.state.effective_artifact(&task.id)?;
+    let shown = ctx.state.shown_side_chat(&artifact.id)?;
+    Some(chat::pane(ctx, task, artifact, shown))
+}
+
 pub fn build(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
     let body = Element::column(Role::TabPanel)
         .with_test_id("inspector-artifact-body")
@@ -362,7 +374,7 @@ pub fn build(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
                 .align(Align::Stretch),
         )
         .child(content)
-        .children(document::side_panel(ctx, task, artifact));
+        .children(document::comments_panel(ctx, artifact));
     body.with_label(artifact.title.clone())
         .child(row)
         .children(revisions::history(ctx, artifact))

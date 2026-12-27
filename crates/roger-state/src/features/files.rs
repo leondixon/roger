@@ -5,10 +5,13 @@ use crate::logic::integrations::file_viewer::{
 };
 use crate::{AppState, BackendEffect};
 use roger_core::{
-    FileBackdrop, FileCopy, FilesAction, ImageZoom, InspectorAction, NativeAction, Size, UiAction,
-    UiCommand,
+    FileBackdrop, FileCopy, FilesAction, ImageZoom, InspectorAction, InspectorTab, NativeAction,
+    Size, UiAction, UiCommand,
 };
-use roger_protocol::{task_image_path, ApiCommand, ChatCommand, FileViewerContent, ReviewCommand};
+use roger_protocol::{
+    artifact_media_path, task_image_path, ApiCommand, ChatCommand, FileViewerContent,
+    ReviewCommand,
+};
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 
@@ -83,12 +86,31 @@ impl AppState {
     }
 
     pub fn shown_image_source(&self) -> Option<String> {
-        let open = self.features.inspector.open_file.as_ref()?;
-        if let Some(task_id) = open.task_id.as_ref().filter(|_| is_image_path(&open.path)) {
-            return Some(task_image_path(task_id, &open.path));
+        if let Some(open) = self.features.inspector.open_file.as_ref() {
+            if let Some(task_id) = open.task_id.as_ref().filter(|_| is_image_path(&open.path)) {
+                return Some(task_image_path(task_id, &open.path));
+            }
+            let file = self.features.files.content.as_ref()?;
+            return matches!(file.viewer_kind.as_str(), "image" | "svg")
+                .then(|| file.raw_url.clone());
         }
-        let file = self.features.files.content.as_ref()?;
-        matches!(file.viewer_kind.as_str(), "image" | "svg").then(|| file.raw_url.clone())
+        if self.inspector_tab == InspectorTab::Artifacts {
+            let task_id = self.inspector_task_id.as_deref()?;
+            let artifact = self.effective_artifact(task_id)?;
+            if artifact.kind == "image" {
+                let inline = artifact
+                    .content
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|content| content.starts_with("data:"));
+                return match (inline, &artifact.path) {
+                    (Some(data), _) => Some(data.to_string()),
+                    (None, Some(_)) => Some(artifact_media_path(&artifact.id)),
+                    (None, None) => None,
+                };
+            }
+        }
+        None
     }
 
     pub fn file_image_measurement(

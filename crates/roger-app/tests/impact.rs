@@ -215,7 +215,9 @@ fn a_domain_filters_the_diff_until_the_filter_is_cleared() {
         &mut app,
         json!([
             { "op": "assert_node", "test_id": "diff-filter-bar", "label_contains": "Filtered to Beds · 2 of 4 files" },
-            { "op": "assert_node", "test_id": "diff-reviewed-count", "label_contains": "0 / 2 reviewed" }
+            { "op": "assert_node", "test_id": "diff-file-0" },
+            { "op": "assert_node", "test_id": "diff-file-1" },
+            { "op": "assert_absent", "test_id": "diff-file-2" }
         ]),
     );
     shots(&mut app, "impact-filtered-diff");

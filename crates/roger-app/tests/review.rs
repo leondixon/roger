@@ -685,7 +685,8 @@ fn a_touched_domain_filters_the_diff_to_its_files() {
         &mut app,
         json!([
             { "op": "assert_node", "test_id": "diff-filter-bar", "label_contains": "Filtered to Till · 2 of 3 files" },
-            { "op": "assert_node", "test_id": "diff-reviewed-count", "label_contains": "0 / 2 reviewed" },
+            { "op": "assert_node", "test_id": "diff-file-0" },
+            { "op": "assert_node", "test_id": "diff-file-1" },
             { "op": "assert_absent", "test_id": "diff-copy-2" }
         ]),
     );
@@ -695,7 +696,7 @@ fn a_touched_domain_filters_the_diff_to_its_files() {
         json!([
             { "op": "click", "test_id": "diff-filter-clear" },
             { "op": "assert_absent", "test_id": "diff-filter-bar" },
-            { "op": "assert_node", "test_id": "diff-reviewed-count", "label_contains": "0 / 3 reviewed" }
+            { "op": "assert_node", "test_id": "diff-file-2" }
         ]),
     );
 }

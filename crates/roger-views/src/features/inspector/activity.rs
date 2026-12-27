@@ -2,8 +2,8 @@ use crate::features::widgets::{banner, loading, small_button, text_line, wrapped
 use crate::main_view::RenderCtx;
 use roger_core::{
     Border, Color, CursorKind, DocumentsAction, Edges, FontKind, FontWeight, IconKind,
-    InspectorAction, InspectorTab, MdEvent, ResolvedTokens, RichText, Role, SetupStep, SpanChip,
-    TextAlign, TextSpan, TextStyle, UiAction,
+    InspectorAction, InspectorTab, MdEvent, ResolvedTokens, RichText, Role, SetupStep, TextAlign,
+    TextSpan, TextStyle, UiAction,
 };
 use roger_kit::{badge, label, mono_line, rich::MarkdownView, virtual_list, ButtonVariant, Tone};
 use roger_layout::{Align, Dim, Element, Justify, LayoutStyle};
@@ -12,7 +12,6 @@ use roger_protocol::{
     OrchTaskMessage, OrchTaskStatus, TaskCommand, ToolCallRecord,
 };
 use roger_state::logic::integrations::engine_setup::needs_setup;
-use roger_state::logic::review::outcome::parse_outcome_inline_runs;
 use roger_state::logic::threads::activity::{
     format_activity_model_label, format_raw_log_toggle_label, is_waiting_task_status,
 };
@@ -47,7 +46,7 @@ pub fn failure_banner(ctx: &RenderCtx<'_>, task: &OrchTask) -> Option<Element> {
                 LayoutStyle::column()
                     .w_full()
                     .shrink(0.0)
-                    .padding(Edges::new(10.0, 20.0, 0.0, 20.0)),
+                    .padding(Edges::new(12.0, 20.0, 0.0, 20.0)),
             )
             .with_background(ctx.tokens.bg_chat)
             .child(banner(
@@ -106,37 +105,18 @@ pub fn build(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
 }
 
 fn headline(tokens: &ResolvedTokens, text: &str) -> Element {
-    let base = TextStyle {
-        font: FontKind::Sans,
-        size: tokens.size_md,
-        weight: FontWeight::SemiBold,
-        line_height: 1.45,
-        color: tokens.text_strong,
-        align: TextAlign::Left,
-        wrap: true,
-    };
-    let spans = parse_outcome_inline_runs(&strip_status_refs(text))
-        .into_iter()
-        .map(|run| {
-            let mut span = TextSpan::new(run.text, &base);
-            if run.bold {
-                span.weight = FontWeight::SemiBold;
-            }
-            if run.code {
-                span.font = FontKind::Mono;
-                span.size = base.size - 1.5;
-                span.weight = FontWeight::Regular;
-                span.chip = Some(SpanChip {
-                    fill: tokens.bg_surface_hover,
-                    border: None,
-                    radius: 4.0,
-                    pad_x: 3.0,
-                });
-            }
-            span
-        })
-        .collect();
-    Element::rich_text(RichText::new(&base, spans))
+    Element::text(
+        strip_status_refs(text),
+        TextStyle {
+            font: FontKind::Sans,
+            size: tokens.size_md,
+            weight: FontWeight::SemiBold,
+            line_height: 1.45,
+            color: tokens.text_strong,
+            align: TextAlign::Left,
+            wrap: true,
+        },
+    )
 }
 
 fn column_style() -> LayoutStyle {
@@ -565,7 +545,7 @@ fn milestone(ctx: &RenderCtx<'_>, index: usize, step: &OrchActivityStep, last: b
             .with_style(LayoutStyle::default().w(6.0).h(6.0).shrink(0.0))
             .with_background(tokens.accent_text)
             .with_radius(3.0),
-        "failed" => Element::icon(IconKind::AlertTriangle, node_fg, 9.0),
+        "failed" => Element::icon(IconKind::CircleAlert, node_fg, 9.0),
         _ => Element::icon(IconKind::Clock, node_fg, 9.0),
     };
     let node = Element::row(Role::Region)
@@ -654,9 +634,7 @@ fn raw_toggle(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
     } else {
         tokens.text_secondary
     };
-    let border = if focused {
-        tokens.focus_ring
-    } else if hovered {
+    let border = if hovered {
         tokens.border_medium
     } else {
         tokens.border_subtle
@@ -685,7 +663,7 @@ fn raw_toggle(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
         .with_focused(focused)
         .with_cursor(CursorKind::Pointer)
         .child(Element::icon(icon, fg, 13.0))
-        .child(Element::icon(IconKind::Settings, fg, 11.0))
+        .child(Element::icon(IconKind::Wrench, fg, 11.0))
         .child(label(text, tokens.size_xs, FontWeight::Medium, fg));
     if !messages.is_empty() && tools > 0 {
         let noun = if messages.len() == 1 {
@@ -719,7 +697,7 @@ fn tool_row(ctx: &RenderCtx<'_>, call: &ToolCallRecord) -> Element {
         )
         .with_background(tokens.bg_surface)
         .with_radius(tokens.radius_sm)
-        .child(Element::icon(IconKind::Terminal, tokens.text_muted, 11.0))
+        .child(Element::icon(IconKind::Wrench, tokens.text_muted, 11.0))
         .child(flexible(mono_line(
             call.title.clone(),
             tokens.size_2xs,
@@ -1113,11 +1091,13 @@ fn merge_banner(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
             Tone::Warning,
             "Push to origin failed",
             task.merge_push_error.as_deref().unwrap_or_default(),
-            vec![button(
+            vec![small_button(
+                ctx,
                 "inspector-retry-push",
                 "Retry push",
                 ButtonVariant::Primary,
-                InspectorAction::RetryPush(task.id.clone()),
+                Some(IconKind::Upload),
+                InspectorAction::RetryPush(task.id.clone()).into(),
             )],
         ),
         Notice::Ready => notice_of(

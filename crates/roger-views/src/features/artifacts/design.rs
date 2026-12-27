@@ -45,7 +45,7 @@ fn row(label: &str) -> Element {
         .with_style(
             LayoutStyle::row()
                 .w_full()
-                .min_h(40.0)
+                .min_h(39.0)
                 .shrink(0.0)
                 .gap(8.0)
                 .padding(Edges::xy(12.0, 5.0))
@@ -120,11 +120,8 @@ fn seg_choice(
         .with_focusable(true)
         .with_focused(focused)
         .with_cursor(CursorKind::Pointer);
-    if focused {
-        el = el.with_border(Border::new(1.0, tokens.focus_ring));
-    }
     if let Some(kind) = icon {
-        el = el.child(Element::icon(kind, fg, 11.0));
+        el = el.child(Element::icon(kind, fg, 12.0));
     }
     if !text.is_empty() {
         el = el.child(label(text, tokens.size_2xs, FontWeight::Medium, fg));
@@ -172,7 +169,7 @@ fn toolbar(ctx: &RenderCtx<'_>, artifact: &OrchArtifact, view: Option<&DesignVie
             "design-interact",
             "Interact",
             "Interact",
-            Some(IconKind::Send),
+            Some(IconKind::MousePointer2),
             if annotate {
                 SegTone::Inactive
             } else {
@@ -185,7 +182,7 @@ fn toolbar(ctx: &RenderCtx<'_>, artifact: &OrchArtifact, view: Option<&DesignVie
             "design-annotate",
             "Annotate",
             "Annotate",
-            Some(IconKind::Flag),
+            Some(IconKind::MapPin),
             if annotate {
                 SegTone::Amber
             } else {
@@ -196,26 +193,26 @@ fn toolbar(ctx: &RenderCtx<'_>, artifact: &OrchArtifact, view: Option<&DesignVie
     bar = bar.child(mode_seg).child(roger_kit::spacer());
 
     let mut vp_seg = seg_shell(ctx);
-    for (id, text, name, hint, size) in [
+    for (id, name, hint, icon, size) in [
         (
             "design-desktop",
-            "Desktop",
             "Desktop viewport",
             "Desktop (100%)",
+            IconKind::Monitor,
             DesignViewport::Desktop,
         ),
         (
             "design-tablet",
-            "Tablet",
             "Tablet viewport",
             "Tablet (768px)",
+            IconKind::Tablet,
             DesignViewport::Tablet,
         ),
         (
             "design-mobile",
-            "Mobile",
             "Mobile viewport",
             "Mobile (390px)",
+            IconKind::Smartphone,
             DesignViewport::Mobile,
         ),
     ] {
@@ -223,9 +220,9 @@ fn toolbar(ctx: &RenderCtx<'_>, artifact: &OrchArtifact, view: Option<&DesignVie
             seg_choice(
                 ctx,
                 id,
-                text,
+                "",
                 name,
-                None,
+                Some(icon),
                 if viewport == size {
                     SegTone::Active
                 } else {
@@ -241,7 +238,7 @@ fn toolbar(ctx: &RenderCtx<'_>, artifact: &OrchArtifact, view: Option<&DesignVie
             ctx,
             "design-live-edit",
             "Live Edit",
-            Some(IconKind::Terminal),
+            Some(IconKind::Code),
             if live_edit {
                 BarButtonTone::Active
             } else {
@@ -258,26 +255,34 @@ fn toolbar(ctx: &RenderCtx<'_>, artifact: &OrchArtifact, view: Option<&DesignVie
         .artifacts
         .documents
         .is_saving(&artifact.id);
-    if live_edit && ctx.state.is_artifact_dirty(&artifact.id) {
-        bar = bar
-            .child(bar_button(
+    if live_edit {
+        let dirty = ctx.state.is_artifact_dirty(&artifact.id);
+        if dirty {
+            bar = bar.child(bar_button(
                 ctx,
                 "design-discard",
                 "Discard",
-                None,
+                Some(IconKind::Undo2),
                 BarButtonTone::Default,
                 false,
                 ArtifactsAction::Discard(artifact.id.clone()).into(),
-            ))
-            .child(bar_button(
-                ctx,
-                "design-save",
-                if saving { "Saving…" } else { "Save" },
-                None,
-                BarButtonTone::Primary,
-                saving,
-                ArtifactsAction::Save(artifact.id.clone()).into(),
             ));
+        }
+        bar = bar.child(bar_button(
+            ctx,
+            "design-save",
+            if saving {
+                "Saving…"
+            } else if dirty {
+                "Save*"
+            } else {
+                "Saved"
+            },
+            Some(IconKind::Save),
+            BarButtonTone::Primary,
+            !dirty || saving,
+            ArtifactsAction::Save(artifact.id.clone()).into(),
+        ));
     }
     let pins_open = ctx.state.comments_shown(&artifact.id);
     let pin_count = ctx.state.open_comment_count(&artifact.id);
@@ -291,7 +296,7 @@ fn toolbar(ctx: &RenderCtx<'_>, artifact: &OrchArtifact, view: Option<&DesignVie
             ctx,
             "design-copy",
             "",
-            Some(IconKind::Layers),
+            Some(IconKind::Copy),
             BarButtonTone::Default,
             false,
             ArtifactsAction::CopyHtml.into(),
@@ -304,7 +309,7 @@ fn toolbar(ctx: &RenderCtx<'_>, artifact: &OrchArtifact, view: Option<&DesignVie
             ctx,
             "artifact-comments",
             pins_label,
-            Some(IconKind::MessageSquare),
+            Some(IconKind::MessageSquareText),
             if pins_open {
                 BarButtonTone::Active
             } else {

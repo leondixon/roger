@@ -13,8 +13,6 @@ use roger_protocol::{
 use roger_state::features::artifacts::video_surface;
 use roger_state::logic::threads::video::inline_video_src;
 
-const NATURAL: Size = Size::new(1280.0, 800.0);
-
 fn stage(label: &str) -> Element {
     Element::column(Role::Region)
         .with_label(label.to_string())
@@ -125,10 +123,40 @@ pub fn image(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Element {
         url: source.clone(),
         ..Default::default()
     };
-    let mut picture = Element::image(source, NATURAL, ObjectFit::Contain)
+    let shown = match ctx.state.features.files.image_size(&source) {
+        Some(natural) => {
+            let rail_w = if ctx.state.features.artifacts.rail {
+                284.0
+            } else {
+                0.0
+            };
+            let side_w = if ctx.state.shown_side_chat(&artifact.id).is_some() {
+                (ctx.viewport.width * 0.38).clamp(350.0, 450.0)
+            } else {
+                0.0
+            };
+            let avail_w = (ctx.viewport.width - rail_w - side_w - 32.0).max(1.0);
+            let avail_h = (ctx.viewport.height - 44.0 - 78.0 - 32.0).max(1.0);
+            let fit = (avail_w / natural.width.max(1.0))
+                .min(avail_h / natural.height.max(1.0))
+                .min(1.0);
+            Size::new(
+                (natural.width * fit).round().max(1.0),
+                (natural.height * fit).round().max(1.0),
+            )
+        }
+        None => Size::new(1.0, 1.0),
+    };
+    let picture = Element::image(source, shown, ObjectFit::Contain)
         .with_test_id("artifact-image")
         .with_label(artifact.title.clone())
         .with_radius(ctx.tokens.radius_sm)
+        .with_style(
+            LayoutStyle::default()
+                .w(shown.width)
+                .h(shown.height)
+                .shrink(0.0),
+        )
         .with_focusable(true)
         .with_cursor(CursorKind::Pointer)
         .with_action(
@@ -138,9 +166,6 @@ pub fn image(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Element {
             }
             .into(),
         );
-    picture.style.flex_grow = 1.0;
-    picture.style.width = roger_layout::Dim::Percent(100.0);
-    picture.style.min_height = roger_layout::Dim::Px(0.0);
     stage(&artifact.title).child(picture)
 }
 

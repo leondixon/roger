@@ -3,26 +3,24 @@ use crate::features::widgets::{
 };
 use crate::main_view::RenderCtx;
 use roger_core::{
-    Border, Color, CursorKind, DiffAction, Edges, FontKind, FontWeight, IconKind, ImpactAction,
-    InspectorTab, PaintCommand, Point, Rect, Role, ScrollAxis, Stroke, TextAlign, TextStyle,
-    ThemeMode, UiAction, VectorPath,
+    Border, Color, CornerRadii, CursorKind, DiffAction, Edges, FontKind, FontWeight, IconKind,
+    ImpactAction, InspectorTab, PaintCommand, Point, Rect, Role, ScrollAxis, Stroke, TextAlign,
+    TextStyle, ThemeMode, UiAction, VectorPath,
 };
 use roger_kit::{badge, label, pannable, scroll_area, scroll_axis, ButtonVariant, Tone};
 use roger_layout::{AbsoluteInset, Align, Dim, Element, Justify, LayoutStyle};
 use roger_protocol::{
     GitDiffFile, OrchTask, ProjectCommand, ProjectRepoIndex, RepoDomainNode, ReviewCommand,
 };
-use roger_state::features::impact::{
-    node_id, ImpactMap, HUB_HEIGHT, HUB_WIDTH, NODE_HEIGHT, NODE_WIDTH,
-};
+use roger_state::features::impact::{node_id, ImpactMap};
 use roger_state::logic::review::change_impact::{ChangeKind, ChangeTotals, DomainImpact};
 use roger_state::logic::review::domain_network::layers::layer_label;
 
 const DRAWER_WIDTH: f32 = 320.0;
-const CHROME_HEIGHT: f32 = 200.0;
+const CHROME_HEIGHT: f32 = 160.0;
 const MIN_FIT: f32 = 0.4;
 const ZOOM_STEP: f32 = 1.22;
-const CARD_CHIPS: usize = 3;
+const DOT_GRID_STEP: f32 = 24.0;
 
 pub fn build(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
     let state = ctx.state;
@@ -218,8 +216,32 @@ fn tone(kind: ChangeKind) -> (Tone, &'static str) {
 fn colour(ctx: &RenderCtx<'_>, kind: ChangeKind) -> Color {
     match kind {
         ChangeKind::Added => ctx.tokens.success,
-        ChangeKind::Modified => ctx.tokens.warning,
+        ChangeKind::Modified => amber(ctx.tokens.theme),
         ChangeKind::Deleted => ctx.tokens.danger,
+    }
+}
+
+fn layer_short(layer: &str) -> &'static str {
+    match layer {
+        "ui" => "UI",
+        "api" => "API",
+        "data" => "DATA",
+        "infra" => "INFRA",
+        "tools" => "TOOLS",
+        "docs" => "DOCS",
+        _ => "CORE",
+    }
+}
+
+fn layer_color(layer: &str, tokens: &roger_core::ResolvedTokens) -> Color {
+    match layer {
+        "ui" => Color::rgb(138.0 / 255.0, 149.0 / 255.0, 240.0 / 255.0),
+        "api" => Color::rgb(96.0 / 255.0, 182.0 / 255.0, 232.0 / 255.0),
+        "data" => Color::rgb(196.0 / 255.0, 138.0 / 255.0, 240.0 / 255.0),
+        "infra" => Color::rgb(232.0 / 255.0, 152.0 / 255.0, 108.0 / 255.0),
+        "tools" => Color::rgb(112.0 / 255.0, 204.0 / 255.0, 168.0 / 255.0),
+        "docs" => tokens.text_muted,
+        _ => amber(tokens.theme),
     }
 }
 
@@ -351,7 +373,7 @@ fn strip(ctx: &RenderCtx<'_>, task: &OrchTask, map: &ImpactMap) -> Element {
                 ctx,
                 "impact-fit-changes",
                 "Fit Impact",
-                Some(IconKind::Orbit),
+                Some(IconKind::Crosshair),
                 ImpactAction::Focus.into(),
             )
             .with_tooltip("Bring the changed domains into view"),
@@ -400,17 +422,23 @@ fn footer(ctx: &RenderCtx<'_>, scale: f32) -> Element {
     }
     let percent = (scale * 100.0).round();
     let zoom = |to: f32| ImpactAction::Zoom(Some(to.round() as u16)).into();
-    let button = |id: &str, text: String, name: &str, action: UiAction| {
+    let button = |id: &str, text: Option<String>, icon: Option<IconKind>, name: &str, action: UiAction| {
         let hovered = ctx.is_hovered(id);
         let focused = ctx.is_focused(id);
-        Element::row(Role::Button)
+        let fg = if hovered {
+            tokens.text_strong
+        } else {
+            tokens.text_secondary
+        };
+        let mut el = Element::row(Role::Button)
             .with_test_id(id)
             .with_label(name)
             .with_tooltip(name)
             .with_style(
                 LayoutStyle::row()
                     .h(22.0)
-                    .px(7.0)
+                    .px(if text.is_some() { 7.0 } else { 5.0 })
+                    .gap(4.0)
                     .shrink(0.0)
                     .align(Align::Center)
                     .justify(Justify::Center),
@@ -424,17 +452,14 @@ fn footer(ctx: &RenderCtx<'_>, scale: f32) -> Element {
             .with_action(action)
             .with_focusable(true)
             .with_focused(focused)
-            .with_cursor(CursorKind::Pointer)
-            .child(label(
-                text,
-                tokens.size_2xs,
-                FontWeight::Medium,
-                if hovered {
-                    tokens.text_strong
-                } else {
-                    tokens.text_secondary
-                },
-            ))
+            .with_cursor(CursorKind::Pointer);
+        if let Some(kind) = icon {
+            el = el.child(Element::icon(kind, fg, 11.0));
+        }
+        if let Some(text) = text {
+            el = el.child(label(text, tokens.size_2xs, FontWeight::Medium, fg));
+        }
+        el
     };
     let sep = Element::container(Role::Separator)
         .with_style(LayoutStyle::default().w(1.0).h(12.0).shrink(0.0))
@@ -453,32 +478,37 @@ fn footer(ctx: &RenderCtx<'_>, scale: f32) -> Element {
         .with_radius(999.0)
         .child(button(
             "impact-zoom-out",
-            "−".into(),
+            None,
+            Some(IconKind::Minus),
             "Zoom out",
             zoom(percent / ZOOM_STEP),
         ))
         .child(button(
             "impact-zoom-reset",
-            format!("{percent}%"),
+            Some(format!("{percent}%")),
+            None,
             &format!("Zoom {percent}%, click to reset to 100%"),
             zoom(100.0),
         ))
         .child(button(
             "impact-zoom-in",
-            "+".into(),
+            None,
+            Some(IconKind::Plus),
             "Zoom in",
             zoom(percent * ZOOM_STEP),
         ))
         .child(sep)
         .child(button(
             "impact-zoom-fit",
-            "Fit".into(),
+            Some("Fit".into()),
+            Some(IconKind::Scan),
             "Fit canvas to view",
             ImpactAction::Zoom(None).into(),
         ))
         .child(button(
             "impact-focus",
-            "Impact".into(),
+            Some("Impact".into()),
+            Some(IconKind::Crosshair),
             "Focus changed domains",
             ImpactAction::Focus.into(),
         ));
@@ -500,6 +530,11 @@ fn footer(ctx: &RenderCtx<'_>, scale: f32) -> Element {
         .child(controls)
 }
 
+fn hub_radius(domain: &RepoDomainNode, degree: usize) -> f32 {
+    (24.0 + (domain.file_count.max(1) as f32).sqrt() * 1.35 + (degree.min(4) as f32) * 1.6)
+        .clamp(25.0, 38.0)
+}
+
 fn canvas(
     ctx: &RenderCtx<'_>,
     map: &ImpactMap,
@@ -511,68 +546,130 @@ fn canvas(
     let size = (map.width * scale, map.height * scale);
     let (width, height) = (size.0.max(room.0), size.1.max(room.1));
     let offset = ((width - size.0) / 2.0, (height - size.1) / 2.0);
-    let point = |x: f32, y: f32| Point::new(offset.0 + x * scale, offset.1 + y * scale);
-    let around = |x: f32, y: f32, w: f32, h: f32| {
-        let corner = point(x - w / 2.0, y - h / 2.0);
-        Rect::new(corner.x, corner.y, w * scale, h * scale)
+    let single = index.domains.len() == 1;
+    let centers: Vec<Point> = if single {
+        vec![Point::new(width * 0.5, height * 0.5)]
+    } else {
+        map.spots
+            .iter()
+            .map(|spot| Point::new(offset.0 + spot.x * scale, offset.1 + spot.y * scale))
+            .collect()
     };
-    let line = |from: Point, to: Point, width: f32, color: Color| PaintCommand::Path {
+    let mut degrees = vec![0usize; index.domains.len()];
+    for &(from, to) in &map.edges {
+        if let Some(d) = degrees.get_mut(from) {
+            *d += 1;
+        }
+        if let Some(d) = degrees.get_mut(to) {
+            *d += 1;
+        }
+    }
+    let radii: Vec<f32> = index
+        .domains
+        .iter()
+        .enumerate()
+        .map(|(i, d)| hub_radius(d, degrees[i]) * scale)
+        .collect();
+
+    let dot_color = match tokens.theme {
+        ThemeMode::Dark => Color::rgba(1.0, 1.0, 1.0, 0.06),
+        ThemeMode::Light => Color::rgba(0.0, 0.0, 0.0, 0.08),
+    };
+    let step = DOT_GRID_STEP;
+    let cols = (width / step).ceil() as usize;
+    let rows = (height / step).ceil() as usize;
+    let mut lines: Vec<PaintCommand> = Vec::with_capacity(cols * rows + map.edges.len() + 16);
+    for r in 0..rows {
+        let y = r as f32 * step + 12.0;
+        for c in 0..cols {
+            let x = c as f32 * step + 12.0;
+            lines.push(PaintCommand::Rect {
+                bounds: Rect::new(x, y, 1.5, 1.5),
+                radii: CornerRadii::all(0.75),
+                fill: dot_color,
+                border: None,
+                shadow: None,
+            });
+        }
+    }
+
+    let line = |from: Point, to: Point, stroke_w: f32, color: Color| PaintCommand::Path {
         path: VectorPath::default().move_to(from).line_to(to).into(),
         fill: None,
-        stroke: Some(Stroke::new(width, color)),
+        stroke: Some(Stroke::new(stroke_w, color)),
     };
-    let hub = point(map.hub.x, map.hub.y);
-    let mut lines: Vec<PaintCommand> = map
-        .spots
-        .iter()
-        .zip(&index.domains)
-        .map(|(spot, domain)| {
-            let to = point(spot.x, spot.y);
-            match map.impact.domain(&domain.id) {
-                Some(touched) => line(hub, to, 2.0, colour(ctx, touched.changes.kind())),
-                None => line(hub, to, 1.0, tokens.border_subtle),
-            }
-        })
-        .collect();
-    let spot = |at: usize| map.spots.get(at).map(|spot| point(spot.x, spot.y));
-    lines.extend(map.edges.iter().filter_map(|&(from, to)| {
-        let color = tokens.accent_color.with_alpha(0.45);
-        Some(line(spot(from)?, spot(to)?, 1.0, color))
-    }));
+    for &(from, to) in &map.edges {
+        if let (Some(&a), Some(&b)) = (centers.get(from), centers.get(to)) {
+            let touched_edge = map.impact.domain(&index.domains[from].id).is_some()
+                && map.impact.domain(&index.domains[to].id).is_some();
+            let color = if touched_edge {
+                amber(tokens.theme).with_alpha(0.55)
+            } else {
+                tokens.border_subtle
+            };
+            lines.push(line(a, b, if touched_edge { 1.5 } else { 1.0 }, color));
+        }
+    }
+
+    let mut sat_elements: Vec<Element> = Vec::new();
+    for (idx, domain) in index.domains.iter().enumerate() {
+        let Some(&center) = centers.get(idx) else {
+            continue;
+        };
+        let r = radii[idx];
+        let Some(touched) = map.impact.domain(&domain.id) else {
+            continue;
+        };
+        let count = touched.submodules.len();
+        for (si, sub) in touched.submodules.iter().enumerate() {
+            let base_angle = -2.18_f32;
+            let spread = if count <= 1 {
+                0.0
+            } else {
+                (si as f32) * (std::f32::consts::TAU / count as f32)
+            };
+            let angle = base_angle + spread;
+            let orbit = r + 30.0 * scale;
+            let sat_r = 5.5 * scale;
+            let sat_cx = center.x + angle.cos() * orbit;
+            let sat_cy = center.y + angle.sin() * orbit;
+            let sat_color = colour(ctx, sub.changes.kind());
+            let start = Point::new(
+                center.x + angle.cos() * (r + 2.0),
+                center.y + angle.sin() * (r + 2.0),
+            );
+            let end = Point::new(
+                sat_cx - angle.cos() * (sat_r + 2.0),
+                sat_cy - angle.sin() * (sat_r + 2.0),
+            );
+            lines.push(line(start, end, 1.0, sat_color.with_alpha(0.65)));
+            sat_elements.push(satellite(
+                ctx,
+                domain,
+                sub,
+                Point::new(sat_cx, sat_cy),
+                sat_r,
+                angle.cos() < 0.0,
+                scale,
+            ));
+        }
+    }
+
     let mut drawing = Element::drawing(lines)
         .with_style(LayoutStyle::column().absolute(Rect::new(0.0, 0.0, width, height)));
     drawing.test_id = Some("impact-edges".into());
-
-    let repo = around(map.hub.x, map.hub.y, HUB_WIDTH, HUB_HEIGHT);
-    let hub = Element::column(Role::Region)
-        .with_test_id("impact-repo")
-        .with_label(index.repo_name.clone())
-        .with_style(
-            LayoutStyle::column()
-                .absolute(repo)
-                .align(Align::Center)
-                .justify(Justify::Center)
-                .clip(),
-        )
-        .with_background(tokens.bg_surface_active)
-        .with_border(Border::new(1.0, tokens.accent_color))
-        .with_radius(tokens.radius_md)
-        .child(label(
-            index.repo_name.clone(),
-            tokens.size_base * scale,
-            FontWeight::SemiBold,
-            tokens.text_strong,
-        ));
 
     let mut sheet = Element::column(Role::Canvas)
         .with_label(format!("Domains of {}", index.repo_name))
         .with_style(LayoutStyle::column().w(width).h(height).shrink(0.0))
         .child(drawing)
-        .child(hub);
-    for (spot, domain) in map.spots.iter().zip(&index.domains) {
-        let bounds = around(spot.x, spot.y, NODE_WIDTH, NODE_HEIGHT);
+        .children(sat_elements);
+    for (idx, domain) in index.domains.iter().enumerate() {
+        let Some(&center) = centers.get(idx) else {
+            continue;
+        };
         let touched = map.impact.domain(&domain.id);
-        sheet = sheet.child(card(ctx, domain, touched, bounds, scale));
+        sheet = sheet.children(hub_node(ctx, domain, touched, center, radii[idx], scale));
     }
     let sheet = pannable(sheet.with_test_id("impact-sheet"), "impact-canvas");
     let area = scroll_area(ctx.ui, "impact-canvas", tokens).child(sheet);
@@ -582,20 +679,148 @@ fn canvas(
     area
 }
 
+fn satellite(
+    ctx: &RenderCtx<'_>,
+    domain: &RepoDomainNode,
+    sub: &roger_state::logic::review::change_impact::SubmoduleImpact,
+    center: Point,
+    radius: f32,
+    align_left: bool,
+    scale: f32,
+) -> Element {
+    let tokens = ctx.tokens;
+    let color = colour(ctx, sub.changes.kind());
+    let dot_d = (radius * 2.0).max(8.0);
+    let halo_d = dot_d + 4.0;
+    let dot = Element::row(Role::Region)
+        .with_style(
+            LayoutStyle::row()
+                .w(halo_d)
+                .h(halo_d)
+                .shrink(0.0)
+                .align(Align::Center)
+                .justify(Justify::Center),
+        )
+        .with_background(color.with_alpha(0.20))
+        .with_radius(halo_d * 0.5)
+        .child(
+            Element::container(Role::Region)
+                .with_style(LayoutStyle::default().w(dot_d).h(dot_d).shrink(0.0))
+                .with_background(color.with_alpha(0.45))
+                .with_border(Border::new(1.25, color))
+                .with_radius(dot_d * 0.5),
+        );
+    let text = if sub.emerging {
+        format!("+ {}", sub.label)
+    } else {
+        sub.label.clone()
+    };
+    let mut chip = Element::row(Role::Region)
+        .with_style(
+            LayoutStyle::row()
+                .padding(Edges::xy(6.0, 1.0))
+                .gap(5.0)
+                .shrink(0.0)
+                .align(Align::Center),
+        )
+        .with_background(tokens.bg_elevated)
+        .with_border(Border::new(1.0, color.with_alpha(0.45)))
+        .with_radius(5.0)
+        .child(label(
+            text,
+            (10.0 * scale).max(9.0),
+            FontWeight::Medium,
+            if sub.emerging { color } else { tokens.text_strong },
+        ));
+    if sub.changes.additions > 0 {
+        chip = chip.child(Element::text(
+            format!("+{}", sub.changes.additions),
+            TextStyle {
+                font: FontKind::Mono,
+                size: (9.5 * scale).max(8.5),
+                weight: FontWeight::Medium,
+                line_height: 1.3,
+                color: tokens.success,
+                align: TextAlign::Left,
+                wrap: false,
+            },
+        ));
+    }
+    if sub.changes.deletions > 0 {
+        chip = chip.child(Element::text(
+            format!("-{}", sub.changes.deletions),
+            TextStyle {
+                font: FontKind::Mono,
+                size: (9.5 * scale).max(8.5),
+                weight: FontWeight::Medium,
+                line_height: 1.3,
+                color: tokens.danger,
+                align: TextAlign::Left,
+                wrap: false,
+            },
+        ));
+    }
+    let chip_w = 110.0 * scale;
+    let row_h = 20.0 * scale;
+    let (x, row) = if align_left {
+        (
+            center.x - chip_w - 6.0 - halo_d * 0.5,
+            Element::row(Role::Region)
+                .with_style(
+                    LayoutStyle::row()
+                        .absolute(Rect::new(
+                            center.x - chip_w - 6.0 - halo_d * 0.5,
+                            center.y - row_h * 0.5,
+                            chip_w + 6.0 + halo_d,
+                            row_h,
+                        ))
+                        .gap(6.0)
+                        .align(Align::Center)
+                        .justify(Justify::End),
+                )
+                .child(chip)
+                .child(dot),
+        )
+    } else {
+        (
+            center.x - halo_d * 0.5,
+            Element::row(Role::Region)
+                .with_style(
+                    LayoutStyle::row()
+                        .absolute(Rect::new(
+                            center.x - halo_d * 0.5,
+                            center.y - row_h * 0.5,
+                            chip_w + 6.0 + halo_d,
+                            row_h,
+                        ))
+                        .gap(6.0)
+                        .align(Align::Center)
+                        .justify(Justify::Start),
+                )
+                .child(dot)
+                .child(chip),
+        )
+    };
+    let _ = x;
+    row.with_label(format!("{} sub-domain in {}", sub.label, domain.label))
+}
+
 fn layer(layer: &str) -> &str {
     layer_label(layer).unwrap_or(layer)
 }
 
-fn card(
+fn hub_node(
     ctx: &RenderCtx<'_>,
     domain: &RepoDomainNode,
     touched: Option<&DomainImpact>,
-    bounds: Rect,
+    center: Point,
+    radius: f32,
     scale: f32,
-) -> Element {
+) -> Vec<Element> {
     let tokens = ctx.tokens;
     let id = node_id(&domain.id);
     let selected = ctx.state.features.impact.selected.as_deref() == Some(&domain.id);
+    let hovered = ctx.is_hovered(&id);
     let described = match touched {
         Some(touched) => {
             let count = touched.changes.file_count();
@@ -615,107 +840,230 @@ fn card(
             files_word(domain.file_count)
         ),
     };
-    let border = match touched {
-        _ if selected || ctx.is_focused(&id) => Border::new(2.0, tokens.focus_ring),
-        Some(touched) => Border::new(2.0, colour(ctx, touched.changes.kind())),
-        None => Border::new(1.0, tokens.border_subtle),
+    let accent_ink = match touched {
+        Some(touched) => colour(ctx, touched.changes.kind()),
+        None => layer_color(&domain.layer, tokens),
     };
-    let size = |points: f32| points * scale;
+    let border_color = if selected || ctx.is_focused(&id) {
+        tokens.focus_ring
+    } else if touched.is_some() || hovered {
+        accent_ink
+    } else {
+        accent_ink.with_alpha(0.48)
+    };
+    let border_w = if touched.is_some() || selected { 2.0 } else { 1.5 };
+    let fill = if touched.is_some() {
+        accent_ink.with_alpha(if hovered { 0.24 } else { 0.16 })
+    } else {
+        accent_ink.with_alpha(if hovered { 0.19 } else { 0.11 })
+    };
+    let diameter = radius * 2.0;
+    let halo_pad = 4.0;
+    let halo_d = diameter + halo_pad * 2.0;
+
+    let code_label = match touched {
+        Some(t) if t.changes.kind() == ChangeKind::Added => "NEW",
+        _ => layer_short(&domain.layer),
+    };
+    let stat_label = match touched {
+        Some(t) => match t.changes.kind() {
+            ChangeKind::Added => format!("+{}f", t.changes.file_count()),
+            ChangeKind::Deleted => format!("-{}f", t.changes.file_count()),
+            ChangeKind::Modified => format!("{}f", t.changes.file_count()),
+        },
+        None => format!("{}f", domain.file_count),
+    };
+
     let next = (!selected).then(|| domain.id.clone());
-    let mut card = Element::column(Role::Button)
+    let circle = Element::column(Role::Button)
         .with_test_id(id.clone())
         .with_label(described)
         .with_style(
             LayoutStyle::column()
-                .absolute(bounds)
-                .px(size(10.0))
-                .py(size(8.0))
-                .gap(size(4.0))
-                .clip(),
+                .w(diameter)
+                .h(diameter)
+                .gap(1.0)
+                .align(Align::Center)
+                .justify(Justify::Center)
+                .shrink(0.0),
         )
-        .with_background(if ctx.is_hovered(&id) {
-            tokens.bg_surface_hover
-        } else if touched.is_some() {
-            tokens.bg_surface
-        } else {
-            tokens.bg_chat
-        })
-        .with_border(border)
-        .with_radius(tokens.radius_md)
+        .with_background(fill)
+        .with_border(Border::new(border_w, border_color))
+        .with_radius(diameter * 0.5)
         .with_action(ImpactAction::Select(next).into())
         .with_focusable(true)
         .with_focused(ctx.is_focused(&id))
         .with_selected(selected)
-        .with_cursor(roger_core::CursorKind::Pointer)
-        .child(label(
-            domain.label.clone(),
-            size(tokens.size_sm),
-            FontWeight::SemiBold,
-            if touched.is_some() {
-                tokens.text_strong
-            } else {
-                tokens.text_secondary
+        .with_cursor(CursorKind::Pointer)
+        .child(Element::text(
+            code_label,
+            TextStyle {
+                font: FontKind::Mono,
+                size: (8.5 * scale).max(7.5),
+                weight: FontWeight::SemiBold,
+                line_height: 1.1,
+                color: accent_ink,
+                align: TextAlign::Center,
+                wrap: false,
             },
         ))
-        .child(text_line(
-            layer(&domain.layer).to_string(),
-            size(tokens.size_xs),
-            tokens.text_muted,
+        .child(Element::text(
+            stat_label,
+            TextStyle {
+                font: FontKind::Mono,
+                size: (9.5 * scale).max(8.5),
+                weight: if touched.is_some() {
+                    FontWeight::Bold
+                } else {
+                    FontWeight::Regular
+                },
+                line_height: 1.1,
+                color: if touched.is_some() {
+                    tokens.text_strong
+                } else {
+                    tokens.text_muted
+                },
+                align: TextAlign::Center,
+                wrap: false,
+            },
         ));
-    let mut facts = roger_kit::hstack(size(6.0));
-    match touched {
-        Some(touched) => {
-            let count = touched.changes.file_count();
-            facts = facts
-                .children(delta(
-                    ctx,
-                    touched.changes.additions,
-                    touched.changes.deletions,
-                    size(tokens.size_xs),
+
+    let halo_bg = if touched.is_some() || hovered || selected {
+        border_color.with_alpha(0.18)
+    } else {
+        Color::TRANSPARENT
+    };
+    let wrapped_circle = Element::row(Role::Region)
+        .with_style(
+            LayoutStyle::row()
+                .absolute(Rect::new(
+                    center.x - halo_d * 0.5,
+                    center.y - halo_d * 0.5,
+                    halo_d,
+                    halo_d,
                 ))
-                .child(text_line(
-                    format!("{count} {}", files_word(count)),
-                    size(tokens.size_xs),
-                    tokens.text_secondary,
-                ));
-        }
-        None => {
-            facts = facts.child(text_line(
-                format!("{} {}", domain.file_count, files_word(domain.file_count)),
-                size(tokens.size_xs),
-                tokens.text_muted,
+                .align(Align::Center)
+                .justify(Justify::Center),
+        )
+        .with_background(halo_bg)
+        .with_radius(halo_d * 0.5)
+        .child(circle);
+
+    let caption_w = 160.0 * scale;
+    let caption = Element::row(Role::Region)
+        .with_style(
+            LayoutStyle::row()
+                .absolute(Rect::new(
+                    center.x - caption_w * 0.5,
+                    center.y + radius + 7.0 * scale,
+                    caption_w,
+                    20.0 * scale,
+                ))
+                .align(Align::Center)
+                .justify(Justify::Center),
+        )
+        .child(
+            Element::row(Role::Region)
+                .with_style(
+                    LayoutStyle::row()
+                        .padding(Edges::xy(7.0, 1.0))
+                        .shrink(0.0)
+                        .align(Align::Center),
+                )
+                .with_background(if touched.is_some() {
+                    tokens.bg_elevated
+                } else {
+                    tokens.bg_chat.with_alpha(0.82)
+                })
+                .with_border(Border::new(
+                    1.0,
+                    if touched.is_some() {
+                        tokens.border_medium
+                    } else {
+                        Color::TRANSPARENT
+                    },
+                ))
+                .with_radius(6.0)
+                .child(label(
+                    domain.label.clone(),
+                    (11.5 * scale).max(10.0),
+                    FontWeight::SemiBold,
+                    tokens.text_strong,
+                )),
+        );
+
+    let mut parts = vec![wrapped_circle, caption];
+    if let Some(touched) = touched {
+        let mut pill = Element::row(Role::Region)
+            .with_style(
+                LayoutStyle::row()
+                    .padding(Edges::xy(7.0, 1.0))
+                    .gap(5.0)
+                    .shrink(0.0)
+                    .align(Align::Center),
+            )
+            .with_background(tokens.bg_elevated)
+            .with_border(Border::new(1.0, accent_ink.with_alpha(0.42)))
+            .with_radius(999.0);
+        if touched.changes.additions > 0 {
+            pill = pill.child(Element::text(
+                format!("+{}", touched.changes.additions),
+                TextStyle {
+                    font: FontKind::Mono,
+                    size: (9.5 * scale).max(8.5),
+                    weight: FontWeight::Regular,
+                    line_height: 1.35,
+                    color: tokens.success,
+                    align: TextAlign::Left,
+                    wrap: false,
+                },
             ));
         }
+        if touched.changes.deletions > 0 {
+            pill = pill.child(Element::text(
+                format!("-{}", touched.changes.deletions),
+                TextStyle {
+                    font: FontKind::Mono,
+                    size: (9.5 * scale).max(8.5),
+                    weight: FontWeight::Regular,
+                    line_height: 1.35,
+                    color: tokens.danger,
+                    align: TextAlign::Left,
+                    wrap: false,
+                },
+            ));
+        }
+        if touched.changes.additions == 0 && touched.changes.deletions == 0 {
+            pill = pill.child(Element::text(
+                format!("{}f", touched.changes.file_count()),
+                TextStyle {
+                    font: FontKind::Mono,
+                    size: (9.5 * scale).max(8.5),
+                    weight: FontWeight::Regular,
+                    line_height: 1.35,
+                    color: tokens.text_secondary,
+                    align: TextAlign::Left,
+                    wrap: false,
+                },
+            ));
+        }
+        parts.push(
+            Element::row(Role::Region)
+                .with_style(
+                    LayoutStyle::row()
+                        .absolute(Rect::new(
+                            center.x - caption_w * 0.5,
+                            center.y + radius + 29.0 * scale,
+                            caption_w,
+                            18.0 * scale,
+                        ))
+                        .align(Align::Center)
+                        .justify(Justify::Center),
+                )
+                .child(pill),
+        );
     }
-    card = card.child(facts);
-    let subs: Vec<String> = match touched {
-        Some(touched) => touched
-            .submodules
-            .iter()
-            .map(|sub| {
-                let mark = if sub.emerging { "+ " } else { "" };
-                format!("{mark}{}", sub.label)
-            })
-            .collect(),
-        None => domain
-            .submodules
-            .iter()
-            .map(|sub| sub.label.clone())
-            .collect(),
-    };
-    if !subs.is_empty() {
-        let shown = subs[..subs.len().min(CARD_CHIPS)].join(" · ");
-        let more = match subs.len().saturating_sub(CARD_CHIPS) {
-            0 => String::new(),
-            count => format!(" +{count}"),
-        };
-        card = card.child(text_line(
-            format!("{shown}{more}"),
-            size(tokens.size_xs),
-            tokens.text_muted,
-        ));
-    }
-    card
+    parts
 }
 
 fn heading(ctx: &RenderCtx<'_>, text: impl Into<String>) -> Element {

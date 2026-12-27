@@ -53,12 +53,47 @@ pub fn build(ctx: &RenderCtx<'_>) -> Element {
         ));
     };
 
-    root = root
+    let in_artifacts =
+        file.is_none() && state.inspector_tab == InspectorTab::Artifacts;
+    let left_rail = in_artifacts
+        .then(|| crate::features::artifacts::rail(ctx, task))
+        .flatten();
+    let side_chat = in_artifacts
+        .then(|| crate::features::artifacts::side_chat_pane(ctx, task))
+        .flatten();
+    let narrow_chat = side_chat.is_some() && ctx.viewport.width <= 780.0;
+
+    let mut content_col = Element::column(Role::Region)
+        .with_style(
+            LayoutStyle::column()
+                .grow(1.0)
+                .shrink(1.0)
+                .h_full()
+                .min_w(0.0)
+                .min_h(0.0)
+                .clip(),
+        )
         .children(activity::failure_banner(ctx, task))
         .child(body(ctx, task).selection_region(crate::features::chats::INSPECTOR_PASSAGE));
     if state.inspector_tab != InspectorTab::Run || file.is_some() {
-        root = root.child(followup::build(ctx, task));
+        content_col = content_col.child(followup::build(ctx, task));
     }
+
+    let mut main = Element::row(Role::Region).with_style(
+        LayoutStyle::row()
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .min_w(0.0)
+            .align(roger_layout::Align::Stretch)
+            .clip(),
+    );
+    if !narrow_chat {
+        main = main.children(left_rail).child(content_col);
+    }
+    main = main.children(side_chat);
+
+    root = root.child(main);
 
     root = root.children(header::switcher_menu(ctx, task));
 
@@ -91,18 +126,7 @@ fn body(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
         InspectorTab::Diff => crate::features::diff::build(ctx, task),
         InspectorTab::ReviewGuide => crate::features::guide::build(ctx, task),
         InspectorTab::Run => run::build(ctx, task),
-        InspectorTab::Artifacts => {
-            let shown = Element::row(Role::Region)
-                .with_style(
-                    LayoutStyle::row()
-                        .w_full()
-                        .grow(1.0)
-                        .min_h(0.0)
-                        .align(roger_layout::Align::Stretch),
-                )
-                .children(crate::features::artifacts::rail(ctx, task));
-            shown.child(crate::features::artifacts::build(ctx, task))
-        }
+        InspectorTab::Artifacts => crate::features::artifacts::build(ctx, task),
         InspectorTab::Impact => impact::build(ctx, task),
     }
 }
