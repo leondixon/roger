@@ -172,6 +172,8 @@ pub fn build_review_card(
         deck,
     };
 
+    let (test_artifacts, other_artifacts) = card.partitioned_artifacts();
+
     let mut body = scroll_area(ctx.ui, "review-body", ctx.tokens)
         .with_style(
             LayoutStyle::column()
@@ -184,8 +186,8 @@ pub fn build_review_card(
                 .clip(),
         )
         .child(card.copy());
-    body = body.children(checks::checks_strip(ctx, card.task));
-    body = body.children(card.work());
+    body = body.children(checks::checks_strip(ctx, card.task, &test_artifacts));
+    body = body.children(card.work(other_artifacts));
     body = body.children(card.suggestions());
     body = body.children(card.warning());
     body = body.children(card.target_repo());
@@ -203,16 +205,30 @@ pub fn build_review_card(
         .child(footer(&card))
 }
 
-impl Card<'_, '_> {
-    fn work(&self) -> Vec<Element> {
-        let ctx = self.ctx;
-        let (state, id) = (ctx.state, self.task.id.as_str());
-        let shown = state.card_artifacts(id, None);
-        let artifacts: Vec<_> = shown
+impl<'a, 'c> Card<'a, 'c> {
+    fn partitioned_artifacts(&self) -> (Vec<&'c roger_protocol::OrchArtifact>, Vec<&'c roger_protocol::OrchArtifact>) {
+        let state = self.ctx.state;
+        let shown = state.card_artifacts(&self.task.id, None);
+        let mut tests = Vec::new();
+        let mut others = Vec::new();
+        for artifact in shown
             .into_iter()
             .flat_map(|shown| &shown.ids)
             .filter_map(|id| state.artifact_by_id(id))
-            .collect();
+        {
+            if artifact.kind == "test_results" {
+                tests.push(artifact);
+            } else {
+                others.push(artifact);
+            }
+        }
+        (tests, others)
+    }
+
+    fn work(&self, artifacts: Vec<&'c roger_protocol::OrchArtifact>) -> Vec<Element> {
+        let ctx = self.ctx;
+        let (state, id) = (ctx.state, self.task.id.as_str());
+        let shown = state.card_artifacts(id, None);
         let explainer = state.features.cards.explainers_by_task.get(id);
         let waiting = explainer.is_some_and(|status| status.status != "ready");
         let can_generate = self.facts.read_only && !waiting;

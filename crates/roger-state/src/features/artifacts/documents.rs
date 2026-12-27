@@ -10,7 +10,8 @@ use crate::logic::plan::artifact_side_chats::{
 };
 use crate::logic::plan::plan_diff::{diff_plan_documents, PlanDiff};
 use crate::logic::threads::artifact_save::{
-    artifact_save_filename, artifact_save_source, can_open_artifact_file, normalize_local_file_path,
+    artifact_save_filename_with_text, artifact_save_source, can_open_artifact_file,
+    normalize_local_file_path,
 };
 use crate::logic::threads::design_canvas::{annotation_files, annotations_prompt};
 use crate::logic::threads::video::is_video_artifact;
@@ -1025,9 +1026,11 @@ impl AppState {
             D::SaveToDisk(artifact_id) => {
                 let artifact = self.artifact(&artifact_id)?;
                 artifact_save_source(artifact)?;
+                let filename =
+                    artifact_save_filename_with_text(artifact, self.artifact_text(&artifact_id));
                 Some(BackendEffect::Native(NativeAction::SaveAttachment {
                     url: artifact_download_path(&artifact_id),
-                    filename: Some(artifact_save_filename(artifact)),
+                    filename: Some(filename),
                 }))
             }
             D::OpenExternally(artifact_id) => {

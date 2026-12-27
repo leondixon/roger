@@ -159,6 +159,10 @@ pub fn starter_prompts_for_artifact_kind(kind: &str) -> [&'static str; 2] {
         "spec" | "doc" | "mermaid" | "script" => {
             ["Explain the trade-offs here", "Refine this section live"]
         }
+        "test_results" => [
+            "Explain why these tests failed",
+            "Suggest fixes for the failing cases",
+        ],
         _ => ["Explain this artifact", "Suggest what to improve"],
     }
 }
@@ -375,6 +379,13 @@ mod tests {
             (
                 "spec",
                 ["Explain the trade-offs here", "Refine this section live"],
+            ),
+            (
+                "test_results",
+                [
+                    "Explain why these tests failed",
+                    "Suggest fixes for the failing cases",
+                ],
             ),
             ("url", ["Explain this artifact", "Suggest what to improve"]),
         ] {

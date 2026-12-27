@@ -1,4 +1,5 @@
 use super::*;
+use crate::logic::threads::artifact_save::artifact_save_filename;
 use crate::ConnectionStatus;
 use roger_core::{ArtifactsAction, InspectorTab, UiAction, UiCommand};
 use roger_protocol::{

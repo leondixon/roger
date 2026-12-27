@@ -25,6 +25,7 @@ pub mod status_ref_text;
 pub mod status_refs;
 pub mod subthreads;
 pub mod task_run_helpers;
+pub mod test_results;
 pub mod thread_blocking;
 pub mod thread_context;
 pub mod thread_search;

@@ -15,6 +15,7 @@ pub mod revisions;
 pub mod selection;
 pub mod script;
 pub mod table_viewer;
+pub mod test_results;
 
 use crate::features::inspector::header::{pill_chip, xs_icon_button};
 use crate::features::widgets::{empty_state, loading, small_button, text_line};
@@ -50,9 +51,25 @@ fn kind_tone(kind: &str) -> Tone {
         "design" | "mockup" | "mermaid" => Tone::Accent,
         "image" | "video" | "script" => Tone::Success,
         "diff" | "review_guide" => Tone::Warning,
-        "spec" | "url" => Tone::Neutral,
+        "spec" | "url" | "test_results" => Tone::Neutral,
         _ => Tone::Muted,
     }
+}
+
+fn artifact_badge_tone(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Tone {
+    if artifact.kind == "test_results" {
+        return match ctx
+            .state
+            .parsed_test_results(artifact)
+            .map(|parsed| parsed.outcome)
+        {
+            Some(roger_state::logic::threads::test_results::TestOutcome::Failed) => Tone::Danger,
+            Some(roger_state::logic::threads::test_results::TestOutcome::Passed) => Tone::Success,
+            Some(roger_state::logic::threads::test_results::TestOutcome::Skipped) => Tone::Warning,
+            _ => Tone::Muted,
+        };
+    }
+    kind_tone(&artifact.kind)
 }
 
 fn kind_icon(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> IconKind {
@@ -76,6 +93,8 @@ fn kind_icon(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> IconKind {
         IconKind::GitCompare
     } else if artifact.kind == "review_guide" {
         IconKind::ListChecks
+    } else if artifact.kind == "test_results" {
+        IconKind::CheckCircle2
     } else {
         IconKind::FileText
     }
@@ -311,7 +330,7 @@ fn rail_item(
         )
         .child(xs_badge(
             artifact_kind_label(&artifact.kind),
-            kind_tone(&artifact.kind),
+            artifact_badge_tone(ctx, artifact),
             false,
             false,
             tokens,
@@ -466,6 +485,8 @@ fn by_kind(ctx: &RenderCtx<'_>, task: &OrchTask, artifact: &OrchArtifact) -> Ele
         media::link(ctx, task, artifact)
     } else if is_design_kind(&artifact.kind) {
         design::build(ctx, task, artifact)
+    } else if artifact.kind == "test_results" {
+        test_results::build(ctx, task, artifact)
     } else if is_shell_script_artifact(artifact, ctx.state.artifact_text(&artifact.id)) {
         script::build(ctx, task, artifact)
     } else {

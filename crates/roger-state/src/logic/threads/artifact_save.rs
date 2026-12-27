@@ -1,3 +1,4 @@
+use super::test_results::parse_test_results;
 use super::text::{fold_accents, starts_with_ci, utf16_prefix};
 use roger_protocol::OrchArtifact;
 use serde::{Deserialize, Serialize};
@@ -179,6 +180,13 @@ pub fn artifact_save_source(artifact: &OrchArtifact) -> Option<ArtifactSaveSourc
 }
 
 pub fn artifact_save_filename(artifact: &OrchArtifact) -> String {
+    artifact_save_filename_with_text(artifact, None)
+}
+
+pub fn artifact_save_filename_with_text(
+    artifact: &OrchArtifact,
+    loaded_text: Option<&str>,
+) -> String {
     let source = artifact_save_source(artifact);
     let path = artifact.path.as_deref().unwrap_or_default();
     let keeps_path_name = match source {
@@ -205,6 +213,14 @@ pub fn artifact_save_filename(artifact: &OrchArtifact) -> String {
             .and_then(data_url_extension),
         Some(ArtifactSaveSource::Content) if is_text_extension(&title_extension) => {
             Some(title_extension.as_str())
+        }
+        _ if artifact.kind == "test_results" => {
+            let body = artifact
+                .content
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .or(loaded_text);
+            Some(body.map_or("txt", |raw| parse_test_results(raw).save_extension()))
         }
         _ => None,
     };
@@ -311,6 +327,22 @@ mod tests {
             ("mermaid", "flowchart TD", "login-flow-v2.mmd"),
             ("diff", "diff --git", "login-flow-v2.diff"),
             ("review_guide", "# x", "login-flow-v2.md"),
+            (
+                "test_results",
+                r#"{"cases":[{"name":"a","status":"passed"}]}"#,
+                "login-flow-v2.json",
+            ),
+            (
+                "test_results",
+                r#"<testsuite name="s"><testcase name="a"/></testsuite>"#,
+                "login-flow-v2.xml",
+            ),
+            (
+                "test_results",
+                "running 1 test\ntest a ... ok\n",
+                "login-flow-v2.txt",
+            ),
+            ("test_results", "plain unreadable text", "login-flow-v2.txt"),
         ] {
             assert_eq!(filename(kind, json!({ "content": content })), expected);
         }

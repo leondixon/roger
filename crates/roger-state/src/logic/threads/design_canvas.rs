@@ -30,6 +30,7 @@ pub fn artifact_kind_label(kind: &str) -> &'static str {
         "video" => "Video",
         "diff" => "Diff",
         "review_guide" => "Review guide",
+        "test_results" => "Test results",
         "url" => "Link",
         _ => "Doc",
     }

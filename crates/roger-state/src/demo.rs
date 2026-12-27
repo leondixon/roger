@@ -59,6 +59,54 @@ index 1c90a42..8b44e19 100644
  }
 "#;
 
+const DEMO_TEST_RESULTS_V1: &str = r#"{
+  "suite": "cart",
+  "command": "npm test -- cart.test.js",
+  "duration_ms": 1680,
+  "passed": 8,
+  "failed": 4,
+  "skipped": 1,
+  "cases": [
+    { "name": "normalizeCode trims spaces and uppercases", "suite": "cart / discounts", "status": "passed", "duration_ms": 11 },
+    { "name": "applies PIXEL10 10% discount", "suite": "cart / discounts", "status": "passed", "duration_ms": 14 },
+    { "name": "applies FRUITY25 25% discount", "suite": "cart / discounts", "status": "passed", "duration_ms": 12 },
+    { "name": "ignores unknown discount codes", "suite": "cart / discounts", "status": "passed", "duration_ms": 9 },
+    { "name": "handles mixed-case code with spaces", "suite": "cart / discounts", "status": "failed", "duration_ms": 19, "file": "src/cart.js", "line": 6, "message": "expected discount 2.00, got 0.00", "output": "AssertionError: expected 2.00, received 0.00\n  at normalizeCode (src/cart.js:6:12)" },
+    { "name": "rounds half-cent discounts cleanly", "suite": "cart / discounts", "status": "failed", "duration_ms": 22, "file": "src/cart.js", "line": 14, "message": "expected 1.33, got 1.335", "output": "AssertionError: expected 1.33, received 1.335\n  at totals (src/cart.js:14:18)" },
+    { "name": "free delivery threshold uses discounted subtotal", "suite": "cart / delivery", "status": "failed", "duration_ms": 26, "file": "src/cart.js", "line": 16, "message": "expected delivery 2.95 when discounted subtotal is 13.50, got 0", "output": "AssertionError: expected 2.95, received 0\n  expected: { subtotal: 15, discount: 1.5, delivery: 2.95, total: 16.45 }\n  received: { subtotal: 15, discount: 1.5, delivery: 0, total: 13.5 }\n  at totals (src/cart.js:16:19)" },
+    { "name": "empty basket never charges delivery", "suite": "cart / delivery", "status": "failed", "duration_ms": 18, "file": "src/cart.js", "line": 16, "message": "expected delivery 0 for empty basket, got 2.95", "output": "AssertionError: expected 0, received 2.95\n  at totals (src/cart.js:16:19)" },
+    { "name": "waives delivery at £15 after discount", "suite": "cart / delivery", "status": "passed", "duration_ms": 15 },
+    { "name": "computes subtotal for multi-item basket", "suite": "cart / totals", "status": "passed", "duration_ms": 10 },
+    { "name": "clamps negative subtotals to zero", "suite": "cart / totals", "status": "passed", "duration_ms": 8 },
+    { "name": "preserves item quantity ordering", "suite": "cart / totals", "status": "passed", "duration_ms": 11 },
+    { "name": "combines gift wrapping with seasonal promo", "suite": "cart / totals", "status": "skipped", "message": "Gift wrapping not implemented yet (FRUIT-5)" }
+  ]
+}"#;
+
+const DEMO_TEST_RESULTS_V2: &str = r#"{
+  "suite": "cart",
+  "command": "npm test -- cart.test.js",
+  "duration_ms": 1420,
+  "passed": 10,
+  "failed": 2,
+  "skipped": 1,
+  "cases": [
+    { "name": "normalizeCode trims spaces and uppercases", "suite": "cart / discounts", "status": "passed", "duration_ms": 9 },
+    { "name": "applies PIXEL10 10% discount", "suite": "cart / discounts", "status": "passed", "duration_ms": 12 },
+    { "name": "applies FRUITY25 25% discount", "suite": "cart / discounts", "status": "passed", "duration_ms": 11 },
+    { "name": "ignores unknown discount codes", "suite": "cart / discounts", "status": "passed", "duration_ms": 8 },
+    { "name": "handles mixed-case code with spaces", "suite": "cart / discounts", "status": "passed", "duration_ms": 14 },
+    { "name": "rounds half-cent discounts cleanly", "suite": "cart / discounts", "status": "passed", "duration_ms": 13 },
+    { "name": "free delivery threshold uses discounted subtotal", "suite": "cart / delivery", "status": "failed", "duration_ms": 24, "file": "src/cart.js", "line": 16, "message": "expected delivery 2.95 when discounted subtotal is 13.50, got 0", "output": "AssertionError: expected 2.95, received 0\n  expected: { subtotal: 15, discount: 1.5, delivery: 2.95, total: 16.45 }\n  received: { subtotal: 15, discount: 1.5, delivery: 0, total: 13.5 }\n  at totals (src/cart.js:16:19)" },
+    { "name": "empty basket never charges delivery", "suite": "cart / delivery", "status": "failed", "duration_ms": 17, "file": "src/cart.js", "line": 16, "message": "expected delivery 0 for empty basket, got 2.95", "output": "AssertionError: expected 0, received 2.95\n  at totals (src/cart.js:16:19)" },
+    { "name": "waives delivery at £15 after discount", "suite": "cart / delivery", "status": "passed", "duration_ms": 14 },
+    { "name": "computes subtotal for multi-item basket", "suite": "cart / totals", "status": "passed", "duration_ms": 9 },
+    { "name": "clamps negative subtotals to zero", "suite": "cart / totals", "status": "passed", "duration_ms": 7 },
+    { "name": "preserves item quantity ordering", "suite": "cart / totals", "status": "passed", "duration_ms": 10 },
+    { "name": "combines gift wrapping with seasonal promo", "suite": "cart / totals", "status": "skipped", "message": "Gift wrapping not implemented yet (FRUIT-5)" }
+  ]
+}"#;
+
 pub fn build_demo_state() -> AppState {
     let chat = Chat {
         id: "chat_pixel_fruit_shop".to_string(),
@@ -513,6 +561,34 @@ pub fn build_demo_state() -> AppState {
             edited_by_user: false,
             metadata: json!({ "files_changed": 2, "insertions": 33, "deletions": 7 }),
             created_at: "2026-12-25T13:55:00Z".to_string(),
+        },
+        OrchArtifact {
+            id: "oart_tests_fruit_1_v1".to_string(),
+            task_id: "otask_fruit_1".to_string(),
+            decision_id: None,
+            kind: "test_results".to_string(),
+            title: "Basket test suite".to_string(),
+            path: None,
+            content: Some(DEMO_TEST_RESULTS_V1.to_string()),
+            version: 1,
+            updated_at: "2026-12-25T13:51:00Z".to_string(),
+            edited_by_user: false,
+            metadata: json!({ "format": "json" }),
+            created_at: "2026-12-25T13:51:00Z".to_string(),
+        },
+        OrchArtifact {
+            id: "oart_tests_fruit_1".to_string(),
+            task_id: "otask_fruit_1".to_string(),
+            decision_id: None,
+            kind: "test_results".to_string(),
+            title: "Basket test suite".to_string(),
+            path: None,
+            content: Some(DEMO_TEST_RESULTS_V2.to_string()),
+            version: 2,
+            updated_at: "2026-12-25T13:56:00Z".to_string(),
+            edited_by_user: false,
+            metadata: json!({ "format": "json" }),
+            created_at: "2026-12-25T13:56:00Z".to_string(),
         },
         OrchArtifact {
             id: "oart_audit_pfs_10".to_string(),

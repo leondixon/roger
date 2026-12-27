@@ -16,7 +16,7 @@ fn demo_state_matches_pixel_fruit_shop_dataset_and_six_deck_cards() {
     assert_eq!(state.connection, ConnectionStatus::Demo);
     assert_eq!(state.tasks.len(), 9);
     assert_eq!(state.decisions.len(), 2);
-    assert_eq!(state.artifacts.len(), 3);
+    assert_eq!(state.artifacts.len(), 5);
     assert_eq!(state.selected_deck_index, 1);
     assert_eq!(state.selected_task_id.as_deref(), Some("otask_fruit_5"));
     assert_eq!(state.plan_step, 0);
@@ -68,9 +68,9 @@ fn demo_state_matches_pixel_fruit_shop_dataset_and_six_deck_cards() {
     assert!(spec_body.contains("## Price"));
     assert!(spec_body.contains("## Checks"));
 
-    let diff = state.artifacts_for_task("otask_fruit_1");
-    assert_eq!(diff.len(), 1);
-    assert_eq!(diff[0].kind, "diff");
+    let fruit1 = state.artifacts_for_task("otask_fruit_1");
+    assert!(fruit1.iter().any(|a| a.kind == "diff"));
+    assert!(fruit1.iter().any(|a| a.kind == "test_results"));
 
     let running_pfs5 = state.task_by_id("otask_pfs_5").unwrap();
     assert_eq!(running_pfs5.status, OrchTaskStatus::Running);

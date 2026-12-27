@@ -4,7 +4,7 @@ use crate::logic::threads::artifacts::{curate_card_artifacts, CurateOptions};
 use crate::{ApiError, AppState, BackendEffect, DeckCardKind};
 use roger_core::ArtifactStageAction;
 use roger_protocol::{
-    ApiCommand, ChangeGuideResponse, DecisionCommand, OrchArtifact, RankingState,
+    ApiCommand, ArtifactCommand, ChangeGuideResponse, DecisionCommand, OrchArtifact, RankingState,
     ReviewCommand, TaskCommand,
 };
 use serde::{Deserialize, Serialize};
@@ -44,19 +44,38 @@ impl AppState {
     }
 
     pub(crate) fn load_card_artifacts(&mut self) {
-        let card = self.selected_deck_card().filter(|card| {
-            matches!(
-                card.kind,
-                DeckCardKind::Review
-                    | DeckCardKind::Audit
-                    | DeckCardKind::Plan
-                    | DeckCardKind::Decision
-            )
-        });
-        let Some(card) = card else {
+        let Some(card) = self.selected_deck_card() else {
             self.features.artifact_stage.shown_for.clear();
             return;
         };
+        if card.kind == DeckCardKind::Results {
+            self.features.artifact_stage.shown_for.clear();
+            let sub_ids: Vec<String> = self
+                .result_subthreads(&card.task_id)
+                .into_iter()
+                .map(|sub| sub.id.clone())
+                .collect();
+            let test_ids: Vec<String> = self
+                .artifacts
+                .iter()
+                .filter(|a| a.kind == "test_results" && sub_ids.contains(&a.task_id))
+                .map(|a| a.id.clone())
+                .collect();
+            for id in test_ids {
+                self.preload_test_results(&id);
+            }
+            return;
+        }
+        if !matches!(
+            card.kind,
+            DeckCardKind::Review
+                | DeckCardKind::Audit
+                | DeckCardKind::Plan
+                | DeckCardKind::Decision
+        ) {
+            self.features.artifact_stage.shown_for.clear();
+            return;
+        }
         let decision_id = card.decision_id.as_deref();
         let curated = curate_card_artifacts(&CurateOptions {
             task_artifacts: &self.artifacts,
@@ -64,6 +83,12 @@ impl AppState {
             decision_id,
             ..CurateOptions::default()
         });
+        let test_ids: Vec<String> = curated
+            .visible
+            .iter()
+            .filter(|a| a.kind == "test_results")
+            .map(|a| a.id.clone())
+            .collect();
         let shown = CardArtifacts {
             ids: curated.visible.iter().map(|a| a.id.clone()).collect(),
             hidden: curated.hidden_count,
@@ -72,6 +97,25 @@ impl AppState {
         let stage = &mut self.features.artifact_stage;
         stage.shown = shown;
         stage.shown_for = stage_key(&card.task_id, decision_id);
+        for id in test_ids {
+            self.preload_test_results(&id);
+        }
+    }
+
+    fn preload_test_results(&mut self, artifact_id: &str) {
+        if self.artifact_text(artifact_id).is_some() {
+            self.sync_test_results(artifact_id);
+            return;
+        }
+        let has_path = self
+            .artifact_by_id(artifact_id)
+            .and_then(|a| a.path.as_deref())
+            .is_some_and(|p| !p.trim().is_empty());
+        if has_path && !self.features.artifacts.contents.contains_key(artifact_id) {
+            self.enqueue(ArtifactCommand::Content {
+                artifact_id: artifact_id.to_string(),
+            });
+        }
     }
 
     pub(crate) fn load_guide_count(&mut self, task_id: &str, version: &str) {
