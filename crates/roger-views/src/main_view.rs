@@ -29,7 +29,9 @@ use crate::features::cards::{
 };
 use roger_state::logic::threads::assignments::{assigned_issue_key, thread_ticket_id};
 use roger_state::logic::threads::threads_hud::compute_threads_dock_layout;
-use roger_state::logic::plan::plan_card::{plan_questions, PLAN_OTHER_OPTION_ID};
+use roger_state::logic::plan::plan_card::{
+    format_revise_plan_label, plan_questions, PLAN_OTHER_OPTION_ID,
+};
 use roger_state::logic::plan::plan_sections::find_display_section_by_heading;
 use roger_state::{AppState, DeckCard, DeckCardKind, PlanStage};
 
@@ -2279,13 +2281,16 @@ fn build_card_head(
     }
 
     let plan = decision.filter(|_| card.kind == DeckCardKind::Plan);
-    let pos_text = if let Some(plan) = plan {
+    let has_stepper = plan.is_some_and(|plan| ctx.state.plan_has_stepper(plan));
+    let pos_text = if let Some(plan) = plan.filter(|_| has_stepper) {
         let steps = AppState::plan_step_count(plan);
         format!("Step {} / {steps}", ctx.state.plan_step.min(steps - 1) + 1)
     } else {
         format!("{} / {}", active_idx + 1, total)
     };
-    let pos_color = if plan.is_some_and(|plan| ctx.state.plan_stage(plan) == PlanStage::Approve) {
+    let pos_color = if has_stepper
+        && plan.is_some_and(|plan| ctx.state.plan_stage(plan) == PlanStage::Approve)
+    {
         tokens.success
     } else {
         tokens.text_muted
@@ -2359,8 +2364,15 @@ fn build_plan_card(
         .as_deref()
         .and_then(|id| ctx.state.decision_by_id(id));
     let stage = decision.map_or(PlanStage::Document, |d| ctx.state.plan_stage(d));
-    let approve_step = decision.map_or(1, |d| AppState::plan_step_count(d) - 1);
-    let plan_step = ctx.state.plan_step.min(approve_step);
+    let has_stepper = decision.is_some_and(|d| ctx.state.plan_has_stepper(d));
+    let approve_step = decision
+        .map_or(1, AppState::plan_step_count)
+        .saturating_sub(1);
+    let plan_step = if has_stepper {
+        ctx.state.plan_step.min(approve_step)
+    } else {
+        0
+    };
     let decision_id = card
         .decision_id
         .clone()
@@ -2371,77 +2383,82 @@ fn build_plan_card(
         return base.child(decision_chat(ctx, &decision_id));
     }
 
-    let sep = || {
-        Element::row(Role::Region)
-            .with_style(LayoutStyle::row().px(2.0).align(Align::Center).shrink(0.0))
-            .child(Element::text(
-                "›",
-                TextStyle {
-                    font: FontKind::Sans,
-                    size: 11.0,
-                    weight: FontWeight::Regular,
-                    line_height: 1.45,
-                    color: tokens.border_medium,
-                    align: TextAlign::Left,
-                    wrap: false,
-                },
-            ))
-    };
+    let stepper = has_stepper.then(|| {
+        let sep = || {
+            Element::row(Role::Region)
+                .with_style(LayoutStyle::row().px(2.0).align(Align::Center).shrink(0.0))
+                .child(Element::text(
+                    "›",
+                    TextStyle {
+                        font: FontKind::Sans,
+                        size: 11.0,
+                        weight: FontWeight::Regular,
+                        line_height: 1.45,
+                        color: tokens.border_medium,
+                        align: TextAlign::Left,
+                        wrap: false,
+                    },
+                ))
+        };
 
-    let mut crumbs = Element::row(Role::Region)
-        .with_style(
-            LayoutStyle::row()
-                .align(Align::Center)
-                .gap(4.0)
-                .min_w(0.0)
-                .shrink(1.0),
-        )
-        .child(plan_step_tab("plan-step-0", "Plan", 0, plan_step, ctx));
-    for step in 1..approve_step {
+        let mut crumbs = Element::row(Role::Region)
+            .with_style(
+                LayoutStyle::row()
+                    .align(Align::Center)
+                    .gap(4.0)
+                    .min_w(0.0)
+                    .shrink(1.0),
+            )
+            .child(plan_step_tab("plan-step-0", "Plan", 0, plan_step, ctx));
+        for step in 1..approve_step {
+            crumbs = crumbs.child(sep()).child(plan_step_tab(
+                &format!("plan-step-{step}"),
+                &format!("Decision {step}"),
+                step,
+                plan_step,
+                ctx,
+            ));
+        }
         crumbs = crumbs.child(sep()).child(plan_step_tab(
-            &format!("plan-step-{step}"),
-            &format!("Decision {step}"),
-            step,
+            &format!("plan-step-{approve_step}"),
+            "Approve",
+            approve_step,
             plan_step,
             ctx,
         ));
-    }
-    crumbs = crumbs.child(sep()).child(plan_step_tab(
-        &format!("plan-step-{approve_step}"),
-        "Approve",
-        approve_step,
-        plan_step,
-        ctx,
-    ));
 
-    let mut stepper = Element::row(Role::TabList)
-        .with_label("Plan steps")
-        .with_style(
-            LayoutStyle::row()
-                .w_full()
-                .padding(Edges::xy(22.0, 0.0))
-                .align(Align::Center)
-                .gap(10.0)
-                .shrink(0.0),
-        )
-        .child(crumbs);
-    if asking {
-        let button = discuss_button(ctx, "plan-step-discuss", &decision_id);
-        stepper = stepper.child(spacer()).child(button);
-    } else if let Some(pill) = crate::features::cards::plan_side_branch_pill(ctx, &decision_id) {
-        stepper = stepper.child(spacer()).child(pill);
-    }
+        let mut stepper = Element::row(Role::TabList)
+            .with_label("Plan steps")
+            .with_style(
+                LayoutStyle::row()
+                    .w_full()
+                    .padding(Edges::xy(22.0, 0.0))
+                    .align(Align::Center)
+                    .gap(10.0)
+                    .shrink(0.0),
+            )
+            .child(crumbs);
+        if asking {
+            let button = discuss_button(ctx, "plan-step-discuss", &decision_id);
+            stepper = stepper.child(spacer()).child(button);
+        } else if let Some(pill) = crate::features::cards::plan_side_branch_pill(ctx, &decision_id) {
+            stepper = stepper.child(spacer()).child(pill);
+        }
+        stepper
+    });
 
     let body = match stage {
-        PlanStage::Document => build_plan_step_doc(ctx, card),
+        PlanStage::Document => build_plan_step_doc(ctx, card, decision),
         PlanStage::Question { .. } => build_plan_step_decision(ctx, card, decision),
         PlanStage::Approve => build_plan_step_approve(ctx, card, decision),
     };
 
-    let note_placeholder = match stage {
-        PlanStage::Question { .. } => "Add a note or nuance for this decision… (optional)",
-        PlanStage::Approve => "Add build guidance, or send changes to revise the plan…",
-        PlanStage::Document => "Add a note or nuance for this plan… (optional)",
+    let note_placeholder = if has_stepper && stage == PlanStage::Approve {
+        "Add build guidance, or send changes to revise the plan…"
+    } else if matches!(stage, PlanStage::Question { .. }) {
+        "Add a note or nuance for this decision… (optional)"
+    } else {
+        "Add a note or nuance for this plan… (optional)"
     };
     let note_id = card.decision_id.as_deref().unwrap_or(&card.id);
     let note_dock = note_dock(ctx, "plan-note", note_id, note_placeholder);
@@ -2454,8 +2471,23 @@ fn build_plan_card(
     } else {
         "Next decision"
     };
-    let primary_cta = match stage {
-        PlanStage::Document | PlanStage::Question { .. } => button_with_kbd(
+    let primary_cta = if !has_stepper || stage == PlanStage::Approve {
+        button_with_kbd(
+            "decision-approve",
+            "Approve & Build",
+            ButtonVariant::Primary,
+            Some(IconKind::Check),
+            None,
+            Some("⌘1"),
+            UiAction::ApproveDecision {
+                decision_id: decision_id.clone(),
+            },
+            ctx.is_hovered("decision-approve"),
+            ctx.is_focused("decision-approve"),
+            tokens,
+        )
+    } else {
+        button_with_kbd(
             "decision-next-step",
             next_label,
             ButtonVariant::Primary,
@@ -2466,19 +2498,7 @@ fn build_plan_card(
             ctx.is_hovered("decision-next-step"),
             ctx.is_focused("decision-next-step"),
             tokens,
-        ),
-        PlanStage::Approve => button_with_kbd(
-            "decision-approve",
-            "Approve & Build",
-            ButtonVariant::Primary,
-            Some(IconKind::Check),
-            None,
-            Some("⌘1"),
-            UiAction::ApproveDecision { decision_id },
-            ctx.is_hovered("decision-approve"),
-            ctx.is_focused("decision-approve"),
-            tokens,
-        ),
+        )
     };
 
     let mut footer = Element::row(Role::Region)
@@ -2502,7 +2522,7 @@ fn build_plan_card(
             ctx.is_focused("deck-dismiss"),
             tokens,
         ));
-    if plan_step > 0 {
+    if has_stepper && plan_step > 0 {
         footer = footer.child(button_with_kbd(
             "plan-step-back",
             "Back",
@@ -2536,9 +2556,51 @@ fn build_plan_card(
     let revise = UiAction::ReviseDecision {
         decision_id: card.decision_id.clone().unwrap_or_default(),
     };
-    footer = footer
-        .child(spacer())
-        .children(hold_buttons(ctx, card, revise).unwrap_or_else(|| vec![primary_cta]));
+    footer = footer.child(spacer());
+    if has_stepper && stage == PlanStage::Document {
+        if let Some((ref return_id, return_step)) = ctx.state.features.cards.return_to_decision_step
+        {
+            if return_id == &decision_id && return_step > 0 && return_step < approve_step {
+                footer = footer.child(button_with_kbd(
+                    "plan-return-to-decision",
+                    format!("Return to Decision {return_step}"),
+                    ButtonVariant::Ghost,
+                    None,
+                    Some(IconKind::ArrowRight),
+                    None,
+                    UiAction::SetPlanStep(return_step),
+                    ctx.is_hovered("plan-return-to-decision"),
+                    ctx.is_focused("plan-return-to-decision"),
+                    tokens,
+                ));
+            }
+        }
+    }
+    let queued_notes = decision.map_or(0, |d| ctx.state.queued_section_notes_count(d));
+    if let Some(buttons) = hold_buttons(ctx, card, revise.clone()) {
+        footer = footer.children(buttons);
+    } else {
+        if queued_notes > 0 {
+            footer = footer.child(
+                button_with_kbd(
+                    "plan-revise-notes",
+                    format_revise_plan_label(queued_notes),
+                    ButtonVariant::Secondary,
+                    Some(IconKind::MessageSquare),
+                    None,
+                    None,
+                    revise,
+                    ctx.is_hovered("plan-revise-notes"),
+                    ctx.is_focused("plan-revise-notes"),
+                    tokens,
+                )
+                .with_tooltip(
+                    "Send notes & feedback to revise the plan read-only without starting code edits",
+                ),
+            );
+        }
+        footer = footer.child(primary_cta);
+    }
 
     let side = plan_side_chat(ctx, card);
     let mut base = base
@@ -2554,7 +2616,9 @@ fn build_plan_card(
         }
         base = pane;
     }
-    let mut base = base.child(divider(tokens)).child(stepper);
+    if let Some(stepper) = stepper {
+        base = base.child(divider(tokens)).child(stepper);
+    }
     let above_plan = base.children.len();
     if side.is_none() {
         base = base.child(divider(tokens));
@@ -2651,7 +2715,11 @@ fn plan_step_tab(
         .child(underline)
 }
 
-fn build_plan_step_doc(ctx: &RenderCtx<'_>, card: &DeckCard) -> Element {
+fn build_plan_step_doc(
+    ctx: &RenderCtx<'_>,
+    card: &DeckCard,
+    decision: Option<&OrchDecision>,
+) -> Element {
     let tokens = ctx.tokens;
     let ticket = short_ticket_label(ctx.state, card);
     let ticket_title = if ticket == "FRUIT-5" {
@@ -3052,6 +3120,21 @@ fn build_plan_step_doc(ctx: &RenderCtx<'_>, card: &DeckCard) -> Element {
         );
     }
 
+    if let Some(dec) = decision.filter(|d| !ctx.state.plan_has_stepper(d)) {
+        if let Some(row) = plan_build_model_row(ctx, dec, false) {
+            body = body.child(
+                Element::column(Role::Region)
+                    .with_style(
+                        LayoutStyle::column()
+                            .w_full()
+                            .padding(Edges::new(0.0, 0.0, 0.0, 0.0))
+                            .shrink(0.0),
+                    )
+                    .child(row),
+            );
+        }
+    }
+
     body
 }
 
@@ -3107,6 +3190,44 @@ fn build_plan_step_decision(
             .and_then(|q| q.section_heading.as_deref())
             .filter(|heading| !heading.is_empty());
 
+        let question_id = question.map_or(dec.id.as_str(), |q| q.id.as_str());
+        let is_other = ctx
+            .state
+            .is_option_selected(&dec.id, question_id, PLAN_OTHER_OPTION_ID);
+        let has_step_note = !ctx
+            .state
+            .step_note_value(&dec.id, question_id)
+            .trim()
+            .is_empty()
+            || !ctx
+                .state
+                .question_attachments(&dec.id, question_id)
+                .is_empty();
+
+        let mut eyebrow = Element::row(Role::Region)
+            .with_style(
+                LayoutStyle::row()
+                    .w_full()
+                    .align(Align::Center)
+                    .justify(Justify::SpaceBetween)
+                    .gap(8.0)
+                    .shrink(0.0),
+            )
+            .child(label(
+                format!("Decision {} of {total_questions}", index + 1),
+                11.0,
+                FontWeight::SemiBold,
+                tokens.accent_text,
+            ));
+        if has_step_note {
+            eyebrow = eyebrow.child(label(
+                "Note queued",
+                11.0,
+                FontWeight::Medium,
+                tokens.warning,
+            ));
+        }
+
         let header = Element::column(Role::Region)
             .with_style(
                 LayoutStyle::column()
@@ -3115,12 +3236,7 @@ fn build_plan_step_decision(
                     .gap(6.0)
                     .shrink(0.0),
             )
-            .child(label(
-                format!("Decision {} of {total_questions}", index + 1),
-                11.0,
-                FontWeight::SemiBold,
-                tokens.accent_text,
-            ))
+            .child(eyebrow)
             .child(
                 crate::features::status_chips::status_linked_text(
                     ctx,
@@ -3150,7 +3266,13 @@ fn build_plan_step_decision(
         let mut view_in_plan_btn = Element::row(Role::Button)
             .with_test_id("plan-view-in-plan")
             .with_label("View in Plan")
-            .with_action(UiAction::SetPlanStep(0))
+            .with_action(
+                CardsAction::ViewInPlan {
+                    decision_id: dec.id.clone(),
+                    heading: section_heading.map(str::to_string),
+                }
+                .into(),
+            )
             .with_focusable(true)
             .with_cursor(CursorKind::Pointer)
             .with_style(
@@ -3265,7 +3387,13 @@ fn build_plan_step_decision(
             anchored_context
         });
 
-        let list = decision_option_list(ctx, dec, "Plan decision options").child(divider(tokens));
+        let list = decision_option_list_with(ctx, dec, "Plan decision options", true, false)
+            .child(divider(tokens));
+        let note_placeholder = if is_other {
+            "Write your custom answer for this decision…"
+        } else {
+            "Add a note or nuance for this decision… (optional)"
+        };
         let inline_note = Element::column(Role::Region)
             .with_style(
                 LayoutStyle::column()
@@ -3273,11 +3401,7 @@ fn build_plan_step_decision(
                     .padding(Edges::xy(22.0, 14.0))
                     .shrink(0.0),
             )
-            .child(step_note(
-                ctx,
-                &dec.id,
-                "Add a note or nuance for this decision… (optional)",
-            ));
+            .child(step_note(ctx, &dec.id, question_id, note_placeholder));
 
         container = container.child(header).child(divider(tokens));
         if let Some(anchored_context) = anchored_context {
@@ -3322,7 +3446,9 @@ fn build_plan_step_approve(
     }
 
     let questions_count = decision.map_or(0, |d| plan_questions(d).len());
-    let top_row = Element::row(Role::Region)
+    let show_reread = decision
+        .is_some_and(|d| ctx.state.plan_has_stepper(d) && ctx.state.plan_is_document_first(d));
+    let mut top_row = Element::row(Role::Region)
         .with_style(
             LayoutStyle::row()
                 .w_full()
@@ -3339,13 +3465,21 @@ fn build_plan_step_approve(
             11.0,
             FontWeight::SemiBold,
             tokens.success,
-        ))
-        .child(spacer())
-        .child(reread_btn);
+        ));
+    if show_reread {
+        top_row = top_row.child(spacer()).child(reread_btn);
+    }
 
     let summary_text = decision
-        .map(|d| d.summary.as_str())
-        .filter(|s| !s.is_empty())
+        .and_then(|d| {
+            let summary = d.summary.trim();
+            if !summary.is_empty() {
+                Some(summary)
+            } else {
+                let question = d.question.trim();
+                (!question.is_empty()).then_some(question)
+            }
+        })
         .unwrap_or_default();
 
     let settled_header = (questions_count > 0).then(|| {
@@ -3418,7 +3552,7 @@ fn build_plan_step_approve(
         .with_style(
             LayoutStyle::column()
                 .w_full()
-                .padding(Edges::new(0.0, 0.0, 14.0, 0.0))
+                .padding(Edges::new(0.0, 0.0, 20.0, 0.0))
                 .grow(1.0)
                 .shrink(1.0)
                 .min_h(0.0)
@@ -3434,12 +3568,20 @@ fn build_plan_step_approve(
             .child(divider(tokens));
         for (index, question) in plan_questions(dec).into_iter().enumerate() {
             let answer = answers.get(&question.id);
+            let q_files = ctx.state.question_attachments(&dec.id, &question.id);
+            let failed_files = ctx.state.question_failed_attachments(&dec.id, &question.id);
             let option = answer.and_then(|a| question.options.iter().find(|o| o.id == a.option_id));
             let chosen = option
                 .map(|option| option.label.as_str())
                 .or_else(|| answer.map(|a| a.custom_text.trim()))
                 .filter(|text| !text.is_empty())
-                .unwrap_or("Not answered yet");
+                .unwrap_or_else(|| {
+                    if !q_files.is_empty() {
+                        "See attached files"
+                    } else {
+                        "Not answered yet"
+                    }
+                });
             let heading = question
                 .section_heading
                 .as_deref()
@@ -3494,15 +3636,163 @@ fn build_plan_step_approve(
                     FontWeight::Medium,
                     tokens.text_strong,
                 ));
+            let note_text = answer
+                .filter(|a| !a.is_custom())
+                .map(|a| a.note.trim())
+                .filter(|n| !n.is_empty());
+            if let Some(note_text) = note_text {
+                settled_row = settled_row.child(Element::text(
+                    format!("Note: {note_text}"),
+                    TextStyle {
+                        font: FontKind::Sans,
+                        size: 11.0,
+                        weight: FontWeight::Regular,
+                        line_height: 1.4,
+                        color: tokens.warning,
+                        align: TextAlign::Left,
+                        wrap: true,
+                    },
+                ));
+            }
+            if !q_files.is_empty() {
+                let count = q_files.len();
+                let noun = if count == 1 { "file" } else { "files" };
+                settled_row = settled_row.child(Element::text(
+                    format!("{count} {noun}"),
+                    TextStyle {
+                        font: FontKind::Sans,
+                        size: 11.0,
+                        weight: FontWeight::Regular,
+                        line_height: 1.4,
+                        color: tokens.text_muted,
+                        align: TextAlign::Left,
+                        wrap: false,
+                    },
+                ));
+            }
+            if failed_files > 0 {
+                let noun = if failed_files == 1 { "file" } else { "files" };
+                settled_row = settled_row.child(Element::text(
+                    format!("{failed_files} {noun} failed to upload"),
+                    TextStyle {
+                        font: FontKind::Sans,
+                        size: 11.0,
+                        weight: FontWeight::Regular,
+                        line_height: 1.4,
+                        color: tokens.danger,
+                        align: TextAlign::Left,
+                        wrap: false,
+                    },
+                ));
+            }
             if row_hovered {
                 settled_row = settled_row.with_background(tokens.bg_surface_hover);
             }
             settled_list = settled_list.child(settled_row).child(divider(tokens));
         }
         body = body.child(settled_list);
+    } else if let Some(dec) = decision.filter(|d| !d.options.is_empty()) {
+        body = body
+            .child(decision_option_list_with(ctx, dec, "Plan options", false, false))
+            .child(divider(tokens));
+    }
+
+    if let Some(row) = decision.and_then(|dec| plan_build_model_row(ctx, dec, true)) {
+        body = body.child(row);
     }
 
     body
+}
+
+fn plan_build_model_row(
+    ctx: &RenderCtx<'_>,
+    decision: &OrchDecision,
+    top_gap: bool,
+) -> Option<Element> {
+    let offer = ctx.state.plan_build_model_offer(decision)?;
+    let tokens = ctx.tokens;
+    let switch_id = "plan-build-model-switch";
+    let copy = Element::column(Role::Region)
+        .with_style(
+            LayoutStyle::column()
+                .grow(1.0)
+                .shrink(1.0)
+                .min_w(0.0)
+                .gap(2.0),
+        )
+        .child(Element::text(
+            offer.title.clone(),
+            TextStyle {
+                font: FontKind::Sans,
+                size: 12.0,
+                weight: FontWeight::Medium,
+                line_height: 1.35,
+                color: tokens.text_strong,
+                align: TextAlign::Left,
+                wrap: true,
+            },
+        ))
+        .child(Element::text(
+            offer.description,
+            TextStyle {
+                font: FontKind::Sans,
+                size: 11.0,
+                weight: FontWeight::Regular,
+                line_height: 1.4,
+                color: tokens.text_muted,
+                align: TextAlign::Left,
+                wrap: true,
+            },
+        ));
+    let switch = Element::row(Role::Switch)
+        .with_test_id(switch_id)
+        .with_label(offer.title)
+        .with_style(LayoutStyle::row().shrink(0.0))
+        .with_radius(8.0)
+        .with_action(
+            roger_core::CardsAction::SetBuildModel {
+                decision_id: decision.id.clone(),
+                enabled: !offer.checked,
+            }
+            .into(),
+        )
+        .with_focusable(true)
+        .with_checked(Some(offer.checked))
+        .with_cursor(CursorKind::Pointer)
+        .child(crate::features::settings::widgets::switch_sm_animated(
+            ctx.ui,
+            switch_id,
+            offer.checked,
+            tokens,
+        ));
+    let mut row = Element::row(Role::Region)
+        .with_test_id("plan-build-model-row")
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .padding(Edges::xy(22.0, 11.0))
+                .align(Align::Center)
+                .justify(Justify::SpaceBetween)
+                .gap(14.0)
+                .shrink(0.0),
+        )
+        .child(copy)
+        .child(switch);
+    if offer.checked {
+        row = row.with_background(tokens.bg_surface_hover);
+    }
+    Some(
+        Element::column(Role::Region)
+            .with_style(
+                LayoutStyle::column()
+                    .w_full()
+                    .padding(Edges::new(if top_gap { 16.0 } else { 0.0 }, 0.0, 0.0, 0.0))
+                    .shrink(0.0),
+            )
+            .child(divider(tokens))
+            .child(row)
+            .child(divider(tokens)),
+    )
 }
 
 fn build_decision_card(
@@ -4180,11 +4470,21 @@ pub(crate) fn short_ticket_label(state: &AppState, card: &DeckCard) -> String {
 }
 
 fn decision_option_list(ctx: &RenderCtx<'_>, dec: &OrchDecision, name: &str) -> Element {
+    decision_option_list_with(ctx, dec, name, true, true)
+}
+
+fn decision_option_list_with(
+    ctx: &RenderCtx<'_>,
+    dec: &OrchDecision,
+    name: &str,
+    allow_custom_opt: bool,
+    show_inline_custom: bool,
+) -> Element {
     let tokens = ctx.tokens;
     let question_id = ctx.state.current_question_id(dec);
     let question = dec.questions.iter().find(|q| q.id == question_id);
     let options = question.map_or(&dec.options, |question| &question.options);
-    let allow_custom = question.is_none_or(|question| question.allow_custom);
+    let allow_custom = allow_custom_opt && question.is_none_or(|question| question.allow_custom);
     let selected =
         |option_id: &str| ctx.state.is_option_selected(&dec.id, question_id, option_id);
 
@@ -4219,10 +4519,15 @@ fn decision_option_list(ctx: &RenderCtx<'_>, dec: &OrchDecision, name: &str) -> 
     }
     let other_id = format!("option-{}-other", dec.id);
     let writing = selected(PLAN_OTHER_OPTION_ID);
+    let other_desc = if show_inline_custom {
+        "Write your own answer."
+    } else {
+        "Write custom direction for this decision below."
+    };
     list = list.child(flat_radio_option(
         &other_id,
         "Something else",
-        Some("Write your own answer."),
+        Some(other_desc),
         false,
         writing,
         UiAction::from(CardsAction::PickOption {
@@ -4233,7 +4538,7 @@ fn decision_option_list(ctx: &RenderCtx<'_>, dec: &OrchDecision, name: &str) -> 
         ctx.is_hovered(&other_id),
         tokens,
     ));
-    if writing {
+    if writing && show_inline_custom {
         let custom_focused = ctx.state.active_input == TextInputTarget::CustomDecision
             || ctx.is_focused("decision-custom-input");
         let custom_box = build_inline_textbox(

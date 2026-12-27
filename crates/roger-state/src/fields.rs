@@ -8,6 +8,7 @@ use roger_protocol::StreamTarget;
 use std::path::PathBuf;
 
 const NOTE: &str = "note:";
+const STEP_NOTE: &str = "step-note:";
 const PLAN_REPLY: &str = "plan-reply:";
 const ARTIFACT: &str = "artifact:";
 const CHAT: &str = "chat:";
@@ -16,6 +17,10 @@ const SLACK_REPLY: &str = "slack-reply:";
 
 pub fn note_field(decision_id: &str) -> String {
     format!("{NOTE}{decision_id}")
+}
+
+pub fn step_note_field(decision_id: &str, question_id: &str) -> String {
+    format!("{STEP_NOTE}{decision_id}:{question_id}")
 }
 
 pub fn plan_reply_field(reply_id: &str) -> String {
@@ -63,6 +68,10 @@ impl AppState {
             _ => {
                 if let Some(decision_id) = id.strip_prefix(NOTE) {
                     self.decision_note(decision_id)
+                } else if let Some((decision_id, question_id)) =
+                    id.strip_prefix(STEP_NOTE).and_then(|rest| rest.split_once(':'))
+                {
+                    self.step_note_value(decision_id, question_id)
                 } else if let Some(reply_id) = id.strip_prefix(PLAN_REPLY) {
                     let drafts = &self.features.cards.plan_reply_drafts;
                     drafts.get(reply_id).map_or("", String::as_str)
@@ -115,6 +124,29 @@ impl AppState {
                 decision_id: decision_id.to_string(),
                 text,
             });
+        }
+        if let Some((decision_id, question_id)) =
+            id.strip_prefix(STEP_NOTE).and_then(|rest| rest.split_once(':'))
+        {
+            let is_custom = self.is_option_selected(
+                decision_id,
+                question_id,
+                crate::logic::plan::plan_card::PLAN_OTHER_OPTION_ID,
+            );
+            let action = if is_custom {
+                CardsAction::SetAnswer {
+                    decision_id: decision_id.to_string(),
+                    question_id: question_id.to_string(),
+                    text,
+                }
+            } else {
+                CardsAction::SetAnswerNote {
+                    decision_id: decision_id.to_string(),
+                    question_id: question_id.to_string(),
+                    text,
+                }
+            };
+            return self.apply_cards(action);
         }
         if let Some(reply_id) = id.strip_prefix(PLAN_REPLY) {
             return self.apply_cards(CardsAction::DraftPlanReply {

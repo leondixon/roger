@@ -278,6 +278,15 @@ impl AppState {
             decision_id: decision_id.to_string(),
             chat_id: None,
         });
+        let from_decision = self.decision_by_id(decision_id).is_some_and(|decision| {
+            self.plan_has_stepper(decision)
+                && matches!(
+                    self.plan_stage(decision),
+                    crate::decisions::PlanStage::Question { .. }
+                )
+        });
+        self.features.cards.return_to_decision_step =
+            from_decision.then(|| (decision_id.to_string(), self.plan_step));
         self.plan_step = 0;
         let view = self.features.cards.plan_view.as_ref();
         let target = view.zip(heading).and_then(|(view, heading)| {

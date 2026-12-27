@@ -17,17 +17,26 @@ pub use approval::{approval_field, ApprovalDraft, ApprovalForm};
 pub use results::ResultsState;
 pub(crate) use settle::OnSuccess;
 
+use crate::features::composer::UploadState;
 use crate::fields::plan_reply_field;
-use crate::approvals::ApprovalRule;
+use crate::approvals::{option_for_tier, pick_rule_option, ApprovalRule};
 use crate::decisions::PlanStage;
+use crate::logic::integrations::models::{
+    format_task_model_label, is_antigravity_detected, is_claude_detected,
+};
+use crate::logic::integrations::provider_limits::{active_limit_reason, uses_limited_provider};
 use crate::logic::plan::plan_card::{
     build_initial_plan_answers, can_offer_build_model, format_plan_submission,
-    is_question_step_valid, plan_questions, resolve_approval_build_model, BuildModelChoice,
-    PlanAction, PlanAnswer, PlanAnswers, PlanSubmission, DEFAULT_STAGE2_BUILD_AGENT,
-    DEFAULT_USE_BUILD_MODEL, PLAN_OTHER_OPTION_ID,
+    is_plan_decision, is_question_step_valid, plan_questions, resolve_approval_build_model,
+    BuildModelChoice, PlanAction, PlanAnswer, PlanAnswers, PlanSubmission,
+    DEFAULT_STAGE2_BUILD_AGENT, DEFAULT_STAGE2_BUILD_MODEL, DEFAULT_USE_BUILD_MODEL,
+    PLAN_OTHER_OPTION_ID,
 };
 use crate::logic::plan::plan_sections::find_display_section_by_heading;
-use crate::logic::plan::plan_replies::merge_plan_reply;
+use crate::logic::plan::plan_replies::{
+    create_plan_draft, merge_plan_reply, unsent_decision_notes, PlanDraft,
+};
+use crate::logic::threads::build_copy::describe_build;
 use crate::logic::threads::thread_context::ReplyCard;
 use crate::permissions::is_thread_chat;
 use crate::logic::integrations::hold_request::HoldRequest;
@@ -51,8 +60,20 @@ pub struct DecisionDraft {
     pub note: String,
     /// why: a decision without questions keeps its answer under its own id.
     pub answers: PlanAnswers,
-    pub build_model: Option<TierChoice>,
+    pub use_build_model: Option<bool>,
     pub quotes: Vec<OrchPlanQuote>,
+    pub sent_notes: HashMap<String, String>,
+    pub sent_files: HashMap<String, Vec<String>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlanBuildModelOffer {
+    pub agent: String,
+    pub model: String,
+    pub name: String,
+    pub title: String,
+    pub description: String,
+    pub checked: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -108,6 +129,8 @@ pub struct CardsState {
     pub plan_view: Option<plan_document::PlanDocumentView>,
     #[serde(skip)]
     pub(crate) plan_reading: HashMap<String, plan_document::PlanReading>,
+    #[serde(skip)]
+    pub return_to_decision_step: Option<(String, usize)>,
     pub explainers_by_task: HashMap<String, ExplainerStatus>,
     pub reply_cards: Vec<ReplyCard>,
     pub results: ResultsState,
@@ -201,8 +224,8 @@ impl AppState {
             CardsAction::UpdatePlan(decision_id) => return self.update_plan(&decision_id),
             CardsAction::SetBuildModel {
                 decision_id,
-                choice,
-            } => self.draft_mut(&decision_id).build_model = choice,
+                enabled,
+            } => self.draft_mut(&decision_id).use_build_model = Some(enabled),
             CardsAction::OpenPlanReply {
                 decision_id,
                 reply_id,
@@ -291,11 +314,14 @@ impl AppState {
         }
         let decision = || self.decision_by_id(card.decision_id.as_deref()?);
         match card.kind {
-            DeckCardKind::Plan => decision().map(|decision| match self.plan_stage(decision) {
-                PlanStage::Approve => UiAction::ApproveDecision {
-                    decision_id: decision.id.clone(),
-                },
-                PlanStage::Document | PlanStage::Question { .. } => {
+            DeckCardKind::Plan => decision().map(|decision| {
+                if !self.plan_has_stepper(decision)
+                    || self.plan_stage(decision) == PlanStage::Approve
+                {
+                    UiAction::ApproveDecision {
+                        decision_id: decision.id.clone(),
+                    }
+                } else {
                     UiAction::SetPlanStep(self.plan_step + 1)
                 }
             }),
@@ -332,6 +358,57 @@ impl AppState {
             | DeckCardKind::McpSetup
             | DeckCardKind::Chat
             | DeckCardKind::Reply => None,
+        }
+    }
+
+    pub fn card_enter_action(&self) -> Option<UiAction> {
+        let card = self.selected_deck_card()?;
+        match card.kind {
+            DeckCardKind::Approval => {
+                let id = card.id.strip_prefix("approval:")?;
+                let approval = self.pending_approvals.iter().find(|a| a.id == id)?;
+                let rejecting = self
+                    .features
+                    .cards
+                    .approvals
+                    .get(id)
+                    .is_some_and(|draft| draft.rejecting);
+                if approval.status != "pending" || rejecting || self.is_answering_approval(id) {
+                    return None;
+                }
+                Some(CardsAction::ApproveRequest(id.to_string()).into())
+            }
+            DeckCardKind::Permission => {
+                let id = card.id.strip_prefix("permission:")?;
+                let request = self.pending_permissions.iter().find(|p| p.id == id)?;
+                if self.is_answering_permission(id) {
+                    return None;
+                }
+                if let Some(once) = option_for_tier(&request.options, PermissionTier::Once) {
+                    return Some(
+                        CardsAction::AnswerPermission {
+                            permission_id: id.to_string(),
+                            tier: PermissionTier::Once,
+                            option_id: Some(once.option_id.clone()),
+                        }
+                        .into(),
+                    );
+                }
+                if self.can_remember_permission(request)
+                    && pick_rule_option(&request.options).is_some()
+                {
+                    return Some(
+                        CardsAction::AnswerPermission {
+                            permission_id: id.to_string(),
+                            tier: PermissionTier::Session,
+                            option_id: None,
+                        }
+                        .into(),
+                    );
+                }
+                None
+            }
+            _ => None,
         }
     }
 
@@ -391,49 +468,191 @@ impl AppState {
         answers
     }
 
+    pub fn step_note_value(&self, decision_id: &str, question_id: &str) -> &str {
+        let Some(answer) = self
+            .decision_draft(decision_id)
+            .and_then(|draft| draft.answers.get(question_id))
+        else {
+            return "";
+        };
+        if answer.is_custom() {
+            &answer.custom_text
+        } else {
+            &answer.note
+        }
+    }
+
+    pub(crate) fn plan_draft_view(&self, decision: &OrchDecision) -> PlanDraft {
+        let mut out = create_plan_draft(decision);
+        out.answers = self.answers(&decision.id);
+        if let Some(draft) = self.decision_draft(&decision.id) {
+            out.note = draft.note.clone();
+            out.sent_notes = draft.sent_notes.clone();
+            out.sent_files = draft.sent_files.clone();
+            out.quotes = draft.quotes.clone();
+        }
+        out
+    }
+
+    pub fn question_attachments(&self, decision_id: &str, question_id: &str) -> Vec<Attachment> {
+        self.ready_attachments(&decision_question_draft_key(decision_id, question_id))
+    }
+
+    pub fn question_failed_attachments(&self, decision_id: &str, question_id: &str) -> usize {
+        self.features
+            .composer
+            .extras
+            .get(&decision_question_draft_key(decision_id, question_id))
+            .map_or(0, |extras| {
+                extras
+                    .attachments
+                    .iter()
+                    .filter(|item| matches!(item.state, UploadState::Failed(_)))
+                    .count()
+            })
+    }
+
+    pub fn plan_files_by_question(&self, decision: &OrchDecision) -> HashMap<String, Vec<Attachment>> {
+        if !is_plan_decision(decision) {
+            return HashMap::new();
+        }
+        plan_questions(decision)
+            .into_iter()
+            .filter_map(|question| {
+                let files = self.question_attachments(&decision.id, &question.id);
+                (!files.is_empty()).then(|| (question.id.clone(), files))
+            })
+            .collect()
+    }
+
+    pub fn queued_section_notes_count(&self, decision: &OrchDecision) -> usize {
+        if !is_plan_decision(decision) {
+            return 0;
+        }
+        let questions = plan_questions(decision);
+        if questions.is_empty() {
+            return 0;
+        }
+        let draft = self.plan_draft_view(decision);
+        let files = self.plan_files_by_question(decision);
+        unsent_decision_notes(&questions, &draft, &files).len()
+    }
+
     pub fn unanswered_question(&self, decision_id: &str) -> Option<usize> {
         let decision = self.decision_by_id(decision_id)?;
         let answers = self.answers(decision_id);
-        decision
-            .questions
-            .iter()
-            .position(|question| !is_question_step_valid(question, answers.get(&question.id), &[]))
+        decision.questions.iter().position(|question| {
+            let files = self.question_attachments(decision_id, &question.id);
+            !is_question_step_valid(question, answers.get(&question.id), &files)
+        })
     }
 
-    pub fn default_plan_build_model(&self, decision: &OrchDecision) -> Option<TierChoice> {
-        let is_plan = decision.kind == "plan";
+    pub fn use_plan_build_model(&self, decision_id: &str) -> bool {
+        self.decision_draft(decision_id)
+            .and_then(|draft| draft.use_build_model)
+            .unwrap_or(DEFAULT_USE_BUILD_MODEL)
+    }
+
+    pub fn plan_build_model_offer(&self, decision: &OrchDecision) -> Option<PlanBuildModelOffer> {
+        let is_plan = is_plan_decision(decision);
         if !is_plan {
             return None;
         }
         let task = self.task_by_id(&decision.task_id);
+        let limits = self.features.settings.provider_limits.as_ref();
+        let fallback_build = limits
+            .filter(|limits| limits.active_profile != "all")
+            .map(|limits| &limits.effective.build);
         let settings = self.settings.as_ref();
-        let target_model = settings
-            .map(|s| s.orchestration_build_model.trim())
-            .filter(|m| !m.is_empty());
-        let target_agent = settings
-            .map(|s| s.orchestration_build_agent.trim())
-            .filter(|a| !a.is_empty());
+        let build_agent = fallback_build
+            .map(|choice| choice.agent.trim())
+            .filter(|agent| !agent.is_empty())
+            .or_else(|| {
+                settings
+                    .map(|s| s.orchestration_build_agent.trim())
+                    .filter(|agent| !agent.is_empty())
+            })
+            .unwrap_or(DEFAULT_STAGE2_BUILD_AGENT);
+        let build_model = fallback_build
+            .map(|choice| choice.model.trim())
+            .filter(|model| !model.is_empty())
+            .or_else(|| {
+                settings
+                    .map(|s| s.orchestration_build_model.trim())
+                    .filter(|model| !model.is_empty())
+            })
+            .unwrap_or(DEFAULT_STAGE2_BUILD_MODEL);
+        let models = self.features.settings.models.as_ref();
+        let integrations = self.features.settings.integrations.as_ref();
+        let antigravity_ok = is_antigravity_detected(models, &self.agents, integrations);
+        let claude_ok = is_claude_detected(models, &self.agents, integrations);
         let choice = BuildModelChoice {
             is_plan,
             current_model: task.map_or("", |t| t.model.as_str()),
             current_agent_id: task.map_or("", |t| t.agent_id.as_str()),
-            target_model,
-            target_agent_id: target_agent,
-        };
-        let (antigravity_ok, claude_ok) = match &self.features.settings.integrations {
-            Some(status) => (status.antigravity.available, status.claude_code.available),
-            None => (true, true),
+            target_model: Some(build_model),
+            target_agent_id: Some(build_agent),
         };
         if !can_offer_build_model(choice, antigravity_ok, claude_ok) {
             return None;
         }
+        let checked = self.use_plan_build_model(&decision.id);
+        let build = describe_build(build_model, models);
+        let limit_reason = limits.and_then(active_limit_reason);
+        let task_on_limited_provider = limits
+            .zip(task)
+            .is_some_and(|(limits, task)| uses_limited_provider(limits, task));
+        let task_model_label = task
+            .filter(|t| !t.model.trim().is_empty())
+            .map(|t| format_task_model_label(&t.model, models))
+            .unwrap_or_default();
+        let description = if checked {
+            if let Some(reason) = limit_reason {
+                format!(
+                    "{reason}, so this uses your fallback models. {}",
+                    build.card_description
+                )
+            } else {
+                build.card_description
+            }
+        } else if let Some(reason) = limit_reason.filter(|_| task_on_limited_provider) {
+            format!("{reason}, so Roger still moves this build to a fallback model.")
+        } else {
+            let kept = if task_model_label.is_empty() {
+                "current model"
+            } else {
+                task_model_label.as_str()
+            };
+            format!(
+                "Keeps {kept} for this build instead of switching to {}.",
+                build.name
+            )
+        };
+        Some(PlanBuildModelOffer {
+            agent: build_agent.to_string(),
+            model: build_model.to_string(),
+            name: build.name,
+            title: build.card_title,
+            description,
+            checked,
+        })
+    }
+
+    pub fn default_plan_build_model(&self, decision: &OrchDecision) -> Option<TierChoice> {
+        let offer = self.plan_build_model_offer(decision)?;
+        let task = self.task_by_id(&decision.task_id);
+        let choice = BuildModelChoice {
+            is_plan: true,
+            current_model: task.map_or("", |t| t.model.as_str()),
+            current_agent_id: task.map_or("", |t| t.agent_id.as_str()),
+            target_model: Some(&offer.model),
+            target_agent_id: Some(&offer.agent),
+        };
         let model =
-            resolve_approval_build_model(choice, PlanAction::Approve, DEFAULT_USE_BUILD_MODEL)?;
+            resolve_approval_build_model(choice, PlanAction::Approve, offer.checked)?.to_string();
         Some(TierChoice {
-            agent: target_agent
-                .unwrap_or(DEFAULT_STAGE2_BUILD_AGENT)
-                .to_string(),
-            model: model.to_string(),
+            agent: offer.agent,
+            model,
         })
     }
 
@@ -470,6 +689,7 @@ impl AppState {
             && self
                 .ready_attachments(&decision_draft_key(&decision.id))
                 .is_empty()
+            && self.queued_section_notes_count(decision) == 0
         {
             return Err("Add a note saying what to change, then send".to_string());
         }
@@ -503,6 +723,7 @@ impl AppState {
         } else {
             HashMap::new()
         };
+        let files_by_question = self.plan_files_by_question(decision);
         let answer = if is_plan || !decision.questions.is_empty() {
             let own_words = [custom, note]
                 .into_iter()
@@ -521,7 +742,7 @@ impl AppState {
                 discourse: &own_words,
                 selected_option_label: option.map(|option| option.label.as_str()),
                 section_headings: &section_headings,
-                files: &HashMap::new(),
+                files: &files_by_question,
             })
         } else {
             let lead = option.map_or(custom, |option| option.label.as_str());
@@ -535,18 +756,34 @@ impl AppState {
             }
         };
         let build_model = if is_plan && action == PlanAction::Approve {
-            draft
-                .and_then(|draft| draft.build_model.clone())
-                .or_else(|| self.default_plan_build_model(decision))
+            self.default_plan_build_model(decision)
         } else {
             None
         };
+        let mut seen = HashSet::new();
+        let mut attachments = Vec::new();
+        if is_plan {
+            for question in plan_questions(decision) {
+                if let Some(files) = files_by_question.get(&question.id) {
+                    for file in files {
+                        if seen.insert(file.id.clone()) {
+                            attachments.push(file.clone());
+                        }
+                    }
+                }
+            }
+        }
+        for file in self.ready_attachments(&decision_draft_key(&decision.id)) {
+            if seen.insert(file.id.clone()) {
+                attachments.push(file);
+            }
+        }
         Ok(ResolveDecisionBody {
             answer: Some(answer),
             option_id: option.map(|option| option.id.clone()),
             action: is_plan.then(|| action.as_str().to_string()),
             resume: Some(true),
-            attachments: self.ready_attachments(&decision_draft_key(&decision.id)),
+            attachments,
             model: build_model.as_ref().map(|choice| choice.model.clone()),
             agent_id: build_model.map(|choice| choice.agent),
         })
@@ -561,10 +798,12 @@ impl AppState {
         }
         self.features.cards.drafts.remove(decision_id);
         self.selected_options.remove(decision_id);
+        let root_key = decision_draft_key(decision_id);
+        let question_prefix = format!("{root_key}:");
         self.features
             .composer
             .extras
-            .remove(&decision_draft_key(decision_id));
+            .retain(|key, _| key != &root_key && !key.starts_with(&question_prefix));
     }
 
     pub fn plan_highlight_quotes<'a>(&'a self, decision_id: &'a str) -> Vec<&'a str> {
@@ -702,4 +941,8 @@ impl AppState {
 
 pub fn decision_draft_key(decision_id: &str) -> String {
     format!("decision:{decision_id}")
+}
+
+pub fn decision_question_draft_key(decision_id: &str, question_id: &str) -> String {
+    format!("decision:{decision_id}:{question_id}")
 }

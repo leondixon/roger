@@ -1,11 +1,15 @@
-use crate::features::cards::{decision_draft_key, DecisionDraft, OnSuccess};
+use crate::features::cards::{
+    decision_draft_key, decision_question_draft_key, DecisionDraft, OnSuccess,
+};
 use crate::features::chats::UNSAVED_PREFIX;
+use crate::features::composer::UploadState;
 use crate::logic::plan::plan_card::{
     is_plan_decision, plan_questions, PlanAction, PLAN_OTHER_OPTION_ID,
 };
 use crate::logic::plan::plan_replies::{
     active_plan_quotes, carry_over_plan_draft, create_plan_draft, find_previous_plan_decision,
-    route_plan_send, PlanDraft, PlanSend, PlanSendRoute,
+    mark_decision_files_sent, mark_decision_notes_sent, plan_file_moves, route_plan_send,
+    PlanDraft, PlanSend, PlanSendRoute,
 };
 use crate::{AppState, BackendEffect, DeckCardKind};
 use roger_core::{CardsAction, HoldAction};
@@ -22,8 +26,38 @@ pub enum PlanStage<'a> {
 }
 
 impl AppState {
+    pub fn plan_has_stepper(&self, decision: &OrchDecision) -> bool {
+        is_plan_decision(decision) && !plan_questions(decision).is_empty()
+    }
+
+    pub fn plan_is_document_first(&self, decision: &OrchDecision) -> bool {
+        if !is_plan_decision(decision) {
+            return false;
+        }
+        if self.connection.is_demo() && decision.task_id == "otask_fruit_5" {
+            return true;
+        }
+        self.plan_artifact(&decision.id, &decision.task_id)
+            .is_some_and(|art| {
+                art.content
+                    .as_deref()
+                    .is_some_and(|c| !c.trim().is_empty())
+                    || art.path.as_deref().is_some_and(|p| !p.trim().is_empty())
+                    || self
+                        .artifact_text(&art.id)
+                        .is_some_and(|t| !t.trim().is_empty())
+            })
+    }
+
     pub fn plan_stage<'a>(&self, decision: &'a OrchDecision) -> PlanStage<'a> {
         let questions = plan_questions(decision);
+        if questions.is_empty() {
+            return if self.plan_is_document_first(decision) {
+                PlanStage::Document
+            } else {
+                PlanStage::Approve
+            };
+        }
         match self.plan_step {
             0 => PlanStage::Document,
             step => questions
@@ -36,7 +70,12 @@ impl AppState {
     }
 
     pub fn plan_step_count(decision: &OrchDecision) -> usize {
-        plan_questions(decision).len() + 2
+        let count = plan_questions(decision).len();
+        if count == 0 {
+            0
+        } else {
+            count + 2
+        }
     }
 
     pub fn current_question_id<'a>(&self, decision: &'a OrchDecision) -> &'a str {
@@ -274,7 +313,17 @@ impl AppState {
             self.set_error_toast_no_autofix("That decision is no longer waiting");
             return None;
         };
-        if let Some(blocker) = self.attachments_blocker(&decision_draft_key(decision_id)) {
+        let blocker = self
+            .attachments_blocker(&decision_draft_key(decision_id))
+            .or_else(|| {
+                plan_questions(&decision).into_iter().find_map(|question| {
+                    self.attachments_blocker(&decision_question_draft_key(
+                        decision_id,
+                        &question.id,
+                    ))
+                })
+            });
+        if let Some(blocker) = blocker {
             self.set_warning_toast(blocker);
             return None;
         }
@@ -293,12 +342,13 @@ impl AppState {
                 .plan_replies_for(decision_id)
                 .filter(|reply| reply.status == "open")
                 .count();
+            let unsent_notes = self.queued_section_notes_count(&decision);
             match route_plan_send(PlanSend {
                 note: &note,
                 active_quotes: quotes.len(),
                 open_replies,
                 attachments: attachments.len(),
-                unsent_decision_notes: 0,
+                unsent_decision_notes: unsent_notes,
             }) {
                 PlanSendRoute::NeedsNote => {
                     self.set_warning_toast("Add a note saying what to change, then send");
@@ -352,14 +402,38 @@ impl AppState {
         };
         let answer = body.answer.clone().unwrap_or_default();
         let headline = answer.lines().next().unwrap_or_default().to_string();
+        let will_promote_worktree = is_plan_decision(&decision)
+            && self.task_by_id(&decision.task_id).is_some_and(|task| {
+                let has_project = task
+                    .project_id
+                    .as_deref()
+                    .is_some_and(|id| !id.trim().is_empty());
+                let has_worktree = task
+                    .worktree_path
+                    .as_deref()
+                    .is_some_and(|path| !path.trim().is_empty());
+                let default_wt = task
+                    .project_id
+                    .as_deref()
+                    .and_then(|id| self.projects.iter().find(|p| p.id == id))
+                    .is_none_or(|project| project.default_use_worktree);
+                has_project && !has_worktree && default_wt
+            });
         let notice = match (is_plan_decision(&decision), approve) {
             (true, true) => {
                 if let Some(model) = body.model.as_deref() {
-                    let name = crate::logic::integrations::models::format_task_model_label(
+                    let name = crate::logic::threads::build_copy::describe_build(
                         model,
                         self.features.settings.models.as_ref(),
-                    );
-                    format!("Plan approved — building with {name}")
+                    )
+                    .name;
+                    if will_promote_worktree {
+                        format!("Plan approved — promoting worktree & building with {name}")
+                    } else {
+                        format!("Plan approved — building with {name}")
+                    }
+                } else if will_promote_worktree {
+                    "Plan approved — promoting worktree & starting build".to_string()
                 } else {
                     "Plan approved — starting build".to_string()
                 }
@@ -415,8 +489,43 @@ impl AppState {
         }
         if self.connection.is_demo() {
             self.clear_decision_draft(decision_id);
+        } else if is_plan_decision(&decision) && !approve {
+            let mut view = self.plan_draft_view(&decision);
+            let files_by_question = self.plan_files_by_question(&decision);
+            let questions = plan_questions(&decision);
+            mark_decision_notes_sent(&questions, &mut view);
+            mark_decision_files_sent(&questions, &mut view, &files_by_question);
+            let custom_ids: std::collections::HashSet<String> = questions
+                .iter()
+                .filter(|q| {
+                    view.answers
+                        .get(&q.id)
+                        .is_some_and(|answer| answer.is_custom())
+                })
+                .map(|q| q.id.clone())
+                .collect();
+            let draft = self.draft_mut(decision_id);
+            draft.note.clear();
+            draft.quotes.clear();
+            draft.sent_notes = view.sent_notes;
+            draft.sent_files = view.sent_files;
+            for question in questions {
+                if custom_ids.contains(&question.id) {
+                    continue;
+                }
+                let key = decision_question_draft_key(decision_id, &question.id);
+                if let Some(extras) = self.features.composer.extras.get_mut(&key) {
+                    extras
+                        .attachments
+                        .retain(|item| !matches!(item.state, UploadState::Ready(_)));
+                    if extras.attachments.is_empty() && extras.context.is_empty() {
+                        self.features.composer.extras.remove(&key);
+                    }
+                }
+            }
         }
         self.plan_step = 0;
+        self.features.cards.return_to_decision_step = None;
         self.sync_task_to_selected_deck();
         effect
     }
@@ -467,6 +576,8 @@ impl AppState {
         let from = PlanDraft {
             note: draft.note,
             answers: draft.answers,
+            sent_notes: draft.sent_notes,
+            sent_files: draft.sent_files,
             selected_option_id: self
                 .selected_options
                 .get(&previous.id)
@@ -486,10 +597,25 @@ impl AppState {
         let to = self.draft_mut(&next.id);
         to.note = carried.note;
         to.answers = carried.answers;
-        to.build_model = draft.build_model;
+        to.sent_notes = carried.sent_notes;
+        to.sent_files = carried.sent_files;
+        to.use_build_model = draft.use_build_model;
         let extras = &mut self.features.composer.extras;
         if let Some(files) = extras.remove(&decision_draft_key(&previous.id)) {
             extras.insert(decision_draft_key(&next.id), files);
+        }
+        for moved in plan_file_moves(&previous, next) {
+            let Some(from_q) = moved.from.strip_prefix(&format!("orch-dec:{}:", previous.id)) else {
+                continue;
+            };
+            let Some(to_q) = moved.to.strip_prefix(&format!("orch-dec:{}:", next.id)) else {
+                continue;
+            };
+            let from_key = decision_question_draft_key(&previous.id, from_q);
+            let to_key = decision_question_draft_key(&next.id, to_q);
+            if let Some(files) = extras.remove(&from_key) {
+                extras.insert(to_key, files);
+            }
         }
     }
 

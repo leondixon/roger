@@ -9,6 +9,8 @@ use super::LIGHTBOX_ZOOM_STEP;
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct KeyContext {
     pub editing: bool,
+    pub interactive: bool,
+    pub menu_open: bool,
     pub in_launcher: bool,
     pub held: bool,
     pub attach: Option<UiAction>,
@@ -25,6 +27,8 @@ impl KeyContext {
     pub fn new(frame: &FrameOutput, focused: Option<&str>) -> Self {
         Self {
             editing: focused.is_some_and(|id| frame.interaction.editor(id).is_some()),
+            interactive: focused.is_some_and(|id| frame.interaction.stop(id).is_some()),
+            menu_open: !frame.interaction.layers.is_empty(),
             in_launcher: focused == Some("launcher-input"),
             held: false,
             passage: PASSAGE_KEYS
@@ -150,6 +154,15 @@ impl AppState {
                 ("Digit2", _) | (_, "2") => return self.card_secondary_action(),
                 _ => {}
             }
+        }
+        if bare
+            && !context.held
+            && !context.editing
+            && !context.interactive
+            && !context.menu_open
+            && matches!(press.code, "Enter" | "NumpadEnter")
+        {
+            return self.card_enter_action();
         }
         if bare && !context.editing {
             match press.code {
