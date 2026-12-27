@@ -266,6 +266,15 @@ fn reference_span(
                     span.action = Some(event(MdEvent::OpenStatus(reference)));
                 }
             }
+        } else if !is_thread_ref(&reference) {
+            if let Some(url) = ctx.state.reference_url(&reference) {
+                span.color = tokens.accent_text;
+                if !inert {
+                    span.hover = Some(reference_hover(&reference));
+                    span.action = Some(UiAction::Native(NativeAction::OpenExternal(url.clone())));
+                    span.href = Some(url);
+                }
+            }
         }
     } else if let Some(artifact) = segment.artifact {
         if let Some(resolved) = ctx.state.resolve_artifact_target(&artifact, Some(thread)) {
@@ -331,6 +340,30 @@ pub(crate) fn issue_linked_text(
         }
     }
     Element::text(cleaned.into_owned(), style)
+}
+
+pub(crate) fn status_linked_text(
+    ctx: &RenderCtx<'_>,
+    thread: &str,
+    text: &str,
+    style: TextStyle,
+    inert: bool,
+) -> Element {
+    let workspace = ctx.state.features.linear.workspace.as_ref();
+    if may_refer(text) || workspace.is_some() {
+        let segments = split_status_refs(text, workspace);
+        let linked = segments
+            .iter()
+            .any(|segment| segment.status_ref.is_some() || segment.artifact.is_some());
+        if linked {
+            let spans = segments
+                .into_iter()
+                .map(|segment| reference_span(ctx, thread, segment, &style, inert))
+                .collect();
+            return Element::rich_text(RichText::new(&style, spans));
+        }
+    }
+    Element::text(text, style)
 }
 
 pub(crate) fn chip_references(

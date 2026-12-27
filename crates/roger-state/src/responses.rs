@@ -561,7 +561,13 @@ impl AppState {
             SettingsReply::AntigravityUsage(usage) => settings.antigravity_usage = Some(*usage),
             SettingsReply::ClaudeUsage(usage) => settings.claude_usage = Some(*usage),
             SettingsReply::ExternalStatus(status) | SettingsReply::InstallBrowser(status) => {
+                let linear_configured = status.linear.configured;
                 settings.external = Some(*status);
+                if linear_configured {
+                    self.enqueue(LinearCommand::Workspace {});
+                } else {
+                    self.features.linear.workspace = None;
+                }
             }
             SettingsReply::SetupStatus(status) => self.receive_setup_status(*status),
             SettingsReply::InstallTool(status) => {
@@ -898,6 +904,7 @@ impl AppState {
                         .and_then(|selected| self.linear_issue(selected))
                         .is_some_and(|issue| issue.identifier.eq_ignore_ascii_case(id))
             }
+            ApiCommand::Linear(LinearCommand::Workspace {}) => true,
             ApiCommand::Linear(LinearCommand::StatusRefs { refs }) => {
                 let now = self.now_ms;
                 self.features.linear.statuses.apply_failure(refs, now);

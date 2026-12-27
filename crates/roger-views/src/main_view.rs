@@ -2779,11 +2779,27 @@ fn build_plan_step_doc(ctx: &RenderCtx<'_>, card: &DeckCard) -> Element {
         .map(|decision| decision.summary.as_str())
         .filter(|summary| !summary.trim().is_empty());
     if let Some(summary) = summary_text.filter(|_| !ctx.state.connection.is_demo()) {
+        let key = format!("plan-doc-summary-{decision_id}");
+        let view = ctx.state.features.documents.view(&key);
+        let doc_key = key.clone();
+        let doc_task = card.task_id.clone();
+        let events = move |event| {
+            Some(
+                roger_core::DocumentsAction::Event {
+                    document: doc_key.clone(),
+                    task_id: Some(doc_task.clone()),
+                    event,
+                }
+                .into(),
+            )
+        };
         let marks = crate::features::status_chips::status_marks(ctx);
         let markdown = MarkdownView {
             options: crate::features::status_chips::md_options(ctx),
             statuses: Some(&marks),
-            ..MarkdownView::new("plan-doc-summary")
+            events: Some(&events),
+            state: Some(&view),
+            ..MarkdownView::new(&key)
         };
         top = top.child(
             Element::column(Role::Region)
@@ -2944,10 +2960,29 @@ fn build_plan_step_doc(ctx: &RenderCtx<'_>, card: &DeckCard) -> Element {
     } else if let Some(sections) = plan_sections(ctx, decision_id, &card.task_id) {
         body = body.child(sections);
     } else if let Some(md) = spec_content {
+        let key = format!("plan-spec-{decision_id}");
+        let view = ctx.state.features.documents.view(&key);
+        let doc_key = key.clone();
+        let doc_task = card.task_id.clone();
+        let events = move |event| {
+            Some(
+                roger_core::DocumentsAction::Event {
+                    document: doc_key.clone(),
+                    task_id: Some(doc_task.clone()),
+                    event,
+                }
+                .into(),
+            )
+        };
+        let markdown = MarkdownView {
+            events: Some(&events),
+            state: Some(&view),
+            ..MarkdownView::new(&key)
+        };
         body = body.child(
             Element::column(Role::Region)
                 .with_style(LayoutStyle::column().w_full().shrink(0.0))
-                .child(MarkdownView::new("plan-spec").view(md, tokens)),
+                .child(markdown.view(md, tokens)),
         );
     } else if let Some(error) = spec_request
         .clone()
@@ -2963,11 +2998,27 @@ fn build_plan_step_doc(ctx: &RenderCtx<'_>, card: &DeckCard) -> Element {
             .map(|decision| decision.summary.as_str())
             .filter(|summary| !summary.trim().is_empty())
             .unwrap_or(card.summary.as_str());
+        let key = format!("plan-summary-{decision_id}");
+        let view = ctx.state.features.documents.view(&key);
+        let doc_key = key.clone();
+        let doc_task = card.task_id.clone();
+        let events = move |event| {
+            Some(
+                roger_core::DocumentsAction::Event {
+                    document: doc_key.clone(),
+                    task_id: Some(doc_task.clone()),
+                    event,
+                }
+                .into(),
+            )
+        };
         let marks = crate::features::status_chips::status_marks(ctx);
         let markdown = MarkdownView {
             options: crate::features::status_chips::md_options(ctx),
             statuses: Some(&marks),
-            ..MarkdownView::new("plan-summary")
+            events: Some(&events),
+            state: Some(&view),
+            ..MarkdownView::new(&key)
         };
         body = body.child(
             Element::column(Role::Region)
@@ -3046,7 +3097,9 @@ fn build_plan_step_decision(
                 tokens.accent_text,
             ))
             .child(
-                Element::text(
+                crate::features::status_chips::status_linked_text(
+                    ctx,
+                    &card.task_id,
                     question_text,
                     TextStyle {
                         font: FontKind::Sans,
@@ -3057,6 +3110,7 @@ fn build_plan_step_decision(
                         align: TextAlign::Left,
                         wrap: true,
                     },
+                    false,
                 )
                 .with_role(Role::Heading),
             );
@@ -3317,7 +3371,21 @@ fn build_plan_step_approve(
             )
             .with_role(Role::Heading),
         )
-        .child(paragraph(summary_text, 13.0, tokens.text_primary, 1.45))
+        .child(crate::features::status_chips::status_linked_text(
+            ctx,
+            &card.task_id,
+            summary_text,
+            TextStyle {
+                font: FontKind::Sans,
+                size: 13.0,
+                weight: FontWeight::Regular,
+                line_height: 1.45,
+                color: tokens.text_primary,
+                align: TextAlign::Left,
+                wrap: true,
+            },
+            false,
+        ))
         .children(settled_header);
 
     let mut body = scroll_area(ctx.ui, "plan-approve-body", tokens)
@@ -3490,7 +3558,9 @@ fn build_decision_card(
                 )
                 .with_role(Role::Heading),
             )
-            .child(Element::text(
+            .child(crate::features::status_chips::status_linked_text(
+                ctx,
+                &card.task_id,
                 question_text,
                 TextStyle {
                     font: FontKind::Sans,
@@ -3501,6 +3571,7 @@ fn build_decision_card(
                     align: TextAlign::Left,
                     wrap: true,
                 },
+                false,
             ));
     } else {
         top_body = top_body.child(
@@ -3525,11 +3596,27 @@ fn build_decision_card(
         .filter(|s| !s.is_empty() && s.trim() != question_text.trim())
         .unwrap_or(card.summary.as_str());
     if !summary_src.trim().is_empty() && summary_src.trim() != question_text.trim() {
+        let key = format!("decision-summary-{decision_id}");
+        let view = ctx.state.features.documents.view(&key);
+        let doc_key = key.clone();
+        let doc_task = card.task_id.clone();
+        let events = move |event| {
+            Some(
+                roger_core::DocumentsAction::Event {
+                    document: doc_key.clone(),
+                    task_id: Some(doc_task.clone()),
+                    event,
+                }
+                .into(),
+            )
+        };
         let marks = crate::features::status_chips::status_marks(ctx);
         let summary = MarkdownView {
             options: crate::features::status_chips::md_options(ctx),
             statuses: Some(&marks),
-            ..MarkdownView::new("decision-summary")
+            events: Some(&events),
+            state: Some(&view),
+            ..MarkdownView::new(&key)
         };
         top_body = top_body.child(summary.view(summary_src, tokens));
     }
