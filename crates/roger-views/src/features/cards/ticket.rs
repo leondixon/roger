@@ -2,10 +2,11 @@ use super::plan_replies::markdown;
 use crate::features::linear::{status_color, status_icon};
 use crate::main_view::RenderCtx;
 use roger_core::{
-    Border, CardsAction, CursorKind, FontWeight, IconKind, NativeAction, Role, UiAction,
+    Border, CardsAction, CursorKind, Edges, FontKind, FontWeight, IconKind, NativeAction, Role,
+    TextAlign, TextStyle, UiAction,
 };
 use roger_kit::{label, paragraph, spacer};
-use roger_layout::{Align, Element, LayoutStyle};
+use roger_layout::{Align, Element, Justify, LayoutStyle};
 use roger_state::logic::threads::ticket_status::{linear_ticket_status, ticket_status_label};
 
 pub(crate) fn ticket_context(ctx: &RenderCtx<'_>, decision_id: &str, key: &str) -> Option<Element> {
@@ -25,7 +26,9 @@ pub(crate) fn ticket_context(ctx: &RenderCtx<'_>, decision_id: &str, key: &str) 
                 .grow(1.0)
                 .shrink(1.0)
                 .min_w(0.0)
-                .gap(8.0)
+                .px(10.0)
+                .py(7.0)
+                .gap(7.0)
                 .align(Align::Center)
                 .clip(),
         )
@@ -38,7 +41,24 @@ pub(crate) fn ticket_context(ctx: &RenderCtx<'_>, decision_id: &str, key: &str) 
             tokens.text_muted,
             13.0,
         ))
-        .child(label(key, 11.0, FontWeight::SemiBold, tokens.accent_text));
+        .child(
+            Element::text(
+                key,
+                TextStyle {
+                    font: FontKind::Mono,
+                    size: 11.0,
+                    weight: FontWeight::SemiBold,
+                    line_height: 1.3,
+                    color: tokens.accent_text,
+                    align: TextAlign::Left,
+                    wrap: false,
+                },
+            )
+            .with_style(LayoutStyle::default().shrink(0.0)),
+        );
+    if ctx.is_hovered(toggle) {
+        header = header.with_background(tokens.text_primary.with_alpha(0.035));
+    }
     if !shown.status.is_empty() {
         let status = linear_ticket_status(shown.status_type, shown.status);
         let color = status_color(status, tokens);
@@ -46,26 +66,25 @@ pub(crate) fn ticket_context(ctx: &RenderCtx<'_>, decision_id: &str, key: &str) 
             Element::row(Role::Badge)
                 .with_style(
                     LayoutStyle::row()
-                        .h(18.0)
-                        .px(6.0)
-                        .gap(4.0)
+                        .h(19.0)
+                        .px(7.0)
+                        .gap(5.0)
                         .align(Align::Center)
                         .shrink(0.0),
                 )
-                .with_background(color.with_alpha(0.14))
-                .with_border(Border::new(1.0, color.with_alpha(0.32)))
-                .with_radius(999.0)
-                .child(Element::icon(status_icon(status), color, 10.0))
+                .with_border(Border::new(1.0, tokens.border_medium))
+                .with_radius(6.0)
+                .child(Element::icon(status_icon(status), color, 12.0))
                 .child(label(
                     ticket_status_label(status, shown.status),
-                    10.5,
+                    11.0,
                     FontWeight::Medium,
                     color,
                 )),
         );
     }
     header = header.child(
-        label(shown.title, 12.0, FontWeight::Medium, tokens.text_primary).ellipsis(),
+        label(shown.title, 12.5, FontWeight::Medium, tokens.text_primary).ellipsis(),
     );
     if !open {
         header = header.child(spacer()).child(label(
@@ -76,51 +95,64 @@ pub(crate) fn ticket_context(ctx: &RenderCtx<'_>, decision_id: &str, key: &str) 
         ));
     }
     let mut top = Element::row(Role::Region)
-        .with_style(LayoutStyle::row().w_full().gap(8.0).align(Align::Center))
+        .with_style(LayoutStyle::row().w_full().gap(4.0).align(Align::Center))
         .child(header);
     if !shown.url.is_empty() {
         let id = "plan-ticket-open";
-        let ink = if ctx.is_hovered(id) {
+        let hovered = ctx.is_hovered(id);
+        let ink = if hovered {
             tokens.text_primary
         } else {
             tokens.text_muted
         };
         let name = format!("Open {key} in Linear");
-        top = top.child(
-            Element::row(Role::Button)
-                .with_test_id(id)
-                .with_label(name.as_str())
-                .with_tooltip(name)
-                .with_focusable(true)
-                .with_cursor(CursorKind::Pointer)
-                .with_action(UiAction::Native(NativeAction::OpenExternal(
-                    shown.url.to_string(),
-                )))
-                .with_style(LayoutStyle::row().p(2.0).shrink(0.0))
-                .child(Element::icon(IconKind::ExternalLink, ink, 12.0)),
-        );
+        let mut ext = Element::row(Role::Button)
+            .with_test_id(id)
+            .with_label(name.as_str())
+            .with_tooltip(name)
+            .with_focusable(true)
+            .with_cursor(CursorKind::Pointer)
+            .with_action(UiAction::Native(NativeAction::OpenExternal(
+                shown.url.to_string(),
+            )))
+            .with_radius(tokens.radius_sm)
+            .with_style(
+                LayoutStyle::row()
+                    .w(26.0)
+                    .h(26.0)
+                    .margin(Edges::new(0.0, 4.0, 0.0, 0.0))
+                    .align(Align::Center)
+                    .justify(Justify::Center)
+                    .shrink(0.0),
+            )
+            .child(Element::icon(IconKind::ExternalLink, ink, 12.0));
+        if hovered {
+            ext = ext.with_background(tokens.bg_surface_hover);
+        }
+        top = top.child(ext);
     }
     let mut context = Element::column(Role::Region)
         .with_label(format!("Linear issue {key}"))
-        .with_style(
-            LayoutStyle::column()
-                .w_full()
-                .px(12.0)
-                .py(9.0)
-                .gap(8.0)
-                .shrink(0.0),
-        )
+        .with_style(LayoutStyle::column().w_full().shrink(0.0).clip())
+        .with_background(tokens.text_primary.with_alpha(0.02))
         .with_border(Border::new(1.0, tokens.border_subtle))
         .with_radius(8.0)
         .child(top);
     if let Some(description) = shown.description.filter(|_| open) {
         let desc = if description.is_empty() {
-            paragraph("No description", 12.0, tokens.text_muted, 1.45)
+            Element::row(Role::Region)
+                .with_style(LayoutStyle::row().padding(Edges::new(0.0, 10.0, 8.0, 30.0)))
+                .child(paragraph("No description", 12.0, tokens.text_muted, 1.45))
         } else {
             let mut area = roger_kit::scroll_area(ctx.ui, &format!("plan-ticket-scroll:{key}"), tokens)
+                .with_style(
+                    LayoutStyle::column()
+                        .w_full()
+                        .padding(Edges::new(0.0, 10.0, 8.0, 30.0))
+                        .clip(),
+                )
                 .child(markdown(ctx, format!("plan-ticket:{key}"), "", description));
             area.style.max_height = roger_layout::Dim::Px(110.0);
-            area.style.width = roger_layout::Dim::Percent(100.0);
             area
         };
         context = context.child(desc);

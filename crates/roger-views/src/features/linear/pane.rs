@@ -6,7 +6,7 @@ use roger_core::{
     AnchorTo, Border, Color, CursorKind, DockAction, Ease, Edges, FontWeight, IconKind,
     LinearAction, Role, SettingsSection, Shadow, UiAction, UiCommand,
 };
-use roger_kit::{divider, label, mono_line, paragraph, scroll_area, spacer};
+use roger_kit::{divider, label, paragraph, scroll_area, spacer};
 use roger_layout::{AbsoluteInset, Align, Element, Justify, LayoutStyle};
 use roger_protocol::{LinearAssignedIssue, LinearErrorCode, LinearIssueScope};
 use roger_state::features::linear::{linear_row_id, LINEAR_FILTER_MENU, LINEAR_ISSUE_POPOVER};
@@ -742,10 +742,13 @@ impl Pane<'_, '_> {
             ));
         let mut section = Element::column(Role::List)
             .with_label(group.label.clone())
-            .with_style(LayoutStyle::column().w_full().gap(1.0).shrink(0.0))
+            .with_style(LayoutStyle::column().w_full().gap(2.0).shrink(0.0))
             .child(heading);
         if expanded {
-            section = section.children(group.issues.iter().map(|issue| self.row(group, issue)));
+            let list = Element::column(Role::Region)
+                .with_style(LayoutStyle::column().w_full().gap(1.0).shrink(0.0))
+                .children(group.issues.iter().map(|issue| self.row(group, issue)));
+            section = section.child(list);
         }
         section
     }
@@ -770,32 +773,56 @@ impl Pane<'_, '_> {
             None => issue.title.clone(),
         };
         let (meta_line, overflow_line) = self.meta_lines(issue, &links);
-        let mut text = Element::column(Role::Region)
+        let meta = match overflow_line {
+            Some(extra) => Element::column(Role::Region)
+                .with_style(LayoutStyle::column().w_full().gap(3.0).shrink(0.0))
+                .child(meta_line)
+                .child(extra),
+            None => meta_line,
+        };
+        let text = Element::column(Role::Region)
             .with_style(
                 LayoutStyle::column()
                     .grow(1.0)
                     .shrink(1.0)
                     .min_w(0.0)
-                    .gap(2.0),
+                    .gap(1.0),
             )
             .child(
-                label(
+                Element::text(
                     issue.title.clone(),
-                    11.0,
-                    FontWeight::Medium,
-                    tokens.text_primary,
+                    roger_core::TextStyle {
+                        font: roger_core::FontKind::Sans,
+                        size: 11.0,
+                        weight: FontWeight::Medium,
+                        line_height: 16.0 / 11.0,
+                        color: tokens.text_primary,
+                        align: roger_core::TextAlign::Left,
+                        wrap: false,
+                    },
                 )
                 .ellipsis(),
             )
-            .child(meta_line);
-        if let Some(extra) = overflow_line {
-            text = text.child(extra);
-        }
+            .child(meta);
 
         let action: UiAction = match link {
             Some(link) => LinearAction::OpenThread(link.task.id.clone()).into(),
             None => LinearAction::OpenIssue(issue.id.clone()).into(),
         };
+        let icon_wrap = Element::row(Role::Region)
+            .with_style(
+                LayoutStyle::row()
+                    .w(14.0)
+                    .h(16.0)
+                    .align(Align::Center)
+                    .justify(Justify::Center)
+                    .shrink(0.0),
+            )
+            .child(Element::icon(
+                status_icon(group.status),
+                status_color(group.status, tokens),
+                13.0,
+            ));
         let mut main = Element::row(Role::ListItem)
             .with_test_id(id.clone())
             .with_label(format!("{} {}", issue.identifier, issue.title))
@@ -815,11 +842,7 @@ impl Pane<'_, '_> {
                     .gap(7.0)
                     .align(Align::Start),
             )
-            .child(Element::icon(
-                status_icon(group.status),
-                status_color(group.status, tokens),
-                13.0,
-            ))
+            .child(icon_wrap)
             .child(text);
         if let Some(link) = link {
             main = main.on_shift_click(DockAction::Attach(link.task.id.clone()).into());
@@ -840,15 +863,8 @@ impl Pane<'_, '_> {
             )
         };
         let start_bg = mix(tokens.bg_elevated, tokens.accent_color, 0.16);
-        let start_inset = AbsoluteInset {
-            top: Some(6.0),
-            right: Some(4.0),
-            bottom: None,
-            left: None,
-        };
         let start_style = if link.is_some() {
             LayoutStyle::row()
-                .pos_absolute(start_inset)
                 .w(18.0)
                 .h(18.0)
                 .align(Align::Center)
@@ -856,7 +872,6 @@ impl Pane<'_, '_> {
                 .shrink(0.0)
         } else {
             LayoutStyle::row()
-                .pos_absolute(start_inset)
                 .h(18.0)
                 .px(7.0)
                 .align(Align::Center)
@@ -890,21 +905,29 @@ impl Pane<'_, '_> {
         if start_op < 0.999 {
             start = start.with_effects(start_op, 0.0, 0.0);
         }
+        let start_wrap = Element::row(Role::Region)
+            .with_style(
+                LayoutStyle::row()
+                    .pos_absolute(AbsoluteInset {
+                        top: Some(0.0),
+                        right: Some(4.0),
+                        bottom: Some(0.0),
+                        left: None,
+                    })
+                    .align(Align::Center),
+            )
+            .child(start);
 
         let mut row = Element::row(Role::Region)
             .with_style(
                 LayoutStyle::row()
                     .w_full()
                     .align(Align::Center)
-                    .padding(roger_core::Edges {
-                        right: 4.0,
-                        ..Default::default()
-                    })
                     .shrink(0.0),
             )
             .with_radius(tokens.radius_sm)
             .child(main)
-            .child(start);
+            .child(start_wrap);
         if active || selected {
             row = row.with_background(tokens.sidebar_row_hover);
         }
@@ -917,9 +940,27 @@ impl Pane<'_, '_> {
         links: &[LinearThreadLink<'_>],
     ) -> (Element, Option<Element>) {
         let tokens = self.ctx.tokens;
+        let meta_text = |text: String, font: roger_core::FontKind, color: Color| {
+            Element::text(
+                text,
+                roger_core::TextStyle {
+                    font,
+                    size: 9.5,
+                    weight: FontWeight::Medium,
+                    line_height: 1.3,
+                    color,
+                    align: roger_core::TextAlign::Left,
+                    wrap: false,
+                },
+            )
+        };
         let mut line1 = Element::row(Role::Region)
             .with_style(LayoutStyle::row().gap(5.0).align(Align::Center).clip())
-            .child(mono_line(&issue.identifier, 9.5, tokens.text_muted));
+            .child(meta_text(
+                issue.identifier.clone(),
+                roger_core::FontKind::Mono,
+                tokens.text_muted,
+            ));
         let priority = linear_priority_label(issue);
         if !priority.is_empty() {
             let ink = match issue.priority {
@@ -927,7 +968,11 @@ impl Pane<'_, '_> {
                 2 => tokens.warning,
                 _ => tokens.text_muted,
             };
-            line1 = line1.child(label(priority, 9.5, FontWeight::Medium, ink));
+            line1 = line1.child(meta_text(
+                priority.to_string(),
+                roger_core::FontKind::Sans,
+                ink,
+            ));
         }
         let summary = summarize_issue_dependencies(issue);
         let has_blocked_by = !summary.blocked_by_keys.is_empty();
@@ -973,9 +1018,13 @@ impl Pane<'_, '_> {
         });
         let holder_items = |target: &mut Vec<Element>| {
             if let Some(assignee) = assignee {
-                let name = label(assignee, 9.5, FontWeight::Medium, tokens.text_muted)
-                    .with_tooltip(assignee)
-                    .ellipsis();
+                let name = meta_text(
+                    assignee.to_string(),
+                    roger_core::FontKind::Sans,
+                    tokens.text_muted,
+                )
+                .with_tooltip(assignee)
+                .ellipsis();
                 target.push(name);
             }
             if let Some(link) = links.first() {
@@ -998,7 +1047,7 @@ impl Pane<'_, '_> {
                                 .with_background(ink)
                                 .with_radius(3.0),
                         )
-                        .child(label(text, 9.5, FontWeight::Medium, ink)),
+                        .child(meta_text(text, roger_core::FontKind::Sans, ink)),
                 );
             }
         };
