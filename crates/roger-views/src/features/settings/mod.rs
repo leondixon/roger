@@ -353,16 +353,17 @@ fn section(view: &View<'_>, section: SettingsSection) -> Element {
     let id = section.id();
 
     let mut titles = fill(3.0).child(
-        view.text(
+        view.text_lh(
             section.label(),
             14.0,
             FontWeight::SemiBold,
+            1.45,
             tokens.text_strong,
         )
         .with_role(Role::Heading),
     );
     if !searching {
-        titles = titles.child(view.detail(search::description(section)));
+        titles = titles.child(view.card_detail(search::description(section)));
     }
     let mut header = row(12.0)
         .with_style(

@@ -157,7 +157,13 @@ pub(super) fn pane(ctx: &RenderCtx<'_>, overlay: bool) -> Element {
             })
             .on_escape(UiAction::ToggleLinearPane);
     } else if state.canvas_mode == roger_core::CanvasMode::Orbit25 && !state.prefs.plain_view {
-        pane = pane.with_background(tokens.bg_chat.with_alpha(0.86));
+        pane = pane.with_shadow(Shadow {
+            offset_x: 0.0,
+            offset_y: 0.0,
+            blur: 0.0,
+            spread: 8.0,
+            color: tokens.bg_chat.with_alpha(0.86),
+        });
     }
     if can_filter {
         pane = pane.child(view.footer()).children(filter_menu::menu(ctx));

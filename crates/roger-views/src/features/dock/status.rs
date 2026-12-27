@@ -875,14 +875,19 @@ pub(super) fn compute(dock: &Dock<'_, '_>) -> Element {
                     .with_radius(tokens.radius_sm)
                     .child(
                         Element::row(Role::Region)
-                            .with_style(LayoutStyle::row().w_full().align(Align::Center))
-                            .child(text_lh(
-                                metric.label,
-                                9.5,
-                                FontWeight::Medium,
-                                1.15,
-                                tokens.text_muted,
-                            ))
+                            .with_style(LayoutStyle::row().w_full().align(Align::Start))
+                            .child(
+                                text_lh(
+                                    metric.label,
+                                    9.5,
+                                    FontWeight::Medium,
+                                    1.15,
+                                    tokens.text_muted,
+                                )
+                                .with_style(LayoutStyle::default().margin(Edges::new(
+                                    2.0, 0.0, 0.0, 0.0,
+                                ))),
+                            )
                             .child(spacer())
                             .child(text_lh(
                                 pct_text(metric.pct),

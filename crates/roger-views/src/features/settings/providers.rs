@@ -199,7 +199,13 @@ fn card(view: &View<'_>, provider: &Provider) -> Element {
         .with_label(badge_label);
     let header = view.card_header_titled(
         provider.icon,
-        view.text(title, 13.5, FontWeight::SemiBold, view.tokens.text_strong),
+        view.text_lh(
+            title,
+            13.5,
+            FontWeight::SemiBold,
+            1.45,
+            view.tokens.text_strong,
+        ),
         vec![badge],
         vec![button],
     );
@@ -207,7 +213,7 @@ fn card(view: &View<'_>, provider: &Provider) -> Element {
         .card(&format!("provider-card-{}", provider.agent))
         .child(header);
     if let Some(detail) = check.map(|c| c.detail.as_str()).filter(|d| !d.is_empty()) {
-        card = card.child(view.detail(detail));
+        card = card.child(view.card_detail(detail));
     }
 
     let mut rows = Vec::new();

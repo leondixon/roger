@@ -800,4 +800,53 @@ mod tests {
         assert_eq!(state.deck_cards()[0].kind, DeckCardKind::Review);
         assert_eq!(state.deck_cards()[1].kind, DeckCardKind::Failed);
     }
+
+    #[test]
+    fn testing_threads_follow_original_review_deck_rule() {
+        let mut state = AppState::empty_live(DEFAULT_BACKEND_URL, false);
+        state.connection = ConnectionStatus::Connected;
+        let testing = |id: &str| OrchTask {
+            id: id.into(),
+            title: id.into(),
+            status: OrchTaskStatus::Testing,
+            ..Default::default()
+        };
+        state.tasks = vec![
+            testing("open_testing"),
+            OrchTask {
+                merge_queued: true,
+                ..testing("ships_after_testing")
+            },
+            OrchTask {
+                merge_in_progress: true,
+                ..testing("merging_testing")
+            },
+            OrchTask {
+                acknowledged_at: Some("2026-12-26T10:00:00Z".into()),
+                ..testing("server_acked_testing")
+            },
+            testing("local_acked_testing"),
+            OrchTask {
+                parent_task_id: Some("parent".into()),
+                ..testing("subthread_testing")
+            },
+            OrchTask {
+                id: "parent".into(),
+                title: "parent".into(),
+                status: OrchTaskStatus::Running,
+                ..Default::default()
+            },
+        ];
+        state
+            .prefs
+            .acknowledged_task_ids
+            .push("local_acked_testing".into());
+
+        let ids: Vec<(&str, DeckCardKind)> = state
+            .deck_cards()
+            .into_iter()
+            .map(|c| (Box::leak(c.task_id.into_boxed_str()) as &str, c.kind))
+            .collect();
+        assert_eq!(ids, vec![("open_testing", DeckCardKind::Review)]);
+    }
 }

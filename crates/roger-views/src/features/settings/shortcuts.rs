@@ -1,7 +1,8 @@
 use super::widgets::{column, fill, row, View};
 use super::Section;
 use roger_core::{
-    Border, Color, CursorKind, Edges, FontWeight, IconKind, RecordTarget, Role, SettingsAction,
+    Border, Color, CursorKind, Edges, FontKind, FontWeight, IconKind, RecordTarget, Role,
+    SettingsAction, TextAlign, TextStyle,
 };
 use roger_kit::{divider, label, spacer, ButtonVariant, MenuItem};
 use roger_layout::{Align, Element, LayoutStyle};
@@ -61,7 +62,7 @@ fn recorder_button(
         .child(label(prompt, 12.0, FontWeight::Medium, tokens.text_strong))
         .child(view.kbd("Esc", true));
     if let Some(suffix) = suffix {
-        rec = rec.child(label(suffix, 12.0, FontWeight::Regular, tokens.text_muted));
+        rec = rec.child(label(suffix, 12.0, FontWeight::Regular, tokens.text_primary));
     }
     rec
 }
@@ -86,16 +87,23 @@ fn custom(view: &View<'_>) -> Element {
             super::search::entry("shortcuts-custom").label,
             add.into_iter().collect(),
         ))
-        .child(view.detail("Give app actions your own shortcuts. Click any shortcut to rebind it."));
+        .child(view.card_detail(
+            "Give app actions your own shortcuts. Click any shortcut to rebind it.",
+        ));
 
     let shortcuts = &view.state.prefs.shortcuts;
     if shortcuts.is_empty() {
-        card = card.child(label(
-            "No custom shortcuts yet. Click “Add shortcut” to create one.",
-            12.5,
-            FontWeight::Regular,
-            tokens.text_muted,
-        ));
+        card = card.child(
+            Element::row(Role::Region)
+                .with_style(LayoutStyle::row().w_full().py(2.0).shrink(0.0))
+                .child(view.text_lh(
+                    "No custom shortcuts yet. Click “Add shortcut” to create one.",
+                    12.5,
+                    FontWeight::Regular,
+                    1.45,
+                    tokens.text_primary,
+                )),
+        );
     } else {
         card = card.child(
             column(6.0)
@@ -185,7 +193,7 @@ fn custom(view: &View<'_>) -> Element {
                     "Click to record…",
                     12.0,
                     FontWeight::Regular,
-                    tokens.text_muted,
+                    tokens.text_primary,
                 ));
             if hovered {
                 trigger = trigger.with_background(tokens.bg_surface_hover);
@@ -356,7 +364,7 @@ fn binding(view: &View<'_>, shortcut: &ShortcutBinding) -> Element {
         .with_background(tokens.bg_elevated)
         .with_border(Border::new(1.0, tokens.border_subtle))
         .with_radius(tokens.radius_md)
-        .child(Element::icon(IconKind::Keyboard, tokens.text_muted, 13.0))
+        .child(Element::icon(IconKind::Keyboard, tokens.text_primary, 13.0))
         .child(view.select(&select, "Action for shortcut", action, commands))
         .child(spacer())
         .child(keys_el)
@@ -395,17 +403,29 @@ fn builtin(view: &View<'_>) -> Element {
             )
             .child(
                 fill(1.0)
-                    .child(label(
+                    .child(Element::text(
                         item.label,
-                        13.0,
-                        FontWeight::Medium,
-                        tokens.text_primary,
+                        TextStyle {
+                            font: FontKind::Sans,
+                            size: 13.0,
+                            weight: FontWeight::Medium,
+                            line_height: 1.45,
+                            color: tokens.text_primary,
+                            align: TextAlign::Left,
+                            wrap: false,
+                        },
                     ))
-                    .child(label(
+                    .child(Element::text(
                         item.description,
-                        11.5,
-                        FontWeight::Regular,
-                        tokens.text_muted,
+                        TextStyle {
+                            font: FontKind::Sans,
+                            size: 11.5,
+                            weight: FontWeight::Regular,
+                            line_height: 1.45,
+                            color: tokens.text_primary,
+                            align: TextAlign::Left,
+                            wrap: false,
+                        },
                     )),
             )
             .child(view.kbd(&shown(item.keys), false));
@@ -424,6 +444,6 @@ fn builtin(view: &View<'_>) -> Element {
             super::search::entry("shortcuts-builtin").label,
             Vec::new(),
         ))
-        .child(view.detail("Standard app shortcuts available throughout Roger."))
+        .child(view.card_detail("Standard app shortcuts available throughout Roger."))
         .child(list)
 }

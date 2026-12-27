@@ -1,7 +1,7 @@
 use super::widgets::{column, fill, row, Field, View};
 use super::{run, Section};
 use roger_core::{FontWeight, IconKind, SettingsAction};
-use roger_kit::{completions, label, ButtonVariant, MenuItem, Tone};
+use roger_kit::{completions, ButtonVariant, MenuItem, Tone};
 use roger_layout::{Element, LayoutStyle, Placement, Side};
 use roger_protocol::{AgentStatusView, SettingsCommand, UpsertAgentReq};
 use roger_state::features::settings::field;
@@ -120,7 +120,7 @@ fn card(view: &View<'_>, agent: &AgentStatusView) -> Element {
     }
     let header = view.card_header_titled(
         IconKind::Bot,
-        label(&agent.name, 13.5, FontWeight::SemiBold, tokens.text_strong),
+        view.text_lh(&agent.name, 13.5, FontWeight::SemiBold, 1.45, tokens.text_strong),
         vec![view.pill_badge(id.clone(), Tone::Neutral, true), availability],
         actions,
     );
@@ -137,7 +137,7 @@ fn card(view: &View<'_>, agent: &AgentStatusView) -> Element {
         ));
     }
     if !agent.description.is_empty() {
-        card = card.child(view.detail(&agent.description));
+        card = card.child(view.card_detail(&agent.description));
     }
     let command = agent
         .resolved_command
@@ -181,10 +181,11 @@ fn add_form(view: &View<'_>) -> Element {
                 .child(input(field::AGENT_NAME, "Display name", "e.g. Codex ACP"))
                 .child(view.form_row(
                     "Transport",
-                    label(
+                    view.text_lh(
                         "ACP (JSON-RPC stdio)",
                         12.5,
                         FontWeight::Regular,
+                        1.45,
                         view.tokens.text_primary,
                     ),
                 ))

@@ -5,7 +5,7 @@ use roger_core::{
     NativeAction, QuickEntryStatus, RecordTarget, Role, SettingsAction, SetupStep, ThemeMode,
     UiAction,
 };
-use roger_kit::{label, spacer, ButtonVariant};
+use roger_kit::{divider, label, spacer, ButtonVariant};
 use roger_layout::{Align, Element, LayoutStyle};
 use roger_state::logic::integrations::shortcuts::format_accelerator;
 use serde_json::json;
@@ -142,9 +142,23 @@ pub(super) fn build(view: &View<'_>) -> Section {
     if view.show("quick-entry") {
         items.push(quick_entry(view));
     }
+    let blocks = items
+        .into_iter()
+        .enumerate()
+        .map(|(i, item)| {
+            if i == 0 {
+                item
+            } else {
+                column(0.0)
+                    .with_style(LayoutStyle::column().w_full().shrink(0.0))
+                    .child(divider(view.tokens))
+                    .child(item)
+            }
+        })
+        .collect();
     Section {
         actions: Vec::new(),
-        blocks: vec![view.rows(items)],
+        blocks,
     }
 }
 
@@ -182,11 +196,11 @@ fn quick_entry(view: &View<'_>) -> Element {
     let mut head = row(16.0)
         .with_style(LayoutStyle::row().w_full().gap(16.0).align(Align::Center))
         .child(text);
-    let wrap = column(6.0).with_style(
+    let wrap = column(16.0).with_style(
         LayoutStyle::column()
             .w_full()
             .py(12.0)
-            .gap(8.0)
+            .gap(16.0)
             .shrink(0.0),
     );
     let Some(status) = &view.state.native.quick_entry else {
@@ -203,9 +217,11 @@ fn quick_entry(view: &View<'_>) -> Element {
             shortcut: None,
         }),
     ));
-    wrap.child(head)
+    let extra = column(6.0)
+        .with_style(LayoutStyle::column().w_full().gap(6.0).shrink(0.0))
         .child(shortcut_row(view, status))
-        .children(note(view, status))
+        .children(note(view, status));
+    wrap.child(head).child(extra)
 }
 
 fn shortcut_row(view: &View<'_>, status: &QuickEntryStatus) -> Element {
