@@ -249,6 +249,8 @@ fn body(ctx: &RenderCtx<'_>, card: &WaveCard) -> Element {
     match wave {
         None if manager.is_loading => body.child(
             Element::row(Role::Region)
+                .with_test_id("ticket-wave-empty")
+                .with_label("Analyzing Linear dependencies and open threads…")
                 .with_style(
                     LayoutStyle::row()
                         .w_full()

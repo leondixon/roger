@@ -666,6 +666,23 @@ fn hover_actions(
         .with_tooltip(tooltip)
         .guard_presses(task.id.clone()),
     );
+    if blocked {
+        let id = &task.id;
+        shown.push(pill(
+            ctx,
+            Pill {
+                id: format!("blocked-why-{id}"),
+                text: "Why?",
+                name: format!("Why is {subject} blocked?"),
+                tooltip: "See why this thread is blocked",
+                icon: None,
+                action: UiAction::OpenBlockedCard(id.clone()),
+                tone: PillTone::Neutral,
+                margin_right: 0.0,
+            },
+            false,
+        ));
+    }
     shown
 }
 
