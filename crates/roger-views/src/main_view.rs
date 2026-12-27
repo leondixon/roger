@@ -2,9 +2,9 @@ use roger_core::{
     compute_orbit_scene, derive_dev_backend_update_display, Border, CanvasMode, CanvasStyle,
     CardsAction, Color, CursorKind, DevBackendUpdateDisplay, Ease, Edges, FontKind, FontWeight,
     IconKind, InspectorTab, OrbitBotInput, OrbitMood, OrbitPlanetInput, OrbitPose,
-    OrbitSceneParams, PixelSpriteKind, Rect, ResolvedTokens, Role, ScrollAxis, SettingsSection,
-    SetupStep, Shadow, Size, TextAlign, TextInputTarget, TextStyle, ThemeMode, ThreadsDockView,
-    UiAction,
+    OrbitSceneParams, PixelSpriteKind, Rect, ResolvedTokens, RobotFace, Role, ScrollAxis,
+    SettingsSection, SetupStep, Shadow, Size, TextAlign, TextInputTarget, TextStyle, ThemeMode,
+    ThreadsDockView, UiAction,
 };
 use roger_core::orbit::{
     OrbitBotEffect, ARRIVAL_MS, DEPARTURE_MS, FLIGHT_MS, NOD_MS, QUIET_REST,
@@ -549,7 +549,15 @@ fn build_orbit_toolbar(ctx: &RenderCtx<'_>) -> Element {
             .with_radius(999.0);
         if forging {
             status_pill = status_pill
-                .child(Element::pixel_art(PixelSpriteKind::OrbitRoger, 16.0))
+                .child(Element::pixel_art(
+                    PixelSpriteKind::OrbitRoger {
+                        face: RobotFace::Working,
+                        tick: crate::features::dock::robot_tick(ctx),
+                        centered: true,
+                        reduced: ctx.ui.motion.reduced,
+                    },
+                    16.0,
+                ))
                 .child(label("Roger dispatching…", 11.0, FontWeight::Medium, text_col));
         } else if running > 0 {
             status_pill = status_pill
@@ -562,7 +570,15 @@ fn build_orbit_toolbar(ctx: &RenderCtx<'_>) -> Element {
                 ));
         } else {
             status_pill = status_pill
-                .child(Element::pixel_art(PixelSpriteKind::OrbitRoger, 16.0))
+                .child(Element::pixel_art(
+                    PixelSpriteKind::OrbitRoger {
+                        face: RobotFace::Idle,
+                        tick: crate::features::dock::robot_tick(ctx),
+                        centered: true,
+                        reduced: ctx.ui.motion.reduced,
+                    },
+                    16.0,
+                ))
                 .child(label(
                     "Roger standing by · 2.5D Orbit",
                     11.0,

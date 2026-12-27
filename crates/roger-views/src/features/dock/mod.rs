@@ -2,12 +2,14 @@ mod dialogs;
 mod rows;
 mod status;
 
+pub use rows::{robot_face_for_task, robot_tick};
 pub use status::readout;
 
 use crate::main_view::RenderCtx;
 use roger_core::{
     Border, CanvasMode, Color, ComposerAction, CursorKind, DockAction, Ease, Edges, FontWeight,
-    IconKind, ResolvedTokens, Role, Shadow, ThemeMode, ThreadsDockView, UiAction,
+    IconKind, PaintCommand, Point, ResolvedTokens, Role, Shadow, Stroke, ThemeMode,
+    ThreadsDockView, UiAction, VectorPath,
 };
 use roger_kit::{divider, label, quiet_scroll_area, spacer};
 use roger_layout::{AbsoluteInset, Align, Element, Justify, LayoutStyle};
@@ -42,6 +44,34 @@ pub(super) fn sidebar_row_hover(tokens: &ResolvedTokens) -> Color {
     }
 }
 
+pub(super) fn diagonal_hatch(width: f32, height: f32, color: Color) -> Element {
+    let step = 8.0 * std::f32::consts::SQRT_2;
+    let span = height + 8.0;
+    let mut commands = Vec::new();
+    let mut x = -span;
+    while x < width + 8.0 {
+        let path = VectorPath::default()
+            .move_to(Point::new(x, height + 4.0))
+            .line_to(Point::new(x + span, -4.0));
+        commands.push(PaintCommand::Path {
+            path: path.into(),
+            fill: None,
+            stroke: Some(Stroke::new(4.0, color)),
+        });
+        x += step;
+    }
+    Element::container(Role::Region)
+        .with_style(
+            LayoutStyle::default()
+                .pos_absolute(AbsoluteInset::new(Some(1.0), Some(1.0), Some(1.0), Some(1.0)))
+                .clip(),
+        )
+        .child(
+            Element::drawing(commands)
+                .with_style(LayoutStyle::default().pos_absolute(AbsoluteInset::fill())),
+        )
+}
+
 fn is_dock_id(id: &str) -> bool {
     id.starts_with("dock-")
         || id.starts_with("task-")
@@ -54,9 +84,36 @@ fn small_button(
     id: &str,
     name: &str,
     icon: IconKind,
+    icon_size: f32,
     action: UiAction,
 ) -> Element {
-    crate::features::composer::icon_button(ctx, id, name, icon, 20.0, action)
+    let tokens = ctx.tokens;
+    let hovered = ctx.is_hovered(id) || ctx.is_focused(id);
+    let color = if hovered {
+        tokens.text_primary
+    } else {
+        tokens.text_secondary
+    };
+    let mut btn = Element::row(Role::Button)
+        .with_test_id(id)
+        .with_label(name)
+        .with_action(action)
+        .with_focusable(true)
+        .with_cursor(CursorKind::Pointer)
+        .with_style(
+            LayoutStyle::row()
+                .w(22.0)
+                .h(22.0)
+                .align(Align::Center)
+                .justify(Justify::Center)
+                .shrink(0.0),
+        )
+        .with_radius(tokens.radius_sm)
+        .child(Element::icon(icon, color, icon_size));
+    if hovered {
+        btn = btn.with_background(tokens.bg_surface_hover);
+    }
+    btn
 }
 
 fn link_button(ctx: &RenderCtx<'_>, id: &str, text: String, action: UiAction) -> Element {
@@ -114,19 +171,42 @@ fn heading(
     let mut row = Element::row(Role::Heading)
         .with_label(title)
         .with_style(LayoutStyle::row().gap(5.0).align(Align::Center).shrink(1.0))
-        .child(label(title, 11.0, FontWeight::Medium, title_ink))
-        .child(label(
+        .child(Element::text(
+            title,
+            roger_core::TextStyle {
+                font: roger_core::FontKind::Sans,
+                size: 11.0,
+                weight: FontWeight::Medium,
+                line_height: 1.45,
+                color: title_ink,
+                align: roger_core::TextAlign::Left,
+                wrap: false,
+            },
+        ))
+        .child(Element::text(
             count.to_string(),
-            10.0,
-            FontWeight::Medium,
-            tokens.text_muted.with_alpha(0.68),
+            roger_core::TextStyle {
+                font: roger_core::FontKind::Sans,
+                size: 10.0,
+                weight: FontWeight::Medium,
+                line_height: 1.45,
+                color: tokens.text_muted.with_alpha(0.68),
+                align: roger_core::TextAlign::Left,
+                wrap: false,
+            },
         ));
     if let Some(note) = note {
-        row = row.child(label(
+        row = row.child(Element::text(
             note,
-            10.0,
-            FontWeight::Regular,
-            tokens.text_muted.with_alpha(0.68),
+            roger_core::TextStyle {
+                font: roger_core::FontKind::Sans,
+                size: 10.0,
+                weight: FontWeight::Regular,
+                line_height: 1.45,
+                color: tokens.text_muted.with_alpha(0.68),
+                align: roger_core::TextAlign::Left,
+                wrap: false,
+            },
         ));
     }
     row
@@ -245,6 +325,7 @@ fn header(dock: &Dock<'_, '_>) -> Element {
                 "dock-reset-btn",
                 "Reset intake session",
                 IconKind::RotateCcw,
+                11.0,
                 ComposerAction::NewSession.into(),
             )
             .with_disabled(resetting)
@@ -256,6 +337,7 @@ fn header(dock: &Dock<'_, '_>) -> Element {
                 "dock-collapse-btn",
                 "Collapse threads dock",
                 IconKind::ChevronDown,
+                13.0,
                 UiAction::ToggleThreadsDock,
             )
             .with_tooltip("Collapse threads (⌘\\)"),
@@ -467,7 +549,8 @@ fn dot(color: Color) -> Element {
 
 pub fn dock(ctx: &RenderCtx<'_>) -> Element {
     let tokens: &ResolvedTokens = ctx.tokens;
-    let layout = compute_threads_dock_layout(ctx.viewport.width);
+    let canvas_width = (ctx.viewport.width - 12.0).max(0.0);
+    let layout = compute_threads_dock_layout(canvas_width);
     let elevated = ctx.state.threads_dock_view != ThreadsDockView::Recent;
     let (target_width, lifted) = if elevated {
         (
@@ -500,7 +583,9 @@ pub fn dock(ctx: &RenderCtx<'_>) -> Element {
         (false, true) => SlackDockState::Pill,
         (false, false) => SlackDockState::None,
     };
-    let canvas_height = ctx.viewport.height - TITLEBAR;
+    let canvas_height =
+        (ctx.viewport.height - TITLEBAR - 6.0 - crate::features::shell::banners_height(ctx))
+            .max(0.0);
     let height = compute_threads_dock_max_height(canvas_height, lifted, slack_state);
     let mut card = Element::column(Role::Region)
         .with_style(
@@ -681,8 +766,16 @@ pub fn collapsed(ctx: &RenderCtx<'_>) -> Element {
         .with_radius(999.0);
     if let Some(identity) = hovered_crew {
         let accent = Color::parse_css(identity.accent()).unwrap_or(tokens.accent_text);
+        let base_bg = tokens.bg_chat;
+        let inv = 1.0 - 0.108;
+        let fill = Color::rgba(
+            base_bg.r * inv + accent.r * 0.108,
+            base_bg.g * inv + accent.g * 0.108,
+            base_bg.b * inv + accent.b * 0.108,
+            1.0,
+        );
         pill = pill
-            .with_background(accent.with_alpha(0.12))
+            .with_background(fill)
             .with_border(Border::new(1.0, accent.with_alpha(0.62)))
             .with_shadow(Shadow {
                 offset_x: 0.0,
@@ -690,7 +783,8 @@ pub fn collapsed(ctx: &RenderCtx<'_>) -> Element {
                 blur: 12.0,
                 spread: 0.0,
                 color: accent.with_alpha(0.26),
-            });
+            })
+            .child(diagonal_hatch(320.0, 28.0, accent.with_alpha(0.113)));
     } else if hovered {
         pill = pill.with_background(sidebar_row_hover(tokens));
     }
@@ -714,7 +808,8 @@ pub fn collapsed(ctx: &RenderCtx<'_>) -> Element {
         );
     }
     pill = pill.child(Element::icon(IconKind::ChevronUp, tokens.text_muted, 12.0));
-    let layout = compute_threads_dock_layout(ctx.viewport.width);
+    let canvas_width = (ctx.viewport.width - 12.0).max(0.0);
+    let layout = compute_threads_dock_layout(canvas_width);
     let bottom = if layout.lift_pill_above_launcher {
         86.0
     } else {

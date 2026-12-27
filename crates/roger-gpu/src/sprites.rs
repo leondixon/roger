@@ -540,24 +540,52 @@ pub fn emit_pixel_art(
                 emit_roger_grid(out, clip_rect, ox, oy, s, false, false, 1.0);
             }
         }
-        PixelSpriteKind::OrbitRoger => {
-            crate::robot_faces::emit_orbit_roger(
+        PixelSpriteKind::OrbitRoger {
+            face,
+            tick,
+            centered,
+            reduced,
+        } => {
+            crate::robot_faces::emit_roger_sprite(
                 out,
                 clip_rect,
                 ox,
                 oy,
                 s,
-                crate::robot_faces::RobotFaceState::Idle,
-                0,
-                true,
+                face.into(),
+                tick,
+                centered,
+                reduced,
                 1.0,
             );
         }
         PixelSpriteKind::CrewBot(idx) => {
             emit_crew_bot_grid(out, clip_rect, ox, oy, s, idx, false, 1.0);
         }
-        PixelSpriteKind::CrewSprite { bot, palette } => {
-            emit_crew_sprite_grid(out, clip_rect, ox, oy, s, bot, palette, false, 1.0);
+        PixelSpriteKind::CrewSprite {
+            bot,
+            palette,
+            face,
+            tick,
+            calm,
+            centered,
+            reduced,
+        } => {
+            crate::robot_faces::emit_crew_sprite(
+                out,
+                clip_rect,
+                ox,
+                oy,
+                s,
+                bot,
+                palette,
+                face.into(),
+                tick,
+                calm,
+                centered,
+                reduced,
+                1.0,
+            );
         }
     }
 }
