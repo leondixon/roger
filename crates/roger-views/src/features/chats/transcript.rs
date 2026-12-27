@@ -5,7 +5,7 @@ use roger_core::{
     UiAction,
 };
 use roger_kit::rich::reference_hover;
-use roger_kit::{label, rich::MarkdownView, scroll_area, stick_to_end, virtual_list};
+use roger_kit::{label, paragraph, rich::MarkdownView, scroll_area, stick_to_end, virtual_list};
 use roger_layout::{Align, Dim, Element, Justify, LayoutStyle};
 use roger_protocol::{Attachment, ToolCallRecord};
 use roger_state::features::chats::LiveReply;
@@ -494,6 +494,7 @@ fn working(ctx: &RenderCtx<'_>, reply: &LiveReply) -> Element {
         .map_or("Thinking…".to_string(), |text| {
             text.chars().take(100).collect()
         });
+    let icon_top = ((tokens.size_xs * 1.45 - 12.0) * 0.5).max(0.0);
     Element::row(Role::Region)
         .with_test_id("chat-working")
         .with_label(text.clone())
@@ -502,16 +503,20 @@ fn working(ctx: &RenderCtx<'_>, reply: &LiveReply) -> Element {
                 .grow(1.0)
                 .min_w(0.0)
                 .gap(8.0)
-                .align(Align::Center)
+                .align(Align::Start)
                 .padding(Edges::xy(0.0, 4.0)),
         )
-        .child(Element::icon(IconKind::Loader2, tokens.text_secondary, 12.0))
-        .child(label(
-            text,
-            tokens.size_xs,
-            FontWeight::Regular,
-            tokens.text_secondary,
-        ))
+        .child(
+            Element::icon(IconKind::Loader2, tokens.text_secondary, 12.0).with_style(
+                LayoutStyle::default()
+                    .shrink(0.0)
+                    .margin(Edges::new(icon_top, 0.0, 0.0, 0.0)),
+            ),
+        )
+        .child(
+            paragraph(text, tokens.size_xs, tokens.text_secondary, 1.45)
+                .with_style(LayoutStyle::default().grow(1.0).shrink(1.0).min_w(0.0)),
+        )
 }
 
 pub(crate) fn interrupted(ctx: &RenderCtx<'_>) -> Element {
@@ -525,12 +530,21 @@ pub(crate) fn interrupted(ctx: &RenderCtx<'_>) -> Element {
                 .min_w(0.0)
                 .padding(Edges::xy(0.0, 4.0)),
         )
-        .child(label(
-            text,
-            ctx.tokens.size_xs,
-            FontWeight::Medium,
-            ctx.tokens.warning,
-        ))
+        .child(
+            Element::text(
+                text,
+                TextStyle {
+                    font: FontKind::Sans,
+                    size: ctx.tokens.size_xs,
+                    weight: FontWeight::Medium,
+                    line_height: 1.45,
+                    color: ctx.tokens.warning,
+                    align: TextAlign::Left,
+                    wrap: true,
+                },
+            )
+            .with_style(LayoutStyle::default().grow(1.0).shrink(1.0).min_w(0.0)),
+        )
 }
 
 fn error_row(ctx: &RenderCtx<'_>, error: &str, retry: Option<UiAction>) -> Element {

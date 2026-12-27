@@ -207,3 +207,87 @@ fn a_cut_off_reply_is_marked_and_no_longer_looks_busy() {
     assert!(frame.ui_tree.find_by_test_id("chat:one-live").is_some(), "{tree}");
     assert!(frame.ui_tree.find_by_test_id("chat-working").is_none(), "{tree}");
 }
+
+#[test]
+fn working_and_streaming_text_wrap_within_the_transcript_width() {
+    let long_tool = "Read /Users/leon/Library/ApplicationSupport/Clankers/very/deep/nested/path/with/an_unbroken_filename.rs";
+    let expected_tool: String = long_tool.chars().take(100).collect();
+    let long_token = "a".repeat(140);
+    let live = json!({
+        "text": long_token,
+        "tool_calls": [{"id": "t1", "title": long_tool}],
+    });
+    let frame = render(Kind::Chat, &[], Some(live));
+    let working = frame.ui_tree.find_by_test_id("chat-working").unwrap();
+    let text_cmd = frame
+        .paint_list
+        .commands
+        .iter()
+        .find_map(|cmd| match cmd {
+            roger_core::PaintCommand::Text {
+                bounds,
+                text,
+                style,
+            } if text == &expected_tool => Some((bounds, style)),
+            _ => None,
+        })
+        .expect("working status paint command");
+    assert!(text_cmd.1.wrap, "working status must wrap");
+    assert!(
+        text_cmd.0.right() <= working.bounds.right() + 0.5,
+        "working status overflows row: {:?} vs {:?}",
+        text_cmd.0,
+        working.bounds
+    );
+    assert!(
+        text_cmd.0.height > text_cmd.1.size * text_cmd.1.line_height * 1.5,
+        "expected wrapped working status height, got {:?}",
+        text_cmd.0
+    );
+
+    let live_row = frame.ui_tree.find_by_test_id("chat:one-live").unwrap();
+    let rich_bounds = frame
+        .paint_list
+        .commands
+        .iter()
+        .find_map(|cmd| match cmd {
+            roger_core::PaintCommand::RichText { bounds, text, .. }
+                if text.plain_text().contains("aaaa") =>
+            {
+                Some(bounds)
+            }
+            _ => None,
+        })
+        .expect("streaming rich text paint command");
+    assert!(
+        rich_bounds.right() <= live_row.bounds.right() + 0.5,
+        "streaming text overflows row: {:?} vs {:?}",
+        rich_bounds,
+        live_row.bounds
+    );
+    assert!(
+        rich_bounds.height > 30.0,
+        "expected wrapped streaming text height, got {:?}",
+        rich_bounds
+    );
+
+    let interrupted_frame = render(
+        Kind::Chat,
+        &[],
+        Some(json!({"text": "Partial", "interrupted": true})),
+    );
+    let interrupted_cmd = interrupted_frame
+        .paint_list
+        .commands
+        .iter()
+        .find_map(|cmd| match cmd {
+            roger_core::PaintCommand::Text { text, style, .. }
+                if text == "Interrupted. This reply was not finished." =>
+            {
+                Some(style)
+            }
+            _ => None,
+        })
+        .expect("interrupted paint command");
+    assert!(interrupted_cmd.wrap, "interrupted notice must wrap");
+}

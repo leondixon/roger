@@ -501,6 +501,68 @@ fn a_cut_off_side_chat_reply_stays_and_says_it_was_not_finished() {
 }
 
 #[test]
+fn side_chat_working_status_wraps_within_the_pane() {
+    let mut state = discussing(side_chat("open"));
+    let target = StreamTarget::ArtifactSideChat {
+        chat_id: "c1".into(),
+    };
+    state
+        .features
+        .chats
+        .drafts
+        .insert(target.key(), "Inspect this".into());
+    state.apply_action(
+        document(DocumentAction::SendSideChat {
+            artifact_id: "brief".into(),
+            chat_id: "c1".into(),
+        })
+        .unwrap(),
+    );
+    let long_title = "Reading_very_long_unbroken_artifact_side_chat_working_tool_title_that_must_wrap_cleanly_inside_pane";
+    state.apply_stream_event(
+        &target,
+        StreamEvent::ToolCall(Box::new(roger_protocol::ToolCallRecord {
+            id: "tc1".into(),
+            title: long_title.into(),
+            ..Default::default()
+        })),
+    );
+    let mut app = harness(state);
+    click(&mut app, "artifact-side-chat");
+    let frame = app.render_frame().unwrap();
+    let pane = frame.ui_tree.find_by_test_id("artifact-chat").unwrap();
+    let status = frame
+        .ui_tree
+        .find_by_test_id("artifact-chat-status")
+        .unwrap();
+    let (bounds, style) = frame
+        .paint_list
+        .commands
+        .iter()
+        .find_map(|cmd| match cmd {
+            roger_core::PaintCommand::Text {
+                bounds,
+                text,
+                style,
+            } if text == long_title => Some((bounds, style)),
+            _ => None,
+        })
+        .expect("artifact side chat status paint command");
+    assert!(style.wrap, "artifact side chat status must wrap");
+    assert!(
+        status.bounds.right() <= pane.bounds.right() + 0.5,
+        "status overflows pane: {:?} vs {:?}",
+        status.bounds,
+        pane.bounds
+    );
+    assert!(
+        bounds.height > style.size * style.line_height * 1.5,
+        "expected wrapped status height, got {:?}",
+        bounds
+    );
+}
+
+#[test]
 fn a_side_chat_edits_a_branch_that_is_applied_or_discarded() {
     let mut chat = side_chat("open");
     chat.draft_content = Some(BRIEF.replace("17:30", "18:00"));
