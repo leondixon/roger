@@ -458,8 +458,8 @@ pub fn mode_toggle(
         .with_tooltip(tooltip)
         .with_style(
             LayoutStyle::row()
-                .padding(Edges::new(3.0, 6.0, 3.0, 8.0))
-                .gap(6.0)
+                .padding(Edges::new(2.0, 6.0, 2.0, 7.0))
+                .gap(5.0)
                 .align(Align::Center)
                 .justify(Justify::Center)
                 .shrink(0.0),
@@ -472,7 +472,18 @@ pub fn mode_toggle(
         .with_checked(Some(active))
         .with_cursor(CursorKind::Pointer)
         .child(Element::icon(IconKind::Bolt, fg, 11.0))
-        .child(label(name, 11.0, FontWeight::Medium, fg))
+        .child(Element::text(
+            name,
+            TextStyle {
+                font: FontKind::Sans,
+                size: 11.0,
+                weight: FontWeight::Medium,
+                line_height: 1.0,
+                color: fg,
+                align: TextAlign::Left,
+                wrap: false,
+            },
+        ))
         .child(switch_sm(active, tokens));
 
     if bg.a > 0.0 {
@@ -842,7 +853,7 @@ pub fn deck_tab_pill(
 #[cfg(test)]
 mod focus_size_tests {
     use super::*;
-    use roger_core::{ApproxTextMeasurer, PaintCommand, Rect, Size, ThemeMode};
+    use roger_core::{ApproxTextMeasurer, PaintCommand, Rect, Size, TextMeasurer, ThemeMode};
     use roger_layout::compute_frame;
 
     fn placed(element: Element) -> Vec<Rect> {
@@ -897,5 +908,42 @@ mod focus_size_tests {
                 "{variant:?}"
             );
         }
+    }
+
+    #[test]
+    fn mode_toggle_matches_css_dimensions() {
+        let tokens = crate::tests::sample_tokens(ThemeMode::Dark);
+        let toggle = autonomy_toggle("auto", false, UiAction::ToggleAutonomous, false, &tokens);
+        let root = Element::row(Role::Region)
+            .with_style(LayoutStyle::row().align(Align::Start))
+            .child(toggle);
+        let frame = compute_frame(&root, Size::new(400.0, 100.0), &ApproxTextMeasurer);
+        let bounds = frame
+            .interaction
+            .stop("auto")
+            .expect("mode toggle focus stop")
+            .bounds;
+        assert_eq!(bounds.height, 22.0);
+        let text_w = ApproxTextMeasurer
+            .measure(
+                "Auto",
+                &TextStyle {
+                    font: FontKind::Sans,
+                    size: 11.0,
+                    weight: FontWeight::Medium,
+                    line_height: 1.0,
+                    color: tokens.text_secondary,
+                    align: TextAlign::Left,
+                    wrap: false,
+                },
+                None,
+            )
+            .width;
+        let expected_w = 1.0 + 7.0 + 11.0 + 5.0 + text_w + 5.0 + 26.0 + 6.0 + 1.0;
+        assert!(
+            (bounds.width - expected_w).abs() < 0.5,
+            "got {}, expected {expected_w}",
+            bounds.width
+        );
     }
 }
