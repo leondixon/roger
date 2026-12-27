@@ -336,9 +336,12 @@ async fn slices_spread_over_every_machine_and_survive_one_dropping_out() {
             assert_eq!(waiting.status, OrchTaskStatus::Queued);
             assert_eq!(waiting.node_id.as_ref(), Some(&flaky));
         }
+        let waiting = match on_flaky.len() {
+            1 => "Waiting for 1 slice".to_string(),
+            n => format!("Waiting for {n} slices"),
+        };
         f.wait_for(&lead.id, "the lead to rest", |t| {
-            t.status == OrchTaskStatus::Paused
-                && t.current_activity.as_deref() == Some("Waiting for 1 slice")
+            t.status == OrchTaskStatus::Paused && t.current_activity.as_ref() == Some(&waiting)
         })
         .await;
         let refused = f
