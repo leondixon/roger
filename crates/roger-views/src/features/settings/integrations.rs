@@ -22,6 +22,7 @@ fn credential(view: &View<'_>, entry: &str, id: &str, placeholder: &str) -> Elem
         .child(
             view.field(
                 Field::new(id, info.label, placeholder)
+                    .mono()
                     .secrecy(secrecy)
                     .submit(SettingsAction::SaveCredentials),
             ),
@@ -39,7 +40,7 @@ fn credentials(view: &View<'_>) -> Element {
     let state = view.state;
     let mut card = view
         .card("credentials-card")
-        .child(view.card_header(IconKind::Lock, "API credentials", Vec::new()))
+        .child(view.card_header(IconKind::KeyRound, "API credentials", Vec::new()))
         .child(view.detail(
             "Stored locally in Roger settings and never exposed to agent subprocesses. Environment variables LINEAR_API_KEY and SLACK_USER_TOKEN also work as fallbacks.",
         ));
@@ -134,7 +135,7 @@ fn service(
             fill(2.0)
                 .child(
                     row(6.0)
-                        .child(Element::icon(IconKind::Layers, view.tokens.text_strong, 12.0))
+                        .child(Element::icon(IconKind::Plug, view.tokens.text_strong, 12.0))
                         .child(view.title(name)),
                 )
                 .child(view.detail(description)),

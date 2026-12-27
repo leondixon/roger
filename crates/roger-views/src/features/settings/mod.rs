@@ -12,14 +12,15 @@ mod workers;
 
 pub(crate) use search::Search;
 
+use crate::features::shell::{dialog_modal, DialogSpec};
 use crate::main_view::RenderCtx;
 use roger_core::{
     Border, CursorKind, Edges, FontWeight, IconKind, Role, SettingsSection, Shadow, UiAction,
     UiCommand,
 };
 use roger_kit::{
-    discard_bar, divider, focus_ringed, guard_close, label, modal, scroll_area, text_field,
-    ButtonVariant, FieldProps, Tone,
+    discard_bar, divider, guard_close, label, scroll_area, text_field, ButtonVariant, FieldProps,
+    Tone,
 };
 use roger_layout::{Align, Element, Justify, LayoutStyle};
 use widgets::{column, fill, row, View};
@@ -39,9 +40,17 @@ pub fn build_settings_modal(ctx: &RenderCtx<'_>) -> Option<Element> {
             UiAction::CloseSettings,
         ))
     };
-    modal(ctx.ui, MODAL, state.settings_open, close.clone(), || {
-        card(ctx, close)
-    })
+    dialog_modal(
+        ctx,
+        DialogSpec {
+            id: MODAL,
+            open: state.settings_open,
+            dismiss: close.clone(),
+            autofocus: None,
+            top_anchored: false,
+        },
+        || card(ctx, close),
+    )
 }
 
 fn card(ctx: &RenderCtx<'_>, close: Option<UiAction>) -> Element {
@@ -56,12 +65,11 @@ fn card(ctx: &RenderCtx<'_>, close: Option<UiAction>) -> Element {
     let height = (ctx.viewport.height * 0.78)
         .min(660.0)
         .min(ctx.viewport.height - 140.0)
-        + 50.0;
+        + 55.0;
 
-    let mut close_button = view.icon_button(
+    let mut close_button = view.modal_close_button(
         "settings-close",
         "Close settings",
-        IconKind::X,
         UiAction::CloseSettings,
     );
     close_button.action = close;
@@ -71,14 +79,22 @@ fn card(ctx: &RenderCtx<'_>, close: Option<UiAction>) -> Element {
             LayoutStyle::row()
                 .w_full()
                 .padding(Edges::new(14.0, 12.0, 12.0, 18.0))
-                .align(Align::Center)
+                .align(Align::Start)
                 .shrink(0.0),
         )
         .child(
-            fill(0.0).child(
-                label("Settings", 15.0, FontWeight::SemiBold, tokens.text_strong)
-                    .with_role(Role::Heading),
-            ),
+            fill(0.0)
+                .with_style(
+                    LayoutStyle::column()
+                        .grow(1.0)
+                        .shrink(1.0)
+                        .min_w(0.0)
+                        .margin(Edges::new(4.0, 0.0, 0.0, 0.0)),
+                )
+                .child(
+                    label("Settings", 15.0, FontWeight::SemiBold, tokens.text_strong)
+                        .with_role(Role::Heading),
+                ),
         )
         .child(close_button);
 
@@ -155,13 +171,14 @@ fn nav(view: &View<'_>) -> Element {
         )
         .with_background(tokens.bg_elevated)
         .with_border(if focused {
-            Border::new(1.0, tokens.focus_ring)
+            Border::new(2.0, tokens.focus_ring)
         } else if hovered {
             Border::new(1.0, tokens.border_medium)
         } else {
             Border::new(1.0, tokens.border_subtle)
         })
         .with_radius(tokens.radius_md)
+        .child(Element::icon(IconKind::Search, tokens.text_muted, 14.0))
         .child(
             text_field(
                 view.ctx.ui,
@@ -203,7 +220,7 @@ fn nav(view: &View<'_>) -> Element {
                 } else {
                     tokens.text_muted
                 },
-                12.0,
+                14.0,
             ));
         if clear_hovered {
             clear_btn = clear_btn.with_background(tokens.bg_surface_hover);
@@ -242,14 +259,14 @@ fn tab(view: &View<'_>, section: SettingsSection) -> Element {
     let count = view.search.count(section);
     let dimmed = searching && count == 0;
     let icon = match section {
-        SettingsSection::General => IconKind::Settings,
-        SettingsSection::Shortcuts => IconKind::Terminal,
-        SettingsSection::Approvals => IconKind::Lock,
-        SettingsSection::Agents => IconKind::Sparkle,
-        SettingsSection::McpServers => IconKind::Database,
+        SettingsSection::General => IconKind::SlidersHorizontal,
+        SettingsSection::Shortcuts => IconKind::Keyboard,
+        SettingsSection::Approvals => IconKind::ShieldCheck,
+        SettingsSection::Agents => IconKind::Bot,
+        SettingsSection::McpServers => IconKind::Server,
         SettingsSection::Providers => IconKind::Cpu,
-        SettingsSection::Workers => IconKind::Share,
-        SettingsSection::Integrations => IconKind::Layers,
+        SettingsSection::Workers => IconKind::Cloud,
+        SettingsSection::Integrations => IconKind::Plug,
     };
     let badge = if searching {
         (count > 0).then_some((count, "matches"))
@@ -308,7 +325,7 @@ fn tab(view: &View<'_>, section: SettingsSection) -> Element {
     if dimmed {
         tab = tab.with_effects(0.55, 0.0, 0.0);
     }
-    focus_ringed(tab, view.ctx.ui.is_focused(&id), tokens)
+    tab
 }
 
 struct Section {
@@ -416,7 +433,7 @@ fn content(view: &View<'_>) -> Element {
         let query = view.state.settings_search_text.trim();
         return content.child(view.empty_with_icon(
             "settings-no-match",
-            Some(IconKind::Filter),
+            Some(IconKind::Search),
             &format!("No settings match “{query}”."),
             None,
         ));

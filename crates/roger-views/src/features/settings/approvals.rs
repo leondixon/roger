@@ -64,7 +64,7 @@ pub(super) fn build(view: &View<'_>) -> Section {
         if projects.is_empty() {
             block = block.child(view.empty_with_icon(
                 "approvals-empty",
-                Some(IconKind::Lock),
+                Some(IconKind::ShieldCheck),
                 "No saved approvals yet",
                 Some(
                     "Choose Always allow on a permission prompt and Roger will stop asking for that exact action in that project.",

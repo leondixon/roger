@@ -11,7 +11,7 @@ use roger_protocol::{
 };
 use roger_state::features::settings::{field, status_label};
 
-const INSTALL_SNIPPET: &str = "gh repo clone leondixon/roger-rust && cd roger-rust\ncargo build --release -p roger-backend\nmkdir -p ~/.local/bin && cp target/release/roger-backend ~/.local/bin/\n~/.local/bin/roger-backend worker init --name \"Mac Mini\"";
+const INSTALL_SNIPPET: &str = "curl -fsSL https://github.com/leondixon/roger/releases/latest/download/install-worker.sh | sh\nroger-backend worker init --name \"Mac Mini\"";
 
 fn pct(value: f32) -> String {
     if value.is_finite() {
@@ -82,6 +82,7 @@ fn pair(view: &View<'_>) -> Element {
                     "Pairing token",
                     "Paste token from worker init",
                 )
+                .mono()
                 .secrecy(secrecy)
                 .submit(SettingsAction::PairWorker),
             ),
@@ -130,7 +131,7 @@ fn install(view: &View<'_>) -> Element {
             "workers-copy-install",
             "Copy commands",
             ButtonVariant::Ghost,
-            None,
+            Some(IconKind::Copy),
             UiAction::Native(NativeAction::CopyText(INSTALL_SNIPPET.to_string())),
         )
         .with_label("Copy macOS worker install commands");
@@ -139,7 +140,8 @@ fn install(view: &View<'_>) -> Element {
             LayoutStyle::column()
                 .w_full()
                 .padding(Edges::xy(12.0, 10.0))
-                .shrink(0.0),
+                .shrink(0.0)
+                .clip(),
         )
         .with_background(tokens.bg_elevated)
         .with_border(Border::new(1.0, tokens.border_subtle))
@@ -153,7 +155,7 @@ fn install(view: &View<'_>) -> Element {
                 line_height: 1.55,
                 color: tokens.text_primary,
                 align: TextAlign::Left,
-                wrap: true,
+                wrap: false,
             },
         ));
     heading(view, "workers-install", IconKind::Terminal, vec![copy]).child(code_box)
@@ -242,7 +244,7 @@ fn worker(view: &View<'_>, worker: &WorkerNodeView) -> Element {
             view,
             &format!("worker-drain-{id}"),
             "Drain",
-            IconKind::Stop,
+            IconKind::Pause,
             WorkerCommand::Drain { id: id.clone() },
             true,
         )
@@ -285,13 +287,13 @@ fn worker(view: &View<'_>, worker: &WorkerNodeView) -> Element {
         actions = actions.child(view.danger_icon_button(
             &format!("worker-delete-{id}"),
             &format!("Remove worker {}", worker.name),
-            IconKind::X,
+            IconKind::Trash2,
             SettingsAction::Confirm(Some(key.clone())),
         ));
     }
 
     let header = view.card_header_titled(
-        IconKind::Database,
+        IconKind::Server,
         label(&worker.name, 13.5, FontWeight::SemiBold, tokens.text_strong),
         badges,
         Vec::new(),
@@ -438,7 +440,7 @@ pub(super) fn build(view: &View<'_>) -> Section {
         if state.workers.is_empty() {
             block = block.child(view.empty_with_icon(
                 "workers-empty",
-                Some(IconKind::Share),
+                Some(IconKind::Cloud),
                 "No worker nodes paired yet",
                 Some(
                     "Install roger-backend on another Mac over Tailscale, run worker init, and pair it above to offload threads.",

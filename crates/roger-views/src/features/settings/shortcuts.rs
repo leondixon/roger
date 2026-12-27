@@ -82,7 +82,7 @@ fn custom(view: &View<'_>) -> Element {
     let mut card = view
         .card("settings-shortcuts-custom")
         .child(view.card_header(
-            IconKind::Terminal,
+            IconKind::Keyboard,
             super::search::entry("shortcuts-custom").label,
             add.into_iter().collect(),
         ))
@@ -356,7 +356,7 @@ fn binding(view: &View<'_>, shortcut: &ShortcutBinding) -> Element {
         .with_background(tokens.bg_elevated)
         .with_border(Border::new(1.0, tokens.border_subtle))
         .with_radius(tokens.radius_md)
-        .child(Element::icon(IconKind::Terminal, tokens.text_muted, 13.0))
+        .child(Element::icon(IconKind::Keyboard, tokens.text_muted, 13.0))
         .child(view.select(&select, "Action for shortcut", action, commands))
         .child(spacer())
         .child(keys_el)
@@ -369,7 +369,7 @@ fn binding(view: &View<'_>, shortcut: &ShortcutBinding) -> Element {
         .child(view.danger_icon_button(
             &format!("shortcut-delete-{id}"),
             &format!("Delete shortcut for {action}"),
-            IconKind::X,
+            IconKind::Trash2,
             SettingsAction::RemoveShortcut(id.clone()),
         ));
     if !shortcut.enabled {
@@ -391,7 +391,7 @@ fn builtin(view: &View<'_>) -> Element {
                 .with_style(
                     LayoutStyle::row()
                         .w_full()
-                        .padding(Edges::xy(8.0, 6.0))
+                        .padding(Edges::xy(8.0, 5.0))
                         .gap(12.0)
                         .align(Align::Center)
                         .shrink(0.0),
@@ -416,7 +416,7 @@ fn builtin(view: &View<'_>) -> Element {
     }
     view.card("settings-shortcuts-builtin")
         .child(view.card_header(
-            IconKind::Terminal,
+            IconKind::Command,
             super::search::entry("shortcuts-builtin").label,
             Vec::new(),
         ))

@@ -374,9 +374,7 @@ pub(crate) fn picker_w(
     } else {
         tokens.bg_elevated
     };
-    let border = if view.ctx.ui.is_focused(id) {
-        tokens.focus_ring
-    } else if hovered || open {
+    let border = if hovered || open {
         tokens.border_medium
     } else {
         tokens.border_subtle
@@ -521,7 +519,10 @@ fn panel(
                         .ellipsis(),
                     ),
             );
-        if chosen || view.ctx.ui.is_hovered(&option_id) || view.ctx.ui.is_focused(&option_id) {
+        if chosen
+            || view.ctx.ui.is_hovered(&option_id)
+            || (view.ctx.ui.shows_ring() && view.ctx.ui.is_focused(&option_id))
+        {
             option = option.with_background(tokens.bg_surface_hover);
         }
         option
@@ -557,7 +558,7 @@ fn panel(
                 .child(view.danger_icon_button(
                     &format!("{id}-delete-{}", preset.id),
                     &format!("Delete preset {}", preset.name),
-                    IconKind::X,
+                    IconKind::Trash2,
                     SettingsAction::Confirm(Some(key)),
                 ))
         });

@@ -1,13 +1,13 @@
 use super::search::Search;
 use crate::main_view::RenderCtx;
 use roger_core::{
-    AnchorTo, Border, Color, CursorKind, Edges, FontKind, FontWeight, IconKind, Rect,
+    AnchorTo, Border, Color, CursorKind, Ease, Edges, FontKind, FontWeight, IconKind, Rect,
     ResolvedTokens, RichText, Role, Secrecy, SettingsAction, Shadow, SpanChip, TextAlign, TextSpan,
     TextStyle, ThemeMode, UiAction, UiCommand,
 };
 use roger_kit::{
-    divider, focus_ringed, label, menu, paragraph, spacer, switch_sm, text_field, ButtonVariant,
-    FieldProps, MenuItem, Tone,
+    divider, label, paragraph, popover, scroll_area, spacer, text_field, ButtonVariant, FieldProps,
+    Interaction, MenuItem, Tone,
 };
 use roger_layout::{Align, Element, Justify, LayoutStyle, Placement, Side};
 use roger_state::AppState;
@@ -72,6 +72,7 @@ pub(crate) struct Field<'a> {
     pub submit: Option<UiAction>,
     pub value: Option<String>,
     pub align_right: bool,
+    pub mono: bool,
 }
 
 impl<'a> Field<'a> {
@@ -85,6 +86,7 @@ impl<'a> Field<'a> {
             submit: None,
             value: None,
             align_right: false,
+            mono: false,
         }
     }
 
@@ -110,6 +112,11 @@ impl<'a> Field<'a> {
 
     pub fn align_right(mut self) -> Self {
         self.align_right = true;
+        self
+    }
+
+    pub fn mono(mut self) -> Self {
+        self.mono = true;
         self
     }
 }
@@ -142,27 +149,53 @@ pub(crate) fn mix(a: Color, b: Color, t: f32) -> Color {
     )
 }
 
-pub(crate) fn switch_md(checked: bool, tokens: &ResolvedTokens) -> Element {
-    let track_bg = if checked {
-        tokens.accent_color
-    } else {
-        tokens.bg_surface_active
-    };
-    let thumb_bg = if checked {
-        tokens.text_on_accent
-    } else {
-        tokens.text_secondary
-    };
-    let thumb_left = if checked { 17.0 } else { 3.0 };
+pub(crate) fn switch_md(
+    ui: &Interaction,
+    id: &str,
+    checked: bool,
+    tokens: &ResolvedTokens,
+) -> Element {
+    let key = format!("switch:{id}");
+    let target = if checked { 1.0 } else { 0.0 };
+    let t = ui.motion.value(&key, target);
+    let track_bg = mix(tokens.bg_surface_active, tokens.accent_color, t);
+    let thumb_bg = mix(tokens.text_secondary, tokens.text_on_accent, t);
+    let thumb_left = 3.0 + t * 14.0;
     Element::container(Role::Region)
         .with_style(LayoutStyle::default().w(32.0).h(18.0).shrink(0.0))
         .with_background(track_bg)
         .with_radius(9.0)
+        .with_motion(key, target, target, 100, Ease::Out)
         .child(
             Element::container(Role::Region)
                 .with_style(LayoutStyle::default().absolute(Rect::new(thumb_left, 3.0, 12.0, 12.0)))
                 .with_background(thumb_bg)
                 .with_radius(6.0),
+        )
+}
+
+pub(crate) fn switch_sm_animated(
+    ui: &Interaction,
+    id: &str,
+    checked: bool,
+    tokens: &ResolvedTokens,
+) -> Element {
+    let key = format!("switch:{id}");
+    let target = if checked { 1.0 } else { 0.0 };
+    let t = ui.motion.value(&key, target);
+    let track_bg = mix(tokens.bg_surface_active, tokens.accent_color, t);
+    let thumb_bg = mix(tokens.text_secondary, tokens.text_on_accent, t);
+    let thumb_left = 3.0 + t * 10.0;
+    Element::container(Role::Region)
+        .with_style(LayoutStyle::default().w(26.0).h(16.0).shrink(0.0))
+        .with_background(track_bg)
+        .with_radius(8.0)
+        .with_motion(key, target, target, 100, Ease::Out)
+        .child(
+            Element::container(Role::Region)
+                .with_style(LayoutStyle::default().absolute(Rect::new(thumb_left, 3.0, 10.0, 10.0)))
+                .with_background(thumb_bg)
+                .with_radius(5.0),
         )
 }
 
@@ -300,8 +333,8 @@ impl View<'_> {
         let bg = tone_soft_bg(tone, self.tokens);
         let fg = tone_fg(tone, self.tokens);
         let lead = match tone {
-            Tone::Success => Element::icon(IconKind::Check, fg, 11.0),
-            Tone::Danger => Element::icon(IconKind::AlertTriangle, fg, 11.0),
+            Tone::Success => Element::icon(IconKind::CheckCircle2, fg, 11.0),
+            Tone::Danger => Element::icon(IconKind::AlertCircle, fg, 11.0),
             _ => Element::container(Role::Region)
                 .with_style(LayoutStyle::default().w(6.0).h(6.0).shrink(0.0))
                 .with_background(fg)
@@ -332,8 +365,9 @@ impl View<'_> {
     ) -> Element {
         let fg = tone_fg(tone, self.tokens);
         let icon = match tone {
-            Tone::Danger | Tone::Warning => IconKind::AlertTriangle,
-            Tone::Success => IconKind::Check,
+            Tone::Danger => IconKind::CircleAlert,
+            Tone::Warning => IconKind::AlertTriangle,
+            Tone::Success => IconKind::CircleCheck,
             _ => IconKind::Info,
         };
         row(8.0)
@@ -471,7 +505,7 @@ impl View<'_> {
                 Color::WHITE,
             ),
         };
-        let border = Border::new(1.0, if focused { tokens.focus_ring } else { base_border });
+        let border = Border::new(1.0, base_border);
         let mut el = Element::row(Role::Button)
             .with_test_id(id)
             .with_label(text)
@@ -610,6 +644,40 @@ impl View<'_> {
         }
     }
 
+    pub fn modal_close_button(
+        &self,
+        id: &str,
+        name: &str,
+        action: impl Into<UiAction>,
+    ) -> Element {
+        let hovered = self.ctx.ui.is_hovered(id);
+        let ink = if hovered {
+            self.tokens.text_primary
+        } else {
+            self.tokens.text_secondary
+        };
+        let mut element = Element::row(Role::Button)
+            .with_test_id(id)
+            .with_label(name)
+            .with_style(
+                LayoutStyle::row()
+                    .w(28.0)
+                    .h(28.0)
+                    .align(Align::Center)
+                    .justify(Justify::Center)
+                    .shrink(0.0),
+            )
+            .with_radius(self.tokens.radius_md)
+            .with_action(action.into())
+            .with_focusable(true)
+            .with_cursor(CursorKind::Pointer)
+            .child(Element::icon(IconKind::X, ink, 16.0));
+        if hovered {
+            element = element.with_background(self.tokens.bg_surface_hover);
+        }
+        element
+    }
+
     pub fn icon_button(
         &self,
         id: &str,
@@ -695,9 +763,7 @@ impl View<'_> {
         } else {
             self.tokens.bg_elevated
         };
-        let border = if self.ctx.ui.is_focused(id) {
-            self.tokens.focus_ring
-        } else if hovered {
+        let border = if hovered {
             self.tokens.border_medium
         } else {
             self.tokens.border_subtle
@@ -728,8 +794,8 @@ impl View<'_> {
             .child(Element::icon(icon, ink, 13.0))
     }
 
-    fn ringed(&self, element: Element, id: &str) -> Element {
-        focus_ringed(element, self.ctx.ui.is_focused(id), self.tokens)
+    fn ringed(&self, element: Element, _id: &str) -> Element {
+        element
     }
 
     pub fn switch(
@@ -739,17 +805,16 @@ impl View<'_> {
         checked: bool,
         action: impl Into<UiAction>,
     ) -> Element {
-        let element = Element::row(Role::Switch)
+        Element::row(Role::Switch)
             .with_test_id(id)
             .with_label(name)
-            .with_style(LayoutStyle::row().p(1.0).shrink(0.0))
-            .with_radius(10.0)
+            .with_style(LayoutStyle::row().shrink(0.0))
+            .with_radius(9.0)
             .with_action(action.into())
             .with_focusable(true)
             .with_checked(Some(checked))
             .with_cursor(CursorKind::Pointer)
-            .child(switch_md(checked, self.tokens));
-        self.ringed(element, id)
+            .child(switch_md(self.ctx.ui, id, checked, self.tokens))
     }
 
     pub fn switch_small(
@@ -759,17 +824,16 @@ impl View<'_> {
         checked: bool,
         action: impl Into<UiAction>,
     ) -> Element {
-        let element = Element::row(Role::Switch)
+        Element::row(Role::Switch)
             .with_test_id(id)
             .with_label(name)
-            .with_style(LayoutStyle::row().p(1.0).shrink(0.0))
-            .with_radius(9.0)
+            .with_style(LayoutStyle::row().shrink(0.0))
+            .with_radius(8.0)
             .with_action(action.into())
             .with_focusable(true)
             .with_checked(Some(checked))
             .with_cursor(CursorKind::Pointer)
-            .child(switch_sm(checked, self.tokens));
-        self.ringed(element, id)
+            .child(switch_sm_animated(self.ctx.ui, id, checked, self.tokens))
     }
 
     pub fn disabled_switch(&self, id: &str, name: &str, checked: bool) -> Element {
@@ -979,9 +1043,7 @@ impl View<'_> {
         } else {
             tokens.bg_elevated
         };
-        let border = if self.ctx.ui.is_focused(id) {
-            tokens.focus_ring
-        } else if hovered || open {
+        let border = if hovered || open {
             tokens.border_medium
         } else {
             tokens.border_subtle
@@ -1018,7 +1080,8 @@ impl View<'_> {
             ));
         // why: the list is only worth building while it is open.
         let panel = open.then(items).and_then(|items| {
-            menu(
+            let menu_w = width.max(260.0);
+            popover(
                 self.ctx.ui,
                 &list,
                 Placement {
@@ -1026,8 +1089,89 @@ impl View<'_> {
                     align: Align::End,
                     offset: 4.0,
                 },
-                items,
                 tokens,
+                || {
+                    let any_active = items.iter().any(|item| {
+                        self.ctx.ui.is_hovered(&item.id)
+                            || (self.ctx.ui.shows_ring() && self.ctx.ui.is_focused(&item.id))
+                    });
+                    let mut rows = column(1.0)
+                        .with_style(LayoutStyle::column().w_full().gap(1.0).shrink(0.0));
+                    for item in items {
+                        let chosen = item.checked == Some(true);
+                        let active = self.ctx.ui.is_hovered(&item.id)
+                            || (self.ctx.ui.shows_ring() && self.ctx.ui.is_focused(&item.id))
+                            || (!any_active && chosen);
+                        let tick_color = if chosen {
+                            tokens.accent_text
+                        } else {
+                            Color::TRANSPARENT
+                        };
+                        let mut text_col = fill(1.0).child(
+                            label(&item.label, 12.5, FontWeight::Medium, tokens.text_primary)
+                                .ellipsis(),
+                        );
+                        if let Some(desc) = &item.hint {
+                            text_col = text_col.child(paragraph(
+                                desc,
+                                11.5,
+                                tokens.text_secondary,
+                                1.35,
+                            ));
+                        }
+                        let mut opt = row(6.0)
+                            .with_role(Role::MenuItem)
+                            .with_test_id(item.id.clone())
+                            .with_label(item.label.clone())
+                            .with_style(
+                                LayoutStyle::row()
+                                    .w_full()
+                                    .padding(Edges::new(6.0, 8.0, 6.0, 4.0))
+                                    .gap(6.0)
+                                    .align(Align::Start)
+                                    .shrink(0.0),
+                            )
+                            .with_radius(tokens.radius_md)
+                            .with_action(item.action)
+                            .with_focusable(!item.disabled)
+                            .with_disabled(item.disabled)
+                            .with_checked(item.checked)
+                            .with_cursor(if item.disabled {
+                                CursorKind::Default
+                            } else {
+                                CursorKind::Pointer
+                            })
+                            .child(
+                                Element::row(Role::Region)
+                                    .with_style(
+                                        LayoutStyle::row()
+                                            .w(16.0)
+                                            .h(18.0)
+                                            .align(Align::Center)
+                                            .justify(Justify::Center)
+                                            .shrink(0.0),
+                                    )
+                                    .child(Element::icon(IconKind::Check, tick_color, 13.0)),
+                            )
+                            .child(text_col);
+                        if active {
+                            opt = opt.with_background(tokens.bg_surface_hover);
+                        }
+                        rows = rows.child(opt);
+                    }
+                    scroll_area(self.ctx.ui, &format!("{list}-scroll"), tokens)
+                        .with_role(Role::Menu)
+                        .with_label(name)
+                        .arrow_navigation(false)
+                        .with_style(
+                            LayoutStyle::column()
+                                .w(menu_w)
+                                .max_h(320.0)
+                                .p(4.0)
+                                .clip(),
+                        )
+                        .child(rows)
+                },
             )
         });
         column(0.0).child(trigger).children(panel)
@@ -1053,7 +1197,12 @@ impl View<'_> {
                     None => self.state.settings_field(field.id),
                 }),
                 placeholder: field.placeholder,
-                size: 12.5,
+                font: if field.mono {
+                    FontKind::Mono
+                } else {
+                    FontKind::Sans
+                },
+                size: if field.mono && !single { 12.0 } else { 12.5 },
                 lines: field.rows..=if field.rows > 1 { field.rows * 2 } else { 1 },
                 on_submit: field.submit,
                 secrecy: field.secrecy,

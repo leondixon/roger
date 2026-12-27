@@ -82,7 +82,7 @@ fn sign_ins(view: &View<'_>) -> Element {
             "mcp-check-sign-ins",
             text,
             ButtonVariant::Secondary,
-            Some(IconKind::Lock),
+            Some(IconKind::KeyRound),
             run(check),
         )
     };
@@ -165,7 +165,7 @@ fn sign_in(view: &View<'_>, entry: &McpSignInServer) -> Element {
         _ => {}
     }
     let header = view.card_header_titled(
-        IconKind::Lock,
+        IconKind::KeyRound,
         label(server, 13.5, FontWeight::SemiBold, tokens.text_strong),
         vec![view.status_badge(tone, status)],
         actions,
@@ -248,7 +248,7 @@ fn configured(view: &View<'_>) -> Element {
         }
         return block.child(view.empty_with_icon(
             "mcp-empty",
-            Some(IconKind::Database),
+            Some(IconKind::Server),
             "No MCP servers configured yet",
             Some(
                 "Add a server below or import one from your local Claude or Antigravity config. Enabled servers are passed to Roger and every thread.",
@@ -303,12 +303,12 @@ fn server_card(view: &View<'_>, server: &McpServerConfig) -> Element {
         actions.push(view.danger_icon_button(
             &format!("mcp-delete-{id}"),
             &format!("Delete MCP server {name}"),
-            IconKind::X,
+            IconKind::Trash2,
             SettingsAction::Confirm(Some(key.clone())),
         ));
     }
     let header = view.card_header_titled(
-        IconKind::Database,
+        IconKind::Server,
         label(name, 13.5, FontWeight::SemiBold, tokens.text_strong),
         badges,
         actions,
@@ -436,6 +436,7 @@ fn form(view: &View<'_>) -> Element {
             view.field(
                 Field::new(id, name, placeholder)
                     .rows(3)
+                    .mono()
                     .secrecy(Secrecy::Private),
             ),
         )
@@ -458,6 +459,7 @@ fn form(view: &View<'_>) -> Element {
                             "{\n  \"mcpServers\": {\n    \"playwright\": { \"command\": \"npx\", \"args\": [\"@playwright/mcp@latest\"] },\n    \"remote\": { \"type\": \"http\", \"url\": \"https://example.com/mcp\" }\n  }\n}",
                         )
                         .rows(7)
+                        .mono()
                         .secrecy(Secrecy::Private),
                     )))
                     .child(view.muted(
@@ -566,7 +568,7 @@ fn form(view: &View<'_>) -> Element {
                 "mcp-submit",
                 action,
                 "Saving…",
-                Some(IconKind::Plus),
+                Some(if json { IconKind::Upload } else { IconKind::Plus }),
                 saving,
                 submit,
             )),
@@ -600,13 +602,13 @@ fn discovered(view: &View<'_>) -> Element {
                         &format!("mcp-import-{key}"),
                         "Import",
                         ButtonVariant::Secondary,
-                        None,
+                        Some(IconKind::Download),
                         SettingsAction::ImportDiscovered(config.id.clone()),
                     )
                     .with_label(format!("Import {}", config.name))
                 };
                 let header = view.card_header_titled(
-                    IconKind::Database,
+                    IconKind::Download,
                     label(
                         &config.name,
                         13.5,
@@ -654,7 +656,7 @@ fn trusted(view: &View<'_>) -> Element {
                     trusted: None,
                 };
                 let header = view.card_header_titled(
-                    IconKind::Database,
+                    IconKind::Server,
                     label(name, 13.5, FontWeight::SemiBold, view.tokens.text_strong),
                     vec![status],
                     vec![view

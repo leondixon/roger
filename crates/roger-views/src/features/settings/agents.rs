@@ -114,12 +114,12 @@ fn card(view: &View<'_>, agent: &AgentStatusView) -> Element {
         actions.push(view.danger_icon_button(
             &format!("agent-delete-{id}"),
             &format!("Delete agent {}", agent.name),
-            IconKind::X,
+            IconKind::Trash2,
             SettingsAction::Confirm(Some(key.clone())),
         ));
     }
     let header = view.card_header_titled(
-        IconKind::Sparkle,
+        IconKind::Bot,
         label(&agent.name, 13.5, FontWeight::SemiBold, tokens.text_strong),
         vec![view.pill_badge(id.clone(), Tone::Neutral, true), availability],
         actions,

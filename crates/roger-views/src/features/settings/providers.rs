@@ -220,6 +220,7 @@ fn card(view: &View<'_>, provider: &Provider) -> Element {
             .child(
                 view.field(
                     Field::new(provider.path_field, "CLI path", provider.agent)
+                        .mono()
                         .submit(SettingsAction::SaveTypedFields),
                 ),
             ),
@@ -638,7 +639,7 @@ fn refinement(view: &View<'_>, item: &OrchRoutingFeedback) -> Element {
         .child(view.danger_icon_button(
             &format!("refinement-delete-{}", item.id),
             &format!("Delete routing refinement for {}", item.task_title),
-            IconKind::X,
+            IconKind::Trash2,
             run(TaskCommand::DeleteRoutingFeedback {
                 id: item.id.clone(),
             }),
@@ -887,7 +888,7 @@ fn compute(view: &View<'_>) -> Element {
     ));
     view.card("compute-card")
         .child(view.card_header(
-            IconKind::Activity,
+            IconKind::Gauge,
             super::search::entry("provider-compute").label,
             Vec::new(),
         ))
