@@ -702,13 +702,13 @@ mod tests {
 
         let btn_primary = frame.ui_tree.find_by_test_id("btn-kbd-primary").unwrap();
         assert_eq!(btn_primary.role, Role::Button);
-        assert_eq!(btn_primary.bounds.height, 28.0);
+        assert_eq!(btn_primary.bounds.height, 26.0);
         assert!(btn_primary.bounds.width > 60.0);
 
         let btn_secondary = frame.ui_tree.find_by_test_id("btn-kbd-secondary").unwrap();
         assert_eq!(btn_secondary.role, Role::Button);
         assert!(btn_secondary.focused);
-        assert_eq!(btn_secondary.bounds.height, 28.0);
+        assert_eq!(btn_secondary.bounds.height, 26.0);
 
         let send_primary = frame.ui_tree.find_by_test_id("send-primary").unwrap();
         assert_eq!(

@@ -33,7 +33,7 @@ pub fn modal(
                     .justify(Justify::Center)
                     .p(24.0),
             )
-            .with_background(Color::rgba(0.0, 0.0, 0.0, 0.52))
+            .with_background(Color::rgba(0.0, 0.0, 0.0, 0.50))
             .with_layer(LayerSpec {
                 kind: LayerKind::Modal,
                 anchor: None,
@@ -102,7 +102,10 @@ pub fn discard_bar(
         Element::row(Role::Alert)
             .with_test_id(bar)
             .with_label("Discard unsaved changes?")
-            .with_background(tokens.danger.with_alpha(0.12))
+            .with_background(tokens.danger.with_alpha(match tokens.theme {
+                roger_core::ThemeMode::Dark => 0.14,
+                roger_core::ThemeMode::Light => 0.09,
+            }))
             .with_style(
                 LayoutStyle::row()
                     .w_full()

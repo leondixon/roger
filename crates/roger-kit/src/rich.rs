@@ -459,7 +459,7 @@ impl Builder<'_, '_> {
                 if checked {
                     mark = mark
                         .with_background(tokens.accent_color)
-                        .child(Element::icon(IconKind::Check, tokens.text_on_accent, 10.0));
+                        .child(Element::icon(IconKind::CheckBold, tokens.text_on_accent, 10.0));
                 } else {
                     mark = mark.with_border(Border::new(1.0, tokens.border_strong));
                 }
