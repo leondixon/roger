@@ -1,0 +1,60 @@
+mod annotations;
+mod artifacts;
+mod decisions;
+mod events;
+mod messages;
+mod plan_replies;
+mod routing_feedback;
+mod schema;
+mod side_chats;
+mod tasks;
+
+pub use annotations::*;
+pub use artifacts::*;
+pub use decisions::*;
+pub use events::*;
+pub use messages::*;
+pub use plan_replies::*;
+pub use routing_feedback::*;
+pub use schema::init_orchestrator_tables;
+pub use side_chats::*;
+pub use tasks::*;
+
+use chrono::{SecondsFormat, Utc};
+
+const MAX_TITLE_CHARS: usize = 200;
+pub(crate) const MAX_SUMMARY_CHARS: usize = 8_000;
+const MAX_ARTIFACT_CONTENT_CHARS: usize = 512_000;
+
+
+pub(crate) const PLAN_REPLY_ID_PREFIX: &str = "oprep_";
+
+
+pub(crate) const PLAN_SIDE_CHAT_ID_PREFIX: &str = "pschat_";
+
+
+pub(crate) const ARTIFACT_SIDE_CHAT_ID_PREFIX: &str = "aschat_";
+
+
+pub(crate) const STANDALONE_CHAT_ID_PREFIX: &str = "oschat_";
+
+
+pub(crate) fn now_rfc3339() -> String {
+    Utc::now().to_rfc3339_opts(SecondsFormat::Micros, true)
+}
+
+
+fn opt_trimmed(raw: Option<&str>) -> Option<String> {
+    raw.map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+
+fn to_optional_json<T: serde::Serialize>(value: Option<&T>) -> Result<Option<String>, String> {
+    value
+        .map(serde_json::to_string)
+        .transpose()
+        .map_err(|e| e.to_string())
+}
+
