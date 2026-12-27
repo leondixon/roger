@@ -633,12 +633,12 @@ impl AppState {
             ProjectReply::Create(project) => {
                 self.set_success_toast(format!("Added repo \"{}\"", project.name));
                 self.selected_project = Some(project.id.clone());
-                self.close_project_form();
+                self.close_project_form_for(Some(project.id.clone()));
                 upsert_by_id(&mut self.projects, *project, |project| &project.id);
             }
             ProjectReply::Update(project) => {
                 self.set_success_toast(format!("Updated repo \"{}\"", project.name));
-                self.close_project_form();
+                self.close_project_form_for(Some(project.id.clone()));
                 upsert_by_id(&mut self.projects, *project, |project| &project.id);
             }
             ProjectReply::Delete(_) => {

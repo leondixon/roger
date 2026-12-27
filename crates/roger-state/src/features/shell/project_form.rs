@@ -136,6 +136,7 @@ impl ProjectValues {
 pub struct ProjectForm {
     // why: the dialog must read the same while it closes, after the editor is gone.
     pub editing: bool,
+    project_id: Option<String>,
     pub values: ProjectValues,
     initial: ProjectValues,
     prefix_touched: bool,
@@ -176,6 +177,15 @@ impl AppState {
         self.features.shell.project_editor.clone()?
     }
 
+    fn form_project_id(&self) -> Option<&str> {
+        self.features
+            .shell
+            .project_editor
+            .as_ref()
+            .and_then(Option::as_deref)
+            .or(self.features.shell.project_form.project_id.as_deref())
+    }
+
     pub(crate) fn open_project_form(&mut self, id: Option<String>) {
         let project = id
             .as_deref()
@@ -194,6 +204,7 @@ impl AppState {
             .collect();
         self.features.shell.project_form = ProjectForm {
             editing: is_edit,
+            project_id: id.clone(),
             last_run_key: values.run_commands.len() as u32,
             initial: values.clone(),
             values,
@@ -209,6 +220,13 @@ impl AppState {
     pub(crate) fn close_project_form(&mut self) {
         self.features.shell.project_editor = None;
         self.features.shell.project_form.confirming_remove = false;
+    }
+
+    pub(crate) fn close_project_form_for(&mut self, id: Option<String>) {
+        if let Some(id) = id {
+            self.features.shell.project_form.project_id = Some(id);
+        }
+        self.close_project_form();
     }
 
     pub(crate) fn type_in_project_form(&mut self, field: &str, text: String) {
@@ -301,13 +319,13 @@ impl AppState {
         validate_ticket_prefix(
             &self.features.shell.project_form.values.ticket_prefix,
             &self.projects,
-            self.edited_project_id().as_deref(),
+            self.form_project_id(),
         )
     }
 
     pub fn project_prefix_error_shown(&self) -> Option<String> {
         let form = &self.features.shell.project_form;
-        let said = self.edited_project_id().is_some()
+        let said = form.editing
             || form.prefix_touched
             || !form.values.ticket_prefix.is_empty();
         self.project_prefix_error().filter(|_| said)

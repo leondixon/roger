@@ -306,7 +306,7 @@ fn body(ctx: &RenderCtx<'_>) -> Element {
 fn prefix_note(ctx: &RenderCtx<'_>) -> Option<Element> {
     let (state, tokens) = (ctx.state, ctx.tokens);
     let (text, color, role, warning) = if let Some(error) = state.project_prefix_error_shown() {
-        (error, tokens.danger, Role::Alert, false)
+        (error, tokens.danger, Role::Status, false)
     } else if let Some(key) = state.project_prefix_clash() {
         let text = format!(
             "Matches Linear team key “{key}” — internal tickets could look like Linear issues."
