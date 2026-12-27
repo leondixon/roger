@@ -1,18 +1,16 @@
 use super::editing::action;
 use super::markdown;
-use crate::features::widgets::{small_button, text_line, wrapped};
+use crate::features::widgets::{text_line, wrapped};
 use crate::main_view::RenderCtx;
 use roger_core::{
     AnchorTo, Border, Color, CursorKind, DocumentAction, Edges, FontKind, FontWeight, IconKind,
-    Role, TextAlign, TextStyle, UiAction, UiCommand,
+    RichText, Role, TextAlign, TextSpan, TextStyle, UiAction, UiCommand,
 };
-use roger_kit::{badge, label, popover, scroll_area, virtual_list, ButtonVariant, Tone};
-use roger_layout::{Align, Element, ElementKind, LayoutStyle, Placement, Side};
+use roger_kit::{label, popover, scroll_area, virtual_list};
+use roger_layout::{Align, Element, ElementKind, Justify, LayoutStyle, Placement, Side};
 use roger_protocol::{OrchArtifact, OrchArtifactRevision, OrchTask};
 use roger_state::features::artifacts::documents::Comparison;
-use roger_state::logic::plan::plan_diff::{
-    PlanDiff, PlanDiffBlock, PlanSectionStatus,
-};
+use roger_state::logic::plan::plan_diff::{PlanDiff, PlanSectionStatus};
 use roger_state::logic::threads::age::{format_full_timestamp, format_relative_time};
 
 const POPOVER: &str = "artifact-revisions";
@@ -45,9 +43,7 @@ pub fn trigger(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Element {
     };
     let who = author(artifact.edited_by_user);
     let ver = format!("v{}", artifact.version.max(1));
-    let border = if focused {
-        tokens.focus_ring
-    } else if active || hovered {
+    let border = if active || hovered {
         tokens.border_medium
     } else {
         tokens.border_subtle
@@ -133,7 +129,7 @@ fn panel(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Element {
                 .gap(6.0)
                 .align(Align::Center),
         )
-        .child(Element::icon(IconKind::Clock, tokens.text_secondary, 12.0))
+        .child(Element::icon(IconKind::History, tokens.text_secondary, 12.0))
         .child(label(
             "REVISION HISTORY",
             tokens.size_2xs,
@@ -142,14 +138,36 @@ fn panel(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Element {
         ))
         .child(roger_kit::spacer());
     if comparing.is_some() {
-        head = head.child(small_button(
-            ctx,
-            "revisions-clear",
-            "Clear diff",
-            ButtonVariant::Ghost,
-            None,
-            compare(artifact, None),
-        ));
+        let clear_id = "revisions-clear";
+        let clear_hovered = ctx.is_hovered(clear_id);
+        head = head.child(
+            Element::row(Role::Button)
+                .with_test_id(clear_id)
+                .with_label("Clear diff")
+                .with_style(
+                    LayoutStyle::row()
+                        .padding(Edges::xy(6.0, 2.0))
+                        .shrink(0.0)
+                        .align(Align::Center),
+                )
+                .with_background(if clear_hovered {
+                    tokens.accent_soft
+                } else {
+                    Color::TRANSPARENT
+                })
+                .with_border(Border::new(1.0, tokens.border_subtle))
+                .with_radius(tokens.radius_sm)
+                .with_action(compare(artifact, None))
+                .with_focusable(true)
+                .with_focused(ctx.is_focused(clear_id))
+                .with_cursor(CursorKind::Pointer)
+                .child(label(
+                    "Clear diff",
+                    tokens.size_2xs,
+                    FontWeight::Medium,
+                    tokens.accent_text,
+                )),
+        );
     }
     let mut list = scroll_area(ctx.ui, "revisions-list", tokens);
     list.style.max_height = roger_layout::Dim::Px(360.0);
@@ -299,35 +317,74 @@ fn row(
     }
     let text = if selected { "Comparing" } else { "Compare" };
     let restoring = ctx.state.features.artifacts.documents.restoring;
+    let rev_act = |id: String,
+                   label_text: &str,
+                   icon: IconKind,
+                   active: bool,
+                   disabled: bool,
+                   tip: String,
+                   act: UiAction| {
+        let hovered = !disabled && ctx.is_hovered(&id);
+        let (bg, bdr, fg) = if active || hovered {
+            (tokens.accent_soft, tokens.accent_border, tokens.accent_text)
+        } else {
+            (tokens.bg_surface, tokens.border_subtle, tokens.text_primary)
+        };
+        let mut btn = Element::row(Role::Button)
+            .with_test_id(id.clone())
+            .with_label(label_text)
+            .with_tooltip(tip)
+            .with_style(
+                LayoutStyle::row()
+                    .padding(Edges::xy(7.0, 3.0))
+                    .gap(4.0)
+                    .shrink(0.0)
+                    .align(Align::Center)
+                    .justify(Justify::Center),
+            )
+            .with_background(bg)
+            .with_border(Border::new(1.0, bdr))
+            .with_radius(tokens.radius_sm)
+            .with_action(act)
+            .with_disabled(disabled)
+            .with_focusable(true)
+            .with_focused(ctx.is_focused(&id))
+            .with_cursor(if disabled {
+                CursorKind::Default
+            } else {
+                CursorKind::Pointer
+            })
+            .child(Element::icon(icon, fg, 11.0))
+            .child(label(label_text, tokens.size_2xs, FontWeight::Medium, fg));
+        if disabled {
+            btn = btn.with_effects(0.55, 0.0, 0.0);
+        }
+        btn
+    };
     row.child(
         Element::row(Role::Region)
-            .with_style(LayoutStyle::row().w_full().gap(4.0).align(Align::Center))
-            .child(
-                small_button(
-                    ctx,
-                    &format!("revision-{version}-compare"),
-                    text,
-                    ButtonVariant::Secondary,
-                    None,
-                    compare(artifact, Some(version)),
-                )
-                .with_tooltip(format!("Compare v{version} with v{}", artifact.version)),
-            )
-            .child(
-                small_button(
-                    ctx,
-                    &format!("revision-{version}-restore"),
-                    "Restore",
-                    ButtonVariant::Ghost,
-                    None,
-                    action(DocumentAction::Restore {
-                        artifact_id: artifact.id.clone(),
-                        version,
-                    }),
-                )
-                .with_tooltip(format!("Restore v{version} as a new revision"))
-                .with_disabled(restoring),
-            ),
+            .with_style(LayoutStyle::row().w_full().gap(6.0).align(Align::Center))
+            .child(rev_act(
+                format!("revision-{version}-compare"),
+                text,
+                IconKind::Columns2,
+                selected,
+                false,
+                format!("Compare v{version} with v{}", artifact.version),
+                compare(artifact, if selected { None } else { Some(version) }),
+            ))
+            .child(rev_act(
+                format!("revision-{version}-restore"),
+                "Restore",
+                IconKind::RotateCcw,
+                false,
+                restoring,
+                format!("Restore v{version} as a new revision"),
+                action(DocumentAction::Restore {
+                    artifact_id: artifact.id.clone(),
+                    version,
+                }),
+            )),
     )
 }
 
@@ -343,41 +400,81 @@ pub fn comparison(
         .artifacts
         .documents
         .comparison(&artifact.id)?;
+    let base_style = TextStyle {
+        font: FontKind::Sans,
+        size: tokens.size_xs,
+        weight: FontWeight::Regular,
+        line_height: 1.35,
+        color: tokens.text_secondary,
+        align: TextAlign::Left,
+        wrap: false,
+    };
+    let mut bold_v1 = TextSpan::new(format!("v{}", compared.version), &base_style);
+    bold_v1.weight = FontWeight::SemiBold;
+    bold_v1.color = tokens.text_strong;
+    let mut bold_v2 = TextSpan::new(format!("v{}", artifact.version), &base_style);
+    bold_v2.weight = FontWeight::SemiBold;
+    bold_v2.color = tokens.text_strong;
+    let title_text = format!(
+        "Comparing v{} ({}) → v{}",
+        compared.version,
+        author(compared.by_user),
+        artifact.version
+    );
+    let title = Element::rich_text(RichText::new(
+        &base_style,
+        vec![
+            TextSpan::new("Comparing ", &base_style),
+            bold_v1,
+            TextSpan::new(format!(" ({}) → ", author(compared.by_user)), &base_style),
+            bold_v2,
+        ],
+    ))
+    .with_test_id("compare-title")
+    .with_label(title_text);
+    let close_id = "compare-close";
+    let close_hovered = ctx.is_hovered(close_id);
+    let close_btn = Element::row(Role::Button)
+        .with_test_id(close_id)
+        .with_label("Close compare")
+        .with_style(
+            LayoutStyle::row()
+                .padding(Edges::xy(8.0, 3.0))
+                .shrink(0.0)
+                .align(Align::Center),
+        )
+        .with_background(if close_hovered {
+            tokens.bg_surface_hover
+        } else {
+            Color::TRANSPARENT
+        })
+        .with_border(Border::new(1.0, tokens.border_subtle))
+        .with_radius(tokens.radius_sm)
+        .with_action(compare(artifact, None))
+        .with_focusable(true)
+        .with_focused(ctx.is_focused(close_id))
+        .with_cursor(CursorKind::Pointer)
+        .child(label(
+            "Close compare",
+            tokens.size_xs,
+            FontWeight::Medium,
+            tokens.text_primary,
+        ));
     let bar = Element::row(Role::Region)
         .with_style(
             LayoutStyle::row()
                 .w_full()
                 .shrink(0.0)
-                .px(12.0)
-                .py(6.0)
+                .padding(Edges::xy(14.0, 6.0))
                 .gap(8.0)
                 .align(Align::Center),
         )
-        .with_background(tokens.bg_surface)
-        .child(
-            text_line(
-                format!(
-                    "Comparing v{} ({}) → v{}",
-                    compared.version,
-                    author(compared.by_user),
-                    artifact.version
-                ),
-                tokens.size_sm,
-                tokens.text_primary,
-            )
-            .with_test_id("compare-title"),
-        )
+        .with_background(tokens.bg_elevated)
+        .child(title)
         .child(roger_kit::spacer())
-        .child(small_button(
-            ctx,
-            "compare-close",
-            "Close compare",
-            ButtonVariant::Secondary,
-            None,
-            compare(artifact, None),
-        ));
+        .child(close_btn);
     let body = match &compared.diff {
-        Some(diff) => sections(ctx, task, artifact, diff),
+        Some(diff) => sections(ctx, task, artifact, compared.version, diff),
         None => panes(ctx, artifact, compared),
     };
     Some(
@@ -385,82 +482,263 @@ pub fn comparison(
             .with_test_id("artifact-compare")
             .with_style(LayoutStyle::column().w_full().grow(1.0).min_h(0.0))
             .child(bar)
+            .child(roger_kit::divider(tokens))
             .child(body),
     )
+}
+
+fn compare_tag(text: &str, ctx: &RenderCtx<'_>) -> Element {
+    let tokens = ctx.tokens;
+    Element::row(Role::Badge)
+        .with_label(text)
+        .with_style(
+            LayoutStyle::row()
+                .padding(Edges::xy(6.0, 1.0))
+                .shrink(0.0)
+                .align(Align::Center),
+        )
+        .with_background(tokens.bg_surface_hover)
+        .with_radius(tokens.radius_sm)
+        .child(label(
+            text,
+            tokens.size_2xs,
+            FontWeight::Medium,
+            tokens.text_muted,
+        ))
 }
 
 fn sections(
     ctx: &RenderCtx<'_>,
     task: &OrchTask,
     artifact: &OrchArtifact,
+    prev_version: i64,
     diff: &PlanDiff,
 ) -> Element {
     let tokens = ctx.tokens;
+    let curr_version = artifact.version.max(1);
     let mut list = scroll_area(ctx.ui, "compare-sections", tokens);
     list.style.flex_grow = 1.0;
-    list.style.gap = 14.0;
-    list.style.padding = Edges::xy(24.0, 16.0);
-    for (index, section) in diff.sections.iter().enumerate() {
-        let status = match section.status {
-            PlanSectionStatus::Unchanged => None,
-            PlanSectionStatus::Updated => Some(("Updated", Tone::Accent)),
-            PlanSectionStatus::Added => Some(("Added", Tone::Success)),
-            PlanSectionStatus::Removed => Some(("Removed", Tone::Danger)),
-        };
-        let mut head = Element::row(Role::Region)
-            .with_style(LayoutStyle::row().w_full().gap(8.0).align(Align::Center))
-            .child(label(
-                section.heading.clone(),
-                tokens.size_md,
-                FontWeight::SemiBold,
-                tokens.text_strong,
+    list.style.padding = Edges::xy(28.0, 22.0);
+    let changed_count = diff.summary.changed_sections();
+    let changed_word = if changed_count == 1 {
+        "section"
+    } else {
+        "sections"
+    };
+    let mut strip = Element::row(Role::Region)
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .shrink(0.0)
+                .padding(Edges::new(0.0, 0.0, 10.0, 0.0))
+                .gap(7.0)
+                .align(Align::Center),
+        )
+        .child(Element::text(
+            format!("v{prev_version} → v{curr_version}"),
+            TextStyle {
+                font: FontKind::Mono,
+                size: tokens.size_xs,
+                weight: FontWeight::Medium,
+                line_height: 1.3,
+                color: tokens.text_secondary,
+                align: TextAlign::Left,
+                wrap: false,
+            },
+        ));
+    if changed_count > 0 {
+        strip = strip
+            .child(text_line("·", tokens.size_xs, tokens.text_muted))
+            .child(text_line(
+                format!("{changed_count} {changed_word} changed"),
+                tokens.size_xs,
+                tokens.text_muted,
             ));
-        if let Some((text, tone)) = status {
-            head = head.child(badge(text, tone, tokens));
-        }
-        let blocks = section.blocks.iter().enumerate().map(|(at, block)| {
-            let key = format!("artifact:{}:compare:{index}:{at}", artifact.id);
-            match block {
-                PlanDiffBlock::Unchanged(text) => markdown(ctx, task, key, text),
-                PlanDiffBlock::Added(text) => {
-                    changed(ctx, "Added", Tone::Success, markdown(ctx, task, key, text))
-                }
-                PlanDiffBlock::Removed(text) => {
-                    changed(ctx, "Removed", Tone::Danger, markdown(ctx, task, key, text))
-                }
-                PlanDiffBlock::Modified {
-                    old_text, new_text, ..
-                } => {
-                    let old = markdown(ctx, task, format!("{key}:old"), old_text);
-                    let new = markdown(ctx, task, key, new_text);
-                    Element::column(Role::Region)
-                        .with_label("Modified")
-                        .with_style(LayoutStyle::column().w_full().gap(4.0))
-                        .child(changed(ctx, "Previous", Tone::Danger, old))
-                        .child(changed(ctx, "Current", Tone::Success, new))
-                }
-            }
-        });
-        list = list.child(
-            Element::column(Role::Region)
-                .with_label(section.heading.clone())
-                .with_style(LayoutStyle::column().w_full().shrink(0.0).gap(6.0))
-                .child(head)
-                .children(blocks),
-        );
     }
-    list
-}
+    let col_heads = Element::row(Role::Region)
+        .with_style(LayoutStyle::row().w_full().shrink(0.0).align(Align::Stretch))
+        .child(
+            Element::row(Role::Region)
+                .with_style(
+                    LayoutStyle::row()
+                        .w(0.0)
+                        .grow(1.0)
+                        .padding(Edges::new(9.0, 20.0, 9.0, 0.0))
+                        .align(Align::Center),
+                )
+                .child(Element::text(
+                    format!("v{prev_version} · Previous"),
+                    TextStyle {
+                        font: FontKind::Mono,
+                        size: tokens.size_xs,
+                        weight: FontWeight::Medium,
+                        line_height: 1.3,
+                        color: tokens.text_muted,
+                        align: TextAlign::Left,
+                        wrap: false,
+                    },
+                )),
+        )
+        .child(
+            Element::container(Role::Separator)
+                .with_style(LayoutStyle::default().w(1.0).shrink(0.0))
+                .with_background(tokens.border_subtle),
+        )
+        .child(
+            Element::row(Role::Region)
+                .with_style(
+                    LayoutStyle::row()
+                        .w(0.0)
+                        .grow(1.0)
+                        .padding(Edges::new(9.0, 0.0, 9.0, 20.0))
+                        .align(Align::Center),
+                )
+                .child(Element::text(
+                    format!("v{curr_version} · Current"),
+                    TextStyle {
+                        font: FontKind::Mono,
+                        size: tokens.size_xs,
+                        weight: FontWeight::SemiBold,
+                        line_height: 1.3,
+                        color: tokens.text_strong,
+                        align: TextAlign::Left,
+                        wrap: false,
+                    },
+                )),
+        );
+    let mut grid = Element::column(Role::Region)
+        .with_style(LayoutStyle::column().w_full().shrink(0.0))
+        .child(strip)
+        .child(roger_kit::divider(tokens))
+        .child(col_heads)
+        .child(roger_kit::divider(tokens));
+    let visible: Vec<_> = if changed_count > 0 {
+        diff.sections
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.status != PlanSectionStatus::Unchanged)
+            .collect()
+    } else {
+        diff.sections.iter().enumerate().collect()
+    };
+    for (row_idx, (index, section)) in visible.into_iter().enumerate() {
+        if row_idx > 0 {
+            grid = grid.child(roger_kit::divider(tokens));
+        }
+        let mut prev_cell = Element::column(Role::Region).with_style(
+            LayoutStyle::column()
+                .w(0.0)
+                .grow(1.0)
+                .min_w(0.0)
+                .padding(Edges::new(16.0, 20.0, 16.0, 0.0))
+                .gap(9.0),
+        );
+        if section.status == PlanSectionStatus::Added {
+            let empty_style = TextStyle {
+                font: FontKind::Sans,
+                size: tokens.size_xs,
+                weight: FontWeight::Regular,
+                line_height: 1.4,
+                color: tokens.text_muted,
+                align: TextAlign::Left,
+                wrap: true,
+            };
+            let mut span = TextSpan::new(format!("Not in v{prev_version}"), &empty_style);
+            span.italic = true;
+            prev_cell = prev_cell.child(Element::rich_text(RichText::new(
+                &empty_style,
+                vec![span],
+            )));
+        } else {
+            let prev_heading = section
+                .previous_heading
+                .as_deref()
+                .unwrap_or(&section.heading);
+            let mut prev_head = Element::row(Role::Region)
+                .with_style(LayoutStyle::row().w_full().gap(7.0).align(Align::Center))
+                .child(label(
+                    prev_heading,
+                    tokens.size_md,
+                    FontWeight::SemiBold,
+                    tokens.text_secondary,
+                ));
+            if section.status == PlanSectionStatus::Removed {
+                prev_head = prev_head.child(compare_tag("Removed", ctx));
+            }
+            prev_cell = prev_cell.child(prev_head);
+            if let Some(prev_body) = section
+                .previous_body
+                .as_deref()
+                .filter(|b| !b.trim().is_empty())
+            {
+                let key = format!("artifact:{}:compare-prev:{index}", artifact.id);
+                prev_cell = prev_cell.child(markdown(ctx, task, key, prev_body));
+            }
+        }
+        prev_cell = prev_cell.with_effects(0.78, 0.0, 0.0);
 
-fn changed(ctx: &RenderCtx<'_>, name: &str, tone: Tone, content: Element) -> Element {
-    let (background, border, _) = tone.colors(ctx.tokens);
-    Element::column(Role::Region)
-        .with_label(name)
-        .with_style(LayoutStyle::column().w_full().padding(Edges::xy(8.0, 4.0)))
-        .with_background(background)
-        .with_border(Border::new(1.0, border))
-        .with_radius(ctx.tokens.radius_sm)
-        .child(content)
+        let mut curr_cell = Element::column(Role::Region).with_style(
+            LayoutStyle::column()
+                .w(0.0)
+                .grow(1.0)
+                .min_w(0.0)
+                .padding(Edges::new(16.0, 0.0, 16.0, 20.0))
+                .gap(9.0),
+        );
+        if section.status == PlanSectionStatus::Removed {
+            let empty_style = TextStyle {
+                font: FontKind::Sans,
+                size: tokens.size_xs,
+                weight: FontWeight::Regular,
+                line_height: 1.4,
+                color: tokens.text_muted,
+                align: TextAlign::Left,
+                wrap: true,
+            };
+            let mut span = TextSpan::new(format!("Removed in v{curr_version}"), &empty_style);
+            span.italic = true;
+            curr_cell = curr_cell.child(Element::rich_text(RichText::new(
+                &empty_style,
+                vec![span],
+            )));
+        } else {
+            let mut curr_head = Element::row(Role::Region)
+                .with_style(LayoutStyle::row().w_full().gap(7.0).align(Align::Center))
+                .child(label(
+                    section.heading.clone(),
+                    tokens.size_md,
+                    FontWeight::SemiBold,
+                    tokens.text_strong,
+                ));
+            match section.status {
+                PlanSectionStatus::Updated => {
+                    curr_head = curr_head.child(compare_tag("Updated", ctx));
+                }
+                PlanSectionStatus::Added => {
+                    curr_head = curr_head.child(compare_tag("New", ctx));
+                }
+                _ => {}
+            }
+            curr_cell = curr_cell.child(curr_head);
+            if !section.body.trim().is_empty() {
+                let key = format!("artifact:{}:compare-curr:{index}", artifact.id);
+                curr_cell = curr_cell.child(markdown(ctx, task, key, &section.body));
+            }
+        }
+
+        let row = Element::row(Role::Region)
+            .with_label(section.heading.clone())
+            .with_style(LayoutStyle::row().w_full().shrink(0.0).align(Align::Stretch))
+            .child(prev_cell)
+            .child(
+                Element::container(Role::Separator)
+                    .with_style(LayoutStyle::default().w(1.0).shrink(0.0))
+                    .with_background(tokens.border_subtle),
+            )
+            .child(curr_cell);
+        grid = grid.child(row);
+    }
+    list.child(grid)
 }
 
 fn panes(ctx: &RenderCtx<'_>, artifact: &OrchArtifact, compared: &Comparison) -> Element {

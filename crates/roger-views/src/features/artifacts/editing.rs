@@ -78,10 +78,7 @@ pub(crate) fn bar_button(
                 .justify(Justify::Center),
         )
         .with_background(bg)
-        .with_border(Border::new(
-            1.0,
-            if focused { tokens.focus_ring } else { border },
-        ))
+        .with_border(Border::new(1.0, border))
         .with_radius(tokens.radius_sm)
         .with_action(action)
         .with_selected(active)
@@ -94,7 +91,7 @@ pub(crate) fn bar_button(
             CursorKind::Pointer
         });
     if let Some(kind) = icon {
-        el = el.child(Element::icon(kind, fg, 11.0));
+        el = el.child(Element::icon(kind, fg, 12.0));
     }
     if !text.is_empty() {
         el = el.child(label(text, tokens.size_2xs, FontWeight::Medium, fg));
@@ -129,7 +126,7 @@ pub fn toolbar(
         .with_style(
             LayoutStyle::row()
                 .w_full()
-                .min_h(40.0)
+                .min_h(39.0)
                 .shrink(0.0)
                 .padding(Edges::xy(12.0, 5.0))
                 .gap(8.0)
@@ -170,7 +167,7 @@ fn seg_button(
     } else {
         Color::TRANSPARENT
     };
-    let mut el = Element::row(Role::Tab)
+    Element::row(Role::Tab)
         .with_test_id(id)
         .with_label(text)
         .with_style(
@@ -188,12 +185,8 @@ fn seg_button(
         .with_focusable(true)
         .with_focused(focused)
         .with_cursor(CursorKind::Pointer)
-        .child(Element::icon(icon, fg, 11.0))
-        .child(label(text, tokens.size_2xs, FontWeight::Medium, fg));
-    if focused {
-        el = el.with_border(Border::new(1.0, tokens.focus_ring));
-    }
-    el
+        .child(Element::icon(icon, fg, 12.0))
+        .child(label(text, tokens.size_2xs, FontWeight::Medium, fg))
 }
 
 fn mode_tabs(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Element {
@@ -210,7 +203,7 @@ fn mode_tabs(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Element {
     let split = (!script).then_some((
         "artifact-mode-split",
         "Split Edit",
-        IconKind::Grid,
+        IconKind::Columns2,
         DocMode::Split,
     ));
     let tabs = [("artifact-mode-read", read, IconKind::Eye, DocMode::Read)]
@@ -219,7 +212,7 @@ fn mode_tabs(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Element {
         .chain([(
             "artifact-mode-source",
             edit,
-            IconKind::Terminal,
+            IconKind::Code,
             DocMode::Source,
         )]);
     let mut seg = Element::row(Role::TabList)
@@ -291,7 +284,7 @@ fn save_buttons(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Vec<Element> {
             ctx,
             "artifact-discard",
             "Discard",
-            Some(IconKind::RotateCcw),
+            Some(IconKind::Undo2),
             BarButtonTone::Default,
             false,
             ArtifactsAction::Discard(id.clone()).into(),
@@ -306,7 +299,7 @@ fn save_buttons(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Vec<Element> {
         ctx,
         "artifact-save",
         text,
-        Some(IconKind::FileText),
+        Some(IconKind::Save),
         BarButtonTone::Primary,
         !dirty || saving,
         ArtifactsAction::Save(id.clone()).into(),

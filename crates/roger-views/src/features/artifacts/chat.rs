@@ -21,7 +21,7 @@ use roger_protocol::{
 use roger_state::fields::chat_field;
 use roger_state::logic::integrations::models::{
     build_side_chat_model_options, build_unified_model_families, format_task_model_label,
-    resolve_side_chat_model_display,
+    resolve_side_chat_model_display, ModelBrand,
 };
 use roger_state::logic::plan::artifact_side_chats::{
     active_artifact_edit_count, format_quote_chip_label, group_artifact_edits_by_message,
@@ -324,20 +324,74 @@ pub(crate) fn model_picker(
     let fast_label = named(sub_model, "Sub model");
     let display = resolve_side_chat_model_display(current, &[], &task_label, &fast_label, models);
     let id = format!("{prefix}-button");
-    let button = small_button(
-        ctx,
-        &id,
-        display.label,
-        ButtonVariant::Ghost,
-        Some(IconKind::Cpu),
-        UiAction::Ui(UiCommand::TogglePopover {
+    let tokens = ctx.tokens;
+    let hovered = !disabled && ctx.is_hovered(&id);
+    let open = ctx.ui.popovers.anchor(prefix).is_some();
+    let fg = if hovered || open {
+        tokens.text_strong
+    } else {
+        tokens.text_secondary
+    };
+    let mut button = Element::row(Role::Button)
+        .with_test_id(id.clone())
+        .with_label("Side chat model")
+        .with_tooltip(display.title)
+        .with_style(
+            LayoutStyle::row()
+                .h(24.0)
+                .px(7.0)
+                .gap(6.0)
+                .shrink(0.0)
+                .align(Align::Center),
+        )
+        .with_background(if hovered || open {
+            tokens.bg_surface_hover
+        } else {
+            Color::TRANSPARENT
+        })
+        .with_radius(tokens.radius_sm)
+        .with_action(UiAction::Ui(UiCommand::TogglePopover {
             id: prefix.into(),
             anchor: AnchorTo::Node(id.clone()),
-        }),
-    )
-    .with_label("Side chat model")
-    .with_tooltip(display.title)
-    .with_disabled(disabled);
+        }))
+        .with_disabled(disabled)
+        .with_focusable(true)
+        .with_focused(ctx.is_focused(&id))
+        .with_cursor(if disabled {
+            CursorKind::Default
+        } else {
+            CursorKind::Pointer
+        });
+    match display.brand {
+        ModelBrand::Claude => {
+            button = button.child(Element::icon(
+                IconKind::Sparkle,
+                Color::rgb(217.0 / 255.0, 119.0 / 255.0, 87.0 / 255.0),
+                12.0,
+            ));
+        }
+        ModelBrand::Gemini => {
+            button = button.child(Element::icon(
+                IconKind::Sparkle,
+                Color::rgb(111.0 / 255.0, 124.0 / 255.0, 246.0 / 255.0),
+                12.0,
+            ));
+        }
+        _ => {}
+    }
+    button = button.child(label(display.label, tokens.size_xs, FontWeight::Medium, fg));
+    if let Some(tag) = display.tag {
+        button = button.child(label(
+            tag,
+            tokens.size_2xs,
+            FontWeight::Medium,
+            tokens.text_muted,
+        ));
+    }
+    button = button.child(Element::icon(IconKind::ChevronDown, tokens.text_muted, 12.0));
+    if disabled {
+        button = button.with_effects(0.5, 0.0, 0.0);
+    }
     let mut row = Element::row(Role::Region)
         .with_style(LayoutStyle::row().w_full().shrink(0.0).px(8.0).gap(6.0))
         .child(button);

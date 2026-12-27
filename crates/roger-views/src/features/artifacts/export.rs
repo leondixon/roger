@@ -1,9 +1,11 @@
 use super::editing::action;
-use crate::features::widgets::{icon_button, small_button};
+use crate::features::widgets::icon_button;
 use crate::main_view::RenderCtx;
-use roger_core::{DocumentAction, IconKind, NativeAction, UiAction};
-use roger_kit::ButtonVariant;
-use roger_layout::Element;
+use roger_core::{
+    Border, Color, CursorKind, DocumentAction, FontWeight, IconKind, NativeAction, Role, UiAction,
+};
+use roger_kit::label;
+use roger_layout::{Align, Element, Justify, LayoutStyle};
 use roger_protocol::{artifact_download_path, OrchArtifact};
 use roger_state::logic::threads::artifact_save::{
     artifact_save_source, can_copy_artifact_image, can_open_artifact_file,
@@ -14,13 +16,70 @@ pub fn copy_content(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Element {
         ctx,
         "artifact-copy",
         "",
-        Some(IconKind::Layers),
+        Some(IconKind::Copy),
         super::editing::BarButtonTone::Default,
         false,
         action(DocumentAction::Copy(artifact.id.clone())),
     )
     .with_label("Copy content")
     .with_tooltip("Copy")
+}
+
+fn xs_button(
+    ctx: &RenderCtx<'_>,
+    test_id: &str,
+    text: &str,
+    icon: IconKind,
+    secondary: bool,
+    action: UiAction,
+) -> Element {
+    let tokens = ctx.tokens;
+    let hovered = ctx.is_hovered(test_id);
+    let focused = ctx.is_focused(test_id);
+    let (bg, border, fg) = if secondary {
+        if hovered {
+            (
+                tokens.bg_surface_active,
+                tokens.border_strong,
+                tokens.text_strong,
+            )
+        } else {
+            (
+                tokens.bg_surface_hover,
+                tokens.border_medium,
+                tokens.text_primary,
+            )
+        }
+    } else if hovered {
+        (
+            tokens.bg_surface_hover,
+            Color::TRANSPARENT,
+            tokens.text_primary,
+        )
+    } else {
+        (Color::TRANSPARENT, Color::TRANSPARENT, tokens.text_secondary)
+    };
+    Element::row(Role::Button)
+        .with_test_id(test_id)
+        .with_label(text)
+        .with_style(
+            LayoutStyle::row()
+                .h(22.0)
+                .px(8.0)
+                .gap(4.0)
+                .shrink(0.0)
+                .align(Align::Center)
+                .justify(Justify::Center),
+        )
+        .with_background(bg)
+        .with_border(Border::new(1.0, border))
+        .with_radius(tokens.radius_sm)
+        .with_action(action)
+        .with_focusable(true)
+        .with_focused(focused)
+        .with_cursor(CursorKind::Pointer)
+        .child(Element::icon(icon, fg, 12.0))
+        .child(label(text, tokens.size_xs, FontWeight::Medium, fg))
 }
 
 pub fn file_actions(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Vec<Element> {
@@ -30,14 +89,17 @@ pub fn file_actions(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Vec<Element
         let copy = NativeAction::CopyImage {
             url: artifact_download_path(id),
         };
-        actions.push(small_button(
-            ctx,
-            "artifact-copy-image",
-            "Copy image",
-            ButtonVariant::Ghost,
-            None,
-            UiAction::Native(copy),
-        ));
+        actions.push(
+            xs_button(
+                ctx,
+                "artifact-copy-image",
+                "Copy image",
+                IconKind::Copy,
+                false,
+                UiAction::Native(copy),
+            )
+            .with_tooltip("Copy image"),
+        );
     }
     let remote = artifact
         .content
@@ -68,7 +130,7 @@ pub fn file_actions(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Vec<Element
                 ctx,
                 "artifact-reveal",
                 reveal,
-                IconKind::Folder,
+                IconKind::FolderOpen,
                 action(DocumentAction::Reveal(id.clone())),
             )
             .with_tooltip(reveal),
@@ -86,17 +148,17 @@ pub fn file_actions(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Vec<Element
         );
     }
     if artifact_save_source(artifact).is_some() {
-        let mut save = small_button(
-            ctx,
-            "artifact-save-file",
-            "Save",
-            ButtonVariant::Secondary,
-            None,
-            action(DocumentAction::SaveToDisk(id.clone())),
-        )
-        .with_tooltip("Save to disk");
-        save.radii = roger_core::CornerRadii::all(ctx.tokens.radius_sm);
-        actions.push(save);
+        actions.push(
+            xs_button(
+                ctx,
+                "artifact-save-file",
+                "Save",
+                IconKind::Download,
+                true,
+                action(DocumentAction::SaveToDisk(id.clone())),
+            )
+            .with_tooltip("Save to disk"),
+        );
     }
     actions
 }

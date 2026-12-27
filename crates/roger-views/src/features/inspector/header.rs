@@ -99,10 +99,7 @@ pub(crate) fn pill_chip(
                 .clip(),
         )
         .with_background(bg)
-        .with_border(Border::new(
-            1.0,
-            if focused { tokens.focus_ring } else { border },
-        ))
+        .with_border(Border::new(1.0, border))
         .with_radius(999.0)
         .with_action(action)
         .with_selected(active)
@@ -122,7 +119,7 @@ pub fn build(ctx: &RenderCtx<'_>, task: Option<&OrchTask>) -> Element {
         .with_style(
             LayoutStyle::row()
                 .w_full()
-                .h(44.0)
+                .h(43.0)
                 .shrink(0.0)
                 .padding(Edges::new(0.0, 12.0, 0.0, 16.0))
                 .gap(10.0)
@@ -173,9 +170,7 @@ fn close_button(ctx: &RenderCtx<'_>) -> Element {
     } else {
         tokens.text_secondary
     };
-    let border = if focused {
-        tokens.focus_ring
-    } else if hovered {
+    let border = if hovered {
         tokens.border_medium
     } else {
         tokens.border_subtle
@@ -246,7 +241,7 @@ fn ticket_chip(text: String, assigned: bool, tokens: &ResolvedTokens) -> Element
         .with_label(text.clone())
         .with_style(
             LayoutStyle::row()
-                .padding(Edges::xy(6.0, 2.0))
+                .padding(Edges::xy(6.0, 1.0))
                 .shrink(0.0)
                 .align(Align::Center),
         )
@@ -419,20 +414,26 @@ fn shows_diff_stats(state: &AppState) -> bool {
 }
 
 fn artifact_icon(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> IconKind {
-    if is_video_artifact(artifact) {
-        IconKind::Play
-    } else if artifact.kind == "image" {
-        IconKind::Eye
-    } else if artifact.kind == "url" {
-        IconKind::ExternalLink
-    } else if is_design_kind(&artifact.kind) {
-        IconKind::Grid
-    } else if artifact.kind == "mermaid" {
-        IconKind::Share
-    } else if is_shell_script_artifact(artifact, ctx.state.artifact_text(&artifact.id))
+    if is_shell_script_artifact(artifact, ctx.state.artifact_text(&artifact.id))
         || artifact.kind == "script"
     {
         IconKind::Terminal
+    } else if is_video_artifact(artifact) {
+        IconKind::Film
+    } else if artifact.kind == "image" {
+        IconKind::Image
+    } else if artifact.kind == "url" {
+        IconKind::ExternalLink
+    } else if is_design_kind(&artifact.kind) {
+        IconKind::LayoutTemplate
+    } else if artifact.kind == "mermaid" {
+        IconKind::Network
+    } else if artifact.kind == "spec" {
+        IconKind::FileCode2
+    } else if artifact.kind == "diff" {
+        IconKind::GitCompare
+    } else if artifact.kind == "review_guide" {
+        IconKind::ListChecks
     } else {
         IconKind::FileText
     }
@@ -607,7 +608,7 @@ fn actions(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
             ctx,
             "inspector-action-in-repo-btn",
             "Action in repo…",
-            Some(IconKind::Folder),
+            Some(IconKind::FolderGit2),
             state.action_in_repo_menu_open,
             true,
             UiAction::ToggleActionInRepoMenu,
