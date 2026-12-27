@@ -89,14 +89,17 @@ pub fn section(
                 .shrink(0.0),
         )
         .with_radius(tokens.radius_sm)
-        .child(Element::icon(
-            if collapsed {
-                IconKind::ChevronRight
-            } else {
-                IconKind::ChevronDown
-            },
+        .child(ctx.rotated_icon(
+            format!("dock-sec-chev:{key}"),
+            IconKind::ChevronDown,
             muted_ink,
             10.0,
+            if collapsed {
+                -std::f32::consts::FRAC_PI_2
+            } else {
+                0.0
+            },
+            100,
         ));
     if hovered {
         header = header.with_background(sidebar_row_hover(tokens));
@@ -1242,18 +1245,20 @@ fn row(dock: &Dock<'_, '_>, section: ThreadDockSection, task: &OrchTask) -> Elem
     }
     let folded = ctx.state.features.dock.folded.contains(&task.id);
     let verb = if folded { "Show" } else { "Hide" };
-    top = top.child(super::small_button(
+    let mut fold_btn = super::small_button(
         ctx,
         &format!("task-fold-{}", task.id),
         &format!("{verb} sub-threads of {subject}"),
-        if folded {
-            IconKind::ChevronRight
-        } else {
-            IconKind::ChevronDown
-        },
+        IconKind::ChevronDown,
         11.0,
         DockAction::ToggleSubthreads(task.id.clone()).into(),
-    ));
+    );
+    if folded {
+        if let Some(icon) = fold_btn.children.pop() {
+            fold_btn = fold_btn.child(icon.with_rotation(-std::f32::consts::FRAC_PI_2));
+        }
+    }
+    top = top.child(fold_btn);
     let mut group = Element::column(Role::Region)
         .with_style(LayoutStyle::column().w_full().shrink(0.0))
         .child(top);

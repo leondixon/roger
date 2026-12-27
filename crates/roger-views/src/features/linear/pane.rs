@@ -701,14 +701,17 @@ impl Pane<'_, '_> {
                     .align(Align::Center)
                     .shrink(0.0),
             )
-            .child(Element::icon(
-                if expanded {
-                    IconKind::ChevronDown
-                } else {
-                    IconKind::ChevronRight
-                },
+            .child(self.ctx.rotated_icon(
+                format!("lin-grp-chev:{}", group.key),
+                IconKind::ChevronRight,
                 heading_muted,
                 9.0,
+                if expanded {
+                    std::f32::consts::FRAC_PI_2
+                } else {
+                    0.0
+                },
+                100,
             ))
             .child(Element::icon(
                 status_icon(group.status),

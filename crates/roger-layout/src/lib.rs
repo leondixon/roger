@@ -339,6 +339,8 @@ pub enum ElementKind {
         icon: IconKind,
         color: Color,
         size: f32,
+        #[serde(default)]
+        rotation: f32,
     },
     PixelArt {
         sprite: PixelSpriteKind,
@@ -503,8 +505,23 @@ impl Element {
     pub fn icon(icon: IconKind, color: Color, size: f32) -> Self {
         let mut el = Self::container(Role::Region);
         el.style.flex_shrink = 0.0;
-        el.kind = ElementKind::Icon { icon, color, size };
+        el.kind = ElementKind::Icon {
+            icon,
+            color,
+            size,
+            rotation: 0.0,
+        };
         el
+    }
+
+    pub fn with_rotation(mut self, rotation: f32) -> Self {
+        if let ElementKind::Icon {
+            rotation: current, ..
+        } = &mut self.kind
+        {
+            *current = rotation;
+        }
+        self
     }
 
     pub fn pixel_art(sprite: PixelSpriteKind, size: f32) -> Self {
@@ -1136,7 +1153,12 @@ fn walk_and_emit<'a>(
             ctx.paint_list.commands.extend(commands.iter().cloned());
             ctx.paint_list.push(PaintCommand::PopTransform);
         }
-        ElementKind::Icon { icon, color, .. } => {
+        ElementKind::Icon {
+            icon,
+            color,
+            rotation,
+            ..
+        } => {
             let visible = active_clip.is_none_or(|clip| {
                 let on_screen = to_screen.apply_rect(content_bounds);
                 clip.bottom() > on_screen.y
@@ -1149,7 +1171,7 @@ fn walk_and_emit<'a>(
                     bounds: content_bounds,
                     icon: *icon,
                     color: *color,
-                    rotation: 0.0,
+                    rotation: *rotation,
                 });
             }
         }
@@ -2364,5 +2386,24 @@ mod tests {
         assert!(cell(2).y > cell(0).y);
         assert!(cell(0).width > cell(1).width);
         assert!((cell(3).x + cell(3).width - 400.0).abs() < 0.5);
+    }
+
+    #[test]
+    fn icon_rotation_is_preserved_in_paint_command() {
+        let icon = Element::icon(roger_core::IconKind::ChevronDown, Color::WHITE, 10.0)
+            .with_rotation(-std::f32::consts::FRAC_PI_2);
+        let root = Element::container(Role::Window)
+            .with_style(LayoutStyle::column().w(100.0).h(100.0))
+            .child(icon);
+        let frame = compute_frame(&root, Size::new(100.0, 100.0), &ApproxTextMeasurer);
+        let angle = frame.paint_list.commands.iter().find_map(|c| match c {
+            PaintCommand::Icon {
+                icon: roger_core::IconKind::ChevronDown,
+                rotation,
+                ..
+            } => Some(*rotation),
+            _ => None,
+        });
+        assert_eq!(angle, Some(-std::f32::consts::FRAC_PI_2));
     }
 }

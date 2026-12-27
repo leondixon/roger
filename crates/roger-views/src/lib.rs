@@ -1145,4 +1145,144 @@ mod tests {
             "title containing issue key should render key in accent"
         );
     }
+
+    #[test]
+    fn dock_section_chevron_rotates_over_100ms_and_jumps_when_reduced() {
+        let mut state = AppState::demo();
+        state.threads_dock_expanded = true;
+        let tokens = TokenBundle::embedded().resolve(ThemeMode::Dark, AccentName::Indigo, 1);
+        let engine = FontEngine::new();
+        let viewport = Size::new(1440.0, 900.0);
+
+        let chevron_rotation = |frame: &FrameOutput, section_id: &str| -> f32 {
+            let bounds = frame
+                .ui_tree
+                .find_by_test_id(section_id)
+                .expect("section header")
+                .bounds;
+            frame
+                .paint_list
+                .commands
+                .iter()
+                .find_map(|c| match c {
+                    PaintCommand::Icon {
+                        icon: roger_core::IconKind::ChevronDown,
+                        bounds: ib,
+                        rotation,
+                        ..
+                    } if ib.x >= bounds.x
+                        && ib.x <= bounds.right()
+                        && ib.y >= bounds.y
+                        && ib.y <= bounds.bottom() =>
+                    {
+                        Some(*rotation)
+                    }
+                    _ => None,
+                })
+                .expect("section chevron icon")
+        };
+
+        let mut ui = roger_kit::Interaction::default();
+        let frame0 = ui
+            .settle(&tokens, |u| {
+                Ok::<_, ()>(render_view_with(
+                    &state,
+                    &tokens,
+                    viewport,
+                    ViewMode::Main,
+                    0.0,
+                    u,
+                    0,
+                    &engine,
+                ))
+            })
+            .unwrap();
+        let section_id = frame0
+            .ui_tree
+            .nodes
+            .iter()
+            .find_map(|n| {
+                n.test_id
+                    .as_deref()
+                    .filter(|id| id.starts_with("dock-section-"))
+                    .map(str::to_string)
+            })
+            .expect("dock section");
+        let section_key = section_id.strip_prefix("dock-section-").unwrap().to_string();
+        assert!((chevron_rotation(&frame0, &section_id) - 0.0).abs() < 1e-4);
+
+        state.apply_action(roger_core::DockAction::ToggleSection(section_key.clone()).into());
+        let _ = ui
+            .settle(&tokens, |u| {
+                Ok::<_, ()>(render_view_with(
+                    &state,
+                    &tokens,
+                    viewport,
+                    ViewMode::Main,
+                    0.0,
+                    u,
+                    0,
+                    &engine,
+                ))
+            })
+            .unwrap();
+
+        ui.advance(0.05);
+        let frame_mid = ui
+            .settle(&tokens, |u| {
+                Ok::<_, ()>(render_view_with(
+                    &state,
+                    &tokens,
+                    viewport,
+                    ViewMode::Main,
+                    0.05,
+                    u,
+                    0,
+                    &engine,
+                ))
+            })
+            .unwrap();
+        let mid_rot = chevron_rotation(&frame_mid, &section_id);
+        assert!(
+            mid_rot < -0.1 && mid_rot > -std::f32::consts::FRAC_PI_2 + 0.05,
+            "expected mid-flight rotation, got {mid_rot}"
+        );
+
+        ui.advance(0.15);
+        let frame_end = ui
+            .settle(&tokens, |u| {
+                Ok::<_, ()>(render_view_with(
+                    &state,
+                    &tokens,
+                    viewport,
+                    ViewMode::Main,
+                    0.15,
+                    u,
+                    0,
+                    &engine,
+                ))
+            })
+            .unwrap();
+        assert!(
+            (chevron_rotation(&frame_end, &section_id) + std::f32::consts::FRAC_PI_2).abs() < 1e-4
+        );
+
+        ui.motion.reduced = true;
+        state.apply_action(roger_core::DockAction::ToggleSection(section_key).into());
+        let frame_reduced = ui
+            .settle(&tokens, |u| {
+                Ok::<_, ()>(render_view_with(
+                    &state,
+                    &tokens,
+                    viewport,
+                    ViewMode::Main,
+                    0.15,
+                    u,
+                    0,
+                    &engine,
+                ))
+            })
+            .unwrap();
+        assert!((chevron_rotation(&frame_reduced, &section_id) - 0.0).abs() < 1e-4);
+    }
 }

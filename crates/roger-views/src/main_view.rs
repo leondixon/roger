@@ -57,6 +57,22 @@ impl<'a> RenderCtx<'a> {
         let t = self.ui.motion.now() as f32;
         if t > 0.0 { t } else { self.time_sec }
     }
+
+    pub fn rotated_icon(
+        &self,
+        key: impl Into<String>,
+        icon: IconKind,
+        color: Color,
+        size: f32,
+        target_rotation: f32,
+        ms: u32,
+    ) -> Element {
+        let key = key.into();
+        let angle = self.ui.motion.value(&key, target_rotation);
+        Element::icon(icon, color, size)
+            .with_rotation(angle)
+            .with_motion(key, target_rotation, target_rotation, ms, Ease::Out)
+    }
 }
 
 pub fn build_main_view(ctx: &RenderCtx<'_>) -> Element {

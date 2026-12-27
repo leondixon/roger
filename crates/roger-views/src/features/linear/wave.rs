@@ -516,14 +516,17 @@ fn disclosure(
                 .align(Align::Center)
                 .shrink(0.0),
         )
-        .child(Element::icon(
-            if open {
-                IconKind::ChevronDown
-            } else {
-                IconKind::ChevronRight
-            },
+        .child(ctx.rotated_icon(
+            format!("ticket-wave-chev:{id}"),
+            IconKind::ChevronDown,
             tokens.text_muted,
             12.0,
+            if open {
+                0.0
+            } else {
+                -std::f32::consts::FRAC_PI_2
+            },
+            100,
         ))
         .child(label(title, 11.0, FontWeight::Medium, tokens.text_muted))
         .child(tag(
