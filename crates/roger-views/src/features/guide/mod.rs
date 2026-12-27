@@ -3,11 +3,11 @@ use crate::features::widgets::{
 };
 use crate::main_view::RenderCtx;
 use roger_core::{
-    Border, CursorKind, DiffAction, Edges, FontKind, FontWeight, GuideAction, IconKind, Role,
-    TextAlign, TextStyle, UiAction,
+    Border, CursorKind, DiffAction, Edges, FontKind, FontWeight, GuideAction, IconKind, RichText,
+    Role, TextAlign, TextSpan, TextStyle, UiAction,
 };
 use roger_kit::{badge, code, label, mono_line, virtual_list, ButtonVariant, Tone};
-use roger_layout::{Align, Element, LayoutStyle};
+use roger_layout::{Align, Dim, Element, Justify, LayoutStyle};
 use roger_protocol::{
     ChangeGuideResponse, HunkVerdict, OrchTask, RankingState, ReviewCommand, ReviewHunk,
     ReviewLevel,
@@ -63,16 +63,32 @@ pub fn build(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
         return empty_state(ctx, "guide-unavailable", unavailable, "", Vec::new());
     };
     let items = state.guide_items(&task.id, &doc);
+    let count = items.len();
     let mut list = virtual_list(
         ctx.ui,
         GUIDE_LIST,
-        items.len(),
+        count,
         code::DIFF_ROW_HEIGHT,
         ctx.tokens,
-        |index| row(ctx, task, guide, &doc, items[index], index),
+        |index| {
+            let top = if index == 0 { 18.0 } else { 0.0 };
+            let bottom = if index + 1 == count { 36.0 } else { 0.0 };
+            let mut inner = Element::column(Role::Region)
+                .with_style(LayoutStyle::column().grow(1.0).min_w(0.0))
+                .child(row(ctx, task, guide, &doc, items[index], index));
+            inner.style.max_width = Dim::Px(1064.0);
+            Element::row(Role::Region)
+                .with_style(
+                    LayoutStyle::row()
+                        .w_full()
+                        .shrink(0.0)
+                        .justify(Justify::Center)
+                        .padding(Edges::new(top, 28.0, bottom, 28.0)),
+                )
+                .child(inner)
+        },
     );
     list.style.flex_grow = 1.0;
-    list.style.padding = Edges::xy(16.0, 0.0);
     let list = list.selection_region(GUIDE_LIST);
 
     let mut body = Element::column(Role::Region)
@@ -277,7 +293,7 @@ fn head(
             title,
             TextStyle {
                 font: FontKind::Sans,
-                size: tokens.size_lg,
+                size: 18.0,
                 weight: FontWeight::SemiBold,
                 line_height: 1.3,
                 color: tokens.text_strong,
@@ -289,25 +305,44 @@ fn head(
         .with_test_id("guide-title"),
         inline(vec![
             mono_line(scope, tokens.size_xs, tokens.text_secondary),
-            badge(
-                if ranked { "AI ranked" } else { "Rules only" },
-                if ranked { Tone::Accent } else { Tone::Muted },
-                tokens,
-            )
-            .with_test_id("guide-ranking"),
+            Element::row(Role::Badge)
+                .with_test_id("guide-ranking")
+                .with_label(if ranked { "AI ranked" } else { "Rules only" })
+                .with_style(
+                    LayoutStyle::row()
+                        .padding(Edges::xy(7.0, 1.0))
+                        .shrink(0.0)
+                        .align(Align::Center),
+                )
+                .with_background(if ranked {
+                    tokens.accent_soft
+                } else {
+                    tokens.bg_surface
+                })
+                .with_radius(999.0)
+                .child(label(
+                    if ranked { "AI ranked" } else { "Rules only" },
+                    10.5,
+                    FontWeight::Medium,
+                    if ranked {
+                        tokens.accent_text
+                    } else {
+                        tokens.text_secondary
+                    },
+                )),
             text_line(
                 if review.guide_found {
                     "Using this repo's review guide"
                 } else {
                     "No review guide in this repo"
                 },
-                tokens.size_xs,
+                11.5,
                 tokens.text_muted,
             ),
         ]),
     ];
     if guide.source == "ai" && !guide.summary.is_empty() {
-        rows.push(wrapped(&*guide.summary, tokens.size_sm, tokens.text_secondary));
+        rows.push(wrapped(&*guide.summary, tokens.size_base, tokens.text_secondary));
     }
     let to_review = doc.layout.to_review.len();
     if doc.layout.total > 0 {
@@ -316,17 +351,28 @@ fn head(
         } else {
             "changes need"
         };
+        let n = format_count(to_review);
+        let total = format_count(doc.layout.total);
+        let base = TextStyle {
+            font: FontKind::Sans,
+            size: tokens.size_base,
+            weight: FontWeight::Regular,
+            line_height: 1.4,
+            color: tokens.text_primary,
+            align: TextAlign::Left,
+            wrap: true,
+        };
+        let mut lead = TextSpan::new(n.clone(), &base);
+        lead.size = 17.0;
+        lead.weight = FontWeight::SemiBold;
+        lead.color = tokens.text_strong;
+        let mut mid = TextSpan::new(format!(" of {total}"), &base);
+        mid.color = tokens.text_muted;
+        let tail = TextSpan::new(format!(" {needs} review"), &base);
         rows.push(
-            text_line(
-                format!(
-                    "{} of {} {needs} review",
-                    format_count(to_review),
-                    format_count(doc.layout.total)
-                ),
-                tokens.size_sm,
-                tokens.text_strong,
-            )
-            .with_test_id("guide-count"),
+            Element::rich_text(RichText::new(&base, vec![lead, mid, tail]))
+                .with_test_id("guide-count")
+                .with_label(format!("{n} of {total} {needs} review")),
         );
     }
     if to_review > 0 {

@@ -1,12 +1,16 @@
 use super::icon_button;
 use crate::main_view::RenderCtx;
 use roger_core::{
-    FontWeight, IconKind, LayerKind, NativeAction, ObjectFit, Role, ShellAction, Transform,
-    UiAction,
+    Border, Color, CursorKind, Edges, FontWeight, IconKind, LayerKind, NativeAction, ObjectFit,
+    Role, ShellAction, Transform, UiAction,
 };
-use roger_kit::{button, label, spacer, ButtonVariant};
+use roger_kit::{label, spacer};
 use roger_layout::{Align, Element, Justify, LayerSpec, LayoutStyle, Placement};
 use roger_state::features::shell::{Lightbox, LIGHTBOX_IMAGE, LIGHTBOX_ZOOM_STEP};
+
+const GLASS: Color = Color::rgba(30.0 / 255.0, 30.0 / 255.0, 34.0 / 255.0, 0.92);
+const LIGHT_FG: Color = Color::rgb(228.0 / 255.0, 228.0 / 255.0, 231.0 / 255.0);
+const ZOOM_FG: Color = Color::rgb(212.0 / 255.0, 212.0 / 255.0, 216.0 / 255.0);
 
 // why: not `modal`, because the picture takes the whole window.
 pub fn lightbox(ctx: &RenderCtx<'_>) -> Option<Element> {
@@ -25,7 +29,7 @@ pub fn lightbox(ctx: &RenderCtx<'_>) -> Option<Element> {
         .with_test_id("lightbox")
         .with_action(close)
         .with_focusable(false)
-        .with_background(ctx.tokens.shadow_modal.with_alpha(0.9))
+        .with_background(Color::rgba(0.0, 0.0, 0.0, 0.86))
         .with_style(
             LayoutStyle::column()
                 .w(ctx.viewport.width)
@@ -53,18 +57,18 @@ fn card(ctx: &RenderCtx<'_>, lightbox: &Lightbox) -> Element {
         middle = middle.child(step_button(ctx, "lightbox-next", 1));
     }
 
-    let mut caption = pill(ctx).child(label(
+    let mut caption = pill().child(label(
         lightbox.current().original_name.clone(),
         13.0,
         FontWeight::Regular,
-        ctx.tokens.text_secondary,
+        ZOOM_FG,
     ));
     if count > 1 {
         caption = caption.child(label(
             format!("{} / {count}", index + 1),
             12.0,
             FontWeight::Regular,
-            ctx.tokens.text_muted,
+            Color::rgba(1.0, 1.0, 1.0, 0.6),
         ));
     }
 
@@ -84,17 +88,29 @@ fn card(ctx: &RenderCtx<'_>, lightbox: &Lightbox) -> Element {
         .child(caption)
 }
 
-fn pill(ctx: &RenderCtx<'_>) -> Element {
+fn pill() -> Element {
     Element::row(Role::Region)
-        .with_background(ctx.tokens.bg_surface)
-        .with_radius(20.0)
+        .with_background(GLASS)
+        .with_radius(999.0)
         .with_style(
             LayoutStyle::row()
-                .gap(6.0)
-                .p(6.0)
+                .gap(4.0)
+                .padding(Edges::xy(8.0, 5.0))
                 .shrink(0.0)
                 .align(Align::Center),
         )
+}
+
+fn sep() -> Element {
+    Element::container(Role::Separator)
+        .with_style(
+            LayoutStyle::default()
+                .w(1.0)
+                .h(16.0)
+                .margin(Edges::xy(3.0, 0.0))
+                .shrink(0.0),
+        )
+        .with_background(Color::rgba(1.0, 1.0, 1.0, 0.14))
 }
 
 struct Tool<'a> {
@@ -107,35 +123,55 @@ struct Tool<'a> {
 }
 
 fn tool(ctx: &RenderCtx<'_>, tool: Tool<'_>, action: UiAction) -> Element {
-    let variant = if tool.pressed {
-        ButtonVariant::Secondary
+    let hovered = tool.enabled && ctx.is_hovered(tool.id);
+    let focused = ctx.is_focused(tool.id);
+    let bg = if tool.pressed {
+        Color::rgba(1.0, 1.0, 1.0, 0.14)
+    } else if hovered {
+        Color::rgba(1.0, 1.0, 1.0, 0.12)
     } else {
-        ButtonVariant::Ghost
+        Color::TRANSPARENT
     };
-    let element = button(
-        tool.id,
-        tool.text,
-        variant,
-        None,
-        action,
-        tool.enabled && ctx.is_hovered(tool.id),
-        ctx.is_focused(tool.id),
-        ctx.tokens,
-    )
-    .with_label(tool.name)
-    .with_selected(tool.pressed)
-    .with_tooltip(tool.hint)
-    .with_disabled(!tool.enabled);
+    let fg = if hovered { Color::WHITE } else { LIGHT_FG };
+    let mut element = Element::row(Role::Button)
+        .with_test_id(tool.id)
+        .with_label(tool.name)
+        .with_tooltip(tool.hint)
+        .with_style(
+            LayoutStyle::row()
+                .min_w(30.0)
+                .h(30.0)
+                .px(9.0)
+                .shrink(0.0)
+                .align(Align::Center)
+                .justify(Justify::Center),
+        )
+        .with_background(bg)
+        .with_radius(999.0)
+        .with_action(action)
+        .with_selected(tool.pressed)
+        .with_disabled(!tool.enabled)
+        .with_focusable(true)
+        .with_focused(focused)
+        .with_cursor(if tool.enabled {
+            CursorKind::Pointer
+        } else {
+            CursorKind::Default
+        })
+        .child(label(tool.text, 12.0, FontWeight::Medium, fg));
+    if focused {
+        element = element.with_border(Border::new(1.0, ctx.tokens.focus_ring));
+    }
     if tool.enabled {
         element
     } else {
-        element.with_effects(0.4, 0.0, 0.0)
+        element.with_effects(0.35, 0.0, 0.0)
     }
 }
 
 fn toolbar(ctx: &RenderCtx<'_>, lightbox: &Lightbox) -> Element {
     let url = lightbox.current().url.clone();
-    let mut tools = pill(ctx)
+    let mut tools = pill()
         .with_label("Image controls")
         .child(tool(
             ctx,
@@ -150,14 +186,24 @@ fn toolbar(ctx: &RenderCtx<'_>, lightbox: &Lightbox) -> Element {
             ShellAction::LightboxZoomBy(-LIGHTBOX_ZOOM_STEP).into(),
         ))
         .child(
-            label(
-                format!("{}%", lightbox.percent()),
-                12.0,
-                FontWeight::Medium,
-                ctx.tokens.text_primary,
-            )
-            .with_test_id("lightbox-zoom")
-            .with_label(format!("Zoom {}%", lightbox.percent())),
+            Element::row(Role::Region)
+                .with_style(
+                    LayoutStyle::row()
+                        .min_w(44.0)
+                        .shrink(0.0)
+                        .align(Align::Center)
+                        .justify(Justify::Center),
+                )
+                .child(
+                    label(
+                        format!("{}%", lightbox.percent()),
+                        12.0,
+                        FontWeight::Medium,
+                        ZOOM_FG,
+                    )
+                    .with_test_id("lightbox-zoom")
+                    .with_label(format!("Zoom {}%", lightbox.percent())),
+                ),
         )
         .child(tool(
             ctx,
@@ -204,6 +250,7 @@ fn toolbar(ctx: &RenderCtx<'_>, lightbox: &Lightbox) -> Element {
             },
             ShellAction::LightboxActualSize.into(),
         ))
+        .child(sep())
         .child(tool(
             ctx,
             Tool {
@@ -232,23 +279,42 @@ fn toolbar(ctx: &RenderCtx<'_>, lightbox: &Lightbox) -> Element {
             }),
         ));
 
+    let close_hovered = ctx.is_hovered("lightbox-close");
+    let close_focused = ctx.is_focused("lightbox-close");
+    let mut close_btn = Element::row(Role::Button)
+        .with_test_id("lightbox-close")
+        .with_label("Close image preview")
+        .with_tooltip("Close (Esc)")
+        .with_style(
+            LayoutStyle::row()
+                .w(36.0)
+                .h(36.0)
+                .shrink(0.0)
+                .align(Align::Center)
+                .justify(Justify::Center),
+        )
+        .with_background(if close_hovered {
+            Color::rgb(53.0 / 255.0, 53.0 / 255.0, 58.0 / 255.0)
+        } else {
+            Color::rgb(37.0 / 255.0, 37.0 / 255.0, 40.0 / 255.0)
+        })
+        .with_radius(18.0)
+        .with_action(ShellAction::CloseLightbox.into())
+        .with_focusable(true)
+        .with_focused(close_focused)
+        .with_cursor(CursorKind::Pointer)
+        .child(Element::icon(IconKind::X, Color::WHITE, 16.0));
+    if close_focused {
+        close_btn = close_btn.with_border(Border::new(1.0, ctx.tokens.focus_ring));
+    }
+
     Element::row(Role::Region)
         .with_style(LayoutStyle::row().w_full().shrink(0.0).align(Align::Center))
         .child(spacer().with_style(LayoutStyle::row().w(36.0).shrink(0.0)))
         .child(spacer())
         .child(tools)
         .child(spacer())
-        .child(
-            icon_button(
-                ctx,
-                "lightbox-close",
-                "Close image preview",
-                IconKind::X,
-                36.0,
-                ShellAction::CloseLightbox.into(),
-            )
-            .with_tooltip("Close (Esc)"),
-        )
+        .child(close_btn)
 }
 
 fn step_button(ctx: &RenderCtx<'_>, id: &str, by: i32) -> Element {
@@ -272,11 +338,11 @@ fn step_button(ctx: &RenderCtx<'_>, id: &str, by: i32) -> Element {
 fn stage(ctx: &RenderCtx<'_>, lightbox: &Lightbox) -> Element {
     let image = lightbox.current();
     let content = if lightbox.loaded().failed {
-        pill(ctx).with_test_id("lightbox-failed").child(label(
+        pill().with_test_id("lightbox-failed").child(label(
             "Couldn’t load this image.",
             13.0,
             FontWeight::Regular,
-            ctx.tokens.text_secondary,
+            ZOOM_FG,
         ))
     } else {
         let shown = lightbox.shown(ctx.viewport);

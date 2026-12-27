@@ -3,11 +3,12 @@ use crate::features::widgets::{
 };
 use crate::main_view::RenderCtx;
 use roger_core::{
-    Border, Color, DiffAction, FontWeight, IconKind, ImpactAction, InspectorTab, PaintCommand,
-    Point, Rect, Role, ScrollAxis, Stroke, UiAction, VectorPath,
+    Border, Color, CursorKind, DiffAction, Edges, FontKind, FontWeight, IconKind, ImpactAction,
+    InspectorTab, PaintCommand, Point, Rect, Role, ScrollAxis, Stroke, TextAlign, TextStyle,
+    ThemeMode, UiAction, VectorPath,
 };
 use roger_kit::{badge, label, pannable, scroll_area, scroll_axis, ButtonVariant, Tone};
-use roger_layout::{Align, Dim, Element, Justify, LayoutStyle};
+use roger_layout::{AbsoluteInset, Align, Dim, Element, Justify, LayoutStyle};
 use roger_protocol::{
     GitDiffFile, OrchTask, ProjectCommand, ProjectRepoIndex, RepoDomainNode, ReviewCommand,
 };
@@ -106,21 +107,82 @@ pub fn build(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
     if let Some(domain) = selected {
         stage = stage.child(details(ctx, task, map, index, domain));
     }
-    root.child(strip(ctx, task, map))
+    let body = Element::column(Role::Region)
+        .with_style(LayoutStyle::column().grow(1.0).w_full().min_h(0.0).clip())
         .child(stage)
-        .child(footer(ctx, scale))
+        .child(footer(ctx, scale));
+    root.child(strip(ctx, task, map)).child(body)
 }
 
 fn message(ctx: &RenderCtx<'_>, test_id: &str, text: &str) -> Element {
     empty_state(ctx, test_id, text, "", Vec::new())
 }
 
+fn amber(theme: ThemeMode) -> Color {
+    match theme {
+        ThemeMode::Dark => Color::rgb(217.0 / 255.0, 155.0 / 255.0, 82.0 / 255.0),
+        ThemeMode::Light => Color::rgb(158.0 / 255.0, 101.0 / 255.0, 29.0 / 255.0),
+    }
+}
+
+fn mini_btn(
+    ctx: &RenderCtx<'_>,
+    id: &str,
+    text: impl Into<String>,
+    icon: Option<IconKind>,
+    action: UiAction,
+) -> Element {
+    let tokens = ctx.tokens;
+    let text = text.into();
+    let hovered = ctx.is_hovered(id);
+    let focused = ctx.is_focused(id);
+    let fg = if hovered {
+        tokens.text_strong
+    } else {
+        tokens.text_primary
+    };
+    let mut el = Element::row(Role::Button)
+        .with_test_id(id)
+        .with_label(text.clone())
+        .with_style(
+            LayoutStyle::row()
+                .h(24.0)
+                .px(8.0)
+                .gap(4.0)
+                .shrink(0.0)
+                .align(Align::Center),
+        )
+        .with_background(if hovered {
+            tokens.bg_surface_hover
+        } else {
+            tokens.bg_surface
+        })
+        .with_border(Border::new(
+            1.0,
+            if focused {
+                tokens.focus_ring
+            } else if hovered {
+                tokens.border_medium
+            } else {
+                tokens.border_subtle
+            },
+        ))
+        .with_radius(tokens.radius_sm)
+        .with_action(action)
+        .with_focusable(true)
+        .with_focused(focused)
+        .with_cursor(CursorKind::Pointer);
+    if let Some(kind) = icon {
+        el = el.child(Element::icon(kind, fg, 11.0));
+    }
+    el.child(label(text, tokens.size_2xs, FontWeight::Medium, fg))
+}
+
 fn open_diff(ctx: &RenderCtx<'_>, test_id: &str) -> Element {
-    small_button(
+    mini_btn(
         ctx,
         test_id,
         "Open Diff",
-        ButtonVariant::Secondary,
         Some(IconKind::GitCompare),
         UiAction::SelectInspectorTab(InspectorTab::Diff),
     )
@@ -176,18 +238,6 @@ fn files_word(count: usize) -> &'static str {
     }
 }
 
-fn bar() -> Element {
-    Element::row(Role::Region).with_style(
-        LayoutStyle::row()
-            .w_full()
-            .min_h(38.0)
-            .shrink(0.0)
-            .px(12.0)
-            .gap(8.0)
-            .align(Align::Center),
-    )
-}
-
 fn strip(ctx: &RenderCtx<'_>, task: &OrchTask, map: &ImpactMap) -> Element {
     let tokens = ctx.tokens;
     let impact = &map.impact;
@@ -199,15 +249,77 @@ fn strip(ctx: &RenderCtx<'_>, task: &OrchTask, map: &ImpactMap) -> Element {
         impact.total_files,
         files_word(impact.total_files),
     );
-    let mut row = bar()
+    let accent = amber(tokens.theme);
+    let mode_badge = Element::row(Role::Badge)
+        .with_label("Change Impact")
+        .with_style(
+            LayoutStyle::row()
+                .padding(Edges::xy(7.0, 2.0))
+                .shrink(0.0)
+                .align(Align::Center),
+        )
+        .with_background(accent.with_alpha(0.14))
+        .with_border(Border::new(1.0, accent.with_alpha(0.42)))
+        .with_radius(tokens.radius_sm)
+        .child(label("Change Impact", 10.5, FontWeight::SemiBold, accent));
+    let branch_chip = Element::row(Role::Region)
+        .with_style(
+            LayoutStyle::row()
+                .max_w(280.0)
+                .gap(4.0)
+                .align(Align::Center)
+                .shrink(1.0)
+                .min_w(0.0)
+                .clip(),
+        )
+        .with_tooltip(branch)
+        .child(Element::icon(IconKind::GitBranch, tokens.text_muted, 11.0))
+        .child(
+            Element::text(
+                branch,
+                TextStyle {
+                    font: FontKind::Mono,
+                    size: tokens.size_xs,
+                    weight: FontWeight::Medium,
+                    line_height: 1.3,
+                    color: tokens.text_strong,
+                    align: TextAlign::Left,
+                    wrap: false,
+                },
+            )
+            .ellipsis(),
+        );
+    let mut row = Element::row(Role::Region)
         .with_test_id("impact-summary")
         .with_label(format!(
             "{summary} +{} -{}",
             impact.total_additions, impact.total_deletions
         ))
-        .child(badge("Change Impact", Tone::Accent, tokens))
-        .child(badge(branch.to_string(), Tone::Muted, tokens).with_tooltip(branch))
-        .child(text_line(summary, tokens.size_xs, tokens.text_secondary))
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .shrink(0.0)
+                .padding(Edges::xy(11.0, 7.0))
+                .gap(8.0)
+                .align(Align::Center),
+        )
+        .with_background(tokens.bg_elevated)
+        .with_border(Border::new(1.0, accent.with_alpha(0.36)))
+        .with_radius(tokens.radius_md)
+        .child(mode_badge)
+        .child(branch_chip)
+        .child(Element::text(
+            summary,
+            TextStyle {
+                font: FontKind::Mono,
+                size: tokens.size_xs,
+                weight: FontWeight::Regular,
+                line_height: 1.3,
+                color: tokens.text_secondary,
+                align: TextAlign::Left,
+                wrap: false,
+            },
+        ))
         .children(delta(
             ctx,
             impact.total_additions,
@@ -232,79 +344,160 @@ fn strip(ctx: &RenderCtx<'_>, task: &OrchTask, map: &ImpactMap) -> Element {
             .with_tooltip("Files outside indexed domain globs — click to open in Diff"),
         );
     }
-    row.child(roger_kit::spacer())
+    let bar = row
+        .child(roger_kit::spacer())
         .child(
-            small_button(
+            mini_btn(
                 ctx,
                 "impact-fit-changes",
                 "Fit Impact",
-                ButtonVariant::Secondary,
                 Some(IconKind::Orbit),
                 ImpactAction::Focus.into(),
             )
             .with_tooltip("Bring the changed domains into view"),
         )
-        .child(open_diff(ctx, "impact-open-diff"))
+        .child(open_diff(ctx, "impact-open-diff"));
+    Element::column(Role::Region)
+        .with_style(
+            LayoutStyle::column()
+                .w_full()
+                .shrink(0.0)
+                .padding(Edges::new(12.0, 16.0, 0.0, 16.0)),
+        )
+        .child(bar)
 }
 
 fn footer(ctx: &RenderCtx<'_>, scale: f32) -> Element {
     let tokens = ctx.tokens;
-    let mut row = bar().with_test_id("impact-footer").with_label("Legend");
+    let mut legend = Element::row(Role::Region)
+        .with_label("Legend")
+        .with_style(
+            LayoutStyle::row()
+                .padding(Edges::xy(10.0, 5.0))
+                .gap(11.0)
+                .shrink(0.0)
+                .align(Align::Center),
+        )
+        .with_background(tokens.glass_pill_bg)
+        .with_border(Border::new(1.0, tokens.border_subtle))
+        .with_radius(999.0);
     for (name, color) in [
         ("Added", tokens.success),
         ("Modified", tokens.warning),
         ("Deleted", tokens.danger),
-        ("Untouched", tokens.border_subtle),
+        ("Untouched", tokens.text_muted),
     ] {
         let dot = Element::column(Role::Region)
-            .with_style(LayoutStyle::column().w(8.0).h(8.0).shrink(0.0))
+            .with_style(LayoutStyle::column().w(7.0).h(7.0).shrink(0.0))
             .with_background(color)
-            .with_radius(4.0);
-        row = row
-            .child(dot)
-            .child(text_line(name, tokens.size_xs, tokens.text_muted));
+            .with_radius(3.5);
+        legend = legend.child(
+            Element::row(Role::Region)
+                .with_style(LayoutStyle::row().gap(5.0).align(Align::Center).shrink(0.0))
+                .child(dot)
+                .child(text_line(name, tokens.size_2xs, tokens.text_muted)),
+        );
     }
     let percent = (scale * 100.0).round();
     let zoom = |to: f32| ImpactAction::Zoom(Some(to.round() as u16)).into();
     let button = |id: &str, text: String, name: &str, action: UiAction| {
-        small_button(ctx, id, text, ButtonVariant::Ghost, None, action)
+        let hovered = ctx.is_hovered(id);
+        let focused = ctx.is_focused(id);
+        Element::row(Role::Button)
+            .with_test_id(id)
             .with_label(name)
             .with_tooltip(name)
+            .with_style(
+                LayoutStyle::row()
+                    .h(22.0)
+                    .px(7.0)
+                    .shrink(0.0)
+                    .align(Align::Center)
+                    .justify(Justify::Center),
+            )
+            .with_background(if hovered {
+                tokens.bg_surface_hover
+            } else {
+                Color::TRANSPARENT
+            })
+            .with_radius(999.0)
+            .with_action(action)
+            .with_focusable(true)
+            .with_focused(focused)
+            .with_cursor(CursorKind::Pointer)
+            .child(label(
+                text,
+                tokens.size_2xs,
+                FontWeight::Medium,
+                if hovered {
+                    tokens.text_strong
+                } else {
+                    tokens.text_secondary
+                },
+            ))
     };
-    row.child(roger_kit::spacer()).child(
-        roger_kit::hstack(4.0)
-            .with_label("Canvas zoom controls")
-            .child(button(
-                "impact-zoom-out",
-                "−".into(),
-                "Zoom out",
-                zoom(percent / ZOOM_STEP),
-            ))
-            .child(button(
-                "impact-zoom-reset",
-                format!("{percent}%"),
-                &format!("Zoom {percent}%, click to reset to 100%"),
-                zoom(100.0),
-            ))
-            .child(button(
-                "impact-zoom-in",
-                "+".into(),
-                "Zoom in",
-                zoom(percent * ZOOM_STEP),
-            ))
-            .child(button(
-                "impact-zoom-fit",
-                "Fit".into(),
-                "Fit canvas to view",
-                ImpactAction::Zoom(None).into(),
-            ))
-            .child(button(
-                "impact-focus",
-                "Impact".into(),
-                "Focus changed domains",
-                ImpactAction::Focus.into(),
-            )),
-    )
+    let sep = Element::container(Role::Separator)
+        .with_style(LayoutStyle::default().w(1.0).h(12.0).shrink(0.0))
+        .with_background(tokens.border_subtle);
+    let controls = Element::row(Role::Region)
+        .with_label("Canvas zoom controls")
+        .with_style(
+            LayoutStyle::row()
+                .padding(Edges::xy(6.0, 4.0))
+                .gap(2.0)
+                .shrink(0.0)
+                .align(Align::Center),
+        )
+        .with_background(tokens.glass_pill_bg)
+        .with_border(Border::new(1.0, tokens.border_subtle))
+        .with_radius(999.0)
+        .child(button(
+            "impact-zoom-out",
+            "−".into(),
+            "Zoom out",
+            zoom(percent / ZOOM_STEP),
+        ))
+        .child(button(
+            "impact-zoom-reset",
+            format!("{percent}%"),
+            &format!("Zoom {percent}%, click to reset to 100%"),
+            zoom(100.0),
+        ))
+        .child(button(
+            "impact-zoom-in",
+            "+".into(),
+            "Zoom in",
+            zoom(percent * ZOOM_STEP),
+        ))
+        .child(sep)
+        .child(button(
+            "impact-zoom-fit",
+            "Fit".into(),
+            "Fit canvas to view",
+            ImpactAction::Zoom(None).into(),
+        ))
+        .child(button(
+            "impact-focus",
+            "Impact".into(),
+            "Focus changed domains",
+            ImpactAction::Focus.into(),
+        ));
+    Element::column(Role::Region)
+        .with_test_id("impact-footer")
+        .with_label("Legend")
+        .with_style(
+            LayoutStyle::column()
+                .pos_absolute(AbsoluteInset {
+                    top: None,
+                    left: Some(16.0),
+                    right: None,
+                    bottom: Some(14.0),
+                })
+                .gap(8.0)
+                .align(Align::Start),
+        )
+        .child(legend)
+        .child(controls)
 }
 
 fn canvas(
