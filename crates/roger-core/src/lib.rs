@@ -690,12 +690,39 @@ pub enum IconKind {
     ZoomOut,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum RobotFace {
+    #[default]
+    Idle,
+    Starting,
+    Working,
+    NeedsYou,
+    Review,
+    Done,
+    Failed,
+    Asleep,
+    RogerThat,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum PixelSpriteKind {
     RogerAppIcon,
-    OrbitRoger,
+    OrbitRoger {
+        face: RobotFace,
+        tick: u32,
+        centered: bool,
+        reduced: bool,
+    },
     CrewBot(u8),
-    CrewSprite { bot: u8, palette: u8 },
+    CrewSprite {
+        bot: u8,
+        palette: u8,
+        face: RobotFace,
+        tick: u32,
+        calm: bool,
+        centered: bool,
+        reduced: bool,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]

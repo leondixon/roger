@@ -199,6 +199,15 @@ fn thread_preview(ctx: &RenderCtx<'_>, anchor: &str, item: &AttachedContextItem)
                     PixelSpriteKind::CrewSprite {
                         bot: bot as u8,
                         palette: palette as u8,
+                        face: crate::features::dock::robot_face_for_task(
+                            thread.status,
+                            false,
+                            false,
+                        ),
+                        tick: crate::features::dock::robot_tick(ctx),
+                        calm: false,
+                        centered: true,
+                        reduced: ctx.ui.motion.reduced,
                     },
                     16.0,
                 )),

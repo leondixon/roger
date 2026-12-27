@@ -24,6 +24,22 @@ pub enum RobotFaceState {
     RogerThat,
 }
 
+impl From<roger_core::RobotFace> for RobotFaceState {
+    fn from(face: roger_core::RobotFace) -> Self {
+        match face {
+            roger_core::RobotFace::Idle => Self::Idle,
+            roger_core::RobotFace::Starting => Self::Starting,
+            roger_core::RobotFace::Working => Self::Working,
+            roger_core::RobotFace::NeedsYou => Self::NeedsYou,
+            roger_core::RobotFace::Review => Self::Review,
+            roger_core::RobotFace::Done => Self::Done,
+            roger_core::RobotFace::Failed => Self::Failed,
+            roger_core::RobotFace::Asleep => Self::Asleep,
+            roger_core::RobotFace::RogerThat => Self::RogerThat,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FaceInk {
     B,
@@ -533,6 +549,7 @@ struct FaceMeta {
     loose: Vec<LoosePart>,
     faces: Vec<VisorFace>,
     joy_keys: Vec<usize>,
+    center_offset_y: f32,
 }
 
 fn flood(keys: impl IntoIterator<Item = usize>, reach: &[i32]) -> Vec<Vec<usize>> {
@@ -670,6 +687,10 @@ fn build_meta(index: u32, is_roger: bool, is_spectre: bool, rows: &[&str; 16], j
         })
         .collect();
 
+    let top = cells.iter().map(|&(k, _)| k >> 4).min().unwrap_or(0);
+    let bottom = cells.iter().map(|&(k, _)| (k >> 4) + 1).max().unwrap_or(16);
+    let center_offset_y = (top + bottom) as f32 * 0.5 - 8.0;
+
     FaceMeta {
         index,
         cells,
@@ -677,6 +698,7 @@ fn build_meta(index: u32, is_roger: bool, is_spectre: bool, rows: &[&str; 16], j
         loose,
         faces,
         joy_keys,
+        center_offset_y,
     }
 }
 
@@ -766,6 +788,24 @@ pub fn emit_orbit_roger(
     reduced: bool,
     alpha: f32,
 ) {
+    emit_roger_sprite(
+        out, clip_rect, origin_x, origin_y, size, state, tick, false, reduced, alpha,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn emit_roger_sprite(
+    out: &mut Vec<QuadInstance>,
+    clip_rect: [f32; 4],
+    origin_x: f32,
+    origin_y: f32,
+    size: f32,
+    state: RobotFaceState,
+    tick: u32,
+    centered: bool,
+    reduced: bool,
+    alpha: f32,
+) {
     emit_meta_sprite(
         out,
         clip_rect,
@@ -777,6 +817,7 @@ pub fn emit_orbit_roger(
         state,
         tick,
         false,
+        centered,
         reduced,
         None,
         alpha,
@@ -812,8 +853,45 @@ pub fn emit_orbit_crew_bot(
         state,
         tick,
         calm,
+        false,
         reduced,
         build_step,
+        alpha,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn emit_crew_sprite(
+    out: &mut Vec<QuadInstance>,
+    clip_rect: [f32; 4],
+    origin_x: f32,
+    origin_y: f32,
+    size: f32,
+    bot_idx: u8,
+    palette_idx: u8,
+    state: RobotFaceState,
+    tick: u32,
+    calm: bool,
+    centered: bool,
+    reduced: bool,
+    alpha: f32,
+) {
+    let meta = &CREW_META[usize::from(bot_idx) % CREW_META.len()];
+    let pal = crew_face_palette(palette_idx);
+    emit_meta_sprite(
+        out,
+        clip_rect,
+        origin_x,
+        origin_y,
+        size,
+        meta,
+        pal,
+        state,
+        tick,
+        calm,
+        centered,
+        reduced,
+        None,
         alpha,
     );
 }
@@ -830,6 +908,7 @@ fn emit_meta_sprite(
     state: RobotFaceState,
     tick: u32,
     calm: bool,
+    centered: bool,
     reduced: bool,
     build_step: Option<u8>,
     alpha: f32,
@@ -996,13 +1075,14 @@ fn emit_meta_sprite(
         [c.r, c.g, c.b, c.a * alpha]
     };
 
+    let y_shift = if centered { -meta.center_offset_y } else { 0.0 };
     for (idx, row) in out_rows.iter().enumerate() {
         if !row_used[idx] {
             continue;
         }
         let y = idx as i32 - 1;
-        let y0 = origin_y + (y as f32 * size / 16.0).round();
-        let y1 = origin_y + ((y + 1) as f32 * size / 16.0).round();
+        let y0 = origin_y + ((y as f32 + y_shift) * size / 16.0).round();
+        let y1 = origin_y + (((y + 1) as f32 + y_shift) * size / 16.0).round();
         let h = y1 - y0;
         if h <= 0.0 {
             continue;

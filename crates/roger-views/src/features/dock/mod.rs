@@ -2,6 +2,7 @@ mod dialogs;
 mod rows;
 mod status;
 
+pub use rows::{robot_face_for_task, robot_tick};
 pub use status::readout;
 
 use crate::main_view::RenderCtx;

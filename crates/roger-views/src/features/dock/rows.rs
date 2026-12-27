@@ -2,7 +2,7 @@ use super::{sidebar_row_hover, Dock};
 use crate::main_view::RenderCtx;
 use roger_core::{
     Border, Color, CursorKind, DockAction, Ease, Edges, FontKind, FontWeight, IconKind,
-    PixelSpriteKind, Role, Shadow, TextAlign, TextStyle, UiAction,
+    PixelSpriteKind, RobotFace, Role, Shadow, TextAlign, TextStyle, UiAction,
 };
 use roger_kit::{label, spacer};
 use roger_layout::{AbsoluteInset, Align, Element, Justify, LayoutStyle};
@@ -142,6 +142,38 @@ fn needs_card(section: ThreadDockSection) -> bool {
     section.step().is_some()
 }
 
+pub fn robot_face_for_task(
+    status: OrchTaskStatus,
+    needs_card: bool,
+    blocked: bool,
+) -> RobotFace {
+    if blocked || matches!(status, OrchTaskStatus::Paused | OrchTaskStatus::Queued) {
+        return RobotFace::Asleep;
+    }
+    match status {
+        OrchTaskStatus::Failed => RobotFace::Failed,
+        OrchTaskStatus::Completed => RobotFace::Done,
+        OrchTaskStatus::ReadyToShip => RobotFace::Review,
+        OrchTaskStatus::NeedsDecision | OrchTaskStatus::NeedsApproval => RobotFace::NeedsYou,
+        OrchTaskStatus::Running | OrchTaskStatus::Testing | OrchTaskStatus::Shipping => {
+            RobotFace::Working
+        }
+        _ if needs_card => RobotFace::NeedsYou,
+        _ => RobotFace::Idle,
+    }
+}
+
+pub fn robot_tick(ctx: &RenderCtx<'_>) -> u32 {
+    if ctx.ui.motion.reduced {
+        return 0;
+    }
+    if ctx.time_sec > 0.0 {
+        (ctx.time_sec / 0.18).floor() as u32
+    } else {
+        ((ctx.state.now_ms.max(0) / 180) % 1_000_000) as u32
+    }
+}
+
 fn indicator(dock: &Dock<'_, '_>, section: ThreadDockSection, task: &OrchTask) -> Element {
     let tokens = dock.ctx.tokens;
     let live = task.status.is_live();
@@ -158,16 +190,23 @@ fn indicator(dock: &Dock<'_, '_>, section: ThreadDockSection, task: &OrchTask) -
             )
             .child(child)
     };
-    if section == ThreadDockSection::Blocked && !live {
+    let blocked = section == ThreadDockSection::Blocked;
+    if blocked && !live {
         return slot(super::dot(tokens.text_muted.with_alpha(0.7)));
     }
     if let Some(identity) = dock.crew.get(&task.id).filter(|_| {
         needs_card(section) || task.status == OrchTaskStatus::Running
     }) {
+        let face = robot_face_for_task(task.status, needs_card(section), blocked);
         return slot(Element::pixel_art(
             PixelSpriteKind::CrewSprite {
                 bot: identity.bot as u8,
                 palette: identity.palette as u8,
+                face,
+                tick: robot_tick(dock.ctx),
+                calm: false,
+                centered: true,
+                reduced: dock.ctx.ui.motion.reduced,
             },
             16.0,
         ));
