@@ -1734,3 +1734,119 @@ fn scroll_into_view_follows_active_tab_without_fighting_manual_scroll() {
     let tab7 = d.bounds("tab-7");
     assert!(tab7.right() <= strip.right() + 0.5);
 }
+
+#[test]
+fn clicking_non_focusable_area_blurs_text_and_terminal_while_keeping_draft_and_actions() {
+    let view = |app: &App, ui: &Interaction, tokens: &ResolvedTokens| {
+        let pill = Element::row(Role::Region)
+            .with_test_id("pill")
+            .with_style(LayoutStyle::row().w(260.0).p(8.0).gap(6.0))
+            .with_action(UiAction::Ui(UiCommand::Focus {
+                id: "text".into(),
+            }))
+            .child(
+                btn("attach")
+                    .with_action(custom("attach"))
+                    .with_style(LayoutStyle::row().w(40.0).h(24.0).shrink(0.0)),
+            )
+            .child(
+                text_field(
+                    ui,
+                    "text",
+                    FieldProps {
+                        value: Some(&app.text),
+                        ..FieldProps::default()
+                    },
+                    tokens,
+                )
+                .with_style(LayoutStyle::default().w(140.0).h(24.0))
+                .on_context(UiAction::Ui(UiCommand::OpenPopover {
+                    id: "ctx".into(),
+                    anchor: AnchorTo::Pointer,
+                })),
+            )
+            .child(
+                btn("send")
+                    .with_action(custom("send"))
+                    .with_style(LayoutStyle::row().w(40.0).h(24.0).shrink(0.0)),
+            );
+        root()
+            .child(
+                Element::container(Role::Region)
+                    .with_test_id("chrome")
+                    .with_style(LayoutStyle::default().w(200.0).h(24.0)),
+            )
+            .child(
+                Element::container(Role::Region)
+                    .with_test_id("canvas")
+                    .with_style(LayoutStyle::default().w(200.0).h(24.0))
+                    .with_action(custom("canvas-click")),
+            )
+            .child(
+                Element::container(Role::TextBox)
+                    .with_test_id("term")
+                    .with_focusable(true)
+                    .with_style(LayoutStyle::default().w(200.0).h(40.0)),
+            )
+            .child(pill)
+            .children(menu(
+                ui,
+                "ctx",
+                Placement::default(),
+                vec![MenuItem::new("fmt", "Bold", custom("fmt"))],
+                tokens,
+            ))
+    };
+
+    let mut d = Driver::new(App::default(), view);
+
+    d.click("text");
+    d.text("draft");
+    assert_eq!(d.focused(), Some("text"));
+    assert_eq!(d.app.text, "draft");
+
+    let pill_pad = Point::new(d.bounds("pill").x + 2.0, d.bounds("pill").center().y);
+    d.down(pill_pad, PointerButton::Primary);
+    assert_eq!(d.focused(), Some("text"));
+    d.up(pill_pad);
+    assert_eq!(d.focused(), Some("text"));
+
+    d.click("chrome");
+    assert_eq!(d.focused(), None);
+    assert_eq!(d.app.text, "draft");
+
+    d.click("text");
+    assert_eq!(d.focused(), Some("text"));
+    d.click("canvas");
+    assert_eq!(d.focused(), None);
+    assert_eq!(d.fired("canvas-click"), 1);
+    assert_eq!(d.app.text, "draft");
+
+    d.click("text");
+    assert_eq!(d.focused(), Some("text"));
+    let empty = Point::new(390.0, 290.0);
+    d.down(empty, PointerButton::Primary);
+    d.up(empty);
+    assert_eq!(d.focused(), None);
+    assert_eq!(d.app.text, "draft");
+
+    d.click("text");
+    let field_center = d.bounds("text").center();
+    d.down(field_center, PointerButton::Secondary);
+    assert!(d.shows("ctx"));
+    d.click("fmt");
+    assert_eq!(d.fired("fmt"), 1);
+    assert_eq!(d.focused(), Some("text"));
+
+    d.click("attach");
+    assert_eq!(d.fired("attach"), 1);
+    assert_eq!(d.app.text, "draft");
+    d.click("send");
+    assert_eq!(d.fired("send"), 1);
+    assert_eq!(d.app.text, "draft");
+
+    d.click("term");
+    assert_eq!(d.focused(), Some("term"));
+    d.click("chrome");
+    assert_eq!(d.focused(), None);
+}

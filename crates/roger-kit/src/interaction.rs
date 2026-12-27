@@ -842,14 +842,36 @@ impl Interaction {
         self.selection.release();
     }
 
-    fn leave_editor(&mut self) {
+    fn blur_text(&mut self) -> bool {
+        if !self.text_focused {
+            return false;
+        }
+        self.leave_editor();
+        self.focus.focused_test_id = None;
+        self.text_focused = false;
+        true
+    }
+
+    fn finish_editor_composition(&mut self) {
         let Some(id) = self.focus.focused_test_id.clone() else {
             return;
         };
         if let Some(state) = self.editors.0.get_mut(&id) {
             if state.finish_composition() {
-                let text = state.text().to_string();
+                let text = state.output_text().to_string();
                 self.queued.push(UiAction::InputChanged { id, text });
+            }
+        }
+    }
+
+    fn leave_editor(&mut self) {
+        self.finish_editor_composition();
+        let Some(id) = self.focus.focused_test_id.clone() else {
+            return;
+        };
+        if let Some(state) = self.editors.0.get_mut(&id) {
+            if state.refresh_on_blur() {
+                self.wants_frame = true;
             }
         }
     }
@@ -1136,7 +1158,7 @@ impl Interaction {
 
     fn edited(&mut self, id: &str) {
         self.touch(id);
-        let text = self.editors.text(id).to_string();
+        let text = self.editors.output_text(id).to_string();
         self.queued.push(UiAction::InputChanged {
             id: id.to_string(),
             text,
@@ -1345,6 +1367,17 @@ impl Interaction {
                 // why: the press decides where focus goes next, so it must not be returned.
                 if layer.takes_focus {
                     self.returns.retain(|(id, _)| *id != layer.id);
+                    if self
+                        .focus
+                        .focused_test_id
+                        .as_deref()
+                        .and_then(|id| f.stop(id))
+                        .is_some_and(|s| focus::within(f, layer, s.node))
+                    {
+                        self.leave_editor();
+                        self.focus.focused_test_id = None;
+                        self.text_focused = false;
+                    }
                 }
                 self.run(action, frame);
                 closed = true;
@@ -1420,9 +1453,16 @@ impl Interaction {
                 .iter()
                 .any(|l| l.kind != LayerKind::Modal && focus::within(f, l, h.node_id))
         });
+        let in_passive_overlay = hit.is_some_and(|h| {
+            let f = &frame.interaction;
+            f.layers.iter().any(|l| {
+                !l.takes_focus && l.kind != LayerKind::Modal && focus::within(f, l, h.node_id)
+            })
+        });
         let Some(hit) = hit else {
             self.selection.clear();
-            return dismissed;
+            let blurred = self.blur_text();
+            return dismissed || blurred;
         };
         if let Some(capture) = grab_thumb(frame, hit, p) {
             self.capture = Some(capture);
@@ -1435,12 +1475,12 @@ impl Interaction {
             .and_then(|g| g.gestures.on_double_click.clone())
             .filter(|_| count == 2);
 
-        if let Some(id) = hit.test_id.as_deref().filter(|_| hit.focusable) {
+        let took_focus = if let Some(id) = hit.test_id.as_deref().filter(|_| hit.focusable) {
             let was_focused = self.has_focus(id);
             self.set_focus(frame, id);
             if frame.interaction.editor(id).is_some() {
                 self.selection.clear();
-                self.leave_editor();
+                self.finish_editor_composition();
                 let from = (modifiers.shift && was_focused).then(|| {
                     let s = self.editors.entry(id);
                     let selection = s.selection();
@@ -1460,7 +1500,10 @@ impl Interaction {
                 }
                 return true;
             }
-        }
+            true
+        } else {
+            false
+        };
 
         let shifted = modifiers
             .shift
@@ -1484,11 +1527,7 @@ impl Interaction {
                 .selection
                 .press(p, hit, count, modifiers.shift, frame, host.measurer)
         {
-            if self.text_focused {
-                self.leave_editor();
-                self.focus.focused_test_id = None;
-                self.text_focused = false;
-            }
+            self.blur_text();
             self.capture = Some(Capture::Text);
             return true;
         }
@@ -1496,6 +1535,11 @@ impl Interaction {
         if !in_overlay {
             self.selection.clear();
         }
+        let focuses_current = matches!(
+            hit.action.as_ref(),
+            Some(UiAction::Ui(UiCommand::Focus { id })) if self.has_focus(id)
+        ) || matches!(hit.action.as_ref(), Some(UiAction::FocusInput(_)));
+        let blurred = !took_focus && !in_passive_overlay && !focuses_current && self.blur_text();
         self.pressed_test_id = hit.test_id.clone();
         self.capture = Some(Capture::Press {
             id: hit.test_id.clone(),
@@ -1504,7 +1548,7 @@ impl Interaction {
             drag,
             double,
         });
-        wanted || dismissed
+        wanted || dismissed || blurred
     }
 
     /// why: a context menu acts on the selection, so that has to be what is under the pointer.
@@ -1930,12 +1974,13 @@ impl Interaction {
         self.touch(id);
         let state = self.editors.entry(id);
         let text = state.text().to_string();
+        let before_output = state.output_text().to_string();
         let geo = Geometry::new(&text, region, host.measurer);
         match command {
             EditCommand::Move { motion, extend } => state.move_caret(motion, extend, &geo),
             EditCommand::Delete(motion) => state.delete(motion, &geo),
             EditCommand::DeleteSelection => state.insert(""),
-            EditCommand::Newline => state.insert("\n"),
+            EditCommand::Newline => state.insert_newline(),
             EditCommand::Submit => self.queued.extend(region.on_submit.clone()),
             EditCommand::SelectAll => state.select_all(),
             EditCommand::Copy | EditCommand::Cut if region.masked => {}
@@ -1954,11 +1999,14 @@ impl Interaction {
             EditCommand::Redo => {
                 state.redo();
             }
+            EditCommand::ToggleStyle(style) => {
+                state.toggle_style(style);
+            }
             EditCommand::Kill => state.kill_to_paragraph_end(),
             EditCommand::Yank => state.yank(),
             EditCommand::Transpose => state.transpose(),
         }
-        if self.editors.text(id) != text {
+        if self.editors.output_text(id) != before_output {
             self.edited(id);
         }
         true

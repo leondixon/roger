@@ -3,8 +3,8 @@
 use crate::floating::Placement;
 use crate::{Element, ElementKind};
 use roger_core::{
-    Anchor, Color, CursorKind, Ease, Gestures, LayerKind, MotionTarget, Point, Role, RowWindow,
-    ScrollAxis, Secrecy, SubmitKey, EditorSpan, TextStyle, UiAction,
+    Anchor, Color, CursorKind, Ease, EditorBlock, EditorSpan, Gestures, LayerKind, MotionTarget,
+    Point, Role, RowWindow, ScrollAxis, Secrecy, SubmitKey, TextStyle, UiAction,
 };
 use serde::{Deserialize, Serialize};
 
@@ -82,6 +82,12 @@ pub struct EditorSpec {
     pub selection_color: Color,
     pub caret_color: Color,
     pub spans: Vec<EditorSpan>,
+    #[serde(default)]
+    pub blocks: Vec<EditorBlock>,
+    #[serde(default)]
+    pub supports_formatting: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub slack_people: Vec<(String, String)>,
     pub spellcheck: bool,
     pub misspelled: Vec<(usize, usize)>,
     pub misspelled_color: Color,

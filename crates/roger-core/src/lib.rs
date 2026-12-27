@@ -16,7 +16,8 @@ pub use content::{
 pub use document::{MdEvent, MdViewState};
 pub use image_diff::{decode_image_diff_source, encode_image_diff_source, IMAGE_DIFF_PREFIX};
 pub use interaction::{
-    Anchor, AnchorTo, DragEvent, DragPhase, Ease, EditorLine, EditorRegion, EscapeStop, FocusGroup,
+    Anchor, AnchorTo, DragEvent, DragPhase, Ease, EditorBlock, EditorLine, EditorRegion,
+    EditorVisualLine, EscapeStop, FocusGroup,
     FocusStop, FrameInteraction, GestureRegion, Gestures, ImeEvent, LayerKind, LayerRegion,
     MotionTarget, NodeSpan, PointerButton, PressGuard, RowWindow, ScrollAxis, ScrollRegion, SubmitKey,
     EditorSpan, Secrecy, TextNode, TextRegion, UiCommand,

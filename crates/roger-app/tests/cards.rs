@@ -130,6 +130,57 @@ fn a_slack_post_is_edited_reverted_and_rejected_with_a_reason() {
 }
 
 #[test]
+fn a_slack_post_edits_in_formatted_view_and_preserves_original_when_untouched() {
+    let original = "Release *1.4* is out, thanks @Ada\n> Fixes the till rounding\nNotes: <https://example.com/notes|read them>";
+    let mut state = live();
+    slack_post(&mut state);
+    let mut app = harness(state);
+    let text_id = approval_field("a1", "text");
+
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": text_id },
+            { "op": "assert_focus", "test_id": text_id },
+            { "op": "click", "test_id": "titlebar" },
+            { "op": "assert_node", "test_id": "appr-approve", "label_contains": "Approve once" }
+        ]),
+    );
+    let approval = app.state().pending_approvals[0].clone();
+    assert!(app.state().approval_form(&approval).edited.is_empty());
+    assert_eq!(app.state().approval_form(&approval).text, original);
+
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": text_id },
+            { "op": "press_key", "key": "cmd+down" },
+            { "op": "press_key", "key": "Enter" },
+            { "op": "press_key", "key": "cmd+b" },
+            { "op": "type_text", "text": "Update" },
+            { "op": "assert_node", "test_id": "appr-approve", "label_contains": "Approve edited · once" }
+        ]),
+    );
+    assert!(!app.state().is_answering_approval("a1"));
+    let approval = app.state().pending_approvals[0].clone();
+    assert_eq!(
+        app.state().approval_form(&approval).text,
+        format!("{original}\n*Update*")
+    );
+
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "appr-view-raw" },
+            { "op": "assert_node", "test_id": text_id, "value_contains": "*Update*" },
+            { "op": "click", "test_id": "appr-view-formatted" },
+            { "op": "click", "test_id": text_id },
+            { "op": "assert_node", "test_id": "appr-approve", "label_contains": "Approve edited · once" }
+        ]),
+    );
+}
+
+#[test]
 fn a_slack_post_moves_to_another_conversation() {
     let mut state = live();
     slack_post(&mut state);

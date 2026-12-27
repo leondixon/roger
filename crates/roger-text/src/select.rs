@@ -1,7 +1,7 @@
 //! why: only blocks in the frame are selectable, so a virtualised list must keep the anchor's.
 
 use roger_core::{
-    BlockBreak, Color, CornerRadii, FontWeight, PaintCommand, PaintList, Point, Rect,
+    BlockBreak, Color, CornerRadii, FontWeight, PaintCommand, PaintList, Point, Rect, RichCluster,
     RichLayout, RichLine, RichText, Selectable, TextMeasurer, TextSpan, Transform,
 };
 use serde::{Deserialize, Serialize};
@@ -363,42 +363,99 @@ impl MapBlock {
     }
 
     fn local_rects(&self, range: &Range<usize>) -> Vec<Rect> {
-        const LINE_BREAK_WIDTH: f32 = 5.0;
         let mut out: Vec<Rect> = Vec::new();
         for line in &self.layout.lines {
-            let top = self.bounds.y + line.top;
-            let first = out.len();
-            for c in &line.clusters {
-                if c.range.start >= range.end || c.range.end <= range.start {
-                    continue;
-                }
-                let is_break = self.plain[c.range.clone()].starts_with('\n');
-                let width = if is_break { LINE_BREAK_WIDTH } else { c.width };
-                let x = self.bounds.x + c.x;
-                match out[first..].last_mut() {
-                    Some(last) if (last.right() - x).abs() < 0.5 => last.width = x + width - last.x,
-                    _ => out.push(Rect::new(x, top, width, self.layout.line_height)),
-                }
-            }
+            let origin = Point::new(self.bounds.x, self.bounds.y + line.top);
+            out.extend(rects_in_clusters(
+                &line.clusters,
+                &self.plain,
+                range,
+                origin,
+                self.layout.line_height,
+            ));
         }
         out
     }
 }
 
-fn offset_at(line: &RichLine, plain: &str, x: f32) -> usize {
-    let nearest = line
-        .clusters
+pub fn rects_in_clusters(
+    clusters: &[RichCluster],
+    plain: &str,
+    range: &Range<usize>,
+    origin: Point,
+    line_height: f32,
+) -> Vec<Rect> {
+    const LINE_BREAK_WIDTH: f32 = 5.0;
+    let mut out: Vec<Rect> = Vec::new();
+    for c in clusters {
+        if c.range.start >= range.end || c.range.end <= range.start {
+            continue;
+        }
+        let is_break = plain
+            .get(c.range.clone())
+            .is_some_and(|s| s.starts_with('\n'));
+        let width = if is_break { LINE_BREAK_WIDTH } else { c.width };
+        let x = origin.x + c.x;
+        match out.last_mut() {
+            Some(last) if (last.right() - x).abs() < 0.5 => last.width = x + width - last.x,
+            _ => out.push(Rect::new(x, origin.y, width, line_height)),
+        }
+    }
+    out
+}
+
+pub fn offset_at_clusters(
+    clusters: &[RichCluster],
+    line_range: &Range<usize>,
+    plain: &str,
+    x: f32,
+) -> usize {
+    let nearest = clusters
         .iter()
-        .filter(|c| !plain[c.range.clone()].starts_with(['\n', '\r']))
+        .filter(|c| {
+            !plain
+                .get(c.range.clone())
+                .is_some_and(|s| s.starts_with(['\n', '\r']))
+        })
         .min_by(|a, b| {
-            let distance = |c: &roger_core::RichCluster| (c.x - x).max(x - c.x - c.width).max(0.0);
+            let distance = |c: &RichCluster| (c.x - x).max(x - c.x - c.width).max(0.0);
             distance(a).total_cmp(&distance(b))
         });
     match nearest {
         Some(c) if (x < c.x + c.width * 0.5) != c.rtl => c.range.start,
         Some(c) => c.range.end,
-        None => line.range.start,
+        None => line_range.start,
     }
+}
+
+pub fn x_at_clusters(clusters: &[RichCluster], line_range: &Range<usize>, offset: usize) -> f32 {
+    if clusters.is_empty() || offset <= line_range.start {
+        return clusters.first().map_or(0.0, |c| if c.rtl { c.x + c.width } else { c.x });
+    }
+    for c in clusters {
+        if offset == c.range.start {
+            return if c.rtl { c.x + c.width } else { c.x };
+        }
+        if offset > c.range.start && offset < c.range.end {
+            let frac = (offset - c.range.start) as f32 / (c.range.end - c.range.start).max(1) as f32;
+            return if c.rtl {
+                c.x + c.width * (1.0 - frac)
+            } else {
+                c.x + c.width * frac
+            };
+        }
+        if offset == c.range.end {
+            return if c.rtl { c.x } else { c.x + c.width };
+        }
+    }
+    clusters
+        .iter()
+        .map(|c| c.x + c.width)
+        .fold(0.0f32, f32::max)
+}
+
+fn offset_at(line: &RichLine, plain: &str, x: f32) -> usize {
+    offset_at_clusters(&line.clusters, &line.range, plain, x)
 }
 
 #[derive(PartialEq, Clone, Copy, Default)]
