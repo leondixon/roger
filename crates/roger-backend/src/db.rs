@@ -111,6 +111,8 @@ impl Database {
             .map_err(|e| format!("create artifact media dir: {e}"))?;
         let db_path = data_dir.join("clankers.db");
         let conn = Connection::open(&db_path).map_err(|e| format!("open db: {e}"))?;
+        conn.busy_timeout(std::time::Duration::from_secs(5))
+            .map_err(|e| format!("set busy timeout: {e}"))?;
         let db = Self {
             conn: Arc::new(Mutex::new(conn)),
             attachments_dir,

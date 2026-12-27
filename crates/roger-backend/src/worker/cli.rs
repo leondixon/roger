@@ -94,17 +94,21 @@ fn default_data_dir() -> PathBuf {
         .join("roger-worker")
 }
 
-fn generate_worker_token() -> Result<String, String> {
+pub(crate) fn generate_secret_token(prefix: &str) -> Result<String, String> {
     let mut bytes = [0u8; 32];
     SystemRandom::new()
         .fill(&mut bytes)
         .map_err(|_| "Failed to generate random token bytes".to_string())?;
-    let mut out = String::with_capacity(4 + bytes.len() * 2);
-    out.push_str("rgw_");
+    let mut out = String::with_capacity(prefix.len() + bytes.len() * 2);
+    out.push_str(prefix);
     for b in bytes {
         out.push_str(&format!("{b:02x}"));
     }
     Ok(out)
+}
+
+fn generate_worker_token() -> Result<String, String> {
+    generate_secret_token("rgw_")
 }
 
 fn generate_node_id() -> String {
@@ -112,7 +116,7 @@ fn generate_node_id() -> String {
     format!("wkr_{short}")
 }
 
-fn resolve_tailscale_ip() -> Result<IpAddr, String> {
+pub(crate) fn resolve_tailscale_ip() -> Result<IpAddr, String> {
     let out = Command::new("tailscale")
         .args(["ip", "-4"])
         .output()
@@ -132,7 +136,11 @@ fn resolve_tailscale_ip() -> Result<IpAddr, String> {
         .map_err(|e| format!("Invalid Tailscale IP '{first}': {e}"))
 }
 
-fn parse_flag_value(args: &[String], idx: &mut usize, flag: &str) -> Result<String, String> {
+pub(crate) fn parse_flag_value(
+    args: &[String],
+    idx: &mut usize,
+    flag: &str,
+) -> Result<String, String> {
     *idx += 1;
     args.get(*idx)
         .cloned()
@@ -151,8 +159,15 @@ fn save_config(path: &Path, cfg: &WorkerConfigFile) -> Result<(), String> {
     write_private(path, &json)
 }
 
+pub(crate) fn default_host_name(fallback: &str) -> String {
+    sysinfo::System::host_name()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| fallback.to_string())
+}
+
 fn default_worker_name() -> String {
-    sysinfo::System::host_name().unwrap_or_else(|| "roger-worker".to_string())
+    default_host_name("roger-worker")
 }
 
 fn cmd_init(args: &[String]) -> Result<(), String> {

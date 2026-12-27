@@ -5,12 +5,16 @@ use std::process::Command;
 
 pub const LAUNCHD_LABEL: &str = "com.roger.worker";
 
-pub fn plist_path() -> Result<PathBuf, String> {
+pub fn plist_path_for(label: &str) -> Result<PathBuf, String> {
     let home = dirs::home_dir().ok_or_else(|| "Could not determine home directory".to_string())?;
     Ok(home
         .join("Library")
         .join("LaunchAgents")
-        .join(format!("{LAUNCHD_LABEL}.plist")))
+        .join(format!("{label}.plist")))
+}
+
+pub fn plist_path() -> Result<PathBuf, String> {
+    plist_path_for(LAUNCHD_LABEL)
 }
 
 pub fn xml_escape(input: &str) -> String {
@@ -93,21 +97,20 @@ fn gui_domain() -> String {
     format!("gui/{uid}")
 }
 
-pub fn install_launchd_service(
-    binary_path: &Path,
-    config_path: &Path,
+pub fn install_launchd_plist(
+    label: &str,
+    plist_xml: &str,
     logs_dir: &Path,
 ) -> Result<PathBuf, String> {
     if !cfg!(target_os = "macos") {
         return Err("launchd service installation is only supported on macOS".to_string());
     }
-    let path = plist_path()?;
+    let path = plist_path_for(label)?;
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
     }
     fs::create_dir_all(logs_dir).map_err(|e| format!("create {}: {e}", logs_dir.display()))?;
 
-    let plist_xml = render_launchd_plist(binary_path, config_path, logs_dir);
     let tmp = path.with_extension(format!("plist.tmp-{}", std::process::id()));
     fs::write(&tmp, plist_xml)
         .and_then(|()| fs::rename(&tmp, &path))
@@ -140,8 +143,17 @@ pub fn install_launchd_service(
     Ok(path)
 }
 
-pub fn uninstall_launchd_service() -> Result<bool, String> {
-    let path = plist_path()?;
+pub fn install_launchd_service(
+    binary_path: &Path,
+    config_path: &Path,
+    logs_dir: &Path,
+) -> Result<PathBuf, String> {
+    let plist_xml = render_launchd_plist(binary_path, config_path, logs_dir);
+    install_launchd_plist(LAUNCHD_LABEL, &plist_xml, logs_dir)
+}
+
+pub fn uninstall_launchd_service_for(label: &str) -> Result<bool, String> {
+    let path = plist_path_for(label)?;
     if !path.exists() {
         return Ok(false);
     }
@@ -160,6 +172,10 @@ pub fn uninstall_launchd_service() -> Result<bool, String> {
 
     fs::remove_file(&path).map_err(|e| format!("remove {}: {e}", path.display()))?;
     Ok(true)
+}
+
+pub fn uninstall_launchd_service() -> Result<bool, String> {
+    uninstall_launchd_service_for(LAUNCHD_LABEL)
 }
 
 #[cfg(test)]

@@ -14,6 +14,7 @@ use crate::coordination::orchestrator::test_runner::TaskTestRunner;
 use crate::coordination::orchestrator::OrchestratorCoordinator;
 use crate::coordination::sandbox::{self, SandboxManager};
 use crate::db::Database;
+use crate::hub::HubIdentity;
 use crate::integrations::approval_gate::ApprovalGate;
 use crate::integrations::external::ExternalIntegrations;
 use crate::mcp::oauth::McpOAuth;
@@ -83,6 +84,7 @@ pub struct AppState {
     pub workers: Arc<crate::coordination::orchestrator::nodes::WorkerNodeManager>,
     pub data_dir: PathBuf,
     pub port: u16,
+    pub hub_identity: HubIdentity,
 }
 
 impl AppState {
@@ -118,6 +120,8 @@ impl AppState {
         let agent_updates = AgentUpdateService::new();
         let orchestrator = OrchestratorCoordinator::new();
         let test_runner = TaskTestRunner::default();
+        let hub_identity =
+            HubIdentity::local(&data_dir).expect("Failed to initialize machine_id");
         Self {
             db,
             active_streams: Arc::new(Mutex::new(HashMap::new())),
@@ -141,6 +145,7 @@ impl AppState {
             workers: Arc::new(crate::coordination::orchestrator::nodes::WorkerNodeManager::new()),
             data_dir,
             port,
+            hub_identity,
         }
     }
 }
@@ -149,6 +154,7 @@ pub fn build_router(state: AppState) -> Router {
     Router::new()
         .route("/api/ws", get(ws::ws_handler))
         .merge(settings::router())
+        .merge(crate::hub::router())
         .merge(system::router())
         .merge(workers::router())
         .merge(chats::router())

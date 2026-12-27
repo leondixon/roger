@@ -4,6 +4,7 @@ mod db;
 #[cfg(test)]
 mod e2e_tests;
 mod http;
+mod hub;
 mod integrations;
 mod llm;
 mod mcp;
@@ -30,6 +31,7 @@ use axum::{
 };
 use serde_json::json;
 use std::env;
+use std::ffi::OsString;
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -403,27 +405,17 @@ fn take_exit_with_launcher() -> bool {
     requested
 }
 
-fn main() {
-    if let Some(code) = runtime::build_slots::run_if_requested() {
-        std::process::exit(code);
-    }
-    if let Some(code) = worker::cli::run_if_requested() {
-        std::process::exit(code);
-    }
-    // Before the runtime starts: changing the environment is not safe once threads are running.
-    let auth_token = take_auth_token();
-    let exit_with_launcher = take_exit_with_launcher();
-    if sandbox_mode::enabled() {
-        sandbox_mode::pin_cheap_models();
-    }
-    tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-        .expect("Failed to start the async runtime")
-        .block_on(serve(auth_token, exit_with_launcher));
+pub(crate) struct ServeConfig {
+    pub bind_ip: IpAddr,
+    pub port: u16,
+    pub data_dir: PathBuf,
+    pub auth_token: Arc<String>,
+    pub exit_with_launcher: bool,
+    pub hub_mode: bool,
+    pub hub_name: Option<String>,
 }
 
-async fn serve(auth_token: Arc<String>, exit_with_launcher: bool) {
+fn serve_config_from_env(auth_token: Arc<String>, exit_with_launcher: bool) -> ServeConfig {
     let port: u16 = env::var("ROGER_PORT")
         .or_else(|_| env::var("PORT"))
         .ok()
@@ -449,6 +441,124 @@ async fn serve(auth_token: Arc<String>, exit_with_launcher: bool) {
         })
         .unwrap_or_else(|| IpAddr::from([127, 0, 0, 1]));
 
+    ServeConfig {
+        bind_ip,
+        port,
+        data_dir,
+        auth_token,
+        exit_with_launcher,
+        hub_mode: false,
+        hub_name: None,
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum TopLevelAction {
+    Serve,
+    PrintVersion,
+    PrintHelp,
+    UsageError(String),
+}
+
+fn parse_top_level_args(args: &[OsString]) -> TopLevelAction {
+    if args.is_empty() {
+        return TopLevelAction::Serve;
+    }
+    let first = args[0].to_string_lossy();
+    match first.as_ref() {
+        "--version" | "-V" if args.len() == 1 => TopLevelAction::PrintVersion,
+        "--help" | "-h" | "help" if args.len() == 1 => TopLevelAction::PrintHelp,
+        "--version" | "-V" | "--help" | "-h" | "help" => {
+            let extra = args[1].to_string_lossy();
+            TopLevelAction::UsageError(format!("Unexpected argument '{extra}' after '{first}'"))
+        }
+        other => TopLevelAction::UsageError(format!("Unknown argument '{other}'")),
+    }
+}
+
+fn format_version_line() -> String {
+    let version = env!("CARGO_PKG_VERSION");
+    match hub::build_commit() {
+        Some(commit) => format!("roger-backend {version} ({commit})"),
+        None => format!("roger-backend {version}"),
+    }
+}
+
+fn format_top_level_help() -> String {
+    format!(
+        "Usage:\n\
+         \x20 roger-backend                       Start the local Roger backend server\n\
+         \x20 roger-backend hub <subcommand>      Manage and run a Roger hub service\n\
+         \x20 roger-backend worker <subcommand>   Manage and run a remote Roger worker\n\
+         \x20 roger-backend --version | -V        Print version information and exit\n\
+         \x20 roger-backend --help | -h           Print this help message and exit\n\n\
+         Hub subcommands:    init, serve, status, install, uninstall\n\
+         Worker subcommands: init, serve, status, rotate, uninstall\n\n\
+         Environment (local backend mode):\n\
+         \x20 ROGER_PORT        Listening port (default: 47821)\n\
+         \x20 ROGER_BIND        Bind IP address (default: 127.0.0.1)\n\
+         \x20 ROGER_DATA_DIR    Data directory path\n\
+         \x20 ROGER_AUTH_TOKEN  Bearer token required for API requests (version {})",
+        env!("CARGO_PKG_VERSION")
+    )
+}
+
+fn main() {
+    if let Some(code) = runtime::build_slots::run_if_requested() {
+        std::process::exit(code);
+    }
+    if let Some(code) = worker::cli::run_if_requested() {
+        std::process::exit(code);
+    }
+    if let Some(code) = hub::cli::run_if_requested() {
+        std::process::exit(code);
+    }
+    let extra_args: Vec<OsString> = env::args_os().skip(1).collect();
+    match parse_top_level_args(&extra_args) {
+        TopLevelAction::Serve => {}
+        TopLevelAction::PrintVersion => {
+            println!("{}", format_version_line());
+            std::process::exit(0);
+        }
+        TopLevelAction::PrintHelp => {
+            println!("{}", format_top_level_help());
+            std::process::exit(0);
+        }
+        TopLevelAction::UsageError(msg) => {
+            eprintln!("ERROR: {msg}\nRun `roger-backend --help` for usage.");
+            std::process::exit(2);
+        }
+    }
+    // Before the runtime starts: changing the environment is not safe once threads are running.
+    let auth_token = take_auth_token();
+    let exit_with_launcher = take_exit_with_launcher();
+    if sandbox_mode::enabled() {
+        sandbox_mode::pin_cheap_models();
+    }
+    let config = serve_config_from_env(auth_token, exit_with_launcher);
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("Failed to start the async runtime")
+        .block_on(serve(config));
+}
+
+pub(crate) async fn serve(config: ServeConfig) {
+    let ServeConfig {
+        bind_ip,
+        port,
+        data_dir,
+        auth_token,
+        exit_with_launcher,
+        hub_mode,
+        hub_name,
+    } = config;
+
+    if hub_mode && auth_token.trim().is_empty() {
+        eprintln!("ERROR: Refusing to start hub without an auth token.");
+        std::process::exit(1);
+    }
+
     if let Err(msg) = validate_bind_auth(bind_ip, &auth_token) {
         eprintln!("ERROR: {msg}");
         std::process::exit(1);
@@ -466,6 +576,11 @@ async fn serve(auth_token: Arc<String>, exit_with_launcher: bool) {
     let initial_settings = db.get_settings().unwrap_or_default();
 
     let mut state = AppState::new_with_data_dir(db, agents, data_dir, port);
+    state.hub_identity.hub = hub_mode;
+    if let Some(name) = hub_name {
+        state.hub_identity.name = name;
+    }
+    let _hub_backups = hub_mode.then(|| hub::backup::spawn_hub_backup_task(state.data_dir.clone()));
     state.auto_fix = coordination::auto_fix::AutoFix::from_env();
     let startup_recovery = state.orchestrator.begin_startup_recovery();
     state.mcp_setups.start(&state);
@@ -808,5 +923,53 @@ mod auth_tests {
             extract_orchestrator_artifact_preview_id("/api/orchestrator"),
             None
         );
+    }
+
+    #[test]
+    fn test_top_level_args_parsing() {
+        let os = |items: &[&str]| -> Vec<OsString> {
+            items.iter().map(OsString::from).collect()
+        };
+        assert_eq!(parse_top_level_args(&os(&[])), TopLevelAction::Serve);
+        assert_eq!(
+            parse_top_level_args(&os(&["--version"])),
+            TopLevelAction::PrintVersion
+        );
+        assert_eq!(
+            parse_top_level_args(&os(&["-V"])),
+            TopLevelAction::PrintVersion
+        );
+        assert_eq!(
+            parse_top_level_args(&os(&["--help"])),
+            TopLevelAction::PrintHelp
+        );
+        assert_eq!(parse_top_level_args(&os(&["-h"])), TopLevelAction::PrintHelp);
+        assert_eq!(
+            parse_top_level_args(&os(&["help"])),
+            TopLevelAction::PrintHelp
+        );
+
+        assert!(matches!(
+            parse_top_level_args(&os(&["--unknown"])),
+            TopLevelAction::UsageError(msg) if msg.contains("--unknown")
+        ));
+        assert!(matches!(
+            parse_top_level_args(&os(&["bogus"])),
+            TopLevelAction::UsageError(msg) if msg.contains("bogus")
+        ));
+        assert!(matches!(
+            parse_top_level_args(&os(&["--version", "extra"])),
+            TopLevelAction::UsageError(msg) if msg.contains("extra")
+        ));
+
+        let ver = format_version_line();
+        assert!(ver.starts_with("roger-backend "));
+        assert!(ver.contains(env!("CARGO_PKG_VERSION")));
+
+        let help = format_top_level_help();
+        assert!(help.contains("--version"));
+        assert!(help.contains("--help"));
+        assert!(help.contains("hub"));
+        assert!(help.contains("worker"));
     }
 }
