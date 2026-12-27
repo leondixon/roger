@@ -7,7 +7,8 @@ use roger_core::{
 use roger_kit::{divider, label, paragraph, ButtonVariant, Tone};
 use roger_layout::{Align, Element, LayoutStyle};
 use roger_protocol::{
-    PatchWorkerReq, WorkerCommand, WorkerNodeStatus, WorkerNodeView, WorkerPairReq, WorkerTelemetry,
+    PatchWorkerReq, SyncState, WorkerCommand, WorkerNodeStatus, WorkerNodeView, WorkerPairReq,
+    WorkerTelemetry,
 };
 use roger_state::features::settings::{
     field, status_label, HubBusy, HubStatus, HubStatusTone, HUB_ACTION_CONNECT,
@@ -151,10 +152,18 @@ fn hub(view: &View<'_>) -> Element {
         )
     };
 
+    let sync_healthy = hub.sync_status.as_ref().is_none_or(|sync| {
+        matches!(
+            sync.state,
+            SyncState::UpToDate | SyncState::Syncing | SyncState::Connecting
+        )
+    });
     let connect_disabled = demo
         || busy
         || (hub.connected
             && matches!(hub.status, HubStatus::Connected { .. })
+            && sync_healthy
+            && !hub.sync_unsupported
             && state.field_text(field::HUB_TOKEN).trim().is_empty());
     let connect_btn = if connect_disabled {
         view.disabled_button_sized(
@@ -642,4 +651,99 @@ pub(super) fn build(view: &View<'_>) -> Section {
         blocks.push(block);
     }
     Section { actions, blocks }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::render_view;
+    use roger_core::{AccentName, SettingsSection, Size, ThemeMode, ViewMode};
+    use roger_protocol::{HubInfo, SyncState, SyncStatus};
+    use roger_state::{AppState, ConnectionStatus, HubEvent, HubProbeOutcome};
+    use roger_text::FontEngine;
+    use roger_tokens::TokenBundle;
+
+    #[test]
+    fn hub_section_renders_sync_description_and_status_in_dark_and_light() {
+        let mut state = AppState::empty_live("http://127.0.0.1:47821", false);
+        state.connection = ConnectionStatus::Connected;
+        state.settings_open = true;
+        state.settings_section = SettingsSection::Workers;
+        state.now_ms = 1_798_365_900_000;
+        state.apply_hub_event(HubEvent::ConnectFinished {
+            address: "http://100.64.1.2:47820".into(),
+            outcome: HubProbeOutcome::Connected(HubInfo {
+                hub: true,
+                name: "mini".into(),
+                machine_id: "m-1".into(),
+                version: "0.1.0".into(),
+                commit: None,
+            }),
+            saved_token: true,
+            at_ms: state.now_ms,
+        });
+        state.apply_hub_event(HubEvent::SyncStatusUpdated {
+            status: SyncStatus {
+                on: true,
+                hub_name: Some("mini".into()),
+                state: SyncState::UpToDate,
+                waiting: 0,
+                clashes: 0,
+                ..SyncStatus::default()
+            },
+        });
+
+        let bundle = TokenBundle::embedded();
+        let engine = FontEngine::new();
+        let viewport = Size::new(1280.0, 820.0);
+
+        for theme in [ThemeMode::Dark, ThemeMode::Light] {
+            let tokens = bundle.resolve(theme, AccentName::Indigo, 3);
+            let frame = render_view(
+                &state,
+                &tokens,
+                viewport,
+                ViewMode::Main,
+                0.0,
+                None,
+                None,
+                0,
+                &engine,
+            );
+            let status = frame
+                .ui_tree
+                .find_by_test_id("hub-status")
+                .expect("hub-status node");
+            assert_eq!(status.label, "In step with mini");
+            let has_description = frame.ui_tree.nodes.iter().any(|n| {
+                n.label
+                    .contains("Keeps this Mac's threads in step with a Roger that is always on.")
+            });
+            assert!(has_description, "missing updated Hub description in {theme:?}");
+            let has_old_text = frame
+                .ui_tree
+                .nodes
+                .iter()
+                .any(|n| n.label.contains("Syncing is not available yet"));
+            assert!(!has_old_text, "old placeholder text still rendered");
+        }
+
+        state.apply_hub_event(HubEvent::SyncUnsupported);
+        let tokens = bundle.resolve(ThemeMode::Dark, AccentName::Indigo, 3);
+        let frame = render_view(
+            &state,
+            &tokens,
+            viewport,
+            ViewMode::Main,
+            0.0,
+            None,
+            None,
+            0,
+            &engine,
+        );
+        let status = frame
+            .ui_tree
+            .find_by_test_id("hub-status")
+            .expect("hub-status node");
+        assert_eq!(status.label, "Update Roger to sync.");
+    }
 }
