@@ -71,7 +71,7 @@ impl RichText {
     }
 
     pub fn line_height_px(&self) -> f32 {
-        (self.size * self.line_height).ceil().max(1.0)
+        (self.size * self.line_height).max(1.0)
     }
 
     pub fn plain_text(&self) -> String {

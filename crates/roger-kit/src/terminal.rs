@@ -38,7 +38,7 @@ impl CellSize {
         Self {
             font_size,
             width: (width / SAMPLE as f32).max(1.0),
-            height: sample.line_height_px(),
+            height: sample.line_height_px().ceil(),
         }
     }
 }

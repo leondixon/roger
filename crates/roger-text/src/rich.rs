@@ -191,35 +191,38 @@ impl FontEngine {
     ) {
         let text = span.text.as_str();
         let shapes = self.has_sans_font();
-        let mut prev: Option<char> = None;
+        let weight = match span.font {
+            FontKind::Mono => FontWeight::Regular,
+            FontKind::Sans => span.weight,
+        };
+        let mut simple_run: Option<Range<usize>> = None;
         let mut run: Option<(Range<usize>, u16, Level)> = None;
 
-        for (at, cluster) in text.grapheme_indices(true) {
-            let start = base + at;
-            let end = start + cluster.len();
-            let level = level_at(start);
-            let blank = cluster.starts_with(['\n', '\r', '\t', ' ']);
-            let simple = blank
-                || !shapes
-                || (!span.italic
-                    // why: the shaper swaps mirrored brackets in right-to-left runs.
-                    && !level.is_rtl()
-                    && faces::is_simple(cluster, |c| self.primary_has(span.font, c)));
-            if simple {
-                if let Some(r) = run.take() {
-                    shape_run(text, base, r, idx, span.size, out);
-                }
+        let flush_simple = |simple: &mut Option<Range<usize>>, out: &mut Shaped| {
+            let Some(range) = simple.take() else {
+                return;
+            };
+            let slice = &text[range.start - base..range.end - base];
+            let shaped_adv = self
+                .primary_face(span.font)
+                .map(|face| face.char_advances(slice, weight, span.size));
+            let mut prev: Option<char> = None;
+            let mut char_idx = 0usize;
+            for (rel, cluster) in slice.grapheme_indices(true) {
+                let start = range.start + rel;
+                let end = start + cluster.len();
+                let level = level_at(start);
+                let blank = cluster.starts_with(['\n', '\r', '\t', ' ']);
                 let ch = cluster.chars().next().unwrap_or(' ');
-                // why: bold is synthesised wider, which would break the columns of mono text.
-                let weight = match span.font {
-                    FontKind::Mono => FontWeight::Regular,
-                    FontKind::Sans => span.weight,
-                };
+                let n_chars = cluster.chars().count();
                 let advance = if ch == '\n' || ch == '\r' {
                     0.0
+                } else if let Some(advs) = &shaped_adv {
+                    advs[char_idx..char_idx + n_chars].iter().sum()
                 } else {
                     self.measure_char_step(ch, prev, span.font, weight, span.size, 1.0)
                 };
+                char_idx += n_chars;
                 let glyph_start = out.glyphs.len();
                 if !ch.is_whitespace() && !ch.is_control() {
                     out.glyphs.push(Glyph {
@@ -240,22 +243,45 @@ impl FontEngine {
                     space: blank,
                 });
                 prev = Some(ch);
+            }
+        };
+
+        for (at, cluster) in text.grapheme_indices(true) {
+            let start = base + at;
+            let end = start + cluster.len();
+            let level = level_at(start);
+            let blank = cluster.starts_with(['\n', '\r', '\t', ' ']);
+            let simple = blank
+                || !shapes
+                || (!span.italic
+                    // why: the shaper swaps mirrored brackets in right-to-left runs.
+                    && !level.is_rtl()
+                    && faces::is_simple(cluster, |c| self.primary_has(span.font, c)));
+            if simple {
+                if let Some(r) = run.take() {
+                    shape_run(text, base, r, idx, weight, span.size, out);
+                }
+                match &mut simple_run {
+                    Some(range) => range.end = end,
+                    None => simple_run = Some(start..end),
+                }
                 continue;
             }
-            prev = None;
+            flush_simple(&mut simple_run, out);
             let face = faces::pick(cluster, span.font, span.italic);
             match &mut run {
                 Some((range, f, l)) if *f == face && *l == level => range.end = end,
                 _ => {
                     if let Some(r) = run.take() {
-                        shape_run(text, base, r, idx, span.size, out);
+                        shape_run(text, base, r, idx, weight, span.size, out);
                     }
                     run = Some((start..end, face, level));
                 }
             }
         }
+        flush_simple(&mut simple_run, out);
         if let Some(r) = run.take() {
-            shape_run(text, base, r, idx, span.size, out);
+            shape_run(text, base, r, idx, weight, span.size, out);
         }
     }
 
@@ -270,8 +296,7 @@ impl FontEngine {
         let lines = break_lines(&shaped.clusters, limit);
         let widest = lines.iter().map(|(_, w)| *w).fold(0.0f32, f32::max);
         let base_font = text.spans.first().map_or(FontKind::Sans, |s| s.font);
-        let (ascent, descent) = self.vertical_metrics(base_font, text.size);
-        let baseline_in_line = (line_h - (ascent - descent)) * 0.5 + ascent;
+        let baseline_in_line = self.baseline_in_line(base_font, text.size, line_h);
 
         let mut layout = RichLayout {
             width: widest.ceil(),
@@ -352,6 +377,7 @@ fn shape_run(
     base: usize,
     (range, face, level): (Range<usize>, u16, Level),
     span: u32,
+    weight: FontWeight,
     size: f32,
     out: &mut Shaped,
 ) {
@@ -359,7 +385,7 @@ fn shape_run(
     let Some(loaded) = faces::face(face) else {
         return;
     };
-    let mut glyphs = loaded.shape(source, range.start, size, level.is_rtl());
+    let mut glyphs = loaded.shape(source, range.start, weight, size, level.is_rtl());
     if level.is_rtl() {
         // why: shaping returns right-to-left runs in visual order, but clusters are kept in
         // logical order until the line is reordered. A stable sort keeps marks with their base.

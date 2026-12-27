@@ -839,7 +839,7 @@ mod tests {
         let height = |f: &roger_core::FrameOutput| {
             f.ui_tree.find_by_test_id("doc/0/content").unwrap().bounds.height
         };
-        assert_eq!(height(&open) - height(&collapsed), 16.0 * 20.0);
+        assert_eq!(height(&open) - height(&collapsed), 16.0 * (12.5 * 1.55));
     }
 
     #[test]

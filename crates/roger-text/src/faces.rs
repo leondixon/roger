@@ -1,10 +1,12 @@
 //! why: ab_glyph is the fast path, harfrust and swash the rest; the ~200 MB emoji font maps lazily.
 
 use memmap2::Mmap;
+use parking_lot::RwLock;
 use roger_core::{FontKind, FontWeight, RasterizedGlyph};
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::fs::File;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use swash::scale::{image::Content, Render, ScaleContext, Source, StrikeWith};
 use swash::text::{Codepoint, Script};
 use swash::{CacheKey, FontRef, NormalizedCoord};
@@ -51,7 +53,7 @@ pub(crate) struct Face {
     upem: f32,
     has_weight_axis: bool,
     coords: [Vec<NormalizedCoord>; 4],
-    trak: Vec<(f32, i16)>,
+    instances: RwLock<HashMap<(u8, u16), Arc<harfrust::Font>>>,
 }
 
 fn weight_index(weight: FontWeight) -> usize {
@@ -70,79 +72,6 @@ fn weight_value(weight: FontWeight) -> f32 {
         FontWeight::SemiBold => 600.0,
         FontWeight::Bold => 700.0,
     }
-}
-
-fn parse_trak_zero(data: &[u8]) -> Vec<(f32, i16)> {
-    if data.len() < 12 {
-        return Vec::new();
-    }
-    let num_tables = u16::from_be_bytes([data[4], data[5]]) as usize;
-    let mut trak_off = None;
-    for i in 0..num_tables {
-        let rec = 12 + i * 16;
-        if rec + 16 > data.len() {
-            break;
-        }
-        if &data[rec..rec + 4] == b"trak" {
-            let off = u32::from_be_bytes([data[rec + 8], data[rec + 9], data[rec + 10], data[rec + 11]]) as usize;
-            let len = u32::from_be_bytes([data[rec + 12], data[rec + 13], data[rec + 14], data[rec + 15]]) as usize;
-            if off + len <= data.len() && len >= 12 {
-                trak_off = Some((off, len));
-            }
-            break;
-        }
-    }
-    let Some((off, len)) = trak_off else {
-        return Vec::new();
-    };
-    let table = &data[off..off + len];
-    let h_off = u16::from_be_bytes([table[6], table[7]]) as usize;
-    if h_off == 0 || h_off + 8 > table.len() {
-        return Vec::new();
-    }
-    let n_tracks = u16::from_be_bytes([table[h_off], table[h_off + 1]]) as usize;
-    let n_sizes = u16::from_be_bytes([table[h_off + 2], table[h_off + 3]]) as usize;
-    let size_off = u32::from_be_bytes([
-        table[h_off + 4],
-        table[h_off + 5],
-        table[h_off + 6],
-        table[h_off + 7],
-    ]) as usize;
-    if n_sizes == 0 || size_off + n_sizes * 4 > table.len() {
-        return Vec::new();
-    }
-    let mut sizes = Vec::with_capacity(n_sizes);
-    for i in 0..n_sizes {
-        let p = size_off + i * 4;
-        let fixed = i32::from_be_bytes([table[p], table[p + 1], table[p + 2], table[p + 3]]);
-        sizes.push(fixed as f32 / 65536.0);
-    }
-    for k in 0..n_tracks {
-        let entry = h_off + 8 + k * 8;
-        if entry + 8 > table.len() {
-            break;
-        }
-        let track = i32::from_be_bytes([
-            table[entry],
-            table[entry + 1],
-            table[entry + 2],
-            table[entry + 3],
-        ]);
-        if track == 0 {
-            let val_off = u16::from_be_bytes([table[entry + 6], table[entry + 7]]) as usize;
-            if val_off + n_sizes * 2 > table.len() {
-                return Vec::new();
-            }
-            return (0..n_sizes)
-                .map(|i| {
-                    let p = val_off + i * 2;
-                    let v = i16::from_be_bytes([table[p], table[p + 1]]);
-                    (sizes[i], v)
-                })
-                .collect();
-        }
-    }
-    Vec::new()
 }
 
 pub(crate) struct ShapedGlyph {
@@ -180,7 +109,6 @@ impl Face {
             make_coords(FontWeight::SemiBold),
             make_coords(FontWeight::Bold),
         ];
-        let trak = parse_trak_zero(data);
         Some(Self {
             data,
             offset: font.offset,
@@ -189,7 +117,7 @@ impl Face {
             upem,
             has_weight_axis,
             coords,
-            trak,
+            instances: RwLock::new(HashMap::new()),
         })
     }
 
@@ -201,27 +129,22 @@ impl Face {
         &self.coords[weight_index(weight)]
     }
 
-    pub(crate) fn trak_px(&self, css_size: f32) -> f32 {
-        if self.trak.is_empty() {
-            return 0.0;
+    fn instance_for(&self, weight: FontWeight, css_size: f32) -> Arc<harfrust::Font> {
+        let w_key = weight_index(weight) as u8;
+        let opsz = css_size.clamp(TEXT_OPSZ, 96.0);
+        let opsz_key = (opsz * 4.0).round() as u16;
+        let key = (w_key, opsz_key);
+        if let Some(inst) = self.instances.read().get(&key) {
+            return Arc::clone(inst);
         }
-        let units = if css_size <= self.trak[0].0 {
-            f32::from(self.trak[0].1)
-        } else if css_size >= self.trak[self.trak.len() - 1].0 {
-            f32::from(self.trak[self.trak.len() - 1].1)
-        } else {
-            let mut val = 0.0;
-            for w in self.trak.windows(2) {
-                if css_size >= w[0].0 && css_size <= w[1].0 {
-                    let span = (w[1].0 - w[0].0).max(0.001);
-                    let t = (css_size - w[0].0) / span;
-                    val = f32::from(w[0].1) + (f32::from(w[1].1) - f32::from(w[0].1)) * t;
-                    break;
-                }
-            }
-            val
-        };
-        units * css_size / self.upem
+        let built = Arc::new(
+            self.shaping
+                .instance_builder()
+                .variations([("wght", weight_value(weight)), ("opsz", f32::from(opsz_key) * 0.25)])
+                .build(),
+        );
+        self.instances.write().insert(key, Arc::clone(&built));
+        built
     }
 
     pub(crate) fn glyph_id(&self, ch: char) -> u16 {
@@ -233,13 +156,107 @@ impl Face {
         if gid == 0 {
             return None;
         }
-        let coords = self.coords_for(weight);
-        let adv = self
-            .font_ref()
-            .glyph_metrics(coords)
-            .scale(css_size)
-            .advance_width(gid);
-        Some((adv + self.trak_px(css_size)).max(0.0))
+        let mut buf = [0u8; 4];
+        let s = ch.encode_utf8(&mut buf);
+        self.char_advances(s, weight, css_size).into_iter().next()
+    }
+
+    pub(crate) fn char_advances(&self, text: &str, weight: FontWeight, css_size: f32) -> Vec<f32> {
+        let char_count = text.chars().count();
+        if char_count == 0 {
+            return Vec::new();
+        }
+        let mut advances = vec![0.0f32; char_count];
+        let mut char_by_byte = Vec::with_capacity(char_count);
+        for (byte_idx, _) in text.char_indices() {
+            char_by_byte.push(byte_idx);
+        }
+        let inst = if self.has_weight_axis {
+            Some(self.instance_for(weight, css_size))
+        } else {
+            None
+        };
+        let font = harfrust::ShaperFont::new(inst.as_deref().unwrap_or(&self.shaping));
+        let k = css_size / self.upem;
+        let space_adv = || {
+            let mut sb = harfrust::Buffer::new();
+            sb.push(' ' as u32, 0);
+            sb.guess_segment_properties();
+            sb.set_direction(harfrust::Direction::LeftToRight);
+            if harfrust::shape(
+                &font,
+                &mut sb,
+                harfrust::ShapeOptions::new().point_size(Some(css_size)),
+            )
+            .is_ok()
+            {
+                let sum: f32 = sb.glyph_positions().iter().map(|p| p.x_advance as f32 * k).sum();
+                if sum > 0.0 {
+                    return sum;
+                }
+            }
+            css_size * 0.32
+        };
+
+        let mut seg_start = 0usize;
+        let bytes = text.as_bytes();
+        while seg_start < text.len() {
+            let mut seg_end = seg_start;
+            while seg_end < text.len() {
+                let b = bytes[seg_end];
+                if b == b'\t' || b == b'\r' {
+                    break;
+                }
+                let ch = text[seg_end..].chars().next().unwrap();
+                if ch == '↵' && self.glyph_id('↵') == 0 {
+                    break;
+                }
+                seg_end += ch.len_utf8();
+            }
+            if seg_end > seg_start {
+                let slice = &text[seg_start..seg_end];
+                let mut buffer = harfrust::Buffer::new();
+                for (rel, ch) in slice.char_indices() {
+                    buffer.push(ch as u32, (seg_start + rel) as u32);
+                }
+                buffer.guess_segment_properties();
+                buffer.set_direction(harfrust::Direction::LeftToRight);
+                if harfrust::shape(
+                    &font,
+                    &mut buffer,
+                    harfrust::ShapeOptions::new().point_size(Some(css_size)),
+                )
+                .is_ok()
+                {
+                    for (info, pos) in buffer.glyph_infos().iter().zip(buffer.glyph_positions()) {
+                        let byte_pos = info.cluster as usize;
+                        if let Ok(ci) = char_by_byte.binary_search(&byte_pos) {
+                            let adv = if info.glyph_id == 0 {
+                                space_adv()
+                            } else {
+                                (pos.x_advance as f32 * k).max(0.0)
+                            };
+                            advances[ci] += adv;
+                        }
+                    }
+                }
+            }
+            if seg_end < text.len() {
+                let ch = text[seg_end..].chars().next().unwrap();
+                if let Ok(ci) = char_by_byte.binary_search(&seg_end) {
+                    advances[ci] = match ch {
+                        '\r' => 0.0,
+                        '\t' => space_adv() * 4.0,
+                        '↵' => css_size * 0.86,
+                        _ => 0.0,
+                    };
+                }
+                seg_start = seg_end + ch.len_utf8();
+            } else {
+                break;
+            }
+        }
+        advances
     }
 
     pub(crate) fn vertical_metrics(&self, weight: FontWeight, px_size: f32) -> (f32, f32) {
@@ -259,7 +276,14 @@ impl Face {
         self.font_ref().charmap().map(ch) != 0
     }
 
-    pub(crate) fn shape(&self, text: &str, base: usize, size: f32, rtl: bool) -> Vec<ShapedGlyph> {
+    pub(crate) fn shape(
+        &self,
+        text: &str,
+        base: usize,
+        weight: FontWeight,
+        size: f32,
+        rtl: bool,
+    ) -> Vec<ShapedGlyph> {
         let mut buffer = harfrust::Buffer::new();
         for (i, ch) in text.char_indices() {
             buffer.push(ch as u32, (base + i) as u32);
@@ -270,9 +294,18 @@ impl Face {
         } else {
             harfrust::Direction::LeftToRight
         });
-        let font = harfrust::ShaperFont::new(&self.shaping);
-        harfrust::shape(&font, &mut buffer, harfrust::ShapeOptions::new())
-            .expect("direction is set and the buffer holds unshaped text");
+        let inst = if self.has_weight_axis {
+            Some(self.instance_for(weight, size))
+        } else {
+            None
+        };
+        let font = harfrust::ShaperFont::new(inst.as_deref().unwrap_or(&self.shaping));
+        harfrust::shape(
+            &font,
+            &mut buffer,
+            harfrust::ShapeOptions::new().point_size(Some(size)),
+        )
+        .expect("direction is set and the buffer holds unshaped text");
         let k = size / self.upem;
         buffer
             .glyph_infos()
