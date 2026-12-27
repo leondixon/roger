@@ -79,9 +79,16 @@ async fn project_repo_index_endpoints_and_canvas_mode_setting() {
     let (base, state, tmp) = spawn_test_server().await;
     let client = reqwest::Client::new();
 
-    // Default orchestrator_canvas_mode is "network" and persists "orbit"
     let s0 = state.db.get_settings().unwrap();
-    assert_eq!(s0.orchestrator_canvas_mode, "network");
+    assert_eq!(s0.orchestrator_canvas_mode, "orbit25");
+    let network = state
+        .db
+        .patch_settings(PatchSettingsReq {
+            orchestrator_canvas_mode: Some("network".to_string()),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(network.orchestrator_canvas_mode, "network");
     let s1 = state
         .db
         .patch_settings(PatchSettingsReq {
@@ -113,7 +120,7 @@ async fn project_repo_index_endpoints_and_canvas_mode_setting() {
             ..Default::default()
         })
         .unwrap();
-    assert_eq!(s2.orchestrator_canvas_mode, "network");
+    assert_eq!(s2.orchestrator_canvas_mode, "orbit25");
 
     // Create a real temp repo and register it as a project via HTTP POST /api/projects
     let repo_dir = tmp.join("sample-repo");

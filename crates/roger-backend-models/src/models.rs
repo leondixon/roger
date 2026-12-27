@@ -140,7 +140,7 @@ impl AppSettings {
 }
 
 fn default_orchestrator_canvas_mode() -> String {
-    "network".to_string()
+    "orbit25".to_string()
 }
 
 fn default_auto_resume_threads() -> bool {
@@ -149,10 +149,10 @@ fn default_auto_resume_threads() -> bool {
 
 pub fn normalize_orchestrator_canvas_mode(raw: &str) -> String {
     match raw.trim().to_ascii_lowercase().as_str() {
+        "network" => "network".to_string(),
         "orbit" | "classic" | "classic_orbit" => "orbit".to_string(),
-        "orbit25" => "orbit25".to_string(),
         "orbit25light" => "orbit25light".to_string(),
-        _ => "network".to_string(),
+        _ => default_orchestrator_canvas_mode(),
     }
 }
 
