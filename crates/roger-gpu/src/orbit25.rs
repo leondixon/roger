@@ -13,7 +13,6 @@ use std::f32::consts::TAU;
 use std::sync::OnceLock;
 
 const FLOOR_REACH: f32 = 1.20;
-const LIGHT_BUCKETS: f32 = 720.0;
 const DIMMED: f32 = 0.68;
 const MAX_SPARKS: usize = 400;
 
@@ -358,7 +357,7 @@ struct PlanetCache {
     shaded_palette: [[[f32; 4]; 4]; 8],
     surface_key: Option<(i32, i32)>,
     surface_pixels: Vec<SurfacePixel>,
-    runs_key: Option<(i32, i32, i16, u8)>,
+    runs_key: Option<(i32, i32, i8, i8, u8)>,
     baked_body: BakedGrid,
     ring_back: Option<BakedGrid>,
     ring_front: Option<BakedGrid>,
@@ -768,7 +767,8 @@ impl PlanetCache {
         spec: &PlanetSpec,
         slide: i32,
         cloud_slide: i32,
-        light_bucket: i16,
+        lx_q: i8,
+        ly_q: i8,
         lamps: u8,
     ) {
         let eff_cloud = if matches!(spec.surface, Surface::Land) {
@@ -776,7 +776,7 @@ impl PlanetCache {
         } else {
             0
         };
-        let key = (slide, eff_cloud, light_bucket, lamps);
+        let key = (slide, eff_cloud, lx_q, ly_q, lamps);
         if self.runs_key == Some(key) {
             return;
         }
@@ -804,8 +804,8 @@ impl PlanetCache {
         }
 
         let lamp_threshold = f32::from(lamps) * 0.022;
-        let angle = f32::from(light_bucket) * (TAU / LIGHT_BUCKETS);
-        let (ly, lx) = angle.sin_cos();
+        let lx = f32::from(lx_q) * 0.125;
+        let ly = f32::from(ly_q) * 0.125;
         let rf_inv = 1.0 / rf;
         let lx17 = lx * 1.7;
         let ly17 = ly * 1.7;
@@ -1380,12 +1380,14 @@ fn emit_orbit25_inner(
                 let p_x = p.x * scale;
                 let p_y = p.y * scale;
                 let alpha = 1.0 - p.dim * DIMMED;
+                let ring_ox = p_x - 0.5 * px;
+                let ring_oy = p_y - 0.5 * px;
                 if let Some(ring_back) = &p_cache.ring_back {
-                    emit_baked_grid(out, clip, p_x, p_y, px, ring_back, alpha);
+                    emit_baked_grid(out, clip, ring_ox, ring_oy, px, ring_back, alpha);
                 }
                 emit_planet_body(out, clip, p, p_x, p_y, px, alpha, spec, p_cache);
                 if let Some(ring_front) = &p_cache.ring_front {
-                    emit_baked_grid(out, clip, p_x, p_y, px, ring_front, alpha);
+                    emit_baked_grid(out, clip, ring_ox, ring_oy, px, ring_front, alpha);
                 }
             }
             DepthItem::Roger { .. } => {
@@ -1739,6 +1741,9 @@ fn rebuild_backdrop_cache(
         &mut cache.backdrop_pre_twinkle,
         clip,
         phys_bounds,
+        cx,
+        cy,
+        scale,
         light,
         high_res,
     );
@@ -1785,10 +1790,14 @@ fn build_nebula_runs(cols: i32, rows: i32) -> Vec<(u16, u16, u16, u8)> {
     out
 }
 
+#[allow(clippy::too_many_arguments)]
 fn emit_nebula_haze(
     out: &mut Vec<QuadInstance>,
     clip: [f32; 4],
     bounds: Rect,
+    cx: f32,
+    cy: f32,
+    scale: f32,
     light: bool,
     high_res: bool,
 ) {
@@ -1797,8 +1806,9 @@ fn emit_nebula_haze(
     } else {
         (136.0_f32, 86.0_f32, nebula_runs_low())
     };
-    let cell_w = bounds.width / cols;
-    let cell_h = bounds.height / rows;
+    let px = ((bounds.width + 40.0 * scale) / cols).max((bounds.height + 40.0 * scale) / rows);
+    let origin_x = cx - cols * 0.5 * px;
+    let origin_y = cy - rows * 0.5 * px;
     let fills = if light {
         [rgb8(0xe3, 0xe6, 0xf0), rgb8(0xdc, 0xe0, 0xee)]
     } else {
@@ -1806,16 +1816,16 @@ fn emit_nebula_haze(
     };
 
     for &(row, start, end, lvl) in runs {
-        let y0 = (bounds.y + f32::from(row) * cell_h).round();
-        let y1 = (bounds.y + f32::from(row + 1) * cell_h).round();
+        let y0 = (origin_y + f32::from(row) * px).round();
+        let y1 = (origin_y + f32::from(row + 1) * px).round();
         let h = y1 - y0;
-        if h <= 0.0 {
+        if h <= 0.0 || y1 < bounds.y || y0 > bounds.bottom() {
             continue;
         }
-        let x0 = (bounds.x + f32::from(start) * cell_w).round();
-        let x1 = (bounds.x + f32::from(end) * cell_w).round();
+        let x0 = (origin_x + f32::from(start) * px).round();
+        let x1 = (origin_x + f32::from(end) * px).round();
         let w = x1 - x0;
-        if w > 0.0 {
+        if w > 0.0 && x1 >= bounds.x && x0 <= bounds.right() {
             push_solid(out, clip, [x0, y0, w, h], fills[(lvl - 1).min(1) as usize]);
         }
     }
@@ -1879,7 +1889,7 @@ fn emit_stars(
         if skip_floor {
             let fx = (sx + size * 0.5 - cx) / floor_rx;
             let fy = (sy + size * 0.5 - cy) / floor_ry;
-            if fx * fx + fy * fy < 0.92 {
+            if fx * fx + fy * fy < 0.98 {
                 continue;
             }
         }
@@ -1919,8 +1929,7 @@ fn emit_floor_disc(
         ((floor_rx / (3.4 * scale)).round() as i32).clamp(36, 78)
     };
     let half_rows = ((half_cols as f32 * ORBIT_TILT).ceil() as i32).max(24);
-    let cell_w = floor_rx / half_cols as f32;
-    let cell_h = (floor_rx * ORBIT_TILT) / half_rows as f32;
+    let cell = floor_rx / half_cols as f32;
 
     let bands = if light {
         [
@@ -1938,13 +1947,13 @@ fn emit_floor_disc(
         ]
     };
 
-    let origin_x = cx - half_cols as f32 * cell_w;
-    let origin_y = cy - half_rows as f32 * cell_h;
+    let origin_x = cx - half_cols as f32 * cell;
+    let origin_y = cy - half_rows as f32 * cell;
 
     for row in 0..(half_rows * 2) {
         let dy = (row as f32 - half_rows as f32 + 0.5) / ORBIT_TILT;
-        let y0 = (origin_y + row as f32 * cell_h).round();
-        let y1 = (origin_y + (row + 1) as f32 * cell_h).round();
+        let y0 = (origin_y + row as f32 * cell).round();
+        let y1 = (origin_y + (row + 1) as f32 * cell).round();
         let h = y1 - y0;
         if h <= 0.0 {
             continue;
@@ -1962,8 +1971,8 @@ fn emit_floor_disc(
             while col < total_cols && floor_cell_key(col, row, half_cols, dy) == Some(key) {
                 col += 1;
             }
-            let x0 = (origin_x + start as f32 * cell_w).round();
-            let x1 = (origin_x + col as f32 * cell_w).round();
+            let x0 = (origin_x + start as f32 * cell).round();
+            let x1 = (origin_x + col as f32 * cell).round();
             let w = x1 - x0;
             if w <= 0.0 {
                 continue;
@@ -2165,13 +2174,13 @@ fn emit_planet_body(
     let rf = r as f32;
     let slide = p.spin.floor() as i32;
     let cloud_slide = (p.spin * 1.7).floor() as i32;
-    let light_bucket =
-        ((p.light_y.atan2(p.light_x) * (LIGHT_BUCKETS / TAU)).round() as i16).rem_euclid(720);
+    let lx_q = (p.light_x * 8.0).round().clamp(-8.0, 8.0) as i8;
+    let ly_q = (p.light_y * 8.0).round().clamp(-8.0, 8.0) as i8;
     let lamps = (p.activity * 6.0).round().clamp(0.0, 6.0) as u8;
-    let ox = (p_x - rf * px).round();
-    let oy = (p_y - rf * px).round();
+    let ox = (p_x - (rf + 0.5) * px).round();
+    let oy = (p_y - (rf + 0.5) * px).round();
 
-    p_cache.ensure_baked(spec, slide, cloud_slide, light_bucket, lamps);
+    p_cache.ensure_baked(spec, slide, cloud_slide, lx_q, ly_q, lamps);
     emit_baked_grid(out, clip, ox, oy, px, &p_cache.baked_body, alpha);
 
     for &(gear, angle) in spec.gear {
@@ -2537,8 +2546,9 @@ fn dither(x: i32, y: i32) -> f32 {
 }
 
 fn noise_at(x: f32, y: f32, seed: f32) -> f32 {
-    let s = (x * 127.1 + y * 311.7 + seed * 74.7).sin() * 43758.547;
-    s - s.floor()
+    let s = (f64::from(x) * 127.1 + f64::from(y) * 311.7 + f64::from(seed) * 74.7).sin()
+        * 43758.5453;
+    (s - s.floor()) as f32
 }
 
 fn smooth_noise(x: f32, y: f32, seed: f32) -> f32 {
