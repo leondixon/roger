@@ -379,6 +379,98 @@ pub struct CreatedWorktree {
     pub path: PathBuf,
 }
 
+pub async fn local_branch_exists(repo_dir: &Path, branch: &str) -> bool {
+    let Ok(valid) = validate_branch_name(branch) else {
+        return false;
+    };
+    if !repo_dir.is_dir() {
+        return false;
+    }
+    let spec = format!("refs/heads/{valid}^{{commit}}");
+    run_git(repo_dir, &["rev-parse", "--verify", "--quiet", &spec])
+        .await
+        .is_ok()
+}
+
+pub async fn find_worktree_for_branch(repo_dir: &Path, branch: &str) -> Option<PathBuf> {
+    let valid = validate_branch_name(branch).ok()?;
+    let out = run_git(repo_dir, &["worktree", "list", "--porcelain"])
+        .await
+        .ok()?;
+    let target_ref = format!("refs/heads/{valid}");
+    let mut current_path: Option<PathBuf> = None;
+    for line in out.lines() {
+        if let Some(path) = line.strip_prefix("worktree ") {
+            current_path = Some(PathBuf::from(path.trim()));
+        } else if let Some(b) = line.strip_prefix("branch ") {
+            if b.trim() == target_ref {
+                if let Some(path) = current_path.as_ref().filter(|p| p.is_dir()) {
+                    return Some(path.clone());
+                }
+            }
+        } else if line.trim().is_empty() {
+            current_path = None;
+        }
+    }
+    None
+}
+
+pub async fn attach_existing_branch_worktree(
+    repo_dir: &Path,
+    worktrees_root: &Path,
+    repo_name: &str,
+    branch: &str,
+    hint: Option<&str>,
+) -> Result<CreatedWorktree, String> {
+    if !repo_dir.is_dir() {
+        return Err(format!("Directory not found: {}", repo_dir.display()));
+    }
+    let valid = validate_branch_name(branch)?.to_string();
+    let repo_root_str = run_git(repo_dir, &["rev-parse", "--show-toplevel"])
+        .await
+        .map_err(|_| {
+            "Cannot create a worktree: selected folder is not a git repository".to_string()
+        })?;
+    let repo_root = PathBuf::from(repo_root_str.trim());
+    if let Some(existing) = find_worktree_for_branch(&repo_root, &valid).await {
+        let same_as_primary = match (
+            std::fs::canonicalize(&existing),
+            std::fs::canonicalize(&repo_root),
+        ) {
+            (Ok(a), Ok(b)) => a == b,
+            _ => existing == repo_root,
+        };
+        if !same_as_primary {
+            return Ok(CreatedWorktree {
+                branch: valid,
+                path: existing,
+            });
+        }
+        return Err(format!(
+            "Branch '{valid}' is currently checked out in the primary repository"
+        ));
+    }
+
+    let repo_slug = slugify_worktree_segment(repo_name, "repo", 32);
+    let hint_slug = slugify_worktree_segment(hint.unwrap_or(&valid), "chat", 36);
+    let short_id: String = Uuid::new_v4().simple().to_string().chars().take(6).collect();
+    let parent_dir = worktrees_root.join(&repo_slug);
+    tokio::fs::create_dir_all(&parent_dir)
+        .await
+        .map_err(|e| format!("Failed to create worktrees directory: {e}"))?;
+    let wt_path = parent_dir.join(format!("{hint_slug}-{short_id}"));
+    let wt_path_str = wt_path.to_string_lossy().to_string();
+
+    run_git_with_timeout(&repo_root, &["worktree", "add", &wt_path_str, &valid], 20).await?;
+
+    crate::cargo_seed::seed(&repo_root, &wt_path).await;
+
+    Ok(CreatedWorktree {
+        branch: valid,
+        path: wt_path,
+    })
+}
+
 pub async fn create_git_worktree(
     repo_dir: &Path,
     worktrees_root: &Path,
@@ -1202,7 +1294,10 @@ pub async fn merge_worktree_to_base_with_options(
         Some(options.strategy.as_str().to_string())
     };
 
-    if !worktree_dir.is_dir() {
+    let has_worktree_dir = !worktree_dir.as_os_str().is_empty();
+    let branch_only_merge = !has_worktree_dir && local_branch_exists(&repo_root, &wt_branch).await;
+
+    if !branch_only_merge && !worktree_dir.is_dir() {
         // If a prior merge already landed on base_branch and removed the directory right
         // before SQLite finalized, finish pruning/branch cleanup cleanly instead of failing.
         if let Some(existing_merge_sha) =
@@ -1253,32 +1348,37 @@ pub async fn merge_worktree_to_base_with_options(
     }
 
     // Fast-path & zombie-worktree guard: inspect worktree status first.
-    let early_wt_status =
+    let early_wt_status = if branch_only_merge {
+        String::new()
+    } else {
         run_git(worktree_dir, &["-c", "core.quotePath=false", "status", "--porcelain"])
             .await
             .map_err(|e| {
                 MergeWorktreeError::Internal(format!("Failed to check worktree status: {e}"))
-            })?;
+            })?
+    };
 
     // Must run before anything commits, merges or removes the worktree: a worktree stopped
     // mid-rebase looks clean and even with its base, and staging it would commit conflict markers.
-    if let Some(op) = unfinished_worktree_op(worktree_dir, &early_wt_status).await {
-        let blocker = resolution_incomplete_blocker(
-            &base_branch,
-            &wt_branch,
-            &[],
-            format!("The worktree still has {op}."),
-        );
-        return Err(MergeWorktreeError::Conflict {
-            message: blocker.summary.clone(),
-            blocker,
-        });
+    if !branch_only_merge {
+        if let Some(op) = unfinished_worktree_op(worktree_dir, &early_wt_status).await {
+            let blocker = resolution_incomplete_blocker(
+                &base_branch,
+                &wt_branch,
+                &[],
+                format!("The worktree still has {op}."),
+            );
+            return Err(MergeWorktreeError::Conflict {
+                message: blocker.summary.clone(),
+                blocker,
+            });
+        }
     }
 
     // Defense-in-depth against half-deleted zombie worktrees left when an earlier
     // `git worktree remove --force` was interrupted after `git merge --no-ff` succeeded:
     // NEVER auto-commit unstaged deletions onto `base_branch`; finish cleanup instead.
-    if is_porcelain_only_unstaged_deletions_or_clean(&early_wt_status) {
+    if !branch_only_merge && is_porcelain_only_unstaged_deletions_or_clean(&early_wt_status) {
         if let Some(existing_merge_sha) =
             find_roger_merge_commit(&repo_root, &base_branch, &wt_branch).await
         {
@@ -1635,11 +1735,34 @@ pub async fn merge_worktree_to_base_with_options(
         clean_title.chars().take(120).collect()
     };
 
-    let wt_status =
-        match run_git(worktree_dir, &["-c", "core.quotePath=false", "status", "--porcelain"]).await
-        {
-            Ok(s) => s,
-            Err(e) => {
+    let mut auto_committed = false;
+    if !branch_only_merge {
+        let wt_status =
+            match run_git(worktree_dir, &["-c", "core.quotePath=false", "status", "--porcelain"])
+                .await
+            {
+                Ok(s) => s,
+                Err(e) => {
+                    if stashed_primary {
+                        let _ = rollback_stash_after_failure(
+                            &repo_root,
+                            primary_cur_branch.as_deref(),
+                            orig_head.as_deref(),
+                            switched_branch,
+                        )
+                        .await;
+                    } else if switched_branch {
+                        if let Some(target) = primary_cur_branch.as_deref().or(orig_head.as_deref()) {
+                            let _ = run_git_with_timeout(&repo_root, &["checkout", target], 15).await;
+                        }
+                    }
+                    return Err(MergeWorktreeError::Internal(format!(
+                        "Failed to check worktree status: {e}"
+                    )));
+                }
+            };
+        if !wt_status.trim().is_empty() {
+            if let Err(e) = run_git_with_timeout(worktree_dir, &["add", "-A"], 15).await {
                 if stashed_primary {
                     let _ = rollback_stash_after_failure(
                         &repo_root,
@@ -1654,51 +1777,31 @@ pub async fn merge_worktree_to_base_with_options(
                     }
                 }
                 return Err(MergeWorktreeError::Internal(format!(
-                    "Failed to check worktree status: {e}"
+                    "Failed to stage worktree changes: {e}"
                 )));
             }
-        };
-    let mut auto_committed = false;
-    if !wt_status.trim().is_empty() {
-        if let Err(e) = run_git_with_timeout(worktree_dir, &["add", "-A"], 15).await {
-            if stashed_primary {
-                let _ = rollback_stash_after_failure(
-                    &repo_root,
-                    primary_cur_branch.as_deref(),
-                    orig_head.as_deref(),
-                    switched_branch,
-                )
-                .await;
-            } else if switched_branch {
-                if let Some(target) = primary_cur_branch.as_deref().or(orig_head.as_deref()) {
-                    let _ = run_git_with_timeout(&repo_root, &["checkout", target], 15).await;
+            if let Err(e) =
+                run_git_commit_or_merge(worktree_dir, &["commit", "-m", &commit_subject]).await
+            {
+                if stashed_primary {
+                    let _ = rollback_stash_after_failure(
+                        &repo_root,
+                        primary_cur_branch.as_deref(),
+                        orig_head.as_deref(),
+                        switched_branch,
+                    )
+                    .await;
+                } else if switched_branch {
+                    if let Some(target) = primary_cur_branch.as_deref().or(orig_head.as_deref()) {
+                        let _ = run_git_with_timeout(&repo_root, &["checkout", target], 15).await;
+                    }
                 }
+                return Err(MergeWorktreeError::Internal(format!(
+                    "Failed to commit worktree changes: {e}"
+                )));
             }
-            return Err(MergeWorktreeError::Internal(format!(
-                "Failed to stage worktree changes: {e}"
-            )));
+            auto_committed = true;
         }
-        if let Err(e) =
-            run_git_commit_or_merge(worktree_dir, &["commit", "-m", &commit_subject]).await
-        {
-            if stashed_primary {
-                let _ = rollback_stash_after_failure(
-                    &repo_root,
-                    primary_cur_branch.as_deref(),
-                    orig_head.as_deref(),
-                    switched_branch,
-                )
-                .await;
-            } else if switched_branch {
-                if let Some(target) = primary_cur_branch.as_deref().or(orig_head.as_deref()) {
-                    let _ = run_git_with_timeout(&repo_root, &["checkout", target], 15).await;
-                }
-            }
-            return Err(MergeWorktreeError::Internal(format!(
-                "Failed to commit worktree changes: {e}"
-            )));
-        }
-        auto_committed = true;
     }
 
     // Check if the worktree branch actually has commits ahead of base_branch.
@@ -1956,6 +2059,60 @@ pub async fn worktree_has_repo_changes(
         .map_err(|_| format!("Base branch '{base_branch}' does not exist or has no commits"))?;
 
     let range = format!("{base_branch}..{wt_branch}");
+    let ahead_str = run_git(&repo_root, &["rev-list", "--count", &range])
+        .await
+        .map_err(|e| format!("Failed to check commits ahead of '{base_branch}': {e}"))?;
+    let ahead_count = ahead_str
+        .trim()
+        .parse::<usize>()
+        .map_err(|e| format!("Invalid commit count from git rev-list: {e}"))?;
+
+    Ok(ahead_count > 0)
+}
+
+pub async fn branch_has_repo_changes(
+    repo_dir: &Path,
+    branch: &str,
+    base_branch_hint: Option<&str>,
+) -> Result<bool, String> {
+    if !repo_dir.is_dir() {
+        return Err(format!(
+            "Repository directory not found: {}",
+            repo_dir.display()
+        ));
+    }
+    let branch = validate_branch_name(branch)?.to_string();
+
+    let repo_root_str = run_git(repo_dir, &["rev-parse", "--show-toplevel"])
+        .await
+        .map_err(|e| format!("Not a git repository: {e}"))?;
+    let repo_root = PathBuf::from(repo_root_str.trim());
+
+    let branch_spec = format!("refs/heads/{branch}^{{commit}}");
+    if run_git(&repo_root, &["rev-parse", "--verify", "--quiet", &branch_spec])
+        .await
+        .is_err()
+    {
+        return Ok(false);
+    }
+
+    let base_branch = match base_branch_hint.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(b) => validate_branch_name(b)?.to_string(),
+        None => current_git_branch(&repo_root)
+            .await
+            .unwrap_or_else(|| "main".to_string()),
+    };
+
+    if branch == base_branch {
+        return Ok(false);
+    }
+
+    let base_commit_spec = format!("{base_branch}^{{commit}}");
+    run_git(&repo_root, &["rev-parse", "--verify", "--quiet", &base_commit_spec])
+        .await
+        .map_err(|_| format!("Base branch '{base_branch}' does not exist or has no commits"))?;
+
+    let range = format!("{base_branch}..{branch}");
     let ahead_str = run_git(&repo_root, &["rev-list", "--count", &range])
         .await
         .map_err(|e| format!("Failed to check commits ahead of '{base_branch}': {e}"))?;
@@ -2450,6 +2607,16 @@ async fn detect_base_ref_and_merge_base_inner(
     base_branch_hint: Option<&str>,
     prefer_local_first: bool,
 ) -> Option<(String, String, usize)> {
+    detect_base_ref_and_merge_base_for_rev(repo_dir, "HEAD", base_branch_hint, prefer_local_first)
+        .await
+}
+
+async fn detect_base_ref_and_merge_base_for_rev(
+    repo_dir: &Path,
+    target_rev: &str,
+    base_branch_hint: Option<&str>,
+    prefer_local_first: bool,
+) -> Option<(String, String, usize)> {
     let mut candidates: Vec<String> = Vec::with_capacity(5);
     if let Some(hint) = base_branch_hint.map(str::trim).filter(|s| !s.is_empty()) {
         if validate_branch_name(hint).is_ok() {
@@ -2474,14 +2641,14 @@ async fn detect_base_ref_and_merge_base_inner(
         {
             continue;
         }
-        let Ok(mb) = run_git(repo_dir, &["merge-base", &cand, "HEAD"]).await else {
+        let Ok(mb) = run_git(repo_dir, &["merge-base", &cand, target_rev]).await else {
             continue;
         };
         let mb = mb.trim().to_string();
         if mb.is_empty() {
             continue;
         }
-        let range = format!("{mb}..HEAD");
+        let range = format!("{mb}..{target_rev}");
         let commits_ahead = run_git(repo_dir, &["rev-list", "--count", &range])
             .await
             .ok()
@@ -2616,6 +2783,296 @@ pub async fn capture_scoped_git_diff_with_base_hint(
     base_branch_hint: Option<&str>,
 ) -> ScopedGitDiff {
     capture_scoped_git_diff_inner(workspace_dir, requested_scope_raw, base_branch_hint, true).await
+}
+
+pub async fn capture_scoped_branch_diff(
+    repo_dir: &Path,
+    branch: &str,
+    base_branch_hint: Option<&str>,
+) -> ScopedGitDiff {
+    let make_err = |msg: String| ScopedGitDiff {
+        available: false,
+        error: Some(msg),
+        scope: "branch".to_string(),
+        requested_scope: "branch".to_string(),
+        branch: Some(branch.to_string()),
+        base_ref: None,
+        commit_subjects: vec![],
+        files: vec![],
+        raw_diff: String::new(),
+        full_diff: String::new(),
+        truncated: false,
+        diff_fingerprint: String::new(),
+    };
+    if !repo_dir.is_dir() {
+        return make_err(format!("Directory not found: {}", repo_dir.display()));
+    }
+    let valid_branch = match validate_branch_name(branch) {
+        Ok(valid) => valid.to_string(),
+        Err(e) => return make_err(e),
+    };
+    let repo_root = match run_git(repo_dir, &["rev-parse", "--show-toplevel"]).await {
+        Ok(s) => PathBuf::from(s.trim()),
+        Err(e) => return make_err(e),
+    };
+    let branch_spec = format!("refs/heads/{valid_branch}^{{commit}}");
+    if let Err(e) = run_git(&repo_root, &["rev-parse", "--verify", "--quiet", &branch_spec]).await {
+        return make_err(format!("Branch '{valid_branch}' does not exist locally: {e}"));
+    }
+
+    let detected = detect_base_ref_and_merge_base_for_rev(
+        &repo_root,
+        &valid_branch,
+        base_branch_hint,
+        true,
+    )
+    .await;
+    let Some((base_ref, mb, commits_ahead)) = detected else {
+        return ScopedGitDiff {
+            available: true,
+            error: None,
+            scope: "branch".to_string(),
+            requested_scope: "branch".to_string(),
+            branch: Some(valid_branch),
+            base_ref: None,
+            commit_subjects: vec![],
+            files: vec![],
+            raw_diff: String::new(),
+            full_diff: String::new(),
+            truncated: false,
+            diff_fingerprint: String::new(),
+        };
+    };
+
+    if commits_ahead == 0 {
+        let diff_fingerprint = compute_diff_fingerprint(
+            "branch",
+            Some(&valid_branch),
+            Some(&base_ref),
+            &[],
+            "",
+        );
+        return ScopedGitDiff {
+            available: true,
+            error: None,
+            scope: "branch".to_string(),
+            requested_scope: "branch".to_string(),
+            branch: Some(valid_branch),
+            base_ref: Some(base_ref),
+            commit_subjects: vec![],
+            files: vec![],
+            raw_diff: String::new(),
+            full_diff: String::new(),
+            truncated: false,
+            diff_fingerprint,
+        };
+    }
+
+    let range = format!("{mb}..{valid_branch}");
+    let commit_subjects: Vec<String> = run_git(&repo_root, &["log", "--format=%s", &range])
+        .await
+        .unwrap_or_default()
+        .lines()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect();
+
+    let raw_diff_full = match run_git_diff_cmd(
+        &repo_root,
+        &[
+            "diff",
+            "--no-color",
+            "--no-ext-diff",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
+            "-M",
+            &mb,
+            &valid_branch,
+        ],
+    )
+    .await
+    {
+        Ok(d) => d,
+        Err(e) => return make_err(format!("git diff failed: {e}")),
+    };
+
+    let ns_out = match run_git_diff_cmd(
+        &repo_root,
+        &[
+            "diff",
+            "--no-color",
+            "--no-ext-diff",
+            "-M",
+            "--name-status",
+            "-z",
+            &mb,
+            &valid_branch,
+        ],
+    )
+    .await
+    {
+        Ok(d) => d,
+        Err(e) => return make_err(format!("git diff --name-status failed: {e}")),
+    };
+    let name_status_entries = parse_name_status_z(&ns_out);
+
+    let numstat_out = match run_git_diff_cmd(
+        &repo_root,
+        &[
+            "diff",
+            "--no-color",
+            "--no-ext-diff",
+            "-M",
+            "--numstat",
+            "-z",
+            &mb,
+            &valid_branch,
+        ],
+    )
+    .await
+    {
+        Ok(d) => d,
+        Err(e) => return make_err(format!("git diff --numstat failed: {e}")),
+    };
+    let normal_numstat = parse_numstat_z(&numstat_out);
+
+    let ws_out = run_git_diff_cmd(
+        &repo_root,
+        &[
+            "diff",
+            "--no-color",
+            "--no-ext-diff",
+            "-w",
+            "-M",
+            "--numstat",
+            "-z",
+            &mb,
+            &valid_branch,
+        ],
+    )
+    .await
+    .unwrap_or_default();
+    let ws_numstat = parse_numstat_z(&ws_out);
+
+    let mut files: Vec<ScopedDiffFile> = Vec::new();
+    let mut seen_paths: HashSet<String> = HashSet::new();
+    for entry in name_status_entries {
+        if !seen_paths.insert(entry.path.clone()) {
+            continue;
+        }
+        let normal = normal_numstat.get(&entry.path).cloned().unwrap_or_default();
+        let ws = ws_numstat.get(&entry.path).cloned().unwrap_or_default();
+        let is_whitespace_only = !normal.is_binary
+            && !entry.is_rename_only
+            && !is_indentation_sensitive_path(&entry.path)
+            && (normal.additions > 0 || normal.deletions > 0)
+            && ws.additions == 0
+            && ws.deletions == 0;
+        let is_rename_only = entry.is_rename_only && normal.additions == 0 && normal.deletions == 0;
+        files.push(ScopedDiffFile {
+            path: entry.path,
+            old_path: entry.old_path,
+            status: entry.status,
+            additions: normal.additions,
+            deletions: normal.deletions,
+            is_rename_only,
+            is_whitespace_only,
+            is_binary: normal.is_binary,
+        });
+    }
+
+    let diff_fingerprint = compute_diff_fingerprint(
+        "branch",
+        Some(&valid_branch),
+        Some(&base_ref),
+        &files,
+        &raw_diff_full,
+    );
+    let (raw_diff, truncated) = truncate_diff_utf8(raw_diff_full.clone());
+
+    ScopedGitDiff {
+        available: true,
+        error: None,
+        scope: "branch".to_string(),
+        requested_scope: "branch".to_string(),
+        branch: Some(valid_branch),
+        base_ref: Some(base_ref),
+        commit_subjects,
+        files,
+        raw_diff,
+        full_diff: raw_diff_full,
+        truncated,
+        diff_fingerprint,
+    }
+}
+
+pub async fn capture_branch_diff(
+    repo_dir: &Path,
+    branch: &str,
+    base_branch_hint: Option<&str>,
+) -> GitDiffResponse {
+    let repo_root = run_git(repo_dir, &["rev-parse", "--show-toplevel"])
+        .await
+        .ok()
+        .map(|s| s.trim().to_string());
+    let scoped = capture_scoped_branch_diff(repo_dir, branch, base_branch_hint).await;
+    if !scoped.available {
+        return GitDiffResponse {
+            available: false,
+            repo_root,
+            branch: scoped.branch,
+            files: vec![],
+            raw_diff: String::new(),
+            truncated: false,
+            summary: "Not a git repository".to_string(),
+            error: scoped.error,
+            commits_ahead: 0,
+        };
+    }
+
+    let commits_ahead = scoped.commit_subjects.len();
+    let mut files: Vec<GitDiffFile> = scoped
+        .files
+        .into_iter()
+        .map(|f| GitDiffFile {
+            path: f.path,
+            status: f.status,
+            additions: f.additions,
+            deletions: f.deletions,
+            truncated: false,
+        })
+        .collect();
+
+    let (raw_diff, size_truncated) =
+        truncate_git_diff_with_files(scoped.full_diff, &mut files, MAX_DIFF_BYTES);
+    let truncated = size_truncated || scoped.truncated;
+
+    let total_add: usize = files.iter().map(|f| f.additions).sum();
+    let total_del: usize = files.iter().map(|f| f.deletions).sum();
+    let summary = if files.is_empty() {
+        "Working tree clean".to_string()
+    } else {
+        format!(
+            "{} file{} changed (+{} / -{})",
+            files.len(),
+            if files.len() == 1 { "" } else { "s" },
+            total_add,
+            total_del
+        )
+    };
+
+    GitDiffResponse {
+        available: true,
+        repo_root,
+        branch: scoped.branch,
+        files,
+        raw_diff,
+        truncated,
+        summary,
+        error: None,
+        commits_ahead,
+    }
 }
 
 pub async fn capture_worktree_diff(

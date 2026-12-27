@@ -1632,3 +1632,54 @@ async fn startup_reconciliation_does_not_bump_updated_at_on_old_completed_tasks(
     })
     .await;
 }
+
+#[tokio::test]
+async fn branch_without_worktree_reconciles_on_restart_and_reattaches_on_resume() {
+    within_deadline(async {
+        let f = fixture().await;
+        let (task, wt) = f.thread("Plan: MCP harness", Some("feature_spec")).await;
+        commit_file(&wt, "mcp_harness.rs", "pub fn live() {}\n");
+        let branch = task.branch.clone().unwrap();
+        let expected_sha = git(&wt, &["rev-parse", "HEAD"]);
+
+        git(
+            &f.repo,
+            &["worktree", "remove", "--force", &wt.to_string_lossy()],
+        );
+        assert!(!wt.exists());
+
+        store::reset_files_changed(&f.state.db, &task.id).unwrap();
+        f.patch(
+            &task.id,
+            UpdateOrchTaskParams {
+                status: Some(OrchTaskStatus::Completed),
+                worktree_path: Some(None),
+                ..Default::default()
+            },
+        );
+        assert!(!f.get(&task.id).changed_code);
+
+        let skip = HashSet::new();
+        reconcile_interrupted_merges(f.state.clone()).await;
+        reconcile_interrupted_tasks(&f.state, &skip).await;
+
+        let reconciled = f.get(&task.id);
+        assert_eq!(reconciled.status, OrchTaskStatus::ReadyToShip);
+        assert!(reconciled.changed_code);
+        assert_eq!(reconciled.branch.as_deref(), Some(branch.as_str()));
+
+        let promoted = super::runner::ensure_task_worktree(&f.state, &reconciled)
+            .await
+            .unwrap()
+            .expect("should reattach worktree for unmerged branch");
+        assert_eq!(promoted.branch.as_deref(), Some(branch.as_str()));
+        let reattached = PathBuf::from(promoted.worktree_path.expect("reattached path"));
+        assert!(reattached.is_dir());
+        assert_eq!(git(&reattached, &["rev-parse", "HEAD"]), expected_sha);
+        assert_eq!(
+            std::fs::read_to_string(reattached.join("mcp_harness.rs")).unwrap(),
+            "pub fn live() {}\n"
+        );
+    })
+    .await;
+}

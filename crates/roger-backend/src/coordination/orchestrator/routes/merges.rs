@@ -7,8 +7,8 @@ use super::super::merging::{
     finalize_merged_task, find_current_merge_blocker, maybe_run_queued_merge,
     parse_queued_merge_strategy, prepare_merge_worktree, release_unmerged_task,
     resolve_task_auto_push_on_merge, resolve_task_base_branch_hint, resolve_task_primary_repo_dir,
-    start_conflict_resolution, MergeTaskBody, MergeTaskStrategy, ResolutionRequest,
-    UNCOMMITTED_CHECK_FILES_MESSAGE,
+    start_conflict_resolution, task_feature_branch, MergeTaskBody, MergeTaskStrategy,
+    ResolutionRequest, UNCOMMITTED_CHECK_FILES_MESSAGE,
 };
 use super::super::runner::spawn_task_turn_with_attachments;
 use super::super::settle::{
@@ -478,6 +478,24 @@ async fn inspect_accept_worktree(state: &AppState, task: &OrchTask) -> AcceptWor
         .map(PathBuf::from)
         .filter(|p| p.is_dir())
     else {
+        if task.merged_at.is_none() {
+            let base_hint = resolve_task_base_branch_hint(state, task);
+            if let (Some(branch), Some(repo_dir)) = (
+                task_feature_branch(task, base_hint.as_deref()),
+                resolve_task_primary_repo_dir(state, task),
+            ) {
+                if matches!(
+                    git_diff::branch_has_repo_changes(&repo_dir, branch, base_hint.as_deref())
+                        .await,
+                    Ok(true)
+                ) {
+                    return AcceptWorktree::Unmerged(err_resp(
+                        StatusCode::CONFLICT,
+                        "Branch has unmerged commits — review Diff or Merge instead",
+                    ));
+                }
+            }
+        }
         return AcceptWorktree::None;
     };
     let Some(repo_dir) = resolve_task_primary_repo_dir(state, task) else {
@@ -1011,22 +1029,6 @@ pub(super) async fn api_merge_task(
         .into_response();
     }
 
-    let wt_path_str = match task
-        .worktree_path
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-    {
-        Some(path) => path,
-        None if task.node_id.as_deref().is_some_and(|n| !n.trim().is_empty()) => String::new(),
-        None => {
-            return err_resp(
-                StatusCode::BAD_REQUEST,
-                "Task does not have an active worktree to merge",
-            );
-        }
-    };
     let Some(wt_branch) = task
         .branch
         .as_deref()
@@ -1044,6 +1046,23 @@ pub(super) async fn api_merge_task(
             StatusCode::BAD_REQUEST,
             "Cannot locate primary repository directory for this task",
         );
+    };
+    let wt_path_str = match task
+        .worktree_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+    {
+        Some(path) => path,
+        None if task.node_id.as_deref().is_some_and(|n| !n.trim().is_empty()) => String::new(),
+        None if git_diff::local_branch_exists(&repo_dir, &wt_branch).await => String::new(),
+        None => {
+            return err_resp(
+                StatusCode::BAD_REQUEST,
+                "Task does not have an active worktree to merge",
+            );
+        }
     };
 
     let base_hint = resolve_task_base_branch_hint(&state, &task);
@@ -1069,8 +1088,14 @@ pub(super) async fn api_merge_task(
                 },
             );
         }
-        let wt_path = FsPath::new(&wt_path_str);
-        if !wt_path.is_dir() {
+        let resolved_wt = if !wt_path_str.is_empty() && FsPath::new(&wt_path_str).is_dir() {
+            PathBuf::from(&wt_path_str)
+        } else {
+            prepare_merge_worktree(&state, &task, &repo_dir, &wt_path_str, &wt_branch)
+                .await
+                .unwrap_or_else(|_| PathBuf::from(&wt_path_str))
+        };
+        if !resolved_wt.is_dir() {
             let msg = format!("Worktree directory no longer exists: {wt_path_str}");
             return blocker_err_resp(
                 StatusCode::CONFLICT,
@@ -1088,6 +1113,10 @@ pub(super) async fn api_merge_task(
                 },
             );
         }
+        let task = store::get_task(&state.db, &id)
+            .ok()
+            .flatten()
+            .unwrap_or(task);
         if let Some(after) = merge_body.after_resolve {
             let request = ResolutionRequest {
                 after,

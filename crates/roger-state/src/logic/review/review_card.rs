@@ -99,12 +99,36 @@ pub fn has_pending_merge_push_error(task: &OrchTask) -> bool {
     !is_blank(task.merge_push_error.as_deref()) && is_blank(task.acknowledged_at.as_deref())
 }
 
+pub fn has_mergeable_branch(task: &OrchTask) -> bool {
+    let Some(branch) = task
+        .branch
+        .as_deref()
+        .map(str::trim)
+        .filter(|branch| !branch.is_empty())
+    else {
+        return false;
+    };
+    if is_blank(task.worktree_path.as_deref()) && is_blank(task.project_id.as_deref()) {
+        return false;
+    }
+    match task
+        .base_branch
+        .as_deref()
+        .map(str::trim)
+        .filter(|base| !base.is_empty())
+    {
+        Some(base) => branch != base,
+        None => !matches!(branch, "main" | "master"),
+    }
+}
+
 pub(super) fn is_read_only_audit_task<'a>(
     task: &OrchTask,
     artifacts: impl IntoIterator<Item = &'a OrchArtifact>,
 ) -> bool {
     !task.changed_code
         && is_blank(task.worktree_path.as_deref())
+        && !has_mergeable_branch(task)
         && (!task.suggested_actions.is_empty()
             || artifacts
                 .into_iter()
@@ -119,6 +143,7 @@ pub fn is_read_only_review_card<'a>(
     if task.changed_code
         || has_pending_merge_push_error(task)
         || !is_blank(task.worktree_path.as_deref())
+        || has_mergeable_branch(task)
     {
         return false;
     }
@@ -134,6 +159,7 @@ pub fn has_untracked_code_changes(task: &OrchTask, project_uses_worktrees: bool)
         && task.merged_at.as_deref().is_none_or(str::is_empty)
         && is_blank(task.merge_push_error.as_deref())
         && is_blank(task.worktree_path.as_deref())
+        && !has_mergeable_branch(task)
 }
 
 /// why: server state keeps the card closed even before local acknowledgements load.

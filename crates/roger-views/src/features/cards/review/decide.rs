@@ -444,7 +444,9 @@ fn blocker_recovery(card: &Card) -> Option<Element> {
             manual: false,
         };
         actions.push(card.act(check.primary().icon(IconKind::RotateCw).kbd("⌘1")));
-        actions.push(card.act(copy.secondary().icon(IconKind::Copy)));
+        if worktree.is_some() {
+            actions.push(card.act(copy.secondary().icon(IconKind::Copy)));
+        }
         actions.push(card.act(Act::new("review-fix-back", "Back", back)));
     } else if view.can_resolve_conflicts {
         let text = |choice, idle: &'static str| {
@@ -747,14 +749,14 @@ fn merge_actions(card: &Card, mut right: Element) -> Element {
     let base = &facts.base_branch;
     let id = card.id();
     let checking = card.state.is_some_and(|c| c.approve_after_check);
-    if card.task.status == OrchTaskStatus::Testing && facts.worktree {
+    if card.task.status == OrchTaskStatus::Testing && facts.mergeable {
         let ship = card.merge(MergeChoice::ShipNow);
         let ship = Act::new("review-ship-now", "Ship now", ship)
             .secondary()
             .tooltip(format!("Stop the final checks and merge into {base} now"));
         right = right.child(disabled(card.act(ship), checking && !card.busy));
     }
-    let primary = if facts.worktree {
+    let primary = if facts.mergeable {
         let text = if card.merging(MergeChoice::Default) || checking {
             "Merging…".to_string()
         } else if base.chars().count() <= 16 {
@@ -764,11 +766,16 @@ fn merge_actions(card: &Card, mut right: Element) -> Element {
         };
         let merge_id = format!("task-merge-{id}");
         let branch = card.task.branch.as_deref().unwrap_or_default();
+        let tooltip = if facts.worktree {
+            format!("Merge {branch} into {base} and clean up worktree")
+        } else {
+            format!("Merge {branch} into {base}")
+        };
         let merge = Act::new(&merge_id, &text, UiAction::MergeTask(id))
             .primary()
             .icon(IconKind::GitMerge)
             .kbd("⌘1")
-            .tooltip(format!("Merge {branch} into {base} and clean up worktree"));
+            .tooltip(tooltip);
         card.act(merge)
     } else {
         let text = if card.doing(ReviewBusy::Approve) {

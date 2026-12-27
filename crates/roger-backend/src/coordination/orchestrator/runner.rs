@@ -130,6 +130,7 @@ async fn give_task_worktree(
         .filter(|s| !s.is_empty() && !git_diff::is_thread_branch(s))
         .map(str::to_string);
 
+    let has_explicit_branch = explicit_branch.is_some();
     let resolved_base = explicit_branch
         .or(task_base)
         .or(proj_default)
@@ -141,14 +142,57 @@ async fn give_task_worktree(
         .filter(|s| !s.is_empty())
         .unwrap_or(task.title.as_str());
 
-    let wt = git_diff::create_git_worktree(
-        &repo_dir,
-        &state.db.worktrees_dir,
-        &repo_name,
-        resolved_base.as_deref(),
-        Some(hint),
-    )
-    .await?;
+    let existing_unmerged_branch = if !has_explicit_branch && task.merged_at.is_none() {
+        match task
+            .branch
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| {
+                !s.is_empty()
+                    && git_diff::is_thread_branch(s)
+                    && Some(*s) != resolved_base.as_deref()
+            }) {
+            Some(existing)
+                if matches!(
+                    git_diff::branch_has_repo_changes(
+                        &repo_dir,
+                        existing,
+                        resolved_base.as_deref(),
+                    )
+                    .await,
+                    Ok(true)
+                ) =>
+            {
+                Some(existing.to_string())
+            }
+            _ => None,
+        }
+    } else {
+        None
+    };
+
+    let wt = match existing_unmerged_branch {
+        Some(existing_branch) => {
+            git_diff::attach_existing_branch_worktree(
+                &repo_dir,
+                &state.db.worktrees_dir,
+                &repo_name,
+                &existing_branch,
+                Some(hint),
+            )
+            .await?
+        }
+        None => {
+            git_diff::create_git_worktree(
+                &repo_dir,
+                &state.db.worktrees_dir,
+                &repo_name,
+                resolved_base.as_deref(),
+                Some(hint),
+            )
+            .await?
+        }
+    };
 
     let wt_path_str = wt.path.to_string_lossy().to_string();
     let updated = match store::update_task(
