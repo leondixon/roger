@@ -574,6 +574,12 @@ fn conversation(ctx: &RenderCtx<'_>, chat: &OrchPlanSideChat) -> Element {
             )
             .child(divider(tokens));
     }
+    let retry = ctx.state.can_retry_reply(&target).then(|| {
+        roger_core::ChatsAction::RetryStream {
+            target: target.clone(),
+        }
+        .into()
+    });
     body.child(transcript(
         ctx,
         Transcript {
@@ -582,6 +588,7 @@ fn conversation(ctx: &RenderCtx<'_>, chat: &OrchPlanSideChat) -> Element {
             entries,
             live: ctx.state.shown_reply(&target),
             error: chats.reply_error(&target),
+            retry,
             empty,
             below: Some(&below),
         },

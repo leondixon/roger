@@ -110,6 +110,16 @@ impl StreamCommand {
         }
     }
 
+    pub fn is_retry(&self) -> bool {
+        match self {
+            Self::Orchestrator { .. } => false,
+            Self::DecisionChat { body, .. } => body.retry,
+            Self::PlanSideChat { body, .. }
+            | Self::ArtifactSideChat { body, .. }
+            | Self::StandaloneChat { body, .. } => body.retry,
+        }
+    }
+
     pub fn request(&self) -> ApiRequest {
         let (path, body) = match self {
             Self::Orchestrator { chat_id, body } => (

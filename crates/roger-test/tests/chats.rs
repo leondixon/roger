@@ -6,7 +6,8 @@ use roger_kit::Interaction;
 use roger_protocol::{
     ApiCommand, AttachedContextItem, ChatCommand, OrchArtifact, OrchDecision, OrchDecisionOption,
     OrchDecisionQuestion, OrchStandaloneChat, OrchStandaloneChatMessage, OrchStandaloneChatStatus,
-    OrchTask, OrchTaskMessage, PlanCommand, Project, StreamCommand, StreamEvent, StreamTarget,
+    OrchTask, OrchTaskMessage, PlanCommand, Project, SettingsCommand, StreamCommand, StreamEvent,
+    StreamTarget,
 };
 use roger_state::{AppState, BackendEffect};
 use roger_test::{point_on, FnViewRenderer, TestHarness};
@@ -226,6 +227,86 @@ fn a_reply_that_fails_shows_why_and_gives_the_text_back() {
     assert!(shown(&mut harness, "chat-error"));
     assert_eq!(draft(&harness, "a"), "And the header?");
     shoot(&mut harness, "chat-error");
+}
+
+#[test]
+fn a_reply_that_returns_no_answer_reports_for_autofix_and_offers_try_again() {
+    let mut harness = opened();
+    {
+        let state = harness.state_mut();
+        state.dev_backend_status.enabled = true;
+        state.now_ms = 1_000_000;
+    }
+    click(&mut harness, FIELD);
+    keys(&mut harness, "Why did it return empty?", "Enter");
+    harness.take_effects();
+
+    let target = StreamTarget::StandaloneChat {
+        chat_id: "a".into(),
+    };
+    let saved_user = serde_json::json!({
+        "id": "m-user-2",
+        "chat_id": "a",
+        "role": "user",
+        "content": "Why did it return empty?",
+        "attachments": [],
+        "thoughts": [],
+        "tool_calls": [],
+        "context_items": [],
+        "created_at": "2026-12-27T17:00:00Z"
+    });
+    harness.state_mut().inspector_task_id = Some("otask_autofix_unrelated".into());
+    harness
+        .state_mut()
+        .apply_stream_event(&target, StreamEvent::UserMessage(saved_user));
+    harness.state_mut().apply_stream_event(
+        &target,
+        StreamEvent::Error("The agent returned no answer. Try again.".into()),
+    );
+    harness.state_mut().apply_stream_end(&target, Ok(()));
+    harness.state_mut().inspector_task_id = None;
+
+    assert!(shown(&mut harness, "chat-error"));
+    assert!(shown(&mut harness, "chat-error-retry"));
+
+    {
+        let state = harness.state_mut();
+        state.now_ms += 2_000;
+        state.send_error_reports(Vec::new);
+    }
+    let reported: Vec<_> = harness
+        .state_mut()
+        .take_effects()
+        .into_iter()
+        .filter_map(|effect| match effect {
+            BackendEffect::Api(cmd) => match *cmd {
+                ApiCommand::Settings(SettingsCommand::ReportError { report }) => Some(report),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    assert_eq!(reported.len(), 1);
+    assert_eq!(
+        reported[0].message,
+        "The agent returned no answer. Try again."
+    );
+    assert_eq!(reported[0].task_id, None);
+
+    click(&mut harness, "chat-error-retry");
+    let retried = harness.take_effects().into_iter().any(|effect| {
+        matches!(
+            effect,
+            BackendEffect::Stream(ref cmd)
+                if matches!(
+                    cmd.as_ref(),
+                    StreamCommand::StandaloneChat { chat_id, body }
+                        if chat_id == "a" && body.retry
+                )
+        )
+    });
+    assert!(retried);
+    assert!(harness.state().features.chats.reply_error(&target).is_none());
 }
 
 #[test]

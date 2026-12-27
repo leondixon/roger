@@ -96,6 +96,8 @@ pub struct StreamStandaloneChatBody {
     pub attachments: Vec<Attachment>,
     #[serde(default, deserialize_with = "deserialize_optional_nullable")]
     pub model_override: Option<Option<String>>,
+    #[serde(default)]
+    pub retry: bool,
 }
 
 fn hydrate_messages(
@@ -539,7 +541,11 @@ pub(super) async fn api_stream_side_chat(
     }
 
     let content = body.content.trim().to_string();
-    if content.is_empty() && body.attachments.is_empty() {
+    let retry_user = body
+        .retry
+        .then(|| chat.messages.last().filter(|m| m.role == "user").cloned())
+        .flatten();
+    if retry_user.is_none() && content.is_empty() && body.attachments.is_empty() {
         return err_resp(StatusCode::BAD_REQUEST, "content or attachments is required");
     }
 
@@ -562,9 +568,13 @@ pub(super) async fn api_stream_side_chat(
         }
     }
 
-    let prior_messages = chat.messages.clone();
+    let prior_messages = if retry_user.is_some() {
+        chat.messages[..chat.messages.len().saturating_sub(1)].to_vec()
+    } else {
+        chat.messages.clone()
+    };
 
-    if chat.title == DEFAULT_TITLE && !content.is_empty() {
+    if retry_user.is_none() && chat.title == DEFAULT_TITLE && !content.is_empty() {
         let derived = compact_single_line(&content, MAX_SIDE_CHAT_TITLE_CHARS);
         if !derived.is_empty() {
             if let Ok(Some(updated)) =
@@ -576,18 +586,25 @@ pub(super) async fn api_stream_side_chat(
         }
     }
 
-    let user_msg = match store::add_standalone_chat_message(
-        &state.db,
-        &chat_id,
-        "user",
-        &content,
-        &body.attachments,
-        &[],
-        &[],
-        &[],
-    ) {
-        Ok(m) => m,
-        Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+    let user_msg = match retry_user {
+        Some(existing) => {
+            let session_id = standalone_chat_session_id(&chat_id);
+            let _ = state.acp_manager.evict_chat_sessions(&session_id).await;
+            existing
+        }
+        None => match store::add_standalone_chat_message(
+            &state.db,
+            &chat_id,
+            "user",
+            &content,
+            &body.attachments,
+            &[],
+            &[],
+            &[],
+        ) {
+            Ok(m) => m,
+            Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+        },
     };
 
     if chat_changed {
@@ -632,6 +649,7 @@ pub(super) async fn api_stream_side_chat(
         .await;
 
         let (acp_tx, mut acp_rx) = mpsc::channel::<AcpStreamEvent>(128);
+        let session_id_for_evict = session_id.clone();
         let turn_req = AcpTurnRequest {
             chat_id: session_id,
             agent_id,
@@ -748,7 +766,11 @@ pub(super) async fn api_stream_side_chat(
                     emit_sse(&sse_tx, "error", json!({ "error": e }).to_string()).await;
                 }
             }
-        } else {
+        } else if !client_cancelled {
+            let _ = state_clone
+                .acp_manager
+                .evict_chat_sessions(&session_id_for_evict)
+                .await;
             let err = stream_err
                 .unwrap_or_else(|| "The agent returned no answer. Try again.".to_string());
             emit_sse(&sse_tx, "error", json!({ "error": err }).to_string()).await;
@@ -1140,6 +1162,50 @@ mod tests {
             "_This reply was interrupted before it finished._\n\nPartial output before cancel"
         );
         assert!(!ACTIVE_STREAMS.lock().await.contains_key(&chat_id));
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn standalone_chat_retry_reuses_trailing_user_message_without_duplicating() {
+        let (base, state, tmp) = spawn_test_server().await;
+        let client = reqwest::Client::new();
+        let created: Value = client
+            .post(format!("{base}/api/orchestrator/side-chats"))
+            .json(&json!({
+                "model_override": "mock::mock-default",
+                "seed_messages": [{ "role": "user", "content": "Explain the retry path" }]
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let chat_id = created["side_chat"]["id"].as_str().unwrap().to_string();
+
+        let sse_body = client
+            .post(format!("{base}/api/orchestrator/side-chats/{chat_id}/stream"))
+            .json(&json!({ "content": "", "retry": true }))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(
+            sse_body.contains("event: done") && !sse_body.contains("event: error"),
+            "expected retry stream to finish with done, got:\n{sse_body}"
+        );
+
+        let messages = store::list_standalone_chat_messages(&state.db, &chat_id).unwrap();
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0].role, "user");
+        assert_eq!(messages[0].content, "Explain the retry path");
+        assert_eq!(messages[1].role, "assistant");
+        assert!(!messages[1].content.trim().is_empty());
+
+        let session_id = standalone_chat_session_id(&chat_id);
+        let _ = state.acp_manager.evict_chat_sessions(&session_id).await;
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

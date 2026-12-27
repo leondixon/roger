@@ -515,18 +515,42 @@ impl RogerAppHandler {
     }
 }
 
+fn is_non_error_alert(node: &roger_core::SemanticNode) -> bool {
+    let id = node.test_id.as_deref().unwrap_or_default();
+    if id.starts_with("toast")
+        || id.ends_with(":discard")
+        || id.contains("-confirm-")
+        || matches!(
+            id,
+            "project-remove-question"
+                | "launcher-secret-notice"
+                | "appr-unconfirmed"
+                | "review-warning"
+                | "linear-notice"
+        )
+    {
+        return true;
+    }
+    if node.label == "Unmerged side-chat edits" {
+        return true;
+    }
+    node.test_id.is_none()
+        && ["Note: ", "Tip: ", "Important: ", "Warning: ", "Caution: "]
+            .iter()
+            .any(|prefix| node.label.starts_with(prefix))
+}
+
 fn inline_errors(tree: &UiTree) -> Vec<String> {
     tree.nodes
         .iter()
-        .filter(|node| node.role == Role::Alert)
-        .filter(|node| {
-            let id = node.test_id.as_deref().unwrap_or_default();
-            !id.starts_with("toast") && !id.ends_with(":discard")
-        })
+        .filter(|node| node.role == Role::Alert && !is_non_error_alert(node))
         .filter_map(|node| {
             let mut said = node.label.clone();
             let mut waiting = node.children.clone();
             while let Some(child) = waiting.pop().and_then(|id| tree.get(id)) {
+                if child.role == Role::Button {
+                    continue;
+                }
                 if !child.label.is_empty() && !said.contains(&child.label) {
                     said = format!("{said} {}", child.label);
                 }
@@ -766,5 +790,54 @@ mod tests {
             .unwrap();
         assert_eq!(push_bar.role, Role::Status);
         assert_eq!(inline_errors(&push_frame.ui_tree), Vec::<String>::new());
+    }
+
+    #[test]
+    fn inline_errors_skip_non_error_alerts_and_button_labels() {
+        let mut tree = UiTree::default();
+        let alert = |tree: &mut UiTree, test_id: Option<&str>, label: &str| {
+            let idx = tree.nodes.len();
+            let id = roger_core::NodeId(idx as u64);
+            tree.nodes.push(roger_core::SemanticNode {
+                id,
+                test_id: test_id.map(str::to_string),
+                role: Role::Alert,
+                label: label.into(),
+                value: None,
+                bounds: Rect::default(),
+                focused: false,
+                selected: false,
+                disabled: false,
+                checked: None,
+                children: Vec::new(),
+            });
+            idx
+        };
+        alert(&mut tree, None, "Note: Why this wasn't reproduced live");
+        alert(
+            &mut tree,
+            Some("project-remove-question"),
+            "Removes “roger” from Roger. Files on disk are not touched.",
+        );
+        alert(&mut tree, Some("mcp-confirm-1"), "Delete server?");
+        alert(&mut tree, None, "Unmerged side-chat edits");
+        let err_idx = alert(&mut tree, Some("chat-error"), "Agent exited");
+        let btn_id = roger_core::NodeId(tree.nodes.len() as u64);
+        tree.nodes.push(roger_core::SemanticNode {
+            id: btn_id,
+            test_id: Some("chat-error-retry".into()),
+            role: Role::Button,
+            label: "Try again".into(),
+            value: None,
+            bounds: Rect::default(),
+            focused: false,
+            selected: false,
+            disabled: false,
+            checked: None,
+            children: Vec::new(),
+        });
+        tree.nodes[err_idx].children.push(btn_id);
+
+        assert_eq!(inline_errors(&tree), vec!["Agent exited".to_string()]);
     }
 }

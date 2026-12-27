@@ -751,23 +751,38 @@ fn messages(
     }
     if let Some(err) = ctx.state.features.chats.reply_error(&target) {
         let (bg, border, fg) = Tone::Danger.colors(tokens);
-        list = list.child(
-            Element::row(Role::Alert)
-                .with_test_id("artifact-chat-error")
-                .with_label(err.to_string())
-                .with_style(
-                    LayoutStyle::row()
-                        .w_full()
-                        .shrink(0.0)
-                        .padding(Edges::xy(10.0, 8.0))
-                        .gap(6.0)
-                        .align(Align::Center),
-                )
-                .with_background(bg)
-                .with_border(Border::new(1.0, border))
-                .with_radius(tokens.radius_sm)
-                .child(wrapped(err, tokens.size_xs, fg)),
-        );
+        let mut text = wrapped(err, tokens.size_xs, fg);
+        text.style.flex_grow = 1.0;
+        text.style.min_width = roger_layout::Dim::Px(0.0);
+        let mut row = Element::row(Role::Alert)
+            .with_test_id("artifact-chat-error")
+            .with_label(err.to_string())
+            .with_style(
+                LayoutStyle::row()
+                    .w_full()
+                    .shrink(0.0)
+                    .padding(Edges::xy(10.0, 8.0))
+                    .gap(8.0)
+                    .align(Align::Center),
+            )
+            .with_background(bg)
+            .with_border(Border::new(1.0, border))
+            .with_radius(tokens.radius_sm)
+            .child(text);
+        if ctx.state.can_retry_reply(&target) {
+            row = row.child(small_button(
+                ctx,
+                "artifact-chat-error-retry",
+                "Try again",
+                ButtonVariant::Secondary,
+                None,
+                roger_core::ChatsAction::RetryStream {
+                    target: target.clone(),
+                }
+                .into(),
+            ));
+        }
+        list = list.child(row);
     }
     list
 }

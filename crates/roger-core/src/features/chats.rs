@@ -67,6 +67,9 @@ pub enum ChatsAction {
         artifact_id: String,
         chat_id: Option<String>,
     },
+    RetryStream {
+        target: StreamTarget,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

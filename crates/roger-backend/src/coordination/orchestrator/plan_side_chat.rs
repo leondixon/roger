@@ -72,6 +72,8 @@ pub struct StreamSideChatBody {
     pub attachments: Vec<Attachment>,
     #[serde(default, deserialize_with = "deserialize_optional_nullable")]
     pub model_override: Option<Option<String>>,
+    #[serde(default)]
+    pub retry: bool,
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -1005,7 +1007,11 @@ pub(super) async fn api_stream_side_chat(
         Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
     };
     let content = body.content.trim().to_string();
-    if content.is_empty() && body.attachments.is_empty() {
+    let retry_user = body
+        .retry
+        .then(|| side_chat.messages.last().filter(|m| m.role == "user").cloned())
+        .flatten();
+    if retry_user.is_none() && content.is_empty() && body.attachments.is_empty() {
         return err_resp(StatusCode::BAD_REQUEST, "content or attachments is required");
     }
 
@@ -1030,18 +1036,25 @@ pub(super) async fn api_stream_side_chat(
         }
     }
 
-    let user_msg = match store::add_decision_chat_message(
-        &state.db,
-        &decision_id,
-        &chat_id,
-        "user",
-        &content,
-        body.attachments,
-        Vec::new(),
-        Vec::new(),
-    ) {
-        Ok(m) => m,
-        Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+    let user_msg = match retry_user {
+        Some(existing) => {
+            let session_id = decision_chat_session_id(&decision_id, &chat_id);
+            let _ = state.acp_manager.evict_chat_sessions(&session_id).await;
+            existing
+        }
+        None => match store::add_decision_chat_message(
+            &state.db,
+            &decision_id,
+            &chat_id,
+            "user",
+            &content,
+            body.attachments,
+            Vec::new(),
+            Vec::new(),
+        ) {
+            Ok(m) => m,
+            Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+        },
     };
 
     let session_id = decision_chat_session_id(&decision_id, &chat_id);
@@ -1111,6 +1124,7 @@ pub(super) async fn api_stream_side_chat(
         .await;
 
         let (acp_tx, mut acp_rx) = mpsc::channel::<AcpStreamEvent>(128);
+        let session_id_for_evict = session_id.clone();
         let turn_req = AcpTurnRequest {
             chat_id: session_id,
             agent_id,
@@ -1286,7 +1300,11 @@ pub(super) async fn api_stream_side_chat(
                     emit_sse(&sse_tx, "error", json!({ "error": e }).to_string()).await;
                 }
             }
-        } else {
+        } else if !client_cancelled {
+            let _ = state_clone
+                .acp_manager
+                .evict_chat_sessions(&session_id_for_evict)
+                .await;
             let err = stream_err
                 .unwrap_or_else(|| "The agent returned no answer. Try again.".to_string());
             emit_sse(&sse_tx, "error", json!({ "error": err }).to_string()).await;
@@ -2089,6 +2107,82 @@ mod tests {
             "must not persist an empty invisible assistant message"
         );
         assert_eq!(loaded.messages[0].role, "user");
+
+        let session_id = decision_chat_session_id(&decision.id, &chat_id);
+        let _ = state.acp_manager.evict_chat_sessions(&session_id).await;
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn side_chat_recovers_after_tool_only_turn_and_silent_session() {
+        let (base, state, tmp) = spawn_test_server().await;
+        register_mock_agent(&state, &tmp);
+        let client = reqwest::Client::new();
+        let (_task, decision, _artifact) =
+            seed_plan(&state, "# Plan\n\n## PTY\nUse a worktree PTY.\n", vec![]);
+
+        let created: Value = client
+            .post(format!("{base}/api/orchestrator/decisions/{}/side-chats", decision.id))
+            .json(&json!({
+                "highlight_text": "worktree PTY",
+                "section_heading": "PTY",
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let chat_id = created["side_chat"]["id"].as_str().unwrap().to_string();
+
+        let tool_sse = client
+            .post(format!(
+                "{base}/api/orchestrator/decisions/{}/side-chats/{chat_id}/stream",
+                decision.id
+            ))
+            .json(&json!({
+                "content": "toolonce check",
+                "attachments": [],
+            }))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(
+            tool_sse.contains("event: done") && !tool_sse.contains("event: error"),
+            "expected tool-only turn to recover with done, got:\n{tool_sse}"
+        );
+
+        let marker = tmp.join("silent-once.marker");
+        let silent_sse = client
+            .post(format!(
+                "{base}/api/orchestrator/decisions/{}/side-chats/{chat_id}/stream",
+                decision.id
+            ))
+            .json(&json!({
+                "content": format!("silentonce={} explain PTY", marker.display()),
+                "attachments": [],
+            }))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(
+            silent_sse.contains("event: done") && !silent_sse.contains("event: error"),
+            "expected silent turn to recover on fresh session, got:\n{silent_sse}"
+        );
+        assert!(marker.exists());
+
+        let loaded = load_side_chat(&state.db, &decision.id, &chat_id).unwrap();
+        assert_eq!(loaded.messages.len(), 4);
+        assert_eq!(loaded.messages[1].role, "assistant");
+        assert_eq!(loaded.messages[3].role, "assistant");
+        assert!(!loaded.messages[1].content.trim().is_empty());
+        assert!(!loaded.messages[3].content.trim().is_empty());
 
         let session_id = decision_chat_session_id(&decision.id, &chat_id);
         let _ = state.acp_manager.evict_chat_sessions(&session_id).await;

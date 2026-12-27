@@ -411,6 +411,8 @@ pub struct StreamSideChatBody {
         deserialize_with = "double_option"
     )]
     pub model_override: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub retry: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]

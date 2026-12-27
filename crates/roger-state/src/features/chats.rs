@@ -10,9 +10,9 @@ use crate::{AppState, BackendEffect};
 use roger_core::{ChatsAction, ComposerAction, UiCommand};
 use roger_protocol::{
     ActiveStreamSnapshot, ArtifactCommand, BrowserScreenshot, ChatCommand, ChatMessage,
-    ContextWindowUsage, OrchArtifactSideChat, OrchPlanSideChat,
-    OrchStandaloneChat, PlanCommand, PlanEntry, SkillInfo, StreamCommand, StreamEvent,
-    StreamTarget, ToolCallRecord,
+    ContextWindowUsage, OrchArtifactSideChat, OrchPlanSideChat, OrchStandaloneChat,
+    OrchStandaloneChatStatus, PlanCommand, PlanEntry, SkillInfo, StreamCommand, StreamEvent,
+    StreamSideChatBody, StreamTarget, ToolCallRecord,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -231,8 +231,122 @@ impl AppState {
                 );
                 return self.request(ArtifactCommand::ListSideChats { artifact_id });
             }
+            ChatsAction::RetryStream { target } => return self.retry_stream(target),
         }
         None
+    }
+
+    pub fn can_retry_reply(&self, target: &StreamTarget) -> bool {
+        let chats = &self.features.chats;
+        if chats.reply_error(target).is_none() || chats.live_reply(target).is_some() {
+            return false;
+        }
+        match target {
+            StreamTarget::Orchestrator { .. } => false,
+            StreamTarget::DecisionChat {
+                decision_id,
+                question_id,
+            } => {
+                let qid = question_id.as_deref().unwrap_or_default();
+                self.decision_by_id(decision_id)
+                    .is_some_and(|d| d.status == "pending")
+                    && self
+                        .decision_chats
+                        .get(decision_id)
+                        .and_then(|messages| {
+                            messages.iter().rev().find(|m| m.question_id == qid)
+                        })
+                        .is_some_and(|m| m.role == "user")
+            }
+            StreamTarget::PlanSideChat { chat_id } => chats
+                .plan_side_chats
+                .iter()
+                .find(|chat| chat.id == *chat_id && chat.status == "open")
+                .and_then(|chat| chat.messages.last())
+                .is_some_and(|m| m.role == "user"),
+            StreamTarget::ArtifactSideChat { chat_id } => chats
+                .artifact_side_chats
+                .iter()
+                .find(|chat| chat.id == *chat_id && chat.status == "open")
+                .and_then(|chat| chat.messages.last())
+                .is_some_and(|m| m.role == "user"),
+            StreamTarget::StandaloneChat { chat_id } => self
+                .standalone_chats
+                .iter()
+                .find(|chat| chat.id == *chat_id && chat.status == OrchStandaloneChatStatus::Open)
+                .and_then(|chat| chat.messages.last())
+                .is_some_and(|m| m.role == "user"),
+        }
+    }
+
+    fn retry_stream(&mut self, target: StreamTarget) -> Option<BackendEffect> {
+        if !self.can_retry_reply(&target) {
+            return None;
+        }
+        match target {
+            StreamTarget::Orchestrator { .. } => None,
+            StreamTarget::DecisionChat {
+                decision_id,
+                question_id,
+            } => self.retry_discussion(decision_id, question_id),
+            StreamTarget::PlanSideChat { chat_id } => {
+                let chat = self
+                    .features
+                    .chats
+                    .plan_side_chats
+                    .iter()
+                    .find(|c| c.id == chat_id && c.status == "open")?;
+                let decision_id = chat.decision_id.clone();
+                let model = chat.model_override.clone();
+                self.start_stream(StreamCommand::PlanSideChat {
+                    decision_id,
+                    chat_id,
+                    body: StreamSideChatBody {
+                        content: String::new(),
+                        model_override: Some(model),
+                        retry: true,
+                        ..Default::default()
+                    },
+                })
+            }
+            StreamTarget::ArtifactSideChat { chat_id } => {
+                let chat = self
+                    .features
+                    .chats
+                    .artifact_side_chats
+                    .iter()
+                    .find(|c| c.id == chat_id && c.status == "open")?;
+                let artifact_id = chat.artifact_id.clone();
+                let model = chat.model_override.clone();
+                self.start_stream(StreamCommand::ArtifactSideChat {
+                    artifact_id,
+                    chat_id,
+                    body: StreamSideChatBody {
+                        content: String::new(),
+                        model_override: Some(model),
+                        retry: true,
+                        ..Default::default()
+                    },
+                })
+            }
+            StreamTarget::StandaloneChat { chat_id } => {
+                let model = self
+                    .standalone_chats
+                    .iter()
+                    .find(|c| c.id == chat_id && c.status == OrchStandaloneChatStatus::Open)?
+                    .model_override
+                    .clone();
+                self.start_stream(StreamCommand::StandaloneChat {
+                    chat_id,
+                    body: StreamSideChatBody {
+                        content: String::new(),
+                        model_override: Some(model),
+                        retry: true,
+                        ..Default::default()
+                    },
+                })
+            }
+        }
     }
 
     pub(crate) fn start_stream(&mut self, mut command: StreamCommand) -> Option<BackendEffect> {
@@ -248,7 +362,8 @@ impl AppState {
             self.set_warning_toast("Wait for the reply to finish, or stop it first");
             return None;
         }
-        if !matches!(target, StreamTarget::Orchestrator { .. }) {
+        let retrying = command.is_retry();
+        if !retrying && !matches!(target, StreamTarget::Orchestrator { .. }) {
             if let Some(blocker) = self.attachments_blocker(&target.key()) {
                 self.set_warning_toast(blocker);
                 return None;
@@ -256,12 +371,14 @@ impl AppState {
             command.attach(self.ready_attachments(&target.key()));
             self.features.composer.extras.remove(&target.key());
         }
-        self.features.chats.drafts.remove(&target.key());
+        if !retrying {
+            self.features.chats.drafts.remove(&target.key());
+        }
         self.features.chats.errors.remove(&target.key());
         self.features.chats.interrupted.remove(&target.key());
         self.features.chats.lost.remove(&target.key());
         let reply = LiveReply {
-            prompt: Some(command.content().to_string()),
+            prompt: (!retrying).then(|| command.content().to_string()),
             started_at_ms: self.now_ms,
             local: true,
             ..Default::default()
@@ -358,6 +475,8 @@ impl AppState {
                 };
                 self.features.chats.interrupted.insert(target.key(), kept);
             }
+        } else {
+            self.report_chat_stream_error(target, &error);
         }
         match reply.prompt {
             Some(prompt) => {
