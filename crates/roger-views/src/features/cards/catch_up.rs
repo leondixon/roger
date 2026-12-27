@@ -1,4 +1,4 @@
-use super::head::{measure_head_text, meta_sep};
+use super::head::meta_sep;
 use crate::main_view::RenderCtx;
 use roger_core::{
     Border, CardsAction, Color, CursorKind, Ease, Edges, FontKind, FontWeight, IconKind,
@@ -12,6 +12,7 @@ use roger_state::features::cards::catch_up::{
 use roger_state::DeckCard;
 
 const HEAD_BTN_ID: &str = "card-catch-up-btn";
+const HEAD_BTN_SIZE: f32 = 22.0;
 const CLOSE_BTN_ID: &str = "catch-up-close";
 const REFRESH_BTN_ID: &str = "catch-up-refresh";
 const MOTION_MS: u32 = 160;
@@ -44,8 +45,7 @@ pub(crate) fn catch_up_head_button(ctx: &RenderCtx<'_>, task_id: &str) -> (Eleme
         Color::TRANSPARENT
     };
 
-    let width =
-        measure_head_text("Catch up", FontKind::Sans, 11.0, FontWeight::Medium) + 14.0;
+    let width = HEAD_BTN_SIZE;
 
     let el = Element::row(Role::Button)
         .with_test_id(HEAD_BTN_ID)
@@ -62,25 +62,16 @@ pub(crate) fn catch_up_head_button(ctx: &RenderCtx<'_>, task_id: &str) -> (Eleme
         .with_cursor(CursorKind::Pointer)
         .with_style(
             LayoutStyle::row()
-                .padding(Edges::xy(6.0, 2.0))
+                .w(HEAD_BTN_SIZE)
+                .h(HEAD_BTN_SIZE)
                 .align(Align::Center)
+                .justify(Justify::Center)
                 .shrink(0.0),
         )
         .with_background(bg)
         .with_border(Border::new(1.0, border))
         .with_radius(5.0)
-        .child(Element::text(
-            "Catch up",
-            TextStyle {
-                font: FontKind::Sans,
-                size: 11.0,
-                weight: FontWeight::Medium,
-                line_height: 1.35,
-                color: fg,
-                align: TextAlign::Left,
-                wrap: false,
-            },
-        ));
+        .child(Element::icon(IconKind::History, fg, 13.0));
     (el, width)
 }
 
