@@ -29,6 +29,7 @@ pub mod thread_context;
 pub mod thread_search;
 pub mod thread_status;
 pub mod threads_hud;
+pub mod thumbnails;
 pub mod ticket_prefix;
 pub mod ticket_status;
 pub mod toast;

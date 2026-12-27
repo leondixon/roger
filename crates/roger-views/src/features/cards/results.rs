@@ -317,34 +317,7 @@ impl<'a> Results<'a> {
             || ctx.is_focused(&main_id)
             || ctx.is_focused(&open_id);
 
-        let shown = self.result_artifact(sub).map_or_else(
-            || "No result".to_string(),
-            |artifact| artifact.title.clone(),
-        );
-        let mut picture = Element::column(Role::Region)
-            .with_style(
-                LayoutStyle::column()
-                    .w_full()
-                    .h(picture_h)
-                    .px(12.0)
-                    .align(Align::Center)
-                    .justify(Justify::Center)
-                    .shrink(0.0)
-                    .clip(),
-            )
-            .with_background(tokens.bg_chat)
-            .child(Element::text(
-                shown,
-                TextStyle {
-                    font: FontKind::Sans,
-                    size: 11.0,
-                    weight: FontWeight::Regular,
-                    line_height: 1.35,
-                    color: tokens.text_muted,
-                    align: TextAlign::Center,
-                    wrap: true,
-                },
-            ));
+        let mut picture = super::result_picture(ctx, &sub.id, self.result_artifact(sub), picture_h);
         if let Some(tag) = self.tag(sub) {
             picture = picture.child(
                 Element::row(Role::Region)
@@ -520,6 +493,17 @@ impl<'a> Results<'a> {
                 .with_background(tokens.bg_elevated)
                 .with_radius(8.0)
                 .with_border(Border::new(1.0, tokens.border_subtle))
+                .children(
+                    self.result_artifact(sub)
+                        .filter(|a| {
+                            roger_state::logic::threads::thumbnails::artifact_thumbnail_source(a)
+                                .is_some()
+                        })
+                        .map(|a| {
+                            super::result_picture(self.ctx, &sub.id, Some(a), 140.0)
+                                .with_radius(6.0)
+                        }),
+                )
                 .child(markdown(
                     self.ctx,
                     &format!("result-{}", sub.id),
