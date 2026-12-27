@@ -1,4 +1,11 @@
+use std::collections::HashSet;
 use std::ops::Range;
+use std::sync::{Mutex, OnceLock};
+
+fn ignored_words() -> &'static Mutex<HashSet<String>> {
+    static IGNORED: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    IGNORED.get_or_init(|| Mutex::new(HashSet::new()))
+}
 
 /// why: AppKit counts in UTF-16 units and the fields count in bytes.
 fn byte_range(text: &str, location: usize, length: usize) -> Option<Range<usize>> {
@@ -23,6 +30,9 @@ pub fn misspelled(text: &str) -> Vec<(usize, usize)> {
 
     let checker = NSSpellChecker::sharedSpellChecker();
     let string = NSString::from_str(text);
+    let ignored = ignored_words()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let mut found = Vec::new();
     let mut from = 0;
     loop {
@@ -32,7 +42,11 @@ pub fn misspelled(text: &str) -> Vec<(usize, usize)> {
             return found;
         }
         from = range.location + range.length;
-        found.extend(byte_range(text, range.location, range.length).map(|r| (r.start, r.end)));
+        if let Some(r) = byte_range(text, range.location, range.length) {
+            if !text.get(r.clone()).is_some_and(|word| ignored.contains(word)) {
+                found.push((r.start, r.end));
+            }
+        }
     }
 }
 
@@ -56,6 +70,15 @@ pub fn guesses(text: &str, word: Range<usize>) -> Vec<String> {
     guesses.unwrap_or_default()
 }
 
+pub fn ignore(word: &str) {
+    if !word.is_empty() {
+        ignored_words()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(word.to_string());
+    }
+}
+
 #[cfg(target_os = "macos")]
 pub fn learn(word: &str) {
     use objc2_app_kit::NSSpellChecker;
@@ -76,3 +99,48 @@ pub fn guesses(_text: &str, _word: Range<usize>) -> Vec<String> {
 
 #[cfg(not(target_os = "macos"))]
 pub fn learn(_word: &str) {}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_misspellings_with_utf16_prefixes_returns_guesses_and_ignores_words() {
+        let checker = objc2_app_kit::NSSpellChecker::sharedSpellChecker();
+        let lang = checker.language();
+        checker.setAutomaticallyIdentifiesLanguages(false);
+        let _ = checker.setLanguage(&lang);
+        let text = "🚀 This sentence has a speling mistake in it.";
+        let found = misspelled(text);
+        let word_start = text.find("speling").unwrap();
+        let word_end = word_start + "speling".len();
+        assert!(
+            found.contains(&(word_start, word_end)),
+            "expected speling in {found:?}"
+        );
+
+        let suggestions = guesses(text, word_start..word_end);
+        assert!(
+            suggestions.iter().any(|guess| guess == "spelling"),
+            "expected 'spelling' in {suggestions:?}"
+        );
+
+        let nonce = "rogerignoredwordxyzq";
+        let sentence = format!("This sentence keeps {nonce} inside it.");
+        let before = misspelled(&sentence);
+        assert!(
+            before
+                .iter()
+                .any(|&(a, b)| sentence.get(a..b) == Some(nonce)),
+            "expected {nonce} to be flagged before ignore: {before:?}"
+        );
+        ignore(nonce);
+        let after = misspelled(&sentence);
+        assert!(
+            after
+                .iter()
+                .all(|&(a, b)| sentence.get(a..b) != Some(nonce)),
+            "expected {nonce} to be ignored after ignore(): {after:?}"
+        );
+    }
+}

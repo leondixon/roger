@@ -979,6 +979,52 @@ impl<'a> Geometry<'a> {
         let idx = (row.max(0.0) as usize).min(self.lines.len() - 1);
         self.offset_in_line_idx(idx, x)
     }
+
+    pub(crate) fn range_contains(&self, range: Range<usize>, p: Point) -> bool {
+        let r = self.region;
+        if range.is_empty() || !r.viewport.contains(p) {
+            return false;
+        }
+        let origin = Point::new(r.viewport.x - r.scroll.x, r.viewport.y - r.scroll.y);
+        if self.use_visual {
+            for (i, vl) in r.visual_lines.iter().enumerate() {
+                if range.start >= vl.end || range.end <= vl.start {
+                    continue;
+                }
+                let y0 = origin.y + vl.y;
+                let y1 = y0 + vl.height;
+                if p.y < y0 || p.y > y1 {
+                    continue;
+                }
+                let seg_start = range.start.max(vl.start);
+                let seg_end = range.end.min(vl.end);
+                let x0 = origin.x + self.x_for_offset(i, seg_start);
+                let x1 = origin.x + self.x_for_offset(i, seg_end);
+                if (x0.min(x1)..=x0.max(x1)).contains(&p.x) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        for (i, line) in self.lines.iter().enumerate() {
+            if range.start >= line.end || range.end <= line.start {
+                continue;
+            }
+            let y0 = origin.y + i as f32 * r.line_height;
+            let y1 = y0 + r.line_height;
+            if p.y < y0 || p.y > y1 {
+                continue;
+            }
+            let seg_start = range.start.max(line.start);
+            let seg_end = range.end.min(line.end);
+            let x0 = origin.x + self.x_for_offset(i, seg_start);
+            let x1 = origin.x + self.x_for_offset(i, seg_end);
+            if (x0.min(x1)..=x0.max(x1)).contains(&p.x) {
+                return true;
+            }
+        }
+        false
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

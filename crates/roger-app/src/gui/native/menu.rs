@@ -1,5 +1,5 @@
 use roger_core::{
-    HitRegion, KeyCode, NativeAction, SetupStep, ShellAction, ShellCommand, UiAction,
+    FrameOutput, HitRegion, KeyCode, NativeAction, SetupStep, ShellAction, ShellCommand, UiAction,
 };
 use roger_kit::editor::EditCommand;
 use roger_kit::EditState;
@@ -103,10 +103,30 @@ pub fn can_edit(command: MenuCommand, state: Option<EditState>) -> Option<bool> 
     }
 }
 
+pub fn is_editor_hit(frame: &FrameOutput, hit: Option<&HitRegion>) -> bool {
+    hit.is_some_and(|region| {
+        region.focusable
+            && region
+                .test_id
+                .as_deref()
+                .is_some_and(|id| frame.interaction.editor(id).is_some())
+    })
+}
+
 /// why: a right click focuses the field, so `editor` is the clicked one.
-pub fn context_target(hit: Option<&HitRegion>, editor: Option<EditState>) -> ContextTarget {
-    match hit.and_then(|region| region.action.as_ref()) {
-        Some(UiAction::FocusInput(_) | UiAction::FocusComposer) => ContextTarget {
+pub fn context_target(
+    hit: Option<&HitRegion>,
+    is_editor: bool,
+    editor: Option<EditState>,
+) -> ContextTarget {
+    let action = hit.and_then(|region| region.action.as_ref());
+    if is_editor
+        || matches!(
+            action,
+            Some(UiAction::FocusInput(_) | UiAction::FocusComposer)
+        )
+    {
+        return ContextTarget {
             is_editable: true,
             can_undo: editor.is_some_and(|e| e.can_undo),
             can_redo: editor.is_some_and(|e| e.can_redo),
@@ -115,13 +135,15 @@ pub fn context_target(hit: Option<&HitRegion>, editor: Option<EditState>) -> Con
             can_paste: true,
             link: None,
             guesses: None,
-        },
-        Some(UiAction::Native(NativeAction::OpenExternal(url))) => ContextTarget {
+        };
+    }
+    if let Some(UiAction::Native(NativeAction::OpenExternal(url))) = action {
+        return ContextTarget {
             link: Some(url.clone()),
             ..Default::default()
-        },
-        _ => ContextTarget::default(),
+        };
     }
+    ContextTarget::default()
 }
 
 #[cfg(test)]
@@ -144,13 +166,18 @@ mod tests {
 
     #[test]
     fn a_right_click_offers_paste_in_inputs_and_link_items_on_links() {
-        let menu_for = |action| context_menu(&context_target(Some(&region(action)), None)).len();
+        let menu_for = |action| context_menu(&context_target(Some(&region(action)), false, None)).len();
         assert_eq!(menu_for(UiAction::FocusInput(TextInputTarget::Launcher)), 9);
+        let editor_hit = HitRegion {
+            action: None,
+            ..region(UiAction::CloseOverlay)
+        };
+        assert_eq!(context_menu(&context_target(Some(&editor_hit), true, None)).len(), 9);
         let link = |url: &str| UiAction::Native(NativeAction::OpenExternal(url.into()));
         assert_eq!(menu_for(link("https://a.b")), 2);
         assert_eq!(menu_for(link("file:///etc/passwd")), 0);
         assert_eq!(menu_for(UiAction::CloseOverlay), 0);
-        assert!(context_menu(&context_target(None, None)).is_empty());
+        assert!(context_menu(&context_target(None, false, None)).is_empty());
     }
 
     #[test]
@@ -184,8 +211,133 @@ mod tests {
             [&[MenuCommand::Undo], &paste[..], &[MenuCommand::SelectAll]].concat()
         );
         let field = region(UiAction::FocusComposer);
-        let target = context_target(Some(&field), Some(typed));
+        let target = context_target(Some(&field), false, Some(typed));
         assert!(target.can_undo && target.can_select_all && !target.has_selection);
+    }
+
+    #[test]
+    fn launcher_pill_right_click_builds_spelling_correction_menu_and_replaces_word() {
+        use roger_core::{AccentName, Point, Size, ThemeMode, UiCommand, ViewMode};
+        use roger_kit::Interaction;
+        use roger_shell::spelling;
+        use roger_text::FontEngine;
+        use roger_tokens::TokenStore;
+
+        let mut state = AppState::demo();
+        state.composer_text = "Lets work on the speling game,".to_string();
+        let tokens = TokenStore::embedded().resolve(ThemeMode::Dark, AccentName::Indigo);
+        let fonts = FontEngine::new();
+        let mut ui = Interaction::default();
+        let viewport = Size::new(1280.0, 820.0);
+
+        let _ = ui
+            .settle_with_text(&tokens, &fonts, |ui| {
+                Ok::<_, std::convert::Infallible>(roger_views::render_view_with(
+                    &state,
+                    &tokens,
+                    viewport,
+                    ViewMode::Main,
+                    0.0,
+                    ui,
+                    1,
+                    &fonts,
+                ))
+            })
+            .unwrap();
+        let word_start = state.composer_text.find("speling").unwrap();
+        let word_end = word_start + "speling".len();
+        ui.set_misspelled(
+            "launcher-input",
+            &state.composer_text,
+            vec![(word_start, word_end)],
+        );
+        let frame = ui
+            .settle_with_text(&tokens, &fonts, |ui| {
+                Ok::<_, std::convert::Infallible>(roger_views::render_view_with(
+                    &state,
+                    &tokens,
+                    viewport,
+                    ViewMode::Main,
+                    0.0,
+                    ui,
+                    1,
+                    &fonts,
+                ))
+            })
+            .unwrap();
+
+        let editor = frame.interaction.editor("launcher-input").unwrap();
+        let prefix = &state.composer_text[..word_start];
+        let word_x = roger_core::TextMeasurer::caret_offsets(&fonts, prefix, &editor.style)
+            .last()
+            .copied()
+            .unwrap_or(0.0);
+        let at = Point::new(
+            editor.viewport.x + word_x + 12.0,
+            editor.viewport.y + editor.line_height * 0.5,
+        );
+
+        let hit = frame.hit_test(at);
+        assert_eq!(hit.and_then(|h| h.test_id.as_deref()), Some("launcher-input"));
+        assert!(is_editor_hit(&frame, hit));
+
+        let found = ui.misspelling_at(&frame, &fonts, at);
+        assert_eq!(found, Some(("launcher-input".to_string(), word_start..word_end)));
+
+        let mut target = context_target(hit, is_editor_hit(&frame, hit), ui.edit_state(&frame));
+        assert!(target.is_editable);
+
+        let guesses = if cfg!(target_os = "macos") {
+            spelling::guesses(&state.composer_text, word_start..word_end)
+        } else {
+            vec!["spelling".to_string()]
+        };
+        assert!(
+            guesses.iter().any(|g| g == "spelling"),
+            "expected 'spelling' suggestion in {guesses:?}"
+        );
+        target.guesses = Some(guesses.clone());
+
+        let items = context_menu(&target);
+        assert!(items.iter().any(|item| matches!(
+            item,
+            MenuItem::Command { label, command: MenuCommand::Correct(_), enabled: true, .. }
+                if label == "spelling"
+        )));
+        assert!(items.iter().any(|item| matches!(
+            item,
+            MenuItem::Command { label, command: MenuCommand::IgnoreSpelling, enabled: true, .. }
+                if label == "Ignore Spelling"
+        )));
+        assert!(items.iter().any(|item| matches!(
+            item,
+            MenuItem::Command { label, command: MenuCommand::LearnSpelling, enabled: true, .. }
+                if label == "Learn Spelling"
+        )));
+        assert!(items.iter().any(|item| matches!(
+            item,
+            MenuItem::Command { command: MenuCommand::Paste, enabled: true, .. }
+        )));
+
+        ui.command(
+            UiCommand::InsertText {
+                id: "launcher-input".to_string(),
+                text: "spelling".to_string(),
+                range: Some((word_start, word_end)),
+            },
+            &frame,
+        );
+        for action in ui.take_actions() {
+            state.apply_action(action);
+        }
+        assert_eq!(state.composer_text, "Lets work on the spelling game,");
+
+        target.guesses = Some(Vec::new());
+        let empty_items = context_menu(&target);
+        assert!(empty_items.iter().any(|item| matches!(
+            item,
+            MenuItem::Command { label, enabled: false, .. } if label == "No Guesses Found"
+        )));
     }
 
     #[test]

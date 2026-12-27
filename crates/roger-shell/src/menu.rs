@@ -30,6 +30,7 @@ pub enum MenuCommand {
     OpenLink,
     CopyLink,
     Correct(u8),
+    IgnoreSpelling,
     LearnSpelling,
 }
 
@@ -250,12 +251,13 @@ pub fn context_menu(target: &ContextTarget) -> Vec<MenuItem> {
     if target.is_editable {
         let mut items = Vec::new();
         if let Some(guesses) = &target.guesses {
-            let offered = guesses.iter().zip(0..);
+            let offered = guesses.iter().zip(0u8..=u8::MAX);
             items.extend(offered.map(|(guess, index)| item(guess, C::Correct(index), true)));
             if guesses.is_empty() {
                 items.push(item("No Guesses Found", C::Correct(0), false));
             }
             items.push(MenuItem::Separator);
+            items.push(item("Ignore Spelling", C::IgnoreSpelling, true));
             items.push(item("Learn Spelling", C::LearnSpelling, true));
             items.push(MenuItem::Separator);
         }

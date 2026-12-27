@@ -120,6 +120,7 @@ pub fn quote_card(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Option<Elemen
             lines: 2..=6,
             submit_key: SubmitKey::CmdEnter,
             on_submit: Some(add.clone()),
+            spellcheck: true,
             ..FieldProps::default()
         },
         tokens,

@@ -177,15 +177,30 @@ impl RogerAppHandler {
         self.mark_dirty();
     }
 
-    pub(super) fn learn_spelling(&mut self) {
+    pub(super) fn ignore_spelling(&mut self) -> bool {
         let Some(correction) = self.correction.take() else {
-            return;
+            return false;
         };
-        if let Some(word) = correction.text.get(correction.word) {
-            spelling::learn(word);
-            self.input.ui.forget_spelling();
-            self.mark_dirty();
-        }
+        let Some(word) = correction.text.get(correction.word) else {
+            return false;
+        };
+        spelling::ignore(word);
+        self.input.ui.forget_spelling();
+        self.mark_dirty();
+        true
+    }
+
+    pub(super) fn learn_spelling(&mut self) -> bool {
+        let Some(correction) = self.correction.take() else {
+            return false;
+        };
+        let Some(word) = correction.text.get(correction.word) else {
+            return false;
+        };
+        spelling::learn(word);
+        self.input.ui.forget_spelling();
+        self.mark_dirty();
+        true
     }
 
     /// why: a field that is not a toolkit editor yet only grows at the end.

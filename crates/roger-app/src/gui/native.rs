@@ -20,7 +20,9 @@ use crate::backend::{BackendEvent, BackendHandle};
 use crate::hot_loader::HotViewEngine;
 use anyhow::{bail, Context, Result};
 use headless::PendingStep;
-use menu::{can_edit, context_target, edit_command, recorded_key, ui_actions, APP_COMMANDS};
+use menu::{
+    can_edit, context_target, edit_command, is_editor_hit, recorded_key, ui_actions, APP_COMMANDS,
+};
 use roger_core::{
     AppUpdateStatus, Color, InputEvent, NativeAction, NativeEvent, Point, Rect, ShellAction, Size,
     TextInputTarget, UiAction, UiCommand, ViewMode, WebEvent, WebEventKind,
@@ -795,11 +797,16 @@ impl NativeApp {
         let on_close = self.signal(|| NativeAppEvent::ContextMenuClosed);
         let session = self.session(id)?;
         let at = session.input.pointer();
-        let mut target = context_target(session.last_frame.hit_test(at), session.edit_state());
+        let hit = session.last_frame.hit_test(at);
+        let is_editor = is_editor_hit(&session.last_frame, hit);
+        let mut target = context_target(hit, is_editor, session.edit_state());
         if !target.is_editable {
             target.has_selection |= session.input.ui.selection().is_some();
         }
-        let correction = session.correction_at(at);
+        let correction = target
+            .is_editable
+            .then(|| session.correction_at(at))
+            .flatten();
         target.guesses = correction.as_ref().map(|found| found.guesses.clone());
         session.correction = correction;
         let items = context_menu(&target);
@@ -844,6 +851,13 @@ impl NativeApp {
         }
     }
 
+    fn forget_spelling_all(&mut self) {
+        for session in self.sessions.values_mut() {
+            session.input.ui.forget_spelling();
+            session.mark_dirty();
+        }
+    }
+
     fn apply_native_event(
         &mut self,
         event_loop: &ActiveEventLoop,
@@ -872,7 +886,16 @@ impl NativeApp {
                     self.session(id)?.input.copy_text(&link)?;
                 }
                 (MenuCommand::Correct(index), _) => self.session(id)?.correct(index.into()),
-                (MenuCommand::LearnSpelling, _) => self.session(id)?.learn_spelling(),
+                (MenuCommand::IgnoreSpelling, _) => {
+                    if self.session(id)?.ignore_spelling() {
+                        self.forget_spelling_all();
+                    }
+                }
+                (MenuCommand::LearnSpelling, _) => {
+                    if self.session(id)?.learn_spelling() {
+                        self.forget_spelling_all();
+                    }
+                }
                 _ => {
                     if let Some(edit) = edit_command(command) {
                         self.session(id)?.edit(edit);
