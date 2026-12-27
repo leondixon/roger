@@ -30,6 +30,7 @@ pub mod stills;
 pub mod store;
 pub mod subthreads;
 pub mod test_runner;
+pub mod thread_catch_up;
 pub mod ticket_graph;
 pub mod ticket_manager;
 pub mod turbo;
@@ -70,6 +71,8 @@ mod plan_change_summary_tests;
 mod queued_messages_tests;
 #[cfg(test)]
 mod status_refs_tests;
+#[cfg(test)]
+mod thread_catch_up_tests;
 #[cfg(test)]
 mod subthreads_tests;
 #[cfg(test)]

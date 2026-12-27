@@ -154,8 +154,14 @@ pub struct OrchestratorCoordinator {
     plan_reply_locks: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>,
     plan_reply_turns: Arc<Mutex<HashMap<String, PlanReplyTurn>>>,
     plan_change_summary_locks: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>,
+    catch_up_locks: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>,
+    catch_up_cache: Arc<std::sync::Mutex<HashMap<String, (u64, super::thread_catch_up::ThreadCatchUp)>>>,
+    catch_up_cache_seq: Arc<std::sync::atomic::AtomicU64>,
     #[cfg(test)]
     pub(crate) plan_change_summary_test_hook:
+        Arc<std::sync::Mutex<Option<PlanChangeSummaryTestHook>>>,
+    #[cfg(test)]
+    pub(crate) catch_up_test_hook:
         Arc<std::sync::Mutex<Option<PlanChangeSummaryTestHook>>>,
     #[cfg(test)]
     pub(crate) plan_split_test_hook: Arc<std::sync::Mutex<Option<PlanSplitTestHook>>>,
@@ -217,8 +223,13 @@ impl OrchestratorCoordinator {
             plan_reply_locks: Arc::new(Mutex::new(HashMap::new())),
             plan_reply_turns: Arc::new(Mutex::new(HashMap::new())),
             plan_change_summary_locks: Arc::new(Mutex::new(HashMap::new())),
+            catch_up_locks: Arc::new(Mutex::new(HashMap::new())),
+            catch_up_cache: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            catch_up_cache_seq: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             #[cfg(test)]
             plan_change_summary_test_hook: Arc::new(std::sync::Mutex::new(None)),
+            #[cfg(test)]
+            catch_up_test_hook: Arc::new(std::sync::Mutex::new(None)),
             #[cfg(test)]
             plan_split_test_hook: Arc::new(std::sync::Mutex::new(None)),
             summary_scheduler: Arc::new(Mutex::new(HashMap::new())),
@@ -650,6 +661,39 @@ impl OrchestratorCoordinator {
             .entry(artifact_id.to_string())
             .or_insert_with(|| Arc::new(Mutex::new(())))
             .clone()
+    }
+
+    pub async fn catch_up_lock_for(&self, task_id: &str) -> Arc<Mutex<()>> {
+        let mut guard = self.catch_up_locks.lock().await;
+        guard
+            .entry(task_id.to_string())
+            .or_insert_with(|| Arc::new(Mutex::new(())))
+            .clone()
+    }
+
+    pub fn get_cached_catch_up(&self, key: &str) -> Option<super::thread_catch_up::ThreadCatchUp> {
+        self.catch_up_cache
+            .lock()
+            .ok()
+            .and_then(|guard| guard.get(key).map(|(_, entry)| entry.clone()))
+    }
+
+    pub fn put_cached_catch_up(&self, key: String, value: super::thread_catch_up::ThreadCatchUp) {
+        const MAX_ENTRIES: usize = 256;
+        let Ok(mut guard) = self.catch_up_cache.lock() else {
+            return;
+        };
+        let seq = self.catch_up_cache_seq.fetch_add(1, Ordering::Relaxed);
+        guard.insert(key, (seq, value));
+        if guard.len() > MAX_ENTRIES {
+            if let Some(oldest_key) = guard
+                .iter()
+                .min_by_key(|(_, (order, _))| *order)
+                .map(|(k, _)| k.clone())
+            {
+                guard.remove(&oldest_key);
+            }
+        }
     }
 
     /// Serialises everything that changes a plan's replies, so a plan is resolved at most once
