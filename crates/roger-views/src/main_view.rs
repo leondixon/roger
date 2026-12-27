@@ -2361,7 +2361,7 @@ fn build_card_head(
         .child(pos_el);
 
     let right_w = measure_head_text(&pos_text, FontKind::Mono, 11.0, FontWeight::Regular)
-        + 118.0
+        + 134.0
         + catch_up_w;
     let (wide, compare_wide) = card_widths(ctx, card);
     let left = wrap_head_items(
@@ -2643,8 +2643,7 @@ fn build_plan_card(
     let side = plan_side_chat(ctx, card);
     let mut base = base
         .child(build_card_head(ctx, card, active_idx, total))
-        .children(card_relations(ctx, card))
-        .children(crate::features::cards::catch_up_block(ctx, card));
+        .children(card_relations(ctx, card));
     if let Some(decision) = decision {
         if let Some(strip) = plan_reply_strip(ctx, decision) {
             base = base.child(divider(tokens)).child(strip);
@@ -2952,6 +2951,7 @@ fn build_plan_step_doc(
                 .min_h(0.0)
                 .clip(),
         )
+        .children(crate::features::cards::catch_up_block(ctx, card))
         .child(top);
 
     if let Some(editor) = plan_editor(ctx, card) {
@@ -3442,7 +3442,10 @@ fn build_plan_step_decision(
             )
             .child(step_note(ctx, &dec.id, question_id, note_placeholder));
 
-        container = container.child(header).child(divider(tokens));
+        container = container
+            .children(crate::features::cards::catch_up_block_padded(ctx, card))
+            .child(header)
+            .child(divider(tokens));
         if let Some(anchored_context) = anchored_context {
             container = container.child(anchored_context).child(divider(tokens));
         }
@@ -3597,6 +3600,7 @@ fn build_plan_step_approve(
                 .min_h(0.0)
                 .clip(),
         )
+        .children(crate::features::cards::catch_up_block_padded(ctx, card))
         .child(upper);
 
     if let Some(dec) = decision.filter(|_| questions_count > 0) {
@@ -4011,6 +4015,7 @@ fn build_decision_card(
                 .min_h(0.0)
                 .clip(),
         )
+        .children(crate::features::cards::catch_up_block_padded(ctx, card))
         .child(top_body)
         .children(decision.and_then(|decision| build_decision_artifact_stage(ctx, decision)))
         .child(radio_list)
@@ -4111,7 +4116,6 @@ fn build_decision_card(
 
     base.child(build_card_head(ctx, card, active_idx, total))
         .children(card_relations(ctx, card))
-        .children(crate::features::cards::catch_up_block(ctx, card))
         .child(divider(tokens))
         .child(dec_body)
         .child(divider(tokens))
