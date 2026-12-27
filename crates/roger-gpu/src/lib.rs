@@ -417,8 +417,6 @@ impl UiRenderer {
                 self.build_instances(queue, phys_w, phys_h, scale, paint_list, rasterizer);
             }
 
-            self.has_content = self.instances.iter().any(|q| q.params[2] > 6.5);
-
             if self.instances.len() > self.instance_capacity {
                 let new_cap = self.instances.len().next_power_of_two();
                 self.instance_buffer = create_instance_buffer(device, new_cap);
@@ -783,6 +781,7 @@ impl UiRenderer {
         let shown = (rect.width * scale / (uv_rect[2] - uv_rect[0]))
             .max(rect.height * scale / (uv_rect[3] - uv_rect[1]) * (tw / th));
         let lod = (tw / shown).log2().max(0.0);
+        self.has_content = true;
         self.image_batches.push((
             self.instances.len() as u32,
             BatchBind::Image(texture.bind_group.clone()),
@@ -924,22 +923,38 @@ impl UiRenderer {
 
         let clip_top = clip[1] / scale - bounds.y - text.size * 2.0;
         let clip_bottom = (clip[1] + clip[3]) / scale - bounds.y + text.size * 2.0;
+        let mut last_span = usize::MAX;
+        let mut span_font = roger_core::FontKind::Sans;
+        let mut span_weight = roger_core::FontWeight::Regular;
+        let mut span_px = 16u16;
+        let mut span_col = [0.0f32; 4];
         for glyph in &layout.glyphs {
             if glyph.y < clip_top || glyph.y > clip_bottom {
                 continue;
             }
-            let span = &text.spans[glyph.span as usize];
+            if glyph.ch == ' ' && glyph.shaped.is_none() {
+                continue;
+            }
+            let idx = glyph.span as usize;
+            if idx != last_span {
+                last_span = idx;
+                let span = &text.spans[idx];
+                span_font = span.font;
+                span_weight = span.weight;
+                span_px = (span.size * scale).round().clamp(8.0, 256.0) as u16;
+                span_col = span.color.to_array();
+            }
             let key = GlyphKey {
                 ch: glyph.ch,
-                font: span.font,
-                weight: span.weight,
-                px_size: (span.size * scale).round().clamp(8.0, 256.0) as u16,
+                font: span_font,
+                weight: span_weight,
+                px_size: span_px,
                 shaped: glyph.shaped,
             };
             if let Some(cached) = self.atlas.get_or_insert(queue, key, rasterizer) {
                 let origin = [(bounds.x + glyph.x) * scale, (bounds.y + glyph.y) * scale];
                 self.instances
-                    .push(glyph_quad(&cached, origin, clip, span.color.to_array()));
+                    .push(glyph_quad(&cached, origin, clip, span_col));
             }
         }
 
@@ -974,6 +989,7 @@ impl UiRenderer {
         self.scratch_instances.clear();
         self.image_batches.clear();
         self.pass_segments.clear();
+        self.has_content = false;
         self.max_group_depth = 0;
         self.transform_stack.clear();
         self.clip_stack.clear();
@@ -1103,6 +1119,7 @@ impl UiRenderer {
                     }
                     if let Some(b) = dashed_border {
                         let bw = (b.width * scale).round().max(1.0);
+                        self.has_content = true;
                         emit_dashed_border(
                             &mut self.instances,
                             current_clip,
@@ -1198,6 +1215,7 @@ impl UiRenderer {
                     if current_clip[2] <= 0.0 || current_clip[3] <= 0.0 {
                         continue;
                     }
+                    let before = self.instances.len();
                     let to_px = Transform::new(0.0, 0.0, root_scale).then(transform);
                     path::emit_path(
                         &mut self.instances,
@@ -1207,6 +1225,9 @@ impl UiRenderer {
                         *fill,
                         *stroke,
                     );
+                    if self.instances.len() > before {
+                        self.has_content = true;
+                    }
                 }
                 PaintCommand::PushTransform(inner) => {
                     self.transform_stack.push(transform.then(*inner));
@@ -1346,6 +1367,7 @@ impl UiRenderer {
                                                 self.scratch_instances.push(q);
                                             }
                                             let blit_idx = self.instances.len() as u32;
+                                            self.has_content = true;
                                             self.image_batches
                                                 .push((blit_idx, BatchBind::Scratch));
                                             self.instances.push(QuadInstance {
@@ -1404,6 +1426,7 @@ impl UiRenderer {
                                                 ],
                                             });
                                             deferred.bboxes.push(tight);
+                                            self.has_content = true;
                                             self.max_group_depth = self.max_group_depth.max(1);
                                         }
                                     }
@@ -1436,6 +1459,7 @@ impl UiRenderer {
                                 let by1 = (frame.bbox[3] + 2.0).ceil().clamp(0.0, phys_h);
                                 if bx1 > bx0 && by1 > by0 {
                                     let blit_idx = self.instances.len() as u32;
+                                    self.has_content = true;
                                     self.image_batches
                                         .push((blit_idx, BatchBind::Group(frame.depth)));
                                     self.instances.push(QuadInstance {
@@ -1704,7 +1728,8 @@ fn flush_deferred_depth0(
 fn hash_paint_list(paint_list: &PaintList) -> (u64, usize) {
     let mut h = 0x9e37_79b9_7f4a_7c15u64;
     let mix = |h: &mut u64, v: u64| {
-        *h = (h.rotate_left(5) ^ v).wrapping_mul(0x517c_c1b7_2722_0a95);
+        *h = (*h ^ v).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        *h ^= *h >> 31;
     };
     let feed_bytes = |h: &mut u64, bytes: &[u8]| {
         mix(h, bytes.len() as u64);

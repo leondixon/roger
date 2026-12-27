@@ -60,26 +60,27 @@ fn shown_text(kind: Kind, reply: &LiveReply) -> &str {
 }
 
 pub fn transcript(ctx: &RenderCtx<'_>, props: Transcript<'_>) -> Element {
-    let mut rows: Vec<Row<'_>> = (0..props.entries.len()).map(Row::Entry).collect();
+    let entry_count = props.entries.len();
+    let mut tail: Vec<Row<'_>> = Vec::with_capacity(4);
     if let Some(reply) = props.live {
-        rows.extend(reply.prompt.as_deref().map(Row::Prompt));
+        tail.extend(reply.prompt.as_deref().map(Row::Prompt));
         let text = shown_text(props.kind, reply);
         if !text.is_empty() {
-            rows.push(Row::Streaming(reply));
+            tail.push(Row::Streaming(reply));
         }
         if reply.interrupted {
-            rows.push(Row::Interrupted);
+            tail.push(Row::Interrupted);
         } else if text.is_empty() || props.kind == Kind::Chat {
-            rows.push(Row::Working(reply));
+            tail.push(Row::Working(reply));
         }
     }
-    let is_empty = rows.is_empty();
+    let is_empty = entry_count == 0 && tail.is_empty();
     let error = props
         .error
         .filter(|_| {
             props.live.is_none_or(|reply| reply.interrupted) || props.kind == Kind::Chat
         });
-    rows.extend(error.map(Row::Error));
+    tail.extend(error.map(Row::Error));
 
     if is_empty {
         let mut area = scroll_area(ctx.ui, &props.id, ctx.tokens)
@@ -107,10 +108,15 @@ pub fn transcript(ctx: &RenderCtx<'_>, props: Transcript<'_>) -> Element {
             .find(|e| e.user)
             .map_or_else(String::new, |e| e.id.to_string()),
     };
-    let count = rows.len();
+    let count = entry_count + tail.len();
     let marks = crate::features::status_chips::status_marks(ctx);
     let mut list = virtual_list(ctx.ui, &props.id, count, 180.0, ctx.tokens, |index| {
-        let (user, content) = match rows[index] {
+        let row = if index < entry_count {
+            Row::Entry(index)
+        } else {
+            tail[index - entry_count]
+        };
+        let (user, content) = match row {
             Row::Entry(at) => {
                 let entry = &props.entries[at];
                 let below = props.below.and_then(|below| below(at));

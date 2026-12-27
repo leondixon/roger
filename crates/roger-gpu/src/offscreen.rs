@@ -125,12 +125,31 @@ impl OffscreenRenderer {
         scale_factor: f32,
         clear_color: Color,
     ) -> Result<usize> {
-        let count = self.render_gpu_only(paint_list, rasterizer, viewport, scale_factor, clear_color)?;
+        let scale = scale_factor.max(0.5);
+        let width = (viewport.width * scale).round().max(1.0) as u32;
+        let height = (viewport.height * scale).round().max(1.0) as u32;
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+
+        self.ensure_target(width, height, format);
+        let view = &self.target.as_ref().expect("cached offscreen target").view;
+
+        self.renderer.render_to_view(
+            &self.gpu.device,
+            &self.gpu.queue,
+            view,
+            format,
+            width,
+            height,
+            scale,
+            clear_color,
+            paint_list,
+            rasterizer,
+        );
         self.gpu
             .device
             .poll(wgpu::PollType::wait_indefinitely())
             .context("failed syncing GPU device")?;
-        Ok(count)
+        Ok(self.renderer.last_instance_count())
     }
 
     pub fn render_rgba(

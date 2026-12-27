@@ -1,5 +1,38 @@
 use roger_core::{FaceGlyph, FontKind, FontWeight, GlyphRasterizer, IconKind, RasterizedGlyph};
 use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
+
+#[derive(Default)]
+struct FxHasher(u64);
+
+impl Hasher for FxHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        let mut chunks = bytes.chunks_exact(8);
+        for chunk in &mut chunks {
+            self.write_u64(u64::from_ne_bytes(chunk.try_into().unwrap()));
+        }
+        for &b in chunks.remainder() {
+            self.0 = (self.0.rotate_left(5) ^ u64::from(b)).wrapping_mul(0x517c_c1b7_2722_0a95);
+        }
+    }
+    fn write_u64(&mut self, i: u64) {
+        self.0 = (self.0.rotate_left(5) ^ i).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+    fn write_u32(&mut self, i: u32) {
+        self.write_u64(u64::from(i));
+    }
+    fn write_u16(&mut self, i: u16) {
+        self.write_u64(u64::from(i));
+    }
+    fn write_u8(&mut self, i: u8) {
+        self.write_u64(u64::from(i));
+    }
+}
+
+type FxMap<K, V> = HashMap<K, V, BuildHasherDefault<FxHasher>>;
 
 pub const ATLAS_SIZE: u32 = 2048;
 const COLOR_ATLAS_SIZE: u32 = 1024;
@@ -100,9 +133,9 @@ pub struct GlyphAtlas {
     sampler: wgpu::Sampler,
     mask: Packer,
     color: Packer,
-    cache: HashMap<GlyphKey, Option<CachedGlyph>>,
-    icon_cache: HashMap<(IconKind, u16), Option<CachedGlyph>>,
-    sprite_cache: HashMap<u16, Option<CachedGlyph>>,
+    cache: FxMap<GlyphKey, Option<CachedGlyph>>,
+    icon_cache: FxMap<(IconKind, u16), Option<CachedGlyph>>,
+    sprite_cache: FxMap<u16, Option<CachedGlyph>>,
     evictions: u64,
 }
 
@@ -162,9 +195,9 @@ impl GlyphAtlas {
             sampler,
             mask: Packer::new(ATLAS_SIZE),
             color: Packer::new(COLOR_ATLAS_SIZE),
-            cache: HashMap::new(),
-            icon_cache: HashMap::new(),
-            sprite_cache: HashMap::new(),
+            cache: FxMap::default(),
+            icon_cache: FxMap::default(),
+            sprite_cache: FxMap::default(),
             evictions: 0,
         }
     }
@@ -205,6 +238,9 @@ impl GlyphAtlas {
         key: GlyphKey,
         rasterizer: &dyn GlyphRasterizer,
     ) -> Option<CachedGlyph> {
+        if key.ch == ' ' && key.shaped.is_none() {
+            return None;
+        }
         if let Some(entry) = self.cache.get(&key) {
             return *entry;
         }

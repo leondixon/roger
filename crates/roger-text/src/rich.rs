@@ -1,12 +1,11 @@
 //! why: logical units independent of display scale, so measuring and painting break lines alike.
 
 use crate::faces;
-use crate::font::{hash_text, FontEngine, MAX_TEXT_CACHE_ENTRIES};
+use crate::font::{hash_text, FontEngine, FxMap, MAX_TEXT_CACHE_ENTRIES};
 use roger_core::{
     FaceGlyph, FontKind, FontWeight, PillLead, Rect, RichCluster, RichGlyph, RichLayout, RichLine,
     RichText, SpanBox, TextAlign, TextSpan,
 };
-use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
 use unicode_bidi::{BidiInfo, Level};
@@ -47,11 +46,11 @@ pub(crate) struct Shaped {
 
 #[derive(Default)]
 pub(crate) struct RichCache {
-    shaped: HashMap<u64, (String, Arc<Shaped>)>,
-    shaped_prev: HashMap<u64, (String, Arc<Shaped>)>,
-    layouts: HashMap<(u64, u32), (String, Arc<RichLayout>)>,
-    layouts_prev: HashMap<(u64, u32), (String, Arc<RichLayout>)>,
-    last_layout: HashMap<u64, (String, Option<f32>, Arc<RichLayout>)>,
+    shaped: FxMap<u64, (String, Arc<Shaped>)>,
+    shaped_prev: FxMap<u64, (String, Arc<Shaped>)>,
+    layouts: FxMap<(u64, u32), (String, Arc<RichLayout>)>,
+    layouts_prev: FxMap<(u64, u32), (String, Arc<RichLayout>)>,
+    last_layout: FxMap<u64, (String, Option<f32>, Arc<RichLayout>)>,
 }
 
 impl RichCache {
