@@ -41,21 +41,43 @@ mod tests {
             .expect("cached glyph A");
         assert_eq!(regular, cached);
 
-        let bold = engine
-            .rasterize_glyph('A', FontKind::Sans, FontWeight::Bold, 28)
-            .expect("bold glyph A should rasterize");
-        assert_eq!(bold.width, regular.width + 1);
-        assert_eq!(bold.height, regular.height);
-        let regular_ink: u64 = regular.alpha.iter().map(|&a| u64::from(a)).sum();
-        let bold_ink: u64 = bold.alpha.iter().map(|&a| u64::from(a)).sum();
-        assert!(bold_ink > regular_ink);
-
+        let medium = engine
+            .rasterize_glyph('A', FontKind::Sans, FontWeight::Medium, 28)
+            .expect("medium glyph A should rasterize");
         let semibold = engine
             .rasterize_glyph('A', FontKind::Sans, FontWeight::SemiBold, 28)
             .expect("semibold glyph A should rasterize");
+        let bold = engine
+            .rasterize_glyph('A', FontKind::Sans, FontWeight::Bold, 28)
+            .expect("bold glyph A should rasterize");
+        assert!(bold.width >= regular.width);
+        let regular_ink: u64 = regular.alpha.iter().map(|&a| u64::from(a)).sum();
+        let medium_ink: u64 = medium.alpha.iter().map(|&a| u64::from(a)).sum();
         let semibold_ink: u64 = semibold.alpha.iter().map(|&a| u64::from(a)).sum();
-        assert!(semibold_ink > regular_ink);
-        assert!(bold_ink >= semibold_ink);
+        let bold_ink: u64 = bold.alpha.iter().map(|&a| u64::from(a)).sum();
+        assert!(medium_ink > regular_ink);
+        assert!(semibold_ink > medium_ink);
+        assert!(bold_ink > semibold_ink);
+
+        let w = |size: f32, weight: FontWeight, text: &str| {
+            engine
+                .measure(
+                    text,
+                    &TextStyle {
+                        font: FontKind::Sans,
+                        size,
+                        weight,
+                        wrap: false,
+                        ..TextStyle::default()
+                    },
+                    None,
+                )
+                .width
+        };
+        assert!((w(11.0, FontWeight::Medium, "Autonomous") - 67.37).abs() <= 3.0);
+        assert!((w(11.0, FontWeight::Medium, "Settings") - 44.62).abs() <= 2.5);
+        assert!((w(13.5, FontWeight::Regular, "Ask for something to be done…") - 195.1).abs() <= 5.0);
+        assert!((w(16.0, FontWeight::SemiBold, "Try two receipt layouts") - 172.5).abs() <= 5.0);
 
         let mono = engine
             .rasterize_glyph('A', FontKind::Mono, FontWeight::Regular, 24)

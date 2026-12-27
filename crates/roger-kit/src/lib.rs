@@ -56,12 +56,20 @@ mod tests {
             bg_surface: Color::parse_css(if dark { "#16171b" } else { "#eceef2" }).unwrap(),
             bg_surface_hover: Color::parse_css(if dark { "#1e2026" } else { "#e3e6ec" }).unwrap(),
             bg_surface_active: Color::parse_css(if dark { "#252730" } else { "#d9dde5" }).unwrap(),
+            bg_track: Color::parse_css(if dark { "#16171b" } else { "#eceef2" }).unwrap(),
+            bg_track_active: Color::parse_css(if dark { "#252730" } else { "#ffffff" }).unwrap(),
             bg_composer: Color::parse_css(if dark { "#1c1d22" } else { "#f2f3f6" }).unwrap(),
             bg_elevated: Color::parse_css(if dark { "#22242c" } else { "#ffffff" }).unwrap(),
             bg_selected: Color::parse_css(if dark {
                 "rgba(255, 255, 255, 0.065)"
             } else {
                 "rgba(0, 0, 0, 0.055)"
+            })
+            .unwrap(),
+            sidebar_row_hover: Color::parse_css(if dark {
+                "rgba(255, 255, 255, 0.045)"
+            } else {
+                "rgba(0, 0, 0, 0.045)"
             })
             .unwrap(),
             glass_pill_bg: Color::parse_css(if dark { "#16171b" } else { "#ffffff" }).unwrap(),
@@ -92,7 +100,15 @@ mod tests {
             warning: Color::parse_css(if dark { "#d4a72c" } else { "#8a5a00" }).unwrap(),
             danger: Color::parse_css(if dark { "#e5484d" } else { "#c4262b" }).unwrap(),
             danger_fill: Color::parse_css("#c4262b").unwrap(),
+            danger_fill_hover: Color::parse_css("#a91f24").unwrap(),
             merged: Color::parse_css(if dark { "#a371f7" } else { "#8250df" }).unwrap(),
+            ticket_triage: Color::parse_css(if dark { "#e3b341" } else { "#8a5a00" }).unwrap(),
+            ticket_backlog: Color::parse_css(if dark { "#8b9099" } else { "#5f646c" }).unwrap(),
+            ticket_todo: Color::parse_css(if dark { "#9aa0a9" } else { "#525760" }).unwrap(),
+            ticket_in_progress: Color::parse_css(if dark { "#58a6ff" } else { "#0b5cad" }).unwrap(),
+            ticket_in_review: Color::parse_css(if dark { "#b392f0" } else { "#6b3fc0" }).unwrap(),
+            ticket_done: Color::parse_css(if dark { "#3fb950" } else { "#1a7330" }).unwrap(),
+            ticket_cancelled: Color::parse_css(if dark { "#8b9099" } else { "#5f646c" }).unwrap(),
             accent_color: Color::parse_css("#5e6ad2").unwrap(),
             accent_hover: Color::parse_css(if dark { "#4f5bc4" } else { "#4e5bc4" }).unwrap(),
             accent_soft: Color::parse_css(if dark {
@@ -121,6 +137,12 @@ mod tests {
                 "rgba(0, 0, 0, 0.40)"
             } else {
                 "rgba(0, 0, 0, 0.18)"
+            })
+            .unwrap(),
+            shadow_toast: Color::parse_css(if dark {
+                "rgba(0, 0, 0, 0.35)"
+            } else {
+                "rgba(0, 0, 0, 0.14)"
             })
             .unwrap(),
             shadow_pill: Color::parse_css(if dark {

@@ -48,12 +48,14 @@ pub(crate) fn status_icon(status: Option<TicketStatus>) -> IconKind {
 
 pub(crate) fn status_color(status: Option<TicketStatus>, tokens: &ResolvedTokens) -> Color {
     match status {
-        Some(TicketStatus::InProgress) => tokens.accent_text,
-        Some(TicketStatus::InReview) => tokens.merged,
-        Some(TicketStatus::Done) => tokens.success,
-        Some(TicketStatus::Triage) => tokens.warning,
-        Some(TicketStatus::Todo) | None => tokens.text_secondary,
-        Some(TicketStatus::Backlog | TicketStatus::Cancelled) => tokens.text_muted,
+        Some(TicketStatus::Triage) => tokens.ticket_triage,
+        Some(TicketStatus::Backlog) => tokens.ticket_backlog,
+        Some(TicketStatus::Todo) => tokens.ticket_todo,
+        Some(TicketStatus::InProgress) => tokens.ticket_in_progress,
+        Some(TicketStatus::InReview) => tokens.ticket_in_review,
+        Some(TicketStatus::Done) => tokens.ticket_done,
+        Some(TicketStatus::Cancelled) => tokens.ticket_cancelled,
+        None => tokens.text_muted,
     }
 }
 
