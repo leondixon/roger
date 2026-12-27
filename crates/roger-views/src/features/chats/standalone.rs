@@ -709,11 +709,16 @@ fn model_row(ctx: &RenderCtx<'_>, chat: &OrchStandaloneChat, replying: bool) -> 
         }
     };
     let configured = settings.map_or("", |settings| {
-        let hard = settings.orchestration_hard_model.trim();
-        if hard.is_empty() {
-            settings.orchestration_medium_model.trim()
+        let chat = settings.orchestration_chat_model.trim();
+        if !chat.is_empty() {
+            chat
         } else {
-            hard
+            let hard = settings.orchestration_hard_model.trim();
+            if hard.is_empty() {
+                settings.orchestration_medium_model.trim()
+            } else {
+                hard
+            }
         }
     });
     let fast = settings.map_or("", |settings| settings.orchestration_easy_model.trim());

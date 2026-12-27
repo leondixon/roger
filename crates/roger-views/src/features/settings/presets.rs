@@ -56,6 +56,11 @@ fn settings_copy(tier: TierId) -> Copy {
             "3D rig hierarchy, biomechanics, topology budget, and export pipeline design.",
             "3D Design reasoning",
         ),
+        TierId::Chat => (
+            "Chat",
+            "Default model for standalone chats. You can still override it per chat.",
+            "Chat reasoning",
+        ),
     };
     Copy {
         label,

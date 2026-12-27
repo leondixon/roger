@@ -152,7 +152,9 @@ fn resolve_standalone_chat_target(db: &Database, model_override: Option<&str>) -
 
     let (agent_id, model) = resolved.unwrap_or_else(|| {
         let choices = fallback::effective_choices(db);
-        if !choices.hard.agent.trim().is_empty() && !choices.hard.model.trim().is_empty() {
+        if !choices.chat.agent.trim().is_empty() && !choices.chat.model.trim().is_empty() {
+            (choices.chat.agent, choices.chat.model)
+        } else if !choices.hard.agent.trim().is_empty() && !choices.hard.model.trim().is_empty() {
             (choices.hard.agent, choices.hard.model)
         } else {
             (choices.medium.agent, choices.medium.model)

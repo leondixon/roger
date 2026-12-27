@@ -153,6 +153,8 @@ fn save_settings(state: &AppState, repo_dir: &Path) -> Result<(), String> {
         orchestration_3d_build_model: haiku(),
         orchestration_3d_design_agent: claude(),
         orchestration_3d_design_model: haiku(),
+        orchestration_chat_agent: claude(),
+        orchestration_chat_model: haiku(),
         auto_resume_threads: Some(false),
         onboarding_completed_at: Some(Utc::now().to_rfc3339()),
         ..Default::default()

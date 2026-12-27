@@ -104,6 +104,14 @@ fn default_orchestration_3d_design_model() -> String {
     "opus-high".to_string()
 }
 
+fn default_orchestration_chat_agent() -> String {
+    "claude".to_string()
+}
+
+fn default_orchestration_chat_model() -> String {
+    "sonnet-medium".to_string()
+}
+
 fn default_project_color() -> String {
     "#1884fc".to_string()
 }
@@ -167,7 +175,7 @@ pub fn normalize_orchestrator_canvas_mode(raw: &str) -> String {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TierModelChoice {
     pub agent: String,
     pub model: String,
@@ -197,6 +205,8 @@ pub struct TierFallbackProfile {
     pub build_3d: Option<TierModelChoice>,
     #[serde(default, rename = "3d_design")]
     pub design_3d: Option<TierModelChoice>,
+    #[serde(default)]
+    pub chat: Option<TierModelChoice>,
 }
 
 impl TierFallbackProfile {
@@ -210,6 +220,7 @@ impl TierFallbackProfile {
             hardest: clean(self.hardest),
             build_3d: clean(self.build_3d),
             design_3d: clean(self.design_3d),
+            chat: clean(self.chat),
         }
     }
 
@@ -222,6 +233,7 @@ impl TierFallbackProfile {
             RoutingSlot::Hardest => self.hardest.as_ref(),
             RoutingSlot::Build3d => self.build_3d.as_ref(),
             RoutingSlot::Design3d => self.design_3d.as_ref(),
+            RoutingSlot::Chat => self.chat.as_ref(),
         }
     }
 
@@ -234,6 +246,7 @@ impl TierFallbackProfile {
             RoutingSlot::Hardest => self.hardest = choice,
             RoutingSlot::Build3d => self.build_3d = choice,
             RoutingSlot::Design3d => self.design_3d = choice,
+            RoutingSlot::Chat => self.chat = choice,
         }
     }
 }
@@ -251,6 +264,8 @@ pub struct ModelPreset {
     pub build_3d: TierModelChoice,
     #[serde(rename = "3d_design")]
     pub design_3d: TierModelChoice,
+    #[serde(default)]
+    pub chat: TierModelChoice,
 }
 
 impl ModelPreset {
@@ -260,16 +275,19 @@ impl ModelPreset {
         if id.is_empty() || name.is_empty() {
             return None;
         }
+        let hard = self.hard.normalized()?;
+        let chat = self.chat.normalized().unwrap_or_else(|| hard.clone());
         Some(Self {
             id,
             name,
             dispatch: self.dispatch.normalized()?,
             easy: self.easy.normalized()?,
             medium: self.medium.normalized()?,
-            hard: self.hard.normalized()?,
+            hard,
             hardest: self.hardest.normalized()?,
             build_3d: self.build_3d.normalized()?,
             design_3d: self.design_3d.normalized()?,
+            chat,
         })
     }
 }
@@ -342,6 +360,10 @@ pub struct AppSettings {
     pub orchestration_3d_design_agent: String,
     #[serde(default = "default_orchestration_3d_design_model")]
     pub orchestration_3d_design_model: String,
+    #[serde(default = "default_orchestration_chat_agent")]
+    pub orchestration_chat_agent: String,
+    #[serde(default = "default_orchestration_chat_model")]
+    pub orchestration_chat_model: String,
     #[serde(default)]
     pub work_type_index_overrides: WorkTypeIndexOverrides,
     #[serde(default = "default_orchestrator_canvas_mode")]
@@ -473,6 +495,8 @@ impl Default for AppSettings {
             orchestration_3d_build_model: default_orchestration_3d_build_model(),
             orchestration_3d_design_agent: default_orchestration_3d_design_agent(),
             orchestration_3d_design_model: default_orchestration_3d_design_model(),
+            orchestration_chat_agent: default_orchestration_chat_agent(),
+            orchestration_chat_model: default_orchestration_chat_model(),
             work_type_index_overrides: WorkTypeIndexOverrides::default(),
             orchestrator_canvas_mode: default_orchestrator_canvas_mode(),
             auto_resume_threads: default_auto_resume_threads(),
@@ -535,6 +559,8 @@ pub struct PatchSettingsReq {
     pub orchestration_3d_build_model: Option<String>,
     pub orchestration_3d_design_agent: Option<String>,
     pub orchestration_3d_design_model: Option<String>,
+    pub orchestration_chat_agent: Option<String>,
+    pub orchestration_chat_model: Option<String>,
     pub work_type_index_overrides: Option<WorkTypeIndexOverrides>,
     pub orchestrator_canvas_mode: Option<String>,
     pub auto_resume_threads: Option<bool>,
@@ -1485,6 +1511,8 @@ pub struct TierChoices {
     pub build_3d: TierModelChoice,
     #[serde(rename = "3d_design")]
     pub design_3d: TierModelChoice,
+    #[serde(default)]
+    pub chat: TierModelChoice,
 }
 
 impl TierChoices {
@@ -1497,6 +1525,7 @@ impl TierChoices {
             RoutingSlot::Hardest => &self.hardest,
             RoutingSlot::Build3d => &self.build_3d,
             RoutingSlot::Design3d => &self.design_3d,
+            RoutingSlot::Chat => &self.chat,
         }
     }
 
@@ -1509,6 +1538,7 @@ impl TierChoices {
             RoutingSlot::Hardest => self.hardest = choice,
             RoutingSlot::Build3d => self.build_3d = choice,
             RoutingSlot::Design3d => self.design_3d = choice,
+            RoutingSlot::Chat => self.chat = choice,
         }
     }
 }

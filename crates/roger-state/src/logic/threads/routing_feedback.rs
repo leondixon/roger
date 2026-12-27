@@ -15,6 +15,7 @@ pub fn slot_description(slot: RoutingSlot) -> &'static str {
         RoutingSlot::Hardest => "Repo rearchitecture, deep root causes",
         RoutingSlot::Build3d => "3D meshes, UVs, materials, scripts",
         RoutingSlot::Design3d => "3D rigs, biomechanics, topology design",
+        RoutingSlot::Chat => "Default model for standalone chats",
     }
 }
 
@@ -48,6 +49,10 @@ pub fn slot_configured(slot: RoutingSlot, settings: &AppSettings) -> (&str, &str
         RoutingSlot::Design3d => (
             &settings.orchestration_3d_design_agent,
             &settings.orchestration_3d_design_model,
+        ),
+        RoutingSlot::Chat => (
+            &settings.orchestration_chat_agent,
+            &settings.orchestration_chat_model,
         ),
     };
     (
@@ -220,7 +225,7 @@ pub fn pick_default_expected_tier(actual: Option<RoutingSlot>) -> RoutingSlot {
         Some(RoutingSlot::Hardest) => RoutingSlot::Medium,
         Some(RoutingSlot::Build3d) => RoutingSlot::Design3d,
         Some(RoutingSlot::Design3d) => RoutingSlot::Build3d,
-        Some(RoutingSlot::Dispatch) | None => RoutingSlot::Medium,
+        Some(RoutingSlot::Dispatch | RoutingSlot::Chat) | None => RoutingSlot::Medium,
     }
 }
 

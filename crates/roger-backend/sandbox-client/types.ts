@@ -111,7 +111,8 @@ export type RoutingSlot =
   | 'hard'
   | 'hardest'
   | '3d_build'
-  | '3d_design';
+  | '3d_design'
+  | 'chat';
 
 export interface WorkTypeEntry {
   slug: string;
@@ -1151,6 +1152,7 @@ export interface TierChoices {
   hardest: TierChoice;
   '3d_build': TierChoice;
   '3d_design': TierChoice;
+  chat: TierChoice;
 }
 
 export interface ModelPreset {
@@ -1163,6 +1165,7 @@ export interface ModelPreset {
   hardest: TierChoice;
   '3d_build': TierChoice;
   '3d_design': TierChoice;
+  chat: TierChoice;
 }
 
 export type TierFallbackProfile = Partial<Record<RoutingSlot, TierChoice | null>>;
@@ -1224,6 +1227,8 @@ export interface AppSettings {
   orchestration_3d_build_model: string;
   orchestration_3d_design_agent: string;
   orchestration_3d_design_model: string;
+  orchestration_chat_agent: string;
+  orchestration_chat_model: string;
   work_type_index_overrides?: WorkTypeIndexOverrides;
   model_presets?: ModelPreset[];
   auto_switch_on_provider_limit: boolean;

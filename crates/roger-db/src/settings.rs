@@ -259,6 +259,18 @@ impl Database {
                 s.orchestration_3d_design_model = trimmed.to_string();
             }
         }
+        if let Some(v) = req.orchestration_chat_agent {
+            let trimmed = v.trim();
+            if !trimmed.is_empty() {
+                s.orchestration_chat_agent = trimmed.to_string();
+            }
+        }
+        if let Some(v) = req.orchestration_chat_model {
+            let trimmed = v.trim();
+            if !trimmed.is_empty() {
+                s.orchestration_chat_model = trimmed.to_string();
+            }
+        }
         if let Some(v) = req.work_type_index_overrides {
             s.work_type_index_overrides = v.normalized();
         }

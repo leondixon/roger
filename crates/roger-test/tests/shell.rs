@@ -650,3 +650,55 @@ fn orbit_style_menu_switches_between_25d_orbit_and_25d_light() {
         Some("orbit25")
     );
 }
+
+#[test]
+fn models_modal_renders_and_patches_chat_model_slot() {
+    let mut state = AppState::demo();
+    state.settings_open = true;
+    state.settings_section = roger_core::SettingsSection::Providers;
+    let mut harness = harness(state);
+    run(
+        &mut harness,
+        r#"[
+            {"op":"assert_node","test_id":"orch-tiers"},
+            {"op":"assert_node","test_id":"orch-dispatch-model"},
+            {"op":"assert_node","test_id":"orch-3d_design-model"},
+            {"op":"assert_node","test_id":"orch-chat-model"},
+            {"op":"assert_node","test_id":"orch-chat-effort"},
+            {"op":"click","test_id":"orch-chat-effort"},
+            {"op":"click","test_id":"orch-chat-effort-high"}
+        ]"#,
+    );
+    let settings = harness.state().settings.as_ref().expect("settings");
+    assert_eq!(settings.orchestration_chat_agent, "agy");
+    assert!(
+        settings.orchestration_chat_model.ends_with("-high"),
+        "expected chat model to switch to high effort, got {}",
+        settings.orchestration_chat_model
+    );
+
+    harness.state_mut().connection = roger_state::ConnectionStatus::Connected;
+    let effects = harness.state_mut().apply_action(
+        roger_core::SettingsAction::PickTier {
+            profile: roger_core::FallbackProfile::All,
+            pick: roger_core::TierPick::Effort {
+                tier: "chat".into(),
+                effort: "medium".into(),
+            },
+        }
+        .into(),
+    );
+    let patched = effects.iter().any(|effect| match effect {
+        roger_state::BackendEffect::Api(cmd) => matches!(
+            cmd.as_ref(),
+            roger_protocol::ApiCommand::Settings(roger_protocol::SettingsCommand::Patch { patch })
+                if patch.get("orchestration_chat_agent").and_then(|v| v.as_str()) == Some("agy")
+                    && patch
+                        .get("orchestration_chat_model")
+                        .and_then(|v| v.as_str())
+                        .is_some_and(|m| m.ends_with("-medium"))
+        ),
+        _ => false,
+    });
+    assert!(patched, "expected chat tier effort change to patch orchestration_chat_model");
+}

@@ -12,7 +12,7 @@ fn affects_provider_limits(patch: &serde_json::Value) -> bool {
     let Some(map) = patch.as_object() else {
         return false;
     };
-    const KEYS: [&str; 17] = [
+    const KEYS: [&str; 19] = [
         "auto_switch_on_provider_limit",
         "fallback_on_claude_limit",
         "fallback_on_antigravity_limit",
@@ -30,6 +30,8 @@ fn affects_provider_limits(patch: &serde_json::Value) -> bool {
         "orchestration_3d_build_model",
         "orchestration_3d_design_agent",
         "orchestration_3d_design_model",
+        "orchestration_chat_agent",
+        "orchestration_chat_model",
     ];
     KEYS.iter().any(|key| map.contains_key(*key))
 }

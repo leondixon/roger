@@ -574,6 +574,7 @@ fn two_layer_routing_migration_maps_builtin_presets() {
                 RoutingSlot::Hardest => (&s.orchestration_hardest_agent, &s.orchestration_hardest_model),
                 RoutingSlot::Build3d => (&s.orchestration_3d_build_agent, &s.orchestration_3d_build_model),
                 RoutingSlot::Design3d => (&s.orchestration_3d_design_agent, &s.orchestration_3d_design_model),
+                RoutingSlot::Chat => (&s.orchestration_chat_agent, &s.orchestration_chat_model),
             };
             assert_eq!(actual.0.as_str(), expected.agent, "{preset_id} {:?}", slot);
             assert_eq!(actual.1.as_str(), expected.model, "{preset_id} {:?}", slot);
@@ -595,8 +596,6 @@ fn two_layer_routing_migration_maps_builtin_presets() {
             "orchestration_build_writers",
             "orchestration_sub_agent",
             "orchestration_sub_model",
-            "orchestration_chat_agent",
-            "orchestration_chat_model",
             "orchestration_modeling_3d_agent",
             "orchestration_modeling_3d_model",
         ] {
