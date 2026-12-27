@@ -1,3 +1,4 @@
+pub use roger_core::TestResultsFilter;
 use roger_protocol::OrchArtifact;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -21,15 +22,6 @@ pub enum TestCaseStatus {
     Failed,
     Skipped,
     Unknown,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub enum TestResultsFilter {
-    Failed,
-    Skipped,
-    Passed,
-    #[default]
-    All,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

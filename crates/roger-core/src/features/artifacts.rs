@@ -38,6 +38,32 @@ pub enum ImageCompareAction {
     Close,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum TestResultsFilter {
+    Failed,
+    Skipped,
+    Passed,
+    #[default]
+    All,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TestResultsAction {
+    SetFilter {
+        artifact_id: String,
+        filter: TestResultsFilter,
+    },
+    ToggleCase {
+        artifact_id: String,
+        case_id: usize,
+    },
+    CopyCase {
+        artifact_id: String,
+        case_id: usize,
+    },
+    SendFailures(String),
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum ArtifactsAction {
     Open(String),
@@ -55,4 +81,5 @@ pub enum ArtifactsAction {
     Sandbox(SandboxStep),
     Document(DocumentAction),
     ImageCompare(ImageCompareAction),
+    TestResults(TestResultsAction),
 }

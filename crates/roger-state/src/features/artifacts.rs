@@ -47,6 +47,7 @@ impl AppState {
                 if self.features.artifacts.open.as_deref() != Some(artifact_id.as_str()) {
                     self.features.files.zoom = None;
                 }
+                self.reset_test_results_on_switch(&artifact_id);
                 self.features.artifacts.open = Some(artifact_id.clone());
                 self.load_document(&artifact_id);
                 self.sync_test_results(&artifact_id);
@@ -90,6 +91,7 @@ impl AppState {
                 self.apply_image_compare(action);
                 None
             }
+            ArtifactsAction::TestResults(action) => self.apply_test_results(action),
             canvas => self.apply_design(canvas),
         }
     }

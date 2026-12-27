@@ -13,6 +13,7 @@ impl AppState {
         let effect = self.apply_action_inner(action);
         self.reconcile_card_inputs();
         self.sync_file_filter();
+        self.sync_test_results_filter();
         self.close_offscreen_script();
         self.sync_impact();
         self.forget_unseen_orbit_events();

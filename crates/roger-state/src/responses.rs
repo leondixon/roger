@@ -192,6 +192,7 @@ impl AppState {
                         self.resolve_pending_decisions_for_new_turn(&task.id, Some(&body.content));
                     }
                     self.document_message_sent(&body.content);
+                    self.test_results_message_sent(&body.content);
                 }
                 self.unacknowledge_task(&task.id);
                 self.receive_task(*task);
@@ -921,6 +922,7 @@ impl AppState {
         }
         if self.settings_failure(command, &error.message)
             || self.document_command_failed(command, error)
+            || self.test_results_command_failed(command, error)
             || self.file_read_failed(command)
         {
             return true;

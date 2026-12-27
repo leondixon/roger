@@ -15,6 +15,7 @@ pub mod revisions;
 pub mod selection;
 pub mod script;
 pub mod table_viewer;
+pub mod test_results;
 
 use crate::features::inspector::header::{pill_chip, xs_icon_button};
 use crate::features::widgets::{empty_state, loading, small_button, text_line};
@@ -466,6 +467,8 @@ fn by_kind(ctx: &RenderCtx<'_>, task: &OrchTask, artifact: &OrchArtifact) -> Ele
         media::link(ctx, task, artifact)
     } else if is_design_kind(&artifact.kind) {
         design::build(ctx, task, artifact)
+    } else if artifact.kind == "test_results" {
+        test_results::build(ctx, task, artifact)
     } else if is_shell_script_artifact(artifact, ctx.state.artifact_text(&artifact.id)) {
         script::build(ctx, task, artifact)
     } else {
