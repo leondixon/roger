@@ -152,9 +152,11 @@ pub fn build(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
         );
     };
 
+    let scope = state.diff_scope(&task.id, &doc);
     let items = state.diff_items(&task.id, &doc);
     let show_review_toggle = false;
-    let show_toolbar = doc.files.len() > LARGE_DIFF_FILE_COUNT;
+    let show_tier_bar = !doc.guide.is_empty();
+    let show_toolbar = show_review_toggle || scope.len() > LARGE_DIFF_FILE_COUNT;
     let mut body = Element::column(Role::Region)
         .with_test_id("inspector-diff")
         .with_label("Diff")
@@ -166,11 +168,21 @@ pub fn build(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
                 .clip(),
         )
         .children(filter_bar(ctx, task, diff.files.len()));
-    if show_toolbar {
-        body = body.child(toolbar(ctx, task, &doc, diff.truncated, &items));
+    if show_tier_bar {
+        body = body.child(tier_bar(ctx, &scope, &items));
+    }
+    if show_toolbar && !items.is_empty() {
+        body = body.child(toolbar(
+            ctx,
+            task,
+            &doc,
+            diff.truncated,
+            &items,
+            show_review_toggle,
+        ));
     }
     if items.is_empty() {
-        let message = if state.diff_scope(&task.id, &doc).is_empty() {
+        let message = if scope.is_empty() {
             "No changed files match this filter."
         } else {
             "Nothing left to review here. Switch to All to see every file."
@@ -194,7 +206,16 @@ pub fn build(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
         |index| row(ctx, task, &doc, &items, index, show_review_toggle),
     );
     list.style.flex_grow = 1.0;
-    list.style.padding = Edges::new(if show_toolbar { 0.0 } else { 12.0 }, 20.0, 28.0, 20.0);
+    list.style.padding = Edges::new(
+        if show_toolbar || show_tier_bar {
+            0.0
+        } else {
+            12.0
+        },
+        20.0,
+        28.0,
+        20.0,
+    );
     if !wrap {
         list = roger_kit::scroll_axis(list, ScrollAxis::Both);
     }
@@ -248,12 +269,65 @@ fn filter_bar(ctx: &RenderCtx<'_>, task: &OrchTask, files: usize) -> Option<Elem
     )
 }
 
+fn tier_bar(ctx: &RenderCtx<'_>, scope: &[usize], items: &[DiffItem]) -> Element {
+    let state = ctx.state;
+    let tokens = ctx.tokens;
+    let total = scope.len();
+    let shown = items
+        .iter()
+        .filter(|item| matches!(item, DiffItem::File(_)))
+        .count();
+    let mut group = Element::row(Role::TabList)
+        .with_label("Filter files by review priority")
+        .with_style(LayoutStyle::row().gap(2.0).shrink(0.0))
+        .arrow_navigation(true);
+    for (index, filter) in DiffTierFilter::ALL.iter().enumerate() {
+        let selected = state.features.diff.tier() == *filter;
+        group = group.child(
+            small_button(
+                ctx,
+                &format!("diff-tier-{index}"),
+                filter.label(),
+                if selected {
+                    ButtonVariant::Secondary
+                } else {
+                    ButtonVariant::Ghost
+                },
+                None,
+                DiffAction::SetTier(index).into(),
+            )
+            .with_selected(selected)
+            .with_tooltip(filter.hint()),
+        );
+    }
+    let mut bar = Element::row(Role::Region)
+        .with_test_id("diff-tier-bar")
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .shrink(0.0)
+                .padding(Edges::new(10.0, 20.0, 6.0, 20.0))
+                .gap(8.0)
+                .align(Align::Center),
+        )
+        .child(group);
+    if shown < total {
+        bar = bar.child(text_line(
+            format!("{} hidden", total - shown),
+            tokens.size_xs,
+            tokens.text_muted,
+        ));
+    }
+    bar
+}
+
 fn toolbar(
     ctx: &RenderCtx<'_>,
     task: &OrchTask,
     doc: &DiffDoc,
     truncated: bool,
     items: &[DiffItem],
+    show_review_toggle: bool,
 ) -> Element {
     let state = ctx.state;
     let tokens = ctx.tokens;
@@ -262,10 +336,6 @@ fn toolbar(
     let reviewed = scope
         .iter()
         .filter(|&&i| state.features.diff.is_reviewed(&task.id, doc.path(i)))
-        .count();
-    let shown = items
-        .iter()
-        .filter(|item| matches!(item, DiffItem::File(_)))
         .count();
 
     let mut bar = Element::row(Role::Region)
@@ -283,47 +353,15 @@ fn toolbar(
         .with_background(tokens.bg_surface)
         .with_radius(tokens.radius_md);
 
-    if !doc.guide.is_empty() {
-        let mut group = Element::row(Role::TabList)
-            .with_label("Filter files by review priority")
-            .with_style(LayoutStyle::row().gap(2.0).shrink(0.0))
-            .arrow_navigation(true);
-        for (index, filter) in DiffTierFilter::ALL.iter().enumerate() {
-            let selected = state.features.diff.tier() == *filter;
-            group = group.child(
-                small_button(
-                    ctx,
-                    &format!("diff-tier-{index}"),
-                    filter.label(),
-                    if selected {
-                        ButtonVariant::Secondary
-                    } else {
-                        ButtonVariant::Ghost
-                    },
-                    None,
-                    DiffAction::SetTier(index).into(),
-                )
-                .with_selected(selected)
-                .with_tooltip(filter.hint()),
-            );
-        }
-        bar = bar.child(group);
-        if shown < total {
-            bar = bar.child(text_line(
-                format!("{} hidden", total - shown),
-                tokens.size_xs,
-                tokens.text_muted,
-            ));
-        }
+    if show_review_toggle {
+        let count = format!("{reviewed} / {total} reviewed");
+        bar = bar
+            .child(
+                text_line(count, tokens.size_xs, tokens.text_secondary)
+                    .with_test_id("diff-reviewed-count"),
+            )
+            .child(progress(ctx, reviewed, total));
     }
-
-    let count = format!("{reviewed} / {total} reviewed");
-    bar = bar
-        .child(
-            text_line(count, tokens.size_xs, tokens.text_secondary)
-                .with_test_id("diff-reviewed-count"),
-        )
-        .child(progress(ctx, reviewed, total));
     if truncated {
         bar = bar.child(
             badge("Truncated at 200 KB", Tone::Warning, tokens)
@@ -394,7 +432,8 @@ fn toolbar(
                 Some(IconKind::WrapText),
                 DiffAction::SetWrap(!wrap).into(),
             )
-            .with_checked(Some(wrap)),
+            .with_checked(Some(wrap))
+            .with_tooltip("Wrap long lines instead of scrolling horizontally"),
         );
     Element::column(Role::Region)
         .with_style(
@@ -1057,8 +1096,10 @@ fn file_header(
         br: if expanded { 0.0 } else { 8.0 },
         bl: if expanded { 0.0 } else { 8.0 },
     };
+    let row_id = format!("diff-file-row-{index}");
+    let row_hovered = ctx.is_hovered(&row_id) || ctx.is_hovered(&format!("diff-file-{index}"));
     let mut header = Element::row(Role::ListItem)
-        .with_test_id(format!("diff-file-row-{index}"))
+        .with_test_id(row_id)
         .with_label(file.display_path.clone())
         .with_style(
             LayoutStyle::row()
@@ -1075,6 +1116,15 @@ fn file_header(
         .child(meta_row);
     if focused {
         header = header.with_border(Border::new(1.0, tokens.focus_ring));
+    }
+    if !row_hovered && !focused {
+        if let Some(meta) = doc.meta(index) {
+            if meta.tier == ReviewTier::LowPriority && !expanded {
+                header = header.with_effects(0.66, 0.0, 0.0);
+            } else if meta.tier == ReviewTier::Skim {
+                header = header.with_effects(0.86, 0.0, 0.0);
+            }
+        }
     }
     if !expanded {
         return header;

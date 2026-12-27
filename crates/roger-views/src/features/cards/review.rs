@@ -245,7 +245,7 @@ impl Card<'_, '_> {
                 hidden: shown.map_or(0, |shown| shown.hidden),
                 open_all: shown
                     .and_then(|shown| shown.latest.clone())
-                    .map(|latest| InspectorAction::ShowArtifact(latest).into()),
+                    .map(|latest| InspectorAction::OpenAllArtifacts(latest).into()),
             },
         );
         let mut rows = Vec::new();

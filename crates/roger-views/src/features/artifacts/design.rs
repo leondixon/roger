@@ -4,18 +4,18 @@ use crate::features::widgets::{banner, empty_state, small_button, text_line};
 use crate::main_view::RenderCtx;
 use roger_core::{
     ArtifactsAction, Border, Color, CornerRadii, CursorKind, DesignViewport, DocumentAction, Edges,
-    FontWeight, IconKind, PaintCommand, Rect, Role, SandboxStep, SubmitKey, ThemeMode, UiAction,
-    WebAuth, WebContent,
+    FontKind, FontWeight, IconKind, PaintCommand, Rect, Role, SandboxStep, SubmitKey, ThemeMode,
+    UiAction, WebAuth, WebContent,
 };
 use roger_kit::{label, mono_line, text_field, ButtonVariant, FieldProps, Tone};
 use roger_layout::{AbsoluteInset, Align, Dim, Element, Justify, LayoutStyle};
-use roger_protocol::OrchArtifact;
+use roger_protocol::{OrchArtifact, OrchTask};
 use roger_state::features::artifacts::design::{design_surface, pin_draft, pin_field, DesignView};
 use roger_state::features::artifacts::documents::Conflict;
 use roger_state::fields::artifact_field;
 use roger_state::logic::threads::sandbox_session::{SandboxPhase, SandboxState};
 
-pub fn build(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Element {
+pub fn build(ctx: &RenderCtx<'_>, task: &OrchTask, artifact: &OrchArtifact) -> Element {
     let view = ctx.state.design_view(&artifact.id);
     let column = Element::column(Role::Region)
         .with_test_id("design-canvas")
@@ -24,7 +24,11 @@ pub fn build(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Element {
         .child(toolbar(ctx, artifact, view))
         .child(roger_kit::divider(ctx.tokens))
         .children(conflict(ctx, artifact))
+        .children(super::chat::branch_bar(ctx, artifact))
         .children(sandbox_strip(ctx, artifact));
+    if let Some(compared) = super::revisions::comparison(ctx, task, artifact) {
+        return column.child(compared);
+    }
     let mut stage = Element::row(Role::Region).with_style(
         LayoutStyle::row()
             .grow(1.0)
@@ -159,6 +163,13 @@ fn toolbar(ctx: &RenderCtx<'_>, artifact: &OrchArtifact, view: Option<&DesignVie
                     },
                     ArtifactsAction::SetVariant(variant.id.clone()),
                 )
+                .with_tooltip(
+                    variant
+                        .description
+                        .as_deref()
+                        .unwrap_or(&variant.label)
+                        .to_string(),
+                )
                 .with_role(Role::Tab),
             );
         }
@@ -259,31 +270,37 @@ fn toolbar(ctx: &RenderCtx<'_>, artifact: &OrchArtifact, view: Option<&DesignVie
     if live_edit {
         let dirty = ctx.state.is_artifact_dirty(&artifact.id);
         if dirty {
-            bar = bar.child(bar_button(
-                ctx,
-                "design-discard",
-                "Discard",
-                Some(IconKind::Undo2),
-                BarButtonTone::Default,
-                false,
-                ArtifactsAction::Discard(artifact.id.clone()).into(),
-            ));
+            bar = bar.child(
+                bar_button(
+                    ctx,
+                    "design-discard",
+                    "Discard",
+                    Some(IconKind::Undo2),
+                    BarButtonTone::Default,
+                    false,
+                    ArtifactsAction::Discard(artifact.id.clone()).into(),
+                )
+                .with_tooltip("Discard unsaved changes"),
+            );
         }
-        bar = bar.child(bar_button(
-            ctx,
-            "design-save",
-            if saving {
-                "Saving…"
-            } else if dirty {
-                "Save*"
-            } else {
-                "Saved"
-            },
-            Some(IconKind::Save),
-            BarButtonTone::Primary,
-            !dirty || saving,
-            ArtifactsAction::Save(artifact.id.clone()).into(),
-        ));
+        bar = bar.child(
+            bar_button(
+                ctx,
+                "design-save",
+                if saving {
+                    "Saving…"
+                } else if dirty {
+                    "Save*"
+                } else {
+                    "Saved"
+                },
+                Some(IconKind::Save),
+                BarButtonTone::Primary,
+                !dirty || saving,
+                ArtifactsAction::Save(artifact.id.clone()).into(),
+            )
+            .with_tooltip("Save as new revision (⌘S)"),
+        );
     }
     let pins_open = ctx.state.comments_shown(&artifact.id);
     let pin_count = ctx.state.open_comment_count(&artifact.id);
@@ -403,7 +420,11 @@ fn sandbox_strip(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Option<Element
                 "Starting a sandbox with the pixel fruit shop…"
             };
             let line = text_line(text, tokens.size_xs, tokens.text_secondary);
-            Some(strip.child(line.with_test_id("sandbox-starting")))
+            Some(
+                strip
+                    .child(Element::icon(IconKind::Loader2, tokens.text_secondary, 12.0))
+                    .child(line.with_test_id("sandbox-starting")),
+            )
         }
         SandboxPhase::Ready => {
             let mut strip = strip.child(text_line(
@@ -415,7 +436,7 @@ fn sandbox_strip(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Option<Element
                 strip = strip.child(text_line(
                     "New prompts won't get replies: Claude isn't set up here.",
                     tokens.size_xs,
-                    tokens.text_muted,
+                    tokens.warning,
                 ));
             }
             Some(
@@ -486,6 +507,7 @@ fn editor(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Element {
         &artifact_field(&artifact.id),
         FieldProps {
             value: ctx.state.document_text(&artifact.id),
+            font: FontKind::Mono,
             size: ctx.tokens.size_sm,
             lines: 8..=40,
             submit_key: SubmitKey::CmdEnter,

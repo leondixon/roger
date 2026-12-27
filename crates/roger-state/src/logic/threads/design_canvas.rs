@@ -39,6 +39,8 @@ pub fn artifact_kind_label(kind: &str) -> &'static str {
 pub struct DesignVariant {
     pub id: String,
     pub label: String,
+    #[serde(default)]
+    pub description: Option<String>,
 }
 
 fn slug(label: &str, fallback: String) -> String {
@@ -79,7 +81,12 @@ fn variant_of(entry: &Value, index: usize) -> DesignVariant {
         || slug(&label, format!("variant-{}", index + 1)),
         str::to_string,
     );
-    DesignVariant { id, label }
+    let description = text_of(entry, "description").map(str::to_string);
+    DesignVariant {
+        id,
+        label,
+        description,
+    }
 }
 
 fn escape_attribute(text: &str) -> String {

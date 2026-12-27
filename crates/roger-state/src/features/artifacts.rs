@@ -100,6 +100,21 @@ impl AppState {
         true
     }
 
+    pub fn resolve_artifact_target(
+        &self,
+        target: &str,
+        task_id: Option<&str>,
+    ) -> Option<&OrchArtifact> {
+        if let Some(found) = self.artifacts.iter().find(|a| a.id == target) {
+            return Some(found);
+        }
+        let named = self.artifacts.iter().filter(|artifact| {
+            task_id.is_none_or(|tid| artifact.task_id == tid)
+                && artifact.metadata.get("ref").and_then(Value::as_str) == Some(target)
+        });
+        sort_artifacts_newest_first(named).first().copied()
+    }
+
     pub fn effective_artifact(&self, task_id: &str) -> Option<&OrchArtifact> {
         let of_task = || self.artifacts.iter().filter(|a| a.task_id == task_id);
         let open = self.features.artifacts.open.as_deref();

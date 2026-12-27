@@ -419,7 +419,7 @@ fn by_kind(ctx: &RenderCtx<'_>, task: &OrchTask, artifact: &OrchArtifact) -> Ele
     } else if artifact.kind == "url" {
         media::link(ctx, task, artifact)
     } else if is_design_kind(&artifact.kind) {
-        design::build(ctx, artifact)
+        design::build(ctx, task, artifact)
     } else if is_shell_script_artifact(artifact, ctx.state.artifact_text(&artifact.id)) {
         script::build(ctx, task, artifact)
     } else {

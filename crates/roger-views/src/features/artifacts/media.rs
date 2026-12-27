@@ -1,8 +1,8 @@
 use crate::features::widgets::{empty_state, small_button};
 use crate::main_view::RenderCtx;
 use roger_core::{
-    CursorKind, Edges, FontKind, FontWeight, IconKind, NativeAction, ObjectFit, RichText, Role,
-    ShellAction, Size, TextAlign, TextSpan, TextStyle, UiAction, WebAuth, WebContent,
+    Color, CursorKind, Edges, FontKind, FontWeight, IconKind, NativeAction, ObjectFit, RichText,
+    Role, ShellAction, Size, TextAlign, TextSpan, TextStyle, UiAction, WebAuth, WebContent,
 };
 use roger_kit::{mono_line, scroll_area, ButtonVariant};
 use roger_layout::{Align, Element, Justify, LayoutStyle};
@@ -81,7 +81,9 @@ pub fn video(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Element {
     .with_label(label.clone());
     player.style.flex_grow = 1.0;
     player.style.width = roger_layout::Dim::Percent(100.0);
-    stage(&label).child(player)
+    stage(&label)
+        .with_background(Color::rgb(12.0 / 255.0, 13.0 / 255.0, 16.0 / 255.0))
+        .child(player)
 }
 
 pub fn image(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Element {
@@ -89,7 +91,11 @@ pub fn image(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Element {
         .content
         .as_deref()
         .map(str::trim)
-        .filter(|content| content.starts_with("data:"));
+        .filter(|content| {
+            content.starts_with("data:")
+                || content.starts_with("http://")
+                || content.starts_with("https://")
+        });
     let load = ArtifactCommand::Content {
         artifact_id: artifact.id.clone(),
     };

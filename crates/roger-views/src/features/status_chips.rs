@@ -264,9 +264,13 @@ fn reference_span(
                 }
             }
         }
-    } else if let Some(artifact) = segment.artifact.filter(|_| !inert) {
-        span.color = tokens.accent_text;
-        span.action = Some(event(MdEvent::OpenArtifact(artifact)));
+    } else if let Some(artifact) = segment.artifact {
+        if let Some(resolved) = ctx.state.resolve_artifact_target(&artifact, Some(thread)) {
+            span.color = tokens.accent_text;
+            if !inert {
+                span.action = Some(event(MdEvent::OpenArtifact(resolved.id.clone())));
+            }
+        }
     }
     span
 }

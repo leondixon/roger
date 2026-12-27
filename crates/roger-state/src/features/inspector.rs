@@ -131,6 +131,10 @@ impl AppState {
                 message_id,
             }),
             InspectorAction::ShowArtifact(artifact_id) => self.show_artifact(artifact_id),
+            InspectorAction::OpenAllArtifacts(artifact_id) => {
+                self.features.artifacts.rail = true;
+                self.show_artifact(artifact_id)
+            }
             InspectorAction::SendQueuedNow(task_id) => {
                 self.request(TaskCommand::DrainQueued { task_id })
             }

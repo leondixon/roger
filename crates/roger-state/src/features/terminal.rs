@@ -326,6 +326,8 @@ impl AppState {
         let Some(bytes) = decode(&buffer.id, &buffer.data_b64) else {
             return;
         };
+        let term_id = buffer.id.clone();
+        let exit_code = buffer.exit_code;
         let session = self
             .features
             .terminal
@@ -335,13 +337,32 @@ impl AppState {
         session.replay(&bytes);
         session.loaded = true;
         session.exited = buffer.status != "running";
-        session.exit_code = buffer.exit_code;
+        session.exit_code = exit_code;
+        if let Some(code) = exit_code {
+            self.record_script_exit_code(&term_id, code);
+        }
     }
 
     pub(crate) fn terminal_exited(&mut self, id: &str, exit_code: Option<i32>) {
         if let Some(session) = self.features.terminal.sessions.get_mut(id) {
             session.exited = true;
             session.exit_code = exit_code;
+        }
+        if let Some(code) = exit_code {
+            self.record_script_exit_code(id, code);
+        }
+    }
+
+    fn record_script_exit_code(&mut self, terminal_id: &str, code: i32) {
+        if let Some(artifact_id) = self
+            .features
+            .scripts
+            .run
+            .as_ref()
+            .filter(|run| run.terminal_id.as_deref() == Some(terminal_id))
+            .map(|run| run.artifact_id.clone())
+        {
+            self.features.scripts.exit_codes.insert(artifact_id, code);
         }
     }
 
