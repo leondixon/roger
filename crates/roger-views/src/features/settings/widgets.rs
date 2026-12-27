@@ -1203,6 +1203,11 @@ impl View<'_> {
                     FontKind::Sans
                 },
                 size: if field.mono && !single { 12.0 } else { 12.5 },
+                align: if field.align_right {
+                    TextAlign::Right
+                } else {
+                    TextAlign::Left
+                },
                 lines: field.rows..=if field.rows > 1 { field.rows * 2 } else { 1 },
                 on_submit: field.submit,
                 secrecy: field.secrecy,
@@ -1221,15 +1226,12 @@ impl View<'_> {
         if single {
             style = style.h(30.0);
         }
-        let mut box_el = Element::row(Role::Region)
+        Element::row(Role::Region)
             .with_style(style)
             .with_background(self.tokens.bg_elevated)
             .with_border(border)
-            .with_radius(7.0);
-        if field.align_right {
-            box_el = box_el.child(spacer());
-        }
-        box_el.child(input)
+            .with_radius(7.0)
+            .child(input)
     }
 
     pub fn form_row(&self, name: &str, control: Element) -> Element {
@@ -1318,6 +1320,38 @@ impl View<'_> {
         description: &str,
         actions: Vec<Element>,
     ) -> Element {
+        let icon_el = Element::icon(icon, self.tokens.text_strong, 14.0);
+        let text_col = fill(2.0)
+            .child(self.title(title))
+            .child(self.detail(description));
+        let title_block = if description.len() > 82 {
+            column(7.0)
+                .with_style(LayoutStyle::column().w_full().gap(7.0).shrink(0.0))
+                .child(icon_el)
+                .child(text_col)
+        } else {
+            row(7.0)
+                .with_style(
+                    LayoutStyle::row()
+                        .grow(1.0)
+                        .shrink(1.0)
+                        .min_w(0.0)
+                        .gap(7.0)
+                        .align(Align::Center),
+                )
+                .child(icon_el)
+                .child(text_col)
+        };
+        if !actions.is_empty() && description.len() > 45 {
+            return column(8.0)
+                .with_style(LayoutStyle::column().w_full().gap(8.0).shrink(0.0))
+                .child(title_block)
+                .child(
+                    row(8.0)
+                        .with_style(LayoutStyle::row().gap(8.0).align(Align::Center).shrink(0.0))
+                        .children(actions),
+                );
+        }
         row(8.0)
             .with_style(
                 LayoutStyle::row()
@@ -1326,12 +1360,7 @@ impl View<'_> {
                     .align(Align::Center)
                     .shrink(0.0),
             )
-            .child(Element::icon(icon, self.tokens.text_strong, 14.0))
-            .child(
-                fill(2.0)
-                    .child(self.title(title))
-                    .child(self.detail(description)),
-            )
+            .child(title_block)
             .children(actions)
     }
 

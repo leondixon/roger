@@ -553,7 +553,12 @@ fn build_orbit_toolbar(ctx: &RenderCtx<'_>) -> Element {
         );
 
     if !is_quiet_light {
-        let running = ctx.state.running_orbit_count();
+        let running = ctx
+            .state
+            .tasks
+            .iter()
+            .filter(|t| t.status == roger_protocol::OrchTaskStatus::Running)
+            .count();
         let forging = ctx.state.is_roger_replying();
         let pill_surface = tokens.glass_pill_bg;
         let (pill_border, text_col) = if forging {
@@ -1105,7 +1110,11 @@ fn build_orbit_scene_data(
         has_reply: reply_card(&cards).is_some(),
         forging: ctx.state.is_roger_replying(),
         nod: events.nod.map_or(0, |seq| orbit_progress(ctx, seq)),
-        beat_tick: 0,
+        beat_tick: if ctx.state.now_ms > 0 {
+            ((ctx.state.now_ms / i64::from(roger_core::ROBOT_TICK_MS)) as u32).max(1)
+        } else {
+            0
+        },
         flare: 0.0,
     };
     OrbitSceneData {
